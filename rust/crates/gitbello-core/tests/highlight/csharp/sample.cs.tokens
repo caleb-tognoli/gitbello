@@ -120,4 +120,89 @@
                                        ^^^^ constant
                                               ^^^^^^^^^^^ comment
 |     }
+|
+|     [HttpGet("{id}")] [Authorize(Roles = "Admin")]
+      ^^^^^^^^ annotation
+               ^^^^^^ string
+                      ^ annotation
+                        ^^^^^^^^^^ annotation
+                                           ^^^^^^^ string
+                                                   ^ annotation
+|     public void Load(int[] keys, [FromBody] Dto dto, [FromQuery(Name = "q")] string q)
+      ^^^^^^ keyword
+             ^^^^ type
+                  ^^^^ function
+                       ^^^ type
+                                   ^^^^^^^^^^ annotation
+                                              ^^^ type
+                                                       ^^^^^^^^^^ annotation
+                                                                         ^^^ string
+                                                                             ^ annotation
+                                                                               ^^^^^^ type
+|     {
+|         cmd.CommandText = $"""
+                            ^^^^ string
+|             SELECT DISTINCT ON (k) k, "TesseraID"
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string
+|             FROM (SELECT {Key} AS k, * FROM t WHERE {Key} = ANY($1)) p
+  ^^^^^^^^^^^^^^^^^^^^^^^^^ string
+                           ^ string.interpolation
+                            ^^^ type
+                               ^ string.interpolation
+                                ^^^^^^^^^^^^^^^^^^^^^^ string
+                                                      ^ string.interpolation
+                                                       ^^^ type
+                                                          ^ string.interpolation
+                                                           ^^^^^^^^^^^^^ string
+|             """;
+  ^^^^^^^^^^^^^^^ string
+|         cmd.Parameters.Add(Keys(keys));
+                         ^^^ function
+                             ^^^^ function
+|         var json = $$"""{"id": {{id}}, "name": "{{Name}}"}""";
+          ^^^ type
+                     ^^^^^^^^^^^^ string
+                                 ^^ string.interpolation
+                                     ^^ string.interpolation
+                                       ^^^^^^^^^^^ string
+                                                  ^^ string.interpolation
+                                                    ^^^^ type
+                                                        ^^ string.interpolation
+                                                          ^^^^^ string
+|         var quoted = """"He said """hi"""."""";
+          ^^^ type
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^ string
+|         int[] ys = [One, Two];
+          ^^^ type
+                      ^^^ type
+                           ^^^ type
+|         var first = keys switch { [First] => 1, _ => keys[0] };
+          ^^^ type
+                           ^^^^^^ keyword.control
+                                     ^^^^^ type
+                                               ^ number
+                                                            ^ number
+|     }
+|
+|     [return: NotNull]
+      ^^^^^^^^^^^^^^^^^ annotation
+|     [Range(1, 100), Column(TypeName = "decimal(18,2)")] // comment
+      ^^^^^^ annotation
+             ^ number
+                ^^^ number
+                      ^^^^^^ annotation
+                                        ^^^^^^^^^^^^^^^ string
+                                                        ^ annotation
+                                                          ^^^^^^^^^^ comment
+|     [JsonConverter(typeof(Converter))]
+      ^^^^^^^^^^^^^^ annotation
+                     ^^^^^^ keyword
+                            ^^^^^^^^^ type
+                                       ^ annotation
+|     public string Name { get; init; }
+      ^^^^^^ keyword
+             ^^^^^^ type
+                    ^^^^ type
+                           ^^^ keyword
+                                ^^^^ keyword
 | }

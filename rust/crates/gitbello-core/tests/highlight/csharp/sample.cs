@@ -24,4 +24,23 @@ public class Bag<T> : IEnumerable<T> where T : notnull
         foreach (var x in _items) Console.WriteLine(x?.ToString() ?? "null");
         return await Task.FromResult(true); /* block */
     }
+
+    [HttpGet("{id}")] [Authorize(Roles = "Admin")]
+    public void Load(int[] keys, [FromBody] Dto dto, [FromQuery(Name = "q")] string q)
+    {
+        cmd.CommandText = $"""
+            SELECT DISTINCT ON (k) k, "TesseraID"
+            FROM (SELECT {Key} AS k, * FROM t WHERE {Key} = ANY($1)) p
+            """;
+        cmd.Parameters.Add(Keys(keys));
+        var json = $$"""{"id": {{id}}, "name": "{{Name}}"}""";
+        var quoted = """"He said """hi"""."""";
+        int[] ys = [One, Two];
+        var first = keys switch { [First] => 1, _ => keys[0] };
+    }
+
+    [return: NotNull]
+    [Range(1, 100), Column(TypeName = "decimal(18,2)")] // comment
+    [JsonConverter(typeof(Converter))]
+    public string Name { get; init; }
 }

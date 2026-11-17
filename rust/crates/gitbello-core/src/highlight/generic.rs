@@ -259,8 +259,6 @@ pub struct Spec {
     /// Openers of bracketed attributes, coloured to the matching `]`
     /// (`#[`, `[[`).
     pub attributes: &'static [&'static str],
-    /// A line that is `[…]` is an attribute (C#).
-    pub line_attributes: bool,
     /// `#word` is a preprocessor directive (C), coloured as a macro, and
     /// `<…>` after `#include` is a string.
     pub hash_words: bool,
@@ -301,7 +299,6 @@ impl Spec {
         macros: false,
         annotation_sigils: &[],
         attributes: &[],
-        line_attributes: false,
         hash_words: false,
         comment_after_space: false,
         regex_literals: false,
@@ -492,9 +489,6 @@ impl Tables {
         if spec.char_literals {
             mark("'");
         }
-        if spec.line_attributes {
-            mark("[");
-        }
         Self {
             words,
             definitions,
@@ -590,14 +584,6 @@ impl Lexer for SpecLexer {
                     cx.push(i, end, TokenKind::Annotation);
                     i = end;
                     continue;
-                }
-                if spec.line_attributes && c == '[' && cx.at_line_start(i) {
-                    let last = chars.iter().rposition(|c| !c.is_whitespace());
-                    if last.is_some_and(|j| chars[j] == ']') {
-                        cx.push(i, len, TokenKind::Annotation);
-                        i = len;
-                        continue;
-                    }
                 }
                 if let Some((rule, body, close)) = spec.string_at(cx, i) {
                     let kind = if spec.keys != Keys::None && rule.interps.is_empty() {

@@ -20,6 +20,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - An operation shows the same icon everywhere: Clone, Open repository, New worktree,
   New branch, Tag and the Copy ▸ items now match between menus, buttons and empty states.
 
+### Syntax highlighting
+- C# interpolated raw strings (`$"""…"""`, `$$"""…"""`) and raw strings with four or
+  more quotes no longer turn the rest of the file into a string.
+- C# attributes colour their arguments (strings, numbers, `typeof(…)`) like other code;
+  attributes on parameters and before a declaration on the same line are recognised too.
+
 ## 1.2.0
 
 ### Markdown diffs
