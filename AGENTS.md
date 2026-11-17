@@ -20,9 +20,10 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first (imported above): it has the proje
 ## Working agreement
 
 - Work on one task at a time. Do not start the next one without approval.
-- Pending work is tracked on Caleb's ideas board (a claude.ai Artifact kept with the `/ideas` skill), not in the repository.
+- Pending work is tracked on Caleb's backlog board (`~/skillbelle/backlog/gitbello`, kept with the `skillbelle:backlog` skill), not in the repository.
 - Ask before adding a new crate or Godot addon, changing the architecture in ARCHITECTURE.md, or changing public interfaces between core, gdext and GDScript.
 - Run `cargo xtask check` before declaring any task done.
+- A change anyone can see in the app, including core changes that alter how something draws (syntax highlighting, diff layout, colours), is not done until its visual script (listed under "Verifying work without seeing the UI") has run in both themes and you have looked at every shot. Save them as the screenshot rules in your instructions say and report what each shows. If no script covers the change, say so in the review summary.
 - At the end of a task, stop and post a review summary covering:
   - what was built
   - how it was tested
