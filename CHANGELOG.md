@@ -16,6 +16,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   a clean edit can be undone from the undo strip ("Dropped “x” · Undo").
 - Ctrl+Enter in a dialog's text field submits the dialog.
 
+### Revert and Reset to here
+- History's commit menu has Revert…: it asks, then commits git's revert at once; conflicts
+  stop in the revert banner and Undo last commit takes the revert back.
+- Reset to here… moves the current branch to any commit: Keep changes staged, Keep changes
+  or Discard everything (local changes go on a shelf first). The dialog says how many
+  commits the branch leaves or gains and warns when pushed ones would need a force push;
+  the undo strip takes the reset back ("Reset main to abc1234 · Undo").
+
 ### Icons
 - An operation shows the same icon everywhere: Clone, Open repository, New worktree,
   New branch, Tag and the Copy ▸ items now match between menus, buttons and empty states.

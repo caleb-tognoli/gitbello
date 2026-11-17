@@ -42,8 +42,8 @@ static func worktree(branch_scope: Callable = Callable()) -> Array:
 
 ## A commit's menu in History.
 static func commit() -> Array:
-	return [&"history.compare_selected", &"", &"commit.checkout", &"commit.cherry_pick", &"commit.merge",
-		&"commit.amend", rewrite_commit(), &"", &"branch.new", &"tag.new", &"commit.new_worktree", &"", compare_commit(), copy_commit(), &"commit.open_web"]
+	return [&"history.compare_selected", &"", &"commit.checkout", &"commit.cherry_pick", &"commit.revert",
+		&"commit.merge", &"commit.reset", &"commit.amend", rewrite_commit(), &"", &"branch.new", &"tag.new", &"commit.new_worktree", &"", compare_commit(), copy_commit(), &"commit.open_web"]
 
 
 ## A changed file's menu in Changes (`ignore` is the Ignore ▸ submenu, or

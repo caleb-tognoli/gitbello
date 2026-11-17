@@ -38,6 +38,7 @@ mod minimap;
 mod moves;
 mod open_version;
 mod remotes;
+mod reset;
 mod runtime;
 mod selection;
 mod shelf_files;

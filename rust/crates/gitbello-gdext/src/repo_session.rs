@@ -17,6 +17,7 @@ use gitbello_core::merge::{BlockChoice, FileChoice, MergeMode, UndoMode};
 use gitbello_core::ops::{
     CheckoutChanges, CheckoutTarget, NewWorktree, PullMode, RefOp, WorktreeOp, WorktreeStart,
 };
+use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::{
     BranchDelete, DiffSlot, DiffState, FileHistoryRequest, FileSelection, RepoState,
 };
@@ -172,6 +173,10 @@ impl RepoSession {
     /// (`rebase_check`).
     #[signal]
     fn rebase_check_ready(target: GString);
+    /// The check requested with `load_reset_check(target)` arrived
+    /// (`reset_check`, empty when it failed).
+    #[signal]
+    fn reset_check_ready(target: GString);
     /// The preview `load_ignore_preview` returned `job` for arrived
     /// (`ignore_preview`).
     #[signal]
@@ -831,6 +836,56 @@ impl RepoSession {
         self.ref_op(RefOp::CherryPick {
             commits: vec![oid.to_string()],
         })
+    }
+
+    /// Reverts commit `oid` with git's message (a merge against its first
+    /// parent). Label `revert`; conflicts fail with the `conflict` kind and
+    /// leave the revert in progress.
+    #[func]
+    fn revert(&self, oid: GString) -> i64 {
+        self.ref_op(RefOp::Revert {
+            commit: oid.to_string(),
+        })
+    }
+
+    /// Works out what resetting HEAD to `target` would do;
+    /// `reset_check_ready(target)` follows.
+    #[func]
+    fn load_reset_check(&self, target: GString) -> i64 {
+        let target = target.to_string();
+        job_id(runtime_cell::with(|rt| rt.load_reset_check(&self.key, &target)).flatten())
+    }
+
+    /// `{target, oid, leaving, gaining, pushed}`: the commits HEAD would
+    /// leave and gain, and how many of the left ones are pushed; empty
+    /// until it arrived (or when it failed).
+    #[func]
+    fn reset_check(&self) -> VarDictionary {
+        self.read(|s| {
+            s.reset_check().map(|c| {
+                vdict! {
+                    "target" => &gstr(&c.target),
+                    "oid" => &gstr(&c.oid),
+                    "leaving" => i64::from(c.leaving),
+                    "gaining" => i64::from(c.gaining),
+                    "pushed" => i64::from(c.pushed),
+                }
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Resets HEAD to `target` (`mode`: `keep_staged`, `keep_changes` or
+    /// `discard`; a discard shelves local changes first). Label `reset`; it
+    /// can be undone like a rebase (`undoable_commit().reset`).
+    #[func]
+    fn reset_head(&self, target: GString, mode: GString) -> i64 {
+        let Some(mode) = ResetMode::from_id(&mode.to_string()) else {
+            return -1;
+        };
+        let target = target.to_string();
+        job_id(runtime_cell::with(|rt| rt.reset_head(&self.key, &target, mode)).flatten())
     }
 
     /// Aborts the operation in progress (merge, cherry-pick, rebase, ...).

@@ -29,6 +29,7 @@ pub mod ops;
 pub mod path_log;
 pub mod paths;
 pub mod repo;
+pub mod reset;
 pub mod runtime;
 pub mod scan;
 pub mod sidebar;

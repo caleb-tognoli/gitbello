@@ -999,6 +999,9 @@ pub fn operation_info(state: &RepoState) -> VarDictionary {
 /// After a history edit made here, `rewrite` is what it did (`reword`,
 /// `squash`, `fixup`, `drop`, `move_up`, `move_down`; else empty) and
 /// `rewrite_subject` the edited commit's subject; Undo undoes the edit.
+/// After a reset made here, `reset` is its mode (`keep_staged`,
+/// `keep_changes`, `discard`; else empty) and `rebase_onto` the commit HEAD
+/// was reset to; Undo undoes the reset.
 pub fn undoable_commit(state: &RepoState) -> VarDictionary {
     let undo = state.rebase_undo();
     let rewrite = undo.and_then(|u| u.rewrite.as_ref());
@@ -1022,6 +1025,7 @@ pub fn undoable_commit(state: &RepoState) -> VarDictionary {
         "rebase_onto" => &gstr(undo.map_or("", |u| u.onto.as_str())),
         "rewrite" => rewrite.map_or("", |r| r.kind.id()),
         "rewrite_subject" => &gstr(rewrite.map_or("", |r| r.subject.as_str())),
+        "reset" => undo.and_then(|u| u.reset.as_ref()).map_or("", |r| r.mode.id()),
     }
 }
 

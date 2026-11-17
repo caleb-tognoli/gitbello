@@ -232,6 +232,11 @@ pub enum RefOp {
     CherryPick {
         commits: Vec<String>,
     },
+    /// Reverts `commit` with git's message (a merge against its first
+    /// parent); conflicts leave the revert in progress.
+    Revert {
+        commit: String,
+    },
     /// Aborts the operation in progress.
     Abort(Operation),
 }
@@ -253,6 +258,7 @@ impl RefOp {
             Self::RemoveRemote { .. } => "remove remote",
             Self::SetRemoteUrl { .. } => "set remote URL",
             Self::CherryPick { .. } => "cherry-pick",
+            Self::Revert { .. } => "revert",
             Self::Abort(_) => "abort",
         }
     }

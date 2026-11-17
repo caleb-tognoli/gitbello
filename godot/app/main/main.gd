@@ -1102,12 +1102,47 @@ func _register_branch_actions() -> void:
 				ops.call().cherry_pick(String(target["hash"]), String(target["subject"])),
 			PackedStringArray(),
 			func() -> bool: return not_head.call() and current_page().session.operation().is_empty())
+	# Revert takes a commit HEAD has; Reset to here any commit but HEAD.
+	var revert_block: Callable = func() -> String:
+		var target: Dictionary = target_commit.call()
+		var why: String = _commit_op_block(is_ready, target)
+		if why.is_empty() and not bool(target.get("in_head", true)):
+			var here: String = current_page().session.current_branch()
+			return TranslationServer.translate("Not in %s") % (here if not here.is_empty() else "HEAD")
+		return why
+	Actions.register(&"commit.revert", "Revert commit…", "History",
+			func() -> void:
+				var target: Dictionary = target_commit.call()
+				ops.call().revert(String(target["hash"]), String(target["subject"])),
+			PackedStringArray(), func() -> bool: return String(revert_block.call()).is_empty(), revert_block)
+	var reset_block: Callable = func() -> String:
+		var target: Dictionary = target_commit.call()
+		var why: String = _commit_op_block(is_ready, target)
+		if why.is_empty() and not not_head.call():
+			return "Already here"
+		return why
+	Actions.register(&"commit.reset", "Reset branch to here…", "History",
+			func() -> void: ops.call().reset_to(target_commit.call()),
+			PackedStringArray(), func() -> bool: return String(reset_block.call()).is_empty(), reset_block)
 	Actions.register(&"commit.copy_hash", "Copy commit hash", "History",
 			func() -> void: ops.call().copy_hash(String(target_commit.call()["hash"])),
 			PackedStringArray(),
 			func() -> bool: return not target_commit.call().is_empty())
 	_register_rewrite(is_ready, ops, commit)
 	_register_copy_and_web(is_ready, ref, commit)
+
+
+## Why Revert or Reset to here cannot run on `target` (English,
+## translated where shown), or "" when nothing stands in the way.
+func _commit_op_block(is_ready: Callable, target: Dictionary) -> String:
+	if not is_ready.call() or target.is_empty():
+		return "Select a commit in History"
+	var session: RepoSession = current_page().session
+	if not session.operation().is_empty():
+		return "Finish the operation in progress first"
+	if _feedback.is_busy(session):
+		return "Wait for the running operation"
+	return ""
 
 
 ## History editing (UX.md History editing): Rewrite ▸ in History's commit

@@ -70,6 +70,7 @@ mod compare;
 mod file_history;
 mod ignore;
 mod new_worktree;
+mod reset;
 mod web_pages;
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
 use avatars::{apply_avatar, AvatarBook};
@@ -100,6 +101,8 @@ pub use ignore::{
 };
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, StaleBase, FETCH_TIMEOUT};
+use reset::ResetState;
+pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};
 
 /// Label of the job that resolves a repository when it is opened.
 pub const OPEN_JOB_LABEL: &str = "open repository";
@@ -411,6 +414,12 @@ pub enum RuntimeEvent {
     },
     /// The rebase check requested with [`Runtime::load_rebase_check`].
     RebaseCheckLoaded {
+        repo: PathBuf,
+        target: String,
+    },
+    /// The check requested with [`Runtime::load_reset_check`] (none when it
+    /// failed).
+    ResetCheckLoaded {
         repo: PathBuf,
         target: String,
     },
@@ -754,6 +763,7 @@ pub struct RepoState {
     missing: bool,
     cleanup: Option<Vec<CleanupCandidate>>,
     ignore: IgnoreState,
+    reset: ResetState,
     branch_delete: BranchDeleteState,
     new_worktree: NewWorktreeState,
     /// The status plus the ignored paths, while "Show ignored files" is on.
@@ -825,6 +835,7 @@ impl RepoState {
             missing: false,
             cleanup: None,
             ignore: IgnoreState::default(),
+            reset: ResetState::default(),
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
             listed: None,
@@ -1060,20 +1071,26 @@ impl RepoState {
     ///
     /// A history edit's result may be a pushed commit (dropping HEAD): it is
     /// offered until the branch's upstream moves (a push).
+    ///
+    /// A reset is offered the same way, on a detached HEAD too.
     pub fn rebase_undo(&self) -> Option<&RebaseUndo> {
         let undo = self.last_rebase.as_ref()?;
-        if self.current_branch() != Some(undo.branch.as_str()) {
+        if self.current_branch().unwrap_or_default() != undo.branch {
             return None;
         }
         if self.undoable_commit().is_some_and(|c| c.oid == undo.after) {
             return Some(undo);
         }
         let head = self.status.as_ref()?.oid.as_deref()?;
-        let rewrite = undo.rewrite.as_ref()?;
+        let upstream = match (&undo.rewrite, &undo.reset) {
+            (Some(rewrite), _) => &rewrite.upstream,
+            (None, Some(reset)) => &reset.upstream,
+            (None, None) => return None,
+        };
         (self.operation.is_none()
             && head == undo.after
             && self.head_info.oid.as_deref() == Some(head)
-            && self.head_info.upstream_oid == rewrite.upstream)
+            && self.head_info.upstream_oid == *upstream)
             .then_some(undo)
     }
 
@@ -3282,7 +3299,7 @@ impl Runtime {
         }
     }
 
-    /// Runs a branch, tag, cherry-pick or abort operation (job label
+    /// Runs a branch, tag, cherry-pick, revert or abort operation (job label
     /// [`RefOp::label`]). Checkouts go through [`Runtime::checkout`].
     pub fn ref_op(&self, key: &Path, op: RefOp) -> Option<JobId> {
         let refresh = match &op {
@@ -3308,6 +3325,7 @@ impl Runtime {
             RefOp::CreateBranch { checkout: true, .. }
             | RefOp::RenameBranch { .. }
             | RefOp::CherryPick { .. }
+            | RefOp::Revert { .. }
             | RefOp::Abort(_) => RefreshSet::all(),
         };
         let toplevel = self.toplevel_of(key)?;
@@ -3471,6 +3489,7 @@ impl Runtime {
                             before,
                             after,
                             rewrite: None,
+                            reset: None,
                         }))
                     }
                     _ => JobOutput::Done,
@@ -3530,6 +3549,7 @@ impl Runtime {
                             before,
                             after,
                             rewrite: Some(done),
+                            reset: None,
                         }))
                     }
                     _ => JobOutput::Done,
@@ -3538,7 +3558,8 @@ impl Runtime {
         )))
     }
 
-    /// Moves the branch back to before the rebase the undo strip offers.
+    /// Moves the branch back to before the rebase, history edit or reset
+    /// the undo strip offers (a discarding reset's shelf restored).
     /// Label [`UNDO_REBASE_JOB_LABEL`].
     pub fn undo_rebase(&self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
@@ -3548,9 +3569,18 @@ impl Runtime {
             UNDO_REBASE_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
-                ctx.backend()
-                    .undo_rebase(&toplevel, &undo.after, &undo.before, ctx.cancel_token())
-                    .map(|()| JobOutput::Done)
+                let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                let Some(reset) = &undo.reset else {
+                    return backend
+                        .undo_rebase(&toplevel, &undo.after, &undo.before, cancel)
+                        .map(|()| JobOutput::Done);
+                };
+                backend.undo_reset(&toplevel, &undo.after, &undo.before, reset.mode, cancel)?;
+                if let Some(shelf) = &reset.shelf {
+                    // The branch is back: putting the changes back must not be cut short.
+                    backend.restore_shelf(&toplevel, shelf, &CancelToken::new())?;
+                }
+                Ok(JobOutput::Done)
             },
         )))
     }
@@ -4348,6 +4378,9 @@ impl Runtime {
         if Self::apply_ignore_event(state, job, &label, &kind, &repo, out) {
             return;
         }
+        if Self::apply_reset_event(state, job, &label, &kind, &repo, out) {
+            return;
+        }
         if Self::apply_branch_delete_event(state, job, &label, &kind, &repo, out) {
             return;
         }
@@ -4957,6 +4990,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::ShelfDropped { .. }
         | JobOutput::MergePreview(_)
         | JobOutput::RebaseCheck(_)
+        | JobOutput::ResetCheck(_)
         | JobOutput::Rebased(_)
         | JobOutput::Conflict { .. }
         | JobOutput::ConflictScan { .. }

@@ -46,6 +46,10 @@ const REWRITE_DOING: Dictionary[String, String] = {
 	"reword": "Rewording %s", "squash": "Squashing %s", "move_up": "Moving %s up",
 	"move_down": "Moving %s down", "drop": "Dropping %s",
 }
+## Reset to here's git flags by mode, for the rows' tooltips.
+const RESET_FLAGS: Dictionary[String, String] = {
+	"keep_staged": "--soft", "keep_changes": "--mixed", "discard": "--hard",
+}
 ## What the worktree delete says of an operation in progress there.
 ## The command of a worktree setup's errors (core's `SETUP_COMMAND`).
 const SETUP_COMMAND: String = "worktree setup"
@@ -126,6 +130,17 @@ var _undo_question: Label = Label.new()
 var _keep_merge_button: Button = null
 var _remove_merge_button: Button = null
 var _pending_undo: Dictionary = {}
+## Reset to here: the question, what moves, the pushed warning and a row
+## per mode (`keep_staged`, `keep_changes`, `discard`).
+var _reset_dialog: ConfirmationDialog = ConfirmationDialog.new()
+var _reset_question: Label = Label.new()
+var _reset_facts: Label = Label.new()
+var _reset_warning: Label = Label.new()
+var _reset_warning_row: HBoxContainer = HBoxContainer.new()
+var _reset_warning_icon: TextureRect = TextureRect.new()
+var _reset_rows: Dictionary[String, Button] = {}
+## The commit the reset dialog is about: `{hash, subject, origin}`.
+var _pending_reset: Dictionary = {}
 
 
 func _ready() -> void:
@@ -148,9 +163,9 @@ func _ready() -> void:
 			_switch.hide()
 			_answer_switch("leave"))
 	add_child(_switch)
-	# Two choices as rows (icon, title, hint), and Cancel.
+	# Two choices as rows (icon, title, hint); Escape or × cancels.
 	_undo_merge.title = "Undo merge"
-	_undo_merge.get_ok_button().hide()
+	_hide_buttons(_undo_merge)
 	var choices: VBoxContainer = VBoxContainer.new()
 	_undo_question.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	choices.add_child(_undo_question)
@@ -162,6 +177,7 @@ func _ready() -> void:
 	choices.add_child(_remove_merge_button)
 	_undo_merge.add_child(choices)
 	add_child(_undo_merge)
+	_build_reset_dialog()
 	_merge_dialog = MERGE_DIALOG.instantiate() as MergeDialog
 	_merge_dialog.start_requested.connect(_start_merge)
 	_merge_dialog.session = session
@@ -181,6 +197,7 @@ func set_session(value: RepoSession) -> void:
 		session.branch_delete_info_ready.disconnect(_on_delete_info)
 		session.worktree_delete_info_ready.disconnect(_on_worktree_info)
 		session.refs_changed.disconnect(_on_refs_for_delete)
+		session.reset_check_ready.disconnect(_on_reset_check)
 	session = value
 	_base_popover.session = value
 	if _merge_dialog != null:
@@ -192,6 +209,7 @@ func set_session(value: RepoSession) -> void:
 		session.branch_delete_info_ready.connect(_on_delete_info)
 		session.worktree_delete_info_ready.connect(_on_worktree_info)
 		session.refs_changed.connect(_on_refs_for_delete)
+		session.reset_check_ready.connect(_on_reset_check)
 
 
 func form() -> FormDialog:
@@ -242,6 +260,32 @@ func remove_merge_button() -> Button:
 	return _remove_merge_button
 
 
+## Reset to here's dialog and its rows by mode (for tests and screenshots).
+func reset_dialog() -> ConfirmationDialog:
+	return _reset_dialog
+
+
+func reset_row(mode: String) -> Button:
+	return _reset_rows.get(mode)
+
+
+func reset_facts() -> Label:
+	return _reset_facts
+
+
+func reset_warning() -> Label:
+	return _reset_warning
+
+
+## Hides a choice dialog's button row: its rows are the buttons, and
+## Escape or the title bar's × cancels.
+func _hide_buttons(dialog: ConfirmationDialog) -> void:
+	# Hidden buttons too: a hidden row alone still keeps its height.
+	dialog.get_ok_button().hide()
+	dialog.get_cancel_button().hide()
+	dialog.get_ok_button().get_parent().hide()
+
+
 ## A dialog choice: a full-width button with an icon, a title and a one-line
 ## hint under it (see `_set_choice_hint`).
 func _choice_row(icon: StringName, title: String) -> Button:
@@ -252,6 +296,7 @@ func _choice_row(icon: StringName, title: String) -> Button:
 	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var row: HBoxContainer = HBoxContainer.new()
+	row.theme_type_variation = &"ChoiceRowItems"
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var picture: TextureRect = _form_icon(icon)
 	picture.name = "Icon"
@@ -303,6 +348,9 @@ func handles_error(error: Dictionary) -> bool:
 	var previewing: bool = _merge_dialog.visible and (command in ["merge", "rebase", "rebase check"]
 			or command.begins_with("merge-tree") or command.begins_with("merge-base") or command.begins_with("rev-parse")
 			or command.begins_with("rev-list") or command.begins_with("commit-tree"))
+	# The reset dialog says why its check failed.
+	previewing = previewing or (_reset_dialog.visible and (command.begins_with("rev-parse")
+			or command.begins_with("rev-list")))
 	# A failed worktree setup gets its own toast (see `_on_setup_failed`).
 	var setup: bool = command.begins_with(SETUP_COMMAND)
 	return (kind == "local_changes" and command.begins_with("switch")) \
@@ -1193,13 +1241,16 @@ func _run_rewrite(oid: String, action: String, subject: String, summary: String,
 
 ## Undoes the commit the strip offers: its changes become local changes.
 ## A merge commit asks first: keep the merged changes, or remove the merge.
-## After a rebase made here, the branch goes back to before it.
+## After a rebase, history edit or reset made here, the branch goes back
+## to before it.
 func undo_commit() -> void:
 	var commit: Dictionary = session.undoable_commit()
 	if commit.is_empty():
 		return
 	if not String(commit.get("rebase_onto", "")).is_empty():
-		_track(session.undo_rebase(), "Undoing the rebase", "", Callable(), Actions.origin())
+		var reset: bool = not String(commit.get("reset", "")).is_empty()
+		_track(session.undo_rebase(), "Undoing the reset" if reset else "Undoing the rebase", "", Callable(),
+				Actions.origin())
 		return
 	if bool(commit["merge"]):
 		_pending_undo = commit
@@ -1249,6 +1300,135 @@ func cherry_pick_commits(oids: PackedStringArray) -> void:
 			onto if not onto.is_empty() else "HEAD"], "Cherry-pick", func() -> void:
 				_track(session.cherry_pick_commits(oids), tr("Cherry-picking %d commits") % oids.size(), "",
 						Callable(), origin))
+
+
+## Reverts `oid` on HEAD after asking: a new commit undoes its changes
+## (git's message; Undo last commit takes it back). A conflict stops in the
+## banner.
+func revert(oid: String, subject: String) -> void:
+	var origin: Control = Actions.origin()
+	_ask("Revert commit", tr("Revert “%s”? A new commit on %s undoes it.") % [subject, _head_name()], "Revert",
+			func() -> void:
+				_track(session.revert(oid), tr("Reverting %s") % ShortHash.of(oid), "", Callable(), origin))
+
+
+## Reset to here: opens the dialog for `commit` (`{hash, subject}`); its
+## rows wait for the check of what moves (`RepoSession.load_reset_check`).
+func reset_to(commit: Dictionary) -> void:
+	var oid: String = String(commit.get("hash", ""))
+	if oid.is_empty():
+		return
+	_pending_reset = {"hash": oid, "subject": String(commit.get("subject", "")), "origin": Actions.origin()}
+	_reset_question.text = tr("Reset %s to “%s”?") % [_head_name(), String(commit.get("subject", ""))]
+	_reset_question.tooltip_text = _reset_question.text
+	_reset_facts.text = tr("Checking…")
+	_reset_warning.hide()
+	_reset_warning_row.hide()
+	_set_choice_hint(_reset_rows["keep_staged"], tr("Their changes stay staged"))
+	_set_choice_hint(_reset_rows["keep_changes"], tr("Their changes stay as local changes"))
+	_set_choice_hint(_reset_rows["discard"], tr("Drops their changes; shelves local ones")
+			if session.change_count() > 0 else tr("Drops their changes"))
+	# The bin takes the deleted-file colour; the modified-file dot its own, as in Undo merge.
+	var bin: TextureRect = _reset_rows["discard"].find_child("Icon", true, false) as TextureRect
+	bin.texture = AppTheme.tintable_icon(&"Remove")
+	bin.modulate = _form.get_theme_color(FileRowPainter.CODE_COLORS["D"], FileRowPainter.THEME_TYPE)
+	(_reset_rows["keep_changes"].find_child("Icon", true, false) as TextureRect).modulate = \
+			_form.get_theme_color(FileRowPainter.CODE_COLORS["M"], FileRowPainter.THEME_TYPE)
+	# The warning icon takes the warning's colour.
+	_reset_warning_icon.modulate = _reset_warning.get_theme_color(&"font_color", &"WarningLabel")
+	for mode: String in _reset_rows:
+		var row: Button = _reset_rows[mode]
+		row.disabled = true
+		row.tooltip_text += "\ngit reset " + RESET_FLAGS[mode]
+	# A form's width: resizing to fit the check keeps it.
+	_reset_dialog.min_size = Vector2i(_form.get_theme_constant(&"width", FormDialog.THEME_TYPE), 0)
+	_reset_dialog.reset_size()
+	_reset_dialog.popup_centered(_reset_dialog.min_size)
+	if session.load_reset_check(oid) < 0:
+		_reset_facts.text = tr("Cannot reset here now")
+
+
+func _on_reset_check(target: String) -> void:
+	if _pending_reset.is_empty() or target != String(_pending_reset["hash"]) or not _reset_dialog.visible:
+		return
+	var check: Dictionary = session.reset_check()
+	if check.is_empty():
+		_reset_facts.text = tr("Could not read %s") % ShortHash.of(target)
+		return
+	var leaving: int = int(check["leaving"])
+	var gaining: int = int(check["gaining"])
+	var pushed: int = int(check["pushed"])
+	var head: String = _head_name()
+	if gaining == 0:
+		_reset_facts.text = tr("%s leaves %s") % [head, _commits(leaving)]
+	elif leaving == 0:
+		_reset_facts.text = tr("%s moves forward %s") % [head, _commits(gaining)]
+	else:
+		_reset_facts.text = tr("%s leaves %s and gains %s") % [head, _commits(leaving), _commits(gaining)]
+	_reset_warning.visible = pushed > 0
+	_reset_warning_row.visible = pushed > 0
+	if pushed == 1 and leaving > 1:
+		_reset_warning.text = tr("1 is pushed; needs a force push")
+	elif pushed < leaving:
+		_reset_warning.text = tr("%d are pushed; needs a force push") % pushed
+	elif leaving == 1:
+		_reset_warning.text = tr("It is pushed; needs a force push")
+	else:
+		_reset_warning.text = tr("All are pushed; needs a force push")
+	_reset_warning.tooltip_text = _reset_warning.text
+	for row: Button in _reset_rows.values():
+		row.disabled = false
+	_reset_rows["keep_changes"].grab_focus()
+	_reset_dialog.reset_size()
+	_reset_dialog.move_to_center()
+
+
+func _choose_reset(mode: String) -> void:
+	_reset_dialog.hide()
+	if _pending_reset.is_empty():
+		return
+	var entry: Dictionary = _pending_reset
+	_pending_reset = {}
+	var oid: String = String(entry["hash"])
+	_track(session.reset_head(oid, mode), tr("Resetting %s to %s") % [_head_name(), ShortHash.of(oid)], "",
+			Callable(), entry.get("origin") as Control)
+
+
+func _build_reset_dialog() -> void:
+	_reset_dialog.title = "Reset to here"
+	_hide_buttons(_reset_dialog)
+	_reset_dialog.canceled.connect(func() -> void: _pending_reset = {})
+	var box: VBoxContainer = VBoxContainer.new()
+	_reset_question.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	box.add_child(_reset_question)
+	_reset_facts.theme_type_variation = &"DimLabel"
+	box.add_child(_reset_facts)
+	_reset_warning.theme_type_variation = &"WarningLabel"
+	_reset_warning.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_reset_warning.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_reset_warning_row.theme_type_variation = &"WarningRow"
+	_reset_warning_icon.texture = AppTheme.tintable_icon(&"StatusWarning")
+	_reset_warning_icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	_reset_warning_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_reset_warning_row.add_child(_reset_warning_icon)
+	_reset_warning_row.add_child(_reset_warning)
+	box.add_child(_reset_warning_row)
+	for entry: Array in [["keep_staged", &"CommitIncluded", "Keep changes staged"],
+			["keep_changes", &"FileModified", "Keep changes"], ["discard", &"Remove", "Discard everything"]]:
+		var mode: String = entry[0]
+		var row: Button = _choice_row(entry[1], entry[2])
+		row.name = mode
+		row.pressed.connect(_choose_reset.bind(mode))
+		_reset_rows[mode] = row
+		box.add_child(row)
+	_reset_dialog.add_child(box)
+	add_child(_reset_dialog)
+
+
+## The current branch, or "HEAD" when detached.
+func _head_name() -> String:
+	var branch: String = session.current_branch()
+	return branch if not branch.is_empty() else "HEAD"
 
 
 func abort_operation() -> void:

@@ -247,6 +247,8 @@ pub enum JobOutput {
     MergePreview(Box<MergePreview>),
     /// What rebasing onto a branch would do (`Runtime::load_rebase_check`).
     RebaseCheck(Box<RebaseCheck>),
+    /// What resetting HEAD to a commit would do (`Runtime::load_reset_check`).
+    ResetCheck(Box<crate::reset::ResetCheck>),
     /// A rebase finished cleanly; what undoing it needs.
     Rebased(Box<RebaseUndo>),
     /// What deleting a branch would do (`Runtime::load_branch_delete_info`).

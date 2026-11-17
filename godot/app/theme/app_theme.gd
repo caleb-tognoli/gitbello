@@ -546,6 +546,11 @@ static func _add_panels(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"font_color", &"HeaderSmall", p.text_muted)
 	_variation(theme, &"ErrorLabel", &"Label")
 	theme.set_color(&"font_color", &"ErrorLabel", p.error)
+	_variation(theme, &"WarningLabel", &"Label")
+	theme.set_color(&"font_color", &"WarningLabel", p.modified)
+	# A warning icon and its WarningLabel
+	_variation(theme, &"WarningRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"WarningRow", 6)
 	_variation(theme, &"AccentLabel", &"Label")
 	theme.set_color(&"font_color", &"AccentLabel", p.accent_text)
 	for color: StringName in [&"font_color", &"font_hover_color", &"font_pressed_color",
@@ -972,7 +977,9 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 	for side: String in ["left", "right"]:
 		theme.set_constant(&"margin_" + side, &"ChoiceRowBox", 12)
 	for side: String in ["top", "bottom"]:
-		theme.set_constant(&"margin_" + side, &"ChoiceRowBox", 8)
+		theme.set_constant(&"margin_" + side, &"ChoiceRowBox", 6)
+	_variation(theme, &"ChoiceRowItems", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ChoiceRowItems", 12)
 	_variation(theme, &"ChoiceRowLines", &"VBoxContainer")
 	theme.set_constant(&"separation", &"ChoiceRowLines", 0)
 	# A one-line warning in a dialog, tinted
@@ -1914,6 +1921,8 @@ static func _add_home(theme: Theme, p: Palette) -> void:
 		theme.set_constant(&"margin_" + side, &"HomeRowBox", 4)
 	_variation(theme, &"HomeCard", &"ChoiceRow")
 	_variation(theme, &"HomeCardBox", &"ChoiceRowBox")
+	for side: String in ["top", "bottom"]:
+		theme.set_constant(&"margin_" + side, &"HomeCardBox", 8)
 	_variation(theme, &"HomeCloneRow", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"HomeCloneRow", _box(p.surface, 6, Vector4(10, 6, 8, 6), p.border, 1))
 	theme.set_constant(&"recent_count", &"Home", 8)

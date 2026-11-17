@@ -153,8 +153,8 @@ pub struct RebaseStop {
     pub conflicts: Vec<PreviewConflict>,
 }
 
-/// A rebase made here: the branch can go back to `before` while HEAD is
-/// still `after` (the undo strip's Undo rebase).
+/// A rebase, history edit or reset made here: the branch can go back to
+/// `before` while HEAD is still `after` (the undo strip's Undo).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseUndo {
     pub branch: String,
@@ -164,6 +164,9 @@ pub struct RebaseUndo {
     pub after: String,
     /// Set when this was a history edit (reword, drop, ...).
     pub rewrite: Option<crate::history_edit::RewriteDone>,
+    /// Set when this was a reset (Reset to here); `branch` is empty for a
+    /// detached HEAD.
+    pub reset: Option<crate::reset::ResetDone>,
 }
 
 /// Commits listed in a preview.

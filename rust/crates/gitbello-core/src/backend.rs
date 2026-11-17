@@ -452,6 +452,36 @@ pub trait GitBackend: Send + Sync {
         before: &str,
         cancel: &CancelToken,
     ) -> Result<(), GitError>;
+    /// Moves HEAD (and the branch) to `target` with `mode`'s `reset` flag.
+    fn reset_head(
+        &self,
+        _toplevel: &Path,
+        _target: &str,
+        _mode: crate::reset::ResetMode,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(GitError::new(
+            "reset",
+            GitErrorKind::Other,
+            "reset is not supported here",
+        ))
+    }
+    /// Takes back a reset of `mode` from `before` to `after`, if HEAD is
+    /// still `after` ([`crate::reset::ResetMode::undo_flag`]).
+    fn undo_reset(
+        &self,
+        _toplevel: &Path,
+        _after: &str,
+        _before: &str,
+        _mode: crate::reset::ResetMode,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(GitError::new(
+            "undo reset",
+            GitErrorKind::Other,
+            "reset is not supported here",
+        ))
+    }
     /// Runs `plan` as an interactive rebase with local changes stashed
     /// around it (`--autostash`). Conflicts fail with
     /// [`GitErrorKind::Conflict`] and leave the rebase in progress.
@@ -1906,6 +1936,15 @@ impl GitBackend for CliBackend {
                     git(&args)
                 }
             },
+            RefOp::Revert { commit } => {
+                let parents = ["rev-list", "--parents", "-n", "1", commit, "--"];
+                let out = self.read(toplevel, &parents, cancel)?;
+                if out.stdout_text().split_whitespace().count() > 2 {
+                    git(&["revert", "--no-edit", "--mainline", "1", commit])
+                } else {
+                    git(&["revert", "--no-edit", commit])
+                }
+            }
             RefOp::Abort(operation) => git(abort_args(*operation)),
         }
     }
@@ -2367,6 +2406,44 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         self.undo_rebase_impl(toplevel, after, before, cancel)
+    }
+
+    fn reset_head(
+        &self,
+        toplevel: &Path,
+        target: &str,
+        mode: crate::reset::ResetMode,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.runner
+            .write(toplevel)
+            .args(["reset", "-q", mode.flag(), target])
+            .cancel_token(cancel)
+            .run()
+            .map(drop)
+    }
+
+    fn undo_reset(
+        &self,
+        toplevel: &Path,
+        after: &str,
+        before: &str,
+        mode: crate::reset::ResetMode,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        if self.resolve(toplevel, "HEAD", cancel)?.as_deref() != Some(after) {
+            return Err(GitError::new(
+                "undo reset",
+                GitErrorKind::Stale,
+                "HEAD moved since the reset; refresh and try again",
+            ));
+        }
+        self.runner
+            .write(toplevel)
+            .args(["reset", "-q", mode.undo_flag(), before])
+            .cancel_token(cancel)
+            .run()
+            .map(drop)
     }
 
     fn rewrite_history(
