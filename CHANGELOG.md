@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Blame
+- Blame keeps the blamed version's changes marked: the lines its commit added or changed
+  (the uncommitted ones on the working copy) keep the diff's green and `+`, on the minimap
+  too, and F7 steps through them when no commit is focused.
+- A focused commit's lines are tinted like a selected row, and its version is marked in the
+  list with an outline and the Blame icon instead of a thin bar.
+- A new Blame icon: a person beside lines.
+
 ### History editing
 - History's commit menu has Rewrite ▸: Reword…, Squash down… (into the commit below),
   Move up and Move down (Ctrl+Alt+Up / Ctrl+Alt+Down) and Drop… for a commit of the current

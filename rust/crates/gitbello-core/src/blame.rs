@@ -297,7 +297,8 @@ fn unquote_path(bytes: &[u8]) -> PathBuf {
 /// What blame reads.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BlameRequest {
-    /// The commit whose file is blamed; `None` for the working copy.
+    /// The commit whose file is blamed, by its full hash (the lines blamed
+    /// on it are the version's own); `None` for the working copy.
     pub rev: Option<String>,
     /// The file's name there, relative to the worktree root.
     pub path: PathBuf,
@@ -351,6 +352,10 @@ pub struct BlameTable {
     blocks: Vec<TableBlock>,
     commits: Vec<BlameCommit>,
     by_oid: HashMap<String, u32>,
+    /// The blamed version: its commit, or `None` for the working copy.
+    own_rev: Option<String>,
+    /// The blamed version's index among `commits`, once git names it.
+    own: Option<u32>,
     blamed: usize,
     /// Author times of the oldest and newest commit seen (committed ones).
     times: Option<(i64, i64)>,
@@ -375,6 +380,24 @@ impl BlameTable {
         self.line_block = vec![NONE; lines.len()];
         self.lines = lines;
         self.text = text;
+    }
+
+    /// Whose lines are the blamed version's own: commit `rev`'s, or the
+    /// lines not committed yet for the working copy (`None`).
+    fn set_own(&mut self, rev: Option<&str>) {
+        self.own_rev = rev.map(str::to_owned);
+        self.own = self
+            .commits
+            .iter()
+            .position(|commit| self.is_own_commit(commit))
+            .and_then(|index| u32::try_from(index).ok());
+    }
+
+    fn is_own_commit(&self, commit: &BlameCommit) -> bool {
+        match &self.own_rev {
+            Some(rev) => commit.oid == *rev,
+            None => commit.is_working(),
+        }
     }
 
     fn set_syntax(&mut self, syntax: Syntax, states: LineStates) {
@@ -415,6 +438,9 @@ impl BlameTable {
                         }
                         None => (commit.time, commit.time),
                     });
+                }
+                if self.is_own_commit(&commit) {
+                    self.own = Some(index);
                 }
                 self.by_oid.insert(block.oid.clone(), index);
                 self.commits.push(commit);
@@ -507,6 +533,19 @@ impl BlameTable {
         self.commit_of(line).is_some_and(|commit| commit.oid == oid)
     }
 
+    /// Whether line `line` (0-based) is the blamed version's own: the
+    /// blamed commit added or changed it, or (for the working copy) it is
+    /// not committed yet. What the version's diff showed as added.
+    pub fn is_own(&self, line: usize) -> bool {
+        self.own.is_some() && self.commit_index_of(line) == self.own
+    }
+
+    /// The commit of the blamed version's own lines, once git names it
+    /// (the all-zero hash for the working copy's uncommitted lines).
+    pub fn own_oid(&self) -> Option<&str> {
+        Some(self.commits.get(self.own? as usize)?.oid.as_str())
+    }
+
     /// How recent `commit` is among the commits seen: 0 for the oldest, 1
     /// for the newest and for lines not committed yet.
     pub fn age(&self, commit: &BlameCommit) -> f32 {
@@ -526,8 +565,16 @@ impl BlameTable {
     /// `from` (`forward`) or before it, wrapping; `None` when no line is
     /// blamed on it.
     pub fn next_run_of(&self, oid: &str, from: usize, forward: bool) -> Option<usize> {
+        self.next_run(*self.by_oid.get(oid)?, from, forward)
+    }
+
+    /// Like [`Self::next_run_of`], for the blamed version's own lines.
+    pub fn next_own_run(&self, from: usize, forward: bool) -> Option<usize> {
+        self.next_run(self.own?, from, forward)
+    }
+
+    fn next_run(&self, target: u32, from: usize, forward: bool) -> Option<usize> {
         let count = self.line_count();
-        let target = *self.by_oid.get(oid)?;
         let starts = |line: usize| {
             self.commit_index_of(line) == Some(target)
                 && (line == 0 || self.commit_index_of(line - 1) != Some(target))
@@ -545,8 +592,10 @@ impl BlameTable {
     }
 }
 
-/// The blamed file as minimap rows: its lines as context, the lines of
-/// the focused commit marked (as lines just written are: the accent).
+/// The blamed file as minimap rows: its lines as context, the blamed
+/// version's own lines as added (as its diff marks them), and the lines of
+/// the focused commit marked over both (as lines just written are: the
+/// accent).
 pub struct BlameMinimap<'a> {
     table: &'a BlameTable,
     /// The focused commit's index among the table's commits.
@@ -573,6 +622,8 @@ impl MinimapSource for BlameMinimap<'_> {
             left: Some(MiniLine {
                 mark: if focused {
                     Mark::Resolved
+                } else if self.table.is_own(row) {
+                    Mark::Added
                 } else {
                     Mark::Context
                 },
@@ -797,6 +848,7 @@ fn load(
     {
         let mut table = shared.table_mut();
         table.set_text(text);
+        table.set_own(request.rev.as_deref());
         table.set_syntax(syntax, states);
     }
     shared.status().text = Some(shared.started.elapsed());
@@ -988,6 +1040,32 @@ mod tests {
         assert_eq!(table.next_run_of(A, 3, false), Some(0));
         assert_eq!(table.next_run_of(A, 0, false), Some(3));
         assert_eq!(table.next_run_of("ffff", 0, true), None);
+        // A commit's blame: that commit's lines are its own.
+        table.set_own(Some(A));
+        let own: Vec<bool> = (0..5).map(|line| table.is_own(line)).collect();
+        assert_eq!(own, [true, true, false, true, false]);
+        assert_eq!(table.own_oid(), Some(A));
+        assert_eq!(table.next_own_run(0, true), Some(3));
+        assert_eq!(table.next_own_run(3, true), Some(0));
+        // The working copy's: the lines not committed yet.
+        table.set_own(None);
+        let own: Vec<bool> = (0..5).map(|line| table.is_own(line)).collect();
+        assert_eq!(own, [false, false, false, false, true]);
+        assert_eq!(table.own_oid(), Some(ZERO));
+        assert_eq!(table.next_own_run(0, false), Some(4));
+    }
+
+    #[test]
+    fn the_own_commit_is_found_when_git_names_it() {
+        let mut table = BlameTable::default();
+        table.set_text(b"one\ntwo\n".to_vec());
+        table.set_own(Some(B));
+        assert_eq!(table.own_oid(), None);
+        assert_eq!(table.next_own_run(0, true), None);
+        for block in parse(&[output().as_bytes()]) {
+            table.apply(block);
+        }
+        assert_eq!(table.own_oid(), Some(B));
     }
 
     #[test]

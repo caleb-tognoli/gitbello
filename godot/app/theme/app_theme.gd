@@ -97,6 +97,10 @@ class Palette:
 	var hovered: Color  ## Over hovered rows, selected or not
 	var selected: Color  ## Selected rows while the list is not focused
 	var selected_focus: Color
+	## How strongly `selected` and `selected_focus` tint the background with
+	## the accent, for tints drawn over other colours.
+	var selected_alpha: float
+	var selected_focus_alpha: float
 	var selected_text: Color  ## Readable on both selections
 	var head: Color  ## The checked-out branch
 	var lanes: Array[Color]
@@ -156,8 +160,10 @@ static func palette(light: bool, accent: Color = DEFAULT_ACCENT,
 		p.error = Color("c43d2b")
 		p.incoming = Color(0.6, 0.38, 0.0)
 		p.shade = 0.6
-		p.selected = p.background.blend(Color(accent, 0.15))
-		p.selected_focus = p.background.blend(Color(accent, 0.22))
+		p.selected_alpha = 0.15
+		p.selected_focus_alpha = 0.22
+		p.selected = p.background.blend(Color(accent, p.selected_alpha))
+		p.selected_focus = p.background.blend(Color(accent, p.selected_focus_alpha))
 		p.head = Color(0.1, 0.5, 0.22)
 		p.lanes = [
 			Color(0.13, 0.42, 0.85), Color(0.12, 0.6, 0.25), Color(0.88, 0.45, 0.05),
@@ -206,8 +212,10 @@ static func palette(light: bool, accent: Color = DEFAULT_ACCENT,
 		p.error = Color(1.0, 0.55, 0.45)
 		p.incoming = Color(0.98, 0.74, 0.35)
 		p.shade = 1.0
-		p.selected = p.background.blend(Color(accent, 0.18))
-		p.selected_focus = p.background.blend(Color(accent, 0.26))
+		p.selected_alpha = 0.18
+		p.selected_focus_alpha = 0.26
+		p.selected = p.background.blend(Color(accent, p.selected_alpha))
+		p.selected_focus = p.background.blend(Color(accent, p.selected_focus_alpha))
 		p.head = Color(0.45, 0.8, 0.55)
 		p.lanes = [
 			Color(0.3, 0.6, 1.0), Color(0.36, 0.8, 0.45), Color(1.0, 0.62, 0.25),
@@ -1599,8 +1607,9 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"author_color", &"BlameView", p.text)
 	theme.set_color(&"meta_color", &"BlameView", p.text_muted)
 	theme.set_color(&"separator_color", &"BlameView", p.border)
-	theme.set_color(&"focus_bg", &"BlameView", Color(p.accent, 0.28))
-	theme.set_color(&"focus_line_bg", &"BlameView", Color(p.accent, 0.12))
+	# A focused commit's lines look selected, as in the commit lists.
+	theme.set_color(&"focus_bg", &"BlameView", Color(p.accent, p.selected_focus_alpha))
+	theme.set_color(&"focus_line_bg", &"BlameView", Color(p.accent, p.selected_alpha))
 	theme.set_color(&"minimap_focus_bg", &"BlameView", Color(p.accent, 0.4))
 	theme.set_color(&"minimap_focus_mark", &"BlameView", p.accent)
 	theme.set_color(&"hover_bg", &"BlameView", p.hover)
@@ -1610,7 +1619,6 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"working_text_color", &"BlameView", p.text_muted)
 	# The row of the commit a blamed line was clicked on, in the versions
 	theme.set_color(&"marked_color", &"FileHistory", p.accent)
-	theme.set_constant(&"marked_width", &"FileHistory", 3)
 	# The strip over the blame: which version it reads, how far it is
 	_variation(theme, &"BlameBar", &"PanelContainer")
 	var blame_bar: StyleBoxFlat = _box(p.surface, 0, Vector4(10, 4, 6, 4))

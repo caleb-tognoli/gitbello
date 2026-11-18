@@ -1,6 +1,7 @@
 extends SmokeTest
 ## Blame. Blames a file from Changes (the working copy: every line's
-## commit, the uncommitted lines, the strip's counts), focuses a commit by
+## commit, the uncommitted lines as its own, drawn as added and stepped
+## through by the next change, the strip's counts), focuses a commit by
 ## its gutter (details, tinted lines, the marked version, next change), lets
 ## go of it, blames before a commit (the version under the old name) until
 ## the commit that added the file, shows a line's changes back in History,
@@ -91,6 +92,13 @@ func run() -> void:
 	expect(blame.get_tooltip(Vector2(20.0, 5.0)).begins_with("Add auth\nFixture · "),
 			"the gutter's tooltip has the subject: %s" % blame.get_tooltip(Vector2(20.0, 5.0)))
 	expect(view.left_pane().visible, "the versions stay beside the blame")
+	# The working copy's own lines: those not committed yet, drawn as added.
+	for i: int in LINES.size():
+		expect_eq(bool(rows[i]["own"]), LINES[i].is_empty(), "line %d is the version's own" % (i + 1))
+	expect_eq(int(blame.row_data(20)["kind"]), DiffView.KIND_ADDED, "an uncommitted line is drawn as added")
+	expect_eq(int(blame.row_data(0)["kind"]), DiffView.KIND_CONTEXT, "a committed one is not")
+	expect_eq(session.diff_change_row("blame", false, 0, true), 20, "without a focus, the next change is the version's own")
+	expect(not bool(session.blame_info()["focus_lines"]), "nothing focused")
 
 	# A click in the gutter focuses the line's commit.
 	var tokens: String = _oid(list, "Check tokens")
@@ -105,6 +113,7 @@ func run() -> void:
 	for i: int in LINES.size():
 		expect_eq(bool(rows[i]["focus"]), i == 9, "line %d's focus" % (i + 1))
 	expect_eq(session.diff_change_row("blame", false, 0, true), 9, "the next change is the commit's line")
+	expect(bool(session.blame_info()["focus_lines"]), "the version has the focused commit's lines")
 	expect_eq(view.target_commit(), tokens, "Copy commit hash would copy it")
 	expect(Actions.is_enabled(&"file_history.copy_hash") and Actions.is_enabled(&"file_history.show_in_history"),
 			"the commit's actions are on")
@@ -130,6 +139,11 @@ func run() -> void:
 	expect_eq(list.cursor, 1, "and selected")
 	expect_eq(int(session.blame_info()["lines"]), 20, "without the uncommitted lines")
 	expect_eq(blame.cursor, 19, "the caret stays as near the line as it can")
+	# A commit's own lines: those it changed.
+	rows = session.blame_lines(0, 20)
+	for i: int in 20:
+		expect_eq(bool(rows[i]["own"]), LINES[i] == "Improve login", "line %d is the commit's own" % (i + 1))
+	expect_eq(session.diff_change_row("blame", false, 0, true), 16, "the next change is the commit's first line")
 
 	# Blame before "Check tokens": the version before it, under the old name.
 	# The focused commit has no line there, so the focus goes.

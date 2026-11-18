@@ -1866,11 +1866,16 @@ impl RepoSession {
     fn diff_change_row(&self, slot: GString, split: bool, from_row: i64, forward: bool) -> i64 {
         let from = usize::try_from(from_row).unwrap_or(0);
         if slot == BLAME_SLOT {
-            // The blame's blocks of changes are the focused commit's runs.
+            // The blame's blocks of changes are the focused commit's runs,
+            // else the blamed version's own.
             return self
                 .read(|s| {
                     let blame = s.blame()?;
-                    blame.table().next_run_of(blame.focus()?, from, forward)
+                    let table = blame.table();
+                    match blame.focus() {
+                        Some(focus) => table.next_run_of(focus, from, forward),
+                        None => table.next_own_run(from, forward),
+                    }
                 })
                 .flatten()
                 .map_or(-1, to_i64);

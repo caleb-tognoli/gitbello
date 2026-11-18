@@ -283,6 +283,67 @@ fn the_minimap_marks_the_focused_commit() {
 }
 
 #[test]
+fn a_version_s_own_lines_are_what_its_diff_added() {
+    let repo = TestRepo::init();
+    let first = repo.commit("f.txt", "a\nb\nc\n", "Add f");
+    let second = repo.commit("f.txt", "a\nB\nc\nd\n", "Change b, add d");
+    let own = |loader: &BlameLoader| -> Vec<bool> {
+        let table = loader.table();
+        (0..table.line_count())
+            .map(|line| table.is_own(line))
+            .collect()
+    };
+    // The second commit's blame: its changed and added lines.
+    let loader = blame(&repo, Some(&second), "f.txt");
+    assert_eq!(own(&loader), [false, true, false, true]);
+    {
+        let table = loader.table();
+        assert_eq!(table.own_oid(), Some(second.as_str()));
+        assert_eq!(table.next_own_run(0, true), Some(1));
+        assert_eq!(table.next_own_run(1, true), Some(3));
+        assert_eq!(table.next_own_run(3, true), Some(1), "wraps");
+        // The minimap marks them as added, the focus over them.
+        let marks = |source: &BlameMinimap<'_>| -> Vec<Mark> {
+            (0..4)
+                .map(|row| source.row(row).left.expect("a line").mark)
+                .collect()
+        };
+        let plain = BlameMinimap::new(&table, None);
+        assert_eq!(
+            marks(&plain),
+            [Mark::Context, Mark::Added, Mark::Context, Mark::Added]
+        );
+        let focused = BlameMinimap::new(&table, Some(&first));
+        assert_eq!(
+            marks(&focused),
+            [Mark::Resolved, Mark::Added, Mark::Resolved, Mark::Added]
+        );
+        let both = BlameMinimap::new(&table, Some(&second));
+        assert_eq!(
+            marks(&both),
+            [Mark::Context, Mark::Resolved, Mark::Context, Mark::Resolved]
+        );
+    }
+    // The first commit's: every line it had.
+    assert_eq!(
+        own(&blame(&repo, Some(&first), "f.txt")),
+        [true, true, true]
+    );
+    // The working copy's: the lines not committed yet, none when clean.
+    assert_eq!(
+        own(&blame(&repo, None, "f.txt")),
+        [false, false, false, false]
+    );
+    repo.write("f.txt", "a\nB\nC\nd\ne\n");
+    let working = blame(&repo, None, "f.txt");
+    assert_eq!(own(&working), [false, false, true, false, true]);
+    assert!(working
+        .table()
+        .own_oid()
+        .is_some_and(|oid| oid.bytes().all(|b| b == b'0')));
+}
+
+#[test]
 fn the_blamed_text_is_coloured_with_its_line_states() {
     let repo = TestRepo::init();
     repo.commit(

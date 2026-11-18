@@ -9,8 +9,9 @@ extends CommitList
 ## Under a filter (`RepoSession.set_file_history_filter`) only the commits
 ## it matches are listed, its text marked in their subjects (`set_search`),
 ## and the uncommitted changes are left out. Ctrl+click selects a second
-## version, to compare the two. The row of `marked` has a bar at its start
-## (the commit the blame has the focus on). Colours and sizes come from the
+## version, to compare the two. The row of `marked` (the commit the blame
+## has the focus on) has an accent outline and Blame's icon: at the end of
+## a two-line row's subject line, before a compact row's subject. Colours and sizes come from the
 ## `FileHistory` theme type.
 
 ## The cursor moved to a commit (its `oid`), or to the uncommitted changes
@@ -34,6 +35,8 @@ var marked: String = "":
 	set(value):
 		if value != marked:
 			marked = value
+			# A compact row's subject makes room for the marker.
+			_text.clear()
 			queue_redraw()
 
 var _has_working: bool = false
@@ -181,9 +184,9 @@ func _draw() -> void:
 func _draw_row(row: int, rect: Rect2, selected_row: bool) -> void:
 	if not is_working_row(row):
 		super(row, rect, selected_row)
-		if not marked.is_empty() and String(_rows.get(row, {}).get("oid", "")) == marked:
-			draw_rect(Rect2(rect.position, Vector2(float(get_theme_constant(&"marked_width", HISTORY_THEME_TYPE)),
-					rect.size.y)), get_theme_color(&"marked_color", HISTORY_THEME_TYPE))
+		var commit: Dictionary = _rows.get(row, {})
+		if _is_marked(commit):
+			_draw_marker(commit, rect)
 		return
 	# One line in the middle of the row, its marks on the right.
 	var data: Dictionary = _rows.get(row, {})
@@ -197,6 +200,35 @@ func _draw_row(row: int, rect: Rect2, selected_row: bool) -> void:
 		_draw_trailing(row, data, Rect2(inner.end.x - marks_width, rect.position.y, marks_width, rect.size.y), 1.0)
 	if not compact:
 		_draw_divider(row, rect, inner.position.x)
+
+
+func _is_marked(data: Dictionary) -> bool:
+	return not marked.is_empty() and String(data.get("oid", "")) == marked
+
+
+## Room before a compact row's subject: the push icon's, and the marker's.
+func _outgoing_width(data: Dictionary) -> float:
+	var width: float = super(data)
+	if compact and _is_marked(data):
+		width += float(get_theme_constant(&"outgoing_icon_size", LIST_THEME_TYPE)) + _label_gap
+	return width
+
+
+## The row of `marked`: an accent outline, and Blame's icon in the accent
+## where the push icon goes (beside it on a commit to push).
+func _draw_marker(data: Dictionary, rect: Rect2) -> void:
+	var color: Color = get_theme_color(&"marked_color", HISTORY_THEME_TYPE)
+	draw_rect(rect.grow(-0.5), color, false, 1.0)
+	var side: float = float(get_theme_constant(&"outgoing_icon_size", LIST_THEME_TYPE))
+	var push: float = side + _label_gap if bool(data.get("outgoing", false)) else 0.0
+	var icon: Rect2
+	if compact:
+		icon = Rect2(rect.position.x + text_left() + push, rect.position.y + (rect.size.y - side) * 0.5, side, side)
+	else:
+		# The subject's line, in the column two-line rows keep for the push icon.
+		icon = Rect2(rect.end.x - _padding - side - push, rect.position.y + (rect.size.y * 0.5 - side) * 0.5 + 2.0,
+				side, side)
+	draw_texture_rect(AppTheme.icon(&"Blame"), icon, false, color)
 
 
 ## The chip's text ("" without one) and the two counts as text ("" for a

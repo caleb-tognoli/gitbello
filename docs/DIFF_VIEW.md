@@ -26,7 +26,7 @@ A VS Code-style minimap in place of `DiffView`'s vertical scroll bar.
 
 ## Navigation
 
-- **Next / previous change:** `diff.next_change` (F7) and `diff.previous_change` (Shift+F7). A change block is a run of added, removed or conflict rows in the rows shown (the focused commit's runs in Blame); the jump centres its first row and wraps silently. Core finds it (`RepoSession.diff_change_row(slot, split, from_row, forward)`). Without a previous jump, F7 counts from the middle row. The actions work on the focused diff, else the one on screen.
+- **Next / previous change:** `diff.next_change` (F7) and `diff.previous_change` (Shift+F7). A change block is a run of added, removed or conflict rows in the rows shown (in Blame, the focused commit's runs, else the blamed version's own); the jump centres its first row and wraps silently. Core finds it (`RepoSession.diff_change_row(slot, split, from_row, forward)`). Without a previous jump, F7 counts from the middle row. The actions work on the focused diff, else the one on screen.
 - **Smooth jumps:** `DiffView.ease_to_offset(target)`, ease-out cubic over 120 ms (`ease_msec` in the theme) for minimap and strip clicks and F7; a mouse press or key finishes it at once, and other scrolling takes over from where it is.
 - **History search strip:** the commit list gets a `MarkStrip` (`godot/ui/mark_strip/`, shared with the minimap's strip drawing) beside its scroll bar while a search has matches: hits in the accent colour, the current match stronger; clicking or dragging it scrolls the list (`RepoSession.search_overview(buckets)`).
 

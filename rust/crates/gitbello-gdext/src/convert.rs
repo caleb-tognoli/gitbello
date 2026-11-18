@@ -1748,7 +1748,8 @@ pub fn ignore_preview(preview: &IgnorePreview) -> VarDictionary {
 /// come), `done`, `error`, `binary`, `too_large` or `missing` (the working
 /// copy has no such file); `oid` is empty for the working copy; `lines` and
 /// `blamed` count the file's lines and those git has reported so far;
-/// `focus` is the focused commit's hash.
+/// `focus` is the focused commit's hash, `focus_lines` whether any line
+/// is blamed on it.
 pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
     let Some(blame) = blame else {
         return vdict! { "open" => false };
@@ -1779,6 +1780,9 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
         "loading" => load == BlameLoad::Loading,
         "error" => &error,
         "focus" => &gstr(blame.focus().unwrap_or_default()),
+        "focus_lines" => blame
+            .focus()
+            .is_some_and(|oid| table.next_run_of(oid, 0, true).is_some()),
     }
 }
 
@@ -1787,7 +1791,8 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
 /// `new`, `text`, `syntax`) plus who wrote them: `commit` (the hash; empty
 /// until git reports the line), `first` (the line starts a run of its
 /// commit), `author`, `email`, `time`, `summary`, `age` (0 for the oldest
-/// commit of the file, 1 for the newest), `working` (not committed yet)
+/// commit of the file, 1 for the newest), `working` (not committed yet),
+/// `own` (the blamed version's own line: what its diff showed as added)
 /// and `focus` (the line is the focused commit's).
 pub fn blame_rows(blame: &BlameState, start: usize, count: usize) -> Array<VarDictionary> {
     let focus = blame.focus();
@@ -1815,11 +1820,13 @@ pub fn blame_rows(blame: &BlameState, start: usize, count: usize) -> Array<VarDi
                 row.set("summary", &gstr(&commit.summary));
                 row.set("age", f64::from(table.age(commit)));
                 row.set("working", commit.is_working());
+                row.set("own", table.is_own(line));
                 row.set("focus", focus == Some(commit.oid.as_str()));
             }
             None => {
                 row.set("commit", &GString::new());
                 row.set("first", false);
+                row.set("own", false);
                 row.set("focus", false);
             }
         }

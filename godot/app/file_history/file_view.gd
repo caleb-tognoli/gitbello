@@ -876,7 +876,7 @@ func _on_blame_changed() -> void:
 			_blame_view.go_to_line(_pending_line)
 			_pending_line = -1
 	if state == "done" and lines > 0 and not String(info.get("focus", "")).is_empty() \
-			and session.diff_change_row(BLAME_SLOT, false, 0, true) < 0:
+			and not bool(info.get("focus_lines", false)):
 		# This version has no line of the focused commit: let go of it.
 		_blame_info["focus"] = ""
 		session.focus_blame_commit("")

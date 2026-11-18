@@ -6,13 +6,16 @@ extends DiffView
 ##
 ## Rows come from `source` as `RepoSession.blame_lines` gives them: unchanged
 ## lines plus `commit`, `first`, `author`, `email`, `time`, `summary`, `age`,
-## `working` and `focus`. The gutter names a commit on the first line of its
-## run (and on the top row, so a long run keeps its name while it scrolls)
+## `working`, `own` and `focus`. The gutter names a commit on the first line
+## of its run (and on the top row, so a long run keeps its name while it scrolls)
 ## with the author's avatar and name and, at its edge, the date. It
 ## draws a line between runs and a bar in the commit's age: faint for the
 ## file's oldest commit, the accent for its newest, the modified colour for
 ## lines not committed yet. Lines git has not reported yet have an empty
-## gutter. The focused commit's lines are tinted. Clicking the gutter (or
+## gutter. The blamed version's own lines (`own`: what its diff showed as
+## added) are drawn as added lines, with the + mark; the focused commit's
+## lines are tinted in the lists' selection colour (over the green on the
+## version's own lines). Clicking the gutter (or
 ## Enter on a line) emits `commit_clicked`. Colours and sizes come from the
 ## `BlameView` theme type.
 
@@ -104,8 +107,18 @@ func _lead_pressed(row: int, _mouse: InputEventMouseButton) -> void:
 	commit_clicked.emit(oid, row)
 
 
+## The focus tint, over the added green on the version's own lines.
 func _line_tint(data: Dictionary) -> Color:
 	return _blame_colors[&"focus_line_bg"] if bool(data.get("focus", false)) else Color(0, 0, 0, 0)
+
+
+## The version's own lines are drawn as the diff's added ones.
+func _fetch(start: int, count: int) -> void:
+	super(start, count)
+	for index: int in range(start, start + count):
+		var data: Dictionary = _cache.get(index, {})
+		if bool(data.get("own", false)) and int(data.get("kind", 0)) == KIND_CONTEXT:
+			data["kind"] = KIND_ADDED
 
 
 func _draw() -> void:
