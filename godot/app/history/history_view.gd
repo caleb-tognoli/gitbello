@@ -386,7 +386,8 @@ func selected_commit() -> Dictionary:
 	if oid.is_empty():
 		return {}
 	var data: Dictionary = _commit_list.row_data(row)
-	return {"hash": oid, "subject": String(data.get("subject", "")), "in_head": bool(data.get("in_head", true))}
+	return {"hash": oid, "subject": String(data.get("subject", "")), "in_head": bool(data.get("in_head", true)),
+			"merge": bool(data.get("merge", false))}
 
 
 ## The two selected commits, older first (Compare's left side), when exactly

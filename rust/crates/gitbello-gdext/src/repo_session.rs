@@ -17,6 +17,7 @@ use gitbello_core::merge::{BlockChoice, FileChoice, MergeMode, UndoMode};
 use gitbello_core::ops::{
     CheckoutChanges, CheckoutTarget, NewWorktree, PullMode, RefOp, WorktreeOp, WorktreeStart,
 };
+use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::{
     BranchDelete, DiffSlot, DiffState, FileHistoryRequest, FileSelection, RepoState,
@@ -2053,6 +2054,30 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.restore_compare_files(&self.key, &paths, side)).flatten())
     }
 
+    /// Saves what Compare shows as a patch to file `out`: `what` `all` (All
+    /// changes) or `file` (`path` of the shown comparison). Label `save
+    /// patch`; -1 when there is nothing to save.
+    #[func]
+    fn save_compare_patch(&self, what: GString, path: GString, out: GString) -> i64 {
+        let what = if what == "file" {
+            ComparePatch::File(PathBuf::from(path.to_string()))
+        } else {
+            ComparePatch::All
+        };
+        let out = PathBuf::from(out.to_string());
+        job_id(runtime_cell::with(|rt| rt.save_compare_patch(&self.key, what, out)).flatten())
+    }
+
+    /// Saves commits `oids` (in that order) as `git format-patch` mails to
+    /// file `out`. Label `save patch`; -1 without commits. A merge commit
+    /// fails the job.
+    #[func]
+    fn save_commits_patch(&self, oids: PackedStringArray, out: GString) -> i64 {
+        let source = PatchSource::Commits(oids.as_slice().iter().map(|o| o.to_string()).collect());
+        let out = PathBuf::from(out.to_string());
+        job_id(runtime_cell::with(|rt| rt.save_patch(&self.key, source, out)).flatten())
+    }
+
     /// Applies `oids` on top of HEAD in that order (oldest first). Label
     /// `cherry-pick`.
     #[func]
@@ -2951,7 +2976,8 @@ impl RepoSession {
     /// `refs` (`{name, kind, is_head, remote, remotes}` labels; kind is branch,
     /// remote or tag; `remote` names a remote branch's remote; `remotes` lists
     /// the remote branches merged into a local one)
-    /// and `match` (whether the history search matches it; false without one).
+    /// `match` (whether the history search matches it; false without one),
+    /// `in_head`, `outgoing` and `merge` (two or more parents).
     #[func]
     fn graph_rows(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
@@ -2994,6 +3020,7 @@ impl RepoSession {
                     "match" => search.is_some_and(|s| s.is_match(row)),
                     "in_head" => state.in_head(&hash),
                     "outgoing" => state.is_outgoing(&hash),
+                    "merge" => commit.parent_count > 1,
                 });
             }
             rows

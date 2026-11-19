@@ -71,6 +71,8 @@ pub struct CommitRow<'a> {
     /// Rows of the parents that are loaded (missing ones are not loaded yet or
     /// lie outside a shallow clone).
     pub parent_rows: Vec<usize>,
+    /// How many parents the commit has, loaded or not (2+ for a merge).
+    pub parent_count: usize,
 }
 
 impl CommitRow<'_> {
@@ -301,6 +303,7 @@ impl GraphIndex {
                 .iter()
                 .map(|&id| self.identities.get(id))
                 .collect(),
+            parent_count: self.parent_nodes(row).len(),
             parent_rows: self
                 .parent_nodes(row)
                 .iter()

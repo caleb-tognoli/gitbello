@@ -237,6 +237,8 @@ func _ready() -> void:
 		show_view(View.CHANGES)
 		if conflicts:
 			_changes.open_first_conflict())
+	_ops.compare_requested.connect(func(target: String) -> void:
+		open_compare(current_side(), target, false))
 	_ops.message_suggested.connect(func(summary: String, body: String) -> void:
 		_changes.commit_box().suggest_message(summary, body))
 	_overlay_cancel.pressed.connect(func() -> void:

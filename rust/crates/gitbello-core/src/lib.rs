@@ -26,6 +26,7 @@ pub mod moves;
 pub mod new_repo;
 
 pub mod ops;
+pub mod patch;
 pub mod path_log;
 pub mod paths;
 pub mod repo;

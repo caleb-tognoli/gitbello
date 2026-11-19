@@ -1,6 +1,7 @@
 extends Node
 ## Captures Compare in numbered shots, dark then light: All
-## changes, a commit with its details, the commit and file menus, the
+## changes and its menu, a commit with its details, the commit and file
+## menus, Save as patch's toast (saved to a temp folder), the
 ## working-copy side, both sides moved (the Include pill off with the left
 ## side's commits dimmed, hovered, then on from a selected commit, each
 ## with a 3x crop of the pill's row), a folded section, History's details with two commits selected, those commits
@@ -49,6 +50,9 @@ func _ready() -> void:
 			return
 		var commits: CompareCommitList = compare.commit_list()
 		await _shot("all-changes-" + mode, null)
+		commits.context_menu_requested.emit(0, Vector2(160, commits.row_extent(0) * 0.5))
+		await _shot("all-changes-menu-" + mode, compare.commit_menu())
+		compare.commit_menu().hide()
 		# main's commit: its details over its files.
 		commits.select_only(2)
 		if not await _wait(func() -> bool:
@@ -62,6 +66,16 @@ func _ready() -> void:
 		files.context_menu_requested.emit(0, Vector2(120, files.row_height() * 0.5))
 		await _shot("file-menu-" + mode, compare.file_menu())
 		compare.file_menu().hide()
+		# Save as patch (the save dialog replaced): the toast.
+		var patches: String = OS.get_temp_dir().path_join("gitbello-compare-shots")
+		DirAccess.make_dir_recursive_absolute(patches)
+		RepoOps.patch_picker = func(file_name: String, _folder: String, picked: Callable) -> void:
+			picked.call(patches.path_join(file_name))
+		Actions.run_action(&"compare.save_file_patch")
+		if not await _wait(func() -> bool: return main.toasts().toast_texts().has(tr("Saved patch"))):
+			return
+		await _shot("saved-patch-" + mode, null)
+		RepoOps.patch_picker = Callable()
 		# main ⇄ the working copy.
 		worktree.open_compare("main", "", true)
 		if not await _compared(session):

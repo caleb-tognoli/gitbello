@@ -8,12 +8,16 @@ extends ConfirmationDialog
 ## Commits (a rebase: To replay, then Incoming), which fold and scroll after
 ## a few rows. The primary button says what will happen. Nothing to merge or
 ## a failed preview leaves the chips, one line and Close. Rebase checks its
-## commits one by one when it is picked.
+## commits one by one when it is picked. Compare, at the footer's left,
+## closes the dialog to read the merge's two sides in Compare, whose
+## Merge… opens it again with the strategy that was picked.
 
 ## Run `strategy` (`merge`, `squash`, `ff`, `rebase`) on `target` (shown as
 ## `shown`) with `message` (merge only); `shelve` puts local changes on a
 ## shelf first (those the merge touches; a rebase needs all of them away).
 signal start_requested(target: String, shown: String, strategy: String, message: String, shelve: bool)
+## Compare was pressed: show the current branch beside `target` in Compare.
+signal compare_requested(target: String)
 
 const THEME_TYPE: StringName = &"MergeDialog"
 const BADGE: StringName = &"SummaryBadge"
@@ -54,6 +58,12 @@ var _preview: Dictionary = {}
 ## Why the preview failed, or "".
 var _failure: String = ""
 var _strategy: String = "merge"
+## What Compare left: `{target, strategy}`; opening `target` again picks
+## that strategy once the preview allows it.
+var _compared: Dictionary = {}
+## The strategy to pick once the preview arrives, or "".
+var _wanted: String = ""
+var _compare_button: Button = null
 ## The rebase check (`RepoSession.rebase_check`) once it arrived, its job
 ## (-1 until Rebase is picked), and why it failed.
 var _rebase: Dictionary = {}
@@ -95,6 +105,14 @@ var _incoming: MergeSection = MergeSection.new()
 func _ready() -> void:
 	get_ok_button().theme_type_variation = &"PrimaryButton"
 	FormDialog.align_right(self, get_ok_button())
+	# Compare at the footer's left, before the spacer that pushes the
+	# others right.
+	_compare_button = Button.new()
+	_compare_button.text = tr("Compare")
+	_compare_button.pressed.connect(_compare)
+	var footer: HBoxContainer = get_ok_button().get_parent() as HBoxContainer
+	footer.add_child(_compare_button)
+	footer.move_child(_compare_button, 0)
 	confirmed.connect(_start)
 	add_child(_box)
 	# Row 1: source ▾ → here, then the badges, wrapping as needed.
@@ -185,6 +203,7 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
 		for entry: Array in STRATEGIES:
 			_segments[String(entry[0])].text = tr(String(entry[1]))
+		_compare_button.text = tr("Compare")
 		if visible:
 			_render()
 
@@ -192,6 +211,8 @@ func _notification(what: int) -> void:
 ## Opens the dialog for `target` (a branch, remote branch or tag by full
 ## name, or a commit), shown as `shown`; it fills in once the preview arrives.
 func open(target: String, shown: String = "") -> void:
+	_wanted = String(_compared.get("strategy", "")) if String(_compared.get("target", "")) == target else ""
+	_compared = {}
 	_load(target, shown)
 	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), 0))
 	_fit_later()
@@ -310,6 +331,9 @@ func _on_preview(target: String) -> void:
 	_message.text = String(_preview.get("message", ""))
 	_strategy = "ff" if bool(_preview.get("can_ff", false)) else "merge"
 	_render()
+	if not _wanted.is_empty():
+		set_strategy(_wanted)
+		_wanted = ""
 	get_ok_button().grab_focus()
 
 
@@ -347,9 +371,13 @@ func _render() -> void:
 	var ok: Button = get_ok_button()
 	ok.visible = true
 	cancel_button_text = tr("Cancel")
+	_compare_button.icon = AppTheme.icon(&"GitCompare")
+	_compare_button.tooltip_text = tr("Read %s beside %s in Compare") % [_shown, into]
 	var checking: bool = _preview.is_empty() and _failure.is_empty()
 	var up_to_date: bool = bool(_preview.get("up_to_date", false))
 	var final: bool = not _failure.is_empty() or up_to_date
+	# Only with something to merge (and once that is known).
+	_compare_button.visible = not checking and not final
 	_checking.visible = checking
 	_set_spinning(checking)
 	_final.visible = final
@@ -542,6 +570,21 @@ func _start() -> void:
 	var message: String = _message.text if _strategy == "merge" else ""
 	var shelve: bool = session.change_count() > 0 if _strategy == "rebase" else not overlap.is_empty()
 	start_requested.emit(_target, _shown, _strategy, message, shelve)
+
+
+## Closes the dialog and asks for its two sides in Compare, remembering
+## the strategy for Compare's Merge….
+func _compare() -> void:
+	if _target.is_empty():
+		return
+	_compared = {"target": _target, "strategy": _strategy}
+	hide()
+	compare_requested.emit(_target)
+
+
+## The footer's Compare button (for tests and screenshots).
+func compare_button() -> Button:
+	return _compare_button
 
 
 ## The preview as it arrived (for RepoOps: the squash's commit subjects).

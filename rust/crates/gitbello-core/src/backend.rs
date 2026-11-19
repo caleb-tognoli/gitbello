@@ -43,6 +43,7 @@ mod ignore;
 mod merge;
 mod merged;
 mod moves;
+mod patch;
 mod path_log;
 mod people;
 mod shelf_files;
@@ -710,6 +711,18 @@ pub trait GitBackend: Send + Sync {
         _cancel: &CancelToken,
     ) -> Result<Vec<(PathBuf, String)>, GitError> {
         Err(unsupported("restore from a revision"))
+    }
+
+    /// Writes the patch of `source` to file `out` (see [`crate::patch`]).
+    /// Returns its size in bytes.
+    fn write_patch(
+        &self,
+        _toplevel: &Path,
+        _source: &crate::patch::PatchSource,
+        _out: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<u64, GitError> {
+        Err(unsupported("save as patch"))
     }
 
     /// The path log: the commits reachable from `start` that
@@ -2561,6 +2574,16 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Vec<(PathBuf, String)>, GitError> {
         self.restore_paths_from(toplevel, oid, paths, cancel)
+    }
+
+    fn write_patch(
+        &self,
+        toplevel: &Path,
+        source: &crate::patch::PatchSource,
+        out: &Path,
+        cancel: &CancelToken,
+    ) -> Result<u64, GitError> {
+        self.write_patch_file(toplevel, source, out, cancel)
     }
 
     fn path_log(

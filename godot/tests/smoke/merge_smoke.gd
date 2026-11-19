@@ -78,6 +78,25 @@ func run() -> void:
 	expect_eq(ok.text, "Squash and resolve…", "the button follows the strategy")
 	expect(not dialog.message_edit().visible, "a squash has no merge message")
 	expect(not dialog.set_strategy("ff"), "a disabled strategy cannot be picked")
+	# Compare shows the merge's two sides; its Merge… opens the dialog
+	# again with the strategy that was picked.
+	expect(dialog.compare_button().visible, "Compare shows with something to merge")
+	expect(dialog.set_strategy("squash"), "Squash before comparing")
+	dialog.compare_button().pressed.emit()
+	expect(not dialog.visible, "Compare closes the dialog")
+	var compare: CompareView = view.compare()
+	expect(await wait_until(func() -> bool:
+		return view.view == WorktreeView.View.COMPARE and compare.has_comparison()), "Compare opens")
+	expect_eq(String(compare.shown_request()["left"]), "main", "the current branch on the left")
+	expect_eq(String(compare.shown_request()["right"]), "refs/heads/topic", "what is merged on the right")
+	var merge_button: BaseButton = compare.bar_button("merge")
+	expect(await wait_until(func() -> bool: return merge_button.visible and not merge_button.disabled),
+			"Compare's bar offers Merge…: %s" % merge_button.tooltip_text)
+	merge_button.pressed.emit()
+	expect(await wait_until(func() -> bool: return dialog.visible and ok.text == "Squash and resolve…"),
+			"Merge… opens the dialog again, on Squash: %s" % ok.text)
+	expect_eq(dialog.source_text(), "topic", "on the same source")
+	view.close_compare()
 	expect(dialog.set_strategy("merge"), "back to Merge")
 	press("Enter", dialog)
 	expect(await wait_until(func() -> bool: return session.operation() == "merge"), "the merge is in progress")

@@ -11,8 +11,10 @@ extends VBoxContainer
 ## own, the Include pill on their section switches All changes to the full
 ## difference. Several commits
 ## can be cherry-picked; a file's menu restores it from either side (with
-## Undo). Each side is a chip that opens a `ComparePicker`. A working-copy
-## side follows the files; ref sides follow the refs.
+## Undo). All changes, the selected commits or a file save as a patch.
+## Each side is a chip that opens a `ComparePicker`. A working-copy
+## side follows the files; ref sides follow the refs. With the current
+## branch on the left, Merge… in the bar merges the right side into it.
 
 ## The user closed the comparison.
 signal closed()
@@ -25,7 +27,10 @@ const LIST_HEADER: PackedScene = preload("res://ui/list_header/list_header.tscn"
 const DIFF_PANEL: PackedScene = preload("res://ui/diff_view/diff_panel.tscn")
 const COMMIT_HEADER: PackedScene = preload("res://app/history/commit_header.tscn")
 ## The commit list's context menu.
-const COMMIT_MENU_ACTIONS: Array[StringName] = [&"compare.cherry_pick", &"compare.revert", &"", &"compare.copy_hash"]
+const COMMIT_MENU_ACTIONS: Array[StringName] = [&"compare.cherry_pick", &"compare.revert", &"",
+	&"compare.save_patch", &"compare.copy_hash"]
+## All changes' context menu.
+const ALL_MENU_ACTIONS: Array[StringName] = [&"compare.save_patch"]
 ## Icons of the sides, by `compare_info` side kind.
 const SIDE_ICONS: Dictionary[String, StringName] = {
 	"branch": &"GitBranch", "remote": &"GitRemote", "tag": &"GitTag", "commit": &"GitCommit", "working": &"FileList",
@@ -57,6 +62,7 @@ var _left_button: Button = Button.new()
 var _swap_button: Button = Button.new()
 var _right_button: Button = Button.new()
 var _counts: SyncCounts = SyncCounts.new()
+var _merge_button: Button = Button.new()
 var _recent_button: Button = Button.new()
 var _recent: CompareRecentPopover = CompareRecentPopover.new()
 ## The commits | the details (the shared left-pane width).
@@ -138,6 +144,9 @@ func _build_bar() -> void:
 		button.focus_mode = Control.FOCUS_NONE
 	_swap_button.pressed.connect(func() -> void: Actions.run_action(&"compare.swap", _swap_button))
 	_recent_button.pressed.connect(func() -> void: Actions.run_action(&"compare.recent", _recent_button))
+	_merge_button.theme_type_variation = &"ToolbarButton"
+	_merge_button.focus_mode = Control.FOCUS_NONE
+	_merge_button.pressed.connect(func() -> void: Actions.run_action(&"compare.merge", _merge_button))
 	for entry: Array in [[_left_button, "left"], [_right_button, "right"]]:
 		var button: Button = entry[0]
 		var which: String = entry[1]
@@ -150,6 +159,7 @@ func _build_bar() -> void:
 	row.add_child(_counts)
 	_counts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_counts.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(_merge_button)
 	var divider: VSeparator = VSeparator.new()
 	divider.theme_type_variation = &"HeaderDivider"
 	row.add_child(divider)
@@ -680,6 +690,9 @@ func _on_commit_context(row: int, at_position: Vector2) -> void:
 	if not label.is_empty():
 		label_menu_requested.emit(label, _commits.get_screen_position() + at_position, null)
 		return
+	if _commits.kind_at(row) == "all":
+		_show_actions(_commit_menu, ALL_MENU_ACTIONS, _commits.get_screen_position() + at_position, {})
+		return
 	if _commits.kind_at(row) != "commit":
 		return
 	var onto: String = session.current_branch() if session != null else ""
@@ -741,10 +754,62 @@ func restore_side_name(which: String) -> String:
 
 
 func _show_file_menu(_row: int, at_position: Vector2) -> void:
-	_show_actions(_file_menu, Menus.file_at_commit([&"compare.restore_left", &"compare.restore_right"]), _files.get_screen_position() + at_position, {
+	_show_actions(_file_menu, Menus.file_at_commit([&"compare.save_file_patch", &"", &"compare.restore_left",
+			&"compare.restore_right"]), _files.get_screen_position() + at_position, {
+		&"compare.save_file_patch": tr("Save as patch…"),
 		&"compare.restore_left": tr("Restore from %s") % restore_side_name("left"),
 		&"compare.restore_right": tr("Restore from %s") % restore_side_name("right"),
 	})
+
+
+# --- Save as patch --------------------------------------------------------------
+
+## Why Save as patch… cannot save the selected commits (or, with none
+## selected, All changes) now, or "".
+func patch_reason() -> String:
+	if session == null or String(_info.get("state", "")) != "ready":
+		return tr("No comparison open")
+	var commits: Array[Dictionary] = selected_commits()
+	if commits.is_empty():
+		return tr("No differences") if int(_info.get("all_file_count", 0)) == 0 else ""
+	for commit: Dictionary in commits:
+		if int(commit.get("parents", 1)) > 1:
+			return tr("Merge commits can't be saved as a patch")
+	return ""
+
+
+## Saves the selected commits as mails, oldest first, or with none
+## selected All changes as a diff (`RepoOps.save_patch`).
+func save_patch() -> void:
+	if not patch_reason().is_empty() or ops == null:
+		return
+	var commits: Array[Dictionary] = selected_commits()
+	var file_name: String = Core.patch_file_name("comparison", _side_name("left"), _side_name("right"))
+	if commits.is_empty():
+		ops.save_patch(file_name, func(out: String) -> int: return session.save_compare_patch("all", "", out))
+		return
+	if commits.size() == 1:
+		file_name = Core.patch_file_name("commit", String(commits[0]["subject"]), "")
+	var oids: PackedStringArray = PackedStringArray()
+	for commit: Dictionary in commits:
+		oids.append(String(commit["oid"]))
+	ops.save_patch(file_name, func(out: String) -> int: return session.save_commits_patch(oids, out))
+
+
+## Why the current file cannot be saved as a patch, or "".
+func file_patch_reason() -> String:
+	if session == null or String(_info.get("state", "")) != "ready":
+		return tr("No comparison open")
+	return tr("Select a file") if current_file().is_empty() else ""
+
+
+## Saves the current file's diff, as the list shows it, as a patch.
+func save_file_patch() -> void:
+	if not file_patch_reason().is_empty() or ops == null:
+		return
+	var path: String = current_file()
+	ops.save_patch(Core.patch_file_name("file", path, ""),
+			func(out: String) -> int: return session.save_compare_patch("file", path, out))
 
 
 ## Fills `menu` with `ids` (labels from `labels` where given) and opens it.
@@ -772,6 +837,48 @@ func _update_bar() -> void:
 	_counts.set_counts(ahead, behind)
 	_counts.tooltip_text = "\n".join([tr("%d commits only on %s") % [ahead, _side_name("right")],
 			tr("%d commits only on %s") % [behind, _side_name("left")]]) if loaded else ""
+	_merge_button.visible = not merge_target().is_empty()
+	_merge_button.text = tr("Merge…")
+	_merge_button.icon = Actions.icon(&"compare.merge")
+	_merge_button.disabled = not can_merge()
+	_merge_button.tooltip_text = tr("Merge %s into %s") % [_side_name("right"), _side_name("left")] \
+			if can_merge() else merge_reason()
+
+
+## What Merge… merges into the current branch: `{target, shown}` (a full
+## ref name or a commit, and its name) when the left side is the checked-out
+## branch and the right side a branch, tag or commit; else empty.
+func merge_target() -> Dictionary:
+	if session == null or String(_info.get("state", "")) != "ready" or bool(_request.get("working", false)):
+		return {}
+	var branch: String = session.current_branch()
+	var left: Dictionary = _info.get("left", {})
+	if branch.is_empty() or String(left.get("kind", "")) != "branch" \
+			or String(left.get("full_name", "")) != "refs/heads/" + branch:
+		return {}
+	var right: Dictionary = _info.get("right", {})
+	var target: String = String(right.get("full_name", ""))
+	if target.is_empty():
+		target = String(right.get("oid", ""))
+	if target.is_empty():
+		return {}
+	return {"target": target, "shown": _side_name("right")}
+
+
+## Whether Merge… can open the merge dialog now: something to merge and
+## nothing in progress.
+func can_merge() -> bool:
+	return merge_reason().is_empty()
+
+
+func merge_reason() -> String:
+	if merge_target().is_empty():
+		return tr("Compare the current branch with another")
+	if not session.operation().is_empty():
+		return tr("Finish the operation in progress first")
+	if int(_info.get("only_right", 0)) == 0:
+		return tr("%s already has everything in %s") % [_side_name("left"), _side_name("right")]
+	return ""
 
 
 ## The chip of `which` side: its icon and name (a commit's subject), the
@@ -890,9 +997,10 @@ func list_header() -> ListHeader:
 	return _header
 
 
-## The bar's buttons, by name: left, swap, right, recent.
+## The bar's buttons, by name: left, swap, right, merge, recent.
 func bar_button(which: String) -> BaseButton:
-	return {"left": _left_button, "swap": _swap_button, "right": _right_button, "recent": _recent_button}[which]
+	return {"left": _left_button, "swap": _swap_button, "right": _right_button, "merge": _merge_button,
+			"recent": _recent_button}[which]
 
 
 func counts() -> SyncCounts:

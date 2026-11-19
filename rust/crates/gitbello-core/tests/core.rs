@@ -37,6 +37,7 @@ mod merge;
 mod minimap;
 mod moves;
 mod open_version;
+mod patch;
 mod remotes;
 mod reset;
 mod runtime;

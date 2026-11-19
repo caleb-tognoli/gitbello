@@ -324,6 +324,63 @@ pub fn diff(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `patch <root> --out <file> (--commits <oid>... | <base> <right|--working>
+/// [--file <path>]...)`: writes a patch as Save as patch does, and prints its
+/// size and time.
+pub fn patch(args: &[String]) -> Result<()> {
+    use gitbello_core::patch::PatchSource;
+    let mut positional = Vec::new();
+    let mut out = None;
+    let mut commits = None;
+    let mut working = false;
+    let mut paths = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--out" => out = Some(PathBuf::from(iter.next().context("--out needs a file")?)),
+            "--commits" => commits = Some(Vec::new()),
+            "--working" => working = true,
+            "--file" => paths.push(PathBuf::from(iter.next().context("--file needs a path")?)),
+            other => match commits.as_mut() {
+                Some(list) => list.push(other.to_owned()),
+                None => positional.push(other.to_owned()),
+            },
+        }
+    }
+    let out = out.context("patch needs --out <file>")?;
+    let root = positional
+        .first()
+        .context("patch needs a worktree root")?
+        .clone();
+    let source = match commits {
+        Some(oids) if oids.is_empty() => bail!("--commits needs at least one commit"),
+        Some(oids) => PatchSource::Commits(oids),
+        None => match (&positional[1..], working) {
+            ([base], true) => PatchSource::Diff {
+                base: base.clone(),
+                right: None,
+                paths,
+            },
+            ([base, right], false) => PatchSource::Diff {
+                base: base.clone(),
+                right: Some(right.clone()),
+                paths,
+            },
+            _ => bail!("patch needs a base and a right side (or --working), or --commits"),
+        },
+    };
+    let backend = backend()?;
+    let started = std::time::Instant::now();
+    let size = backend.write_patch(Path::new(&root), &source, &out, &CancelToken::new())?;
+    println!(
+        "wrote {} ({size} bytes) in {:.1} ms",
+        out.display(),
+        started.elapsed().as_secs_f64() * 1e3
+    );
+    print_command_log(&backend);
+    Ok(())
+}
+
 /// `compare <root> <left> <right|--working> [--fork|--exact] [--file <path>]`:
 /// the sides, mode, counts and files of a comparison, or one file's diff.
 pub fn compare(args: &[String]) -> Result<()> {

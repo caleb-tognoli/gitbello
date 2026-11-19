@@ -5,7 +5,8 @@ extends Node
 ## (unified, base, side by side, keyboard and buttons), the commit that
 ## finishes the merge, the undo strip and Remove merge, then Rebase (a check
 ## that stops on a conflict, a clean one with pushed commits and a merge, the
-## undo strip and Undo). Keys go through the viewport like a user's. Pass
+## undo strip and Undo), and the dialog's Compare with Compare's Merge… that
+## opens it again. Keys go through the viewport like a user's. Pass
 ## --repo=<repo built by tests/visual/merge_prep.sh> --out=<directory>, set
 ## GITBELLO_CONFIG to a scratch config and launch windowed; --long also shoots
 ## the scrolling commit list of `long`. It merges and rebases there: never
@@ -146,7 +147,17 @@ func _ready() -> void:
 	await _shot("dialog-clean")
 	dialog.set_strategy("squash")
 	await _shot("dialog-clean-squash")
+	# Compare: the two sides in Compare, whose Merge… opens the dialog again.
+	dialog.compare_button().pressed.emit()
+	var compare: CompareView = view.compare()
+	await _wait(func() -> bool:
+		return compare.has_comparison() and compare.bar_button("merge").visible and not compare.bar_button("merge").disabled)
+	await _shot("compare-from-dialog", 30)
+	compare.bar_button("merge").pressed.emit()
+	await _wait(func() -> bool: return dialog.visible and dialog.strategy() == "squash")
+	await _shot("dialog-again-squash")
 	dialog.hide()
+	view.close_compare()
 	ops.merge_into_current("ahead", "ahead")
 	await _wait(shown)
 	await _shot("dialog-fast-forward")
@@ -201,6 +212,10 @@ func _ready() -> void:
 	ops.merge_into_current("topic", "topic")
 	await _wait(shown)
 	await _shot("dialog-conflicts-light")
+	dialog.compare_button().pressed.emit()
+	await _wait(func() -> bool: return view.compare().has_comparison() and view.compare().bar_button("merge").visible)
+	await _shot("compare-from-dialog-light", 30)
+	view.close_compare()
 	dialog.hide()
 	Actions.run_action(&"view.theme_dark")
 	# The plain branch list fits its rows the same way.

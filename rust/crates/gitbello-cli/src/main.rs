@@ -37,6 +37,8 @@ commands:
   compare <root> <left> <right|--working> [--fork|--exact] [--file <path>]
                                    sides, counts and files of a comparison,
                                    or one file's diff in it
+  patch <root> --out <file> (--commits <oid>... | <base> <right|--working> [--file <path>]...)
+                                   save a diff or commits as a patch (Save as patch)
   file-history <root> <file> [--from <rev>] [--rows a..b] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
@@ -85,6 +87,7 @@ fn main() -> Result<()> {
         Some("diff") => repo_cmds::diff(rest),
         Some("preview") => repo_cmds::preview(rest),
         Some("compare") => repo_cmds::compare(rest),
+        Some("patch") => repo_cmds::patch(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
         Some("op-state") => repo_cmds::op_state(rest),

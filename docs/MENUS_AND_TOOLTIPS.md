@@ -44,6 +44,7 @@ Help       Shortcuts…, What's new, Report an issue, Open config folder | About
 ## Copy and Open on <host>
 
 - **Copy ▸** Hash, Short hash, Subject, Message on a commit; Copy name on a branch, remote branch or tag; Copy path on a file (repository-relative for a file of a commit).
+- **Save as patch…** after Copy ▸ on a History commit, and in Compare's commit, All changes and file menus ([COMPARE.md](COMPARE.md) Actions).
 - **Open on <host>** for a commit, a branch with a live upstream, a remote branch, a tag, and a file in History or File history, on GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg and Gitea, recognised by host name only (`web_links.rs`, unit-tested; `runtime/web_pages.rs`; `RepoSession.ref_web_page`, `commit_web_page`). Hidden for unknown hosts, local remotes and branches never pushed. Known gap: a commit or tag that was never pushed still gets the entry.
 
 ## Tooltip cards

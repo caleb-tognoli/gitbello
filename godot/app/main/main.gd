@@ -1128,6 +1128,23 @@ func _register_branch_actions() -> void:
 			func() -> void: ops.call().copy_hash(String(target_commit.call()["hash"])),
 			PackedStringArray(),
 			func() -> bool: return not target_commit.call().is_empty())
+	var patch_block: Callable = func() -> String:
+		var target: Dictionary = commit.call()
+		if target.is_empty():
+			return "Select a commit in History"
+		if not current_page().history().selected_pair().is_empty():
+			return "Compare the commits to save a patch"
+		if bool(target.get("merge", false)):
+			return "Merge commits can't be saved as a patch"
+		return ""
+	Actions.register(&"commit.save_patch", "Save commit as patch…", "History",
+			func() -> void:
+				var target: Dictionary = commit.call()
+				var oids: PackedStringArray = PackedStringArray([String(target["hash"])])
+				var session: RepoSession = current_page().session
+				ops.call().save_patch(Core.patch_file_name("commit", String(target["subject"]), ""),
+						func(out: String) -> int: return session.save_commits_patch(oids, out)),
+			PackedStringArray(), func() -> bool: return String(patch_block.call()).is_empty(), patch_block)
 	_register_rewrite(is_ready, ops, commit)
 	_register_copy_and_web(is_ready, ref, commit)
 
@@ -1894,6 +1911,24 @@ func _register_compare_actions() -> void:
 			func() -> void: page.call().compare().revert(), PackedStringArray(),
 			func() -> bool: return shown.call() and page.call().compare().can_revert(),
 			func() -> String: return page.call().compare().revert_reason() if shown.call() else tr("No comparison open"))
+	Actions.register(&"compare.merge", "Merge into the current branch…", "Compare",
+			func() -> void:
+				var target: Dictionary = page.call().compare().merge_target()
+				page.call().ops().merge_into_current(String(target["target"]), String(target["shown"])),
+			PackedStringArray(),
+			func() -> bool: return shown.call() and page.call().compare().can_merge(),
+			func() -> String:
+				return page.call().compare().merge_reason() if shown.call() else tr("No comparison open"))
+	Actions.register(&"compare.save_patch", "Save as patch…", "Compare",
+			func() -> void: page.call().compare().save_patch(), PackedStringArray(),
+			func() -> bool: return shown.call() and page.call().compare().patch_reason().is_empty(),
+			func() -> String:
+				return page.call().compare().patch_reason() if shown.call() else tr("No comparison open"))
+	Actions.register(&"compare.save_file_patch", "Save file as patch…", "Compare",
+			func() -> void: page.call().compare().save_file_patch(), PackedStringArray(),
+			func() -> bool: return shown.call() and page.call().compare().file_patch_reason().is_empty(),
+			func() -> String:
+				return page.call().compare().file_patch_reason() if shown.call() else tr("No comparison open"))
 	Actions.register(&"compare.copy_hash", "Copy commit hash", "Compare",
 			func() -> void:
 				var commits: Array[Dictionary] = page.call().compare().selected_commits()

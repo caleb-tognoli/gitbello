@@ -14,6 +14,9 @@ use crate::runtime::normalize;
 /// File name inside the data dir.
 pub const FILE_NAME: &str = "repos.toml";
 
+/// The table of app-wide lists (no repository path looks like it).
+const APP_TABLE: &str = "*";
+
 #[derive(Debug, Default)]
 pub struct UiState {
     /// `None` keeps the state in memory only.
@@ -83,6 +86,25 @@ impl UiState {
     ) -> Result<(), ConfigError> {
         self.lists
             .entry(key(repo))
+            .or_default()
+            .insert(name.to_owned(), items);
+        self.save()
+    }
+
+    /// The app-wide list `name` (such as the folder patches were last
+    /// saved to), empty when none.
+    pub fn app_list(&self, name: &str) -> Vec<String> {
+        self.lists
+            .get(APP_TABLE)
+            .and_then(|lists| lists.get(name))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Sets the app-wide list `name` and saves the file.
+    pub fn set_app_list(&mut self, name: &str, items: Vec<String>) -> Result<(), ConfigError> {
+        self.lists
+            .entry(APP_TABLE.to_owned())
             .or_default()
             .insert(name.to_owned(), items);
         self.save()
@@ -232,10 +254,21 @@ mod tests {
         state
             .set_list(repo, "compare_recent", items.clone())
             .unwrap();
+        state
+            .set_app_list("patch_folder", vec!["C:/Users/ä/patches".to_owned()])
+            .unwrap();
         let loaded = UiState::load(Some(file));
         assert_eq!(loaded.list(repo, "compare_recent"), items);
         assert_eq!(loaded.get(repo).get("w"), Some(&3));
         assert!(loaded.list(repo, "other").is_empty());
+        assert_eq!(
+            loaded.app_list("patch_folder"),
+            vec!["C:/Users/ä/patches".to_owned()]
+        );
+        assert!(
+            loaded.list(repo, "patch_folder").is_empty(),
+            "app-wide lists stay apart"
+        );
         let mut moved = loaded;
         moved.rename(repo, Path::new("/new/place")).unwrap();
         assert_eq!(moved.list(Path::new("/new/place"), "compare_recent"), items);

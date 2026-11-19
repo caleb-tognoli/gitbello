@@ -16,6 +16,7 @@ use gitbello_core::new_repo::{
     init_folder_error, CloneOptions, CreateOptions, GITIGNORE_TEMPLATES,
 };
 use gitbello_core::ops::{branch_prefix_error, ref_name_error, PullMode};
+use gitbello_core::patch;
 use gitbello_core::paths;
 use gitbello_core::runtime::{
     DiffSlot, JobState, Runtime, RuntimeEvent, FALLBACK_DEFAULT_BRANCH, REPOSITORY_JOB_LABELS,
@@ -24,6 +25,8 @@ use gitbello_core::ui_state::{self, UiState};
 
 /// UI state list of a repository's recent comparisons.
 const RECENT_KEY: &str = "compare_recent";
+/// The app-wide UI state list holding the folder patches were last saved to.
+const PATCH_FOLDER_KEY: &str = "patch_folder";
 use gitbello_core::worktrees::{free_worktree_path, new_worktree_path_error};
 use godot::prelude::*;
 
@@ -928,6 +931,39 @@ impl AppCore {
             .set(Path::new(&repo.to_string()), &name.to_string(), value)
             .err()
             .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// The folder a patch was last saved to, or "".
+    #[func]
+    fn last_patch_folder(&self) -> GString {
+        gstr(
+            self.ui_state
+                .app_list(PATCH_FOLDER_KEY)
+                .first()
+                .map_or("", String::as_str),
+        )
+    }
+
+    /// Remembers `folder` as where patches are saved. Returns an error
+    /// message, or an empty string.
+    #[func]
+    fn set_last_patch_folder(&mut self, folder: GString) -> GString {
+        self.ui_state
+            .set_app_list(PATCH_FOLDER_KEY, vec![folder.to_string()])
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// A patch's file name: `commit` (`a` the subject: `0001-<slug>.patch`),
+    /// `comparison` (`<a>-vs-<b>.patch`) or `file` (`a` its path).
+    #[func]
+    fn patch_file_name(&self, kind: GString, a: GString, b: GString) -> GString {
+        let (a, b) = (a.to_string(), b.to_string());
+        gstr(&match kind.to_string().as_str() {
+            "commit" => patch::commit_file_name(&a),
+            "file" => patch::file_patch_name(&a),
+            _ => patch::comparison_file_name(&a, &b),
+        })
     }
 
     /// The repository's recent comparisons, newest first:

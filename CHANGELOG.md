@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Compare
+- The merge dialog has Compare: it opens the current branch beside what is merged, and
+  Compare's new Merge… (shown while the current branch is on the left) opens the dialog
+  again with the strategy you picked.
+- Save as patch…: All changes, the selected commits or a file in Compare, and a commit in
+  History, saved as a patch file (`git apply`, or `git am` for commits, which keeps their
+  author and message). Untracked and binary files are included; merge commits are refused.
+
 ### Blame
 - Blame keeps the blamed version's changes marked: the lines its commit added or changed
   (the uncommitted ones on the working copy) keep the diff's green and `+`, on the minimap

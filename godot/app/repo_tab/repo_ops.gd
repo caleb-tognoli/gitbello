@@ -23,6 +23,8 @@ signal close_requested(path: String)
 signal delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary)
 ## The Changes view should show; with `conflicts`, at the first conflicted file.
 signal changes_requested(conflicts: bool)
+## The merge dialog's Compare: show the current branch beside `target`.
+signal compare_requested(target: String)
 ## A commit message to offer in the commit box (after a squash merge).
 signal message_suggested(summary: String, body: String)
 
@@ -180,6 +182,7 @@ func _ready() -> void:
 	_build_reset_dialog()
 	_merge_dialog = MERGE_DIALOG.instantiate() as MergeDialog
 	_merge_dialog.start_requested.connect(_start_merge)
+	_merge_dialog.compare_requested.connect(compare_requested.emit)
 	_merge_dialog.session = session
 	add_child(_merge_dialog)
 
@@ -1479,6 +1482,51 @@ func copy_hash(oid: String) -> void:
 ## Opens a file Open asked for (`RepoSession.version_ready`) in its default
 ## app. Tests replace it to record the paths instead.
 static var opener: Callable = func(path: String) -> Error: return OS.shell_open(path)
+
+## Asks where a patch goes: `func(file_name: String, folder: String,
+## picked: Callable)`, calling `picked` with the chosen file. Empty uses the
+## native save dialog; tests replace it.
+static var patch_picker: Callable = Callable()
+
+
+## Save as patch… (COMPARE.md Actions): asks where to save `file_name`,
+## starting in the folder the last patch went to (first time: beside the
+## repository), then `write` (`func(out: String) -> int`, a `save patch`
+## job) writes it there. The toast offers Show in folder.
+func save_patch(file_name: String, write: Callable) -> void:
+	var folder: String = Core.last_patch_folder()
+	if folder.is_empty() or not DirAccess.dir_exists_absolute(folder):
+		folder = session.toplevel().get_base_dir()
+	var origin: Control = Actions.origin()
+	var picked: Callable = func(out: String) -> void: _write_patch(out, write, origin)
+	if patch_picker.is_valid():
+		patch_picker.call(file_name, folder, picked)
+		return
+	var dialog: FileDialog = FileDialog.new()
+	dialog.use_native_dialog = true
+	dialog.access = FileDialog.ACCESS_FILESYSTEM
+	dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	dialog.title = tr("Save as patch")
+	dialog.filters = PackedStringArray(["*.patch, *.diff ; " + tr("Patches")])
+	dialog.current_dir = folder
+	dialog.current_file = file_name
+	dialog.file_selected.connect(picked)
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			dialog.queue_free())
+	add_child(dialog)
+	dialog.popup_centered_ratio(0.6)
+
+
+func _write_patch(out: String, write: Callable, origin: Control) -> void:
+	Core.set_last_patch_folder(out.get_base_dir())
+	var job: int = write.call(out)
+	if feedback == null:
+		return
+	feedback.track(session, job, "Saving patch", "", origin, func(ok: bool) -> void:
+		if ok and feedback.toasts != null:
+			feedback.toasts.show_success(tr("Saved patch"), func() -> void: show_in_file_manager(out),
+					"Show in folder"))
 
 
 func _on_version_ready(path: String, error: Dictionary) -> void:

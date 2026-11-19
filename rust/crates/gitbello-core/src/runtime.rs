@@ -70,6 +70,7 @@ mod compare;
 mod file_history;
 mod ignore;
 mod new_worktree;
+mod patch;
 mod reset;
 mod web_pages;
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
