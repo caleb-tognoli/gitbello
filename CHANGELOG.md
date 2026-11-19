@@ -30,7 +30,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Reset to here… moves the current branch to any commit: Keep changes staged, Keep changes
   or Discard everything (local changes go on a shelf first). The dialog says how many
   commits the branch leaves or gains and warns when pushed ones would need a force push;
-  the undo strip takes the reset back ("Reset main to abc1234 · Undo").
+  the undo strip takes the reset back ("Reset main to “subject” · Undo").
+- Compare's Commits tab has Revert selected commits…: it reverts the commits HEAD has,
+  newest first, in one run.
+- Several commits cherry-picked or reverted from Compare are undone together from the undo
+  strip ("Reverted 3 commits · Undo"), even after a conflict stopped the run.
+- Questions, progress toasts, the operation banner, the undo strip and the reset's shelf
+  name commits by subject instead of a short hash.
 
 ### Icons
 - An operation shows the same icon everywhere: Clone, Open repository, New worktree,

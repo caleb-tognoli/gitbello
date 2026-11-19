@@ -25,7 +25,7 @@ const LIST_HEADER: PackedScene = preload("res://ui/list_header/list_header.tscn"
 const DIFF_PANEL: PackedScene = preload("res://ui/diff_view/diff_panel.tscn")
 const COMMIT_HEADER: PackedScene = preload("res://app/history/commit_header.tscn")
 ## The commit list's context menu.
-const COMMIT_MENU_ACTIONS: Array[StringName] = [&"compare.cherry_pick", &"", &"compare.copy_hash"]
+const COMMIT_MENU_ACTIONS: Array[StringName] = [&"compare.cherry_pick", &"compare.revert", &"", &"compare.copy_hash"]
 ## Icons of the sides, by `compare_info` side kind.
 const SIDE_ICONS: Dictionary[String, StringName] = {
 	"branch": &"GitBranch", "remote": &"GitRemote", "tag": &"GitTag", "commit": &"GitCommit", "working": &"FileList",
@@ -638,6 +638,42 @@ func cherry_pick() -> void:
 	ops.cherry_pick_commits(oids)
 
 
+## Whether the selected commits can be reverted on HEAD: all of them in
+## it, a merge commit only alone, nothing in progress.
+func can_revert() -> bool:
+	return session != null and revert_reason().is_empty()
+
+
+func revert_reason() -> String:
+	var commits: Array[Dictionary] = selected_commits()
+	if commits.is_empty():
+		return tr("Select commits")
+	if session != null and not session.operation().is_empty():
+		return tr("Finish the operation in progress first")
+	for commit: Dictionary in commits:
+		if not bool(commit["in_head"]):
+			var here: String = session.current_branch() if session != null else ""
+			return tr("%s is not in %s") % [ShortHash.subject(String(commit["subject"]), String(commit["oid"])),
+					here if not here.is_empty() else "HEAD"]
+		if commits.size() > 1 and int(commit["parents"]) > 1:
+			return tr("Revert a merge commit alone")
+	return ""
+
+
+## Reverts the selected commits on HEAD after asking, newest first.
+func revert() -> void:
+	if not can_revert() or ops == null:
+		return
+	var commits: Array[Dictionary] = selected_commits()
+	if commits.size() == 1:
+		ops.revert(String(commits[0]["oid"]), String(commits[0]["subject"]))
+		return
+	var oids: PackedStringArray = PackedStringArray()
+	for commit: Dictionary in commits:
+		oids.append(String(commit["oid"]))
+	ops.revert_commits(oids)
+
+
 ## A right-click on a ref chip is that ref's menu; elsewhere the commits'.
 func _on_commit_context(row: int, at_position: Vector2) -> void:
 	var label: Dictionary = _commits.label_at(row, at_position)
@@ -649,6 +685,7 @@ func _on_commit_context(row: int, at_position: Vector2) -> void:
 	var onto: String = session.current_branch() if session != null else ""
 	_show_actions(_commit_menu, COMMIT_MENU_ACTIONS, _commits.get_screen_position() + at_position, {
 		&"compare.cherry_pick": tr("Cherry-pick onto %s") % (onto if not onto.is_empty() else "HEAD"),
+		&"compare.revert": tr("Revert on %s") % (onto if not onto.is_empty() else "HEAD"),
 	})
 
 

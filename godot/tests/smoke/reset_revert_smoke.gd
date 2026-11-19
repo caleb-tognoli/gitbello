@@ -2,7 +2,8 @@ extends SmokeTest
 ## Reset to here and Revert (UX.md Reset to here, Revert) from History's
 ## commit menu: the greyed reasons, the reset dialog's check (what moves and
 ## the pushed warning), Keep changes and Discard everything with the undo
-## strip's text and Undo, and a revert committing at once. The app runs git.
+## strip's text and Undo, a revert committing at once, and two commits
+## reverted in one run, undone whole. The app runs git.
 ## Uses fixture `repo-18`: on `main`, "Initial commit" and "Add app" are
 ## pushed, HEAD "Improve app" is not; `app.txt` is edited and `notes.txt`
 ## untracked. Skipped without `--fixtures`.
@@ -64,7 +65,7 @@ func run() -> void:
 	var box: CommitBox = page.changes().commit_box()
 	expect(await wait_until(func() -> bool: return String(session.undoable_commit().get("reset", "")) == "keep_changes"),
 			"the undo strip offers the reset")
-	expect(await wait_until(func() -> bool: return box.undo_text() == "Reset main to %s" % ShortHash.of(add_app)),
+	expect(await wait_until(func() -> bool: return box.undo_text() == "Reset main to “Add app”"),
 			"the strip says it: %s" % box.undo_text())
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.undo")) and Actions.run_action(&"commit.undo"),
 			"Undo runs")
@@ -88,6 +89,11 @@ func run() -> void:
 	expect(not FileAccess.file_exists(repo.path_join("notes.txt")), "the untracked file is on the shelf")
 	expect(await wait_until(func() -> bool: return String(session.undoable_commit().get("reset", "")) == "discard"),
 			"the undo strip offers the discard")
+	var shelf_names: PackedStringArray = PackedStringArray()
+	for shelf: Dictionary in session.shelves():
+		shelf_names.append(String(shelf.get("name", "")))
+	expect(shelf_names.has("Before reset to “Initial commit”"), "the shelf names the commit by subject: %s" % ", ".join(shelf_names))
+	expect_eq(box.undo_text(), "Reset main to “Initial commit”", "the strip names the root by subject")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.undo")) and Actions.run_action(&"commit.undo"),
 			"Undo runs again")
 	expect(await wait_until(func() -> bool:
@@ -109,6 +115,21 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return box.undo_text() == "Revert \"Initial commit\""),
 			"the undo strip offers the revert commit: %s" % box.undo_text())
 	expect(not FileAccess.file_exists(repo.path_join("README.md")), "the reverted commit's file is gone")
+
+	# Revert the root and its revert in one run: newest first, one undo.
+	var reverted: String = String(session.status().get("oid", ""))
+	ops.revert_commits(PackedStringArray([root, reverted]))
+	expect(await wait_until(func() -> bool: return confirm.visible), "the run asks first")
+	expect_eq(confirm.dialog_text, "Revert 2 commits on main, newest first?", "it counts them")
+	confirm.get_ok_button().pressed.emit()
+	expect(await wait_until(func() -> bool: return box.undo_text() == "Reverted 2 commits"),
+			"the undo strip offers the run: %s" % box.undo_text())
+	expect(not FileAccess.file_exists(repo.path_join("README.md")), "the file came back, then went again")
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.undo")) and Actions.run_action(&"commit.undo"),
+			"Undo runs on the run")
+	expect(await wait_until(func() -> bool: return String(session.status().get("oid", "")) == reverted),
+			"Undo took both reverts back")
+	expect(await wait_until(func() -> bool: return _codes(session) == dirty), "local changes are still there")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()

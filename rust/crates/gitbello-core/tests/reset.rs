@@ -1,5 +1,6 @@
 //! Revert and Reset to here through the runtime, on temporary
-//! repositories: the revert commit and its conflicts, the reset check,
+//! repositories: the revert commit and its conflicts, reverting and
+//! cherry-picking several commits as one undoable run, the reset check,
 //! each reset mode with local changes, and undo.
 
 use crate::support;
@@ -8,6 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use gitbello_core::git::GitErrorKind;
+use gitbello_core::merge::{FileChoice, RunDone};
 use gitbello_core::ops::RefOp;
 use gitbello_core::repo::Operation;
 use gitbello_core::reset::{ResetCheck, ResetMode};
@@ -58,7 +60,9 @@ fn check(rt: &mut Runtime, key: &Path, target: &str) -> Option<ResetCheck> {
 }
 
 fn reset(rt: &mut Runtime, key: &Path, target: &str, mode: ResetMode) {
-    ok(rt, key, |rt| rt.reset_head(key, target, mode));
+    ok(rt, key, |rt| {
+        rt.reset_head(key, target, mode, "Target subject")
+    });
     settle(rt, key);
 }
 
@@ -83,7 +87,7 @@ fn reverts_commits_merges_and_stops_at_conflicts() {
 
     let b = oid(&repo, "HEAD~3");
     ok(&mut rt, &key, |rt| {
-        rt.ref_op(&key, RefOp::Revert { commit: b })
+        rt.ref_op(&key, RefOp::Revert { commits: vec![b] })
     });
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "Revert \"add b\"");
     assert_eq!(read(&repo, "b.txt"), None);
@@ -91,14 +95,19 @@ fn reverts_commits_merges_and_stops_at_conflicts() {
 
     // A merge reverts against its first parent.
     ok(&mut rt, &key, |rt| {
-        rt.ref_op(&key, RefOp::Revert { commit: merge })
+        rt.ref_op(
+            &key,
+            RefOp::Revert {
+                commits: vec![merge],
+            },
+        )
     });
     assert_eq!(read(&repo, "m.txt"), None);
 
     // `add a` was edited since: the revert stops at a conflict.
     let a = oid(&repo, "HEAD~6");
     let err = outcome(&mut rt, &key, |rt| {
-        rt.ref_op(&key, RefOp::Revert { commit: a })
+        rt.ref_op(&key, RefOp::Revert { commits: vec![a] })
     })
     .expect("conflict");
     assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
@@ -110,6 +119,149 @@ fn reverts_commits_merges_and_stops_at_conflicts() {
     });
     assert_eq!(rt.repo(&key).unwrap().operation(), None);
     assert_eq!(read(&repo, "a.txt").as_deref(), Some("a2\n"));
+    // One commit reverted is undone as a commit, not as a run.
+    assert!(rt
+        .repo(&key)
+        .unwrap()
+        .rebase_undo()
+        .is_none_or(|u| u.run.is_none()));
+}
+
+/// The run's undo once it is offered.
+fn run_undo(rt: &mut Runtime, key: &Path) -> Option<RunDone> {
+    poll_until(rt, |rt, _| {
+        rt.repo(key).and_then(|s| s.rebase_undo()).is_some()
+    });
+    rt.repo(key)
+        .and_then(|s| s.rebase_undo())
+        .and_then(|u| u.run)
+}
+
+/// The subjects of the last `n` commits, newest first.
+fn subjects(repo: &TestRepo, n: usize) -> Vec<String> {
+    repo.git(&["log", &format!("-{n}"), "--format=%s"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn reverts_several_commits_newest_first_and_undoes_the_run() {
+    let repo = repo();
+    let (mut rt, key) = open(&repo);
+    let before = repo.head();
+    // Oldest first, as Compare lists them.
+    let commits = vec![
+        oid(&repo, "HEAD~2"),
+        oid(&repo, "HEAD~1"),
+        oid(&repo, "HEAD"),
+    ];
+    ok(&mut rt, &key, |rt| {
+        rt.ref_op(&key, RefOp::Revert { commits })
+    });
+    assert_eq!(
+        subjects(&repo, 3),
+        ["Revert \"add a\"", "Revert \"add b\"", "Revert \"add c\""]
+    );
+    assert_eq!((read(&repo, "a.txt"), read(&repo, "c.txt")), (None, None));
+    let run = run_undo(&mut rt, &key).expect("the run is offered");
+    assert_eq!((run.operation, run.count), (Operation::Revert, 3));
+
+    undo(&mut rt, &key);
+    assert_eq!(repo.head(), before);
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("a\n"));
+    assert!(rt.repo(&key).unwrap().rebase_undo().is_none());
+}
+
+#[test]
+fn a_run_stopped_by_a_conflict_is_undone_whole_once_committed() {
+    let repo = repo();
+    repo.commit("x.txt", "1\n", "add x");
+    repo.commit("x.txt", "2\n", "edit x");
+    repo.commit("y.txt", "y\n", "add y");
+    repo.commit("x.txt", "3\n", "edit x again");
+    let (mut rt, key) = open(&repo);
+    let before = repo.head();
+    let commits = vec![oid(&repo, "HEAD~2"), oid(&repo, "HEAD~1")];
+
+    // "add y" comes off first; "edit x" conflicts with "edit x again".
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.ref_op(&key, RefOp::Revert { commits })
+    })
+    .expect("conflict");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
+    assert_eq!(subjects(&repo, 1), ["Revert \"add y\""]);
+    poll_until(&mut rt, |rt, _| {
+        let state = rt.repo(&key).unwrap();
+        state.operation() == Some(Operation::Revert)
+            && state.status().is_some_and(|s| s.has_conflicts())
+    });
+    assert!(rt
+        .repo(&key)
+        .unwrap()
+        .rebase_undo()
+        .is_none_or(|u| u.run.is_none()));
+
+    // The commit box commits the resolved revert, which ends the run.
+    ok(&mut rt, &key, |rt| {
+        rt.resolve_file(&key, Path::new("x.txt"), FileChoice::Theirs)
+    });
+    settle(&mut rt, &key);
+    ok(&mut rt, &key, |rt| {
+        rt.commit(&key, "Revert \"edit x\"\n".into(), false)
+    });
+    assert_eq!(rt.repo(&key).unwrap().operation(), None);
+    let run = run_undo(&mut rt, &key).expect("the run is offered");
+    assert_eq!((run.operation, run.count), (Operation::Revert, 2));
+
+    undo(&mut rt, &key);
+    assert_eq!(repo.head(), before);
+    assert_eq!(read(&repo, "x.txt").as_deref(), Some("3\n"));
+}
+
+#[test]
+fn a_cherry_pick_run_continued_past_a_conflict_is_undone_whole() {
+    let repo = repo();
+    repo.branch("topic");
+    repo.checkout("topic");
+    repo.commit("t1.txt", "t1\n", "topic one");
+    repo.commit("a.txt", "topic a\n", "topic edits a");
+    repo.commit("t3.txt", "t3\n", "topic three");
+    repo.checkout("main");
+    repo.commit("a.txt", "main a\n", "main edits a");
+    let (mut rt, key) = open(&repo);
+    let before = repo.head();
+    let commits: Vec<String> = ["topic~2", "topic~1", "topic"]
+        .iter()
+        .map(|rev| oid(&repo, rev))
+        .collect();
+
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.ref_op(&key, RefOp::CherryPick { commits })
+    })
+    .expect("conflict");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
+    poll_until(&mut rt, |rt, _| {
+        let state = rt.repo(&key).unwrap();
+        state.operation() == Some(Operation::CherryPick)
+            && state.status().is_some_and(|s| s.has_conflicts())
+    });
+    ok(&mut rt, &key, |rt| {
+        rt.resolve_file(&key, Path::new("a.txt"), FileChoice::Theirs)
+    });
+    settle(&mut rt, &key);
+    // Continue commits it and picks the rest.
+    ok(&mut rt, &key, |rt| rt.continue_operation(&key, None));
+    assert_eq!(
+        subjects(&repo, 3),
+        ["topic three", "topic edits a", "topic one"]
+    );
+    let run = run_undo(&mut rt, &key).expect("the run is offered");
+    assert_eq!((run.operation, run.count), (Operation::CherryPick, 3));
+
+    undo(&mut rt, &key);
+    assert_eq!(repo.head(), before);
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("main a\n"));
 }
 
 #[test]

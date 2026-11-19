@@ -844,7 +844,17 @@ impl RepoSession {
     #[func]
     fn revert(&self, oid: GString) -> i64 {
         self.ref_op(RefOp::Revert {
-            commit: oid.to_string(),
+            commits: vec![oid.to_string()],
+        })
+    }
+
+    /// Reverts `oids` (oldest first, as Compare lists them) newest first,
+    /// with git's messages; a conflict stops on that commit and Continue
+    /// reverts the rest. Undo takes back the whole run. Label `revert`.
+    #[func]
+    fn revert_commits(&self, oids: PackedStringArray) -> i64 {
+        self.ref_op(RefOp::Revert {
+            commits: oids.as_slice().iter().map(|o| o.to_string()).collect(),
         })
     }
 
@@ -878,14 +888,15 @@ impl RepoSession {
 
     /// Resets HEAD to `target` (`mode`: `keep_staged`, `keep_changes` or
     /// `discard`; a discard shelves local changes first). Label `reset`; it
-    /// can be undone like a rebase (`undoable_commit().reset`).
+    /// can be undone like a rebase (`undoable_commit().reset`). `subject`
+    /// names the target in the shelf and the undo strip.
     #[func]
-    fn reset_head(&self, target: GString, mode: GString) -> i64 {
+    fn reset_head(&self, target: GString, mode: GString, subject: GString) -> i64 {
         let Some(mode) = ResetMode::from_id(&mode.to_string()) else {
             return -1;
         };
-        let target = target.to_string();
-        job_id(runtime_cell::with(|rt| rt.reset_head(&self.key, &target, mode)).flatten())
+        let (target, subject) = (target.to_string(), subject.to_string());
+        job_id(runtime_cell::with(|rt| rt.reset_head(&self.key, &target, mode, &subject)).flatten())
     }
 
     /// Aborts the operation in progress (merge, cherry-pick, rebase, ...).

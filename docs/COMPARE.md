@@ -41,6 +41,8 @@ All actions, so also in the palette:
 
 - File menu: **Restore from <left>** / **Restore from <right>** writes that side's version into the working copy (a file missing on that side is deleted); the left side means its own revision (not the merge base) and, while narrowed, the commit's parent or the commit. Backed up first; the toast offers Undo, as for discard. Disabled for a side that is the working copy.
 - Commits: select commits not reachable from HEAD → **Cherry-pick onto <current branch>**, oldest first, through the cherry-pick flow and its conflict banner. A multi-commit cherry-pick refuses merge commits (one merge alone keeps the mainline-1 flow), and finishing a conflicted step through gitbello's commit continues the rest of the sequence.
+- Commits: select commits HEAD has → **Revert on <current branch>** (`compare.revert`, "Revert selected commits…"), asking "Revert 3 commits on main, newest first?", then `revert --no-edit` newest first so later changes come off before the ones they build on (one commit alone goes through History's Revert flow, a merge against its first parent). A merge commit among several is refused ("Revert a merge commit alone"); a commit HEAD lacks greys it ("“x” is not in main"). Conflicts stop in the revert banner and Continue reverts the rest.
+- Either run of several commits is undone whole from the undo strip ("Reverted 3 commits · Undo", "Cherry-picked 3 commits · Undo"), also after it stopped on a conflict and was finished ([UX.md](UX.md) Undo commit strip).
 
 ## Core
 

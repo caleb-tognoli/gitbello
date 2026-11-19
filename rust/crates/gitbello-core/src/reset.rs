@@ -82,10 +82,33 @@ pub struct ResetDone {
     pub upstream: Option<String>,
 }
 
-/// The name of the shelf a discard leaves local changes on.
-pub fn shelf_name(target: &str) -> String {
-    let short: String = target.chars().take(7).collect();
-    format!("Before reset to {short}")
+/// Longer subjects are cut with "…" where a commit is named in a line
+/// (as `ShortHash.SUBJECT_LENGTH` in the UI).
+pub const SUBJECT_LENGTH: usize = 50;
+
+/// How a reset names its target: its subject's first line cut to
+/// [`SUBJECT_LENGTH`] with "…", or the short hash when it has none.
+pub fn target_name(target: &str, subject: &str) -> String {
+    let line = subject.trim().lines().next().unwrap_or_default().trim();
+    if line.is_empty() {
+        return target.chars().take(7).collect();
+    }
+    if line.chars().count() <= SUBJECT_LENGTH {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(SUBJECT_LENGTH - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The name of the shelf a discard leaves local changes on: "Before reset
+/// to “subject”", or the short hash without a subject.
+pub fn shelf_name(target: &str, subject: &str) -> String {
+    let name = target_name(target, subject);
+    if subject.trim().is_empty() {
+        format!("Before reset to {name}")
+    } else {
+        format!("Before reset to “{name}”")
+    }
 }
 
 #[cfg(test)]
@@ -108,11 +131,27 @@ mod tests {
         assert_eq!(ResetMode::Discard.undo_flag(), "--keep");
     }
 
+    const OID: &str = "0123456789abcdef0123456789abcdef01234567";
+
     #[test]
-    fn shelf_names_the_short_hash() {
+    fn shelf_names_the_subject() {
         assert_eq!(
-            shelf_name("0123456789abcdef0123456789abcdef01234567"),
-            "Before reset to 0123456"
+            shelf_name(OID, "Fix the login timeout\n\nBody"),
+            "Before reset to “Fix the login timeout”"
         );
+    }
+
+    #[test]
+    fn shelf_without_a_subject_names_the_short_hash() {
+        assert_eq!(shelf_name(OID, "  "), "Before reset to 0123456");
+    }
+
+    #[test]
+    fn long_subjects_are_cut() {
+        let long = "word ".repeat(20);
+        let name = target_name(OID, &long);
+        assert_eq!(name.chars().count(), SUBJECT_LENGTH);
+        assert!(name.ends_with("word…"), "{name}");
+        assert_eq!(target_name(OID, "Short"), "Short");
     }
 }

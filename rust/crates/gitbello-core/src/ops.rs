@@ -232,10 +232,12 @@ pub enum RefOp {
     CherryPick {
         commits: Vec<String>,
     },
-    /// Reverts `commit` with git's message (a merge against its first
-    /// parent); conflicts leave the revert in progress.
+    /// Reverts `commits` with git's message; conflicts leave the revert in
+    /// progress. One commit may be a merge (reverted against its first
+    /// parent); several, listed oldest first, are reverted newest first
+    /// (git's sequencer).
     Revert {
-        commit: String,
+        commits: Vec<String>,
     },
     /// Aborts the operation in progress.
     Abort(Operation),

@@ -2,7 +2,9 @@ extends Node
 ## Reset to here and Revert in numbered shots, dark then light: the reset
 ## dialog on "Add app" (one unpushed commit left), on the root (a pushed one
 ## left, with the warning), the undo strip after Keep changes (with a 2x
-## crop of the commit box), and Revert's question (dialogs with a 2x crop).
+## crop of the commit box), Revert's question, and two commits reverted in
+## one run: its question and the strip's "Reverted 2 commits" (dialogs with
+## a 2x crop).
 ## Each shot prints what it shows. Pass --repo=<CLI fixture repo-1> --out=<directory> and set
 ## GITBELLO_CONFIG to a scratch config before launching windowed. It resets
 ## the fixture's main and undoes it: throwaway fixtures only.
@@ -42,6 +44,9 @@ func _ready() -> void:
 	var head: String = String(session.status().get("oid", ""))
 	var add_app: String = String(session.rewrite_messages(head)["parent"])
 	var root: String = String(session.rewrite_messages(add_app)["parent"])
+	session.job_finished.connect(func(_job: int, label: String, ok: bool, error: Dictionary) -> void:
+		if not ok:
+			printerr("reset_screenshots: %s failed: %s" % [label, error]))
 	var dialog: ConfirmationDialog = ops.reset_dialog()
 	for theme: String in ["dark", "light"]:
 		Actions.run_action(StringName("view.theme_" + theme))
@@ -85,6 +90,29 @@ func _ready() -> void:
 			return
 		await _shot_window(confirm, "revert-ask-" + theme, confirm.dialog_text)
 		confirm.hide()
+		# Two commits reverted in one run (as Compare does), then the
+		# strip's whole-run undo. The fixture's edit of app.txt goes on a
+		# shelf meanwhile (the revert touches it).
+		var shelf_count: int = session.shelves().size()
+		session.shelve(PackedStringArray(["app.txt"]), "Around the revert run")
+		if not await _wait(func() -> bool: return session.shelves().size() > shelf_count):
+			return
+		var shelf: String = String(session.shelves()[0]["oid"])
+		ops.revert_commits(PackedStringArray([add_app, head]))
+		if not await _wait(func() -> bool: return confirm.visible):
+			return
+		await _shot_window(confirm, "revert-run-ask-" + theme, confirm.dialog_text)
+		confirm.get_ok_button().pressed.emit()
+		page.show_view(WorktreeView.View.CHANGES)
+		if not await _wait(func() -> bool: return box.undo_text().begins_with("Reverted")):
+			return
+		await _shot("revert-run-strip-" + theme, box, box.undo_text())
+		Actions.run_action(&"commit.undo")
+		if not await _wait(func() -> bool: return String(session.status().get("oid", "")) == head):
+			return
+		session.restore_shelf(shelf)
+		if not await _wait(func() -> bool: return session.shelves().size() == shelf_count):
+			return
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)

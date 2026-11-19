@@ -632,19 +632,39 @@ impl CliBackend {
         }
     }
 
-    /// Whether git's sequencer has picks (or reverts) left to apply.
-    fn sequencer_pending(&self, toplevel: &Path, cancel: &CancelToken) -> Result<bool, GitError> {
-        let out = self.read(
-            toplevel,
-            &["rev-parse", "--git-path", "sequencer/todo"],
-            cancel,
-        )?;
+    /// The path of `name` in the git directory (`rev-parse --git-path`).
+    fn git_path(
+        &self,
+        toplevel: &Path,
+        name: &str,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, GitError> {
+        let out = self.read(toplevel, &["rev-parse", "--git-path", name], cancel)?;
         let path = PathBuf::from(out.stdout_text().trim());
-        let path = if path.is_absolute() {
+        Ok(if path.is_absolute() {
             path
         } else {
             toplevel.join(path)
-        };
+        })
+    }
+
+    /// Where a sequence of picks (or reverts) started, while one is in
+    /// progress: `sequencer/head`, which git writes for several commits only.
+    pub(super) fn sequence_start_impl(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        let path = self.git_path(toplevel, "sequencer/head", cancel)?;
+        Ok(fs::read_to_string(path)
+            .ok()
+            .map(|head| head.trim().to_owned())
+            .filter(|head| !head.is_empty()))
+    }
+
+    /// Whether git's sequencer has picks (or reverts) left to apply.
+    fn sequencer_pending(&self, toplevel: &Path, cancel: &CancelToken) -> Result<bool, GitError> {
+        let path = self.git_path(toplevel, "sequencer/todo", cancel)?;
         Ok(fs::read_to_string(path).is_ok_and(|todo| {
             todo.lines()
                 .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))

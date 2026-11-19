@@ -540,6 +540,15 @@ pub trait GitBackend: Send + Sync {
         operation: Operation,
         cancel: &CancelToken,
     ) -> Result<(), GitError>;
+    /// Where a cherry-pick or revert of several commits started (git's
+    /// `sequencer/head`), while one is in progress.
+    fn sequence_start(
+        &self,
+        _toplevel: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        Ok(None)
+    }
     /// The commit the undo strip offers and the commits HEAD lacks.
     fn head_info(&self, repo: &Path, cancel: &CancelToken) -> Result<HeadInfo, GitError>;
     /// Undoes HEAD, which must still be `oid`; returns its message.
@@ -1936,15 +1945,24 @@ impl GitBackend for CliBackend {
                     git(&args)
                 }
             },
-            RefOp::Revert { commit } => {
-                let parents = ["rev-list", "--parents", "-n", "1", commit, "--"];
-                let out = self.read(toplevel, &parents, cancel)?;
-                if out.stdout_text().split_whitespace().count() > 2 {
-                    git(&["revert", "--no-edit", "--mainline", "1", commit])
-                } else {
-                    git(&["revert", "--no-edit", commit])
+            RefOp::Revert { commits } => match commits.as_slice() {
+                [] => Ok(()),
+                [commit] => {
+                    let parents = ["rev-list", "--parents", "-n", "1", commit, "--"];
+                    let out = self.read(toplevel, &parents, cancel)?;
+                    if out.stdout_text().split_whitespace().count() > 2 {
+                        git(&["revert", "--no-edit", "--mainline", "1", commit])
+                    } else {
+                        git(&["revert", "--no-edit", commit])
+                    }
                 }
-            }
+                // Newest first: later changes come off before the ones they build on.
+                many => {
+                    let mut args = vec!["revert", "--no-edit"];
+                    args.extend(many.iter().rev().map(String::as_str));
+                    git(&args)
+                }
+            },
             RefOp::Abort(operation) => git(abort_args(*operation)),
         }
     }
@@ -2507,6 +2525,14 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         self.skip_operation_impl(toplevel, operation, cancel)
+    }
+
+    fn sequence_start(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        self.sequence_start_impl(toplevel, cancel)
     }
 
     fn compare(

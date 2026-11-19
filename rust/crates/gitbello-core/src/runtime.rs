@@ -43,8 +43,8 @@ use crate::library::{
 };
 use crate::merge::{
     self as merge, BlockChoice, ConflictFile, ConflictKind, ConflictLayout, ConflictOp, FileChoice,
-    HeadInfo, MergeMode, MergePreview, OperationDetails, RebaseCheck, RebaseUndo, UndoMode,
-    UndoableCommit,
+    HeadInfo, MergeMode, MergePreview, OperationDetails, RebaseCheck, RebaseUndo, RunDone,
+    UndoMode, UndoableCommit,
 };
 use crate::new_repo::{self, CloneOptions, CreateOptions, FIRST_COMMIT_MESSAGE};
 use crate::ops::{
@@ -2918,21 +2918,19 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.can_commit(amend))?;
         if state.commit_mode().locks_picks() {
-            // A merge or cherry-pick commits the index as it is.
+            // A merge or cherry-pick commits the index as it is; finishing a
+            // run of several picks or reverts offers it as one undo.
             let operation = state.operation?;
+            let branch = state.current_branch().map(str::to_owned);
             return Some(self.scheduler.submit(JobSpec::write(
                 key,
                 COMMIT_JOB_LABEL,
                 RefreshSet::all(),
                 move |ctx| {
-                    ctx.backend()
-                        .continue_operation(
-                            &toplevel,
-                            operation,
-                            Some(&message),
-                            ctx.cancel_token(),
-                        )
-                        .map(|()| JobOutput::Done)
+                    let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                    let start = sequence_start(backend, &toplevel, operation, cancel)?;
+                    backend.continue_operation(&toplevel, operation, Some(&message), cancel)?;
+                    finish_run(backend, &toplevel, branch, operation, start)
                 },
             )));
         }
@@ -3330,12 +3328,29 @@ impl Runtime {
         };
         let toplevel = self.toplevel_of(key)?;
         let label = op.label();
+        // Several commits picked or reverted on a branch undo as one run.
+        let run = match &op {
+            RefOp::CherryPick { commits } if commits.len() > 1 => Some(Operation::CherryPick),
+            RefOp::Revert { commits } if commits.len() > 1 => Some(Operation::Revert),
+            _ => None,
+        };
+        let branch = self
+            .repos
+            .get(key)
+            .and_then(RepoState::current_branch)
+            .map(str::to_owned);
         Some(
             self.scheduler
                 .submit(JobSpec::write(key, label, refresh, move |ctx| {
-                    ctx.backend()
-                        .ref_op(&toplevel, &op, ctx.cancel_token())
-                        .map(|()| JobOutput::Done)
+                    let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                    let (Some(operation), Some(branch)) = (run, branch) else {
+                        return backend
+                            .ref_op(&toplevel, &op, cancel)
+                            .map(|()| JobOutput::Done);
+                    };
+                    let before = backend.resolve(&toplevel, "HEAD", cancel)?;
+                    backend.ref_op(&toplevel, &op, cancel)?;
+                    run_done(backend, &toplevel, branch, operation, before)
                 })),
         )
     }
@@ -3490,6 +3505,7 @@ impl Runtime {
                             after,
                             rewrite: None,
                             reset: None,
+                            run: None,
                         }))
                     }
                     _ => JobOutput::Done,
@@ -3550,6 +3566,7 @@ impl Runtime {
                             after,
                             rewrite: Some(done),
                             reset: None,
+                            run: None,
                         }))
                     }
                     _ => JobOutput::Done,
@@ -3587,7 +3604,8 @@ impl Runtime {
 
     /// Finishes the operation in progress after its conflicts were resolved:
     /// commits a merge or cherry-pick with `message` (git's when `None`),
-    /// or continues a rebase. Label [`CONTINUE_JOB_LABEL`].
+    /// or continues a rebase. Finishing a run of several cherry-picks or
+    /// reverts offers it as one undo. Label [`CONTINUE_JOB_LABEL`].
     pub fn continue_operation(&self, key: &Path, message: Option<String>) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key)?;
@@ -3595,35 +3613,37 @@ impl Runtime {
         if state.status().is_some_and(RepoStatus::has_conflicts) {
             return None;
         }
+        let branch = state.current_branch().map(str::to_owned);
         Some(self.scheduler.submit(JobSpec::write(
             key,
             CONTINUE_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
-                ctx.backend()
-                    .continue_operation(
-                        &toplevel,
-                        operation,
-                        message.as_deref(),
-                        ctx.cancel_token(),
-                    )
-                    .map(|()| JobOutput::Done)
+                let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                let start = sequence_start(backend, &toplevel, operation, cancel)?;
+                backend.continue_operation(&toplevel, operation, message.as_deref(), cancel)?;
+                finish_run(backend, &toplevel, branch, operation, start)
             },
         )))
     }
 
-    /// Skips the commit a rebase stopped at. Label [`SKIP_JOB_LABEL`].
+    /// Skips the commit a rebase stopped at. Finishing a run of several
+    /// cherry-picks or reverts offers it as one undo. Label
+    /// [`SKIP_JOB_LABEL`].
     pub fn skip_operation(&self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
-        let operation = self.repos.get(key)?.operation?;
+        let state = self.repos.get(key)?;
+        let operation = state.operation?;
+        let branch = state.current_branch().map(str::to_owned);
         Some(self.scheduler.submit(JobSpec::write(
             key,
             SKIP_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
-                ctx.backend()
-                    .skip_operation(&toplevel, operation, ctx.cancel_token())
-                    .map(|()| JobOutput::Done)
+                let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                let start = sequence_start(backend, &toplevel, operation, cancel)?;
+                backend.skip_operation(&toplevel, operation, cancel)?;
+                finish_run(backend, &toplevel, branch, operation, start)
             },
         )))
     }
@@ -5147,6 +5167,72 @@ fn folder_error(
 /// Fetches `task`'s remote, then adds the worktree with its new branch. On
 /// failure, removes what `git worktree add` left behind (it may have
 /// created the branch before refusing the folder).
+/// Where the run of several cherry-picks or reverts in progress started, if
+/// that is what `operation` is.
+fn sequence_start(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    operation: Operation,
+    cancel: &CancelToken,
+) -> Result<Option<String>, GitError> {
+    match operation {
+        Operation::CherryPick | Operation::Revert => backend.sequence_start(toplevel, cancel),
+        _ => Ok(None),
+    }
+}
+
+/// After Continue or Skip: once the run that started at `start` on `branch`
+/// is finished (git's sequencer is done with it), it is offered as one undo.
+fn finish_run(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    branch: Option<String>,
+    operation: Operation,
+    start: Option<String>,
+) -> Result<JobOutput, GitError> {
+    let (Some(branch), Some(start)) = (branch, start) else {
+        return Ok(JobOutput::Done);
+    };
+    // The run goes on (another commit stopped it): nothing to offer yet.
+    if backend
+        .sequence_start(toplevel, &CancelToken::new())?
+        .is_some()
+    {
+        return Ok(JobOutput::Done);
+    }
+    run_done(backend, toplevel, branch, operation, Some(start))
+}
+
+/// The undo of a run of cherry-picks or reverts on `branch` from `before`
+/// to HEAD, counting the commits it made.
+fn run_done(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    branch: String,
+    operation: Operation,
+    before: Option<String>,
+) -> Result<JobOutput, GitError> {
+    // Done: reading where it ended must not be cut short.
+    let cancel = CancelToken::new();
+    let after = backend.resolve(toplevel, "HEAD", &cancel)?;
+    let (Some(before), Some(after)) = (before, after) else {
+        return Ok(JobOutput::Done);
+    };
+    if before == after {
+        return Ok(JobOutput::Done);
+    }
+    let count = backend.count_commits(toplevel, std::slice::from_ref(&before), &after, &cancel)?;
+    Ok(JobOutput::Rebased(Box::new(RebaseUndo {
+        branch,
+        onto: String::new(),
+        before,
+        after,
+        rewrite: None,
+        reset: None,
+        run: Some(RunDone { operation, count }),
+    })))
+}
+
 /// Reads what the undo strip and the graph's `in_head` need.
 fn submit_head_info(scheduler: &JobScheduler, key: &Path) {
     scheduler.submit(JobSpec::read(key, HEAD_INFO_JOB_LABEL, |ctx| {

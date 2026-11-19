@@ -1002,6 +1002,10 @@ pub fn operation_info(state: &RepoState) -> VarDictionary {
 /// After a reset made here, `reset` is its mode (`keep_staged`,
 /// `keep_changes`, `discard`; else empty) and `rebase_onto` the commit HEAD
 /// was reset to; Undo undoes the reset.
+///
+/// After several commits were cherry-picked or reverted here in one run,
+/// `run` is `cherry_pick` or `revert` (else empty) and `run_count` the
+/// commits it made; Undo takes back the whole run.
 pub fn undoable_commit(state: &RepoState) -> VarDictionary {
     let undo = state.rebase_undo();
     let rewrite = undo.and_then(|u| u.rewrite.as_ref());
@@ -1026,6 +1030,8 @@ pub fn undoable_commit(state: &RepoState) -> VarDictionary {
         "rewrite" => rewrite.map_or("", |r| r.kind.id()),
         "rewrite_subject" => &gstr(rewrite.map_or("", |r| r.subject.as_str())),
         "reset" => undo.and_then(|u| u.reset.as_ref()).map_or("", |r| r.mode.id()),
+        "run" => operation_id(undo.and_then(|u| u.run).map(|r| r.operation)),
+        "run_count" => undo.and_then(|u| u.run).map_or(0, |r| i64::from(r.count)),
     }
 }
 

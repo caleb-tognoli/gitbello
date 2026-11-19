@@ -1094,7 +1094,7 @@ func _update_header() -> void:
 
 
 ## "Merging feature/login into main · 2 files to resolve", "Cherry-picking
-## abc1234 Fix it", "Rebasing topic onto main (2 / 5) Fix it", with the
+## Fix it", "Rebasing topic onto main (2 / 5) Fix it", with the
 ## subject dimmed and the step as a pill. Red while
 ## conflicts are left, green ("ready to commit") once all are resolved.
 func _update_banner() -> void:
@@ -1112,10 +1112,6 @@ func _update_banner() -> void:
 		"merge":
 			var merged: String = other if not other.is_empty() else ShortHash.of(oid)
 			text = tr("Merging %s into %s") % [merged, head] if not head.is_empty() else tr("Merging %s") % merged
-		"cherry_pick":
-			text = tr("Cherry-picking %s") % ShortHash.of(oid)
-		"revert":
-			text = tr("Reverting %s") % ShortHash.of(oid)
 		"rebase":
 			if bool(info.get("interactive", false)):
 				text = tr("Editing history of %s") % (head if not head.is_empty() else "HEAD")

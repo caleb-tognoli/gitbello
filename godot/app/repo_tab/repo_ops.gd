@@ -481,13 +481,13 @@ func checkout_remote(ref_name: String) -> int:
 	return _checkout(shown, func(changes: String) -> int: return session.checkout_remote(ref_name, changes))
 
 
-func checkout_commit(oid: String) -> void:
-	_ask("Check out commit", tr("Check out %s?\nHEAD will be detached: new commits are not on any branch until you create one.") % ShortHash.of(oid),
-			"Check out", _checkout_detached.bind(oid))
+func checkout_commit(oid: String, subject: String) -> void:
+	_ask("Check out commit", tr("Check out %s?\nHEAD will be detached: new commits are not on any branch until you create one.") % ShortHash.subject(subject, oid),
+			"Check out", _checkout_detached.bind(oid, subject))
 
 
-func _checkout_detached(oid: String) -> void:
-	_checkout(ShortHash.of(oid), func(changes: String) -> int: return session.checkout_commit(oid, changes))
+func _checkout_detached(oid: String, subject: String) -> void:
+	_checkout(ShortHash.subject(subject, oid), func(changes: String) -> int: return session.checkout_commit(oid, changes))
 
 
 func _checkout(shown: String, start: Callable) -> int:
@@ -1247,10 +1247,16 @@ func undo_commit() -> void:
 	var commit: Dictionary = session.undoable_commit()
 	if commit.is_empty():
 		return
-	if not String(commit.get("rebase_onto", "")).is_empty():
-		var reset: bool = not String(commit.get("reset", "")).is_empty()
-		_track(session.undo_rebase(), "Undoing the reset" if reset else "Undoing the rebase", "", Callable(),
-				Actions.origin())
+	var run: String = String(commit.get("run", ""))
+	if not String(commit.get("rebase_onto", "")).is_empty() or not run.is_empty():
+		var doing: String = "Undoing the rebase"
+		if not String(commit.get("reset", "")).is_empty():
+			doing = "Undoing the reset"
+		elif run == "revert":
+			doing = "Undoing the reverts"
+		elif run == "cherry_pick":
+			doing = "Undoing the cherry-picks"
+		_track(session.undo_rebase(), doing, "", Callable(), Actions.origin())
 		return
 	if bool(commit["merge"]):
 		_pending_undo = commit
@@ -1284,9 +1290,9 @@ func _run_undo(commit: Dictionary, mode: String, origin: Control) -> void:
 func cherry_pick(oid: String, subject: String) -> void:
 	var onto: String = session.current_branch()
 	var origin: Control = Actions.origin()
-	_ask("Cherry-pick", tr("Apply %s “%s” on top of %s?") % [ShortHash.of(oid), subject, onto if not onto.is_empty() else "HEAD"],
+	_ask("Cherry-pick", tr("Apply “%s” on top of %s?") % [subject, onto if not onto.is_empty() else "HEAD"],
 			"Cherry-pick", func() -> void:
-				_track(session.cherry_pick(oid), tr("Cherry-picking %s") % ShortHash.of(oid), "",
+				_track(session.cherry_pick(oid), tr("Cherry-picking %s") % ShortHash.subject(subject, oid), "",
 						Callable(), origin))
 
 
@@ -1309,7 +1315,17 @@ func revert(oid: String, subject: String) -> void:
 	var origin: Control = Actions.origin()
 	_ask("Revert commit", tr("Revert “%s”? A new commit on %s undoes it.") % [subject, _head_name()], "Revert",
 			func() -> void:
-				_track(session.revert(oid), tr("Reverting %s") % ShortHash.of(oid), "", Callable(), origin))
+				_track(session.revert(oid), tr("Reverting %s") % ShortHash.subject(subject, oid), "", Callable(), origin))
+
+
+## Several commits at once (Compare's Commits tab, oldest first), reverted
+## newest first; a conflict stops on that commit and Continue reverts the
+## rest. Undo takes back the whole run.
+func revert_commits(oids: PackedStringArray) -> void:
+	var origin: Control = Actions.origin()
+	_ask("Revert commits", tr("Revert %d commits on %s, newest first?") % [oids.size(), _head_name()], "Revert",
+			func() -> void:
+				_track(session.revert_commits(oids), tr("Reverting %d commits") % oids.size(), "", Callable(), origin))
 
 
 ## Reset to here: opens the dialog for `commit` (`{hash, subject}`); its
@@ -1390,7 +1406,8 @@ func _choose_reset(mode: String) -> void:
 	var entry: Dictionary = _pending_reset
 	_pending_reset = {}
 	var oid: String = String(entry["hash"])
-	_track(session.reset_head(oid, mode), tr("Resetting %s to %s") % [_head_name(), ShortHash.of(oid)], "",
+	var subject: String = String(entry["subject"])
+	_track(session.reset_head(oid, mode, subject), tr("Resetting %s to %s") % [_head_name(), ShortHash.subject(subject, oid)], "",
 			Callable(), entry.get("origin") as Control)
 
 
@@ -1443,9 +1460,9 @@ func abort_operation() -> void:
 		"rebase":
 			stopping = tr("rebasing %s") % String(info.get("head_name", ""))
 		"cherry_pick":
-			stopping = tr("cherry-picking %s") % ShortHash.of(String(info.get("other_oid", "")))
+			stopping = tr("cherry-picking %s") % ShortHash.subject(String(info.get("other_name", "")), String(info.get("other_oid", "")))
 		"revert":
-			stopping = tr("reverting %s") % ShortHash.of(String(info.get("other_oid", "")))
+			stopping = tr("reverting %s") % ShortHash.subject(String(info.get("other_name", "")), String(info.get("other_oid", "")))
 	var resolved: int = int(info.get("resolved", 0))
 	var question: String = tr("Stop %s and discard its changes?") % stopping if resolved == 0 \
 			else tr("Stop %s and discard its changes, with the %s you resolved?") % [stopping, _files(resolved)]

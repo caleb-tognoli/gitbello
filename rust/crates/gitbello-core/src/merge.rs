@@ -153,8 +153,9 @@ pub struct RebaseStop {
     pub conflicts: Vec<PreviewConflict>,
 }
 
-/// A rebase, history edit or reset made here: the branch can go back to
-/// `before` while HEAD is still `after` (the undo strip's Undo).
+/// A rebase, history edit, reset or run of several cherry-picks or reverts
+/// made here: the branch can go back to `before` while HEAD is still `after`
+/// (the undo strip's Undo).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RebaseUndo {
     pub branch: String,
@@ -167,6 +168,19 @@ pub struct RebaseUndo {
     /// Set when this was a reset (Reset to here); `branch` is empty for a
     /// detached HEAD.
     pub reset: Option<crate::reset::ResetDone>,
+    /// Set when this was a cherry-pick or revert of several commits.
+    pub run: Option<RunDone>,
+}
+
+/// A cherry-pick or revert of several commits, offered as one undo while
+/// its last commit is HEAD and unpushed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunDone {
+    /// [`crate::repo::Operation::CherryPick`] or
+    /// [`crate::repo::Operation::Revert`].
+    pub operation: crate::repo::Operation,
+    /// The commits it made.
+    pub count: u32,
 }
 
 /// Commits listed in a preview.

@@ -2,7 +2,7 @@
 //! undone through the undo strip like a rebase ([`RepoState::rebase_undo`]).
 
 use super::*;
-use crate::reset::{shelf_name, ResetCheck, ResetDone, ResetMode};
+use crate::reset::{shelf_name, target_name, ResetCheck, ResetDone, ResetMode};
 
 pub const RESET_CHECK_JOB_LABEL: &str = "check reset";
 pub const RESET_JOB_LABEL: &str = "reset";
@@ -87,17 +87,25 @@ impl Runtime {
     /// Resets HEAD (the current branch, or a detached HEAD) to `target`
     /// with `mode`. [`ResetMode::Discard`] leaves local changes, untracked
     /// files included, on a shelf first. It can be undone from the undo
-    /// strip ([`RepoState::rebase_undo`]). `None` during an operation.
-    /// Label [`RESET_JOB_LABEL`].
-    pub fn reset_head(&self, key: &Path, target: &str, mode: ResetMode) -> Option<JobId> {
+    /// strip ([`RepoState::rebase_undo`]). `subject` is the target's, for the
+    /// shelf's name and the undo strip (the short hash without one). `None`
+    /// during an operation. Label [`RESET_JOB_LABEL`].
+    pub fn reset_head(
+        &self,
+        key: &Path,
+        target: &str,
+        mode: ResetMode,
+        subject: &str,
+    ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.operation.is_none())?;
         let branch = state.current_branch().unwrap_or_default().to_owned();
         let shelf = shelf_message(
             if branch.is_empty() { "HEAD" } else { &branch },
-            &shelf_name(target),
+            &shelf_name(target, subject),
             false,
         );
+        let shown = target_name(target, subject);
         let target = target.to_owned();
         Some(self.scheduler.submit(JobSpec::write(
             key,
@@ -122,7 +130,7 @@ impl Runtime {
                     (Some(before), Some(after)) if before != after => {
                         JobOutput::Rebased(Box::new(RebaseUndo {
                             branch,
-                            onto: after.chars().take(7).collect(),
+                            onto: shown,
                             before,
                             after,
                             rewrite: None,
@@ -131,6 +139,7 @@ impl Runtime {
                                 shelf: stashed,
                                 upstream,
                             }),
+                            run: None,
                         }))
                     }
                     _ => JobOutput::Done,

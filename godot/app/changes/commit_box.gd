@@ -477,10 +477,15 @@ func _update_undo_strip() -> void:
 	var rewrite: String = String(commit_info.get("rewrite", ""))
 	_undo_icon.texture = AppTheme.icon(&"GitRebase" if not onto.is_empty() else &"GitMerge" if merge else &"GitCommit")
 	var reset: bool = not String(commit_info.get("reset", "")).is_empty()
-	if reset:
+	var run: String = String(commit_info.get("run", ""))
+	if not run.is_empty():
+		_undo_icon.texture = AppTheme.icon(&"GitRevert" if run == "revert" else &"GitCherryPick")
+		_undo_label.text = (tr("Reverted %d commits") if run == "revert" else tr("Cherry-picked %d commits")) \
+				% int(commit_info.get("run_count", 0))
+	elif reset:
 		_undo_icon.texture = AppTheme.icon(&"GitReset")
 		var head: String = session.current_branch()
-		_undo_label.text = tr("Reset %s to %s") % [head if not head.is_empty() else "HEAD", onto]
+		_undo_label.text = tr("Reset %s to “%s”") % [head if not head.is_empty() else "HEAD", onto]
 	elif not rewrite.is_empty():
 		_undo_label.text = tr(REWRITE_DONE.get(rewrite, "Edited “%s”")) % String(commit_info.get("rewrite_subject", ""))
 	elif onto.is_empty():

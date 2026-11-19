@@ -1089,7 +1089,7 @@ func _register_branch_actions() -> void:
 		return is_ready.call() and not commit.call().is_empty() \
 				and String(commit.call().get("hash", "")) == String(current_page().session.status().get("oid", "")))
 	Actions.register(&"commit.checkout", "Check out commit (detached)…", "History",
-			func() -> void: ops.call().checkout_commit(String(target_commit.call()["hash"])),
+			func() -> void: ops.call().checkout_commit(String(target_commit.call()["hash"]), String(target_commit.call()["subject"])),
 			PackedStringArray(), not_head)
 	Actions.register(&"commit.new_worktree", "New worktree here…", "History",
 			func() -> void: ops.call().new_worktree("", String(target_commit.call()["hash"])),
@@ -1890,6 +1890,10 @@ func _register_compare_actions() -> void:
 			func() -> void: page.call().compare().cherry_pick(), PackedStringArray(),
 			func() -> bool: return shown.call() and page.call().compare().can_cherry_pick(),
 			func() -> String: return page.call().compare().cherry_pick_reason() if shown.call() else tr("No comparison open"))
+	Actions.register(&"compare.revert", "Revert selected commits…", "Compare",
+			func() -> void: page.call().compare().revert(), PackedStringArray(),
+			func() -> bool: return shown.call() and page.call().compare().can_revert(),
+			func() -> String: return page.call().compare().revert_reason() if shown.call() else tr("No comparison open"))
 	Actions.register(&"compare.copy_hash", "Copy commit hash", "Compare",
 			func() -> void:
 				var commits: Array[Dictionary] = page.call().compare().selected_commits()

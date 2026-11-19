@@ -1,8 +1,8 @@
 extends Node
 ## Conflict states besides text blocks, one numbered screenshot per step:
 ## the cards of files deleted on one side and of a binary file, the Abort
-## confirmation, the banner of a cherry-pick and of a rebase stopped at a
-## conflict. Pass --repo=<throwaway repo> --rebase-repo=<throwaway repo>
+## confirmation, the banner of a cherry-pick (dark and light) with its Abort
+## question, and the banner of a rebase stopped at a conflict. Pass --repo=<throwaway repo> --rebase-repo=<throwaway repo>
 ## --out=<directory>, set GITBELLO_CONFIG to a scratch config and launch
 ## windowed. In --repo, merging `topic` into `main` conflicts on setup.txt
 ## (topic deleted it), legacy.cfg (main deleted it) and logo.png (binary), and
@@ -65,7 +65,15 @@ func _ready() -> void:
 	session.cherry_pick(hotfix)
 	await _wait(func() -> bool: return session.operation() == "cherry_pick" and int(session.operation_info().get("conflicts", 0)) > 0)
 	await _shot("cherry-pick-banner")
-	session.abort_operation()
+	Actions.run_action(&"view.theme_light")
+	await _shot("cherry-pick-banner-light")
+	Actions.run_action(&"view.theme_dark")
+	# Abort names the commit by subject.
+	ops.abort_operation()
+	await _wait(func() -> bool: return ops.confirm_dialog().visible)
+	print("ABORT ", ops.confirm_dialog().dialog_text)
+	await _shot("cherry-pick-abort-confirmation")
+	ops.confirm_dialog().get_ok_button().pressed.emit()
 	await _wait(func() -> bool: return session.operation().is_empty())
 
 	# A rebase stopped at a conflict, in another tab.
