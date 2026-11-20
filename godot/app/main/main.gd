@@ -130,17 +130,9 @@ func _ready() -> void:
 		return panel != null and panel.whole_file_button().button_pressed)
 	Actions.set_checked(&"view.toggle_git_log", func() -> bool: return _git_log.visible)
 	# Why some menu items are greyed.
-	for entry: Array in [[&"branch.checkout", "Already checked out"],
-			[&"diff.copy", "Select text"], [&"diff.select_all", "Select a file"],
-			[&"diff.toggle_whole_file", "Select a file"],
-			[&"commit.checkout", "Already checked out"],
-			[&"commit.merge", "Already in the current branch"]]:
+	for entry: Array in [[&"diff.copy", "Select text"], [&"diff.select_all", "Select a file"],
+			[&"diff.toggle_whole_file", "Select a file"]]:
 		Actions.get_action(entry[0]).reason = _says(entry[1])
-	Actions.get_action(&"commit.cherry_pick").reason = func() -> String:
-		var page: RepoTab = current_page()
-		if page != null and page.session.is_ready() and not page.session.operation().is_empty():
-			return "Finish the operation in progress first"
-		return "Already checked out"
 	# The operation's actions apply only while a merge, rebase or cherry-pick
 	# is in progress (Abort is enabled exactly then).
 	for id: StringName in [&"operation.continue", &"operation.open_resolver", &"operation.abort",
@@ -594,10 +586,10 @@ func _register_actions() -> void:
 			func() -> void: close_tab(_tabs.current_tab), PackedStringArray(["Ctrl+W"]), can_close_tab, no_repo)
 	Actions.register(&"tab.next", "Next tab", "Tabs",
 			func() -> void: _tabs.current_tab = (_tabs.current_tab + 1) % _pages.size(),
-			PackedStringArray(["Ctrl+Tab"]), many_tabs)
+			PackedStringArray(["Ctrl+Tab"]), many_tabs, _says("Open another repository"))
 	Actions.register(&"tab.previous", "Previous tab", "Tabs",
 			func() -> void: _tabs.current_tab = (_tabs.current_tab - 1 + _pages.size()) % _pages.size(),
-			PackedStringArray(["Ctrl+Shift+Tab"]), many_tabs)
+			PackedStringArray(["Ctrl+Shift+Tab"]), many_tabs, _says("Open another repository"))
 	Actions.register(&"view.toggle_git_log", "Git command log", "View",
 			func() -> void: _git_log.visible = not _git_log.visible,
 			PackedStringArray(["Ctrl+Shift+L"]))
@@ -625,14 +617,20 @@ func _register_actions() -> void:
 				func() -> void: Actions.run_action(current_view().view_action_at(index)),
 				PackedStringArray(["Alt+%d" % (i + 1)]),
 				func() -> bool:
-					return current_view() != null and Actions.is_enabled(current_view().view_action_at(index)))
+					return current_view() != null and Actions.is_enabled(current_view().view_action_at(index)),
+				func() -> String:
+					if current_view() == null:
+						return "No repository"
+					var id: StringName = current_view().view_action_at(index)
+					return Actions.disabled_reason(id) if id != &"" else "No such view")
 		numbered.hidden = true
 	for i: int in CHIP_SHORTCUTS:
 		var index: int = i
 		var action: ActionRegistry.Action = Actions.register(StringName("worktree.select_%d" % (i + 1)),
 				"Show worktree %d" % (i + 1), "Worktrees",
 				func() -> void: current_page().select_chip(index), PackedStringArray(["Ctrl+%d" % (i + 1)]),
-				func() -> bool: return current_page() != null and not current_page().strip().path_at(index).is_empty())
+				func() -> bool: return current_page() != null and not current_page().strip().path_at(index).is_empty(),
+				func() -> String: return "No repository" if current_page() == null else "No such worktree")
 		action.hidden = true
 	_register_change_actions()
 	_register_sync_actions()
@@ -650,19 +648,20 @@ func _register_actions() -> void:
 	Actions.register(&"app.settings", "Settings…", "App", _open_settings, PackedStringArray(["Ctrl+Comma"]))
 	Actions.register(&"diff.cycle_mode", "Next diff mode", "View",
 			func() -> void: _mode_diff_panel().cycle_mode(), PackedStringArray(["Ctrl+Shift+D"]),
-			func() -> bool: return _mode_diff_panel() != null)
+			func() -> bool: return _mode_diff_panel() != null, _says("Select a file with diff modes"))
+	var no_image: Callable = _says("Select an image")
 	Actions.register(&"image.zoom_in", "Zoom in", "View",
 			func() -> void: _zoomable_images().zoom_in(), PackedStringArray(["Ctrl+Equal", "Ctrl+Plus", "Ctrl+Kp Add"]),
-			func() -> bool: return _zoomable_images() != null)
+			func() -> bool: return _zoomable_images() != null, no_image)
 	Actions.register(&"image.zoom_out", "Zoom out", "View",
 			func() -> void: _zoomable_images().zoom_out(), PackedStringArray(["Ctrl+Minus", "Ctrl+Kp Subtract"]),
-			func() -> bool: return _zoomable_images() != null)
+			func() -> bool: return _zoomable_images() != null, no_image)
 	Actions.register(&"image.zoom_actual", "Actual size", "View",
 			func() -> void: _zoomable_images().actual_size(), PackedStringArray(["Ctrl+0", "Ctrl+Kp 0"]),
-			func() -> bool: return _zoomable_images() != null)
+			func() -> bool: return _zoomable_images() != null, no_image)
 	Actions.register(&"image.zoom_fit", "Fit to the view", "View",
 			func() -> void: _zoomable_images().fit(), PackedStringArray(),
-			func() -> bool: return _zoomable_images() != null)
+			func() -> bool: return _zoomable_images() != null, no_image)
 	Actions.register(&"diff.open_file", "Open", "View",
 			func() -> void:
 				var page: RepoTab = current_page()
@@ -692,10 +691,12 @@ func _register_actions() -> void:
 	Actions.register(&"history.toggle_graph", "Show history graph", "View", _toggle_history_graph)
 	Actions.register(&"diff.next_change", "Next change", "View",
 			func() -> void: _jump_to_change(true), PackedStringArray(["F7"]),
-			func() -> bool: return _preview_panel() != null or _navigable_diff() != null)
+			func() -> bool: return _preview_panel() != null or _navigable_diff() != null,
+			_says("Select a file with changes"))
 	Actions.register(&"diff.previous_change", "Previous change", "View",
 			func() -> void: _jump_to_change(false), PackedStringArray(["Shift+F7"]),
-			func() -> bool: return _preview_panel() != null or _navigable_diff() != null)
+			func() -> bool: return _preview_panel() != null or _navigable_diff() != null,
+			_says("Select a file with changes"))
 	Actions.register(&"diff.retry", "Retry diff", "View",
 			func() -> void:
 				var page: RepoTab = current_page()
@@ -718,6 +719,37 @@ func _register_actions() -> void:
 ## A disabled reason that is always `text`.
 static func _says(text: String) -> Callable:
 	return func() -> String: return text
+
+
+## `why` when it is set, else `then`: the first of two disabled reasons.
+static func _or(why: String, then: String) -> String:
+	return why if not why.is_empty() else then
+
+
+## Why nothing can run on the current repository (English, translated where
+## shown), or "" when it is open and loaded.
+func _repo_block() -> String:
+	var page: RepoTab = current_page()
+	if page == null:
+		return "No repository"
+	if page.session == null or not page.session.is_ready():
+		return "Loading the repository"
+	return ""
+
+
+## `_repo_block`, else why the current repository is not showing `view`.
+func _view_block(view: WorktreeView.View) -> String:
+	var why: String = _repo_block()
+	if not why.is_empty() or current_page().view == view:
+		return why
+	match view:
+		WorktreeView.View.CHANGES:
+			return "Switch to Changes"
+		WorktreeView.View.HISTORY:
+			return "Switch to History"
+		WorktreeView.View.SHELVES:
+			return "Switch to Shelves"
+	return "Not in this view"
 
 
 ## Changes-panel actions; they run on the current worktree's changes view.
@@ -752,16 +784,20 @@ func _register_change_actions() -> void:
 			_says("No checked files"))
 	Actions.register(&"changes.clear_filters", "Clear all filters", "Changes",
 			func() -> void: changes.call().filter_field().clear_filters(), PackedStringArray(),
-			func() -> bool: return in_changes.call() and changes.call().filter_field().is_active())
+			func() -> bool: return in_changes.call() and changes.call().filter_field().is_active(),
+			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No filters on"))
 	Actions.register(&"changes.clear_filter_options", "Clear filter options", "Changes",
 			func() -> void: changes.call().filter_field().clear_options(), PackedStringArray(),
-			func() -> bool: return in_changes.call() and not changes.call().filter_field().options().is_empty())
+			func() -> bool: return in_changes.call() and not changes.call().filter_field().options().is_empty(),
+			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No filter options on"))
+	var not_in_changes: Callable = func() -> String: return _view_block(WorktreeView.View.CHANGES)
+	var not_ready: Callable = _repo_block
 	Actions.register(&"changes.toggle_selected", "Include or leave out the selection", "Changes",
-			func() -> void: changes.call().toggle_selected(), PackedStringArray(), in_changes)
+			func() -> void: changes.call().toggle_selected(), PackedStringArray(), in_changes, not_in_changes)
 	Actions.register(&"changes.include_all", "Include all changes", "Changes",
-			func() -> void: changes.call().pick_all(true), PackedStringArray(["Ctrl+Shift+S"]), repo_ready)
+			func() -> void: changes.call().pick_all(true), PackedStringArray(["Ctrl+Shift+S"]), repo_ready, not_ready)
 	Actions.register(&"changes.exclude_all", "Leave out all changes", "Changes",
-			func() -> void: changes.call().pick_all(false), PackedStringArray(["Ctrl+Shift+U"]), repo_ready)
+			func() -> void: changes.call().pick_all(false), PackedStringArray(["Ctrl+Shift+U"]), repo_ready, not_ready)
 	# Ctrl+F: the changed files' filter, or the history search in History.
 	Actions.register(&"view.find", "Find (filter changes, search history)", "View",
 			func() -> void:
@@ -774,7 +810,7 @@ func _register_change_actions() -> void:
 					current_view().compare().filter_field().focus_text()
 				else:
 					changes.call().focus_filter(),
-			PackedStringArray(["Ctrl+F"]), repo_ready)
+			PackedStringArray(["Ctrl+F"]), repo_ready, not_ready)
 	var in_history: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.session != null and page.view == WorktreeView.View.HISTORY \
@@ -793,26 +829,37 @@ func _register_change_actions() -> void:
 			func() -> bool:
 				var page: RepoTab = current_page()
 				return page != null and page.view == WorktreeView.View.HISTORY \
-						and page.history().can_go_to_parent())
+						and page.history().can_go_to_parent(),
+			func() -> String: return _or(_view_block(WorktreeView.View.HISTORY), "No parent commit"))
 	parent.hidden = true
 	var history_ready: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.view == WorktreeView.View.HISTORY and page.session.is_ready()
+	var not_in_history: Callable = func() -> String: return _view_block(WorktreeView.View.HISTORY)
 	Actions.register(&"history.current_branch", "Current branch only", "History",
-			func() -> void: current_page().history().set_all_branches(false), PackedStringArray(), history_ready)
+			func() -> void: current_page().history().set_all_branches(false), PackedStringArray(), history_ready,
+			not_in_history)
 	Actions.register(&"history.all_branches", "Every branch", "History",
-			func() -> void: current_page().history().set_all_branches(true), PackedStringArray(), history_ready)
+			func() -> void: current_page().history().set_all_branches(true), PackedStringArray(), history_ready,
+			not_in_history)
 	var current_commit: ActionRegistry.Action = Actions.register(&"history.go_to_current_commit", "Go to current commit", "History",
 			func() -> void: current_page().history().go_to_current_commit(), PackedStringArray(["F"]),
 			func() -> bool:
 				var focus: Control = get_viewport().gui_get_focus_owner()
 				return bool(history_ready.call()) and not (focus is LineEdit or focus is TextEdit) \
-						and current_page().history().can_go_to_current_commit())
+						and current_page().history().can_go_to_current_commit(),
+			func() -> String:
+				var focus: Control = get_viewport().gui_get_focus_owner()
+				var why: String = _view_block(WorktreeView.View.HISTORY)
+				if why.is_empty() and (focus is LineEdit or focus is TextEdit):
+					return "Leave the text field"
+				return _or(why, "No commits yet"))
 	current_commit.hidden = true
 	var reveal_selection: ActionRegistry.Action = Actions.register(&"list.reveal_selection", "Scroll to selected row",
 			"View", func() -> void: VirtualList.reveal_in(VirtualList.revealable(get_viewport().gui_get_focus_owner())),
 			PackedStringArray(["K"]),
-			func() -> bool: return VirtualList.revealable(get_viewport().gui_get_focus_owner()) != null)
+			func() -> bool: return VirtualList.revealable(get_viewport().gui_get_focus_owner()) != null,
+			_says("Focus a list with a selection"))
 	reveal_selection.hidden = true
 	Actions.register(&"changes.show_file", "Show in file manager", "Changes",
 			func() -> void: changes.call().show_file(), PackedStringArray(), has_file, no_file)
@@ -822,9 +869,10 @@ func _register_change_actions() -> void:
 			func() -> void:
 				current_page().show_view(WorktreeView.View.CHANGES)
 				changes.call().focus_message(),
-			PackedStringArray(["Ctrl+Shift+M"]), repo_ready)
+			PackedStringArray(["Ctrl+Shift+M"]), repo_ready, not_ready)
 	Actions.register(&"changes.discard", "Discard…", "Changes",
-			func() -> void: changes.call().discard_selection(), PackedStringArray(["Delete"]), in_changes)
+			func() -> void: changes.call().discard_selection(), PackedStringArray(["Delete"]), in_changes,
+			not_in_changes)
 	Actions.register(&"changes.restore_line_endings", "Restore line endings", "Changes",
 			func() -> void: changes.call().restore_line_endings(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_restore_line_endings(),
@@ -862,7 +910,12 @@ func _register_change_actions() -> void:
 	Actions.register(&"changes.cancel_amend", "Cancel", "Changes",
 			func() -> void: changes.call().commit_box().cancel_amend(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and changes.call().commit_box().is_amend() \
-					and not changes.call().commit_box().is_busy())
+					and not changes.call().commit_box().is_busy(),
+			func() -> String:
+				var why: String = _view_block(WorktreeView.View.CHANGES)
+				if why.is_empty():
+					why = "Not amending" if not changes.call().commit_box().is_amend() else "Wait for the commit"
+				return why)
 	# Shelves (UX.md Shelves): on the highlighted file, the selected shelf,
 	# or the newest one left on this branch by a switch.
 	Actions.register(&"changes.shelve", "Shelve…", "Shelves",
@@ -875,21 +928,26 @@ func _register_change_actions() -> void:
 	var no_shelf: Callable = _says("Select a shelf")
 	var in_shelves: Callable = func() -> bool:
 		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES
+	var not_in_shelves: Callable = func() -> String: return _view_block(WorktreeView.View.SHELVES)
 	var toggle_group: ActionRegistry.Action = Actions.register(&"shelf.toggle_branch_group", "Expand or collapse shelf branch", "Shelves",
-			func() -> void: changes.call().shelf_list().toggle_pending_group(), PackedStringArray(), in_shelves)
+			func() -> void: changes.call().shelf_list().toggle_pending_group(), PackedStringArray(), in_shelves,
+			not_in_shelves)
 	toggle_group.hidden = true
 	Actions.register(&"shelf.filter_branches", "Filter shelves by branch…", "Shelves",
-			func() -> void: changes.call().shelf_list().open_branches(), PackedStringArray(), in_shelves)
+			func() -> void: changes.call().shelf_list().open_branches(), PackedStringArray(), in_shelves,
+			not_in_shelves)
 	Actions.register(&"shelf.scope_none", "Clear shelf branch selection", "Shelves",
-			func() -> void: changes.call().shelf_list().set_branches(PackedStringArray()), PackedStringArray(), in_shelves)
+			func() -> void: changes.call().shelf_list().set_branches(PackedStringArray()), PackedStringArray(), in_shelves,
+			not_in_shelves)
 	var toggle_branch: ActionRegistry.Action = Actions.register(&"shelf.toggle_filter_branch", "Toggle shelf branch filter", "Shelves",
-			func() -> void: changes.call().shelf_list().toggle_pending_branch(), PackedStringArray(), in_shelves)
+			func() -> void: changes.call().shelf_list().toggle_pending_branch(), PackedStringArray(), in_shelves,
+			not_in_shelves)
 	toggle_branch.hidden = true
 	for all_branches: bool in [false, true]:
 		Actions.register(&"shelf.scope_all" if all_branches else &"shelf.scope_current",
 				"Shelves on all branches" if all_branches else "Shelves on this branch", "Shelves",
 				func() -> void: current_page().changes().shelf_list().set_scope(all_branches), PackedStringArray(),
-				func() -> bool: return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES)
+				in_shelves, not_in_shelves)
 	Actions.register(&"shelf.restore", "Restore shelf", "Shelves",
 			func() -> void: current_page().ops().restore_shelf(changes.call().selected_shelf()),
 			PackedStringArray(), has_shelf, no_shelf)
@@ -963,21 +1021,24 @@ func _register_sync_actions() -> void:
 			func() -> void: ops.call().force_push(), PackedStringArray(), can_push, push_reason)
 	Actions.register(&"sync.cancel", "Cancel the running git operation", "Sync",
 			func() -> void: _feedback.cancel_latest(session.call()), PackedStringArray(),
-			func() -> bool: return is_ready.call() and _feedback.is_busy(session.call()))
+			func() -> bool: return is_ready.call() and _feedback.is_busy(session.call()),
+			func() -> String: return _or(_repo_block(), "Nothing running"))
 	Actions.register(&"operation.abort", "Abort the operation in progress…", "Repository",
 			func() -> void: ops.call().abort_operation(), PackedStringArray(),
-			func() -> bool: return is_ready.call() and not session.call().operation().is_empty())
+			func() -> bool: return is_ready.call() and not session.call().operation().is_empty(),
+			func() -> String: return _or(_repo_block(), "Nothing in progress"))
+	var not_ready: Callable = _repo_block
 	Actions.register(&"repo.open_terminal", "Open terminal here", "Repository",
-			func() -> void: ops.call().open_terminal(), PackedStringArray(["Ctrl+Shift+T"]), is_ready)
+			func() -> void: ops.call().open_terminal(), PackedStringArray(["Ctrl+Shift+T"]), is_ready, not_ready)
 	Actions.register(&"repo.show_in_file_manager", "Show in file manager", "Repository",
-			func() -> void: ops.call().show_in_file_manager(), PackedStringArray(), is_ready)
+			func() -> void: ops.call().show_in_file_manager(), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.remotes", "Remotes…", "Repository",
-			func() -> void: _remotes_dialog.open(ops.call()), PackedStringArray(), is_ready)
+			func() -> void: _remotes_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.tags", "Tags…", "Repository",
-			func() -> void: _tags_dialog.open(ops.call()), PackedStringArray(), is_ready)
+			func() -> void: _tags_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.ignore_rules", "Ignore rules…", "Repository",
 			func() -> void: _ignore_rules_dialog.open(current_page().changes().ignore_ops()), PackedStringArray(),
-			is_ready)
+			is_ready, not_ready)
 
 
 ## Branch, tag and commit actions. They act on the ref of a context menu or
@@ -1002,7 +1063,7 @@ func _register_branch_actions() -> void:
 		return is_ready.call() and not String(current_page().session.status().get("oid", "")).is_empty()
 
 	Actions.register(&"branch.switch", "Switch branch…", "Branches",
-			func() -> void: current_view().open_branches(), PackedStringArray(["Ctrl+B"]), is_ready)
+			func() -> void: current_view().open_branches(), PackedStringArray(["Ctrl+B"]), is_ready, _repo_block)
 	Actions.register(&"branch.new", "New branch…", "Branches",
 			func() -> void:
 				var start: Array = _start_point(ref.call(), commit.call())
@@ -1019,7 +1080,8 @@ func _register_branch_actions() -> void:
 					ops.call().checkout_branch(String(target["short"])),
 			PackedStringArray(),
 			func() -> bool:
-				return ref_is.call("remote") or (ref_is.call("branch") and not bool(ref.call()["is_head"])))
+				return ref_is.call("remote") or (ref_is.call("branch") and not bool(ref.call()["is_head"])),
+			func() -> String: return "Already checked out" if ref_is.call("branch") else "Select a branch")
 	# One click (UX.md): the branch in a new worktree, with the setup.
 	Actions.register(&"branch.new_worktree", "Open in new worktree", "Branches",
 			func() -> void: ops.call().open_in_new_worktree(ref.call()), PackedStringArray(),
@@ -1047,7 +1109,9 @@ func _register_branch_actions() -> void:
 			delete_block)
 	Actions.register(&"branch.delete_remote", "Delete remote branch…", "Branches",
 			func() -> void: ops.call().delete_remote_branch(String(ref.call()["short"])), PackedStringArray(),
-			func() -> bool: return ref_is.call("remote") and not String(ref.call()["short"]).ends_with("/HEAD"))
+			func() -> bool: return ref_is.call("remote") and not String(ref.call()["short"]).ends_with("/HEAD"),
+			func() -> String:
+				return "Select a remote branch" if not ref_is.call("remote") else "The remote's HEAD can't be deleted")
 	Actions.register(&"branch.set_upstream", "Set upstream…", "Branches",
 			func() -> void: ops.call().set_upstream(branch.call()), PackedStringArray(),
 			func() -> bool: return not String(branch.call()).is_empty() and not current_page().session.remotes().is_empty(),
@@ -1056,13 +1120,15 @@ func _register_branch_actions() -> void:
 			func() -> void:
 				var start: Array = _start_point(ref.call(), commit.call())
 				ops.call().new_tag(start[0], start[1]),
-			PackedStringArray(), has_head)
+			PackedStringArray(), has_head, func() -> String: return _or(_repo_block(), "No commits yet"))
 	Actions.register(&"tag.push", "Push tag", "Tags",
 			func() -> void: ops.call().push_tag(String(ref.call()["short"])), PackedStringArray(),
-			func() -> bool: return ref_is.call("tag") and not current_page().session.default_remote().is_empty())
+			func() -> bool: return ref_is.call("tag") and not current_page().session.default_remote().is_empty(),
+			func() -> String:
+				return "Select a tag" if not ref_is.call("tag") else "No remote (Repository → Remotes…)")
 	Actions.register(&"tag.delete", "Delete tag…", "Tags",
 			func() -> void: ops.call().delete_tag(String(ref.call()["short"])), PackedStringArray(),
-			func() -> bool: return ref_is.call("tag"))
+			func() -> bool: return ref_is.call("tag"), _says("Select a tag"))
 	# Commit actions take the history's commit, or a tag's.
 	var target_commit: Callable = func() -> Dictionary:
 		var target: Dictionary = ref.call()
@@ -1090,18 +1156,27 @@ func _register_branch_actions() -> void:
 				and String(commit.call().get("hash", "")) == String(current_page().session.status().get("oid", "")))
 	Actions.register(&"commit.checkout", "Check out commit (detached)…", "History",
 			func() -> void: ops.call().checkout_commit(String(target_commit.call()["hash"]), String(target_commit.call()["subject"])),
-			PackedStringArray(), not_head)
+			PackedStringArray(), not_head,
+			func() -> String: return "Select a commit in History" if target_commit.call().is_empty() else "Already checked out")
 	Actions.register(&"commit.new_worktree", "New worktree here…", "History",
 			func() -> void: ops.call().new_worktree("", String(target_commit.call()["hash"])),
 			PackedStringArray(),
 			func() -> bool:
-				return not target_commit.call().is_empty() and not current_page().session.main_worktree().is_empty())
+				return not target_commit.call().is_empty() and not current_page().session.main_worktree().is_empty(),
+			func() -> String:
+				return "Select a commit in History" if target_commit.call().is_empty() else "Loading worktrees")
 	Actions.register(&"commit.cherry_pick", "Cherry-pick commit…", "History",
 			func() -> void:
 				var target: Dictionary = target_commit.call()
 				ops.call().cherry_pick(String(target["hash"]), String(target["subject"])),
 			PackedStringArray(),
-			func() -> bool: return not_head.call() and current_page().session.operation().is_empty())
+			func() -> bool: return not_head.call() and current_page().session.operation().is_empty(),
+			func() -> String:
+				if target_commit.call().is_empty():
+					return "Select a commit in History"
+				if not current_page().session.operation().is_empty():
+					return "Finish the operation in progress first"
+				return "Already checked out")
 	# Revert takes a commit HEAD has; Reset to here any commit but HEAD.
 	var revert_block: Callable = func() -> String:
 		var target: Dictionary = target_commit.call()
@@ -1127,7 +1202,7 @@ func _register_branch_actions() -> void:
 	Actions.register(&"commit.copy_hash", "Copy commit hash", "History",
 			func() -> void: ops.call().copy_hash(String(target_commit.call()["hash"])),
 			PackedStringArray(),
-			func() -> bool: return not target_commit.call().is_empty())
+			func() -> bool: return not target_commit.call().is_empty(), _says("Select a commit in History"))
 	var patch_block: Callable = func() -> String:
 		var target: Dictionary = commit.call()
 		if target.is_empty():
@@ -1206,10 +1281,12 @@ func _rewrite_check(is_ready: Callable, commit: Callable, action: String) -> Dic
 func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable) -> void:
 	var session: Callable = func() -> RepoSession: return current_page().session
 	var has_commit: Callable = func() -> bool: return not commit.call().is_empty()
+	var no_commit: Callable = _says("Select a commit in History")
 	Actions.register(&"commit.copy_short_hash", "Copy short commit hash", "History",
-			func() -> void: _copy(ShortHash.of(String(commit.call()["hash"]))), PackedStringArray(), has_commit)
+			func() -> void: _copy(ShortHash.of(String(commit.call()["hash"]))), PackedStringArray(), has_commit,
+			no_commit)
 	Actions.register(&"commit.copy_subject", "Copy commit subject", "History",
-			func() -> void: _copy(String(commit.call()["subject"])), PackedStringArray(), has_commit)
+			func() -> void: _copy(String(commit.call()["subject"])), PackedStringArray(), has_commit, no_commit)
 	# The message is the loaded commit's: the menu's commit is the selected one.
 	var message: Callable = func() -> String:
 		if not has_commit.call():
@@ -1227,16 +1304,18 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 		return String(target.get("short", "")) if String(target.get("type", "")) != "worktree" else ""
 	Actions.register(&"branch.copy_name", "Copy branch name", "Branches",
 			func() -> void: _copy(ref_name.call()), PackedStringArray(),
-			func() -> bool: return not ref_name.call().is_empty())
+			func() -> bool: return not ref_name.call().is_empty(), _says("Select a branch or tag"))
 	Actions.set_visible(&"branch.copy_name", func() -> bool: return not ref_name.call().is_empty())
 	# Open on <host>: shown only where the remote is on a known host.
 	var commit_page: Callable = func() -> Dictionary:
 		return session.call().commit_web_page(String(commit.call()["hash"]), "") if has_commit.call() else {}
-	_register_web(&"commit.open_web", "Open commit on the web", "History", commit_page)
+	_register_web(&"commit.open_web", "Open commit on the web", "History", commit_page,
+			func() -> String: return "Select a commit in History" if not has_commit.call() else "")
 	var ref_page: Callable = func() -> Dictionary:
 		var full: String = _ref_full_name(ref.call())
 		return session.call().ref_web_page(full) if is_ready.call() and not full.is_empty() else {}
-	_register_web(&"branch.open_web", "Open branch on the web", "Branches", ref_page)
+	_register_web(&"branch.open_web", "Open branch on the web", "Branches", ref_page,
+			func() -> String: return "Select a branch or tag" if _ref_full_name(ref.call()).is_empty() else "")
 	var file_page: Callable = func() -> Dictionary:
 		var page: RepoTab = current_page()
 		var panel: DiffPanel = _open_panel()
@@ -1249,18 +1328,21 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 			WorktreeView.View.FILE:
 				oid = page.active_view().file_view().target_commit()
 		return page.session.commit_web_page(oid, panel.shown_path()) if not oid.is_empty() else {}
-	_register_web(&"diff.open_web", "Open file on the web", "View", file_page)
+	_register_web(&"diff.open_web", "Open file on the web", "View", file_page,
+			func() -> String: return "Select a file" if _open_panel() == null else "")
 	Actions.register(&"diff.copy_path", "Copy file path", "View",
 			func() -> void: _copy(_open_panel().shown_path()), PackedStringArray(),
 			func() -> bool: return _open_panel() != null, _says("Select a file"))
 
 
 ## An action that opens the page `page` returns (`{host, url}`), labelled
-## "Open on <host>" and shown only when there is one.
-func _register_web(id: StringName, label: String, category: String, page: Callable) -> void:
+## "Open on <host>" and shown only when there is one. Disabled, it says
+## `missing` (what to select), else that no known host has a page for it.
+func _register_web(id: StringName, label: String, category: String, page: Callable, missing: Callable) -> void:
 	var action: ActionRegistry.Action = Actions.register(id, label, category,
 			func() -> void: OS.shell_open(String(page.call()["url"])), PackedStringArray(),
-			func() -> bool: return page.call().has("url"))
+			func() -> bool: return page.call().has("url"),
+			func() -> String: return _or(_or(_repo_block(), String(missing.call())), "Not pushed to a known host"))
 	action.visible = func() -> bool: return page.call().has("url")
 	action.dynamic_label = func() -> String:
 		var found: Dictionary = page.call()
@@ -1331,7 +1413,18 @@ func _register_merge_actions() -> void:
 			PackedStringArray(),
 			func() -> bool:
 				var target: Dictionary = page.call().commit_target() if is_ready.call() else {}
-				return has_head.call() and not target.is_empty() and not bool(target.get("in_head", true)))
+				return has_head.call() and not target.is_empty() and not bool(target.get("in_head", true)),
+			func() -> String:
+				var why: String = _repo_block()
+				if not why.is_empty():
+					return why
+				if not idle.call():
+					return "Finish the operation in progress first"
+				if not has_head.call():
+					return "No commits yet"
+				if page.call().commit_target().is_empty():
+					return "Select a commit in History"
+				return "Already in the current branch")
 	var operation: Callable = func() -> String: return session.call().operation() if is_ready.call() else ""
 	var conflicts: Callable = func() -> int:
 		return int(session.call().operation_info().get("conflicts", 0)) if is_ready.call() else 0
@@ -1343,7 +1436,7 @@ func _register_merge_actions() -> void:
 				return "Resolve conflicts first" if int(conflicts.call()) > 0 else "Nothing in progress")
 	Actions.register(&"operation.skip", "Skip this commit of the rebase", "Repository",
 			func() -> void: ops.call().skip_operation(), PackedStringArray(),
-			func() -> bool: return String(operation.call()) == "rebase")
+			func() -> bool: return String(operation.call()) == "rebase", _says("No rebase in progress"))
 	Actions.register(&"operation.open_resolver", "Open the conflict resolver", "Repository",
 			func() -> void: current_view().open_resolver(), PackedStringArray(),
 			func() -> bool: return int(conflicts.call()) > 0, _says("No conflicts"))
@@ -1378,11 +1471,11 @@ func _register_merge_actions() -> void:
 		var choice: String = entry[2]
 		Actions.register(entry[0], entry[1], "Conflicts",
 				func() -> void: ops.call().resolve_file(String(row.call()["path"]), choice), PackedStringArray(),
-				func() -> bool: return bool(row.call().get("conflicted", false)))
+				func() -> bool: return bool(row.call().get("conflicted", false)), no_blocks)
 		Actions.set_visible(entry[0], func() -> bool: return bool(row.call().get("conflicted", false)))
 	Actions.register(&"conflict.reopen", "Reopen conflicts…", "Conflicts",
 			func() -> void: ops.call().reopen_conflicts(String(row.call()["path"])), PackedStringArray(),
-			func() -> bool: return bool(row.call().get("resolved", false)))
+			func() -> bool: return bool(row.call().get("resolved", false)), _says("Select a resolved file"))
 	Actions.set_visible(&"conflict.reopen", func() -> bool: return bool(row.call().get("resolved", false)))
 	Actions.register(&"commit.undo", "Undo last commit", "Changes",
 			func() -> void: ops.call().undo_commit(), PackedStringArray(),
@@ -1441,44 +1534,64 @@ func _register_worktree_actions() -> void:
 			if bool(wt["prunable"]):
 				return true
 		return false
+	var no_main: Callable = func() -> String: return _or(_repo_block(), "Loading worktrees")
 	Actions.register(&"task.new", "New worktree…", "Worktrees",
 			func() -> void: ops.call().new_worktree(), PackedStringArray(["Ctrl+T"]),
-			func() -> bool: return is_ready.call() and not current_page().session.main_worktree().is_empty())
+			func() -> bool: return is_ready.call() and not current_page().session.main_worktree().is_empty(), no_main)
 	Actions.register(&"worktree.cleanup", "Clean up merged worktrees…", "Worktrees",
 			func() -> void: ops.call().cleanup_worktrees(), PackedStringArray(),
 			func() -> bool: return is_ready.call() and current_page().session.worktrees().size() > 1,
 			_says("No other worktrees"))
 	Actions.register(&"worktree.setup", "Worktree setup…", "Worktrees",
 			func() -> void: ops.call().edit_worktree_setup(), PackedStringArray(),
-			func() -> bool: return is_ready.call() and not current_page().session.main_worktree().is_empty())
+			func() -> bool: return is_ready.call() and not current_page().session.main_worktree().is_empty(), no_main)
 	Actions.register(&"worktree.prune", "Prune missing worktrees", "Worktrees",
 			func() -> void: ops.call().prune_worktrees(), PackedStringArray(), has_missing,
 			_says("No missing worktrees"))
+	# Why the menu's worktree cannot be opened: none, or its folder is gone.
+	var not_openable: Callable = func() -> String:
+		var wt: Dictionary = worktree.call()
+		if wt.is_empty():
+			return _or(_repo_block(), "Select a worktree")
+		return "Worktree folder is missing" if bool(wt["prunable"]) else ""
 	Actions.register(&"worktree.open", "Show worktree", "Worktrees",
 			func() -> void: current_page().show_worktree(String(worktree.call()["path"])), PackedStringArray(),
-			func() -> bool: return openable.call() and not bool(worktree.call()["is_head"]))
+			func() -> bool: return openable.call() and not bool(worktree.call()["is_head"]),
+			func() -> String: return _or(String(not_openable.call()), "Already shown"))
 	Actions.register(&"worktree.open_terminal", "Open terminal", "Worktrees",
 			func() -> void: ops.call().open_terminal(String(worktree.call()["path"])), PackedStringArray(),
-			openable)
+			openable, not_openable)
 	Actions.register(&"worktree.show_in_file_manager", "Show in file manager", "Worktrees",
 			func() -> void: ops.call().show_in_file_manager(String(worktree.call()["path"])), PackedStringArray(),
-			openable)
+			openable, not_openable)
 	Actions.register(&"worktree.copy_path", "Copy path", "Worktrees",
 			func() -> void: DisplayServer.clipboard_set(String(worktree.call()["path"])), PackedStringArray(),
-			func() -> bool: return not worktree.call().is_empty())
+			func() -> bool: return not worktree.call().is_empty(),
+			func() -> String: return _or(_repo_block(), "Select a worktree"))
 	Actions.register(&"worktree.lock", "Lock…", "Worktrees",
 			func() -> void: ops.call().lock_worktree(String(worktree.call()["path"])), PackedStringArray(),
 			func() -> bool:
 				var wt: Dictionary = worktree.call()
-				return not wt.is_empty() and not bool(wt["is_main"]) and not bool(wt["locked"]))
+				return not wt.is_empty() and not bool(wt["is_main"]) and not bool(wt["locked"]),
+			func() -> String:
+				var wt: Dictionary = worktree.call()
+				if wt.is_empty():
+					return _or(_repo_block(), "Select a worktree")
+				return "The main worktree can't be locked" if bool(wt["is_main"]) else "Already locked")
 	Actions.register(&"worktree.unlock", "Unlock", "Worktrees",
 			func() -> void: ops.call().unlock_worktree(String(worktree.call()["path"])), PackedStringArray(),
-			func() -> bool: return bool(worktree.call().get("locked", false)))
+			func() -> bool: return bool(worktree.call().get("locked", false)),
+			func() -> String: return _or(_repo_block(), "Not locked"))
 	Actions.register(&"worktree.remove", "Delete…", "Worktrees",
 			func() -> void: ops.call().remove_worktree(worktree.call()), PackedStringArray(),
 			func() -> bool:
 				var wt: Dictionary = worktree.call()
-				return openable.call() and not bool(wt["is_main"]))
+				return openable.call() and not bool(wt["is_main"]),
+			func() -> String:
+				var why: String = String(not_openable.call())
+				if why == "Worktree folder is missing":
+					return "Worktree folder is missing (Prune)"
+				return _or(why, "The main worktree can't be deleted"))
 	# The main worktree cannot be locked or deleted; Lock and Unlock show by turns.
 	var not_main: Callable = func() -> bool: return not bool(worktree.call().get("is_main", false))
 	Actions.set_visible(&"worktree.remove", not_main)

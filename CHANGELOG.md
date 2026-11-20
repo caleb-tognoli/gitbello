@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Command palette
+- Every greyed command says why, in the palette, menus and tooltips: "Switch to Shelves",
+  "Select a tag", "No rebase in progress", "Worktree folder is missing" and so on, instead
+  of "Unavailable here". Check out, Cherry-pick and Merge commit ask for a branch or commit
+  when none is selected rather than saying it is already checked out.
+
 ### Compare
 - The merge dialog has Compare: it opens the current branch beside what is merged, and
   Compare's new Merge… (shown while the current branch is on the left) opens the dialog

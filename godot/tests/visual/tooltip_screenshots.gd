@@ -3,7 +3,8 @@ extends Node
 ## hovers (pushed mouse moves) over the view switch, the branch and Sync
 ## buttons, the commit button (greyed, with why), a diff's mode and whole-file
 ## buttons, History's next-match button and a worktree chip; the palette's
-## disabled reasons; then the light theme. Each shot prints the card's lines. Pass --repo=<CLI fixture repo-1>
+## disabled reasons; then the light theme. Each shot prints the card's lines
+## (a palette shot its rows and hints). Pass --repo=<CLI fixture repo-1>
 ## --out=<directory>, with GITBELLO_CONFIG set to a scratch config, windowed
 ## (read-only on the repository).
 
@@ -71,18 +72,14 @@ func _ready() -> void:
 	# Disabled reasons as the palette lists them.
 	page.show_view(WorktreeView.View.CHANGES)
 	await _settle(20)
-	for query: String in ["undo", "conflict", "compare", "shelf"]:
-		_main.palette().open()
-		_main.palette().set_query(query)
-		await _settle(10)
-		_shot("palette-" + query)
-		_main.palette().close()
-		await _settle(5)
+	for query: String in ["undo", "conflict", "compare", "shelf", "tag", "zoom", "worktree"]:
+		await _palette_shot(query, "palette-" + query)
 
 	Actions.run_action(&"view.theme_light")
 	await _settle(30)
 	await _hover_shot("branch-button-light", view._branch_button)
 	await _hover_shot("commit-button-light", changes.commit_box()._commit_button)
+	await _palette_shot("shelf", "palette-shelf-light")
 
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
@@ -131,6 +128,21 @@ func _shot(file_name: String) -> void:
 	_step += 1
 	get_viewport().get_texture().get_image().save_png(path)
 	print("SHOT ", path)
+
+
+## The palette searched for `query`, shot, with each row and its hint printed.
+func _palette_shot(query: String, file_name: String) -> void:
+	_main.palette().open()
+	_main.palette().set_query(query)
+	await _settle(10)
+	_shot(file_name)
+	var results: Tree = _main.palette().get_node("%Results") as Tree
+	var item: TreeItem = results.get_root().get_first_child()
+	while item != null:
+		print("  %s | %s" % [item.get_text(0), item.get_text(1)])
+		item = item.get_next()
+	_main.palette().close()
+	await _settle(5)
 
 
 func _tooltip_popup() -> PopupPanel:
