@@ -404,9 +404,25 @@ impl RepoSession {
             .unwrap_or_default()
     }
 
+    /// Whether the default remote has tag `name`: `missing`, `same` (at the
+    /// local tag's commit), `different`, or empty until a fetch read its
+    /// tags.
+    #[func]
+    fn tag_on_remote(&self, name: GString) -> GString {
+        use gitbello_core::runtime::TagOnRemote;
+        let found = self.read(|s| s.tag_on_remote(&name.to_string())).flatten();
+        gstr(match found {
+            Some(TagOnRemote::Missing) => "missing",
+            Some(TagOnRemote::Same) => "same",
+            Some(TagOnRemote::Different) => "different",
+            None => "",
+        })
+    }
+
     /// `{host, url}`: the web page of ref `full_name` (a pushed branch, a
     /// remote branch or a tag) on its remote's host; empty when there is
-    /// none (no remote on a known host, a branch never pushed).
+    /// none (no remote on a known host, a branch never pushed, a commit or
+    /// tag the remote is known not to have).
     #[func]
     fn ref_web_page(&self, full_name: GString) -> VarDictionary {
         let page = self

@@ -135,7 +135,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - `notify` with gitbello's own per-repository debouncer (250 ms quiet, 1 s at most) on each open worktree directory and its git dir. The common dir is watched for refs.
 - Ignore `objects/` churn and any path git would ignore. Status does the real work; the watcher only decides whether a status refresh is needed.
 - **Window focus in** (`NOTIFICATION_APPLICATION_FOCUS_IN`) triggers a cheap refresh of the active tab as a reliable fallback.
-- **Auto-fetch:** a configurable interval (default 10 min). It runs with `--prune`, one repository at a time, staggered, skips repositories with a write queued, and reports one failure per failure streak.
+- **Auto-fetch:** a configurable interval (default 10 min). Every fetch, automatic or not, then reads the default remote's tags with `git ls-remote --tags` (for Open on <host> and Push tag; [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md#copy-and-open-on-host)). It runs with `--prune`, one repository at a time, staggered, skips repositories with a write queued, and reports one failure per failure streak.
 
 ### 3.7 Godot app structure and settings
 

@@ -149,3 +149,78 @@ fn web_pages_follow_the_remote_a_ref_is_on() {
         Some((WebHost::GitHub, format!("{base}/blob/{oid}/src/a%20b.txt")))
     );
 }
+
+#[test]
+fn web_pages_hide_for_commits_and_tags_the_remote_lacks() {
+    use gitbello_core::runtime::TagOnRemote;
+    let repo = TestRepo::init();
+    let pushed = repo.commit("a.txt", "a\n", "first");
+    repo.add_remote();
+    repo.git(&["tag", "light"]);
+    repo.git(&["tag", "-a", "annotated", "-m", "a release"]);
+    repo.git(&["tag", "moved"]);
+    repo.git(&["push", "--quiet", "origin", "light", "annotated", "moved"]);
+    let local = repo.commit("b.txt", "b\n", "second");
+    repo.git(&["tag", "local"]);
+    repo.git(&["tag", "-f", "moved"]);
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+
+    // Commits are known from the refs; tags only once a fetch asked.
+    let state = rt.repo(&key).expect("open");
+    assert_eq!(state.commit_on_remote(&pushed), Some(true));
+    assert_eq!(state.commit_on_remote(&local), Some(false));
+    assert_eq!(state.commit_on_remote(&local[..10]), Some(false));
+    assert_eq!(state.tag_on_remote("local"), None, "unknown before a fetch");
+
+    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    let tag = |rt: &Runtime, name: &str| rt.repo(&key).expect("open").tag_on_remote(name);
+    assert_eq!(tag(&rt, "light"), Some(TagOnRemote::Same));
+    assert_eq!(tag(&rt, "annotated"), Some(TagOnRemote::Same), "peeled");
+    assert_eq!(tag(&rt, "moved"), Some(TagOnRemote::Different));
+    assert_eq!(tag(&rt, "local"), Some(TagOnRemote::Missing));
+
+    // On a known host the pages follow: none for what the remote lacks.
+    let set = RefOp::SetRemoteUrl {
+        name: "origin".into(),
+        url: "git@github.com:owner/repo.git".into(),
+    };
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, set));
+    let state = rt.repo(&key).expect("open");
+    assert!(state.commit_web_page(&pushed, None).is_some());
+    assert_eq!(state.commit_web_page(&local, None), None);
+    assert_eq!(state.commit_web_page(&local, Some("b.txt")), None);
+    assert!(state.ref_web_page("refs/tags/light").is_some());
+    assert!(state.ref_web_page("refs/tags/moved").is_some());
+    assert_eq!(state.ref_web_page("refs/tags/local"), None);
+
+    // Pushing (here, and from outside the app) and deleting update them.
+    let back = RefOp::SetRemoteUrl {
+        name: "origin".into(),
+        url: support::path_arg(&repo.sibling("remöte.git")),
+    };
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, back));
+    ok(&mut rt, &key, |rt| rt.push_tag(&key, "local"));
+    assert_eq!(tag(&rt, "local"), Some(TagOnRemote::Same));
+    ok(&mut rt, &key, |rt| {
+        rt.delete_tag(&key, "light", Some("origin".into()))
+    });
+    assert_eq!(tag(&rt, "light"), Some(TagOnRemote::Missing));
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    settle(&mut rt, &key);
+    assert_eq!(
+        rt.repo(&key).expect("open").commit_on_remote(&local),
+        Some(true)
+    );
+}
+
+#[test]
+fn remote_knowledge_is_unknown_without_a_remote() {
+    let repo = TestRepo::init();
+    let oid = repo.commit("a.txt", "a\n", "first");
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).expect("open");
+    assert_eq!(state.commit_on_remote(&oid), None, "no remote");
+    assert_eq!(state.tag_on_remote("v1"), None);
+}

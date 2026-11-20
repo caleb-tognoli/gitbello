@@ -418,6 +418,7 @@ impl Runtime {
     /// without it is fine). Label `delete tag`.
     pub fn delete_tag(&self, key: &Path, name: &str, remote: Option<String>) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        let name_owned = name.to_owned();
         let delete = RefOp::DeleteTag {
             name: name.to_owned(),
         };
@@ -432,9 +433,14 @@ impl Runtime {
                     let progress = Box::new(ctx.progress_sink());
                     push_delete(backend, &toplevel, remote, &refspec, progress, cancel)?;
                 }
-                backend
-                    .ref_op(&toplevel, &delete, cancel)
-                    .map(|()| JobOutput::Done)
+                backend.ref_op(&toplevel, &delete, cancel)?;
+                Ok(match remote {
+                    Some(remote) => JobOutput::TagDeleted {
+                        remote,
+                        name: name_owned,
+                    },
+                    None => JobOutput::Done,
+                })
             },
         )))
     }

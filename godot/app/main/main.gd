@@ -1132,6 +1132,10 @@ func _register_branch_actions() -> void:
 			func() -> bool: return ref_is.call("tag") and not current_page().session.default_remote().is_empty(),
 			func() -> String:
 				return "Select a tag" if not ref_is.call("tag") else "No remote (Repository → Remotes…)")
+	# A tag the remote has at the same commit needs no push (unknown until a fetch).
+	Actions.set_visible(&"tag.push", func() -> bool:
+		return not ref_is.call("tag") \
+				or current_page().session.tag_on_remote(String(ref.call()["short"])) != "same")
 	Actions.register(&"tag.delete", "Delete tag…", "Tags",
 			func() -> void: ops.call().delete_tag(String(ref.call()["short"])), PackedStringArray(),
 			func() -> bool: return ref_is.call("tag"), _says("Select a tag"))

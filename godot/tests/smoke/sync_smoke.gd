@@ -5,7 +5,8 @@ extends SmokeTest
 ## the rebase choice pulls then pushes, showing its progress on the button,
 ## and ends without a success toast (the button shows the result). Also: a
 ## fetch from the keyboard shows a progress toast, branches in the palette,
-## and a missing terminal reported as a toast. Uses fixture `repo-8`. Skipped
+## a missing terminal reported as a toast, and Push tag offered for a tag the
+## remote lacks, not once it is pushed. Uses fixture `repo-8`. Skipped
 ## without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -113,6 +114,27 @@ func run() -> void:
 	var before: int = toasts.toast_count()
 	press("Ctrl+Shift+T")
 	expect(await wait_until(func() -> bool: return toasts.toast_count() > before), "a missing terminal is reported")
+
+	# The fetch read the remote's tags: Push tag only for a tag it lacks.
+	_git(repo, ["tag", "smoke-tag", "origin/main"])
+	session.refresh()
+	expect(await wait_until(func() -> bool: return session.tags().any(
+			func(t: Dictionary) -> bool: return String(t["name"]) == "smoke-tag")), "the tag is read")
+	expect(session.tag_on_remote("smoke-tag") == "missing",
+			"a local tag is not on the remote: %s" % session.tag_on_remote("smoke-tag"))
+	page.show_view(WorktreeView.View.HISTORY)
+	expect(await wait_until(func() -> bool: return page.history().commit_list().row_count() > 0),
+			"the history lists commits")
+	await get_tree().process_frame
+	var tag_ref: Dictionary = {"name": "refs/tags/smoke-tag", "short": "smoke-tag", "kind": "tag", "is_head": false}
+	page.history().label_menu_requested.emit(tag_ref, Vector2.ZERO, null)
+	expect(&"tag.push" in page.menu_ids(), "its menu offers Push tag: %s" % [page.menu_ids()])
+	expect(page.press_menu_id(&"tag.push"), "Push tag runs")
+	expect(await wait_until(func() -> bool: return session.tag_on_remote("smoke-tag") == "same"),
+			"pushed, the remote has it: %s" % session.tag_on_remote("smoke-tag"))
+	page.history().label_menu_requested.emit(tag_ref, Vector2.ZERO, null)
+	expect(not &"tag.push" in page.menu_ids(), "a pushed tag offers no push: %s" % [page.menu_ids()])
+	page.close_menu()
 
 	while main.tab_count() > 0:
 		main.close_tab(0)

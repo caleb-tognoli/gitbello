@@ -105,6 +105,8 @@ use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, StaleBase, FETCH_TIMEOUT};
 use reset::ResetState;
 pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};
+use web_pages::{submit_local_only, RemoteKnowledge};
+pub use web_pages::{TagOnRemote, LOCAL_ONLY_JOB_LABEL};
 
 /// Label of the job that resolves a repository when it is opened.
 pub const OPEN_JOB_LABEL: &str = "open repository";
@@ -281,7 +283,10 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | FETCH_JOB_LABEL
         | BLAME_VERSION_JOB_LABEL
         | BRANCH_DELETE_INFO_JOB_LABEL => (Interactive, false),
-        HEAD_INFO_JOB_LABEL | CONFLICT_SCAN_JOB_LABEL | FILE_STATS_JOB_LABEL => (Normal, true),
+        HEAD_INFO_JOB_LABEL
+        | CONFLICT_SCAN_JOB_LABEL
+        | FILE_STATS_JOB_LABEL
+        | LOCAL_ONLY_JOB_LABEL => (Normal, true),
         ENDINGS_SCAN_JOB_LABEL => (Background, true),
         SUMMARY_JOB_LABEL | AUTO_FETCH_JOB_LABEL | SEARCH_JOB_LABEL | GRAPH_JOB_LABEL => {
             (Background, false)
@@ -770,6 +775,8 @@ pub struct RepoState {
     new_worktree: NewWorktreeState,
     /// The status plus the ignored paths, while "Show ignored files" is on.
     listed: Option<RepoStatus>,
+    /// The default remote's tags and the commits it lacks.
+    remote: RemoteKnowledge,
 }
 
 impl RepoState {
@@ -841,6 +848,7 @@ impl RepoState {
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
             listed: None,
+            remote: RemoteKnowledge::default(),
         }
     }
 
@@ -3004,18 +3012,19 @@ impl Runtime {
         ]
         .into_iter()
         .collect();
+        let remote = state.default_remote();
         // A read for the scheduler: it only moves remote-tracking refs, so
         // commits and staging need not wait for the network.
         let spec = JobSpec::read(key, label, move |ctx| {
+            let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
             let op = SyncOp::Fetch { remote: None };
-            ctx.backend()
-                .sync(
-                    &toplevel,
-                    &op,
-                    Box::new(ctx.progress_sink()),
-                    ctx.cancel_token(),
-                )
-                .map(|()| JobOutput::Done)
+            backend.sync(&toplevel, &op, Box::new(ctx.progress_sink()), cancel)?;
+            // Which tags the remote has (Open on <host>, Push tag); the
+            // fetch stands without them.
+            let tags = remote
+                .as_deref()
+                .and_then(|r| backend.remote_tags(&toplevel, r, cancel).ok());
+            Ok(JobOutput::Fetched { remote, tags })
         })
         .refreshing(refresh);
         let job = self.scheduler.submit(spec);
@@ -3051,10 +3060,22 @@ impl Runtime {
 
     /// Pushes tag `name` to the default remote.
     pub fn push_tag(&self, key: &Path, name: &str) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
         let remote = self.repos.get(key)?.default_remote()?;
         let op = SyncOp::Push(PushSpec::tag(&remote, name));
         let refresh = RefreshSet::EMPTY.with(RefreshKind::Refs);
-        self.submit_sync(key, PUSH_TAG_JOB_LABEL, op, refresh)
+        let name = name.to_owned();
+        Some(self.scheduler.submit(JobSpec::write(
+            key,
+            PUSH_TAG_JOB_LABEL,
+            refresh,
+            move |ctx| {
+                let progress = Box::new(ctx.progress_sink());
+                ctx.backend()
+                    .sync(&toplevel, &op, progress, ctx.cancel_token())
+                    .map(|()| JobOutput::TagPushed { remote, name })
+            },
+        )))
     }
 
     fn submit_sync(
@@ -4403,6 +4424,9 @@ impl Runtime {
         if Self::apply_reset_event(state, job, &label, &kind, &repo, out) {
             return;
         }
+        if Self::apply_remote_event(state, &label, &kind) {
+            return;
+        }
         if Self::apply_branch_delete_event(state, job, &label, &kind, &repo, out) {
             return;
         }
@@ -4503,7 +4527,15 @@ impl Runtime {
                 }
                 EventKind::Finished(Ok(output)) => {
                     state.loaded = state.loaded.with(refresh);
+                    let head = state.status.as_ref().map(|s| s.oid.clone());
                     apply_refresh(state, output);
+                    // Which commits the remote lacks: after the refs, or
+                    // HEAD on its own (a detached commit), move.
+                    let head_moved = refresh == RefreshKind::Status
+                        && head.is_some_and(|h| state.status.as_ref().map(|s| &s.oid) != Some(&h));
+                    if refresh == RefreshKind::Refs || head_moved {
+                        submit_local_only(&self.scheduler, state);
+                    }
                     if refresh == RefreshKind::Status {
                         submit_endings_scan(&self.scheduler, state);
                         refresh_amend(&self.scheduler, state);
@@ -5021,6 +5053,10 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::RebaseCheck(_)
         | JobOutput::ResetCheck(_)
         | JobOutput::Rebased(_)
+        | JobOutput::Fetched { .. }
+        | JobOutput::TagPushed { .. }
+        | JobOutput::TagDeleted { .. }
+        | JobOutput::LocalOnly { .. }
         | JobOutput::Conflict { .. }
         | JobOutput::ConflictScan { .. }
         | JobOutput::ConflictWritten(_)

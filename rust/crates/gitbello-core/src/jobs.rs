@@ -251,6 +251,29 @@ pub enum JobOutput {
     RebaseCheck(Box<RebaseCheck>),
     /// What resetting HEAD to a commit would do (`Runtime::load_reset_check`).
     ResetCheck(Box<crate::reset::ResetCheck>),
+    /// A fetch finished; `tags` are those `remote` has (with their
+    /// commits), `None` when they could not be read.
+    Fetched {
+        remote: Option<String>,
+        tags: Option<HashMap<String, String>>,
+    },
+    /// Tag `name` was pushed to, or deleted on, `remote`.
+    TagPushed {
+        remote: String,
+        name: String,
+    },
+    TagDeleted {
+        remote: String,
+        name: String,
+    },
+    /// The commits no remote-tracking branch of `remote` has (see
+    /// `GitBackend::local_only_commits`); `seq` tells a stale list from the
+    /// newest.
+    LocalOnly {
+        seq: u64,
+        remote: String,
+        oids: Vec<String>,
+    },
     /// A rebase finished cleanly; what undoing it needs.
     Rebased(Box<RebaseUndo>),
     /// What deleting a branch would do (`Runtime::load_branch_delete_info`).

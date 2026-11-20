@@ -204,6 +204,31 @@ pub(crate) fn split_remote_url(url: &str) -> Option<(String, String, String)> {
     Some(("ssh".into(), host.to_ascii_lowercase(), path.into()))
 }
 
+/// The tags of `git ls-remote --tags` output (`<oid>\trefs/tags/<name>`,
+/// plus `<name>^{}` with the commit of an annotated tag), each with the
+/// commit it names.
+pub fn parse_remote_tags(text: &str) -> std::collections::HashMap<String, String> {
+    let mut tags = std::collections::HashMap::new();
+    for line in text.lines() {
+        let Some((oid, name)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(name) = name.trim_end().strip_prefix("refs/tags/") else {
+            continue;
+        };
+        match name.strip_suffix("^{}") {
+            Some(name) => {
+                tags.insert(name.to_owned(), oid.to_owned());
+            }
+            None => {
+                tags.entry(name.to_owned())
+                    .or_insert_with(|| oid.to_owned());
+            }
+        }
+    }
+    tags
+}
+
 /// Percent-encodes `text` for a URL path, keeping `/`.
 fn encode_path(text: &str) -> String {
     encode(text, true)
@@ -391,5 +416,24 @@ mod tests {
             page(cb, file),
             format!("https://codeberg.org/me/t/src/commit/{oid}/src/my%20file.rs")
         );
+    }
+
+    #[test]
+    fn remote_tags_name_their_commits() {
+        // Captured from `git ls-remote --tags` (an annotated tag, its peeled
+        // line, a lightweight tag and a name with a slash).
+        let text = "1111111111111111111111111111111111111111\trefs/tags/v1.0\n\
+                    2222222222222222222222222222222222222222\trefs/tags/v1.0^{}\n\
+                    3333333333333333333333333333333333333333\trefs/tags/light\n\
+                    4444444444444444444444444444444444444444\trefs/tags/release/2\n";
+        let tags = parse_remote_tags(text);
+        assert_eq!(tags.len(), 3);
+        assert_eq!(tags["v1.0"], "2222222222222222222222222222222222222222");
+        assert_eq!(tags["light"], "3333333333333333333333333333333333333333");
+        assert_eq!(
+            tags["release/2"],
+            "4444444444444444444444444444444444444444"
+        );
+        assert!(parse_remote_tags("").is_empty());
     }
 }

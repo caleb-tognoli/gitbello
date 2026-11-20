@@ -2,13 +2,16 @@ extends "res://tests/visual/menus_screenshots.gd"
 ## Edit → Undo, Copy ▸ and Open on <host>, in numbered shots with
 ## the menus drawn in: Edit with nothing to undo, after a discard (and the
 ## Changes list's menu showing Ctrl+Z on it), after an ignore rule, after
-## Ctrl+Z took the rule back; History's commit menu with Copy ▸ beside it and
-## Open on GitHub, a pushed branch's, a local branch's and a tag's menus, a
-## commit file's menu, the menu bar's Commit menu, Edit in Italian and the
-## commit menu in the light theme. Every menu's items are printed.
-## It discards a file, adds an ignore rule and points `origin` at github.com
-## for the run (put back at the end): pass --repo=<CLI fixture repo-1>
-## --out=<directory>, with GITBELLO_CONFIG set to a scratch config, windowed.
+## Ctrl+Z took the rule back; History's commit menu on the unpushed HEAD (no
+## Open on GitHub), then on a pushed commit with Copy ▸ beside it and Open on
+## GitHub, a pushed branch's, a local branch's, a local tag's (Push tag, no
+## Open on GitHub) and a pushed tag's menus, a commit file's menu, the menu
+## bar's Commit menu, Edit in Italian and the commit menu in the light theme.
+## Every menu's items are printed. It pushes tag `v0.9` to the fixture's
+## remote and fetches (so the app knows the remote's tags), discards a file,
+## adds an ignore rule and points `origin` at github.com for the run (all put
+## back at the end): pass --repo=<CLI fixture repo-1> --out=<directory>, with
+## GITBELLO_CONFIG set to a scratch config, windowed.
 
 
 func _ready() -> void:
@@ -25,7 +28,8 @@ func _ready() -> void:
 		return
 	DirAccess.make_dir_recursive_absolute(_out)
 	var origin: String = _git(repo, ["remote", "get-url", "origin"])
-	_git(repo, ["remote", "set-url", "origin", "https://github.com/owner/repo.git"])
+	_git(repo, ["tag", "v0.9", "HEAD~1"])
+	_git(repo, ["push", "--quiet", "origin", "v0.9"])
 	_git(repo, ["branch", "-f", "local-only", "HEAD"])
 	_main = MAIN.instantiate() as Main
 	add_child(_main)
@@ -36,6 +40,15 @@ func _ready() -> void:
 	var session: RepoSession = page.session
 	if not await _wait(func() -> bool: return session.is_ready() and session.change_count() > 0):
 		return
+	# Read the remote's tags while origin is the fixture's, then point it at GitHub.
+	session.fetch()
+	if not await _wait(func() -> bool: return session.tag_on_remote("v0.9") == "same"):
+		return
+	_git(repo, ["remote", "set-url", "origin", "https://github.com/owner/repo.git"])
+	session.refresh()
+	if not await _wait(func() -> bool: return session.ref_web_page("refs/heads/main").has("url")):
+		return
+	print("tags on the remote: v0.9 %s, v1.0 %s" % [session.tag_on_remote("v0.9"), session.tag_on_remote("v1.0")])
 	var bar: AppMenuBar = _main.menu_bar()
 	await _bar_shot(bar, "Edit", "edit-nothing-to-undo")
 
@@ -81,6 +94,15 @@ func _ready() -> void:
 	var view: WorktreeView = page.active_view()
 	var at: Vector2 = commits.get_screen_position() + Vector2(260, commits.row_height() * 0.5)
 	_anchor = commits.get_global_rect().position + Vector2(260, commits.row_height() * 0.5)
+	# HEAD is not pushed: no Open on GitHub.
+	commits.select_only(0)
+	var head: String = commits.hash_at(0)
+	if not await _wait(func() -> bool: return String(session.commit_info().get("oid", "")) == head):
+		return
+	_beside = ""
+	view._on_commit_menu(at)
+	await _shot("commit-menu-unpushed", view.context_menu())
+	view.close_menu()
 	commits.select_only(1)
 	var oid: String = commits.hash_at(1)
 	if not await _wait(func() -> bool: return String(session.commit_info().get("oid", "")) == oid):
@@ -100,12 +122,12 @@ func _ready() -> void:
 			"worktree": String(ref["worktree"])}, at)
 		await _shot("branch-menu-" + ("pushed" if bool(ref["is_head"]) else "local"), view.context_menu())
 		view.close_menu()
-	var tags: Array = session.tags()
-	if not tags.is_empty():
-		var tag: Dictionary = tags[0]
-		view.show_ref_menu({"type": "tag", "name": "refs/tags/" + String(tag["name"]), "short": String(tag["name"]),
+	# v1.0 is only local (Push tag, no Open on GitHub); v0.9 was pushed.
+	for tag: Dictionary in session.tags():
+		var tag_name: String = String(tag["name"])
+		view.show_ref_menu({"type": "tag", "name": "refs/tags/" + tag_name, "short": tag_name,
 			"commit": String(tag["commit"]), "is_head": false, "upstream": ""}, at)
-		await _shot("tag-menu", view.context_menu())
+		await _shot("tag-menu-" + ("pushed" if tag_name == "v0.9" else "local"), view.context_menu())
 		view.close_menu()
 
 	# A file of the commit: Copy path and Open on GitHub.
@@ -143,6 +165,8 @@ func _ready() -> void:
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
 	_git(repo, ["remote", "set-url", "origin", origin])
+	_git(repo, ["push", "--quiet", "origin", ":refs/tags/v0.9"])
+	_git(repo, ["tag", "-d", "v0.9"])
 	_git(repo, ["branch", "-D", "local-only"])
 	DirAccess.remove_absolute(repo.path_join("notes.log"))
 	get_tree().quit(0)

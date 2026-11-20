@@ -57,9 +57,12 @@ func _notification(what: int) -> void:
 func open(ops: RepoOps) -> void:
 	if _session != null and _session.refs_changed.is_connected(_rebuild):
 		_session.refs_changed.disconnect(_rebuild)
+		_session.job_finished.disconnect(_on_job_finished)
 	_ops = ops
 	_session = ops.session
 	_session.refs_changed.connect(_rebuild)
+	# A push or fetch changes what the remote has, not the local refs.
+	_session.job_finished.connect(_on_job_finished)
 	_rebuild()
 	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), get_theme_constant(&"height", THEME_TYPE)))
 
@@ -96,9 +99,14 @@ func _selected() -> String:
 
 func _update_buttons() -> void:
 	var none: bool = _selected().is_empty()
-	_buttons["push"].disabled = none or _session.default_remote().is_empty()
+	# A tag the remote has at the same commit needs no push (unknown until a fetch).
+	_buttons["push"].disabled = none or _session.default_remote().is_empty() 			or _session.tag_on_remote(_selected()) == "same"
 	_buttons["delete"].disabled = none
 	_buttons["new"].disabled = String(_session.status().get("oid", "")).is_empty()
+
+
+func _on_job_finished(_job: int, _label: String, _ok: bool, _error: Dictionary) -> void:
+	_update_buttons()
 
 
 func _run(button: String) -> void:

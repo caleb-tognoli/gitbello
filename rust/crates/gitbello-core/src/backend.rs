@@ -461,6 +461,27 @@ pub trait GitBackend: Send + Sync {
         oid: &str,
         cancel: &CancelToken,
     ) -> Result<u32, GitError>;
+    /// The tags `remote` has, each with the commit it names (asks the
+    /// remote: network).
+    fn remote_tags(
+        &self,
+        _repo: &Path,
+        _remote: &str,
+        _cancel: &CancelToken,
+    ) -> Result<HashMap<String, String>, GitError> {
+        Err(unsupported("remote tags"))
+    }
+    /// Up to `limit` commits of HEAD, the branches and the tags that no
+    /// remote-tracking branch of `remote` has, newest first.
+    fn local_only_commits(
+        &self,
+        _repo: &Path,
+        _remote: &str,
+        _limit: usize,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        Err(unsupported("local commits"))
+    }
 
     /// What merging `target` (a full ref name or a commit) into HEAD would
     /// do, without touching the working tree. `branch` is the current branch
@@ -2427,6 +2448,40 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Vec<ContentMerge>, GitError> {
         self.merged_by_content_impl(repo, bases, tips, limit, cancel)
+    }
+
+    fn remote_tags(
+        &self,
+        repo: &Path,
+        remote: &str,
+        cancel: &CancelToken,
+    ) -> Result<HashMap<String, String>, GitError> {
+        let out = self.read(repo, &["ls-remote", "--tags", remote], cancel)?;
+        Ok(crate::web_links::parse_remote_tags(&out.stdout_text()))
+    }
+
+    fn local_only_commits(
+        &self,
+        repo: &Path,
+        remote: &str,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        let max = format!("--max-count={limit}");
+        let remotes = format!("--remotes={remote}");
+        let mut args = vec!["rev-list", &max, "--branches", "--tags"];
+        // Unborn: HEAD names nothing yet.
+        if self.resolve(repo, "HEAD", cancel)?.is_some() {
+            args.push("HEAD");
+        }
+        args.extend(["--not", &remotes, "--"]);
+        let out = self.read(repo, &args, cancel)?;
+        Ok(out
+            .stdout_text()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect())
     }
 
     fn unreferenced_count(

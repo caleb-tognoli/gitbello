@@ -2,7 +2,8 @@ extends SmokeTest
 ## Copy ▸ and Open on <host> on fixture `history`, given an `origin`
 ## on github.com that is never contacted (its tracking ref is made locally):
 ## the commit's Copy entries, Open on GitHub for a commit, a pushed branch, a
-## tag and a file, hidden for a branch never pushed. Skipped without
+## tag and a file, hidden for a branch never pushed and a commit no
+## remote-tracking branch has. Skipped without
 ## `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -18,6 +19,9 @@ func run() -> void:
 	_git(repo, ["update-ref", "refs/remotes/origin/main", "main"])
 	_git(repo, ["branch", "--set-upstream-to=origin/main", "main"])
 	_git(repo, ["tag", "v1", "main"])
+	var local_only: String = _git_out(repo, ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com",
+			"commit-tree", "main^{tree}", "-p", "main", "-m", "local only"])
+	_git(repo, ["branch", "local-only", local_only])
 
 	var copied: Array[String] = [""]
 	var real_clipboard: Callable = Main.clipboard
@@ -77,12 +81,26 @@ func run() -> void:
 	expect_eq(session.commit_web_page(oid, "src/login/auth.rs")["url"], "%s/blob/%s/src/login/auth.rs" % [base, oid],
 			"a file opens at the commit")
 
+	# A commit only a local branch has: no page, for it or its files.
+	expect(await wait_until(func() -> bool: return session.commit_web_page(local_only, "").is_empty()),
+			"a commit never pushed has no page")
+	expect(session.commit_web_page(local_only, "src/login/auth.rs").is_empty(), "nor have its files")
+	expect(session.commit_web_page(oid, "").has("url"), "the pushed commit keeps its page")
+	expect_eq(session.tag_on_remote("v1"), "", "tags are unknown before a fetch")
+
 	Main.clipboard = real_clipboard
 	_git(repo, ["remote", "remove", "origin"])
 	_git(repo, ["tag", "-d", "v1"])
+	_git(repo, ["branch", "-D", "local-only"])
 	main.queue_free()
 	await get_tree().process_frame
 
 
 static func _git(repo: String, args: PackedStringArray) -> void:
 	OS.execute("git", PackedStringArray(["-C", repo]) + args, [], true)
+
+
+static func _git_out(repo: String, args: PackedStringArray) -> String:
+	var out: Array = []
+	OS.execute("git", PackedStringArray(["-C", repo]) + args, out, true)
+	return String(out[0]).strip_edges() if not out.is_empty() else ""
