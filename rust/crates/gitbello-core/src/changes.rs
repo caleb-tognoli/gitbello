@@ -385,6 +385,8 @@ struct Entry {
     pick: FilePick,
     /// The index blob when the pick was seeded or last checked.
     seen_index: Option<String>,
+    /// Keep the pick through the next index change (gitbello made it).
+    keep: bool,
 }
 
 /// The commit selection of one worktree (ARCHITECTURE §3.10). Conflicted files have
@@ -411,13 +413,14 @@ impl Selection {
                 continue;
             }
             let pick = match self.files.remove(&change.path) {
-                Some(entry) if entry.seen_index == change.index_oid => entry.pick,
+                Some(entry) if entry.keep || entry.seen_index == change.index_oid => entry.pick,
                 _ if staged_only && !change.is_staged() => FilePick::Excluded,
                 _ => seed(change),
             };
             let entry = Entry {
                 pick,
                 seen_index: change.index_oid.clone(),
+                keep: false,
             };
             files.insert(change.path.clone(), entry);
         }
@@ -488,6 +491,15 @@ impl Selection {
             }
         }
         any
+    }
+
+    /// Sets the pick of `path` after gitbello changed its index entry
+    /// (shelving lines resets it to HEAD), kept through that change.
+    pub fn set_after_index_change(&mut self, path: &Path, pick: FilePick) {
+        if let Some(entry) = self.files.get_mut(path) {
+            entry.pick = pick;
+            entry.keep = true;
+        }
     }
 
     pub fn pick_all(&mut self, include: bool) {
@@ -702,6 +714,59 @@ pub fn lines_patch(diff: &FileDiff, path: &str, keys: &[LineKey]) -> Option<Vec<
         .collect();
     let picked: Option<Vec<usize>> = keys.iter().map(|k| index.get(k).copied()).collect();
     build_patch(diff, path, &picked?, PatchMode::Stage)
+}
+
+/// The two patches that shelve the `keys` lines of `diff` (a file's diff
+/// against HEAD, `path` `/`-separated): HEAD's version to HEAD's plus the
+/// lines, and the working copy to the working copy without them (applied
+/// in reverse). `None` when a key is no longer in the diff.
+pub fn shelf_patches(diff: &FileDiff, path: &str, keys: &[LineKey]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let picked = key_lines(diff, keys)?;
+    Some((
+        build_patch(diff, path, &picked, PatchMode::Stage)?,
+        build_patch(diff, path, &picked, PatchMode::Discard)?,
+    ))
+}
+
+/// The keys of `lines` (indices into `diff`; a hunk header stands for its
+/// hunk's changed lines).
+pub fn keys_of(diff: &FileDiff, lines: &[usize]) -> Vec<LineKey> {
+    let keys = line_keys(diff);
+    let mut out: Vec<LineKey> = expand_hunks(diff, lines)
+        .into_iter()
+        .filter_map(|i| keys.get(i).cloned().flatten())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The pick of a file once the `shelved` lines left it: the lines it still
+/// has keep what `pick` said about them. `diff` is its diff before.
+pub fn pick_after_shelving(pick: &FilePick, diff: &FileDiff, shelved: &[LineKey]) -> FilePick {
+    let keys = line_keys(diff);
+    let shelved: HashSet<&LineKey> = shelved.iter().collect();
+    let left = keys
+        .iter()
+        .flatten()
+        .filter(|k| !shelved.contains(k))
+        .count();
+    let picked = picked_keys(pick, &keys)
+        .into_iter()
+        .filter(|k| !shelved.contains(k))
+        .collect();
+    from_keys(picked, left)
+}
+
+/// Indices into `diff` of `keys`; `None` when one is missing.
+fn key_lines(diff: &FileDiff, keys: &[LineKey]) -> Option<Vec<usize>> {
+    let lines = line_keys(diff);
+    let index: HashMap<&LineKey, usize> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, k)| Some((k.as_ref()?, i)))
+        .collect();
+    keys.iter().map(|k| index.get(k).copied()).collect()
 }
 
 /// `lines` with each hunk header replaced by its hunk's lines.

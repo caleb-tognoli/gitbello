@@ -502,7 +502,18 @@ func discard_listed() -> void:
 
 func shelve_checked() -> void:
 	if ops != null and session != null:
-		ops.shelve(session.shown_picked_paths())
+		ops.shelve(session.shown_picked_paths(), true)
+
+
+## Shelves the diff lines the selection touches (or the caret's line).
+func shelve_lines() -> void:
+	if ops == null or not can_shelve_lines():
+		return
+	ops.shelve_lines(String(session.diff_info().get("path", "")), _diff_view.selected_or_cursor())
+
+
+func can_shelve_lines() -> bool:
+	return session != null and session.can_shelve_lines() and not _diff_view.selected_or_cursor().is_empty()
 
 
 func discard_checked() -> void:
@@ -1014,7 +1025,8 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	# header's.
 	var ids: Array = Menus.changed_file(_ignore_menu())
 	if source == _diff_view:
-		ids = Menus.diff([&"changes.restore_line_endings", &"changes.discard", &"changes.undo_discard"])
+		ids = Menus.diff([&"changes.restore_line_endings", &"changes.shelve_lines", &"changes.discard",
+				&"changes.undo_discard"])
 		if has_conflict_blocks():
 			ids = Menus.conflict_block()
 	elif _highlights_ignored():

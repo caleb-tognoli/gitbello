@@ -618,6 +618,44 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.shelve(&self.key, paths, &name.to_string())).flatten())
     }
 
+    /// Shelves what is ticked of `paths` as `name`: files ticked whole go
+    /// whole, partly ticked ones only their ticked lines (whole files only
+    /// while amending). Label `shelve`.
+    #[func]
+    fn shelve_picked(&self, paths: PackedStringArray, name: GString) -> i64 {
+        let paths: Vec<PathBuf> = paths
+            .as_slice()
+            .iter()
+            .map(|p| PathBuf::from(p.to_string()))
+            .collect();
+        job_id(
+            runtime_cell::with(|rt| rt.shelve_picked(&self.key, paths, &name.to_string()))
+                .flatten(),
+        )
+    }
+
+    /// Whether `shelve_lines` can take lines of the Changes diff.
+    #[func]
+    fn can_shelve_lines(&self) -> bool {
+        self.read(|s| s.can_shelve_lines()).unwrap_or(false)
+    }
+
+    /// Shelves `lines` of the Changes diff (`diff_lines` indices; a hunk
+    /// header row takes its hunk) as `name`; the file's other lines keep
+    /// their ticks. Label `shelve`, or -1 when nothing can be shelved.
+    #[func]
+    fn shelve_lines(&self, lines: PackedInt32Array, name: GString) -> i64 {
+        let lines: Vec<usize> = lines
+            .as_slice()
+            .iter()
+            .filter_map(|&l| usize::try_from(l).ok())
+            .collect();
+        job_id(
+            runtime_cell::with(|rt| rt.shelve_lines(&self.key, &lines, &name.to_string()))
+                .flatten(),
+        )
+    }
+
     /// Applies shelf `oid`, dropping it when that worked. Label `restore shelf`.
     #[func]
     fn restore_shelf(&self, oid: GString) -> i64 {

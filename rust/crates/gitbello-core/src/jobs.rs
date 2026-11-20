@@ -220,6 +220,8 @@ pub enum JobOutput {
     Cleanup(Vec<CleanupCandidate>),
     /// A discard finished; these `(path, blob id)` backups can undo it.
     Discarded(Vec<(PathBuf, String)>),
+    /// Lines were shelved: the picks of the files they left.
+    ShelvedLines(Vec<(PathBuf, crate::changes::FilePick)>),
     /// The modified files whose only unstaged changes are line endings or
     /// the final newline.
     EndingsOnly(Vec<PathBuf>),

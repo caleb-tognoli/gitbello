@@ -72,6 +72,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"changes.focus_message": &"GitCommit",
 	&"changes.commit": &"GitCommit",
 	&"changes.discard": &"Remove",
+	&"changes.shelve_lines": &"GitShelf",
 	&"edit.undo": &"Undo",
 	&"changes.undo_discard": &"Undo",
 	&"changes.restore_line_endings": &"LineEndings",

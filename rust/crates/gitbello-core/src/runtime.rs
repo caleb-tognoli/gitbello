@@ -72,6 +72,7 @@ mod ignore;
 mod new_worktree;
 mod patch;
 mod reset;
+mod shelve_lines;
 mod web_pages;
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
 use avatars::{apply_avatar, AvatarBook};
@@ -4720,6 +4721,12 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(&repo) else {
             return;
         };
+        if let EventKind::Finished(Ok(JobOutput::ShelvedLines(picks))) = &kind {
+            for (path, pick) in picks {
+                state.selection.set_after_index_change(path, pick.clone());
+            }
+            out.push(RuntimeEvent::SelectionChanged { repo: repo.clone() });
+        }
         if let EventKind::Finished(Ok(JobOutput::Discarded(backups))) = &kind {
             if !backups.is_empty() {
                 state.discards.push(backups.clone());
@@ -5004,6 +5011,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Commit(_)
         | JobOutput::Compare { .. }
         | JobOutput::Discarded(_)
+        | JobOutput::ShelvedLines(_)
         | JobOutput::EndingsOnly(_)
         | JobOutput::WorkingStats { .. }
         | JobOutput::BlamedVersion(_)

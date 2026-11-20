@@ -542,22 +542,58 @@ func _here() -> String:
 
 # --- Shelves (UX.md Shelves) ----------------------------------------------------
 
-## Asks for a name, then shelves `paths` on the current branch.
-func shelve(paths: PackedStringArray) -> void:
+## Asks for a name, then shelves `paths` on the current branch: whole, or
+## (`picked`) what is ticked of them, partly ticked files only their ticked lines.
+func shelve(paths: PackedStringArray, picked: bool = false) -> void:
 	if paths.is_empty():
 		return
 	var what: String = paths[0].get_file() if paths.size() == 1 else tr("%d files") % paths.size()
-	_begin_form("shelve", "Shelve changes", "Shelve", _shelve.bind(paths))
+	var default_name: String = tr("Changes to %s") % what
+	var in_part: int = _shelved_in_part(paths) if picked else 0
+	if in_part > 0:
+		what = tr("The ticked lines of %s") % what if paths.size() == 1 \
+				else tr("%d files (%d in part)") % [paths.size(), in_part]
+	_ask_shelf_name(what, default_name, func(shelf_name: String) -> int:
+		return session.shelve_picked(paths, shelf_name) if picked else session.shelve(paths, shelf_name))
+
+
+## Asks for a name, then shelves `lines` (`diff_lines` indices) of the Changes
+## diff of `path`.
+func shelve_lines(path: String, lines: PackedInt32Array) -> void:
+	if lines.is_empty():
+		return
+	var what: String = tr("Lines of %s") % path.get_file()
+	_ask_shelf_name(what, what, func(shelf_name: String) -> int:
+		return session.shelve_lines(lines, shelf_name))
+
+
+## How many of `paths` a picked shelve takes in part: partly ticked modified
+## files (new files and files committed as staged go whole).
+func _shelved_in_part(paths: PackedStringArray) -> int:
+	var count: int = 0
+	for path: String in paths:
+		var index: int = session.change_index(path)
+		if index < 0:
+			continue
+		var row: Dictionary = session.change_rows(index, 1)[0]
+		if String(row.get("pick", "")) == "partial" and String(row.get("code", "")) == "M" \
+				and not bool(row.get("as_staged", false)) and not bool(row.get("amending", false)):
+			count += 1
+	return count
+
+
+func _ask_shelf_name(what: String, default_name: String, start: Callable) -> void:
+	_begin_form("shelve", "Shelve changes", "Shelve", _shelve.bind(start))
 	_form.add_note(tr("%s will be put aside on %s and removed from the working copy.") % [what, _here()])
-	_form.add_line("name", "Name", tr("Changes to %s") % what)
+	_form.add_line("name", "Name", default_name)
 	_form.validator = func(values: Dictionary) -> String:
 		return tr("Name the shelf.") if String(values["name"]).strip_edges().is_empty() else ""
 	_form.open()
 
 
-func _shelve(values: Dictionary, paths: PackedStringArray) -> void:
+func _shelve(values: Dictionary, start: Callable) -> void:
 	var shelf_name: String = String(values["name"]).strip_edges()
-	_track(session.shelve(paths, shelf_name), "Shelving", tr("Shelved “%s” on %s") % [shelf_name, _here()])
+	_track(int(start.call(shelf_name)), "Shelving", tr("Shelved “%s” on %s") % [shelf_name, _here()])
 
 
 ## `shelf` as in `RepoSession.shelves()`.

@@ -873,6 +873,12 @@ func _register_change_actions() -> void:
 	Actions.register(&"changes.discard", "Discard…", "Changes",
 			func() -> void: changes.call().discard_selection(), PackedStringArray(["Delete"]), in_changes,
 			not_in_changes)
+	Actions.register(&"changes.shelve_lines", "Shelve lines…", "Changes",
+			func() -> void: changes.call().shelve_lines(), PackedStringArray(),
+			func() -> bool: return in_changes.call() and current_page().changes().can_shelve_lines(),
+			func() -> String:
+				var why: String = not_in_changes.call()
+				return why if not why.is_empty() else "Select changed lines of a file the last commit has")
 	Actions.register(&"changes.restore_line_endings", "Restore line endings", "Changes",
 			func() -> void: changes.call().restore_line_endings(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_restore_line_endings(),

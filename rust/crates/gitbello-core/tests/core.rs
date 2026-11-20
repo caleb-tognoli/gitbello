@@ -43,6 +43,7 @@ mod reset;
 mod runtime;
 mod selection;
 mod shelf_files;
+mod shelf_lines;
 mod shelves;
 mod sync;
 mod syntax_detection;

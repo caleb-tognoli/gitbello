@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Shelves
+- Shelve selected… takes what is ticked: a partly ticked file is shelved by its ticked
+  lines only. Shelve lines… in the Changes diff's menu shelves the selected lines.
+- Restore and Restore file put a shelf back onto local edits in its files when its lines
+  apply cleanly, instead of refusing.
+
 ### Command palette
 - Every greyed command says why, in the palette, menus and tooltips: "Switch to Shelves",
   "Select a tag", "No rebase in progress", "Worktree folder is missing" and so on, instead

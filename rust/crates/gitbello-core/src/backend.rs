@@ -47,6 +47,7 @@ mod patch;
 mod path_log;
 mod people;
 mod shelf_files;
+mod shelf_parts;
 
 pub use amend::AmendSnapshot;
 pub use merged::{ContentMerge, CONTENT_MERGE_LIMIT};
@@ -57,6 +58,36 @@ pub struct ShelfChange {
     pub old_oid: String,
     pub new_oid: Option<String>,
     pub subject: String,
+}
+
+/// What [`GitBackend::shelve_selection`] puts on a shelf: files whole, as
+/// `git stash push` takes them, and lines of tracked files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShelfSelection {
+    /// Tracked files taken whole (rename sources included); what is staged
+    /// in them stays staged in the shelf.
+    pub tracked: Vec<PathBuf>,
+    /// Untracked files taken whole.
+    pub untracked: Vec<PathBuf>,
+    /// Tracked files HEAD has, taken in part.
+    pub parts: Vec<ShelfPart>,
+}
+
+impl ShelfSelection {
+    pub fn is_empty(&self) -> bool {
+        self.tracked.is_empty() && self.untracked.is_empty() && self.parts.is_empty()
+    }
+}
+
+/// Lines of one file for a shelf, as two patches built from its diff
+/// against HEAD with the same lines picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShelfPart {
+    pub path: PathBuf,
+    /// HEAD's version to HEAD's plus the lines (applied with `--cached`).
+    pub add: Vec<u8>,
+    /// The working copy to the working copy without the lines (applied with `-R`).
+    pub remove: Vec<u8>,
 }
 
 /// Read access to a repository. `repo` is any directory inside a worktree (or
@@ -301,8 +332,28 @@ pub trait GitBackend: Send + Sync {
         message: &str,
         cancel: &CancelToken,
     ) -> Result<Option<String>, GitError>;
+    /// Shelves `selection` as a stash stored with `subject` (the stash
+    /// list's reflog message), built without touching the real index, then
+    /// takes it out of the working copy: whole files as `git stash push`
+    /// does, parts by applying their `remove` patch in reverse (their real
+    /// index entries go back to HEAD). Returns the stash commit.
+    fn shelve_selection(
+        &self,
+        _toplevel: &Path,
+        _selection: &ShelfSelection,
+        _subject: &str,
+        _cancel: &CancelToken,
+    ) -> Result<String, GitError> {
+        Err(GitError::new(
+            "shelve",
+            GitErrorKind::Other,
+            "shelving lines is not supported by this backend",
+        ))
+    }
     /// Applies shelf `oid` (with what was staged when that applies), then
-    /// drops it. A failed or conflicting apply keeps the shelf.
+    /// drops it. When local edits stop `git stash apply`, the shelf's
+    /// changes are applied as a patch onto them instead, if every line
+    /// applies cleanly. A failed or conflicting apply keeps the shelf.
     fn restore_shelf(
         &self,
         toplevel: &Path,
@@ -2041,6 +2092,16 @@ impl GitBackend for CliBackend {
         Ok(after.filter(|top| Some(top) != before.as_ref()))
     }
 
+    fn shelve_selection(
+        &self,
+        toplevel: &Path,
+        selection: &ShelfSelection,
+        subject: &str,
+        cancel: &CancelToken,
+    ) -> Result<String, GitError> {
+        self.shelve_parts(toplevel, selection, subject, cancel)
+    }
+
     fn restore_shelf(
         &self,
         toplevel: &Path,
@@ -2056,11 +2117,24 @@ impl GitBackend for CliBackend {
             }
             cmd.arg(oid).cancel_token(cancel).run().map(drop)
         };
-        match apply(true) {
-            Ok(()) => {}
+        let applied = match apply(true) {
             // `--index` refuses, touching nothing, when the staged part does
             // not apply: the changes come back unstaged instead.
-            Err(err) if err.stderr.contains("--index") => apply(false)?,
+            Err(err) if err.stderr.contains("--index") => apply(false),
+            result => result,
+        };
+        match applied {
+            Ok(()) => {}
+            // stash apply will not merge into local edits (or over a file
+            // that is on disk again): put the changes on them as a patch.
+            Err(err)
+                if matches!(
+                    err.kind,
+                    GitErrorKind::LocalChanges | GitErrorKind::AlreadyExists
+                ) =>
+            {
+                self.apply_shelf_patch(toplevel, oid, None, cancel)?
+            }
             Err(err) => return Err(err),
         }
         // Applied: dropping must not be cut short by a cancel.

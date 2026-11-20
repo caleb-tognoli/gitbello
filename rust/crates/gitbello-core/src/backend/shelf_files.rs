@@ -10,7 +10,14 @@ use crate::repo::{parse_name_status, Shelf};
 
 static NEXT_INDEX: AtomicUsize = AtomicUsize::new(0);
 
-struct ScratchIndex(PathBuf);
+pub(super) struct ScratchIndex(PathBuf);
+
+impl ScratchIndex {
+    /// The index file (`GIT_INDEX_FILE`).
+    pub(super) fn file(&self) -> PathBuf {
+        self.0.join("index")
+    }
+}
 
 impl Drop for ScratchIndex {
     fn drop(&mut self) {
@@ -39,6 +46,23 @@ fn backup_ref(oid: &str) -> String {
 }
 
 impl CliBackend {
+    /// A temporary index folder under the git dir, removed when dropped.
+    pub(super) fn scratch_index(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<ScratchIndex, GitError> {
+        let git_dir = self.repo_paths(repo, cancel)?.git_dir;
+        let path = git_dir.join(format!(
+            "gitbello-shelf-index-{}-{}",
+            std::process::id(),
+            NEXT_INDEX.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&path)
+            .map_err(|e| error(format!("Cannot create temporary shelf index: {e}")))?;
+        Ok(ScratchIndex(path))
+    }
+
     pub(super) fn shelf_lock(
         &self,
         repo: &Path,
@@ -117,6 +141,8 @@ impl CliBackend {
                 }
             }
         }
+        // Local edits on the file: its shelved changes go on as a patch.
+        let mut onto_local = false;
         if restore {
             let status = self.status(repo, cancel)?;
             let tracked = self
@@ -145,27 +171,17 @@ impl CliBackend {
             let collides = paths.iter().any(|path| {
                 !tracked.contains(path) && fs::symlink_metadata(repo.join(path)).is_ok()
             });
-            if status.has_conflicts()
-                || collides
-                || status.changes.iter().any(|c| {
-                    paths.contains(&c.path)
-                        || c.original_path.as_ref().is_some_and(|p| paths.contains(p))
-                })
-            {
+            if status.has_conflicts() || collides {
                 return Err(GitError::new("restore shelf file", GitErrorKind::LocalChanges,
                     "This file has local changes, or the worktree has unresolved conflicts. Commit or shelve them before restoring this file."));
             }
+            onto_local = status.changes.iter().any(|c| {
+                paths.contains(&c.path)
+                    || c.original_path.as_ref().is_some_and(|p| paths.contains(p))
+            });
         }
-        let git_dir = self.repo_paths(repo, cancel)?.git_dir;
-        let scratch_path = git_dir.join(format!(
-            "gitbello-shelf-index-{}-{}",
-            std::process::id(),
-            NEXT_INDEX.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&scratch_path)
-            .map_err(|e| error(format!("Cannot create temporary shelf index: {e}")))?;
-        let scratch = ScratchIndex(scratch_path);
-        let index = scratch.0.join("index");
+        let scratch = self.scratch_index(repo, cancel)?;
+        let index = scratch.file();
         let base = self
             .resolve(repo, &format!("{oid}^1"), cancel)?
             .ok_or_else(|| error("The shelf has no base commit."))?;
@@ -266,7 +282,12 @@ impl CliBackend {
             .run()?;
         let finish = CancelToken::new();
         if let Some(selected) = selected {
-            if let Err(e) = self.apply_shelf_part(repo, &index, &selected, &paths, &finish) {
+            let applied = if onto_local {
+                self.apply_shelf_patch(repo, oid, Some(&paths), &finish)
+            } else {
+                self.apply_shelf_part(repo, &index, &selected, &paths, &finish)
+            };
+            if let Err(e) = applied {
                 // The original is still listed, so the backup is redundant.
                 let _ = self.remove_shelf_backup(repo, oid, &finish);
                 return Err(e);
@@ -438,7 +459,7 @@ impl CliBackend {
         )
     }
 
-    fn shelf_commit(
+    pub(super) fn shelf_commit(
         &self,
         repo: &Path,
         tree: &str,
