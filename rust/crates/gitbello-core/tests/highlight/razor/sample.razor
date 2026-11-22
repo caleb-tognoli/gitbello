@@ -21,8 +21,30 @@ else
 {
     <p>None</p>
 }
+<input @bind="Model.Due" @bind:format="yyyy-MM-dd" @key="@item.Id" @onclick="Save" />
+@if (grid != null)
+{
+    <table>
+        @foreach (var row in grid)
+        {
+            <tr>
+                @if (row.Visible)
+                {
+                    <td>
+                        <Icon Name="dot" />
+                        @row.Name
+                    </td>
+                }
+            </tr>
+        }
+    </table>
+}
 @code {
     private List<TodoItem> todos = new();
+    private RenderFragment badge = @<span class="badge"><Icon Name="star" /></span>;
+    private RenderFragment<TodoItem> row = item => @<li>
+        @item.Title
+    </li>;
     /* block
        } comment */
     private void Add() { todos.Add(new TodoItem { Title = "}" }); }

@@ -48,7 +48,7 @@ pub fn highlight(
     let mut tokens = Vec::new();
     let mut cx = Cx::new(&chars, hints, &mut tokens, state);
     language.lexer().lex(&mut cx);
-    let next = LineState::next(cx.state(), cx.nested());
+    let next = LineState::next(cx.wide_state(), cx.nested());
     (tokens, next)
 }
 

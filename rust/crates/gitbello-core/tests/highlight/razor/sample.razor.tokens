@@ -56,8 +56,7 @@
                                              ^ string
                                                ^^^^^^^^^^^^^^^^^ attribute
                                                                 ^ operator
-                                                                 ^ string
-                                                                         ^ string
+                                                                 ^^^^^^^^^ string
                                                                           ^ punctuation
                                                                               ^^ punctuation
                                                                                 ^^^^^^ tag
@@ -115,6 +114,81 @@
                 ^ punctuation
 | }
   ^ punctuation
+| <input @bind="Model.Due" @bind:format="yyyy-MM-dd" @key="@item.Id" @onclick="Save" />
+  ^ punctuation
+   ^^^^^ tag
+         ^^^^^ attribute
+              ^ operator
+               ^^^^^^^^^^^ string
+                           ^^^^^^^^^^^^ attribute
+                                       ^ operator
+                                        ^^^^^^^^^^^^ string
+                                                     ^^^^ attribute
+                                                         ^ operator
+                                                          ^ string
+                                                           ^ macro
+                                                            ^^^^^^^^ string
+                                                                     ^^^^^^^^ attribute
+                                                                             ^ operator
+                                                                              ^^^^^^ string
+                                                                                     ^^ punctuation
+| @if (grid != null)
+  ^ macro
+   ^^ keyword.control
+               ^^^^ constant
+| {
+  ^ punctuation
+|     <table>
+      ^ punctuation
+       ^^^^^ tag
+            ^ punctuation
+|         @foreach (var row in grid)
+          ^ macro
+           ^^^^^^^ keyword.control
+                    ^^^ type
+                            ^^ keyword
+|         {
+          ^ punctuation
+|             <tr>
+              ^ punctuation
+               ^^ tag
+                 ^ punctuation
+|                 @if (row.Visible)
+                  ^ macro
+                   ^^ keyword.control
+|                 {
+                  ^ punctuation
+|                     <td>
+                      ^ punctuation
+                       ^^ tag
+                         ^ punctuation
+|                         <Icon Name="dot" />
+                          ^ punctuation
+                           ^^^^ tag
+                                ^^^^ attribute
+                                    ^ operator
+                                     ^^^^^ string
+                                           ^^ punctuation
+|                         @row.Name
+                          ^ macro
+|                     </td>
+                      ^^ punctuation
+                        ^^ tag
+                          ^ punctuation
+|                 }
+                  ^ punctuation
+|             </tr>
+              ^^ punctuation
+                ^^ tag
+                  ^ punctuation
+|         }
+          ^ punctuation
+|     </table>
+      ^^ punctuation
+        ^^^^^ tag
+             ^ punctuation
+| }
+  ^ punctuation
 | @code {
   ^ macro
    ^^^^ keyword
@@ -124,6 +198,39 @@
               ^^^^ type
                    ^^^^^^^^ type
                                      ^^^ keyword
+|     private RenderFragment badge = @<span class="badge"><Icon Name="star" /></span>;
+      ^^^^^^^ keyword
+              ^^^^^^^^^^^^^^ type
+                                     ^ macro
+                                      ^ punctuation
+                                       ^^^^ tag
+                                            ^^^^^ attribute
+                                                 ^ operator
+                                                  ^^^^^^^ string
+                                                         ^ punctuation
+                                                          ^ punctuation
+                                                           ^^^^ tag
+                                                                ^^^^ attribute
+                                                                    ^ operator
+                                                                     ^^^^^^ string
+                                                                            ^^ punctuation
+                                                                              ^^ punctuation
+                                                                                ^^^^ tag
+                                                                                    ^ punctuation
+|     private RenderFragment<TodoItem> row = item => @<li>
+      ^^^^^^^ keyword
+              ^^^^^^^^^^^^^^ type
+                             ^^^^^^^^ type
+                                                     ^ macro
+                                                      ^ punctuation
+                                                       ^^ tag
+                                                         ^ punctuation
+|         @item.Title
+          ^ macro
+|     </li>;
+      ^^ punctuation
+        ^^ tag
+          ^ punctuation
 |     /* block
       ^^^^^^^^ comment
 |        } comment */

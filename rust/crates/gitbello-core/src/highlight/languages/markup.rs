@@ -42,8 +42,8 @@ mod state {
 
 /// True when HTML left in `state` stands among a tag's attributes (where
 /// Razor reads `@onclick` as one).
-pub(super) fn in_tag(state: u16) -> bool {
-    state & state::MODE == state::TAG
+pub(super) fn in_tag(state: u32) -> bool {
+    state & u32::from(state::MODE) == u32::from(state::TAG)
 }
 
 /// An element whose body is another language.

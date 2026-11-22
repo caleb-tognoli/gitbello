@@ -80,6 +80,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   more quotes no longer turn the rest of the file into a string.
 - C# attributes colour their arguments (strings, numbers, `typeof(…)`) like other code;
   attributes on parameters and before a declaration on the same line are recognised too.
+- Razor closing tags keep their tag colour in markup nested inside several `@if` and
+  `@foreach` blocks, and `@<tag>` templates in C# are coloured as markup.
+- Razor component attribute values that are text or a name (`@bind:event="oninput"`,
+  `@bind:format="yyyy-MM-dd"`, `@ref="counter"`) are coloured as strings.
 
 ## 1.2.0
 

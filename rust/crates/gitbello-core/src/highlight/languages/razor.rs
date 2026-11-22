@@ -46,24 +46,29 @@ const VOID: &[&str] = &[
 /// `name@host` stays text. In a code block, C# goes on to the brace that
 /// closes it (counted outside strings and comments); a `<tag` where a
 /// statement starts is markup until its element closes, and `@:` starts a
-/// line of text.
+/// line of text; `@<tag>` in C# is a template, markup until its element
+/// closes. Past [`LEVELS`], a `</tag>` where a statement starts is still
+/// read as markup.
 struct RazorLexer;
 
-/// [`Cx::state`] flags, above the stack of [`Level`]s (three of four bits).
+/// [`Cx::wide_state`] flags, above the stack of [`Level`]s ([`LEVELS`] of
+/// four bits).
 mod flag {
     /// Inside a `@* … *@` comment.
-    pub const COMMENT: u16 = 1 << 12;
+    pub const COMMENT: u32 = 1 << 24;
     /// A statement's block just closed: `else`, `catch` or `finally` may
     /// go on with another.
-    pub const AFTER: u16 = 1 << 13;
+    pub const AFTER: u32 = 1 << 25;
     /// A statement's header ended without its `{`: the next line may open
     /// the block.
-    pub const PENDING: u16 = 1 << 14;
+    pub const PENDING: u32 = 1 << 26;
     /// A tag in a code block's markup goes on past the line.
-    pub const OPEN_TAG: u16 = 1 << 15;
+    pub const OPEN_TAG: u32 = 1 << 27;
 }
 
-const LEVELS: usize = 3;
+/// Code blocks and elements nested above the host (`@if` → `<ul>` →
+/// `@foreach` → `<li>` → `@if` → `<span>`).
+const LEVELS: usize = 6;
 const MAX_COUNT: u8 = 7;
 
 /// What the line is in.
@@ -80,10 +85,10 @@ enum Level {
 /// The stack of levels above the host (each four bits: a code block's
 /// braces, or bit 3 and an element count), and the [`flag`]s.
 #[derive(Debug, Clone, Copy)]
-struct State(u16);
+struct State(u32);
 
 impl State {
-    fn nibble(self, k: usize) -> u16 {
+    fn nibble(self, k: usize) -> u32 {
         self.0 >> (4 * k) & 0xF
     }
 
@@ -107,8 +112,8 @@ impl State {
     fn set(&mut self, k: usize, level: Level) {
         let bits = match level {
             Level::Host => 0,
-            Level::Code(n) => u16::from(n.clamp(1, MAX_COUNT)),
-            Level::Element(n) => 8 | u16::from(n.min(MAX_COUNT)),
+            Level::Code(n) => u32::from(n.clamp(1, MAX_COUNT)),
+            Level::Element(n) => 8 | u32::from(n.min(MAX_COUNT)),
         };
         let shift = 4 * k;
         self.0 = self.0 & !(0xF << shift) | bits << shift;
@@ -136,11 +141,11 @@ impl State {
         }
     }
 
-    fn has(self, flag: u16) -> bool {
+    fn has(self, flag: u32) -> bool {
         self.0 & flag != 0
     }
 
-    fn put(&mut self, flag: u16, on: bool) {
+    fn put(&mut self, flag: u32, on: bool) {
         if on {
             self.0 |= flag;
         } else {
@@ -181,7 +186,7 @@ impl Lexer for RazorLexer {
         };
         let len = cx.len();
         let mut run = Run {
-            st: State(cx.state()),
+            st: State(cx.wide_state()),
             html_nested: None,
             cs_nested: None,
             html_tag: language_tag(html),
@@ -208,7 +213,7 @@ impl Lexer for RazorLexer {
         }
         run.finish(cx);
         cx.pos = len;
-        cx.set_state(run.st.0);
+        cx.set_wide_state(run.st.0);
     }
 }
 
@@ -381,8 +386,13 @@ impl Run {
                     statement = true;
                 }
                 ';' | ':' => statement = true,
-                '<' if statement && next.is_some_and(char::is_alphabetic) => return true,
-                '@' if next == Some('*') || (statement && next == Some(':')) => return true,
+                '<' if statement && tag_start(chars, j) => return true,
+                '@' if next == Some('*')
+                    || next == Some('<')
+                    || (statement && next == Some(':')) =>
+                {
+                    return true
+                }
                 _ => statement = false,
             }
             false
@@ -398,14 +408,27 @@ impl Run {
         }
         self.st.set_top(Level::Code(depth));
         match chars[j] {
-            '<' if self.st.push(Level::Element(0)) => j,
-            '<' => self.markup(cx, j, Mode::Line),
+            '<' => self.element(cx, j),
             _ if chars.get(j + 1) == Some(&'*') => self.comment(cx, j, j + 2),
+            _ if chars.get(j + 1) == Some(&'<') => {
+                cx.push(j, j + 1, TokenKind::Macro);
+                self.element(cx, j + 1)
+            }
             _ => {
                 cx.push(j, j + 1, TokenKind::Macro);
                 cx.push(j + 1, j + 2, TokenKind::Punctuation);
                 self.markup(cx, j + 2, Mode::Line)
             }
+        }
+    }
+
+    /// Markup in a code block from the `<` at `j`, up to its element's end;
+    /// past [`LEVELS`], to the line's end.
+    fn element(&mut self, cx: &mut Cx<'_>, j: usize) -> usize {
+        if self.st.push(Level::Element(0)) {
+            j
+        } else {
+            self.markup(cx, j, Mode::Line)
         }
     }
 
@@ -591,7 +614,9 @@ impl Run {
     }
 
     /// A component attribute at `j` (`@onclick="…"`, `@bind-Value:event`,
-    /// `@ref`), its quoted value C#; returns where it ends.
+    /// `@ref`); returns where it ends. Its quoted value is a string when it
+    /// is text (`:event`, `:format`) or only a name (`"counter"`,
+    /// `"Model.Name"`, after an `@`), else C#.
     fn attribute(&mut self, cx: &mut Cx<'_>, j: usize) -> usize {
         let chars = cx.chars();
         let len = chars.len();
@@ -608,13 +633,38 @@ impl Run {
         let Some(quote) = chars.get(at).copied().filter(|&q| q == '"' || q == '\'') else {
             return at;
         };
-        cx.push(at, at + 1, TokenKind::String);
         let close = (at + 1..len).find(|&k| chars[k] == quote);
+        let value_end = close.map_or(len, |c| c + 1);
+        let modifier: String = chars[j + 1..end]
+            .rsplit(|&c| c == ':')
+            .next()
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        if chars[j + 1..end].contains(&':') && TEXT_MODIFIERS.contains(&modifier.as_str()) {
+            cx.push(at, value_end, TokenKind::String);
+            return value_end;
+        }
         let body_end = close.unwrap_or(len);
         let mut body = at + 1;
-        if chars.get(body) == Some(&'@') {
-            cx.push(body, body + 1, TokenKind::Macro);
+        let macro_at = (chars.get(body) == Some(&'@')).then_some(body);
+        if macro_at.is_some() {
             body += 1;
+        }
+        if close.is_some() && is_name(&chars[body..body_end]) {
+            match macro_at {
+                Some(m) => {
+                    cx.push(at, m, TokenKind::String);
+                    cx.push(m, m + 1, TokenKind::Macro);
+                    cx.push(m + 1, value_end, TokenKind::String);
+                }
+                None => cx.push(at, value_end, TokenKind::String),
+            }
+            return value_end;
+        }
+        cx.push(at, at + 1, TokenKind::String);
+        if let Some(m) = macro_at {
+            cx.push(m, m + 1, TokenKind::Macro);
         }
         cx.embed(self.csharp, body, body_end);
         match close {
@@ -636,6 +686,31 @@ impl Run {
             self.html(cx, len, len);
         }
     }
+}
+
+/// Attribute modifiers whose value is text, not C# (`@bind:event="oninput"`,
+/// `@bind-Value:format="yyyy-MM-dd"`).
+const TEXT_MODIFIERS: &[&str] = &["event", "format"];
+
+/// True when `value` is only a name or a member path (`counter`,
+/// `Model.Name`).
+fn is_name(value: &[char]) -> bool {
+    !value.is_empty()
+        && value.split(|&c| c == '.').all(|part| {
+            part.first()
+                .is_some_and(|&c| is_ident(c) && !c.is_ascii_digit())
+                && part.iter().all(|&c| is_ident(c))
+        })
+}
+
+/// True when a tag starts at the `<` at `j` (`<p`, `</p`).
+fn tag_start(chars: &[char], j: usize) -> bool {
+    let name = if chars.get(j + 1) == Some(&'/') {
+        j + 2
+    } else {
+        j + 1
+    };
+    chars.get(name).is_some_and(|c| c.is_alphabetic())
 }
 
 /// Where the tag whose attributes start at `from` ends (after its `>`,

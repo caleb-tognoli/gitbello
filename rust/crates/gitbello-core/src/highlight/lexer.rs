@@ -20,11 +20,12 @@ pub trait Lexer: Sync {
     fn lex(&self, cx: &mut Cx<'_>);
 }
 
-/// One level of the nesting stack: the language and its lexer's own state.
+/// One level of the nesting stack: the language and its lexer's own state
+/// (most lexers use the low 16 bits; see [`Cx::wide_state`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 struct Frame {
     language: u16,
-    state: u16,
+    state: u32,
 }
 
 /// Where a line starts: a stack of languages (the file's own at the
@@ -52,7 +53,7 @@ impl LineState {
     }
 
     /// The bottom lexer's own state (0 at the start).
-    pub fn state(&self) -> u16 {
+    pub fn state(&self) -> u32 {
         self.frames[0].state
     }
 
@@ -68,7 +69,7 @@ impl LineState {
     }
 
     /// The state of the code nested at `level` (1-based).
-    pub fn state_at(&self, level: usize) -> Option<u16> {
+    pub fn state_at(&self, level: usize) -> Option<u32> {
         (level >= 1 && level <= self.depth()).then(|| self.frames[level].state)
     }
 
@@ -85,7 +86,7 @@ impl LineState {
 
     /// The state the next line starts in when the bottom lexer left `state`
     /// and the code it embedded `nested`.
-    pub(super) fn next(state: u16, nested: Option<LineState>) -> Self {
+    pub(super) fn next(state: u32, nested: Option<LineState>) -> Self {
         let mut out = nested.unwrap_or(Self::START);
         out.frames[0] = Frame { language: 0, state };
         let depth = out.depth();
@@ -106,7 +107,7 @@ pub struct Cx<'a> {
     pub pos: usize,
     hints: &'a FileHints,
     tokens: &'a mut Vec<Token>,
-    state: u16,
+    state: u32,
     depth: usize,
     /// The state the line started in: the frames above `depth` are where
     /// code embedded with [`Cx::embed_open`] goes on from.
@@ -173,11 +174,21 @@ impl<'a> Cx<'a> {
 
     /// This lexer's own state for the line (0 at the start).
     pub fn state(&self) -> u16 {
-        self.state
+        u16::try_from(self.state & 0xFFFF).unwrap_or_default()
     }
 
     /// Sets the state the next line starts in.
     pub fn set_state(&mut self, state: u16) {
+        self.state = u32::from(state);
+    }
+
+    /// [`Cx::state`] for a lexer that needs more than 16 bits (Razor's
+    /// nesting of code blocks and elements).
+    pub fn wide_state(&self) -> u32 {
+        self.state
+    }
+
+    pub fn set_wide_state(&mut self, state: u32) {
         self.state = state;
     }
 
@@ -230,7 +241,7 @@ impl<'a> Cx<'a> {
 
     /// The state the code tagged `tag` left at its last [`Cx::embed_open`]
     /// on this line, else at the end of the line above.
-    pub fn nested_state_of(&self, tag: u16) -> Option<u16> {
+    pub fn nested_state_of(&self, tag: u16) -> Option<u32> {
         let source = self.nested.unwrap_or(self.incoming);
         let level = self.depth + 1;
         if source.language_at(level) == Some(tag) {
@@ -330,7 +341,7 @@ impl<'a> Cx<'a> {
         &mut self,
         tag: u16,
         incoming: LineState,
-        state: u16,
+        state: u32,
         nested: Option<LineState>,
     ) {
         let level = self.depth + 1;
