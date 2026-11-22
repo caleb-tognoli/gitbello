@@ -2696,6 +2696,15 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.can_undo_ignore(&self.key)).unwrap_or(false)
     }
 
+    /// What `undo_ignore` would take back: `rule`, `hide` (edits hidden) or
+    /// `show` (edits shown again); empty when nothing.
+    #[func]
+    fn ignore_undo_kind(&self) -> GString {
+        runtime_cell::with(|rt| rt.ignore_undo_kind(&self.key).unwrap_or(""))
+            .unwrap_or("")
+            .into()
+    }
+
     /// Takes back the most recent ignore edit. Label `undo ignore`.
     #[func]
     fn undo_ignore(&self) -> i64 {
@@ -2789,6 +2798,57 @@ impl RepoSession {
     fn untrack_ignored(&self, source: i64, line: i64) -> i64 {
         let (source, line) = (index(source), index(line));
         job_id(runtime_cell::with(|rt| rt.untrack_ignored(&self.key, source, line)).flatten())
+    }
+
+    // --- Hidden local edits (skip-worktree) ---------------------------
+
+    /// Tracked files whose local edits are hidden, from the last status.
+    #[func]
+    fn edits_hidden(&self) -> PackedStringArray {
+        runtime_cell::with(|rt| {
+            rt.edits_hidden(&self.key)
+                .iter()
+                .map(|p| path_str(p))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether "Hide my edits" can take every one of `paths`: modified
+    /// files HEAD has, none conflicted.
+    #[func]
+    fn can_hide_edits(&self, paths: PackedStringArray) -> bool {
+        let paths = path_list(&paths);
+        runtime_cell::with(|rt| rt.hideable_edits(&self.key, &paths)).unwrap_or(false)
+    }
+
+    /// Keeps `paths` tracked but hides their local edits (undoable; staged
+    /// content is unstaged first). Label `hide edits`.
+    #[func]
+    fn hide_edits(&self, paths: PackedStringArray) -> i64 {
+        let paths = path_list(&paths);
+        job_id(runtime_cell::with(|rt| rt.hide_edits(&self.key, &paths)).flatten())
+    }
+
+    /// Shows the hidden local edits of `paths` again (undoable). Label
+    /// `show edits`.
+    #[func]
+    fn show_edits(&self, paths: PackedStringArray) -> i64 {
+        let paths = path_list(&paths);
+        job_id(runtime_cell::with(|rt| rt.show_edits(&self.key, &paths)).flatten())
+    }
+
+    /// The files whose hidden edits a failed pull, merge, rebase or switch
+    /// names in `stderr` (as local changes it would overwrite).
+    #[func]
+    fn edits_hidden_in(&self, stderr: GString) -> PackedStringArray {
+        runtime_cell::with(|rt| {
+            rt.edits_hidden_in(&self.key, &stderr.to_string())
+                .iter()
+                .map(|p| path_str(p))
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     /// Makes git stop ignoring `path`, a row of "Show ignored files"

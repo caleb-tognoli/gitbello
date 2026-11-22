@@ -25,6 +25,9 @@ const FADE_SECONDS: float = 0.12
 ## `func(repo_path: String, error: Dictionary) -> Array[Dictionary]`: fixes
 ## for an error, each `{label, run: Callable}`.
 var fix_provider: Callable = Callable()
+## `(repo_path, error, message) -> String`: the text of an error's toast
+## (git's message unless it returns another).
+var message_provider: Callable = Callable()
 ## `func(repo_path: String, error: Dictionary) -> bool`: true when the error
 ## is followed up elsewhere (a dialog) and needs no toast.
 var error_filter: Callable = Callable()
@@ -207,6 +210,12 @@ func finish_progress(panel: PanelContainer, text: String = "", undo: Callable = 
 func close_toast(panel: PanelContainer) -> void:
 	if is_instance_valid(panel) and panel.get_parent() == _stack:
 		panel.queue_free()
+
+
+## Closes every toast (visual scripts, to start a step on an empty stack).
+func close_all() -> void:
+	for child: Node in _stack.get_children():
+		child.queue_free()
 
 
 func toast_count() -> int:
@@ -430,7 +439,10 @@ func _on_git_error(repo_path: String, error: Dictionary) -> void:
 	var fixes: Array[Dictionary] = []
 	if fix_provider.is_valid():
 		fixes.assign(fix_provider.call(repo_path, error))
-	show_toast(title, String(error.get("message", "")), details, fixes)
+	var message: String = String(error.get("message", ""))
+	if message_provider.is_valid():
+		message = String(message_provider.call(repo_path, error, message))
+	show_toast(title, message, details, fixes)
 
 
 func _show_details(title: String, details: String) -> void:

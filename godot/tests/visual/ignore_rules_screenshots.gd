@@ -4,8 +4,10 @@ extends Node
 ## does; Repository → Ignore rules… on each file (chips), a chip's menu, the
 ## Add form, its ▾ templates and template rules before and after adding, Stop tracking
 ## asked and done, a rule removed, the light theme; "Show ignored files", its
-## menu and Stop ignoring; the Ignore dialog's Where choices and a rule added
-## to the global file. Pass --work=<empty directory> --out=<dir> and launch
+## menu and Stop ignoring; Hide my edits on a tracked file (the Ignore ▸
+## submenu, the toast, its muted row and menu, the viewer's "Edits hidden"
+## chip, dark and light, and the toast of a switch they block); the Ignore
+## dialog's Where choices and a rule added to the global file. Pass --work=<empty directory> --out=<dir> and launch
 ## windowed with GITBELLO_CONFIG and GIT_CONFIG_GLOBAL set to scratch files:
 ## it builds a repository in <work> and sets `core.excludesFile` in that
 ## global config (it quits without one).
@@ -128,6 +130,56 @@ func _ready() -> void:
 		var at_row: int = session.change_index("a.log")
 		return at_row >= 0 and not bool(list.row(at_row).get("ignored", false)))
 	await _shot("stop-ignoring-done")
+
+	# Hide my edits: the Ignore ▸ submenu, done, its row and menu, the viewer.
+	var config: String = "config/local.json"
+	main.toasts().close_all()
+	row = session.change_index(config)
+	list.select_only(row)
+	_right_click(list.global_position + Vector2(list.size.x / 3.0, (float(row) + 0.5) * list.row_height()))
+	await _wait(func() -> bool: return changes.context_menu().visible)
+	var menu: ActionMenu = changes.context_menu()
+	var ignore_menu: ActionMenu = menu.submenu("Ignore")
+	for i: int in menu.item_count:
+		if menu.get_item_text(i) == "Ignore":
+			menu.set_focused_item(i)
+	ignore_menu.position = menu.position + Vector2i(menu.size.x - 4, 0)
+	ignore_menu.popup()
+	print("IGNORE SUBMENU ", ignore_menu.labels())
+	await _shot("hide-edits-menu")
+	ignore_menu.hide()
+	menu.hide()
+	Actions.run_action(&"changes.hide_edits")
+	await _wait(func() -> bool:
+		var at_row: int = session.change_index(config)
+		return at_row >= 0 and bool(list.row(at_row).get("edits_hidden", false)))
+	row = session.change_index(config)
+	list.select_only(row)
+	await _shot("hide-edits-done")
+	_right_click(list.global_position + Vector2(list.size.x / 3.0, (float(row) + 0.5) * list.row_height()))
+	await _wait(func() -> bool: return changes.context_menu().visible)
+	print("HIDDEN ROW MENU ", changes.context_menu().labels(true))
+	await _shot("hidden-edits-menu")
+	changes.context_menu().hide()
+	Actions.run_action(&"repo.ignore_rules")
+	await _wait(func() -> bool: return dialog.visible and dialog.edits_chip() != null)
+	dialog.select_edits()
+	dialog.select_line_text(config)
+	await _shot("viewer-edits-hidden")
+	Actions.run_action(&"view.theme_light")
+	await _shot("viewer-edits-hidden-light")
+	dialog.hide()
+	await _shot("hidden-edits-row-light")
+	Actions.run_action(&"view.theme_dark")
+	# A switch to a branch that changed the file: git refuses, the toast says why.
+	main.toasts().close_all()
+	session.checkout_branch("settings", "keep")
+	await _wait(func() -> bool: return main.find_children("*", "Button", true, false).any(
+			func(node: Node) -> bool: return (node as Button).text == tr("Show edits again") and (node as Button).is_visible_in_tree()))
+	await _shot("switch-blocked-toast")
+	Actions.run_action(&"view.theme_light")
+	await _shot("switch-blocked-toast-light")
+	Actions.run_action(&"view.theme_dark")
 	changes.filter_field().set_option("ignored", false)
 
 	# The Ignore dialog's Where choices, then a rule in the global file.
@@ -163,6 +215,15 @@ func _build_repo(repo: String, global_file: String) -> void:
 	_git(repo, ["add", ".gitignore", "src"])
 	_git(repo, ["add", "-f", "tracked.log"])
 	_git(repo, ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "-m", "Start"])
+	# A tracked settings file, changed on branch `settings`, edited here.
+	_write(repo, "config/local.json", "{\n  \"port\": 8080\n}\n")
+	_git(repo, ["add", "config"])
+	_git(repo, ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "-m", "Add settings"])
+	_git(repo, ["checkout", "-q", "-b", "settings"])
+	_write(repo, "config/local.json", "{\n  \"port\": 9000\n}\n")
+	_git(repo, ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "-am", "Change the port"])
+	_git(repo, ["checkout", "-q", "main"])
+	_write(repo, "config/local.json", "{\n  \"port\": 3000\n}\n")
 	var exclude: String = repo.path_join(".git/info/exclude")
 	_write(repo, ".git/info/exclude", FileAccess.get_file_as_string(exclude) + "docs/drafts/\n")
 	var handle: FileAccess = FileAccess.open(global_file, FileAccess.WRITE)

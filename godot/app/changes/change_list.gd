@@ -214,6 +214,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 	if not rename.is_empty():
 		tip += "\n" + rename
 	if bool(data.get("ignored", false)):
+		if bool(data.get("edits_hidden", false)):
+			return tip + "\n" + tr("Edits hidden: tracked, your local edits are not shown")
 		if data.has("ignored_source"):
 			return tip + "\n" + tr("Ignored by %s, line %d: %s") % [String(data["ignored_source"]),
 					int(data["ignored_line"]), String(data["ignored_pattern"])]

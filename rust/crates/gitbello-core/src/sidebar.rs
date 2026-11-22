@@ -446,6 +446,7 @@ mod tests {
             behind: 1,
             unpublished: false,
             stash_count: 0,
+            edits_hidden: Vec::new(),
             changes: vec![
                 change(
                     "a",

@@ -175,6 +175,46 @@ pub struct IgnoreUndo {
     pub picks: Vec<PathBuf>,
     /// The global excludes file was edited (every repository reads it).
     pub everywhere: bool,
+    /// Files whose `skip-worktree` flag the edit changed ("Hide my edits",
+    /// "Show edits again"); undo flips it back before restoring the index.
+    pub flagged: Vec<PathBuf>,
+    /// The edit hid `flagged` (undo shows them again), or showed them.
+    pub hid: bool,
+}
+
+/// Whether "Hide my edits" can take `change`: a file HEAD has, edited in
+/// the working tree or the index (modified only: not added, deleted,
+/// renamed, copied or a type change), and neither conflicted nor a
+/// submodule.
+pub fn can_hide_edits(change: &crate::repo::FileChange) -> bool {
+    use crate::repo::{Change, FileState};
+    let FileState::Tracked { index, worktree } = change.state else {
+        return false;
+    };
+    let fine = |c: Change| matches!(c, Change::Unmodified | Change::Modified);
+    !change.submodule
+        && fine(index)
+        && fine(worktree)
+        && (index == Change::Modified || worktree == Change::Modified)
+}
+
+/// The files `stderr` says local changes stop git from overwriting (the
+/// tab-indented list under "would be overwritten").
+pub fn overwritten_files(stderr: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut listing = false;
+    for line in stderr.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.contains("would be overwritten") {
+            listing = true;
+        } else if listing {
+            match line.strip_prefix('\t') {
+                Some(path) if !path.trim().is_empty() => out.push(PathBuf::from(path.trim())),
+                _ => listing = false,
+            }
+        }
+    }
+    out
 }
 
 /// Paths listed in a preview at most, per list.
@@ -615,6 +655,18 @@ mod tests {
         );
         assert_eq!(check("!keep.log"), Some(PatternWarning::Negation));
         assert_eq!(check("*.log"), None);
+    }
+
+    #[test]
+    fn overwritten_files_from_stderr() {
+        let stderr = "error: Your local changes to the following files would be overwritten by merge:\n\tcfg/local.json\n\tother.txt\nPlease commit your changes or stash them before you merge.\nAborting\n";
+        assert_eq!(
+            overwritten_files(stderr),
+            vec![PathBuf::from("cfg/local.json"), PathBuf::from("other.txt")]
+        );
+        let crlf = "error: Your local changes to the following files would be overwritten by checkout:\r\n\ta.txt\r\nAborting\r\n";
+        assert_eq!(overwritten_files(crlf), vec![PathBuf::from("a.txt")]);
+        assert!(overwritten_files("fatal: not a git repository").is_empty());
     }
 
     #[test]

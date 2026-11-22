@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::{pathspec_input, CliBackend, PATHSPEC_STDIN};
 use crate::changes::IndexEntry;
-use crate::git::{CancelToken, GitError};
+use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::ignore::{parse_check_ignore, IgnoreMatch};
 
 /// Bytes of pathspecs per `ls-files` call, well under Windows' 32K command line.
@@ -352,5 +352,122 @@ mod tests {
         assert_eq!(entries[0].path, PathBuf::from("a b.txt"));
         assert_eq!(entries[1].mode, "100755");
         assert_eq!(entries[1].path, PathBuf::from("d/é.sh"));
+    }
+}
+
+impl CliBackend {
+    pub(super) fn edits_hidden_impl(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        // git writes index version 2 unless an entry needs the extended
+        // flags (skip-worktree, intent-to-add): then nothing is hidden.
+        if index_version(toplevel) == Some(2) {
+            return Ok(Vec::new());
+        }
+        let output = self
+            .runner
+            .read(toplevel)
+            .args(["ls-files", "-z", "-v"])
+            .cancel_token(cancel)
+            .run()?;
+        let mut paths = parse_skip_worktree(&output.stdout);
+        // A sparse checkout flags the files it leaves out: they are not on disk.
+        paths.retain(|p| toplevel.join(p).symlink_metadata().is_ok());
+        paths.dedup();
+        Ok(paths)
+    }
+
+    pub(super) fn set_edits_hidden_impl(
+        &self,
+        toplevel: &Path,
+        paths: &[PathBuf],
+        hidden: bool,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if hidden {
+            // In a sparse checkout git clears the flag of every file on disk
+            // at its next index refresh, so hiding cannot last there.
+            let sparse = self
+                .runner
+                .read(toplevel)
+                .args(["config", "--bool", "core.sparseCheckout"])
+                .cancel_token(cancel)
+                .run()
+                .is_ok_and(|out| out.stdout.starts_with(b"true"));
+            if sparse {
+                return Err(GitError::new(
+                    "update-index --skip-worktree",
+                    GitErrorKind::Other,
+                    "this worktree uses a sparse checkout, which shows every file on disk again",
+                ));
+            }
+        }
+        let flag = if hidden {
+            "--skip-worktree"
+        } else {
+            "--no-skip-worktree"
+        };
+        self.runner
+            .write(toplevel)
+            .args(["update-index", "-z", flag, "--stdin"])
+            .stdin(pathspec_input(paths))
+            .cancel_token(cancel)
+            .run()
+            .map(drop)
+    }
+}
+
+/// The version of the worktree's index file, when it can be read.
+fn index_version(toplevel: &Path) -> Option<u32> {
+    use std::io::Read;
+    let dot_git = toplevel.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = std::fs::read_to_string(&dot_git).ok()?;
+        let dir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
+        if dir.is_absolute() {
+            dir
+        } else {
+            toplevel.join(dir)
+        }
+    };
+    let mut header = [0u8; 8];
+    std::fs::File::open(git_dir.join("index"))
+        .ok()?
+        .read_exact(&mut header)
+        .ok()?;
+    (&header[..4] == b"DIRC")
+        .then(|| u32::from_be_bytes([header[4], header[5], header[6], header[7]]))
+}
+
+/// The paths `git ls-files -z -v` tags as skip-worktree (`S`, or `s` when
+/// also assume-unchanged).
+pub(crate) fn parse_skip_worktree(output: &[u8]) -> Vec<PathBuf> {
+    output
+        .split(|&b| b == 0)
+        .filter_map(|record| match record {
+            [b'S' | b's', b' ', path @ ..] if !path.is_empty() => Some(crate::repo::git_path(path)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+
+    #[test]
+    fn parses_skip_worktree_tags() {
+        let out = b"H a.txt\0S cfg/local.json\0s both.txt\0h assumed.txt\0S \0";
+        assert_eq!(
+            parse_skip_worktree(out),
+            vec![PathBuf::from("cfg/local.json"), PathBuf::from("both.txt")]
+        );
     }
 }

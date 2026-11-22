@@ -36,6 +36,9 @@ pub struct RepoStatus {
     pub unpublished: bool,
     pub stash_count: u32,
     pub changes: Vec<FileChange>,
+    /// Tracked files whose local edits are hidden (`skip-worktree`), sorted;
+    /// they are not in `changes` (docs/IGNORE_RULES.md).
+    pub edits_hidden: Vec<PathBuf>,
 }
 
 impl RepoStatus {

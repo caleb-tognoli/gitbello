@@ -453,13 +453,39 @@ func stop_ignoring(path: String) -> void:
 	feedback.track(session, job, "Stopping ignoring", done, null, Callable(), undo)
 
 
+## Keeps `paths` tracked but stops showing their local edits ("Hide my
+## edits"); staged content is unstaged first. Undo brings both back.
+func hide_edits(paths: PackedStringArray) -> void:
+	if session == null or paths.is_empty() or not session.can_hide_edits(paths):
+		return
+	var job: int = session.hide_edits(paths)
+	if job < 0 or feedback == null:
+		return
+	var done: String = (tr("Hid your edits to %s") % paths[0].get_file() if paths.size() == 1
+			else tr("Hid your edits to %d files") % paths.size())
+	feedback.track(session, job, "Hiding your edits", done, null, Callable(), undo)
+
+
+## Shows the hidden local edits of `paths` in Changes again.
+func show_edits(paths: PackedStringArray) -> void:
+	if session == null or paths.is_empty():
+		return
+	var job: int = session.show_edits(paths)
+	if job < 0 or feedback == null:
+		return
+	var done: String = (tr("Your edits to %s show again") % paths[0].get_file() if paths.size() == 1
+			else tr("Your edits to %d files show again") % paths.size())
+	feedback.track(session, job, "Showing your edits", done, null, Callable(), undo)
+
+
 ## Takes back the most recent rule and what it untracked.
 func undo() -> void:
 	if not can_undo():
 		return
+	var kind: String = session.ignore_undo_kind()
 	var job: int = session.undo_ignore()
 	if feedback != null:
-		feedback.track(session, job, "Undoing the ignore rule")
+		feedback.track(session, job, "Undoing" if kind in ["hide", "show"] else "Undoing the ignore rule")
 
 
 func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> void:

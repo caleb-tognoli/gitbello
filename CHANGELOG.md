@@ -6,6 +6,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Ignore rules
+- Hide my edits, in the Changes files' Ignore ▸ menu, keeps a modified file tracked but
+  stops showing your local edits (git skip-worktree), for local settings files. Repository →
+  Ignore rules… lists those files under an Edits hidden chip with Show edits again, and
+  "Show ignored files" shows them too. When they block a pull or a switch, the error says
+  so and offers Show edits again.
+
 ### Open on <host>
 - Open on GitHub (and the other hosts) is hidden for a commit or a tag the remote doesn't
   have, so it no longer opens a missing page. Push tag is hidden (greyed in Tags…) for a

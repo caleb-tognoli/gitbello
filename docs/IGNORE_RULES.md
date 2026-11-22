@@ -35,7 +35,7 @@ Yes, but "remove completely" can mean three different things, and only the first
 | Meaning | Git | Proposal |
 |---|---|---|
 | Stop tracking from the next commit and keep the file on disk | `git rm --cached -r -- <paths>` | **Yes.** A checkbox in the dialog ("Also stop tracking 3 files that match"). On by default only when the rule is shared |
-| Keep it tracked but stop showing my local edits (local config files) | `git update-index --skip-worktree` | **Not built yet; wanted as its own action.** This is usually what people want for `config.local.json`. It is not ignoring, so it needs its own label and a way to list and reverse it |
+| Keep it tracked but stop showing my local edits (local config files) | `git update-index --skip-worktree` | **Yes, as its own action: Hide my edits** (§2, Additions 4). This is usually what people want for `config.local.json`. It is not ignoring, so it has its own label and the viewer lists it, with Show edits again |
 | Purge it from all history (secrets, huge binaries) | `git filter-repo` and a force push | **No.** It rewrites history and is out of scope. If the file looks like a secret, the dialog says the file is still in history and the key should be rotated |
 
 The untrack warning has to be explicit. After you commit and push, **anyone who pulls has the file deleted from their disk**, because to them it is a tracked file being removed. That is fine for build output and dangerous for a config file. The dialog says so whenever it untracks.
@@ -98,7 +98,16 @@ A dialog like Remotes… and Tags… (`godot/app/manage/`):
 1. **"Show ignored files"** in the Changes filter menu. It lists ignored files greyed out, each with the rule that hides it ("ignored by .gitignore:12 `*.log`"). This makes "Why isn't my file showing up?" answerable. Right-clicking one offers **Stop ignoring**: remove the line when it matches exactly that path, otherwise add a `!` negation, with the parent-folder warning.
 2. **Ignore templates** in the viewer: "Add rules for Godot / Rust / Node / macOS…" from the same templates Create repository already uses (`library_ops.gd`), showing only the lines that are missing.
 3. **Home or status hint.** When many untracked files sit under one folder (`node_modules/`, `target/`, `.godot/`), the Changes empty or offer bar suggests "Ignore folder `target/`?". Cheap, and it covers the most common first-day annoyance.
-4. **Skip-worktree** ("Keep tracked, ignore my local edits"), listed in the viewer under its own section so it is never hidden state. Not built yet (see the table above).
+4. **Hide my edits** (skip-worktree, "keep tracked, ignore my local edits"): see "Hide my edits" below.
+
+### Hide my edits
+
+- **Where:** the last entry of the Changes files' Ignore ▸ submenu, for modified files the last commit has (not new, deleted, renamed, conflicted or submodule files; all the highlighted files or none). Its tooltip says what it does. It is the action `changes.hide_edits`.
+- **What it does:** `git update-index --skip-worktree`. The file stays tracked and its edits stay on disk, but Changes no longer lists it and commits leave it as the last commit has it. Staged content is unstaged first (`reset`), so the next commit does not take it either. A toast says "Hid your edits to <file>" with **Undo**, which clears the flag and puts the staged content back.
+- **Never hidden state:** the viewer shows an **Edits hidden** chip after the sources while any file of this worktree is flagged (the flag lives in the worktree's index). Picking it lists the files, with **Show edits again** for the selected one; the chip's menu has **Show all edits again**. With "Show ignored files" on, Changes lists them too, as muted rows with their own icon, the tooltip "Edits hidden" and a menu with Show edits again (`changes.show_edits`). Show edits again is undoable too, and Edit → Undo names which it takes back ("Undo hide edits", "Undo show edits").
+- **When they are in the way:** a pull, merge, rebase or switch that would change a flagged file fails with git's "local changes would be overwritten", though Changes shows none. The toast then says "Your hidden edits to <file> are in the way" and offers **Show edits again**, so the edits can be committed, shelved or discarded; a switch does not ask to bring the changes along (a stash would not take them).
+- **Sparse checkout:** it flags every file it leaves out; those are not on disk and are not listed. git clears the flag of files on disk at its next index refresh, so Hide my edits refuses there with an error that says why.
+- **Core:** status carries the flagged files (`RepoStatus::edits_hidden`, from `ls-files -v`, skipped when the index is version 2, which cannot hold the flag). `Runtime::hide_edits`, `show_edits`, `hideable_edits`, `edits_hidden_in(stderr)` and `ignore_undo_kind`; jobs `hide edits` and `show edits` share the ignore undo stack.
 
 ## 3. Undo
 
@@ -314,5 +323,5 @@ UI: `godot/app/manage/ignore_rules_dialog.gd` (`IgnoreRulesDialog`), `ignore_sou
 3. **Untrack checkbox:** on by default for shared rules, off for local ones.
 4. **Nested `.gitignore`:** the root by default. A nested file can be chosen in the dialog, with the pattern rewritten relative to it.
 5. **Global excludes file:** read-only in (a), and a writable third target ("All my repositories") in (b).
-6. **Skip-worktree:** wanted, with its own action and listed in the viewer; not built yet.
+6. **Skip-worktree:** its own action, Hide my edits, listed in the viewer's Edits hidden chip and under "Show ignored files" (see §2).
 7. **After untracking:** `.gitignore` and the removed files are included in the commit together. The user writes and makes the commit.

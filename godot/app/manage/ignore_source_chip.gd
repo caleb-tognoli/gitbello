@@ -63,13 +63,16 @@ func text() -> String:
 
 
 ## A source's short name: the `.gitignore` path, "My computer" for
-## `info/exclude`, "Global setting" for the global file.
+## `info/exclude`, "Global setting" for the global file, "Edits hidden" for
+## the files whose local edits are hidden.
 static func label(row: Dictionary) -> String:
 	match String(row.get("kind", "")):
 		"local":
 			return TranslationServer.translate("My computer")
 		"global":
 			return TranslationServer.translate("Global setting")
+		"edits":
+			return TranslationServer.translate("Edits hidden")
 	return String(row.get("name", ""))
 
 
@@ -80,6 +83,8 @@ static func icon_name(kind: String) -> StringName:
 			return &"User"
 		"global":
 			return &"Tools"
+		"edits":
+			return &"EditsHidden"
 	return &"GitIgnore"
 
 
@@ -103,7 +108,10 @@ func _show() -> void:
 	_count.theme_type_variation = &"DimLabel"
 	_warning.visible = int(source["tracked_count"]) > 0
 	var lines: PackedStringArray = PackedStringArray([String(source["path"])])
-	if not exists:
+	if String(source["kind"]) == "edits":
+		lines = PackedStringArray([tr("Tracked files whose local edits you hid"),
+			tr("1 file") if int(source["hidden_count"]) == 1 else tr("%d files") % int(source["hidden_count"])])
+	elif not exists:
 		lines.append(tr("Not created yet"))
 	else:
 		lines.append(IgnoreRulesDialog.hides_text(int(source["hidden_count"]), int(source["tracked_count"])))

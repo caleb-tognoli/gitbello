@@ -82,6 +82,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"changes.ignore_folder": &"GitIgnore",
 	&"changes.undo_ignore": &"Undo",
 	&"changes.stop_ignoring": &"GitIgnore",
+	&"changes.hide_edits": &"EditsHidden",
+	&"changes.show_edits": &"Restore",
 	&"changes.ignore_hint": &"GitIgnore",
 	&"changes.shelve": &"GitShelf",
 	&"changes.shelve_listed": &"GitShelf",

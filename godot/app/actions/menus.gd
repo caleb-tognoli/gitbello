@@ -60,6 +60,13 @@ static func ignored_file() -> Array:
 		&"changes.stop_ignoring", &"changes.undo_ignore"]
 
 
+## The menu of a file whose edits are hidden ("Show ignored files"): open it
+## or show its edits again.
+static func hidden_edits_file() -> Array:
+	return [&"diff.open_file", &"changes.show_file", &"changes.copy_path", &"",
+		&"changes.show_edits", &"changes.undo_ignore"]
+
+
 ## A file of a commit, a comparison or a shelf, then `extra` (what restores
 ## or removes it).
 static func file_at_commit(extra: Array = []) -> Array:

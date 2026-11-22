@@ -103,6 +103,8 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var code: String = String(data.get("code", ""))
 	var resolved: bool = bool(data.get("resolved", false))
 	var icon: Texture2D = AppTheme.icon(&"StatusSuccess") if resolved else code_icon(code)
+	if bool(data.get("edits_hidden", false)):
+		icon = AppTheme.icon(&"EditsHidden")
 	if icon != null:
 		var top: float = rect.position.y + (rect.size.y - _icon_size) / 2.0
 		canvas.draw_texture_rect(icon, Rect2(x, top, _icon_size, _icon_size), false,

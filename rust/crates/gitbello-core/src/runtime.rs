@@ -97,9 +97,9 @@ pub use file_history::{
 };
 use ignore::{apply_ignore_picks, reload_ignore_rules, IgnoreState};
 pub use ignore::{
-    IGNORE_JOB_LABEL, IGNORE_PREVIEW_JOB_LABEL, IGNORE_RULES_JOB_LABEL, IGNORE_WRITE_LABELS,
-    MAX_IGNORE_UNDO, REMOVE_IGNORE_RULE_JOB_LABEL, STOP_IGNORING_JOB_LABEL, UNDO_IGNORE_JOB_LABEL,
-    UNTRACK_IGNORED_JOB_LABEL,
+    HIDE_EDITS_JOB_LABEL, IGNORE_JOB_LABEL, IGNORE_PREVIEW_JOB_LABEL, IGNORE_RULES_JOB_LABEL,
+    IGNORE_WRITE_LABELS, MAX_IGNORE_UNDO, REMOVE_IGNORE_RULE_JOB_LABEL, SHOW_EDITS_JOB_LABEL,
+    STOP_IGNORING_JOB_LABEL, UNDO_IGNORE_JOB_LABEL, UNTRACK_IGNORED_JOB_LABEL,
 };
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, StaleBase, FETCH_TIMEOUT};
@@ -249,6 +249,8 @@ const REFRESH_ON_FAILURE: &[&str] = &[
     REMOVE_IGNORE_RULE_JOB_LABEL,
     UNTRACK_IGNORED_JOB_LABEL,
     STOP_IGNORING_JOB_LABEL,
+    HIDE_EDITS_JOB_LABEL,
+    SHOW_EDITS_JOB_LABEL,
 ];
 
 /// How reads are scheduled (see [`JobScheduler::set_policy`]): what the
@@ -1334,10 +1336,20 @@ impl RepoState {
                 // they reload), and a file just untracked is both.
                 let changed: HashSet<&Path> =
                     status.changes.iter().map(|c| c.path.as_path()).collect();
-                let ignored: Vec<_> = rules
+                let mut ignored: Vec<_> = rules
                     .status_rows()
                     .filter(|row| !changed.contains(row.path.as_path()))
                     .collect();
+                // Files whose edits are hidden are listed with the ignored ones.
+                ignored.extend(status.edits_hidden.iter().map(|path| FileChange {
+                    path: path.clone(),
+                    original_path: None,
+                    state: FileState::Ignored,
+                    score: None,
+                    submodule: false,
+                    index_mode: None,
+                    index_oid: None,
+                }));
                 let mut listed = status.clone();
                 listed.changes.extend(ignored);
                 self.listed = Some(listed);
@@ -2594,8 +2606,9 @@ impl Runtime {
             submit_conflict(&self.scheduler, state, self.diff_generation);
             return;
         }
-        // An ignored folder has no diff of its own.
-        if state.ignored_folder(path) {
+        // An ignored folder has no diff of its own, and git sees no edits
+        // in a file whose edits are hidden.
+        if state.ignored_folder(path) || (state.listed.is_some() && state.edit_hidden(path)) {
             self.select_diff(key, None, false);
             return;
         }

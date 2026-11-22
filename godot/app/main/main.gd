@@ -95,6 +95,7 @@ func _ready() -> void:
 	_palette.dynamic_entries = _palette_entries
 	add_child(_settings_window)
 	_toasts.fix_provider = _error_fixes
+	_toasts.message_provider = _error_message
 	_toasts.error_filter = _error_handled_elsewhere
 
 	_tabs.tab_changed.connect(_on_tab_changed)
@@ -905,6 +906,14 @@ func _register_change_actions() -> void:
 			func() -> void: changes.call().stop_ignoring(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_stop_ignoring(),
 			_says("Select an ignored file (Show ignored files)"))
+	Actions.register(&"changes.hide_edits", "Hide my edits", "Changes",
+			func() -> void: changes.call().hide_edits(), PackedStringArray(),
+			func() -> bool: return in_changes.call() and current_page().changes().can_hide_edits(),
+			_says("Select modified files the last commit has"))
+	Actions.register(&"changes.show_edits", "Show edits again", "Changes",
+			func() -> void: changes.call().show_edits(), PackedStringArray(),
+			func() -> bool: return in_changes.call() and current_page().changes().can_show_edits(),
+			_says("Select a file whose edits are hidden (Show ignored files)"))
 	Actions.register(&"changes.ignore_hint", "Ignore the suggested folder", "Changes",
 			func() -> void: changes.call().ignore_hint_folder(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().has_ignore_hint(),
@@ -1503,15 +1512,27 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo"}
 	var labels: Dictionary[String, String] = {
 		"discard": "Undo discard", "ignore_rule": "Undo ignore rule",
-		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice"}
+		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
+		"hide": "Undo hide edits", "show": "Undo show edits"}
 	var newest: Callable = func() -> String:
 		return String(session.call().newest_undo()) if is_ready.call() else ""
+	# The ignore stack also holds hidden and shown edits: name what Undo takes back.
+	var label_of: Callable = func() -> String:
+		var kind: String = newest.call()
+		if kind == "ignore_rule":
+			var flagged: String = String(session.call().ignore_undo_kind())
+			if flagged in ["hide", "show"]:
+				kind = flagged
+		return labels.get(kind, "")
 	var undo: ActionRegistry.Action = Actions.register(&"edit.undo", "Undo", "Edit",
 			func() -> void: Actions.get_action(kinds[newest.call()]).run.call(),
 			PackedStringArray(["Ctrl+Z"]),
 			func() -> bool: return kinds.has(newest.call()),
 			_says("Nothing to undo"))
-	undo.dynamic_label = func() -> String: return labels.get(newest.call(), "")
+	undo.dynamic_label = label_of
+	Actions.get_action(&"changes.undo_ignore").dynamic_label = func() -> String:
+		var flagged: String = String(session.call().ignore_undo_kind()) if is_ready.call() else ""
+		return labels.get(flagged, "") if flagged in ["hide", "show"] else ""
 	# Each kind's own action shows Ctrl+Z while it is the one Undo takes back.
 	for kind: String in kinds:
 		var kind_name: String = kind
@@ -1641,6 +1662,23 @@ func _start_point(ref: Dictionary, commit: Dictionary) -> Array:
 	return ["HEAD", head if not head.is_empty() else "HEAD"]
 
 
+## The text of a toast about `error` in `repo_path` (`Toasts.message_provider`):
+## git's, unless files whose edits are hidden are what is in the way.
+func _error_message(repo_path: String, error: Dictionary, message: String) -> String:
+	if String(error.get("kind", "")) != "local_changes":
+		return message
+	var page: RepoTab = page_for(repo_path)
+	var view: WorktreeView = page.view_for(repo_path) if page != null else null
+	if view == null or view.session == null:
+		return message
+	var blocking: PackedStringArray = view.session.edits_hidden_in(String(error.get("stderr", "")))
+	if blocking.is_empty():
+		return message
+	if blocking.size() == 1:
+		return tr("Your hidden edits to %s are in the way") % blocking[0].get_file()
+	return tr("Your hidden edits to %d files are in the way") % blocking.size()
+
+
 ## Buttons for a toast about `error` in `repo_path` (`Toasts.fix_provider`).
 func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 	var fixes: Array[Dictionary] = []
@@ -1653,6 +1691,12 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 	var ops: RepoOps = view.ops()
 	var command: String = String(error.get("command", ""))
 	match String(error.get("kind", "")):
+		"local_changes":
+			# Files whose edits are hidden are in the way, though Changes shows none.
+			var blocking: PackedStringArray = view.session.edits_hidden_in(String(error.get("stderr", "")))
+			if not blocking.is_empty():
+				fixes.append({"label": "Show edits again", "run": func() -> void:
+					view.changes().ignore_ops().show_edits(blocking)})
 		"non_fast_forward":
 			fixes.append({"label": "Pull", "run": func() -> void: ops.pull()})
 		"diverged":

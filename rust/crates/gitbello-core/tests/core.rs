@@ -21,6 +21,7 @@ mod file_history;
 mod git_runner;
 mod graph_load;
 mod graph_search;
+mod hidden_edits;
 mod highlight;
 mod history;
 mod history_edit;

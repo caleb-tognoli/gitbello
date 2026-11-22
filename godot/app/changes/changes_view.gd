@@ -1031,7 +1031,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 			ids = Menus.conflict_block()
 	elif _highlights_ignored():
 		# An ignored file is not a change: it can only be opened or brought back.
-		ids = Menus.ignored_file()
+		ids = Menus.hidden_edits_file() if can_show_edits() else Menus.ignored_file()
 	var count: int = _list.highlighted_rows().size()
 	if source != _diff_view and count > 1:
 		ids.push_front(ActionMenu.title(tr("%d files") % count))
@@ -1055,6 +1055,11 @@ func _ignore_menu() -> Variant:
 			items.append({})
 		items.append({"label": Actions.get_action(&"changes.ignore").menu_label,
 			"run": func() -> void: Actions.run_action(&"changes.ignore"), "icon": &"GitIgnore"})
+		# Not a rule: the files stay tracked, only their edits stop showing.
+		if can_hide_edits():
+			items.append({"label": Actions.get_action(&"changes.hide_edits").menu_label,
+				"run": func() -> void: Actions.run_action(&"changes.hide_edits"), "icon": &"EditsHidden",
+				"tooltip": tr("Keep tracked, but stop showing your local edits (git skip-worktree)")})
 		return items, &"GitIgnore")
 
 
@@ -1089,6 +1094,46 @@ func can_stop_ignoring() -> bool:
 func stop_ignoring() -> void:
 	if can_stop_ignoring():
 		_ignore.stop_ignoring(_list.path_at(_list.highlighted_rows()[0]))
+
+
+## The highlighted files "Hide my edits" can take: modified files the last
+## commit has (none while one is conflicted, new or deleted).
+func hide_edits_paths() -> PackedStringArray:
+	if session == null or _shelves_mode:
+		return PackedStringArray()
+	var paths: PackedStringArray = ignore_paths()
+	return paths if not paths.is_empty() and session.can_hide_edits(paths) else PackedStringArray()
+
+
+func can_hide_edits() -> bool:
+	return not hide_edits_paths().is_empty()
+
+
+func hide_edits() -> void:
+	var paths: PackedStringArray = hide_edits_paths()
+	if not paths.is_empty():
+		_ignore.hide_edits(paths)
+
+
+## The highlighted rows, when every one is a file whose edits are hidden.
+func shown_edits_paths() -> PackedStringArray:
+	var rows: PackedInt32Array = _list.highlighted_rows()
+	if session == null or _shelves_mode or rows.is_empty():
+		return PackedStringArray()
+	for index: int in rows:
+		if not bool(_list.row(index).get("edits_hidden", false)):
+			return PackedStringArray()
+	return _list.paths(rows)
+
+
+func can_show_edits() -> bool:
+	return not shown_edits_paths().is_empty()
+
+
+func show_edits() -> void:
+	var paths: PackedStringArray = shown_edits_paths()
+	if not paths.is_empty():
+		_ignore.show_edits(paths)
 
 
 func _on_ignore_rules_ready(_job: int) -> void:

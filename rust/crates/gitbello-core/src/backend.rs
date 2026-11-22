@@ -751,6 +751,27 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<Option<PathBuf>, GitError> {
         Err(unsupported("ignore rules"))
     }
+    /// Tracked files whose local edits are hidden (`skip-worktree`), sorted;
+    /// only those on disk, so a sparse checkout's left-out files are not
+    /// listed. Status reads it with every refresh, so it skips git when the
+    /// index cannot hold the flag.
+    fn edits_hidden(
+        &self,
+        _toplevel: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        Ok(Vec::new())
+    }
+    /// Sets or clears the `skip-worktree` flag of `paths`.
+    fn set_edits_hidden(
+        &self,
+        _toplevel: &Path,
+        _paths: &[PathBuf],
+        _hidden: bool,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("hidden edits"))
+    }
 
     /// Compare: resolves both sides of `request` in the
     /// worktree `toplevel`, their merge base and commit counts, and the
@@ -1195,6 +1216,7 @@ impl GitBackend for CliBackend {
                 status.ahead = self.unpublished_count(repo, &oid, cancel)?;
             }
         }
+        status.edits_hidden = self.edits_hidden_impl(repo, cancel)?;
         Ok(status)
     }
 
@@ -2952,6 +2974,24 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Option<PathBuf>, GitError> {
         self.global_excludes_file_impl(toplevel, cancel)
+    }
+
+    fn edits_hidden(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        self.edits_hidden_impl(toplevel, cancel)
+    }
+
+    fn set_edits_hidden(
+        &self,
+        toplevel: &Path,
+        paths: &[PathBuf],
+        hidden: bool,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.set_edits_hidden_impl(toplevel, paths, hidden, cancel)
     }
 }
 

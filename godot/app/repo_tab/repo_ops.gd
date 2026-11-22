@@ -356,7 +356,11 @@ func handles_error(error: Dictionary) -> bool:
 			or command.begins_with("rev-list")))
 	# A failed worktree setup gets its own toast (see `_on_setup_failed`).
 	var setup: bool = command.begins_with(SETUP_COMMAND)
-	return (kind == "local_changes" and command.begins_with("switch")) \
+	# Hidden edits in the way get the toast with Show edits again: stashing
+	# would not take them along.
+	var hidden: bool = kind == "local_changes" and session != null \
+			and not session.edits_hidden_in(String(error.get("stderr", ""))).is_empty()
+	return (kind == "local_changes" and command.begins_with("switch") and not hidden) \
 			or (kind == "not_fully_merged" and command.begins_with("branch")) or stopped or previewing or setup
 
 
@@ -2260,7 +2264,8 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 		var entry: Dictionary = _checkouts[job]
 		_checkouts.erase(job)
 		# Changes that appeared after the switch started: ask now.
-		if not ok and kind == "local_changes":
+		if not ok and kind == "local_changes" \
+				and session.edits_hidden_in(String(error.get("stderr", ""))).is_empty():
 			_ask_switch(String(entry["name"]), entry["start"], entry.get("origin") as Control,
 					entry.get("then", Callable()))
 	elif _tag_pushes.has(job):

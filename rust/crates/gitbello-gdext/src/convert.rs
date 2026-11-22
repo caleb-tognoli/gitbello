@@ -701,6 +701,7 @@ pub fn change_row(change: &FileChange, state: &RepoState) -> VarDictionary {
     if change.state == FileState::Ignored {
         row.set("ignored", true);
         row.set("ignored_dir", state.ignored_folder(&change.path));
+        row.set("edits_hidden", state.edit_hidden(&change.path));
         if let Some((source, line)) = state.ignored_by(&change.path) {
             row.set("ignored_source", &gstr(&source.name));
             row.set("ignored_line", to_i64(line.number));

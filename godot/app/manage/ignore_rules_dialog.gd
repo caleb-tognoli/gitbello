@@ -9,7 +9,10 @@ extends AcceptDialog
 ## recap and the paths. Add (one rule, or what a template lacks), Remove
 ## and Stop tracking… sit above the lines and run through `IgnoreOps`, with
 ## Undo; a chip opens its file on middle-click and has a menu on right-click.
-## While it is open the rules reload with every status change.
+## After the sources, an "Edits hidden" chip lists the tracked files whose
+## local edits are hidden (skip-worktree), with Show edits again; it only
+## shows while there are some. While it is open the rules reload with every
+## status change.
 
 const THEME_TYPE: StringName = &"IgnoreRulesDialog"
 ## The toolbar's buttons: id, label, icon, tooltip. Add's ▾ ("add_more")
@@ -19,7 +22,10 @@ const BUTTONS: Array[Array] = [
 	["add_more", "", &"ChevronDown", "Rules from a template"],
 	["remove", "Remove", &"Remove", "The selected rule"],
 	["untrack", "Stop tracking…", &"GitIgnore", "Files this rule matches; they stay on disk"],
+	["show_edits", "Show edits again", &"Restore", "The selected file's edits show in Changes again"],
 ]
+## `_source` while the "Edits hidden" chip is chosen.
+const EDITS: int = -2
 
 var _ops: IgnoreOps = null
 var _session: RepoSession = null
@@ -41,6 +47,9 @@ var _line: int = -1
 var _filling: bool = false
 var _mono: Font = null
 var _mono_size: int = 0
+## The files whose local edits are hidden, and their chip (null without any).
+var _edits: PackedStringArray = PackedStringArray()
+var _edits_chip: IgnoreSourceChip = null
 
 
 func _ready() -> void:
@@ -161,6 +170,17 @@ func sources() -> PackedStringArray:
 	return out
 
 
+## The "Edits hidden" chip, or null when no file's edits are hidden.
+func edits_chip() -> IgnoreSourceChip:
+	return _edits_chip
+
+
+## Chooses the "Edits hidden" chip.
+func select_edits() -> void:
+	if _edits_chip != null:
+		_choose_source(EDITS)
+
+
 ## `number  text  effect` per line of the chosen source (for tests; the
 ## effect is the line's tooltip).
 func lines() -> PackedStringArray:
@@ -218,6 +238,11 @@ func select_line_text(text: String) -> bool:
 	var root: TreeItem = _lines.get_root()
 	if root == null:
 		return false
+	if _source == EDITS:
+		var at: int = _edits.find(text)
+		if at >= 0:
+			root.get_child(at).select(0)
+		return at >= 0
 	for i: int in _line_rows.size():
 		if String(_line_rows[i]["text"]) == text:
 			root.get_child(i).select(0)
@@ -227,6 +252,10 @@ func select_line_text(text: String) -> bool:
 
 func press(id: String) -> void:
 	var line: Dictionary = _line_rows[_line] if _line >= 0 and _line < _line_rows.size() else {}
+	if _source == EDITS:
+		if id == "show_edits" and _ops != null and _line >= 0 and _line < _edits.size():
+			_ops.show_edits(PackedStringArray([_edits[_line]]))
+		return
 	match id:
 		"add":
 			if _ops != null:
@@ -263,6 +292,7 @@ func _rebuild() -> void:
 		return
 	var chosen: String = String(_source_rows[_source]["name"]) if _source >= 0 and _source < _source_rows.size() else ""
 	_source_rows = _session.ignore_sources()
+	_edits = _session.edits_hidden() if not _source_rows.is_empty() else PackedStringArray()
 	var selected: int = 0
 	for i: int in _source_rows.size():
 		if String(_source_rows[i]["name"]) == chosen:
@@ -277,6 +307,19 @@ func _rebuild() -> void:
 		source_chip.open_requested.connect(open_source.bind(i))
 		source_chip.menu_requested.connect(_open_chip_menu.bind(i))
 		_chips.add_child(source_chip)
+	_edits_chip = null
+	if not _edits.is_empty():
+		_chips.add_child(VSeparator.new())
+		_edits_chip = IgnoreSourceChip.new()
+		_edits_chip.set_source({"kind": "edits", "name": "", "path": "", "exists": true,
+			"hidden_count": _edits.size(), "tracked_count": 0})
+		_edits_chip.chosen.connect(_choose_source.bind(EDITS))
+		_edits_chip.menu_requested.connect(_open_edits_menu)
+		_chips.add_child(_edits_chip)
+	if _source == EDITS and _edits_chip != null:
+		_update_chips()
+		_fill_lines()
+		return
 	_source = selected if not _source_rows.is_empty() else -1
 	_update_chips()
 	_fill_lines()
@@ -294,9 +337,11 @@ func _choose_source(index: int) -> void:
 func _update_chips() -> void:
 	var chips: Array[IgnoreSourceChip] = _chip_nodes()
 	for i: int in chips.size():
-		chips[i].selected = i == _source
-	if _source >= 0 and _source < chips.size():
-		# Once the row is laid out.
+		chips[i].selected = i == _source or (chips[i] == _edits_chip and _source == EDITS)
+	# Once the row is laid out.
+	if _source == EDITS and _edits_chip != null:
+		_chip_row.reveal.call_deferred(_edits_chip)
+	elif _source >= 0 and _source < chips.size():
 		_chip_row.reveal.call_deferred(chips[_source])
 
 
@@ -306,6 +351,13 @@ func _open_chip_menu(at_position: Vector2, index: int) -> void:
 	_chip_menu.open([ActionMenu.item(tr("Open file"), open_source.bind(index), &"ExternalLink", missing),
 		ActionMenu.item(tr("Show in file manager"), OS.shell_show_in_file_manager.bind(path), &"Folder", missing)],
 		at_position)
+
+
+## The "Edits hidden" chip's menu: show every file's edits again.
+func _open_edits_menu(at_position: Vector2) -> void:
+	_chip_menu.open([ActionMenu.item(tr("Show all edits again"), func() -> void:
+		if _ops != null and not _edits.is_empty():
+			_ops.show_edits(_edits), &"Restore")], at_position)
 
 
 ## "Hides 3 paths" and "1 tracked file matches", for a source's tooltip.
@@ -319,6 +371,9 @@ static func hides_text(hidden: int, tracked: int) -> String:
 func _fill_lines() -> void:
 	var kept: int = _line
 	_line_rows.clear()
+	if _source == EDITS:
+		_fill_edits(kept)
+		return
 	if _source >= 0:
 		_line_rows = _session.ignore_lines(_source)
 	_filling = true
@@ -351,6 +406,31 @@ func _fill_lines() -> void:
 		root.get_child(_line).select(0)
 	_filling = false
 	_show_hidden()
+
+
+## The "Edits hidden" chip's list: one row per file, Show edits again above.
+func _fill_edits(kept: int) -> void:
+	_filling = true
+	_lines.clear()
+	var root: TreeItem = _lines.create_item()
+	for path: String in _edits:
+		var item: TreeItem = _lines.create_item(root)
+		item.set_custom_font(1, _mono)
+		item.set_custom_font_size(1, _mono_size)
+		item.set_icon(0, AppTheme.icon(&"EditsHidden"))
+		item.set_icon_modulate(0, get_theme_color(&"comment_color", THEME_TYPE))
+		item.set_text(1, path)
+		item.set_tooltip_text(1, path + "\n" + tr("Tracked; your local edits are not shown in Changes"))
+	_line = kept if kept >= 0 and kept < _edits.size() else -1
+	if _line >= 0:
+		root.get_child(_line).select(0)
+	_filling = false
+	_show_hidden()
+
+
+## The files of the "Edits hidden" chip (for tests).
+func edits() -> PackedStringArray:
+	return _edits
 
 
 ## What a line does, for its tooltip: "Hides 3 files, 1 folder; 2 tracked
@@ -401,6 +481,16 @@ func _on_line_selected() -> void:
 
 
 func _show_hidden() -> void:
+	var on_edits: bool = _source == EDITS
+	for id: String in ["add", "add_more", "remove"]:
+		_buttons[id].visible = not on_edits
+	_buttons["show_edits"].visible = on_edits
+	if on_edits:
+		_hidden.show_line(-1, -1)
+		_fill_recap({})
+		_buttons["untrack"].visible = false
+		_buttons["show_edits"].disabled = _line < 0
+		return
 	var line: Dictionary = _line_rows[_line] if _line >= 0 and _line < _line_rows.size() else {}
 	_hidden.show_line(_source, _line if _is_rule(line) else -1)
 	_fill_recap(line if _is_rule(line) else {})

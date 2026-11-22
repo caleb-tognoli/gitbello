@@ -3,10 +3,12 @@
 //! edits, Stop ignoring, and undo.
 
 use super::*;
+use crate::changes::IndexEntry;
 use crate::ignore::{
-    append_lines, check, match_form, missing_lines, remove_lines, template_missing, unignore,
-    HiddenPath, IgnoreLine, IgnorePreview, IgnoreRule, IgnoreRules, IgnoreSource, IgnoreTarget,
-    IgnoreUndo, LineKind, SourceKind, Unignore, Untrack, PREVIEW_SAMPLE,
+    append_lines, can_hide_edits, check, match_form, missing_lines, overwritten_files,
+    remove_lines, template_missing, unignore, HiddenPath, IgnoreLine, IgnorePreview, IgnoreRule,
+    IgnoreRules, IgnoreSource, IgnoreTarget, IgnoreUndo, LineKind, SourceKind, Unignore, Untrack,
+    PREVIEW_SAMPLE,
 };
 use crate::new_repo::gitignore_template;
 
@@ -17,6 +19,8 @@ pub const IGNORE_RULES_JOB_LABEL: &str = "load ignore rules";
 pub const REMOVE_IGNORE_RULE_JOB_LABEL: &str = "remove ignore rule";
 pub const UNTRACK_IGNORED_JOB_LABEL: &str = "stop tracking ignored files";
 pub const STOP_IGNORING_JOB_LABEL: &str = "stop ignoring";
+pub const HIDE_EDITS_JOB_LABEL: &str = "hide edits";
+pub const SHOW_EDITS_JOB_LABEL: &str = "show edits";
 
 /// The jobs that write an ignore file or untrack files.
 pub const IGNORE_WRITE_LABELS: [&str; 5] = [
@@ -78,6 +82,19 @@ impl RepoState {
                     .iter()
                     .any(|(e, _)| e.is_dir && e.path == path)
             })
+    }
+
+    /// Tracked files whose local edits are hidden (`skip-worktree`), from
+    /// the last status.
+    pub fn edits_hidden(&self) -> &[PathBuf] {
+        self.status
+            .as_ref()
+            .map_or(&[], |s| s.edits_hidden.as_slice())
+    }
+
+    /// Whether `path` is a file whose local edits are hidden.
+    pub fn edit_hidden(&self, path: &Path) -> bool {
+        self.edits_hidden().iter().any(|p| p == path)
     }
 
     /// The file and line that ignore `path` (a row of "Show ignored files").
@@ -205,6 +222,18 @@ impl Runtime {
             .is_some_and(|s| !s.ignore.undo.is_empty())
     }
 
+    /// What [`Self::undo_ignore`] would take back: `rule` (a rule written or
+    /// removed, files untracked or ignored again), `hide` (edits hidden) or
+    /// `show` (edits shown again).
+    pub fn ignore_undo_kind(&self, key: &Path) -> Option<&'static str> {
+        let undo = self.repos.get(key)?.ignore.undo.last()?;
+        Some(match (undo.flagged.is_empty(), undo.hid) {
+            (true, _) => "rule",
+            (false, true) => "hide",
+            (false, false) => "show",
+        })
+    }
+
     /// Takes back the most recent ignore edit: the lines a rule added or the
     /// line removed, and the files it stopped tracking. Label
     /// [`UNDO_IGNORE_JOB_LABEL`].
@@ -307,6 +336,8 @@ impl Runtime {
                     index_entries: entries,
                     picks: paths,
                     everywhere: false,
+                    flagged: Vec::new(),
+                    hid: false,
                 }))))
             },
         ));
@@ -368,6 +399,109 @@ impl Runtime {
         ));
         self.note_ignore_job(key, job, global);
         Some(job)
+    }
+
+    /// Whether "Hide my edits" can take every one of `paths` (see
+    /// [`crate::ignore::can_hide_edits`]).
+    pub fn hideable_edits(&self, key: &Path, paths: &[PathBuf]) -> bool {
+        let Some(state) = self.repos.get(key).filter(|s| !s.is_amending()) else {
+            return false;
+        };
+        let Some(status) = state.status.as_ref() else {
+            return false;
+        };
+        !paths.is_empty()
+            && paths.iter().all(|path| {
+                status
+                    .changes
+                    .iter()
+                    .any(|c| c.path == *path && can_hide_edits(c))
+            })
+    }
+
+    /// Keeps `paths` tracked but stops showing their local edits
+    /// (`skip-worktree`); staged content is unstaged first and saved for
+    /// undo. Label [`HIDE_EDITS_JOB_LABEL`].
+    pub fn hide_edits(&mut self, key: &Path, paths: &[PathBuf]) -> Option<JobId> {
+        if !self.hideable_edits(key, paths) {
+            return None;
+        }
+        let toplevel = self.toplevel_of(key)?;
+        let status = self.repos.get(key)?.status.as_ref()?;
+        let staged: Vec<PathBuf> = status
+            .changes
+            .iter()
+            .filter(|c| paths.contains(&c.path))
+            .filter(|c| {
+                matches!(c.state, FileState::Tracked { index, .. } if index != Change::Unmodified)
+            })
+            .map(|c| c.path.clone())
+            .collect();
+        let paths = paths.to_vec();
+        let job = self.scheduler.submit(JobSpec::write(
+            key,
+            HIDE_EDITS_JOB_LABEL,
+            RefreshSet::EMPTY.with(RefreshKind::Status),
+            move |ctx| {
+                let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                let entries = backend.index_entries(&toplevel, &staged, cancel)?;
+                if !staged.is_empty() {
+                    backend.unstage(&toplevel, Some(&staged), cancel)?;
+                }
+                if let Err(err) = backend.set_edits_hidden(&toplevel, &paths, true, cancel) {
+                    backend.restore_index_entries(&toplevel, &entries, cancel)?;
+                    return Err(err);
+                }
+                Ok(JobOutput::Ignored(Some(Box::new(flag_undo(
+                    paths, entries, true,
+                )))))
+            },
+        ));
+        Some(job)
+    }
+
+    /// Shows the local edits of `paths` again (clears `skip-worktree`); only
+    /// files whose edits are hidden. Label [`SHOW_EDITS_JOB_LABEL`].
+    pub fn show_edits(&mut self, key: &Path, paths: &[PathBuf]) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let state = self.repos.get(key)?;
+        if paths.is_empty() || !paths.iter().all(|p| state.edit_hidden(p)) {
+            return None;
+        }
+        let paths = paths.to_vec();
+        let job = self.scheduler.submit(JobSpec::write(
+            key,
+            SHOW_EDITS_JOB_LABEL,
+            RefreshSet::EMPTY.with(RefreshKind::Status),
+            move |ctx| {
+                ctx.backend()
+                    .set_edits_hidden(&toplevel, &paths, false, ctx.cancel_token())?;
+                Ok(JobOutput::Ignored(Some(Box::new(flag_undo(
+                    paths,
+                    Vec::new(),
+                    false,
+                )))))
+            },
+        ));
+        Some(job)
+    }
+
+    /// Tracked files whose local edits are hidden, from the last status.
+    pub fn edits_hidden(&self, key: &Path) -> &[PathBuf] {
+        self.repos.get(key).map_or(&[], |s| s.edits_hidden())
+    }
+
+    /// The files whose hidden edits stopped a pull, merge, rebase or switch,
+    /// from the error's stderr: git lists them as local changes it would
+    /// overwrite, though Changes shows none.
+    pub fn edits_hidden_in(&self, key: &Path, stderr: &str) -> Vec<PathBuf> {
+        let Some(state) = self.repos.get(key) else {
+            return Vec::new();
+        };
+        overwritten_files(stderr)
+            .into_iter()
+            .filter(|p| state.edit_hidden(p))
+            .collect()
     }
 
     /// The rule lines of the bundled `.gitignore` template `name` that the
@@ -719,6 +853,8 @@ fn add_rule(
         index_entries,
         picks,
         everywhere: rule.target == IgnoreTarget::Global,
+        flagged: Vec::new(),
+        hid: false,
     }))
 }
 
@@ -756,7 +892,25 @@ fn remove_line(
         index_entries: Vec::new(),
         picks: Vec::new(),
         everywhere: global,
+        flagged: Vec::new(),
+        hid: false,
     })
+}
+
+/// The undo of hiding (`hid`) or showing the edits of `paths`.
+fn flag_undo(paths: Vec<PathBuf>, index_entries: Vec<IndexEntry>, hid: bool) -> IgnoreUndo {
+    IgnoreUndo {
+        file: PathBuf::new(),
+        before: None,
+        after: Vec::new(),
+        wrote: false,
+        lines: Vec::new(),
+        index_entries,
+        picks: Vec::new(),
+        everywhere: false,
+        flagged: paths,
+        hid,
+    }
 }
 
 fn undo_rule(
@@ -765,6 +919,11 @@ fn undo_rule(
     undo: &IgnoreUndo,
     cancel: &CancelToken,
 ) -> Result<(), GitError> {
+    if !undo.flagged.is_empty() {
+        // The flag first: the saved entries then replace the index entries.
+        backend.set_edits_hidden(toplevel, &undo.flagged, !undo.hid, cancel)?;
+        return backend.restore_index_entries(toplevel, &undo.index_entries, cancel);
+    }
     let current = read_optional(&undo.file)?;
     let restored = if !undo.wrote || current.as_deref() == Some(undo.after.as_slice()) {
         None
