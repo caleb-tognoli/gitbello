@@ -8,7 +8,7 @@ use std::path::Path;
 use gitbello_core::ops::RefOp;
 use gitbello_core::repo::Remote;
 use gitbello_core::runtime::Runtime;
-use support::rt::{finish, ok, open, settle};
+use support::rt::{finish, ok, open, open_keeping_tags, settle};
 use support::TestRepo;
 
 fn remotes(rt: &Runtime, key: &Path) -> Vec<Remote> {
@@ -160,6 +160,13 @@ fn web_pages_hide_for_commits_and_tags_the_remote_lacks() {
     repo.git(&["tag", "-a", "annotated", "-m", "a release"]);
     repo.git(&["tag", "moved"]);
     repo.git(&["push", "--quiet", "origin", "light", "annotated", "moved"]);
+    // A commit only a pushed tag holds (its branch is gone).
+    repo.git(&["checkout", "--quiet", "-b", "fix"]);
+    let hotfix = repo.commit("c.txt", "c\n", "hotfix");
+    repo.git(&["tag", "hotfix"]);
+    repo.git(&["push", "--quiet", "origin", "hotfix"]);
+    repo.git(&["checkout", "--quiet", "-"]);
+    repo.git(&["branch", "--quiet", "-D", "fix"]);
     let local = repo.commit("b.txt", "b\n", "second");
     repo.git(&["tag", "local"]);
     repo.git(&["tag", "-f", "moved"]);
@@ -172,8 +179,16 @@ fn web_pages_hide_for_commits_and_tags_the_remote_lacks() {
     assert_eq!(state.commit_on_remote(&local), Some(false));
     assert_eq!(state.commit_on_remote(&local[..10]), Some(false));
     assert_eq!(state.tag_on_remote("local"), None, "unknown before a fetch");
+    assert_eq!(state.commit_on_remote(&hotfix), Some(false), "tags unknown");
 
     ok(&mut rt, &key, |rt| rt.fetch(&key));
+    settle(&mut rt, &key);
+    settle(&mut rt, &key);
+    assert_eq!(
+        rt.repo(&key).expect("open").commit_on_remote(&hotfix),
+        Some(true),
+        "on the remote through its tag"
+    );
     let tag = |rt: &Runtime, name: &str| rt.repo(&key).expect("open").tag_on_remote(name);
     assert_eq!(tag(&rt, "light"), Some(TagOnRemote::Same));
     assert_eq!(tag(&rt, "annotated"), Some(TagOnRemote::Same), "peeled");
@@ -188,6 +203,7 @@ fn web_pages_hide_for_commits_and_tags_the_remote_lacks() {
     ok(&mut rt, &key, |rt| rt.ref_op(&key, set));
     let state = rt.repo(&key).expect("open");
     assert!(state.commit_web_page(&pushed, None).is_some());
+    assert!(state.commit_web_page(&hotfix, None).is_some());
     assert_eq!(state.commit_web_page(&local, None), None);
     assert_eq!(state.commit_web_page(&local, Some("b.txt")), None);
     assert!(state.ref_web_page("refs/tags/light").is_some());
@@ -211,6 +227,64 @@ fn web_pages_hide_for_commits_and_tags_the_remote_lacks() {
     assert_eq!(
         rt.repo(&key).expect("open").commit_on_remote(&local),
         Some(true)
+    );
+}
+
+#[test]
+fn remote_tags_are_kept_for_the_next_run() {
+    use gitbello_core::runtime::TagOnRemote;
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.add_remote();
+    repo.git(&["tag", "v1"]);
+    // A commit only a pushed tag holds.
+    repo.git(&["checkout", "--quiet", "--detach"]);
+    let hotfix = repo.commit("b.txt", "b\n", "hotfix");
+    repo.git(&["tag", "hotfix"]);
+    repo.git(&["checkout", "--quiet", "-"]);
+    repo.git(&["push", "--quiet", "origin", "v1", "hotfix"]);
+    repo.git(&["tag", "local"]);
+    let cache = support::TempDir::new("tags");
+    let dir = || Some(cache.path().join("remote-tags"));
+    let run = || {
+        let (mut rt, key) = open_keeping_tags(&repo, dir());
+        settle(&mut rt, &key);
+        settle(&mut rt, &key);
+        (rt, key)
+    };
+    let tag =
+        |rt: &Runtime, key: &Path, name: &str| rt.repo(key).expect("open").tag_on_remote(name);
+
+    let (mut rt, key) = run();
+    assert_eq!(tag(&rt, &key, "v1"), None, "nothing saved yet");
+    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    settle(&mut rt, &key);
+    drop(rt);
+
+    // The next run knows them before any fetch, commits included.
+    let (mut rt, key) = run();
+    assert_eq!(tag(&rt, &key, "v1"), Some(TagOnRemote::Same));
+    assert_eq!(tag(&rt, &key, "local"), Some(TagOnRemote::Missing));
+    let state = rt.repo(&key).expect("open");
+    assert_eq!(state.commit_on_remote(&hotfix), Some(true));
+
+    // A push before any fetch adds to them, and is kept too.
+    ok(&mut rt, &key, |rt| rt.push_tag(&key, "local"));
+    assert_eq!(tag(&rt, &key, "local"), Some(TagOnRemote::Same));
+    settle(&mut rt, &key);
+    drop(rt);
+    let (rt, key) = run();
+    assert_eq!(tag(&rt, &key, "local"), Some(TagOnRemote::Same));
+    drop(rt);
+
+    // Pointed elsewhere since: the saved list is not used.
+    let other = support::path_arg(&repo.sibling("other.git"));
+    repo.git(&["remote", "set-url", "origin", &other]);
+    let (rt, key) = run();
+    assert_eq!(tag(&rt, &key, "v1"), None);
+    assert_eq!(
+        rt.repo(&key).expect("open").commit_on_remote(&hotfix),
+        Some(false)
     );
 }
 

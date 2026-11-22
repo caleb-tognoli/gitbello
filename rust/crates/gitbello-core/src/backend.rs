@@ -472,11 +472,14 @@ pub trait GitBackend: Send + Sync {
         Err(unsupported("remote tags"))
     }
     /// Up to `limit` commits of HEAD, the branches and the tags that no
-    /// remote-tracking branch of `remote` has, newest first.
+    /// remote-tracking branch of `remote` has and no commit of `on_remote`
+    /// (the remote's tags) reaches, newest first. Objects of `on_remote`
+    /// missing here are skipped.
     fn local_only_commits(
         &self,
         _repo: &Path,
         _remote: &str,
+        _on_remote: &[String],
         _limit: usize,
         _cancel: &CancelToken,
     ) -> Result<Vec<String>, GitError> {
@@ -2464,18 +2467,36 @@ impl GitBackend for CliBackend {
         &self,
         repo: &Path,
         remote: &str,
+        on_remote: &[String],
         limit: usize,
         cancel: &CancelToken,
     ) -> Result<Vec<String>, GitError> {
         let max = format!("--max-count={limit}");
         let remotes = format!("--remotes={remote}");
-        let mut args = vec!["rev-list", &max, "--branches", "--tags"];
+        // The remote's tags go through stdin (any number of them); a tag
+        // whose objects were never fetched names nothing here.
+        let mut args = vec!["rev-list", &max, "--ignore-missing", "--branches", "--tags"];
         // Unborn: HEAD names nothing yet.
         if self.resolve(repo, "HEAD", cancel)?.is_some() {
             args.push("HEAD");
         }
-        args.extend(["--not", &remotes, "--"]);
-        let out = self.read(repo, &args, cancel)?;
+        args.extend(["--stdin", "--not", &remotes, "--"]);
+        let input: String = on_remote
+            .iter()
+            .map(|oid| {
+                format!(
+                    "^{oid}
+"
+                )
+            })
+            .collect();
+        let out = self
+            .runner
+            .read(repo)
+            .args(&args)
+            .stdin(input.into_bytes())
+            .cancel_token(cancel)
+            .run()?;
         Ok(out
             .stdout_text()
             .lines()

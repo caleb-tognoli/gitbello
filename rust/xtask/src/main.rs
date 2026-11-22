@@ -201,6 +201,9 @@ fn bless_highlight() -> Result<()> {
 fn cargo_test(args: &[String]) -> Result<()> {
     let mut cmd = cargo();
     cmd.args(["test", "--workspace"]).args(args);
+    // What the tests' runtimes cache (the remotes' tags) stays out of the
+    // real cache folder.
+    cmd.env("GITBELLO_CACHE_DIR", target_dir().join("test-cache"));
     run_cargo_checked(cmd, "cargo test failed")
 }
 

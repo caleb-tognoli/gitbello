@@ -38,7 +38,8 @@ func _ready() -> void:
 
 	var page: RepoTab = _main.open_repo(repo)
 	var session: RepoSession = page.session
-	if not await _wait(func() -> bool: return session.is_ready() and session.change_count() > 0):
+	# The remotes come with the refs, which can land after the status.
+	if not await _wait(func() -> bool: return session.can_fetch() and session.change_count() > 0):
 		return
 	# Read the remote's tags while origin is the fixture's, then point it at GitHub.
 	session.fetch()

@@ -135,7 +135,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - `notify` with gitbello's own per-repository debouncer (250 ms quiet, 1 s at most) on each open worktree directory and its git dir. The common dir is watched for refs.
 - Ignore `objects/` churn and any path git would ignore. Status does the real work; the watcher only decides whether a status refresh is needed.
 - **Window focus in** (`NOTIFICATION_APPLICATION_FOCUS_IN`) triggers a cheap refresh of the active tab as a reliable fallback.
-- **Auto-fetch:** a configurable interval (default 10 min). Every fetch, automatic or not, then reads the default remote's tags with `git ls-remote --tags` (for Open on <host> and Push tag; [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md#copy-and-open-on-host)). It runs with `--prune`, one repository at a time, staggered, skips repositories with a write queued, and reports one failure per failure streak.
+- **Auto-fetch:** a configurable interval (default 10 min). Every fetch, automatic or not, then reads the default remote's tags with `git ls-remote --tags` (kept in the cache folder for the next run; for Open on <host> and Push tag; [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md#copy-and-open-on-host)). It runs with `--prune`, one repository at a time, staggered, skips repositories with a write queued, and reports one failure per failure streak.
 
 ### 3.7 Godot app structure and settings
 
@@ -178,7 +178,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   - diff settings (`diff_text_mode`, `diff_image_mode`, `diff_markdown_mode`, `diff_minimap`), history rows and graph, blame options, avatar settings and providers, the ignore-folder hint
 - Per-repo user state (last selected branch, History's scope, Compare's recent comparisons, the Ignore dialog's target, dismissed hints) is stored in the app's data dir in `repos.toml`, keyed by the repo's canonical path. Panel sizes (the shared sidebar width, the shelf files' width, the commit details' height and files width) are app-wide, in the same file under `gitbello:panes`: every tab and worktree uses them and follows a resize at once.
 - The repository library is `library.toml` in the same dir: one `[[repo]]` per repository (`path`, optional `name`, `pinned`, `added`, `opened`, `root_commit`, and `[repo.setup]` with the worktree setup's `copy` and `command`), unknown keys kept; a broken file is set aside as `library.toml.broken` and the list starts empty, with a toast.
-- The cache dir (`paths::cache_dir`, `GITBELLO_CACHE_DIR` in tests) holds opened file versions (`versions/`, cleared at startup) and profile pictures (`avatars/`).
+- The cache dir (`paths::cache_dir`, `GITBELLO_CACHE_DIR` in tests) holds opened file versions (`versions/`, cleared at startup), profile pictures (`avatars/`) and the remotes' tags from the last fetch (`remote-tags/`, one file per repository).
 - **Never write to the user's repo** beyond what the user asks for (ignore rules, commits, …).
 
 ### 3.9 History graph

@@ -229,6 +229,51 @@ pub fn parse_remote_tags(text: &str) -> std::collections::HashMap<String, String
     tags
 }
 
+/// The tags a remote had at its last fetch, as saved for the next run
+/// (`Runtime` keeps one file per repository in the cache folder).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedRemoteTags {
+    pub remote: String,
+    /// The remote's fetch URL then: the list is not used once it changed.
+    pub url: String,
+    /// Tag name -> the commit it names.
+    pub tags: std::collections::HashMap<String, String>,
+}
+
+impl SavedRemoteTags {
+    /// `remote <name>`, `url <url>`, then `<oid> <tag>` lines, tab-separated
+    /// (git forbids tabs and newlines in ref names); `None` when the remote
+    /// or URL holds one.
+    pub fn to_text(&self) -> Option<String> {
+        if [&self.remote, &self.url]
+            .iter()
+            .any(|s| s.contains(['\t', '\n', '\r']))
+        {
+            return None;
+        }
+        let mut names: Vec<_> = self.tags.iter().collect();
+        names.sort();
+        let mut text = format!("remote\t{}\nurl\t{}\n", self.remote, self.url);
+        for (name, oid) in names {
+            text.push_str(&format!("{oid}\t{name}\n"));
+        }
+        Some(text)
+    }
+
+    /// Reads [`Self::to_text`]; `None` when the header is missing.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut lines = text.lines();
+        let remote = lines.next()?.strip_prefix("remote\t")?.to_owned();
+        let url = lines.next()?.strip_prefix("url\t")?.to_owned();
+        let tags = lines
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(oid, name)| !oid.is_empty() && !name.is_empty())
+            .map(|(oid, name)| (name.to_owned(), oid.to_owned()))
+            .collect();
+        Some(Self { remote, url, tags })
+    }
+}
+
 /// Percent-encodes `text` for a URL path, keeping `/`.
 fn encode_path(text: &str) -> String {
     encode(text, true)
@@ -435,5 +480,35 @@ mod tests {
             "4444444444444444444444444444444444444444"
         );
         assert!(parse_remote_tags("").is_empty());
+    }
+
+    #[test]
+    fn saved_remote_tags_read_back() {
+        let saved = SavedRemoteTags {
+            remote: "origin".into(),
+            url: "git@github.com:owner/repö.git".into(),
+            tags: [
+                ("v1".into(), "a".repeat(40)),
+                ("release/2".into(), "b".repeat(40)),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let text = saved.to_text().expect("text");
+        assert!(text.starts_with("remote\torigin\nurl\tgit@github.com:owner/repö.git\n"));
+        assert_eq!(SavedRemoteTags::parse(&text), Some(saved.clone()));
+        let empty = SavedRemoteTags {
+            tags: Default::default(),
+            ..saved.clone()
+        };
+        let text = empty.to_text().expect("text");
+        assert_eq!(SavedRemoteTags::parse(&text), Some(empty));
+        assert_eq!(SavedRemoteTags::parse("garbage\n"), None);
+        assert_eq!(SavedRemoteTags::parse(""), None);
+        let odd = SavedRemoteTags {
+            url: "a\nb".into(),
+            ..saved
+        };
+        assert_eq!(odd.to_text(), None);
     }
 }

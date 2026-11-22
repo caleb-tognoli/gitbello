@@ -9,7 +9,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Open on <host>
 - Open on GitHub (and the other hosts) is hidden for a commit or a tag the remote doesn't
   have, so it no longer opens a missing page. Push tag is hidden (greyed in Tags…) for a
-  tag the remote already has. Tags are checked after each fetch.
+  tag the remote already has. Tags are checked after each fetch and remembered across
+  restarts, and a commit that only a pushed tag holds counts as on the remote.
 
 ### Shelves
 - Shelve selected… takes what is ticked: a partly ticked file is shelved by its ticked

@@ -353,9 +353,16 @@ pub mod rt {
     /// stash list loads in its own job, so wait for it too: under load it
     /// can arrive well after status and refs.
     pub fn open(repo: &TestRepo) -> (Runtime, PathBuf) {
+        open_keeping_tags(repo, None)
+    }
+
+    /// [`open`], keeping the remotes' tags in `tags_dir` between runtimes
+    /// (`None`: only in memory, so tests never write the real cache).
+    pub fn open_keeping_tags(repo: &TestRepo, tags_dir: Option<PathBuf>) -> (Runtime, PathBuf) {
         let mut config = Config::default();
         config.auto_fetch_minutes = 0;
         let mut rt = Runtime::with_runner(config, None, repo.app_runner());
+        rt.set_remote_tags_dir(tags_dir);
         let key = rt.open(repo.path());
         poll_until(&mut rt, |rt, _| {
             rt.repo(&key).is_some_and(|s| {

@@ -1,14 +1,21 @@
 //! "Open on GitHub": the web pages of a commit, a pushed branch, a
 //! tag and a file at a commit, on the host of the remote they are on.
 //! Commits and tags the remote is known not to have get no page: the tags
-//! a remote has are read after each fetch, the commits no remote-tracking
-//! branch has after each refs refresh. While that is not known yet, the
-//! page is offered.
+//! a remote has are read after each fetch (and kept in the cache folder for
+//! the next run), the commits that neither a remote-tracking branch nor one
+//! of those tags has after each refs refresh. While that is not known yet,
+//! the page is offered.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sha2::{Digest, Sha256};
 
 use super::*;
-use crate::web_links::{WebHost, WebRepo, WebTarget};
+use crate::web_links::{SavedRemoteTags, WebHost, WebRepo, WebTarget};
 
 pub const LOCAL_ONLY_JOB_LABEL: &str = "list local commits";
+pub const LOAD_REMOTE_TAGS_JOB_LABEL: &str = "read saved remote tags";
+pub const SAVE_REMOTE_TAGS_JOB_LABEL: &str = "save remote tags";
 
 /// More local-only commits than this are not listed: past it, a commit
 /// left out is not known to be on the remote.
@@ -19,6 +26,8 @@ const LOCAL_ONLY_LIMIT: usize = 5000;
 pub(super) struct RemoteKnowledge {
     /// The tags `.0` has, with their commits, from the last fetch.
     tags: Option<(String, HashMap<String, String>)>,
+    /// The tags an earlier run saved, until a fetch reads them again.
+    saved: Option<SavedRemoteTags>,
     local_only: Option<LocalOnly>,
     /// The newest local-only listing submitted.
     seq: u64,
@@ -88,10 +97,7 @@ impl RepoState {
     /// Whether the default remote has tag `name`; `None` until a fetch
     /// read its tags.
     pub fn tag_on_remote(&self, name: &str) -> Option<TagOnRemote> {
-        let (remote, tags) = self.remote.tags.as_ref()?;
-        if Some(remote) != self.default_remote().as_ref() {
-            return None;
-        }
+        let tags = self.known_tags()?;
         let Some(theirs) = tags.get(name) else {
             return Some(TagOnRemote::Missing);
         };
@@ -105,8 +111,8 @@ impl RepoState {
         })
     }
 
-    /// Whether a remote-tracking branch of the default remote has commit
-    /// `oid` (a full or abbreviated hash); `None` when not known.
+    /// Whether a remote-tracking branch or a tag of the default remote has
+    /// commit `oid` (a full or abbreviated hash); `None` when not known.
     pub fn commit_on_remote(&self, oid: &str) -> Option<bool> {
         let local = self.remote.local_only.as_ref()?;
         if Some(&local.remote) != self.default_remote().as_ref() || oid.len() < 7 {
@@ -124,19 +130,63 @@ impl RepoState {
         }
     }
 
+    /// The default remote's tags with their commits: from this run's last
+    /// fetch, else as an earlier run saved them while the remote's URL is
+    /// the same.
+    fn known_tags(&self) -> Option<&HashMap<String, String>> {
+        let remote = self.default_remote()?;
+        if let Some((known, tags)) = &self.remote.tags {
+            return (*known == remote).then_some(tags);
+        }
+        let saved = self.remote.saved.as_ref().filter(|s| s.remote == remote)?;
+        let url = &self
+            .remote_list()
+            .iter()
+            .find(|r| r.name == remote)?
+            .fetch_url;
+        (saved.url == *url).then_some(&saved.tags)
+    }
+
+    /// The commits of [`Self::known_tags`], sorted, without repeats.
+    fn tag_commits(&self) -> Vec<String> {
+        let mut oids: Vec<String> = self
+            .known_tags()
+            .map(|tags| tags.values().cloned().collect())
+            .unwrap_or_default();
+        oids.sort_unstable();
+        oids.dedup();
+        oids
+    }
+
+    /// Takes the saved tags as this run's, before a push or a delete edits
+    /// them.
+    fn adopt_saved_tags(&mut self) {
+        if self.remote.tags.is_some() {
+            return;
+        }
+        let Some(tags) = self.known_tags().cloned() else {
+            return;
+        };
+        if let Some(saved) = self.remote.saved.take() {
+            self.remote.tags = Some((saved.remote, tags));
+        }
+    }
+
     fn web_repo(&self, remote: &str) -> Option<WebRepo> {
         let remote = self.remote_list().iter().find(|r| r.name == remote)?;
         WebRepo::from_remote_url(&remote.fetch_url)
     }
 }
 
-/// Lists the commits the default remote's tracking branches lack, after
-/// the refs or HEAD moved. Label [`LOCAL_ONLY_JOB_LABEL`].
+/// Lists the commits the default remote's tracking branches and known tags
+/// lack, after the refs, HEAD or those tags moved. Label
+/// [`LOCAL_ONLY_JOB_LABEL`].
 pub(super) fn submit_local_only(scheduler: &JobScheduler, state: &mut RepoState) {
     let Some(remote) = state.default_remote() else {
         state.remote.local_only = None;
         return;
     };
+    let on_remote = state.tag_commits();
     state.remote.seq += 1;
     let seq = state.remote.seq;
     scheduler.submit(JobSpec::read(
@@ -147,6 +197,7 @@ pub(super) fn submit_local_only(scheduler: &JobScheduler, state: &mut RepoState)
                 .local_only_commits(
                     ctx.repo(),
                     &remote,
+                    &on_remote,
                     LOCAL_ONLY_LIMIT + 1,
                     ctx.cancel_token(),
                 )
@@ -155,20 +206,126 @@ pub(super) fn submit_local_only(scheduler: &JobScheduler, state: &mut RepoState)
     ));
 }
 
+/// The file in `dir` that keeps the remote's tags of the repository whose
+/// common git dir is `common_dir` (its worktrees share it).
+fn saved_tags_file(dir: &Path, common_dir: &Path) -> PathBuf {
+    let key = normalize(common_dir);
+    let digest = Sha256::digest(key.to_string_lossy().as_bytes());
+    let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    dir.join(name)
+}
+
+/// Reads the tags an earlier run saved for the repository, once it opened.
+/// Label [`LOAD_REMOTE_TAGS_JOB_LABEL`].
+pub(super) fn submit_load_remote_tags(
+    scheduler: &JobScheduler,
+    state: &RepoState,
+    dir: Option<&Path>,
+) {
+    let (Some(dir), Some(paths)) = (dir, state.paths.as_ref()) else {
+        return;
+    };
+    let (dir, common_dir) = (dir.to_path_buf(), paths.common_dir.clone());
+    scheduler.submit(JobSpec::read(
+        &state.key,
+        LOAD_REMOTE_TAGS_JOB_LABEL,
+        move |_| {
+            let saved = fs::read_to_string(saved_tags_file(&dir, &common_dir))
+                .ok()
+                .and_then(|text| SavedRemoteTags::parse(&text));
+            Ok(JobOutput::SavedRemoteTags(saved.map(Box::new)))
+        },
+    ));
+}
+
+/// Keeps this run's tags of the remote for the next run, with the remote's
+/// URL. Label [`SAVE_REMOTE_TAGS_JOB_LABEL`].
+fn submit_save_remote_tags(scheduler: &JobScheduler, state: &RepoState, dir: Option<&Path>) {
+    let (Some(dir), Some(paths), Some((remote, tags))) =
+        (dir, state.paths.as_ref(), state.remote.tags.as_ref())
+    else {
+        return;
+    };
+    let Some(url) = state.remote_list().iter().find(|r| r.name == *remote) else {
+        return;
+    };
+    let saved = SavedRemoteTags {
+        remote: remote.clone(),
+        url: url.fetch_url.clone(),
+        tags: tags.clone(),
+    };
+    let Some(text) = saved.to_text() else {
+        return;
+    };
+    let (dir, common_dir) = (dir.to_path_buf(), paths.common_dir.clone());
+    scheduler.submit(JobSpec::read(
+        &state.key,
+        SAVE_REMOTE_TAGS_JOB_LABEL,
+        move |_| {
+            // Best effort: without the file the next run waits for a fetch.
+            let _ = write_replacing(&saved_tags_file(&dir, &common_dir), &text);
+            Ok(JobOutput::Done)
+        },
+    ));
+}
+
+/// Writes `text` to `file` through a temporary file beside it, so a reader
+/// never sees half of it (worktrees of one repository share the file).
+fn write_replacing(file: &Path, text: &str) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = file.with_extension(format!("{}-{seq}.tmp", std::process::id()));
+    fs::write(&temp, text)?;
+    fs::rename(&temp, file).inspect_err(|_| {
+        let _ = fs::remove_file(&temp);
+    })
+}
+
 impl Runtime {
     /// Keeps what fetches, tag pushes and the local-only listing learnt of
-    /// the remote. Returns whether `label`'s events end here (the listing
-    /// reports nothing).
-    pub(super) fn apply_remote_event(state: &mut RepoState, label: &str, kind: &EventKind) -> bool {
+    /// the remote, saves the tags to `tags_dir` and lists the local-only
+    /// commits again when the tags' commits changed. Returns whether
+    /// `label`'s events end here (these jobs report nothing).
+    pub(super) fn apply_remote_event(
+        scheduler: &JobScheduler,
+        state: &mut RepoState,
+        tags_dir: Option<&Path>,
+        label: &str,
+        kind: &EventKind,
+    ) -> bool {
+        let ours = [
+            LOCAL_ONLY_JOB_LABEL,
+            LOAD_REMOTE_TAGS_JOB_LABEL,
+            SAVE_REMOTE_TAGS_JOB_LABEL,
+        ]
+        .contains(&label);
         let EventKind::Finished(result) = kind else {
-            return label == LOCAL_ONLY_JOB_LABEL;
+            return ours;
         };
+        let before = state.tag_commits();
+        if matches!(
+            result,
+            Ok(JobOutput::TagPushed { .. } | JobOutput::TagDeleted { .. })
+        ) {
+            state.adopt_saved_tags();
+        }
+        let mut save = false;
         let known = &mut state.remote;
         match result {
             Ok(JobOutput::Fetched {
                 remote: Some(remote),
                 tags: Some(tags),
-            }) => known.tags = Some((remote.clone(), tags.clone())),
+            }) => {
+                known.tags = Some((remote.clone(), tags.clone()));
+                known.saved = None;
+                save = true;
+            }
+            Ok(JobOutput::SavedRemoteTags(saved)) => {
+                known.saved = saved.as_deref().cloned();
+            }
             Ok(JobOutput::TagPushed { remote, name }) => {
                 let full = format!("refs/tags/{name}");
                 let oid = state
@@ -179,13 +336,14 @@ impl Runtime {
                 if let (Some((known_remote, tags)), Some(oid)) = (known.tags.as_mut(), oid) {
                     if known_remote == remote {
                         tags.insert(name.clone(), oid);
+                        save = true;
                     }
                 }
             }
             Ok(JobOutput::TagDeleted { remote, name }) => {
                 if let Some((known_remote, tags)) = known.tags.as_mut() {
                     if known_remote == remote {
-                        tags.remove(name);
+                        save |= tags.remove(name).is_some();
                     }
                 }
             }
@@ -198,6 +356,12 @@ impl Runtime {
             }
             _ => {}
         }
-        label == LOCAL_ONLY_JOB_LABEL
+        if save {
+            submit_save_remote_tags(scheduler, state, tags_dir);
+        }
+        if state.tag_commits() != before {
+            submit_local_only(scheduler, state);
+        }
+        ours
     }
 }

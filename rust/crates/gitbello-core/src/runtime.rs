@@ -105,7 +105,7 @@ use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, StaleBase, FETCH_TIMEOUT};
 use reset::ResetState;
 pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};
-use web_pages::{submit_local_only, RemoteKnowledge};
+use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
 pub use web_pages::{TagOnRemote, LOCAL_ONLY_JOB_LABEL};
 
 /// Label of the job that resolves a repository when it is opened.
@@ -1987,6 +1987,8 @@ pub struct Runtime {
     fetch_timeout: Duration,
     /// Where Open writes versions from the index and commits.
     versions_dir: Option<PathBuf>,
+    /// Where the remotes' tags are kept between runs (`None`: not kept).
+    remote_tags_dir: Option<PathBuf>,
     avatars: AvatarBook,
 }
 
@@ -2050,6 +2052,7 @@ impl Runtime {
             leftover_worktrees: Arc::default(),
             fetch_timeout: FETCH_TIMEOUT,
             versions_dir: crate::paths::versions_dir(),
+            remote_tags_dir: crate::paths::cache_dir().map(|dir| dir.join("remote-tags")),
             avatars: AvatarBook::from_env(),
         }
     }
@@ -2057,6 +2060,12 @@ impl Runtime {
     /// Where Open writes versions (tests use a temporary folder).
     pub fn set_versions_dir(&mut self, dir: PathBuf) {
         self.versions_dir = Some(dir);
+    }
+
+    /// Where the remotes' tags are kept between runs, `None` to keep them
+    /// only in memory (tests use a temporary folder).
+    pub fn set_remote_tags_dir(&mut self, dir: Option<PathBuf>) {
+        self.remote_tags_dir = dir;
     }
 
     /// Open: the file of `side` in diff `slot` (in Changes, the conflicted
@@ -4212,6 +4221,13 @@ impl Runtime {
                     state.paths = Some(paths);
                     self.scheduler.request_refresh(&repo, RefreshSet::all());
                     submit_head_info(&self.scheduler, &repo);
+                    // After the refreshes, so the first status and refs never
+                    // wait behind it.
+                    submit_load_remote_tags(
+                        &self.scheduler,
+                        state,
+                        self.remote_tags_dir.as_deref(),
+                    );
                     if state.history_visible {
                         state.graph = Some(
                             GraphLoader::submit_scoped(
@@ -4424,7 +4440,13 @@ impl Runtime {
         if Self::apply_reset_event(state, job, &label, &kind, &repo, out) {
             return;
         }
-        if Self::apply_remote_event(state, &label, &kind) {
+        if Self::apply_remote_event(
+            &self.scheduler,
+            state,
+            self.remote_tags_dir.as_deref(),
+            &label,
+            &kind,
+        ) {
             return;
         }
         if Self::apply_branch_delete_event(state, job, &label, &kind, &repo, out) {
@@ -5057,6 +5079,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::TagPushed { .. }
         | JobOutput::TagDeleted { .. }
         | JobOutput::LocalOnly { .. }
+        | JobOutput::SavedRemoteTags(_)
         | JobOutput::Conflict { .. }
         | JobOutput::ConflictScan { .. }
         | JobOutput::ConflictWritten(_)
