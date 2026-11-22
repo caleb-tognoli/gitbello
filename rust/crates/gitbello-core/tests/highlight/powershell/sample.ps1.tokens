@@ -60,8 +60,8 @@
                                   ^^^^^ variable
                                             ^ string.interpolation
                                              ^^^^ string
-                                                 ^^^^ variable
-                                                     ^^^^^^ string
+                                                 ^^^^^^^^^ variable
+                                                          ^ string
                                                            ^^ string.escape
                                                              ^^^^^^ string
 |         } elseif ($null -eq $item) {

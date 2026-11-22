@@ -48,6 +48,9 @@ pub struct Str {
     pub doubled_braces: bool,
     /// `$name` inside is a variable (shells, Kotlin, PHP).
     pub dollar_names: bool,
+    /// With `dollar_names`, `$scope:name` is one variable (PowerShell's
+    /// `$env:PATH`).
+    pub scoped_names: bool,
     /// `open` is a prefix followed by `#`s and `"`, closed by `"` and as
     /// many `#`s (Rust `r#"…"#`, Swift `#"…"#`; an empty prefix needs a `#`).
     pub hashed: bool,
@@ -66,6 +69,7 @@ impl Str {
             interps: &[],
             doubled_braces: false,
             dollar_names: false,
+            scoped_names: false,
             hashed: false,
             multiline: false,
         }
@@ -202,6 +206,10 @@ pub type Resume = fn(&'static Spec, &mut Cx<'_>, u16) -> usize;
 /// pushes what it recognises at `i` and returns where it ended.
 pub type Hook = fn(&'static Spec, &mut Cx<'_>, usize) -> Option<usize>;
 
+/// What a capitalized identifier `[start, end)` of a line is where it stands
+/// (`None`: plain); see [`Spec::capitalized`].
+pub type Capitalized = fn(&[char], usize, usize) -> Option<TokenKind>;
+
 /// Which strings and words are keys. With keys, the other strings are a
 /// data file's values and stay plain.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,6 +249,10 @@ pub struct Spec {
     /// Identifiers starting with an uppercase letter are types, unless
     /// called or after a `.`.
     pub capitalized_types: bool,
+    /// With `capitalized_types`, what a capitalized identifier `[start,
+    /// end)` is where it stands (`None`: plain), for languages that name
+    /// properties and constants in PascalCase too (C#).
+    pub capitalized: Option<Capitalized>,
     /// `ALL_CAPS` identifiers are constants.
     pub caps_constants: bool,
     /// An identifier before `(` is a function.
@@ -292,6 +304,7 @@ impl Spec {
         variables: &[],
         case_insensitive: false,
         capitalized_types: false,
+        capitalized: None,
         caps_constants: false,
         calls: false,
         constructors: false,
@@ -696,7 +709,10 @@ impl Lexer for SpecLexer {
                         Some(TokenKind::Function)
                     }
                 } else if spec.capitalized_types && c.is_uppercase() && !member(chars, i) {
-                    Some(TokenKind::Type)
+                    match spec.capitalized {
+                        Some(capitalized) => capitalized(chars, i, end),
+                        None => Some(TokenKind::Type),
+                    }
                 } else {
                     None
                 };
@@ -993,7 +1009,17 @@ pub fn lex_str_to(
             return (after, true);
         }
         if rule.dollar_names && c == '$' {
-            let end = dollar_end(chars, j);
+            let mut end = dollar_end(chars, j);
+            let scoped = rule.scoped_names
+                && end > j + 1
+                && chars[j + 1..end].iter().all(|&ch| is_ident(ch))
+                && chars.get(end) == Some(&':')
+                && chars
+                    .get(end + 1)
+                    .is_some_and(|&ch| ch.is_alphabetic() || ch == '_');
+            if scoped {
+                end = ident_end(chars, end + 1);
+            }
             if end > j + 1 {
                 cx.push(seg, j, base);
                 cx.push(j, end, TokenKind::Variable);

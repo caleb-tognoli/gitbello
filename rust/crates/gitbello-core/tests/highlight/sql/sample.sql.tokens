@@ -106,3 +106,24 @@
 | over lines' AS note;
   ^^^^^^^^^^^ string
               ^^ keyword
+| CREATE FUNCTION one() RETURNS int AS $$
+  ^^^^^^ keyword
+         ^^^^^^^^ keyword
+                  ^^^ function
+                        ^^^^^^^ keyword
+                                ^^^ type
+                                    ^^ keyword
+                                       ^^ string
+|   BEGIN RETURN 1; END;
+    ^^^^^ keyword
+          ^^^^^^ keyword.control
+                 ^ number
+                    ^^^ keyword.control
+| $$ LANGUAGE plpgsql;
+  ^^ string
+     ^^^^^^^^ keyword
+| SELECT $tag$text$tag$;
+  ^^^^^^ keyword
+         ^^^^^ string
+              ^^^^ type
+                  ^^^^^ string

@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Syntax highlighting
+- C# colours PascalCase words as types only where a type stands, so properties, constants
+  and enum members read as plain code. Kotlin constructor calls read as types.
+- CSS `color:red` without a space and values that go on over several lines read as
+  declarations; LESS `.@{name}-icon` and SCSS `.icon-#{$size}-x` read as one class.
+- Postgres `$$` function bodies, `<!DOCTYPE html>`, Ruby's `a ? b :c` and PowerShell's
+  `$env:NAME` inside strings are coloured correctly.
+
 ### Ignore rules
 - Hide my edits, in the Changes files' Ignore ▸ menu, keeps a modified file tracked but
   stops showing your local edits (git skip-worktree), for local settings files. Repository →

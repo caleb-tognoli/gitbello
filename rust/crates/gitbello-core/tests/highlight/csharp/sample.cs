@@ -44,3 +44,10 @@ public class Bag<T> : IEnumerable<T> where T : notnull
     [JsonConverter(typeof(Converter))]
     public string Name { get; init; }
 }
+
+class Box<T> : Base, IBox<T> where T : IItem
+{
+    void Reset() { Count = MaxItems; Items.Clear(); }
+    T? Find(Item[] all) => (T)Get<Item>(all) ?? default(T);
+    void M(object o) { if (o is Box<T> b && Ready) return; var c = Color.Red; }
+}

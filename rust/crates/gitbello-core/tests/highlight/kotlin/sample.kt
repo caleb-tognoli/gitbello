@@ -38,3 +38,4 @@ fun <T> List<T>.second(): T = this[1]
 val json = """
     {"name": "$name"}
 """
+val box = Box(Item("a"), listOf(1))

@@ -24,3 +24,7 @@ DECLARE @@total INT = 0;
    comment */ SELECT 1;
 SELECT 'a string
 over lines' AS note;
+CREATE FUNCTION one() RETURNS int AS $$
+  BEGIN RETURN 1; END;
+$$ LANGUAGE plpgsql;
+SELECT $tag$text$tag$;

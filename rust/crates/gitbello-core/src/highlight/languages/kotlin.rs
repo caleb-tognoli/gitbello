@@ -83,6 +83,7 @@ static SPEC: Spec = Spec {
     caps_constants: true,
     capitalized_types: true,
     calls: true,
+    constructors: true,
     definitions: &[
         ("fun", TokenKind::Function),
         ("class", TokenKind::Type),

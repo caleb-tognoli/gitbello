@@ -6,7 +6,6 @@
   ^ macro
    ^ punctuation
 |     ViewData["Title"] = "Home";
-      ^^^^^^^^ type
                ^^^^^^^ string
                           ^^^^^^ string
 |     var x = @"verbatim
@@ -155,7 +154,6 @@
 | @section Scripts {
   ^ macro
    ^^^^^^^ keyword
-           ^^^^^^^ type
                    ^ punctuation
 |     <script src="~/x.js"></script>
       ^ punctuation

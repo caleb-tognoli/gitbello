@@ -21,9 +21,7 @@
                 ^^^^^^ keyword
                        ^^^^ type
                             ^^^^^^ type
-                                   ^^^^ type
                                          ^^^ type
-                                             ^^^^^ type
 |
 | public class Bag<T> : IEnumerable<T> where T : notnull
   ^^^^^^ keyword
@@ -45,7 +43,6 @@
       ^^^^^^ keyword
              ^^^^^ keyword
                    ^^^ type
-                       ^^^^^^^^ type
                                   ^^ number
 |
 |     public async Task<bool> AddAsync(T item, CancellationToken token = default)
@@ -60,7 +57,6 @@
 |     {
 |         if (_items.Count >= MaxItems) throw new InvalidOperationException("full");
           ^^ keyword.control
-                              ^^^^^^^^ type
                                         ^^^^^ keyword.control
                                               ^^^ keyword
                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^ type
@@ -74,7 +70,6 @@
                                    ^ string.interpolation
                                     ^^ string
                                       ^ string.interpolation
-                                                    ^^ type
                                                       ^ string.interpolation
                                                        ^^^^ string
                                                            ^^ string.escape
@@ -147,11 +142,9 @@
 |             FROM (SELECT {Key} AS k, * FROM t WHERE {Key} = ANY($1)) p
   ^^^^^^^^^^^^^^^^^^^^^^^^^ string
                            ^ string.interpolation
-                            ^^^ type
                                ^ string.interpolation
                                 ^^^^^^^^^^^^^^^^^^^^^^ string
                                                       ^ string.interpolation
-                                                       ^^^ type
                                                           ^ string.interpolation
                                                            ^^^^^^^^^^^^^ string
 |             """;
@@ -166,7 +159,6 @@
                                      ^^ string.interpolation
                                        ^^^^^^^^^^^ string
                                                   ^^ string.interpolation
-                                                    ^^^^ type
                                                         ^^ string.interpolation
                                                           ^^^^^ string
 |         var quoted = """"He said """hi"""."""";
@@ -174,12 +166,9 @@
                        ^^^^^^^^^^^^^^^^^^^^^^^^^ string
 |         int[] ys = [One, Two];
           ^^^ type
-                      ^^^ type
-                           ^^^ type
 |         var first = keys switch { [First] => 1, _ => keys[0] };
           ^^^ type
                            ^^^^^^ keyword.control
-                                     ^^^^^ type
                                                ^ number
                                                             ^ number
 |     }
@@ -202,7 +191,43 @@
 |     public string Name { get; init; }
       ^^^^^^ keyword
              ^^^^^^ type
-                    ^^^^ type
                            ^^^ keyword
                                 ^^^^ keyword
+| }
+|
+| class Box<T> : Base, IBox<T> where T : IItem
+  ^^^^^ keyword
+        ^^^ type
+            ^ type
+                       ^^^^ type
+                            ^ type
+                               ^^^^^ keyword
+                                     ^ type
+                                         ^^^^^ type
+| {
+|     void Reset() { Count = MaxItems; Items.Clear(); }
+      ^^^^ type
+           ^^^^^ function
+                                       ^^^^^ type
+                                             ^^^^^ function
+|     T? Find(Item[] all) => (T)Get<Item>(all) ?? default(T);
+      ^ type
+         ^^^^ function
+              ^^^^ type
+                              ^ type
+                                ^^^ function
+                                    ^^^^ type
+                                                  ^^^^^^^ keyword.control
+                                                          ^ type
+|     void M(object o) { if (o is Box<T> b && Ready) return; var c = Color.Red; }
+      ^^^^ type
+           ^ function
+             ^^^^^^ type
+                         ^^ keyword.control
+                               ^^ keyword
+                                  ^^^ type
+                                      ^ type
+                                                     ^^^^^^ keyword.control
+                                                             ^^^ type
+                                                                     ^^^^^ type
 | }

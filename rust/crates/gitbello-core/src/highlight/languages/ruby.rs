@@ -110,7 +110,7 @@ fn ruby_words(_spec: &'static Spec, cx: &mut Cx<'_>, i: usize) -> Option<usize> 
         }
         ':' => {
             let after_word = i > 0 && (is_ident(chars[i - 1]) || chars[i - 1] == ':');
-            if after_word || next == Some(':') {
+            if after_word || next == Some(':') || open_ternary(chars, i) {
                 return None;
             }
             let end = if next == Some('"') {
@@ -255,6 +255,39 @@ fn percent_literal(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
     });
     cx.push(i, end, kind);
     Some(end)
+}
+
+/// How far back the ternary check looks, so a long line stays linear.
+const REACH: usize = 256;
+
+/// True when a spaced ternary `?` before `i` on the line has no `:` yet
+/// (`a ? b :c`, where `:c` is its other branch, not a symbol).
+fn open_ternary(chars: &[char], i: usize) -> bool {
+    let spaced = |j: usize| {
+        j > 0 && chars[j - 1].is_whitespace() && chars.get(j + 1).is_some_and(|c| c.is_whitespace())
+    };
+    if !(i > 0 && chars[i - 1].is_whitespace()) {
+        return false;
+    }
+    // Where each `?` still open stands; `a ? :yes : :no` has no operand
+    // between `?` and `:yes`, so that one is a symbol.
+    let mut open: Vec<usize> = Vec::new();
+    for (j, &c) in chars
+        .iter()
+        .enumerate()
+        .take(i)
+        .skip(i.saturating_sub(REACH))
+    {
+        match c {
+            '?' if spaced(j) => open.push(j),
+            ':' if !open.is_empty() && spaced(j) => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.last()
+        .is_some_and(|&q| chars[q + 1..i].iter().any(|c| !c.is_whitespace()))
 }
 
 static LEXER: SpecLexer = SpecLexer::new(&SPEC);

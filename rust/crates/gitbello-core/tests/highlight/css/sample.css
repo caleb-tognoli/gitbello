@@ -33,3 +33,13 @@ input[type="text"]:not(:focus) { border: 1px solid #ccc; }
 /* a comment
    over two lines */
 .after { color: red; }
+a{color:red}
+.list {
+  font-family: Helvetica,
+    Arial,
+    sans-serif;
+  float:left
+}
+a:hover,
+li::marker,
+input:not(.x) { color: blue; }

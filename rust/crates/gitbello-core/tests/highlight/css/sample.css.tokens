@@ -157,3 +157,38 @@
                 ^ punctuation
                      ^ punctuation
                        ^ punctuation
+| a{color:red}
+  ^ tag
+   ^ punctuation
+    ^^^^^ key
+         ^ punctuation
+             ^ punctuation
+| .list {
+  ^^^^^ attribute
+        ^ punctuation
+|   font-family: Helvetica,
+    ^^^^^^^^^^^ key
+               ^ punctuation
+|     Arial,
+|     sans-serif;
+                ^ punctuation
+|   float:left
+    ^^^^^ key
+         ^ punctuation
+| }
+  ^ punctuation
+| a:hover,
+  ^ tag
+   ^^^^^^ attribute
+| li::marker,
+  ^^ tag
+    ^^^^^^^^ attribute
+| input:not(.x) { color: blue; }
+  ^^^^^ tag
+       ^^^^ attribute
+            ^^ attribute
+                ^ punctuation
+                  ^^^^^ key
+                       ^ punctuation
+                             ^ punctuation
+                               ^ punctuation

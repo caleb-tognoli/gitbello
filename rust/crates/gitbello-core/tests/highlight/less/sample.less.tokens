@@ -53,7 +53,9 @@
                                ^ punctuation
 |
 |   .@{name}-icon {
+    ^ attribute
      ^^^^^^^ variable
+            ^^^^^ attribute
                   ^ punctuation
 |     width: ~"calc(100% - @{radius})";
       ^^^^^ key

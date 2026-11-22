@@ -1,6 +1,6 @@
 use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
-use super::super::scan::scan_while;
+use super::super::scan::{scan_while, string_end};
 use super::css;
 use super::{no_hints, Language, LanguageDef};
 
@@ -264,6 +264,29 @@ impl MarkupLexer {
             let name_end = scan_while(chars, i + 2, name_char);
             cx.push(i, i + 2, TokenKind::Punctuation);
             cx.push(i + 2, name_end, TokenKind::Keyword);
+            let doctype = cx.at(i + 1) == Some('!')
+                && chars[i + 2..name_end]
+                    .iter()
+                    .collect::<String>()
+                    .eq_ignore_ascii_case("doctype");
+            if doctype {
+                // `html`, `PUBLIC` as keywords, the identifiers as strings.
+                let mut j = name_end;
+                while let Some(c) = cx.at(j).filter(|&c| c != '>') {
+                    if c == '"' || c == '\'' {
+                        let end = string_end(chars, j, c);
+                        cx.push(j, end, TokenKind::String);
+                        j = end;
+                    } else if name_char(c) {
+                        let end = scan_while(chars, j, name_char);
+                        cx.push(j, end, TokenKind::Keyword);
+                        j = end;
+                    } else {
+                        j += 1;
+                    }
+                }
+                return self.attributes(cx, j).0;
+            }
             return self.attributes(cx, name_end).0;
         }
         let closing = cx.at(i + 1) == Some('/');

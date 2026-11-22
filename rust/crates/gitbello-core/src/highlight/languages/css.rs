@@ -49,23 +49,111 @@ fn css_ident(c: char) -> bool {
     is_ident(c) || c == '-'
 }
 
-/// The state of a line that starts inside a `/* … */` comment.
+/// The state bit of a line that starts inside a `/* … */` comment.
 const IN_COMMENT: u16 = 1;
+
+/// The state bit of a line that starts inside a declaration's value, left
+/// without `;` at the end of the line before (`font-family: a,` then `b;`).
+const IN_VALUE: u16 = 2;
+
+/// Pseudo-classes and pseudo-elements a single `:` may introduce: a part
+/// ending the line without `;` is a selector when its first `:` is followed
+/// by one of these (`a:hover,`), a declaration otherwise (`color:red`).
+/// Those that are also common values (`left`, `default`, `paused`) are left
+/// out.
+const PSEUDO: &[&str] = &[
+    "active",
+    "after",
+    "any-link",
+    "autofill",
+    "backdrop",
+    "before",
+    "blank",
+    "checked",
+    "deep",
+    "defined",
+    "disabled",
+    "empty",
+    "enabled",
+    "export",
+    "first-child",
+    "first-letter",
+    "first-line",
+    "first-of-type",
+    "focus",
+    "focus-visible",
+    "focus-within",
+    "fullscreen",
+    "global",
+    "has",
+    "host",
+    "host-context",
+    "hover",
+    "in-range",
+    "indeterminate",
+    "invalid",
+    "is",
+    "lang",
+    "last-child",
+    "last-of-type",
+    "link",
+    "local",
+    "marker",
+    "modal",
+    "not",
+    "nth-child",
+    "nth-last-child",
+    "nth-last-of-type",
+    "nth-of-type",
+    "only-child",
+    "only-of-type",
+    "optional",
+    "out-of-range",
+    "placeholder",
+    "placeholder-shown",
+    "popover-open",
+    "read-only",
+    "read-write",
+    "required",
+    "root",
+    "selection",
+    "target",
+    "user-invalid",
+    "user-valid",
+    "valid",
+    "visited",
+    "where",
+];
 
 impl Lexer for CssLexer {
     fn lex(&self, cx: &mut Cx<'_>) {
         let len = cx.len();
         let mut i = cx.pos;
         cx.pos = len;
-        if cx.state() == IN_COMMENT {
-            cx.set_state(0);
+        let state = cx.state();
+        cx.set_state(0);
+        if state & IN_COMMENT != 0 {
             let at = (i..len).find(|&j| cx.starts_with(j, "*/"));
             let end = at.map_or(len, |j| j + 2);
             cx.push(i, end, TokenKind::Comment);
             if at.is_none() {
-                cx.set_state(IN_COMMENT);
+                cx.set_state(state);
+                return;
             }
             i = end;
+        }
+        if state & IN_VALUE != 0 && !self.declarations {
+            let chars = cx.chars();
+            let at = scan_while(chars, i, char::is_whitespace);
+            // A blank line ends the value.
+            if at < len {
+                let end = segment_end(chars, at);
+                self.values(cx, at, end, false);
+                if end == len {
+                    cx.set_state(cx.state() | IN_VALUE);
+                }
+                i = end;
+            }
         }
         if self.declarations {
             while i < len {
@@ -89,7 +177,7 @@ impl CssLexer {
         if cx.starts_with(i, "/*") {
             let end = find_end(cx.chars(), i + 2, "*/");
             if !(end >= i + 4 && cx.starts_with(end - 2, "*/")) {
-                cx.set_state(IN_COMMENT);
+                cx.set_state(cx.state() | IN_COMMENT);
             }
             return Some(end);
         }
@@ -124,12 +212,18 @@ impl CssLexer {
         let selector = match chars.get(end) {
             Some('{') => true,
             Some(';' | '}') => false,
-            // The line goes on: `h1,` or `a:hover,` start a rule,
-            // `color: red` and `transition: a 1s,` are declarations.
-            _ => first_colon.is_none_or(|colon| {
-                chars
-                    .get(colon + 1)
-                    .is_some_and(|&ch| ch.is_alphabetic() || ch == ':')
+            // The line goes on: `h1,`, `a:hover,` or `a::after,` start a
+            // rule, `color: red`, `color:red` and `transition: a 1s,` are
+            // declarations.
+            _ => first_colon.is_none_or(|colon| match chars.get(colon + 1) {
+                Some(':') => true,
+                Some('-') => chars.get(colon + 2) != Some(&'-'),
+                Some(ch) if ch.is_alphabetic() => {
+                    let word_end = scan_while(chars, colon + 1, css_ident);
+                    let word: String = chars[colon + 1..word_end].iter().collect();
+                    PSEUDO.contains(&word.to_lowercase().as_str())
+                }
+                _ => false,
             }),
         };
         // `a:hover {` and `&::before {` are selectors; `color: red {` is not
@@ -225,11 +319,10 @@ impl CssLexer {
                 cx.push(i, end, TokenKind::Attribute);
                 i = end;
             } else if matches!(c, '.' | '#' | '%')
-                && chars.get(i + 1).is_some_and(|&n| css_ident(n))
+                && (chars.get(i + 1).is_some_and(|&n| css_ident(n))
+                    || self.interpolation_at(cx, i + 1))
             {
-                let end = scan_while(chars, i + 1, css_ident).min(to);
-                cx.push(i, end, TokenKind::Attribute);
-                i = end;
+                i = self.class_name(cx, i, to);
             } else if c == ':' {
                 let name = scan_while(chars, i, |ch| ch == ':');
                 let end = scan_while(chars, name, css_ident).min(to);
@@ -270,6 +363,37 @@ impl CssLexer {
                 i += 1;
             }
         }
+    }
+
+    /// True when `#{` (SCSS) or `@{` (LESS) opens at `i`.
+    fn interpolation_at(&self, cx: &Cx<'_>, i: usize) -> bool {
+        match self.dialect {
+            Dialect::Scss => cx.starts_with(i, "#{"),
+            Dialect::Less => cx.starts_with(i, "@{"),
+            Dialect::Css => false,
+        }
+    }
+
+    /// A class, id or placeholder at `i` (`.icon`, `.@{name}-icon`,
+    /// `.icon-#{$size}`), up to `to`: its plain parts as attributes and its
+    /// interpolations as theirs. Returns where it ends.
+    fn class_name(&self, cx: &mut Cx<'_>, i: usize, to: usize) -> usize {
+        let chars = cx.chars();
+        let mut run = i;
+        let mut j = i + 1;
+        while j < to {
+            if self.interpolation_at(cx, j) {
+                cx.push(run, j, TokenKind::Attribute);
+                j = self.interpolation(cx, j).unwrap_or(to).min(to);
+                run = j;
+            } else if css_ident(chars[j]) {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        cx.push(run, j, TokenKind::Attribute);
+        j
     }
 
     /// `#{…}` (SCSS) or `@{…}` (LESS) at `i`: pushed, and where it ends.
@@ -356,6 +480,9 @@ impl CssLexer {
             } else {
                 // A value carried over from the line before.
                 self.values(cx, i, end, false);
+            }
+            if end == len && !self.declarations {
+                cx.set_state(cx.state() | IN_VALUE);
             }
             i = end;
         }

@@ -150,3 +150,14 @@
                                    ^ punctuation
 | }
   ^ punctuation
+| .icon-#{$size}-x { color: red; }
+  ^^^^^^ attribute
+        ^^ string.interpolation
+          ^^^^^ variable
+               ^ string.interpolation
+                ^^ attribute
+                   ^ punctuation
+                     ^^^^^ key
+                          ^ punctuation
+                               ^ punctuation
+                                 ^ punctuation

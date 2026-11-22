@@ -42,6 +42,22 @@ fn sql_words(_spec: &'static Spec, cx: &mut Cx<'_>, i: usize) -> Option<usize> {
             cx.push(i, end, TokenKind::Variable);
             Some(end)
         }
+        // Postgres dollar quotes (`$$`, `$body$`): the quotes as strings and
+        // what they hold as SQL, since it is mostly a function's body.
+        '$' => {
+            let tag = if chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_alphabetic() || *c == '_')
+            {
+                ident_end(chars, i + 1)
+            } else {
+                i + 1
+            };
+            (chars.get(tag) == Some(&'$')).then(|| {
+                cx.push(i, tag + 1, TokenKind::String);
+                tag + 1
+            })
+        }
         _ => None,
     }
 }

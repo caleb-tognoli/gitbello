@@ -1,7 +1,7 @@
 | <!DOCTYPE html>
   ^^ punctuation
     ^^^^^^^ keyword
-            ^^^^ attribute
+            ^^^^ keyword
                 ^ punctuation
 | <html lang="en">
   ^ punctuation

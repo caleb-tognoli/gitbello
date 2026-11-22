@@ -11,7 +11,6 @@
    ^^^^^^ keyword
           ^^^^^^^ type
                   ^^^^ type
-                        ^^^^^^ type
 | @* a comment
   ^^^^^^^^^^^^ comment
 |    on two lines *@
@@ -52,7 +51,6 @@
                       ^^^^^^^^ attribute
                               ^ operator
                                ^ string
-                                      ^^^^^ type
                                              ^ string
                                                ^^^^^^^^^^^^^^^^^ attribute
                                                                 ^ operator
@@ -242,7 +240,6 @@
                                  ^^^ function
                                      ^^^ keyword
                                          ^^^^^^^^ type
-                                                    ^^^^^ type
                                                             ^^^ string
 | }
   ^ punctuation
@@ -255,7 +252,6 @@
                ^ macro
                 ^^^^ type
                      ^^^^^^^^^ function
-                               ^^^^^ type
 |   // still js
     ^^^^^^^^^^^ comment
 | </script>

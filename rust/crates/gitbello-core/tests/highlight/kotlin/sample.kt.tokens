@@ -57,7 +57,7 @@
           ^^ keyword.control
                             ^^^^^^^^^ constant
                                        ^^^^^ keyword.control
-                                             ^^^^^^^^^^^^^^^^^^^^^ function
+                                             ^^^^^^^^^^^^^^^^^^^^^ type
                                                                    ^^^^^^ string
 |         delay(10L)
           ^^^^^ function
@@ -135,3 +135,10 @@
                      ^^ string
 | """
   ^^^ string
+| val box = Box(Item("a"), listOf(1))
+  ^^^ keyword
+            ^^^ type
+                ^^^^ type
+                     ^^^ string
+                           ^^^^^^ function
+                                  ^ number

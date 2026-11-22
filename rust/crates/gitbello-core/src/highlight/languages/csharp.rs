@@ -107,6 +107,7 @@ static SPEC: Spec = Spec {
     ],
     constants: &["true", "false", "null"],
     capitalized_types: true,
+    capitalized: Some(capitalized),
     calls: true,
     definitions: &[
         ("class", TokenKind::Type),
@@ -370,6 +371,205 @@ fn name_end(chars: &[char], at: usize) -> usize {
 
 fn skip_space(chars: &[char], from: usize) -> usize {
     scan_while(chars, from, char::is_whitespace)
+}
+
+/// How far the type-position checks look along a line, so a long line
+/// stays linear.
+const REACH: usize = 256;
+
+/// Words after a value that a type is never followed by (`Count is 0`).
+const AFTER_VALUE: &[&str] = &[
+    "and",
+    "as",
+    "ascending",
+    "by",
+    "descending",
+    "equals",
+    "in",
+    "into",
+    "is",
+    "not",
+    "on",
+    "or",
+    "switch",
+    "when",
+    "with",
+];
+
+/// Words a type follows (`is Foo`, `out Foo x`, `where T :`), with Razor's
+/// directives (`@model IndexModel`).
+const BEFORE_TYPE: &[&str] = &[
+    "as",
+    "implements",
+    "inherits",
+    "is",
+    "layout",
+    "model",
+    "out",
+    "params",
+    "ref",
+    "stackalloc",
+    "using",
+    "where",
+];
+
+/// Words whose `(` a type follows (`typeof(Foo)`, `catch (Foo)`).
+const BEFORE_TYPE_PAREN: &[&str] = &["catch", "default", "sizeof", "typeof"];
+
+/// Keywords whose `:` starts a list of types (`class A : Base`, `where T : I`).
+const BASE_LIST: &[&str] = &["class", "enum", "interface", "record", "struct", "where"];
+
+/// What a capitalized word `[start, end)` is. C# names properties, constants
+/// and enum members in PascalCase too, so a word is a type only where a type
+/// stands (before a name, `<…>`, `[]`, `?`, `*` or `.`; inside `<…>`; after
+/// `is`, `as`, `typeof(` or a base list's `:`; a cast) and plain elsewhere.
+/// A generic method's name (`Get<T>(`) is a function.
+fn capitalized(chars: &[char], start: usize, end: usize) -> Option<TokenKind> {
+    let after = skip_space(chars, end);
+    let attached = after == end;
+    let typed = match chars.get(after).copied() {
+        Some(c) if c.is_alphabetic() || c == '_' || c == '@' => {
+            let word: String = chars[after..ident_end(chars, after)].iter().collect();
+            !AFTER_VALUE.contains(&word.as_str())
+        }
+        Some('<') => match generic_end(chars, after) {
+            Some(close) if chars.get(skip_space(chars, close + 1)) == Some(&'(') => {
+                return Some(TokenKind::Function);
+            }
+            close => close.is_some(),
+        },
+        Some('[') => {
+            let inner = scan_while(chars, after + 1, |c| c == ',' || c.is_whitespace());
+            chars.get(inner) == Some(&']')
+        }
+        Some('?') => attached && !matches!(chars.get(after + 1), Some('?' | '.' | '[' | '=')),
+        Some('*') => attached && chars.get(after + 1) != Some(&'='),
+        Some('.') => chars.get(after + 1).is_some_and(|&c| is_ident(c)),
+        Some(')') => cast(chars, start, after),
+        _ => false,
+    };
+    let typed = typed
+        || in_generic(chars, start)
+        || after_type_word(chars, start)
+        || in_base_list(chars, start);
+    typed.then_some(TokenKind::Type)
+}
+
+/// The `>` closing the type arguments opened at `open`, when only types sit
+/// between them.
+fn generic_end(chars: &[char], open: usize) -> Option<usize> {
+    let first = skip_space(chars, open + 1);
+    if !chars
+        .get(first)
+        .is_some_and(|&c| c.is_alphabetic() || c == '_')
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (j, &c) in chars.iter().enumerate().skip(open).take(REACH) {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            c if type_char(c) || matches!(c, '(' | ')') => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// What a type's text may hold besides `<>` (`Dictionary<string, Item[]?>`).
+fn type_char(c: char) -> bool {
+    is_ident(c) || matches!(c, ',' | '.' | '?' | '[' | ']' | ' ' | '\t')
+}
+
+/// True when `start` sits inside type arguments (`List<Foo>`, `<A, Foo>`).
+fn in_generic(chars: &[char], start: usize) -> bool {
+    let mut depth = 0usize;
+    for j in (start.saturating_sub(REACH)..start).rev() {
+        match chars[j] {
+            '>' => depth += 1,
+            '<' if depth > 0 => depth -= 1,
+            '<' => return j > 0 && is_ident(chars[j - 1]) && generic_end(chars, j).is_some(),
+            c if type_char(c) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// The word ending just before `at` (spaces skipped), with where it starts.
+fn word_before(chars: &[char], at: usize) -> Option<(usize, String)> {
+    let end = chars[..at].iter().rposition(|c| !c.is_whitespace())? + 1;
+    let from = chars[..end]
+        .iter()
+        .rposition(|&c| !is_ident(c))
+        .map_or(0, |p| p + 1);
+    (from < end).then(|| (from, chars[from..end].iter().collect()))
+}
+
+/// After `is`, `as`, `out`… or `typeof(`, `catch (`…
+fn after_type_word(chars: &[char], start: usize) -> bool {
+    if let Some((_, word)) = word_before(chars, start) {
+        return BEFORE_TYPE.contains(&word.as_str());
+    }
+    let Some(paren) = chars[..start].iter().rposition(|c| !c.is_whitespace()) else {
+        return false;
+    };
+    chars[paren] == '('
+        && word_before(chars, paren).is_some_and(|(_, w)| BEFORE_TYPE_PAREN.contains(&w.as_str()))
+}
+
+/// In a base list or constraint (`class A : Base, IFoo`, `where T : IBar`).
+fn in_base_list(chars: &[char], start: usize) -> bool {
+    for j in (start.saturating_sub(REACH)..start).rev() {
+        match chars[j] {
+            ':' => {
+                if (j > 0 && chars[j - 1] == ':') || chars.get(j + 1) == Some(&':') {
+                    return false;
+                }
+                let mut at = j;
+                while let Some((from, word)) = word_before(chars, at) {
+                    if BASE_LIST.contains(&word.as_str()) {
+                        return true;
+                    }
+                    if from + REACH < j {
+                        break;
+                    }
+                    at = from;
+                }
+                return false;
+            }
+            c if type_char(c) || matches!(c, '<' | '>') => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// `(Foo)x`: a parenthesised name, not a call's or a keyword's, followed by
+/// an operand.
+fn cast(chars: &[char], start: usize, close: usize) -> bool {
+    let Some(open) = chars[..start].iter().rposition(|c| !c.is_whitespace()) else {
+        return false;
+    };
+    if chars[open] != '(' {
+        return false;
+    }
+    let before = chars[..open].iter().rposition(|c| !c.is_whitespace());
+    let arrow = |b: usize| chars[b] == '>' && b > 0 && chars[b - 1] == '=';
+    if before.is_some_and(|b| {
+        is_ident(chars[b]) || matches!(chars[b], ')' | ']') || (chars[b] == '>' && !arrow(b))
+    }) {
+        return false;
+    }
+    chars
+        .get(skip_space(chars, close + 1))
+        .is_some_and(|&c| c.is_alphanumeric() || matches!(c, '_' | '@' | '(' | '"' | '$'))
 }
 
 static LEXER: SpecLexer = SpecLexer::new(&SPEC);

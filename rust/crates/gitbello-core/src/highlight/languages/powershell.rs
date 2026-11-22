@@ -19,12 +19,14 @@ static SPEC: Spec = Spec {
         Str {
             interps: INTERP,
             dollar_names: true,
+            scoped_names: true,
             ..Str::lines("@\"", "\"@", BACKTICK)
         },
         Str::lines("@'", "'@", Escape::None),
         Str {
             interps: INTERP,
             dollar_names: true,
+            scoped_names: true,
             ..Str::lines("\"", "\"", BACKTICK)
         },
         Str::lines("'", "'", Escape::Doubled),

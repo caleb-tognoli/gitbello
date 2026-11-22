@@ -32,3 +32,4 @@ $theme: (primary: #0af, muted: #888);
 @each $key, $value in $theme {
   .text-#{$key} { color: $value; }
 }
+.icon-#{$size}-x { color: red; }

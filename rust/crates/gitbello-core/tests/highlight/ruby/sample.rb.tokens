@@ -171,3 +171,7 @@
                 ^^^^^^^^^^ constant
 | end
   ^^^ keyword
+| x = a ? b :c
+| y = ok ? :yes : :no
+           ^^^^ constant
+                  ^^^ constant

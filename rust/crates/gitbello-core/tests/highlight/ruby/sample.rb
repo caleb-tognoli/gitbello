@@ -56,3 +56,5 @@ case __FILE__
 when "a" then p true
 else p false, __method__
 end
+x = a ? b :c
+y = ok ? :yes : :no
