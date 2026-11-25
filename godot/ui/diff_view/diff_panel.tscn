@@ -108,12 +108,12 @@ layout_mode = 2
 theme_type_variation = &"DimLabel"
 horizontal_alignment = 1
 
-[node name="LoadAnywayButton" type="Button" parent="DiffStack/DiffMessage/Box"]
+[node name="LoadButton" type="Button" parent="DiffStack/DiffMessage/Box"]
 unique_name_in_owner = true
 visible = false
 layout_mode = 2
 size_flags_horizontal = 4
-text = "Load anyway"
+text = "Load"
 
 [node name="RetryButton" type="Button" parent="DiffStack/DiffMessage/Box"]
 unique_name_in_owner = true

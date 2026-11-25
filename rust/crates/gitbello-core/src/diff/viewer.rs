@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use super::image::image_format;
+use super::image::{image_format, ImageSides, SideImage};
 use super::markdown;
 use super::{DiffContent, FileDiff};
 use crate::merge::{ConflictFile, ConflictKind};
@@ -193,6 +193,21 @@ pub fn offered(diff: &FileDiff, path: &Path) -> Offered {
         DiffContent::Text => Offered::text(!diff.header.new_file && !diff.header.deleted_file),
         DiffContent::Combined => Offered::text(false),
         DiffContent::Binary { .. } | DiffContent::TooLarge { .. } => Offered::none(),
+    }
+}
+
+/// How image sides read before their diff (see
+/// [`super::image::read_sides_early`]) are shown: as [`offered`] shows their
+/// diff once it loads, the image modes, or `single` with one side.
+pub fn offered_images(sides: &ImageSides) -> Offered {
+    let both = sides.old != SideImage::Missing && sides.new != SideImage::Missing;
+    Offered {
+        viewer: Viewer::Image,
+        modes: if both {
+            Viewer::Image.all_modes().to_vec()
+        } else {
+            vec![DiffMode::Single]
+        },
     }
 }
 

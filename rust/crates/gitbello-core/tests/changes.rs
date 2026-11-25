@@ -123,6 +123,21 @@ fn diff_of_unstaged_staged_and_untracked_files() {
     let last = untracked.line(2).unwrap();
     assert_eq!((last.text, last.no_newline), (&b"b"[..], true));
     assert_eq!(untracked.line(1).unwrap().text, b"a\r");
+
+    // Over the limit it is still a new file (the header's marker says so).
+    let limited = b
+        .diff(
+            repo.path(),
+            &target(DiffKind::Untracked, "new dir/ünïcode.txt"),
+            Some(2),
+            &no_cancel(),
+        )
+        .unwrap();
+    assert!(matches!(
+        limited.content,
+        DiffContent::TooLarge { bytes: 4 }
+    ));
+    assert!(limited.header.new_file);
 }
 
 #[test]

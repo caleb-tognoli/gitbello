@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{DiffContent, DiffKind, DiffTarget, FileDiff};
-use crate::backend::GitBackend;
+use crate::backend::{BlobAt, GitBackend};
 use crate::git::{CancelToken, GitError, GitErrorKind};
 
 /// Sides larger than this many bytes are not read until the user asks
@@ -262,6 +262,87 @@ pub fn read_sides(
         }
     };
     Ok(Some(ImageSides { format, old, new }))
+}
+
+/// Whether the image viewer may show `target` before its diff is known: an
+/// image by name, not a conflict's side (those read their stages apart).
+pub fn reads_early(target: &DiffTarget) -> bool {
+    ImageFormat::for_path(&target.path).is_some()
+        && !matches!(target.kind, DiffKind::ConflictSide { .. })
+}
+
+/// Reads both sides of `target` without its diff, so the pictures can show
+/// while `git diff` runs: the blobs [`super::side_specs`] names and the
+/// working-tree file, read at once. `None` when [`reads_early`] says no,
+/// when neither side exists, or when a side is not in its format (an LFS
+/// pointer, say): the diff decides those ([`read_sides`]).
+pub fn read_sides_early(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    target: &DiffTarget,
+    limit: Option<usize>,
+    cancel: &CancelToken,
+) -> Result<Option<ImageSides>, GitError> {
+    let Some(format) = ImageFormat::for_path(&target.path).filter(|_| reads_early(target)) else {
+        return Ok(None);
+    };
+    let limit = limit.unwrap_or(usize::MAX);
+    let (old_spec, new_spec) = super::side_specs(target);
+    let at = |spec: &str| -> Result<SideImage, GitError> {
+        Ok(match backend.blob_at(toplevel, spec, limit, cancel)? {
+            BlobAt::Missing => SideImage::Missing,
+            BlobAt::Read { oid, bytes } => SideImage::from_bytes(format, bytes, oid),
+            BlobAt::TooLarge { size, .. } => SideImage::TooLarge { bytes: Some(size) },
+        })
+    };
+    let (old, new) = std::thread::scope(|scope| {
+        let old = scope.spawn(|| at(&old_spec));
+        let new = match &new_spec {
+            Some(spec) => at(spec),
+            None => Ok(read_file(&toplevel.join(&target.path), format, limit)),
+        };
+        let old = old.join().unwrap_or_else(|_| {
+            Err(GitError::new(
+                "cat-file",
+                GitErrorKind::Io,
+                "reading the old side failed",
+            ))
+        });
+        (old, new)
+    });
+    let (old, new) = (old?, new?);
+    let unreadable = |side: &SideImage| matches!(side, SideImage::Unreadable { .. });
+    if unreadable(&old) || unreadable(&new) || (old == SideImage::Missing && new == old) {
+        return Ok(None);
+    }
+    Ok(Some(ImageSides { format, old, new }))
+}
+
+/// Whether `sides`, read before the diff by [`read_sides_early`], are the
+/// sides `diff` of `target` shows: the viewer shows it in that format, and
+/// each side exists where the diff says, with the blob it names.
+pub fn sides_agree(sides: &ImageSides, target: &DiffTarget, diff: &FileDiff) -> bool {
+    if image_format(diff, &target.path) != Some(sides.format) {
+        return false;
+    }
+    let header = &diff.header;
+    let blob = |oid: Option<&str>, side: &SideImage| match (oid.filter(|o| !is_zero(o)), side) {
+        (None, SideImage::Missing) => true,
+        (None, _) | (Some(_), SideImage::Missing | SideImage::Unreadable { .. }) => false,
+        (Some(oid), SideImage::Loaded { id, .. }) => id == oid,
+        // Not read: the diff's own read would not have read it either.
+        (Some(_), SideImage::TooLarge { .. } | SideImage::TooManyPixels { .. }) => true,
+    };
+    let old_oid = header.old_oid.as_deref().filter(|_| !header.new_file);
+    let old = blob(old_oid, &sides.old);
+    let new = if header.deleted_file {
+        sides.new == SideImage::Missing
+    } else if new_side_on_disk(target.kind) {
+        sides.new != SideImage::Missing
+    } else {
+        blob(header.new_oid.as_deref(), &sides.new)
+    };
+    old && new
 }
 
 /// Reads stages 2 and 3 (ours and theirs) of a conflicted image at `path`.

@@ -89,7 +89,7 @@ signal file_link_requested(path: String)
 ## while the shown one loads again.
 var _loading: LoadingIndicator = LoadingIndicator.new()
 @onready var _message_label: Label = %DiffMessageLabel
-@onready var _load_anyway: Button = %LoadAnywayButton
+@onready var _load_button: Button = %LoadButton
 @onready var _retry: Button = %RetryButton
 @onready var _switch: HBoxContainer = %LayoutSwitch
 @onready var _whole_button: Button = %WholeFileButton
@@ -172,7 +172,8 @@ func _ready() -> void:
 	add_to_group(GROUP)
 	_message.add_sibling(_empty)
 	_message.get_parent().add_child(_loading)
-	_load_anyway.pressed.connect(func() -> void: load_full_requested.emit())
+	_load_button.icon = AppTheme.icon(&"GitFetch")
+	_load_button.pressed.connect(func() -> void: load_full_requested.emit())
 	_retry.pressed.connect(func() -> void: Actions.run_action(&"diff.retry", _retry))
 	_update_layout_tooltips()
 	set_minimap_enabled(Core.diff_minimap())
@@ -194,7 +195,7 @@ func _ready() -> void:
 	_whole_button.add_sibling(_base_button)
 	_build_conflict_bar()
 	_card.alignment = BoxContainer.ALIGNMENT_CENTER
-	_load_anyway.add_sibling(_card)
+	_load_button.add_sibling(_card)
 	_card.hide()
 	_card_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_card_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -739,6 +740,18 @@ func show_info(info: Dictionary) -> void:
 		_set_offered(String(info.get("viewer", "none")), info["modes"])
 	match state:
 		"loading":
+			# An image's sides, read while its diff loads, show already
+			# (the line along the top until the diff lands).
+			if _viewer == "image" and info.has("image"):
+				_hide_markdown()
+				_loading.show_loading(false, tr("Updating…"))
+				var keep_images: bool = key == _shown
+				_shown = key
+				_base_button.hide()
+				_show_conflict_bar(0, PackedStringArray())
+				_show_side_bar({}, PackedStringArray())
+				_show_images(info.get("image", {}), keep_images, translated_notes)
+				return
 			_show_whole_button(false, false)
 			if key != _shown:
 				_view.show_lines(0, 0, false)
@@ -897,7 +910,7 @@ func _conflict_choice(kind: String, side: String, names: PackedStringArray) -> A
 
 
 ## An image diff: the viewer (fitted when the file first shows) with the
-## sides' sizes in the header, or a message with Load anyway when a side is
+## sides' sizes in the header, or a message with Load when a side is
 ## past the size limit.
 func _show_images(image: Dictionary, keep: bool, notes: PackedStringArray) -> void:
 	_view.show_lines(0, 0, false)
@@ -1291,7 +1304,7 @@ func _show_whole_button(shown: bool, pressed: bool) -> void:
 func show_message(text: String, offer_full: bool = false) -> void:
 	_empty.hide()
 	_message_label.text = text
-	_load_anyway.visible = offer_full
+	_load_button.visible = offer_full
 	_retry.hide()
 	_card.hide()
 	_preview.hide()

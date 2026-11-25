@@ -505,6 +505,31 @@ mipmaps made on the worker, one texture uploads a frame, and the full image
 uploads only when zoomed in past the preview (uploading a full 4096² texture
 took 31–39 ms, and both sides landed in one frame: 85–119 ms before).
 
+2026-11-23, the sides read in their own job beside `git diff`
+(`image::read_sides_early`), shown as they decode. A throwaway repo where
+both files are modified: `big.png` 4096×4096 (15.4 MiB, a third noise) and
+`photo.jpg` 4600×3200 (19.6 MiB, noise), Windows 11, release gdext, three
+interleaved runs of each build; `image_bench` now shows the panel each new
+state of the diff and counts the first picture even when it comes first.
+
+```text
+                        before          after
+4096² PNG
+  diff ready            247–255 ms      188–197 ms
+  first picture         360–362 ms      181–187 ms
+  again, from the cache 233–245 ms      52–59 ms
+19.6 MiB JPG
+  diff ready            421–423 ms      278–301 ms
+  first picture         636–642 ms      354–373 ms
+  again, from the cache 411–419 ms      135–142 ms
+longest frame           15–28 ms        14–17 ms   (idle: 8.0–8.5 ms)
+```
+
+The 300 ms target is met for the PNG; the JPG still takes the old blob's
+read (`cat-file`, ~130 ms for 20 MB) plus decoding on the workers before
+both sides show. Shown again, a picture now waits only for the sides' read
+(the decoded images are kept by blob id), not for `git diff`.
+
 ## Co-authors in the graph load
 
 2026-11-07, git/git (fresh clone, 86,059 commits, 238 `Co-authored-by`

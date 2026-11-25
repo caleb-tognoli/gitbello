@@ -2,7 +2,7 @@
 //! lines. Line text stays in one byte buffer, raw (CRLF and invalid UTF-8
 //! kept), so the UI reads slices and later milestones can build patches.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::repo::{Change, ParseError};
 
@@ -80,6 +80,55 @@ pub struct DiffTarget {
     /// Set for [`DiffKind::Commit`], [`DiffKind::Working`], [`DiffKind::Amend`]
     /// and [`DiffKind::AmendStaged`].
     pub commit: Option<CommitSide>,
+}
+
+/// A diff's sides as `rev:path` (`:path` for the index); the new side is
+/// `None` when it is the working tree. A side that does not exist (an added
+/// file's old side, a root commit's parent) names nothing.
+pub fn side_specs(target: &DiffTarget) -> (String, Option<String>) {
+    let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
+    let path = slashed(&target.path);
+    let old_path = target
+        .original_path
+        .as_deref()
+        .map_or_else(|| path.clone(), slashed);
+    match target.kind {
+        DiffKind::Staged => (format!("HEAD:{old_path}"), Some(format!(":{path}"))),
+        DiffKind::Head => (format!("HEAD:{old_path}"), None),
+        DiffKind::Amend | DiffKind::AmendStaged => {
+            let side = target.commit.as_ref();
+            let base = side.and_then(|s| s.parent.as_deref()).unwrap_or("HEAD");
+            (
+                format!("{base}:{old_path}"),
+                if target.kind == DiffKind::AmendStaged {
+                    side.map(|s| format!("{}:{path}", s.oid))
+                } else {
+                    None
+                },
+            )
+        }
+        DiffKind::Unstaged | DiffKind::Untracked => (format!(":{path}"), None),
+        DiffKind::Commit => {
+            let side = target.commit.as_ref();
+            let oid = side.map_or("HEAD", |c| c.oid.as_str());
+            // `<oid>^` is missing for a root commit, which reads as "no old side".
+            let old = side
+                .and_then(|c| c.parent.clone())
+                .unwrap_or_else(|| format!("{oid}^"));
+            (format!("{old}:{old_path}"), Some(format!("{oid}:{path}")))
+        }
+        DiffKind::Working => {
+            let base = target
+                .commit
+                .as_ref()
+                .and_then(|c| c.parent.as_deref())
+                .unwrap_or("HEAD");
+            (format!("{base}:{old_path}"), None)
+        }
+        DiffKind::ConflictSide { stage } => {
+            (format!(":1:{old_path}"), Some(format!(":{stage}:{path}")))
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

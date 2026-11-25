@@ -1049,7 +1049,9 @@ fn diff_content_id(content: DiffContent) -> &'static str {
 /// additions, deletions, line_count, split_count, max_line, can_expand,
 /// whole, old_size, new_size, bytes, viewer, modes, error}`; `state` is
 /// `none`, `loading`, `error` or `ready`. `viewer` (`text`, `image`, `none`)
-/// and `modes` (ids in cycle order, see `diff::viewer`) come with the diff. `line_count` and `split_count` count the rows shown
+/// and `modes` (ids in cycle order, see `diff::viewer`) come with the diff,
+/// or with `image` while an image's diff loads (its sides read without it).
+/// It is `loading` too while a loaded image diff's sides are read. `line_count` and `split_count` count the rows shown
 /// (see [`diff_rows`]); `can_expand` says some lines of the file are hidden
 /// and `whole` that the whole file is shown. Sizes and `similarity` are -1
 /// when unknown.
@@ -1081,11 +1083,19 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
             info.set("state", "error");
             info.set("error", &error_dict(error));
         }
-        (None, _) => info.set("state", "loading"),
+        (None, _) => {
+            info.set("state", "loading");
+            // An image's sides, read while its diff loads, show already.
+            if let Some(images) = state.images() {
+                info.set("content", "binary");
+                set_offered(&mut info, &viewer::offered_images(images));
+                info.set("image", &images_info(images));
+            }
+        }
         (Some(diff), _) => {
             info.set(
                 "state",
-                if state.is_loading() {
+                if state.is_loading() || state.images_pending() {
                     "loading"
                 } else {
                     "ready"

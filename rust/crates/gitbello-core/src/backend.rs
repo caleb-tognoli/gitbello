@@ -90,6 +90,22 @@ pub struct ShelfPart {
     pub remove: Vec<u8>,
 }
 
+/// What [`GitBackend::blob_at`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobAt {
+    /// The spec names nothing, or something other than a blob.
+    Missing,
+    Read {
+        oid: String,
+        bytes: Vec<u8>,
+    },
+    /// Larger than the limit asked for; not read.
+    TooLarge {
+        oid: String,
+        size: u64,
+    },
+}
+
 /// Read access to a repository. `repo` is any directory inside a worktree (or
 /// a bare repository). Implementations must be usable from worker threads.
 pub trait GitBackend: Send + Sync {
@@ -148,6 +164,17 @@ pub trait GitBackend: Send + Sync {
         _cancel: &CancelToken,
     ) -> Result<Option<Vec<u8>>, GitError> {
         Ok(None)
+    }
+    /// The blob `spec` names (`<rev>:<path>`, `:<path>` for the index) with
+    /// its id, in one read; only its size when larger than `limit` bytes.
+    fn blob_at(
+        &self,
+        _repo: &Path,
+        _spec: &str,
+        _limit: usize,
+        _cancel: &CancelToken,
+    ) -> Result<BlobAt, GitError> {
+        Ok(BlobAt::Missing)
     }
     /// Full message of the HEAD commit (for amending).
     fn head_message(&self, repo: &Path, cancel: &CancelToken) -> Result<String, GitError>;
@@ -1434,7 +1461,7 @@ impl GitBackend for CliBackend {
             && diff.header.old_oid.is_none()
             && (diff.header.original_path().is_some() || !diff.header.notes().is_empty());
         if unchanged {
-            let (old_spec, _) = Self::side_specs(target);
+            let (old_spec, _) = crate::diff::side_specs(target);
             let found = self
                 .runner
                 .read(toplevel)
@@ -1480,6 +1507,26 @@ impl GitBackend for CliBackend {
             .args(["cat-file", "blob", oid])
             .stream()?;
         read_head(stream, bytes, cancel)
+    }
+
+    fn blob_at(
+        &self,
+        repo: &Path,
+        spec: &str,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<BlobAt, GitError> {
+        // One spec a line: a path with a line break cannot be asked for.
+        if spec.contains(['\n', '\r']) {
+            return Ok(BlobAt::Missing);
+        }
+        let stream = self
+            .runner
+            .read(repo)
+            .args(["cat-file", "--batch"])
+            .stdin(format!("{spec}\n"))
+            .stream()?;
+        read_batch_blob(stream, limit, cancel)
     }
 
     fn head_message(&self, repo: &Path, cancel: &CancelToken) -> Result<String, GitError> {
@@ -3203,54 +3250,6 @@ impl CliBackend {
         }
     }
 
-    /// A diff's sides as `rev:path` (`:path` for the index); the new side is
-    /// `None` when it is the working tree.
-    fn side_specs(target: &DiffTarget) -> (String, Option<String>) {
-        let slashed = |p: &Path| p.to_string_lossy().replace('\\', "/");
-        let path = slashed(&target.path);
-        let old_path = target
-            .original_path
-            .as_deref()
-            .map_or_else(|| path.clone(), slashed);
-        match target.kind {
-            DiffKind::Staged => (format!("HEAD:{old_path}"), Some(format!(":{path}"))),
-            DiffKind::Head => (format!("HEAD:{old_path}"), None),
-            DiffKind::Amend | DiffKind::AmendStaged => {
-                let side = target.commit.as_ref();
-                let base = side.and_then(|s| s.parent.as_deref()).unwrap_or("HEAD");
-                (
-                    format!("{base}:{old_path}"),
-                    if target.kind == DiffKind::AmendStaged {
-                        side.map(|s| format!("{}:{path}", s.oid))
-                    } else {
-                        None
-                    },
-                )
-            }
-            DiffKind::Unstaged | DiffKind::Untracked => (format!(":{path}"), None),
-            DiffKind::Commit => {
-                let side = target.commit.as_ref();
-                let oid = side.map_or("HEAD", |c| c.oid.as_str());
-                // `<oid>^` is missing for a root commit, which reads as "no old side".
-                let old = side
-                    .and_then(|c| c.parent.clone())
-                    .unwrap_or_else(|| format!("{oid}^"));
-                (format!("{old}:{old_path}"), Some(format!("{oid}:{path}")))
-            }
-            DiffKind::Working => {
-                let base = target
-                    .commit
-                    .as_ref()
-                    .and_then(|c| c.parent.as_deref())
-                    .unwrap_or("HEAD");
-                (format!("{base}:{old_path}"), None)
-            }
-            DiffKind::ConflictSide { stage } => {
-                (format!(":1:{old_path}"), Some(format!(":{stage}:{path}")))
-            }
-        }
-    }
-
     /// The diff of a conflicted file's side against the merge base, or the
     /// whole side as added when there is no base.
     fn conflict_side_diff(
@@ -3260,7 +3259,7 @@ impl CliBackend {
         limit: Option<usize>,
         cancel: &CancelToken,
     ) -> Result<FileDiff, GitError> {
-        let (base, side) = Self::side_specs(target);
+        let (base, side) = crate::diff::side_specs(target);
         let side = side.unwrap_or_default();
         let has_base = self
             .runner
@@ -3303,7 +3302,7 @@ impl CliBackend {
         target: &DiffTarget,
         cancel: &CancelToken,
     ) -> DiffContent {
-        let (old_spec, new_spec) = Self::side_specs(target);
+        let (old_spec, new_spec) = crate::diff::side_specs(target);
         let mut input = format!("{old_spec}\n");
         if let Some(spec) = &new_spec {
             input.push_str(spec);
@@ -3372,6 +3371,84 @@ fn read_limited(
     Ok(Limited::Read(output))
 }
 
+/// The one object `cat-file --batch` prints on `stream`: its
+/// `<oid> <type> <size>` line, then its bytes. Stops git without reading
+/// them for anything but a blob of at most `limit` bytes.
+fn read_batch_blob(
+    mut stream: GitStream,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<BlobAt, GitError> {
+    let cancelled = |stream: &mut GitStream| {
+        stream.kill();
+        let command = stream.command().to_owned();
+        Err(GitError::new(command, GitErrorKind::Cancelled, "cancelled"))
+    };
+    let mut output: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut header: Option<(usize, String, u64)> = None;
+    loop {
+        if cancel.is_cancelled() {
+            return cancelled(&mut stream);
+        }
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|err| GitError::new(stream.command(), GitErrorKind::Io, err.to_string()))?;
+        output.extend_from_slice(&chunk[..n]);
+        if header.is_none() {
+            if let Some(end) = output.iter().position(|&b| b == b'\n') {
+                let line = String::from_utf8_lossy(&output[..end]).into_owned();
+                let mut fields = line.split(' ');
+                let (oid, kind, size) = (fields.next(), fields.next(), fields.next());
+                // `<spec> missing` (or `ambiguous`), or a tree, commit or tag.
+                let (Some(oid), Some(kind), Some(size)) = (oid, kind, size) else {
+                    stream.finish()?;
+                    return Ok(BlobAt::Missing);
+                };
+                if kind != "blob" {
+                    stream.kill();
+                    return Ok(BlobAt::Missing);
+                }
+                let Ok(size) = size.trim().parse::<u64>() else {
+                    let command = stream.command().to_owned();
+                    return Err(GitError::new(command, GitErrorKind::UnexpectedOutput, line));
+                };
+                if usize::try_from(size).map_or(true, |s| s > limit) {
+                    stream.kill();
+                    return Ok(BlobAt::TooLarge {
+                        oid: oid.to_owned(),
+                        size,
+                    });
+                }
+                output.reserve(usize::try_from(size).unwrap_or(0) + 1);
+                header = Some((end + 1, oid.to_owned(), size));
+            } else if n == 0 {
+                stream.finish()?;
+                return Ok(BlobAt::Missing);
+            }
+        }
+        if let Some((start, oid, size)) = &header {
+            let end = start + usize::try_from(*size).unwrap_or(usize::MAX);
+            if output.len() >= end {
+                let oid = oid.clone();
+                output.truncate(end);
+                output.drain(..*start);
+                stream.finish()?;
+                return Ok(BlobAt::Read { oid, bytes: output });
+            }
+            if n == 0 {
+                let command = stream.command().to_owned();
+                stream.finish()?;
+                return Err(GitError::new(
+                    command,
+                    GitErrorKind::UnexpectedOutput,
+                    "cat-file output cut short",
+                ));
+            }
+        }
+    }
+}
+
 /// The first `bytes` bytes of `stream`, then git is stopped; `None` when
 /// cancelled.
 fn read_head(
@@ -3410,9 +3487,9 @@ fn read_untracked(path: &Path, limit: Option<usize>) -> Result<FileDiff, GitErro
     };
     let size = fs::metadata(path).map_err(io_error)?.len();
     if limit.is_some_and(|limit| size > limit as u64) {
-        return Ok(FileDiff::too_large(
-            usize::try_from(size).unwrap_or(usize::MAX),
-        ));
+        let mut diff = FileDiff::too_large(usize::try_from(size).unwrap_or(usize::MAX));
+        diff.header.new_file = true;
+        return Ok(diff);
     }
     Ok(untracked_diff(&fs::read(path).map_err(io_error)?))
 }

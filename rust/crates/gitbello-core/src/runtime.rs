@@ -146,6 +146,9 @@ pub const OLD_FILE_JOB_LABEL: &str = "read old file";
 pub const VERSION_JOB_LABEL: &str = "open file";
 /// Reads the repository's pictures a Markdown preview shows.
 pub const MARKDOWN_IMAGES_JOB_LABEL: &str = "read markdown images";
+/// Reads both sides of an image diff: while its diff loads (see
+/// [`image::read_sides_early`]), or after it when those were not its sides.
+pub const IMAGE_SIDES_JOB_LABEL: &str = "read image sides";
 /// Finds the state each line of a diff's sides (or of the conflicted file)
 /// starts in, after the diff loaded (see [`DiffState::line_states`]).
 pub const LINE_STATES_JOB_LABEL: &str = "read line states";
@@ -277,6 +280,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | CONFLICT_JOB_LABEL
         | VERSION_JOB_LABEL
         | MARKDOWN_IMAGES_JOB_LABEL
+        | IMAGE_SIDES_JOB_LABEL
         | HEAD_MESSAGE_JOB_LABEL
         | SHELF_FILES_JOB_LABEL
         | LOCATION_JOB_LABEL
@@ -1759,8 +1763,16 @@ pub struct DiffState {
     old_failed: Option<String>,
     /// Rows to show: the diff and the open gaps.
     layout: DiffLayout,
-    /// Both sides, when the image viewer shows the diff.
+    /// Both sides, when the image viewer shows the diff. Read while the
+    /// diff loads, they show before it (see [`DiffState::images_pending`]).
     images: Option<ImageSides>,
+    /// The image sides job, the diff generation it reads for and whether it
+    /// reads before the diff.
+    sides_job: Option<(JobId, u64, bool)>,
+    /// What the read before the diff found, and the generation it was for.
+    early_sides: Option<(u64, Option<ImageSides>)>,
+    /// The generation whose `images` are the ones its diff shows.
+    images_for: Option<u64>,
     /// The preview of a Markdown file, both sides compared.
     markdown: Option<Arc<MarkdownDiff>>,
     /// Which of the preview's gaps the user opened, and the rows it shows.
@@ -1801,6 +1813,9 @@ impl DiffState {
             old_failed: None,
             layout: DiffLayout::default(),
             images: None,
+            sides_job: None,
+            early_sides: None,
+            images_for: None,
             markdown: None,
             folds: Folds::default(),
             preview: PreviewLayout::default(),
@@ -1846,8 +1861,19 @@ impl DiffState {
     }
 
     /// Both sides of an image diff, once read (see [`image::read_sides`]).
+    /// While the diff loads, the sides read without it, if any.
     pub fn images(&self) -> Option<&ImageSides> {
         self.images.as_ref()
+    }
+
+    /// Whether the loaded diff is an image's whose sides are still being
+    /// read (they were not the ones read while it loaded, or not yet).
+    pub fn images_pending(&self) -> bool {
+        self.images_for != Some(self.generation)
+            && self
+                .diff
+                .as_ref()
+                .is_some_and(|d| image::image_format(d, &self.target.path).is_some())
     }
 
     /// The preview of a Markdown diff, once read (see
@@ -4273,6 +4299,7 @@ impl Runtime {
         if label == DIFF_JOB_LABEL {
             let landed = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
             apply_diff(state, DiffSlot::Changes, kind, &repo, out);
+            submit_image_reread(&self.scheduler, state, DiffSlot::Changes);
             refresh_diff_picks(state);
             submit_markdown_images(&self.scheduler, state, DiffSlot::Changes);
             submit_diff_states(&self.scheduler, state, DiffSlot::Changes);
@@ -4296,6 +4323,7 @@ impl Runtime {
         }
         if label == COMMIT_DIFF_JOB_LABEL {
             apply_diff(state, DiffSlot::Commit, kind, &repo, out);
+            submit_image_reread(&self.scheduler, state, DiffSlot::Commit);
             submit_markdown_images(&self.scheduler, state, DiffSlot::Commit);
             submit_diff_states(&self.scheduler, state, DiffSlot::Commit);
             submit_old_file(&self.scheduler, state, DiffSlot::Commit);
@@ -4303,6 +4331,7 @@ impl Runtime {
         }
         if label == COMPARE_DIFF_JOB_LABEL {
             apply_diff(state, DiffSlot::Compare, kind, &repo, out);
+            submit_image_reread(&self.scheduler, state, DiffSlot::Compare);
             submit_markdown_images(&self.scheduler, state, DiffSlot::Compare);
             submit_diff_states(&self.scheduler, state, DiffSlot::Compare);
             submit_old_file(&self.scheduler, state, DiffSlot::Compare);
@@ -4326,6 +4355,7 @@ impl Runtime {
         }
         if label == FILE_DIFF_JOB_LABEL {
             apply_diff(state, DiffSlot::File, kind, &repo, out);
+            submit_image_reread(&self.scheduler, state, DiffSlot::File);
             submit_markdown_images(&self.scheduler, state, DiffSlot::File);
             submit_old_file(&self.scheduler, state, DiffSlot::File);
             return;
@@ -4349,6 +4379,13 @@ impl Runtime {
         }
         if label == MARKDOWN_IMAGES_JOB_LABEL {
             apply_markdown_images(state, job, kind, &repo, out);
+            return;
+        }
+        if label == IMAGE_SIDES_JOB_LABEL {
+            apply_image_sides(state, job, kind, &repo, out);
+            for slot in DIFF_SLOTS {
+                submit_image_reread(&self.scheduler, state, slot);
+            }
             return;
         }
         if label == VERSION_JOB_LABEL {
@@ -5069,6 +5106,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Location(_)
         | JobOutput::Version(_)
         | JobOutput::MarkdownImages { .. }
+        | JobOutput::ImageSides { .. }
         | JobOutput::Diff { .. }
         | JobOutput::OldFile { .. }
         | JobOutput::LineStates(_)
@@ -5715,13 +5753,34 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
     let target = diff.target.clone();
     let limit = (!diff.full).then_some(LARGE_DIFF_BYTES);
     let image_limit = (!diff.full).then_some(MAX_IMAGE_BYTES);
+    if let Some((job, _, _)) = diff.sides_job.take() {
+        scheduler.cancel(job);
+    }
+    diff.early_sides = None;
+    if image::reads_early(&target) {
+        let (target, toplevel) = (target.clone(), toplevel.clone());
+        let job = scheduler.submit(JobSpec::read(&key, IMAGE_SIDES_JOB_LABEL, move |ctx| {
+            let sides = image::read_sides_early(
+                ctx.backend(),
+                &toplevel,
+                &target,
+                image_limit,
+                ctx.cancel_token(),
+            )?;
+            Ok(JobOutput::ImageSides {
+                slot,
+                generation,
+                early: true,
+                sides: sides.map(Box::new),
+            })
+        }));
+        diff.sides_job = Some((job, generation, true));
+    }
     let job = &mut diff.job;
     *job = Some(
         scheduler.submit(JobSpec::read(&key, slot.label(), move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
             let diff = backend.diff(&toplevel, &target, limit, cancel)?;
-            let images =
-                image::read_sides(backend, &toplevel, &target, &diff, image_limit, cancel)?;
             let markdown = markdown::read_sides(backend, &toplevel, &target, &diff, cancel)?;
             let staged = if as_staged {
                 let staged = DiffTarget {
@@ -5741,7 +5800,6 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
                 generation,
                 diff: Box::new(diff),
                 staged,
-                images: images.map(Box::new),
                 markdown,
                 syntax,
             })
@@ -5979,6 +6037,140 @@ fn read_side(
 struct MarkdownImages {
     refs: Vec<ImageRef>,
     images: Arc<[Option<MarkdownImage>]>,
+}
+
+/// Every diff slot.
+const DIFF_SLOTS: [DiffSlot; 4] = [
+    DiffSlot::Changes,
+    DiffSlot::Commit,
+    DiffSlot::Compare,
+    DiffSlot::File,
+];
+
+/// Settles the image sides of the diff `diff` just loaded: none when the
+/// image viewer does not show it, else the sides read while it loaded when
+/// they are its sides. Otherwise [`submit_image_reread`] reads them from the
+/// diff (or they are settled when the read still running lands).
+fn settle_images(diff: &mut DiffState) {
+    let generation = diff.generation;
+    let Some(loaded) = diff.diff.as_ref() else {
+        return;
+    };
+    if image::image_format(loaded, &diff.target.path).is_none() {
+        diff.images = None;
+        diff.images_for = Some(generation);
+        return;
+    }
+    if let Some((read_for, Some(sides))) = &diff.early_sides {
+        if *read_for != generation {
+            return;
+        }
+        if image::sides_agree(sides, &diff.target, loaded) {
+            diff.images = Some(sides.clone());
+            diff.images_for = Some(generation);
+        } else {
+            diff.images = None;
+        }
+    }
+}
+
+/// Keeps the sides an [`IMAGE_SIDES_JOB_LABEL`] job read, when its diff
+/// generation is still shown. Read before the diff, they show until it
+/// lands, then are kept only when they are its sides.
+fn apply_image_sides(
+    state: &mut RepoState,
+    job: JobId,
+    kind: EventKind,
+    repo: &Path,
+    out: &mut Vec<RuntimeEvent>,
+) {
+    let output = match kind {
+        EventKind::Finished(Ok(JobOutput::ImageSides {
+            slot,
+            generation,
+            sides,
+            ..
+        })) => Some((slot, generation, sides)),
+        EventKind::Finished(_) | EventKind::Cancelled => None,
+        EventKind::Started | EventKind::Progress(_) => return,
+    };
+    for slot in DIFF_SLOTS {
+        let Some(diff) = state.slot_mut(slot).as_mut() else {
+            continue;
+        };
+        let Some((_, generation, early)) = diff.sides_job.filter(|(j, _, _)| *j == job) else {
+            continue;
+        };
+        diff.sides_job = None;
+        if generation != diff.generation {
+            return;
+        }
+        // A failed read leaves no sides: the diff's own read follows.
+        let sides = output
+            .filter(|(s, g, _)| *s == slot && *g == generation)
+            .and_then(|(_, _, sides)| sides.map(|s| *s));
+        if early {
+            diff.early_sides = Some((generation, sides.clone()));
+            if diff.loading || diff.error.is_some() {
+                if let Some(sides) = sides {
+                    diff.images = Some(sides);
+                }
+            } else {
+                settle_images(diff);
+            }
+        } else {
+            diff.images = sides;
+            diff.images_for = Some(generation);
+        }
+        out.push(RuntimeEvent::DiffChanged {
+            repo: repo.to_path_buf(),
+            slot,
+        });
+        return;
+    }
+}
+
+/// Reads the image sides of `slot`'s loaded diff from the diff itself when
+/// the ones read while it loaded were not its sides (or there were none).
+fn submit_image_reread(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot) {
+    let key = state.key.clone();
+    let Some(toplevel) = state.toplevel.clone() else {
+        return;
+    };
+    let Some(diff) = state.slot_mut(slot).as_mut() else {
+        return;
+    };
+    let generation = diff.generation;
+    if diff.loading
+        || diff.error.is_some()
+        || diff.sides_job.is_some()
+        || diff.images_for == Some(generation)
+        || !diff.images_pending()
+    {
+        return;
+    }
+    let Some(loaded) = diff.diff.clone() else {
+        return;
+    };
+    let target = diff.target.clone();
+    let limit = (!diff.full).then_some(MAX_IMAGE_BYTES);
+    let job = scheduler.submit(JobSpec::read(&key, IMAGE_SIDES_JOB_LABEL, move |ctx| {
+        let sides = image::read_sides(
+            ctx.backend(),
+            &toplevel,
+            &target,
+            &loaded,
+            limit,
+            ctx.cancel_token(),
+        )?;
+        Ok(JobOutput::ImageSides {
+            slot,
+            generation,
+            early: false,
+            sides: sides.map(Box::new),
+        })
+    }));
+    diff.sides_job = Some((job, generation, false));
 }
 
 /// Starts reading the pictures of the Markdown preview in `slot` when its
@@ -6404,7 +6596,6 @@ fn apply_diff(
             generation,
             diff,
             staged,
-            images,
             markdown,
             syntax,
         })) if generation == current.generation => {
@@ -6421,7 +6612,7 @@ fn apply_diff(
                 StatesStatus::None
             };
             current.diff = Some(*diff);
-            current.images = images.map(|i| *i);
+            settle_images(current);
             current.markdown = markdown;
             current.syntax = syntax;
             current.error = None;

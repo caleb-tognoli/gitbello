@@ -139,7 +139,7 @@ keys,en,it
 "No discard to undo","No discard to undo","Nessuno scarto da annullare"
 "No shelf discard to undo","No shelf discard to undo","Nessuno scarto di accantonamento da annullare"
 "No remote (Repository → Remotes…)","No remote (Repository → Remotes…)","Nessuna remote (Repository → Remote…)"
-"Load anyway","Load anyway","Carica comunque"
+"Load","Load","Carica"
 "Abort","Abort","Interrompi"
 "Cancel","Cancel","Annulla"
 "Restore","Restore","Ripristina"

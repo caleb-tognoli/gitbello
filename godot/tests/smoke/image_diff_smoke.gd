@@ -5,7 +5,7 @@ extends SmokeTest
 ## steps, the zoom bar, wheel, double-click and zoom shortcuts step through
 ## whole levels, the images stay in view however far they are dragged, the
 ## header shows the sizes, an SVG renders sharper than its size, added and
-## deleted images show alone, a side past the limits says so (Load anyway
+## deleted images show alone, a side past the limits says so (Load
 ## past 20 MB), History shows a commit's image, and a binary image conflict
 ## previews ours and theirs. Uses the `images` fixtures (read-only here).
 ## Skipped without `--fixtures`.
@@ -44,6 +44,7 @@ func run() -> void:
 	var stats: String = (panel.find_child("DiffStats", true, false) as Label).text
 	expect(stats.contains("64×64 → 80×64"), "the header shows the dimensions: %s" % stats)
 	expect(not panel.whole_file_button().visible, "no whole-file toggle for an image")
+	await _early_sides(panel, session, images)
 	_zooming(images)
 
 	press("Ctrl+Shift+D")
@@ -88,11 +89,11 @@ func run() -> void:
 	expect_eq(images.message(ImageDiffView.NEW), "Too large to preview (17000×1)", "a 17000 px image is not decoded")
 	expect(await _select(changes, session, "huge.png"), "huge.png's diff loads")
 	expect(panel.message_text().contains("large") and not images.is_visible_in_tree(), "past 20 MB it asks first: %s" % panel.message_text())
-	var load_anyway: Button = panel.find_child("LoadAnywayButton", true, false) as Button
-	expect(load_anyway.visible, "with Load anyway")
-	load_anyway.pressed.emit()
+	var load_button: Button = panel.find_child("LoadButton", true, false) as Button
+	expect(load_button.visible, "with Load")
+	load_button.pressed.emit()
 	expect(await wait_until(func() -> bool: return images.is_visible_in_tree() and images.texture(ImageDiffView.NEW) != null, 60_000),
-			"Load anyway shows it")
+			"Load shows it")
 	if images.texture(ImageDiffView.NEW) != null:
 		expect_eq(images.side_rect(ImageDiffView.NEW).size / images.scale_shown(), Vector2(2400, 2400), "the whole image")
 		expect_eq(images.texture(ImageDiffView.NEW).get_size(), Vector2(2048, 2048), "fitted, it shows a 2048 px preview")
@@ -219,6 +220,26 @@ func _double_click(images: ImageDiffView, at: Vector2) -> void:
 
 
 ## Waits for the images `view` should show: `old` and `new` decoded (or none).
+## Sides read before their diff (what `diff_info` holds while an image's
+## diff loads) show with the loading line, and stay when the diff lands.
+func _early_sides(panel: DiffPanel, session: RepoSession, images: ImageDiffView) -> void:
+	var landed: Dictionary = session.diff_info()
+	var early: Dictionary = {"state": "loading"}
+	for key: String in ["path", "kind", "viewer", "modes", "image", "content"]:
+		early[key] = landed[key]
+	panel.clear()
+	panel.show_info(early)
+	expect(images.is_visible_in_tree() and not panel.view().visible, "sides read before the diff show while it loads")
+	expect(panel.loading_indicator().is_loading(), "with the loading line")
+	expect(await _loaded(images, true, true), "and decode")
+	var stats: String = (panel.find_child("DiffStats", true, false) as Label).text
+	expect(stats.contains("64×64 → 80×64"), "their sizes show already: %s" % stats)
+	var old_side: Texture2D = images.texture(ImageDiffView.OLD)
+	panel.show_info(landed)
+	expect(not panel.loading_indicator().is_loading(), "the line goes when the diff lands")
+	expect(images.is_visible_in_tree() and images.texture(ImageDiffView.OLD) == old_side, "and the pictures stay")
+
+
 func _loaded(view: ImageDiffView, old: bool, new: bool) -> bool:
 	return await wait_until(func() -> bool:
 		return (view.texture(ImageDiffView.OLD) != null) == old and (view.texture(ImageDiffView.NEW) != null) == new)

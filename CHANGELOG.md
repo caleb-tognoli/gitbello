@@ -6,6 +6,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Image diffs
+- Large changed images show sooner: both sides are read while git compares the file, so
+  a 4096×4096 PNG appears in under 200 ms instead of 360 ms, and an image shown again
+  appears in 50–150 ms instead of 230–420 ms.
+- A new file too large to show is marked as added in the diff header, not as modified.
+- A large file's Load anyway button is now Load, with an icon.
+
 ### Syntax highlighting
 - C# colours PascalCase words as types only where a type stands, so properties, constants
   and enum members read as plain code. Kotlin constructor calls read as types.

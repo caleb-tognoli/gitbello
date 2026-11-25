@@ -177,12 +177,19 @@ pub enum JobOutput {
         diff: Box<FileDiff>,
         /// The staged diff loaded alongside (see `Selection::resolve_as_staged`).
         staged: Option<Box<FileDiff>>,
-        /// Both sides, when the image viewer shows the diff.
-        images: Option<Box<ImageSides>>,
         /// The preview of a Markdown file.
         markdown: Option<std::sync::Arc<crate::diff::markdown::MarkdownDiff>>,
         /// How the diff's text is coloured.
         syntax: crate::highlight::Syntax,
+    },
+    /// Both sides of an image diff, for diff `generation` of `slot`: read
+    /// before the diff when `early` (see
+    /// [`crate::diff::image::read_sides_early`]), else from it.
+    ImageSides {
+        slot: crate::runtime::DiffSlot,
+        generation: u64,
+        early: bool,
+        sides: Option<Box<ImageSides>>,
     },
     /// The pictures of a Markdown preview (see
     /// [`crate::diff::markdown::read_images`]), for diff `generation` of `slot`.

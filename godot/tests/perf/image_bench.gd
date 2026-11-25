@@ -1,7 +1,8 @@
 extends Node
-## Image diff benchmark (read-only): for each `--file`, the unstaged
-## image diff's load (git, both sides' bytes), the time to the first picture
-## (both sides decoded on worker threads and shown), the longest frame
+## Image diff benchmark (read-only): for each `--file`, the time until the
+## unstaged image diff is ready (git diff and both sides' bytes), the time
+## to the first picture (both sides decoded on worker threads and shown,
+## which can come before the diff), the longest frame
 ## meanwhile (the main thread's longest block) and the same file shown again
 ## from the cache. Run windowed. Prints `BENCH <key> <value>` lines and quits.
 ## Usage: godot --path godot res://tests/perf/image_bench.tscn --
@@ -58,7 +59,9 @@ func _ready() -> void:
 
 
 ## Shows `file` and returns [diff ready, first picture, longest frame,
-## show_info] in ms, or [] on a timeout.
+## show_info] in ms, or [] on a timeout. The panel is shown each new state
+## of the diff (the sides can show while it loads, as in the app), and
+## show_info is the longest of those calls.
 func _show(file: String) -> Array[float]:
 	_panel.clear()
 	await get_tree().process_frame
@@ -66,19 +69,28 @@ func _show(file: String) -> Array[float]:
 	var started: int = Time.get_ticks_usec()
 	_session.select_change(file, false)
 	var diff_ms: float = -1.0
+	var picture_ms: float = -1.0
 	var show_ms: float = 0.0
 	var longest: float = 0.0
+	var shown: String = ""
 	var last: int = Time.get_ticks_usec()
 	var deadline: int = Time.get_ticks_msec() + TIMEOUT_MS
 	var images: ImageDiffView = _panel.image_view()
 	while true:
 		var info: Dictionary = _session.diff_info()
-		if diff_ms < 0.0 and String(info.get("path", "")) == file and String(info.get("state", "")) == "ready":
-			diff_ms = (Time.get_ticks_usec() - started) / 1000.0
-			var before: int = Time.get_ticks_usec()
-			_panel.show_info(info)
-			show_ms = (Time.get_ticks_usec() - before) / 1000.0
-		if diff_ms >= 0.0 and images.texture(ImageDiffView.OLD) != null and images.texture(ImageDiffView.NEW) != null:
+		if String(info.get("path", "")) == file:
+			var state: String = String(info.get("state", ""))
+			var seen: String = "%s %s" % [state, info.has("image")]
+			if seen != shown:
+				shown = seen
+				var before: int = Time.get_ticks_usec()
+				_panel.show_info(info)
+				show_ms = maxf(show_ms, (Time.get_ticks_usec() - before) / 1000.0)
+			if diff_ms < 0.0 and state == "ready":
+				diff_ms = (Time.get_ticks_usec() - started) / 1000.0
+			if picture_ms < 0.0 and images.texture(ImageDiffView.OLD) != null and images.texture(ImageDiffView.NEW) != null:
+				picture_ms = (Time.get_ticks_usec() - started) / 1000.0
+		if diff_ms >= 0.0 and picture_ms >= 0.0:
 			break
 		if Time.get_ticks_msec() > deadline:
 			printerr("image_bench: %s did not show: %s" % [file, _session.diff_info()])
@@ -88,11 +100,10 @@ func _show(file: String) -> Array[float]:
 		var now: int = Time.get_ticks_usec()
 		longest = maxf(longest, (now - last) / 1000.0)
 		last = now
-	var picture: float = (Time.get_ticks_usec() - started) / 1000.0
 	# The frame that draws it.
 	await get_tree().process_frame
 	longest = maxf(longest, (Time.get_ticks_usec() - last) / 1000.0)
-	return [diff_ms, picture, longest, show_ms]
+	return [diff_ms, picture_ms, longest, show_ms]
 
 
 func _wait(predicate: Callable) -> bool:

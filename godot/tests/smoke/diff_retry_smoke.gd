@@ -98,7 +98,7 @@ func _exercise(page: RepoTab, config_path: String, config: String, mode: String)
 		return
 	var button: Button = panel.get_node("%RetryButton") as Button
 	expect(button.is_visible_in_tree(), mode + ": Retry is visible")
-	expect(not (panel.get_node("%LoadAnywayButton") as Button).visible, mode + ": Retry is not Load anyway")
+	expect(not (panel.get_node("%LoadButton") as Button).visible, mode + ": Retry is not Load")
 	expect(not panel.whole_file_button().visible, mode + ": stale whole-file control is hidden")
 	panel.hide()
 	expect(not Actions.is_enabled(&"diff.retry"), mode + ": hidden panel cannot retry")
@@ -138,8 +138,8 @@ func _message_states() -> void:
 		panel.show_info({"state": "ready", "path": "f.txt", "kind": "head", "content": content,
 				"old_size": 0, "new_size": 1, "bytes": 100})
 		expect(not retry.visible, content + ": no Retry")
-		expect_eq((panel.get_node("%LoadAnywayButton") as Button).visible, content == "too_large",
-				content + ": Load anyway remains separate")
+		expect_eq((panel.get_node("%LoadButton") as Button).visible, content == "too_large",
+				content + ": Load remains separate")
 	panel.queue_free()
 	await get_tree().process_frame
 

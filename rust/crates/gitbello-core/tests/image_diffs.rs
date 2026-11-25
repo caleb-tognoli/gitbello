@@ -1,14 +1,17 @@
 //! Image diffs on temporary repositories: both sides of every
 //! kind of diff, the size limit, files that are not what their name says,
-//! SVG text, and the ours/theirs of a conflicted image.
+//! SVG text, the ours/theirs of a conflicted image, and the sides read
+//! before the diff (the same as after it, or left to it).
 
 use crate::support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gitbello_core::backend::{CliBackend, GitBackend};
-use gitbello_core::diff::image::{read_sides, ImageFormat, ImageSides, SideImage};
+use gitbello_core::backend::{BlobAt, CliBackend, GitBackend};
+use gitbello_core::diff::image::{
+    read_sides, read_sides_early, sides_agree, ImageFormat, ImageSides, SideImage,
+};
 use gitbello_core::diff::viewer::{offered, Viewer};
 use gitbello_core::diff::{CommitSide, DiffKind, DiffTarget};
 use gitbello_core::git::{CancelToken, GitErrorKind};
@@ -217,4 +220,231 @@ fn the_runtime_loads_image_diffs_and_conflicted_images() {
         (dims(&images.old), dims(&images.new)),
         (Some((3, 3)), Some((5, 5)))
     );
+}
+
+fn early(repo: &TestRepo, target: &DiffTarget, limit: Option<usize>) -> Option<ImageSides> {
+    let backend = CliBackend::new(repo.app_runner());
+    read_sides_early(&backend, repo.path(), target, limit, &CancelToken::new())
+        .expect("read the sides early")
+}
+
+/// Whether the sides read before the diff are exactly those read from it,
+/// and agree with it.
+fn early_matches(repo: &TestRepo, target: &DiffTarget) -> bool {
+    let backend = CliBackend::new(repo.app_runner());
+    let cancel = CancelToken::new();
+    let diff = backend
+        .diff(repo.path(), target, None, &cancel)
+        .expect("diff");
+    let before = early(repo, target, None).expect("sides read early");
+    let after = read_sides(&backend, repo.path(), target, &diff, None, &cancel)
+        .expect("read the sides")
+        .expect("an image diff");
+    before == after && sides_agree(&before, target, &diff)
+}
+
+#[test]
+fn sides_read_before_the_diff_are_the_diffs_sides() {
+    let repo = TestRepo::init();
+    commit_bytes(&repo, "img/ïcon ä.png", &png(2, 3, "one"), "add icon");
+    commit_bytes(&repo, "gone.png", &png(1, 1, "gone"), "add gone");
+    let root = repo
+        .git(&["rev-list", "--max-parents=0", "HEAD"])
+        .trim()
+        .to_owned();
+    put(&repo, "img/ïcon ä.png", &png(4, 5, "two"));
+    fs::remove_file(repo.path().join("gone.png")).unwrap();
+    put(&repo, "new.PNG", &png(6, 7, "new"));
+
+    for (kind, path) in [
+        (DiffKind::Head, "img/ïcon ä.png"),
+        (DiffKind::Unstaged, "img/ïcon ä.png"),
+        (DiffKind::Head, "gone.png"),
+        (DiffKind::Untracked, "new.PNG"),
+    ] {
+        assert!(early_matches(&repo, &target(kind, path)), "{kind:?} {path}");
+    }
+    let gone = early(&repo, &target(DiffKind::Head, "gone.png"), None).unwrap();
+    assert_eq!(gone.new, SideImage::Missing);
+
+    repo.git(&["add", "--", "img/ïcon ä.png"]);
+    put(&repo, "img/ïcon ä.png", &png(8, 9, "three"));
+    let staged = target(DiffKind::Staged, "img/ïcon ä.png");
+    assert!(early_matches(&repo, &staged));
+    assert_eq!(
+        dims(&early(&repo, &staged, None).unwrap().new),
+        Some((4, 5))
+    );
+
+    repo.git(&["commit", "-q", "-m", "bigger icon"]);
+    let oid = repo.head();
+    let parent = repo.git(&["rev-parse", "HEAD^"]).trim().to_owned();
+    let side = |oid: &str, parent: Option<&str>| CommitSide {
+        oid: oid.to_owned(),
+        parent: parent.map(str::to_owned),
+    };
+    let commit = DiffTarget {
+        commit: Some(side(&oid, Some(&parent))),
+        ..target(DiffKind::Commit, "img/ïcon ä.png")
+    };
+    assert!(early_matches(&repo, &commit));
+    // The commit that added it: no old side.
+    let added = DiffTarget {
+        commit: Some(side(&root, None)),
+        ..target(DiffKind::Commit, "img/ïcon ä.png")
+    };
+    assert!(early_matches(&repo, &added));
+    assert_eq!(early(&repo, &added, None).unwrap().old, SideImage::Missing);
+    // Amend and Compare's working copy: against a base commit.
+    for kind in [DiffKind::Amend, DiffKind::Working] {
+        let against = DiffTarget {
+            commit: Some(side(&oid, Some(&parent))),
+            ..target(kind, "img/ïcon ä.png")
+        };
+        assert!(early_matches(&repo, &against), "{kind:?}");
+    }
+}
+
+#[test]
+fn sides_read_early_are_left_to_the_diff_when_unsure() {
+    let repo = TestRepo::init();
+    // An LFS pointer in the repository, the picture on disk.
+    repo.commit(
+        "lfs.png",
+        "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n",
+        "pointer",
+    );
+    put(&repo, "lfs.png", &png(2, 2, "real"));
+    assert_eq!(early(&repo, &target(DiffKind::Head, "lfs.png"), None), None);
+    put(&repo, "fake.png", b"not\0a png");
+    assert_eq!(
+        early(&repo, &target(DiffKind::Untracked, "fake.png"), None),
+        None
+    );
+    // Not an image by name, a conflict's side, nothing on either side.
+    put(&repo, "data.bin", &png(1, 1, "x"));
+    assert_eq!(
+        early(&repo, &target(DiffKind::Untracked, "data.bin"), None),
+        None
+    );
+    assert_eq!(
+        early(
+            &repo,
+            &target(DiffKind::ConflictSide { stage: 2 }, "fake.png"),
+            None
+        ),
+        None
+    );
+    assert_eq!(
+        early(&repo, &target(DiffKind::Untracked, "none.png"), None),
+        None
+    );
+
+    // Past the limit: sizes only, as the diff's read gives them.
+    commit_bytes(&repo, "a.png", &png(2, 2, "first"), "add");
+    put(&repo, "a.png", &png(3, 3, "second, a little longer"));
+    let limited = early(&repo, &target(DiffKind::Head, "a.png"), Some(10)).unwrap();
+    assert_eq!(
+        limited.old,
+        SideImage::TooLarge {
+            bytes: Some(png(2, 2, "first").len() as u64)
+        }
+    );
+    assert!(matches!(limited.new, SideImage::TooLarge { .. }));
+
+    // Staged again between the early read and the diff: not its sides.
+    repo.git(&["add", "--", "a.png"]);
+    let staged = target(DiffKind::Staged, "a.png");
+    let before = early(&repo, &staged, None).unwrap();
+    put(&repo, "a.png", &png(4, 4, "third"));
+    repo.git(&["add", "--", "a.png"]);
+    let backend = CliBackend::new(repo.app_runner());
+    let diff = backend
+        .diff(repo.path(), &staged, None, &CancelToken::new())
+        .unwrap();
+    assert!(!sides_agree(&before, &staged, &diff));
+    // Nor are an image's sides those of another file.
+    let other = backend
+        .diff(
+            repo.path(),
+            &target(DiffKind::Head, "lfs.png"),
+            None,
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert!(!sides_agree(&before, &staged, &other));
+}
+
+#[test]
+fn blobs_are_read_by_spec_with_their_ids() {
+    let repo = TestRepo::init();
+    commit_bytes(&repo, "dir/a b.png", &png(2, 2, "a"), "add");
+    let backend = CliBackend::new(repo.app_runner());
+    let cancel = CancelToken::new();
+    let oid = repo
+        .git(&["rev-parse", "HEAD:dir/a b.png"])
+        .trim()
+        .to_owned();
+    assert_eq!(
+        backend
+            .blob_at(repo.path(), "HEAD:dir/a b.png", usize::MAX, &cancel)
+            .unwrap(),
+        BlobAt::Read {
+            oid: oid.clone(),
+            bytes: png(2, 2, "a"),
+        }
+    );
+    assert_eq!(
+        backend
+            .blob_at(repo.path(), "HEAD:dir/a b.png", 4, &cancel)
+            .unwrap(),
+        BlobAt::TooLarge {
+            oid,
+            size: png(2, 2, "a").len() as u64,
+        }
+    );
+    for missing in ["HEAD:nope.png", ":nope.png", "HEAD:dir", "HEAD", "a\nb"] {
+        assert_eq!(
+            backend
+                .blob_at(repo.path(), missing, usize::MAX, &cancel)
+                .unwrap(),
+            BlobAt::Missing,
+            "{missing:?}"
+        );
+    }
+}
+
+#[test]
+fn the_runtime_shows_image_sides_read_before_the_diff_or_after_it() {
+    let repo = TestRepo::init();
+    commit_bytes(&repo, "pic.png", &png(2, 2, "a"), "add");
+    repo.commit(
+        "lfs.png",
+        "version https://git-lfs.github.com/spec/v1\noid sha256:00\nsize 1\n",
+        "pointer",
+    );
+    put(&repo, "pic.png", &png(3, 3, "b"));
+    put(&repo, "lfs.png", &png(4, 4, "real"));
+    let (mut rt, key) = open(&repo);
+    let settled = |rt: &gitbello_core::runtime::Runtime| {
+        rt.repo(&key)
+            .and_then(|s| s.diff())
+            .is_some_and(|d| !d.is_loading() && !d.images_pending() && d.images().is_some())
+    };
+
+    rt.select_change(&key, Path::new("pic.png"), false);
+    poll_until(&mut rt, |rt, _| settled(rt));
+    let images = rt.repo(&key).unwrap().diff().unwrap().images().unwrap();
+    let blob = repo.git(&["rev-parse", "HEAD:pic.png"]).trim().to_owned();
+    assert!(matches!(&images.old, SideImage::Loaded { id, .. } if *id == blob));
+    assert_eq!(dims(&images.new), Some((3, 3)));
+
+    // Not read early (the old side is a pointer): read from the diff.
+    rt.select_change(&key, Path::new("lfs.png"), false);
+    poll_until(&mut rt, |rt, _| {
+        settled(rt) && rt.repo(&key).unwrap().diff().unwrap().target().path == Path::new("lfs.png")
+    });
+    let images = rt.repo(&key).unwrap().diff().unwrap().images().unwrap();
+    assert!(matches!(images.old, SideImage::Unreadable { .. }));
+    assert_eq!(dims(&images.new), Some((4, 4)));
 }
