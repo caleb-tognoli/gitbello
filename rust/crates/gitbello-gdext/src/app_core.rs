@@ -245,6 +245,16 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("blame_changed", &[]);
             }
         }
+        RuntimeEvent::RepoSearchChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("repo_search_changed", &[]);
+            }
+        }
+        RuntimeEvent::RepoSearchPreviewChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("repo_search_preview_changed", &[]);
+            }
+        }
         RuntimeEvent::BlameVersionFound { repo, oid } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let oid = gstr(oid.as_deref().unwrap_or_default());

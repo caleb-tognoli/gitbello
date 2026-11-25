@@ -1206,6 +1206,28 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"chip_bg", &"ChangeList", Color(p.text_muted, 0.16))
 	theme.set_font_size(&"chip_font_size", &"ChangeList", 10)
 	theme.set_constant(&"chip_radius", &"ChangeList", 3)
+	# Search's results: file headers like the file lists' rows, then the
+	# matching lines in the diff's font, their matches tinted as History's.
+	theme.set_color(&"path_color", &"SearchResults", p.text)
+	theme.set_color(&"dir_color", &"SearchResults", p.text_muted)
+	theme.set_color(&"count_color", &"SearchResults", p.text_muted)
+	theme.set_color(&"arrow_color", &"SearchResults", p.text_muted)
+	theme.set_color(&"number_color", &"SearchResults", p.text_muted)
+	theme.set_color(&"text_color", &"SearchResults", p.text)
+	theme.set_color(&"match_bg", &"SearchResults", Color(p.modified, 0.4))
+	theme.set_font_size(&"font_size", &"SearchResults", 12)
+	theme.set_constant(&"padding", &"SearchResults", 8)
+	theme.set_constant(&"indent", &"SearchResults", 6)
+	theme.set_constant(&"gap", &"SearchResults", 6)
+	theme.set_constant(&"icon_size", &"SearchResults", 12)
+	theme.set_constant(&"number_chars", &"SearchResults", 4)
+	# The commit chip before Search's field, and the note under capped results.
+	_variation(theme, &"SearchFieldRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"SearchFieldRow", 6)
+	_variation(theme, &"SearchCapped", &"Label")
+	theme.set_color(&"font_color", &"SearchCapped", p.modified)
+	theme.set_font_size(&"font_size", &"SearchCapped", 12)
+	theme.set_stylebox(&"normal", &"SearchCapped", _box(Color(p.modified, 0.1), 0, Vector4(10, 5, 10, 5)))
 	# The image viewer: a checkerboard behind transparent pixels, each
 	# image's outline, the swipe divider and the difference highlight.
 	var checker_light: Color = p.background.lerp(Color.WHITE, 0.12 if p.light else 0.06)
@@ -1240,6 +1262,10 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	var word_tint: float = word_tint_percent / 100.0
 	theme.set_color(&"added_hl_bg", &"DiffView", p.background.blend(Color(p.added, word_tint)))
 	theme.set_color(&"removed_hl_bg", &"DiffView", p.background.blend(Color(p.removed, word_tint)))
+	# Search matches (Search's preview), opaque so the text is made readable on
+	# them; the selected match's line stronger.
+	theme.set_color(&"match_bg", &"DiffView", p.background.blend(Color(p.modified, 0.3)))
+	theme.set_color(&"match_current_bg", &"DiffView", p.background.blend(Color(p.modified, 0.62)))
 	theme.set_color(&"added_mark", &"DiffView", p.added)
 	theme.set_color(&"removed_mark", &"DiffView", p.removed)
 	theme.set_color(&"gutter_bg", &"DiffView", p.surface)
@@ -2085,6 +2111,10 @@ static func _add_options(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"font_color", &"OptionsRowLabel", p.text_muted)
 	theme.set_font_size(&"font_size", &"OptionsRowLabel", 13)
 	theme.set_constant(&"max_width", &"OptionsPopover", 400)
+	# A text row (Search's Files): the theme's field, its text a size down.
+	_variation(theme, &"OptionsText", &"LineEdit")
+	theme.set_font_size(&"font_size", &"OptionsText", 13)
+	theme.set_constant(&"minimum_character_width", &"OptionsText", 18)
 	# Toggle chips wrap in a flow row.
 	_variation(theme, &"OptionsChips", &"HFlowContainer")
 	theme.set_constant(&"h_separation", &"OptionsChips", 6)

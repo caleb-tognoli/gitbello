@@ -1,0 +1,458 @@
+//! Search in repo: a worktree's search ([`Runtime::search_repo`]), its
+//! results as rows (a row per file, then its matching lines unless the file
+//! is folded), the selected line and the preview of its file.
+//!
+//! A search of the working copy runs again after every status refresh (an
+//! edit, a checkout): the new results load behind the ones shown and
+//! replace them once done, keeping the selected line (the nearest one of the
+//! same file). A commit's search never runs again.
+
+use std::collections::HashSet;
+use std::sync::RwLockReadGuard;
+
+use super::*;
+use crate::search::{
+    PreviewLoad, PreviewLoader, PreviewText, SearchLoad, SearchLoader, SearchQuery, SearchResults,
+};
+
+pub use crate::search::{SEARCH_JOB_LABEL as REPO_SEARCH_JOB_LABEL, SEARCH_PREVIEW_JOB_LABEL};
+
+/// A row of the results list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchRow {
+    /// The header of file `index` ([`SearchResults::file`]).
+    File(usize),
+    /// Matching line `index` ([`SearchResults::line`]).
+    Line(usize),
+}
+
+/// The file shown beside the results.
+#[derive(Debug)]
+pub struct SearchPreview {
+    rev: Option<String>,
+    path: PathBuf,
+    loader: PreviewLoader,
+    /// The same file read again (the working copy changed); it replaces
+    /// `loader` once read, so the text shown never blanks.
+    next: Option<PreviewLoader>,
+    reported: u64,
+}
+
+impl SearchPreview {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The commit the file is read from; `None` for the working copy.
+    pub fn rev(&self) -> Option<&str> {
+        self.rev.as_deref()
+    }
+
+    pub fn load(&self) -> PreviewLoad {
+        self.loader.state()
+    }
+
+    /// The text. Keep the guard short-lived.
+    pub fn text(&self) -> RwLockReadGuard<'_, PreviewText> {
+        self.loader.text()
+    }
+}
+
+/// A worktree's search and what is selected in it.
+#[derive(Debug, Default)]
+pub struct RepoSearch {
+    query: SearchQuery,
+    /// The search shown; `None` for an empty query.
+    loader: Option<SearchLoader>,
+    /// A run of the same search behind `loader`; it replaces it once done.
+    next: Option<SearchLoader>,
+    /// Bumped when `next` replaces `loader`.
+    swaps: u64,
+    /// `(swaps, loader version, reloading, folds)` when last reported.
+    reported: (u64, u64, bool, u64),
+    /// Files whose lines are hidden, by path (kept across runs).
+    folded: HashSet<PathBuf>,
+    /// Bumped when `folded` changes.
+    folds: u64,
+    rows: Vec<SearchRow>,
+    /// `(swaps, loader version, folds)` when `rows` was built.
+    rows_stamp: Option<(u64, u64, u64)>,
+    /// The selected line: its file and number.
+    selected: Option<(PathBuf, u32)>,
+    preview: Option<SearchPreview>,
+}
+
+impl RepoSearch {
+    pub fn query(&self) -> &SearchQuery {
+        &self.query
+    }
+
+    /// The results shown, while there is a query. Keep the guard
+    /// short-lived.
+    pub fn results(&self) -> Option<RwLockReadGuard<'_, SearchResults>> {
+        self.loader.as_ref().map(SearchLoader::results)
+    }
+
+    /// Where the search shown stands; `None` without a query.
+    pub fn load(&self) -> Option<SearchLoad> {
+        self.loader.as_ref().map(SearchLoader::state)
+    }
+
+    /// A run of the same search is under way behind the results shown.
+    pub fn is_reloading(&self) -> bool {
+        self.next.is_some()
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Rows `start..start + count`.
+    pub fn rows(&self, start: usize, count: usize) -> &[SearchRow] {
+        let end = start.saturating_add(count).min(self.rows.len());
+        self.rows.get(start.min(end)..end).unwrap_or_default()
+    }
+
+    pub fn is_folded(&self, path: &Path) -> bool {
+        self.folded.contains(path)
+    }
+
+    /// The selected line's index among the results.
+    pub fn selected_line(&self) -> Option<usize> {
+        let (path, number) = self.selected.as_ref()?;
+        let results = self.results()?;
+        let file = results.file_index(path)?;
+        let range = results.file(file)?.lines.clone();
+        range
+            .into_iter()
+            .find(|&at| results.lines()[at].number == *number)
+    }
+
+    /// The row of line `line`, unless its file is folded.
+    pub fn row_of_line(&self, line: usize) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| *row == SearchRow::Line(line))
+    }
+
+    /// The row of file `file`'s header.
+    pub fn row_of_file(&self, file: usize) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|row| *row == SearchRow::File(file))
+    }
+
+    pub fn preview(&self) -> Option<&SearchPreview> {
+        self.preview.as_ref()
+    }
+
+    fn stamp(&self) -> (u64, u64, u64) {
+        let version = self.loader.as_ref().map_or(0, SearchLoader::version);
+        (self.swaps, version, self.folds)
+    }
+
+    fn refresh_rows(&mut self) {
+        let stamp = self.stamp();
+        if self.rows_stamp == Some(stamp) {
+            return;
+        }
+        let mut rows = Vec::new();
+        if let Some(results) = self.results() {
+            for (index, file) in results.files().iter().enumerate() {
+                rows.push(SearchRow::File(index));
+                if !self.folded.contains(&file.path) {
+                    rows.extend(file.lines.clone().map(SearchRow::Line));
+                }
+            }
+        }
+        self.rows = rows;
+        self.rows_stamp = Some(stamp);
+    }
+
+    /// The path and number of line `line`.
+    fn line_key(&self, line: usize) -> Option<(PathBuf, u32)> {
+        let results = self.results()?;
+        let entry = results.line(line)?;
+        let path = results.file(entry.file)?.path.clone();
+        Some((path, entry.number))
+    }
+
+    /// After a run replaced the results: the nearest line of the selected
+    /// file, or none.
+    fn reselect(&mut self) {
+        let Some((path, number)) = self.selected.clone() else {
+            return;
+        };
+        let found = self.results().and_then(|results| {
+            let file = results.file_index(&path)?;
+            let line = results.nearest_line(file, number)?;
+            Some(results.lines()[line].number)
+        });
+        self.selected = found.map(|number| (path, number));
+    }
+}
+
+impl RepoState {
+    /// The search started with [`Runtime::search_repo`].
+    pub fn repo_search(&self) -> Option<&RepoSearch> {
+        self.repo_search.as_ref()
+    }
+}
+
+impl Runtime {
+    /// Searches the files `query` names; results arrive as
+    /// [`RuntimeEvent::RepoSearchChanged`]. The same query as the one shown
+    /// (that did not fail) does nothing; an empty one clears the results.
+    pub fn search_repo(&mut self, key: &Path, query: SearchQuery) {
+        let Some(state) = self.repos.get_mut(key).filter(|s| s.is_ready()) else {
+            return;
+        };
+        let Some(toplevel) = state.toplevel.clone() else {
+            return;
+        };
+        let search = state.repo_search.get_or_insert_with(RepoSearch::default);
+        let failed = matches!(
+            search.load(),
+            Some(SearchLoad::Failed(_) | SearchLoad::Cancelled)
+        );
+        if search.query == query && !failed && (search.loader.is_some() || query.is_empty()) {
+            return;
+        }
+        let same_files = search.query.rev == query.rev;
+        search.next = None;
+        search.loader = (!query.is_empty())
+            .then(|| SearchLoader::submit(&self.scheduler, key, toplevel, query.clone()).0);
+        search.query = query;
+        search.swaps += 1;
+        search.selected = None;
+        if !same_files {
+            search.preview = None;
+        }
+        search.refresh_rows();
+        self.pending.push(RuntimeEvent::RepoSearchChanged {
+            repo: key.to_path_buf(),
+        });
+    }
+
+    /// Ends the search; a run is cancelled.
+    pub fn close_search(&mut self, key: &Path) {
+        if let Some(state) = self.repos.get_mut(key) {
+            state.repo_search = None;
+        }
+    }
+
+    /// Selects matching line `line` (an index among the results; `None`
+    /// for none) and previews its file.
+    pub fn select_search_line(&mut self, key: &Path, line: Option<usize>) {
+        let Some(state) = self.repos.get_mut(key) else {
+            return;
+        };
+        let Some(search) = state.repo_search.as_mut() else {
+            return;
+        };
+        let selected = line.and_then(|line| search.line_key(line));
+        if search.selected == selected {
+            return;
+        }
+        search.selected = selected;
+        update_preview(&self.scheduler, state);
+        self.pending.push(RuntimeEvent::RepoSearchChanged {
+            repo: key.to_path_buf(),
+        });
+    }
+
+    /// Selects the next matching line after the selected one (or the one
+    /// before it), wrapping, and opens its file when folded. Returns it.
+    pub fn step_search(&mut self, key: &Path, forward: bool) -> Option<usize> {
+        let search = self.repos.get(key)?.repo_search.as_ref()?;
+        let count = search.results()?.line_count();
+        if count == 0 {
+            return None;
+        }
+        let line = match search.selected_line() {
+            Some(at) if forward => (at + 1) % count,
+            Some(at) => (at + count - 1) % count,
+            None if forward => 0,
+            None => count - 1,
+        };
+        let (path, _) = search.line_key(line)?;
+        if search.is_folded(&path) {
+            self.fold_search_files(key, &[path], false);
+        }
+        self.select_search_line(key, Some(line));
+        Some(line)
+    }
+
+    /// Folds or opens the files at `paths`.
+    pub fn fold_search_files(&mut self, key: &Path, paths: &[PathBuf], folded: bool) {
+        let Some(search) = self.repos.get_mut(key).and_then(|s| s.repo_search.as_mut()) else {
+            return;
+        };
+        let mut changed = false;
+        for path in paths {
+            changed |= if folded {
+                search.folded.insert(path.clone())
+            } else {
+                search.folded.remove(path)
+            };
+        }
+        if changed {
+            search.folds += 1;
+            search.refresh_rows();
+            self.pending.push(RuntimeEvent::RepoSearchChanged {
+                repo: key.to_path_buf(),
+            });
+        }
+    }
+
+    /// Folds or opens every file of the results.
+    pub fn fold_all_search_files(&mut self, key: &Path, folded: bool) {
+        let Some(search) = self.repos.get(key).and_then(|s| s.repo_search.as_ref()) else {
+            return;
+        };
+        let paths: Vec<PathBuf> = match search.results() {
+            Some(results) => results.files().iter().map(|f| f.path.clone()).collect(),
+            None => Vec::new(),
+        };
+        if !folded {
+            let open: Vec<PathBuf> = search.folded.iter().cloned().collect();
+            self.fold_search_files(key, &open, false);
+        } else {
+            self.fold_search_files(key, &paths, true);
+        }
+    }
+
+    /// Swaps finished runs in, selects the first line of new results and
+    /// reports searches and previews that changed.
+    pub(super) fn advance_repo_searches(&mut self, out: &mut Vec<RuntimeEvent>) {
+        for state in self.repos.values_mut() {
+            let Some(search) = state.repo_search.as_mut() else {
+                continue;
+            };
+            if search.next.as_ref().is_some_and(|n| !n.is_loading()) {
+                let next = search.next.take();
+                // A failed run (a file being written) keeps the results shown.
+                if let Some(next) = next.filter(|n| n.state() == SearchLoad::Done) {
+                    search.loader = Some(next);
+                    search.swaps += 1;
+                    search.reselect();
+                    reload_preview(&self.scheduler, state);
+                }
+            }
+            let Some(search) = state.repo_search.as_mut() else {
+                continue;
+            };
+            search.refresh_rows();
+            let has_lines = search.results().is_some_and(|r| r.line_count() > 0);
+            if search.selected.is_none() && has_lines {
+                search.selected = search.line_key(0);
+                update_preview(&self.scheduler, state);
+            }
+            let Some(search) = state.repo_search.as_mut() else {
+                continue;
+            };
+            let (swaps, version, folds) = search.stamp();
+            let reported = (swaps, version, search.next.is_some(), folds);
+            if reported != search.reported {
+                search.reported = reported;
+                out.push(RuntimeEvent::RepoSearchChanged {
+                    repo: state.key.clone(),
+                });
+            }
+            if let Some(preview) = search.preview.as_mut() {
+                if preview
+                    .next
+                    .as_ref()
+                    .is_some_and(|n| n.state() != PreviewLoad::Loading)
+                {
+                    if let Some(next) = preview.next.take() {
+                        preview.loader = next;
+                    }
+                }
+                let version = preview.loader.version();
+                if version != preview.reported {
+                    preview.reported = version;
+                    out.push(RuntimeEvent::RepoSearchPreviewChanged {
+                        repo: state.key.clone(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Previews the selected line's file, unless it shows already.
+fn update_preview(scheduler: &JobScheduler, state: &mut RepoState) {
+    let Some(toplevel) = state.toplevel.clone() else {
+        return;
+    };
+    let key = state.key.clone();
+    let Some(search) = state.repo_search.as_mut() else {
+        return;
+    };
+    let Some((path, _)) = search.selected.clone() else {
+        return;
+    };
+    let rev = search.query.rev.clone();
+    if search
+        .preview
+        .as_ref()
+        .is_some_and(|p| p.path == path && p.rev == rev)
+    {
+        return;
+    }
+    let loader = PreviewLoader::submit(scheduler, &key, toplevel, rev.clone(), path.clone());
+    search.preview = Some(SearchPreview {
+        rev,
+        path,
+        loader,
+        next: None,
+        reported: u64::MAX,
+    });
+}
+
+/// Reads the previewed file again (the working copy changed), behind the
+/// text shown; or previews the selected file when it is another one.
+fn reload_preview(scheduler: &JobScheduler, state: &mut RepoState) {
+    let Some(toplevel) = state.toplevel.clone() else {
+        return;
+    };
+    let key = state.key.clone();
+    let Some(search) = state.repo_search.as_mut() else {
+        return;
+    };
+    let same = match (&search.preview, &search.selected) {
+        (Some(preview), Some((path, _))) => preview.path == *path && preview.rev.is_none(),
+        _ => false,
+    };
+    if !same {
+        update_preview(scheduler, state);
+        return;
+    }
+    if let Some(preview) = search.preview.as_mut() {
+        preview.next = Some(PreviewLoader::submit(
+            scheduler,
+            &key,
+            toplevel,
+            None,
+            preview.path.clone(),
+        ));
+    }
+}
+
+/// After a status refresh: a search of the working copy runs again.
+pub(super) fn repo_search_after_status(scheduler: &JobScheduler, state: &mut RepoState) {
+    let Some(toplevel) = state.toplevel.clone() else {
+        return;
+    };
+    let key = state.key.clone();
+    let Some(search) = state.repo_search.as_mut() else {
+        return;
+    };
+    if search.query.rev.is_some() || search.loader.is_none() {
+        return;
+    }
+    // The run under way may have read files before they changed.
+    let (next, _) = SearchLoader::submit(scheduler, &key, toplevel, search.query.clone());
+    search.next = Some(next);
+}

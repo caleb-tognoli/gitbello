@@ -204,14 +204,35 @@ func add_checks(rows: Array[Dictionary]) -> void:
 	section.add_child(scroll)
 
 
-## Option `id`'s value: a String for a choice, a bool otherwise; null when
-## there is no such option.
+## Adds a row named `label` with a one-line text field (`placeholder` and
+## `tooltip` are keys); its value is the text, "" by default, sent as
+## `changed` as it is typed. Enter closes the popover.
+func add_text(id: String, label: String, placeholder: String, tooltip: String = "",
+		counted: bool = true) -> LineEdit:
+	var field: LineEdit = LineEdit.new()
+	field.theme_type_variation = &"OptionsText"
+	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	field.clear_button_enabled = true
+	_track(field, &"placeholder_text", placeholder)
+	if not tooltip.is_empty():
+		_track(field, &"tooltip_text", tooltip)
+	field.text_changed.connect(func(text: String) -> void: _on_changed(id, text))
+	field.text_submitted.connect(func(_text: String) -> void: hide())
+	_add_row(label, field)
+	_register(id, field, "", counted)
+	return field
+
+
+## Option `id`'s value: a String for a choice or a text field, a bool
+## otherwise; null when there is no such option.
 func value(id: String) -> Variant:
 	var node: Control = _controls.get(id)
 	if node is SegmentedControl:
 		return (node as SegmentedControl).value()
 	if node is BaseButton:
 		return (node as BaseButton).button_pressed
+	if node is LineEdit:
+		return (node as LineEdit).text
 	return null
 
 
@@ -222,6 +243,8 @@ func set_value(id: String, new_value: Variant) -> void:
 		(node as SegmentedControl).set_value(String(new_value))
 	elif node is BaseButton:
 		(node as BaseButton).set_pressed_no_signal(bool(new_value))
+	elif node is LineEdit:
+		(node as LineEdit).text = String(new_value)
 	_update_clear_buttons()
 
 

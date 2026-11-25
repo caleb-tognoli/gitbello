@@ -39,6 +39,7 @@ use crate::worktrees::new_worktree_path_error;
 mod amend;
 mod blame;
 mod compare;
+mod grep;
 mod ignore;
 mod merge;
 mod merged;
@@ -887,6 +888,19 @@ pub trait GitBackend: Send + Sync {
         _cancel: &CancelToken,
     ) -> Result<Vec<(PathBuf, String)>, GitError> {
         Err(unsupported("restore under another name"))
+    }
+    /// Search in repo: the lines of the files `query` names (the working
+    /// copy's, or `query.rev`'s tree) that match it, each handed to `sink`
+    /// in git's order; `sink` returns false to stop reading. No match is
+    /// not an error; a bad pattern is git's error.
+    fn grep(
+        &self,
+        _toplevel: &Path,
+        _query: &crate::search::SearchQuery,
+        _cancel: &CancelToken,
+        _sink: &mut dyn FnMut(crate::search::GrepRecord) -> bool,
+    ) -> Result<(), GitError> {
+        Err(unsupported("search in repo"))
     }
     /// The text blame reads: the file `path` of commit `rev`,
     /// or of the working tree without one. Larger than `limit` bytes and a
@@ -2855,6 +2869,16 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Option<String>, GitError> {
         self.find_published_commit(repo, remote, email, cancel)
+    }
+
+    fn grep(
+        &self,
+        toplevel: &Path,
+        query: &crate::search::SearchQuery,
+        cancel: &CancelToken,
+        sink: &mut dyn FnMut(crate::search::GrepRecord) -> bool,
+    ) -> Result<(), GitError> {
+        self.stream_grep(toplevel, query, cancel, sink)
     }
 
     fn blame_source(

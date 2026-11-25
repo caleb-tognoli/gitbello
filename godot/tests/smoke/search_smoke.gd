@@ -1,0 +1,215 @@
+extends SmokeTest
+## Search in repo. Ctrl+Shift+F opens the Search tab (Fetch moved to
+## Ctrl+Shift+R) with the selected text, the field focused; a search's results
+## (a file header, its matching lines, the count in the field), the preview
+## of the selected match with its marks, no match and its empty state,
+## Include untracked (and Blame greyed on an untracked file), Regex and Match
+## case, the Files filter, folding (a header click, Left, Collapse all /
+## Expand all), F3 / Shift+F3, the menu, Blame at this line opening File
+## history, a commit's search from History's menu with its chip, the quiet
+## rerun after an edit, and the tab's ×. On CLI fixture `repo-19` (README.md
+## `# repo 19`, app.txt `local edit` over `v2`, untracked notes.txt); it
+## edits app.txt. Skipped without `--fixtures`.
+
+const MAIN: PackedScene = preload("res://app/main/main.tscn")
+
+
+func run() -> void:
+	var fixtures: String = fixtures_dir()
+	if fixtures.is_empty():
+		print("search_smoke: no --fixtures, skipped")
+		return
+	var main: Main = MAIN.instantiate() as Main
+	add_child(main)
+	await get_tree().process_frame
+	var repo: String = fixtures.path_join("repo-19")
+	var page: RepoTab = main.open_repo(repo)
+	var session: RepoSession = page.session
+	expect(await wait_until(func() -> bool: return session.is_ready()), "the repository opens")
+	var worktree: WorktreeView = page.active_view()
+	var search: SearchView = worktree.search()
+	var list: SearchResultsList = search.results()
+
+	# Where its actions work, and the keys.
+	expect_eq(ActionRegistry.context_for(&"search.open"), ActionRegistry.GLOBAL, "Search opens anywhere")
+	expect_eq(ActionRegistry.context_for(&"search.next_match"), &"Search", "its steps work in the view")
+	expect(ActionRegistry.contexts_overlap(&"Diff", &"Search"), "the preview is a diff inside Search")
+	expect_eq(Actions.shortcuts(&"search.open"), PackedStringArray(["Ctrl+Shift+F"]), "Ctrl+Shift+F searches")
+	expect_eq(Actions.shortcuts(&"sync.fetch"), PackedStringArray(["Ctrl+Shift+R"]), "Fetch moved to Ctrl+Shift+R")
+	for action: ActionRegistry.Action in Actions.with_shortcuts():
+		if String(action.id).begins_with("search.") or action.id in [&"view.search", &"sync.fetch"]:
+			for text: String in action.default_shortcuts:
+				expect(Actions.conflicts(action.id, text).is_empty(), "default %s of %s clashes" % [text, action.id])
+	expect(not worktree.search_button().visible, "no Search tab before a search")
+	expect(not Actions.is_enabled(&"view.search"), "View → Search is greyed without one")
+
+	# Ctrl+Shift+F: the tab, the field focused, nothing searched yet.
+	page.show_view(WorktreeView.View.CHANGES)
+	press("Ctrl+Shift+F")
+	expect_eq(page.view, WorktreeView.View.SEARCH, "Ctrl+Shift+F shows Search")
+	expect(worktree.search_button().visible and worktree.search_button().button_pressed, "its tab shows, pressed")
+	await get_tree().process_frame
+	expect(search.field().text_box().has_focus(), "the field has the focus")
+	expect(search.empty_state().visible, "an empty field says what to do")
+	expect_eq(search.empty_state().title_key(), "Search the files", "it asks for text")
+
+	# A word in README.md: its header and line, the count, the preview.
+	await _search(search, "repo")
+	var info: Dictionary = search.info()
+	expect_eq([int(info["files"]), int(info["lines"]), int(info["matches"])], [1, 1, 1], "one match: %s" % info)
+	expect_eq(list.row_count(), 2, "a header and a line")
+	expect(list.is_file_row(0), "the file's header first")
+	expect_eq(list.path_at(0), "README.md", "names the file")
+	var line: Dictionary = list.row_data(1)
+	expect_eq(int(line["number"]), 1, "the match is on line 1")
+	expect_eq(Array(line["ranges"] as PackedInt32Array), [2, 6], "and the match sits after `# `")
+	expect_eq(SearchResultsList.shown_text({"text": "    a b", "ranges": PackedInt32Array([4, 5])}),
+			{"text": "a b", "ranges": PackedInt32Array([0, 1])}, "leading blanks are dropped from the rows")
+	expect_eq(search.field().count_text(), "1", "the field counts the matches")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "the first match is selected")
+	expect(await wait_until(func() -> bool:
+		return String(session.repo_search_preview_info().get("state", "")) == "text"), "its file is previewed")
+	expect(await wait_until(func() -> bool: return search.preview().visible and search.preview().row_count() == 1),
+			"the preview shows the file")
+	var shown: Dictionary = search.preview().row_data(0)
+	expect_eq(Array(shown.get("marks", PackedInt32Array()) as PackedInt32Array), [2, 6], "its match is marked")
+	expect(bool(shown.get("current", false)), "on the selected match's line")
+	expect_eq(search.where_text(), tr("Working copy"), "read from the working copy")
+
+	# No match; Match case; Regex.
+	await _search(search, "nothing like this")
+	expect(search.empty_state().visible and search.empty_state().title_key() == "No matches", "no match says so")
+	expect_eq(search.field().count_text(), "0", "and counts none")
+	await _search(search, "REPO")
+	expect_eq(int(search.info()["matches"]), 1, "case is ignored by default")
+	search.field().set_option("match_case", true)
+	await _settle(search)
+	expect_eq(int(search.info()["matches"]), 0, "Match case: REPO is not repo")
+	expect(search.empty_state().button_labels().has(tr("Clear options")), "the empty state clears the options")
+	expect(Actions.run_action(&"search.clear_options"), "Clear search options runs")
+	await _settle(search)
+	expect_eq(int(search.info()["matches"]), 1, "back to one match")
+	await _search(search, "re.o")
+	expect_eq(int(search.info()["matches"]), 0, "a dot is a dot without Regex")
+	search.field().set_option("regex", true)
+	await _settle(search)
+	expect_eq(int(search.info()["matches"]), 1, "and any character with it")
+	search.field().set_option("regex", false)
+
+	# Include untracked: notes.txt, which Blame cannot open.
+	await _search(search, "untracked")
+	expect_eq(int(search.info()["matches"]), 0, "untracked files are left out by default")
+	search.field().set_option("untracked", true)
+	await _settle(search)
+	expect_eq(int(search.info()["matches"]), 1, "Include untracked finds notes.txt")
+	expect_eq(list.path_at(0), "notes.txt", "in notes.txt")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "its line is selected")
+	expect(not Actions.is_enabled(&"search.blame_line"), "no Blame for an untracked file")
+	expect_eq(Actions.disabled_reason(&"search.blame_line"), tr("Not committed yet"), "and it says why")
+	search.field().set_option("untracked", false)
+
+	# Two files: folding by a click, Left, and Collapse all / Expand all.
+	await _search(search, "e")
+	info = search.info()
+	expect_eq(int(info["files"]), 2, "README.md and app.txt: %s" % info)
+	var files: int = int(info["files"])
+	var all_rows: int = list.row_count()
+	expect(Actions.is_enabled(&"search.collapse_all") and not Actions.is_enabled(&"search.expand_all"),
+			"Collapse all, not Expand all, while every file is open")
+	expect(Actions.run_action(&"search.collapse_all"), "Collapse all runs")
+	expect(await wait_until(func() -> bool: return list.row_count() == files), "only the headers are left")
+	expect(Actions.run_action(&"search.expand_all"), "Expand all runs")
+	expect(await wait_until(func() -> bool: return list.row_count() == all_rows), "every line is back")
+	list.grab_focus()
+	list.put_cursor(1)
+	press("Left")
+	expect(await wait_until(func() -> bool: return list.row_count() == all_rows - int(list.row_data(0)["matches"])),
+			"Left folds the cursor's file")
+	expect_eq(list.cursor, 0, "the cursor goes to its header")
+	press("Right")
+	expect(await wait_until(func() -> bool: return list.row_count() == all_rows), "Right opens it again")
+
+	# F3 and Shift+F3 step through the matches, wrapping.
+	var first: int = int(search.info()["selected"])
+	press("F3")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == first + 1), "F3 steps on")
+	press("Shift+F3")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == first), "Shift+F3 steps back")
+	press("Shift+F3")
+	expect(await wait_until(func() -> bool:
+		return int(search.info()["selected"]) == int(search.info()["lines"]) - 1), "and wraps to the last")
+
+	# The menu on a match, and Blame at this line.
+	await _search(search, "local")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "app.txt's line is selected")
+	list.context_menu_requested.emit(1, Vector2(10, 10))
+	var labels: PackedStringArray = search.menu().labels()
+	for wanted: String in ["Blame at this line", "File history", "Copy path", "Show in file manager"]:
+		expect(labels.has(tr(wanted)), "the menu has %s: %s" % [wanted, labels])
+	search.menu().hide()
+	expect(Actions.run_action(&"search.blame_line"), "Blame at this line runs")
+	expect_eq(page.view, WorktreeView.View.FILE, "it opens File history")
+	expect(await wait_until(func() -> bool: return worktree.file_view().is_blame()), "with Blame on")
+	expect_eq(worktree.file_view().shown_path(), "app.txt", "on the match's file")
+	page.show_view(WorktreeView.View.SEARCH)
+
+	# A commit's tree: from History's menu, with its chip.
+	var head: String = String(session.status().get("oid", ""))
+	worktree.open_search("v2", {"oid": head, "subject": "Improve app"})
+	await _settle(search)
+	expect(search.scope_chip().visible, "the commit's chip shows")
+	expect_eq(search.scope_chip().text, ShortHash.of(head), "with its short hash")
+	expect_eq(int(search.info()["matches"]), 1, "HEAD's app.txt says v2")
+	expect_eq(String(search.info()["rev"]), head, "searched in HEAD")
+	expect(await wait_until(func() -> bool: return search.where_text() == ShortHash.of(head)),
+			"the preview reads the commit's file")
+	expect(not Actions.is_enabled(&"search.open_file"), "a commit's file is not on disk to open")
+	search.scope_chip().pressed.emit()
+	await _settle(search)
+	expect(not search.scope_chip().visible, "the chip's click goes back to the working copy")
+	expect_eq(int(search.info()["matches"]), 0, "where app.txt says local edit")
+	page.show_view(WorktreeView.View.HISTORY)
+	var history: HistoryView = page.history()
+	expect(await wait_until(func() -> bool: return history.commit_list().row_count() > 0), "History lists commits")
+	# The first commit (the uncommitted changes' row comes before it).
+	for row: int in 3:
+		history.commit_list().select_only(row)
+		if not history.selected_commit().is_empty():
+			break
+	expect(Actions.is_enabled(&"commit.search"), "Search in this commit… is offered on a commit")
+	expect(Menus.commit().has(&"commit.search"), "in the commit's menu")
+	expect(Actions.run_action(&"commit.search"), "it runs")
+	expect_eq(page.view, WorktreeView.View.SEARCH, "and shows Search")
+	expect(search.scope_chip().visible, "on that commit")
+	search.scope_chip().pressed.emit()
+
+	# The working copy's search runs again after an edit, quietly.
+	await _search(search, "edit")
+	expect_eq(int(search.info()["matches"]), 1, "one edit line")
+	write_file(repo.path_join("app.txt"), "local edit\nanother edit\n")
+	Actions.run_action(&"repo.refresh")
+	expect(await wait_until(func() -> bool: return int(search.info()["matches"]) == 2), "the new line is found")
+	expect(int(search.info()["selected"]) >= 0, "a match stays selected")
+
+	# The tab's × closes it, back to the view it came from.
+	expect(Actions.run_action(&"search.close"), "Close search runs")
+	expect(not worktree.search_button().visible, "the tab goes")
+	expect(page.view != WorktreeView.View.SEARCH, "another view shows")
+	expect(not session.repo_search_info()["open"], "the core's search is gone")
+	main.queue_free()
+	await get_tree().process_frame
+
+
+## Types `text` into the field and waits for its search to end.
+func _search(search: SearchView, text: String) -> void:
+	search.field().set_text(text)
+	await _settle(search)
+
+
+func _settle(search: SearchView) -> void:
+	search.run_now()
+	var done: bool = await wait_until(func() -> bool:
+		var info: Dictionary = search.info()
+		return String(info.get("state", "")) in ["done", "error", "idle"])
+	expect(done, "the search of %s ends" % search.field().text())
+	await get_tree().process_frame

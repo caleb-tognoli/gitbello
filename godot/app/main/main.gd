@@ -11,7 +11,7 @@ const REPO_TAB: PackedScene = preload("res://app/repo_tab/repo_tab.tscn")
 ## Worktree chips Ctrl+1 … Ctrl+9 select.
 const CHIP_SHORTCUTS: int = 9
 ## Alt+1 … Alt+5 show the switch's first … fifth view.
-const VIEW_SHORTCUTS: int = 5
+const VIEW_SHORTCUTS: int = 6
 ## Repositories File → Open recent lists.
 const RECENT_MENU: int = 12
 ## Where Help → What's new and Report an issue go.
@@ -115,6 +115,7 @@ func _ready() -> void:
 	Actions.set_checked(&"view.shelves", view_is.bind(WorktreeView.View.SHELVES), true)
 	Actions.set_checked(&"view.compare", view_is.bind(WorktreeView.View.COMPARE), true)
 	Actions.set_checked(&"view.file_history", view_is.bind(WorktreeView.View.FILE), true)
+	Actions.set_checked(&"view.search", view_is.bind(WorktreeView.View.SEARCH), true)
 	Actions.set_checked(&"diff.toggle_minimap", func() -> bool: return Core.diff_minimap())
 	Actions.set_checked(&"history.compact_rows", func() -> bool: return Core.history_compact(), true)
 	Actions.set_checked(&"history.detailed_rows", func() -> bool: return not Core.history_compact(), true)
@@ -640,8 +641,10 @@ func _register_actions() -> void:
 	_register_worktree_actions()
 	_register_compare_actions()
 	_register_file_history_actions()
+	_register_search_actions()
 	# The views' own actions show the number of their place in the switch.
-	for id: StringName in [&"view.changes", &"view.history", &"view.shelves", &"view.compare", &"view.file_history"]:
+	for id: StringName in [&"view.changes", &"view.history", &"view.shelves", &"view.compare", &"view.file_history",
+			&"view.search"]:
 		var view_id: StringName = id
 		Actions.get_action(id).shortcut_from = func() -> StringName:
 			var place: int = current_view().view_position(view_id) if current_view() != null else -1
@@ -809,6 +812,8 @@ func _register_change_actions() -> void:
 					current_view().file_view().focus_filter()
 				elif page.view == WorktreeView.View.COMPARE:
 					current_view().compare().filter_field().focus_text()
+				elif page.view == WorktreeView.View.SEARCH:
+					current_view().search().focus_field()
 				else:
 					changes.call().focus_filter(),
 			PackedStringArray(["Ctrl+F"]), repo_ready, not_ready)
@@ -825,6 +830,10 @@ func _register_change_actions() -> void:
 			"History", func() -> void: current_page().history().step_match(false), PackedStringArray(["Shift+F3"]),
 			in_history, no_matches)
 	previous.in_text_fields = true
+	var not_searching: Callable = func() -> bool:
+		return current_page() == null or current_page().view != WorktreeView.View.SEARCH
+	next.visible = not_searching
+	previous.visible = not_searching
 	var parent: ActionRegistry.Action = Actions.register(&"history.go_to_parent", "Go to parent commit", "History",
 			func() -> void: current_page().history().go_to_parent(), PackedStringArray(),
 			func() -> bool:
@@ -1022,7 +1031,7 @@ func _register_sync_actions() -> void:
 	Actions.register(&"sync.sync", "Sync", "Sync", func() -> void: ops.call().sync(), PackedStringArray(["Ctrl+Shift+Y"]),
 			func() -> bool: return is_ready.call() and session.call().can_fetch(), no_remote)
 	Actions.register(&"sync.fetch", "Fetch", "Sync",
-			func() -> void: ops.call().fetch(), PackedStringArray(["Ctrl+Shift+F"]),
+			func() -> void: ops.call().fetch(), PackedStringArray(["Ctrl+Shift+R"]),
 			func() -> bool: return is_ready.call() and session.call().can_fetch(), no_remote)
 	Actions.register(&"sync.pull", "Pull", "Sync",
 			func() -> void: ops.call().pull(), PackedStringArray(["Ctrl+L"]), can_pull, pull_reason)
@@ -1799,6 +1808,8 @@ func _open_panel() -> DiffPanel:
 	var page: RepoTab = current_page()
 	if page == null or page.session == null or not page.session.is_ready():
 		return null
+	if page.view == WorktreeView.View.SEARCH:
+		return null
 	var panel: DiffPanel = _view_diff_panel(page)
 	return panel if not panel.shown_path().is_empty() else null
 
@@ -2018,6 +2029,87 @@ func _register_file_history_actions() -> void:
 			PackedStringArray(),
 			func() -> bool: return shown.call() and not page.call().file_view().target_commit().is_empty(),
 			_says("Select a version"))
+
+
+## Search in repo (SEARCH.md): opening it (Ctrl+Shift+F with the selected
+## text, History's commit menu), stepping through its matches, folding its
+## files and what a match offers.
+func _register_search_actions() -> void:
+	var page: Callable = func() -> WorktreeView: return current_view()
+	var search: Callable = func() -> SearchView: return current_view().search()
+	var is_ready: Callable = func() -> bool:
+		return page.call() != null and page.call().session != null and page.call().session.is_ready()
+	var is_open: Callable = func() -> bool:
+		return is_ready.call() and search.call().is_open()
+	var shown: Callable = func() -> bool:
+		return is_open.call() and page.call().view == WorktreeView.View.SEARCH
+	var no_search: Callable = _says("No search open")
+	var not_shown: Callable = func() -> String:
+		if not is_ready.call():
+			return _repo_block()
+		if shown.call():
+			return ""
+		return "Switch to Search" if is_open.call() else "No search open"
+	Actions.register(&"search.open", "Search in files…", "Search",
+			func() -> void: page.call().open_search(page.call().selected_line_text()),
+			PackedStringArray(["Ctrl+Shift+F"]), is_ready, _repo_block)
+	Actions.register(&"view.search", "Search", "View",
+			func() -> void: page.call().show_view(WorktreeView.View.SEARCH), PackedStringArray(), is_open, no_search)
+	Actions.register(&"search.close", "Close search", "Search",
+			func() -> void: page.call().close_search(), PackedStringArray(), is_open, no_search)
+	var has_matches: Callable = func() -> bool: return shown.call() and search.call().has_matches()
+	var no_matches: Callable = func() -> String: return _or(not_shown.call(), "No matches")
+	var next: ActionRegistry.Action = Actions.register(&"search.next_match", "Next match", "Search",
+			func() -> void: search.call().step(true), PackedStringArray(["F3"]), has_matches, no_matches)
+	next.in_text_fields = true
+	var previous: ActionRegistry.Action = Actions.register(&"search.previous_match", "Previous match", "Search",
+			func() -> void: search.call().step(false), PackedStringArray(["Shift+F3"]), has_matches, no_matches)
+	previous.in_text_fields = true
+	var searching: Callable = func() -> bool:
+		return current_page() != null and current_page().view == WorktreeView.View.SEARCH
+	next.visible = searching
+	previous.visible = searching
+	Actions.register(&"search.collapse_all", "Collapse all files", "Search",
+			func() -> void: search.call().fold_all(true), PackedStringArray(),
+			func() -> bool: return shown.call() and search.call().has_fold(false),
+			func() -> String: return _or(not_shown.call(), "Every file is collapsed"))
+	Actions.register(&"search.expand_all", "Expand all files", "Search",
+			func() -> void: search.call().fold_all(false), PackedStringArray(),
+			func() -> bool: return shown.call() and search.call().has_fold(true),
+			func() -> String: return _or(not_shown.call(), "Every file is expanded"))
+	Actions.register(&"search.clear_options", "Clear search options", "Search",
+			func() -> void: search.call().field().clear_options(), PackedStringArray(),
+			func() -> bool: return shown.call() and not search.call().field().options().is_empty(),
+			func() -> String: return _or(not_shown.call(), "No options on"))
+	var has_target: Callable = func() -> bool: return shown.call() and not search.call().target_path().is_empty()
+	var no_target: Callable = func() -> String: return _or(not_shown.call(), "Select a match")
+	Actions.register(&"search.blame_line", "Blame at this line", "Search",
+			func() -> void: search.call().blame_target(), PackedStringArray(),
+			func() -> bool: return shown.call() and search.call().blame_reason().is_empty(),
+			func() -> String:
+				var why: String = not_shown.call()
+				return why if not why.is_empty() else search.call().blame_reason())
+	# The working copy's file: a commit's is not on disk.
+	var on_disk: Callable = func() -> bool:
+		return bool(has_target.call()) and search.call().searched_rev().is_empty()
+	var not_on_disk: Callable = func() -> String:
+		var why: String = no_target.call()
+		return why if not why.is_empty() else ("Searched a commit" if not search.call().searched_rev().is_empty() else "")
+	Actions.register(&"search.open_file", "Open", "Search",
+			func() -> void: OS.shell_open(search.call().target_absolute()), PackedStringArray(), on_disk, not_on_disk)
+	Actions.register(&"search.show_file", "Show in file manager", "Search",
+			func() -> void: OS.shell_show_in_file_manager(search.call().target_absolute()), PackedStringArray(),
+			on_disk, not_on_disk)
+	Actions.register(&"search.copy_path", "Copy path", "Search",
+			func() -> void: _copy(search.call().target_absolute()), PackedStringArray(), has_target, no_target)
+	var commit: Callable = func() -> Dictionary:
+		return page.call().commit_target() if is_ready.call() else {}
+	Actions.register(&"commit.search", "Search in this commit…", "History",
+			func() -> void:
+				var target: Dictionary = commit.call()
+				page.call().open_search("", {"oid": String(target["hash"]), "subject": String(target.get("subject", ""))}),
+			PackedStringArray(), func() -> bool: return not String(commit.call().get("hash", "")).is_empty(),
+			func() -> String: return _or(_repo_block(), "Select a commit"))
 
 
 func _register_compare_actions() -> void:

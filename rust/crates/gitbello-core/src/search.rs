@@ -1,0 +1,985 @@
+//! Search in repo: the lines of a repository's files that contain a text
+//! (`git grep`), in the working copy or in a commit's tree.
+//!
+//! git prints one record per matching line, `<path>\0<line>\0<text>\n`, a
+//! commit's paths prefixed with `<commit>:`. The matches in the text are
+//! wrapped in the colour codes of `color.grep.match`, set to `reverse` with
+//! every other colour off, so each match's place in the line is read from
+//! the output itself, whatever the pattern ([`GrepParser`]).
+//!
+//! A [`SearchLoader`] reads that stream on a job into a [`SearchResults`]
+//! table, files in git's order and their lines in order, while readers take
+//! short read locks. It stops at [`MAX_MATCHES`]. A [`PreviewLoader`] reads
+//! one file's text, coloured, for the preview beside the results.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
+use std::time::{Duration, Instant};
+
+use crate::backend::GitBackend;
+use crate::blame::{BlameSource, LARGE_BLAME_BYTES};
+use crate::diff::looks_binary;
+use crate::git::{CancelToken, GitError, GitErrorKind};
+use crate::highlight::hints::HINT_LINES;
+use crate::highlight::{detect, line_text, LineState, LineStates, Syntax};
+use crate::jobs::{JobId, JobOutput, JobScheduler, JobSpec};
+use crate::repo::{git_path, ParseError};
+
+/// Label of search jobs on the scheduler.
+pub const SEARCH_JOB_LABEL: &str = "search in repo";
+/// Label of the jobs that read the previewed file.
+pub const SEARCH_PREVIEW_JOB_LABEL: &str = "load search preview";
+
+/// A search stops reading once it found this many matches.
+pub const MAX_MATCHES: usize = 10_000;
+/// A matching line longer than this many characters is kept as a window of
+/// this many around its first match.
+pub const LINE_CHARS: usize = 500;
+/// How much of a long line the window keeps before its first match.
+const LEAD_CHARS: usize = 100;
+
+/// `git -c …` settings for a search: every colour off but the matches',
+/// which are drawn reversed (`ESC[7m` … `ESC[m`), and no fallback to
+/// searching outside the repository.
+pub const GREP_CONFIG: &[&str] = &[
+    "color.grep.match=reverse",
+    "color.grep.matchSelected=reverse",
+    "color.grep.matchContext=reverse",
+    "color.grep.filename=normal",
+    "color.grep.lineNumber=normal",
+    "color.grep.column=normal",
+    "color.grep.separator=normal",
+    "color.grep.selected=normal",
+    "color.grep.context=normal",
+    "color.grep.function=normal",
+    "grep.fallbackToNoIndex=false",
+];
+
+/// `git grep` arguments before the options of a [`SearchQuery`].
+pub const GREP_ARGS: &[&str] = &[
+    "grep",
+    "--color=always",
+    "-n",
+    "--no-column",
+    "-I",
+    "--null",
+];
+
+const MATCH_START: &[u8] = b"\x1b[7m";
+const MATCH_END: &[u8] = b"\x1b[m";
+
+/// What to look for, and where.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct SearchQuery {
+    /// The text, as typed.
+    pub text: String,
+    pub match_case: bool,
+    /// `text` is an extended regular expression; otherwise a fixed string.
+    pub regex: bool,
+    /// Only matches that are whole words.
+    pub whole_word: bool,
+    /// Also untracked files that are not ignored (the working copy only).
+    pub untracked: bool,
+    /// Which files: comma- or space-separated pathspecs, `!` before one
+    /// leaves its files out (`*.rs, !tests/`).
+    pub paths: String,
+    /// The commit whose tree is searched; `None` for the working copy.
+    pub rev: Option<String>,
+}
+
+impl SearchQuery {
+    /// A query without text searches nothing.
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// The path filter as pathspecs: each word as git reads it, `!word` as
+    /// `:(exclude)word`.
+    pub fn pathspecs(&self) -> Vec<String> {
+        self.paths
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .map(str::trim)
+            .filter(|word| !word.is_empty() && *word != "!")
+            .map(|word| match word.strip_prefix('!') {
+                Some(rest) => format!(":(exclude){rest}"),
+                None => word.to_owned(),
+            })
+            .collect()
+    }
+
+    /// The options after [`GREP_ARGS`]: case, pattern kind, words,
+    /// untracked files and the pattern (never read as a flag: `-e`).
+    pub fn options(&self) -> Vec<String> {
+        let mut args: Vec<String> = Vec::new();
+        if !self.match_case {
+            args.push("-i".to_owned());
+        }
+        args.push(if self.regex { "-E" } else { "-F" }.to_owned());
+        if self.whole_word {
+            args.push("-w".to_owned());
+        }
+        if self.untracked && self.rev.is_none() {
+            args.push("--untracked".to_owned());
+        }
+        args.push("-e".to_owned());
+        args.push(self.text.clone());
+        args
+    }
+}
+
+/// One matching line as git printed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GrepRecord {
+    pub path: PathBuf,
+    /// 1-based.
+    pub number: u32,
+    /// The whole line, without its line ending.
+    pub text: String,
+    /// The matches, as `[start, end)` character offsets in `text`.
+    pub ranges: Vec<(u32, u32)>,
+}
+
+impl GrepRecord {
+    /// Reads `<path>\0<line>\0<text>`; `prefix` (`<commit>:`) is cut from
+    /// the path of a commit's search.
+    pub fn parse(record: &[u8], prefix: &[u8]) -> Result<Self, ParseError> {
+        let bad = || ParseError::new("grep", String::from_utf8_lossy(record));
+        let mut fields = record.splitn(3, |&b| b == 0);
+        let path = fields.next().ok_or_else(bad)?;
+        let number = fields.next().ok_or_else(bad)?;
+        let text = fields.next().ok_or_else(bad)?;
+        let path = path.strip_prefix(prefix).unwrap_or(path);
+        if path.is_empty() {
+            return Err(bad());
+        }
+        let number: u32 = std::str::from_utf8(number)
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(bad)?;
+        let (text, ranges) = read_marked(text);
+        Ok(Self {
+            path: git_path(path),
+            number,
+            text,
+            ranges,
+        })
+    }
+}
+
+/// The text of a line whose matches git wrapped in [`MATCH_START`] and
+/// [`MATCH_END`], and where those matches are (in characters).
+fn read_marked(bytes: &[u8]) -> (String, Vec<(u32, u32)>) {
+    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let mut text = String::new();
+    let mut chars: u32 = 0;
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    let mut start: Option<u32> = None;
+    let mut rest = bytes;
+    let push = |segment: &[u8], text: &mut String, chars: &mut u32| {
+        let decoded = String::from_utf8_lossy(segment);
+        *chars = chars.saturating_add(u32::try_from(decoded.chars().count()).unwrap_or(u32::MAX));
+        text.push_str(&decoded);
+    };
+    loop {
+        let marker = if start.is_none() {
+            MATCH_START
+        } else {
+            MATCH_END
+        };
+        match find(rest, marker) {
+            Some(at) => {
+                push(&rest[..at], &mut text, &mut chars);
+                rest = &rest[at + marker.len()..];
+                match start.take() {
+                    None => start = Some(chars),
+                    Some(from) if chars > from => ranges.push((from, chars)),
+                    Some(_) => {}
+                }
+            }
+            None => {
+                push(rest, &mut text, &mut chars);
+                if let Some(from) = start.filter(|&from| chars > from) {
+                    ranges.push((from, chars));
+                }
+                break;
+            }
+        }
+    }
+    // The line ending may sit inside the last match's colour.
+    if text.ends_with('\r') {
+        text.pop();
+        let end = chars.saturating_sub(1);
+        if let Some(last) = ranges.last_mut() {
+            last.1 = last.1.min(end);
+        }
+        ranges.retain(|(from, to)| to > from);
+    }
+    (text, ranges)
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// Splits `git grep` output into records (lines), across chunks.
+#[derive(Debug, Default)]
+pub struct GrepParser {
+    pending: Vec<u8>,
+    prefix: Vec<u8>,
+}
+
+impl GrepParser {
+    /// A parser of the output of a search of `rev`'s tree (paths start with
+    /// `<rev>:`) or of the working copy (`None`).
+    pub fn new(rev: Option<&str>) -> Self {
+        Self {
+            pending: Vec::new(),
+            prefix: rev
+                .map(|r| format!("{r}:").into_bytes())
+                .unwrap_or_default(),
+        }
+    }
+
+    pub fn feed(
+        &mut self,
+        chunk: &[u8],
+        sink: &mut dyn FnMut(GrepRecord),
+    ) -> Result<(), ParseError> {
+        let mut rest = chunk;
+        while let Some(at) = rest.iter().position(|&b| b == b'\n') {
+            if self.pending.is_empty() {
+                self.record(&rest[..at], sink)?;
+            } else {
+                self.pending.extend_from_slice(&rest[..at]);
+                let line = std::mem::take(&mut self.pending);
+                self.record(&line, sink)?;
+            }
+            rest = &rest[at + 1..];
+        }
+        self.pending.extend_from_slice(rest);
+        Ok(())
+    }
+
+    pub fn finish(mut self, sink: &mut dyn FnMut(GrepRecord)) -> Result<(), ParseError> {
+        let line = std::mem::take(&mut self.pending);
+        if line.is_empty() {
+            return Ok(());
+        }
+        self.record(&line, sink)
+    }
+
+    fn record(&self, line: &[u8], sink: &mut dyn FnMut(GrepRecord)) -> Result<(), ParseError> {
+        if line.is_empty() {
+            return Ok(());
+        }
+        sink(GrepRecord::parse(line, &self.prefix)?);
+        Ok(())
+    }
+}
+
+/// A file with matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchFile {
+    pub path: PathBuf,
+    /// Its lines among [`SearchResults::line`].
+    pub lines: Range<usize>,
+    /// Matches in those lines.
+    pub matches: usize,
+}
+
+/// A matching line, kept short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchLine {
+    /// Index of its file.
+    pub file: usize,
+    /// 1-based.
+    pub number: u32,
+    /// The line, or a window of [`LINE_CHARS`] characters of it.
+    pub text: String,
+    /// Characters of the line before `text` (0 unless the line was cut).
+    pub clip: u32,
+    /// The line goes on after `text`.
+    pub cut_end: bool,
+    /// The matches, as `[start, end)` character offsets in the whole line.
+    pub ranges: Vec<(u32, u32)>,
+}
+
+impl SearchLine {
+    fn new(file: usize, record: GrepRecord) -> Self {
+        let length = record.text.chars().count();
+        if length <= LINE_CHARS {
+            return Self {
+                file,
+                number: record.number,
+                text: record.text,
+                clip: 0,
+                cut_end: false,
+                ranges: record.ranges,
+            };
+        }
+        let first = record.ranges.first().map_or(0, |r| r.0 as usize);
+        let start = first.saturating_sub(LEAD_CHARS).min(length - LINE_CHARS);
+        let text: String = record.text.chars().skip(start).take(LINE_CHARS).collect();
+        Self {
+            file,
+            number: record.number,
+            text,
+            clip: u32::try_from(start).unwrap_or(u32::MAX),
+            cut_end: start + LINE_CHARS < length,
+            ranges: record.ranges,
+        }
+    }
+
+    /// The matches that show in `text`, as offsets in it.
+    pub fn shown_ranges(&self) -> Vec<(u32, u32)> {
+        let shown = u32::try_from(self.text.chars().count()).unwrap_or(u32::MAX);
+        self.ranges
+            .iter()
+            .filter_map(|&(from, to)| {
+                let from = from.saturating_sub(self.clip).min(shown);
+                let to = to.saturating_sub(self.clip).min(shown);
+                (to > from).then_some((from, to))
+            })
+            .collect()
+    }
+}
+
+/// What a search found so far.
+#[derive(Debug, Default)]
+pub struct SearchResults {
+    files: Vec<SearchFile>,
+    lines: Vec<SearchLine>,
+    matches: usize,
+    capped: bool,
+}
+
+impl SearchResults {
+    /// Adds a line; files come in order, so a new path is a new file.
+    pub fn push(&mut self, record: GrepRecord) {
+        let count = record.ranges.len().max(1);
+        let same = self.files.last().is_some_and(|f| f.path == record.path);
+        if !same {
+            let at = self.lines.len();
+            self.files.push(SearchFile {
+                path: record.path.clone(),
+                lines: at..at,
+                matches: 0,
+            });
+        }
+        let file = self.files.len() - 1;
+        self.lines.push(SearchLine::new(file, record));
+        if let Some(entry) = self.files.last_mut() {
+            entry.lines.end = self.lines.len();
+            entry.matches += count;
+        }
+        self.matches += count;
+        if self.matches >= MAX_MATCHES {
+            self.capped = true;
+        }
+    }
+
+    pub fn files(&self) -> &[SearchFile] {
+        &self.files
+    }
+
+    pub fn file(&self, index: usize) -> Option<&SearchFile> {
+        self.files.get(index)
+    }
+
+    pub fn lines(&self) -> &[SearchLine] {
+        &self.lines
+    }
+
+    pub fn line(&self, index: usize) -> Option<&SearchLine> {
+        self.lines.get(index)
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// Matches found (a line counts each of its matches).
+    pub fn match_count(&self) -> usize {
+        self.matches
+    }
+
+    /// The search stopped at [`MAX_MATCHES`].
+    pub fn is_capped(&self) -> bool {
+        self.capped
+    }
+
+    /// The file at `path`.
+    pub fn file_index(&self, path: &Path) -> Option<usize> {
+        self.files.iter().position(|f| f.path == path)
+    }
+
+    /// The line of file `file` nearest to line `number`.
+    pub fn nearest_line(&self, file: usize, number: u32) -> Option<usize> {
+        let range = self.files.get(file)?.lines.clone();
+        range.min_by_key(|&at| self.lines[at].number.abs_diff(number))
+    }
+
+    /// The matches of `path` in its line `number`, as offsets in the whole
+    /// line; empty when that line did not match.
+    pub fn ranges_of(&self, file: usize, number: u32) -> &[(u32, u32)] {
+        let Some(entry) = self.files.get(file) else {
+            return &[];
+        };
+        let lines = &self.lines[entry.lines.clone()];
+        match lines.binary_search_by_key(&number, |l| l.number) {
+            Ok(at) => &lines[at].ranges,
+            Err(_) => &[],
+        }
+    }
+}
+
+/// Where a search stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchLoad {
+    Loading,
+    /// Read to the end, or to [`MAX_MATCHES`].
+    Done,
+    Cancelled,
+    Failed(GitError),
+}
+
+/// Timings and counts of a search, for the CLI and `docs/perf.md`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchProgress {
+    pub files: usize,
+    pub lines: usize,
+    pub matches: usize,
+    pub capped: bool,
+    pub state: SearchLoad,
+    /// Time from the start until the first line arrived.
+    pub first_line: Option<Duration>,
+    /// Time from the start until the search ended.
+    pub total: Option<Duration>,
+}
+
+#[derive(Debug)]
+struct Status {
+    state: SearchLoad,
+    first_line: Option<Duration>,
+    total: Option<Duration>,
+}
+
+#[derive(Debug)]
+struct Shared {
+    results: RwLock<SearchResults>,
+    /// Bumped whenever the results or the state change.
+    version: AtomicU64,
+    status: Mutex<Status>,
+    cancel: CancelToken,
+    started: Instant,
+}
+
+impl Shared {
+    fn status(&self) -> MutexGuard<'_, Status> {
+        self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn bump(&self) {
+        self.version.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Handle to a running or finished search. Dropping it cancels the search.
+#[derive(Debug)]
+pub struct SearchLoader {
+    shared: Arc<Shared>,
+    query: SearchQuery,
+}
+
+impl SearchLoader {
+    /// Searches as `query` says, as a read job on `scheduler`.
+    pub fn submit(
+        scheduler: &JobScheduler,
+        key: &Path,
+        toplevel: PathBuf,
+        query: SearchQuery,
+    ) -> (Self, JobId) {
+        let loader = Self::unstarted(query.clone());
+        let shared = Arc::clone(&loader.shared);
+        let spec = JobSpec::read(key, SEARCH_JOB_LABEL, move |ctx| {
+            run(ctx.backend(), &toplevel, &query, &shared);
+            Ok(JobOutput::Done)
+        })
+        .with_cancel(loader.shared.cancel.clone());
+        let id = scheduler.submit(spec);
+        (loader, id)
+    }
+
+    /// Searches on the calling thread. For the CLI and tests, never the UI.
+    pub fn load(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery) -> Self {
+        let loader = Self::unstarted(query.clone());
+        run(backend, toplevel, query, &loader.shared);
+        loader
+    }
+
+    fn unstarted(query: SearchQuery) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                results: RwLock::new(SearchResults::default()),
+                version: AtomicU64::new(0),
+                status: Mutex::new(Status {
+                    state: SearchLoad::Loading,
+                    first_line: None,
+                    total: None,
+                }),
+                cancel: CancelToken::new(),
+                started: Instant::now(),
+            }),
+            query,
+        }
+    }
+
+    pub fn query(&self) -> &SearchQuery {
+        &self.query
+    }
+
+    /// Read access to the results. Keep the guard short-lived: the search
+    /// waits on it.
+    pub fn results(&self) -> RwLockReadGuard<'_, SearchResults> {
+        self.shared
+            .results
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes whenever the results or the state do.
+    pub fn version(&self) -> u64 {
+        self.shared.version.load(Ordering::Acquire)
+    }
+
+    pub fn state(&self) -> SearchLoad {
+        self.shared.status().state.clone()
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.state() == SearchLoad::Loading
+    }
+
+    pub fn progress(&self) -> SearchProgress {
+        let (files, lines, matches, capped) = {
+            let results = self.results();
+            (
+                results.files().len(),
+                results.line_count(),
+                results.match_count(),
+                results.is_capped(),
+            )
+        };
+        let status = self.shared.status();
+        SearchProgress {
+            files,
+            lines,
+            matches,
+            capped,
+            state: status.state.clone(),
+            first_line: status.first_line,
+            total: status.total,
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.shared.cancel.cancel();
+    }
+}
+
+impl Drop for SearchLoader {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &Shared) {
+    let capped = || {
+        shared
+            .results
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_capped()
+    };
+    let result = backend.grep(toplevel, query, &shared.cancel, &mut |record| {
+        let mut results = shared
+            .results
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        results.push(record);
+        let stop = results.is_capped();
+        drop(results);
+        let mut status = shared.status();
+        if status.first_line.is_none() {
+            status.first_line = Some(shared.started.elapsed());
+        }
+        drop(status);
+        shared.bump();
+        !stop
+    });
+    let state = match result {
+        Ok(()) if shared.cancel.is_cancelled() => SearchLoad::Cancelled,
+        Ok(()) => SearchLoad::Done,
+        Err(err) if err.kind == GitErrorKind::Cancelled && !shared.cancel.is_cancelled() => {
+            if capped() {
+                SearchLoad::Done
+            } else {
+                SearchLoad::Cancelled
+            }
+        }
+        Err(err) if err.kind == GitErrorKind::Cancelled => SearchLoad::Cancelled,
+        Err(err) => SearchLoad::Failed(err),
+    };
+    let mut status = shared.status();
+    status.state = state;
+    status.total = Some(shared.started.elapsed());
+    drop(status);
+    shared.bump();
+}
+
+/// The previewed file: its lines, coloured.
+#[derive(Debug, Default)]
+pub struct PreviewText {
+    text: Vec<u8>,
+    /// Each line's bytes in `text`, without its newline.
+    lines: Vec<Range<usize>>,
+    syntax: Syntax,
+    states: LineStates,
+}
+
+impl PreviewText {
+    fn new(path: &Path, text: Vec<u8>, stop: impl Fn() -> bool) -> Self {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for (at, &byte) in text.iter().enumerate() {
+            if byte == b'\n' {
+                lines.push(start..at);
+                start = at + 1;
+            }
+        }
+        if start < text.len() {
+            lines.push(start..text.len());
+        }
+        let hints: Vec<String> = lines
+            .iter()
+            .take(HINT_LINES)
+            .map(|range| line_text(&text[range.clone()]))
+            .collect();
+        let syntax = Syntax::new(detect(path, hints.first().map(String::as_str)), &hints);
+        let states = LineStates::of_text(&syntax, &text, stop).unwrap_or_default();
+        Self {
+            text,
+            lines,
+            syntax,
+            states,
+        }
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    /// The bytes of line `line` (0-based), without its newline.
+    pub fn line_text(&self, line: usize) -> &[u8] {
+        self.lines
+            .get(line)
+            .and_then(|range| self.text.get(range.clone()))
+            .unwrap_or_default()
+    }
+
+    pub fn syntax(&self) -> Syntax {
+        self.syntax
+    }
+
+    /// The state line `line` (0-based) starts in.
+    pub fn line_state(&self, line: usize) -> LineState {
+        self.states.before(line)
+    }
+}
+
+/// Where the preview's text stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewLoad {
+    Loading,
+    Text,
+    Binary,
+    /// Larger than [`LARGE_BLAME_BYTES`], by this many bytes at least.
+    TooLarge(u64),
+    /// The file is gone (the working copy changed).
+    Missing,
+    Failed(GitError),
+}
+
+#[derive(Debug)]
+struct PreviewShared {
+    text: RwLock<PreviewText>,
+    state: Mutex<PreviewLoad>,
+    version: AtomicU64,
+    cancel: CancelToken,
+}
+
+/// Handle to the reading of the previewed file. Dropping it cancels it.
+#[derive(Debug)]
+pub struct PreviewLoader {
+    shared: Arc<PreviewShared>,
+}
+
+impl PreviewLoader {
+    /// Reads `path` as commit `rev` has it (the working copy without one)
+    /// as a read job on `scheduler`.
+    pub fn submit(
+        scheduler: &JobScheduler,
+        key: &Path,
+        toplevel: PathBuf,
+        rev: Option<String>,
+        path: PathBuf,
+    ) -> Self {
+        let loader = Self::unstarted();
+        let shared = Arc::clone(&loader.shared);
+        let spec = JobSpec::read(key, SEARCH_PREVIEW_JOB_LABEL, move |ctx| {
+            preview(ctx.backend(), &toplevel, rev.as_deref(), &path, &shared);
+            Ok(JobOutput::Done)
+        })
+        .with_cancel(loader.shared.cancel.clone());
+        scheduler.submit(spec);
+        loader
+    }
+
+    /// Reads on the calling thread. For the CLI and tests, never the UI.
+    pub fn load(backend: &dyn GitBackend, toplevel: &Path, rev: Option<&str>, path: &Path) -> Self {
+        let loader = Self::unstarted();
+        preview(backend, toplevel, rev, path, &loader.shared);
+        loader
+    }
+
+    fn unstarted() -> Self {
+        Self {
+            shared: Arc::new(PreviewShared {
+                text: RwLock::new(PreviewText::default()),
+                state: Mutex::new(PreviewLoad::Loading),
+                version: AtomicU64::new(0),
+                cancel: CancelToken::new(),
+            }),
+        }
+    }
+
+    /// The text. Keep the guard short-lived.
+    pub fn text(&self) -> RwLockReadGuard<'_, PreviewText> {
+        self.shared
+            .text
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn state(&self) -> PreviewLoad {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Changes when the text or the state does.
+    pub fn version(&self) -> u64 {
+        self.shared.version.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for PreviewLoader {
+    fn drop(&mut self) {
+        self.shared.cancel.cancel();
+    }
+}
+
+fn preview(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    rev: Option<&str>,
+    path: &Path,
+    shared: &PreviewShared,
+) {
+    let cancel = &shared.cancel;
+    let state = match backend.blame_source(toplevel, rev, path, LARGE_BLAME_BYTES, cancel) {
+        Ok(BlameSource::Text(text)) if looks_binary(&text) => PreviewLoad::Binary,
+        Ok(BlameSource::Text(text)) => {
+            let text = PreviewText::new(path, text, || cancel.is_cancelled());
+            *shared.text.write().unwrap_or_else(PoisonError::into_inner) = text;
+            PreviewLoad::Text
+        }
+        Ok(BlameSource::TooLarge(bytes)) => PreviewLoad::TooLarge(bytes),
+        Ok(BlameSource::Missing) => PreviewLoad::Missing,
+        Err(err) => PreviewLoad::Failed(err),
+    };
+    *shared.state.lock().unwrap_or_else(PoisonError::into_inner) = state;
+    shared.version.fetch_add(1, Ordering::AcqRel);
+}
+
+/// `ranges` (character offsets in `text`) as columns of
+/// [`crate::diff::display_text`]`(text)`: tabs expanded, the text cut at
+/// [`crate::diff::MAX_DISPLAY_CHARS`].
+pub fn display_ranges(text: &str, ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    use crate::diff::{MAX_DISPLAY_CHARS, TAB_WIDTH};
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    // Column of each character, and of the end.
+    let mut columns: Vec<u32> = Vec::new();
+    let mut column = 0usize;
+    for ch in text.chars() {
+        if column >= MAX_DISPLAY_CHARS {
+            break;
+        }
+        columns.push(u32::try_from(column).unwrap_or(u32::MAX));
+        column += if ch == '\t' {
+            TAB_WIDTH - column % TAB_WIDTH
+        } else {
+            1
+        };
+    }
+    let end = u32::try_from(column).unwrap_or(u32::MAX);
+    let at = |offset: u32| columns.get(offset as usize).copied().unwrap_or(end);
+    ranges
+        .iter()
+        .map(|&(from, to)| (at(from), at(to)))
+        .filter(|(from, to)| to > from)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn records(output: &[u8], rev: Option<&str>) -> Vec<GrepRecord> {
+        let mut out = Vec::new();
+        // Fed a few bytes at a time: records span chunks.
+        let mut parser = GrepParser::new(rev);
+        for chunk in output.chunks(7) {
+            parser.feed(chunk, &mut |r| out.push(r)).unwrap();
+        }
+        parser.finish(&mut |r| out.push(r)).unwrap();
+        out
+    }
+
+    #[test]
+    fn reads_matches_from_the_colours() {
+        // Captured from `git grep --color=always -n --null -i -e foo` with
+        // GREP_CONFIG.
+        let output = b"a b.txt\x001\x00\x1b[7mfoo\x1b[m bar \x1b[7mfoo\x1b[m\n\
+                       a b.txt\x003\x00\x1b[7mFoo\x1b[m end\n\
+                       \xc3\xbc.txt\x001\x00x \x1b[7mfoo\x1b[m\n";
+        let out = records(output, None);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].path, git_path(b"a b.txt"));
+        assert_eq!(out[0].number, 1);
+        assert_eq!(out[0].text, "foo bar foo");
+        assert_eq!(out[0].ranges, vec![(0, 3), (8, 11)]);
+        assert_eq!(out[1].number, 3);
+        assert_eq!(out[1].ranges, vec![(0, 3)]);
+        assert_eq!(out[2].path, git_path("ü.txt".as_bytes()));
+        assert_eq!(out[2].ranges, vec![(2, 5)]);
+    }
+
+    #[test]
+    fn counts_characters_not_bytes() {
+        let out = records("p\x002\x00héé \x1b[7mñ\x1b[m!\n".as_bytes(), None);
+        assert_eq!(out[0].text, "héé ñ!");
+        assert_eq!(out[0].ranges, vec![(4, 5)]);
+    }
+
+    #[test]
+    fn cuts_a_commits_prefix_and_crlf() {
+        let output = b"0123abc:src/x.rs\x0010\x00let \x1b[7mx\x1b[m = 1;\r\n";
+        let out = records(output, Some("0123abc"));
+        assert_eq!(out[0].path, git_path(b"src/x.rs"));
+        assert_eq!(out[0].text, "let x = 1;");
+        assert_eq!(out[0].ranges, vec![(4, 5)]);
+        // A match running into the line ending.
+        let out = records(b"p\x001\x00end \x1b[7mx\r\x1b[m\n", None);
+        assert_eq!(out[0].text, "end x");
+        assert_eq!(out[0].ranges, vec![(4, 5)]);
+    }
+
+    #[test]
+    fn a_broken_record_is_an_error() {
+        let mut parser = GrepParser::new(None);
+        assert!(parser.feed(b"no fields\n", &mut |_| {}).is_err());
+        let mut parser = GrepParser::new(None);
+        assert!(parser.feed(b"p\x00x\x00text\n", &mut |_| {}).is_err());
+    }
+
+    #[test]
+    fn keeps_a_window_of_a_long_line() {
+        let mut text = "a".repeat(1000);
+        text.push_str("\x1b[7mneedle\x1b[m");
+        text.push_str(&"b".repeat(1000));
+        let out = records(format!("p\x001\x00{text}\n").as_bytes(), None);
+        let line = SearchLine::new(0, out[0].clone());
+        assert_eq!(line.text.chars().count(), LINE_CHARS);
+        assert_eq!(line.clip, 900);
+        assert!(line.cut_end);
+        assert_eq!(line.ranges, vec![(1000, 1006)]);
+        assert_eq!(line.shown_ranges(), vec![(100, 106)]);
+        assert!(line.text[100..106].eq("needle"));
+    }
+
+    #[test]
+    fn groups_lines_by_file_and_caps() {
+        let mut results = SearchResults::default();
+        let record = |path: &str, number: u32| GrepRecord {
+            path: PathBuf::from(path),
+            number,
+            text: "x".to_owned(),
+            ranges: vec![(0, 1)],
+        };
+        results.push(record("a", 1));
+        results.push(record("a", 5));
+        results.push(record("b", 2));
+        assert_eq!(results.files().len(), 2);
+        assert_eq!(results.files()[0].lines, 0..2);
+        assert_eq!(results.files()[1].matches, 1);
+        assert_eq!(results.nearest_line(0, 4), Some(1));
+        assert_eq!(results.ranges_of(0, 5), &[(0, 1)]);
+        assert!(results.ranges_of(0, 2).is_empty());
+        assert!(!results.is_capped());
+        for n in 0..MAX_MATCHES {
+            results.push(record("c", u32::try_from(n).unwrap()));
+        }
+        assert!(results.is_capped());
+    }
+
+    #[test]
+    fn ranges_follow_expanded_tabs() {
+        assert_eq!(
+            display_ranges("\tab\tx", &[(1, 3), (4, 5)]),
+            vec![(4, 6), (8, 9)]
+        );
+        assert_eq!(display_ranges("plain", &[(0, 5)]), vec![(0, 5)]);
+    }
+
+    #[test]
+    fn reads_the_path_filter() {
+        let query = SearchQuery {
+            paths: "*.rs, !tests/ src/ui ,!".to_owned(),
+            ..SearchQuery::default()
+        };
+        assert_eq!(
+            query.pathspecs(),
+            vec!["*.rs", ":(exclude)tests/", "src/ui"]
+        );
+    }
+
+    #[test]
+    fn builds_the_options() {
+        let mut query = SearchQuery {
+            text: "-x".to_owned(),
+            untracked: true,
+            ..SearchQuery::default()
+        };
+        assert_eq!(query.options(), vec!["-i", "-F", "--untracked", "-e", "-x"]);
+        query.match_case = true;
+        query.regex = true;
+        query.whole_word = true;
+        query.rev = Some("abc".to_owned());
+        assert_eq!(query.options(), vec!["-E", "-w", "-e", "-x"]);
+    }
+}

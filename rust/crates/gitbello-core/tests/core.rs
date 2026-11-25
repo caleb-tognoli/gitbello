@@ -42,6 +42,7 @@ mod patch;
 mod remotes;
 mod reset;
 mod runtime;
+mod search;
 mod selection;
 mod shelf_files;
 mod shelf_lines;

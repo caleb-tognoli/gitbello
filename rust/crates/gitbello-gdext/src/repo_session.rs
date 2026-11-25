@@ -22,6 +22,7 @@ use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::{
     BranchDelete, DiffSlot, DiffState, FileHistoryRequest, FileSelection, RepoState,
 };
+use gitbello_core::search::SearchQuery;
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
 use gitbello_core::worktree_setup::WorktreeSetup;
 use gitbello_core::worktrees::{worktree_path, CleanupReason};
@@ -139,6 +140,14 @@ impl RepoSession {
     /// file's history has none.
     #[signal]
     fn blame_version_found(oid: GString);
+    /// The search has more lines, ended, failed or ran again, or its
+    /// selection or folded files changed (`repo_search_info`, `repo_search_rows`).
+    #[signal]
+    fn repo_search_changed();
+    /// The previewed file was read, again or for the first time
+    /// (`repo_search_preview_info`).
+    #[signal]
+    fn repo_search_preview_changed();
     /// The worktree folder is gone; the session no longer refreshes.
     #[signal]
     fn missing();
@@ -2270,6 +2279,143 @@ impl RepoSession {
     fn restore_file_version(&self, oid: GString) -> i64 {
         let oid = oid.to_string();
         job_id(runtime_cell::with(|rt| rt.restore_file_version(&self.key, &oid)).flatten())
+    }
+
+    // --- Search in repo ----------------------------------------------
+
+    /// Searches the files for `text` (`git grep`), with `options`: `{rev
+    /// (a commit whose tree to search, "" for the working copy), match_case,
+    /// regex, whole_word, untracked, paths (the path filter: comma- or
+    /// space-separated pathspecs, `!` to leave out)}`. An empty text clears
+    /// the results; the same search again does nothing. `repo_search_changed`
+    /// follows, again as lines arrive.
+    #[func]
+    fn search_repo(&self, text: GString, options: VarDictionary) {
+        let flag =
+            |name: &str| options.get(name).and_then(|v| v.try_to::<bool>().ok()) == Some(true);
+        let string = |name: &str| {
+            options
+                .get(name)
+                .and_then(|v| v.try_to::<GString>().ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        };
+        let rev = string("rev");
+        let query = SearchQuery {
+            text: text.to_string(),
+            match_case: flag("match_case"),
+            regex: flag("regex"),
+            whole_word: flag("whole_word"),
+            untracked: flag("untracked"),
+            paths: string("paths"),
+            rev: (!rev.is_empty()).then_some(rev),
+        };
+        runtime_cell::with(|rt| rt.search_repo(&self.key, query));
+    }
+
+    /// Ends the search.
+    #[func]
+    fn close_repo_search(&self) {
+        runtime_cell::with(|rt| rt.close_search(&self.key));
+    }
+
+    /// See `convert::search_info`.
+    #[func]
+    fn repo_search_info(&self) -> VarDictionary {
+        self.read(|s| convert::search_info(s.repo_search()))
+            .unwrap_or_else(|| convert::search_info(None))
+    }
+
+    /// See `convert::search_rows`.
+    #[func]
+    fn repo_search_rows(&self, start: i64, count: i64) -> Array<VarDictionary> {
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| Some(convert::search_rows(s.repo_search()?, start, count)))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Selects matching line `line` (its index among the results, -1 for
+    /// none) and previews its file. `repo_search_changed` follows.
+    #[func]
+    fn repo_search_select(&self, line: i64) {
+        let line = usize::try_from(line).ok();
+        runtime_cell::with(|rt| rt.select_search_line(&self.key, line));
+    }
+
+    /// Selects the next matching line (or the one before), wrapping, and
+    /// opens its file when folded; returns its row, -1 without lines.
+    #[func]
+    fn repo_search_step(&self, forward: bool) -> i64 {
+        runtime_cell::with(|rt| {
+            let line = rt.step_search(&self.key, forward)?;
+            rt.repo(&self.key)?.repo_search()?.row_of_line(line)
+        })
+        .flatten()
+        .map_or(-1, to_i64)
+    }
+
+    /// The row of matching line `line`, -1 when its file is folded.
+    #[func]
+    fn repo_search_row_of_line(&self, line: i64) -> i64 {
+        let Ok(line) = usize::try_from(line) else {
+            return -1;
+        };
+        self.read(|s| s.repo_search()?.row_of_line(line))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// The row of file `file`'s header, -1 when there is none.
+    #[func]
+    fn repo_search_row_of_file(&self, file: i64) -> i64 {
+        let Ok(file) = usize::try_from(file) else {
+            return -1;
+        };
+        self.read(|s| s.repo_search()?.row_of_file(file))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// Folds (hides the lines of) or opens the files at `paths`.
+    #[func]
+    fn repo_search_fold(&self, paths: PackedStringArray, folded: bool) {
+        let paths: Vec<PathBuf> = paths
+            .as_slice()
+            .iter()
+            .map(|p| PathBuf::from(p.to_string()))
+            .collect();
+        runtime_cell::with(|rt| rt.fold_search_files(&self.key, &paths, folded));
+    }
+
+    /// Folds or opens every file of the results.
+    #[func]
+    fn repo_search_fold_all(&self, folded: bool) {
+        runtime_cell::with(|rt| rt.fold_all_search_files(&self.key, folded));
+    }
+
+    /// See `convert::search_preview_info`.
+    #[func]
+    fn repo_search_preview_info(&self) -> VarDictionary {
+        self.read(|s| convert::search_preview_info(s.repo_search()))
+            .unwrap_or_else(|| convert::search_preview_info(None))
+    }
+
+    /// See `convert::search_preview_lines`.
+    #[func]
+    fn repo_search_preview_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| {
+            Some(convert::search_preview_lines(
+                s.repo_search()?,
+                start,
+                count,
+            ))
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     // --- Blame --------------------------------------------------------

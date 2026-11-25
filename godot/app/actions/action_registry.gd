@@ -112,6 +112,17 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"compare.copy_hash": &"Hash",
 	&"compare.all_changes": &"FileList",
 	&"view.file_history": &"FileHistory",
+	&"view.search": &"Search",
+	&"search.open": &"Search",
+	&"search.close": &"Close",
+	&"search.next_match": &"ChevronDown",
+	&"search.previous_match": &"ChevronUp",
+	&"search.blame_line": &"Blame",
+	&"search.open_file": &"ExternalLink",
+	&"search.show_file": &"Folder",
+	&"search.copy_path": &"ActionCopy",
+	&"search.clear_options": &"Clear",
+	&"commit.search": &"Search",
 	&"file_history.open": &"FileHistory",
 	&"file_history.close": &"Close",
 	&"file_history.compare_versions": &"GitCompare",
@@ -291,6 +302,9 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"compare.restore_left": "Restore from left",
 	&"compare.restore_right": "Restore from right",
 	&"blame.before": "Blame before",
+	&"search.open": "Search in files…",
+	&"search.collapse_all": "Collapse all",
+	&"search.expand_all": "Expand all",
 }
 
 ## Where an action's shortcut works: `GLOBAL` anywhere, the others in one part
@@ -309,6 +323,7 @@ const CONTEXT_PREFIXES: Dictionary[String, StringName] = {
 	"compare.": &"Compare",
 	"file_history.": &"File history",
 	"blame.": &"File history",
+	"search.": &"Search",
 }
 ## Ids whose context differs from their prefix's.
 const CONTEXT_IDS: Dictionary[StringName, StringName] = {
@@ -319,11 +334,14 @@ const CONTEXT_IDS: Dictionary[StringName, StringName] = {
 	&"file_history.open": GLOBAL,
 	&"file_history.close": GLOBAL,
 	&"file_history.blame": GLOBAL,
+	&"search.open": GLOBAL,
+	&"search.close": GLOBAL,
+	&"commit.search": &"History",
 }
 ## Contexts shown inside others: the diff sits in Changes, History and
 ## Shelves. The resolver replaces the diff, so it overlaps only `GLOBAL`.
 const CONTEXTS_INSIDE: Dictionary[StringName, Array] = {
-	&"Diff": [&"Changes", &"History", &"Shelves", &"Compare", &"File history"],
+	&"Diff": [&"Changes", &"History", &"Shelves", &"Compare", &"File history", &"Search"],
 }
 
 

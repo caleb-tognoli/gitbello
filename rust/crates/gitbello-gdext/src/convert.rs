@@ -32,9 +32,10 @@ use gitbello_core::repo::{
     RefKind, RepoStatus, Shelf, ShelfFile, StashEntry, Worktree,
 };
 use gitbello_core::runtime::{
-    BlameState, CompareState, ConflictState, DiffState, FileHistoryState, FileSelection, RepoState,
-    WorkingVersion,
+    BlameState, CompareState, ConflictState, DiffState, FileHistoryState, FileSelection,
+    RepoSearch, RepoState, SearchRow, WorkingVersion,
 };
+use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
 use gitbello_core::sidebar::{operation_label, Badge, BranchNode, LabelKind, RefLabel};
 use godot::prelude::*;
 
@@ -1879,4 +1880,209 @@ pub fn blame_line(blame: &BlameState, line: usize) -> VarDictionary {
         "previous" => &previous,
         "previous_path" => &previous_path,
     }
+}
+
+// --- Search in repo -------------------------------------------------------
+
+fn ranges_array(ranges: &[(u32, u32)]) -> PackedInt32Array {
+    let mut out = PackedInt32Array::new();
+    for &(from, to) in ranges {
+        out.push(i32::try_from(from).unwrap_or(i32::MAX));
+        out.push(i32::try_from(to).unwrap_or(i32::MAX));
+    }
+    out
+}
+
+/// The worktree's search: `{open}` without one, else `{open, state
+/// (idle, loading, done, error), error (error_dict), text, rev, files, lines,
+/// matches, capped, rows, reloading, selected (the selected line's index
+/// among the results, -1 for none), selected_row (-1 when hidden or none)}`.
+pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
+    let Some(search) = search else {
+        return vdict! { "open" => false };
+    };
+    let load = search.load();
+    let state = match &load {
+        None => "idle",
+        Some(SearchLoad::Loading) => "loading",
+        Some(SearchLoad::Done) => "done",
+        Some(SearchLoad::Failed(_) | SearchLoad::Cancelled) => "error",
+    };
+    let error = match &load {
+        Some(SearchLoad::Failed(error)) => error_dict(error),
+        _ => VarDictionary::new(),
+    };
+    let (files, lines, matches, capped) = match search.results() {
+        Some(results) => (
+            results.files().len(),
+            results.line_count(),
+            results.match_count(),
+            results.is_capped(),
+        ),
+        None => (0, 0, 0, false),
+    };
+    let selected = search.selected_line();
+    let selected_row = selected.and_then(|line| search.row_of_line(line));
+    let query = search.query();
+    vdict! {
+        "open" => true,
+        "state" => state,
+        "error" => &error,
+        "text" => &gstr(&query.text),
+        "rev" => &gstr(query.rev.as_deref().unwrap_or_default()),
+        "files" => to_i64(files),
+        "lines" => to_i64(lines),
+        "matches" => to_i64(matches),
+        "capped" => capped,
+        "rows" => to_i64(search.row_count()),
+        "reloading" => search.is_reloading(),
+        "selected" => selected.map_or(-1, to_i64),
+        "selected_row" => selected_row.map_or(-1, to_i64),
+    }
+}
+
+/// Rows `start..start + count` of the results: a file's header `{kind
+/// "file", file, path, matches, folded}`, or a matching line `{kind "line",
+/// line, file, path, number, text, ranges (the matches in `text`, as
+/// `[start, end)` pairs of columns), clipped (characters cut before
+/// `text`), cut_end, selected}`.
+pub fn search_rows(search: &RepoSearch, start: usize, count: usize) -> Array<VarDictionary> {
+    let mut out = Array::new();
+    // Before the results' guard: it reads them too.
+    let selected = search.selected_line();
+    let Some(results) = search.results() else {
+        return out;
+    };
+    for row in search.rows(start, count) {
+        let dict = match *row {
+            SearchRow::File(index) => {
+                let Some(file) = results.file(index) else {
+                    continue;
+                };
+                vdict! {
+                    "kind" => "file",
+                    "file" => to_i64(index),
+                    "path" => &path_str(&file.path),
+                    "matches" => to_i64(file.matches),
+                    "folded" => search.is_folded(&file.path),
+                }
+            }
+            SearchRow::Line(index) => {
+                let Some(line) = results.line(index) else {
+                    continue;
+                };
+                let path = results
+                    .file(line.file)
+                    .map(|f| path_str(&f.path))
+                    .unwrap_or_default();
+                let ranges = display_ranges(&line.text, &line.shown_ranges());
+                vdict! {
+                    "kind" => "line",
+                    "line" => to_i64(index),
+                    "file" => to_i64(line.file),
+                    "path" => &path,
+                    "number" => i64::from(line.number),
+                    "text" => &gstr(&display_text(line.text.as_bytes())),
+                    "ranges" => &ranges_array(&ranges),
+                    "clipped" => line.clip > 0,
+                    "cut_end" => line.cut_end,
+                    "selected" => selected == Some(index),
+                }
+            }
+        };
+        out.push(&dict);
+    }
+    out
+}
+
+/// The previewed file: `{open}` without one, else `{open, state (loading,
+/// text, binary, too_large, missing, error), error, path, rev, lines,
+/// bytes (too_large), line (the selected line's number, 0 for none, when
+/// it is in this file)}`.
+pub fn search_preview_info(search: Option<&RepoSearch>) -> VarDictionary {
+    let Some(preview) = search.and_then(RepoSearch::preview) else {
+        return vdict! { "open" => false };
+    };
+    let load = preview.load();
+    let state = match &load {
+        PreviewLoad::Loading => "loading",
+        PreviewLoad::Text => "text",
+        PreviewLoad::Binary => "binary",
+        PreviewLoad::TooLarge(_) => "too_large",
+        PreviewLoad::Missing => "missing",
+        PreviewLoad::Failed(_) => "error",
+    };
+    let error = match &load {
+        PreviewLoad::Failed(error) => error_dict(error),
+        _ => VarDictionary::new(),
+    };
+    let bytes = match load {
+        PreviewLoad::TooLarge(bytes) => i64::try_from(bytes).unwrap_or(i64::MAX),
+        _ => 0,
+    };
+    let line = search.map_or(0, |s| selected_number_in(s, preview.path()));
+    vdict! {
+        "open" => true,
+        "state" => state,
+        "error" => &error,
+        "path" => &path_str(preview.path()),
+        "rev" => &gstr(preview.rev().unwrap_or_default()),
+        "lines" => to_i64(preview.text().line_count()),
+        "bytes" => bytes,
+        "line" => i64::from(line),
+    }
+}
+
+/// The selected line's number when it is in `path`, else 0.
+fn selected_number_in(search: &RepoSearch, path: &Path) -> u32 {
+    let Some(results) = search.results() else {
+        return 0;
+    };
+    search
+        .selected_line()
+        .and_then(|at| results.line(at))
+        .filter(|line| results.file(line.file).is_some_and(|f| f.path == path))
+        .map_or(0, |line| line.number)
+}
+
+/// Lines `start..start + count` of the previewed file, shaped as the diff
+/// view's unchanged lines (`kind` 1, the number as `old` and `new`, `text`,
+/// `syntax`) plus `marks` (the matches, as `[start, end)` column pairs) and
+/// `current` (the selected line).
+pub fn search_preview_lines(
+    search: &RepoSearch,
+    start: usize,
+    count: usize,
+) -> Array<VarDictionary> {
+    let mut out = Array::new();
+    let Some(preview) = search.preview() else {
+        return out;
+    };
+    // Before the results' guard: it reads them too.
+    let current = selected_number_in(search, preview.path());
+    let results = search.results();
+    let file = results.as_ref().and_then(|r| r.file_index(preview.path()));
+    let text = preview.text();
+    let syntax = text.syntax();
+    let end = start.saturating_add(count).min(text.line_count());
+    for line in start.min(end)..end {
+        let number = u32::try_from(line + 1).unwrap_or(u32::MAX);
+        let raw = text.line_text(line);
+        let mut row = plain_line(1, number, number, raw, &syntax, text.line_state(line));
+        let marks = match (&results, file) {
+            (Some(results), Some(file)) => {
+                let ranges = results.ranges_of(file, number);
+                if ranges.is_empty() {
+                    Vec::new()
+                } else {
+                    display_ranges(&String::from_utf8_lossy(raw), ranges)
+                }
+            }
+            _ => Vec::new(),
+        };
+        row.set("marks", &ranges_array(&marks));
+        row.set("current", current == number);
+        out.push(&row);
+    }
+    out
 }

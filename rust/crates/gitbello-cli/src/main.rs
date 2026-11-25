@@ -43,6 +43,7 @@ commands:
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
   blame <root> <file> [--rev <rev>] [-w] [-M] [--lines a..b] [--time]
+  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--untracked] [--paths <filter>] [--lines a..b] [--time]
                                    who last changed each line (the working
                                    copy without --rev; default lines 0..50)
   op-state <path>                  git dirs and in-progress operation
@@ -90,6 +91,7 @@ fn main() -> Result<()> {
         Some("patch") => repo_cmds::patch(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
+        Some("search") => repo_cmds::search(rest),
         Some("op-state") => repo_cmds::op_state(rest),
         Some("watch") => repo_cmds::watch(rest),
         Some("config") => repo_cmds::config(rest),

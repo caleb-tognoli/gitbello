@@ -759,6 +759,82 @@ pub fn blame(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `search <root> <text> …`: Search in repo, as the app runs it: a line per
+/// match `path:line: text`, matches as `[…]`.
+pub fn search(args: &[String]) -> Result<()> {
+    use gitbello_core::search::{SearchLoad, SearchLoader, SearchQuery};
+
+    let mut positional = Vec::new();
+    let mut query = SearchQuery::default();
+    let mut lines = 0..50;
+    let mut time = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--rev" => query.rev = Some(iter.next().context("--rev needs a revision")?.clone()),
+            "--case" => query.match_case = true,
+            "--regex" => query.regex = true,
+            "--word" => query.whole_word = true,
+            "--untracked" => query.untracked = true,
+            "--paths" => query.paths = iter.next().context("--paths needs a filter")?.clone(),
+            "--lines" => {
+                let spec = iter.next().context("--lines needs a range like 0..50")?;
+                lines = crate::parse_range(spec)?;
+            }
+            "--time" => time = true,
+            other => positional.push(other),
+        }
+    }
+    let [root, text] = positional[..] else {
+        bail!("search needs a worktree root and the text to look for");
+    };
+    query.text = text.to_owned();
+    let backend = backend()?;
+    let loader = SearchLoader::load(&backend, Path::new(root), &query);
+    let progress = loader.progress();
+    match progress.state.clone() {
+        SearchLoad::Done => {}
+        SearchLoad::Failed(err) => return Err(err).context("search failed"),
+        SearchLoad::Loading | SearchLoad::Cancelled => bail!("the search did not finish"),
+    }
+    let results = loader.results();
+    for line in results.lines().iter().skip(lines.start).take(lines.len()) {
+        let path = results
+            .file(line.file)
+            .map(|f| f.path.display().to_string());
+        let mut shown = String::new();
+        let mut at = 0usize;
+        let chars: Vec<char> = line.text.chars().collect();
+        for (from, to) in line.shown_ranges() {
+            let (from, to) = (from as usize, to as usize);
+            shown.extend(&chars[at..from]);
+            shown.push('[');
+            shown.extend(&chars[from..to]);
+            shown.push(']');
+            at = to;
+        }
+        shown.extend(&chars[at..]);
+        println!("{}:{}: {shown}", path.unwrap_or_default(), line.number);
+    }
+    drop(results);
+    eprintln!(
+        "{} files · {} lines · {} matches{}",
+        progress.files,
+        progress.lines,
+        progress.matches,
+        if progress.capped { " (capped)" } else { "" }
+    );
+    if time {
+        let ms = |d: Option<std::time::Duration>| d.map_or(0.0, |d| d.as_secs_f64() * 1e3);
+        eprintln!(
+            "first line {:.0} ms · search {:.0} ms",
+            ms(progress.first_line),
+            ms(progress.total)
+        );
+    }
+    Ok(())
+}
+
 /// `preview <root> <file> [--staged|--untracked] [--time]`: the Markdown
 /// preview of one file's diff, a line per block (`+` added, `-` removed,
 /// `~` changed), changed words as `[-old-]` and `{+new+}`.

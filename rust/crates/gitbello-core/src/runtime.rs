@@ -71,6 +71,7 @@ mod file_history;
 mod ignore;
 mod new_worktree;
 mod patch;
+mod repo_search;
 mod reset;
 mod shelve_lines;
 mod web_pages;
@@ -103,6 +104,10 @@ pub use ignore::{
 };
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, StaleBase, FETCH_TIMEOUT};
+use repo_search::repo_search_after_status;
+pub use repo_search::{
+    RepoSearch, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL, SEARCH_PREVIEW_JOB_LABEL,
+};
 use reset::ResetState;
 pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
@@ -382,6 +387,15 @@ pub enum RuntimeEvent {
     /// or more lines, ended, failed, ran again, or its focused commit
     /// changed or loaded.
     BlameChanged {
+        repo: PathBuf,
+    },
+    /// The search started with [`Runtime::search_repo`] has more lines,
+    /// ended, failed, ran again, or its selection or folded files changed.
+    RepoSearchChanged {
+        repo: PathBuf,
+    },
+    /// The file previewed beside the search results was read (again).
+    RepoSearchPreviewChanged {
         repo: PathBuf,
     },
     /// What [`Runtime::blame_before`] found: the version of the file the
@@ -735,6 +749,7 @@ pub struct RepoState {
     file_history: Option<FileHistoryState>,
     file_diff: Option<DiffState>,
     blame: Option<BlameState>,
+    repo_search: Option<RepoSearch>,
     /// Backups of recent discards, newest last.
     discards: Vec<Vec<(PathBuf, String)>>,
     /// The order the file-level undos above were pushed in (Edit → Undo).
@@ -828,6 +843,7 @@ impl RepoState {
             file_history: None,
             file_diff: None,
             blame: None,
+            repo_search: None,
             discards: Vec::new(),
             undo_order: UndoOrder::default(),
             endings_only: HashSet::new(),
@@ -4131,6 +4147,7 @@ impl Runtime {
         self.advance_searches(&mut out);
         self.advance_file_histories(&mut out);
         self.advance_blames(&mut out);
+        self.advance_repo_searches(&mut out);
         self.run_auto_fetch();
         let latest = self.runner.log().latest_seq();
         if latest != self.log_seq {
@@ -4590,6 +4607,7 @@ impl Runtime {
                             out,
                         );
                         blame_after_status(&self.scheduler, state, out);
+                        repo_search_after_status(&self.scheduler, state);
                         // Conflict markers live in the files, not the status.
                         if state.conflict.is_some() || state.operation.is_some() {
                             self.diff_generation += 1;
@@ -4628,6 +4646,7 @@ impl Runtime {
                             out,
                         );
                         blame_after_status(&self.scheduler, state, out);
+                        repo_search_after_status(&self.scheduler, state);
                     }
                     if refresh == RefreshKind::Refs {
                         compare_after_refs(&self.scheduler, state, &mut self.diff_generation);

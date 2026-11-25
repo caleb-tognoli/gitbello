@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Search
+- Search in files (Ctrl+Shift+F, Edit menu) searches the text of every file of the
+  worktree as you type, in a closable Search tab: results grouped by file with every match
+  tinted, the selected match's file beside them, F3 / Shift+F3 to step, Match case, Regex,
+  Whole word, Include untracked and a Files filter. History's commit menu has Search in this
+  commit…. Blame at this line opens the file's blame at the match. Results follow your
+  edits. Fetch moved to Ctrl+Shift+R.
+
 ### Image diffs
 - Large changed images show sooner: both sides are read while git compares the file, so
   a 4096×4096 PNG appears in under 200 ms instead of 360 ms, and an image shown again

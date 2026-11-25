@@ -29,9 +29,9 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return button.text == "Push" and button.counts().ahead == 1),
 			"Sync shows the commit to push: %s" % button.text)
 
-	# Ctrl+Shift+F fetches; with no button behind it, a progress toast shows it.
+	# Ctrl+Shift+R fetches; with no button behind it, a progress toast shows it.
 	var toasts: Toasts = main.toasts()
-	press("Ctrl+Shift+F")
+	press("Ctrl+Shift+R")
 	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("Fetching repo-8…")),
 			"a progress toast shows the fetch: %s" % [toasts.toast_texts()])
 	expect(await wait_until(func() -> bool: return _behind(session) == 1), "the fetch found one commit to pull")

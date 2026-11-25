@@ -115,11 +115,11 @@ One big button whose action follows the active branch's state:
 
 ## Main panes
 
-The panes switch between **Changes**, **History**, **Shelves**, **Compare** and **File history** with a segmented switch that shows counts, in the header row after the Branch and Sync buttons (which cut long captions short so the switch stays visible). Shelves appears only when at least one shelf exists anywhere in the repository; Compare and File history only while one is open, each with a close × on its tab (`ClosableViewTab`). Alt+1 … Alt+5 pick the switch's buttons by place; Alt+PageDown / Alt+PageUp go round them.
+The panes switch between **Changes**, **History**, **Shelves**, **Compare**, **File history** and **Search** with a segmented switch that shows counts, in the header row after the Branch and Sync buttons (which cut long captions short so the switch stays visible). Shelves appears only when at least one shelf exists anywhere in the repository; Compare, File history and Search only while one is open, each with a close × on its tab (`ClosableViewTab`). Alt+1 … Alt+6 pick the switch's buttons by place; Alt+PageDown / Alt+PageUp go round them.
 - **Changes:** the file list and commit box on the left, the selected file's diff on the right.
 - **History:** the graph list on the left; on the right, the selected commit's details above its file list, which sits beside the diff of the selected file. See [HISTORY.md](HISTORY.md).
 - **Shelves:** see **Shelves** below.
-- **Compare:** see [COMPARE.md](COMPARE.md). **File history:** see [HISTORY.md](HISTORY.md#file-history).
+- **Compare:** see [COMPARE.md](COMPARE.md). **File history:** see [HISTORY.md](HISTORY.md#file-history). **Search:** see [SEARCH.md](SEARCH.md).
 - All views share one saved sidebar width, so switching views does not move the divider. It is app-wide, so switching tabs or worktrees does not move it either. History also remembers the details' height and the file list's width, app-wide as well (Compare and File history follow them).
 - Empty and loading states use `EmptyState` and `LoadingIndicator` ([ARCHITECTURE.md](ARCHITECTURE.md) §3.7).
 
@@ -290,7 +290,7 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+Tab / Ctrl+Shift+Tab | next / previous repo tab |
 | Ctrl+1 … Ctrl+9 | select worktree chip 1–9 |
 | Ctrl+B | branch popover |
-| Alt+1 … Alt+5 | the first … fifth view of the switch as it shows |
+| Alt+1 … Alt+6 | the first … sixth view of the switch as it shows |
 | Alt+PageDown / Alt+PageUp | next / previous view |
 | Ctrl+T | new worktree |
 | Ctrl+N | Home tab |
@@ -298,12 +298,14 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+, | Settings |
 | Ctrl+/ | Settings → Keyboard |
 | Ctrl+F | find: the current view's filter or search field |
+| Ctrl+Shift+F | Search in files (the selected text, else the last search) |
 | Alt+Down | the focused field's options popover |
 | Ctrl+Enter | commit |
 | Ctrl+Shift+A | amend |
 | Ctrl+Alt+Up / Ctrl+Alt+Down | move the History commit up / down (history editing) |
 | Ctrl+Z | Edit → Undo (the newest file-level undo) |
 | Ctrl+Shift+Y | Sync |
+| Ctrl+Shift+R | Fetch |
 | Ctrl+Shift+B | Merge / Rebase… |
 | Ctrl+Shift+C | Compare… |
 | Ctrl+Shift+D | next diff mode |
@@ -314,4 +316,4 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Alt+O / Alt+T / Alt+B | resolver: ours / theirs / both |
 | F | History: go to the current commit |
 | K | the focused list (History, Changes, File history, Compare, Shelves): scroll back to the selected row |
-| F3 / Shift+F3 | History: next / previous search match |
+| F3 / Shift+F3 | History and Search: next / previous match |

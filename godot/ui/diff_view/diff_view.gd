@@ -6,7 +6,8 @@ extends VirtualList
 ## Unified rows come from `source.call(start, count)`: lines like
 ## `{index, kind, old, new, text, no_newline, hl, syntax}` (kind 0 = hunk
 ## header, 1 = context, 2 = added, 3 = removed; `hl` = changed `[start, end)`;
-## `syntax` = `start, end, token` triples; `index` -1 for an unchanged line
+## `syntax` = `start, end, token` triples; `marks` = search matches as
+## `[start, end)` pairs, tinted, more strongly on a `current` line; `index` -1 for an unchanged line
 ## outside the hunks; kind 5 = a marker row, `marker` `no_newline` or
 ## `line_endings` with `from`, `to` and `lines`). Side-by-side rows come from
 ## `split_source.call(start, count)` as `{left, right}` lines (or {}).
@@ -1340,12 +1341,18 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	var skip: int = int(_h_scroll.value / _char_width) if _char_width > 0.0 and kind != KIND_HUNK else 0
 	var right: float = rect.end.x
 	var column_x: Callable = func(column: int) -> float: return left + (column - skip) * _char_width
-	var spans: Array[Array] = []
+	# Tinted columns under the text: `[start, end, colour]`, never overlapping
+	# (the changed words, or the search matches of `marks`).
+	var tints: Array[Array] = []
 	var hl: PackedInt32Array = data.get("hl", PackedInt32Array())
-	var words: bool = hl.size() == 2 and hl[1] > hl[0]
-	var word_bg: Color = _colors[&"added_hl_bg"] if kind == KIND_ADDED else _colors[&"removed_hl_bg"]
-	if words:
-		spans.append([hl[0], hl[1], word_bg])
+	if hl.size() == 2 and hl[1] > hl[0]:
+		tints.append([hl[0], hl[1], _colors[&"added_hl_bg"] if kind == KIND_ADDED else _colors[&"removed_hl_bg"]])
+	var marks: PackedInt32Array = data.get("marks", PackedInt32Array())
+	var mark_bg: Color = _colors[&"match_current_bg"] if bool(data.get("current", false)) else _colors[&"match_bg"]
+	for i: int in range(0, marks.size() - 1, 2):
+		if marks[i + 1] > marks[i]:
+			tints.append([marks[i], marks[i + 1], mark_bg])
+	var spans: Array[Array] = tints.duplicate()
 	var selected: Vector2i = _selected_columns(row, side, length)
 	if selected.x >= 0:
 		spans.append([selected.x, selected.y, _colors[&"selection_bg"]])
@@ -1356,8 +1363,8 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 			draw_rect(Rect2(from, rect.position.y, to - from, rect.size.y), span[2])
 	var under: Color = bg if bg.a >= 1.0 else _colors[&"background"].blend(bg)
 	var edges: PackedInt32Array = PackedInt32Array()
-	if words:
-		edges.append_array([hl[0], hl[1]])
+	for tint: Array in tints:
+		edges.append_array([int(tint[0]), int(tint[1])])
 	if selected.x >= 0:
 		edges.append_array([selected.x, selected.y])
 	var base: int = _syntax.size() + (1 if kind == KIND_HUNK else 0)
@@ -1379,10 +1386,15 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 				for edge: int in edges:
 					if edge > start and edge < stop:
 						stop = edge
-				var in_words: bool = words and start >= hl[0] and start < hl[1]
+				var tint_bg: Color = Color(0, 0, 0, 0)
+				for tint: Array in tints:
+					if start >= int(tint[0]) and start < int(tint[1]):
+						tint_bg = tint[2]
+						break
+				var in_tint: bool = tint_bg.a > 0.0
 				var in_selection: bool = selected.x >= 0 and start >= selected.x and start < selected.y
-				if in_words or in_selection:
-					var piece_bg: Color = word_bg if in_words else under
+				if in_tint or in_selection:
+					var piece_bg: Color = tint_bg if in_tint else under
 					if in_selection:
 						piece_bg = piece_bg.blend(_colors[&"selection_bg"])
 					table = _table(piece_bg)
@@ -1716,7 +1728,7 @@ func _update_theme() -> void:
 			&"added_hl_bg", &"removed_hl_bg", &"selection_bg", &"caret_color", &"expander_color",
 			&"expander_hover_color", &"expander_hover_bg", &"base_bg", &"base_mark", &"ours_bg", &"ours_mark", &"theirs_bg", &"theirs_mark", &"block_button_bg",
 			&"block_button_hover_bg", &"block_button_color", &"block_header_bg", &"block_header_color",
-			&"block_icon_color", &"choice_flash"]:
+			&"block_icon_color", &"choice_flash", &"match_bg", &"match_current_bg"]:
 		_colors[color_name] = get_theme_color(color_name, DIFF_THEME_TYPE)
 	_ui_font = get_theme_font(&"font", &"Label")
 	_ui_font_size = get_theme_font_size(&"header_font_size", DIFF_THEME_TYPE)

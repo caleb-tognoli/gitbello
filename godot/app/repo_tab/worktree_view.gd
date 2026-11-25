@@ -21,7 +21,7 @@ signal worktree_missing(path: String)
 ## The user confirmed deleting a worktree (see `RepoOps.delete_requested`).
 signal worktree_delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary)
 
-enum View { HISTORY, CHANGES, SHELVES, COMPARE, FILE }
+enum View { HISTORY, CHANGES, SHELVES, COMPARE, FILE, SEARCH }
 
 const SYNC_MENU: Array[StringName] = [&"sync.fetch", &"", &"sync.pull_merge", &"sync.pull_rebase", &"",
 	&"sync.push", &"sync.force_push"]
@@ -100,6 +100,10 @@ var _compare: CompareView = CompareView.new()
 var _file_button: Button = Button.new()
 var _file_tab: ClosableViewTab = null
 var _file_view: FileView = FileView.new()
+## Shown while Search is open, with a × inside it.
+var _search_button: Button = Button.new()
+var _search_tab: ClosableViewTab = null
+var _search: SearchView = SearchView.new()
 ## The shared view this worktree could not show yet (Shelves before its
 ## shelves are read), shown once it can.
 var _wanted: View = View.HISTORY
@@ -150,7 +154,8 @@ func _ready() -> void:
 			[_history_button, "History", &"History", View.HISTORY, &"view.history"],
 			[_shelves_button, "Shelves", &"GitShelf", View.SHELVES, &"view.shelves"],
 			[_compare_button, "Compare", &"GitCompare", View.COMPARE, &"view.compare"],
-			[_file_button, "File history", &"FileHistory", View.FILE, &"view.file_history"]]:
+			[_file_button, "File history", &"FileHistory", View.FILE, &"view.file_history"],
+			[_search_button, "Search", &"Search", View.SEARCH, &"view.search"]]:
 		var button: Button = entry[0]
 		button.text = entry[1]
 		button.icon = AppTheme.icon(entry[2])
@@ -171,8 +176,9 @@ func _ready() -> void:
 	_shelves_button.hide()
 	_compare_tab = ClosableViewTab.new(_compare_button, &"compare.close")
 	_file_tab = ClosableViewTab.new(_file_button, &"file_history.close")
+	_search_tab = ClosableViewTab.new(_search_button, &"search.close")
 	_view_tabs.add_child(_switch)
-	for pane: Control in [_file_view, _compare]:
+	for pane: Control in [_file_view, _compare, _search]:
 		pane.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pane.hide()
 		_changes.add_sibling(pane)
@@ -184,6 +190,9 @@ func _ready() -> void:
 		# In quotes, the filter shows that file alone (`set_compare_filter`).
 		open_compare(left, right, false, "exact", "", "\"%s\"" % path))
 	_file_view.history_requested.connect(show_in_history)
+	_search.closed.connect(_on_closable_closed.bind(_search_tab, View.SEARCH))
+	_search.blame_requested.connect(func(path: String, start: String, start_name: String, line: int) -> void:
+		open_file_history(path, start, start_name, true, line))
 	add_child(_ops)
 	_ops.notice.connect(func(title_text: String, message: String) -> void: notice.emit(title_text, message))
 	_ops.open_requested.connect(func(path: String) -> void: worktree_open_requested.emit(path))
@@ -246,7 +255,7 @@ func _ready() -> void:
 			session.cancel_job(_overlay_job))
 	var panes: Array[SplitContainer] = [_history, _changes, _history.details(), _history.details().files_split(),
 			_changes.shelf_files_split(), _compare.files_split(), _compare.details_split(),
-			_compare.files_diff_split(), _file_view.files_split(), _file_view.details_split()]
+			_compare.files_diff_split(), _file_view.files_split(), _file_view.details_split(), _search.files_split()]
 	for pane: SplitContainer in panes:
 		pane.drag_ended.connect(_on_split_dragged.bind(pane))
 	_apply_view(View.HISTORY)
@@ -267,6 +276,8 @@ func setup(value: RepoSession) -> void:
 	_file_view.feedback = feedback
 	_file_view.ops = _ops
 	_file_view.date_format = _history.commit_list().date_text
+	_search.session = session
+	_search.feedback = feedback
 	_changes.feedback = feedback
 	_changes.ops = _ops
 	_ops.session = session
@@ -359,6 +370,59 @@ func _on_closable_closed(tab: ClosableViewTab, which: View) -> void:
 		show_view(tab.opened_from as View)
 
 
+# --- Search -------------------------------------------------------------
+
+func search() -> SearchView:
+	return _search
+
+
+func search_button() -> Button:
+	return _search_button
+
+
+func search_close_button() -> Button:
+	return _search_tab.close
+
+
+## Opens Search with `text` in its field (else the last search's), searching
+## the commit `scope` names (`{oid, subject}`) or, with an empty one, the
+## working copy; null keeps what it searched.
+func open_search(text: String = "", scope: Variant = null) -> void:
+	if session == null:
+		return
+	if view != View.SEARCH:
+		_search_tab.opened_from = view
+	_search.open(text, scope)
+	_search_button.show()
+	show_view(View.SEARCH)
+	_search.focus_field()
+
+
+func close_search() -> void:
+	_search.close()
+
+
+## A one-line text selection in the diff or blame on screen (what Search
+## starts with), else "".
+func selected_line_text() -> String:
+	var diff: DiffView = null
+	match view:
+		View.CHANGES:
+			diff = _changes.diff_panel().view()
+		View.HISTORY:
+			diff = _history.details().diff_panel().view()
+		View.COMPARE:
+			diff = _compare.diff_panel().view()
+		View.FILE:
+			diff = _file_view.blame_view() if _file_view.is_blame() else _file_view.diff_panel().view()
+		View.SEARCH:
+			diff = _search.preview()
+	if diff == null or not diff.is_visible_in_tree() or not diff.has_selection():
+		return ""
+	var text: String = diff.selected_text()
+	return text if not text.contains("\n") and not text.strip_edges().is_empty() else ""
+
+
 # --- File history ---------------------------------------------------
 
 func file_view() -> FileView:
@@ -431,6 +495,11 @@ func file_history_target() -> Dictionary:
 			var from: Dictionary = _compare.file_history_start()
 			start = String(from["start"])
 			start_name = String(from["start_name"])
+		View.SEARCH:
+			path = _search.target_path()
+			if not path.is_empty():
+				return {"path": path, "start": _search.searched_rev(), "start_name": _search.searched_subject(),
+					"line": _search.target_line()}
 	if path.is_empty():
 		return {}
 	var line: int = -1
@@ -863,7 +932,7 @@ func _update_switch_tooltips() -> void:
 ## Shows the next (`step` 1) or previous (-1) view in the switch's order,
 ## skipping the views whose buttons are hidden.
 func cycle_view(step: int) -> void:
-	var order: Array[View] = [View.CHANGES, View.HISTORY, View.SHELVES, View.COMPARE, View.FILE]
+	var order: Array[View] = [View.CHANGES, View.HISTORY, View.SHELVES, View.COMPARE, View.FILE, View.SEARCH]
 	var at: int = order.find(view)
 	for i: int in range(1, order.size()):
 		var next: View = order[posmod(at + step * i, order.size())]
@@ -880,6 +949,8 @@ func _can_show(which: View) -> bool:
 			return _compare.has_comparison()
 		View.FILE:
 			return _file_view.has_history()
+		View.SEARCH:
+			return _search.is_open()
 	return true
 
 
@@ -900,12 +971,14 @@ func _apply_view(which: View) -> void:
 	_changes.visible = which == View.CHANGES or which == View.SHELVES
 	_compare.visible = which == View.COMPARE
 	_file_view.visible = which == View.FILE
+	_search.visible = which == View.SEARCH
 	_changes.show_shelves_view(which == View.SHELVES)
 	_history_button.set_pressed_no_signal(which == View.HISTORY)
 	_changes_button.set_pressed_no_signal(which == View.CHANGES)
 	_shelves_button.set_pressed_no_signal(which == View.SHELVES)
 	_compare_button.set_pressed_no_signal(which == View.COMPARE)
 	_file_button.set_pressed_no_signal(which == View.FILE)
+	_search_button.set_pressed_no_signal(which == View.SEARCH)
 	if _sidebar_width > 0:
 		_set_sidebar_width(_sidebar_width)
 	if session != null:
@@ -919,6 +992,8 @@ func focus_view() -> void:
 		_compare.focus_files()
 	elif view == View.FILE:
 		_file_view.focus_files()
+	elif view == View.SEARCH:
+		_search.focus_files()
 	elif view != View.HISTORY:
 		_changes.focus_files()
 	else:
@@ -941,7 +1016,7 @@ func _set_sidebar_width(width: int) -> void:
 
 ## The splits whose first part is the shared left pane.
 func _sidebar_panes() -> Array[SplitContainer]:
-	return [_history, _changes, _compare.files_split(), _file_view.files_split()]
+	return [_history, _changes, _compare.files_split(), _file_view.files_split(), _search.files_split()]
 
 
 func _split_key(pane: SplitContainer) -> String:
@@ -1026,7 +1101,7 @@ func _on_state() -> void:
 
 
 func _place_closable_tabs() -> void:
-	for tab: ClosableViewTab in [_compare_tab, _file_tab]:
+	for tab: ClosableViewTab in [_compare_tab, _file_tab, _search_tab]:
 		tab.place()
 
 

@@ -33,6 +33,7 @@ pub mod repo;
 pub mod reset;
 pub mod runtime;
 pub mod scan;
+pub mod search;
 pub mod sidebar;
 pub mod ui_state;
 pub mod undo_order;

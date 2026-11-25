@@ -111,7 +111,7 @@ func run() -> void:
 	page.search.set_text("fetch")
 	expect(page.is_row_shown(&"sync.fetch"), "the filter finds Fetch")
 	expect(not page.is_row_shown(&"app.about"), "and hides the rest")
-	page.search.set_text("ctrl+shift+f")
+	page.search.set_text("ctrl+shift+r")
 	expect(page.is_row_shown(&"sync.fetch"), "the filter matches shortcut text")
 	page.search.set_text("")
 	page.set_key_search(true)
