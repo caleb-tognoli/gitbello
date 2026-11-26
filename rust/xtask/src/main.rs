@@ -276,10 +276,10 @@ fn smoke(args: &[String]) -> Result<()> {
     // repo-1..5 for the shell test, repo-6 for the commit cycle, repo-7 for
     // lines, repo-8 for sync, repo-9 for branches and tags, repo-10 for worktrees,
     // repo-17 for history editing, repo-18 for revert and reset, repo-19 for
-    // Search.
+    // typing in the diff, repo-20 for its unsaved edits, repo-21 for Search.
     fixture.arg("fixture").arg(&fixtures).args([
         "--repos",
-        "19",
+        "21",
         "--images",
         "--eol",
         "--syntax",

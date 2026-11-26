@@ -891,8 +891,12 @@ func _sync_explanation(id: StringName) -> String:
 # --- Views ----------------------------------------------------------------------
 
 ## Switches the panes and focuses them (the changes view focuses its files).
-## In the shown worktree it also becomes the shared view.
+## In the shown worktree it also becomes the shared view. Leaving Changes
+## with unsaved edits in its diff asks first (Save / Discard / Cancel).
 func show_view(which: View) -> void:
+	if view == View.CHANGES and which != View.CHANGES and has_unsaved_edits():
+		leave_edits(show_view.bind(which), func() -> void: _apply_view(view))
+		return
 	_has_wanted = false
 	_apply_view(which)
 	if is_visible_in_tree():
@@ -939,6 +943,20 @@ func cycle_view(step: int) -> void:
 		if _can_show(next):
 			show_view(next)
 			return
+
+
+## Whether the Changes diff has edits not saved yet.
+func has_unsaved_edits() -> bool:
+	return _changes != null and _changes.unsaved().is_dirty()
+
+
+## Runs `proceed` now without unsaved edits, else once they are saved or
+## dropped (Save / Discard / Cancel); Cancel runs `cancelled`.
+func leave_edits(proceed: Callable, cancelled: Callable = Callable()) -> void:
+	if not has_unsaved_edits():
+		proceed.call()
+		return
+	_changes.unsaved().leave(proceed, cancelled)
 
 
 func _can_show(which: View) -> bool:

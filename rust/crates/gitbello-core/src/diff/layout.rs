@@ -94,6 +94,11 @@ impl OldFile {
         &self.oid
     }
 
+    /// SPIKE #1: the whole text.
+    pub fn bytes(&self) -> &[u8] {
+        &self.text
+    }
+
     pub fn line_count(&self) -> u32 {
         u32::try_from(self.starts.len()).unwrap_or(u32::MAX)
     }

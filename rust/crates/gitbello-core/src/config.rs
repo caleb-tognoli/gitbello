@@ -97,6 +97,9 @@ pub struct Config {
     pub blame_detect_moves: bool,
     /// Offer to ignore a folder such as `node_modules/` that fills Changes.
     pub ignore_hint: bool,
+    /// Save a file's unsaved edits before an action on it (ticking lines,
+    /// Commit, Stage, Shelve, Discard) without asking first.
+    pub save_without_asking: bool,
     /// Look up profile pictures; off draws initials only.
     pub avatars: bool,
     /// The providers profile pictures are asked of.
@@ -190,6 +193,7 @@ impl Default for Config {
             blame_ignore_whitespace: false,
             blame_detect_moves: false,
             ignore_hint: true,
+            save_without_asking: false,
             avatars: true,
             avatar_providers: Providers::ALL,
             keybindings: BTreeMap::new(),
@@ -295,6 +299,7 @@ const KEYS: &[&str] = &[
     "blame_ignore_whitespace",
     "blame_detect_moves",
     "ignore_hint",
+    "save_without_asking",
     "avatars",
     "avatar_providers",
     "keybindings",
@@ -397,6 +402,7 @@ impl Config {
                 .unwrap_or(false),
             blame_detect_moves: take_bool(&mut table, "blame_detect_moves")?.unwrap_or(false),
             ignore_hint: take_bool(&mut table, "ignore_hint")?.unwrap_or(true),
+            save_without_asking: take_bool(&mut table, "save_without_asking")?.unwrap_or(false),
             avatars: take_bool(&mut table, "avatars")?.unwrap_or(true),
             avatar_providers: take_providers(&mut table, "avatar_providers")?,
             keybindings: migrate_keybindings(take_string_map(&mut table, "keybindings")?),
@@ -483,6 +489,10 @@ impl Config {
             Value::Boolean(self.blame_detect_moves),
         );
         table.insert("ignore_hint".into(), Value::Boolean(self.ignore_hint));
+        table.insert(
+            "save_without_asking".into(),
+            Value::Boolean(self.save_without_asking),
+        );
         table.insert("avatars".into(), Value::Boolean(self.avatars));
         table.insert(
             "avatar_providers".into(),
@@ -729,6 +739,7 @@ mod tests {
             blame_ignore_whitespace: true,
             blame_detect_moves: true,
             ignore_hint: false,
+            save_without_asking: true,
             avatars: false,
             avatar_providers: Providers::ALL.with(crate::avatars::Provider::Gravatar, false),
             keybindings: [("palette".to_owned(), "Ctrl+Shift+K".to_owned())].into(),

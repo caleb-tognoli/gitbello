@@ -9,7 +9,8 @@ extends RefCounted
 ## `locked` row. A `resolved` file shows a tick instead of its status icon.
 ## During amend, files already in the original commit also have a commit icon.
 ## A file whose only changes are line endings (`endings_only`) ends with an
-## `EOL` chip.
+## `EOL` chip. The file typed in the diff while it has unsaved edits
+## (`unsaved`) ends with a dot.
 ## An `ignored` row ("Show ignored files") is drawn muted, with no checkbox.
 ## Colors and sizes come from the `ChangeList` theme type.
 
@@ -62,6 +63,7 @@ var _chip_color: Color = Color.WHITE
 var _chip_font_size: int = 0
 var _chip_box: StyleBoxFlat = StyleBoxFlat.new()
 var _ignored_color: Color = Color.WHITE
+var _unsaved_color: Color = Color.WHITE
 ## Draw the commit-selection checkbox before each row.
 var show_picks: bool = false
 var _picks: PickPainter = PickPainter.new()
@@ -83,6 +85,7 @@ func update_theme(control: Control) -> void:
 	_chip_box.bg_color = control.get_theme_color(&"chip_bg", THEME_TYPE)
 	_chip_box.set_corner_radius_all(control.get_theme_constant(&"chip_radius", THEME_TYPE))
 	_ignored_color = control.get_theme_color(&"ignored_color", THEME_TYPE)
+	_unsaved_color = control.get_theme_color(&"unsaved_color", THEME_TYPE)
 	_code_colors.clear()
 	for code: String in CODE_COLORS:
 		_code_colors[code] = control.get_theme_color(CODE_COLORS[code], THEME_TYPE)
@@ -122,6 +125,11 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 			right -= _icon_size + _padding
 			canvas.draw_texture_rect(commit_icon, Rect2(rect.end.x - _padding - _icon_size,
 					rect.position.y + (rect.size.y - _icon_size) / 2.0, _icon_size, _icon_size), false, _dir_color)
+	if bool(data.get("unsaved", false)):
+		var dot: float = unsaved_dot_size(_font_size)
+		canvas.draw_circle(Vector2(right - dot / 2.0, rect.get_center().y), dot / 2.0, _unsaved_color, true, -1.0, true)
+		room -= dot + _padding
+		right -= dot + _padding
 	if bool(data.get("endings_only", false)):
 		room -= _draw_chip(canvas, "EOL", right, rect) + _padding
 	var name_color: Color = _ignored_color if ignored else _path_color
@@ -147,6 +155,11 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	canvas.draw_string(_font, Vector2(x, baseline), lead[1], HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size, _dir_color)
 	canvas.draw_string(_font, Vector2(x + separator_width, baseline), name, HORIZONTAL_ALIGNMENT_LEFT, -1,
 			_font_size, name_color)
+
+
+## How wide the unsaved dot is beside text of `font_size`.
+static func unsaved_dot_size(font_size: int) -> float:
+	return roundf(float(font_size) * 0.5)
 
 
 ## Draws `text` in a small chip ending at `right`, centred in `rect`;

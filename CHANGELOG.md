@@ -6,6 +6,20 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Editing in the diff
+- Type straight into the Changes diff to edit the file: click a line (unified, or the right
+  side by side) and the usual editor keys work, from Enter keeping the indent to Tab on
+  selected lines, Alt+Up/Down to move lines, Ctrl+C/Ctrl+V of a whole line, Ctrl+Z and
+  Ctrl+S to save. The diff updates as you type, exactly as git will show it, and hidden lines
+  open as the caret walks into them. Escape gives Enter and Space back to picking lines.
+- A dot on the diff's header and the file's row marks unsaved edits. Ticking, committing,
+  shelving or discarding the file asks to save first (or saves without asking: Settings →
+  General); leaving the file, view, tab or gitbello asks Save / Discard / Cancel; Edit →
+  Undo takes a save back. A file changed on disk while you edit gets a strip with Reload
+  and Overwrite.
+- The conflict resolver takes typing too: edit the lines around the conflicts and the lines
+  a choice wrote, while the conflicts themselves stay as git wrote them until you choose.
+  A choice on a file with unsaved edits saves them first.
 ### Search
 - Search in files (Ctrl+Shift+F, Edit menu) searches the text of every file of the
   worktree as you type, in a closable Search tab: results grouped by file with every match

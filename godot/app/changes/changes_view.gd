@@ -47,6 +47,8 @@ var feedback: Feedback = null:
 var ops: RepoOps = null
 
 var _confirm: ConfirmationDialog = ConfirmationDialog.new()
+## The diff's unsaved edits and the questions that guard them.
+var _unsaved: UnsavedEdits = UnsavedEdits.new()
 ## Runs when the user confirms the discard dialog.
 var _pending_discard: Callable = Callable()
 var _menu: ActionMenu = ActionMenu.new()
@@ -118,7 +120,7 @@ func _ready() -> void:
 	_no_match.hide()
 	_list.add_child(_loading)
 	_list.pick_toggled.connect(func(paths: PackedStringArray, include: bool) -> void:
-		session.pick_files(paths, include))
+		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
 	_list.current_changed.connect(_on_current_changed)
 	_list.context_menu_requested.connect(_show_menu.bind(_list))
 	_list.gui_input.connect(_on_list_key)
@@ -171,15 +173,18 @@ func _ready() -> void:
 		return session.diff_change_row("changes", split, from_row, forward) if session != null else -1)
 	_diff_view.row_activated.connect(func(_row: int) -> void: toggle_diff_lines())
 	_diff_view.pick_clicked.connect(func(lines: PackedInt32Array, include: bool) -> void:
-		session.pick_lines(lines, include))
+		_unsaved.before_action(func() -> void: session.pick_lines(lines, include)))
 	_diff_view.gui_input.connect(_on_diff_key)
+	_diff_view.editor = DiffEditing.new(_diff_view)
+	_diff_view.editor.session = session
 	_diff_view.context_menu_requested.connect(_show_menu.bind(_diff_view))
 	_diff_view.block_action.connect(_on_block_action)
 	_diff_panel.card_action.connect(func(id: String) -> void:
 		if id == "eol_restore":
 			restore_line_endings(PackedStringArray([String(session.diff_info().get("path", ""))]))
 		elif is_conflict_shown() and ops != null:
-			ops.resolve_file(conflict_path(), id))
+			var path: String = conflict_path()
+			_unsaved.before_action(func() -> void: ops.resolve_file(path, id), PackedStringArray([path])))
 	_diff_panel.base_requested.connect(_on_base_requested)
 	_diff_panel.conflict_step_requested.connect(step_conflict)
 	_diff_panel.conflict_changes_requested.connect(func(on: bool) -> void: session.show_conflict_changes(on))
@@ -192,6 +197,13 @@ func _ready() -> void:
 			_pending_discard.call()
 		_pending_discard = Callable())
 	add_child(_confirm)
+	add_child(_unsaved)
+	_commit_box.unsaved = _unsaved
+	_diff_panel.disk_action.connect(func(id: String) -> void:
+		if id == "reload":
+			session.reload_draft()
+		elif id == "overwrite":
+			session.save_draft(true))
 	add_child(_menu)
 	add_child(_ignore)
 	_shelves.menu_requested.connect(_show_shelf_menu)
@@ -233,6 +245,9 @@ func set_session(value: RepoSession) -> void:
 		session.refs_changed.disconnect(_update_empty)
 		session.ignore_rules_ready.disconnect(_on_ignore_rules_ready)
 	session = value
+	if _diff_view != null and _diff_view.editor != null:
+		_diff_view.editor.session = session
+	_unsaved.set_session(session)
 	if session != null:
 		session.refreshing_changed.connect(_update_loading)
 		session.status_changed.connect(reload)
@@ -476,7 +491,7 @@ func shelve_selected() -> void:
 		var row: Dictionary = _list.row(index)
 		if not row.is_empty() and not bool(row.get("conflicted", false)) and not bool(row.get("ignored", false)):
 			paths.append(String(row["path"]))
-	ops.shelve(paths)
+	_unsaved.before_action(func() -> void: ops.shelve(paths), paths)
 
 
 func can_shelve() -> bool:
@@ -492,7 +507,8 @@ func can_shelve() -> bool:
 ## a dialog.
 func shelve_listed() -> void:
 	if ops != null and session != null:
-		ops.shelve(session.change_paths(0, _listed_changes()))
+		var paths: PackedStringArray = session.change_paths(0, _listed_changes())
+		_unsaved.before_action(func() -> void: ops.shelve(paths), paths)
 
 
 func discard_listed() -> void:
@@ -502,12 +518,16 @@ func discard_listed() -> void:
 
 func shelve_checked() -> void:
 	if ops != null and session != null:
-		ops.shelve(session.shown_picked_paths(), true)
+		var paths: PackedStringArray = session.shown_picked_paths()
+		_unsaved.before_action(func() -> void: ops.shelve(paths, true), paths)
 
 
 ## Shelves the diff lines the selection touches (or the caret's line).
 func shelve_lines() -> void:
 	if ops == null or not can_shelve_lines():
+		return
+	if _unsaved.blocks():
+		_unsaved.before_action(shelve_lines)
 		return
 	ops.shelve_lines(String(session.diff_info().get("path", "")), _diff_view.selected_or_cursor())
 
@@ -674,12 +694,15 @@ func toggle_diff_lines() -> bool:
 	var lines: PackedInt32Array = _diff_view.selected_or_cursor()
 	if lines.is_empty():
 		return false
+	if _unsaved.blocks():
+		_unsaved.before_action(toggle_diff_lines)
+		return false
 	return session.pick_lines(lines, not _diff_view.selection_fully_picked())
 
 
 func pick_all(include: bool) -> void:
 	if session != null:
-		session.pick_all(include)
+		_unsaved.before_action(func() -> void: session.pick_all(include))
 
 
 ## The highlighted file's path (worktree-relative), or "".
@@ -720,6 +743,9 @@ func discard_selection() -> void:
 func _discard_paths(paths: PackedStringArray) -> void:
 	if paths.is_empty():
 		return
+	if _unsaved.blocks(paths):
+		_unsaved.before_action(_discard_paths.bind(paths), paths)
+		return
 	var question: String = tr("Discard the changes in %s? They go back to the last commit. You can undo this with %s.")
 	if _commit_box.is_amend():
 		question = tr("Discard working edits in %s? Files return to the original commit being amended. To leave changes out of the amended commit, uncheck them instead. You can undo this with %s.")
@@ -737,6 +763,9 @@ func restore_line_endings(paths: PackedStringArray = PackedStringArray()) -> voi
 	if paths.is_empty():
 		paths = _restore_paths()
 	if session == null or not session.can_restore_line_endings(paths):
+		return
+	if _unsaved.blocks(paths):
+		_unsaved.before_action(restore_line_endings.bind(paths), paths)
 		return
 	var job: int = session.restore_line_endings(paths)
 	if feedback != null:
@@ -763,6 +792,30 @@ func can_undo_discard() -> bool:
 func undo_discard() -> void:
 	if can_undo_discard():
 		session.undo_discard()
+
+
+## The diff's unsaved edits (the questions and Save).
+func unsaved() -> UnsavedEdits:
+	return _unsaved
+
+
+## Saves the file typed in the diff (Ctrl+S).
+func save_file() -> void:
+	_unsaved.save()
+
+
+func can_save_file() -> bool:
+	return _unsaved.is_dirty()
+
+
+## Edit → Undo of a save: the file gets back what it held before the save;
+## an edited file keeps its text, unsaved again.
+func undo_save() -> void:
+	if session == null:
+		return
+	var job: int = session.undo_save()
+	if feedback != null and job >= 0:
+		feedback.track(session, job, "Undoing save", "", _diff_panel)
 
 
 ## The discard confirmation, for tests.
@@ -827,9 +880,12 @@ func current_block() -> int:
 
 
 ## Resolves conflict `block` of the file shown (`ours`, `theirs`,
-## `ours_theirs`, `theirs_ours`).
+## `ours_theirs`, `theirs_ours`); unsaved edits of the file are saved first.
 func resolve_block(block: int, choice: String) -> void:
 	if not has_conflict_blocks() or ops == null or block < 0:
+		return
+	if _unsaved.blocks():
+		_unsaved.before_action(resolve_block.bind(block, choice))
 		return
 	_jump_to_block = true
 	var header: int = _diff_view.find_block_header(-1, true, block)
@@ -871,7 +927,8 @@ func _on_base_requested(shown: bool) -> void:
 		return
 	_diff_panel.base_button().set_pressed_no_signal(false)
 	if ops != null:
-		ops.recreate_with_base(conflict_path())
+		var path: String = conflict_path()
+		_unsaved.before_action(func() -> void: ops.recreate_with_base(path), PackedStringArray([path]))
 
 
 func has_changes() -> bool:
@@ -883,6 +940,9 @@ func _discard_lines() -> void:
 		return
 	var rows: PackedInt32Array = _diff_view.selected_or_cursor()
 	if rows.is_empty():
+		return
+	if _unsaved.blocks():
+		_unsaved.before_action(_discard_lines)
 		return
 	var path: String = String(session.diff_info().get("path", ""))
 	var what: String = tr("the selected lines") if rows.size() > 1 else tr("the selected line")
@@ -1290,6 +1350,13 @@ func _on_current_changed(path: String) -> void:
 		if not _showing_shelf:
 			_clear_diff()
 		return
+	var edited: String = _unsaved.path()
+	if not edited.is_empty() and path != edited:
+		_unsaved.leave(func() -> void: _on_current_changed(path), func() -> void:
+			var index: int = session.change_index(edited)
+			if index >= 0:
+				_list.select_only(index))
+		return
 	_showing_shelf = false
 	session.select_change(path, false)
 	_on_diff_changed()
@@ -1304,9 +1371,11 @@ func _on_list_key(event: InputEvent) -> void:
 		_list.accept_event()
 
 
-## Left in the diff (when it is not scrolled sideways) goes back to the list.
+## Left in the diff (when it is not scrolled sideways, and not typing in
+## it) goes back to the list.
 func _on_diff_key(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_left", false, true) and _diff_view.h_scroll() <= 0.0:
+	if event.is_action_pressed("ui_left", false, true) and _diff_view.h_scroll() <= 0.0 \
+			and not _diff_view.is_editing():
 		if _shelves_mode:
 			_shelf_files.grab_focus()
 		else:
@@ -1377,6 +1446,7 @@ func _on_diff_changed() -> void:
 		info["side_names"] = _diff_view.side_names
 		info["code"] = "U"
 	_diff_panel.show_info(info)
+	_show_draft_state()
 	if _jump_to_block and String(info.get("state", "")) == "ready":
 		_jump_to_block = false
 		if has_conflict_blocks() and not _choice.is_empty():
@@ -1386,6 +1456,19 @@ func _on_diff_changed() -> void:
 			var row: int = _diff_view.find_block_header(maxi(-1, _diff_view.cursor - 1), true)
 			if row >= 0:
 				_diff_view.select_only(row)
+
+
+## The unsaved dot on the diff's header and the file's row, and the strip
+## of a file changed on disk under the edits.
+func _show_draft_state() -> void:
+	var status: Dictionary = session.draft_status()
+	var dirty: bool = bool(status.get("dirty", false)) and not _showing_shelf
+	_diff_panel.set_unsaved(dirty)
+	_diff_panel.show_disk_changed(dirty and bool(status.get("conflict", false)))
+	var edited: String = String(session.diff_info().get("path", "")) if dirty else ""
+	if _list.unsaved_path != edited:
+		_list.unsaved_path = edited
+		_list.queue_redraw()
 
 
 ## The names of a conflict's sides, ours then theirs: the markers' labels, or

@@ -7,8 +7,8 @@ extends SmokeTest
 ## case, the Files filter, folding (a header click, Left, Collapse all /
 ## Expand all), F3 / Shift+F3, the menu, Blame at this line opening File
 ## history, a commit's search from History's menu with its chip, the quiet
-## rerun after an edit, and the tab's ×. On CLI fixture `repo-19` (README.md
-## `# repo 19`, app.txt `local edit` over `v2`, untracked notes.txt); it
+## rerun after an edit, and the tab's ×. On CLI fixture `repo-21` (README.md
+## `# repo 21`, app.txt `local edit` over `v2`, untracked notes.txt); it
 ## edits app.txt. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -22,7 +22,7 @@ func run() -> void:
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	await get_tree().process_frame
-	var repo: String = fixtures.path_join("repo-19")
+	var repo: String = fixtures.path_join("repo-21")
 	var page: RepoTab = main.open_repo(repo)
 	var session: RepoSession = page.session
 	expect(await wait_until(func() -> bool: return session.is_ready()), "the repository opens")

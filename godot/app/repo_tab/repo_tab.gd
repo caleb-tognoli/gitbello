@@ -107,6 +107,14 @@ func close_worktree(path: String) -> void:
 	state_changed.emit()
 
 
+## The first worktree with unsaved edits in its Changes diff, or null.
+func unsaved_view() -> WorktreeView:
+	for v: WorktreeView in [_active] + _views:
+		if v != null and v.has_unsaved_edits():
+			return v
+	return null
+
+
 ## Closes every session (the tab is going away).
 func close_all() -> void:
 	for v: WorktreeView in _views:
@@ -329,6 +337,9 @@ func _on_open_requested(path: String) -> void:
 
 
 func _activate(v: WorktreeView) -> void:
+	if _active != null and _active != v and _active.has_unsaved_edits() and _views.has(_active):
+		_active.leave_edits(_activate.bind(v), _refresh_strip)
+		return
 	_active = v
 	for other: WorktreeView in _views:
 		other.visible = other == v

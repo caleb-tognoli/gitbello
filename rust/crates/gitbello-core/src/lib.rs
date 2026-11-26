@@ -10,6 +10,7 @@ pub mod changes;
 pub mod compare;
 pub mod config;
 pub mod diff;
+pub mod draft;
 pub mod file_history;
 pub mod fuzzy;
 pub mod git;

@@ -1212,7 +1212,8 @@ impl AppCore {
     /// The settings the Settings dialog edits: `{pull_mode,
     /// auto_fetch_minutes, terminal_command,
     /// worktree_template, branch_prefix, language, accent, added_color,
-    /// removed_color, clone_folder, diff_minimap, ignore_hint, avatars,
+    /// removed_color, clone_folder, diff_minimap, ignore_hint,
+    /// save_without_asking, avatars,
     /// avatar_providers}` (provider names: github, gitlab, gravatar,
     /// libravatar); an empty terminal command
     /// means the platform's, an empty colour the theme's (else `#rrggbb`), an
@@ -1234,6 +1235,7 @@ impl AppCore {
                 "clone_folder" => &c.clone_folder.as_deref().map_or_else(GString::new, path_str),
                 "diff_minimap" => c.diff_minimap,
                 "ignore_hint" => c.ignore_hint,
+                "save_without_asking" => c.save_without_asking,
                 "avatars" => c.avatars,
                 "avatar_providers" => &c
                     .avatar_providers
@@ -1314,6 +1316,13 @@ impl AppCore {
                 Err(_) => return gstr("Suggest folders to ignore must be true or false."),
             },
         };
+        let save_without_asking = match settings.get("save_without_asking") {
+            None => None,
+            Some(value) => match value.try_to::<bool>() {
+                Ok(on) => Some(on),
+                Err(_) => return gstr("Save without asking must be true or false."),
+            },
+        };
         let avatars = match settings.get("avatars") {
             None => None,
             Some(value) => match value.try_to::<bool>() {
@@ -1343,6 +1352,9 @@ impl AppCore {
             }
             if let Some(shown) = ignore_hint {
                 config.ignore_hint = shown;
+            }
+            if let Some(on) = save_without_asking {
+                config.save_without_asking = on;
             }
             if let Some(mode) = pull_mode {
                 config.pull_mode = mode;

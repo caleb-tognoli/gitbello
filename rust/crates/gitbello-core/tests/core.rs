@@ -17,6 +17,8 @@ mod compare;
 mod content_merge;
 mod diff_layout;
 mod diff_retry;
+mod draft_diff;
+mod drafts;
 mod file_history;
 mod git_runner;
 mod graph_load;

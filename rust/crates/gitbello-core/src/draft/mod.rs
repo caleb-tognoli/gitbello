@@ -1,0 +1,1121 @@
+//! An unsaved edit of a working-copy file: the text typed into its diff,
+//! kept in core and diffed against the file's base (the blob the diff
+//! compares with, or nothing for a new file) in memory as it changes, the
+//! way `git diff` would print it once saved (see [`xdiff`]).
+//!
+//! Lines keep their own endings, so a file with mixed endings, a BOM or no
+//! final newline saves back byte for byte where it was not edited. A new
+//! line break takes the file's most common ending. Positions are
+//! `(line, column)`: 0-based lines and display columns, tabs expanded to
+//! [`TAB_WIDTH`] as the diff view draws them.
+//!
+//! The text is the editor's model, a list of lines split at every line
+//! break: a file ending in a newline has an empty last line, which no diff
+//! row shows (git has no record for it).
+
+pub mod xdiff;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use crate::diff::{looks_binary, parse_diff, DiffHeader, FileDiff, TAB_WIDTH};
+
+/// Files larger than this stay read-only.
+pub const MAX_DRAFT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Undo steps kept.
+const MAX_UNDO: usize = 1000;
+
+/// Typing after a pause this long starts a new undo step.
+const GROUP_PAUSE: Duration = Duration::from_millis(1000);
+
+const BOM: &str = "\u{feff}";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftError {
+    /// Not UTF-8, or binary.
+    NotText,
+    TooLarge,
+    /// The file or its base could not be read.
+    Unreadable,
+}
+
+impl DraftError {
+    /// The reason, as the diff view shows it (an English translation key).
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::NotText => "Only UTF-8 text files can be edited here",
+            Self::TooLarge => "Too large to edit here",
+            Self::Unreadable => "The file could not be read",
+        }
+    }
+}
+
+/// A line's ending; only the last line has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    Lf,
+    CrLf,
+    None,
+}
+
+impl Ending {
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Lf => b"\n",
+            Self::CrLf => b"\r\n",
+            Self::None => b"",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Line {
+    text: String,
+    ending: Ending,
+}
+
+/// What an edit was, for grouping undo steps as VS Code does: typed
+/// characters merge into one step, and so do deleted ones, until a pause,
+/// a caret jump, a new line or a switch between typing and deleting;
+/// everything else is a step of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKind {
+    Type,
+    Delete,
+    Paste,
+    Cut,
+    Other,
+}
+
+/// A caret: `(line, display column)`.
+pub type Caret = (usize, usize);
+
+/// Lines `first..first + count` replaced by `lines`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Edit {
+    first: usize,
+    count: usize,
+    lines: Vec<Line>,
+}
+
+/// One undo step: the edits that take it back, in the order they were
+/// made (undo applies them last first), and the caret before and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Step {
+    kind: EditKind,
+    edits: Vec<Edit>,
+    before: Caret,
+    after: Caret,
+    at: Instant,
+}
+
+/// What a read of the file on disk found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiskChange {
+    /// The file holds what the draft last read or wrote.
+    Same,
+    /// It changed and the draft had no unsaved edits: the draft now holds
+    /// the new text (an undo step).
+    Followed,
+    /// It changed under unsaved edits: the draft keeps them, and saving
+    /// needs Overwrite (or Reload drops them).
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    path: PathBuf,
+    header: DiffHeader,
+    base: Vec<u8>,
+    lines: Vec<Line>,
+    bom: bool,
+    /// The ending new line breaks get.
+    eol: Ending,
+    /// git compares the file with CRLF endings turned into LF (autocrlf or
+    /// a `text` attribute), so the diff does too.
+    clean_crlf: bool,
+    /// What the file held when last read or written.
+    disk: Vec<u8>,
+    dirty: bool,
+    /// The file changed on disk under unsaved edits.
+    conflict: bool,
+    /// The unedited draft's diff equals the diff git printed.
+    matches_git: bool,
+    indent_unit: String,
+    options: xdiff::Options,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// The last undo step can take more typing or deleting.
+    group_open: bool,
+}
+
+/// The text of `bytes` as lines, with whether it starts with a BOM.
+fn split(bytes: &[u8]) -> Result<(Vec<Line>, bool), DraftError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| DraftError::NotText)?;
+    if text.contains('\0') {
+        return Err(DraftError::NotText);
+    }
+    let bom = text.starts_with(BOM);
+    let text = text.strip_prefix(BOM).unwrap_or(text);
+    let mut lines = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('\n') {
+        let piece = &rest[..at];
+        let (text, ending) = match piece.strip_suffix('\r') {
+            Some(text) => (text, Ending::CrLf),
+            None => (piece, Ending::Lf),
+        };
+        lines.push(Line {
+            text: text.to_owned(),
+            ending,
+        });
+        rest = &rest[at + 1..];
+    }
+    lines.push(Line {
+        text: rest.to_owned(),
+        ending: Ending::None,
+    });
+    Ok((lines, bom))
+}
+
+/// The more common ending of `lines` (LF on a tie).
+fn common_ending(lines: &[Line]) -> Ending {
+    let crlf = lines.iter().filter(|l| l.ending == Ending::CrLf).count();
+    let lf = lines.iter().filter(|l| l.ending == Ending::Lf).count();
+    if crlf > lf {
+        Ending::CrLf
+    } else {
+        Ending::Lf
+    }
+}
+
+/// The file's indent: a tab when more lines start with a tab than with a
+/// space, else the smallest indent of space-indented lines (2 to 8, 4 when
+/// none is).
+fn detect_indent(lines: &[Line]) -> String {
+    let tabs = lines.iter().filter(|l| l.text.starts_with('\t')).count();
+    let spaced: Vec<usize> = lines
+        .iter()
+        .filter(|l| l.text.starts_with(' ') && !l.text.trim().is_empty())
+        .map(|l| l.text.len() - l.text.trim_start_matches(' ').len())
+        .collect();
+    if tabs > 0 && tabs >= spaced.len() {
+        return "\t".to_owned();
+    }
+    let width = spaced
+        .iter()
+        .copied()
+        .filter(|&w| w >= 2)
+        .min()
+        .unwrap_or(4)
+        .min(8);
+    " ".repeat(width)
+}
+
+/// Byte index in `line` of display column `column` (tabs expanded); a
+/// column inside a tab lands after it.
+fn byte_at(line: &str, column: usize) -> usize {
+    let mut shown = 0;
+    for (index, ch) in line.char_indices() {
+        if shown >= column {
+            return index;
+        }
+        shown += char_width(ch, shown);
+    }
+    line.len()
+}
+
+fn char_width(ch: char, shown: usize) -> usize {
+    if ch == '\t' {
+        TAB_WIDTH - shown % TAB_WIDTH
+    } else {
+        1
+    }
+}
+
+fn display_width(line: &str) -> usize {
+    let mut shown = 0;
+    for ch in line.chars() {
+        shown += char_width(ch, shown);
+    }
+    shown
+}
+
+/// A character's class for word moves: space, word or punctuation.
+fn class(ch: char) -> u8 {
+    if ch.is_whitespace() {
+        0
+    } else if ch.is_alphanumeric() || ch == '_' {
+        1
+    } else {
+        2
+    }
+}
+
+impl Draft {
+    /// A draft of `working` (the file's bytes), diffed against `base` with
+    /// `header` (from the diff git printed, `git` when it is at hand: it
+    /// tells whether git turns CRLF endings into LF before comparing).
+    pub fn new(
+        path: &Path,
+        header: DiffHeader,
+        base: &[u8],
+        working: &[u8],
+        git: Option<&FileDiff>,
+    ) -> Result<Self, DraftError> {
+        if working.len() > MAX_DRAFT_BYTES || base.len() > MAX_DRAFT_BYTES {
+            return Err(DraftError::TooLarge);
+        }
+        if looks_binary(base) {
+            return Err(DraftError::NotText);
+        }
+        let (lines, bom) = split(working)?;
+        let mut draft = Self {
+            path: path.to_path_buf(),
+            header,
+            base: base.to_vec(),
+            eol: common_ending(&lines),
+            indent_unit: detect_indent(&lines),
+            lines,
+            bom,
+            clean_crlf: false,
+            disk: working.to_vec(),
+            dirty: false,
+            conflict: false,
+            matches_git: true,
+            options: xdiff::Options::default(),
+            undo: Vec::new(),
+            redo: Vec::new(),
+            group_open: false,
+        };
+        if let Some(git) = git {
+            draft.matches_git = draft.diff() == *git;
+            if !draft.matches_git && draft.lines.iter().any(|l| l.ending == Ending::CrLf) {
+                draft.clean_crlf = true;
+                draft.matches_git = draft.diff() == *git;
+                if !draft.matches_git {
+                    draft.clean_crlf = false;
+                }
+            }
+        }
+        Ok(draft)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// The file changed on disk under unsaved edits.
+    pub fn has_conflict(&self) -> bool {
+        self.conflict
+    }
+
+    /// Whether the unedited draft diffed exactly as git did (false for a
+    /// file with a custom diff driver or algorithm, or a clean filter).
+    pub fn matches_git(&self) -> bool {
+        self.matches_git
+    }
+
+    /// Lines a diff row can show: the empty line after a final newline is
+    /// not one.
+    pub fn line_count(&self) -> usize {
+        let n = self.lines.len();
+        if n > 0 && self.lines[n - 1].text.is_empty() && !(n == 1 && self.bom) {
+            n - 1
+        } else {
+            n
+        }
+    }
+
+    pub fn line_text(&self, line: usize) -> &str {
+        self.lines.get(line).map_or("", |l| l.text.as_str())
+    }
+
+    /// The text between two positions, line breaks as `\n`.
+    pub fn range_text(&self, from: Caret, to: Caret) -> String {
+        let (from, to) = self.order(from, to);
+        if from.0 == to.0 {
+            let text = self.line_text(from.0);
+            return text[byte_at(text, from.1)..byte_at(text, to.1)].to_owned();
+        }
+        let first = self.line_text(from.0);
+        let mut out = first[byte_at(first, from.1)..].to_owned();
+        for line in from.0 + 1..to.0 {
+            out.push('\n');
+            out.push_str(self.line_text(line));
+        }
+        let last = self.line_text(to.0);
+        out.push('\n');
+        out.push_str(&last[..byte_at(last, to.1)]);
+        out
+    }
+
+    /// What one indent level types: a tab or spaces, as the file indents.
+    pub fn indent_unit(&self) -> &str {
+        &self.indent_unit
+    }
+
+    /// The display column a caret at `column` of `line` snaps to (a column
+    /// inside a tab moves past it, one past the end to the end).
+    pub fn snap(&self, line: usize, column: usize) -> usize {
+        let text = self.line_text(line);
+        display_width(&text[..byte_at(text, column)])
+    }
+
+    /// The display width of `line`.
+    pub fn line_width(&self, line: usize) -> usize {
+        display_width(self.line_text(line))
+    }
+
+    /// The bytes to write: each line with its own ending, the BOM kept.
+    pub fn file_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.disk.len() + 16);
+        if self.bom {
+            out.extend_from_slice(BOM.as_bytes());
+        }
+        for line in &self.lines {
+            out.extend_from_slice(line.text.as_bytes());
+            out.extend_from_slice(line.ending.bytes());
+        }
+        out
+    }
+
+    /// What the file held when last read or written.
+    pub fn disk_bytes(&self) -> &[u8] {
+        &self.disk
+    }
+
+    fn same_as_disk(&self) -> bool {
+        let mut rest = self.disk.as_slice();
+        let mut take = |bytes: &[u8]| -> bool {
+            match rest.strip_prefix(bytes) {
+                Some(tail) => {
+                    rest = tail;
+                    true
+                }
+                None => false,
+            }
+        };
+        if self.bom && !take(BOM.as_bytes()) {
+            return false;
+        }
+        for line in &self.lines {
+            if !take(line.text.as_bytes()) || !take(line.ending.bytes()) {
+                return false;
+            }
+        }
+        rest.is_empty()
+    }
+
+    /// The draft against its base, as `git diff` would print it, parsed.
+    pub fn diff(&self) -> FileDiff {
+        let mut new = Vec::with_capacity(self.disk.len() + 16);
+        let mut ends = Vec::with_capacity(self.lines.len());
+        let shown = self.line_count();
+        for (i, line) in self.lines[..shown].iter().enumerate() {
+            if i == 0 && self.bom {
+                new.extend_from_slice(BOM.as_bytes());
+            }
+            new.extend_from_slice(line.text.as_bytes());
+            let ending = match line.ending {
+                Ending::CrLf if self.clean_crlf => Ending::Lf,
+                ending => ending,
+            };
+            new.extend_from_slice(ending.bytes());
+            ends.push(new.len());
+        }
+        let mut records: Vec<&[u8]> = Vec::with_capacity(ends.len());
+        let mut start = 0;
+        for end in ends {
+            records.push(&new[start..end]);
+            start = end;
+        }
+        let old = xdiff::records(&self.base);
+        let text = xdiff::unified(&old, &records, &self.options);
+        let mut diff = parse_diff(&text).unwrap_or_default();
+        diff.header = self.header.clone();
+        diff
+    }
+
+    fn order(&self, a: Caret, b: Caret) -> (Caret, Caret) {
+        let last = self.lines.len() - 1;
+        let clamp = |c: Caret| if c.0 > last { (last, usize::MAX) } else { c };
+        let (a, b) = (clamp(a), clamp(b));
+        if a <= b {
+            (a, b)
+        } else {
+            (b, a)
+        }
+    }
+
+    /// Replaces lines `first..=last` with `lines`; the edit that takes it
+    /// back.
+    fn splice(&mut self, first: usize, last: usize, lines: Vec<Line>) -> Edit {
+        let count = lines.len();
+        let old: Vec<Line> = self.lines.splice(first..=last, lines).collect();
+        Edit {
+            first,
+            count,
+            lines: old,
+        }
+    }
+
+    fn apply(&mut self, edit: Edit) -> Edit {
+        let end = (edit.first + edit.count).min(self.lines.len());
+        let count = edit.lines.len();
+        let old: Vec<Line> = self.lines.splice(edit.first..end, edit.lines).collect();
+        if self.lines.is_empty() {
+            self.lines.push(Line {
+                text: String::new(),
+                ending: Ending::None,
+            });
+        }
+        Edit {
+            first: edit.first,
+            count,
+            lines: old,
+        }
+    }
+
+    fn record(
+        &mut self,
+        kind: EditKind,
+        edit: Edit,
+        before: Caret,
+        after: Caret,
+        now: Instant,
+        newline: bool,
+    ) {
+        let merge = self.group_open
+            && !newline
+            && matches!(kind, EditKind::Type | EditKind::Delete)
+            && self.undo.last().is_some_and(|last| {
+                last.kind == kind
+                    && last.after == before
+                    && now.saturating_duration_since(last.at) < GROUP_PAUSE
+            });
+        if merge {
+            if let Some(last) = self.undo.last_mut() {
+                last.edits.push(edit);
+                last.after = after;
+                last.at = now;
+            }
+        } else {
+            self.undo.push(Step {
+                kind,
+                edits: vec![edit],
+                before,
+                after,
+                at: now,
+            });
+            if self.undo.len() > MAX_UNDO {
+                self.undo.remove(0);
+            }
+        }
+        self.group_open = matches!(kind, EditKind::Type | EditKind::Delete);
+        self.redo.clear();
+        self.changed();
+    }
+
+    fn changed(&mut self) {
+        self.dirty = !self.same_as_disk();
+    }
+
+    /// Replaces the text from `from` to `to` with `text` (line breaks in any
+    /// ending: they take the file's); returns the caret after it.
+    pub fn replace(
+        &mut self,
+        from: Caret,
+        to: Caret,
+        text: &str,
+        kind: EditKind,
+        now: Instant,
+    ) -> Caret {
+        let before = to;
+        self.edit(from, to, text, kind, now, before)
+    }
+
+    fn edit(
+        &mut self,
+        from: Caret,
+        to: Caret,
+        text: &str,
+        kind: EditKind,
+        now: Instant,
+        before: Caret,
+    ) -> Caret {
+        let (from, to) = self.order(from, to);
+        let head_line = &self.lines[from.0];
+        let head = head_line.text[..byte_at(&head_line.text, from.1)].to_owned();
+        let tail_line = &self.lines[to.0];
+        let tail = tail_line.text[byte_at(&tail_line.text, to.1)..].to_owned();
+        let tail_ending = tail_line.ending;
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let pieces: Vec<&str> = text.split('\n').collect();
+        let last = pieces.len() - 1;
+        let mut lines = Vec::with_capacity(pieces.len());
+        for (i, piece) in pieces.iter().enumerate() {
+            let mut line = if i == 0 { head.clone() } else { String::new() };
+            line.push_str(piece);
+            lines.push(Line {
+                text: line,
+                ending: self.eol,
+            });
+        }
+        let after = (from.0 + last, display_width(&lines[last].text));
+        lines[last].text.push_str(&tail);
+        lines[last].ending = tail_ending;
+        if lines[..] == self.lines[from.0..=to.0] {
+            return after;
+        }
+        let edit = self.splice(from.0, to.0, lines);
+        self.record(kind, edit, before, after, now, last > 0);
+        after
+    }
+
+    /// Deletes the character (or, with `word`, the word) before the caret,
+    /// or after it with `forward`; at a line's end it joins the lines (a
+    /// step of its own). Returns the caret.
+    pub fn delete(&mut self, caret: Caret, forward: bool, word: bool, now: Instant) -> Caret {
+        let line = caret.0.min(self.lines.len() - 1);
+        let text = &self.lines[line].text;
+        let at = byte_at(text, caret.1);
+        let col = display_width(&text[..at]);
+        let here = (line, col);
+        if forward {
+            if at == text.len() {
+                if line + 1 >= self.lines.len() {
+                    return here;
+                }
+                return self.edit(here, (line + 1, 0), "", EditKind::Other, now, here);
+            }
+            let end = if word {
+                let mut chars = text[at..].char_indices().peekable();
+                let mut end = text.len() - at;
+                while let Some(&(_, ch)) = chars.peek() {
+                    if class(ch) != 0 {
+                        break;
+                    }
+                    chars.next();
+                }
+                if let Some(&(i, ch)) = chars.peek() {
+                    let kind = class(ch);
+                    end = i;
+                    for (j, ch) in chars {
+                        if class(ch) != kind {
+                            end = j;
+                            break;
+                        }
+                        end = j + ch.len_utf8();
+                    }
+                }
+                at + end
+            } else {
+                at + text[at..].chars().next().map_or(0, char::len_utf8)
+            };
+            let to = (line, display_width(&text[..end]));
+            let kind = if word {
+                EditKind::Other
+            } else {
+                EditKind::Delete
+            };
+            return self.edit(here, to, "", kind, now, here);
+        }
+        if at == 0 {
+            if line == 0 {
+                return here;
+            }
+            let prev = (line - 1, self.line_width(line - 1));
+            return self.edit(prev, here, "", EditKind::Other, now, here);
+        }
+        let start = if word {
+            let mut start = at;
+            let mut chars = text[..at].char_indices().rev().peekable();
+            while let Some(&(i, ch)) = chars.peek() {
+                if class(ch) != 0 {
+                    break;
+                }
+                start = i;
+                chars.next();
+            }
+            if let Some(&(_, ch)) = chars.peek() {
+                let kind = class(ch);
+                for (i, ch) in chars {
+                    if class(ch) != kind {
+                        break;
+                    }
+                    start = i;
+                }
+            }
+            start
+        } else {
+            text[..at].char_indices().next_back().map_or(0, |(i, _)| i)
+        };
+        let from = (line, display_width(&text[..start]));
+        let kind = if word {
+            EditKind::Other
+        } else {
+            EditKind::Delete
+        };
+        self.edit(from, here, "", kind, now, here)
+    }
+
+    /// Moves lines `first..=last` up or down by one, their endings staying
+    /// where they are (so the final newline does too). Returns the moved
+    /// range, or `None` at the edge.
+    pub fn move_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        up: bool,
+        caret: Caret,
+        now: Instant,
+    ) -> Option<(usize, usize)> {
+        let shown = self.line_count();
+        let (first, last) = (first.min(last), first.max(last));
+        if last >= shown || (up && first == 0) || (!up && last + 1 >= shown) {
+            return None;
+        }
+        let (lo, hi) = if up {
+            (first - 1, last)
+        } else {
+            (first, last + 1)
+        };
+        let mut texts: Vec<String> = self.lines[lo..=hi].iter().map(|l| l.text.clone()).collect();
+        if up {
+            texts.rotate_left(1);
+        } else {
+            texts.rotate_right(1);
+        }
+        let lines: Vec<Line> = texts
+            .into_iter()
+            .zip(self.lines[lo..=hi].iter().map(|l| l.ending))
+            .map(|(text, ending)| Line { text, ending })
+            .collect();
+        let edit = self.splice(lo, hi, lines);
+        let moved = if up {
+            (first - 1, last - 1)
+        } else {
+            (first + 1, last + 1)
+        };
+        let after = (if up { caret.0 - 1 } else { caret.0 + 1 }, caret.1);
+        self.record(EditKind::Other, edit, caret, after, now, false);
+        Some(moved)
+    }
+
+    /// Indents (or outdents) lines `first..=last` by one level; blank lines
+    /// are left alone. Returns each line's change in display width.
+    pub fn indent_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        outdent: bool,
+        caret: Caret,
+        now: Instant,
+    ) -> Vec<isize> {
+        let (first, last) = (first.min(last), first.max(last).min(self.lines.len() - 1));
+        let mut lines = self.lines[first..=last].to_vec();
+        let mut deltas = Vec::with_capacity(lines.len());
+        let unit_width = if self.indent_unit == "\t" {
+            TAB_WIDTH
+        } else {
+            self.indent_unit.len()
+        };
+        for line in &mut lines {
+            let width = display_width(&line.text) as isize;
+            if outdent {
+                if line.text.starts_with('\t') {
+                    line.text.remove(0);
+                } else {
+                    let spaces = line.text.len() - line.text.trim_start_matches(' ').len();
+                    line.text.drain(..spaces.min(unit_width));
+                }
+            } else if !line.text.trim().is_empty() {
+                line.text.insert_str(0, &self.indent_unit);
+            }
+            deltas.push(display_width(&line.text) as isize - width);
+        }
+        if deltas.iter().all(|&d| d == 0) {
+            return deltas;
+        }
+        let edit = self.splice(first, last, lines);
+        let shift = deltas
+            .get(caret.0.saturating_sub(first))
+            .copied()
+            .unwrap_or(0);
+        let after = (caret.0, (caret.1 as isize + shift).max(0) as usize);
+        self.record(EditKind::Other, edit, caret, after, now, false);
+        deltas
+    }
+
+    /// Pastes whole lines (copied without a selection) as new lines below
+    /// `caret`'s line; the caret moves onto the last pasted line, at its
+    /// column where that line is long enough.
+    pub fn paste_lines(&mut self, caret: Caret, text: &str, now: Instant) -> Caret {
+        let text = text.replace("\r\n", "\n");
+        let body = text.strip_suffix('\n').unwrap_or(&text);
+        let line = caret.0.min(self.line_count().max(1) - 1);
+        let end = (line, self.line_width(line));
+        let added = body.matches('\n').count() + 1;
+        let last = display_width(body.rsplit('\n').next().unwrap_or(""));
+        let after = (line + added, caret.1.min(last));
+        self.edit(end, end, &format!("\n{body}"), EditKind::Paste, now, caret);
+        if let Some(step) = self.undo.last_mut() {
+            step.after = after;
+        }
+        after
+    }
+
+    /// Takes back the last step; the caret it leaves.
+    pub fn undo(&mut self) -> Option<Caret> {
+        let step = self.undo.pop()?;
+        let mut redo = Vec::with_capacity(step.edits.len());
+        for edit in step.edits.into_iter().rev() {
+            redo.push(self.apply(edit));
+        }
+        redo.reverse();
+        let caret = step.before;
+        self.redo.push(Step {
+            edits: redo,
+            ..step
+        });
+        self.group_open = false;
+        self.changed();
+        Some(caret)
+    }
+
+    pub fn redo(&mut self) -> Option<Caret> {
+        let step = self.redo.pop()?;
+        let mut undo = Vec::with_capacity(step.edits.len());
+        for edit in step.edits {
+            undo.push(self.apply(edit));
+        }
+        let caret = step.after;
+        self.undo.push(Step {
+            edits: undo,
+            kind: step.kind,
+            before: step.before,
+            after: step.after,
+            at: step.at,
+        });
+        self.group_open = false;
+        self.changed();
+        Some(caret)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// The draft was written to disk as `bytes` (or the file reverted to
+    /// them by undoing a save).
+    pub fn saved(&mut self, bytes: &[u8]) {
+        self.disk = bytes.to_vec();
+        self.conflict = false;
+        self.group_open = false;
+        self.changed();
+    }
+
+    /// The file on disk now holds `bytes`: follows it when the draft has no
+    /// unsaved edits (an undo step), else keeps the edits as a conflict.
+    pub fn disk_read(&mut self, bytes: &[u8], now: Instant) -> DiskChange {
+        if bytes == self.disk {
+            return DiskChange::Same;
+        }
+        if self.dirty {
+            self.conflict = true;
+            return DiskChange::Conflict;
+        }
+        match self.reload(bytes, now) {
+            Ok(()) => DiskChange::Followed,
+            Err(_) => {
+                self.conflict = true;
+                DiskChange::Conflict
+            }
+        }
+    }
+
+    /// Replaces the text with the file's `bytes` (Reload): an undo step.
+    pub fn reload(&mut self, bytes: &[u8], now: Instant) -> Result<(), DraftError> {
+        if bytes.len() > MAX_DRAFT_BYTES {
+            return Err(DraftError::TooLarge);
+        }
+        let (lines, bom) = split(bytes)?;
+        self.disk = bytes.to_vec();
+        self.conflict = false;
+        if bom == self.bom && lines == self.lines {
+            self.changed();
+            return Ok(());
+        }
+        self.bom = bom;
+        self.eol = common_ending(&lines);
+        let last = self.lines.len() - 1;
+        let edit = self.splice(0, last, lines);
+        self.record(EditKind::Other, edit, (0, 0), (0, 0), now, false);
+        self.group_open = false;
+        Ok(())
+    }
+
+    /// A new base: the blob the file's diff compares with changed (a
+    /// commit, a checkout).
+    pub fn set_base(&mut self, header: DiffHeader, base: &[u8]) -> Result<(), DraftError> {
+        if base.len() > MAX_DRAFT_BYTES {
+            return Err(DraftError::TooLarge);
+        }
+        if looks_binary(base) {
+            return Err(DraftError::NotText);
+        }
+        self.header = header;
+        self.base = base.to_vec();
+        Ok(())
+    }
+
+    pub fn header(&self) -> &DiffHeader {
+        &self.header
+    }
+
+    /// The base's bytes (empty for a new file).
+    pub fn base_bytes(&self) -> &[u8] {
+        &self.base
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::diff::LineKind;
+
+    fn draft(base: &str, working: &str) -> Draft {
+        Draft::new(
+            Path::new("f.txt"),
+            DiffHeader::default(),
+            base.as_bytes(),
+            working.as_bytes(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn text(d: &Draft) -> String {
+        String::from_utf8(d.file_bytes()).unwrap()
+    }
+
+    fn at(ms: u64) -> Instant {
+        // A fixed origin far enough back for any offset.
+        static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        *ORIGIN.get_or_init(Instant::now) + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn typing_merges_until_a_pause_a_jump_or_a_newline() {
+        let mut d = draft("", "ab\n");
+        let mut c = (0, 2);
+        for (i, ch) in ["x", "y", "z"].iter().enumerate() {
+            c = d.replace(c, c, ch, EditKind::Type, at(i as u64 * 100));
+        }
+        assert_eq!(text(&d), "abxyz\n");
+        // A pause starts a new step.
+        c = d.replace(c, c, "1", EditKind::Type, at(2000));
+        // A newline starts one too; typing after it joins it.
+        c = d.replace(c, c, "\n", EditKind::Type, at(2100));
+        c = d.replace(c, c, "q", EditKind::Type, at(2200));
+        // A caret jump does.
+        d.replace((0, 0), (0, 0), "J", EditKind::Type, at(2300));
+        assert_eq!(text(&d), "Jabxyz1\nq\n");
+        assert_eq!(c, (1, 1));
+        assert_eq!(d.undo(), Some((0, 0)));
+        assert_eq!(text(&d), "abxyz1\nq\n");
+        assert_eq!(d.undo(), Some((0, 6)));
+        assert_eq!(text(&d), "abxyz1\n");
+        d.undo();
+        assert_eq!(text(&d), "abxyz\n");
+        d.undo();
+        assert_eq!(text(&d), "ab\n");
+        assert!(!d.is_dirty());
+        assert_eq!(d.redo(), Some((0, 5)));
+        assert_eq!(text(&d), "abxyz\n");
+        assert!(d.is_dirty());
+    }
+
+    #[test]
+    fn deleting_merges_but_not_with_typing_and_joins_stand_alone() {
+        let mut d = draft("", "one\ntwo\n");
+        let mut c = (1, 3);
+        c = d.delete(c, false, false, at(0));
+        c = d.delete(c, false, false, at(10));
+        assert_eq!(text(&d), "one\nt\n");
+        d.replace(c, c, "en", EditKind::Type, at(20));
+        assert_eq!(text(&d), "one\nten\n");
+        assert_eq!(d.delete((1, 0), false, false, at(30)), (0, 3));
+        assert_eq!(text(&d), "oneten\n");
+        d.undo();
+        assert_eq!(text(&d), "one\nten\n");
+        d.undo();
+        assert_eq!(text(&d), "one\nt\n");
+        d.undo();
+        assert_eq!(text(&d), "one\ntwo\n");
+    }
+
+    #[test]
+    fn word_deletes() {
+        let mut d = draft("", "let value = compute(x);  \n");
+        let c = d.delete((0, 25), false, true, at(0));
+        assert_eq!(text(&d), "let value = compute(x\n");
+        let c = d.delete(c, false, true, at(10));
+        assert_eq!(text(&d), "let value = compute(\n");
+        let c = d.delete(c, false, true, at(20));
+        assert_eq!(text(&d), "let value = compute\n");
+        let c = d.delete(c, false, true, at(30));
+        assert_eq!(text(&d), "let value = \n");
+        assert_eq!(c, (0, 12));
+        d.delete((0, 3), true, true, at(40));
+        assert_eq!(text(&d), "let = \n");
+    }
+
+    #[test]
+    fn keeps_each_lines_ending_the_bom_and_no_final_newline() {
+        let mut d = draft("", "\u{feff}a\r\nb\nc\r\nd");
+        assert_eq!(d.line_count(), 4);
+        let c = d.replace((0, 1), (0, 1), "\nnew", EditKind::Type, at(0));
+        assert_eq!(c, (1, 3));
+        assert_eq!(text(&d), "\u{feff}a\r\nnew\r\nb\nc\r\nd");
+        d.replace((4, 1), (4, 1), "!", EditKind::Type, at(5000));
+        assert_eq!(text(&d), "\u{feff}a\r\nnew\r\nb\nc\r\nd!");
+        // Pasted endings take the file's.
+        d.replace((2, 1), (2, 1), "x\ny\r\nz", EditKind::Paste, at(6000));
+        assert_eq!(text(&d), "\u{feff}a\r\nnew\r\nbx\r\ny\r\nz\nc\r\nd!");
+    }
+
+    #[test]
+    fn the_line_after_a_final_newline_is_not_shown() {
+        let d = draft("", "a\nb\n");
+        assert_eq!(d.line_count(), 2);
+        let d = draft("", "a\nb");
+        assert_eq!(d.line_count(), 2);
+        let d = draft("", "");
+        assert_eq!(d.line_count(), 0);
+        let mut d = draft("", "a\nb\n");
+        // Deleting at the end of the last row drops the final newline.
+        d.delete((1, 1), true, false, at(0));
+        assert_eq!(text(&d), "a\nb");
+    }
+
+    #[test]
+    fn moves_lines_keeping_the_endings_in_place() {
+        let mut d = draft("", "a\nb\nc");
+        assert_eq!(d.move_lines(2, 2, true, (2, 1), at(0)), Some((1, 1)));
+        assert_eq!(text(&d), "a\nc\nb");
+        assert_eq!(d.move_lines(0, 1, false, (0, 0), at(10)), Some((1, 2)));
+        assert_eq!(text(&d), "b\na\nc");
+        assert_eq!(d.move_lines(1, 2, false, (1, 0), at(20)), None);
+        assert_eq!(d.move_lines(0, 0, true, (0, 0), at(30)), None);
+        d.undo();
+        assert_eq!(text(&d), "a\nc\nb");
+    }
+
+    #[test]
+    fn indents_with_the_files_unit() {
+        let mut d = draft("", "fn a() {\n\tx();\n\n\ty();\n}\n");
+        assert_eq!(d.indent_unit(), "\t");
+        let deltas = d.indent_lines(1, 3, false, (1, 4), at(0));
+        assert_eq!(deltas, vec![4, 0, 4]);
+        assert_eq!(text(&d), "fn a() {\n\t\tx();\n\n\t\ty();\n}\n");
+        d.indent_lines(0, 4, true, (0, 0), at(10));
+        assert_eq!(text(&d), "fn a() {\n\tx();\n\n\ty();\n}\n");
+        let mut d = draft("", "a:\n  b\n    c\n");
+        assert_eq!(d.indent_unit(), "  ");
+        d.indent_lines(1, 2, true, (1, 0), at(0));
+        assert_eq!(text(&d), "a:\nb\n  c\n");
+    }
+
+    #[test]
+    fn pastes_whole_lines_below_the_caret() {
+        let mut d = draft("", "one\ntwo\n");
+        let c = d.paste_lines((0, 2), "one\n", at(0));
+        assert_eq!(c, (1, 2));
+        assert_eq!(text(&d), "one\none\ntwo\n");
+        let c = d.paste_lines((2, 3), "a\nb\n", at(0));
+        assert_eq!(c, (4, 1));
+        assert_eq!(text(&d), "one\none\ntwo\na\nb\n");
+        d.undo();
+        assert_eq!(text(&d), "one\none\ntwo\n");
+    }
+
+    #[test]
+    fn follows_the_disk_unless_edited() {
+        let mut d = draft("", "a\n");
+        assert_eq!(d.disk_read(b"a\n", at(0)), DiskChange::Same);
+        assert_eq!(d.disk_read(b"b\n", at(0)), DiskChange::Followed);
+        assert_eq!(text(&d), "b\n");
+        assert!(!d.is_dirty());
+        d.replace((0, 1), (0, 1), "!", EditKind::Type, at(10));
+        assert_eq!(d.disk_read(b"c\n", at(20)), DiskChange::Conflict);
+        assert!(d.has_conflict());
+        assert_eq!(text(&d), "b!\n");
+        d.reload(b"c\n", at(30)).unwrap();
+        assert!(!d.has_conflict() && !d.is_dirty());
+        assert_eq!(text(&d), "c\n");
+        // Undo goes back past the reload and the follow.
+        d.undo();
+        assert_eq!(text(&d), "b!\n");
+        assert!(d.is_dirty());
+        d.saved(b"b!\n");
+        assert!(!d.is_dirty());
+    }
+
+    #[test]
+    fn diffs_against_the_base() {
+        let mut d = draft("a\nb\nc\n", "a\nb\nc\n");
+        assert_eq!(d.diff().line_count(), 0);
+        d.replace((1, 1), (1, 1), "!", EditKind::Type, at(0));
+        let diff = d.diff();
+        let kinds: Vec<LineKind> = (0..diff.line_count())
+            .map(|i| diff.line(i).unwrap().kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                LineKind::Hunk,
+                LineKind::Context,
+                LineKind::Removed,
+                LineKind::Added,
+                LineKind::Context
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_binary_and_large_files() {
+        let new =
+            |w: &[u8]| Draft::new(Path::new("f"), DiffHeader::default(), b"", w, None).map(|_| ());
+        assert_eq!(new(b"a\0b"), Err(DraftError::NotText));
+        assert_eq!(new(&[0xff, 0xfe]), Err(DraftError::NotText));
+        assert_eq!(
+            new(&vec![b'a'; MAX_DRAFT_BYTES + 1]),
+            Err(DraftError::TooLarge)
+        );
+    }
+
+    #[test]
+    fn big_file_one_edit_is_fast() {
+        let base: String = (0..10_000)
+            .map(|i| format!("    let v{i} = f({i});\n"))
+            .collect();
+        let mut d = draft(&base, &base);
+        let start = Instant::now();
+        d.replace((5000, 4), (5000, 4), "x", EditKind::Type, at(0));
+        let diff = d.diff();
+        let took = start.elapsed();
+        assert_eq!(diff.hunks.len(), 1);
+        assert!(took < Duration::from_millis(200), "{took:?}");
+    }
+}

@@ -206,6 +206,10 @@ pub enum JobOutput {
     },
     /// The line states of a diff's sides or of the conflicted file.
     LineStates(Box<crate::runtime::StatesOutput>),
+    /// A file read for editing (see [`crate::runtime::DRAFT_JOB_LABEL`]).
+    Draft(Box<crate::runtime::DraftOutput>),
+    /// An edited file saved, or a save taken back.
+    Saved(Box<crate::runtime::SaveOutcome>),
     /// The HEAD commit's message.
     HeadMessage(String),
     Amend(Box<crate::backend::AmendSnapshot>),

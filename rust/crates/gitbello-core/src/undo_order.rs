@@ -1,6 +1,6 @@
 //! Which file-level undo is the newest: Edit → Undo (Ctrl+Z) takes
-//! back the latest of a discard, an ignore rule, a shelf discard and a
-//! conflict choice. Each kind keeps its own stack in the repository's state;
+//! back the latest of a discard, an ignore rule, a shelf discard, a
+//! conflict choice and a save of an edited file. Each kind keeps its own stack in the repository's state;
 //! this records the order the entries were pushed in, and the job whose
 //! result pushed each one (a toast's Undo closes once its entry is gone).
 
@@ -13,14 +13,16 @@ pub enum UndoKind {
     IgnoreRule,
     ShelfDiscard,
     ConflictChoice,
+    Save,
 }
 
 impl UndoKind {
-    pub const ALL: [UndoKind; 4] = [
+    pub const ALL: [UndoKind; 5] = [
         UndoKind::Discard,
         UndoKind::IgnoreRule,
         UndoKind::ShelfDiscard,
         UndoKind::ConflictChoice,
+        UndoKind::Save,
     ];
 
     /// The id GDScript maps to the kind's action.
@@ -30,6 +32,7 @@ impl UndoKind {
             UndoKind::IgnoreRule => "ignore_rule",
             UndoKind::ShelfDiscard => "shelf_discard",
             UndoKind::ConflictChoice => "conflict_choice",
+            UndoKind::Save => "save",
         }
     }
 
@@ -39,6 +42,7 @@ impl UndoKind {
             UndoKind::IgnoreRule => 1,
             UndoKind::ShelfDiscard => 2,
             UndoKind::ConflictChoice => 3,
+            UndoKind::Save => 4,
         }
     }
 }
@@ -99,7 +103,7 @@ impl UndoOrder {
         &'a self,
         len: &'a impl Fn(UndoKind) -> usize,
     ) -> impl Iterator<Item = (UndoKind, JobId)> + 'a {
-        let mut seen = [0usize; 4];
+        let mut seen = [0usize; UndoKind::ALL.len()];
         self.entries.iter().rev().copied().filter(move |(kind, _)| {
             let live = seen[kind.index()] < len(*kind);
             seen[kind.index()] += 1;

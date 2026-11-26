@@ -21,6 +21,9 @@ extends VBoxContainer
 ## A Markdown file (`viewer` `markdown`) also offers Preview: the document
 ## drawn with its changes marked (`MarkdownDiffView`, blocks from
 ## `set_markdown_source`).
+## While the file typed in the diff has unsaved edits its path ends with a
+## dot (`set_unsaved`); a file changed on disk under them gets a strip with
+## Reload and Overwrite (`show_disk_changed`, `disk_action`).
 
 const GROUP: StringName = &"diff_panels"
 ## Icon, title and description of each mode, by `viewer:mode`.
@@ -76,6 +79,8 @@ signal open_side_requested(side: String)
 ## A Markdown preview's link to another file of the repository was clicked
 ## (repository-relative `path`; see `show_linked_file`).
 signal file_link_requested(path: String)
+## A button of the changed-on-disk strip: `reload` or `overwrite`.
+signal disk_action(id: String)
 
 @onready var _status_icon: TextureRect = %StatusIcon
 @onready var _path: RichTextLabel = %DiffPath
@@ -122,6 +127,13 @@ var _side_bar: PanelContainer = PanelContainer.new()
 var _side_bar_icon: TextureRect = TextureRect.new()
 var _side_bar_text: Label = Label.new()
 var _side_bar_buttons: HBoxContainer = HBoxContainer.new()
+## Over the diff of a file changed on disk under unsaved edits.
+var _disk_bar: PanelContainer = PanelContainer.new()
+var _disk_icon: TextureRect = TextureRect.new()
+var _disk_text: Label = Label.new()
+var _disk_buttons: Array[Button] = []
+## The path ends with the unsaved dot.
+var _unsaved: bool = false
 ## The image viewer's context menu (Open) and the side it was opened on.
 var _image_menu: ActionMenu = ActionMenu.new()
 var _image_menu_side: String = ""
@@ -289,6 +301,65 @@ func _build_conflict_bar() -> void:
 	_view.resized.connect(_columns.queue_redraw)
 	_columns.hide()
 	_build_side_bar(stack)
+	_build_disk_bar(stack)
+
+
+func _build_disk_bar(stack: Control) -> void:
+	_disk_bar.theme_type_variation = &"DiskChangedBar"
+	var row: HBoxContainer = HBoxContainer.new()
+	row.theme_type_variation = &"DiffHeaderRow"
+	_disk_bar.add_child(row)
+	_disk_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_disk_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_disk_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_disk_icon)
+	_disk_text.text = "Changed on disk since you started editing"
+	_disk_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_disk_text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_disk_text.clip_text = true
+	_disk_text.mouse_filter = Control.MOUSE_FILTER_PASS
+	_disk_text.tooltip_text = "Reload drops your edits (Ctrl+Z brings them back); Overwrite saves them over the file"
+	row.add_child(_disk_text)
+	for entry: Array in [["reload", "Reload", &"Reload"], ["overwrite", "Overwrite", &"Save"]]:
+		var button: Button = Button.new()
+		button.text = String(entry[1])
+		button.focus_mode = Control.FOCUS_NONE
+		button.set_meta(&"icon", entry[2])
+		var id: String = String(entry[0])
+		button.pressed.connect(func() -> void: disk_action.emit(id))
+		row.add_child(button)
+		_disk_buttons.append(button)
+	stack.add_sibling(_disk_bar)
+	move_child(_disk_bar, stack.get_index())
+	_disk_bar.hide()
+
+
+## Shows the strip of a file changed on disk under unsaved edits.
+func show_disk_changed(on: bool) -> void:
+	_disk_bar.visible = on
+
+
+## The changed-on-disk strip (for tests): `text · button · button`, or ""
+## when it is hidden.
+func disk_bar_text() -> String:
+	if not _disk_bar.visible:
+		return ""
+	var parts: PackedStringArray = PackedStringArray([tr(_disk_text.text)])
+	for button: Button in _disk_buttons:
+		parts.append(tr(button.text))
+	return " · ".join(parts)
+
+
+## Ends the path with the unsaved dot.
+func set_unsaved(on: bool) -> void:
+	if on == _unsaved:
+		return
+	_unsaved = on
+	_show_path(_path_shown[0], _path_shown[1], _path_shown[2])
+
+
+func is_unsaved_shown() -> bool:
+	return _unsaved
 
 
 func _build_side_bar(stack: Control) -> void:
@@ -685,6 +756,8 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 		_placeholder_icon = icon if icon != &"" else &"TextFile"
 	_info = {}
 	_shown = ""
+	_unsaved = false
+	_disk_bar.hide()
 	_view.show_lines(0, 0, false)
 	_show_code("")
 	_show_path("", "", -1)
@@ -841,12 +914,13 @@ func show_info(info: Dictionary) -> void:
 
 
 ## A conflicted file: its blocks (scrolled to the first one when it first
-## shows), or the card of a conflict without blocks.
+## shows), or the card of a conflict without blocks. Unsaved edits show as
+## text even when no block is left in them.
 func _show_conflict(info: Dictionary, keep: bool) -> void:
 	var conflict: Dictionary = info.get("conflict", {})
 	var kind: String = String(conflict.get("kind", ""))
 	var blocks: int = int(conflict.get("blocks", 0))
-	if kind in ["content", "add_add"] and blocks > 0:
+	if kind in ["content", "add_add"] and (blocks > 0 or bool(info.get("edited", false))):
 		_hide_message()
 		_card.hide()
 		_base_button.visible = true
@@ -1398,15 +1472,23 @@ func _show_path(path: String, original: String, similarity: int) -> void:
 	var font_size: int = _path.get_theme_font_size(&"normal_font_size")
 	var measure: Callable = func(text: String) -> float:
 		return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var parts: PackedStringArray = FileRowPainter.header_path(path, original, _path.size.x - 2.0, measure)
+	var dot: float = FileRowPainter.unsaved_dot_size(font_size)
+	var room: float = _path.size.x - 2.0 - (dot * 2.0 if _unsaved else 0.0)
+	var parts: PackedStringArray = FileRowPainter.header_path(path, original, room, measure)
 	_path.push_color(FileRowPainter.dir_color(self))
 	_path.add_text(parts[0])
 	_path.pop()
 	_path.add_text(parts[1])
+	if _unsaved and not path.is_empty():
+		_path.add_text(" ")
+		_path.add_image(AppTheme.dot(get_theme_color(&"unsaved_color", FileRowPainter.THEME_TYPE)),
+				int(dot * 1.5), int(dot * 2.0))
 	var tip: String = FileRowPainter.rename_tip({"path": path, "original_path": original, "code": _code,
 			"similarity": similarity})
 	if not tip.is_empty():
 		_path.tooltip_text = "%s\n%s" % [path, tip]
+	if _unsaved and not path.is_empty():
+		_path.tooltip_text += "\n" + tr("Unsaved edits")
 
 
 func _apply_theme() -> void:
@@ -1420,6 +1502,12 @@ func _apply_theme() -> void:
 	var preview_height: float = float(get_theme_constant(&"card_preview_height", ImageDiffView.THEME_TYPE))
 	_preview.custom_minimum_size = Vector2(preview_height * 2.4, preview_height)
 	_show_code(_code)
+	var side: float = float(get_theme_font_size(&"font_size", &"Label")) + 2.0
+	_disk_icon.custom_minimum_size = Vector2(side, side)
+	_disk_icon.texture = AppTheme.icon(&"StatusWarning")
+	_disk_icon.self_modulate = get_theme_color(&"warning_color", &"DiskChangedBar")
+	for button: Button in _disk_buttons:
+		button.icon = AppTheme.icon(button.get_meta(&"icon") as StringName)
 	# Wide enough for "12 conflicts", so stepping does not move the buttons.
 	_block_position.custom_minimum_size.x = _block_position.get_theme_font(&"font").get_string_size(
 			tr("%d conflicts") % 12, HORIZONTAL_ALIGNMENT_LEFT, -1, _block_position.get_theme_font_size(&"font_size")).x

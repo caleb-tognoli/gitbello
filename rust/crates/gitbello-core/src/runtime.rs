@@ -67,6 +67,7 @@ mod avatars;
 mod blame;
 mod branch_delete;
 mod compare;
+mod draft;
 mod file_history;
 mod ignore;
 mod new_worktree;
@@ -90,6 +91,11 @@ use compare::{apply_compare, compare_after_refs, compare_after_status};
 pub use compare::{
     CompareState, COMPARE_COMMIT_JOB_LABEL, COMPARE_DIFF_JOB_LABEL, COMPARE_JOB_LABEL,
     RESTORE_FROM_JOB_LABEL,
+};
+use draft::{apply_draft, git_diff_shown, sync_conflict_draft, sync_draft, DraftSlot, SaveUndo};
+pub use draft::{
+    DraftOp, DraftOutput, DraftStatus, SaveOutcome, DRAFT_JOB_LABEL, SAVE_DRAFT_JOB_LABEL,
+    UNDO_SAVE_JOB_LABEL,
 };
 use file_history::{apply_file_commit, apply_working_stats, file_history_after_status};
 pub use file_history::{
@@ -741,6 +747,10 @@ pub struct RepoState {
     diff_picks: Vec<PickState>,
     worktree_badges: HashMap<PathBuf, Badge>,
     diff: Option<DiffState>,
+    /// The Changes diff's file being edited (see [`draft`]).
+    draft: Option<DraftSlot>,
+    /// Saves Edit → Undo can take back, newest last.
+    save_undo: Vec<SaveUndo>,
     commit: Option<CommitDetails>,
     commit_requested: Option<String>,
     commit_diff: Option<DiffState>,
@@ -835,6 +845,8 @@ impl RepoState {
             diff_picks: Vec::new(),
             worktree_badges: HashMap::new(),
             diff: None,
+            draft: None,
+            save_undo: Vec::new(),
             commit: None,
             commit_requested: None,
             commit_diff: None,
@@ -1526,6 +1538,7 @@ impl RepoState {
             UndoKind::IgnoreRule => self.ignore.undo.len(),
             UndoKind::ShelfDiscard => self.dropped_shelves.len(),
             UndoKind::ConflictChoice => self.conflict_undo.len(),
+            UndoKind::Save => self.save_undo.len(),
         }
     }
 
@@ -2522,6 +2535,10 @@ impl Runtime {
             *state.slot_mut(slot) = None;
             return;
         };
+        if slot == DiffSlot::Changes && state.draft.as_ref().is_some_and(|d| d.path != target.path)
+        {
+            state.draft = None;
+        }
         let current = state.slot_mut(slot);
         let same = current.as_ref().is_some_and(|d| d.target == target);
         let retry = same
@@ -2643,6 +2660,9 @@ impl Runtime {
             };
             if !same {
                 state.conflict = Some(ConflictState::new(path.to_path_buf(), kind));
+                if state.draft.as_ref().is_some_and(|d| d.path != path) {
+                    state.draft = None;
+                }
             }
             self.diff_generation += 1;
             submit_conflict(&self.scheduler, state, self.diff_generation);
@@ -3754,6 +3774,12 @@ impl Runtime {
         let found = file.blocks.get(block).cloned();
         let after = merge::resolve_block(&before, block, choice)?;
         let stage = merge::parse_blocks(&merge::split_lines(&after)).is_empty();
+        // Unsaved edits of the file are saved first (the UI asks); its
+        // draft holds what the choice writes from now on.
+        if !state.follow_conflict_choice(path, &after) {
+            return None;
+        }
+        let conflict = state.conflict.as_mut().filter(|c| c.path == path)?;
         conflict.check_resolved();
         conflict.resolved_before.push(conflict.resolved.clone());
         if let Some(found) = &found {
@@ -4313,9 +4339,17 @@ impl Runtime {
         if apply_amend(state, &label, job, &kind, &repo, out) {
             return;
         }
+        if apply_draft(&self.scheduler, state, &label, job, &kind, &repo, out) {
+            return;
+        }
         if label == DIFF_JOB_LABEL {
             let landed = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
             apply_diff(state, DiffSlot::Changes, kind, &repo, out);
+            if landed {
+                git_diff_shown(state);
+            }
+            sync_draft(&self.scheduler, state);
+            state.show_draft(&self.scheduler);
             submit_image_reread(&self.scheduler, state, DiffSlot::Changes);
             refresh_diff_picks(state);
             submit_markdown_images(&self.scheduler, state, DiffSlot::Changes);
@@ -5129,6 +5163,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Diff { .. }
         | JobOutput::OldFile { .. }
         | JobOutput::LineStates(_)
+        | JobOutput::Draft(_)
+        | JobOutput::Saved(_)
         | JobOutput::HeadMessage(_)
         | JobOutput::Amend(_)
         | JobOutput::AmendChanges { .. }
@@ -5442,6 +5478,10 @@ fn apply_conflict(
             conflict.file = Some(*file);
             conflict.check_resolved();
             conflict.relayout(show_base);
+            // The draft follows the file read (or keeps its edits), and the
+            // resolver shows the draft's text.
+            sync_conflict_draft(scheduler, state);
+            state.show_draft(scheduler);
         }
         EventKind::Finished(Err(error))
             if error.kind != GitErrorKind::Cancelled && conflict.loading =>

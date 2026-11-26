@@ -29,6 +29,8 @@ extends VirtualList
 ## (`block` >= 0) with buttons that emit `block_action`. Their `side` (`ours`,
 ## `theirs`, `base`) draws them in the sides' own colours, with a bar at the
 ## gutter's edge instead of a +/− mark.
+## With an `editor` (Changes' working copy), a click on the file's lines
+## puts a text caret there and keys edit the file (see `DiffEditing`).
 ## With minimap sources (`set_minimap_sources`), a `DiffMinimap` replaces the
 ## vertical scroll bar. With a `change_source`, `jump_to_change` steps through
 ## the change blocks; jumps ease (`ease_to_offset`) and any input finishes
@@ -130,8 +132,14 @@ var pickable: bool = false:
 			pickable = value
 			queue_redraw()
 			_update_h_range()
+## Typing edits the file's lines (see `DiffEditing`); null for a read-only
+## diff.
+var editor: DiffEditing = null
 
 var _line_count: int = 0
+## The rows are being read again: their selection changes are not the
+## user's.
+var _reloading: bool = false
 var _split_count: int = 0
 var _number_digits: int = 1
 var _cache: Dictionary[int, Dictionary] = {}
@@ -245,6 +253,7 @@ func _notification(what: int) -> void:
 func show_lines(line_count: int, max_line_number: int, keep_scroll: bool, split_count: int = -1) -> void:
 	var rows_changed: bool = line_count != _line_count \
 			or (split_count if split_count >= 0 else line_count) != _split_count
+	_reloading = true
 	_line_count = line_count
 	_split_count = split_count if split_count >= 0 else line_count
 	_number_digits = maxi(1, str(max_line_number).length())
@@ -268,6 +277,9 @@ func show_lines(line_count: int, max_line_number: int, keep_scroll: bool, split_
 	_minimap.reset()
 	_layout_minimap()
 	_minimap.rows_shown()
+	if editor != null:
+		editor.rows_changed(keep_scroll)
+	_reloading = false
 
 
 ## Drops the fetched rows so they are read again (their picks changed).
@@ -275,6 +287,10 @@ func invalidate() -> void:
 	_cache.clear()
 	_minimap.reset()
 	queue_redraw()
+	if editor != null:
+		_reloading = true
+		editor.rows_changed(true)
+		_reloading = false
 
 
 ## Where the minimap gets its tiles, overview and strip positions (see
@@ -458,7 +474,8 @@ func row_data(row: int) -> Dictionary:
 	if row < 0 or row >= row_count():
 		return {}
 	if not _cache.has(row):
-		_fetch(row, 1)
+		# A few rows at once: walks over the rows (the editor's) stay cheap.
+		_fetch(row, 32)
 	return _cache.get(row, {})
 
 
@@ -549,7 +566,9 @@ func clear_selection() -> void:
 
 
 func select_all() -> void:
-	if row_count() > 0:
+	if editor != null and editor.is_active():
+		editor.select_all()
+	elif row_count() > 0:
 		_select_lines(0, row_count() - 1)
 
 
@@ -689,17 +708,110 @@ func press_block(row: int, action: String) -> void:
 		block_action.emit(int(data["block"]), action)
 
 
-## Copies the selected text; false when nothing is selected.
+## Copies the selected text (while editing, the file's text: the caret's
+## line without a selection); false when nothing is selected.
 func copy_selection() -> bool:
+	if editor != null and editor.is_active():
+		return editor.copy()
 	if not has_selection():
 		return false
 	DisplayServer.clipboard_set(selected_text())
 	return true
 
 
-## Whether the caret is drawn (after keyboard moves).
+## Whether the caret is drawn (after keyboard moves, or while editing).
 func caret_shown() -> bool:
 	return _keyboard_caret and has_focus() and _sel_to.x >= 0
+
+
+## Whether a text caret is on the file's lines, so keys edit them.
+func is_editing() -> bool:
+	return editor != null and editor.is_active()
+
+
+## The side the file's lines are edited on: the right side by side.
+func edit_side() -> int:
+	return 1 if side_by_side else 0
+
+
+## The 0-based line of the file (the new side) that `row` shows on the side
+## edited, or -1 (removed lines, headers, markers, an empty side, and in the
+## resolver a conflict block's lines).
+func editable_line(row: int) -> int:
+	var data: Dictionary = _side_line(row, edit_side())
+	if data.is_empty() or int(data.get("kind", KIND_HUNK)) not in [KIND_CONTEXT, KIND_ADDED] \
+			or int(data.get("block", -1)) >= 0:
+		return -1
+	return int(data.get("new", 0)) - 1
+
+
+## The gap a header or end row opens, or -1.
+func row_gap(row: int) -> int:
+	return int(_side_line(row, 0).get("gap", -1))
+
+
+## Whether the rows are being read again (`show_lines`, `invalidate`).
+func is_reloading() -> bool:
+	return _reloading
+
+
+## The side of the selection, its caret end and its other end, as
+## `(row, column)`.
+func selection_side() -> int:
+	return _sel_side
+
+
+func selection_caret() -> Vector2i:
+	return _sel_to
+
+
+func selection_anchor() -> Vector2i:
+	return _sel_from
+
+
+## Selects from `from` to `to` (the caret, drawn) on the edited side, as
+## `(row, column)`; with `scroll`, scrolls the caret into view.
+func set_text_selection(from: Vector2i, to: Vector2i, scroll: bool) -> void:
+	var count: int = row_count()
+	if count == 0:
+		return
+	_sel_side = edit_side()
+	from.x = clampi(from.x, 0, count - 1)
+	to.x = clampi(to.x, 0, count - 1)
+	_sel_from = Vector2i(from.x, clampi(from.y, 0, _line_length(from.x, _sel_side)))
+	_sel_to = Vector2i(to.x, clampi(to.y, 0, _line_length(to.x, _sel_side)))
+	cursor = to.x
+	_anchor = to.x
+	_keyboard_caret = true
+	if scroll:
+		scroll_to_row(to.x)
+		_scroll_to_column(_sel_to.y)
+	queue_redraw()
+	selection_changed.emit()
+
+
+## Draws the caret at `column` of its row (the click's column, snapped out
+## of a tab), the selection's other end kept.
+func place_caret(column: int) -> void:
+	var collapsed: bool = _sel_from == _sel_to
+	_sel_to.y = clampi(column, 0, _line_length(_sel_to.x, _sel_side))
+	if collapsed:
+		_sel_from = _sel_to
+	_keyboard_caret = true
+	queue_redraw()
+
+
+## Scrolls sideways so `column` of the selected side shows.
+func _scroll_to_column(column: int) -> void:
+	if _char_width <= 0.0:
+		return
+	var span: Vector2 = _side_span(_sel_side)
+	var visible_width: float = span.x + span.y - _text_left(_sel_side) - _char_width * 2.0
+	var x: float = column * _char_width
+	if x < _h_scroll.value:
+		_h_scroll.value = maxf(0.0, x - _char_width * 4.0)
+	elif x > _h_scroll.value + visible_width:
+		_h_scroll.value = x - visible_width + _char_width * 4.0
 
 
 # --- Selection ----------------------------------------------------------------
@@ -1468,6 +1580,10 @@ func _gui_input(event: InputEvent) -> void:
 	if (event is InputEventMouseButton or event is InputEventKey) and event.is_pressed():
 		finish_ease()
 	var key: InputEventKey = event as InputEventKey
+	# A text caret on the file's lines takes the editing keys.
+	if key != null and editor != null and editor.handle_key(key):
+		accept_event()
+		return
 	if key != null and key.pressed and key.keycode == KEY_C and key.is_command_or_control_pressed():
 		copy_selection()
 		accept_event()
@@ -1563,6 +1679,8 @@ func _on_left_press(mouse: InputEventMouseButton) -> void:
 			_drag_unit = Unit.CHAR
 			_select_span(_sel_from if extend else spot, spot)
 	_anchor = spot.x
+	if editor != null:
+		editor.pointer_selected()
 
 
 ## Right-click outside the selection selects the clicked line, so the menu
@@ -1576,7 +1694,13 @@ func _on_right_press(mouse: InputEventMouseButton) -> void:
 		return
 	if not selected_rows().has(row):
 		_sel_side = _side_at(mouse.position.x)
-		select_only(row)
+		if is_editing() and _sel_side == edit_side() and editable_line(row) >= 0:
+			# Editing: the caret moves to the click, as a left click would.
+			var spot: Vector2i = _position_at(mouse.position, _sel_side)
+			_select_span(spot, spot)
+			editor.pointer_selected()
+		else:
+			select_only(row)
 	context_menu_requested.emit(row, mouse.position)
 
 
@@ -1664,6 +1788,8 @@ func _drag_to(at: Vector2) -> void:
 			to = Vector2i(spot.x, 0) if before else Vector2i(spot.x, _line_length(spot.x, _sel_side))
 	if from != _sel_from or to != _sel_to:
 		_select_span(from, to)
+		if editor != null:
+			editor.pointer_selected()
 
 
 ## While dragging past an edge, scrolls towards the mouse and extends the

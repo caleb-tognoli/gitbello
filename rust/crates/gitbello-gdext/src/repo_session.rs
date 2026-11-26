@@ -9,6 +9,7 @@ use gitbello_core::diff::minimap::{
 };
 use gitbello_core::diff::version::VersionSide;
 use gitbello_core::diff::{Expand, PatchMode};
+use gitbello_core::draft::{Caret, EditKind};
 use gitbello_core::graph::{to_hex, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
 use gitbello_core::ignore::{self, Untrack};
@@ -20,7 +21,7 @@ use gitbello_core::ops::{
 use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::{
-    BranchDelete, DiffSlot, DiffState, FileHistoryRequest, FileSelection, RepoState,
+    BranchDelete, DiffSlot, DiffState, DraftOp, FileHistoryRequest, FileSelection, RepoState,
 };
 use gitbello_core::search::SearchQuery;
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
@@ -457,7 +458,7 @@ impl RepoSession {
     }
 
     /// The newest file-level undo, for Edit → Undo: `discard`, `ignore_rule`,
-    /// `shelf_discard`, `conflict_choice`, or empty when there is none.
+    /// `shelf_discard`, `conflict_choice`, `save`, or empty when there is none.
     #[func]
     fn newest_undo(&self) -> GString {
         self.read(|s| s.newest_undo().map(|k| gstr(k.id())))
@@ -1732,6 +1733,176 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.pick_lines(&self.key, &lines, include)).unwrap_or(false)
     }
 
+    // --- Editing the working copy (docs/DIFF_VIEW.md) --------------------
+    // Positions are `Vector2i(line, column)`: 0-based new-side lines and
+    // display columns (tabs expanded). An edit returns the caret after it,
+    // or `(-1, -1)` when nothing changed or the draft is still loading (the
+    // edit waits for it; the caret then comes in `draft_status().caret`
+    // with the next `diff_changed`). In the resolver the lines are the
+    // conflicted file's (a row's `new` - 1), and an edit that would touch a
+    // conflict block (its markers, ours, the base or theirs) changes nothing.
+
+    /// The draft of the Changes diff's file (or the resolver's): `{ready, loading, dirty,
+    /// conflict, saving, can_undo, can_redo, error, caret, lines,
+    /// indent_unit, diff_us, matches_git}`. `error` is why the file cannot be
+    /// edited (an English translation key, empty when it can); `caret` is
+    /// `(-1, -1)` before any edit; `lines` counts the rows the diff can show.
+    #[func]
+    fn draft_status(&self) -> VarDictionary {
+        self.read(|s| {
+            let status = s.draft_status();
+            let draft = s.draft();
+            vdict! {
+                "ready" => status.ready,
+                "loading" => status.loading,
+                "dirty" => status.dirty,
+                "conflict" => status.conflict,
+                "saving" => status.saving,
+                "can_undo" => status.can_undo,
+                "can_redo" => status.can_redo,
+                "error" => &gstr(status.error.map_or("", |e| e.message())),
+                "caret" => caret_out(status.caret),
+                "lines" => to_i64(draft.map_or(0, |d| d.line_count())),
+                "indent_unit" => &gstr(draft.map_or("\t", |d| d.indent_unit())),
+                "diff_us" => i64::try_from(status.diff_us).unwrap_or(i64::MAX),
+                "matches_git" => status.matches_git,
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// Replaces the text from `from` to `to` with `text`. `kind` groups undo
+    /// steps: `type`, `delete`, `paste`, `cut` or `other`.
+    #[func]
+    fn draft_replace(
+        &self,
+        from: Vector2i,
+        to: Vector2i,
+        text: GString,
+        kind: GString,
+    ) -> Vector2i {
+        let kind = match kind.to_string().as_str() {
+            "type" => EditKind::Type,
+            "delete" => EditKind::Delete,
+            "paste" => EditKind::Paste,
+            "cut" => EditKind::Cut,
+            _ => EditKind::Other,
+        };
+        self.draft_edit(DraftOp::Replace {
+            from: caret_in(from),
+            to: caret_in(to),
+            text: text.to_string(),
+            kind,
+        })
+    }
+
+    /// Deletes the character (or the word, `word`) before the caret, or
+    /// after it (`forward`); joins lines at a line's end.
+    #[func]
+    fn draft_delete(&self, caret: Vector2i, forward: bool, word: bool) -> Vector2i {
+        self.draft_edit(DraftOp::Delete {
+            caret: caret_in(caret),
+            forward,
+            word,
+        })
+    }
+
+    /// Moves lines `first..=last` up or down one line (Alt+Up/Down).
+    #[func]
+    fn draft_move_lines(&self, first: i64, last: i64, up: bool, caret: Vector2i) -> Vector2i {
+        self.draft_edit(DraftOp::MoveLines {
+            first: index_in(first),
+            last: index_in(last),
+            up,
+            caret: caret_in(caret),
+        })
+    }
+
+    /// Indents (or outdents) lines `first..=last` one level.
+    #[func]
+    fn draft_indent(&self, first: i64, last: i64, outdent: bool, caret: Vector2i) -> Vector2i {
+        self.draft_edit(DraftOp::Indent {
+            first: index_in(first),
+            last: index_in(last),
+            outdent,
+            caret: caret_in(caret),
+        })
+    }
+
+    /// Pastes whole lines (copied without a selection) as new lines below
+    /// the caret's line; the caret moves onto the last pasted line.
+    #[func]
+    fn draft_paste_lines(&self, caret: Vector2i, text: GString) -> Vector2i {
+        self.draft_edit(DraftOp::PasteLines {
+            caret: caret_in(caret),
+            text: text.to_string(),
+        })
+    }
+
+    /// Takes back (or, `redo`, makes again) the last edit (Ctrl+Z, Ctrl+Y).
+    #[func]
+    fn draft_undo(&self, redo: bool) -> Vector2i {
+        self.draft_edit(if redo { DraftOp::Redo } else { DraftOp::Undo })
+    }
+
+    /// The display column a caret at `column` of `line` snaps to.
+    #[func]
+    fn draft_snap(&self, line: i64, column: i64) -> i64 {
+        self.read(|s| {
+            s.draft()
+                .map(|d| to_i64(d.snap(index_in(line), index_in(column))))
+        })
+        .flatten()
+        .unwrap_or(column)
+    }
+
+    /// The text of draft line `line`, without its ending.
+    #[func]
+    fn draft_line_text(&self, line: i64) -> GString {
+        self.read(|s| s.draft().map(|d| gstr(d.line_text(index_in(line)))))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// The text between two positions, lines joined with `\n` (Ctrl+C).
+    #[func]
+    fn draft_range_text(&self, from: Vector2i, to: Vector2i) -> GString {
+        self.read(|s| {
+            s.draft()
+                .map(|d| gstr(&d.range_text(caret_in(from), caret_in(to))))
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Writes the draft to its file. Label `save file`; -1 when there is
+    /// nothing to save. When the file changed on disk since the draft read
+    /// it, nothing is written and `draft_status().conflict` turns on, unless
+    /// `force` (Overwrite).
+    #[func]
+    fn save_draft(&self, force: bool) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.save_draft(&self.key, force)).flatten())
+    }
+
+    /// Reloads the draft from its file (Reload): unsaved edits go, as an
+    /// undo step.
+    #[func]
+    fn reload_draft(&self) -> bool {
+        runtime_cell::with(|rt| rt.reload_draft(&self.key)).unwrap_or(false)
+    }
+
+    /// Drops the draft's unsaved edits (Discard when leaving the file).
+    #[func]
+    fn discard_draft(&self) {
+        runtime_cell::with(|rt| rt.discard_draft(&self.key));
+    }
+
+    /// Takes back the newest save (Edit → Undo `save`). Label `undo save`.
+    #[func]
+    fn undo_save(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.undo_save(&self.key)).flatten())
+    }
+
     /// Shows the diff of changed file `path` (against HEAD); `full` loads it
     /// past the size limit. `diff_changed` fires when it is loaded and after
     /// every reload.
@@ -1757,13 +1928,16 @@ impl RepoSession {
     /// plus `pickable` (lines can be picked) and `as_staged` (the file is
     /// committed exactly as staged outside gitbello).
     /// A conflicted file shows its conflicts instead: see
-    /// `convert::conflict_info`, or, while it shows its changed side, the
-    /// diff with `conflict_bar` (see `convert::conflict_bar`).
+    /// `convert::conflict_info`, plus `edited` (it has unsaved edits, so its
+    /// text shows even without blocks), or, while it shows its changed
+    /// side, the diff with `conflict_bar` (see `convert::conflict_bar`).
     #[func]
     fn diff_info(&self) -> VarDictionary {
         self.read(|s| {
             if let Some(conflict) = s.conflict() {
-                return convert::conflict_info(conflict, s.conflict_shows_base());
+                let mut info = convert::conflict_info(conflict, s.conflict_shows_base());
+                info.set("edited", s.has_unsaved_draft());
+                return info;
             }
             let mut info = convert::diff_info(s.diff());
             info.set("pickable", s.can_pick_lines());
@@ -3442,9 +3616,34 @@ fn job_id(job: Option<JobId>) -> i64 {
     job.map_or(-1, |id| i64::try_from(id).unwrap_or(i64::MAX))
 }
 
+/// A non-negative index from GDScript (negative reads as 0).
+fn index_in(value: i64) -> usize {
+    usize::try_from(value).unwrap_or(0)
+}
+
+/// `Vector2i(line, column)` as a draft position.
+fn caret_in(at: Vector2i) -> Caret {
+    (index_in(i64::from(at.x)), index_in(i64::from(at.y)))
+}
+
+/// A draft position as `Vector2i(line, column)`; `(-1, -1)` for none.
+fn caret_out(caret: Option<Caret>) -> Vector2i {
+    caret.map_or(Vector2i::new(-1, -1), |(line, column)| {
+        Vector2i::new(
+            i32::try_from(line).unwrap_or(i32::MAX),
+            i32::try_from(column).unwrap_or(i32::MAX),
+        )
+    })
+}
+
 impl RepoSession {
     pub(crate) fn set_key(&mut self, key: PathBuf) {
         self.key = key;
+    }
+
+    /// Applies `op` to the draft; the caret after it (see `draft_replace`).
+    fn draft_edit(&self, op: DraftOp) -> Vector2i {
+        caret_out(runtime_cell::with(|rt| rt.edit_draft(&self.key, op)).flatten())
     }
 
     pub(crate) fn key(&self) -> &Path {

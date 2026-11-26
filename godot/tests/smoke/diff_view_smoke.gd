@@ -62,7 +62,10 @@ func run() -> void:
 	expect(String(diff.line(9).get("text", "")).begins_with("@@ -37,27 +37,27 @@"),
 			"the header counts them: %s" % diff.line(9).get("text", ""))
 
-	# Plain text selection: a drag across lines copies just their text.
+	# Plain text selection: a drag across lines copies just their text. As
+	# in a diff that cannot be typed in (typing has diff_editing_smoke).
+	var editor: DiffEditing = diff.editor
+	diff.editor = null
 	diff.grab_focus()
 	await get_tree().process_frame
 	var height: float = diff.row_height()
@@ -99,6 +102,7 @@ func run() -> void:
 	expect_eq(diff.selected_text(), "L10\nl1", "Shift+Left takes back a character")
 	press("Ctrl+Shift+Left")
 	expect_eq(diff.selected_text(), "L10\n", "Ctrl+Shift+Left takes back a word")
+	diff.editor = editor
 
 	# Show whole file: every line, the button pressed; again for the changes.
 	Actions.run_action(&"diff.toggle_whole_file")

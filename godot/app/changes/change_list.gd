@@ -21,6 +21,9 @@ const FETCH_MARGIN: int = 64
 ## Larger selections are not carried over a reload (only the cursor is).
 const MAX_KEPT_SELECTION: int = 500
 var session: RepoSession = null
+## The file typed in the diff while it has unsaved edits: its row ends with
+## a dot.
+var unsaved_path: String = ""
 
 var _count: int = 0
 var _cache: Dictionary[int, Dictionary] = {}
@@ -196,6 +199,9 @@ func _gui_input(event: InputEvent) -> void:
 
 func _draw_row(index: int, rect: Rect2, _selected_row: bool) -> void:
 	var data: Dictionary = _cache.get(index, {})
+	if not unsaved_path.is_empty() and String(data.get("path", "")) == unsaved_path:
+		data = data.duplicate()
+		data["unsaved"] = true
 	_painter.draw(self, rect, data)
 	if index + 1 < row_count() and _in_conflict_group(data) and not _in_conflict_group(_cache.get(index + 1, {})):
 		draw_line(Vector2(rect.position.x, rect.end.y - 0.5), Vector2(rect.end.x, rect.end.y - 0.5), _divider_color)
@@ -228,6 +234,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 		tip += "\n" + FileRowPainter.code_name(String(data["code"]))
 	if bool(data.get("endings_only", false)):
 		tip += "\n" + tr("Only line endings changed")
+	if not unsaved_path.is_empty() and String(data["path"]) == unsaved_path:
+		tip += "\n" + tr("Unsaved edits")
 	if bool(data.get("amending", false)):
 		tip += "\n" + (tr("Already in the original commit") if bool(data.get("in_original_commit", false)) else tr("Additional working changes"))
 	if bool(data.get("as_staged", false)):

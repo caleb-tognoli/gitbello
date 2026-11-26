@@ -28,6 +28,9 @@ const REWRITE_BLOCKS: Dictionary[String, String] = {
 
 var _pages: Array[RepoTab] = []
 var _current: int = -1
+## Set while tabs change without the user leaving one (a tab closing, two
+## merging, a switch taken back): no unsaved edits question.
+var _quiet_tabs: bool = false
 var _feedback: Feedback = Feedback.new()
 var _settings_window: SettingsWindow = SettingsWindow.new()
 var _library: LibraryOps = LibraryOps.new()
@@ -58,6 +61,8 @@ var _fit_queued: bool = false
 
 func _ready() -> void:
 	var window: Window = get_window()
+	# Closing the window asks about unsaved edits first (`request_quit`).
+	get_tree().auto_accept_quit = false
 	window.min_size = MIN_WINDOW_SIZE
 	window.content_scale_factor = ThemeManager.ui_scale(window)
 	ThemeManager.apply(self)
@@ -158,8 +163,14 @@ func _ready() -> void:
 	_update_view()
 
 
+func _exit_tree() -> void:
+	get_tree().auto_accept_quit = true
+
+
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		request_quit()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		var active: RepoTab = current_page()
 		if active != null and active.session != null:
 			Core.focus_in(active.session)
@@ -290,10 +301,16 @@ func close_tab(index: int) -> void:
 	if index < 0 or index >= _pages.size():
 		return
 	var page: RepoTab = _pages[index]
+	var unsaved: WorktreeView = page.unsaved_view()
+	if unsaved != null:
+		unsaved.leave_edits(func() -> void: close_tab(_pages.find(page)))
+		return
 	_pages.remove_at(index)
 	page.close_all()
 	page.queue_free()
+	_quiet_tabs = true
 	_tabs.remove_tab(index)
+	_quiet_tabs = false
 	# Without repository tabs Home fills the window.
 	if _pages.is_empty():
 		_close_home_tab()
@@ -425,7 +442,42 @@ func _fit_tabs() -> void:
 	_tab_spacer.size_flags_stretch_ratio = maxf(room - natural, 1.0)
 
 
+## Quits once no worktree has unsaved edits in its Changes diff: each one
+## shows and asks first (Save / Discard / Cancel).
+func request_quit() -> void:
+	var current: RepoTab = current_page()
+	var pages: Array[RepoTab] = _pages.duplicate()
+	if current != null:
+		pages.erase(current)
+		pages.push_front(current)
+	for page: RepoTab in pages:
+		var unsaved: WorktreeView = page.unsaved_view()
+		if unsaved == null:
+			continue
+		if page != current:
+			_tabs.current_tab = _pages.find(page)
+		if unsaved != page.active_view():
+			page.show_worktree(unsaved.worktree_path())
+		unsaved.leave_edits(request_quit)
+		return
+	get_tree().quit()
+
+
 func _on_tab_changed(index: int) -> void:
+	# Leaving a tab whose diff has unsaved edits asks first; the tab bar
+	# goes back meanwhile.
+	var leaving: RepoTab = _pages[_current] if _current >= 0 and _current < _pages.size() else null
+	if not _quiet_tabs and leaving != null and index != _current and leaving.active_view() != null \
+			and leaving.active_view().has_unsaved_edits():
+		var target: Node = _tabs.get_tab_metadata(index) as Node
+		_quiet_tabs = true
+		_tabs.current_tab = _current
+		_quiet_tabs = false
+		leaving.active_view().leave_edits(func() -> void:
+			for i: int in _tabs.tab_count:
+				if _tabs.get_tab_metadata(i) == target:
+					_tabs.current_tab = i)
+		return
 	_current = index
 	_update_view()
 	_save_tabs()
@@ -483,7 +535,9 @@ func _merge_duplicates(page: RepoTab) -> bool:
 		var index: int = _pages.find(drop)
 		_pages.remove_at(index)
 		drop.queue_free()
+		_quiet_tabs = true
 		_tabs.remove_tab(index)
+		_quiet_tabs = false
 		if was_current:
 			_tabs.current_tab = _pages.find(keep)
 			if not shown.is_empty():
@@ -564,7 +618,7 @@ func _register_actions() -> void:
 	Actions.register(&"app.keyboard_shortcuts", "Keyboard shortcuts…", "App",
 			_settings_window.open_shortcuts, PackedStringArray(["Ctrl+Slash"]))
 	Actions.register(&"app.quit", "Quit", "App",
-			func() -> void: get_tree().quit(), PackedStringArray(["Ctrl+Q"]))
+			request_quit, PackedStringArray(["Ctrl+Q"]))
 	Actions.register(&"app.about", "About gitbello", "App", _show_about)
 	Actions.register(&"app.whats_new", "What's new", "App", func() -> void: OS.shell_open(PROJECT_URL + "/releases"))
 	Actions.register(&"app.report_issue", "Report an issue", "App",
@@ -899,6 +953,17 @@ func _register_change_actions() -> void:
 			func() -> void: changes.call().undo_discard(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_undo_discard(),
 			_says("No discard to undo"))
+	# Typing in the diff (DIFF_VIEW.md): Ctrl+S saves; Edit → Undo takes a
+	# save back (the file as before it; the edits stay, unsaved again).
+	var save_file: ActionRegistry.Action = Actions.register(&"changes.save_file", "Save file", "Changes",
+			func() -> void: changes.call().save_file(), PackedStringArray(["Ctrl+S"]),
+			func() -> bool: return in_changes.call() and current_page().changes().can_save_file(),
+			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No unsaved edits"))
+	save_file.in_text_fields = true
+	Actions.register(&"changes.undo_save", "Undo save", "Changes",
+			func() -> void: changes.call().undo_save(), PackedStringArray(),
+			func() -> bool: return repo_ready.call() and current_page().session.newest_undo() == "save",
+			_says("No save to undo"))
 	# Ignore rules: quick rules on the highlighted files, the dialog, undo.
 	var no_ignore: Callable = _says("Select files without conflicts")
 	for quick: Array in [["file", "Ignore selected files"], ["extension", "Ignore files with this extension"],
@@ -1484,8 +1549,12 @@ func _register_merge_actions() -> void:
 			func() -> void: changes.call().step_conflict(true), PackedStringArray(["F8"]), blocks, no_blocks)
 	Actions.register(&"conflict.previous", "Previous conflict", "Conflicts",
 			func() -> void: changes.call().step_conflict(false), PackedStringArray(["Shift+F8"]), blocks, no_blocks)
+	# Choices write the file: its unsaved edits are saved first (UnsavedEdits).
+	var saved_first: Callable = func(action: Callable, path: String) -> void:
+		changes.call().unsaved().before_action(action,
+				PackedStringArray() if path.is_empty() else PackedStringArray([path]))
 	Actions.register(&"conflict.undo", "Undo last conflict choice", "Conflicts",
-			func() -> void: ops.call().undo_block_choice(), PackedStringArray(),
+			func() -> void: saved_first.call(func() -> void: ops.call().undo_block_choice(), ""), PackedStringArray(),
 			func() -> bool: return is_ready.call() and session.call().can_undo_block_choice(),
 			_says("No conflict choice to undo"))
 	# Whole files, from the changed files' menu.
@@ -1498,11 +1567,17 @@ func _register_merge_actions() -> void:
 			[&"conflict.file_theirs", "Use theirs for file", "theirs"]]:
 		var choice: String = entry[2]
 		Actions.register(entry[0], entry[1], "Conflicts",
-				func() -> void: ops.call().resolve_file(String(row.call()["path"]), choice), PackedStringArray(),
+				func() -> void:
+					var path: String = String(row.call()["path"])
+					saved_first.call(func() -> void: ops.call().resolve_file(path, choice), path),
+				PackedStringArray(),
 				func() -> bool: return bool(row.call().get("conflicted", false)), no_blocks)
 		Actions.set_visible(entry[0], func() -> bool: return bool(row.call().get("conflicted", false)))
 	Actions.register(&"conflict.reopen", "Reopen conflicts…", "Conflicts",
-			func() -> void: ops.call().reopen_conflicts(String(row.call()["path"])), PackedStringArray(),
+			func() -> void:
+				var path: String = String(row.call()["path"])
+				saved_first.call(func() -> void: ops.call().reopen_conflicts(path), path),
+			PackedStringArray(),
 			func() -> bool: return bool(row.call().get("resolved", false)), _says("Select a resolved file"))
 	Actions.set_visible(&"conflict.reopen", func() -> bool: return bool(row.call().get("resolved", false)))
 	Actions.register(&"commit.undo", "Undo last commit", "Changes",
@@ -1518,9 +1593,10 @@ func _register_merge_actions() -> void:
 func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 	var kinds: Dictionary[String, StringName] = {
 		"discard": &"changes.undo_discard", "ignore_rule": &"changes.undo_ignore",
-		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo"}
+		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
+		"save": &"changes.undo_save"}
 	var labels: Dictionary[String, String] = {
-		"discard": "Undo discard", "ignore_rule": "Undo ignore rule",
+		"discard": "Undo discard", "ignore_rule": "Undo ignore rule", "save": "Undo save",
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
 		"hide": "Undo hide edits", "show": "Undo show edits"}
 	var newest: Callable = func() -> String:

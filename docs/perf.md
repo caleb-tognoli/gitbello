@@ -616,3 +616,33 @@ the rest is git's walk, streamed into the gutter as it goes
   to the text, 2.8 s to the first block and 24.4 s to the end. It did not
   come back in the eleven runs that followed; as for file history, the machine was
   most likely still busy, and the cause was not measured.
+
+## Editing the working copy: re-diff per edit
+
+Core at opt-level 2 (the dev profile), Windows, one edit then `Draft::diff()`
+(the port of git's xdiff, then the parse), synthetic files.
+
+```text
+file                                   edit + diff
+10,000 lines (avg of 200 keystrokes)   0.65 ms (worst 0.88 ms)
+60,000 lines, 1.5 MB                   3.4 ms (xdiff 1.5 ms)
+60,000 lines, ~2,000 lines changed     12.4 ms (1,512 hunks)
+draft of a 10,000-line file            0.7 ms
+```
+
+Only the records between the common prefix and suffix are classified (git
+classifies both whole files first: 9 ms of the 60,000-line case did that).
+
+### In the resolver
+
+Release build, Windows, a conflicted file with two blocks: one keystroke on a
+line between them through `Runtime::edit_draft` (the edit, then the
+resolver's file parsed again from the draft's text and laid out), 40 per
+size; the line states follow in a job.
+
+```text
+file           keystroke (median, worst)   re-parse
+1,000 lines    0.06 ms, 0.19 ms            0.05 ms
+10,000 lines   1.3 ms, 1.4 ms              1.1 ms
+60,000 lines   6.1 ms, 6.7 ms              5.9 ms
+```

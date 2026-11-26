@@ -1206,6 +1206,8 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"chip_bg", &"ChangeList", Color(p.text_muted, 0.16))
 	theme.set_font_size(&"chip_font_size", &"ChangeList", 10)
 	theme.set_constant(&"chip_radius", &"ChangeList", 3)
+	# The dot of a file with unsaved edits (its row and the diff's header).
+	theme.set_color(&"unsaved_color", &"ChangeList", p.accent)
 	# Search's results: file headers like the file lists' rows, then the
 	# matching lines in the diff's font, their matches tinted as History's.
 	theme.set_color(&"path_color", &"SearchResults", p.text)
@@ -1658,6 +1660,10 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	side_bar.border_color = p.border
 	side_bar.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"ConflictSideBar", side_bar)
+	# Over the diff of a file changed on disk under unsaved edits.
+	_variation(theme, &"DiskChangedBar", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"DiskChangedBar", side_bar)
+	theme.set_color(&"warning_color", &"DiskChangedBar", p.modified)
 	# Its bar names the file: a line of text, padded like a list header.
 	_variation(theme, &"FileBar", &"PanelContainer")
 	var file_bar: StyleBoxFlat = _box(p.background, 0, Vector4(10, 8, 10, 8))

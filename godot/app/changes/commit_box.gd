@@ -29,6 +29,8 @@ var session: RepoSession = null:
 	set = set_session
 ## Shows the commit's progress on the button and its success; may be null.
 var feedback: Feedback = null
+## Asks to save the file typed in the diff before committing it.
+var unsaved: UnsavedEdits = null
 
 var _job: int = -1
 var _message_job: int = -1
@@ -394,6 +396,9 @@ func update_state() -> void:
 func commit(origin: Control = null) -> bool:
 	if not can_commit():
 		return false
+	if _commits_unsaved():
+		unsaved.before_action(func() -> void: commit(origin))
+		return false
 	if _amending and session.amend_requires_force_push():
 		_confirm_origin = origin
 		_amend_confirm.title = tr("Amend a pushed commit?")
@@ -403,6 +408,17 @@ func commit(origin: Control = null) -> bool:
 		_amend_confirm.popup_centered()
 		return false
 	return _submit_commit(origin)
+
+
+## Whether the file typed in the diff has unsaved edits and is in the
+## commit (ticked in whole or in part).
+func _commits_unsaved() -> bool:
+	var edited: String = unsaved.path() if unsaved != null else ""
+	if edited.is_empty():
+		return false
+	var index: int = session.change_index(edited)
+	var rows: Array[Dictionary] = session.change_rows(index, 1) if index >= 0 else []
+	return rows.is_empty() or String(rows[0].get("pick", "none")) != "none"
 
 
 func _submit_commit(origin: Control = null) -> bool:

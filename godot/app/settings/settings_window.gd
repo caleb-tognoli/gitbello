@@ -19,6 +19,7 @@ const CATEGORIES: Array = [
 			[&"terminal_command", "Terminal", &"line", "Platform default"],
 			[&"clone_folder", "Clone folder", &"line", "Folder of the last clone"],
 			[&"ignore_hint", "Suggest folders to ignore", &"check"],
+			[&"save_without_asking", "Save edits without asking", &"check"],
 		],
 	],
 	[
@@ -56,6 +57,7 @@ const DETAILS: Dictionary = {
 	&"added_color": "Added lines in diffs, the minimap and change counts, in both themes",
 	&"removed_color": "Removed lines in diffs, the minimap and change counts, in both themes",
 	&"ignore_hint": "Offers to ignore a folder such as node_modules/ when it fills Changes",
+	&"save_without_asking": "Ticking lines, Commit, Stage, Shelve or Discard on a file you are editing saves it first instead of asking",
 	&"diff_minimap": "A small picture of the whole diff beside it. Off, only the strip of change marks shows.",
 	&"avatars": "Looks up authors' pictures by email on GitHub, GitLab, Gravatar and Libravatar. Off, avatars show initials.",
 	&"avatar_providers": "Which services are asked for profile pictures. GitHub and GitLab get the email; Gravatar and Libravatar a hash of it.",
@@ -74,6 +76,7 @@ const DEFAULTS: Dictionary = {
 	&"removed_color": "",
 	&"diff_minimap": true,
 	&"ignore_hint": true,
+	&"save_without_asking": false,
 	&"avatars": true,
 	&"avatar_providers": AvatarPictures.PROVIDERS,
 }
