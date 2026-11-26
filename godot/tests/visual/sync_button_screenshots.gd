@@ -54,6 +54,9 @@ func _ready() -> void:
 	await _shot(out, "05-busy-menu")
 	_close_menus(view)
 	button.set_busy(false, "", -1, "")
+	# The remotes come with the refs, which can land after the status.
+	if not await _wait(func() -> bool: return session.can_fetch()):
+		return
 	session.fetch()
 	if not await _wait(func() -> bool: return button.text == "Sync" and button.counts().behind == 1):
 		return

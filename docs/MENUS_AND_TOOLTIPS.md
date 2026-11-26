@@ -26,9 +26,9 @@ File       Home, Open…, Open recent ▸, Clone…, Scan…, New ▸ | Close ta
 Edit       Copy, Select all | Undo | Find, Next / Previous match
 View       Changes, History, Shelves, Compare, File history | Diff ▸ | History ▸ | Palette, Git log
 Repository Fetch, Pull with ▸, Push ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Refresh
+Worktree   New…, Setup… | Terminal, File manager, Copy path | Lock / Unlock | Clean up…, Prune, Delete…
 Branch     Switch…, New… | Merge / Rebase…, Compare… | Rename…, Upstream…
 Commit     Commit, Amend…, Undo last | Cherry-pick…, Revert…, Reset to here…, Check out… | New tag… | Copy hash
-Worktree   New…, Setup… | Terminal, File manager, Copy path | Lock / Unlock | Clean up…, Prune, Delete…
 Help       Shortcuts…, What's new, Report an issue, Open config folder | About
 ```
 

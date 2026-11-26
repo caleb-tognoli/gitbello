@@ -32,17 +32,17 @@ const MENUS: Array[Array] = [
 			&"repo.show_in_file_manager": "File manager"}], &"",
 		&"operation.continue", &"operation.skip", &"operation.open_resolver", &"operation.abort", &"",
 		&"repo.refresh"]],
+	["Worktree", [&"task.new", &"worktree.setup", &"",
+		["Open in", [&"worktree.open_terminal", &"worktree.show_in_file_manager"], {
+			&"worktree.open_terminal": "Terminal", &"worktree.show_in_file_manager": "File manager"}],
+		&"worktree.copy_path", &"", &"worktree.lock", &"worktree.unlock", &"", &"worktree.cleanup",
+		&"worktree.prune", &"worktree.remove"]],
 	["Branch", [&"branch.switch", &"branch.new", &"", &"branch.merge", &"branch.compare", &"", &"branch.rename",
 		&"branch.set_upstream"]],
 	["Commit", [&"changes.commit", &"commit.amend", &"commit.undo", &"", &"commit.cherry_pick", &"commit.revert",
 		&"commit.reset", &"commit.checkout", &"", &"tag.new", &"", ["Copy", [&"commit.copy_hash", &"commit.copy_short_hash", &"commit.copy_subject",
 			&"commit.copy_message"], {&"commit.copy_hash": "Hash", &"commit.copy_short_hash": "Short hash",
 			&"commit.copy_subject": "Subject", &"commit.copy_message": "Message"}], &"commit.open_web"]],
-	["Worktree", [&"task.new", &"worktree.setup", &"",
-		["Open in", [&"worktree.open_terminal", &"worktree.show_in_file_manager"], {
-			&"worktree.open_terminal": "Terminal", &"worktree.show_in_file_manager": "File manager"}],
-		&"worktree.copy_path", &"", &"worktree.lock", &"worktree.unlock", &"", &"worktree.cleanup",
-		&"worktree.prune", &"worktree.remove"]],
 	["Help", [&"app.keyboard_shortcuts", &"app.whats_new", &"app.report_issue", &"app.open_config_folder", &"",
 		&"app.about"]],
 ]

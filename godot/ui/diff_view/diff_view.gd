@@ -73,8 +73,9 @@ const SPLIT_ARROWS: PackedStringArray = ["◀  ", "  ▶"]
 ## their Undo shows (ms).
 const FLASH_MSEC: int = 1200
 const CHOICE_UNDO_MSEC: int = 6000
-## Longest side name a block button shows before it is shortened with "…".
-const BLOCK_NAME_CHARS: int = 18
+## Longest side name a block button shows before it is shortened with "…"
+## (a picked commit's name, `Revert “…”` included, fits).
+const BLOCK_NAME_CHARS: int = 24
 ## The buttons of each `expand` value, left to right.
 const EXPANDERS: Dictionary[String, Array] = {
 	"up": ["up"], "down": ["down"], "both": ["down", "up"], "all": ["all"],

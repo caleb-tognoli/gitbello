@@ -1455,6 +1455,7 @@ keys,en,it
 "%s is not in %s","%s is not in %s","%s non è in %s"
 "Revert a merge commit alone","Revert a merge commit alone","Fai il revert di un commit di merge da solo"
 "Revert on %s","Revert on %s","Revert su %s"
+"Revert %s","Revert %s","Revert di %s"
 "Revert selected commits…","Revert selected commits…","Revert dei commit selezionati…"
 "Revert commits","Revert commits","Revert dei commit"
 "Revert %d commits on %s, newest first?","Revert %d commits on %s, newest first?","Fare il revert di %d commit su %s, dal più recente?"

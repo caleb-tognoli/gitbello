@@ -19,7 +19,7 @@ File  Edit  View  Repository  Branch  Commit  Worktree  Help
 
 ## Menu bar
 
-Built from the action registry with `ActionMenu` (see [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md)): disabled items are greyed with the reason as their tooltip, and every item shows its shortcut. The top row uses compact 13 px text; dropdowns stay at 14 px. F10 opens File on Windows/Linux, and Alt plus the localized menu's initial opens a menu (unique letters per language); native macOS menus keep platform behaviour. The menus are File · Edit · View · Repository · Branch · Commit · Worktree · Help.
+Built from the action registry with `ActionMenu` (see [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md)): disabled items are greyed with the reason as their tooltip, and every item shows its shortcut. The top row uses compact 13 px text; dropdowns stay at 14 px. F10 opens File on Windows/Linux, and Alt plus the localized menu's initial opens a menu (unique letters per language); native macOS menus keep platform behaviour. The menus are File · Edit · View · Repository · Worktree · Branch · Commit · Help.
 
 ## Repo tabs
 
@@ -249,6 +249,7 @@ One-shot edits of a commit of the current branch, each run at once as an interac
 
 It lives in the Changes view: conflicted files are listed first, and selecting one shows the resolver in the diff pane. Unified or Side by side follows the diff's text mode.
 - **Unified:** the file with each conflict as a block: a header "Conflict 1 of 3 · [Ours] [Theirs] [Both ▾]" (Both: ours then theirs, or theirs then ours), then the ours lines and the theirs lines labelled with their branch.
+- **Side names** (the header's legend, the block buttons and tags): the branches of a merge or rebase; a cherry-pick's commit by its subject cut to 22 characters (“Fix the login retry…”), a revert's as Revert “…” (that side is the code before the reverted commit); the legend's tooltip has the short hash and the whole subject.
 - **Side by side:** ours on the left and theirs on the right, aligned per block, with Take ours · Both ▾ · Take theirs in the block header.
 - **Show base:** a toggle that adds the base lines to each block (full-width rows side by side). It needs zdiff3 markers. For a conflict made outside gitbello without them, it offers "Recreate conflicts with base" (`checkout --conflict=zdiff3`, confirmed if the file was edited).
 - **Choices** rewrite that block in the working file (line endings kept); Ctrl+Z (Edit → Undo) undoes block choices, even after they resolved the file (the conflict comes back from the resolve-undo record). Hand edits: type on the lines outside the blocks (those a choice wrote included) and Ctrl+S ([DIFF_VIEW.md](DIFF_VIEW.md#typing-in-the-resolver)), or Open in the default app (the file reloads through the watcher); a choice on a file with unsaved edits asks to save them first. Chosen blocks are marked green in the preview and the minimap strip ([DIFF_VIEW.md](DIFF_VIEW.md#minimap)).

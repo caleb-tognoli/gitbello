@@ -467,7 +467,9 @@ func _update_block_position() -> void:
 
 ## The resolver's header part for `blocks` conflict blocks between sides
 ## `names` (ours, theirs); hidden for 0.
-func _show_conflict_bar(blocks: int, names: PackedStringArray) -> void:
+## `tips` (when given, ours then theirs) replace a side's name in its legend's
+## tooltip.
+func _show_conflict_bar(blocks: int, names: PackedStringArray, tips: PackedStringArray = PackedStringArray()) -> void:
 	_blocks = blocks
 	_view.block_count = blocks
 	_conflict_bar.visible = blocks > 0
@@ -476,11 +478,18 @@ func _show_conflict_bar(blocks: int, names: PackedStringArray) -> void:
 		return
 	for i: int in 2:
 		_legend[i].text = names[i] if names.size() == 2 else ["ours", "theirs"][i]
-		_legend[i].tooltip_text = "%s (%s)" % [_legend[i].text, ["ours", "theirs"][i]]
+		var tip: String = tips[i] if tips.size() == 2 and not tips[i].is_empty() else _legend[i].text
+		_legend[i].tooltip_text = "%s (%s)" % [tip, ["ours", "theirs"][i]]
 		_legend[i].mouse_filter = Control.MOUSE_FILTER_PASS
 		var swatch: TextureRect = _legend[i].get_parent().get_node("Swatch")
 		swatch.texture = AppTheme.swatch(get_theme_color(&"ours_mark" if i == 0 else &"theirs_mark", DiffView.DIFF_THEME_TYPE))
 	_update_block_position()
+
+
+## The legend's tooltips, ours then theirs (for tests).
+func conflict_legend_tips() -> PackedStringArray:
+	return PackedStringArray([_legend[0].tooltip_text, _legend[1].tooltip_text]) if _legend.size() == 2 \
+			else PackedStringArray()
 
 
 ## The legend's names, "1 of 3" and whether the bar shows (for tests).
@@ -929,7 +938,7 @@ func _show_conflict(info: Dictionary, keep: bool) -> void:
 		_base_button.tooltip_text = BASE_TIP if not _base_button.disabled \
 				else "These conflict markers have no base; recreate them to see it"
 		_view.show_lines(int(info["line_count"]), int(info["max_line"]), keep, int(info.get("split_count", info["line_count"])))
-		_show_conflict_bar(blocks, info.get("side_names", PackedStringArray()))
+		_show_conflict_bar(blocks, info.get("side_names", PackedStringArray()), info.get("side_tips", PackedStringArray()))
 		if not keep:
 			var first: int = int(conflict.get("first_split_row" if _view.side_by_side else "first_row", -1))
 			if first >= 0:

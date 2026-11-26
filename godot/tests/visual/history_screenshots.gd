@@ -26,6 +26,9 @@ func _ready() -> void:
 	page.show_view(WorktreeView.View.HISTORY)
 	if not await _wait(func() -> bool: return page.session.is_ready() and page.history().commit_list().row_count() >= 3):
 		return
+	# The remotes come with the refs, which can land after the status.
+	if not await _wait(func() -> bool: return page.session.can_fetch()):
+		return
 	page.session.fetch()
 	if not await _wait(func() -> bool: return int(page.session.badge().get("behind", 0)) == 1):
 		return

@@ -81,6 +81,10 @@ var _both_menu: ActionMenu = ActionMenu.new()
 var _want_conflict_until: int = 0
 ## How long `open_first_conflict` waits for the conflicts to show (ms).
 const CONFLICT_WAIT_MSEC: int = 5000
+## Longest subject that names a cherry-picked commit's side in the resolver
+## (a reverted one's is shorter, after "Revert"), so the block buttons fit.
+const PICK_SUBJECT_LENGTH: int = 22
+const REVERT_SUBJECT_LENGTH: int = 15
 
 @onready var _files: VBoxContainer = %Files
 @onready var _filter_bar: Control = %FilterBar
@@ -1439,6 +1443,7 @@ func _on_diff_changed() -> void:
 	if String(info.get("kind", "")) == "conflict":
 		_diff_view.side_names = _side_names(info.get("conflict", {}))
 		info["side_names"] = _diff_view.side_names
+		info["side_tips"] = _side_tips()
 		info["code"] = "U"
 		info["notes"] = PackedStringArray()
 	elif info.has("conflict_bar"):
@@ -1472,13 +1477,32 @@ func _show_draft_state() -> void:
 
 
 ## The names of a conflict's sides, ours then theirs: the markers' labels, or
-## the operation's branch names where the markers say HEAD.
+## the operation's branch names where the markers say HEAD. A cherry-pick or
+## revert names the commit by its subject: “Fix the login…”, Revert “Fix…”.
 func _side_names(conflict: Dictionary) -> PackedStringArray:
 	var info: Dictionary = session.operation_info()
 	var ours: String = String(conflict.get("ours_label", ""))
 	var theirs: String = String(conflict.get("theirs_label", ""))
 	if ours.is_empty() or ours == "HEAD" or ours == "ours":
 		ours = String(info.get("head_name", "")) if not String(info.get("head_name", "")).is_empty() else "HEAD"
+	var subject: String = String(info.get("other_name", ""))
+	match String(info.get("kind", "")) if not subject.is_empty() else "":
+		"cherry_pick":
+			return PackedStringArray([ours, ShortHash.subject(subject, "", PICK_SUBJECT_LENGTH)])
+		"revert":
+			return PackedStringArray([ours, tr("Revert %s") % ShortHash.subject(subject, "", REVERT_SUBJECT_LENGTH)])
 	if theirs.is_empty() or theirs == "theirs":
 		theirs = String(info.get("other_name", "")) if not String(info.get("other_name", "")).is_empty() else "theirs"
 	return PackedStringArray([ours, theirs.get_slice(" ", 0)])
+
+
+## The resolver legend's tooltips, ours then theirs: a picked or reverted
+## commit's short hash and whole subject; empty to show the names.
+func _side_tips() -> PackedStringArray:
+	var info: Dictionary = session.operation_info()
+	var kind: String = String(info.get("kind", ""))
+	var subject: String = String(info.get("other_name", ""))
+	if not kind in ["cherry_pick", "revert"] or subject.is_empty():
+		return PackedStringArray()
+	var named: String = "%s “%s”" % [ShortHash.of(String(info.get("other_oid", ""))), subject]
+	return PackedStringArray(["", named if kind == "cherry_pick" else tr("Revert %s") % named])

@@ -2,13 +2,17 @@ extends Node
 ## Conflict states besides text blocks, one numbered screenshot per step:
 ## the cards of files deleted on one side and of a binary file, the Abort
 ## confirmation, the banner of a cherry-pick (dark and light) with its Abort
-## question, and the banner of a rebase stopped at a conflict. Pass --repo=<throwaway repo> --rebase-repo=<throwaway repo>
-## --out=<directory>, set GITBELLO_CONFIG to a scratch config and launch
-## windowed. In --repo, merging `topic` into `main` conflicts on setup.txt
-## (topic deleted it), legacy.cfg (main deleted it) and logo.png (binary), and
-## `hotfix` conflicts with main on login.rs. --rebase-repo is on `series`,
-## rebasing onto main, stopped at a conflict. It merges there: never point it
-## at a real repository.
+## question, a revert's resolver (dark, light and at the minimum window
+## width), and the banner of a rebase stopped at a conflict. The cherry-pick
+## and revert print the resolver's side names and legend tooltips. Build the
+## repositories with `tests/visual/conflict_states_prep.sh <new dir>`, then
+## pass --repo=<dir>/repo --rebase-repo=<dir>/rebase --out=<directory>, set
+## GITBELLO_CONFIG to a scratch config and launch windowed. In --repo,
+## merging `topic` into `main` conflicts on setup.txt (topic deleted it),
+## legacy.cfg (main deleted it) and logo.png (binary), and `hotfix` and the
+## revert of `revertable` conflict with main on login.rs. --rebase-repo is on
+## `series`, rebasing onto main, stopped at a conflict. It merges there: never
+## point it at a real repository.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -57,14 +61,12 @@ func _ready() -> void:
 	ops.confirm_dialog().get_ok_button().pressed.emit()
 	await _wait(func() -> bool: return session.operation().is_empty())
 
-	# A cherry-pick that conflicts.
-	var hotfix: String = ""
-	for ref: Dictionary in session.branch_refs():
-		if String(ref["short_name"]) == "hotfix":
-			hotfix = String(ref["commit"])
-	session.cherry_pick(hotfix)
+	# A cherry-pick that conflicts: the resolver names the commit by subject.
+	session.cherry_pick(_branch_commit(session, "hotfix"))
 	await _wait(func() -> bool: return session.operation() == "cherry_pick" and int(session.operation_info().get("conflicts", 0)) > 0)
+	await _wait(func() -> bool: return not page.changes().diff_panel().conflict_bar_text().is_empty())
 	await _shot("cherry-pick-banner")
+	_print_sides(page)
 	Actions.run_action(&"view.theme_light")
 	await _shot("cherry-pick-banner-light")
 	Actions.run_action(&"view.theme_dark")
@@ -74,6 +76,22 @@ func _ready() -> void:
 	print("ABORT ", ops.confirm_dialog().dialog_text)
 	await _shot("cherry-pick-abort-confirmation")
 	ops.confirm_dialog().get_ok_button().pressed.emit()
+	await _wait(func() -> bool: return session.operation().is_empty())
+
+	# A revert that conflicts: the other side is Revert “…”.
+	session.revert(_branch_commit(session, "revertable"))
+	await _wait(func() -> bool: return session.operation() == "revert" and int(session.operation_info().get("conflicts", 0)) > 0)
+	await _wait(func() -> bool: return not page.changes().diff_panel().conflict_bar_text().is_empty())
+	await _shot("revert-resolver")
+	_print_sides(page)
+	Actions.run_action(&"view.theme_light")
+	await _shot("revert-resolver-light")
+	Actions.run_action(&"view.theme_dark")
+	var size: Vector2i = get_window().size
+	get_window().size = Vector2i(get_window().min_size.x, 860)
+	await _shot("revert-resolver-narrow", 20)
+	get_window().size = size
+	session.abort_operation()
 	await _wait(func() -> bool: return session.operation().is_empty())
 
 	# A rebase stopped at a conflict, in another tab.
@@ -87,6 +105,22 @@ func _ready() -> void:
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit()
+
+
+## The commit `branch` points at.
+func _branch_commit(session: RepoSession, branch: String) -> String:
+	for ref: Dictionary in session.branch_refs():
+		if String(ref["short_name"]) == branch:
+			return String(ref["commit"])
+	return ""
+
+
+## Prints the resolver's legend, its tooltips and the block buttons.
+func _print_sides(page: RepoTab) -> void:
+	var panel: DiffPanel = page.changes().diff_panel()
+	var view: DiffView = page.changes().diff_view()
+	print("SIDES ", panel.conflict_bar_text(), " | ", " | ".join(panel.conflict_legend_tips()), " | ",
+			view.block_label("ours"), " · ", view.block_label("theirs"))
 
 
 func _wait(condition: Callable, timeout_ms: int = 30_000) -> bool:

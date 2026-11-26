@@ -463,7 +463,7 @@ func _check_palette(main: Main) -> void:
 
 func _check_menus(main: Main) -> void:
 	var bar: AppMenuBar = main.menu_bar()
-	for title: String in ["File", "Edit", "View", "Repository", "Branch", "Commit", "Worktree", "Help"]:
+	for title: String in ["File", "Edit", "View", "Repository", "Worktree", "Branch", "Commit", "Help"]:
 		expect(bar.menu(title) != null, "menu %s exists" % title)
 	expect_eq(bar.get_theme_font_size(&"font_size"), 13, "compact top-level menu font")
 	expect_eq(bar.menu("File").get_theme_font_size(&"font_size"), 14, "readable dropdown menu font")

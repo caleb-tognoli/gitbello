@@ -14,12 +14,12 @@ static func of(oid: String) -> String:
 	return oid.left(LENGTH)
 
 
-## `subject` in quotes, cut to `SUBJECT_LENGTH` characters with "…":
+## `subject` in quotes, cut to `length` characters with "…":
 ## “Fix the login timeout”. An empty subject names the commit by `oid`.
-static func subject(text: String, oid: String = "") -> String:
+static func subject(text: String, oid: String = "", length: int = SUBJECT_LENGTH) -> String:
 	var line: String = text.strip_edges().get_slice("\n", 0)
 	if line.is_empty():
 		return of(oid)
-	if line.length() > SUBJECT_LENGTH:
-		line = line.left(SUBJECT_LENGTH - 1).strip_edges() + "…"
+	if line.length() > length:
+		line = line.left(length - 1).strip_edges() + "…"
 	return "“%s”" % line

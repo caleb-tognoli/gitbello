@@ -28,6 +28,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   commit…. Blame at this line opens the file's blame at the match. Results follow your
   edits. Fetch moved to Ctrl+Shift+R.
 
+### Menus and the resolver
+- The menu bar's Worktree menu now sits right after Repository: File · Edit · View ·
+  Repository · Worktree · Branch · Commit · Help.
+- The resolver names a cherry-picked commit by its subject (“Fix the login retry…”) and a
+  reverted one as Revert “…”, instead of a short hash (or "parent" for a revert); the
+  legend's tooltip has the hash and the whole subject.
+
 ### Image diffs
 - Large changed images show sooner: both sides are read while git compares the file, so
   a 4096×4096 PNG appears in under 200 ms instead of 360 ms, and an image shown again

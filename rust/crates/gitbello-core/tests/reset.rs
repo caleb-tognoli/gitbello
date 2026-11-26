@@ -264,6 +264,67 @@ fn a_cherry_pick_run_continued_past_a_conflict_is_undone_whole() {
     assert_eq!(read(&repo, "a.txt").as_deref(), Some("main a\n"));
 }
 
+/// Cherry-picks `revs` of a `topic` branch whose "topic edits a" conflicts
+/// with `main` and skips that commit once the run stops on it: the run is
+/// offered as one undo counting the two commits made, and Undo takes both
+/// back.
+fn skip_the_conflict_in_a_cherry_pick_run(revs: [&str; 3], subjects_after: [&str; 2]) {
+    let repo = repo();
+    repo.branch("topic");
+    repo.checkout("topic");
+    repo.commit("t1.txt", "t1\n", "topic one");
+    repo.commit("a.txt", "topic a\n", "topic edits a");
+    repo.commit("t3.txt", "t3\n", "topic three");
+    repo.checkout("main");
+    repo.commit("a.txt", "main a\n", "main edits a");
+    let (mut rt, key) = open(&repo);
+    let before = repo.head();
+    let commits: Vec<String> = revs.iter().map(|rev| oid(&repo, rev)).collect();
+
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.ref_op(&key, RefOp::CherryPick { commits })
+    })
+    .expect("conflict");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|state| {
+            state.operation() == Some(Operation::CherryPick)
+                && state.status().is_some_and(|s| s.has_conflicts())
+        })
+    });
+    // Skip drops the conflicting commit and picks whatever is left.
+    ok(&mut rt, &key, |rt| rt.skip_operation(&key));
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .is_some_and(|state| state.operation().is_none())
+    });
+    assert_eq!(subjects(&repo, 2), subjects_after);
+    let run = run_undo(&mut rt, &key).expect("the run is offered");
+    assert_eq!((run.operation, run.count), (Operation::CherryPick, 2));
+
+    undo(&mut rt, &key);
+    assert_eq!(repo.head(), before);
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("main a\n"));
+    assert_eq!(read(&repo, "t1.txt"), None);
+    assert_eq!(read(&repo, "t3.txt"), None);
+}
+
+#[test]
+fn a_cherry_pick_run_skipping_a_conflict_is_undone_whole() {
+    skip_the_conflict_in_a_cherry_pick_run(
+        ["topic~2", "topic~1", "topic"],
+        ["topic three", "topic one"],
+    );
+}
+
+#[test]
+fn a_cherry_pick_run_ending_on_a_skip_is_undone_whole() {
+    skip_the_conflict_in_a_cherry_pick_run(
+        ["topic~2", "topic", "topic~1"],
+        ["topic three", "topic one"],
+    );
+}
+
 #[test]
 fn checks_what_a_reset_leaves_gains_and_pushed() {
     let repo = repo();
