@@ -69,6 +69,7 @@ mod branch_delete;
 mod compare;
 mod draft;
 mod file_history;
+mod find;
 mod ignore;
 mod new_worktree;
 mod patch;
@@ -102,6 +103,8 @@ pub use file_history::{
     FileHistoryRequest, FileHistoryState, FileSelection, WorkingVersion, FILE_COMMIT_JOB_LABEL,
     FILE_DIFF_JOB_LABEL, FILE_HISTORY_JOB_LABEL, FILE_STATS_JOB_LABEL,
 };
+pub use find::FindSlot;
+use find::{Finds, FoundCache};
 use ignore::{apply_ignore_picks, reload_ignore_rules, IgnoreState};
 pub use ignore::{
     HIDE_EDITS_JOB_LABEL, IGNORE_JOB_LABEL, IGNORE_PREVIEW_JOB_LABEL, IGNORE_RULES_JOB_LABEL,
@@ -759,6 +762,8 @@ pub struct RepoState {
     file_history: Option<FileHistoryState>,
     file_diff: Option<DiffState>,
     blame: Option<BlameState>,
+    /// What each diff and the blame find (see [`find`]).
+    finds: Finds,
     repo_search: Option<RepoSearch>,
     /// Backups of recent discards, newest last.
     discards: Vec<Vec<(PathBuf, String)>>,
@@ -855,6 +860,7 @@ impl RepoState {
             file_history: None,
             file_diff: None,
             blame: None,
+            finds: Finds::default(),
             repo_search: None,
             discards: Vec::new(),
             undo_order: UndoOrder::default(),
@@ -1822,6 +1828,9 @@ pub struct DiffState {
     states_job: Option<(JobId, u64)>,
     /// The states job reads the old file: it is not read apart meanwhile.
     states_read_old: bool,
+    /// The last Find in file matches, until the diff or its old file
+    /// changes.
+    found: FoundCache,
 }
 
 impl DiffState {
@@ -1855,6 +1864,7 @@ impl DiffState {
             states_status: StatesStatus::None,
             states_job: None,
             states_read_old: false,
+            found: FoundCache::default(),
         }
     }
 
@@ -1964,16 +1974,17 @@ impl DiffState {
             .filter(|oid| !oid.chars().all(|c| c == '0'))
     }
 
-    /// The old file has to be read: gaps are open, or the end of the file
-    /// is unknown.
-    fn needs_old_file(&self) -> bool {
+    /// The old file has to be read: gaps are open, the end of the file is
+    /// unknown, or `for_find` (a find searches the lines between hunks).
+    fn needs_old_file(&self, for_find: bool) -> bool {
         let Some(oid) = self.old_oid() else {
             return false;
         };
         // Without hunks there is nothing to place: only Show file reads it.
         let unplaced =
             !self.layout.end_known() && self.diff.as_ref().is_some_and(|d| !d.hunks.is_empty());
-        (!self.expansion.is_empty() || unplaced)
+        let between_hunks = for_find && self.diff.as_ref().is_some_and(|d| !d.hunks.is_empty());
+        (!self.expansion.is_empty() || unplaced || between_hunks)
             && self.old.is_none()
             && !self.old_loading
             && !self.states_read_old
@@ -1982,6 +1993,7 @@ impl DiffState {
 
     /// Drops an old file of another blob, then rebuilds the layout.
     fn relayout(&mut self) {
+        self.found.clear();
         let stale = self
             .old
             .as_ref()
@@ -6552,11 +6564,12 @@ fn fits_new_side(diff: &DiffState, new: &LineStates) -> bool {
 /// Returns whether a read started.
 fn submit_old_file(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot) -> bool {
     let key = state.key.clone();
+    let for_find = state.find_wants_old_file(slot);
     let Some(diff) = state.slot_mut(slot).as_mut() else {
         return false;
     };
     let oid = match diff.old_oid() {
-        Some(oid) if diff.needs_old_file() => oid.to_owned(),
+        Some(oid) if diff.needs_old_file(for_find) => oid.to_owned(),
         _ => return false,
     };
     diff.old_loading = true;

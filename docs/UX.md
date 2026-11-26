@@ -299,7 +299,7 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+O | add existing folder |
 | Ctrl+, | Settings |
 | Ctrl+/ | Settings → Keyboard |
-| Ctrl+F | find: the current view's filter or search field |
+| Ctrl+F | find: in the focused diff or Blame, Find in file; else the current view's filter or search field |
 | Ctrl+Shift+F | Search in files (the selected text, else the last search) |
 | Alt+Down | the focused field's options popover |
 | Ctrl+Enter | commit |
@@ -318,4 +318,4 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Alt+O / Alt+T / Alt+B | resolver: ours / theirs / both |
 | F | History: go to the current commit |
 | K | the focused list (History, Changes, File history, Compare, Shelves): scroll back to the selected row |
-| F3 / Shift+F3 | History and Search: next / previous match |
+| F3 / Shift+F3 | History and Search: next / previous match; with Find in file open, its next / previous match |

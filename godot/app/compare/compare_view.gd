@@ -227,6 +227,7 @@ func _wire_diff() -> void:
 			return session.diff_strip_target("compare", split, fraction, true) if session != null else {})
 	_diff_panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
 		return session.diff_change_row("compare", split, from_row, forward) if session != null else -1)
+	_diff_panel.view().enable_find(func() -> RepoSession: return session, "compare")
 	_diff_panel.load_full_requested.connect(func() -> void:
 		session.select_compare_file(String(session.compare_diff_info().get("path", "")), true))
 	_diff_panel.expand_requested.connect(func(gap: int, how: String) -> void:

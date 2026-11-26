@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use crate::repo::{Change, ParseError};
 
 pub mod eol;
+pub mod find;
 pub mod image;
 mod layout;
 pub mod markdown;
@@ -16,8 +17,8 @@ pub mod version;
 pub mod viewer;
 
 pub use layout::{
-    DiffLayout, Expand, Expanders, Expansion, HeaderRow, LayoutRow, OldFile, CONTEXT_LINES,
-    EXPAND_STEP,
+    DiffLayout, Expand, Expanders, Expansion, HeaderRow, LayoutRow, Located, OldFile,
+    CONTEXT_LINES, EXPAND_STEP,
 };
 pub use patch::{build_patch, PatchMode};
 

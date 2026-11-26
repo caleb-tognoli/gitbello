@@ -51,6 +51,18 @@ var position_source: Callable = Callable()
 ## `(split, fraction) -> Dictionary`: the `{row, gap}` at a fraction of the
 ## strip (`RepoSession.diff_strip_target`).
 var target_source: Callable = Callable()
+## `(split, buckets) -> PackedByteArray`: the find bar's matches, 1 per
+## bucket holding one (`RepoSession.find_overview`); unset without a find.
+var find_source: Callable = Callable():
+	set(value):
+		find_source = value
+		refresh_find()
+## Where the find bar's current match is on the strip, 0..1; -1 for none.
+var find_position: float = -1.0:
+	set(value):
+		if not is_equal_approx(value, find_position):
+			find_position = value
+			queue_redraw()
 ## Show the preview; off leaves only the strip.
 var enabled: bool = true
 ## The diff this scrolls.
@@ -73,6 +85,8 @@ var color_overrides: Dictionary[StringName, Color] = {}:
 var _palette: PackedColorArray = PackedColorArray()
 var _overview: PackedByteArray = PackedByteArray()
 var _overview_buckets: int = -1
+var _found: PackedByteArray = PackedByteArray()
+var _found_buckets: int = -1
 var _drag: Drag = Drag.NONE
 var _drag_y: float = 0.0
 var _drag_scroll: float = 0.0
@@ -128,7 +142,28 @@ func reset() -> void:
 	_tile_order.clear()
 	_prefetch.clear()
 	_overview_buckets = -1
+	_found_buckets = -1
 	queue_redraw()
+
+
+## Fetches the find's marks again (the matches changed).
+func refresh_find() -> void:
+	_found_buckets = -1
+	if find_source.is_valid() or find_position >= 0.0:
+		queue_redraw()
+	if not find_source.is_valid():
+		find_position = -1.0
+	queue_redraw()
+
+
+## The find's marks, one bucket per pixel of height (empty without a find).
+func found_marks() -> PackedByteArray:
+	var buckets: int = maxi(1, int(size.y))
+	if buckets != _found_buckets:
+		_found = find_source.call(view.side_by_side, buckets) if find_source.is_valid() and view != null \
+				else PackedByteArray()
+		_found_buckets = buckets
+	return _found
 
 
 func tile_count() -> int:
@@ -310,6 +345,7 @@ func _draw_strip() -> void:
 	var step: float = size.y / maxf(1.0, float(flags.size()))
 	for run: Vector3i in MarkStrip.runs(flags):
 		_draw_marks(strip, run.x * step, run.y * step, run.z)
+	_draw_found(strip)
 	var rows: float = maxf(1.0, float(view.row_count()))
 	var selection: Vector2i = view.selection_rows()
 	if selection.x >= 0:
@@ -326,6 +362,23 @@ func _draw_strip() -> void:
 	var hovered: bool = not is_full() and (_box_hovered or _drag == Drag.STRIP)
 	draw_rect(Rect2(strip.position.x, shown_top, strip.size.x, shown),
 			get_theme_color(&"thumb_hover_color" if hovered else &"thumb_color", THEME_TYPE))
+
+
+## The find's matches over the change marks, the current one taller.
+func _draw_found(strip: Rect2) -> void:
+	var marks: PackedByteArray = found_marks()
+	if marks.is_empty():
+		return
+	var step: float = size.y / maxf(1.0, float(marks.size()))
+	var height: float = float(get_theme_constant(&"find_mark", THEME_TYPE))
+	var color: Color = get_theme_color(&"find_color", THEME_TYPE)
+	for run: Vector3i in MarkStrip.runs(marks):
+		var top: float = run.x * step
+		draw_rect(Rect2(strip.position.x, top, strip.size.x, maxf(height, run.y * step)), color)
+	if find_position >= 0.0:
+		var current: float = float(get_theme_constant(&"find_current_mark", THEME_TYPE))
+		var y: float = clampf(find_position * size.y - current / 2.0, 0.0, maxf(0.0, size.y - current))
+		draw_rect(Rect2(strip.position.x, y, strip.size.x, current), get_theme_color(&"find_current_color", THEME_TYPE))
 
 
 func _draw_marks(strip: Rect2, top: float, height: float, flags: int) -> void:

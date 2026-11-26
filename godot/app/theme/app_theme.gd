@@ -1246,6 +1246,15 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"gap", &"ImageDiff", 12)
 	theme.set_constant(&"handle_size", &"ImageDiff", 14)
 	theme.set_constant(&"card_preview_height", &"ImageDiff", 200)
+	# The find bar floating over a diff's top-right corner.
+	_variation(theme, &"DiffFindBar", &"PanelContainer")
+	var find_bar: StyleBoxFlat = _box(p.surface, 6, Vector4(4, 4, 4, 4), p.border, 1)
+	find_bar.shadow_color = Color(0, 0, 0, 0.25)
+	find_bar.shadow_size = 6
+	find_bar.shadow_offset = Vector2(0, 2)
+	theme.set_stylebox(&"panel", &"DiffFindBar", find_bar)
+	theme.set_constant(&"width", &"DiffFindBar", 340)
+	theme.set_constant(&"margin", &"DiffFindBar", 8)
 	# Behind the zoom bar's buttons, which float over the image.
 	_variation(theme, &"ImageZoomBar", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"ImageZoomBar", _box(p.background, 4))
@@ -1268,6 +1277,9 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	# them; the selected match's line stronger.
 	theme.set_color(&"match_bg", &"DiffView", p.background.blend(Color(p.modified, 0.3)))
 	theme.set_color(&"match_current_bg", &"DiffView", p.background.blend(Color(p.modified, 0.62)))
+	# Find in file's matches, the same; the current one stronger still.
+	theme.set_color(&"find_bg", &"DiffView", p.background.blend(Color(p.modified, 0.32)))
+	theme.set_color(&"find_current_bg", &"DiffView", p.background.blend(Color(p.modified, 0.7)))
 	theme.set_color(&"added_mark", &"DiffView", p.added)
 	theme.set_color(&"removed_mark", &"DiffView", p.removed)
 	theme.set_color(&"gutter_bg", &"DiffView", p.surface)
@@ -1338,6 +1350,11 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"strip_background", &"DiffMinimap", p.surface)
 	theme.set_color(&"thumb_color", &"DiffMinimap", Color(p.text, 0.24))
 	theme.set_color(&"thumb_hover_color", &"DiffMinimap", Color(p.text, 0.38))
+	# Find in file's matches on the strip, over the changes; the current one taller.
+	theme.set_color(&"find_color", &"DiffMinimap", Color(p.modified, 0.85))
+	theme.set_color(&"find_current_color", &"DiffMinimap", p.text)
+	theme.set_constant(&"find_mark", &"DiffMinimap", 2)
+	theme.set_constant(&"find_current_mark", &"DiffMinimap", 4)
 	theme.set_color(&"selection_color", &"DiffMinimap", Color(p.accent, 0.5))
 	theme.set_color(&"added_mark", &"DiffMinimap", p.added)
 	theme.set_color(&"removed_mark", &"DiffMinimap", p.removed)

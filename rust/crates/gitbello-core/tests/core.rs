@@ -20,6 +20,7 @@ mod diff_retry;
 mod draft_diff;
 mod drafts;
 mod file_history;
+mod find_in_file;
 mod git_runner;
 mod graph_load;
 mod graph_search;

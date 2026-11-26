@@ -856,9 +856,28 @@ func _register_change_actions() -> void:
 			func() -> void: changes.call().pick_all(true), PackedStringArray(["Ctrl+Shift+S"]), repo_ready, not_ready)
 	Actions.register(&"changes.exclude_all", "Leave out all changes", "Changes",
 			func() -> void: changes.call().pick_all(false), PackedStringArray(["Ctrl+Shift+U"]), repo_ready, not_ready)
-	# Ctrl+F: the changed files' filter, or the history search in History.
+	# Find in file: Ctrl+F in a diff or a blame opens its find bar (below);
+	# F3 and Shift+F3 step while one is open, before History's and Search's.
+	Actions.register(&"diff.find", "Find in file", "Edit", func() -> void: _shown_find().open(),
+			PackedStringArray(), func() -> bool: return _shown_find() != null, _says("Select a file"))
+	var finding: Callable = func() -> bool: return _open_find() != null and _open_find().match_count() > 0
+	var find_open: Callable = func() -> bool: return _open_find() != null
+	for entry: Array in [[&"diff.find_next", "Next match in file", true, "F3"],
+			[&"diff.find_previous", "Previous match in file", false, "Shift+F3"]]:
+		var forward: bool = entry[2]
+		var step: ActionRegistry.Action = Actions.register(entry[0], entry[1], "Edit",
+				func() -> void: _open_find().step(forward), PackedStringArray([entry[3]]), finding,
+				_says("No matches"))
+		step.in_text_fields = true
+		step.visible = find_open
+	# Ctrl+F: the find bar of the focused diff or blame, else the changed
+	# files' filter, or the history search in History.
 	Actions.register(&"view.find", "Find (filter changes, search history)", "View",
 			func() -> void:
+				var target: DiffFind = _focused_find()
+				if target != null and target.can_open():
+					target.open()
+					return
 				var page: RepoTab = current_page()
 				if page.view == WorktreeView.View.HISTORY:
 					page.history().focus_search()
@@ -1812,6 +1831,49 @@ func _error_handled_elsewhere(repo_path: String, error: Dictionary) -> bool:
 ## The diff with keyboard focus, or null.
 func _focused_diff() -> DiffView:
 	return get_viewport().gui_get_focus_owner() as DiffView
+
+
+## The find bar Ctrl+F opens: the focused diff's (or blame's), or the one
+## whose field has the focus; null when the focus is elsewhere.
+func _focused_find() -> DiffFind:
+	var focus: Control = get_viewport().gui_get_focus_owner()
+	var diff: DiffView = focus as DiffView
+	if diff != null:
+		return diff.find
+	var node: Node = focus
+	while node != null:
+		if node is DiffFind:
+			return node as DiffFind
+		node = node.get_parent()
+	return null
+
+
+## A find bar open on screen (the focused one first), or null.
+func _open_find() -> DiffFind:
+	var focused: DiffFind = _focused_find()
+	if focused != null and focused.is_open() and focused.is_visible_in_tree():
+		return focused
+	for node: Node in get_tree().get_nodes_in_group(DiffFind.GROUP):
+		var find: DiffFind = node as DiffFind
+		if find.is_open() and find.is_visible_in_tree():
+			return find
+	return null
+
+
+## The find bar Find in file opens: the focused one, an open one, else the
+## first on screen with text to find in; null for none.
+func _shown_find() -> DiffFind:
+	var focused: DiffFind = _focused_find()
+	if focused != null and focused.can_open():
+		return focused
+	var open: DiffFind = _open_find()
+	if open != null:
+		return open
+	for node: Node in get_tree().get_nodes_in_group(DiffFind.GROUP):
+		var find: DiffFind = node as DiffFind
+		if find.can_open():
+			return find
+	return null
 
 
 ## The diff that the next and previous change move in: the focused one,

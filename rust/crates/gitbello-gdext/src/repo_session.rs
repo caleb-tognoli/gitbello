@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use gitbello_core::blame::{BlameMinimap, BlameOptions};
 use gitbello_core::changes::{commit_message, ChangeFilter, PickState};
 use gitbello_core::compare::{CompareMode, CompareRequest, CompareSide, OnlyOn};
+use gitbello_core::diff::find::FindQuery;
 use gitbello_core::diff::image::{ImageSides, SideImage};
 use gitbello_core::diff::minimap::{
     self, ConflictMinimap, DiffMinimap, MinimapPalette, MinimapSource, MinimapStyle, Rgba, StripMap,
@@ -21,7 +22,8 @@ use gitbello_core::ops::{
 use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::{
-    BranchDelete, DiffSlot, DiffState, DraftOp, FileHistoryRequest, FileSelection, RepoState,
+    BranchDelete, DiffSlot, DiffState, DraftOp, FileHistoryRequest, FileSelection, FindSlot,
+    RepoState,
 };
 use gitbello_core::search::SearchQuery;
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
@@ -1967,6 +1969,11 @@ impl RepoSession {
             for mut line in lines.iter_shared() {
                 mark_picked(&mut line, s.diff_picks());
             }
+            convert::mark_found(
+                &lines,
+                s.find_query(FindSlot::Diff(DiffSlot::Changes)),
+                false,
+            );
             Some(lines)
         })
         .flatten()
@@ -1987,6 +1994,7 @@ impl RepoSession {
             }
             let state = slot_diff(s, slot)?;
             let rows = convert::diff_rows(state, true, start, count);
+            convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), true);
             if slot == DiffSlot::Changes {
                 for row in rows.iter_shared() {
                     for side in ["left", "right"] {
@@ -2106,6 +2114,153 @@ impl RepoSession {
             "row" => row,
             "gap" => gap.and_then(|g| i64::try_from(g).ok()).unwrap_or(-1),
         }
+    }
+
+    /// Sets what `slot` (`changes`, `commit`, `compare`, `file` or `blame`)
+    /// finds: `text`, with `options` `{match_case, whole_word}` (bools); ""
+    /// stops finding. Its rows then carry `found`, the `[start, end)` pairs
+    /// of the matches in each line, and a diff reads its old file to search
+    /// between the hunks (the diff's changed signal follows).
+    #[func]
+    fn set_find(&self, slot: GString, text: GString, options: VarDictionary) {
+        let flag = |key: &str| {
+            options
+                .get(key)
+                .and_then(|v| v.try_to::<bool>().ok())
+                .unwrap_or(false)
+        };
+        let query = FindQuery::new(&text.to_string(), flag("match_case"), flag("whole_word"));
+        let slot = parse_find_slot(&slot);
+        runtime_cell::with(|rt| rt.set_find(&self.key, slot, query));
+    }
+
+    /// The matches of `slot`'s find (`split`: its diff side by side):
+    /// `{count, partial, capped}`; `partial` while lines not shown are not
+    /// searched yet, `capped` past 100,000 matches. `count` -1 without a
+    /// find or anything to search.
+    #[func]
+    fn find_info(&self, slot: GString, split: bool) -> VarDictionary {
+        let found = self
+            .read(|s| {
+                s.with_found(parse_find_slot(&slot), split, |found, _| {
+                    (found.len(), found.is_partial(), found.is_capped())
+                })
+            })
+            .flatten();
+        let (count, partial, capped) = match found {
+            Some((count, partial, capped)) => (to_i64(count), partial, capped),
+            None => (-1, false, false),
+        };
+        vdict! { "count" => count, "partial" => partial, "capped" => capped }
+    }
+
+    /// Match `index` of `slot`'s find: `{row, side, start, end, gap,
+    /// offset}`, `side` 0 unified or left, 1 right. In a collapsed gap,
+    /// `row` opens it and `gap` (else -1) and `offset` say where it is (see
+    /// `find_reveal`). Empty when there is no such match.
+    #[func]
+    fn find_match(&self, slot: GString, split: bool, index: i64) -> VarDictionary {
+        let Ok(index) = usize::try_from(index) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| {
+            s.with_found(parse_find_slot(&slot), split, |found, rows| {
+                let m = found.get(index)?;
+                let placed = found.locate(rows, index)?;
+                let (gap, offset) = placed
+                    .gap
+                    .map_or((-1, 0), |(g, o)| (to_i64(g), i64::from(o)));
+                Some(vdict! {
+                    "row" => to_i64(placed.row),
+                    "side" => i64::from(m.side),
+                    "start" => i64::from(m.start),
+                    "end" => i64::from(m.end),
+                    "gap" => gap,
+                    "offset" => offset,
+                })
+            })
+            .flatten()
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The index of `slot`'s first match at or after column `column` of
+    /// `row`'s `side` (`forward`), or of the last one before it, wrapping;
+    /// a negative `column` starts at the row's start, the lines of a
+    /// collapsed gap it opens included. -1 without matches.
+    #[func]
+    fn find_nearest(
+        &self,
+        slot: GString,
+        split: bool,
+        row: i64,
+        side: i64,
+        column: i64,
+        forward: bool,
+    ) -> i64 {
+        let row = usize::try_from(row).unwrap_or(0);
+        let side = u8::try_from(side.clamp(0, 1)).unwrap_or(0);
+        let column = u32::try_from(column).ok();
+        self.read(|s| {
+            s.with_found(parse_find_slot(&slot), split, |found, rows| {
+                found.nearest(rows, row, side, column, forward)
+            })
+            .flatten()
+        })
+        .flatten()
+        .map_or(-1, to_i64)
+    }
+
+    /// Opens gap `gap` of `slot`'s diff around the match `offset` lines
+    /// into it (`find_match`); the diff's changed signal follows.
+    #[func]
+    fn find_reveal(&self, slot: GString, gap: i64, offset: i64) {
+        let (Ok(gap), Ok(offset)) = (usize::try_from(gap), u32::try_from(offset)) else {
+            return;
+        };
+        let slot = parse_slot(&slot);
+        runtime_cell::with(|rt| rt.reveal_found_line(&self.key, slot, gap, offset));
+    }
+
+    /// `slot`'s matches in `buckets` slices of the minimap strip (which
+    /// spans the whole file, as `diff_overview` with `whole_file`): 1 where
+    /// a slice holds one.
+    #[func]
+    fn find_overview(&self, slot: GString, split: bool, buckets: i64) -> PackedByteArray {
+        let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
+        let Some(strip) = self.with_minimap(&slot, split, |source| StripMap::new(source, true))
+        else {
+            return PackedByteArray::new();
+        };
+        self.read(|s| {
+            s.with_found(parse_find_slot(&slot), split, |found, rows| {
+                PackedByteArray::from(found.overview(rows, &strip, buckets).as_slice())
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Where match `index` of `slot` is on the minimap strip, `0..1`; -1
+    /// without it.
+    #[func]
+    fn find_strip_position(&self, slot: GString, split: bool, index: i64) -> f64 {
+        let Ok(index) = usize::try_from(index) else {
+            return -1.0;
+        };
+        let Some(strip) = self.with_minimap(&slot, split, |source| StripMap::new(source, true))
+        else {
+            return -1.0;
+        };
+        self.read(|s| {
+            s.with_found(parse_find_slot(&slot), split, |found, rows| {
+                found.strip_position(rows, &strip, index)
+            })
+            .flatten()
+        })
+        .flatten()
+        .unwrap_or(-1.0)
     }
 
     /// The first row of the next change block after `from_row` (`forward`)
@@ -2341,9 +2496,17 @@ impl RepoSession {
     fn compare_diff_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
-        self.read(|s| Some(convert::diff_rows(s.compare_diff()?, false, start, count)))
-            .flatten()
-            .unwrap_or_default()
+        self.read(|s| {
+            let rows = convert::diff_rows(s.compare_diff()?, false, start, count);
+            convert::mark_found(
+                &rows,
+                s.find_query(FindSlot::Diff(DiffSlot::Compare)),
+                false,
+            );
+            Some(rows)
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     // --- File history ------------------------------------------------
@@ -2630,9 +2793,13 @@ impl RepoSession {
     fn blame_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
-        self.read(|s| Some(convert::blame_rows(s.blame()?, start, count)))
-            .flatten()
-            .unwrap_or_default()
+        self.read(|s| {
+            let rows = convert::blame_rows(s.blame()?, start, count);
+            convert::mark_found(&rows, s.find_query(FindSlot::Blame), false);
+            Some(rows)
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     /// See `convert::blame_line`.
@@ -2698,9 +2865,13 @@ impl RepoSession {
         let slot = parse_slot(&slot);
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
-        self.read(|s| Some(convert::diff_rows(slot_diff(s, slot)?, false, start, count)))
-            .flatten()
-            .unwrap_or_default()
+        self.read(|s| {
+            let rows = convert::diff_rows(slot_diff(s, slot)?, false, start, count);
+            convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), false);
+            Some(rows)
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     // --- Commit details -----------------------------------------------------
@@ -2850,9 +3021,13 @@ impl RepoSession {
     fn commit_diff_lines(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
-        self.read(|s| Some(convert::diff_rows(s.commit_diff()?, false, start, count)))
-            .flatten()
-            .unwrap_or_default()
+        self.read(|s| {
+            let rows = convert::diff_rows(s.commit_diff()?, false, start, count);
+            convert::mark_found(&rows, s.find_query(FindSlot::Diff(DiffSlot::Commit)), false);
+            Some(rows)
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     /// Opens part of gap `gap` of a diff (`slot` is `changes` or `commit`;
@@ -3565,6 +3740,15 @@ impl RepoSession {
 /// `changes`, `commit` or `compare`.
 /// The slot id the minimap and change-row calls take for the blame.
 const BLAME_SLOT: &str = "blame";
+
+/// The find slot `id` names: `blame`, else a diff's (see `parse_slot`).
+fn parse_find_slot(id: &GString) -> FindSlot {
+    if *id == BLAME_SLOT {
+        FindSlot::Blame
+    } else {
+        FindSlot::Diff(parse_slot(id))
+    }
+}
 
 fn parse_slot(id: &GString) -> DiffSlot {
     if *id == "commit" {

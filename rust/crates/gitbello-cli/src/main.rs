@@ -43,6 +43,10 @@ commands:
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
   blame <root> <file> [--rev <rev>] [-w] [-M] [--lines a..b] [--time]
+  find <root> <file> <text> [--staged] [--case] [--word] [--split] [--time]
+                                   Find in file over a file's diff, its
+                                   collapsed gaps included: the count and
+                                   the first matches
   search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--untracked] [--paths <filter>] [--lines a..b] [--time]
                                    who last changed each line (the working
                                    copy without --rev; default lines 0..50)
@@ -87,6 +91,7 @@ fn main() -> Result<()> {
         Some("stashes") => repo_cmds::stashes(rest),
         Some("diff") => repo_cmds::diff(rest),
         Some("preview") => repo_cmds::preview(rest),
+        Some("find") => repo_cmds::find(rest),
         Some("compare") => repo_cmds::compare(rest),
         Some("patch") => repo_cmds::patch(rest),
         Some("file-history") => repo_cmds::file_history(rest),

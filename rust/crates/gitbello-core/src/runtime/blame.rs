@@ -33,6 +33,8 @@ pub struct BlameState {
     details: Option<CommitDetails>,
     /// What a working copy's blame read (`None` for a commit's).
     stamp: Option<WorkingStamp>,
+    /// The last Find in file matches, with the loader's version.
+    found: super::FoundCache,
 }
 
 impl BlameState {
@@ -43,6 +45,15 @@ impl BlameState {
     /// The lines and their blocks. Keep the guard short-lived.
     pub fn table(&self) -> std::sync::RwLockReadGuard<'_, BlameTable> {
         self.loader.table()
+    }
+
+    /// The loader's version: changes whenever its table does.
+    pub fn version(&self) -> u64 {
+        self.loader.version()
+    }
+
+    pub(super) fn found(&self) -> &super::FoundCache {
+        &self.found
     }
 
     pub fn load(&self) -> BlameLoad {
@@ -145,6 +156,7 @@ impl Runtime {
             focus,
             details,
             stamp,
+            found: super::FoundCache::default(),
         });
         self.pending.push(RuntimeEvent::BlameChanged {
             repo: key.to_path_buf(),

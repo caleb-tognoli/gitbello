@@ -7,7 +7,9 @@ extends VirtualList
 ## `{index, kind, old, new, text, no_newline, hl, syntax}` (kind 0 = hunk
 ## header, 1 = context, 2 = added, 3 = removed; `hl` = changed `[start, end)`;
 ## `syntax` = `start, end, token` triples; `marks` = search matches as
-## `[start, end)` pairs, tinted, more strongly on a `current` line; `index` -1 for an unchanged line
+## `[start, end)` pairs, tinted, more strongly on a `current` line; `found` =
+## the find bar's matches (`DiffFind`), tinted, `find_current` more strongly;
+## `index` -1 for an unchanged line
 ## outside the hunks; kind 5 = a marker row, `marker` `no_newline` or
 ## `line_endings` with `from`, `to` and `lines`). Side-by-side rows come from
 ## `split_source.call(start, count)` as `{left, right}` lines (or {}).
@@ -34,7 +36,7 @@ extends VirtualList
 ## With minimap sources (`set_minimap_sources`), a `DiffMinimap` replaces the
 ## vertical scroll bar. With a `change_source`, `jump_to_change` steps through
 ## the change blocks; jumps ease (`ease_to_offset`) and any input finishes
-## them.
+## them. With `enable_find`, Ctrl+F opens a find bar over the rows.
 
 ## A checkbox was clicked: the line indices of its row, and whether to pick
 ## them (the box was not `all`).
@@ -136,6 +138,14 @@ var pickable: bool = false:
 ## Typing edits the file's lines (see `DiffEditing`); null for a read-only
 ## diff.
 var editor: DiffEditing = null
+## The find bar (`enable_find`), or null.
+var find: DiffFind = null
+## The find bar's current match: `(row, side, start, end)`; row -1 for none.
+var find_current: Vector4i = Vector4i(-1, 0, 0, 0):
+	set(value):
+		if value != find_current:
+			find_current = value
+			queue_redraw()
 
 var _line_count: int = 0
 ## The rows are being read again: their selection changes are not the
@@ -281,6 +291,8 @@ func show_lines(line_count: int, max_line_number: int, keep_scroll: bool, split_
 	if editor != null:
 		editor.rows_changed(keep_scroll)
 	_reloading = false
+	if find != null:
+		find.rows_changed(keep_scroll)
 
 
 ## Drops the fetched rows so they are read again (their picks changed).
@@ -292,6 +304,22 @@ func invalidate() -> void:
 		_reloading = true
 		editor.rows_changed(true)
 		_reloading = false
+	if find != null:
+		find.rows_changed(true)
+
+
+## Adds the find bar (`DiffFind`): `session_source` gives the session and
+## `slot` the rows' slot for its `find_*` calls; `available` (optional) says
+## when there is text to find in.
+func enable_find(session_source: Callable, slot: String, available: Callable = Callable()) -> DiffFind:
+	if find == null:
+		find = DiffFind.new()
+		find.setup(self)
+		add_child(find, false, Node.INTERNAL_MODE_FRONT)
+	find.session_source = session_source
+	find.slot = slot
+	find.available = available
+	return find
 
 
 ## Where the minimap gets its tiles, overview and strip positions (see
@@ -381,6 +409,8 @@ func set_side_by_side(value: bool) -> void:
 	_reset_selection()
 	_minimap.reset()
 	_layout_minimap()
+	if find != null:
+		find.rows_changed(false)
 
 
 ## Horizontal scroll offset in pixels.
@@ -770,13 +800,14 @@ func selection_anchor() -> Vector2i:
 	return _sel_from
 
 
-## Selects from `from` to `to` (the caret, drawn) on the edited side, as
-## `(row, column)`; with `scroll`, scrolls the caret into view.
-func set_text_selection(from: Vector2i, to: Vector2i, scroll: bool) -> void:
+## Selects from `from` to `to` (the caret, drawn) on the edited side (or
+## `side`, 0 or 1), as `(row, column)`; with `scroll`, scrolls the caret
+## into view.
+func set_text_selection(from: Vector2i, to: Vector2i, scroll: bool, side: int = -1) -> void:
 	var count: int = row_count()
 	if count == 0:
 		return
-	_sel_side = edit_side()
+	_sel_side = edit_side() if side < 0 or not side_by_side else side
 	from.x = clampi(from.x, 0, count - 1)
 	to.x = clampi(to.x, 0, count - 1)
 	_sel_from = Vector2i(from.x, clampi(from.y, 0, _line_length(from.x, _sel_side)))
@@ -800,6 +831,28 @@ func place_caret(column: int) -> void:
 		_sel_from = _sel_to
 	_keyboard_caret = true
 	queue_redraw()
+
+
+## Scrolls to columns `start..end` of `row`'s `side`: the row eased to the
+## middle when it is not in view, sideways when the columns are not.
+func reveal_text(row: int, side: int, start: int, end: int) -> void:
+	if row < 0 or row >= row_count():
+		return
+	var top: float = row * row_height()
+	var shown: float = target_scroll_offset()
+	# The rows under an open find bar do not count as shown.
+	var covered: float = find.position.y + find.size.y if find != null and find.is_open() else 0.0
+	if top < shown + covered or top + row_height() > shown + size.y:
+		ease_to_offset(top - (size.y - row_height()) / 2.0)
+	if _char_width <= 0.0:
+		return
+	var on: int = side if side_by_side else 0
+	var span: Vector2 = _side_span(on)
+	var visible_width: float = span.x + span.y - _text_left(on) - _char_width * 2.0
+	var from: float = start * _char_width
+	var to: float = end * _char_width
+	if from < _h_scroll.value or to > _h_scroll.value + visible_width:
+		_h_scroll.value = maxf(0.0, from - visible_width / 3.0)
 
 
 ## Scrolls sideways so `column` of the selected side shows.
@@ -1465,7 +1518,19 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	for i: int in range(0, marks.size() - 1, 2):
 		if marks[i + 1] > marks[i]:
 			tints.append([marks[i], marks[i + 1], mark_bg])
+	# The find bar's matches go over the changed words: first, so the text
+	# on them takes their colours.
+	var found: PackedInt32Array = data.get("found", PackedInt32Array())
+	var found_tints: Array[Array] = []
+	for i: int in range(0, found.size() - 1, 2):
+		if found[i + 1] > found[i]:
+			var current: bool = row == find_current.x and side == find_current.y and found[i] == find_current.z
+			found_tints.append([found[i], found[i + 1],
+					_colors[&"find_current_bg"] if current else _colors[&"find_bg"]])
 	var spans: Array[Array] = tints.duplicate()
+	spans.append_array(found_tints)
+	found_tints.append_array(tints)
+	tints = found_tints
 	var selected: Vector2i = _selected_columns(row, side, length)
 	if selected.x >= 0:
 		spans.append([selected.x, selected.y, _colors[&"selection_bg"]])
@@ -1587,6 +1652,10 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if key != null and key.pressed and key.keycode == KEY_C and key.is_command_or_control_pressed():
 		copy_selection()
+		accept_event()
+		return
+	if key != null and key.pressed and key.keycode == KEY_ESCAPE and find != null and find.is_open():
+		find.close()
 		accept_event()
 		return
 	if key != null and key.pressed and key.shift_pressed and key.keycode in [KEY_LEFT, KEY_RIGHT] \
@@ -1855,7 +1924,7 @@ func _update_theme() -> void:
 			&"added_hl_bg", &"removed_hl_bg", &"selection_bg", &"caret_color", &"expander_color",
 			&"expander_hover_color", &"expander_hover_bg", &"base_bg", &"base_mark", &"ours_bg", &"ours_mark", &"theirs_bg", &"theirs_mark", &"block_button_bg",
 			&"block_button_hover_bg", &"block_button_color", &"block_header_bg", &"block_header_color",
-			&"block_icon_color", &"choice_flash", &"match_bg", &"match_current_bg"]:
+			&"block_icon_color", &"choice_flash", &"match_bg", &"match_current_bg", &"find_bg", &"find_current_bg"]:
 		_colors[color_name] = get_theme_color(color_name, DIFF_THEME_TYPE)
 	_ui_font = get_theme_font(&"font", &"Label")
 	_ui_font_size = get_theme_font_size(&"header_font_size", DIFF_THEME_TYPE)

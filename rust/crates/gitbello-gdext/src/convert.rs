@@ -8,6 +8,7 @@ use gitbello_core::compare::{
     CompareCommit, CompareFile, CompareMode, CompareSide, OnlyOn, RecentComparison, ResolvedSide,
 };
 use gitbello_core::diff::eol::{EndingSummary, FinalNewline, Marker};
+use gitbello_core::diff::find::FindQuery;
 use gitbello_core::diff::image::{ImageSides, SideImage};
 use gitbello_core::diff::markdown::{
     self, BlockKind, Content, LinkTarget, ListMarker, MarkdownDiff, PreviewLayout, PreviewRow,
@@ -1812,6 +1813,46 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
 /// commit of the file, 1 for the newest), `working` (not committed yet),
 /// `own` (the blamed version's own line: what its diff showed as added)
 /// and `focus` (the line is the focused commit's).
+/// Adds `found`, the `[start, end)` pairs `query` matches, to each text line
+/// of `rows` (side by side, to both sides of `{left, right}` rows): a find
+/// in a diff or the blame (`FindResults` gives the matches' order).
+pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split: bool) {
+    let Some(query) = query else {
+        return;
+    };
+    let mark = |line: &mut VarDictionary| {
+        let kind = line.get("kind").and_then(|v| v.try_to::<i64>().ok());
+        // Text lines only: not hunk headers (0) or marker rows (5).
+        if !matches!(kind, Some(1..=4)) || line.contains_key("found") {
+            return;
+        }
+        let Some(text) = line.get("text").and_then(|v| v.try_to::<GString>().ok()) else {
+            return;
+        };
+        let ranges = query.ranges(&text.to_string());
+        if ranges.is_empty() {
+            return;
+        }
+        let pairs: PackedInt32Array = ranges
+            .iter()
+            .flat_map(|&(start, end)| [start, end])
+            .map(|n| i32::try_from(n).unwrap_or(i32::MAX))
+            .collect();
+        line.set("found", &pairs);
+    };
+    for mut row in rows.iter_shared() {
+        if split {
+            for side in ["left", "right"] {
+                if let Some(Ok(mut line)) = row.get(side).map(|v| v.try_to::<VarDictionary>()) {
+                    mark(&mut line);
+                }
+            }
+        } else {
+            mark(&mut row);
+        }
+    }
+}
+
 pub fn blame_rows(blame: &BlameState, start: usize, count: usize) -> Array<VarDictionary> {
     let focus = blame.focus();
     let table = blame.table();

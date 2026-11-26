@@ -835,6 +835,82 @@ pub fn search(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `find <root> <file> <text> [--staged] [--case] [--word] [--split]
+/// [--time]`: Find in file over one file's working-copy diff, the old file
+/// read for its collapsed gaps: the count, the first 20 matches and, with
+/// `--time`, the time of each step.
+pub fn find(args: &[String]) -> Result<()> {
+    use gitbello_core::diff::find::{FindAnchor, FindQuery, FindResults};
+    use gitbello_core::diff::OldFile;
+    let mut positional = Vec::new();
+    let (mut kind, mut case, mut word, mut split, mut time) =
+        (DiffKind::Head, false, false, false, false);
+    for arg in args {
+        match arg.as_str() {
+            "--staged" => kind = DiffKind::Staged,
+            "--case" => case = true,
+            "--word" => word = true,
+            "--split" => split = true,
+            "--time" => time = true,
+            other => positional.push(other),
+        }
+    }
+    let [root, file, text] = positional[..] else {
+        bail!("find needs a worktree root, a file path and the text");
+    };
+    let Some(query) = FindQuery::new(text, case, word) else {
+        bail!("nothing to find");
+    };
+    let backend = backend()?;
+    let target = DiffTarget {
+        kind,
+        path: PathBuf::from(file),
+        original_path: None,
+        commit: None,
+    };
+    let cancel = CancelToken::new();
+    let started = std::time::Instant::now();
+    let diff = backend.diff(Path::new(root), &target, Some(LARGE_DIFF_BYTES), &cancel)?;
+    let diffed = started.elapsed();
+    let old = match diff.header.old_oid.as_deref() {
+        Some(oid) if !oid.bytes().all(|b| b == b'0') => backend
+            .blob(
+                Path::new(root),
+                oid,
+                gitbello_core::runtime::OLD_FILE_LIMIT,
+                &cancel,
+            )?
+            .map(|bytes| OldFile::new(oid, bytes)),
+        _ => None,
+    };
+    let read = started.elapsed() - diffed;
+    let searched = std::time::Instant::now();
+    let found = FindResults::in_diff(&diff, old.as_ref(), split, &query);
+    let finding = searched.elapsed();
+    println!(
+        "{} matches{}{}",
+        found.len(),
+        if found.is_partial() { " (partial)" } else { "" },
+        if found.is_capped() { " (capped)" } else { "" }
+    );
+    for i in 0..found.len().min(20) {
+        let Some(m) = found.get(i) else { break };
+        let at = match m.anchor {
+            FindAnchor::Line(n) => format!("line {n}"),
+            FindAnchor::Split(n) => format!("row {n}"),
+            FindAnchor::Old(n) => format!("old {n}"),
+        };
+        println!("{at} side {} cols {}..{}", m.side, m.start, m.end);
+    }
+    if time {
+        println!(
+            "# diff {diffed:?}, old file {read:?} ({} lines), find {finding:?}",
+            old.as_ref().map_or(0, OldFile::line_count)
+        );
+    }
+    Ok(())
+}
+
 /// `preview <root> <file> [--staged|--untracked] [--time]`: the Markdown
 /// preview of one file's diff, a line per block (`+` added, `-` removed,
 /// `~` changed), changed words as `[-old-]` and `{+new+}`.

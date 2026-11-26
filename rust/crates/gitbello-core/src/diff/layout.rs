@@ -150,6 +150,21 @@ impl Expansion {
         }
     }
 
+    /// Opens `down` more lines below the previous hunk and `up` more above
+    /// the next one in gap `gap` (to show a line found in it).
+    pub fn open_more(&mut self, gap: usize, down: u32, up: u32) {
+        if self.whole {
+            return;
+        }
+        if self.gaps.len() <= gap {
+            self.gaps.resize(gap + 1, [0, 0]);
+        }
+        if let Some(open) = self.gaps.get_mut(gap) {
+            open[0] = open[0].saturating_add(down);
+            open[1] = open[1].saturating_add(up);
+        }
+    }
+
     /// Opens every gap (`true`) or closes them all again.
     pub fn set_whole(&mut self, whole: bool) {
         self.gaps.clear();
@@ -244,14 +259,38 @@ impl Run {
 struct Runs {
     runs: Vec<(usize, Run)>,
     rows: usize,
+    /// The diff runs as `(first, count, row)`, in order (their lines rise
+    /// with the rows), to find a line's row.
+    lines: Vec<(usize, usize, usize)>,
+    /// The unchanged runs as `(old, count, row)`, in order.
+    hidden: Vec<(u32, u32, usize)>,
 }
 
 impl Runs {
     fn push(&mut self, run: Run) {
         if run.len() > 0 {
+            match run {
+                Run::Diff { first, count } => self.lines.push((first, count, self.rows)),
+                Run::Hidden { old, count, .. } => self.hidden.push((old, count, self.rows)),
+                _ => {}
+            }
             self.runs.push((self.rows, run));
             self.rows += run.len();
         }
+    }
+
+    /// The row of diff line (or side-by-side row) `index`.
+    fn line_row(&self, index: usize) -> Option<usize> {
+        let at = self.lines.partition_point(|(first, _, _)| *first <= index);
+        let (first, count, row) = *self.lines.get(at.checked_sub(1)?)?;
+        (index < first + count).then_some(row + index - first)
+    }
+
+    /// The row of unchanged old line `old`, when it is shown.
+    fn hidden_row(&self, old: u32) -> Option<usize> {
+        let at = self.hidden.partition_point(|(first, _, _)| *first <= old);
+        let (first, count, row) = *self.hidden.get(at.checked_sub(1)?)?;
+        (old < first + count).then(|| row + (old - first) as usize)
     }
 
     fn row(&self, row: usize, headers: &[HeaderRow]) -> Option<LayoutRow> {
@@ -283,6 +322,21 @@ struct Gap {
     /// Lines still hidden; `None` after the last hunk while the old file's
     /// length is unknown.
     hidden: Option<u32>,
+    /// The first of them (an old line number).
+    first: u32,
+}
+
+/// Where a line of the file is in a [`DiffLayout`] (see
+/// [`DiffLayout::locate_old`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Located {
+    /// Shown at this row.
+    Row(usize),
+    /// Hidden in collapsed gap `gap`, `offset` lines into what it hides;
+    /// `row` opens the gap (its hunk header, or the end row).
+    Gap { gap: usize, row: usize, offset: u32 },
+    /// Not in the rows (a gap without a row to open it).
+    Missing,
 }
 
 /// The rows of a diff view, unified and side by side. See the module docs.
@@ -360,6 +414,7 @@ impl DiffLayout {
                 layout.hidden(1, 0, shown, None);
                 layout.gaps.push(Gap {
                     hidden: lines.map(|n| n - shown),
+                    first: 1 + shown,
                 });
             }
             return layout;
@@ -393,6 +448,7 @@ impl DiffLayout {
             let hidden = size - down - up;
             layout.gaps.push(Gap {
                 hidden: Some(hidden),
+                first: start + down,
             });
             if hidden > 0 || size == 0 {
                 layout.headers.push(HeaderRow {
@@ -452,7 +508,10 @@ impl DiffLayout {
             layout.split.push(Run::Marker(marker));
         }
         let hidden = size.map(|size| size - down);
-        layout.gaps.push(Gap { hidden });
+        layout.gaps.push(Gap {
+            hidden,
+            first: last.0 + down,
+        });
         if hidden.is_some_and(|hidden| hidden > 0) {
             layout.unified.push(Run::End);
             layout.split.push(Run::End);
@@ -566,6 +625,53 @@ impl DiffLayout {
     /// Largest line number shown, for sizing the number gutter.
     pub fn max_line_number(&self) -> u32 {
         self.max_line
+    }
+
+    /// The row of diff line `index` (side by side: of side-by-side row
+    /// `index`); `None` for hunk header lines, which show as header rows.
+    pub fn line_row(&self, split: bool, index: usize) -> Option<usize> {
+        self.runs(split).line_row(index)
+    }
+
+    /// Where unchanged old line `old` (outside the hunks) is: at a row, or
+    /// in a collapsed gap.
+    pub fn locate_old(&self, split: bool, old: u32) -> Located {
+        if let Some(row) = self.runs(split).hidden_row(old) {
+            return Located::Row(row);
+        }
+        let Some((gap, offset)) = self.gap_of(old) else {
+            return Located::Missing;
+        };
+        match self.gap_rows(split).find(|&(_, g)| g == gap) {
+            Some((row, _)) => Located::Gap { gap, row, offset },
+            None => Located::Missing,
+        }
+    }
+
+    /// The collapsed gap hiding old line `old`, and how far into it.
+    fn gap_of(&self, old: u32) -> Option<(usize, u32)> {
+        self.gaps.iter().enumerate().find_map(|(index, gap)| {
+            let hidden = gap.hidden?;
+            (old >= gap.first && old < gap.first + hidden).then(|| (index, old - gap.first))
+        })
+    }
+
+    /// How many more lines gap `gap` opens below its previous hunk and
+    /// above its next one to show `offset` lines into what it hides, with
+    /// [`CONTEXT_LINES`] around it: from the nearer end (the end of the
+    /// file only from above).
+    pub fn reveal(&self, gap: usize, offset: u32) -> Option<(u32, u32)> {
+        let hidden = self.gaps.get(gap)?.hidden?;
+        if offset >= hidden {
+            return None;
+        }
+        let context = CONTEXT_LINES as u32;
+        let last = gap + 1 == self.gaps.len();
+        if last || offset < hidden / 2 {
+            Some((offset + 1 + context, 0))
+        } else {
+            Some((0, hidden - offset + context))
+        }
     }
 }
 

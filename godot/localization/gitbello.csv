@@ -1573,3 +1573,6 @@ keys,en,it
 "Clear search options","Clear search options","Azzera le opzioni di ricerca"
 "Blame at this line","Blame at this line","Blame da questa riga"
 "Search in this commit…","Search in this commit…","Cerca in questo commit…"
+"Find in file","Find in file","Trova nel file"
+"Next match in file","Next match in file","Risultato successivo nel file"
+"Previous match in file","Previous match in file","Risultato precedente nel file"

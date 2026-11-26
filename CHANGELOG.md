@@ -20,6 +20,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - The conflict resolver takes typing too: edit the lines around the conflicts and the lines
   a choice wrote, while the conflicts themselves stay as git wrote them until you choose.
   A choice on a file with unsaved edits saves them first.
+### Find in file
+- Ctrl+F in a diff or the Blame opens a find bar at its top right: the matches of the whole
+  file counted as you type (lines in collapsed gaps too, which open when you step onto one),
+  tinted and marked on the minimap, F3 / Shift+F3 to step, Match case and Whole word. It
+  stays open across files; Escape leaves the caret at the match. Also Edit → Find in file.
 ### Search
 - Search in files (Ctrl+Shift+F, Edit menu) searches the text of every file of the
   worktree as you type, in a closable Search tab: results grouped by file with every match

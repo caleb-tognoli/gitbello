@@ -90,6 +90,7 @@ func _ready() -> void:
 		session.show_whole_diff("commit", whole))
 	_files.gui_input.connect(_on_files_key)
 	_diff_panel.view().gui_input.connect(_on_diff_key)
+	_diff_panel.view().enable_find(func() -> RepoSession: return session, "commit")
 	_diff_panel.view().context_menu_requested.connect(_show_diff_menu)
 	_diff_panel.open_side_requested.connect(func(side: String) -> void:
 		if session != null:

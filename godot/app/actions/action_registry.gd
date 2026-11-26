@@ -47,6 +47,9 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"view.changes": &"FileList",
 	&"view.history": &"History",
 	&"view.find": &"Search",
+	&"diff.find": &"Search",
+	&"diff.find_next": &"ChevronDown",
+	&"diff.find_previous": &"ChevronUp",
 	&"view.toggle_git_log": &"Terminal",
 	&"history.next_match": &"ChevronDown",
 	&"history.previous_match": &"ChevronUp",
@@ -232,6 +235,9 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"repo.create": "New repository…",
 	&"view.toggle_git_log": "Git log",
 	&"view.find": "Find",
+	&"diff.find": "Find in file",
+	&"diff.find_next": "Next match",
+	&"diff.find_previous": "Previous match",
 	&"diff.cycle_mode": "Next mode",
 	&"diff.toggle_whole_file": "Whole file",
 	&"diff.toggle_minimap": "Minimap",
@@ -340,6 +346,9 @@ const CONTEXT_IDS: Dictionary[StringName, StringName] = {
 	&"search.open": GLOBAL,
 	&"search.close": GLOBAL,
 	&"commit.search": &"History",
+	# The find bar's keys work over the diff's context while it is open.
+	&"diff.find_next": &"Find",
+	&"diff.find_previous": &"Find",
 }
 ## Contexts shown inside others: the diff sits in Changes, History and
 ## Shelves. The resolver replaces the diff, so it overlaps only `GLOBAL`.

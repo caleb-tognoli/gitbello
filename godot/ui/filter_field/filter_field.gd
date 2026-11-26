@@ -7,7 +7,8 @@ extends PanelContainer
 ## settings, with a count of the filters on), or steps through matches. A muted count (`set_count`, "3/41") can sit
 ## between the text and the divider. The whole field is outlined in the accent colour
 ## while the text has focus. Enter and Shift+Enter submit, Down leaves the
-## field, Escape clears the text (then leaves); Alt+Down opens the options
+## field, Escape clears the text (then leaves; with `escape_cancels`, it
+## emits `cancelled` instead); Alt+Down opens the options
 ## (the `view.options` action). Styles are the `FilterField*` theme types.
 
 ## The text or the options changed.
@@ -16,6 +17,8 @@ signal changed()
 signal submitted(backwards: bool)
 ## The user left the field with Down or Escape.
 signal done()
+## Escape, with `escape_cancels` (the text is kept).
+signal cancelled()
 ## Option `id` of the popover changed to `value` (filters and view settings).
 signal option_changed(id: String, value: Variant)
 
@@ -26,6 +29,9 @@ const THEME_TYPE: StringName = &"FilterField"
 		placeholder = value
 		if is_node_ready():
 			_text.placeholder_text = value
+
+## Escape emits `cancelled` and keeps the text (a find bar closes on it).
+var escape_cancels: bool = false
 
 var _options_button: Button = null
 var _popover: OptionsPopover = null
@@ -221,6 +227,9 @@ func _on_text_key(event: InputEvent) -> void:
 		_text.accept_event()
 	elif event.is_action_pressed("ui_down", false, true):
 		done.emit()
+		_text.accept_event()
+	elif event.is_action_pressed("ui_cancel", false, true) and escape_cancels:
+		cancelled.emit()
 		_text.accept_event()
 	elif event.is_action_pressed("ui_cancel", false, true):
 		if _text.text.is_empty():

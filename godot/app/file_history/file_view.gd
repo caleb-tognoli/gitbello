@@ -278,6 +278,7 @@ func _wire_diff() -> void:
 			return session.diff_strip_target(SLOT, split, fraction, true) if session != null else {})
 	_diff_panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
 		return session.diff_change_row(SLOT, split, from_row, forward) if session != null else -1)
+	_diff_panel.view().enable_find(func() -> RepoSession: return session, SLOT)
 	_diff_panel.load_full_requested.connect(func() -> void: _select(_selected, true))
 	_diff_panel.expand_requested.connect(func(gap: int, how: String) -> void:
 		session.expand_diff(SLOT, gap, how))
@@ -348,6 +349,7 @@ func _build_blame() -> void:
 		return session.diff_change_row(BLAME_SLOT, false, from_row, forward) if session != null else -1
 	_blame_view.commit_clicked.connect(_on_commit_clicked)
 	_blame_view.gui_input.connect(_on_blame_key)
+	_blame_view.enable_find(func() -> RepoSession: return session, BLAME_SLOT)
 	_blame_view.context_menu_requested.connect(func(_row: int, at_position: Vector2) -> void:
 		_show_actions(_blame_menu, BLAME_MENU_ACTIONS, _blame_view.get_screen_position() + at_position))
 	_blame_area.add_child(_blame_loading)
