@@ -2079,14 +2079,18 @@ impl GitBackend for CliBackend {
             SyncOp::FetchBranch { remote, branch } => {
                 cmd.args(["fetch", "--progress", "--", remote, branch])
             }
-            SyncOp::Pull { mode } => {
+            SyncOp::Pull { mode, upstream } => {
                 // Explicit flags win over the user's pull.rebase / pull.ff config.
                 let flags: &[&str] = match mode {
                     PullMode::FastForwardOnly => &["--ff-only", "--no-rebase"],
                     PullMode::Merge => &["--no-rebase", "--ff", "--no-edit"],
                     PullMode::Rebase => &["--rebase"],
                 };
-                cmd.args(["pull", "--progress", "--autostash"]).args(flags)
+                let cmd = cmd.args(["pull", "--progress", "--autostash"]).args(flags);
+                match upstream {
+                    Some((remote, branch)) => cmd.args(["--", remote, branch]),
+                    None => cmd,
+                }
             }
             SyncOp::Push(spec) => {
                 let mut cmd = cmd.args(["push", "--progress"]);

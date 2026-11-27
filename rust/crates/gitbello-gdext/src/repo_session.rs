@@ -131,9 +131,6 @@ impl RepoSession {
     /// commit arrived (`file_history_info`, `file_version_details`).
     #[signal]
     fn file_history_changed();
-    /// The file history's diff loaded or failed (`slot_diff_info("file")`).
-    #[signal]
-    fn file_history_diff_changed();
     /// The blame has its text or more lines, ended, failed or ran again,
     /// or its focused commit changed or arrived (`blame_info`,
     /// `blame_details`).
@@ -2224,7 +2221,7 @@ impl RepoSession {
         }
     }
 
-    /// Sets what `slot` (`changes`, `commit`, `compare`, `file` or `blame`)
+    /// Sets what `slot` (`changes`, `commit`, `compare` or `blame`)
     /// finds: `text`, with `options` `{match_case, whole_word}` (bools); ""
     /// stops finding. Its rows then carry `found`, the `[start, end)` pairs
     /// of the matches in each line, and a diff reads its old file to search
@@ -2683,24 +2680,32 @@ impl RepoSession {
             .map_or(-1, to_i64)
     }
 
-    /// Shows the diff of the file in commit `oid` against its first parent,
-    /// or of the uncommitted changes for "" (`slot_diff_info("file")`,
-    /// `file_history_diff_changed`); the commit's details follow as
-    /// `file_history_changed` (`file_version_details`).
+    /// Selects the file in commit `oid`, or the uncommitted changes for ""
+    /// (`file_version_path`, Open version); the commit's details follow as
+    /// `file_history_changed` (`file_version_details`). No diff is loaded.
     #[func]
-    fn select_file_version(&self, oid: GString, full: bool) {
+    fn select_file_version(&self, oid: GString) {
         let oid = oid.to_string();
         let selection = if oid.is_empty() {
             FileSelection::Working
         } else {
             FileSelection::Version(oid)
         };
-        runtime_cell::with(|rt| rt.select_file_version(&self.key, Some(selection), full));
+        runtime_cell::with(|rt| rt.select_file_version(&self.key, Some(selection)));
     }
 
     #[func]
-    fn clear_file_diff(&self) {
-        runtime_cell::with(|rt| rt.select_file_version(&self.key, None, false));
+    fn clear_file_version(&self) {
+        runtime_cell::with(|rt| rt.select_file_version(&self.key, None));
+    }
+
+    /// The selected file history version's file (worktree-relative), as
+    /// that commit names it; "" with none selected.
+    #[func]
+    fn file_version_path(&self) -> GString {
+        self.read(|s| s.file_version_target().map(|t| convert::path_str(&t.path)))
+            .flatten()
+            .unwrap_or_default()
     }
 
     /// The selected version's commit, shaped as `commit_info` plus `refs`
@@ -2958,8 +2963,8 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.blame_before(&self.key, line)).flatten())
     }
 
-    /// Like `diff_info`, for the diff in `slot` (`changes`, `commit`,
-    /// `compare` or `file`).
+    /// Like `diff_info`, for the diff in `slot` (`changes`, `commit` or
+    /// `compare`).
     #[func]
     fn slot_diff_info(&self, slot: GString) -> VarDictionary {
         let slot = parse_slot(&slot);
@@ -3041,14 +3046,19 @@ impl RepoSession {
     }
 
     /// Open: the file of `side` (`shown`, `old` or `new`) in diff `slot`
-    /// (`changes`, where a conflict shows its file, or `commit`): the working
-    /// copy, or a version written to the cache. `version_ready` follows.
-    /// Returns whether it started.
+    /// (`changes`, where a conflict shows its file, `commit` or `compare`),
+    /// or of File history's selected version (`file`, no diff loaded): the
+    /// working copy, or a version written to the cache. `version_ready`
+    /// follows. Returns whether it started.
     #[func]
     fn open_version(&self, slot: GString, side: GString) -> bool {
         let Some(side) = VersionSide::parse(&side.to_string()) else {
             return false;
         };
+        if slot == "file" {
+            return runtime_cell::with(|rt| rt.open_file_version(&self.key, side).is_some())
+                .unwrap_or(false);
+        }
         let slot = parse_slot(&slot);
         runtime_cell::with(|rt| rt.open_version(&self.key, slot, side).is_some()).unwrap_or(false)
     }
@@ -3086,7 +3096,7 @@ impl RepoSession {
     }
 
     /// Rows `start..start + count` of the Markdown preview of the diff in
-    /// `slot` (`changes`, `commit`, `compare` or `file`); see
+    /// `slot` (`changes`, `commit` or `compare`); see
     /// `convert::markdown_blocks`. Empty without a preview.
     #[func]
     fn markdown_blocks(&self, slot: GString, start: i64, count: i64) -> Array<VarDictionary> {
@@ -3873,8 +3883,6 @@ fn parse_slot(id: &GString) -> DiffSlot {
         DiffSlot::Commit
     } else if *id == "compare" {
         DiffSlot::Compare
-    } else if *id == "file" {
-        DiffSlot::File
     } else {
         DiffSlot::Changes
     }
@@ -3886,7 +3894,6 @@ fn slot_diff(s: &RepoState, slot: DiffSlot) -> Option<&DiffState> {
         DiffSlot::Changes => s.diff(),
         DiffSlot::Commit => s.commit_diff(),
         DiffSlot::Compare => s.compare_diff(),
-        DiffSlot::File => s.file_diff(),
     }
 }
 

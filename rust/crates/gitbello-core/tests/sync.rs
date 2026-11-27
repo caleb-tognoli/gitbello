@@ -60,6 +60,28 @@ fn fetch_reports_behind_and_pull_fast_forwards() {
 }
 
 #[test]
+fn pull_names_the_upstream_when_the_branch_lists_several_merge_refs() {
+    let (repo, other) = shared();
+    repo.push_from(&other, "b.txt", "b\n", "from the other clone");
+    repo.git(&["push", "--quiet", "origin", "main:extra"]);
+    // A second merge ref makes a bare `git pull --ff-only` fail with
+    // "Cannot fast-forward to multiple branches".
+    repo.git(&["config", "--add", "branch.main.merge", "refs/heads/extra"]);
+    let (mut rt, key) = open(&repo);
+    let job = rt.fetch(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(tracking(&rt, &key), (0, 1));
+
+    let job = rt.pull(&key, Some(PullMode::FastForwardOnly));
+    succeed(&mut rt, &key, job);
+    assert_eq!(tracking(&rt, &key), (0, 0));
+    assert_eq!(
+        fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "b\n"
+    );
+}
+
+#[test]
 fn diverged_pull_refuses_then_merges_or_rebases() {
     let (repo, other) = shared();
     repo.push_from(&other, "b.txt", "b\n", "theirs");

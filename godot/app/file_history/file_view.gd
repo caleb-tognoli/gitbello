@@ -34,7 +34,8 @@ signal history_requested(oid: String, in_head: bool, file: String)
 const GROUP: StringName = &"file_views"
 const COMMIT_HEADER: PackedScene = preload("res://app/history/commit_header.tscn")
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
-## The diff slot of the selected version (what Open version opens).
+## `RepoSession.open_version`'s id for the selected version (no diff is
+## loaded: File history shows the blame).
 const SLOT: String = "file"
 ## A version's context menu.
 const VERSION_MENU_ACTIONS: Array[StringName] = [&"file_history.compare_versions", &"",
@@ -468,8 +469,8 @@ func _select(which: String) -> void:
 	if session == null or which.is_empty():
 		return
 	_selected = which
-	# The version's diff slot is what Open version opens.
-	session.select_file_version("" if which == "working" else which, false)
+	# The selection is what Open version opens and the details show.
+	session.select_file_version("" if which == "working" else which)
 	_blame_selected()
 
 
@@ -559,12 +560,11 @@ func can_open_version() -> bool:
 	return not version_path().is_empty()
 
 
-## The file as the selected version names it (worktree-relative), once its
-## diff slot has it; "".
+## The file as the selected version names it (worktree-relative); "".
 func version_path() -> String:
 	if session == null or not has_history() or _selected.is_empty():
 		return ""
-	return String(session.slot_diff_info(SLOT).get("path", ""))
+	return session.file_version_path()
 
 
 ## Opens the file as the shown version has it in the default app (the

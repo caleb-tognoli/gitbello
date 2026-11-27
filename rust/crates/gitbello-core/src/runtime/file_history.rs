@@ -1,5 +1,6 @@
-//! File history: the history a worktree shows of one file, the
-//! version selected in it and that version's diff ([`DiffSlot::File`]).
+//! File history: the history a worktree shows of one file and the
+//! version selected in it (blamed, see [`super::blame`]; its diff is not
+//! loaded).
 //!
 //! A history read from HEAD follows it: when HEAD moves, the history loads
 //! again behind the rows shown and replaces them once it is done; its
@@ -19,7 +20,6 @@ use crate::graph::{contains_folded, MIN_HASH_DIGITS};
 
 pub use crate::file_history::FILE_HISTORY_JOB_LABEL;
 
-pub const FILE_DIFF_JOB_LABEL: &str = "load file history diff";
 pub const FILE_COMMIT_JOB_LABEL: &str = "load file history commit";
 pub const FILE_STATS_JOB_LABEL: &str = "count file history changes";
 
@@ -243,9 +243,18 @@ impl RepoState {
         self.file_history.as_ref()
     }
 
-    /// The diff of the selected version of the file history.
-    pub fn file_diff(&self) -> Option<&DiffState> {
-        self.file_diff.as_ref()
+    /// The selected version of the file history as a diff target: the
+    /// file in that commit against its first parent, or the uncommitted
+    /// changes. What Open version opens.
+    pub fn file_version_target(&self) -> Option<DiffTarget> {
+        match self.file_history.as_ref()?.selected.as_ref()? {
+            FileSelection::Working => self.working_target(),
+            FileSelection::Version(oid) => self
+                .file_history
+                .as_ref()
+                .and_then(|h| h.version_of(oid))
+                .map(|v| v.target()),
+        }
     }
 
     /// Whether the file history has an Uncommitted changes row: it is read
@@ -287,7 +296,7 @@ impl RepoState {
 
 impl Runtime {
     /// Opens the history of `request.path`, replacing any other; its rows
-    /// arrive as [`RuntimeEvent::FileHistoryChanged`]. Clears the file diff.
+    /// arrive as [`RuntimeEvent::FileHistoryChanged`].
     pub fn open_file_history(&mut self, key: &Path, request: FileHistoryRequest) {
         let Some(state) = self.repos.get_mut(key).filter(|s| s.is_ready()) else {
             return;
@@ -320,7 +329,6 @@ impl Runtime {
             working_stats: None,
             filter: None,
         });
-        state.file_diff = None;
         state.blame = None;
         submit_working_stats(&self.scheduler, state);
         self.pending.push(RuntimeEvent::FileHistoryChanged {
@@ -332,7 +340,6 @@ impl Runtime {
     pub fn close_file_history(&mut self, key: &Path) {
         if let Some(state) = self.repos.get_mut(key) {
             state.file_history = None;
-            state.file_diff = None;
             state.blame = None;
         }
     }
@@ -366,30 +373,29 @@ impl Runtime {
         });
     }
 
-    /// Shows the diff of a version of the file (against its first parent),
-    /// of the uncommitted changes, or nothing.
-    pub fn select_file_version(
-        &mut self,
-        key: &Path,
-        selection: Option<FileSelection>,
-        full: bool,
-    ) {
+    /// Selects a version of the file (a commit, or the uncommitted changes
+    /// while that row shows) or nothing, and loads its commit's details.
+    /// Its diff is not loaded: File history shows the blame.
+    pub fn select_file_version(&mut self, key: &Path, selection: Option<FileSelection>) {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
-        let target = match &selection {
-            Some(FileSelection::Working) => state.working_target(),
+        let exists = match &selection {
+            Some(FileSelection::Working) => state.working_target().is_some(),
             Some(FileSelection::Version(oid)) => state
                 .file_history
                 .as_ref()
-                .and_then(|h| h.version_of(oid))
-                .map(|v| v.target()),
-            None => None,
+                .is_some_and(|h| h.version_of(oid).is_some()),
+            None => false,
         };
-        let selection = selection.filter(|_| target.is_some());
+        let selection = selection.filter(|_| exists);
         if let Some(history) = state.file_history.as_mut() {
+            // Checked against the new selection: the details shown may be
+            // the previous version's.
             let load = match &selection {
-                Some(FileSelection::Version(oid)) if history.details().is_none() => {
+                Some(FileSelection::Version(oid))
+                    if history.details.as_ref().is_none_or(|d| &d.oid != oid) =>
+                {
                     Some(oid.clone())
                 }
                 _ => None,
@@ -410,7 +416,6 @@ impl Runtime {
                     }));
             }
         }
-        self.select_slot(key, DiffSlot::File, target, full);
     }
 
     /// Writes the file as commit `oid` has it into the working copy, under
@@ -477,7 +482,6 @@ impl Runtime {
 pub(super) fn file_history_after_status(
     scheduler: &JobScheduler,
     state: &mut RepoState,
-    generation: &mut u64,
     changed: bool,
     out: &mut Vec<RuntimeEvent>,
 ) {
@@ -502,30 +506,14 @@ pub(super) fn file_history_after_status(
     let working = history.selected == Some(FileSelection::Working);
     // The file may have changed without its status changing.
     submit_working_stats(scheduler, state);
-    if working {
-        match state.working_target() {
-            // The same file, read again; a rename shows against its source.
-            Some(target) if state.file_diff.as_ref().is_some_and(|d| d.target == target) => {
-                reload_slot_diff(scheduler, state, DiffSlot::File, generation);
-            }
-            Some(target) => {
-                state.file_diff = Some(DiffState::new(target, false));
-                *generation += 1;
-                submit_diff(scheduler, state, DiffSlot::File, *generation);
-            }
-            None => {
-                state.file_diff = None;
-                if let Some(history) = state.file_history.as_mut() {
-                    history.selected = None;
-                }
-                out.push(RuntimeEvent::DiffChanged {
-                    repo: state.key.clone(),
-                    slot: DiffSlot::File,
-                });
-            }
+    // Reverted: the Uncommitted changes row and its selection go.
+    let gone = working && state.working_target().is_none();
+    if gone {
+        if let Some(history) = state.file_history.as_mut() {
+            history.selected = None;
         }
     }
-    if changed {
+    if changed || gone {
         // The Uncommitted changes row may have come or gone.
         out.push(RuntimeEvent::FileHistoryChanged {
             repo: state.key.clone(),
@@ -619,6 +607,5 @@ fn drop_stale_version(state: &mut RepoState) {
     if gone {
         history.selected = None;
         history.details = None;
-        state.file_diff = None;
     }
 }

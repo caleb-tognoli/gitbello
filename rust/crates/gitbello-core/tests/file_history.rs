@@ -7,13 +7,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::{CliBackend, GitBackend};
-use gitbello_core::diff::{DiffContent, LineKind};
+use gitbello_core::diff::{DiffContent, DiffKind, DiffTarget, LineKind};
 use gitbello_core::file_history::{FileHistoryLoader, FileVersion, HistoryLoad};
 use gitbello_core::git::{CancelToken, GitErrorKind};
 use gitbello_core::path_log::PathCommit;
 use gitbello_core::repo::Change;
 use gitbello_core::runtime::{
-    DiffSlot, FileHistoryRequest, FileHistoryState, FileSelection, Runtime, RuntimeEvent,
+    FileHistoryRequest, FileHistoryState, FileSelection, Runtime, RuntimeEvent,
 };
 use support::rt::{ok, open, poll_until, settle};
 use support::TestRepo;
@@ -414,35 +414,26 @@ fn oid_of(rt: &Runtime, key: &Path, subject: &str) -> String {
         .oid
 }
 
-/// Selects and waits for the file diff to load.
+/// Selects a version and, for a commit, waits for its details.
 fn select(rt: &mut Runtime, key: &Path, selection: FileSelection) {
-    rt.select_file_version(key, Some(selection), false);
-    poll_until(rt, |rt, ev| {
-        ev.iter().any(|e| {
-            matches!(
-                e,
-                RuntimeEvent::DiffChanged {
-                    slot: DiffSlot::File,
-                    ..
-                }
-            )
-        }) && rt
-            .repo(key)
-            .and_then(|s| s.file_diff())
-            .is_some_and(|d| d.diff().is_some() && !d.is_loading())
-    });
+    rt.select_file_version(key, Some(selection.clone()));
+    assert_eq!(
+        shown(rt, key).selected(),
+        Some(&selection),
+        "the version is selected"
+    );
+    if let FileSelection::Version(oid) = selection {
+        poll_until(rt, |rt, _| {
+            shown(rt, key).details().is_some_and(|d| d.oid == oid)
+        });
+    }
 }
 
-fn changed_lines(rt: &Runtime, key: &Path) -> Vec<(LineKind, String)> {
-    let diff = rt
-        .repo(key)
-        .and_then(|s| s.file_diff())
-        .and_then(|d| d.diff())
-        .expect("a loaded file diff");
-    diff.lines(0, 999)
-        .filter(|l| matches!(l.kind, LineKind::Added | LineKind::Removed))
-        .map(|l| (l.kind, String::from_utf8_lossy(l.text).into_owned()))
-        .collect()
+/// What Open version opens: the selected version as a diff target.
+fn target(rt: &Runtime, key: &Path) -> DiffTarget {
+    rt.repo(key)
+        .and_then(|s| s.file_version_target())
+        .expect("a selected version")
 }
 
 #[test]
@@ -477,25 +468,22 @@ fn the_runtime_lists_a_history_and_shows_a_version() {
     let rename = oid_of(&rt, &key, "Rename and edit");
     assert_eq!(history.index_of(&rename), Some(3));
     select(&mut rt, &key, FileSelection::Version(rename.clone()));
-    assert_eq!(
-        changed_lines(&rt, &key),
-        [
-            (LineKind::Removed, "b".to_owned()),
-            (LineKind::Added, "B".to_owned())
-        ]
-    );
+    let renamed = target(&rt, &key);
+    assert_eq!(renamed.kind, DiffKind::Commit);
+    assert_eq!(renamed.path, PathBuf::from(NEW));
+    assert_eq!(renamed.original_path, Some(PathBuf::from(OLD)));
+    assert_eq!(renamed.commit.map(|c| c.oid), Some(rename));
+    // Another version: its own details load.
+    let edit = oid_of(&rt, &key, "Edit");
+    select(&mut rt, &key, FileSelection::Version(edit));
+    // No diff is loaded, here or in the other slots.
     let state = rt.repo(&key).unwrap();
-    assert_eq!(
-        state.file_history().unwrap().selected(),
-        Some(&FileSelection::Version(rename))
-    );
-    // The other diffs are untouched.
     assert!(state.diff().is_none());
     assert!(state.commit_diff().is_none());
     assert!(state.compare_diff().is_none());
 
-    rt.select_file_version(&key, None, false);
-    assert!(rt.repo(&key).unwrap().file_diff().is_none());
+    rt.select_file_version(&key, None);
+    assert!(rt.repo(&key).unwrap().file_version_target().is_none());
     rt.close_file_history(&key);
     assert!(rt.repo(&key).unwrap().file_history().is_none());
 }
@@ -525,27 +513,16 @@ fn the_uncommitted_changes_row_follows_the_status() {
     settle(&mut rt, &key);
     assert!(rt.repo(&key).unwrap().file_history_has_working());
     select(&mut rt, &key, FileSelection::Working);
-    assert_eq!(
-        changed_lines(&rt, &key),
-        [(LineKind::Added, "local".to_owned())]
-    );
+    let working = target(&rt, &key);
+    assert_eq!(working.kind, DiffKind::Head);
+    assert_eq!(working.path, PathBuf::from(NEW));
 
-    // Edited again: the shown diff is read again.
-    repo.write(NEW, "a\nB\nc\nd\nside\nlast\nlocal\nmore\n");
-    settle(&mut rt, &key);
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .and_then(|s| s.file_diff())
-            .is_some_and(|d| !d.is_loading())
-    });
-    assert_eq!(changed_lines(&rt, &key).len(), 2);
-
-    // Reverted: the row and its diff go.
+    // Reverted: the row and its selection go.
     repo.git(&["checkout", "--", NEW]);
     settle(&mut rt, &key);
     let state = rt.repo(&key).unwrap();
     assert!(!state.file_history_has_working());
-    assert!(state.file_diff().is_none());
+    assert!(state.file_version_target().is_none());
     assert!(state.file_history().unwrap().selected().is_none());
 }
 
@@ -567,9 +544,9 @@ fn a_history_from_head_reloads_when_head_moves_and_keeps_the_selection() {
         state.file_history().unwrap().selected(),
         Some(&FileSelection::Version(edit))
     );
-    assert!(state.file_diff().is_some());
+    assert!(state.file_version_target().is_some());
 
-    // The selected commit leaves the history: its diff goes.
+    // The selected commit leaves the history: its selection goes.
     let newer = oid_of(&rt, &key, "Newer");
     select(&mut rt, &key, FileSelection::Version(newer));
     repo.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
@@ -578,7 +555,7 @@ fn a_history_from_head_reloads_when_head_moves_and_keeps_the_selection() {
     wait_loaded(&mut rt, &key);
     let state = rt.repo(&key).unwrap();
     assert!(state.file_history().unwrap().selected().is_none());
-    assert!(state.file_diff().is_none());
+    assert!(state.file_version_target().is_none());
 }
 
 #[test]
@@ -603,7 +580,7 @@ fn an_untracked_file_has_only_its_uncommitted_changes() {
     assert!(listed(&rt, &key).is_empty());
     assert!(rt.repo(&key).unwrap().file_history_has_working());
     select(&mut rt, &key, FileSelection::Working);
-    assert_eq!(changed_lines(&rt, &key).len(), 2);
+    assert_eq!(target(&rt, &key).kind, DiffKind::Untracked);
 }
 
 #[test]

@@ -11,7 +11,7 @@ use gitbello_core::backend::CliBackend;
 use gitbello_core::diff::version::{open_version, VersionSide};
 use gitbello_core::diff::{CommitSide, DiffKind, DiffTarget};
 use gitbello_core::git::CancelToken;
-use gitbello_core::runtime::{DiffSlot, RuntimeEvent};
+use gitbello_core::runtime::{DiffSlot, FileHistoryRequest, FileSelection, Runtime, RuntimeEvent};
 use support::rt::{open, poll_until};
 use support::TestRepo;
 
@@ -169,5 +169,72 @@ fn the_runtime_opens_the_shown_diff_and_reports_where() {
             .unwrap(),
         repo.path().join("dir/ä b.txt").canonicalize().unwrap()
     );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn file_history_opens_the_selected_version_without_its_diff() {
+    let repo = TestRepo::init();
+    let (first, second) = history(&repo);
+    let (mut rt, key) = open(&repo);
+    let dir = repo
+        .path()
+        .join("..")
+        .join(format!("rt-file-versions-{}", std::process::id()));
+    rt.set_versions_dir(dir.clone());
+    let opened = |rt: &mut Runtime, side: VersionSide| -> PathBuf {
+        assert!(rt.open_file_version(&key, side).is_some());
+        let events = poll_until(rt, |_, ev| {
+            ev.iter()
+                .any(|e| matches!(e, RuntimeEvent::VersionReady { .. }))
+        });
+        events
+            .iter()
+            .find_map(|e| match e {
+                RuntimeEvent::VersionReady { result, .. } => Some(result.clone()),
+                _ => None,
+            })
+            .unwrap()
+            .expect("the version")
+    };
+    let history_of = |rt: &mut Runtime, path: &str| {
+        rt.open_file_history(
+            &key,
+            FileHistoryRequest {
+                path: PathBuf::from(path),
+                start: None,
+                start_name: String::new(),
+            },
+        );
+        poll_until(rt, |rt, _| {
+            rt.repo(&key)
+                .and_then(|s| s.file_history())
+                .is_some_and(|h| !h.is_loading() && h.row_count() > 0)
+        });
+    };
+
+    // Nothing selected: nothing to open.
+    history_of(&mut rt, "gone.txt");
+    assert!(rt.open_file_version(&key, VersionSide::Shown).is_none());
+
+    // A commit: the file as it has it.
+    rt.select_file_version(&key, Some(FileSelection::Version(first.clone())));
+    assert_eq!(read(&opened(&mut rt, VersionSide::Shown)), "gone\n");
+    // The commit that deleted it: the file just before.
+    rt.select_file_version(&key, Some(FileSelection::Version(second)));
+    assert_eq!(read(&opened(&mut rt, VersionSide::Shown)), "gone\n");
+
+    // Uncommitted changes: the working copy itself.
+    history_of(&mut rt, "dir/ä b.txt");
+    rt.select_file_version(&key, Some(FileSelection::Working));
+    assert_eq!(
+        opened(&mut rt, VersionSide::Shown).canonicalize().unwrap(),
+        repo.path().join("dir/ä b.txt").canonicalize().unwrap()
+    );
+    rt.select_file_version(&key, Some(FileSelection::Version(first)));
+    assert_eq!(read(&opened(&mut rt, VersionSide::Shown)), "one\n");
+    // No diff was loaded on the way.
+    let state = rt.repo(&key).unwrap();
+    assert!(state.diff().is_none() && state.commit_diff().is_none());
     fs::remove_dir_all(&dir).unwrap();
 }

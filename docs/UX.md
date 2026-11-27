@@ -111,7 +111,7 @@ One big button whose action follows the active branch's state:
 - **Rewritten:** the branch once pointed at its upstream's commit (its reflog) and every upstream commit HEAD lacks is yours (`git var GIT_AUTHOR_IDENT`), so merging or rebasing would bring the old versions back. On the remote's default branch or a shared-looking name (`main`, `master`, `develop`, `development`, `trunk`, `release/*`) the button stays Sync and its toast (shown whatever the pull mode) adds Force push… to Merge and Rebase. Anyone else's commit up there, or one the branch never pointed at, keeps it Diverged.
 - Force pushes pin the lease to where the last fetch saw the remote branch when the user was asked (`--force-with-lease=<ref>:<oid>`), so a background fetch meanwhile cannot let it overwrite commits nobody looked at.
 - The ▾ part offers Fetch, Pull and merge, Pull and rebase, Push, and Force push… (with lease, confirmed), each with its own icon and shortcut.
-- Fetch is repo-wide, so it refreshes the ahead/behind of every chip. Pulls run with `--autostash` and explicit flags that win over the user's `pull.rebase` / `pull.ff` config.
+- Fetch is repo-wide, so it refreshes the ahead/behind of every chip. Pulls run with `--autostash` and explicit flags that win over the user's `pull.rebase` / `pull.ff` config, and name the upstream shown (`git pull … -- <remote> <branch>`), so a branch whose config lists several merge refs pulls that one instead of failing.
 
 ## Main panes
 

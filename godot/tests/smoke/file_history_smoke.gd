@@ -83,7 +83,7 @@ func run() -> void:
 
 	# The first row is selected: the working copy against HEAD, no details.
 	expect(await wait_until(func() -> bool: return list.cursor == 0), "the first row is selected")
-	expect(await _diff_ready(session, FILE), "the uncommitted changes' diff loads")
+	expect(await _version_selected(session, FILE), "the uncommitted changes are selected")
 	expect(await wait_until(func() -> bool: return view.blame_view().is_visible_in_tree() and view.blame_view().row_count() > 0),
 			"its blame shows, with no switch to turn it off")
 	expect(not view.details_header().visible, "no commit details for the uncommitted changes")
@@ -117,7 +117,7 @@ func run() -> void:
 
 	# A commit: its details, its counts and its diff of the file.
 	list.select_only(1)
-	expect(await _diff_ready(session, FILE), "Improve login's diff loads")
+	expect(await _version_selected(session, FILE), "Improve login is selected")
 	expect(view.details_header().visible, "its details show")
 	expect_eq(view.details_header().summary_text(), "Improve login", "with its summary")
 	expect(await wait_until(func() -> bool: return view.details_header().has_body()), "and its message once read")
@@ -134,12 +134,12 @@ func run() -> void:
 	var rename: int = list.row_of(String(_oid(list, "Move auth into login")))
 	expect_eq(rename, 4, "the rename's row")
 	list.select_only(rename)
-	expect(await _diff_ready(session, FILE), "the rename's diff loads")
+	expect(await _version_selected(session, FILE), "the rename is selected")
 	var renamed_version: Dictionary = list.version_at(rename)
 	expect_eq(String(renamed_version["code"]), "R", "it is a rename")
 	expect_eq(String(renamed_version["original_path"]), OLD, "from the old name")
 	expect(list.marks_text(rename).contains(OLD), "the chip's tooltip names it: %s" % list.marks_text(rename))
-	expect_eq(String(session.slot_diff_info("file").get("original_path", "")), OLD, "the diff reads old → new")
+	expect_eq(view.version_path(), FILE, "Open version takes the new name")
 	var side: int = list.row_of(String(_oid(list, "Handle empty passwords")))
 	expect_eq(String(list.version_at(side)["path"]), OLD, "the side branch's commit knew the file by its old name")
 	var added: Dictionary = list.version_at(list.row_of(String(_oid(list, "Add auth"))))
@@ -183,7 +183,7 @@ func run() -> void:
 	Actions.run_action(&"history.detailed_rows")
 	expect(not list.compact and options.value("rows") == "detailed", "and back, the choice following")
 	list.select_only(rename)
-	expect(await _diff_ready(session, FILE), "the rename's diff shows again")
+	expect(await _version_selected(session, FILE), "the rename is selected again")
 
 	# The version menu and Open.
 	list.context_menu_requested.emit(rename, Vector2(10, 10))
@@ -208,7 +208,7 @@ func run() -> void:
 	var edited: String = read_file(path)
 	var check: int = list.row_of(String(_oid(list, "Check tokens")))
 	list.select_only(check)
-	expect(await _diff_ready(session, OLD), "Check tokens' diff loads, under the old name")
+	expect(await _version_selected(session, OLD), "Check tokens is selected, under the old name")
 	expect(Actions.is_enabled(&"file_history.restore"), "Restore version is offered")
 	Actions.run_action(&"file_history.restore")
 	expect(await wait_until(func() -> bool:
@@ -375,10 +375,10 @@ func _filtered(session: RepoSession, view: FileView, count: int) -> bool:
 				and int(info["count"]) == count and view.version_list().row_count() == count)
 
 
-func _diff_ready(session: RepoSession, path: String) -> bool:
-	return await wait_until(func() -> bool:
-		var info: Dictionary = session.slot_diff_info("file")
-		return String(info.get("state", "")) == "ready" and String(info.get("path", "")) == path)
+## Whether the selected version names the file `path` (what Open version
+## opens; no diff is loaded for it).
+func _version_selected(session: RepoSession, path: String) -> bool:
+	return await wait_until(func() -> bool: return session.file_version_path() == path)
 
 
 func _compared(session: RepoSession) -> bool:

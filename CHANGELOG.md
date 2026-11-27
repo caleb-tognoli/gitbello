@@ -100,6 +100,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - A focused commit's lines are tinted like a selected row, and its version is marked in the
   list with an outline and the Blame icon instead of a thin bar.
 - A new Blame icon: a person beside lines.
+- Selecting a version in File history no longer loads its diff in the background: Open
+  version opens the selected commit's file directly. A version picked after another now
+  shows its full commit message above the blame, not only its subject.
 
 ### History editing
 - History's commit menu has Rewrite ▸: Reword…, Squash down… (into the commit below),
@@ -158,6 +161,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - On Linux and macOS, Changes catches up by itself when a burst of file changes (an
   `npm install`, a big checkout) overflows the system's file events, instead of staying
   stale until the window is focused again.
+- Pull names the branch's upstream, so a branch whose config lists several merge refs
+  pulls the one shown instead of failing with "Cannot fast-forward to multiple branches".
 
 ## 1.2.0
 

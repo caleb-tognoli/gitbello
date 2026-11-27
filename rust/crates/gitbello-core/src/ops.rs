@@ -50,9 +50,13 @@ pub enum SyncOp {
         branch: String,
     },
     /// `git pull` of the current branch's upstream; local changes are
-    /// stashed around it (`--autostash`).
+    /// stashed around it (`--autostash`). `upstream` (remote, branch) names
+    /// it on the command line, so a branch whose config lists several merge
+    /// refs pulls the one shown instead of failing; `None` leaves it to the
+    /// branch config.
     Pull {
         mode: PullMode,
+        upstream: Option<(String, String)>,
     },
     Push(PushSpec),
 }
