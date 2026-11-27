@@ -155,6 +155,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Fixes and polish
 - History's All branches no longer shows git notes, the commits `git maintenance` prefetches,
   filter-branch backups or replace refs as unlabelled commits and stray histories.
+- On Linux and macOS, Changes catches up by itself when a burst of file changes (an
+  `npm install`, a big checkout) overflows the system's file events, instead of staying
+  stale until the window is focused again.
 
 ## 1.2.0
 

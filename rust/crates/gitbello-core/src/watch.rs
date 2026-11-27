@@ -261,6 +261,14 @@ fn debounce_loop(
     loop {
         match rx.recv_timeout(debounce / 4) {
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            // The OS dropped events (inotify overflow, FSEvents rescan) or the
+            // watcher failed: anything may have changed.
+            Ok(Message::Fs(Ok(event))) if event.need_rescan() => {
+                record_missed(&mut bursts, &targets_now(targets), &event.paths);
+            }
+            Ok(Message::Fs(Err(error))) => {
+                record_missed(&mut bursts, &targets_now(targets), &error.paths);
+            }
             Ok(Message::Fs(Ok(event))) if !changes_content(&event.kind) => {}
             Ok(Message::Fs(Ok(event))) => {
                 let targets = targets.lock().unwrap_or_else(PoisonError::into_inner);
@@ -270,7 +278,7 @@ fn debounce_loop(
                     }
                 }
             }
-            Ok(Message::Fs(Err(_))) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
         let due: Vec<PathBuf> = bursts
@@ -292,6 +300,37 @@ fn debounce_loop(
                 on_change(&repo, refresh);
             }
         }
+    }
+}
+
+fn targets_now(targets: &Mutex<Vec<WatchTarget>>) -> Vec<WatchTarget> {
+    targets
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The targets that may have missed events at `paths` (from a rescan flag or a
+/// watcher error): those whose watched roots hold one of them, or every target
+/// when the OS gave no paths. Each then needs a full refresh. Windows reports no
+/// overflow through notify, so there the focus-in refresh is the only fallback.
+fn missed_targets<'a>(targets: &'a [WatchTarget], paths: &[PathBuf]) -> Vec<&'a WatchTarget> {
+    targets
+        .iter()
+        .filter(|target| {
+            paths.is_empty()
+                || target.roots().iter().any(|root| {
+                    paths
+                        .iter()
+                        .any(|path| path.starts_with(root) || root.starts_with(path))
+                })
+        })
+        .collect()
+}
+
+fn record_missed(bursts: &mut HashMap<PathBuf, Burst>, targets: &[WatchTarget], paths: &[PathBuf]) {
+    for target in missed_targets(targets, paths) {
+        record(bursts, target, Change::Refresh(RefreshSet::all()));
     }
 }
 
@@ -371,6 +410,51 @@ mod tests {
             git_dir: PathBuf::from("/r/.git/worktrees/wt"),
             common_dir: PathBuf::from("/r/.git"),
         }
+    }
+
+    fn repos(targets: Vec<&WatchTarget>) -> Vec<&Path> {
+        targets.iter().map(|t| t.repo.as_path()).collect()
+    }
+
+    #[test]
+    fn missed_events_refresh_the_targets_whose_roots_hold_them() {
+        let other = WatchTarget {
+            repo: PathBuf::from("/o"),
+            worktree: PathBuf::from("/o"),
+            git_dir: PathBuf::from("/o/.git"),
+            common_dir: PathBuf::from("/o/.git"),
+        };
+        let targets = [target(), linked(), other];
+        let missed = |paths: &[&str]| {
+            let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+            repos(missed_targets(&targets, &paths))
+        };
+        // No paths (an inotify queue overflow): everything.
+        assert_eq!(
+            missed(&[]),
+            [Path::new("/r"), Path::new("/wt"), Path::new("/o")]
+        );
+        // A linked worktree's files are its own.
+        assert_eq!(missed(&["/wt/src/a.rs"]), [Path::new("/wt")]);
+        // The shared git dir belongs to both worktrees.
+        assert_eq!(
+            missed(&["/r/.git/refs/heads"]),
+            [Path::new("/r"), Path::new("/wt")]
+        );
+        // A rescan of a folder above a root covers it.
+        assert_eq!(missed(&["/o"]), [Path::new("/o")]);
+        assert!(missed(&["/elsewhere"]).is_empty());
+    }
+
+    #[test]
+    fn a_missed_event_records_a_full_refresh() {
+        let targets = [target(), linked()];
+        let mut bursts = HashMap::new();
+        record_missed(&mut bursts, &targets, &[PathBuf::from("/wt/x")]);
+        assert_eq!(bursts.len(), 1);
+        assert_eq!(bursts[Path::new("/wt")].refresh, RefreshSet::all());
+        let rescan = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        assert!(rescan.need_rescan() && changes_content(&rescan.kind));
     }
 
     fn kinds(change: Change) -> Vec<RefreshKind> {
