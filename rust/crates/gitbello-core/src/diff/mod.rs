@@ -20,6 +20,7 @@ pub use layout::{
     DiffLayout, Expand, Expanders, Expansion, HeaderRow, LayoutRow, Located, OldFile,
     CONTEXT_LINES, EXPAND_STEP,
 };
+pub(crate) use patch::quote_path as quote_patch_path;
 pub use patch::{build_patch, PatchMode};
 
 /// Diffs whose git output exceeds this many bytes are not loaded until the

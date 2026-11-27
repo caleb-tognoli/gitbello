@@ -39,14 +39,16 @@ const NO_UPSTREAM: String = "(none)"
 const REWRITE_TITLES: Dictionary[String, String] = {
 	"reword": "Reword commit", "squash": "Squash down",
 	"move_up": "Move commit up", "move_down": "Move commit down", "drop": "Drop commit",
+	"fold_in": "Fold in changes",
 }
 const REWRITE_OK: Dictionary[String, String] = {
 	"reword": "Reword", "squash": "Squash", "move_up": "Move up", "move_down": "Move down",
-	"drop": "Drop",
+	"drop": "Drop", "fold_in": "Fold in",
 }
 const REWRITE_DOING: Dictionary[String, String] = {
 	"reword": "Rewording %s", "squash": "Squashing %s", "move_up": "Moving %s up",
-	"move_down": "Moving %s down", "drop": "Dropping %s",
+	"move_down": "Moving %s down", "drop": "Dropping %s", "fold_in": "Folding changes into %s",
+	"absorb": "Absorbing %s",
 }
 ## Reset to here's git flags by mode, for the rows' tooltips.
 const RESET_FLAGS: Dictionary[String, String] = {
@@ -120,6 +122,9 @@ var _leave_button: Button = null
 ## The checkout the switch dialog is about: `{name, start, origin}`.
 var _pending_switch: Dictionary = {}
 var _merge_dialog: MergeDialog = null
+var _absorb_dialog: AbsorbDialog = null
+## Fold in's conflict check is running (a second Fold in waits for it).
+var _fold_checking: bool = false
 ## The control that opened the merge dialog (where its job reports).
 var _merge_origin: Control = null
 ## Merges started here: job id -> `{target, shown, mode, commits}`.
@@ -185,6 +190,10 @@ func _ready() -> void:
 	_merge_dialog.compare_requested.connect(compare_requested.emit)
 	_merge_dialog.session = session
 	add_child(_merge_dialog)
+	_absorb_dialog = AbsorbDialog.new()
+	_absorb_dialog.absorb_requested.connect(_run_absorb)
+	_absorb_dialog.session = session
+	add_child(_absorb_dialog)
 
 
 func _notification(what: int) -> void:
@@ -205,6 +214,8 @@ func set_session(value: RepoSession) -> void:
 	_base_popover.session = value
 	if _merge_dialog != null:
 		_merge_dialog.session = value
+	if _absorb_dialog != null:
+		_absorb_dialog.session = value
 	if session != null:
 		session.job_finished.connect(_on_job_finished)
 		session.cleanup_loaded.connect(_on_cleanup_loaded)
@@ -1257,16 +1268,8 @@ func _ask_rewrite_message(oid: String, action: String, check: Dictionary, origin
 ## Asks first when the edit rewrites pushed commits or many; then runs it.
 func _confirm_rewrite(oid: String, action: String, check: Dictionary, subject: String, summary: String,
 		body: String, origin: Control) -> void:
-	var run: Callable = func() -> void: _run_rewrite(oid, action, subject, summary, body, origin)
-	var commits: int = int(check.get("commits", 0))
-	var pushed: int = int(check.get("pushed", 0))
-	if not bool(check.get("confirm", false)):
-		run.call()
-		return
-	var text: String = tr("Rewrites %s.") % _commits(commits)
-	if pushed > 0:
-		text = tr("Rewrites %s (%d pushed); you will need to force push.") % [_commits(commits), pushed]
-	_ask(REWRITE_TITLES.get(action, "Edit history"), text, REWRITE_OK.get(action, "Rewrite"), run, action == "drop")
+	_confirm_rewrite_then(check, action,
+			func() -> void: _run_rewrite(oid, action, subject, summary, body, origin))
 
 
 func _run_rewrite(oid: String, action: String, subject: String, summary: String, body: String,
@@ -1278,6 +1281,86 @@ func _run_rewrite(oid: String, action: String, subject: String, summary: String,
 	var doing: String = tr(REWRITE_DOING.get(action, "Editing history")) % shown if not shown.is_empty() \
 			else tr("Editing history")
 	_track(job, doing, "", Callable(), origin)
+
+
+## Absorb's preview of the ticked changes, or of `commit` (`{hash,
+## subject}`) of the current branch; Absorb in it runs the edit.
+func absorb(commit: Dictionary = {}) -> void:
+	_absorb_dialog.open(String(commit.get("hash", "")), String(commit.get("subject", "")))
+
+
+func absorb_dialog() -> AbsorbDialog:
+	return _absorb_dialog
+
+
+func _run_absorb(oid: String, skipped: PackedStringArray) -> void:
+	# Pushed commits take changes when ticked in the preview.
+	var job: int = session.absorb(oid, true, skipped)
+	if job >= 0:
+		_rewrites[job] = "absorb"
+	var subject: String = _absorb_dialog.subject()
+	var doing: String = tr(REWRITE_DOING["absorb"]) % ShortHash.subject(subject, oid) if not oid.is_empty() 			else tr("Absorbing changes")
+	_track(job, doing, "", Callable(), Actions.origin())
+
+
+## Folds the ticked changes into `commit` (`{hash, subject}`) at once,
+## asking first when later commits would conflict (checked in memory
+## first), or when that rewrites pushed commits or many.
+func fold_in(commit: Dictionary) -> void:
+	var oid: String = String(commit.get("hash", ""))
+	var check: Dictionary = session.rewrite_check(oid, "drop")
+	if _fold_checking or not bool(check.get("ok", false)) or not session.absorb_block_reason().is_empty():
+		return
+	var subject: String = String(commit.get("subject", ""))
+	var origin: Control = Actions.origin()
+	var run: Callable = func() -> void:
+		var job: int = session.fold_in(oid)
+		if job >= 0:
+			_rewrites[job] = "fold_in"
+		_track(job, tr(REWRITE_DOING["fold_in"]) % ShortHash.subject(subject, oid), "", Callable(), origin)
+	var conflicts: Array = []
+	if session.load_fold_in_check(oid) >= 0:
+		_fold_checking = true
+		await session.fold_in_check_ready
+		_fold_checking = false
+		var found: Variant = session.fold_in_check(oid)
+		if found is Array:
+			conflicts = found
+	if conflicts.is_empty():
+		_confirm_rewrite_then(check, "fold_in", run)
+		return
+	var text: String = fold_in_conflict_text(conflicts)
+	var pushed: int = int(check.get("pushed", 0))
+	if pushed > 0:
+		text += "\n" + tr("Rewrites %s (%d pushed); you will need to force push.") % [
+				_commits(int(check.get("commits", 0))), pushed]
+	_ask(REWRITE_TITLES["fold_in"], text, "Fold in anyway", run, false)
+
+
+## "Conflicts with “Polish”." for Fold in's question: the later commits
+## (`{oid, subject}`, newest first) folding in would conflict with.
+func fold_in_conflict_text(conflicts: Array) -> String:
+	var names: PackedStringArray = PackedStringArray()
+	for commit: Dictionary in conflicts:
+		names.append(ShortHash.subject(String(commit["subject"]), String(commit["oid"])))
+	if names.size() == 1:
+		return tr("Conflicts with %s.") % names[0]
+	if names.size() == 2:
+		return tr("Conflicts with %s and %s.") % [names[1], names[0]]
+	return tr("Conflicts with %d later commits.") % names.size()
+
+
+## Runs `run`, asking first when `check` (`RepoSession.rewrite_check`) says so.
+func _confirm_rewrite_then(check: Dictionary, action: String, run: Callable) -> void:
+	var commits: int = int(check.get("commits", 0))
+	var pushed: int = int(check.get("pushed", 0))
+	if not bool(check.get("confirm", false)):
+		run.call()
+		return
+	var text: String = tr("Rewrites %s.") % _commits(commits)
+	if pushed > 0:
+		text = tr("Rewrites %s (%d pushed); you will need to force push.") % [_commits(commits), pushed]
+	_ask(REWRITE_TITLES.get(action, "Edit history"), text, REWRITE_OK.get(action, "Rewrite"), run, action == "drop")
 
 
 # --- Undo commit (UX.md Undo commit strip) ----------------------------------

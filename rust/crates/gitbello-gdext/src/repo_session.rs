@@ -190,6 +190,13 @@ impl RepoSession {
     /// (`reset_check`, empty when it failed).
     #[signal]
     fn reset_check_ready(target: GString);
+    /// The check requested with `load_absorb_check` arrived (`absorb_check`,
+    /// empty with `absorb_check_error` when it failed).
+    #[signal]
+    fn absorb_check_ready();
+    /// The check requested with `load_fold_in_check` arrived (`fold_in_check`).
+    #[signal]
+    fn fold_in_check_ready();
     /// The preview `load_ignore_preview` returned `job` for arrived
     /// (`ignore_preview`).
     #[signal]
@@ -925,6 +932,107 @@ impl RepoSession {
         })
     }
 
+    /// Works out where Absorb would put the changes of commit `oid` of the
+    /// current branch, or of the ticked changes when `oid` is empty;
+    /// `absorb_check_ready` follows. -1 when it cannot run.
+    #[func]
+    fn load_absorb_check(&self, oid: GString) -> i64 {
+        let source = absorb_source(&oid);
+        job_id(runtime_cell::with(|rt| rt.load_absorb_check(&self.key, source)).flatten())
+    }
+
+    /// See `convert::absorb_check`; empty until it arrived, when it failed
+    /// or once HEAD moved.
+    #[func]
+    fn absorb_check(&self) -> VarDictionary {
+        self.read(|s| {
+            let (source, check) = s.absorb_check()?;
+            Some(convert::absorb_check(source, check, s.rewritable()?))
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Why the last `load_absorb_check` failed (git's message), or "".
+    #[func]
+    fn absorb_check_error(&self) -> GString {
+        self.read(|s| gstr(s.absorb_check_error().unwrap_or_default()))
+            .unwrap_or_default()
+    }
+
+    /// Why the ticked changes cannot be absorbed or folded in now
+    /// (English; translate it), or "".
+    #[func]
+    fn absorb_block_reason(&self) -> GString {
+        self.read(|s| gstr(s.absorb_block_reason().unwrap_or_default()))
+            .unwrap_or_default()
+    }
+
+    /// Absorbs the changes of commit `oid` (empty: the ticked changes)
+    /// into the commits that last touched their lines, pushed ones only
+    /// with `include_pushed`, leaving out `skipped` (`"<owner oid>:<path>"`
+    /// per file a commit would take). Label `edit history`; undone from the
+    /// undo strip (`undoable_commit().rewrite` is `absorb`).
+    #[func]
+    fn absorb(&self, oid: GString, include_pushed: bool, skipped: PackedStringArray) -> i64 {
+        let source = absorb_source(&oid);
+        let skipped: Vec<(String, String)> = skipped
+            .as_slice()
+            .iter()
+            .filter_map(|entry| {
+                let entry = entry.to_string();
+                let (owner, path) = entry.split_once(':')?;
+                Some((owner.to_owned(), path.to_owned()))
+            })
+            .collect();
+        job_id(
+            runtime_cell::with(|rt| rt.absorb(&self.key, source, include_pushed, skipped))
+                .flatten(),
+        )
+    }
+
+    /// Folds the ticked changes into commit `oid` (check it with
+    /// `rewrite_check(oid, "drop")` and `absorb_block_reason`). Label `edit
+    /// history`; a conflict leaves the rebase in progress.
+    #[func]
+    fn fold_in(&self, oid: GString) -> i64 {
+        let oid = oid.to_string();
+        job_id(runtime_cell::with(|rt| rt.fold_in(&self.key, &oid)).flatten())
+    }
+
+    /// Works out which later commits folding the ticked changes into commit
+    /// `oid` would conflict with; `fold_in_check_ready` follows. -1 when it
+    /// cannot run.
+    #[func]
+    fn load_fold_in_check(&self, oid: GString) -> i64 {
+        let oid = oid.to_string();
+        job_id(runtime_cell::with(|rt| rt.load_fold_in_check(&self.key, &oid)).flatten())
+    }
+
+    /// The later commits folding the ticked changes into `oid` would
+    /// conflict with, newest first, as `{oid, subject}`; null until the
+    /// check arrived, when it failed or once HEAD moved, empty when it
+    /// applies cleanly.
+    #[func]
+    fn fold_in_check(&self, oid: GString) -> Variant {
+        let oid = oid.to_string();
+        self.read(|s| {
+            let conflicts = s.fold_in_check(&oid)?;
+            let list = s.rewritable()?;
+            let mut out: Array<VarDictionary> = Array::new();
+            for commit in conflicts {
+                let subject = list.commit(commit).map_or("", |c| c.subject.as_str());
+                out.push(&vdict! {
+                    "oid" => &gstr(commit),
+                    "subject" => &gstr(subject),
+                });
+            }
+            Some(out.to_variant())
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
     /// Works out what resetting HEAD to `target` would do;
     /// `reset_check_ready(target)` follows.
     #[func]
@@ -1060,7 +1168,7 @@ impl RepoSession {
         let oid = oid.to_string();
         let reach = self
             .read(|s| s.rewrite_reach(&oid, &action))
-            .unwrap_or(Err(RewriteBlock::NoBranch));
+            .unwrap_or(Err(RewriteBlock::Loading));
         match reach {
             Ok((commits, pushed)) => vdict! {
                 "ok" => true,
@@ -3974,5 +4082,15 @@ fn web_page(page: Option<(gitbello_core::web_links::WebHost, String)>) -> VarDic
     match page {
         Some((host, url)) => vdict! { "host" => host.name(), "url" => url },
         None => VarDictionary::new(),
+    }
+}
+
+/// Absorb's source: the ticked changes for an empty `oid`.
+fn absorb_source(oid: &GString) -> gitbello_core::absorb::AbsorbSource {
+    let oid = oid.to_string();
+    if oid.is_empty() {
+        gitbello_core::absorb::AbsorbSource::Working
+    } else {
+        gitbello_core::absorb::AbsorbSource::Commit(oid)
     }
 }

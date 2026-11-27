@@ -646,3 +646,28 @@ file           keystroke (median, worst)   re-parse
 10,000 lines   1.3 ms, 1.4 ms              1.1 ms
 60,000 lines   6.1 ms, 6.7 ms              5.9 ms
 ```
+
+## Absorb
+
+Release build, Windows, `gitbello-cli absorb <repo> --time` on a 200-commit
+branch whose commits each changed a 400-line file (`f.txt`) and one of 20
+other files. The check is what the preview waits for: the selection's
+`diff -U0`, one `log -z --name-status` of the editable commits and one
+`log -p -U0` limited to the files' names (it was one diff per commit, 6 s on
+the same branch, before).
+
+```text
+case                                         check (5 runs)    absorb
+a change no commit owns (walks all 200)      637–658 ms        -
+two changes owned by commits 1 and 100       656–676 ms        7.8 s
+```
+
+The absorb's time is mostly `rebase -i` replaying 199 commits.
+
+Fold in's conflict check on the same branch, into its oldest commit (199
+commits after it), timed as the job's git calls from a script (5 runs, with
+two `rev-parse` calls the job does not make): `commit-tree` of the fixup,
+`merge-tree --write-tree --merge-base=HEAD` and the `log` of the later
+commits naming the conflicted files took 136–219 ms (the first run cold).
+The job also builds the selection's tree in a temporary index first, as the
+absorb check does.

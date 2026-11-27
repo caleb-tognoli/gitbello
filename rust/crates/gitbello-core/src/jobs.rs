@@ -262,6 +262,11 @@ pub enum JobOutput {
     RebaseCheck(Box<RebaseCheck>),
     /// What resetting HEAD to a commit would do (`Runtime::load_reset_check`).
     ResetCheck(Box<crate::reset::ResetCheck>),
+    /// Where the changes of a source would go (`Runtime::load_absorb_check`).
+    AbsorbCheck(Box<(crate::absorb::AbsorbSource, crate::absorb::Absorption)>),
+    /// The later commits folding changes into a commit would conflict with
+    /// (`Runtime::load_fold_in_check`): `(target oid, HEAD, conflicting oids)`.
+    FoldInCheck(Box<(String, String, Vec<String>)>),
     /// A fetch finished; `tags` are those `remote` has (with their
     /// commits), `None` when they could not be read.
     Fetched {

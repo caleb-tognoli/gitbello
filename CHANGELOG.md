@@ -105,6 +105,19 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Conflicts stop in the banner ("Editing history of topic") with Continue, Skip and Abort;
   a clean edit can be undone from the undo strip ("Dropped “x” · Undo").
 - Ctrl+Enter in a dialog's text field submits the dialog.
+- Absorb changes… (Ctrl+Alt+Enter, in the Commit menu and the Changes list's menu) puts
+  each ticked change into the commit that last touched its lines, in one rebase that cannot
+  conflict, with no `fixup!` commits left. A preview shows where each change goes and why the
+  rest stays, with each file's lines in its hover card; pushed commits are listed unticked,
+  and a commit or one of its files can be left out with its check box. Every file
+  stays as it was, and the undo strip takes it back ("Absorbed 5 changes into 2 commits").
+- Rewrite ▸ gains Absorb… (split a commit into the older commits its changes belong to) and
+  Fold in changes (put the ticked changes into the chosen commit). Fold in checks for
+  conflicts first and names the later commits it would conflict with before it rewrites.
+- In a repository without remote branches, no commit counts as pushed, so history edits no
+  longer ask about a force push there.
+- Right after a repository opens or HEAD moves, history edits are greyed with "History still
+  loading" until the branch's commits are read, instead of "No branch checked out".
 
 ### Revert and Reset to here
 - History's commit menu has Revert…: it asks, then commits git's revert at once; conflicts

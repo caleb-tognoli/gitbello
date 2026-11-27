@@ -277,10 +277,10 @@ fn smoke(args: &[String]) -> Result<()> {
     // lines, repo-8 for sync, repo-9 for branches and tags, repo-10 for worktrees,
     // repo-17 for history editing, repo-18 for revert and reset, repo-19 for
     // typing in the diff, repo-20 for its unsaved edits, repo-21 for Search,
-    // repo-22 for Find in file.
+    // repo-22 for Find in file, repo-23 for Absorb.
     fixture.arg("fixture").arg(&fixtures).args([
         "--repos",
-        "22",
+        "23",
         "--images",
         "--eol",
         "--syntax",

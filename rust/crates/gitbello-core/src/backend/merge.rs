@@ -70,7 +70,7 @@ impl CliBackend {
     /// `git merge-tree --write-tree` of HEAD and `oid` (exit code 1 means
     /// conflicts, with the same output); with `base`, that merge base
     /// instead of theirs (a cherry-pick of `oid` when `base` is its parent).
-    fn merge_tree(
+    pub(super) fn merge_tree(
         &self,
         toplevel: &Path,
         head: &str,
@@ -842,7 +842,15 @@ impl CliBackend {
         }
         args.push("--");
         let log = self.read(repo, &args, cancel)?;
-        Ok(parse_rewritable(&log.stdout, head, outgoing))
+        let mut list = parse_rewritable(&log.stdout, head, outgoing);
+        // With no remote branch at all nothing is pushed (`outgoing` is
+        // then empty rather than the whole history).
+        if outgoing.is_empty() && !self.has_remote_branches(repo, cancel)? {
+            for commit in &mut list.commits {
+                commit.pushed = false;
+            }
+        }
+        Ok(list)
     }
 
     /// See [`HeadInfo::rewritten`]. `branch` is the full ref name.

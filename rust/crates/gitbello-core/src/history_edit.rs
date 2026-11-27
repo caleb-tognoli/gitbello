@@ -108,6 +108,11 @@ pub enum RewriteKind {
     Drop,
     MoveUp,
     MoveDown,
+    /// Changes folded into the commits that last touched their lines
+    /// (`crate::absorb`).
+    Absorb,
+    /// The ticked changes folded into one commit.
+    FoldIn,
 }
 
 impl RewriteKind {
@@ -119,6 +124,8 @@ impl RewriteKind {
             Self::Drop => "drop",
             Self::MoveUp => "move_up",
             Self::MoveDown => "move_down",
+            Self::Absorb => "absorb",
+            Self::FoldIn => "fold_in",
         }
     }
 }
@@ -126,8 +133,11 @@ impl RewriteKind {
 /// Why an action cannot run on a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RewriteBlock {
-    /// No branch checked out, or the list is not read yet.
+    /// No branch checked out.
     NoBranch,
+    /// On a branch, but its commits are not read yet for where HEAD is
+    /// now (the repository just opened, or HEAD just moved).
+    Loading,
     /// A merge commit sits between it and HEAD (or it is one).
     PastMerge,
     /// The default branch has it.
@@ -146,6 +156,7 @@ impl RewriteBlock {
     pub fn id(self) -> &'static str {
         match self {
             Self::NoBranch => "no_branch",
+            Self::Loading => "loading",
             Self::PastMerge => "past_merge",
             Self::OnBase => "on_base",
             Self::TooFar => "too_far",
@@ -400,6 +411,12 @@ pub struct RewriteDone {
     /// The branch's upstream commit when the edit ran: the undo is offered
     /// until it moves (a push).
     pub upstream: Option<String>,
+    /// Absorb: the changes (hunks) moved and the commits they went into.
+    pub changes: u32,
+    pub commits: u32,
+    /// The edit took changes from the working copy: its undo keeps every
+    /// file as it is, so they show as changes again.
+    pub keep_files: bool,
 }
 
 #[cfg(test)]

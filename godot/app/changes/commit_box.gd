@@ -17,6 +17,7 @@ signal committed()
 const REWRITE_DONE: Dictionary[String, String] = {
 	"reword": "Reworded “%s”", "squash": "Squashed “%s”",
 	"move_up": "Moved “%s” up", "move_down": "Moved “%s” down", "drop": "Dropped “%s”",
+	"fold_in": "Folded changes into “%s”",
 }
 const THEME_TYPE: StringName = &"CommitBox"
 const COMMIT_LABEL: String = "commit"
@@ -502,6 +503,8 @@ func _update_undo_strip() -> void:
 		_undo_icon.texture = AppTheme.icon(&"GitReset")
 		var head: String = session.current_branch()
 		_undo_label.text = tr("Reset %s to “%s”") % [head if not head.is_empty() else "HEAD", onto]
+	elif rewrite == "absorb":
+		_undo_label.text = _absorbed_text(commit_info)
 	elif not rewrite.is_empty():
 		_undo_label.text = tr(REWRITE_DONE.get(rewrite, "Edited “%s”")) % String(commit_info.get("rewrite_subject", ""))
 	elif onto.is_empty():
@@ -565,3 +568,14 @@ func _apply_theme() -> void:
 	var margin: float = get_theme_stylebox(&"normal", &"LineEdit").get_margin(SIDE_RIGHT)
 	_summary_count.offset_right = -margin
 	_summary_count.offset_left = -margin - float(get_theme_constant(&"count_room", THEME_TYPE))
+
+
+## "Absorbed 5 changes into 2 commits", or "Absorbed “Fix login” into 2 commits".
+func _absorbed_text(commit_info: Dictionary) -> String:
+	var commits: int = int(commit_info.get("rewrite_commits", 0))
+	var into: String = tr("1 commit") if commits == 1 else tr("%d commits") % commits
+	var subject: String = String(commit_info.get("rewrite_subject", ""))
+	if not subject.is_empty():
+		return tr("Absorbed “%s” into %s") % [subject, into]
+	var changes: int = int(commit_info.get("rewrite_changes", 0))
+	return tr("Absorbed 1 change into %s") % into if changes == 1 			else tr("Absorbed %d changes into %s") % [changes, into]

@@ -39,6 +39,10 @@ commands:
                                    or one file's diff in it
   patch <root> --out <file> (--commits <oid>... | <base> <right|--working> [--file <path>]...)
                                    save a diff or commits as a patch (Save as patch)
+  absorb <root> [--commit <rev>] [--pushed] [--dry-run] [--time]
+                                   where Absorb puts the tracked changes (or a
+                                   commit's) and folds them in (rewrites
+                                   history: throwaway repos only)
   file-history <root> <file> [--from <rev>] [--rows a..b] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
@@ -94,6 +98,7 @@ fn main() -> Result<()> {
         Some("find") => repo_cmds::find(rest),
         Some("compare") => repo_cmds::compare(rest),
         Some("patch") => repo_cmds::patch(rest),
+        Some("absorb") => repo_cmds::absorb(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
         Some("search") => repo_cmds::search(rest),

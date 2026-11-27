@@ -4,6 +4,7 @@
 
 mod support;
 
+mod absorb;
 mod add_repository;
 mod avatars;
 mod backend;

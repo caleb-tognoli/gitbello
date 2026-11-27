@@ -114,8 +114,9 @@ static func compare_commit() -> Dictionary:
 ## Rewrite ▸ for a commit of the current branch (history editing).
 static func rewrite_commit() -> Dictionary:
 	return ActionMenu.family(_t("Rewrite"), [&"commit.reword", &"commit.squash", &"commit.move_up",
-		&"commit.move_down", &"", &"commit.drop"], {&"commit.reword": _t("Reword…"),
-		&"commit.squash": _t("Squash down…"),
+		&"commit.move_down", &"", &"commit.absorb", &"commit.fold_in", &"", &"commit.drop"], {
+		&"commit.reword": _t("Reword…"), &"commit.squash": _t("Squash down…"),
+		&"commit.absorb": _t("Absorb…"), &"commit.fold_in": _t("Fold in changes"),
 		&"commit.move_up": _t("Move up"), &"commit.move_down": _t("Move down"), &"commit.drop": _t("Drop…")},
 		&"GitRebase")
 

@@ -199,7 +199,7 @@ fn push_line(out: &mut Vec<u8>, prefix: u8, text: &[u8], no_newline: bool) {
 
 /// Quotes a patch path the way git does when it holds `"`, `\` or control
 /// characters (spaces and non-ASCII stay as they are).
-fn quote_path(path: &str) -> String {
+pub(crate) fn quote_path(path: &str) -> String {
     if !path
         .chars()
         .any(|c| c == '"' || c == '\\' || c.is_control())

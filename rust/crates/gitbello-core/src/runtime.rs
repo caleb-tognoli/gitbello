@@ -62,6 +62,7 @@ use crate::undo_order::{UndoKind, UndoOrder};
 use crate::watch::{RepoWatcher, WatchTarget, DEFAULT_DEBOUNCE};
 use crate::worktrees::{cleanup_candidates, default_base, CleanupCandidate};
 
+mod absorb;
 mod amend;
 mod avatars;
 mod blame;
@@ -77,6 +78,8 @@ mod repo_search;
 mod reset;
 mod shelve_lines;
 mod web_pages;
+use absorb::AbsorbState;
+pub use absorb::{ABSORB_CHECK_JOB_LABEL, FOLD_IN_CHECK_JOB_LABEL};
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
 use avatars::{apply_avatar, AvatarBook};
 pub use avatars::{Picture, AVATAR_CACHE_JOB_LABEL, AVATAR_JOB_LABEL};
@@ -453,6 +456,16 @@ pub enum RuntimeEvent {
         repo: PathBuf,
         target: String,
     },
+    /// The check requested with [`Runtime::load_absorb_check`] (see
+    /// `RepoState::absorb_check_error` when it failed).
+    AbsorbCheckLoaded {
+        repo: PathBuf,
+    },
+    /// The check requested with [`Runtime::load_fold_in_check`] (none when
+    /// it failed: Fold in then runs unchecked).
+    FoldInCheckLoaded {
+        repo: PathBuf,
+    },
     /// The check requested with [`Runtime::load_reset_check`] (none when it
     /// failed).
     ResetCheckLoaded {
@@ -807,6 +820,7 @@ pub struct RepoState {
     cleanup: Option<Vec<CleanupCandidate>>,
     ignore: IgnoreState,
     reset: ResetState,
+    absorb: AbsorbState,
     branch_delete: BranchDeleteState,
     new_worktree: NewWorktreeState,
     /// The status plus the ignored paths, while "Show ignored files" is on.
@@ -885,6 +899,7 @@ impl RepoState {
             cleanup: None,
             ignore: IgnoreState::default(),
             reset: ResetState::default(),
+            absorb: AbsorbState::default(),
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
             listed: None,
@@ -1153,6 +1168,22 @@ impl RepoState {
             .then_some(list)
     }
 
+    /// [`Self::rewritable`], or why there is none: no branch, or its
+    /// commits not read yet for where HEAD is now.
+    pub fn rewritable_or_block(&self) -> Result<&Rewritable, RewriteBlock> {
+        if let Some(list) = self.rewritable() {
+            return Ok(list);
+        }
+        let branch = self.current_branch().is_some();
+        let head = self.status.as_ref().and_then(|s| s.oid.as_deref());
+        // A detached HEAD and an operation in progress have no list either.
+        if self.status.is_none() || (branch && head.is_some() && self.operation.is_none()) {
+            Err(RewriteBlock::Loading)
+        } else {
+            Err(RewriteBlock::NoBranch)
+        }
+    }
+
     /// What `action` on `oid` would rewrite, `(commits, pushed)`, or why it
     /// cannot run. `oid` must be in HEAD.
     pub fn rewrite_reach(
@@ -1160,9 +1191,7 @@ impl RepoState {
         oid: &str,
         action: &RewriteAction,
     ) -> Result<(usize, usize), RewriteBlock> {
-        self.rewritable()
-            .ok_or(RewriteBlock::NoBranch)?
-            .reach(oid, action)
+        self.rewritable_or_block()?.reach(oid, action)
     }
 
     /// The commit the undo strip offers (HEAD, unpushed, on a branch, with
@@ -3654,6 +3683,9 @@ impl Runtime {
             kind: action.kind(),
             subject,
             upstream: state.head_info.upstream_oid.clone(),
+            changes: 0,
+            commits: 0,
+            keep_files: false,
         };
         let onto = plan
             .base
@@ -3706,6 +3738,11 @@ impl Runtime {
             RefreshSet::all(),
             move |ctx| {
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                if undo.rewrite.as_ref().is_some_and(|r| r.keep_files) {
+                    return backend
+                        .undo_keeping_files(&toplevel, &undo.after, &undo.before, cancel)
+                        .map(|()| JobOutput::Done);
+                }
                 let Some(reset) = &undo.reset else {
                     return backend
                         .undo_rebase(&toplevel, &undo.after, &undo.before, cancel)
@@ -4550,6 +4587,9 @@ impl Runtime {
         if Self::apply_ignore_event(state, job, &label, &kind, &repo, out) {
             return;
         }
+        if Self::apply_absorb_event(state, &label, &kind, &repo, out) {
+            return;
+        }
         if Self::apply_reset_event(state, job, &label, &kind, &repo, out) {
             return;
         }
@@ -5192,6 +5232,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::MergePreview(_)
         | JobOutput::RebaseCheck(_)
         | JobOutput::ResetCheck(_)
+        | JobOutput::AbsorbCheck(_)
+        | JobOutput::FoldInCheck(_)
         | JobOutput::Rebased(_)
         | JobOutput::Fetched { .. }
         | JobOutput::TagPushed { .. }

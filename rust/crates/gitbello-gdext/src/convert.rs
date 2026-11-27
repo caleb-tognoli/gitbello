@@ -1035,7 +1035,133 @@ pub fn undoable_commit(state: &RepoState) -> VarDictionary {
         "reset" => undo.and_then(|u| u.reset.as_ref()).map_or("", |r| r.mode.id()),
         "run" => operation_id(undo.and_then(|u| u.run).map(|r| r.operation)),
         "run_count" => undo.and_then(|u| u.run).map_or(0, |r| i64::from(r.count)),
+        "rewrite_changes" => rewrite.map_or(0, |r| i64::from(r.changes)),
+        "rewrite_commits" => rewrite.map_or(0, |r| i64::from(r.commits)),
     }
+}
+
+/// Absorb's preview (`RepoSession.absorb_check`): `{source, targets,
+/// stays, stays_all, commits, pushed, commits_all, pushed_all}`. `source`
+/// is the commit absorbed (empty for the ticked changes); `targets` are
+/// `{oid, subject, pushed, changes, files: [{path, changes, lines, more}],
+/// rewrites, rewrites_pushed}`, newest first (`rewrites`: the commits
+/// absorbing into it rewrites, `rewrites_pushed` of them pushed; `lines`
+/// and `more`: the file's hover card, see `absorb_card`); `stays` lists
+/// `{path, reason, changes, lines, more}` with pushed commits left
+/// alone (`reason`: `no_owner`, `pushed`, `added`, `deleted`, `binary`,
+/// `mode`) and `stays_all` with them included; `commits`/`pushed` count
+/// what the edit rewrites (`_all`: with pushed commits).
+pub fn absorb_check(
+    source: &gitbello_core::absorb::AbsorbSource,
+    check: &gitbello_core::absorb::Absorption,
+    list: &gitbello_core::history_edit::Rewritable,
+) -> VarDictionary {
+    use gitbello_core::absorb::{AbsorbSource, AbsorbStay};
+    let stays = |rows: Vec<AbsorbStay>| {
+        let mut out: Array<VarDictionary> = Array::new();
+        for s in rows {
+            let (lines, more) = absorb_card(&s.path, &s.diff);
+            out.push(&vdict! {
+                "path" => &gstr(&s.path),
+                "reason" => s.reason.id(),
+                "changes" => i64::from(s.hunks),
+                "lines" => &lines,
+                "more" => more,
+            });
+        }
+        out
+    };
+    let mut targets: Array<VarDictionary> = Array::new();
+    for t in &check.targets {
+        let mut files: Array<VarDictionary> = Array::new();
+        for (path, changes) in t.files() {
+            let hunks: Vec<gitbello_core::absorb::DiffHunk> = t
+                .hunks
+                .iter()
+                .filter(|p| p.source_path == path)
+                .map(|p| p.hunk.clone())
+                .collect();
+            let (lines, more) = absorb_card(&path, &hunks);
+            files.push(&vdict! {
+                "path" => &gstr(&path),
+                "changes" => i64::from(changes),
+                "lines" => &lines,
+                "more" => more,
+            });
+        }
+        targets.push(&vdict! {
+            "oid" => &gstr(&t.oid),
+            "subject" => &gstr(&t.subject),
+            "pushed" => t.pushed,
+            "changes" => to_i64(t.hunks.len()),
+            "files" => &files,
+            // What absorbing into it rewrites: it and every newer commit.
+            "rewrites" => to_i64(t.index + 1),
+            "rewrites_pushed" => to_i64(
+                list.commits.iter().take(t.index + 1).filter(|c| c.pushed).count(),
+            ),
+        });
+    }
+    let (commits, pushed) = check.reach(list, false);
+    let (commits_all, pushed_all) = check.reach(list, true);
+    vdict! {
+        "source" => &gstr(match source {
+            AbsorbSource::Working => "",
+            AbsorbSource::Commit(oid) => oid,
+        }),
+        "targets" => &targets,
+        "stays" => &stays(check.stays(false)),
+        "stays_all" => &stays(check.stays(true)),
+        "commits" => to_i64(commits),
+        "pushed" => to_i64(pushed),
+        "commits_all" => to_i64(commits_all),
+        "pushed_all" => to_i64(pushed_all),
+    }
+}
+
+/// Lines an Absorb preview card shows; more are counted.
+const ABSORB_CARD_LINES: usize = 12;
+
+/// The hover card of one file's changes in Absorb's preview: `{kind, text,
+/// syntax}` per line (`kind` `hunk`, `added` or `removed`; `syntax` as in
+/// [`diff_line`], lexed line by line) and how many lines did not fit.
+fn absorb_card(
+    path: &str,
+    hunks: &[gitbello_core::absorb::DiffHunk],
+) -> (Array<VarDictionary>, i64) {
+    use gitbello_core::absorb::{card_lines, CardLine};
+    let (lines, more) = card_lines(hunks, ABSORB_CARD_LINES);
+    let texts: Vec<String> = lines
+        .iter()
+        .filter_map(|l| match l {
+            CardLine::Added(t) | CardLine::Removed(t) => Some(display_text(t)),
+            CardLine::Hunk(_) => None,
+        })
+        .collect();
+    let language = gitbello_core::highlight::detect(Path::new(path), None);
+    let syntax = Syntax::new(language, &texts);
+    let mut out: Array<VarDictionary> = Array::new();
+    for line in &lines {
+        let (kind, text, tokens) = match line {
+            CardLine::Hunk(header) => ("hunk", header.clone(), PackedInt32Array::new()),
+            CardLine::Added(raw) => (
+                "added",
+                display_text(raw),
+                syntax_of(&syntax, raw, LineState::default()),
+            ),
+            CardLine::Removed(raw) => (
+                "removed",
+                display_text(raw),
+                syntax_of(&syntax, raw, LineState::default()),
+            ),
+        };
+        out.push(&vdict! {
+            "kind" => kind,
+            "text" => &gstr(&text),
+            "syntax" => &tokens,
+        });
+    }
+    (out, to_i64(more))
 }
 
 fn diff_content_id(content: DiffContent) -> &'static str {

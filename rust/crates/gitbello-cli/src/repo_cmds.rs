@@ -1025,3 +1025,99 @@ pub fn preview(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+
+/// `absorb <root> [--commit <oid>] [--pushed] [--dry-run] [--time]`: where
+/// Absorb puts the tracked changes (or a commit's), then folds them in
+/// unless `--dry-run`. State-changing: throwaway repos only.
+pub fn absorb(args: &[String]) -> Result<()> {
+    use gitbello_core::backend::{AbsorbInput, IndexWrite};
+    let mut root = None;
+    let mut commit = None;
+    let (mut pushed, mut dry_run, mut time) = (false, false, false);
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--commit" => commit = Some(iter.next().context("--commit needs a commit")?.clone()),
+            "--pushed" => pushed = true,
+            "--dry-run" => dry_run = true,
+            "--time" => time = true,
+            other => root = Some(PathBuf::from(other)),
+        }
+    }
+    let root = root.context("absorb needs a worktree root")?;
+    let backend = backend()?;
+    let cancel = CancelToken::new();
+    let started = std::time::Instant::now();
+    let list = backend.head_info(&root, &cancel)?.rewritable;
+    if list.commits.is_empty() {
+        bail!("no commits of the current branch can be edited");
+    }
+    let input = match commit {
+        Some(rev) => {
+            let oid = backend
+                .resolve(&root, &rev, &cancel)?
+                .with_context(|| format!("no commit {rev}"))?;
+            AbsorbInput::Commit(oid)
+        }
+        None => {
+            let status = backend.status(&root, &cancel)?;
+            let whole: Vec<PathBuf> = status
+                .changes
+                .iter()
+                .filter(|c| matches!(c.state, FileState::Tracked { .. }))
+                .map(|c| c.path.clone())
+                .collect();
+            let write = IndexWrite {
+                paths: whole.clone(),
+                whole,
+                ..IndexWrite::default()
+            };
+            AbsorbInput::Working(write)
+        }
+    };
+    let check = backend.absorb_check(&root, &input, &list, &cancel)?;
+    let checked = started.elapsed();
+    for target in &check.targets {
+        let flag = if target.pushed { " (pushed)" } else { "" };
+        println!(
+            "{} {}{flag}",
+            &target.oid[..7.min(target.oid.len())],
+            target.subject
+        );
+        for (path, n) in target.files() {
+            println!("    {path} · {n}");
+        }
+    }
+    for stay in check.stays(pushed) {
+        println!(
+            "stays {} · {} · {}",
+            stay.path,
+            stay.reason.id(),
+            stay.hunks
+        );
+    }
+    let (commits, rewritten_pushed) = check.reach(&list, pushed);
+    println!(
+        "{} changes into {} commits; rewrites {commits} ({rewritten_pushed} pushed)",
+        check.changes(pushed),
+        check.taken(pushed).count()
+    );
+    if time {
+        println!("check {:.1} ms", checked.as_secs_f64() * 1e3);
+    }
+    if !dry_run {
+        let shelf =
+            gitbello_core::repo::shelf_message("HEAD", "Kept while absorbing changes", true);
+        let started = std::time::Instant::now();
+        backend.absorb(&root, &input, &list, pushed, &[], &shelf, &cancel)?;
+        if time {
+            println!("absorb {:.1} ms", started.elapsed().as_secs_f64() * 1e3);
+        }
+        println!(
+            "absorbed; HEAD {}",
+            backend.resolve(&root, "HEAD", &cancel)?.unwrap_or_default()
+        );
+    }
+    print_command_log(&backend);
+    Ok(())
+}

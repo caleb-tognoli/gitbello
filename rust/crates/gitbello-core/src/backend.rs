@@ -36,6 +36,7 @@ use crate::repo::{
 };
 use crate::worktrees::new_worktree_path_error;
 
+mod absorb;
 mod amend;
 mod blame;
 mod compare;
@@ -50,6 +51,7 @@ mod people;
 mod shelf_files;
 mod shelf_parts;
 
+pub use absorb::AbsorbInput;
 pub use amend::AmendSnapshot;
 pub use merged::{ContentMerge, CONTENT_MERGE_LIMIT};
 
@@ -600,6 +602,71 @@ pub trait GitBackend: Send + Sync {
             GitErrorKind::Other,
             "history editing is not supported here",
         ))
+    }
+    /// Where the changes of `source` would go (`crate::absorb`).
+    fn absorb_check(
+        &self,
+        _toplevel: &Path,
+        _source: &AbsorbInput,
+        _list: &crate::history_edit::Rewritable,
+        _cancel: &CancelToken,
+    ) -> Result<crate::absorb::Absorption, GitError> {
+        Err(unsupported("absorb"))
+    }
+    /// Folds the changes of `source` into their commits as one history
+    /// edit (pushed owners only with `include_pushed`, and none of the
+    /// `(owner oid, path)` changes in `skipped`); a working-copy source
+    /// keeps every file as it was, its tracked changes on an automatic
+    /// shelf `shelf_message` meanwhile. Returns what moved.
+    #[allow(clippy::too_many_arguments)]
+    fn absorb(
+        &self,
+        _toplevel: &Path,
+        _source: &AbsorbInput,
+        _list: &crate::history_edit::Rewritable,
+        _include_pushed: bool,
+        _skipped: &[(String, String)],
+        _shelf_message: &str,
+        _cancel: &CancelToken,
+    ) -> Result<crate::absorb::Absorption, GitError> {
+        Err(unsupported("absorb"))
+    }
+    /// Folds the ticked changes into commit `target` (an index in `list`)
+    /// as a fixup; conflicts leave the rebase in progress and the changes
+    /// on the shelf `shelf_message`.
+    fn fold_in(
+        &self,
+        _toplevel: &Path,
+        _write: &IndexWrite,
+        _list: &crate::history_edit::Rewritable,
+        _target: usize,
+        _shelf_message: &str,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("fold in"))
+    }
+    /// The commits after `target` (oids, newest first) that folding the
+    /// ticked changes into it would conflict with; none when it applies.
+    fn fold_in_check(
+        &self,
+        _toplevel: &Path,
+        _write: &IndexWrite,
+        _list: &crate::history_edit::Rewritable,
+        _target: usize,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        Err(unsupported("fold in"))
+    }
+    /// Moves the branch from `after` back to `before` keeping every file
+    /// (undoing an absorb or fold-in of the working copy).
+    fn undo_keeping_files(
+        &self,
+        _toplevel: &Path,
+        _after: &str,
+        _before: &str,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("undo"))
     }
     /// The operation in progress with the banner's details, if any.
     fn operation_details(
@@ -2717,6 +2784,70 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         self.rewrite_history_impl(toplevel, plan, cancel)
+    }
+
+    fn absorb_check(
+        &self,
+        toplevel: &Path,
+        source: &AbsorbInput,
+        list: &crate::history_edit::Rewritable,
+        cancel: &CancelToken,
+    ) -> Result<crate::absorb::Absorption, GitError> {
+        self.absorb_check_impl(toplevel, source, list, cancel)
+    }
+
+    fn absorb(
+        &self,
+        toplevel: &Path,
+        source: &AbsorbInput,
+        list: &crate::history_edit::Rewritable,
+        include_pushed: bool,
+        skipped: &[(String, String)],
+        shelf_message: &str,
+        cancel: &CancelToken,
+    ) -> Result<crate::absorb::Absorption, GitError> {
+        self.absorb_impl(
+            toplevel,
+            source,
+            list,
+            include_pushed,
+            skipped,
+            shelf_message,
+            cancel,
+        )
+    }
+
+    fn fold_in(
+        &self,
+        toplevel: &Path,
+        write: &IndexWrite,
+        list: &crate::history_edit::Rewritable,
+        target: usize,
+        shelf_message: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.fold_in_impl(toplevel, write, list, target, shelf_message, cancel)
+    }
+
+    fn fold_in_check(
+        &self,
+        toplevel: &Path,
+        write: &IndexWrite,
+        list: &crate::history_edit::Rewritable,
+        target: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        self.fold_in_check_impl(toplevel, write, list, target, cancel)
+    }
+
+    fn undo_keeping_files(
+        &self,
+        toplevel: &Path,
+        after: &str,
+        before: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.undo_keeping_files_impl(toplevel, after, before, cancel)
     }
 
     fn operation_details(

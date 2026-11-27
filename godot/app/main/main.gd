@@ -19,6 +19,7 @@ const PROJECT_URL: String = "https://github.com/caleb-tognoli/gitbello"
 ## Why a history edit cannot run, by `RepoSession.rewrite_check` reason.
 const REWRITE_BLOCKS: Dictionary[String, String] = {
 	"no_branch": "No branch checked out",
+	"loading": "History still loading",
 	"past_merge": "A merge commit follows; edit after it",
 	"on_base": "Already on the default branch",
 	"too_far": "Too far back to edit",
@@ -1090,6 +1091,20 @@ func _register_change_actions() -> void:
 				var page: RepoTab = current_page()
 				return page.changes().commit_box().block_reason() if page != null and page.session != null 						else "No repository")
 	commit.in_text_fields = true
+	var absorb_reason: Callable = func() -> String:
+		var page: RepoTab = current_page()
+		if page == null or page.session == null or not page.session.is_ready():
+			return "No repository"
+		var why: String = page.session.absorb_block_reason()
+		if why.is_empty() and _feedback.is_busy(page.session):
+			why = "Wait for the running operation"
+		return why
+	var absorb: ActionRegistry.Action = Actions.register(&"changes.absorb", "Absorb changes…", "Changes",
+			func() -> void: current_page().ops().absorb(), PackedStringArray(["Ctrl+Alt+Enter"]),
+			func() -> bool: return in_changes.call() and String(absorb_reason.call()).is_empty(),
+			func() -> String:
+				return "Switch to Changes" if String(absorb_reason.call()).is_empty() else String(absorb_reason.call()))
+	absorb.in_text_fields = true
 
 
 ## Sync and worktree-wide actions; they run on the current worktree.
@@ -1363,6 +1378,23 @@ func _register_rewrite(is_ready: Callable, ops: Callable, commit: Callable) -> v
 				func() -> void: ops.call().rewrite_commit(commit.call(), action), entry[3],
 				func() -> bool: return bool(check.call().get("ok", false)))
 		Actions.get_action(entry[0]).reason = func() -> String: return String(check.call().get("why", ""))
+	var absorb_check: Callable = func() -> Dictionary: return _rewrite_check(is_ready, commit, "fixup")
+	Actions.register(&"commit.absorb", "Absorb commit…", "History",
+			func() -> void: ops.call().absorb(commit.call()), PackedStringArray(),
+			func() -> bool: return bool(absorb_check.call().get("ok", false)),
+			func() -> String: return String(absorb_check.call().get("why", "")))
+	# The ticked changes go in: what Commit would commit.
+	var fold_check: Callable = func() -> Dictionary:
+		var check: Dictionary = _rewrite_check(is_ready, commit, "drop")
+		if bool(check.get("ok", false)):
+			var why: String = current_page().session.absorb_block_reason()
+			if not why.is_empty():
+				return {"why": why}
+		return check
+	Actions.register(&"commit.fold_in", "Fold changes into commit", "History",
+			func() -> void: ops.call().fold_in(commit.call()), PackedStringArray(),
+			func() -> bool: return bool(fold_check.call().get("ok", false)),
+			func() -> String: return String(fold_check.call().get("why", "")))
 
 
 ## `RepoSession.rewrite_check` for the menu's commit, with `why` (English,

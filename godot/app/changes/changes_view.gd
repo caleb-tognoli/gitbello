@@ -553,7 +553,7 @@ func _listed_changes() -> int:
 
 
 func _show_header_menu(at: Vector2) -> void:
-	_menu.open([&"changes.shelve_checked", &"changes.shelve_listed", &"",
+	_menu.open([&"changes.absorb", &"", &"changes.shelve_checked", &"changes.shelve_listed", &"",
 		&"changes.discard_checked", &"changes.discard_listed"], at)
 
 

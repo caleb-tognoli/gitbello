@@ -253,7 +253,7 @@ fn parse_header(line: &[u8]) -> Result<Partial, ParseError> {
 
 /// A path as blame prints it: as it is, or in double quotes with C escapes
 /// when it holds a quote, a backslash or a control character.
-fn unquote_path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn unquote_path(bytes: &[u8]) -> PathBuf {
     let quoted = bytes.len() >= 2 && bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"';
     if !quoted {
         return git_path(bytes);
