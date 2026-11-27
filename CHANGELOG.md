@@ -20,6 +20,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - The conflict resolver takes typing too: edit the lines around the conflicts and the lines
   a choice wrote, while the conflicts themselves stay as git wrote them until you choose.
   A choice on a file with unsaved edits saves them first.
+### Ignore whitespace
+- History's, Compare's and a shelf's diffs can hide changes that only touch whitespace (a
+  re-indent, trailing spaces, tabs for spaces, line endings): the toggle next to Whole file
+  in the diff's header, or View → Diff → Ignore whitespace. It is saved. A file whose only
+  changes are whitespace says "Only whitespace changed", with Show changes. The Changes diff
+  always shows every change.
+
 ### Find in file
 - Ctrl+F in a diff or the Blame opens a find bar at its top right: the matches of the whole
   file counted as you type (lines in collapsed gaps too, which open when you step onto one),

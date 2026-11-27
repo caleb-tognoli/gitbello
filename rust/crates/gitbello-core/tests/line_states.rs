@@ -125,6 +125,7 @@ fn staged_and_commit_diffs_read_their_blobs() {
             path: "lib.rs".into(),
             original_path: None,
             commit: None,
+            ignore_whitespace: false,
         }),
         false,
     );

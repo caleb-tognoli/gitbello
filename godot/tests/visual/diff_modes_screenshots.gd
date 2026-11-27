@@ -2,10 +2,14 @@ extends Node
 ## The diff header's mode picker, in numbered shots per theme: a
 ## modified file unified and side by side (two modes), then the untracked
 ## file, a deleted file and a file added in a commit (one mode: no picker),
-## each with a 2x crop of the header's right end. Pass --repo=<CLI fixture
-## repo> --out=<directory> and set GITBELLO_CONFIG to a scratch config before
-## launching windowed. It deletes README.md from the repo's working tree and
-## saves the text mode: throwaway fixtures only.
+## each with a 2x crop of the header's right end. With
+## --whitespace-repo=<the CLI's whitespace fixture>, then Ignore whitespace
+## on History's diffs: the re-indent with it off and on, its tooltip, the
+## whitespace-only card, Show changes and the renamed file's card. Pass
+## --repo=<CLI fixture repo> --out=<directory> and set GITBELLO_CONFIG to a
+## scratch config before launching windowed. It deletes README.md from the
+## repo's working tree and saves the text mode and the whitespace setting:
+## throwaway fixtures only.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -17,10 +21,14 @@ var _step: int = 1
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var repo: String = ""
+	var whitespace_repo: String = ""
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--repo="):
 			repo = arg.trim_prefix("--repo=")
+		elif arg.begins_with("--whitespace-repo="):
+			whitespace_repo = arg.trim_prefix("--whitespace-repo=")
 		elif arg.begins_with("--out="):
 			_out = arg.trim_prefix("--out=")
 	if repo.is_empty() or _out.is_empty():
@@ -67,9 +75,74 @@ func _ready() -> void:
 		await _shot("history-modified-split-" + theme, page.history().details().diff_panel())
 		Actions.run_action(&"diff.cycle_mode")
 	Core.set_diff_mode("text", "unified")
+	if not whitespace_repo.is_empty() and not await _whitespace_shots(main, whitespace_repo):
+		return
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## Ignore whitespace on History's diffs of the whitespace fixture's last
+## commit, dark then light.
+func _whitespace_shots(main: Main, repo: String) -> bool:
+	Core.set_diff_ignore_whitespace(false)
+	var page: RepoTab = main.open_repo(repo)
+	var session: RepoSession = page.session
+	page.show_view(WorktreeView.View.HISTORY)
+	var details: CommitDetails = page.history().details()
+	var panel: DiffPanel = details.diff_panel()
+	var commits: CommitList = page.history().commit_list()
+	if not await _wait(func() -> bool: return commits.row_count() == 2):
+		return false
+	commits.select_only(0)
+	if not await _wait(func() -> bool: return details.file_list().row_count() == 4):
+		return false
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		Core.set_diff_ignore_whitespace(false)
+		if not await _select_commit_file(details, session, "src/app.rs", false):
+			return false
+		await _shot("whitespace-shown-" + theme, panel)
+		Actions.run_action(&"diff.ignore_whitespace")
+		if not await _select_commit_file(details, session, "src/app.rs", true):
+			return false
+		await _shot("whitespace-hidden-" + theme, panel)
+		print("TOOLTIP ", panel.whitespace_button().tooltip_text.replace("\n", " | "))
+		# Show changes holds for the session, so each theme takes its own
+		# file: style.css in dark (then the rename's card), notes.txt in
+		# light (then style.css, still shown).
+		var card_file: String = "style.css" if theme == "dark" else "notes.txt"
+		if not await _select_commit_file(details, session, card_file, true):
+			return false
+		print("CARD ", panel.message_text(), " ", panel.card_buttons())
+		await _shot("whitespace-only-card-" + theme, panel)
+		panel.card_action.emit("show_whitespace")
+		if not await _select_commit_file(details, session, card_file, false):
+			return false
+		await _shot("whitespace-only-shown-" + theme, panel)
+		if theme == "dark":
+			if not await _select_commit_file(details, session, "notes.txt", true):
+				return false
+			await _shot("whitespace-rename-card-" + theme, panel)
+		else:
+			if not await _select_commit_file(details, session, "style.css", false):
+				return false
+			await _shot("whitespace-still-shown-" + theme, panel)
+	Core.set_diff_ignore_whitespace(false)
+	return true
+
+
+## Highlights `path` in History's commit files and waits for its diff with
+## whitespace `hidden` or not.
+func _select_commit_file(details: CommitDetails, session: RepoSession, path: String, hidden: bool) -> bool:
+	var list: CommitFileList = details.file_list()
+	for row: int in list.row_count():
+		if list.path_at(row) == path:
+			list.select_only(row)
+	return await _wait(func() -> bool:
+		var info: Dictionary = session.commit_diff_info()
+		return String(info.get("path", "")) == path and String(info.get("state", "")) == "ready" \
+				and bool(info.get("whitespace_hidden", false)) == hidden)
 
 
 ## Highlights `path` in Changes and waits for its diff.

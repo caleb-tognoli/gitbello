@@ -92,6 +92,7 @@ func _ready() -> void:
 		session.expand_diff("commit", gap, how))
 	_diff_panel.whole_file_requested.connect(func(whole: bool) -> void:
 		session.show_whole_diff("commit", whole))
+	_diff_panel.whitespace_shown_requested.connect(func() -> void: session.show_whitespace("commit"))
 	_files.gui_input.connect(_on_files_key)
 	_diff_panel.view().gui_input.connect(_on_diff_key)
 	_diff_panel.view().enable_find(func() -> RepoSession: return session, "commit")

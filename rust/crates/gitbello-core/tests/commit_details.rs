@@ -70,6 +70,7 @@ fn details_of_root_normal_rename_and_merge_commits() {
             oid: renamed.clone(),
             parent: details.parents.first().cloned(),
         }),
+        ignore_whitespace: false,
     };
     let diff = b
         .diff(repo.path(), &target, None, &CancelToken::new())
@@ -138,6 +139,7 @@ fn binary_files_in_commits_report_sizes() {
             oid: head,
             parent: Some(parent),
         }),
+        ignore_whitespace: false,
     };
     let diff = backend(&repo)
         .diff(repo.path(), &target, None, &CancelToken::new())

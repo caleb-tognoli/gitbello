@@ -1471,6 +1471,10 @@ impl GitBackend for CliBackend {
         } else {
             cmd = cmd.args(DIFF_ARGS);
         }
+        let ignore_whitespace = target.ignore_whitespace && target.kind.ignores_whitespace();
+        if ignore_whitespace {
+            cmd = cmd.arg("-w");
+        }
         if target.kind == DiffKind::Staged {
             cmd = cmd.args(["--cached", "-M"]);
         }
@@ -1534,6 +1538,14 @@ impl GitBackend for CliBackend {
         let mut diff = parse_diff(&output).map_err(|e| unexpected(&[command.as_str()], e))?;
         if let DiffContent::Binary { .. } = diff.content {
             diff.content = self.binary_sizes(toplevel, target, cancel);
+        }
+        if ignore_whitespace && diff.content == DiffContent::Text {
+            diff.forget_endings();
+            // With `-w` git prints nothing for a file whose every change is
+            // whitespace, and only the header for such a rename (its
+            // `index` line says the content differs).
+            diff.whitespace_only = diff.hunks.is_empty()
+                && (output.is_empty() || diff.header.old_oid != diff.header.new_oid);
         }
         // A rename, copy or mode change without edits has no `index` line:
         // its old blob is looked up so the whole file can still be shown.

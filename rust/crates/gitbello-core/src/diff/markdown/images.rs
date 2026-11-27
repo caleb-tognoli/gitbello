@@ -65,6 +65,7 @@ fn read_image(
         path: image.path.clone(),
         original_path: None,
         commit: target.commit.clone(),
+        ignore_whitespace: false,
     };
     let source = if image.old {
         old_source(&at)

@@ -1135,6 +1135,20 @@ impl AppCore {
         .unwrap_or(false)
     }
 
+    /// Whether read-only diffs (History, Compare, shelves)
+    /// leave out changes that only touch whitespace (saved in the config).
+    #[func]
+    fn diff_ignore_whitespace(&self) -> bool {
+        runtime_cell::with(|rt| rt.config().diff_ignore_whitespace).unwrap_or(false)
+    }
+
+    /// Changes it and reloads the read-only diffs shown (`diff_changed`
+    /// follows on each session).
+    #[func]
+    fn set_diff_ignore_whitespace(&mut self, value: bool) -> bool {
+        runtime_cell::with(|rt| rt.set_diff_ignore_whitespace(value).is_ok()).unwrap_or(false)
+    }
+
     /// Whether blame follows lines moved within the file (saved in the
     /// config).
     #[func]

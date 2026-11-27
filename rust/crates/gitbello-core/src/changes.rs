@@ -236,6 +236,7 @@ pub fn diff_target(status: &RepoStatus, path: &Path) -> DiffTarget {
             .filter(|c| is_rename(c))
             .and_then(|c| c.original_path.clone()),
         commit: None,
+        ignore_whitespace: false,
     }
 }
 

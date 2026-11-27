@@ -50,6 +50,7 @@ fn commit_target(path: &str, oid: &str, parent: &str) -> DiffTarget {
             oid: oid.to_owned(),
             parent: Some(parent.to_owned()),
         }),
+        ignore_whitespace: false,
     }
 }
 
@@ -98,6 +99,7 @@ fn versions_come_from_commits_parents_the_index_and_the_working_tree() {
         path: PathBuf::from("dir/ä b.txt"),
         original_path: None,
         commit: None,
+        ignore_whitespace: false,
     };
     assert_eq!(
         version(&head, VersionSide::Shown).unwrap(),

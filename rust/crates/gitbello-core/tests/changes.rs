@@ -33,6 +33,7 @@ fn target(kind: DiffKind, path: &str) -> DiffTarget {
         path: PathBuf::from(path),
         original_path: None,
         commit: None,
+        ignore_whitespace: false,
     }
 }
 
@@ -158,6 +159,7 @@ fn diff_handles_renames_binary_and_large_files() {
                 path: PathBuf::from("new.txt"),
                 original_path: Some(PathBuf::from("old.txt")),
                 commit: None,
+                ignore_whitespace: false,
             },
             None,
             &no_cancel(),

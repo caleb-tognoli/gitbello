@@ -212,6 +212,7 @@ impl Comparison {
             path: file.path.clone(),
             original_path: file.original_path.clone(),
             commit,
+            ignore_whitespace: false,
         }
     }
 

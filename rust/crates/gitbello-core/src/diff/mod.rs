@@ -82,6 +82,19 @@ pub struct DiffTarget {
     /// Set for [`DiffKind::Commit`], [`DiffKind::Working`], [`DiffKind::Amend`]
     /// and [`DiffKind::AmendStaged`].
     pub commit: Option<CommitSide>,
+    /// Leave out changes that only touch whitespace (`git diff -w`). Only
+    /// read-only diffs take it (see [`DiffKind::ignores_whitespace`]).
+    pub ignore_whitespace: bool,
+}
+
+impl DiffKind {
+    /// Whether a diff of this kind is read-only and can hide whitespace
+    /// changes: a commit's file (History, Compare, a shelf)
+    /// or Compare's working-copy side. The Changes diff is staged from and
+    /// typed in, so it always shows every change.
+    pub fn ignores_whitespace(self) -> bool {
+        matches!(self, Self::Commit | Self::Working)
+    }
 }
 
 /// A diff's sides as `rev:path` (`:path` for the index); the new side is
@@ -261,6 +274,9 @@ pub struct FileDiff {
     markers: Vec<(usize, eol::Marker)>,
     split_markers: Vec<(usize, eol::Marker)>,
     endings: eol::EndingSummary,
+    /// Read with `-w` and every change was whitespace: nothing is left to
+    /// show.
+    pub whitespace_only: bool,
 }
 
 /// No line (in [`FileDiff`]'s pairing tables).
@@ -317,6 +333,14 @@ impl FileDiff {
     /// What the diff's ending changes add up to.
     pub fn endings(&self) -> &eol::EndingSummary {
         &self.endings
+    }
+
+    /// Drops what the diff says about line endings (the row after its last
+    /// line, the endings-only card): read with `-w`, it leaves out lines
+    /// whose endings alone changed, so the rest would miscount. The
+    /// no-newline rows stay.
+    pub fn forget_endings(&mut self) {
+        self.endings = eol::EndingSummary::default();
     }
 
     /// Fills the pairing tables and the markers once the lines are final.

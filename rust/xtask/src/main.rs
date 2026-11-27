@@ -283,6 +283,7 @@ fn smoke(args: &[String]) -> Result<()> {
         "23",
         "--images",
         "--eol",
+        "--whitespace",
         "--syntax",
         "--history",
         "--markdown",

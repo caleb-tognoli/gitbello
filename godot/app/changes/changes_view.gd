@@ -144,6 +144,7 @@ func _ready() -> void:
 		session.expand_diff("changes", gap, how))
 	_diff_panel.whole_file_requested.connect(func(whole: bool) -> void:
 		session.show_whole_diff("changes", whole))
+	_diff_panel.whitespace_shown_requested.connect(func() -> void: session.show_whitespace("changes"))
 	_diff_panel.set_source(func(start: int, count: int) -> Array:
 		return session.diff_lines(start, count) if session != null else [])
 	_diff_panel.set_image_source(func(side: String) -> Dictionary:

@@ -173,6 +173,7 @@ mod tests {
                 oid: oid.to_owned(),
                 parent: parent.map(str::to_owned),
             }),
+            ignore_whitespace: false,
         }
     }
 

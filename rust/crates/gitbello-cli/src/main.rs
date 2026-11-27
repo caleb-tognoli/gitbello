@@ -9,6 +9,7 @@ mod image_fixture;
 mod markdown_fixture;
 mod repo_cmds;
 mod syntax_fixture;
+mod whitespace_fixture;
 
 use std::ops::Range;
 use std::path::PathBuf;
@@ -57,7 +58,7 @@ commands:
   op-state <path>                  git dirs and in-progress operation
   watch <path>                     print refreshes file changes would trigger
   config                           print the config file path and contents
-  fixture <dir> [--repos N] [--images] [--eol] [--syntax] [--history] [--markdown]
+  fixture <dir> [--repos N] [--images] [--eol] [--whitespace] [--syntax] [--history] [--markdown]
                                    create throwaway repos for UI smoke tests
   home-bench <dir> [--depth N] [--max N]
                                    time Home's scan and summaries (read-only)

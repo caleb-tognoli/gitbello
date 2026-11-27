@@ -95,6 +95,9 @@ pub struct Config {
     pub blame_ignore_whitespace: bool,
     /// Blame follows lines moved within the file (`git blame -M`).
     pub blame_detect_moves: bool,
+    /// Read-only diffs (History, Compare, shelves) leave out
+    /// changes that only touch whitespace (`git diff -w`).
+    pub diff_ignore_whitespace: bool,
     /// Offer to ignore a folder such as `node_modules/` that fills Changes.
     pub ignore_hint: bool,
     /// Save a file's unsaved edits before an action on it (ticking lines,
@@ -192,6 +195,7 @@ impl Default for Config {
             history_graph: true,
             blame_ignore_whitespace: false,
             blame_detect_moves: false,
+            diff_ignore_whitespace: false,
             ignore_hint: true,
             save_without_asking: false,
             avatars: true,
@@ -298,6 +302,7 @@ const KEYS: &[&str] = &[
     "history_graph",
     "blame_ignore_whitespace",
     "blame_detect_moves",
+    "diff_ignore_whitespace",
     "ignore_hint",
     "save_without_asking",
     "avatars",
@@ -401,6 +406,8 @@ impl Config {
             blame_ignore_whitespace: take_bool(&mut table, "blame_ignore_whitespace")?
                 .unwrap_or(false),
             blame_detect_moves: take_bool(&mut table, "blame_detect_moves")?.unwrap_or(false),
+            diff_ignore_whitespace: take_bool(&mut table, "diff_ignore_whitespace")?
+                .unwrap_or(false),
             ignore_hint: take_bool(&mut table, "ignore_hint")?.unwrap_or(true),
             save_without_asking: take_bool(&mut table, "save_without_asking")?.unwrap_or(false),
             avatars: take_bool(&mut table, "avatars")?.unwrap_or(true),
@@ -487,6 +494,10 @@ impl Config {
         table.insert(
             "blame_detect_moves".into(),
             Value::Boolean(self.blame_detect_moves),
+        );
+        table.insert(
+            "diff_ignore_whitespace".into(),
+            Value::Boolean(self.diff_ignore_whitespace),
         );
         table.insert("ignore_hint".into(), Value::Boolean(self.ignore_hint));
         table.insert(
@@ -738,6 +749,7 @@ mod tests {
             history_graph: false,
             blame_ignore_whitespace: true,
             blame_detect_moves: true,
+            diff_ignore_whitespace: true,
             ignore_hint: false,
             save_without_asking: true,
             avatars: false,

@@ -234,6 +234,7 @@ func _wire_diff() -> void:
 		session.expand_diff("compare", gap, how))
 	_diff_panel.whole_file_requested.connect(func(whole: bool) -> void:
 		session.show_whole_diff("compare", whole))
+	_diff_panel.whitespace_shown_requested.connect(func() -> void: session.show_whitespace("compare"))
 	_diff_panel.view().gui_input.connect(_on_diff_key)
 	_diff_panel.view().context_menu_requested.connect(_show_diff_menu)
 	_diff_panel.open_side_requested.connect(func(side: String) -> void:

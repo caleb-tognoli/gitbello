@@ -124,6 +124,7 @@ func _ready() -> void:
 	Actions.set_checked(&"view.file_history", view_is.bind(WorktreeView.View.FILE), true)
 	Actions.set_checked(&"view.search", view_is.bind(WorktreeView.View.SEARCH), true)
 	Actions.set_checked(&"diff.toggle_minimap", func() -> bool: return Core.diff_minimap())
+	Actions.set_checked(&"diff.ignore_whitespace", func() -> bool: return Core.diff_ignore_whitespace())
 	Actions.set_checked(&"history.compact_rows", func() -> bool: return Core.history_compact(), true)
 	Actions.set_checked(&"history.detailed_rows", func() -> bool: return not Core.history_compact(), true)
 	Actions.set_checked(&"history.toggle_graph", func() -> bool: return Core.history_graph())
@@ -763,6 +764,9 @@ func _register_actions() -> void:
 			func() -> void: _shown_diff_panel().toggle_whole_file(), PackedStringArray(),
 			func() -> bool: return _shown_diff_panel() != null)
 	Actions.register(&"diff.toggle_minimap", "Diff minimap", "View", _toggle_minimap)
+	# Read-only diffs reload without (or with) their whitespace changes.
+	Actions.register(&"diff.ignore_whitespace", "Ignore whitespace in diffs", "View",
+			func() -> void: Core.set_diff_ignore_whitespace(not Core.diff_ignore_whitespace()))
 	Actions.register(&"history.toggle_compact", "Compact history rows", "View", _toggle_history_compact)
 	Actions.register(&"history.compact_rows", "Compact rows", "View", _set_history_compact.bind(true))
 	Actions.register(&"history.detailed_rows", "Detailed rows", "View", _set_history_compact.bind(false))

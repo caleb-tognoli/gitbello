@@ -69,6 +69,9 @@ signal whole_file_requested(whole: bool)
 signal base_requested(show: bool)
 ## A conflict card's button: `ours`, `theirs`, `keep`, `delete` or `recreate`.
 signal card_action(id: String)
+## Show changes on a whitespace-only file's card: this file's diff with its
+## whitespace changes, while Ignore whitespace stays on.
+signal whitespace_shown_requested()
 ## The previous or next conflict block was asked for.
 signal conflict_step_requested(forward: bool)
 ## A conflict without blocks asked to show the changed side's diff (`true`,
@@ -111,6 +114,8 @@ var _code: String = ""
 ## `[path, original_path, similarity]` of the header, redrawn on theme changes.
 var _path_shown: Array = ["", "", -1]
 var _base_button: Button = Button.new()
+## Ignore whitespace (`diff.ignore_whitespace`), on read-only diffs only.
+var _whitespace_button: Button = Button.new()
 ## A conflict without blocks: an icon over the message, the sides' sizes for a
 ## binary file, and buttons named after the sides.
 var _card: HBoxContainer = HBoxContainer.new()
@@ -205,6 +210,15 @@ func _ready() -> void:
 	_base_button.toggled.connect(func(on: bool) -> void: base_requested.emit(on))
 	_base_button.hide()
 	_whole_button.add_sibling(_base_button)
+	_whitespace_button.icon = AppTheme.icon(&"Whitespace")
+	_whitespace_button.toggle_mode = true
+	_whitespace_button.focus_mode = Control.FOCUS_NONE
+	_whitespace_button.theme_type_variation = &"IconToggle"
+	_whitespace_button.toggled.connect(func(on: bool) -> void:
+		if on != Core.diff_ignore_whitespace():
+			Actions.run_action(&"diff.ignore_whitespace", _whitespace_button))
+	_whitespace_button.hide()
+	_whole_button.add_sibling(_whitespace_button)
 	_build_conflict_bar()
 	_card.alignment = BoxContainer.ALIGNMENT_CENTER
 	_load_button.add_sibling(_card)
@@ -773,6 +787,7 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	_stats.text = ""
 	show_counts(_added, _removed, 0, 0)
 	_show_whole_button(false, false)
+	_whitespace_button.hide()
 	_base_button.hide()
 	_show_conflict_bar(0, PackedStringArray())
 	_show_side_bar({}, PackedStringArray())
@@ -817,6 +832,7 @@ func show_info(info: Dictionary) -> void:
 	_stats.text = "  ·  ".join(translated_notes)
 	show_counts(_added, _removed, int(info.get("additions", 0)), int(info.get("deletions", 0)))
 	_retry.hide()
+	_show_whitespace_button(info)
 	# A diff still loading keeps the picker it had (no flicker between files).
 	if info.has("modes"):
 		_set_offered(String(info.get("viewer", "none")), info["modes"])
@@ -872,6 +888,13 @@ func show_info(info: Dictionary) -> void:
 		_show_images(info.get("image", {}), keep, translated_notes)
 		return
 	_hide_images()
+	if bool(info.get("whitespace_only", false)):
+		_view.show_lines(0, 0, false)
+		_show_whole_button(false, false)
+		_set_offered("none", PackedStringArray())
+		show_card(tr("Only whitespace changed"),
+				[["show_whitespace", tr("Show changes"), AppTheme.icon(&"TextFile")]], code)
+		return
 	match content:
 		"conflict":
 			_show_conflict(info, keep)
@@ -1321,6 +1344,8 @@ func _on_card_action(id: String) -> void:
 	elif id == "show_changes" and not _shown.is_empty():
 		_file_shown[_shown] = true
 		conflict_changes_requested.emit(true)
+	elif id == "show_whitespace" and not _shown.is_empty():
+		whitespace_shown_requested.emit()
 
 
 ## A message with buttons (`[id, label, icon]`) that emit `card_action`, over
@@ -1375,6 +1400,29 @@ func card_buttons() -> PackedStringArray:
 ## The Show base toggle (for tests).
 func base_button() -> Button:
 	return _base_button
+
+
+## Ignore whitespace shows on read-only text diffs (not on an added or
+## deleted file, an image or the Changes diff), pressed while it is on.
+func _show_whitespace_button(info: Dictionary) -> void:
+	var code: String = String(info.get("code", ""))
+	_whitespace_button.visible = bool(info.get("whitespace_toggle", false)) \
+			and _viewer != "image" and code not in ["A", "D"] \
+			and String(info.get("content", "text")) in ["text", "empty"]
+	_whitespace_button.set_pressed_no_signal(Core.diff_ignore_whitespace())
+	var tip: String = tr("Show whitespace changes") if Core.diff_ignore_whitespace() \
+			else tr("Hide whitespace changes")
+	_whitespace_button.tooltip_text = TooltipCard.text_for(tip, Actions.shortcut_text(&"diff.ignore_whitespace"))
+
+
+## The Ignore whitespace toggle (for tests).
+func whitespace_button() -> Button:
+	return _whitespace_button
+
+
+## Whether the diff shown can hide its whitespace changes.
+func can_ignore_whitespace() -> bool:
+	return is_visible_in_tree() and _whitespace_button.visible
 
 
 func _show_whole_button(shown: bool, pressed: bool) -> void:

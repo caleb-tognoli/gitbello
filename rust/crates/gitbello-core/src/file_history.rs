@@ -92,6 +92,7 @@ impl FileVersion {
                 oid: self.oid.clone(),
                 parent: self.parents.first().cloned(),
             }),
+            ignore_whitespace: false,
         }
     }
 }

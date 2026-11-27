@@ -3190,6 +3190,15 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.show_whole_diff(&self.key, slot, whole));
     }
 
+    /// Shows the whitespace changes of the diff in `slot` while whitespace is
+    /// ignored (Show changes on a whitespace-only file's card), for this
+    /// session; `diff_changed` follows.
+    #[func]
+    fn show_whitespace(&self, slot: GString) {
+        let slot = parse_slot(&slot);
+        runtime_cell::with(|rt| rt.show_whitespace(&self.key, slot));
+    }
+
     /// Whether the selected diff's lines can be discarded (`mode` is
     /// `discard`).
     #[func]

@@ -783,6 +783,10 @@ pub struct RepoState {
     /// Modified files whose only unstaged changes are line endings or the
     /// final newline (the line-endings scan after each status).
     endings_only: HashSet<PathBuf>,
+    /// Diffs whose whitespace changes were asked for while whitespace is
+    /// ignored (Show changes on their card), for this session; kept with
+    /// `ignore_whitespace` off.
+    whitespace_shown: HashSet<DiffTarget>,
     /// What the last line-endings scan read (see [`endings_inputs`]).
     endings_inputs: Option<u64>,
     history_scope: crate::graph::HistoryScope,
@@ -876,6 +880,7 @@ impl RepoState {
             discards: Vec::new(),
             undo_order: UndoOrder::default(),
             endings_only: HashSet::new(),
+            whitespace_shown: HashSet::new(),
             endings_inputs: None,
             history_scope: crate::graph::HistoryScope::default(),
             graph: None,
@@ -2182,6 +2187,7 @@ impl Runtime {
                 path: conflict.path().to_path_buf(),
                 original_path: None,
                 commit: None,
+                ignore_whitespace: false,
             },
             (DiffSlot::Changes, None) => state.diff()?.target().clone(),
             (DiffSlot::Commit, _) => state.commit_diff()?.target().clone(),
@@ -2574,6 +2580,7 @@ impl Runtime {
                     oid: commit.oid.clone(),
                     parent: commit.parents.first().cloned(),
                 }),
+                ignore_whitespace: false,
             })
         });
         self.select_slot(key, DiffSlot::Commit, target, full);
@@ -2583,10 +2590,14 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
-        let Some(target) = target else {
+        let Some(mut target) = target else {
             *state.slot_mut(slot) = None;
             return;
         };
+        target.ignore_whitespace = false;
+        target.ignore_whitespace = self.config.diff_ignore_whitespace
+            && target.kind.ignores_whitespace()
+            && !state.whitespace_shown.contains(&target);
         if slot == DiffSlot::Changes && state.draft.as_ref().is_some_and(|d| d.path != target.path)
         {
             state.draft = None;
@@ -2618,6 +2629,78 @@ impl Runtime {
         *current = Some(next);
         self.diff_generation += 1;
         submit_diff(&self.scheduler, state, slot, self.diff_generation);
+    }
+
+    /// Whether read-only diffs leave out whitespace changes (saved in the
+    /// config). Changing it reloads the read-only diffs shown, keeping
+    /// Show whole file; [`RuntimeEvent::DiffChanged`] follows for each.
+    pub fn set_diff_ignore_whitespace(&mut self, on: bool) -> Result<(), ConfigError> {
+        if self.config.diff_ignore_whitespace != on {
+            self.config.diff_ignore_whitespace = on;
+            let keys: Vec<PathBuf> = self.repos.keys().cloned().collect();
+            for key in keys {
+                for slot in [DiffSlot::Changes, DiffSlot::Commit, DiffSlot::Compare] {
+                    self.reselect_whitespace(&key, slot);
+                }
+            }
+        }
+        self.save_config()
+    }
+
+    /// Shows the whitespace changes of the diff in `slot` while whitespace
+    /// is ignored (Show changes on a whitespace-only file's card), for this
+    /// session; [`RuntimeEvent::DiffChanged`] follows.
+    pub fn show_whitespace(&mut self, key: &Path, slot: DiffSlot) {
+        let Some(state) = self.repos.get_mut(key) else {
+            return;
+        };
+        let Some(diff) = state.slot_mut(slot).as_ref() else {
+            return;
+        };
+        if !diff.target.ignore_whitespace {
+            return;
+        }
+        let shown = DiffTarget {
+            ignore_whitespace: false,
+            ..diff.target.clone()
+        };
+        state.whitespace_shown.insert(shown);
+        self.reselect_whitespace(key, slot);
+    }
+
+    /// Selects the diff in `slot` again for the current whitespace setting
+    /// (nothing when it would not change), keeping Show whole file.
+    fn reselect_whitespace(&mut self, key: &Path, slot: DiffSlot) {
+        let Some(state) = self.repos.get_mut(key) else {
+            return;
+        };
+        let Some(diff) = state.slot_mut(slot).as_ref() else {
+            return;
+        };
+        if !diff.target.kind.ignores_whitespace() {
+            return;
+        }
+        let target = diff.target.clone();
+        let (full, whole) = (diff.full, diff.expansion.is_whole());
+        let (old, old_failed) = (diff.old.clone(), diff.old_failed.clone());
+        self.select_slot(key, slot, Some(target.clone()), full);
+        let Some(diff) = self
+            .repos
+            .get_mut(key)
+            .and_then(|s| s.slot_mut(slot).as_mut())
+            .filter(|d| d.target != target)
+        else {
+            return;
+        };
+        // The same file on both sides: its old side and Show whole file
+        // carry over.
+        diff.old = old;
+        diff.old_failed = old_failed;
+        diff.expansion.set_whole(whole);
+        self.pending.push(RuntimeEvent::DiffChanged {
+            repo: key.to_path_buf(),
+            slot,
+        });
     }
 
     /// Opens part of a gap between the hunks of a diff (see
@@ -2768,6 +2851,7 @@ impl Runtime {
             path: conflict.path.clone(),
             original_path: None,
             commit: None,
+            ignore_whitespace: false,
         });
         self.select_slot(key, DiffSlot::Changes, target, false);
         self.pending.push(RuntimeEvent::DiffChanged {
@@ -3454,6 +3538,7 @@ impl Runtime {
                 path: file.path.clone(),
                 original_path: file.original_path.clone(),
                 commit: Some(commit),
+                ignore_whitespace: false,
             })
         });
         if target.is_some() {
@@ -5691,6 +5776,7 @@ fn unstaged_target(path: &Path) -> DiffTarget {
         path: path.to_path_buf(),
         original_path: None,
         commit: None,
+        ignore_whitespace: false,
     }
 }
 

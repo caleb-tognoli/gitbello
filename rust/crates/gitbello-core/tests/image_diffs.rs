@@ -48,6 +48,7 @@ fn target(kind: DiffKind, path: &str) -> DiffTarget {
         path: PathBuf::from(path),
         original_path: None,
         commit: None,
+        ignore_whitespace: false,
     }
 }
 

@@ -273,6 +273,7 @@ pub fn diff(args: &[String]) -> Result<()> {
         path: PathBuf::from(file),
         original_path: None,
         commit: None,
+        ignore_whitespace: false,
     };
     let limit = (!full).then_some(LARGE_DIFF_BYTES);
     let started = std::time::Instant::now();
@@ -867,6 +868,7 @@ pub fn find(args: &[String]) -> Result<()> {
         path: PathBuf::from(file),
         original_path: None,
         commit: None,
+        ignore_whitespace: false,
     };
     let cancel = CancelToken::new();
     let started = std::time::Instant::now();
@@ -936,6 +938,7 @@ pub fn preview(args: &[String]) -> Result<()> {
         path: PathBuf::from(file),
         original_path: None,
         commit: None,
+        ignore_whitespace: false,
     };
     let cancel = CancelToken::new();
     let started = std::time::Instant::now();

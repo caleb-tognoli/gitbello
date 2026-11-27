@@ -31,6 +31,7 @@ mod history;
 mod history_edit;
 mod ignore;
 mod ignore_rules;
+mod ignore_whitespace;
 mod image_diffs;
 mod jobs;
 mod library;

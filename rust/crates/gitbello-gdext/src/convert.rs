@@ -1204,6 +1204,9 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
         "kind" => kind,
         "language" => state.syntax().language.map_or("", |l| l.id()),
         "states" => state.states_status().id(),
+        // Ignore whitespace applies to this diff, and leaves it out now.
+        "whitespace_toggle" => target.kind.ignores_whitespace(),
+        "whitespace_hidden" => target.ignore_whitespace,
     };
     let size = |s: Option<u64>| s.map_or(-1, |s| i64::try_from(s).unwrap_or(i64::MAX));
     match (state.diff(), state.error()) {
@@ -1242,6 +1245,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
             };
             let notes: PackedStringArray = diff.header.notes().iter().map(|n| gstr(n)).collect();
             info.set("content", content);
+            info.set("whitespace_only", diff.whitespace_only);
             info.set("code", change_letter(diff.header.change()));
             info.set(
                 "original_path",
