@@ -508,6 +508,139 @@ func file_history_target() -> Dictionary:
 	return {"path": path, "start": start, "start_name": start_name, "line": line}
 
 
+## What History of these lines reads: the lines selected (else the caret's)
+## in the current view's diff or blame, as `{path, start, start_name, from,
+## to, working}` (1-based lines as `start` has them; `working`: the working
+## copy's, `start` ""), or `{reason}` when there are none. A diff's new side
+## is the commit shown (the working copy in Changes), its old side the
+## commit before; the File history view's blame is its version's, its line
+## diff the selected version's.
+func line_history_target() -> Dictionary:
+	if session == null or not session.is_ready():
+		return {"reason": tr("Open a repository")}
+	var head: String = String(session.status().get("oid", ""))
+	var diff: DiffView = null
+	var path: String = ""
+	# The new side's version and the old side's: `[start, start_name,
+	# working, path]`, or empty when that side cannot be read.
+	var new_side: Array = []
+	var old_side: Array = []
+	match view:
+		View.CHANGES:
+			path = _changes.current_path()
+			diff = _changes.diff_panel().view()
+			new_side = ["", "", true, path]
+			old_side = ["", "", false, _original_path(&"changes", path)]
+		View.HISTORY:
+			var details: CommitDetails = _history.details()
+			diff = details.diff_panel().view()
+			path = details.file_list().path_at(details.file_list().cursor)
+			var oid: String = details.commit_oid()
+			new_side = _commit_side(oid, details.summary_text(), head, path)
+			old_side = _parent_side(oid, details.summary_text(), _original_path(&"commit", path))
+		View.COMPARE:
+			path = _compare.current_file()
+			diff = _compare.diff_panel().view()
+			var from: Dictionary = _compare.file_history_start()
+			var start: String = String(from["start"])
+			# No start: the right side is the working copy.
+			new_side = [start, String(from["start_name"]), start.is_empty(), path]
+			if start == head:
+				new_side = ["", "", false, path]
+		View.FILE:
+			var target: Dictionary = _file_view.line_source()
+			if target.is_empty():
+				return {"reason": tr("Select a version")}
+			path = String(target["path"])
+			diff = target["view"]
+			var version: String = String(target["version"])
+			var subject: String = String(target["name"])
+			if version == "working":
+				new_side = ["", "", true, path]
+				old_side = ["", "", false, path]
+			else:
+				new_side = _commit_side(version, subject, head, path)
+				old_side = _parent_side(version, subject, String(target.get("original_path", path)))
+	if diff == null or path.is_empty() or not diff.is_visible_in_tree():
+		return {"reason": tr("Select lines in a diff")}
+	var picked: Dictionary = _picked_lines(diff)
+	if picked.is_empty():
+		return {"reason": tr("Select lines in a diff")}
+	var side: Array = new_side if bool(picked["new"]) else old_side
+	if side.is_empty():
+		return {"reason": tr("Select lines on the right side")}
+	return {"path": side[3], "start": side[0], "start_name": side[1], "from": picked["from"], "to": picked["to"],
+		"working": side[2]}
+
+
+## A commit's side of a diff: HEAD's is read from HEAD (the lines follow it).
+static func _commit_side(oid: String, subject: String, head: String, path: String) -> Array:
+	if oid.is_empty():
+		return []
+	return ["", "", false, path] if oid == head else [oid, subject, false, path]
+
+
+## The side before commit `oid` (its first parent).
+func _parent_side(oid: String, subject: String, path: String) -> Array:
+	if oid.is_empty():
+		return []
+	return [oid + "^", tr("before %s") % subject, false, path]
+
+
+## The file's name on the old side of the diff in `slot` (renamed files).
+func _original_path(slot: StringName, path: String) -> String:
+	var original: String = String(session.slot_diff_info(String(slot)).get("original_path", ""))
+	return path if original.is_empty() else original
+
+
+## The lines of `diff`'s selection (else the caret's row): `{from, to, new}`
+## (1-based; `new`: the new side's numbers) or empty. Side by side, the side
+## the selection is on; unified, the new side unless only removed lines are
+## picked.
+static func _picked_lines(diff: DiffView) -> Dictionary:
+	var rows: PackedInt32Array = diff.selected_rows()
+	if rows.is_empty() and diff.cursor >= 0:
+		rows.append(diff.cursor)
+	var lines: Array[Dictionary] = []
+	var on_old: bool = diff.side_by_side and diff.selection_side() == 0
+	for row: int in rows:
+		var data: Dictionary = diff.row_data(row)
+		if diff.side_by_side:
+			lines.append(data.get("left" if on_old else "right", {}))
+		else:
+			lines.append(data)
+	var new_side: bool = not on_old
+	if not diff.side_by_side:
+		new_side = false
+		for line: Dictionary in lines:
+			if int(line.get("new", 0)) > 0:
+				new_side = true
+	var key: String = "new" if new_side else "old"
+	var from: int = 0
+	var to: int = 0
+	for line: Dictionary in lines:
+		var number: int = int(line.get(key, 0))
+		if number > 0:
+			from = number if from == 0 else mini(from, number)
+			to = maxi(to, number)
+	if from == 0:
+		return {}
+	return {"from": from, "to": to, "new": new_side}
+
+
+## Opens History of these lines on `line_history_target()`.
+func open_line_history() -> void:
+	var target: Dictionary = line_history_target()
+	if target.has("reason"):
+		return
+	if view != View.FILE:
+		_file_tab.opened_from = view
+	_file_view.open_lines(String(target["path"]), String(target["start"]), String(target["start_name"]),
+			int(target["from"]), int(target["to"]), bool(target["working"]))
+	_file_button.show()
+	show_view(View.FILE)
+
+
 ## Shows commit `oid` in History, selected and revealed. `in_head`: the
 ## current branch has it; otherwise History lists all branches when its
 ## scope does not have the commit. `file` (a path in the commit) is the file

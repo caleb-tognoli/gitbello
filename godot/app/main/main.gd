@@ -2180,6 +2180,13 @@ func _register_file_history_actions() -> void:
 			PackedStringArray(["Ctrl+Alt+B"]),
 			func() -> bool: return not shown.call() and not target.call().is_empty(),
 			func() -> String: return tr("Already blaming") if shown.call() else tr("Select a file"))
+	# History of these lines: the selection's (or the caret's) in a diff or the blame.
+	var lines: Callable = func() -> Dictionary:
+		return page.call().line_history_target() if is_ready.call() else {"reason": tr("Open a repository")}
+	Actions.register(&"file_history.lines", "History of these lines", "File history",
+			func() -> void: page.call().open_line_history(), PackedStringArray(["Ctrl+Alt+H"]),
+			func() -> bool: return not lines.call().has("reason"),
+			func() -> String: return String(lines.call().get("reason", "")))
 	var blaming: Callable = shown
 	Actions.register(&"blame.before", "Blame before this commit", "Blame",
 			func() -> void: page.call().file_view().blame_before(), PackedStringArray(),

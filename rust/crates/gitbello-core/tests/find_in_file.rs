@@ -167,6 +167,8 @@ fn the_blame_is_searched_line_by_line() {
             path: PathBuf::from("f.txt"),
             start: None,
             start_name: String::new(),
+            lines: None,
+            lines_from_working: false,
         },
     );
     poll_until(&mut rt, |rt, _| {

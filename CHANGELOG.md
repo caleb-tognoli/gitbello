@@ -26,7 +26,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   in the diff's header, or View → Diff → Ignore whitespace. It is saved. A file whose only
   changes are whitespace says "Only whitespace changed", with Show changes. The Changes diff
   always shows every change.
-
+### History of these lines
+- History of these lines (Ctrl+Alt+H, in every diff's menu, the blame's menu and the palette)
+  lists the commits that changed the selected lines (or the caret's) in File history, each
+  with its change to them; git follows the lines through edits around them and renames. A
+  "Lines 40–44 ×" chip on the bar goes back to the whole file. The uncommitted changes show
+  only while they edit the lines, and the lines follow HEAD as it moves.
 ### Find in file
 - Ctrl+F in a diff or the Blame opens a find bar at its top right: the matches of the whole
   file counted as you type (lines in collapsed gaps too, which open when you step onto one),

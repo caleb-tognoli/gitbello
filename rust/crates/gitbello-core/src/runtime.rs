@@ -104,7 +104,7 @@ pub use draft::{
 use file_history::{apply_file_commit, apply_working_stats, file_history_after_status};
 pub use file_history::{
     FileHistoryRequest, FileHistoryState, FileSelection, WorkingVersion, FILE_COMMIT_JOB_LABEL,
-    FILE_HISTORY_JOB_LABEL, FILE_STATS_JOB_LABEL,
+    FILE_HISTORY_JOB_LABEL, FILE_STATS_JOB_LABEL, LINES_DIFF_JOB_LABEL,
 };
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
@@ -284,6 +284,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | COMPARE_JOB_LABEL
         | COMPARE_COMMIT_JOB_LABEL
         | COMPARE_DIFF_JOB_LABEL
+        | LINES_DIFF_JOB_LABEL
         | FILE_COMMIT_JOB_LABEL
         | BLAME_COMMIT_JOB_LABEL
         | COMMIT_DETAILS_JOB_LABEL
@@ -771,6 +772,8 @@ pub struct RepoState {
     commit_diff: Option<DiffState>,
     compare: Option<CompareState>,
     compare_diff: Option<DiffState>,
+    /// The diff of the selected version of a line history.
+    lines_diff: Option<DiffState>,
     file_history: Option<FileHistoryState>,
     blame: Option<BlameState>,
     /// What each diff and the blame find (see [`find`]).
@@ -873,6 +876,7 @@ impl RepoState {
             commit_diff: None,
             compare: None,
             compare_diff: None,
+            lines_diff: None,
             file_history: None,
             blame: None,
             finds: Finds::default(),
@@ -1529,6 +1533,7 @@ impl RepoState {
             DiffSlot::Changes => &mut self.diff,
             DiffSlot::Commit => &mut self.commit_diff,
             DiffSlot::Compare => &mut self.compare_diff,
+            DiffSlot::Lines => &mut self.lines_diff,
         }
     }
 
@@ -1787,6 +1792,8 @@ pub enum DiffSlot {
     Changes,
     Commit,
     Compare,
+    /// The selected version of a line history (File history's range mode).
+    Lines,
 }
 
 impl DiffSlot {
@@ -1795,6 +1802,7 @@ impl DiffSlot {
             Self::Changes => DIFF_JOB_LABEL,
             Self::Commit => COMMIT_DIFF_JOB_LABEL,
             Self::Compare => COMPARE_DIFF_JOB_LABEL,
+            Self::Lines => LINES_DIFF_JOB_LABEL,
         }
     }
 }
@@ -2192,6 +2200,7 @@ impl Runtime {
             (DiffSlot::Changes, None) => state.diff()?.target().clone(),
             (DiffSlot::Commit, _) => state.commit_diff()?.target().clone(),
             (DiffSlot::Compare, _) => state.compare_diff()?.target().clone(),
+            (DiffSlot::Lines, _) => state.lines_diff()?.target().clone(),
         };
         self.submit_open_version(key, target, side)
     }
@@ -4538,6 +4547,12 @@ impl Runtime {
             submit_old_file(&self.scheduler, state, DiffSlot::Compare);
             return;
         }
+        if label == LINES_DIFF_JOB_LABEL {
+            apply_diff(state, DiffSlot::Lines, kind, &repo, out);
+            submit_diff_states(&self.scheduler, state, DiffSlot::Lines);
+            submit_old_file(&self.scheduler, state, DiffSlot::Lines);
+            return;
+        }
         if label == FILE_COMMIT_JOB_LABEL {
             apply_file_commit(state, kind, &repo, out);
             return;
@@ -4779,7 +4794,13 @@ impl Runtime {
                             reload_changes_diff(&self.scheduler, state, &mut self.diff_generation);
                         }
                         compare_after_status(&self.scheduler, state, &mut self.diff_generation);
-                        file_history_after_status(&self.scheduler, state, false, out);
+                        file_history_after_status(
+                            &self.scheduler,
+                            state,
+                            &mut self.diff_generation,
+                            false,
+                            out,
+                        );
                         blame_after_status(&self.scheduler, state, out);
                         repo_search_after_status(&self.scheduler, state);
                         // Conflict markers live in the files, not the status.
@@ -4812,7 +4833,13 @@ impl Runtime {
                     }
                     if refresh == RefreshKind::Status {
                         compare_after_status(&self.scheduler, state, &mut self.diff_generation);
-                        file_history_after_status(&self.scheduler, state, true, out);
+                        file_history_after_status(
+                            &self.scheduler,
+                            state,
+                            &mut self.diff_generation,
+                            true,
+                            out,
+                        );
                         blame_after_status(&self.scheduler, state, out);
                         repo_search_after_status(&self.scheduler, state);
                     }
@@ -6109,7 +6136,7 @@ struct DiffInputs {
 fn diff_inputs(state: &RepoState, target: &DiffTarget) -> Option<DiffInputs> {
     if matches!(
         target.kind,
-        DiffKind::Amend | DiffKind::AmendStaged | DiffKind::Commit
+        DiffKind::Amend | DiffKind::AmendStaged | DiffKind::Commit | DiffKind::CommitLines { .. }
     ) {
         return None;
     }
@@ -6236,7 +6263,12 @@ struct MarkdownImages {
 }
 
 /// Every diff slot.
-const DIFF_SLOTS: [DiffSlot; 3] = [DiffSlot::Changes, DiffSlot::Commit, DiffSlot::Compare];
+const DIFF_SLOTS: [DiffSlot; 4] = [
+    DiffSlot::Changes,
+    DiffSlot::Commit,
+    DiffSlot::Compare,
+    DiffSlot::Lines,
+];
 
 /// Settles the image sides of the diff `diff` just loaded: none when the
 /// image viewer does not show it, else the sides read while it loaded when

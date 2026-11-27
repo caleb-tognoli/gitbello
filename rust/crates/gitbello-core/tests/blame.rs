@@ -392,6 +392,8 @@ fn open_history(rt: &mut Runtime, key: &Path, path: &str) {
             path: PathBuf::from(path),
             start: None,
             start_name: String::new(),
+            lines: None,
+            lines_from_working: false,
         },
     );
     poll_until(rt, |rt, _| {
@@ -564,6 +566,8 @@ fn a_deleting_commit_has_nothing_to_blame() {
         FileHistoryRequest {
             path: PathBuf::from("gone.txt"),
             start: Some("HEAD".to_owned()),
+            lines: None,
+            lines_from_working: false,
             start_name: "main".to_owned(),
         },
     );

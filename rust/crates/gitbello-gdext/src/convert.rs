@@ -641,6 +641,11 @@ pub fn file_history_info(
         "has_working" => working.is_some(),
         "working" => &working_row,
         "selected" => &gstr(&selected),
+        // A line history's lines in the start's version (0 for a whole
+        // file's history, or once none of them is left).
+        "line_history" => history.is_line_history(),
+        "lines_start" => history.lines().map_or(0, |r| i64::from(r.start)),
+        "lines_end" => history.lines().map_or(0, |r| i64::from(r.end)),
     }
 }
 
@@ -1195,8 +1200,9 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
         DiffKind::Head => "head",
         DiffKind::Amend => "amend",
         DiffKind::AmendStaged => "staged",
-        DiffKind::Commit => "commit",
-        DiffKind::Working => "working",
+        // A line history's diffs read like Compare's: read-only.
+        DiffKind::Commit | DiffKind::CommitLines { .. } => "commit",
+        DiffKind::Working | DiffKind::HeadLines { .. } => "working",
         DiffKind::ConflictSide { .. } => "conflict_side",
     };
     let mut info = vdict! {
@@ -1264,7 +1270,13 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
             info.set("old_size", old_size);
             info.set("new_size", new_size);
             info.set("bytes", bytes);
-            set_offered(&mut info, &viewer::offered(diff, &target.path));
+            let offered = match target.kind {
+                DiffKind::CommitLines { .. } | DiffKind::HeadLines { .. } => {
+                    viewer::offered_lines(diff)
+                }
+                _ => viewer::offered(diff, &target.path),
+            };
+            set_offered(&mut info, &offered);
             if diff.content == DiffContent::Text {
                 set_endings(&mut info, diff.endings());
             }

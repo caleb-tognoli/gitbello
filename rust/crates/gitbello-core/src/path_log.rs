@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use crate::repo::{distinct_coauthors, git_path, Change, ParseError};
 
 /// Starts a commit's record.
-const RECORD_MARK: u8 = 0x1e;
+pub(crate) const RECORD_MARK: u8 = 0x1e;
 /// Between the fields of a commit (`%x1f`).
 const FIELD_SEP: u8 = 0x1f;
 /// Between the co-author trailer values (`%x1d`).
@@ -29,7 +29,7 @@ const WHAT: &str = "path log";
 /// The fields of a commit: hash, parents, author name, author email,
 /// author time, `Co-authored-by` trailer values, subject (last: it may hold
 /// anything but NUL).
-const FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%s";
+pub(crate) const FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%s";
 
 /// `git log` arguments before the start revision and the paths. git lists
 /// a merge only when the paths differ from every parent (its history
@@ -116,6 +116,14 @@ impl PathCommit {
             Some(end) => (&record[..end], &record[end + 1..]),
             None => (record, &[][..]),
         };
+        let mut commit = Self::parse_fields(header)?;
+        commit.files = parse_files(diff)?;
+        Ok(commit)
+    }
+
+    /// Parses a commit's fields (as [`FORMAT`] prints them, without the
+    /// leading mark and the NUL after them), with no files.
+    pub(crate) fn parse_fields(header: &[u8]) -> Result<Self, ParseError> {
         let fields: Vec<&[u8]> = header.splitn(7, |&b| b == FIELD_SEP).collect();
         let &[oid, parents, author, email, time, trailers, subject] = fields.as_slice() else {
             return Err(ParseError::new(
@@ -144,7 +152,7 @@ impl PathCommit {
             coauthors,
             time: String::from_utf8_lossy(time).trim().parse().unwrap_or(0),
             subject: String::from_utf8_lossy(subject).trim_end().to_owned(),
-            files: parse_files(diff)?,
+            files: Vec::new(),
         })
     }
 }

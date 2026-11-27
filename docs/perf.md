@@ -587,6 +587,27 @@ another walk.
   not come back in the runs above, cold or warm; the machine was most
   likely still busy, but the cause was not measured.
 
+## History of these lines
+
+2026-11-28, git/git (82,563 commits), git 2.53.0, Windows 11, release
+`gitbello-cli file-history <root> <file> --lines a..b --time`, warm, the
+last two of three runs (the first, cold-ish, took 1.4 s to the first row
+and 2.0 s in all for `diff.c`).
+
+```text
+file            lines     commits  first row     full list
+diff.c          100..140  21       801 to 842 ms 1.10 to 1.12 s
+Makefile        1..40     14       725 to 735 ms 1.00 to 1.02 s
+builtin/log.c   300..340  57       701 to 711 ms 0.93 to 0.94 s
+```
+
+Same clone, whole files (`--time` without `--lines`): `diff.c` 1.24 s,
+`Makefile` 1.17 s, `builtin/log.c` 1.42 s to the full list, but 48 to 72 ms
+to the first row. `git log -L` walks the whole history (a limited walk)
+before it prints its first commit, so a range's first row comes late;
+the list fills while the view shows its loading state, and closing the
+view cancels it.
+
 ## Blame
 
 2026-11-11, git/git (82,797 commits), git 2.43.0, Linux, 4 cores, release

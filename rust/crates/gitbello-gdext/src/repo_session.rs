@@ -15,6 +15,7 @@ use gitbello_core::graph::{to_hex, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
 use gitbello_core::ignore::{self, Untrack};
 use gitbello_core::jobs::{JobId, RefreshSet};
+use gitbello_core::line_log::LineRange;
 use gitbello_core::merge::{BlockChoice, FileChoice, MergeMode, UndoMode};
 use gitbello_core::ops::{
     CheckoutChanges, CheckoutTarget, NewWorktree, PullMode, RefOp, WorktreeOp, WorktreeStart,
@@ -126,6 +127,10 @@ impl RepoSession {
     /// The compare file diff loaded or failed (`compare_diff_info`).
     #[signal]
     fn compare_diff_changed();
+    /// A line history's selected version's diff loaded or failed
+    /// (`slot_diff_info("lines")`).
+    #[signal]
+    fn lines_diff_changed();
     /// The file history has more rows, ended, failed or was reloaded, its
     /// Uncommitted changes row came or went, or the selected version's
     /// commit arrived (`file_history_info`, `file_version_details`).
@@ -2627,6 +2632,38 @@ impl RepoSession {
             path: PathBuf::from(path.to_string()),
             start: (!start.is_empty()).then_some(start),
             start_name: start_name.to_string(),
+            lines: None,
+            lines_from_working: false,
+        };
+        runtime_cell::with(|rt| rt.open_file_history(&self.key, request));
+    }
+
+    /// Like `open_file_history`, for lines `from` to `to` (numbered from 1,
+    /// both included) as `start` has them: the commits that changed those
+    /// lines (`git log -L`), each selected one's change to them in the
+    /// `lines` slot (`lines_diff_changed`). `working`: the lines are the
+    /// working copy's (`start` ""), carried back to HEAD's first.
+    #[func]
+    fn open_line_history(
+        &self,
+        path: GString,
+        start: GString,
+        start_name: GString,
+        from: i64,
+        to: i64,
+        working: bool,
+    ) {
+        let line = |n: i64| u32::try_from(n).unwrap_or(0);
+        let Some(lines) = LineRange::new(line(from), line(to)) else {
+            return;
+        };
+        let start = start.to_string();
+        let request = FileHistoryRequest {
+            path: PathBuf::from(path.to_string()),
+            start: (!start.is_empty()).then_some(start),
+            start_name: start_name.to_string(),
+            lines: Some(lines),
+            lines_from_working: working,
         };
         runtime_cell::with(|rt| rt.open_file_history(&self.key, request));
     }
@@ -3892,6 +3929,8 @@ fn parse_slot(id: &GString) -> DiffSlot {
         DiffSlot::Commit
     } else if *id == "compare" {
         DiffSlot::Compare
+    } else if *id == "lines" {
+        DiffSlot::Lines
     } else {
         DiffSlot::Changes
     }
@@ -3903,6 +3942,7 @@ fn slot_diff(s: &RepoState, slot: DiffSlot) -> Option<&DiffState> {
         DiffSlot::Changes => s.diff(),
         DiffSlot::Commit => s.commit_diff(),
         DiffSlot::Compare => s.compare_diff(),
+        DiffSlot::Lines => s.lines_diff(),
     }
 }
 

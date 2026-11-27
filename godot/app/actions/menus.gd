@@ -79,7 +79,7 @@ static func file_at_commit(extra: Array = []) -> Array:
 static func diff(extra: Array = [], file_history: bool = true) -> Array:
 	var out: Array = [&"diff.copy", &"diff.select_all", &"", &"diff.open_file"]
 	if file_history:
-		out.append(&"file_history.open")
+		out.append_array([&"file_history.open", &"file_history.lines"])
 	out.append(&"diff.open_web")
 	out.append_array([&"", &"diff.toggle_minimap", &""])
 	out.append_array(extra)

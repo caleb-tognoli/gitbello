@@ -225,6 +225,7 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     DiffSlot::Changes => "diff_changed",
                     DiffSlot::Commit => "commit_diff_changed",
                     DiffSlot::Compare => "compare_diff_changed",
+                    DiffSlot::Lines => "lines_diff_changed",
                 };
                 session.emit_signal(signal, &[]);
             }

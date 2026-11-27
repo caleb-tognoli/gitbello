@@ -196,6 +196,18 @@ pub fn offered(diff: &FileDiff, path: &Path) -> Offered {
     }
 }
 
+/// How a line history's diff of some lines (`DiffKind::CommitLines`,
+/// `HeadLines`) is shown: as text only, since a part of a file has no
+/// preview or picture.
+pub fn offered_lines(diff: &FileDiff) -> Offered {
+    match diff.content {
+        DiffContent::Text if !diff.is_empty() => {
+            Offered::text(!diff.header.new_file && !diff.header.deleted_file)
+        }
+        _ => Offered::none(),
+    }
+}
+
 /// How image sides read before their diff (see
 /// [`super::image::read_sides_early`]) are shown: as [`offered`] shows their
 /// diff once it loads, the image modes, or `single` with one side.

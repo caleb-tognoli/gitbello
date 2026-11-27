@@ -16,6 +16,14 @@ extends VBoxContainer
 ## instead, its lines are tinted and its row in the versions is marked. **Blame before this commit** moves the selection to the version
 ## the line came from; **Show changes** opens the line's commit in History
 ## with the file selected.
+##
+## **History of these lines** opens it in range mode: the versions are the
+## commits that changed some lines (`git log -L`, which follows them through
+## edits around them and renames), a "Lines 40–44" chip on the bar (a click
+## goes back to the whole file), and on the right the selected commit's
+## change to those lines in a read-only diff (the `lines` slot) instead of
+## the blame. Read from HEAD, the lines follow it; the uncommitted changes
+## show only while they edit the lines.
 
 ## The user closed the view.
 signal closed()
@@ -44,7 +52,7 @@ const VERSION_MENU_ACTIONS: Array[StringName] = [&"file_history.compare_versions
 ## The blame's slot for the minimap and the next and previous change.
 const BLAME_SLOT: String = "blame"
 ## A blamed line's context menu.
-const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"",
+const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"file_history.lines", &"",
 	&"file_history.show_in_history", &"file_history.copy_hash", &"", &"diff.copy", &"diff.select_all", &"",
 	&"file_history.open_version", &"", &"diff.toggle_minimap"]
 ## The blame options' chips: id, icon, label and action.
@@ -55,6 +63,14 @@ const BLAME_OPTIONS: Array[Dictionary] = [
 ]
 ## Characters of the start's name on its chip (the tooltip has all of it).
 const MAX_START_CHARS: int = 40
+const DIFF_PANEL: PackedScene = preload("res://ui/diff_view/diff_panel.tscn")
+## The slot of a line history's diff: the selected version's change to the
+## lines.
+const LINES_SLOT: String = "lines"
+## The line history diff's context menu.
+const LINES_MENU_ACTIONS: Array[StringName] = [&"file_history.lines", &"", &"diff.copy", &"diff.select_all", &"",
+	&"file_history.open_version", &"file_history.show_in_history", &"file_history.copy_hash", &"",
+	&"diff.toggle_minimap"]
 
 var session: RepoSession = null:
 	set = set_session
@@ -84,7 +100,8 @@ var _before_line: int = -1
 var _focus_line: Dictionary = {}
 ## The bar's note in place of the blame's counts ("" for none).
 var _blame_note: String = ""
-## The history shown (`{path, start, start_name}`), or empty.
+## The history shown (`{path, start, start_name}`, and for a line history
+## `lines`: `Vector2i(from, to)` as asked, and `working`), or empty.
 var _request: Dictionary = {}
 var _info: Dictionary = {}
 ## The version shown: a commit's oid, `working`, or "".
@@ -124,6 +141,11 @@ var _blame_message: Label = Label.new()
 ## Instead of the blame: no version selected, or an empty file.
 var _blame_empty: EmptyState = EmptyState.create_compact()
 var _blame_menu: ActionMenu = ActionMenu.new()
+## A line history's lines on the bar; a click shows the whole file's history.
+var _lines_chip: Button = Button.new()
+## A line history's diff, in place of the blame.
+var _lines_panel: DiffPanel = DIFF_PANEL.instantiate() as DiffPanel
+var _lines_menu: ActionMenu = ActionMenu.new()
 
 
 func _ready() -> void:
@@ -159,7 +181,8 @@ func _ready() -> void:
 	_details_header.body_shown.connect(func(_shown: bool) -> void: _update_details_split())
 	_details_header.label_menu_requested.connect(label_menu_requested.emit)
 	_build_blame()
-	for menu: ActionMenu in [_version_menu, _blame_menu]:
+	_build_lines()
+	for menu: ActionMenu in [_version_menu, _blame_menu, _lines_menu]:
 		add_child(menu)
 	# Compact rows follow History's setting.
 	add_to_group(HistoryView.GROUP)
@@ -201,6 +224,14 @@ func _build_bar() -> void:
 	_start.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_start.hide()
 	row.add_child(_start)
+	_lines_chip.theme_type_variation = &"ToggleChip"
+	_lines_chip.focus_mode = Control.FOCUS_NONE
+	_lines_chip.icon = AppTheme.tintable_icon(&"Close")
+	_lines_chip.icon_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_lines_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_lines_chip.pressed.connect(show_whole_file)
+	_lines_chip.hide()
+	row.add_child(_lines_chip)
 	_blame_status.theme_type_variation = &"DimLabel"
 	_blame_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_blame_status)
@@ -289,6 +320,45 @@ func _build_blame() -> void:
 	_blame_area.add_child(_blame_empty)
 
 
+## A line history's diff, beside the blame in the details (one shows).
+func _build_lines() -> void:
+	_lines_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_lines_panel.hide()
+	_details.add_child(_lines_panel)
+	_lines_panel.set_source(func(start: int, count: int) -> Array:
+		return session.slot_diff_lines(LINES_SLOT, start, count) if session != null else [])
+	_lines_panel.set_split_source(func(start: int, count: int) -> Array:
+		return session.diff_split_rows(LINES_SLOT, start, count) if session != null else [])
+	_lines_panel.set_minimap_sources(
+		func(split: bool, first: int, rows: int, columns: int, row_px: int, char_px: int,
+				palette: PackedColorArray) -> PackedByteArray:
+			if session == null:
+				return PackedByteArray()
+			return session.diff_minimap_tile(LINES_SLOT, split, first, rows, columns, row_px, char_px, palette),
+		func(split: bool, buckets: int) -> PackedByteArray:
+			return session.diff_overview(LINES_SLOT, split, buckets, true) if session != null else PackedByteArray(),
+		func(split: bool, row: float) -> float:
+			return session.diff_strip_position(LINES_SLOT, split, row, true) if session != null else 0.0,
+		func(split: bool, fraction: float) -> Dictionary:
+			return session.diff_strip_target(LINES_SLOT, split, fraction, true) if session != null else {})
+	_lines_panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
+		return session.diff_change_row(LINES_SLOT, split, from_row, forward) if session != null else -1)
+	_lines_panel.view().enable_find(func() -> RepoSession: return session, LINES_SLOT)
+	_lines_panel.expand_requested.connect(func(gap: int, how: String) -> void:
+		if session != null:
+			session.expand_diff(LINES_SLOT, gap, how))
+	_lines_panel.whole_file_requested.connect(func(whole: bool) -> void:
+		if session != null:
+			session.show_whole_diff(LINES_SLOT, whole))
+	_lines_panel.open_side_requested.connect(func(side: String) -> void:
+		if session != null:
+			session.open_version(LINES_SLOT, side))
+	_lines_panel.view().gui_input.connect(_on_lines_key)
+	_lines_panel.view().context_menu_requested.connect(func(_row: int, at_position: Vector2) -> void:
+		_show_actions(_lines_menu, LINES_MENU_ACTIONS, _lines_panel.view().get_screen_position() + at_position))
+	_lines_panel.clear("No version selected", &"FileHistory")
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _loading.get_parent() == null:
 		_loading.free()
@@ -313,6 +383,7 @@ func set_session(value: RepoSession) -> void:
 		session.file_history_changed.disconnect(_on_history_changed)
 		session.blame_changed.disconnect(_on_blame_changed)
 		session.blame_version_found.disconnect(_on_blame_version)
+		session.lines_diff_changed.disconnect(_on_lines_diff_changed)
 	session = value
 	_list.session = session
 	_details_header.session = session
@@ -322,6 +393,7 @@ func set_session(value: RepoSession) -> void:
 		session.file_history_changed.connect(_on_history_changed)
 		session.blame_changed.connect(_on_blame_changed)
 		session.blame_version_found.connect(_on_blame_version)
+		session.lines_diff_changed.connect(_on_lines_diff_changed)
 
 
 # --- Opening and closing --------------------------------------------------------
@@ -334,7 +406,7 @@ func set_session(value: RepoSession) -> void:
 func open(path: String, start: String = "", start_name: String = "", line: int = -1) -> void:
 	if session == null or path.is_empty():
 		return
-	if has_history() and path == shown_path() and start == String(_request["start"]) \
+	if has_history() and not is_line_history() and path == shown_path() and start == String(_request["start"]) \
 			and bool(_info.get("open", false)) and (_info.get("error", {}) as Dictionary).is_empty():
 		go_to_line(line)
 		return
@@ -345,7 +417,31 @@ func open(path: String, start: String = "", start_name: String = "", line: int =
 	_request = {}
 	_filter.set_text("")
 	_filter_pending = false
-	_request = {"path": path, "start": start, "start_name": start_name}
+	_start_history({"path": path, "start": start, "start_name": start_name})
+	session.open_file_history(path, start, start_name)
+	_on_history_changed()
+
+
+## Opens the history of lines `from` to `to` (1-based, both included) of
+## `path` as `start` has them ("" for HEAD, which the lines then follow):
+## the commits that changed them. `working`: the lines are the working
+## copy's (`start` ""); the core carries them back to HEAD's.
+func open_lines(path: String, start: String, start_name: String, from: int, to: int, working: bool = false) -> void:
+	if session == null or path.is_empty() or from < 1 or to < from:
+		return
+	_reset_blame()
+	_request = {}
+	_filter.set_text("")
+	_filter_pending = false
+	_start_history({"path": path, "start": start, "start_name": start_name, "lines": Vector2i(from, to),
+		"working": working})
+	session.open_line_history(path, start, start_name, from, to, working)
+	_on_history_changed()
+
+
+## Shows `request`'s history from its first rows, no version selected yet.
+func _start_history(request: Dictionary) -> void:
+	_request = request
 	_info = {}
 	_selected = ""
 	_list.show_history({}, "")
@@ -353,8 +449,52 @@ func open(path: String, start: String = "", start_name: String = "", line: int =
 	_details_header.hide()
 	_update_details_split()
 	_list.marked = ""
-	session.open_file_history(path, start, start_name)
-	_on_history_changed()
+	_lines_panel.clear("No version selected", &"FileHistory")
+	_show_mode()
+
+
+## Whether the history is of some lines (`open_lines`), not the whole file.
+func is_line_history() -> bool:
+	return _request.has("lines")
+
+
+## The lines a line history reads, 1-based (`Vector2i(from, to)`), as the
+## start has them now (they follow HEAD); `Vector2i.ZERO` for a whole file's
+## history, or when none of them is committed.
+func shown_lines() -> Vector2i:
+	if not is_line_history():
+		return Vector2i.ZERO
+	var from: int = int(_info.get("lines_start", 0))
+	if from > 0:
+		return Vector2i(from, int(_info.get("lines_end", from)))
+	if bool(_info.get("open", false)) and not bool(_info.get("loading", true)):
+		return Vector2i.ZERO
+	# Not read yet: as asked (the working copy's, until carried to HEAD's).
+	return _request["lines"]
+
+
+## Back to the whole file's history (the lines chip), the blame's caret on
+## the first of the lines.
+func show_whole_file() -> void:
+	if not is_line_history():
+		return
+	var asked: Vector2i = _request["lines"]
+	var lines: Vector2i = shown_lines()
+	# The working copy's lines are the uncommitted changes' row's, listed first.
+	var line: int = asked.x if bool(_request.get("working", false)) or lines.x == 0 else lines.x
+	open(shown_path(), String(_request["start"]), String(_request["start_name"]), line - 1)
+
+
+## The blame, or a line history's diff, on the right; the blame's options
+## only with the blame.
+func _show_mode() -> void:
+	var lines: bool = is_line_history()
+	_blame_box.visible = not lines
+	_lines_panel.visible = lines
+	_blame_options.visible = not lines
+	_lines_chip.visible = lines
+	if lines and session != null:
+		session.close_blame()
 
 
 func has_history() -> bool:
@@ -378,6 +518,7 @@ func close() -> void:
 	_info = {}
 	_selected = ""
 	_reset_blame()
+	_lines_panel.clear("No version selected", &"FileHistory")
 	_list.show_history({}, "")
 	_list.marked = ""
 	closed.emit()
@@ -411,6 +552,12 @@ func _on_history_changed() -> void:
 		if rows == 0 and is_filtered():
 			_empty.show_no_match(func() -> void: _filter.clear_filters())
 			_empty.show()
+		elif rows == 0 and is_line_history() and shown_lines() == Vector2i.ZERO:
+			_empty.show_compact(&"FileHistory", "Not committed yet")
+			_empty.show()
+		elif rows == 0 and is_line_history():
+			_empty.show_compact(&"FileHistory", "No commits changed these lines")
+			_empty.show()
 		elif rows == 0:
 			_empty.show_compact(&"FileHistory", "No commits for this file")
 			_empty.show()
@@ -438,6 +585,8 @@ func _on_history_changed() -> void:
 			_blame_selected()
 	elif reveal:
 		_list.scroll_to_row(_list.cursor)
+	if is_line_history() and _selected.is_empty():
+		_on_lines_diff_changed()
 	_show_blame_details()
 
 
@@ -482,8 +631,15 @@ func _update_details_split() -> void:
 func retry() -> void:
 	if session == null or not has_history():
 		return
-	if not (_info.get("error", {}) as Dictionary).is_empty():
+	if not (_info.get("error", {}) as Dictionary).is_empty() and is_line_history():
+		var lines: Vector2i = _request["lines"]
+		open_lines(String(_request["path"]), String(_request["start"]), String(_request["start_name"]), lines.x,
+				lines.y, bool(_request.get("working", false)))
+	elif not (_info.get("error", {}) as Dictionary).is_empty():
 		open(String(_request["path"]), String(_request["start"]), String(_request["start_name"]))
+	elif is_line_history() and _selected != "":
+		session.select_file_version("" if _selected == "working" else _selected)
+		_on_lines_diff_changed()
 	else:
 		_blame_selected()
 
@@ -641,6 +797,11 @@ func _reset_blame() -> void:
 func _blame_selected() -> void:
 	if session == null or not has_history():
 		return
+	if is_line_history():
+		# The selected version's change to the lines shows instead.
+		_on_lines_diff_changed()
+		_show_version_details()
+		return
 	_blame_note = ""
 	if _selected.is_empty():
 		session.close_blame()
@@ -734,7 +895,11 @@ func _on_blame_changed() -> void:
 ## The bar's end: how far git is, or what it found.
 func _update_blame_status() -> void:
 	var lines: int = int(_blame_info.get("lines", 0))
-	if not _blame_note.is_empty():
+	if is_line_history():
+		# A line history counts its commits.
+		var commits: int = int(_info.get("total", 0))
+		_blame_status.text = "" if commits == 0 else ListHeader.count_text(commits, "commit")
+	elif not _blame_note.is_empty():
 		_blame_status.text = _blame_note
 	elif not bool(_blame_info.get("open", false)) or lines == 0 or _blame_message.visible or _blame_empty.visible:
 		_blame_status.text = ""
@@ -938,6 +1103,16 @@ func _update_bar() -> void:
 	_start.tooltip_text = "\n".join(PackedStringArray([
 		tr("The history is read from here, not from the current branch."), start_name,
 		String(_request.get("start", ""))]))
+	var lines: Vector2i = shown_lines()
+	_lines_chip.visible = is_line_history()
+	if lines.x == 0:
+		_lines_chip.text = tr("New lines")
+	elif lines.x == lines.y:
+		_lines_chip.text = tr("Line %d") % lines.x
+	else:
+		_lines_chip.text = tr("Lines %d–%d") % [lines.x, lines.y]
+	_lines_chip.tooltip_text = tr("Show the whole file's history")
+	_update_blame_status()
 	# The field counts the filter's matches, as History's search does.
 	if not _filter.is_node_ready():
 		return
@@ -957,9 +1132,55 @@ func _apply_theme() -> void:
 
 # --- Keys and menus -------------------------------------------------------------
 
-## Right in the versions moves into the blame.
+## Where History of these lines reads lines in this view: `{view, path,
+## version, name, original_path}` (the blame, or a line history's diff, of
+## the selected version: a commit's oid or `working`, with its subject and
+## the file's names in it), or empty without a version.
+func line_source() -> Dictionary:
+	if not has_history() or _selected.is_empty():
+		return {}
+	var view: DiffView = _lines_panel.view() if is_line_history() else _blame_view
+	if _selected == "working":
+		return {"view": view, "path": shown_path(), "version": "working", "name": "", "original_path": shown_path()}
+	var commit: Dictionary = current_version()
+	if commit.is_empty() or String(commit["oid"]) != _selected:
+		return {}
+	var path: String = String(commit.get("path", shown_path()))
+	var original: String = String(commit.get("original_path", ""))
+	return {"view": view, "path": path, "version": _selected, "name": String(commit["subject"]),
+		"original_path": path if original.is_empty() else original}
+
+
+## A line history's selected version's change to the lines.
+func _on_lines_diff_changed() -> void:
+	if session == null or not is_line_history():
+		return
+	var info: Dictionary = session.slot_diff_info(LINES_SLOT)
+	if _selected.is_empty() and _list.row_count() == 0 and not is_loading():
+		# Without versions, their list says why there is nothing to pick.
+		_lines_panel.blank()
+	elif String(info.get("state", "none")) == "none" or _selected.is_empty():
+		_lines_panel.clear("No version selected", &"FileHistory")
+	else:
+		_lines_panel.show_info(info)
+
+
+func _on_lines_key(event: InputEvent) -> void:
+	if event.is_action_pressed("ui_left", false, true) and _lines_panel.view().h_scroll() <= 0.0 and _left.visible:
+		_list.grab_focus()
+		_lines_panel.view().accept_event()
+
+
+## Right in the versions moves into the blame (a line history's diff).
 func _on_list_key(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_right", false, true) and _blame_view.row_count() > 0:
+	if event.is_action_pressed("ui_right", false, true) and is_line_history():
+		var view: DiffView = _lines_panel.view()
+		if view.row_count() > 0:
+			view.grab_focus()
+			if view.cursor < 0:
+				view.select_only(0)
+			_list.accept_event()
+	elif event.is_action_pressed("ui_right", false, true) and _blame_view.row_count() > 0:
 		_blame_view.grab_focus()
 		if _blame_view.cursor < 0:
 			_blame_view.select_only(0)
@@ -970,6 +1191,8 @@ func _on_list_key(event: InputEvent) -> void:
 func focus_files() -> void:
 	if _left.visible:
 		_list.grab_focus()
+	elif is_line_history():
+		_lines_panel.view().grab_focus()
 	else:
 		_blame_view.grab_focus()
 
@@ -1080,3 +1303,16 @@ func blame_options_popover() -> OptionsPopover:
 
 func blame_options_badge() -> CountBadge:
 	return _blame_badge
+
+
+## A line history's diff, its menu and the bar's lines chip.
+func lines_panel() -> DiffPanel:
+	return _lines_panel
+
+
+func lines_menu() -> ActionMenu:
+	return _lines_menu
+
+
+func lines_chip() -> Button:
+	return _lines_chip

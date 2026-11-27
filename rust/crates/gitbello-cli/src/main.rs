@@ -44,7 +44,7 @@ commands:
                                    where Absorb puts the tracked changes (or a
                                    commit's) and folds them in (rewrites
                                    history: throwaway repos only)
-  file-history <root> <file> [--from <rev>] [--rows a..b] [--time]
+  file-history <root> <file> [--from <rev>] [--rows a..b] [--lines a..b] [--patch] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
   blame <root> <file> [--rev <rev>] [-w] [-M] [--lines a..b] [--time]

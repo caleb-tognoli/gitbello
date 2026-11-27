@@ -84,6 +84,33 @@ The commits that changed one file, and the selected version's blame. Files only.
 - **gdext:** `open_file_history(path, start, start_name)`, `close_file_history()`, `file_history_info()` (`{path, names, start_name, count, total, filter, loading, error, has_working, working, selected}`), `file_history_rows(start, count)` (commit rows plus `path`, `original_path`, `change`, `added`, `removed`, `working`, `exists`), `file_history_index(oid)`, `select_file_version(oid)` (empty `oid` for Uncommitted changes; loads its commit's details, no diff), `file_version_path()`, `set_file_history_filter`, `file_version_details()`, `clear_file_version()`, `restore_file_version(oid)`; signal `file_history_changed`.
 - `gitbello-cli file-history <root> <file> [--from <rev>] [--rows a..b] [--time]` for headless checks and timings ([perf.md](perf.md)).
 
+## History of these lines
+
+File history in range mode: the commits that changed some lines, each with its change to them.
+
+```
+ src/login/auth.rs           ( Lines 40–44 × )  3 commits
++--------------------------------+----------------------------------+
+| Retry the login                | Retry the login                  |
+|  (C) Caleb · 3 h ago     +1 −1 | (C) Caleb · 3 h ago · 1a2b3c4    |
+| Add auth                       +----------------------------------+
+|  (A) Ann · Feb 20  [Added] +5  | 41   fn login() {                |
+|                                | 42 -     auth()                  |
+|                                | 42 +     retry(auth)             |
++--------------------------------+----------------------------------+
+```
+
+- **Lines, not line numbers:** `git log -L <from>,<to>:<path> <start>` carries the range back through every commit (edits above it shift it, edits inside it grow or shrink it) and follows renames; each commit's row says what it did to the lines then. Only commits that touched the lines are listed.
+- **Entry points:** **History of these lines** (`file_history.lines`, Ctrl+Alt+H, the `FileHistory` icon) in the menus of every diff (`Menus.diff`: Changes, History, Compare), the blame's menu, the range diff's own menu and the palette. It reads the selected lines, else the caret's line (`WorktreeView.line_history_target`): in Changes the working copy's (carried back to HEAD's through the uncommitted changes, `LinesFrom::Working`); in History the commit's new side, or `<commit>^` ("before <subject>") for lines picked only on the old side; in Compare the right side (left: "Select lines on the right side"); in File history the blamed version's, or the range diff's selected version's. A unified diff uses the new side's numbers unless only removed lines are picked; side by side, the side the selection is on. HEAD's lines are read from HEAD, so they follow it. Off with "Select lines in a diff" elsewhere.
+- **The view:** the file's bar gets a `ToggleChip` "Lines 40–44 ×" ("Line 3"; "New lines" when none is committed) and the commit count in place of the blame's counts and options; a click on the chip goes back to the whole file's history with the blame's caret on the first of the lines. The right side shows the selected commit's details over a read-only diff of the range (`DiffPanel` on the `lines` slot, text modes only: no preview, image or editing), its own menu (History of these lines, copy, Open version, Open in History, Copy ▸ hash, the minimap). The versions keep the filter and the row options; Restore version restores the whole file.
+- **Uncommitted changes:** its row shows only while the working copy edits the lines (counted on the range's part of the local diff), and shows that part. Lines only the working copy has (or an untracked file's) list nothing: "Not committed yet".
+- **HEAD moves:** the history reloads and the lines follow, carried through the commit diff from the HEAD they were in (`LinesFrom::Head`). When none of them is left, the history stays as it was, read from that old HEAD ("as of 1a2b3c4").
+- **Merges:** `git log -L` gives a merge no patch; its row shows the merge's whole first-parent change to the file.
+- **Core:** `line_log` (`LineRange`, `LineCommit`: a `PathCommit` with the range before and after it and its patch, records split by `LineLogSplitter`; `map_range` carries a range through a `FileDiff` forward or back; `hunks_touching` keeps only the changes that touch a range, with 3 context lines), `GitBackend::line_log` (`git log -z -L … --src-prefix=a/ --dst-prefix=b/`, streamed), `DiffKind::CommitLines` (one commit's patch: `git log -1 <oid> -L …`) and `DiffKind::HeadLines` (the local diff narrowed to the range), `FileHistoryLoader::submit_lines` with `LinesFrom`, `FileHistoryRequest.lines` and `lines_from_working`, `FileHistoryState::is_line_history` and `lines()`, `DiffSlot::Lines` (job `load line history diff`, interactive).
+- **gdext:** `open_line_history(path, start, start_name, from, to, working)`, `file_history_info()` adds `line_history`, `lines_start` and `lines_end`, slot `lines` for `slot_diff_info`/`slot_diff_lines` and the rest of the slot calls, signal `lines_diff_changed`.
+- `gitbello-cli file-history <root> <file> --lines a..b [--patch] [--time]`.
+- Not offered: a function's history (`-L :func:`), several ranges at once, restoring only the lines, code moved in from other files.
+
 ## Blame
 
 Who last changed each line: an addition to File history, not a view beside it.
@@ -98,4 +125,4 @@ Who last changed each line: an addition to File history, not a view beside it.
 - **Core:** `blame` (`BlameParser` of `git blame --incremental`, `BlameTable`, `BlameLoader`, `BlameOptions`, `BlameMinimap`; the text is read first, `cat-file blob <rev>:<path>` or the working file; binary and larger than `LARGE_BLAME_BYTES` are states, not errors), `GitBackend::blame` and `last_change`, `runtime/blame.rs` (`BlameState`; jobs `blame` at normal priority superseding, `load blame commit`, `find blamed version`; `RuntimeEvent::BlameChanged` and `BlameVersionFound`). Closing the file history closes its blame.
 - **gdext:** `blame_file_version(oid, ignore_whitespace, detect_moves)` (`oid` empty for the working copy), `close_blame()`, `blame_info()` (`{open, state, oid, path, lines, blamed, commits, loading, error, focus, focus_lines}`; `focus_lines`: a line is blamed on the focused commit), `blame_lines(start, count)` (the diff view's line shape plus `commit`, `first`, `author`, `email`, `time`, `summary`, `age`, `working`, `own`, `focus`), `blame_line(line)` (`{commit, author, email, time, summary, working, boundary, path, orig_line, previous, previous_path}`), `focus_blame_commit(oid)`, `blame_details()`, `blame_before(line)`; signals `blame_changed` and `blame_version_found(oid)`. The `blame` slot serves the minimap and `diff_change_row`.
 - `gitbello-cli blame <root> <file> [--rev <rev>] [-w] [-M] [--lines a..b] [--time]`.
-- Not offered: the history of a line range (`git log -L`), copies from other files (`-C`), an ignore-revs editor (`blame.ignoreRevsFile` is honoured by git itself), blame in the Changes diff.
+- Not offered: copies from other files (`-C`), an ignore-revs editor (`blame.ignoreRevsFile` is honoured by git itself), blame in the Changes diff.

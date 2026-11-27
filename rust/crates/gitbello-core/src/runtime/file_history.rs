@@ -10,18 +10,28 @@
 //! A filter ([`Runtime::set_file_history_filter`]) narrows the rows to the
 //! commits whose subject, people or hash match its text; the Uncommitted
 //! changes row hides meanwhile.
+//!
+//! A line history ([`FileHistoryRequest::lines`]) lists the commits that
+//! changed some lines of the file (`git log -L`), and the selected one's
+//! change to them loads in [`DiffSlot::Lines`]. Read from HEAD, it follows
+//! the lines: when HEAD moves they are carried through the diff from the
+//! old HEAD to the new one and the history loads again; if none of them is
+//! left, it stays as it was, read from the old HEAD. Its Uncommitted
+//! changes row shows only while the working copy edits the lines.
 
 use std::borrow::Cow;
 
 use super::*;
 use crate::changes;
-use crate::file_history::{FileHistoryLoader, FileVersion};
+use crate::file_history::{FileHistoryLoader, FileVersion, LinesFrom};
 use crate::graph::{contains_folded, MIN_HASH_DIGITS};
+use crate::line_log::LineRange;
 
 pub use crate::file_history::FILE_HISTORY_JOB_LABEL;
 
 pub const FILE_COMMIT_JOB_LABEL: &str = "load file history commit";
 pub const FILE_STATS_JOB_LABEL: &str = "count file history changes";
+pub const LINES_DIFF_JOB_LABEL: &str = "load line history diff";
 
 /// Which file's history, read from where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +45,13 @@ pub struct FileHistoryRequest {
     /// What the view calls a fixed start (a branch, a tag, a commit's
     /// subject); empty for HEAD.
     pub start_name: String,
+    /// A line history: these lines of the file as the start has it. `None`
+    /// for the whole file.
+    pub lines: Option<LineRange>,
+    /// The lines are the working copy's (a history read from HEAD): they
+    /// are carried back to HEAD's through the uncommitted changes first.
+    /// Lines that are all new have no history.
+    pub lines_from_working: bool,
 }
 
 /// What is selected in a file's history.
@@ -106,6 +123,11 @@ pub struct FileHistoryState {
     loader: FileHistoryLoader,
     /// A reload running behind `loader`; it replaces it once it ended.
     next: Option<FileHistoryLoader>,
+    /// The HEAD a line history's reload carries its lines from.
+    moved_from: Option<String>,
+    /// A history of some lines (it stays one when none of them has a
+    /// history).
+    line_mode: bool,
     /// HEAD when the newest load started (histories read from HEAD).
     head: Option<String>,
     /// Bumped when a reload replaces the rows.
@@ -235,12 +257,29 @@ impl FileHistoryState {
     fn follows_head(&self) -> bool {
         self.request.start.is_none()
     }
+
+    /// A line history's lines, as the start has them now (`None` once none
+    /// of them is committed).
+    pub fn lines(&self) -> Option<LineRange> {
+        self.request.lines
+    }
+
+    /// Whether this is a history of some lines, not of the whole file.
+    pub fn is_line_history(&self) -> bool {
+        self.line_mode
+    }
 }
 
 impl RepoState {
     /// The file history opened with [`Runtime::open_file_history`].
     pub fn file_history(&self) -> Option<&FileHistoryState> {
         self.file_history.as_ref()
+    }
+
+    /// The diff of a line history's selected version: its change to the
+    /// lines.
+    pub fn lines_diff(&self) -> Option<&DiffState> {
+        self.lines_diff.as_ref()
     }
 
     /// The selected version of the file history as a diff target: the
@@ -267,6 +306,12 @@ impl RepoState {
     pub fn file_history_working(&self) -> Option<WorkingVersion> {
         let history = self.file_history.as_ref().filter(|h| h.filter.is_none())?;
         let target = self.working_target()?;
+        // A line history's: only while the working copy edits the lines.
+        if history.is_line_history()
+            && (history.lines().is_none() || history.working_stats.is_none_or(|s| s == (0, 0)))
+        {
+            return None;
+        }
         let change = self
             .status
             .as_ref()?
@@ -286,11 +331,22 @@ impl RepoState {
         let history = self.file_history.as_ref().filter(|h| h.follows_head())?;
         let status = self.status.as_ref()?;
         let path = &history.request.path;
+        let lines = history.lines();
         status
             .changes
             .iter()
             .any(|c| &c.path == path && c.state != FileState::Ignored)
             .then(|| changes::diff_target(status, path))
+            .map(|target| match (lines, target.kind) {
+                (Some(r), DiffKind::Head) => DiffTarget {
+                    kind: DiffKind::HeadLines {
+                        start: r.start,
+                        end: r.end,
+                    },
+                    ..target
+                },
+                _ => target,
+            })
     }
 }
 
@@ -312,15 +368,39 @@ impl Runtime {
                 .unwrap_or_else(|| request.path.clone()),
             _ => request.path.clone(),
         };
+        // An untracked file's lines have no history (HEAD has no such file).
+        let untracked = request.lines_from_working
+            && state.status.as_ref().is_some_and(|status| {
+                changes::diff_target(status, &request.path).kind == DiffKind::Untracked
+            });
+        let line_mode = request.lines.is_some();
         let head = state.status.as_ref().and_then(|s| s.oid.clone());
         let start = request.start.clone().unwrap_or_else(|| "HEAD".to_owned());
-        let (loader, _) =
-            FileHistoryLoader::submit(&self.scheduler, key, toplevel, start, log_path.clone());
+        let (loader, _) = match request.lines {
+            Some(lines) => FileHistoryLoader::submit_lines(
+                &self.scheduler,
+                key,
+                toplevel,
+                start,
+                log_path.clone(),
+                lines,
+                if untracked {
+                    LinesFrom::New
+                } else {
+                    LinesFrom::new(request.lines_from_working, None)
+                },
+            ),
+            None => {
+                FileHistoryLoader::submit(&self.scheduler, key, toplevel, start, log_path.clone())
+            }
+        };
         state.file_history = Some(FileHistoryState {
             request,
             log_path,
             loader,
             next: None,
+            moved_from: None,
+            line_mode,
             head,
             swaps: 0,
             reported: (0, 0, true),
@@ -330,6 +410,7 @@ impl Runtime {
             filter: None,
         });
         state.blame = None;
+        state.lines_diff = None;
         submit_working_stats(&self.scheduler, state);
         self.pending.push(RuntimeEvent::FileHistoryChanged {
             repo: key.to_path_buf(),
@@ -341,6 +422,7 @@ impl Runtime {
         if let Some(state) = self.repos.get_mut(key) {
             state.file_history = None;
             state.blame = None;
+            state.lines_diff = None;
         }
     }
 
@@ -375,8 +457,26 @@ impl Runtime {
 
     /// Selects a version of the file (a commit, or the uncommitted changes
     /// while that row shows) or nothing, and loads its commit's details.
-    /// Its diff is not loaded: File history shows the blame.
+    /// A whole file's history loads no diff (File history shows the blame);
+    /// a line history loads the version's change to the lines in
+    /// [`DiffSlot::Lines`].
     pub fn select_file_version(&mut self, key: &Path, selection: Option<FileSelection>) {
+        self.select_file_version_details(key, selection);
+        let Some(state) = self.repos.get(key) else {
+            return;
+        };
+        let Some(history) = state.file_history.as_ref().filter(|h| h.is_line_history()) else {
+            return;
+        };
+        let target = match &history.selected {
+            Some(FileSelection::Working) => state.working_target(),
+            Some(FileSelection::Version(oid)) => history.version_of(oid).map(|v| v.target()),
+            None => None,
+        };
+        self.select_slot(key, DiffSlot::Lines, target, false);
+    }
+
+    fn select_file_version_details(&mut self, key: &Path, selection: Option<FileSelection>) {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
@@ -451,15 +551,40 @@ impl Runtime {
                 continue;
             };
             if history.next.as_ref().is_some_and(|n| !n.is_loading()) {
+                let moved_from = history.moved_from.take();
                 if let Some(next) = history.next.take() {
-                    history.loader = next;
-                    history.swaps += 1;
+                    let gone =
+                        history.line_mode && next.error().is_none() && next.lines().is_none();
+                    if gone {
+                        // None of the lines is left in the new HEAD: keep
+                        // the history, read from the HEAD they were in.
+                        if let Some(old) = moved_from {
+                            history.request.start_name =
+                                old.chars().take(MIN_HASH_DIGITS.max(7)).collect();
+                            history.request.start = Some(old);
+                        }
+                        // Pinned, it has no Uncommitted changes row.
+                        if history.selected == Some(FileSelection::Working) {
+                            history.selected = None;
+                            state.lines_diff = None;
+                        }
+                    } else {
+                        if history.line_mode {
+                            history.request.lines = next.lines();
+                        }
+                        history.loader = next;
+                        history.swaps += 1;
+                    }
                 }
                 drop_stale_version(state);
             }
             let Some(history) = state.file_history.as_mut() else {
                 continue;
             };
+            if history.request.lines_from_working && !history.loader.is_loading() {
+                history.request.lines_from_working = false;
+                history.request.lines = history.loader.lines();
+            }
             history.refresh_filter();
             let reported = (
                 history.swaps,
@@ -482,6 +607,7 @@ impl Runtime {
 pub(super) fn file_history_after_status(
     scheduler: &JobScheduler,
     state: &mut RepoState,
+    generation: &mut u64,
     changed: bool,
     out: &mut Vec<RuntimeEvent>,
 ) {
@@ -490,20 +616,40 @@ pub(super) fn file_history_after_status(
     let Some(history) = state.file_history.as_mut().filter(|h| h.follows_head()) else {
         return;
     };
-    if history.head != head {
-        history.head = head;
+    // A line history without committed lines has nothing to follow.
+    let follows = !history.line_mode || history.request.lines.is_some();
+    if history.head != head && follows {
+        let old = std::mem::replace(&mut history.head, head);
         if let Some(toplevel) = toplevel {
-            let (next, _) = FileHistoryLoader::submit(
-                scheduler,
-                &state.key,
-                toplevel,
-                "HEAD".to_owned(),
-                history.log_path.clone(),
-            );
+            let (next, _) = match history.request.lines {
+                Some(lines) => {
+                    // Carried from the HEAD the lines are in: the one the
+                    // reload still running started from, if any.
+                    let from = history.moved_from.take().or(old);
+                    history.moved_from.clone_from(&from);
+                    FileHistoryLoader::submit_lines(
+                        scheduler,
+                        &state.key,
+                        toplevel,
+                        "HEAD".to_owned(),
+                        history.log_path.clone(),
+                        lines,
+                        LinesFrom::new(false, from),
+                    )
+                }
+                None => FileHistoryLoader::submit(
+                    scheduler,
+                    &state.key,
+                    toplevel,
+                    "HEAD".to_owned(),
+                    history.log_path.clone(),
+                ),
+            };
             history.next = Some(next);
         }
     }
     let working = history.selected == Some(FileSelection::Working);
+    let lines = history.is_line_history();
     // The file may have changed without its status changing.
     submit_working_stats(scheduler, state);
     // Reverted: the Uncommitted changes row and its selection go.
@@ -512,6 +658,13 @@ pub(super) fn file_history_after_status(
         if let Some(history) = state.file_history.as_mut() {
             history.selected = None;
         }
+        state.lines_diff = None;
+        out.push(RuntimeEvent::DiffChanged {
+            repo: state.key.clone(),
+            slot: DiffSlot::Lines,
+        });
+    } else if working && lines {
+        reload_slot_diff(scheduler, state, DiffSlot::Lines, generation);
     }
     if changed || gone {
         // The Uncommitted changes row may have come or gone.
@@ -537,9 +690,16 @@ fn submit_working_stats(scheduler: &JobScheduler, state: &mut RepoState) {
         &state.key,
         FILE_STATS_JOB_LABEL,
         move |ctx| {
-            let stats = ctx
-                .backend()
-                .working_line_stats(&toplevel, &target, ctx.cancel_token())?;
+            // A line history counts the edits of its lines only.
+            let stats = if let DiffKind::HeadLines { .. } = target.kind {
+                let diff = ctx
+                    .backend()
+                    .diff(&toplevel, &target, None, ctx.cancel_token())?;
+                (diff.content == DiffContent::Text).then_some((diff.additions, diff.deletions))
+            } else {
+                ctx.backend()
+                    .working_line_stats(&toplevel, &target, ctx.cancel_token())?
+            };
             Ok(JobOutput::WorkingStats {
                 path: target.path,
                 stats,
