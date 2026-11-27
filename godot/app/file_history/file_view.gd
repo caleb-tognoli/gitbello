@@ -1,22 +1,21 @@
 class_name FileView
 extends VBoxContainer
 ## One file over time: the commits that changed it, under every
-## name it had, each with its diff of that file. A bar on top names the
-## file and where its history is read from, and holds the Blame switch. Below,
-## like History: the versions on the left (the uncommitted changes first,
-## while there are any) under a field that filters them by message, author
-## or hash and holds the Compact rows option, and, on the right, the selected
-## version's commit over the diff of the file in it. Diffs are read-only. Two selected versions
-## open in Compare; a version can be restored into the working copy (with
-## Undo), opened, or shown in History. The view is named for the file, not
-## for its history. Blame is a switch in the bar: while it is on, the
-## diff gives way to the file as the selected version has it (the working
-## copy on the uncommitted changes) in a `BlameView`, under a strip that says which version that is
-## and how far git is. Clicking a line's gutter focuses its commit: its
-## details show over the file, its lines are tinted and its row in the
-## versions is marked. **Blame before this commit** moves the selection to
-## the version the line came from; **Show changes** turns Blame off on the
-## line's commit.
+## name it had, and who last changed each line. A bar on top names the
+## file and where its history is read from, and at its end how far the
+## blame is and its options. Below, like History: the
+## versions on the left (the uncommitted changes first, while there are
+## any) under a field that filters them by message, author or hash and
+## holds the Compact rows option, and, on the right, the blame of the
+## selected version: the file as that version has it (the working copy on
+## the uncommitted changes) in a `BlameView`. Two selected versions open in
+## Compare; a version can be restored into the working copy (with Undo),
+## opened, or shown in History. The view is named for the file, not for its
+## history. The selected version's commit shows over the file until a
+## click on a line's gutter focuses that line's commit: its details show
+## instead, its lines are tinted and its row in the versions is marked. **Blame before this commit** moves the selection to the version
+## the line came from; **Show changes** opens the line's commit in History
+## with the file selected.
 
 ## The user closed the view.
 signal closed()
@@ -27,15 +26,15 @@ signal label_menu_requested(label: Dictionary, at_position: Vector2, over: Windo
 ## Compare `left` with `right` (commits, the older first), filtered to `path`.
 signal compare_requested(left: String, right: String, path: String)
 ## Show commit `oid` in History; `in_head` when the current branch has it.
-signal history_requested(oid: String, in_head: bool)
+## `file` is the file its details select ("" for the first).
+signal history_requested(oid: String, in_head: bool, file: String)
 
 ## Every file view, so a blame option changed in one reaches all
 ## (`refresh_blame_options`).
 const GROUP: StringName = &"file_views"
-const DIFF_PANEL: PackedScene = preload("res://ui/diff_view/diff_panel.tscn")
 const COMMIT_HEADER: PackedScene = preload("res://app/history/commit_header.tscn")
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
-## The diff slot of the session this view shows.
+## The diff slot of the selected version (what Open version opens).
 const SLOT: String = "file"
 ## A version's context menu.
 const VERSION_MENU_ACTIONS: Array[StringName] = [&"file_history.compare_versions", &"",
@@ -68,9 +67,6 @@ var date_format: Callable = Callable():
 		date_format = value
 		_details_header.date_format = value
 
-## Whether the selected version shows as its blame (its lines and who wrote
-## them).
-var _blame: bool = false
 ## `RepoSession.blame_info()` as last shown.
 var _blame_info: Dictionary = {}
 ## The blame whose rows show (its version and path) and how many they are.
@@ -85,7 +81,7 @@ var _pending_version: String = ""
 var _before_line: int = -1
 ## What blame said of the line whose commit was focused (`blame_line`).
 var _focus_line: Dictionary = {}
-## The strip's note in place of the counts ("" for none).
+## The bar's note in place of the blame's counts ("" for none).
 var _blame_note: String = ""
 ## The history shown (`{path, start, start_name}`), or empty.
 var _request: Dictionary = {}
@@ -99,8 +95,6 @@ var _bar: PanelContainer = PanelContainer.new()
 var _icon: TextureRect = TextureRect.new()
 var _path: PathLabel = PathLabel.new()
 var _start: Label = Label.new()
-## The Blame switch.
-var _blame_button: Button = Button.new()
 ## The versions | the details (the shared left-pane width).
 var _split: HSplitContainer = HSplitContainer.new()
 var _left: VBoxContainer = VBoxContainer.new()
@@ -112,17 +106,12 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 var _message: Label = Label.new()
 ## Instead of versions: no commit changed the file, or the filter hides them.
 var _empty: EmptyState = EmptyState.create_compact()
-## The selected version's commit over its diff (as History's).
+## The focused (or selected) commit over the blame.
 var _details: VSplitContainer = VSplitContainer.new()
 var _details_header: CommitHeader = COMMIT_HEADER.instantiate() as CommitHeader
-var _diff_panel: DiffPanel = DIFF_PANEL.instantiate() as DiffPanel
-var _menu: ActionMenu = ActionMenu.new()
 var _version_menu: ActionMenu = ActionMenu.new()
-## The diff, or the blame under its strip.
-var _lower: VBoxContainer = VBoxContainer.new()
+## The blame; its counts and options sit at the bar's end.
 var _blame_box: VBoxContainer = VBoxContainer.new()
-var _blame_bar: PanelContainer = PanelContainer.new()
-var _blame_version: Label = Label.new()
 var _blame_status: Label = Label.new()
 var _blame_options: Button = Button.new()
 var _blame_popover: OptionsPopover = OptionsPopover.new()
@@ -168,14 +157,8 @@ func _ready() -> void:
 	_details.add_child(_details_header)
 	_details_header.body_shown.connect(func(_shown: bool) -> void: _update_details_split())
 	_details_header.label_menu_requested.connect(label_menu_requested.emit)
-	_lower.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_lower.theme_type_variation = &"PaneColumn"
-	_details.add_child(_lower)
-	_diff_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_lower.add_child(_diff_panel)
-	_wire_diff()
 	_build_blame()
-	for menu: ActionMenu in [_menu, _version_menu, _blame_menu]:
+	for menu: ActionMenu in [_version_menu, _blame_menu]:
 		add_child(menu)
 	# Compact rows follow History's setting.
 	add_to_group(HistoryView.GROUP)
@@ -187,7 +170,6 @@ func _ready() -> void:
 	_update_blame_options()
 	_apply_theme()
 	_update_bar()
-	_apply_mode()
 
 
 ## One-line rows, as History's Compact rows.
@@ -218,12 +200,19 @@ func _build_bar() -> void:
 	_start.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_start.hide()
 	row.add_child(_start)
-	_blame_button.toggle_mode = true
-	_blame_button.focus_mode = Control.FOCUS_NONE
-	_blame_button.theme_type_variation = &"IconToggle"
-	_blame_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_blame_button.toggled.connect(func(on: bool) -> void: set_blame(on))
-	row.add_child(_blame_button)
+	_blame_status.theme_type_variation = &"DimLabel"
+	_blame_status.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_blame_status)
+	_blame_options.icon = AppTheme.icon(&"Sliders")
+	_blame_options.focus_mode = Control.FOCUS_NONE
+	_blame_options.theme_type_variation = &"DetailsIconButton"
+	_blame_options.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_blame_options.tooltip_text = tr("Blame options")
+	_blame_options.pressed.connect(func() -> void:
+		_update_blame_options()
+		_blame_popover.open_below(_blame_options))
+	row.add_child(_blame_options)
+	_blame_options.add_child(_blame_badge)
 
 
 ## The field over the versions: the filter and the row options.
@@ -246,76 +235,11 @@ func _build_filter() -> void:
 				_filter.options_button()))
 
 
-func _wire_diff() -> void:
-	_diff_panel.set_source(func(start: int, count: int) -> Array:
-		return session.slot_diff_lines(SLOT, start, count) if session != null else [])
-	_diff_panel.set_image_source(func(side: String) -> Dictionary:
-		return session.image_side(SLOT, side) if session != null else {})
-	_diff_panel.set_markdown_source(func(start: int, count: int) -> Array:
-		return session.markdown_blocks(SLOT, start, count) if session != null else [],
-		func(index: int) -> Dictionary:
-			return session.markdown_image(SLOT, index) if session != null else {},
-		func(gap: int, how: String) -> void:
-			if session != null:
-				session.expand_markdown(SLOT, gap, how))
-	_diff_panel.file_link_requested.connect(func(path: String) -> void:
-		if session != null and not DiffPanel.show_linked_file(null, session.toplevel(), path):
-			if feedback != null and feedback.toasts != null:
-				feedback.toasts.show_toast("Cannot open the file", path))
-	_diff_panel.set_split_source(func(start: int, count: int) -> Array:
-		return session.diff_split_rows(SLOT, start, count) if session != null else [])
-	_diff_panel.set_minimap_sources(
-		func(split: bool, first: int, rows: int, columns: int, row_px: int, char_px: int,
-				palette: PackedColorArray) -> PackedByteArray:
-			if session == null:
-				return PackedByteArray()
-			return session.diff_minimap_tile(SLOT, split, first, rows, columns, row_px, char_px, palette),
-		func(split: bool, buckets: int) -> PackedByteArray:
-			return session.diff_overview(SLOT, split, buckets, true) if session != null else PackedByteArray(),
-		func(split: bool, row: float) -> float:
-			return session.diff_strip_position(SLOT, split, row, true) if session != null else 0.0,
-		func(split: bool, fraction: float) -> Dictionary:
-			return session.diff_strip_target(SLOT, split, fraction, true) if session != null else {})
-	_diff_panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
-		return session.diff_change_row(SLOT, split, from_row, forward) if session != null else -1)
-	_diff_panel.view().enable_find(func() -> RepoSession: return session, SLOT)
-	_diff_panel.load_full_requested.connect(func() -> void: _select(_selected, true))
-	_diff_panel.expand_requested.connect(func(gap: int, how: String) -> void:
-		session.expand_diff(SLOT, gap, how))
-	_diff_panel.whole_file_requested.connect(func(whole: bool) -> void:
-		session.show_whole_diff(SLOT, whole))
-	_diff_panel.view().gui_input.connect(_on_diff_key)
-	_diff_panel.view().context_menu_requested.connect(_show_diff_menu)
-	_diff_panel.open_side_requested.connect(func(side: String) -> void:
-		if session != null:
-			session.open_version(SLOT, side))
-	_diff_panel.clear("No version selected", &"FileHistory")
-
-
-## The blame: a strip (the version, the counts, the options) over the lines.
+## The blame's lines (its counts and options are on the bar).
 func _build_blame() -> void:
 	_blame_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_blame_box.theme_type_variation = &"PaneColumn"
-	_blame_box.hide()
-	_lower.add_child(_blame_box)
-	_blame_bar.theme_type_variation = &"BlameBar"
-	_blame_box.add_child(_blame_bar)
-	var row: HBoxContainer = HBoxContainer.new()
-	_blame_bar.add_child(row)
-	_blame_version.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_blame_version.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_blame_version.mouse_filter = Control.MOUSE_FILTER_PASS
-	row.add_child(_blame_version)
-	_blame_status.theme_type_variation = &"DimLabel"
-	row.add_child(_blame_status)
-	_blame_options.icon = AppTheme.icon(&"Sliders")
-	_blame_options.focus_mode = Control.FOCUS_NONE
-	_blame_options.theme_type_variation = &"DetailsIconButton"
-	_blame_options.pressed.connect(func() -> void:
-		_update_blame_options()
-		_blame_popover.open_below(_blame_options))
-	row.add_child(_blame_options)
-	_blame_options.add_child(_blame_badge)
+	_details.add_child(_blame_box)
 	_blame_popover.add_section("Blame", &"", &"User")
 	var chips: Array[Dictionary] = []
 	chips.assign(BLAME_OPTIONS)
@@ -377,7 +301,7 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_filter.placeholder = tr("Filter commits")
 		_update_bar()
-		_apply_mode()
+		_blame_options.tooltip_text = tr("Blame options")
 		if session != null:
 			_on_history_changed()
 			_on_blame_changed()
@@ -386,7 +310,6 @@ func _notification(what: int) -> void:
 func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.file_history_changed.disconnect(_on_history_changed)
-		session.file_history_diff_changed.disconnect(_on_diff_changed)
 		session.blame_changed.disconnect(_on_blame_changed)
 		session.blame_version_found.disconnect(_on_blame_version)
 	session = value
@@ -396,7 +319,6 @@ func set_session(value: RepoSession) -> void:
 	_request = {}
 	if session != null:
 		session.file_history_changed.connect(_on_history_changed)
-		session.file_history_diff_changed.connect(_on_diff_changed)
 		session.blame_changed.connect(_on_blame_changed)
 		session.blame_version_found.connect(_on_blame_version)
 
@@ -405,21 +327,18 @@ func set_session(value: RepoSession) -> void:
 
 ## Opens the history of `path` (repository-relative), read from `start` (a
 ## revision; "" for HEAD, which the history then follows). `start_name` is
-## what the bar calls a fixed start. `blame` turns Blame on, with the caret
-## on line `line` (0-based; -1 for the top). A history that is already open
-## stays as it is (Blame too, unless it is asked for).
-func open(path: String, start: String = "", start_name: String = "", blame: bool = false,
-		line: int = -1) -> void:
+## what the bar calls a fixed start. The blame's caret goes on line `line`
+## (0-based; -1 for the top). A history that is already open stays as it
+## is, its caret moved to `line` when it is >= 0.
+func open(path: String, start: String = "", start_name: String = "", line: int = -1) -> void:
 	if session == null or path.is_empty():
 		return
 	if has_history() and path == shown_path() and start == String(_request["start"]) \
 			and bool(_info.get("open", false)) and (_info.get("error", {}) as Dictionary).is_empty():
-		if blame:
-			set_blame(true, line)
+		go_to_line(line)
 		return
-	_blame = blame
 	_reset_blame()
-	_pending_line = line if blame else -1
+	_pending_line = line
 	# A new history starts without a filter; clearing the field must not
 	# filter the one being left.
 	_request = {}
@@ -432,9 +351,8 @@ func open(path: String, start: String = "", start_name: String = "", blame: bool
 	_list.set_scroll_offset(0.0)
 	_details_header.hide()
 	_update_details_split()
-	_diff_panel.clear("No version selected", &"FileHistory")
+	_list.marked = ""
 	session.open_file_history(path, start, start_name)
-	_apply_mode()
 	_on_history_changed()
 
 
@@ -458,10 +376,9 @@ func close() -> void:
 	_request = {}
 	_info = {}
 	_selected = ""
-	_blame = false
 	_reset_blame()
 	_list.show_history({}, "")
-	_apply_mode()
+	_list.marked = ""
 	closed.emit()
 
 
@@ -515,17 +432,12 @@ func _on_history_changed() -> void:
 				_list.scroll_to_row(0)
 			return
 		if not _selected.is_empty():
+			# The shown version left the list.
 			_selected = ""
-			_details_header.hide()
-			_diff_panel.clear("")
-			if is_blame():
-				_blame_selected()
-		if rows == 0 and not loading:
-			# The list says why there is nothing to pick.
-			_diff_panel.blank()
+			_blame_selected()
 	elif reveal:
 		_list.scroll_to_row(_list.cursor)
-	_show_details()
+	_show_blame_details()
 
 
 ## Lists only the commits the field's text matches.
@@ -548,46 +460,17 @@ func focus_filter() -> void:
 
 
 func _on_version_changed(oid: String, working: bool) -> void:
-	_select("working" if working else oid, false)
+	_select("working" if working else oid)
 
 
-## Shows version `which` (a commit's oid, or `working`).
-func _select(which: String, full: bool) -> void:
+## Blames version `which` (a commit's oid, or `working`).
+func _select(which: String) -> void:
 	if session == null or which.is_empty():
 		return
 	_selected = which
-	session.select_file_version("" if which == "working" else which, full)
-	if is_blame():
-		_blame_selected()
-	_show_details()
-	_on_diff_changed()
-
-
-## The selected version's commit over its diff (as History shows it):
-## what the row says until the commit is read; nothing for the uncommitted
-## changes.
-func _show_details() -> void:
-	if is_blame():
-		_show_blame_details()
-		return
-	var commit: Dictionary = current_version()
-	if commit.is_empty():
-		_details_header.hide()
-		_update_details_split()
-		return
-	var details: Dictionary = session.file_version_details()
-	if String(details.get("oid", "")) != String(commit["oid"]):
-		if _details_header.visible and _details_header.commit_oid() == String(commit["oid"]):
-			return
-		details = {
-			"oid": commit["oid"], "parents": PackedStringArray(), "author": commit["author"],
-			"email": commit["email"], "time": commit["time"], "committer": commit["author"],
-			"committer_email": commit["email"], "commit_time": commit["time"], "summary": commit["subject"],
-			"body": "", "coauthors": commit.get("coauthors", []), "refs": [],
-		}
-	_details_header.show_info(details)
-	_details_header.show()
-	_update_details_split()
+	# The version's diff slot is what Open version opens.
+	session.select_file_version("" if which == "working" else which, false)
+	_blame_selected()
 
 
 ## The details can only be resized while they have a message body.
@@ -595,24 +478,13 @@ func _update_details_split() -> void:
 	_details.collapsed = not _details_header.visible or not _details_header.has_body()
 
 
-func _on_diff_changed() -> void:
-	if session == null or _selected.is_empty():
-		return
-	var info: Dictionary = session.slot_diff_info(SLOT)
-	if String(info.get("state", "none")) == "none":
-		return
-	_diff_panel.show_info(info)
-
-
 func retry() -> void:
 	if session == null or not has_history():
 		return
 	if not (_info.get("error", {}) as Dictionary).is_empty():
-		open(String(_request["path"]), String(_request["start"]), String(_request["start_name"]), _blame)
-	elif is_blame():
+		open(String(_request["path"]), String(_request["start"]), String(_request["start_name"]))
+	else:
 		_blame_selected()
-	elif _diff_panel.can_retry():
-		_select(_selected, false)
 
 
 # --- Versions -------------------------------------------------------------------
@@ -684,7 +556,15 @@ func restore() -> void:
 
 ## Whether a version's file can be opened: a row is shown.
 func can_open_version() -> bool:
-	return has_history() and not _diff_panel.shown_path().is_empty()
+	return not version_path().is_empty()
+
+
+## The file as the selected version names it (worktree-relative), once its
+## diff slot has it; "".
+func version_path() -> String:
+	if session == null or not has_history() or _selected.is_empty():
+		return ""
+	return String(session.slot_diff_info(SLOT).get("path", ""))
 
 
 ## Opens the file as the shown version has it in the default app (the
@@ -695,26 +575,26 @@ func open_version() -> void:
 
 
 ## The commit that Open in History and Copy commit hash act on: the blamed
-## line's while blaming, else the version under the cursor; "" for none.
+## line's (`blame_target`) unless the versions have the focus (their menu),
+## else the version under the cursor; "" for none.
 func target_commit() -> String:
-	if is_blame():
-		var line: Dictionary = blame_target()
+	if not has_history():
+		return ""
+	var line: Dictionary = {} if _list.has_focus() else blame_target()
+	if not line.is_empty():
 		return "" if bool(line.get("working", true)) else String(line.get("commit", ""))
-	return String(current_version().get("oid", "")) if has_history() else ""
+	return String(current_version().get("oid", "")) if _list.selected_rows().size() == 1 else ""
 
 
-## Whether History can show the commit under the cursor (the blamed line's
-## commit while blaming).
+## Whether History can show the commit Open in History acts on.
 func can_show_in_history() -> bool:
-	if is_blame():
-		return not target_commit().is_empty()
-	return has_history() and not current_version().is_empty() and _list.selected_rows().size() == 1
+	return not target_commit().is_empty()
 
 
 func show_in_history() -> void:
 	if can_show_in_history():
 		# A history read from HEAD lists only what the current branch has.
-		history_requested.emit(target_commit(), String(_request.get("start", "")).is_empty())
+		history_requested.emit(target_commit(), String(_request.get("start", "")).is_empty(), "")
 
 
 func _show_version_menu(row: int, at_position: Vector2) -> void:
@@ -730,57 +610,18 @@ func _show_actions(menu: ActionMenu, ids: Array, at: Vector2) -> void:
 
 # --- Blame ----------------------------------------------------------------------
 
-## Whether Blame is on.
-func is_blame() -> bool:
-	return _blame
-
-
-## Blame on shows the selected version's blame instead of its diff (with the
-## caret on line `line` when it is >= 0); off shows the diff again.
-func set_blame(on: bool, line: int = -1) -> void:
-	if on == _blame:
-		_apply_mode()
-		if is_blame() and line >= 0:
-			if _blame_view.visible and _blame_view.row_count() > 0:
-				_blame_view.go_to_line(line)
-			else:
-				_pending_line = line
+## Puts the blame's caret on line `line` (0-based) once it has its text;
+## nothing for -1.
+func go_to_line(line: int) -> void:
+	if line < 0:
 		return
-	_blame = on
-	_reset_blame()
-	_pending_line = line if is_blame() else -1
-	_apply_mode()
-	if is_blame():
-		_blame_selected()
-	elif session != null:
-		session.close_blame()
-	_show_details()
+	if _blame_view.visible and _blame_view.row_count() > 0:
+		_blame_view.go_to_line(line)
+	else:
+		_pending_line = line
 
 
-func toggle_blame() -> void:
-	set_blame(not _blame)
-
-
-## What depends on Blame: its switch and the diff or the blame.
-func _apply_mode() -> void:
-	_blame_button.text = tr("Blame")
-	_blame_button.icon = Actions.icon(&"file_history.blame")
-	_blame_button.set_pressed_no_signal(_blame)
-	_blame_button.tooltip_text = TooltipCard.text_for(tr("Blame"), Actions.shortcut_text(&"file_history.blame"),
-			PackedStringArray([tr("Who last changed each line")]))
-	_blame_button.visible = has_history()
-	_diff_panel.visible = not is_blame()
-	_blame_box.visible = is_blame()
-	_blame_options.tooltip_text = tr("Blame options")
-	if not is_blame():
-		_list.marked = ""
-
-
-static func _with_shortcut(text: String, action: StringName) -> String:
-	return TooltipCard.text_for(text, Actions.shortcut_text(action))
-
-
-## Forgets the blame shown (another file, or Blame was turned off).
+## Forgets the blame shown (another file, or the history closed).
 func _reset_blame() -> void:
 	_blame_info = {}
 	_blame_key = ""
@@ -812,12 +653,11 @@ func _blame_selected() -> void:
 ## A blame option changed: blame again with it.
 func refresh_blame_options() -> void:
 	_update_blame_options()
-	if is_blame():
-		_blame_selected()
+	_blame_selected()
 
 
 func _on_blame_changed() -> void:
-	if session == null or not is_blame() or not has_history():
+	if session == null or not has_history():
 		return
 	var info: Dictionary = session.blame_info()
 	_blame_info = info
@@ -832,7 +672,9 @@ func _on_blame_changed() -> void:
 		"closed":
 			var commit: Dictionary = current_version()
 			if _selected.is_empty():
-				empty = [&"FileHistory", "No version selected"]
+				# Without versions, their list says why there is nothing to pick.
+				if _list.row_count() > 0 or is_loading():
+					empty = [&"FileHistory", "No version selected"]
 			elif not commit.is_empty() and not bool(commit.get("exists", true)):
 				message = tr("This commit deleted the file.")
 			else:
@@ -854,11 +696,13 @@ func _on_blame_changed() -> void:
 	_blame_empty.visible = not empty.is_empty()
 	if not empty.is_empty():
 		_blame_empty.show_compact(empty[0], empty[1])
-	if not message.is_empty() or not empty.is_empty():
+	if not message.is_empty() or not empty.is_empty() or state == "closed":
+		# A closed blame with nothing to say: the versions say why.
 		_blame_loading.hide_loading()
 		_blame_view.hide()
 		_blame_key = ""
-		_pending_line = -1
+		if state != "closed" or not _selected.is_empty():
+			_pending_line = -1
 	elif lines == 0:
 		# The text is being read; a blame that runs again keeps its rows.
 		if key != _blame_key:
@@ -883,22 +727,12 @@ func _on_blame_changed() -> void:
 		_blame_info["focus"] = ""
 		session.focus_blame_commit("")
 	_list.marked = String(_blame_info.get("focus", "")) if is_open else ""
-	_update_blame_bar()
+	_update_blame_status()
 	_show_blame_details()
 
 
-## The strip: the version blamed, then how far git is or what it found.
-func _update_blame_bar() -> void:
-	var commit: Dictionary = current_version()
-	if on_working_row():
-		_blame_version.text = tr("Working copy")
-		_blame_version.tooltip_text = tr("On disk, uncommitted lines included")
-	elif commit.is_empty():
-		_blame_version.text = ""
-		_blame_version.tooltip_text = ""
-	else:
-		_blame_version.text = tr("As of %s") % ("%s  %s" % [ShortHash.of(String(commit["oid"])), String(commit["subject"])])
-		_blame_version.tooltip_text = tr("As this commit left it")
+## The bar's end: how far git is, or what it found.
+func _update_blame_status() -> void:
 	var lines: int = int(_blame_info.get("lines", 0))
 	if not _blame_note.is_empty():
 		_blame_status.text = _blame_note
@@ -912,14 +746,18 @@ func _update_blame_bar() -> void:
 
 
 ## The focused commit over the blame: what its line says until the commit
-## is read; nothing without a focus, or for lines not committed yet.
+## is read; nothing for lines not committed yet. Without a focus, the
+## selected version's commit (nothing for the uncommitted changes).
 func _show_blame_details() -> void:
 	var focus: String = String(_blame_info.get("focus", ""))
-	var details: Dictionary = session.blame_details() if session != null and not focus.is_empty() else {}
-	if String(details.get("oid", "")) != focus or focus.is_empty():
-		if not focus.is_empty() and _details_header.visible and _details_header.commit_oid() == focus:
+	if focus.is_empty():
+		_show_version_details()
+		return
+	var details: Dictionary = session.blame_details() if session != null else {}
+	if String(details.get("oid", "")) != focus:
+		if _details_header.visible and _details_header.commit_oid() == focus:
 			return
-		if focus.is_empty() or String(_focus_line.get("commit", "")) != focus or bool(_focus_line.get("working", true)):
+		if String(_focus_line.get("commit", "")) != focus or bool(_focus_line.get("working", true)):
 			_details_header.hide()
 			_update_details_split()
 			return
@@ -928,6 +766,29 @@ func _show_blame_details() -> void:
 			"email": _focus_line["email"], "time": _focus_line["time"], "committer": _focus_line["author"],
 			"committer_email": _focus_line["email"], "commit_time": _focus_line["time"],
 			"summary": _focus_line["summary"], "body": "", "coauthors": [], "refs": [],
+		}
+	_details_header.show_info(details)
+	_details_header.show()
+	_update_details_split()
+
+
+## The selected version's commit, as History shows it: what its row says
+## until the commit is read; nothing for the uncommitted changes.
+func _show_version_details() -> void:
+	var commit: Dictionary = current_version()
+	if commit.is_empty() or session == null:
+		_details_header.hide()
+		_update_details_split()
+		return
+	var details: Dictionary = session.file_version_details()
+	if String(details.get("oid", "")) != String(commit["oid"]):
+		if _details_header.visible and _details_header.commit_oid() == String(commit["oid"]):
+			return
+		details = {
+			"oid": commit["oid"], "parents": PackedStringArray(), "author": commit["author"],
+			"email": commit["email"], "time": commit["time"], "committer": commit["author"],
+			"committer_email": commit["email"], "commit_time": commit["time"], "summary": commit["subject"],
+			"body": "", "coauthors": commit.get("coauthors", []), "refs": [],
 		}
 	_details_header.show_info(details)
 	_details_header.show()
@@ -945,13 +806,13 @@ func _on_commit_clicked(oid: String, row: int) -> void:
 
 ## The commit the blame has the focus on ("" for none).
 func blame_focus() -> String:
-	return String(_blame_info.get("focus", "")) if is_blame() else ""
+	return String(_blame_info.get("focus", "")) if has_history() else ""
 
 
 ## The line the blame's actions act on: the caret's, else the first of the
 ## focused commit's; -1 without one.
 func blame_target_row() -> int:
-	if session == null or not is_blame() or not _blame_view.visible:
+	if session == null or not has_history() or not _blame_view.visible:
 		return -1
 	if _blame_view.cursor >= 0 or blame_focus().is_empty():
 		return _blame_view.cursor
@@ -990,13 +851,13 @@ func blame_before() -> void:
 
 
 func _on_blame_version(oid: String) -> void:
-	if not is_blame():
+	if not has_history():
 		return
 	var line: int = _before_line
 	_before_line = -1
 	if oid.is_empty():
 		_blame_note = tr("No earlier version in this file's history.")
-		_update_blame_bar()
+		_update_blame_status()
 		return
 	# The version's blame puts the caret back on the line.
 	_pending_line = line
@@ -1012,29 +873,24 @@ func _on_blame_version(oid: String) -> void:
 		_on_filter()
 
 
-## Whether the blamed line's commit is one of the versions.
+## Whether the blamed line has a commit to show the changes of.
 func can_show_blame_changes() -> bool:
-	var oid: String = target_commit()
-	return is_blame() and not oid.is_empty() and _list.row_of(oid) >= 0
+	var line: Dictionary = blame_target()
+	return not line.is_empty() and not bool(line.get("working", true))
 
 
 func show_blame_changes_reason() -> String:
-	var line: Dictionary = blame_target()
-	if line.is_empty():
-		return tr("Select a blame line")
-	if bool(line.get("working", false)):
-		return tr("Line not committed yet")
-	return tr("Commit not in this history")
+	return tr("Select a blame line") if blame_target().is_empty() else tr("Line not committed yet")
 
 
-## Blame off, on the blamed line's commit: what it changed in the file.
+## The blamed line's commit in History with the file (as that commit names
+## it) selected: what the commit changed in it.
 func show_blame_changes() -> void:
 	if not can_show_blame_changes():
 		return
-	var row: int = _list.row_of(target_commit())
-	set_blame(false)
-	_list.select_only(row)
-	_list.scroll_to_row(row)
+	var line: Dictionary = blame_target()
+	history_requested.emit(String(line["commit"]), String(_request.get("start", "")).is_empty(),
+			String(line.get("path", "")))
 
 
 ## Shows the saved blame options in the popover and counts those on.
@@ -1101,25 +957,13 @@ func _apply_theme() -> void:
 
 # --- Keys and menus -------------------------------------------------------------
 
-## Right in the versions moves into the diff (or the blame).
+## Right in the versions moves into the blame.
 func _on_list_key(event: InputEvent) -> void:
-	var view: DiffView = _blame_view if is_blame() else _diff_panel.view()
-	if event.is_action_pressed("ui_right", false, true) and view.row_count() > 0:
-		view.grab_focus()
-		if view.cursor < 0:
-			view.select_only(0)
+	if event.is_action_pressed("ui_right", false, true) and _blame_view.row_count() > 0:
+		_blame_view.grab_focus()
+		if _blame_view.cursor < 0:
+			_blame_view.select_only(0)
 		_list.accept_event()
-
-
-func _on_diff_key(event: InputEvent) -> void:
-	var view: DiffView = _diff_panel.view()
-	if event.is_action_pressed("ui_left", false, true) and view.h_scroll() <= 0.0:
-		_list.grab_focus()
-		view.accept_event()
-
-
-func _show_diff_menu(_row: int, at_position: Vector2) -> void:
-	_show_actions(_menu, Menus.diff([], false), _diff_panel.view().get_screen_position() + at_position)
 
 
 ## Focuses the versions (the blame when they are hidden).
@@ -1152,13 +996,10 @@ func version_list() -> FileHistoryList:
 	return _list
 
 
-## The selected version's commit (hidden for the uncommitted changes).
+## The focused commit's details, else the selected version's (hidden for
+## the uncommitted changes).
 func details_header() -> CommitHeader:
 	return _details_header
-
-
-func diff_panel() -> DiffPanel:
-	return _diff_panel
 
 
 ## The bar's path, its "as of …" chip and its commit count.
@@ -1209,18 +1050,10 @@ func options_popover() -> OptionsPopover:
 	return _options
 
 
-func diff_menu() -> ActionMenu:
-	return _menu
-
-
-## The blame: its lines, the strip over them and what it says, the message
+## The blame: its lines, its counts on the bar, the message
 ## shown instead of lines (or ""), the menus.
 func blame_view() -> BlameView:
 	return _blame_view
-
-
-func blame_version_text() -> String:
-	return _blame_version.text
 
 
 func blame_status_text() -> String:
@@ -1247,7 +1080,3 @@ func blame_options_popover() -> OptionsPopover:
 
 func blame_options_badge() -> CountBadge:
 	return _blame_badge
-
-
-func blame_button() -> Button:
-	return _blame_button

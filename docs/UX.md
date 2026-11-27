@@ -323,7 +323,7 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+Shift+C | Compare… |
 | Ctrl+Shift+D | next diff mode |
 | Ctrl+Shift+H | File history of the file in focus |
-| Ctrl+Alt+B | Blame on / off |
+| Ctrl+Alt+B | Blame: File history of the file in focus, at the caret's line |
 | F7 / Shift+F7 | next / previous change in the diff |
 | F8 / Shift+F8 | resolver: next / previous conflict |
 | Alt+O / Alt+T / Alt+B | resolver: ours / theirs / both |

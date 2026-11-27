@@ -1664,12 +1664,6 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"working_text_color", &"BlameView", p.text_muted)
 	# The row of the commit a blamed line was clicked on, in the versions
 	theme.set_color(&"marked_color", &"FileHistory", p.accent)
-	# The strip over the blame: which version it reads, how far it is
-	_variation(theme, &"BlameBar", &"PanelContainer")
-	var blame_bar: StyleBoxFlat = _box(p.surface, 0, Vector4(10, 4, 6, 4))
-	blame_bar.border_color = p.border
-	blame_bar.border_width_bottom = 1
-	theme.set_stylebox(&"panel", &"BlameBar", blame_bar)
 	# A conflict without blocks shown as its changed side's diff: its card
 	# shrunk to a strip over the diff, with the choices
 	_variation(theme, &"ConflictSideBar", &"PanelContainer")

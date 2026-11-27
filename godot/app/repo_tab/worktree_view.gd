@@ -192,7 +192,7 @@ func _ready() -> void:
 	_file_view.history_requested.connect(show_in_history)
 	_search.closed.connect(_on_closable_closed.bind(_search_tab, View.SEARCH))
 	_search.blame_requested.connect(func(path: String, start: String, start_name: String, line: int) -> void:
-		open_file_history(path, start, start_name, true, line))
+		open_file_history(path, start, start_name, line))
 	add_child(_ops)
 	_ops.notice.connect(func(title_text: String, message: String) -> void: notice.emit(title_text, message))
 	_ops.open_requested.connect(func(path: String) -> void: worktree_open_requested.emit(path))
@@ -414,7 +414,7 @@ func selected_line_text() -> String:
 		View.COMPARE:
 			diff = _compare.diff_panel().view()
 		View.FILE:
-			diff = _file_view.blame_view() if _file_view.is_blame() else _file_view.diff_panel().view()
+			diff = _file_view.blame_view()
 		View.SEARCH:
 			diff = _search.preview()
 	if diff == null or not diff.is_visible_in_tree() or not diff.has_selection():
@@ -439,15 +439,14 @@ func file_history_close_button() -> Button:
 
 ## Opens the history of `path` (repository-relative) in the File history
 ## view, read from `start` (a revision; "" for HEAD); `start_name` is what
-## the view calls a fixed start. `blame` turns Blame on there (the blame
-## starts on line `line`, 0-based; -1 for the top).
-func open_file_history(path: String, start: String = "", start_name: String = "", blame: bool = false,
-		line: int = -1) -> void:
+## the view calls a fixed start. Its blame starts on line `line` (0-based;
+## -1 for the top).
+func open_file_history(path: String, start: String = "", start_name: String = "", line: int = -1) -> void:
 	if session == null or path.is_empty():
 		return
 	if view != View.FILE:
 		_file_tab.opened_from = view
-	_file_view.open(path, start, start_name, blame, line)
+	_file_view.open(path, start, start_name, line)
 	_file_button.show()
 	show_view(View.FILE)
 
@@ -481,7 +480,7 @@ func file_history_target() -> Dictionary:
 			path = String(request.get("path", ""))
 			start = String(request.get("start", ""))
 			start_name = String(request.get("start_name", ""))
-			diff = _file_view.blame_view() if _file_view.is_blame() else _file_view.diff_panel().view()
+			diff = _file_view.blame_view()
 		View.HISTORY:
 			var details: CommitDetails = _history.details()
 			diff = details.diff_panel().view()
@@ -511,12 +510,13 @@ func file_history_target() -> Dictionary:
 
 ## Shows commit `oid` in History, selected and revealed. `in_head`: the
 ## current branch has it; otherwise History lists all branches when its
-## scope does not have the commit.
-func show_in_history(oid: String, in_head: bool) -> void:
+## scope does not have the commit. `file` (a path in the commit) is the file
+## its details select ("" for the first).
+func show_in_history(oid: String, in_head: bool, file: String = "") -> void:
 	if session == null or oid.is_empty():
 		return
 	show_view(View.HISTORY)
-	_history.reveal_commit(oid, in_head)
+	_history.reveal_commit(oid, in_head, file)
 
 
 func changes() -> ChangesView:

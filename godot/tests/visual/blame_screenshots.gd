@@ -3,7 +3,7 @@ extends Node
 ## middle of the file, dark then light; then, dark: the working copy
 ## without a focus, a focused commit's details, the blame's menu, the
 ## options, Blame before this commit (the version under the old name),
-## Show changes (Blame off), the files' menu in Changes and the
+## Show changes (History on the commit, the file selected), the files' menu in Changes and the
 ## minimum window width. Pass --repo=<a repository built by
 ## tests/visual/blame_prep.sh> --out=<directory> and launch windowed with
 ## GITBELLO_CONFIG set to a scratch file (read-only on the repository).
@@ -42,7 +42,7 @@ func _ready() -> void:
 	var view: FileView = worktree.file_view()
 	var list: FileHistoryList = view.version_list()
 	var blame: BlameView = view.blame_view()
-	worktree.open_file_history(FILE, "", "", true)
+	worktree.open_file_history(FILE)
 	if not await _blamed(session, view) or not await _wait(func() -> bool:
 			return not bool(session.file_history_info().get("loading", true))):
 		return
@@ -80,9 +80,11 @@ func _ready() -> void:
 			or not await _blamed(session, view):
 		return
 	await _shot("before-the-rename")
-	# Blame off, on the line's commit.
+	# History on the line's commit, with the file selected.
 	Actions.run_action(&"blame.show_changes")
-	if not await _wait(func() -> bool: return view.diff_panel().view().row_count() > 0):
+	var details: CommitDetails = page.history().details()
+	if not await _wait(func() -> bool:
+			return details.file_list().cursor >= 0 and details.diff_panel().view().row_count() > 0):
 		return
 	await _shot("show-changes")
 	# The ways in.

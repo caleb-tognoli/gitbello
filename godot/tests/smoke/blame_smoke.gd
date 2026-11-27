@@ -1,12 +1,13 @@
 extends SmokeTest
 ## Blame. Blames a file from Changes (the working copy: every line's
 ## commit, the uncommitted lines as its own, drawn as added and stepped
-## through by the next change, the strip's counts), focuses a commit by
+## through by the next change, the bar's counts), focuses a commit by
 ## its gutter (details, tinted lines, the marked version, next change), lets
 ## go of it, blames before a commit (the version under the old name) until
-## the commit that added the file, shows a line's changes back in History,
-## switches mode by the bar, the Blame and File history actions, a deleting
-## commit's message, the options, and the menus that offer Blame. On fixture `history` (see `file_history_smoke`).
+## the commit that added the file, shows a line's changes in History (the
+## commit with the file selected), the Blame and File history actions, a
+## deleting commit's message, the options, and the menus that offer Blame.
+## On fixture `history` (see `file_history_smoke`).
 ## Read-only on the repository; the options go to the scratch config.
 ## Skipped without `--fixtures`.
 
@@ -56,9 +57,6 @@ func run() -> void:
 	changes.context_menu().hide()
 	expect(Actions.run_action(&"file_history.blame"), "Blame runs")
 	expect_eq(page.view, WorktreeView.View.FILE, "the File history view shows")
-	expect(view.is_blame(), "with Blame on")
-	expect(view.blame_button().button_pressed, "the bar's switch says so")
-	expect(view.blame_button().tooltip_text.contains("Ctrl+Alt+B"), "its tooltip names the shortcut (canonical; the card shows Cmd on macOS)")
 	expect(await _blamed(session, view), "the blame loads")
 	expect(await wait_until(func() -> bool:
 		var history: Dictionary = session.file_history_info()
@@ -71,8 +69,7 @@ func run() -> void:
 	expect_eq(int(info["lines"]), LINES.size(), "every line of the file")
 	expect_eq(int(info["blamed"]), LINES.size(), "each blamed")
 	expect_eq(blame.row_count(), LINES.size(), "the view shows them")
-	expect(blame.visible and not view.diff_panel().visible, "the blame replaces the diff")
-	expect_eq(view.blame_version_text(), tr("Working copy"), "the strip names the version")
+	expect(blame.is_visible_in_tree(), "the blame shows")
 	expect_eq(view.blame_status_text(), "22 lines · 6 commits", "and counts lines and commits")
 	expect(view.blame_message_text().is_empty(), "no message over the lines")
 	expect(not view.details_header().visible, "no details without a focused commit")
@@ -159,26 +156,26 @@ func run() -> void:
 	expect_eq(String(info["path"]), OLD, "under the name it had")
 	expect_eq(int(info["lines"]), 12, "with the lines it had")
 	expect_eq(view.blame_status_text(), "12 lines · 1 commit", "all by one commit")
-	expect_eq(view.blame_version_text(), tr("As of %s") % ("%s  %s" % [ShortHash.of(first), "Add auth"]), "the strip names it")
 	expect_eq(blame.cursor, 9, "the caret stays on the line")
-	expect(await wait_until(func() -> bool: return view.blame_focus().is_empty() and not view.details_header().visible),
-			"a version without the focused commit's lines lets go of it")
+	expect(await wait_until(func() -> bool:
+		return view.blame_focus().is_empty() and view.details_header().visible and view.details_header().commit_oid() == first),
+			"a version without the focused commit's lines lets go of it: the version's details show")
 	expect(list.marked.is_empty(), "and of its mark")
 	expect(not Actions.is_enabled(&"blame.before"), "the commit that added the file has nothing before it")
 	expect_eq(Actions.get_action(&"blame.before").reason.call(), tr("Added in this commit"), "it says why")
 
-	# Show changes: back to History on the line's commit.
+	# Show changes: History on the line's commit, with the file (under the
+	# name it had there) selected.
 	expect(Actions.run_action(&"blame.show_changes"), "Show changes runs")
-	expect(not view.is_blame() and view.diff_panel().visible and not blame.is_visible_in_tree(), "the diff shows, Blame off")
-	expect_eq(String(view.current_version().get("oid", "")), first, "on the line's commit")
-	expect(not bool(session.blame_info().get("open", true)), "the blame is closed")
-	expect(await _diff_ready(session, OLD), "its diff loads")
-
-	# The bar's switch, and the same version blamed again.
-	expect(not view.blame_button().button_pressed, "the bar's switch is off")
-	view.blame_button().button_pressed = true
-	expect(view.is_blame() and await _blamed(session, view), "the bar's Blame blames the selected version")
-	expect_eq(String(session.blame_info()["oid"]), first, "the one selected")
+	expect_eq(page.view, WorktreeView.View.HISTORY, "History shows")
+	var history_view: HistoryView = page.history()
+	expect(await wait_until(func() -> bool: return history_view.selected_commit().get("hash", "") == first),
+			"on the line's commit")
+	var details: CommitDetails = history_view.details()
+	expect(await wait_until(func() -> bool: return details.file_list().path_at(details.file_list().cursor) == OLD),
+			"with the file selected: %s" % details.file_list().path_at(details.file_list().cursor))
+	expect(Actions.run_action(&"view.file_history"), "back to the file's history")
+	expect(blame.is_visible_in_tree() and String(session.blame_info()["oid"]) == first, "still blaming that version")
 	list.select_only(1)
 	expect(await wait_until(func() -> bool: return String(session.blame_info().get("oid", "")) == newest)
 			and await _blamed(session, view), "selecting a version blames it")
@@ -213,27 +210,18 @@ func run() -> void:
 	expect(blame.gutter_width() > 0.0 and blame.gutter_width() < blame.size.x * 0.5,
 			"the gutter leaves room for the lines")
 
-	# File history on the same file leaves Blame as it is; the action and
-	# the switch turn it off and on.
+	# File history on the same file leaves the blame as it is; Blame has
+	# nothing to do in the view.
 	expect(Actions.run_action(&"file_history.open"), "File history runs while blaming")
-	expect(view.is_blame() and view.shown_path() == FILE, "the same history, Blame still on")
-	expect(Actions.run_action(&"file_history.blame"), "Blame runs in the view")
-	expect(not view.is_blame() and not view.blame_button().button_pressed and view.diff_panel().visible,
-			"and turns Blame off")
-	expect(not bool(session.blame_info().get("open", true)), "the blame is closed")
-	expect(Actions.run_action(&"file_history.blame"), "Blame runs again")
-	expect(view.is_blame() and view.blame_button().button_pressed and await _blamed(session, view),
-			"and blames the selected version")
-	view.blame_button().button_pressed = false
-	expect(not view.is_blame() and view.diff_panel().visible, "the switch turns it off")
-	view.blame_button().button_pressed = true
-	expect(view.is_blame() and await _blamed(session, view), "and on")
+	expect(view.shown_path() == FILE and String(session.blame_info()["oid"]) == newest, "the same history and blame")
+	expect(not Actions.is_enabled(&"file_history.blame"), "Blame is off in the view")
+	expect_eq(Actions.get_action(&"file_history.blame").reason.call(), tr("Already blaming"), "it says why")
 	view.version_list().context_menu_requested.emit(view.version_list().cursor, Vector2(10, 10))
 	expect(not _menu_has(view.version_menu(), tr("Blame")), "a version's menu has no Blame")
 	view.version_menu().hide()
 
 	# A commit that deleted the file has nothing to blame.
-	worktree.open_file_history("gone.txt", "", "", true)
+	worktree.open_file_history("gone.txt")
 	expect(await wait_until(func() -> bool:
 		return view.shown_path() == "gone.txt" and list.row_count() == 2 and list.cursor == 0), "a deleted file's history")
 	expect(await wait_until(func() -> bool: return view.blame_message_text() == tr("This commit deleted the file.")),
@@ -247,7 +235,6 @@ func run() -> void:
 	# Closing ends the blame.
 	Actions.run_action(&"file_history.close")
 	expect(not bool(session.blame_info().get("open", true)), "closing the history closes the blame")
-	expect(not view.is_blame(), "and the next history starts in History mode")
 
 	for index: int in main.tab_bar().tab_count:
 		main.close_tab(0)
@@ -263,12 +250,6 @@ func _blamed(session: RepoSession, view: FileView) -> bool:
 		return bool(info.get("open", false)) and String(info.get("state", "")) == "done" \
 				and view.blame_view().visible and view.blame_view().row_count() == int(info["lines"]) \
 				and not view.blame_status_text().is_empty() and not view.blame_status_text().begins_with(tr("Blaming")))
-
-
-func _diff_ready(session: RepoSession, path: String) -> bool:
-	return await wait_until(func() -> bool:
-		var info: Dictionary = session.slot_diff_info("file")
-		return String(info.get("state", "")) == "ready" and String(info.get("path", "")) == path)
 
 
 func _select_change(changes: ChangesView, session: RepoSession, path: String) -> bool:

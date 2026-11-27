@@ -150,10 +150,10 @@ func run() -> void:
 	await get_tree().process_frame
 
 	# The blame: Ctrl+F finds in its lines.
-	page.active_view().open_file_history("find.txt", "", "", true)
+	page.active_view().open_file_history("find.txt")
 	var file_view: FileView = page.active_view().file_view()
 	var blame: BlameView = file_view.blame_view()
-	expect(await wait_until(func() -> bool: return file_view.is_blame() and blame.row_count() == 100),
+	expect(await wait_until(func() -> bool: return blame.row_count() == 100),
 			"the blame of find.txt shows")
 	blame.grab_focus()
 	await get_tree().process_frame

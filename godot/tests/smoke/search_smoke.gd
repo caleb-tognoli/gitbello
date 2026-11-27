@@ -149,7 +149,7 @@ func run() -> void:
 	search.menu().hide()
 	expect(Actions.run_action(&"search.blame_line"), "Blame at this line runs")
 	expect_eq(page.view, WorktreeView.View.FILE, "it opens File history")
-	expect(await wait_until(func() -> bool: return worktree.file_view().is_blame()), "with Blame on")
+	expect(await wait_until(func() -> bool: return worktree.file_view().blame_view().row_count() > 0), "blaming the file")
 	expect_eq(worktree.file_view().shown_path(), "app.txt", "on the match's file")
 	page.show_view(WorktreeView.View.SEARCH)
 

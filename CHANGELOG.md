@@ -89,6 +89,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   author and message). Untracked and binary files are included; merge commits are refused.
 
 ### Blame
+- File history always shows the blame: the selected version's file with who last changed
+  each line, its commit's details above until a line's commit is focused. The Blame switch
+  and the version's diff are gone; Show changes opens the line's commit in History with the
+  file selected, and Blame (Ctrl+Alt+B) opens File history at the caret's line. The strip
+  over the blame is gone: its counts and options button sit at the end of the path bar.
 - Blame keeps the blamed version's changes marked: the lines its commit added or changed
   (the uncommitted ones on the working copy) keep the diff's green and `+`, on the minimap
   too, and F7 steps through them when no commit is focused.

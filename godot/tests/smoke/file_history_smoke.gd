@@ -2,7 +2,7 @@ extends SmokeTest
 ## File history. Opens the history of a renamed file from Changes
 ## (the uncommitted changes first, then every commit under both names, the
 ## side branch's among them), checks the bar, the rows' chips and counts, a
-## version's details and diff, the rename's diff header, the version menu,
+## version's details and blame, the rename's old name, the version menu,
 ## Open, Restore with Undo, two versions into Compare (filtered to the
 ## file), Open in History, the tab and its ×; the uncommitted row's counts,
 ## the filter (text, hash, no match, Find), the Compact rows option and the
@@ -75,7 +75,6 @@ func run() -> void:
 	expect_eq(view.path_label().path, FILE, "the bar names the file")
 	expect(view.path_label().tooltip_text.contains(OLD), "its tooltip has the old name: %s" % view.path_label().tooltip_text)
 	expect(view.filter_count_text().is_empty(), "no count without a filter")
-	expect(view.blame_button().visible and not view.blame_button().button_pressed, "the bar's Blame switch is off")
 	expect(view.start_text().is_empty(), "no start chip for a history read from HEAD")
 	expect_eq(list.row_count(), 7, "the uncommitted changes and six commits")
 	expect(list.is_working_row(0), "the uncommitted changes come first")
@@ -85,7 +84,8 @@ func run() -> void:
 	# The first row is selected: the working copy against HEAD, no details.
 	expect(await wait_until(func() -> bool: return list.cursor == 0), "the first row is selected")
 	expect(await _diff_ready(session, FILE), "the uncommitted changes' diff loads")
-	expect(await wait_until(func() -> bool: return view.diff_panel().view().row_count() > 0), "and shows")
+	expect(await wait_until(func() -> bool: return view.blame_view().is_visible_in_tree() and view.blame_view().row_count() > 0),
+			"its blame shows, with no switch to turn it off")
 	expect(not view.details_header().visible, "no commit details for the uncommitted changes")
 	expect(not Actions.is_enabled(&"file_history.restore"), "nothing to restore from your own files")
 	expect_eq(Actions.get_action(&"file_history.restore").reason.call(), tr("Already your files"),
@@ -198,9 +198,10 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return _opened.size() > before), "it opens a file")
 	expect(_opened[-1].get_file() == "auth.rs" and not _same(_opened[-1], repo.path_join(FILE)),
 			"a copy of that version, not the working file: %s" % _opened[-1])
-	view.diff_panel().view().context_menu_requested.emit(0, Vector2(10, 10))
-	expect(_menu_has(view.diff_menu(), tr("Open")), "the diff's menu has Open")
-	view.diff_menu().hide()
+	expect(await wait_until(func() -> bool: return view.blame_view().row_count() > 0), "the rename's blame shows")
+	view.blame_view().context_menu_requested.emit(0, Vector2(10, 10))
+	expect(_menu_has(view.blame_menu(), tr("Open")), "the blame's menu has Open")
+	view.blame_menu().hide()
 
 	# Restore a version from before the rename into the current name; Undo.
 	var path: String = repo.path_join(FILE)

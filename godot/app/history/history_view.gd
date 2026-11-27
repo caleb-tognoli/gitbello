@@ -259,10 +259,12 @@ func go_to_current_commit() -> void:
 ## Selects and reveals commit `oid`. A commit the list does not have yet is
 ## selected once it arrives (a reload behind the rows, a load still running);
 ## unless the current branch has it (`in_head`), a history of the current
-## branch then lists all branches, where the commit may be.
-func reveal_commit(oid: String, in_head: bool) -> void:
+## branch then lists all branches, where the commit may be. `file` (a path in
+## the commit) is the file its details select, instead of the first.
+func reveal_commit(oid: String, in_head: bool, file: String = "") -> void:
 	if session == null or oid.is_empty():
 		return
+	_details.prefer_file(oid, file)
 	_cancel_parent_navigation()
 	_commit_list.grab_focus()
 	var row: int = session.graph_find_commit(oid)

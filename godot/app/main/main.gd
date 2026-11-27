@@ -725,7 +725,7 @@ func _register_actions() -> void:
 			func() -> void:
 				var page: RepoTab = current_page()
 				page.session.open_version(_diff_slot(page), "shown"),
-			PackedStringArray(), func() -> bool: return _open_panel() != null,
+			PackedStringArray(), func() -> bool: return not _open_path().is_empty(),
 			_says("Select a file"))
 	Actions.register(&"diff.copy", "Copy", "Edit",
 			func() -> void: _focused_diff().copy_selection(), PackedStringArray(["Ctrl+C"]),
@@ -767,7 +767,8 @@ func _register_actions() -> void:
 					page.changes().retry_diff(),
 			PackedStringArray(), func() -> bool:
 				var page: RepoTab = current_page()
-				if page == null or page.session == null or not page.session.is_ready():
+				if page == null or page.session == null or not page.session.is_ready() \
+						or page.view == WorktreeView.View.FILE:
 					return false
 				return _view_diff_panel(page).can_retry(), _says("No failed diff"))
 	for choice: String in ["system", "light", "dark"]:
@@ -1462,8 +1463,8 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 			func() -> String: return "Select a branch or tag" if _ref_full_name(ref.call()).is_empty() else "")
 	var file_page: Callable = func() -> Dictionary:
 		var page: RepoTab = current_page()
-		var panel: DiffPanel = _open_panel()
-		if panel == null:
+		var path: String = _open_path()
+		if path.is_empty():
 			return {}
 		var oid: String = ""
 		match page.view:
@@ -1471,12 +1472,12 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 				oid = String(page.session.commit_info().get("oid", ""))
 			WorktreeView.View.FILE:
 				oid = page.active_view().file_view().target_commit()
-		return page.session.commit_web_page(oid, panel.shown_path()) if not oid.is_empty() else {}
+		return page.session.commit_web_page(oid, path) if not oid.is_empty() else {}
 	_register_web(&"diff.open_web", "Open file on the web", "View", file_page,
-			func() -> String: return "Select a file" if _open_panel() == null else "")
+			func() -> String: return "Select a file" if _open_path().is_empty() else "")
 	Actions.register(&"diff.copy_path", "Copy file path", "View",
-			func() -> void: _copy(_open_panel().shown_path()), PackedStringArray(),
-			func() -> bool: return _open_panel() != null, _says("Select a file"))
+			func() -> void: _copy(_open_path()), PackedStringArray(),
+			func() -> bool: return not _open_path().is_empty(), _says("Select a file"))
 
 
 ## An action that opens the page `page` returns (`{host, url}`), labelled
@@ -1913,7 +1914,7 @@ func _shown_find() -> DiffFind:
 func _navigable_diff() -> DiffView:
 	var diff: DiffView = _focused_diff()
 	var view: WorktreeView = current_view()
-	if diff == null and view != null and view.view == WorktreeView.View.FILE and view.file_view().is_blame():
+	if diff == null and view != null and view.view == WorktreeView.View.FILE:
 		diff = view.file_view().blame_view()
 	if diff == null:
 		for node: Node in get_tree().get_nodes_in_group(DiffPanel.GROUP):
@@ -1972,27 +1973,27 @@ func _mode_diff_panel() -> DiffPanel:
 	return null
 
 
-## The diff panel of the current view when it shows a file (Open opens
-## it), or null.
-func _open_panel() -> DiffPanel:
+## The file the current view shows (worktree-relative): its diff's, or
+## File history's version; "" for none (Open, Copy file path).
+func _open_path() -> String:
 	var page: RepoTab = current_page()
 	if page == null or page.session == null or not page.session.is_ready():
-		return null
+		return ""
 	if page.view == WorktreeView.View.SEARCH:
-		return null
-	var panel: DiffPanel = _view_diff_panel(page)
-	return panel if not panel.shown_path().is_empty() else null
+		return ""
+	if page.view == WorktreeView.View.FILE:
+		return page.active_view().file_view().version_path()
+	return _view_diff_panel(page).shown_path()
 
 
-## The diff panel of `page`'s current view.
+## The diff panel of `page`'s current view (Changes' for File history and
+## Search, which have none).
 func _view_diff_panel(page: RepoTab) -> DiffPanel:
 	match page.view:
 		WorktreeView.View.HISTORY:
 			return page.history().details().diff_panel()
 		WorktreeView.View.COMPARE:
 			return page.active_view().compare().diff_panel()
-		WorktreeView.View.FILE:
-			return page.active_view().file_view().diff_panel()
 	return page.changes().diff_panel()
 
 
@@ -2136,24 +2137,20 @@ func _register_file_history_actions() -> void:
 	Actions.register(&"file_history.open", "File history", "File history",
 			func() -> void:
 				var file: Dictionary = target.call()
-				page.call().open_file_history(String(file["path"]), String(file["start"]), String(file["start_name"])),
+				page.call().open_file_history(String(file["path"]), String(file["start"]), String(file["start_name"]),
+						int(file.get("line", -1))),
 			PackedStringArray(["Ctrl+Shift+H"]),
 			func() -> bool: return not target.call().is_empty(), _says("Select a file"))
-	# Blame is the File history's switch: there it turns it on and off;
-	# anywhere else it opens the file's history with it on.
+	# File history is the blame: Blame opens it at the caret's line.
 	Actions.register(&"file_history.blame", "Blame", "File history",
 			func() -> void:
 				var file: Dictionary = target.call()
-				if shown.call():
-					var file_view: FileView = page.call().file_view()
-					file_view.set_blame(not file_view.is_blame(), int(file.get("line", -1)))
-					return
 				page.call().open_file_history(String(file["path"]), String(file["start"]), String(file["start_name"]),
-						true, int(file["line"])),
+						int(file.get("line", -1))),
 			PackedStringArray(["Ctrl+Alt+B"]),
-			func() -> bool: return shown.call() or not target.call().is_empty(), _says("Select a file"))
-	var blaming: Callable = func() -> bool:
-		return shown.call() and page.call().file_view().is_blame()
+			func() -> bool: return not shown.call() and not target.call().is_empty(),
+			func() -> String: return tr("Already blaming") if shown.call() else tr("Select a file"))
+	var blaming: Callable = shown
 	Actions.register(&"blame.before", "Blame before this commit", "Blame",
 			func() -> void: page.call().file_view().blame_before(), PackedStringArray(),
 			func() -> bool: return blaming.call() and page.call().file_view().can_blame_before(),

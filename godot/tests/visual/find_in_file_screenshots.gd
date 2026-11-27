@@ -113,10 +113,10 @@ func _ready() -> void:
 		await _shot("closed-caret-at-match-" + theme, null, "")
 
 		# The Blame of the working copy.
-		page.active_view().open_file_history(FILE, "", "", true)
+		page.active_view().open_file_history(FILE)
 		var file_view: FileView = page.active_view().file_view()
 		var blame: BlameView = file_view.blame_view()
-		if not await _wait(func() -> bool: return file_view.is_blame() and blame.row_count() == 100):
+		if not await _wait(func() -> bool: return blame.row_count() == 100):
 			return
 		blame.grab_focus()
 		Actions.run_action(&"view.find")

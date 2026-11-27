@@ -1,11 +1,11 @@
 extends Node
 ## Captures File history in numbered shots, dark then light: the
-## uncommitted changes, a commit with its details, the rename (its chip and
-## the old → new diff), a version's menu, the filter (its matches, then no
+## uncommitted changes' blame, a commit with its details, the rename (its
+## chip), a version's menu, the filter (its matches, then no
 ## match), two versions selected, those versions in Compare (filtered to the
 ## file), the field's options popover, compact rows, a history read from
 ## another branch ("as of …"), a deleted file's history, the files' menu in
-## Changes; then, dark only, the diff's menu, Open in History
+## Changes; then, dark only, the blame's menu, Open in History
 ## with that file's menu, Restore version with its toast and what it
 ## changed, and the minimum window width. Pass --repo=<the CLI's history
 ## fixture> --out=<directory> and launch windowed with GITBELLO_CONFIG set
@@ -57,7 +57,7 @@ func _ready() -> void:
 		await _shot("changes-menu-" + mode, changes.context_menu())
 		changes.context_menu().hide()
 		Actions.run_action(&"file_history.open")
-		if not await _loaded(session, view) or not await _diff_shown(view):
+		if not await _loaded(session, view) or not await _blame_shown(view):
 			return
 		# The row's line counts come after the status.
 		if not await _wait(func() -> bool:
@@ -66,12 +66,12 @@ func _ready() -> void:
 		await _shot("uncommitted-" + mode, null)
 		# A commit with a message body and a co-author.
 		list.select_only(1)
-		if not await _wait(func() -> bool: return view.details_header().has_body()) or not await _diff_shown(view):
+		if not await _wait(func() -> bool: return view.details_header().has_body()) or not await _blame_shown(view):
 			return
 		await _shot("commit-" + mode, null)
 		# The rename.
 		list.select_only(4)
-		if not await _diff_shown(view):
+		if not await _blame_shown(view):
 			return
 		await _shot("rename-" + mode, null)
 		list.context_menu_requested.emit(4, Vector2(160, list.row_top(4) + list.row_extent(4) * 0.5))
@@ -81,7 +81,7 @@ func _ready() -> void:
 		view.filter_field().set_text("login")
 		if not await _wait(func() -> bool:
 			return int(session.file_history_info()["count"]) == 2 and list.row_count() == 2) \
-				or not await _diff_shown(view):
+				or not await _blame_shown(view):
 			return
 		view.filter_field().focus_text()
 		view.filter_field().text_box().deselect()
@@ -93,7 +93,7 @@ func _ready() -> void:
 		await _shot("filter-no-match-" + mode, null)
 		view.filter_field().set_text("")
 		list.grab_focus()
-		if not await _wait(func() -> bool: return list.row_count() == 7) or not await _diff_shown(view):
+		if not await _wait(func() -> bool: return list.row_count() == 7) or not await _blame_shown(view):
 			return
 		# Two versions selected, then compared.
 		list.select_only(1)
@@ -115,18 +115,18 @@ func _ready() -> void:
 		view.options_popover().hide()
 		Actions.run_action(&"history.toggle_compact")
 		list.select_only(2)
-		if not await _diff_shown(view):
+		if not await _blame_shown(view):
 			return
 		await _shot("compact-" + mode, null)
 		Actions.run_action(&"history.toggle_compact")
 		# Read from another branch.
 		worktree.open_file_history(FILE, "topic", "topic")
-		if not await _loaded(session, view) or not await _diff_shown(view):
+		if not await _loaded(session, view) or not await _blame_shown(view):
 			return
 		await _shot("as-of-topic-" + mode, null)
 		# A deleted file.
 		worktree.open_file_history("gone.txt")
-		if not await _loaded(session, view) or not await _diff_shown(view):
+		if not await _loaded(session, view) or not await _blame_shown(view):
 			return
 		await _shot("deleted-file-" + mode, null)
 		Actions.run_action(&"file_history.close")
@@ -134,13 +134,14 @@ func _ready() -> void:
 	worktree.open_file_history(FILE)
 	if not await _loaded(session, view):
 		return
-	# The diff's menu.
+	# The blame's menu.
 	list.select_only(4)
-	if not await _diff_shown(view):
+	if not await _blame_shown(view):
 		return
-	view.diff_panel().view().context_menu_requested.emit(0, Vector2(220, 70))
-	await _shot("diff-menu", view.diff_menu())
-	view.diff_menu().hide()
+	view.blame_view().context_menu_requested.emit(0, Vector2(420, 70))
+	await _shot("blame-menu", view.blame_menu())
+	view.blame_menu().hide()
+	view.version_list().grab_focus()
 	# Open in History, and the menu of a commit's file there.
 	var renamed_oid: String = String(list.version_at(4).get("oid", ""))
 	Actions.run_action(&"file_history.show_in_history")
@@ -157,7 +158,7 @@ func _ready() -> void:
 	var path: String = repo.path_join(FILE)
 	var edited: String = FileAccess.get_file_as_string(path)
 	list.select_only(5)
-	if not await _diff_shown(view):
+	if not await _blame_shown(view):
 		return
 	Actions.run_action(&"file_history.restore")
 	if not await _wait(func() -> bool:
@@ -166,7 +167,7 @@ func _ready() -> void:
 	await _shot("restored", null)
 	# What the restore changed, as the uncommitted changes.
 	list.select_only(0)
-	if not await _wait(func() -> bool: return view.on_working_row()) or not await _diff_shown(view):
+	if not await _wait(func() -> bool: return view.on_working_row()) or not await _blame_shown(view):
 		return
 	await _shot("restored-changes", null)
 	# The toast's Undo.
@@ -178,7 +179,7 @@ func _ready() -> void:
 	# The minimum window width.
 	list.select_only(4)
 	get_window().size = Vector2i(get_window().min_size.x, 860)
-	if not await _diff_shown(view):
+	if not await _blame_shown(view):
 		return
 	await _shot("narrow", null)
 	while main.tab_count() > 0:
@@ -194,12 +195,17 @@ func _loaded(session: RepoSession, view: FileView) -> bool:
 				and not view.is_loading())
 
 
-func _diff_shown(view: FileView) -> bool:
+## The selected version's blame shows all its lines, or what it says
+## instead (a deleting commit).
+func _blame_shown(view: FileView) -> bool:
 	for frame: int in 3:
 		await get_tree().process_frame
 	return await _wait(func() -> bool:
-		return String(view.session.slot_diff_info("file").get("state", "")) == "ready" \
-				and view.diff_panel().view().row_count() > 0)
+		if not view.blame_message_text().is_empty():
+			return true
+		var info: Dictionary = view.session.blame_info()
+		return String(info.get("state", "")) == "done" and int(info.get("lines", 0)) > 0 \
+				and view.blame_view().row_count() == int(info["lines"]))
 
 
 func _wait(predicate: Callable) -> bool:

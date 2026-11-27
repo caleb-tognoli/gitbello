@@ -3023,6 +3023,16 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
+    /// The row of `path` (repository-relative) in the loaded commit's files
+    /// (`commit_files`), or -1.
+    #[func]
+    fn commit_file_index(&self, path: GString) -> i64 {
+        let path = PathBuf::from(path.to_string());
+        self.read(|s| s.commit()?.files.iter().position(|file| file.path == path))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
     /// Shows the diff of `path` in the loaded commit; `commit_diff_changed` follows.
     #[func]
     fn select_commit_file(&self, path: GString, full: bool) {

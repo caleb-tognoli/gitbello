@@ -24,6 +24,10 @@ var _menu: ActionMenu = ActionMenu.new()
 var _file_menu: ActionMenu = ActionMenu.new()
 var _shown_oid: String = ""
 var _requested_oid: String = ""
+## The file to select instead of the first when commit `_preferred_oid`
+## loads (`prefer_file`).
+var _preferred_oid: String = ""
+var _preferred_file: String = ""
 
 
 @onready var _files_box: VBoxContainer = %FilesBox
@@ -238,9 +242,33 @@ func _on_commit_loaded() -> void:
 	_files.show_files(count)
 	_files_empty.visible = count == 0
 	if count > 0:
-		_files.select_only(0)
+		var row: int = maxi(_preferred_row(oid), 0)
+		_files.select_only(row)
+		_files.scroll_to_row(row)
 	else:
 		_diff_panel.blank()
+
+
+## Selects `file` (a path in commit `oid`) instead of the first file when
+## the commit shows, now if it shows already; "" for the first.
+func prefer_file(oid: String, file: String) -> void:
+	_preferred_oid = oid if not file.is_empty() else ""
+	_preferred_file = file
+	if not _preferred_oid.is_empty() and not _shown_oid.is_empty() and _shown_oid.begins_with(oid):
+		var row: int = _preferred_row(_shown_oid)
+		if row >= 0:
+			_files.select_only(row)
+			_files.scroll_to_row(row)
+
+
+## The row of the preferred file in commit `oid` (used up), or -1.
+func _preferred_row(oid: String) -> int:
+	if _preferred_oid.is_empty() or not oid.begins_with(_preferred_oid):
+		return -1
+	var row: int = session.commit_file_index(_preferred_file)
+	_preferred_oid = ""
+	_preferred_file = ""
+	return row
 
 
 ## The people's cards (`CommitHeader.people`), for tests.
