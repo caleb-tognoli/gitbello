@@ -11,13 +11,26 @@ const RECORD_SEP: u8 = 0;
 /// Separator between the co-author trailer values (`%x1e`).
 const COAUTHOR_SEP: char = '\x1e';
 
-/// Arguments for the graph log (ARCHITECTURE §3.3). Fields: hash, parents, author name,
-/// author email, author time, subject, `Co-authored-by` trailer values.
+/// The refs All branches starts from: every ref and HEAD (`--all` keeps sibling
+/// worktrees' detached HEADs) but the ones that are not branches or tags. Stashes are
+/// listed separately; notes are their own root history; `git maintenance` writes
+/// `refs/prefetch/*` ahead of the remote-tracking branches; `refs/original/*` holds
+/// filter-branch backups and `refs/replace/*` replacement objects. Fetched namespaces
+/// such as `refs/pull/*` stay: the user fetched them on purpose.
+pub const ALL_REFS_ARGS: &[&str] = &[
+    "--exclude=refs/stash",
+    "--exclude=refs/notes/*",
+    "--exclude=refs/prefetch/*",
+    "--exclude=refs/original/*",
+    "--exclude=refs/replace/*",
+    "--all",
+];
+
+/// Arguments for the graph log (ARCHITECTURE §3.3), which reads its tips from stdin
+/// (`--stdin`, listed with [`ALL_REFS_ARGS`] or HEAD). Fields: hash, parents, author
+/// name, author email, author time, subject, `Co-authored-by` trailer values.
 pub const LOG_ARGS: &[&str] = &[
     "log",
-    // Stashes are listed separately; their commits would clutter the graph.
-    "--exclude=refs/stash",
-    "--all",
     "--topo-order",
     "-z",
     "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1e)",

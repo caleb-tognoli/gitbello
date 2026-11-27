@@ -152,6 +152,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Razor component attribute values that are text or a name (`@bind:event="oninput"`,
   `@bind:format="yyyy-MM-dd"`, `@ref="counter"`) are coloured as strings.
 
+### Fixes and polish
+- History's All branches no longer shows git notes, the commits `git maintenance` prefetches,
+  filter-branch backups or replace refs as unlabelled commits and stray histories.
+
 ## 1.2.0
 
 ### Markdown diffs

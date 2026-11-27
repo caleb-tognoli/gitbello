@@ -105,7 +105,7 @@ The main parsing sources are:
 | Status | `git status --porcelain=v2 -z --branch --show-stash` |
 | Refs | `git for-each-ref --format=...` with NUL-separated fields (includes upstream, ahead/behind via `%(upstream:track)`) |
 | Worktrees | `git worktree list --porcelain -z` |
-| Log | `git log --all --topo-order -z --format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s` plus the body's `Co-authored-by:` trailers (streamed) |
+| Log | `git log --stdin --topo-order -z --format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s` plus the body's `Co-authored-by:` trailers (streamed), from the tips `git rev-list --no-walk=unsorted --all` lists, leaving out `refs/stash`, `refs/notes/*`, `refs/prefetch/*`, `refs/original/*` and `refs/replace/*` |
 | In-progress operation | presence of `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REBASE_HEAD` and `rebase-merge/` in the git dir (`git rev-parse --git-dir`, `--git-common-dir`) |
 
 Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashEntry`, `OperationState`, …) are plain Rust structs in core. gdext converts them to `Dictionary` or packed arrays only at the boundary.

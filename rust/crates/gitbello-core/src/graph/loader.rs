@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 use super::index::GraphIndex;
-use super::log::{LogParseError, LogRecord, RecordSplitter, LOG_ARGS};
+use super::log::{LogParseError, LogRecord, RecordSplitter, ALL_REFS_ARGS, LOG_ARGS};
 use super::HistoryScope;
 use crate::git::{CancelToken, GitError, GitErrorKind, GitRunner};
 use crate::jobs::{JobId, JobOutput, JobScheduler, JobSpec};
@@ -404,24 +404,22 @@ fn load(
     Ok(true)
 }
 
-/// The commits the history starts from, sorted: HEAD, or every ref (but the
-/// stash) and HEAD as `log --all` takes them.
+/// The commits the history starts from, sorted: HEAD, or every ref but the
+/// hidden ones ([`ALL_REFS_ARGS`]) and HEAD.
 fn list_tips(
     runner: &GitRunner,
     repo: &Path,
     shared: &Shared,
     scope: super::HistoryScope,
 ) -> Result<Vec<String>, GraphLoadError> {
-    let args: &[&str] = match scope {
+    let args: Vec<&str> = match scope {
         super::HistoryScope::CurrentBranch => {
-            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]
+            vec!["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]
         }
-        super::HistoryScope::AllBranches => &[
-            "rev-list",
-            "--no-walk=unsorted",
-            "--exclude=refs/stash",
-            "--all",
-        ],
+        super::HistoryScope::AllBranches => ["rev-list", "--no-walk=unsorted"]
+            .into_iter()
+            .chain(ALL_REFS_ARGS.iter().copied())
+            .collect(),
     };
     let output = match runner
         .read(repo)
@@ -484,11 +482,7 @@ fn stream_log(
     input: String,
     publish: bool,
 ) -> Result<bool, GraphLoadError> {
-    let mut args: Vec<&str> = LOG_ARGS
-        .iter()
-        .copied()
-        .filter(|arg| *arg != "--all" && *arg != "--exclude=refs/stash")
-        .collect();
+    let mut args: Vec<&str> = LOG_ARGS.to_vec();
     args.extend(["--stdin", "--"]);
     let mut stream = runner.read(repo).args(args).stdin(input).stream()?;
     let mut splitter = RecordSplitter::new();

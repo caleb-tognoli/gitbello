@@ -479,3 +479,67 @@ fn a_reload_after_rewritten_history_loads_in_full() {
     assert_eq!(next.index().row_count(), 2, "the dropped commit is gone");
     assert_eq!(hashes(&next)[0], repo.head());
 }
+
+/// A commit reachable only from `refname`: committed on a scratch branch that
+/// is then deleted.
+fn commit_only_under(repo: &TestRepo, refname: &str, subject: &str) -> String {
+    repo.git(&["checkout", "-q", "-b", "scratch"]);
+    let hash = repo.commit("hidden.txt", subject, subject);
+    repo.git(&["update-ref", refname, &hash]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["branch", "-q", "-D", "scratch"]);
+    hash
+}
+
+/// A replace ref for a commit nothing reaches, so it changes no shown commit;
+/// returns the replacement, reachable only from the replace ref.
+fn replace_ref(repo: &TestRepo) -> String {
+    let replaced = commit_only_under(repo, "refs/scratch", "replaced");
+    repo.git(&["update-ref", "-d", "refs/scratch"]);
+    commit_only_under(repo, &format!("refs/replace/{replaced}"), "replacement")
+}
+
+#[test]
+fn all_branches_leaves_out_notes_prefetch_original_and_replace_refs() {
+    let repo = TestRepo::init();
+    repo.commit("f.txt", "1\n", "one");
+    let two = repo.commit("f.txt", "2\n", "two");
+    let scheduler = scheduler_for(&repo);
+    let first = reload(&scheduler, &repo, None);
+    assert_eq!(first.index().row_count(), 2);
+
+    // A note (its own root history), what `git maintenance` prefetches, a
+    // filter-branch backup and a replace ref: none of them is a branch.
+    repo.git(&["notes", "add", "-m", "a note", &two]);
+    let hidden = [
+        commit_only_under(&repo, "refs/prefetch/remotes/origin/main", "prefetched"),
+        commit_only_under(&repo, "refs/original/refs/heads/main", "backup"),
+        replace_ref(&repo),
+    ];
+    // Fetched namespaces stay.
+    let pull = commit_only_under(&repo, "refs/pull/1/head", "pull request");
+    let three = repo.commit("f.txt", "3\n", "three");
+
+    let next = reload(&scheduler, &repo, Some(&first));
+    assert!(next.is_incremental(), "the old tips are all still there");
+    let full = reload(&scheduler, &repo, None);
+    for loader in [&next, &full] {
+        let rows = hashes(loader);
+        let index = loader.index();
+        let subjects: Vec<String> = (0..index.row_count())
+            .map(|row| index.commit(row).unwrap().subject.to_owned())
+            .collect();
+        assert!(
+            rows.contains(&three) && rows.contains(&pull),
+            "{subjects:?}"
+        );
+        for hash in &hidden {
+            assert!(!rows.contains(hash), "{subjects:?}");
+        }
+        assert!(
+            !subjects.iter().any(|s| s.starts_with("Notes added by")),
+            "{subjects:?}"
+        );
+    }
+    assert_eq!(hashes(&full).len(), 4, "one, two, pull request, three");
+}
