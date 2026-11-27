@@ -64,6 +64,8 @@ func run() -> void:
 	expect(Paths.same(main.current_page().repo_path(), repo_2), "choosing an open repository focuses its tab")
 	expect(not main.has_home_tab(), "and closes the Home tab")
 
+	await _check_middle_click(main, home, repo_1, repo_2)
+
 	# Summaries arrive for the rows on screen.
 	Actions.run_action(&"home.open")
 	expect(await wait_until(func() -> bool: return not Core.repo_summary(repo_1).is_empty()),
@@ -290,6 +292,71 @@ func _check_progress(main: Main, ops: LibraryOps) -> void:
 	ops._on_job_cancelled(190030, "", "")
 	await get_tree().process_frame
 	expect(ops.clones().is_empty() and row_bar.call() == null, "a cancelled clone's row goes")
+
+
+## A middle click on a row or card opens the repository in a new tab and
+## Home stays on screen: Home filling the window becomes the Home tab.
+## Leaves `repo_2`'s tab and the Home tab open.
+func _check_middle_click(main: Main, home: Home, repo_1: String, repo_2: String) -> void:
+	while main.tab_count() > 0:
+		main.close_tab(0)
+	await get_tree().process_frame
+	expect(main.home_shown() and not main.has_home_tab(), "Home fills the window before the middle click")
+	home.filter_field().focus_text()
+	await get_tree().process_frame
+	var focus: Control = home.get_viewport().gui_get_focus_owner()
+	await _middle_click(home, home.row_for(repo_1))
+	expect(await wait_until(func() -> bool: return main.tab_count() == 1), "a middle click opens a new tab")
+	expect(main.page_for(repo_1) != null, "the middle-clicked repository opens")
+	expect(main.home_shown() and main.has_home_tab() and main.current_page() == null,
+			"Home stays on screen, as the Home tab")
+	expect_eq(main.tab_bar().current_tab, 1, "the Home tab stays last and selected")
+	expect(home.get_viewport().gui_get_focus_owner() == focus, "the focus stays where it was")
+	expect(await wait_until(func() -> bool:
+		var row: Control = home.row_for(repo_1)
+		return row != null and row.find_child("Open", true, false) != null), "the row is marked open")
+	expect(await wait_until(func() -> bool: return home.card_for(repo_2) != null), "a card to middle-click")
+	await _middle_click(home, home.card_for(repo_2))
+	expect(await wait_until(func() -> bool: return main.tab_count() == 2), "a card opens a new tab too")
+	expect(main.page_at(1) == main.page_for(repo_2) and main.tab_bar().current_tab == 2 and main.home_shown(),
+			"the new tab goes before the Home tab, which stays selected")
+	await _middle_click(home, home.row_for(repo_1))
+	await get_tree().process_frame
+	expect(main.tab_count() == 2 and main.home_shown(), "an open repository opens no tab and Home stays")
+	home.chosen.emit(repo_1)
+	await get_tree().process_frame
+	expect(main.page_at(0).visible and main.current_page() == main.page_at(0) and not home.visible,
+			"the background tab shows once chosen")
+	main.close_tab(0)
+	Actions.run_action(&"home.open")
+	await get_tree().process_frame
+
+
+## Presses and releases the middle button over `control`, through the
+## viewport (so autoscroll sees it too).
+func _middle_click(home: Home, control: Control) -> void:
+	expect(control != null, "a control to middle-click")
+	if control == null:
+		return
+	var path: String = String(control.get_meta(&"path", ""))
+	if control.get_parent() is VBoxContainer:
+		home.show_row(path)
+		await get_tree().process_frame
+	var at: Vector2 = control.get_global_rect().get_center()
+	var viewport: Viewport = control.get_viewport()
+	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.position = at
+	motion.global_position = at
+	viewport.push_input(motion, true)
+	for pressed: bool in [true, false]:
+		var click: InputEventMouseButton = InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_MIDDLE
+		click.button_mask = MOUSE_BUTTON_MASK_MIDDLE if pressed else 0
+		click.pressed = pressed
+		click.position = at
+		click.global_position = at
+		viewport.push_input(click, true)
+	await get_tree().process_frame
 
 
 static func _has(paths: PackedStringArray, path: String) -> bool:

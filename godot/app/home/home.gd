@@ -8,6 +8,9 @@ extends PanelContainer
 
 ## The user chose repository `path` (a click, Enter, or a card).
 signal chosen(path: String)
+## The user middle-clicked repository `path`: open it in a tab of its own and
+## stay on Home.
+signal chosen_in_background(path: String)
 
 ## The Add menu, in order (&"" is a separator).
 const ADD_ACTIONS: Array[StringName] = [&"repo.clone", &"repo.add_existing", &"repo.scan", &"",
@@ -334,6 +337,7 @@ func _add_row(row: Dictionary) -> void:
 	var button: Button = Button.new()
 	button.theme_type_variation = &"HomeRow"
 	button.set_meta(&"path", path)
+	button.add_to_group(AutoScroll.OWN_MIDDLE_CLICK)
 	button.tooltip_text = path
 	button.pressed.connect(func() -> void: chosen.emit(path))
 	button.gui_input.connect(_on_row_input.bind(button, row))
@@ -389,6 +393,7 @@ func _card(row: Dictionary, title: String) -> Button:
 	var button: Button = Button.new()
 	button.theme_type_variation = &"HomeCard"
 	button.set_meta(&"path", path)
+	button.add_to_group(AutoScroll.OWN_MIDDLE_CLICK)
 	button.tooltip_text = path
 	button.custom_minimum_size.x = float(get_theme_constant(&"card_width", THEME_TYPE))
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -634,12 +639,16 @@ func run_row_item(path: String, item: RowItem) -> void:
 			_on_row_menu(item, row)
 
 
-## A right-click on a row or card opens its menu where it was clicked; Up
-## on the first row goes back to the filter.
+## A right-click on a row or card opens its menu where it was clicked, a
+## middle click opens it in a new tab behind Home; Up on the first row goes
+## back to the filter.
 func _on_row_input(event: InputEvent, control: Control, row: Dictionary) -> void:
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_RIGHT:
 		show_menu(row, control.get_screen_position() + mouse.position)
+		control.accept_event()
+	elif mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_MIDDLE:
+		chosen_in_background.emit(String(row["path"]))
 		control.accept_event()
 	elif event.is_action_pressed("ui_up", false, true) and control.get_parent() == _list \
 			and not _order.is_empty() and Paths.same(String(row["path"]), _order[0]):

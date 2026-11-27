@@ -163,6 +163,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   stale until the window is focused again.
 - Pull names the branch's upstream, so a branch whose config lists several merge refs
   pulls the one shown instead of failing with "Cannot fast-forward to multiple branches".
+- Middle-click a repository on Home to open it in a new tab while you stay on Home.
 
 ## 1.2.0
 

@@ -31,7 +31,7 @@ One tab per repo, never per worktree; the title is the repo name.
 
 ## Home
 
-One page for finding, opening and adding repositories. It fills the window when no tab is open and opens as a Home tab from the tab-strip **+** or Ctrl+N. There is at most one Home tab, always last: **+** focuses it when it exists. Choosing a repository turns the Home tab into that repository's tab, or focuses its tab and closes Home when it is already open. Home tabs are not saved with the open tabs; tabs keep being restored at launch, and Home shows when none come back.
+One page for finding, opening and adding repositories. It fills the window when no tab is open and opens as a Home tab from the tab-strip **+** or Ctrl+N. There is at most one Home tab, always last: **+** focuses it when it exists. Choosing a repository turns the Home tab into that repository's tab, or focuses its tab and closes Home when it is already open. Middle-clicking a row or card opens it in a new tab before the Home tab and stays on Home (Home filling the window becomes the Home tab); an already open repository is left as it is. Home tabs are not saved with the open tabs; tabs keep being restored at launch, and Home shows when none come back.
 
 ```
 [ Filter repositories…                          ]       [ + Add v ]

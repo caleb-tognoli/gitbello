@@ -92,6 +92,7 @@ func _ready() -> void:
 	_home.ops = _library
 	_home.is_open = _library.is_open
 	_home.chosen.connect(_open_from_home)
+	_home.chosen_in_background.connect(func(path: String) -> void: open_repo(path, true))
 	_spinner.wait_time = BigButton.SPIN_SECONDS
 	_spinner.timeout.connect(func() -> void:
 		_spin_frame = (_spin_frame + 1) % AppTheme.SPINNER_FRAMES
@@ -198,12 +199,15 @@ static func repo_from_args(args: PackedStringArray) -> String:
 
 ## Opens `path` (a repository or one of its worktrees): focuses the tab of
 ## its repository and shows that worktree, or opens a new tab (before the
-## Home tab, which stays last).
-func open_repo(path: String) -> RepoTab:
+## Home tab, which stays last). With `background` (a middle click on Home)
+## the shown tab stays shown: an open repository is left as it is, and Home
+## filling the window becomes the Home tab.
+func open_repo(path: String, background: bool = false) -> RepoTab:
 	for i: int in _pages.size():
 		if _pages[i].has_worktree(path):
-			_tabs.current_tab = i
-			_pages[i].show_worktree(path)
+			if not background:
+				_tabs.current_tab = i
+				_pages[i].show_worktree(path)
 			return _pages[i]
 	var session: RepoSession = Core.open_session(path)
 	if session == null:
@@ -211,27 +215,49 @@ func open_repo(path: String) -> RepoTab:
 		return null
 	for i: int in _pages.size():
 		if _pages[i].view_for(session.repo_path()) != null:
-			_tabs.current_tab = i
-			_pages[i].show_worktree(session.repo_path())
+			if not background:
+				_tabs.current_tab = i
+				_pages[i].show_worktree(session.repo_path())
 			return _pages[i]
+	# A new tab takes the focus as it sets up; one opened behind gives it back.
+	var focus: Control = get_viewport().gui_get_focus_owner() if background else null
 	var page: RepoTab = REPO_TAB.instantiate() as RepoTab
 	page.feedback = _feedback
 	_content.add_child(page)
 	page.setup(session)
 	page.state_changed.connect(_on_page_state.bind(page))
 	page.notice.connect(func(title: String, message: String) -> void: _toasts.show_toast(title, message))
-	var had_home: bool = _close_home_tab()
-	_pages.append(page)
-	_tabs.add_tab(page.title())
-	_tabs.set_tab_metadata(_tabs.tab_count - 1, page)
-	if had_home:
-		_add_home_tab()
-	_tabs.current_tab = _pages.size() - 1
+	if background:
+		_add_background_tab(page)
+	else:
+		var had_home: bool = _close_home_tab()
+		_pages.append(page)
+		_tabs.add_tab(page.title())
+		_tabs.set_tab_metadata(_tabs.tab_count - 1, page)
+		if had_home:
+			_add_home_tab()
+		_tabs.current_tab = _pages.size() - 1
 	_on_page_state(page)
 	_update_view()
+	if is_instance_valid(focus) and focus.is_visible_in_tree():
+		focus.grab_focus()
 	_save_tabs()
 	_home.queue_rebuild()
 	return page
+
+
+## Adds `page`'s tab before the Home tab without leaving the shown tab; Home
+## filling the window gets its Home tab first, so it stays on screen.
+func _add_background_tab(page: RepoTab) -> void:
+	if _pages.is_empty() and not _home_tab:
+		_add_home_tab()
+	_pages.append(page)
+	_tabs.add_tab(page.title())
+	_tabs.set_tab_metadata(_tabs.tab_count - 1, page)
+	if _home_tab:
+		# Moving a tab keeps the current one selected, without tab_changed.
+		_tabs.move_tab(_tabs.tab_count - 1, _pages.size() - 1)
+	_current = _tabs.current_tab
 
 
 ## Shows Home: the whole window without tabs, else the Home tab (opened
