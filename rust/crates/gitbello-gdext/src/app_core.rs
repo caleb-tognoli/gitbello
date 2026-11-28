@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use gitbello_core::activity::{self, RepoActivity};
 use gitbello_core::avatars::{Provider, Providers};
 use gitbello_core::changes::split_message;
 use gitbello_core::compare::{push_recent, CompareMode, CompareSide, RecentComparison};
-use gitbello_core::config::{parse_accent, LanguageChoice, ThemeChoice};
+use gitbello_core::config::{parse_accent, LanguageChoice, OpenTab, ThemeChoice};
 use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::git::{CommandOutcome, GitErrorKind};
@@ -149,6 +150,9 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         }
         RuntimeEvent::SummaryLoaded { repo } => {
             core.emit_signal("repo_summary_ready", &[path_str(&repo).to_variant()]);
+        }
+        RuntimeEvent::ActivityLoaded { repo } => {
+            core.emit_signal("activity_ready", &[path_str(&repo).to_variant()]);
         }
         RuntimeEvent::AvatarChanged { email } => {
             core.emit_signal("avatar_changed", &[gstr(&email).to_variant()]);
@@ -501,6 +505,10 @@ impl AppCore {
     #[signal]
     fn repo_summary_ready(path: GString);
 
+    /// The activity of library entry `path` (see `activity`) arrived.
+    #[signal]
+    fn activity_ready(path: GString);
+
     /// The profile picture of `email` (normalized: trimmed, lowercase)
     /// arrived or went away; see `avatar`.
     #[signal]
@@ -788,6 +796,42 @@ impl AppCore {
             .unwrap_or_default()
     }
 
+    /// Monday 00:00 of the week holding `time` (Unix seconds), in a local
+    /// time `offset` seconds east of UTC (docs/ACTIVITY.md).
+    #[func]
+    fn activity_week_start(&self, time: i64, offset: i64) -> i64 {
+        activity::week_start(time, offset)
+    }
+
+    /// Reads the week from `start` (`activity_week_start`) of every library
+    /// repository in the background, a few at a time, each ending with
+    /// `activity_ready`; another week drops what was read of the last one.
+    /// `now` dates the never-pushed cut-off. Returns the repositories read,
+    /// in library order.
+    #[func]
+    fn load_activity(&mut self, start: i64, now: i64) -> PackedStringArray {
+        runtime_cell::with(|rt| {
+            rt.load_activity(start, now)
+                .iter()
+                .map(|p| path_str(p))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// What was read of `path` for the week asked for last, or {}:
+    /// `{week_start, missing, error (as git_error's, or {}), email, events:
+    /// [{time, day (0 Monday … 6), kind (commit, merge, branch_created,
+    /// rebase, fast_forward, shelf), branch, oid, text}] newest first, left:
+    /// [{kind (uncommitted, unpushed, never_pushed, shelf), branch,
+    /// worktree, count, since (-1 unknown), oid, name}]}`.
+    #[func]
+    fn activity(&self, path: GString) -> VarDictionary {
+        runtime_cell::with(|rt| rt.activity(Path::new(&path.to_string())).map(activity_dict))
+            .flatten()
+            .unwrap_or_default()
+    }
+
     /// Looks for repositories under `root`, `depth` folders down; returns
     /// the job id (`repository_job_*` signals, then `scan_results`).
     #[func]
@@ -882,11 +926,21 @@ impl AppCore {
         .unwrap_or_default()
     }
 
-    /// Tabs to restore on launch.
+    /// Tabs to restore on launch, in order: `{"path": …}` for a repository,
+    /// `{"page": kind}` for one of the app's own pages.
     #[func]
-    fn saved_tabs(&self) -> PackedStringArray {
-        runtime_cell::with(|rt| rt.config().open_tabs.iter().map(|p| path_str(p)).collect())
-            .unwrap_or_default()
+    fn saved_tabs(&self) -> Array<VarDictionary> {
+        runtime_cell::with(|rt| {
+            rt.config()
+                .open_tabs
+                .iter()
+                .map(|tab| match tab {
+                    OpenTab::Repo(path) => vdict! { "path" => &path_str(path) },
+                    OpenTab::Page(kind) => vdict! { "page" => &gstr(kind) },
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     #[func]
@@ -894,16 +948,22 @@ impl AppCore {
         runtime_cell::with(|rt| rt.config().active_tab.map_or(-1, to_i64)).unwrap_or(-1)
     }
 
-    /// Remembers open tabs in the config file. Returns
-    /// an error message, or an empty string.
+    /// Remembers open tabs (as `saved_tabs` gives them) in the config file.
+    /// Returns an error message, or an empty string.
     #[func]
-    fn save_tabs(&mut self, paths: PackedStringArray, active: i64) -> GString {
+    fn save_tabs(&mut self, tabs: Array<VarDictionary>, active: i64) -> GString {
         runtime_cell::with(|rt| {
             let config = rt.config_mut();
-            config.open_tabs = paths
-                .as_slice()
-                .iter()
-                .map(|p| PathBuf::from(p.to_string()))
+            config.open_tabs = tabs
+                .iter_shared()
+                .filter_map(|tab| {
+                    if let Some(kind) = tab.get("page") {
+                        Some(OpenTab::Page(kind.to_string()))
+                    } else {
+                        tab.get("path")
+                            .map(|path| OpenTab::Repo(PathBuf::from(path.to_string())))
+                    }
+                })
                 .collect();
             config.active_tab = usize::try_from(active).ok();
             rt.save_config()
@@ -1499,6 +1559,46 @@ impl AppCore {
 /// A job id for GDScript; -1 when the runtime is not running.
 fn job_id(job: Option<u64>) -> i64 {
     job.map_or(-1, |job| i64::try_from(job).unwrap_or(i64::MAX))
+}
+
+fn activity_dict(read: &RepoActivity) -> VarDictionary {
+    let events: Array<VarDictionary> = read
+        .events
+        .iter()
+        .map(|e| {
+            vdict! {
+                "time" => e.time,
+                "day" => i64::from(e.day),
+                "kind" => &gstr(e.kind.as_str()),
+                "branch" => &gstr(e.branch.as_deref().unwrap_or_default()),
+                "oid" => &gstr(&e.oid),
+                "text" => &gstr(&e.text),
+            }
+        })
+        .collect();
+    let left: Array<VarDictionary> = read
+        .left
+        .iter()
+        .map(|l| {
+            vdict! {
+                "kind" => &gstr(l.kind.as_str()),
+                "branch" => &gstr(l.branch.as_deref().unwrap_or_default()),
+                "worktree" => &l.worktree.as_deref().map(path_str).unwrap_or_default(),
+                "count" => i64::from(l.count),
+                "since" => l.since.unwrap_or(-1),
+                "oid" => &gstr(l.oid.as_deref().unwrap_or_default()),
+                "name" => &gstr(&l.name),
+            }
+        })
+        .collect();
+    vdict! {
+        "week_start" => read.week_start,
+        "missing" => read.missing,
+        "error" => &read.error.as_ref().map(convert::error_dict).unwrap_or_default(),
+        "email" => &gstr(read.email.as_deref().unwrap_or_default()),
+        "events" => &events,
+        "left" => &left,
+    }
 }
 
 fn summary_dict(summary: &RepoSummary) -> VarDictionary {

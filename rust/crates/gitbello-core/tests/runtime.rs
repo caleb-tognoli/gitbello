@@ -5,7 +5,7 @@ use crate::support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use gitbello_core::config::Config;
+use gitbello_core::config::{Config, OpenTab};
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::jobs::RefreshKind;
 use gitbello_core::runtime::{normalize, Runtime, RuntimeEvent};
@@ -202,9 +202,14 @@ fn saves_config_with_open_tabs() {
     let config_path = repo.sibling("cönfig").join("config.toml");
     let mut rt = Runtime::new(Config::default(), Some(config_path.clone())).unwrap();
     let key = rt.open(repo.path());
-    rt.config_mut().open_tabs = vec![key.clone()];
+    let tabs = vec![
+        OpenTab::Page("home".into()),
+        OpenTab::Repo(key),
+        OpenTab::Page("activity".into()),
+    ];
+    rt.config_mut().open_tabs = tabs.clone();
     rt.save_config().unwrap();
     let (loaded, error) = Runtime::load_config(Some(&config_path));
     assert!(error.is_none());
-    assert_eq!(loaded.open_tabs, vec![key]);
+    assert_eq!(loaded.open_tabs, tabs);
 }

@@ -24,6 +24,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"app.about": &"Info",
 	&"app.open_config_folder": &"Folder",
 	&"home.open": &"Home",
+	&"view.activity": &"Clock",
 	&"home.row_open": &"Folder",
 	&"home.row_pin": &"Pin",
 	&"home.row_unpin": &"Pin",

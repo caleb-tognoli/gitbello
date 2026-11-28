@@ -1,5 +1,6 @@
 extends SmokeTest
-## Home (UX.md Home): the no-tab state and the Home tab, opening from
+## Home (UX.md Home): the no-tab state and the Home tab (where it sits, saved
+## and restored, alone), opening from
 ## the filter with the keyboard, remove with Undo, a missing folder
 ## relocated, scan, clone rows and Create with a template.
 
@@ -65,6 +66,7 @@ func run() -> void:
 	expect(not main.has_home_tab(), "and closes the Home tab")
 
 	await _check_middle_click(main, home, repo_1, repo_2)
+	await _check_tab_rules(main, home, repo_1, repo_2, repo_3)
 
 	# Summaries arrive for the rows on screen.
 	Actions.run_action(&"home.open")
@@ -330,6 +332,77 @@ func _check_middle_click(main: Main, home: Home, repo_1: String, repo_2: String)
 	main.close_tab(0)
 	Actions.run_action(&"home.open")
 	await get_tree().process_frame
+
+
+## Home sits anywhere in the tab bar and is saved with the tabs; it goes back
+## to filling the window when it is the only tab, and a lone page of another
+## kind stays a tab. Starts with `repo_2`'s tab and the Home tab open and ends
+## the same way.
+func _check_tab_rules(main: Main, home: Home, repo_1: String, repo_2: String, repo_3: String) -> void:
+	var bar: TabBar = main.tab_bar()
+	expect_eq(bar.tab_count, 2, "a repository tab and the Home tab")
+	bar.move_tab(1, 0)
+	main._on_tab_rearranged(0)
+	expect(main.has_home_tab() and bar.get_tab_metadata(0) == home, "the Home tab stays where it is dragged")
+	var saved: Array[Dictionary] = Core.saved_tabs()
+	expect(saved.size() == 2 and String(saved[0].get("page", "")) == "home"
+			and Paths.same(String(saved[1].get("path", "")), repo_2), "the Home tab is saved in its place: %s" % [saved])
+	main.open_repo(repo_1, true)
+	expect(await wait_until(func() -> bool: return main.tab_count() == 2), "a repository opens behind")
+	expect(bar.get_tab_metadata(2) == main.page_for(repo_1), "a new tab goes last when Home is not")
+	bar.current_tab = 0
+	home.chosen.emit(repo_3)
+	expect(await wait_until(func() -> bool: return main.tab_count() == 3), "choosing a repository opens it")
+	expect(not main.has_home_tab() and bar.get_tab_metadata(0) == main.page_for(repo_3),
+			"the chosen repository takes the Home tab's place")
+
+	# Saved tabs come back in their order, Home included.
+	_close_repositories(main)
+	var home_and_repo: Array[Dictionary] = [{"page": "home"}, {"path": repo_2}]
+	Core.save_tabs(home_and_repo, 0)
+	main._restore_tabs()
+	expect(await wait_until(func() -> bool: return main.tab_count() == 1), "saved tabs are restored")
+	expect(bar.tab_count == 2 and bar.get_tab_metadata(0) == home and main.home_shown(),
+			"the Home tab is restored first and selected")
+	var home_alone: Array[Dictionary] = [{"page": "home"}]
+	Core.save_tabs(home_alone, 0)
+	_close_repositories(main)
+	main._restore_tabs()
+	expect(bar.tab_count == 0 and main.home_shown(), "a saved Home tab alone fills the window")
+
+	# A lone page of another kind stays a tab; Home alone goes back to the window.
+	var other: Control = Control.new()
+	main.get_node("%Content").add_child(other)
+	main.add_page_kind(TabPage.new(&"smoke", "Smoke", &"Home", other))
+	main.open_page(&"smoke")
+	expect(bar.tab_count == 1 and main.shown_node() == other and other.visible and not home.visible,
+			"another page opens as a tab of its own")
+	main.open_home()
+	expect(bar.tab_count == 2 and main.home_shown(), "Home opens beside it")
+	main.close_tab(0)
+	expect(bar.tab_count == 0 and main.home_shown() and not other.visible,
+			"Home, the only tab left, fills the window again")
+	main.open_page(&"smoke")
+	main.open_repo(repo_2)
+	expect(await wait_until(func() -> bool: return main.tab_count() == 1), "a repository opens beside it")
+	_close_repositories(main)
+	expect(bar.tab_count == 1 and main.shown_node() == other and not main.home_shown(),
+			"the page stays once the last repository closes")
+	main.close_tab(0)
+	expect(bar.tab_count == 0 and main.home_shown(), "Home fills the window when no tab is left")
+	main.open_repo(repo_2)
+	expect(await wait_until(func() -> bool: return main.tab_count() == 1), "repo-2 opens again")
+	main.open_home()
+	await get_tree().process_frame
+
+
+## Closes every repository tab, leaving the app's own pages.
+func _close_repositories(main: Main) -> void:
+	while main.tab_count() > 0:
+		for i: int in main.tab_bar().tab_count:
+			if main.tab_bar().get_tab_metadata(i) == main.page_at(0):
+				main.close_tab(i)
+				break
 
 
 ## Presses and releases the middle button over `control`, through the

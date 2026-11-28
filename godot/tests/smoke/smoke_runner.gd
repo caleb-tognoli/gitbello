@@ -41,7 +41,8 @@ func _ready() -> void:
 		Engine.time_scale = 1.0
 		for row: Dictionary in Core.library_rows():
 			Core.library_remove(str(row.path))
-		Core.save_tabs(PackedStringArray(), -1)
+		var no_tabs: Array[Dictionary] = []
+		Core.save_tabs(no_tabs, -1)
 		var started: int = Time.get_ticks_msec()
 		await test.run()
 		for failure: String in test.failures:

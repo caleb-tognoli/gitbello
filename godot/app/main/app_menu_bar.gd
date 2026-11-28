@@ -19,7 +19,7 @@ const MENUS: Array[Array] = [
 		&"view.find", &"diff.find", &"diff.find_next", &"diff.find_previous", &"search.open",
 		&"history.next_match", &"history.previous_match", &"search.next_match", &"search.previous_match"]],
 	["View", [&"view.changes", &"view.history", &"view.shelves", &"view.compare", &"view.file_history",
-		&"view.search", &"",
+		&"view.search", &"", &"view.activity", &"",
 		["Diff", [&"diff.toggle_whole_file", &"diff.ignore_whitespace", &"diff.toggle_minimap", &"",
 			&"diff.cycle_mode"]],
 		["History", [&"history.current_branch", &"history.all_branches", &"", &"history.compact_rows",

@@ -13,6 +13,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use crate::activity::{self, RepoActivity};
 use crate::backend::{
     CliBackend, GitBackend, IndexWrite, PatchGuard, ShelfChange, CONTENT_MERGE_LIMIT,
 };
@@ -138,6 +139,8 @@ pub const DEFAULT_BRANCH_JOB_LABEL: &str = "read default branch";
 pub const SCAN_JOB_LABEL: &str = "scan for repositories";
 pub const LOCATION_JOB_LABEL: &str = "check location";
 pub const SUMMARY_JOB_LABEL: &str = "read repository summary";
+/// Label of an Activity read (docs/ACTIVITY.md).
+pub const ACTIVITY_JOB_LABEL: &str = "read activity";
 /// Jobs about a folder rather than an open repository: they report as
 /// [`RuntimeEvent::Job`] whether or not the folder is open.
 pub const REPOSITORY_JOB_LABELS: &[&str] = &[
@@ -228,6 +231,9 @@ pub const MAX_DISCARD_UNDO: usize = 20;
 /// Summary reads running at once, so Home leaves workers for the open tabs.
 pub const SUMMARY_JOBS: usize = 2;
 
+/// Activity reads running at once, for the same reason.
+pub const ACTIVITY_JOBS: usize = 2;
+
 /// Label of the read that finds worktrees to clean up.
 pub const CLEANUP_SCAN_JOB_LABEL: &str = "find merged worktrees";
 
@@ -311,9 +317,8 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | FILE_STATS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
         ENDINGS_SCAN_JOB_LABEL => (Background, true),
-        SUMMARY_JOB_LABEL | AUTO_FETCH_JOB_LABEL | SEARCH_JOB_LABEL | GRAPH_JOB_LABEL => {
-            (Background, false)
-        }
+        SUMMARY_JOB_LABEL | ACTIVITY_JOB_LABEL | AUTO_FETCH_JOB_LABEL | SEARCH_JOB_LABEL
+        | GRAPH_JOB_LABEL => (Background, false),
         _ => return None,
     };
     Some(policy)
@@ -512,6 +517,11 @@ pub enum RuntimeEvent {
     },
     /// The summary of `repo` requested with [`Runtime::load_summaries`] arrived.
     SummaryLoaded {
+        repo: PathBuf,
+    },
+    /// The activity of `repo` asked for with [`Runtime::load_activity`]
+    /// arrived.
+    ActivityLoaded {
         repo: PathBuf,
     },
     /// A profile picture asked for with [`Runtime::request_avatar`] arrived
@@ -2091,6 +2101,13 @@ pub struct Runtime {
     /// Keys of queued and running summary reads.
     summary_wanted: HashSet<String>,
     summary_running: usize,
+    /// The week Activity asked for last (see [`activity::week_start`]) and
+    /// what arrived of it, by [`path_key`].
+    activity_week: Option<i64>,
+    activity_now: i64,
+    activity: HashMap<String, RepoActivity>,
+    activity_queue: VecDeque<PathBuf>,
+    activity_running: usize,
     scans: HashMap<JobId, Vec<ScanHit>>,
     locations: HashMap<JobId, LocationCheck>,
     /// git's global `init.defaultBranch` as last read, or the fallback.
@@ -2161,6 +2178,11 @@ impl Runtime {
             summary_queue: VecDeque::new(),
             summary_wanted: HashSet::new(),
             summary_running: 0,
+            activity_week: None,
+            activity_now: 0,
+            activity: HashMap::new(),
+            activity_queue: VecDeque::new(),
+            activity_running: 0,
             scans: HashMap::new(),
             locations: HashMap::new(),
             default_branch: FALLBACK_DEFAULT_BRANCH.to_owned(),
@@ -2421,6 +2443,58 @@ impl Runtime {
 
     pub fn summary(&self, path: &Path) -> Option<&RepoSummary> {
         self.summaries.get(&path_key(path))
+    }
+
+    /// Reads the week from `start` (Unix seconds, see
+    /// [`activity::week_start`]) of every repository of the library in the
+    /// background, a few at a time; each arrives as
+    /// [`RuntimeEvent::ActivityLoaded`]. Asking for another week drops what
+    /// was read of the last one. `now` dates the never-pushed cut-off.
+    /// Returns the repositories it reads, in library order.
+    pub fn load_activity(&mut self, start: i64, now: i64) -> Vec<PathBuf> {
+        if self.activity_week != Some(start) {
+            self.activity.clear();
+        }
+        self.activity_week = Some(start);
+        self.activity_now = now;
+        let repos: Vec<PathBuf> = self
+            .library
+            .entries()
+            .iter()
+            .map(|e| e.path.clone())
+            .collect();
+        self.activity_queue = repos.iter().cloned().collect();
+        self.submit_activity();
+        repos
+    }
+
+    /// What arrived of `path`'s activity for the week asked for last.
+    pub fn activity(&self, path: &Path) -> Option<&RepoActivity> {
+        self.activity.get(&path_key(path))
+    }
+
+    fn submit_activity(&mut self) {
+        let Some(start) = self.activity_week else {
+            return;
+        };
+        let now = self.activity_now;
+        while self.activity_running < ACTIVITY_JOBS {
+            let Some(path) = self.activity_queue.pop_front() else {
+                return;
+            };
+            self.activity_running += 1;
+            self.scheduler
+                .submit(JobSpec::read(path, ACTIVITY_JOB_LABEL, move |ctx| {
+                    let read = activity::read_activity(
+                        ctx.backend(),
+                        ctx.repo(),
+                        start,
+                        now,
+                        ctx.cancel_token(),
+                    );
+                    Ok(JobOutput::Activity(Box::new(read)))
+                }));
+        }
     }
 
     fn submit_summaries(&mut self) {
@@ -4352,6 +4426,20 @@ impl Runtime {
         let Some(kind) = apply_avatar(self, &label, kind, out) else {
             return;
         };
+        if label == ACTIVITY_JOB_LABEL {
+            if let EventKind::Finished(_) | EventKind::Cancelled = kind {
+                self.activity_running = self.activity_running.saturating_sub(1);
+                if let EventKind::Finished(Ok(JobOutput::Activity(read))) = kind {
+                    // A read of a week asked for before the last is dropped.
+                    if self.activity_week == Some(read.week_start) {
+                        self.activity.insert(path_key(&repo), *read);
+                        out.push(RuntimeEvent::ActivityLoaded { repo });
+                    }
+                }
+                self.submit_activity();
+            }
+            return;
+        }
         if label == SUMMARY_JOB_LABEL {
             if let EventKind::Finished(_) | EventKind::Cancelled = kind {
                 self.summary_running = self.summary_running.saturating_sub(1);
@@ -5317,6 +5405,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Summary(_)
         | JobOutput::Avatar(_)
         | JobOutput::Scan(_)
+        | JobOutput::Activity(_)
         | JobOutput::Location(_)
         | JobOutput::Version(_)
         | JobOutput::MarkdownImages { .. }

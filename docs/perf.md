@@ -129,6 +129,22 @@ summary  13 of 13 in 872 ms, first after 93 ms, 134 ms each
 Home only asks for the rows and cards on screen, a screenful at a time, and
 each status arrives on its own, so the first rows fill in within ~100 ms.
 
+## Activity
+
+`gitbello-cli activity <repo>...` (read-only) reads a week and the work left
+behind of each repository one after another, as one Activity job does (the app
+runs `ACTIVITY_JOBS` = 2 at a time). Debug build, git 2.53.0.windows.3,
+Windows, 2026-11-28, three runs:
+
+```text
+C:\caleb\dev\gitbello (6 worktrees, 18 events, 7 left behind)  822-833 ms
+C:\caleb\dev\Antonio  (3 left behind)                           698-822 ms
+```
+
+Most of it is the status of each worktree (uncommitted work); the log and
+reflog walks of a week take a few tens of milliseconds. Each repository
+arrives on its own, so the tab fills in as reads finish.
+
 ## History search
 
 `gitbello-cli graph-bench <repo>` (read-only) searches the loaded index the way

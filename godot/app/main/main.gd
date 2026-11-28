@@ -1,13 +1,16 @@
 class_name Main
 extends PanelContainer
-## App shell (UX.md): the menu bar, one tab per repository (its worktrees
-## are chips inside it), Home (when no tab is open, or in the Home tab the +
-## opens, always the last tab), the git command log, toasts
+## App shell (UX.md): the menu bar, the tabs (one per repository, its
+## worktrees are chips inside it, and the app's own pages: Home, when no tab is
+## open or in the Home tab the + opens), the git command log, toasts
 ## and the command palette. Every user operation is an action in `Actions`.
 
 const MIN_WINDOW_SIZE: Vector2i = Vector2i(960, 600)
 const REPO_ARG: String = "--repo="
 const REPO_TAB: PackedScene = preload("res://app/repo_tab/repo_tab.tscn")
+const ACTIVITY_PAGE: PackedScene = preload("res://app/activity/activity_page.tscn")
+## How long a row chosen on Activity waits for a tab that is still opening.
+const ACTIVITY_OPEN_WAIT_MSEC: int = 5000
 ## Worktree chips Ctrl+1 … Ctrl+9 select.
 const CHIP_SHORTCUTS: int = 9
 ## Alt+1 … Alt+5 show the switch's first … fifth view.
@@ -35,12 +38,15 @@ var _quiet_tabs: bool = false
 var _feedback: Feedback = Feedback.new()
 var _settings_window: SettingsWindow = SettingsWindow.new()
 var _library: LibraryOps = LibraryOps.new()
-## Whether the Home tab is open (it is the last tab).
-var _home_tab: bool = false
+## The app's own pages a tab can hold, by kind (`add_page_kind`).
+var _kinds: Dictionary[StringName, TabPage] = {}
+## Set while saved tabs open: they keep their saved order and are saved once.
+var _restoring: bool = false
 var _remotes_dialog: RemotesDialog = RemotesDialog.new()
 var _tags_dialog: TagsDialog = TagsDialog.new()
 var _ignore_rules_dialog: IgnoreRulesDialog = IgnoreRulesDialog.new()
 var _about: AboutDialog = AboutDialog.new()
+var _activity: ActivityPage = ACTIVITY_PAGE.instantiate() as ActivityPage
 ## Spins the busy tabs' icons.
 var _spinner: Timer = Timer.new()
 var _spin_frame: int = 0
@@ -85,7 +91,7 @@ func _ready() -> void:
 	_library.close_repo = func(path: String) -> void:
 		var page: RepoTab = page_for(path)
 		if page != null:
-			close_tab(_pages.find(page))
+			close_tab(_tab_of(page))
 	add_child(_library)
 	_library.open_requested.connect(_open_from_home)
 	_library.clone_finished.connect(_on_clone_finished)
@@ -105,6 +111,18 @@ func _ready() -> void:
 	_toasts.message_provider = _error_message
 	_toasts.error_filter = _error_handled_elsewhere
 
+	var home_page: TabPage = TabPage.new(&"home", "Home", &"Home", _home)
+	home_page.fills_window = true
+	home_page.shown = _home.focus_filter
+	add_page_kind(home_page)
+	_content.add_child(_activity)
+	_activity.open_requested.connect(_open_activity_target)
+	_activity.copied.connect(func() -> void: _toasts.show_success(tr("Copied")))
+	var activity_page: TabPage = TabPage.new(&"activity", "Activity", &"Clock", _activity)
+	activity_page.shown = _activity.on_shown
+	activity_page.tile = true
+	add_page_kind(activity_page)
+	_home.view_chosen.connect(open_page)
 	_tabs.tab_changed.connect(_on_tab_changed)
 	_tabs.tab_close_pressed.connect(close_tab)
 	_tabs.active_tab_rearranged.connect(_on_tab_rearranged)
@@ -182,8 +200,10 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_THEME_CHANGED and is_node_ready():
 		_apply_theme()
 		_update_tab_icons()
+		_update_page_tabs()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
 		_update_localized_actions()
+		_update_page_tabs()
 		_update_view()
 		for page: RepoTab in _pages:
 			_on_page_state(page)
@@ -197,29 +217,114 @@ static func repo_from_args(args: PackedStringArray) -> String:
 
 
 # --- Tabs -------------------------------------------------------------------
+# A tab holds a repository (`RepoTab`) or one of the app's own pages
+# (`TabPage`: Home, Activity); its metadata is the page's node. `_pages` lists
+# the repository tabs in tab-bar order.
+
+## Registers one of the app's own pages; its node is already in the content
+## area. Its tab opens with `open_page`.
+func add_page_kind(page: TabPage) -> void:
+	_kinds[page.kind] = page
+	if page.tile:
+		_home.add_view(page)
+	page.node.visible = false
+
+
+## The node tab `index` shows (a `RepoTab` or a page's node), or null.
+func _node_at(index: int) -> Control:
+	if index < 0 or index >= _tabs.tab_count:
+		return null
+	return _tabs.get_tab_metadata(index) as Control
+
+
+## The tab showing `node`, or -1.
+func _tab_of(node: Control) -> int:
+	for i: int in _tabs.tab_count:
+		if _tabs.get_tab_metadata(i) == node:
+			return i
+	return -1
+
+
+## The page kind `node` belongs to, or null (a repository tab).
+func _kind_of(node: Control) -> TabPage:
+	for page: TabPage in _kinds.values():
+		if page.node == node:
+			return page
+	return null
+
+
+func _sync_pages() -> void:
+	_pages.clear()
+	for i: int in _tabs.tab_count:
+		var page: RepoTab = _tabs.get_tab_metadata(i) as RepoTab
+		if page != null:
+			_pages.append(page)
+
+
+## Adds a tab for `node` at `at` (the end when -1) without leaving the shown
+## tab, unless it is the first.
+func _insert_tab(node: Control, title: String, icon: Texture2D, at: int) -> void:
+	_tabs.add_tab(title, icon)
+	var index: int = _tabs.tab_count - 1
+	_tabs.set_tab_metadata(index, node)
+	if at >= 0 and at < index:
+		# Moving a tab keeps the current one selected, without tab_changed.
+		_tabs.move_tab(index, at)
+	_sync_pages()
+
+
+func _remove_tab(index: int) -> void:
+	_quiet_tabs = true
+	_tabs.remove_tab(index)
+	_quiet_tabs = false
+	_sync_pages()
+
+
+## Where a new repository tab goes: the end, but before a Home tab sitting
+## last (where + puts it), and in saved order while tabs are restored.
+func _new_tab_index() -> int:
+	var last: TabPage = _kind_of(_node_at(_tabs.tab_count - 1))
+	if not _restoring and last != null and last.fills_window:
+		return _tabs.tab_count - 1
+	return _tabs.tab_count
+
+
+func _add_page_tab(page: TabPage, at: int = -1) -> void:
+	_insert_tab(page.node, tr(page.title), AppTheme.icon(page.icon), at)
+
+
+## A page that fills the window (Home) goes back to doing so when its tab is
+## the only one left.
+func _collapse_tabs() -> void:
+	if _tabs.tab_count != 1:
+		return
+	var only: TabPage = _kind_of(_node_at(0))
+	if only != null and only.fills_window:
+		_remove_tab(0)
+
 
 ## Opens `path` (a repository or one of its worktrees): focuses the tab of
-## its repository and shows that worktree, or opens a new tab (before the
-## Home tab, which stays last). With `background` (a middle click on Home)
-## the shown tab stays shown: an open repository is left as it is, and Home
-## filling the window becomes the Home tab.
-func open_repo(path: String, background: bool = false) -> RepoTab:
-	for i: int in _pages.size():
-		if _pages[i].has_worktree(path):
+## its repository and shows that worktree, or opens a new tab (at `at`, else
+## `_new_tab_index`). With `background` (a middle click on Home) the shown
+## tab stays shown: an open repository is left as it is, and Home filling the
+## window becomes the Home tab.
+func open_repo(path: String, background: bool = false, at: int = -1) -> RepoTab:
+	for open: RepoTab in _pages:
+		if open.has_worktree(path):
 			if not background:
-				_tabs.current_tab = i
-				_pages[i].show_worktree(path)
-			return _pages[i]
+				_tabs.current_tab = _tab_of(open)
+				open.show_worktree(path)
+			return open
 	var session: RepoSession = Core.open_session(path)
 	if session == null:
 		_toasts.show_toast("Cannot open repository", L10n.runtime_error(Core.start_error()))
 		return null
-	for i: int in _pages.size():
-		if _pages[i].view_for(session.repo_path()) != null:
+	for open: RepoTab in _pages:
+		if open.view_for(session.repo_path()) != null:
 			if not background:
-				_tabs.current_tab = i
-				_pages[i].show_worktree(session.repo_path())
-			return _pages[i]
+				_tabs.current_tab = _tab_of(open)
+				open.show_worktree(session.repo_path())
+			return open
 	# A new tab takes the focus as it sets up; one opened behind gives it back.
 	var focus: Control = get_viewport().gui_get_focus_owner() if background else null
 	var page: RepoTab = REPO_TAB.instantiate() as RepoTab
@@ -229,15 +334,14 @@ func open_repo(path: String, background: bool = false) -> RepoTab:
 	page.state_changed.connect(_on_page_state.bind(page))
 	page.notice.connect(func(title: String, message: String) -> void: _toasts.show_toast(title, message))
 	if background:
-		_add_background_tab(page)
+		# Home filling the window gets its tab first, so it stays on screen.
+		if _tabs.tab_count == 0:
+			_add_page_tab(_kinds[&"home"])
+		_insert_tab(page, page.title(), null, _new_tab_index())
+		_current = _tabs.current_tab
 	else:
-		var had_home: bool = _close_home_tab()
-		_pages.append(page)
-		_tabs.add_tab(page.title())
-		_tabs.set_tab_metadata(_tabs.tab_count - 1, page)
-		if had_home:
-			_add_home_tab()
-		_tabs.current_tab = _pages.size() - 1
+		_insert_tab(page, page.title(), null, at if at >= 0 else _new_tab_index())
+		_tabs.current_tab = _tab_of(page)
 	_on_page_state(page)
 	_update_view()
 	if is_instance_valid(focus) and focus.is_visible_in_tree():
@@ -247,33 +351,71 @@ func open_repo(path: String, background: bool = false) -> RepoTab:
 	return page
 
 
-## Adds `page`'s tab before the Home tab without leaving the shown tab; Home
-## filling the window gets its Home tab first, so it stays on screen.
-func _add_background_tab(page: RepoTab) -> void:
-	if _pages.is_empty() and not _home_tab:
-		_add_home_tab()
-	_pages.append(page)
-	_tabs.add_tab(page.title())
-	_tabs.set_tab_metadata(_tabs.tab_count - 1, page)
-	if _home_tab:
-		# Moving a tab keeps the current one selected, without tab_changed.
-		_tabs.move_tab(_tabs.tab_count - 1, _pages.size() - 1)
+## Shows one of the app's own pages: focuses its tab, or opens one at the
+## end. Home with no tab open fills the window instead.
+func open_page(kind: StringName) -> void:
+	var page: TabPage = _kinds[kind]
+	if _tab_of(page.node) < 0 and not (page.fills_window and _tabs.tab_count == 0):
+		_add_page_tab(page)
+	var index: int = _tab_of(page.node)
+	if index >= 0:
+		_tabs.current_tab = index
 	_current = _tabs.current_tab
+	_update_view()
+	_save_tabs()
+	if page.shown.is_valid():
+		page.shown.call()
 
 
 ## Shows Home: the whole window without tabs, else the Home tab (opened
 ## when needed). Its filter takes the keys.
 func open_home() -> void:
-	if not _pages.is_empty():
-		if not _home_tab:
-			_add_home_tab()
-		_tabs.current_tab = _pages.size()
-		_update_view()
-	_home.focus_filter()
+	open_page(&"home")
 
 
 func home() -> Home:
 	return _home
+
+
+func activity() -> ActivityPage:
+	return _activity
+
+
+## A row chosen on Activity opens where it lives: a commit on History, in a
+## worktree that has its branch; uncommitted work on its worktree's Changes;
+## a shelf in Shelves. A tab still opening gets a moment to read its
+## worktrees and shelves.
+func _open_activity_target(target: Dictionary) -> void:
+	var worktree: String = String(target.get("worktree", ""))
+	var page: RepoTab = open_repo(worktree if not worktree.is_empty() else String(target["repo"]))
+	if page == null:
+		return
+	var deadline: int = Time.get_ticks_msec() + ACTIVITY_OPEN_WAIT_MSEC
+	var branch: String = String(target.get("branch", ""))
+	if worktree.is_empty() and not branch.is_empty():
+		while is_instance_valid(page) and page.worktrees().is_empty() and Time.get_ticks_msec() < deadline:
+			await get_tree().process_frame
+		if not is_instance_valid(page):
+			return
+		for wt: Dictionary in page.worktrees():
+			if String(wt.get("branch", "")) == branch and not bool(wt.get("bare", false)):
+				page.show_worktree(String(wt["path"]))
+				break
+	var view: WorktreeView = page.active_view()
+	if view == null:
+		return
+	match String(target["kind"]):
+		"changes":
+			view.show_view(WorktreeView.View.CHANGES)
+		"commit":
+			view.show_in_history(String(target["oid"]), false)
+		"shelf":
+			while is_instance_valid(view) and (view.session == null or view.session.shelves().is_empty()) \
+					and Time.get_ticks_msec() < deadline:
+				await get_tree().process_frame
+			if is_instance_valid(view) and view.session != null and not view.session.shelves().is_empty():
+				view.show_view(WorktreeView.View.SHELVES)
+				view.changes().shelf_list().select_shelf(String(target["oid"]))
 
 
 func library_ops() -> LibraryOps:
@@ -281,20 +423,32 @@ func library_ops() -> LibraryOps:
 
 
 func has_home_tab() -> bool:
-	return _home_tab
+	return _tab_of(_home) >= 0
 
 
 ## Whether Home is what the window shows now.
 func home_shown() -> bool:
-	return _pages.is_empty() or (_home_tab and _tabs.current_tab == _pages.size())
+	return _tabs.tab_count == 0 or _node_at(_tabs.current_tab) == _home
+
+
+## Whether the tab of page `kind` is open.
+func has_page_tab(kind: StringName) -> bool:
+	return _kinds.has(kind) and _tab_of(_kinds[kind].node) >= 0
+
+
+## The node of the tab shown now (a `RepoTab` or a page's node), or null.
+func shown_node() -> Control:
+	return _node_at(_tabs.current_tab)
 
 
 ## A repository chosen on Home (or added from it) opens in place of the Home
 ## tab; one already open is focused and the Home tab closes.
 func _open_from_home(path: String) -> void:
-	if home_shown():
-		_close_home_tab()
-	open_repo(path)
+	var at: int = -1
+	if home_shown() and has_home_tab():
+		at = _tab_of(_home)
+		_remove_tab(at)
+	open_repo(path, false, at)
 
 
 ## A finished clone opens if Home is on screen; else a toast offers it.
@@ -306,58 +460,41 @@ func _on_clone_finished(path: String) -> void:
 	_toasts.show_success(tr("Cloned %s") % shown, func() -> void: open_repo(path), "Open")
 
 
-func _add_home_tab() -> void:
-	_tabs.add_tab(tr("Home"), AppTheme.icon(&"Home"))
-	_tabs.set_tab_metadata(_tabs.tab_count - 1, _home)
-	_home_tab = true
-
-
-## Closes the Home tab; returns whether there was one.
-func _close_home_tab() -> bool:
-	if not _home_tab:
-		return false
-	_home_tab = false
-	_tabs.remove_tab(_pages.size())
-	return true
-
-
+## Closes tab `index` (a tab-bar index). A repository with unsaved edits asks
+## first.
 func close_tab(index: int) -> void:
-	if _home_tab and index == _pages.size():
-		_close_home_tab()
-		_update_view()
+	var node: Control = _node_at(index)
+	if node == null:
 		return
-	if index < 0 or index >= _pages.size():
-		return
-	var page: RepoTab = _pages[index]
-	var unsaved: WorktreeView = page.unsaved_view()
-	if unsaved != null:
-		unsaved.leave_edits(func() -> void: close_tab(_pages.find(page)))
-		return
-	_pages.remove_at(index)
-	page.close_all()
-	page.queue_free()
-	_quiet_tabs = true
-	_tabs.remove_tab(index)
-	_quiet_tabs = false
-	# Without repository tabs Home fills the window.
-	if _pages.is_empty():
-		_close_home_tab()
-	_current = _tabs.current_tab if not _pages.is_empty() else -1
+	var page: RepoTab = node as RepoTab
+	if page != null:
+		var unsaved: WorktreeView = page.unsaved_view()
+		if unsaved != null:
+			unsaved.leave_edits(func() -> void: close_tab(_tab_of(page)))
+			return
+		page.close_all()
+		page.queue_free()
+	_remove_tab(index)
+	_collapse_tabs()
+	_current = _tabs.current_tab if _tabs.tab_count > 0 else -1
 	_update_view()
 	_save_tabs()
-	_home.queue_rebuild()
+	if page != null:
+		_home.queue_rebuild()
 
 
+## Repository tabs open.
 func tab_count() -> int:
 	return _pages.size()
 
 
+## The `index`th repository tab, in tab-bar order.
 func page_at(index: int) -> RepoTab:
 	return _pages[index]
 
 
 func current_page() -> RepoTab:
-	return _pages[_tabs.current_tab] if _tabs.current_tab >= 0 and _tabs.current_tab < _pages.size() else null
+	return _node_at(_tabs.current_tab) as RepoTab
 
 
 ## The selected worktree's view in the current tab, or null.
@@ -414,36 +551,67 @@ func page_for(repo_path: String) -> RepoTab:
 	return null
 
 
-## Saved tabs are the selected worktree of each repository; tabs saved
-## by older versions may be several worktrees of one repository, which open as
-## chips of one tab (see `_merge_duplicates`).
+## Saved tabs are, in order, the selected worktree of each repository and the
+## app's own pages by kind; tabs saved by older versions may be several
+## worktrees of one repository, which open as chips of one tab (see
+## `_merge_duplicates`).
 func _restore_tabs() -> void:
-	var saved: PackedStringArray = Core.saved_tabs()
+	var saved: Array[Dictionary] = Core.saved_tabs()
 	var active: int = Core.saved_active_tab()
-	for path: String in saved:
-		if DirAccess.dir_exists_absolute(path):
-			open_repo(path)
-	if active >= 0 and active < _pages.size():
-		_tabs.current_tab = active
+	var shown: Control = null
+	_restoring = true
+	for i: int in saved.size():
+		var entry: Dictionary = saved[i]
+		var node: Control = null
+		if entry.has("page"):
+			var page: TabPage = _kinds.get(StringName(String(entry["page"])), null)
+			if page != null and _tab_of(page.node) < 0:
+				_add_page_tab(page)
+				node = page.node
+		elif DirAccess.dir_exists_absolute(String(entry.get("path", ""))):
+			node = open_repo(String(entry["path"]))
+		if i == active:
+			shown = node
+	_restoring = false
+	_collapse_tabs()
+	if shown != null and _tab_of(shown) >= 0:
+		_tabs.current_tab = _tab_of(shown)
+	_current = _tabs.current_tab if _tabs.tab_count > 0 else -1
+	_save_tabs()
 
 
 func _save_tabs() -> void:
-	var paths: PackedStringArray = PackedStringArray()
-	for p: RepoTab in _pages:
-		if not p.has_error() and not p.repo_path().is_empty():
-			paths.append(p.repo_path())
-	var error: String = Core.save_tabs(paths, _tabs.current_tab)
+	if _restoring:
+		return
+	var tabs: Array[Dictionary] = []
+	var active: int = -1
+	for i: int in _tabs.tab_count:
+		var node: Control = _node_at(i)
+		var page: RepoTab = node as RepoTab
+		var kind: TabPage = _kind_of(node) if page == null else null
+		if page != null and not page.has_error() and not page.repo_path().is_empty():
+			tabs.append({"path": page.repo_path()})
+		elif kind != null:
+			tabs.append({"page": String(kind.kind)})
+		else:
+			continue
+		if i == _tabs.current_tab:
+			active = tabs.size() - 1
+	var error: String = Core.save_tabs(tabs, active)
 	if not error.is_empty():
 		_toasts.show_toast("Cannot save settings", L10n.config_error(error))
 
 
 func _update_view() -> void:
-	_home.visible = home_shown()
-	_tab_strip.visible = not _pages.is_empty()
-	for i: int in _pages.size():
-		_pages[i].visible = i == _tabs.current_tab
-	var page: RepoTab = current_page()
-	var context: String = page.title() if page != null else tr("Home")
+	var shown: Control = _node_at(_tabs.current_tab)
+	_tab_strip.visible = _tabs.tab_count > 0
+	for page: RepoTab in _pages:
+		page.visible = page == shown
+	for kind: TabPage in _kinds.values():
+		kind.node.visible = kind.node == shown or (kind.fills_window and _tabs.tab_count == 0)
+	var page: RepoTab = shown as RepoTab
+	var kind: TabPage = _kind_of(shown) if page == null else null
+	var context: String = page.title() if page != null else tr(kind.title if kind != null else "Home")
 	get_window().title = "%s - gitbello %s" % [context, Core.core_version()]
 	_queue_fit_tabs()
 
@@ -483,7 +651,7 @@ func request_quit() -> void:
 		if unsaved == null:
 			continue
 		if page != current:
-			_tabs.current_tab = _pages.find(page)
+			_tabs.current_tab = _tab_of(page)
 		if unsaved != page.active_view():
 			page.show_worktree(unsaved.worktree_path())
 		unsaved.leave_edits(request_quit)
@@ -494,7 +662,7 @@ func request_quit() -> void:
 func _on_tab_changed(index: int) -> void:
 	# Leaving a tab whose diff has unsaved edits asks first; the tab bar
 	# goes back meanwhile.
-	var leaving: RepoTab = _pages[_current] if _current >= 0 and _current < _pages.size() else null
+	var leaving: RepoTab = _node_at(_current) as RepoTab
 	if not _quiet_tabs and leaving != null and index != _current and leaving.active_view() != null \
 			and leaving.active_view().has_unsaved_edits():
 		var target: Node = _tabs.get_tab_metadata(index) as Node
@@ -512,27 +680,21 @@ func _on_tab_changed(index: int) -> void:
 	var active: RepoTab = current_page()
 	if active != null:
 		active.show_shared_view()
+	var kind: TabPage = _kind_of(_node_at(index))
+	if kind != null and kind.shown.is_valid():
+		kind.shown.call()
 
 
-## TabBar reordered its tabs; rebuild the page list from the tab metadata.
-## The Home tab goes back to the end.
+## TabBar reordered its tabs (any tab, the app's own pages included).
 func _on_tab_rearranged(_to: int) -> void:
-	_pages.clear()
-	for i: int in _tabs.tab_count:
-		var page: RepoTab = _tabs.get_tab_metadata(i) as RepoTab
-		if page != null:
-			_pages.append(page)
-		elif i != _tabs.tab_count - 1:
-			_tabs.move_tab(i, _tabs.tab_count - 1)
-			_on_tab_rearranged(_to)
-			return
+	_sync_pages()
 	_current = _tabs.current_tab
 	_update_view()
 	_save_tabs()
 
 
 func _on_page_state(page: RepoTab) -> void:
-	var index: int = _pages.find(page)
+	var index: int = _tab_of(page)
 	if index < 0:
 		return
 	if _merge_duplicates(page):
@@ -560,14 +722,11 @@ func _merge_duplicates(page: RepoTab) -> bool:
 		var shown: String = drop.active_view().worktree_path() if drop.active_view() != null else ""
 		for v: WorktreeView in drop.release_views():
 			keep.adopt(v)
-		var index: int = _pages.find(drop)
-		_pages.remove_at(index)
+		var index: int = _tab_of(drop)
 		drop.queue_free()
-		_quiet_tabs = true
-		_tabs.remove_tab(index)
-		_quiet_tabs = false
+		_remove_tab(index)
 		if was_current:
-			_tabs.current_tab = _pages.find(keep)
+			_tabs.current_tab = _tab_of(keep)
 			if not shown.is_empty():
 				keep.show_worktree(shown)
 		_update_view()
@@ -577,11 +736,11 @@ func _merge_duplicates(page: RepoTab) -> bool:
 
 
 ## Each tab's icon: the spinner while its repository runs a job, else the
-## attention dot (UX.md Repo tabs).
+## attention dot (UX.md Repo tabs); the app's own pages show their icon.
 func _update_tab_icons() -> void:
 	var spinning: bool = false
-	for i: int in _pages.size():
-		var page: RepoTab = _pages[i]
+	for page: RepoTab in _pages:
+		var i: int = _tab_of(page)
 		var sessions: Array[RepoSession] = []
 		for v: WorktreeView in page.views():
 			sessions.append(v.session)
@@ -599,6 +758,16 @@ func _update_tab_icons() -> void:
 		_spinner.start()
 	elif not spinning and not _spinner.is_stopped():
 		_spinner.stop()
+	_queue_fit_tabs()
+
+
+## The app's own pages' tab titles and icons, after a language or theme change.
+func _update_page_tabs() -> void:
+	for page: TabPage in _kinds.values():
+		var i: int = _tab_of(page.node)
+		if i >= 0:
+			_tabs.set_tab_title(i, tr(page.title))
+			_tabs.set_tab_icon(i, AppTheme.icon(page.icon))
 	_queue_fit_tabs()
 
 
@@ -638,8 +807,8 @@ func _register_home_row_actions() -> void:
 
 func _register_actions() -> void:
 	var has_repo: Callable = func() -> bool: return current_page() != null
-	var can_close_tab: Callable = func() -> bool: return not _pages.is_empty()
-	var many_tabs: Callable = func() -> bool: return _pages.size() > 1
+	var can_close_tab: Callable = func() -> bool: return _tabs.tab_count > 0
+	var many_tabs: Callable = func() -> bool: return _tabs.tab_count > 1
 	var no_repo: Callable = func() -> String: return "No repository"
 	Actions.register(&"app.command_palette", "Command palette", "App",
 			_palette.open, PackedStringArray(["Ctrl+Shift+P", "Ctrl+K"]))
@@ -656,6 +825,7 @@ func _register_actions() -> void:
 			func() -> bool: return not Core.config_folder().is_empty() and DirAccess.dir_exists_absolute(Core.config_folder()),
 			_says("No config folder yet"))
 	Actions.register(&"home.open", "Home", "App", open_home, PackedStringArray(["Ctrl+N"]))
+	Actions.register(&"view.activity", "Activity", "View", func() -> void: open_page(&"activity"))
 	_register_home_row_actions()
 	Actions.register(&"repo.clone", "Clone repository…", "Repository", func() -> void: _library.clone())
 	Actions.register(&"repo.add_existing", "Open repository…", "Repository", _library.add_existing,
@@ -669,10 +839,10 @@ func _register_actions() -> void:
 	Actions.register(&"tab.close", "Close tab", "Tabs",
 			func() -> void: close_tab(_tabs.current_tab), PackedStringArray(["Ctrl+W"]), can_close_tab, no_repo)
 	Actions.register(&"tab.next", "Next tab", "Tabs",
-			func() -> void: _tabs.current_tab = (_tabs.current_tab + 1) % _pages.size(),
+			func() -> void: _tabs.current_tab = (_tabs.current_tab + 1) % _tabs.tab_count,
 			PackedStringArray(["Ctrl+Tab"]), many_tabs, _says("Open another repository"))
 	Actions.register(&"tab.previous", "Previous tab", "Tabs",
-			func() -> void: _tabs.current_tab = (_tabs.current_tab - 1 + _pages.size()) % _pages.size(),
+			func() -> void: _tabs.current_tab = (_tabs.current_tab - 1 + _tabs.tab_count) % _tabs.tab_count,
 			PackedStringArray(["Ctrl+Shift+Tab"]), many_tabs, _says("Open another repository"))
 	Actions.register(&"view.toggle_git_log", "Git command log", "View",
 			func() -> void: _git_log.visible = not _git_log.visible,
@@ -2124,13 +2294,11 @@ func _palette_entries() -> Array[Dictionary]:
 				"run": (func() -> void: ops.checkout_branch(branch_name)) if local
 						else (func() -> void: ops.checkout_remote(full)),
 			})
-	for i: int in _pages.size():
-		var index: int = i
-		var tab: RepoTab = _pages[i]
+	for tab: RepoTab in _pages:
 		entries.append({
 			"label": tr("Go to: %s") % tab.title(),
 			"detail": tr("repository"),
-			"run": func() -> void: _tabs.current_tab = index,
+			"run": func() -> void: _tabs.current_tab = _tab_of(tab),
 		})
 		for wt: Dictionary in tab.worktrees():
 			if bool(wt["is_main"]) or bool(wt["bare"]):
@@ -2140,7 +2308,7 @@ func _palette_entries() -> Array[Dictionary]:
 				"label": tr("Go to: %s · %s") % [tab.title(), String(wt["name"])],
 				"detail": tr("worktree") + " · " + String(wt["branch"]),
 				"run": func() -> void:
-					_tabs.current_tab = index
+					_tabs.current_tab = _tab_of(tab)
 					tab.show_worktree(path),
 			})
 	for entry: Dictionary in _recent_entries():

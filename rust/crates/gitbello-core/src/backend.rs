@@ -38,6 +38,7 @@ use crate::repo::{
 use crate::worktrees::new_worktree_path_error;
 
 mod absorb;
+mod activity;
 mod amend;
 mod blame;
 mod compare;
@@ -54,6 +55,7 @@ mod shelf_files;
 mod shelf_parts;
 
 pub use absorb::AbsorbInput;
+pub use activity::{parse_ident_email, ActivityLog, LoggedCommit, ReflogEntry};
 pub use amend::AmendSnapshot;
 pub use merged::{ContentMerge, CONTENT_MERGE_LIMIT};
 
@@ -502,6 +504,29 @@ pub trait GitBackend: Send + Sync {
         _cancel: &CancelToken,
     ) -> Result<HashMap<String, String>, GitError> {
         Err(unsupported("remote tags"))
+    }
+    /// Who commits here, their commits on every branch and remote branch
+    /// committed at `since` (Unix seconds) or later, and every local
+    /// branch's reflog (docs/ACTIVITY.md). Read-only.
+    fn activity_log(
+        &self,
+        _repo: &Path,
+        _since: i64,
+        _cancel: &CancelToken,
+    ) -> Result<ActivityLog, GitError> {
+        Err(unsupported("activity logs"))
+    }
+    /// Commits of `oid` that no remote branch and none of `tracked` (local
+    /// branches with an upstream, whose unpushed commits count on their
+    /// own) has; 0 when the repository has no remote branches.
+    fn never_pushed(
+        &self,
+        _repo: &Path,
+        _oid: &str,
+        _tracked: &[String],
+        _cancel: &CancelToken,
+    ) -> Result<u32, GitError> {
+        Err(unsupported("never-pushed counts"))
     }
     /// Up to `limit` commits of HEAD, the branches and the tags that no
     /// remote-tracking branch of `remote` has and no commit of `on_remote`
@@ -2691,6 +2716,38 @@ impl GitBackend for CliBackend {
             .filter(|l| !l.is_empty())
             .map(str::to_owned)
             .collect())
+    }
+
+    fn activity_log(
+        &self,
+        repo: &Path,
+        since: i64,
+        cancel: &CancelToken,
+    ) -> Result<ActivityLog, GitError> {
+        self.activity_log_impl(repo, since, cancel)
+    }
+
+    fn never_pushed(
+        &self,
+        repo: &Path,
+        oid: &str,
+        tracked: &[String],
+        cancel: &CancelToken,
+    ) -> Result<u32, GitError> {
+        if !self.has_remote_branches(repo, cancel)? {
+            return Ok(0);
+        }
+        let mut args = vec!["rev-list", "--count", oid, "--not", "--remotes"];
+        args.extend(tracked.iter().map(String::as_str));
+        args.push("--");
+        let out = self.read(repo, &args, cancel)?;
+        out.stdout_text().trim().parse().map_err(|_| {
+            GitError::new(
+                "rev-list --count",
+                GitErrorKind::UnexpectedOutput,
+                out.stdout_text().trim(),
+            )
+        })
     }
 
     fn unreferenced_count(

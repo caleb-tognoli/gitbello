@@ -62,6 +62,9 @@ commands:
                                    create throwaway repos for UI smoke tests
   home-bench <dir> [--depth N] [--max N]
                                    time Home's scan and summaries (read-only)
+  activity [--week YYYY-MM-DD] [--utc-offset <minutes>] <repo>...
+                                   a week of your work in each repository and
+                                   what is left behind, timed (read-only)
   busy-bench <source> --work <empty dir> [--worktrees N] [--rounds N]
                                    time changes, diffs and history while files
                                    keep changing (clones <source> into <work>)
@@ -108,6 +111,7 @@ fn main() -> Result<()> {
         Some("config") => repo_cmds::config(rest),
         Some("fixture") => fixture::run(rest),
         Some("home-bench") => repo_cmds::home_bench(rest),
+        Some("activity") => repo_cmds::activity(rest),
         Some("busy-bench") => busy_bench::run(rest),
         Some("in-use") => in_use(rest),
         Some("highlight") => highlight_cmds::highlight(rest),

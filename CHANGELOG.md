@@ -6,6 +6,20 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Activity
+- Home has a Views section above the filter, with a tile per view of the app (Activity).
+- The Activity tab (View → Activity, or its tile on Home) shows a week of your work across
+  every repository as a grid of repositories by day, shaded by how much you did: your
+  commits on every branch, branches created, rebases, fast-forwards and shelves. Pick a
+  cell, a repository, a day or its Left column to see the events in the side panel, along
+  with the work left behind (uncommitted worktrees, commits to push, recent branches never
+  pushed, shelves). Page through weeks, filter, copy what the panel shows, and click a row
+  to open it.
+
+### Tabs
+- The Home tab can be dragged anywhere among the tabs and is restored at launch with the
+  others; it goes back to filling the window only when it is the last tab left.
+
 ### Editing in the diff
 - Type straight into the Changes diff to edit the file: click a line (unified, or the right
   side by side) and the usual editor keys work, from Enter keeping the indent to Tab on

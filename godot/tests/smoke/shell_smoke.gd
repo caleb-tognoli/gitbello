@@ -159,8 +159,8 @@ func run() -> void:
 	main.tab_bar().current_tab = 4
 	main._on_tab_rearranged(4)
 	expect(main.page_at(4).repo_path().ends_with("repo-1"), "page order follows the tab bar: %s" % main.page_at(4).repo_path())
-	expect(Core.saved_tabs()[4].ends_with("repo-1"), "reordered tabs are saved: %s" % [Core.saved_tabs()])
-	expect(Core.saved_tabs()[0].ends_with("repo-2-feature"), "a tab saves its selected worktree")
+	expect(String(Core.saved_tabs()[4].get("path", "")).ends_with("repo-1"), "reordered tabs are saved: %s" % [Core.saved_tabs()])
+	expect(String(Core.saved_tabs()[0].get("path", "")).ends_with("repo-2-feature"), "a tab saves its selected worktree")
 
 	expect(Actions.run_action(&"tab.close"), "close tab action runs")
 	expect_eq(main.tab_count(), 4, "four tabs after closing one")

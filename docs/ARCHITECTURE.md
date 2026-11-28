@@ -250,6 +250,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - [HISTORY.md](HISTORY.md): history rows, refs, authors and avatars, search, file history and blame.
 - [COMPARE.md](COMPARE.md): comparing branches, commits and the working copy.
 - [SEARCH.md](SEARCH.md): searching the text of the files (`git grep`).
+- [ACTIVITY.md](ACTIVITY.md): a week of your work across the library and the work left behind.
 - [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md): `ActionMenu`, the menu bar, undo, tooltip cards, options popovers, Settings → Keyboard.
 - [IGNORE_RULES.md](IGNORE_RULES.md) and [SHELF_FILE_ACTIONS.md](SHELF_FILE_ACTIONS.md): those two features in depth.
 - [perf.md](perf.md): measured timings.

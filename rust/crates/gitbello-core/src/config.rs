@@ -43,6 +43,34 @@ pub enum ConfigError {
     },
 }
 
+/// A tab restored on launch (UX.md Repo tabs): a repository, or one of the
+/// app's own pages by kind (`home`, `activity`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTab {
+    Repo(PathBuf),
+    Page(String),
+}
+
+impl OpenTab {
+    /// Written before a page's kind in `open_tabs`; never the start of an
+    /// absolute path, and a version without pages skips it as a missing folder.
+    const PAGE_PREFIX: &'static str = "page:";
+
+    fn parse(text: String) -> Self {
+        match text.strip_prefix(Self::PAGE_PREFIX) {
+            Some(kind) if !kind.is_empty() => Self::Page(kind.to_owned()),
+            _ => Self::Repo(PathBuf::from(text)),
+        }
+    }
+
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Repo(path) => path_value(path),
+            Self::Page(kind) => Value::String(format!("{}{kind}", Self::PAGE_PREFIX)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Overrides the git executable found on `PATH`.
@@ -51,7 +79,7 @@ pub struct Config {
     /// imported once into the repository library (`crate::library`).
     pub known_repos: Vec<PathBuf>,
     /// Tabs to restore on launch, in order.
-    pub open_tabs: Vec<PathBuf>,
+    pub open_tabs: Vec<OpenTab>,
     pub active_tab: Option<usize>,
     pub worktree_template: String,
     /// Put in front of new branch names (`caleb/`); may be empty.
@@ -345,7 +373,10 @@ impl Config {
         let config = Self {
             git_path: take_string(&mut table, "git_path")?.map(PathBuf::from),
             known_repos: take_paths(&mut table, "known_repos")?,
-            open_tabs: take_paths(&mut table, "open_tabs")?,
+            open_tabs: take_paths(&mut table, "open_tabs")?
+                .into_iter()
+                .map(|p| OpenTab::parse(p.to_string_lossy().into_owned()))
+                .collect(),
             active_tab: take_index(&mut table, "active_tab")?,
             worktree_template: match take_string(&mut table, "worktree_template")? {
                 None => defaults.worktree_template,
@@ -453,7 +484,10 @@ impl Config {
             }
         }
         table.insert("known_repos".into(), paths_value(&self.known_repos));
-        table.insert("open_tabs".into(), paths_value(&self.open_tabs));
+        table.insert(
+            "open_tabs".into(),
+            Value::Array(self.open_tabs.iter().map(OpenTab::to_value).collect()),
+        );
         if let Some(active) = self.active_tab {
             table.insert(
                 "active_tab".into(),
@@ -727,8 +761,11 @@ mod tests {
                 PathBuf::from("/home/ädä/my repo"),
                 PathBuf::from("D:\\wörk\\x"),
             ],
-            open_tabs: vec![PathBuf::from("/home/ädä/my repo")],
-            active_tab: Some(0),
+            open_tabs: vec![
+                OpenTab::Repo(PathBuf::from("/home/ädä/my repo")),
+                OpenTab::Page("activity".into()),
+            ],
+            active_tab: Some(1),
             worktree_template: "{repo_parent}/wt/{branch_slug}".into(),
             branch_prefix: "ädä/".into(),
             auto_fetch_minutes: 0,

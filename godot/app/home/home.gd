@@ -11,6 +11,8 @@ signal chosen(path: String)
 ## The user middle-clicked repository `path`: open it in a tab of its own and
 ## stay on Home.
 signal chosen_in_background(path: String)
+## A tile of the Views section was chosen: open page `kind`.
+signal view_chosen(kind: StringName)
 
 ## The Add menu, in order (&"" is a separator).
 const ADD_ACTIONS: Array[StringName] = [&"repo.clone", &"repo.add_existing", &"repo.scan", &"",
@@ -46,6 +48,11 @@ var _summaries_queued: bool = false
 
 var _filter: FilterField = preload("res://ui/filter_field/filter_field.tscn").instantiate() as FilterField
 var _add: Button = Button.new()
+## The app's own pages with a tile (`TabPage.tile`), in registration order.
+var _views: Array[TabPage] = []
+var _views_title: Label = Label.new()
+## View tiles, as many columns as the Recent cards.
+var _view_tiles: GridContainer = GridContainer.new()
 var _add_menu: ActionMenu = ActionMenu.new()
 var _scroll: ScrollContainer = ScrollContainer.new()
 ## The scrolled content, kept clear of the scroll bar by `_fit_cards`.
@@ -73,6 +80,12 @@ func _ready() -> void:
 	_body.theme_type_variation = &"HomeMargins"
 	var column: VBoxContainer = VBoxContainer.new()
 	column.theme_type_variation = &"HomeColumn"
+	# Views first: the filter below finds repositories only.
+	_views_title.theme_type_variation = &"HomeSection"
+	column.add_child(_views_title)
+	_view_tiles.theme_type_variation = &"HomeCards"
+	column.add_child(_view_tiles)
+	column.resized.connect(_fit_cards)
 	var top: HBoxContainer = HBoxContainer.new()
 	_filter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_filter.changed.connect(queue_rebuild)
@@ -175,6 +188,31 @@ func filter_field() -> FilterField:
 
 func add_menu() -> ActionMenu:
 	return _add_menu
+
+
+## Adds `page`'s tile to the Views section (Main, as it registers kinds).
+func add_view(page: TabPage) -> void:
+	_views.append(page)
+	_build_views()
+
+
+## One tile per view, above the filter; the section hides without views.
+func _build_views() -> void:
+	for child: Node in _view_tiles.get_children():
+		_view_tiles.remove_child(child)
+		child.queue_free()
+	for page: TabPage in _views:
+		_view_tiles.add_child(_view_tile(page))
+	_views_title.visible = not _views.is_empty()
+	_view_tiles.visible = _views_title.visible
+
+
+## The tile of page `kind`, or null (tests).
+func view_tile(kind: StringName) -> Button:
+	for tile: Node in _view_tiles.get_children():
+		if StringName(tile.get_meta(&"kind")) == kind:
+			return tile as Button
+	return null
 
 
 func add_button() -> Button:
@@ -384,6 +422,30 @@ func _add_row(row: Dictionary) -> void:
 	_remember(path, button)
 	_order.append(path)
 	_apply_summary(button, Core.repo_summary(path))
+
+
+## A view's tile: its icon and title.
+func _view_tile(page: TabPage) -> Button:
+	var button: Button = Button.new()
+	button.theme_type_variation = &"HomeCard"
+	button.set_meta(&"kind", page.kind)
+	button.custom_minimum_size.x = float(get_theme_constant(&"card_width", THEME_TYPE))
+	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.pressed.connect(func() -> void: view_chosen.emit(page.kind))
+	var box: MarginContainer = MarginContainer.new()
+	box.theme_type_variation = &"HomeCardBox"
+	box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var title: HBoxContainer = HBoxContainer.new()
+	title.theme_type_variation = &"HomeViewTitle"
+	title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title.add_child(_icon(page.icon))
+	title.add_child(_label(tr(page.title), &"HomeRowName"))
+	box.add_child(title)
+	button.add_child(box)
+	box.minimum_size_changed.connect(func() -> void:
+		button.custom_minimum_size.y = box.get_combined_minimum_size().y)
+	return button
 
 
 ## A Recent card: `title` (the name, told apart from other cards'), branch
@@ -734,6 +796,12 @@ func _fit_cards() -> void:
 	var fit: int = maxi(1, floori((room + gap) / (card + gap)))
 	if _recent.columns != fit:
 		_recent.columns = fit
+	# The Views sit above the list, as wide as the page's column (the list
+	# may be hidden: an empty library).
+	var column: Control = _view_tiles.get_parent_control()
+	var views_fit: int = maxi(1, floori((column.size.x + gap) / (card + gap))) if column != null else fit
+	if _view_tiles.columns != views_fit:
+		_view_tiles.columns = views_fit
 
 
 ## Keeps the content at a readable width in wide windows.
@@ -750,6 +818,8 @@ func _fit_width() -> void:
 func refresh_texts() -> void:
 	_filter.placeholder = tr("Filter repositories")
 	_add.text = tr("Add")
+	_views_title.text = tr("Views")
+	_build_views()
 	_recent_title.text = tr("Recent")
 	var sort_labels: PackedStringArray = PackedStringArray([tr("Sort: Name"), tr("Sort: Last opened"), tr("Sort: Path")])
 	var group_labels: PackedStringArray = PackedStringArray([tr("No groups"), tr("Group by folder")])

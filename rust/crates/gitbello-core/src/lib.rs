@@ -4,6 +4,7 @@
 //! live here. This crate must never depend on Godot.
 
 pub mod absorb;
+pub mod activity;
 pub mod avatars;
 pub mod backend;
 pub mod blame;

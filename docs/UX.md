@@ -23,17 +23,24 @@ Built from the action registry with `ActionMenu` (see [MENUS_AND_TOOLTIPS.md](ME
 
 ## Repo tabs
 
-One tab per repo, never per worktree; the title is the repo name.
+One tab per repo, never per worktree; the title is the repo name. Besides repositories a tab can hold one of the app's own pages (Home, Activity: docs/ACTIVITY.md), each open at most once, with its icon and name.
 - An attention dot shows the most important state across the repo's worktrees: conflict or operation in progress (error colour), then changed files (modified colour), then ahead/behind (accent). Its tooltip lists each worktree with its state.
 - A small spinner shows while any job of the repo runs.
 - The tab-strip **+** opens Home in a Home tab.
+- Every tab can be dragged anywhere; a new repository tab opens last, or before a Home tab that sits last. Open tabs (pages included) are saved in their order with the selected one and restored at launch; Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab work on every tab.
 - Opening a linked worktree's path (open dialog, recent list, command line, drag and drop, restored tabs) focuses its repo's tab and selects that worktree's chip.
+- In code a page kind is a `TabPage` (kind, title, icon, node) registered with `Main.add_page_kind` and opened with `Main.open_page(kind)`; the config's `open_tabs` saves it as `page:<kind>`.
 
 ## Home
 
-One page for finding, opening and adding repositories. It fills the window when no tab is open and opens as a Home tab from the tab-strip **+** or Ctrl+N. There is at most one Home tab, always last: **+** focuses it when it exists. Choosing a repository turns the Home tab into that repository's tab, or focuses its tab and closes Home when it is already open. Middle-clicking a row or card opens it in a new tab before the Home tab and stays on Home (Home filling the window becomes the Home tab); an already open repository is left as it is. Home tabs are not saved with the open tabs; tabs keep being restored at launch, and Home shows when none come back.
+One page for finding, opening and adding repositories, and for the app's own views: a Views section above the filter holds a tile (icon and name) per page kind that asks for one (`TabPage.tile`; Activity, docs/ACTIVITY.md); the filter finds repositories only, so Views stay while it has text. It fills the window when no tab of any kind is open and opens as a Home tab from the tab-strip **+** or Ctrl+N. There is at most one Home tab; **+** opens it last, or focuses it where it was dragged. Choosing a repository turns the Home tab into that repository's tab (in its place), or focuses its tab and closes Home when it is already open. Middle-clicking a row or card opens it in a new tab and stays on Home (Home filling the window becomes the Home tab); an already open repository is left as it is. The Home tab is saved and restored with the other tabs; when it is the only tab left (the others closed, or nothing else came back at launch) Home fills the window again.
 
 ```
+Views
+ +------------+
+ | o Activity |
+ +------------+
+
 [ Filter repositories…                          ]       [ + Add v ]
 
 Recent

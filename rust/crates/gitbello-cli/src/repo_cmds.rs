@@ -1235,3 +1235,124 @@ pub fn absorb(args: &[String]) -> Result<()> {
     print_command_log(&backend);
     Ok(())
 }
+
+/// `activity [--week YYYY-MM-DD] [--utc-offset <minutes>] <repo>…`: the week
+/// holding that date (default: now) of each repository as Activity reads it,
+/// with the work left behind and how long each read took (read-only).
+pub fn activity(args: &[String]) -> Result<()> {
+    use gitbello_core::activity::{date_start, read_activity, week_start, DAY, WEEK};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let (mut date, mut offset, mut repos) = (None, 0i64, Vec::new());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--week" => {
+                date = Some(
+                    iter.next()
+                        .context("--week needs a date (YYYY-MM-DD)")?
+                        .clone(),
+                )
+            }
+            "--utc-offset" => {
+                offset = 60
+                    * iter
+                        .next()
+                        .context("--utc-offset needs minutes")?
+                        .parse::<i64>()?;
+            }
+            other => repos.push(PathBuf::from(other)),
+        }
+    }
+    if repos.is_empty() {
+        bail!("activity needs at least one repository");
+    }
+    let day = match date {
+        None => now,
+        Some(text) => {
+            let parts: Vec<&str> = text.split('-').collect();
+            let [y, m, d] = parts.as_slice() else {
+                bail!("--week needs a date (YYYY-MM-DD), not `{text}`");
+            };
+            date_start(y.parse()?, m.parse()?, d.parse()?, offset)
+                .with_context(|| format!("no such date `{text}`"))?
+        }
+    };
+    let start = week_start(day, offset);
+    println!(
+        "week of {} (Unix {start}..{}), UTC offset {} min",
+        civil(start + offset),
+        start + WEEK,
+        offset / 60
+    );
+    let backend = CliBackend::new(runner()?);
+    let total = Instant::now();
+    for repo in &repos {
+        let started = Instant::now();
+        let read = read_activity(&backend, repo, start, now, &CancelToken::new());
+        let took = started.elapsed();
+        println!(
+            "\n{}  ({} events, {} left behind, {:.0} ms){}",
+            repo.display(),
+            read.events.len(),
+            read.left.len(),
+            took.as_secs_f64() * 1e3,
+            if read.missing { "  MISSING" } else { "" }
+        );
+        if let Some(email) = &read.email {
+            println!("  you: {email}");
+        }
+        if let Some(error) = &read.error {
+            println!("  error: {error}");
+        }
+        for e in read.events.iter().rev() {
+            println!(
+                "  {} {:<14} {:<24} {:.7} {}",
+                civil(start + offset + i64::from(e.day) * DAY),
+                e.kind.as_str(),
+                e.branch.as_deref().unwrap_or("-"),
+                e.oid,
+                e.text
+            );
+        }
+        for l in &read.left {
+            let age = l
+                .since
+                .map_or_else(|| "?".to_owned(), |t| format!("{}d", (now - t) / DAY));
+            println!(
+                "  left  {:<14} {:<24} count {:<4} age {:<5} {}{}",
+                l.kind.as_str(),
+                l.branch.as_deref().unwrap_or("-"),
+                l.count,
+                age,
+                l.name,
+                l.worktree
+                    .as_ref()
+                    .map(|w| format!(" {}", w.display()))
+                    .unwrap_or_default()
+            );
+        }
+    }
+    println!(
+        "\n{} repositories in {:.0} ms",
+        repos.len(),
+        total.elapsed().as_secs_f64() * 1e3
+    );
+    Ok(())
+}
+
+/// `YYYY-MM-DD` of a local day's start (Unix seconds shifted to local).
+fn civil(local: i64) -> String {
+    // Civil from days (H. Hinnant).
+    let z = local.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
