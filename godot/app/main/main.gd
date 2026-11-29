@@ -146,6 +146,7 @@ func _ready() -> void:
 	Actions.set_checked(&"history.compact_rows", func() -> bool: return Core.history_compact(), true)
 	Actions.set_checked(&"history.detailed_rows", func() -> bool: return not Core.history_compact(), true)
 	Actions.set_checked(&"history.toggle_graph", func() -> bool: return Core.history_graph())
+	Actions.set_checked(&"history.only_matches", func() -> bool: return Core.history_only_matches())
 	var all_branches: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.session != null and page.session.is_ready() \
@@ -186,6 +187,9 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	get_tree().auto_accept_quit = true
+	# Static, so they would outlive this window's lambdas.
+	FolderHistory.opener = Callable()
+	FolderHistory.file_source = Callable()
 
 
 func _notification(what: int) -> void:
@@ -1127,6 +1131,17 @@ func _register_change_actions() -> void:
 	Actions.register(&"history.all_branches", "Every branch", "History",
 			func() -> void: current_page().history().set_all_branches(true), PackedStringArray(), history_ready,
 			not_in_history)
+	Actions.register(&"history.only_matches", "Show only matching commits", "History", _toggle_history_only_matches)
+	var view_ready: Callable = func() -> bool:
+		return current_view() != null and current_view().session != null and current_view().session.is_ready()
+	Actions.register(&"history.folder_history", "Folder history…", "History",
+			func() -> void: current_view().ask_folder_history(), PackedStringArray(), view_ready,
+			_says("Open a repository"))
+	FolderHistory.opener = func(folder: String) -> void:
+		if view_ready.call():
+			current_view().show_folder_history(folder)
+	FolderHistory.file_source = func() -> String:
+		return String(current_view().file_history_target().get("path", "")) if view_ready.call() else ""
 	var current_commit: ActionRegistry.Action = Actions.register(&"history.go_to_current_commit", "Go to current commit", "History",
 			func() -> void: current_page().history().go_to_current_commit(), PackedStringArray(["F"]),
 			func() -> bool:
@@ -2242,6 +2257,13 @@ func _focused_filter_field() -> FilterField:
 	while node != null and not node is FilterField:
 		node = node.get_parent()
 	return node as FilterField
+
+
+## History's search lists only the matching commits, or highlights them.
+func _toggle_history_only_matches() -> void:
+	var value: bool = not Core.history_only_matches()
+	Core.set_history_only_matches(value)
+	get_tree().call_group(HistoryView.GROUP, &"set_only_matches", value)
 
 
 func _toggle_history_graph() -> void:

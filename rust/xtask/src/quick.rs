@@ -87,6 +87,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/repo/trailers.rs", &["graph_load", "commit_details"]),
     ("src/repo/worktree.rs", &["worktrees"]),
     ("src/runtime/amend.rs", &["selection", "moves", "changes"]),
+    (
+        "src/runtime/history_filter.rs",
+        &["graph_search", "history"],
+    ),
     ("src/runtime/new_worktree.rs", &["worktrees"]),
     ("src/runtime/shelve_lines.rs", &["shelf_lines"]),
     ("src/runtime/web_pages.rs", &["remotes"]),

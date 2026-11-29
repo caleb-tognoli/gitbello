@@ -121,6 +121,9 @@ pub struct Config {
     pub history_compact: bool,
     /// Draw the commit graph beside History's rows.
     pub history_graph: bool,
+    /// History's search shows only the matching commits (else highlights
+    /// them among the rest).
+    pub history_only_matches: bool,
     /// Blame skips changes that only touched whitespace (`git blame -w`).
     pub blame_ignore_whitespace: bool,
     /// Blame follows lines moved within the file (`git blame -M`).
@@ -224,6 +227,7 @@ impl Default for Config {
             diff_minimap: true,
             history_compact: false,
             history_graph: true,
+            history_only_matches: false,
             blame_ignore_whitespace: false,
             blame_detect_moves: false,
             diff_ignore_whitespace: false,
@@ -332,6 +336,7 @@ const KEYS: &[&str] = &[
     "diff_minimap",
     "history_compact",
     "history_graph",
+    "history_only_matches",
     "blame_ignore_whitespace",
     "blame_detect_moves",
     "diff_ignore_whitespace",
@@ -439,6 +444,7 @@ impl Config {
             diff_minimap: take_bool(&mut table, "diff_minimap")?.unwrap_or(true),
             history_compact: take_bool(&mut table, "history_compact")?.unwrap_or(false),
             history_graph: take_bool(&mut table, "history_graph")?.unwrap_or(true),
+            history_only_matches: take_bool(&mut table, "history_only_matches")?.unwrap_or(false),
             blame_ignore_whitespace: take_bool(&mut table, "blame_ignore_whitespace")?
                 .unwrap_or(false),
             blame_detect_moves: take_bool(&mut table, "blame_detect_moves")?.unwrap_or(false),
@@ -529,6 +535,10 @@ impl Config {
             Value::Boolean(self.history_compact),
         );
         table.insert("history_graph".into(), Value::Boolean(self.history_graph));
+        table.insert(
+            "history_only_matches".into(),
+            Value::Boolean(self.history_only_matches),
+        );
         table.insert(
             "blame_ignore_whitespace".into(),
             Value::Boolean(self.blame_ignore_whitespace),
@@ -793,6 +803,7 @@ mod tests {
             diff_minimap: false,
             history_compact: true,
             history_graph: false,
+            history_only_matches: true,
             blame_ignore_whitespace: true,
             blame_detect_moves: true,
             diff_ignore_whitespace: true,

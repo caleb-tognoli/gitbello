@@ -1033,6 +1033,8 @@ static func _add_history(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"line_width", &"GraphView", 2)
 	theme.set_constant(&"max_lanes", &"GraphView", 24)
 	theme.set_constant(&"node_radius", &"GraphView", 4)
+	# Dash length of an edge that skips commits hidden by only-matches.
+	theme.set_constant(&"gap_dash", &"GraphView", 3)
 	theme.set_color(&"subject_color", &"CommitList", p.text)
 	# History search: rows it does not match fade, the query is highlighted
 	theme.set_color(&"dim_subject_color", &"CommitList", Color(p.text, 0.4))

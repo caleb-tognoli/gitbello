@@ -53,6 +53,8 @@ var rows_drawn: int = 0
 
 ## The search's query as typed, or "" without a search.
 var _query: String = ""
+## A search runs (text or paths): rows it does not match are dimmed.
+var _searching: bool = false
 
 
 ## Shaped text of one row, rebuilt when the subject width changes.
@@ -343,10 +345,13 @@ func _gui_input(event: InputEvent) -> void:
 	super(event)
 
 
-## Dims the rows `query` does not match ("" ends it). The match flags
-## come with the rows: call `reload_matches` when the search reports.
-func set_search(query: String) -> void:
+## Dims the rows the search does not match and marks `query` in the
+## subjects; `searching` false (by default: a blank query) ends it. A search
+## by paths alone dims without marking text. The match flags come with the
+## rows: call `reload_matches` when the search reports.
+func set_search(query: String, searching: Variant = null) -> void:
 	_query = query.strip_edges()
+	_searching = bool(searching) if searching != null else not _query.is_empty()
 	_update_strip()
 	queue_redraw()
 
@@ -367,9 +372,11 @@ func match_strip() -> MarkStrip:
 	return _strip
 
 
-## Shows the strip while a search has matches, with their marks fetched again.
+## Shows the strip while a search has matches among other rows (not when
+## History lists only the matches), with their marks fetched again.
 func _update_strip() -> void:
-	_strip.visible = not _query.is_empty() and session != null 			and int(session.search_info().get("matches", 0)) > 0
+	var info: Dictionary = session.search_info() if session != null else {}
+	_strip.visible = _searching and int(info.get("matches", 0)) > 0 and not bool(info.get("filtered", false))
 	_strip.refresh()
 	queue_redraw()
 
@@ -619,7 +626,7 @@ func _draw_trailing(_row: int, _data: Dictionary, _rect: Rect2, _alpha: float) -
 
 ## Whether `row` is drawn faded: by default, a row the search does not match.
 func _is_dimmed(_row: int, data: Dictionary) -> bool:
-	return not _query.is_empty() and not bool(data.get("match", false))
+	return _searching and not bool(data.get("match", false))
 
 
 ## Room the push icon takes before a compact row's subject: none unless the

@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### History filter
+- History's search matches whole commit messages, not only subjects; the commit's details
+  mark the match in the message.
+- Search History by path: Tab turns what you type, or the tracked folder or file offered
+  under the field, into a chip; several paths share one counted chip. Backspace removes
+  the last path, Escape clears the text, then the paths.
+- The funnel beside History's options lists only the matching commits, still drawn as a
+  connected graph: an edge that skips hidden commits is dotted. It is remembered.
+- Folder history: History of a folder, from Folder history ▸ in the file menus, a click on
+  a folder in a diff's header or File history's path, or "Folder history…" in the palette.
+
 ### Commit box
 - When a pre-commit or commit-msg hook rejects a commit, **Commit anyway** under its output
   commits again without hooks (`--no-verify`), for a commit or an amend.

@@ -1,0 +1,352 @@
+extends Node
+## History's filter in numbered shots, dark then light, each with a 2x crop
+## of the search field and the top of the list: the whole history; a text
+## matching a commit's body (highlighted, the details mark it); only matches
+## (the funnel); a path being typed with the completion list; the path's chip
+## and its commits linked by dotted edges (with a 3x crop of the graph); two
+## paths on a counted chip and its popover; paths with text; the funnel off
+## with paths; Folder history ▸ in the Changes list's menu; a folder's
+## history across a merged branch (3x graph crop); Folder history… from the
+## palette; then the light theme. Each shot prints the field's count, the
+## paths and the rows (match, dotted edges). Builds its repository in
+## `<work>` (throwaway); it saves the funnel setting, so launch with
+## `GITBELLO_CONFIG` set to a scratch file.
+##
+##   --work=<empty dir> --out=<dir>
+
+const MAIN: PackedScene = preload("res://app/main/main.tscn")
+const WAIT_MS: int = 30_000
+
+var _out: String = ""
+var _step: int = 0
+var _day: int = 0
+## Where the next popup was opened, in window coordinates (popups of the
+## off-screen window are moved on screen, so they are drawn in here).
+var _anchor: Vector2 = Vector2.ZERO
+## A submenu drawn beside the next shot's menu (its title), or "".
+var _beside: String = ""
+
+
+func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
+	var work: String = ""
+	for arg: String in OS.get_cmdline_user_args():
+		if arg.begins_with("--work="):
+			work = arg.trim_prefix("--work=")
+		elif arg.begins_with("--out="):
+			_out = arg.trim_prefix("--out=")
+	if work.is_empty() or _out.is_empty() or OS.get_environment("GITBELLO_CONFIG").is_empty():
+		printerr("history_filter_screenshots: pass --work=<empty dir> --out=<dir> with GITBELLO_CONFIG set")
+		get_tree().quit(2)
+		return
+	DirAccess.make_dir_recursive_absolute(_out)
+	var repo: String = work.path_join("filter")
+	_build_repo(repo)
+	Core.set_history_only_matches(false)
+	var main: Main = MAIN.instantiate() as Main
+	add_child(main)
+	await get_tree().process_frame
+	Actions.run_action(&"view.theme_dark")
+	if Core.history_compact():
+		Actions.run_action(&"history.toggle_compact")
+	if not Core.history_graph():
+		Actions.run_action(&"history.toggle_graph")
+	var page: RepoTab = main.open_repo(repo)
+	page.show_view(WorktreeView.View.HISTORY)
+	var history: HistoryView = page.history()
+	var session: RepoSession = page.session
+	var list: CommitList = history.commit_list()
+	var field: FilterField = history.search_field()
+	if not await _wait(func() -> bool: return session.is_ready() and list.row_count() == 12):
+		return
+	await _shot(history, "whole-history")
+
+	# A text matching a body: highlighted among the rest.
+	field.set_text("widget")
+	if not await _wait(func() -> bool: return history.status_text().contains("/")):
+		return
+	await _shot(history, "text-matches-body")
+
+	# Only the matches.
+	Actions.run_action(&"history.only_matches")
+	if not await _wait(func() -> bool: return list.row_count() == 3):
+		return
+	print("FUNNEL tooltip: ", history.funnel_button().tooltip_text.replace("\n", " | "))
+	await _shot(history, "only-matches")
+
+	# A path: typed, offered, taken with Tab.
+	field.set_text("")
+	field.focus_text()
+	field.set_text("src/a")
+	if not await _wait(func() -> bool: return history.path_completion().visible):
+		return
+	print("COMPLETION: ", history.path_completion().paths())
+	await _shot(history, "path-completion")
+	_key(KEY_DOWN)
+	await _shot(history, "path-completion-down")
+	_key(KEY_UP)
+	_key(KEY_TAB)
+	if not await _wait(func() -> bool: return list.row_count() == 5 and not bool(session.search_info().get("pending", true))):
+		return
+	await _shot(history, "path-chip-dotted-edges", true)
+
+	# Two paths share a counted chip.
+	field.set_text("docs/")
+	_key(KEY_TAB)
+	if not await _wait(func() -> bool: return history.paths().size() == 2 and list.row_count() == 7):
+		return
+	await _shot(history, "two-paths")
+	var chip: Button = history.path_chips().chip()
+	_anchor = chip.get_global_rect().position + Vector2(0.0, chip.size.y)
+	chip.pressed.emit()
+	await _popup_shot(history.path_chips().popover(), "two-paths-popover")
+	history.path_chips().popover().hide()
+
+	# Paths and text.
+	field.set_text("panel")
+	if not await _wait(func() -> bool: return list.row_count() == 3 and history.status_text() == "3"):
+		return
+	await _shot(history, "paths-and-text")
+
+	# The funnel off: the paths' matches highlighted in the whole graph.
+	Actions.run_action(&"history.only_matches")
+	if not await _wait(func() -> bool: return list.row_count() == 12 and history.status_text().contains("/")):
+		return
+	await _shot(history, "funnel-off-with-paths")
+	field.set_text("")
+	history.set_paths(PackedStringArray())
+
+	# Folder history ▸ in the Changes list's menu.
+	page.show_view(WorktreeView.View.CHANGES)
+	var changes: ChangesView = page.changes()
+	if not await _wait(func() -> bool: return session.change_count() == 1):
+		return
+	var rows: VirtualList = changes.list()
+	rows.select_only(0)
+	await get_tree().process_frame
+	_anchor = rows.get_global_rect().position + Vector2(120, rows.row_height() * 0.5)
+	rows.context_menu_requested.emit(0, Vector2(120, rows.row_height() * 0.5))
+	_beside = "Folder history"
+	await _menu_shot(changes.context_menu(), "folder-history-menu")
+	changes.context_menu().hide()
+
+	# A folder's history across the merged branch.
+	FolderHistory.request("src/parser/")
+	if not await _wait(func() -> bool: return page.view == WorktreeView.View.HISTORY and list.row_count() == 2 \
+			and not bool(session.search_info().get("pending", true))):
+		return
+	await _shot(history, "folder-history", true)
+
+	# Folder history… from the palette: the field waits for a folder.
+	history.set_paths(PackedStringArray())
+	Actions.run_action(&"history.only_matches")
+	if not await _wait(func() -> bool: return list.row_count() == 12):
+		return
+	Actions.run_action(&"history.folder_history")
+	field.set_text("src/")
+	if not await _wait(func() -> bool: return history.path_completion().visible):
+		return
+	await _shot(history, "palette-folder-entry")
+	_key(KEY_TAB)
+	if not await _wait(func() -> bool: return Core.history_only_matches() and list.row_count() == 8 \
+			and not bool(session.search_info().get("pending", true))):
+		return
+	await _shot(history, "palette-folder-history")
+
+	# Light.
+	Actions.run_action(&"view.theme_light")
+	history.set_paths(PackedStringArray())
+	Actions.run_action(&"history.only_matches")
+	field.set_text("widget")
+	if not await _wait(func() -> bool: return list.row_count() == 12 and history.status_text().contains("/")):
+		return
+	await _shot(history, "light-text-matches-body")
+	Actions.run_action(&"history.only_matches")
+	field.set_text("")
+	history.set_paths(PackedStringArray(["src/app/"]))
+	if not await _wait(func() -> bool: return list.row_count() == 5 and not bool(session.search_info().get("pending", true))):
+		return
+	await _shot(history, "light-path-chip-dotted-edges", true)
+	history.set_paths(PackedStringArray(["src/app/", "docs/"]))
+	if not await _wait(func() -> bool: return list.row_count() == 7):
+		return
+	await _shot(history, "light-two-paths")
+	_anchor = chip.get_global_rect().position + Vector2(0.0, chip.size.y)
+	chip.pressed.emit()
+	await _popup_shot(history.path_chips().popover(), "light-two-paths-popover")
+	history.path_chips().popover().hide()
+	Actions.run_action(&"view.theme_dark")
+	Core.set_history_only_matches(false)
+	while main.tab_count() > 0:
+		main.close_tab(0)
+	get_tree().quit(0)
+
+
+## Presses `keycode` in the focused control.
+func _key(keycode: Key) -> void:
+	var event: InputEventKey = InputEventKey.new()
+	event.keycode = keycode
+	event.physical_keycode = keycode
+	event.pressed = true
+	get_viewport().push_input(event)
+	var release: InputEventKey = event.duplicate() as InputEventKey
+	release.pressed = false
+	get_viewport().push_input(release)
+
+
+func _wait(predicate: Callable) -> bool:
+	var deadline: int = Time.get_ticks_msec() + WAIT_MS
+	while not bool(predicate.call()):
+		if Time.get_ticks_msec() >= deadline:
+			printerr("history_filter_screenshots: timed out after shot %d" % _step)
+			get_tree().quit(1)
+			return false
+		await get_tree().process_frame
+	return true
+
+
+func _settle() -> void:
+	for frame: int in 30:
+		await get_tree().process_frame
+
+
+## The window, a 2x crop of the search field and the top of the list and,
+## with `graph`, a 3x crop of the graph's column.
+func _shot(history: HistoryView, shot_name: String, graph: bool = false) -> void:
+	await _settle()
+	var image: Image = get_viewport().get_texture().get_image()
+	_save(image, history, shot_name, graph)
+
+
+func _save(image: Image, history: HistoryView, shot_name: String, graph: bool) -> void:
+	_step += 1
+	var path: String = _out.path_join("%02d-%s.png" % [_step, shot_name])
+	image.save_png(path)
+	var left: Control = history.left_pane()
+	var bar: Rect2 = history.search_field().get_global_rect()
+	_crop(image, Rect2(left.global_position.x, bar.position.y - 6.0, left.size.x, bar.size.y + 140.0), 2,
+			"%02d-%s-crop.png" % [_step, shot_name])
+	if graph:
+		var list: Rect2 = history.commit_list().get_global_rect()
+		_crop(image, Rect2(list.position.x, list.position.y, 110.0, history.commit_list().row_height() * 9.0), 3,
+				"%02d-%s-graph.png" % [_step, shot_name])
+	_print_state(history, path)
+
+
+func _crop(image: Image, area: Rect2, scale: int, file_name: String) -> void:
+	var rect: Rect2i = Rect2i(area).intersection(Rect2i(Vector2i.ZERO, image.get_size()))
+	if rect.size.x <= 0 or rect.size.y <= 0:
+		return
+	var crop: Image = image.get_region(rect)
+	crop.resize(rect.size.x * scale, rect.size.y * scale, Image.INTERPOLATE_NEAREST)
+	crop.save_png(_out.path_join(file_name))
+
+
+func _print_state(history: HistoryView, path: String) -> void:
+	var session: RepoSession = history.session
+	print("SHOT %s count='%s' paths=%s funnel=%s details='%s' marks=%s" % [path, history.status_text(),
+			history.paths(), Core.history_only_matches(), history.details().summary_text(),
+			history.details().header().body_marks()])
+	for row: Dictionary in session.graph_rows(0, mini(history.commit_list().row_count(), 12)):
+		var dotted: int = 0
+		var segments: PackedInt32Array = row["segments"]
+		for i: int in range(0, segments.size(), 4):
+			if segments[i] & 4:
+				dotted += 1
+		print("  %s %s%s" % ["*" if bool(row["match"]) else " ", String(row["subject"]),
+				"  (dotted %d)" % dotted if dotted > 0 else ""])
+
+
+## The window with `popup` (a separate window) drawn in at `_anchor`.
+func _popup_shot(popup: Window, shot_name: String) -> void:
+	await _settle()
+	var image: Image = get_viewport().get_texture().get_image()
+	if popup.visible:
+		var where: Vector2i = _blit(image, popup.get_texture().get_image(), Vector2i(_anchor))
+		if popup is ActionMenu and not _beside.is_empty():
+			var child: ActionMenu = (popup as ActionMenu).submenu(_beside)
+			if child != null:
+				child.popup(Rect2i(Vector2i(-10000, -10000), Vector2i.ZERO))
+				for frame: int in 5:
+					await get_tree().process_frame
+				var sub_image: Image = child.get_texture().get_image()
+				child.hide()
+				_blit(image, sub_image, where + Vector2i(popup.size.x - 4, 0))
+				for i: int in child.item_count:
+					print("  %s ▸ %s" % [_beside, child.get_item_text(i)])
+		_beside = ""
+	else:
+		printerr("history_filter_screenshots: %s: the popup did not open" % shot_name)
+	_step += 1
+	var path: String = _out.path_join("%02d-%s.png" % [_step, shot_name])
+	image.save_png(path)
+	print("SHOT ", path)
+
+
+func _menu_shot(menu: ActionMenu, shot_name: String) -> void:
+	await _popup_shot(menu, shot_name)
+
+
+## Draws `top` onto `image` at `where`, kept inside; returns where it went.
+func _blit(image: Image, top: Image, where: Vector2i) -> Vector2i:
+	top.convert(image.get_format())
+	var at: Vector2i = Vector2i(clampi(where.x, 0, maxi(0, image.get_width() - top.get_width())),
+			clampi(where.y, 0, maxi(0, image.get_height() - top.get_height())))
+	image.blit_rect(top, Rect2i(Vector2i.ZERO, top.get_size()), at)
+	return at
+
+
+## Rows newest first: Fix startup crash, CI config, Tweak the panel colours,
+## Docs for the panel (body: widget), Add the panel, Merge branch 'parser',
+## Polish the app, Readme, Parse nested widgets, Add the parser (body:
+## widget), Write the guide, Start the app; and an uncommitted change in
+## src/app/ui/panel.gd.
+func _build_repo(repo: String) -> void:
+	DirAccess.make_dir_recursive_absolute(repo)
+	_git(repo, ["init", "-q", "-b", "main"])
+	_commit(repo, "src/app/main.gd", "start\n", "Start the app")
+	_commit(repo, "docs/guide.md", "# Guide\n", "Write the guide")
+	_git(repo, ["checkout", "-q", "-b", "parser"])
+	_commit(repo, "src/parser/read.rs", "fn read() {}\n", "Add the parser\n\nReads the widget format.")
+	_commit(repo, "src/parser/read.rs", "fn read() { nested() }\n", "Parse nested widgets")
+	_git(repo, ["checkout", "-q", "main"])
+	_commit(repo, "README.md", "# Filter\n", "Readme")
+	_commit(repo, "src/app/main.gd", "start\npolish\n", "Polish the app")
+	_day += 1
+	_dated()
+	_git(repo, ["-c", "user.name=Ada Lovelace", "-c", "user.email=ada@example.com", "merge", "-q", "--no-ff",
+			"-m", "Merge branch 'parser'", "parser"])
+	_commit(repo, "src/app/ui/panel.gd", "panel\n", "Add the panel")
+	_commit(repo, "docs/panel.md", "# Panel\n", "Docs for the panel\n\nExplains the widget list.")
+	_commit(repo, "src/app/ui/panel.gd", "panel\ncolours\n", "Tweak the panel colours")
+	_commit(repo, ".github/ci.yml", "on: push\n", "CI config")
+	_commit(repo, "src/app/main.gd", "start\npolish\nfix\n", "Fix startup crash")
+	_write(repo.path_join("src/app/ui/panel.gd"), "panel\ncolours\nwip\n")
+
+
+func _commit(repo: String, file: String, text: String, message: String) -> void:
+	_write(repo.path_join(file), text)
+	_git(repo, ["add", "."])
+	_day += 1
+	_dated()
+	_git(repo, ["-c", "user.name=Ada Lovelace", "-c", "user.email=ada@example.com", "commit", "-q", "-m", message])
+
+
+## Dates the next commit `_day` days after a fixed start.
+func _dated() -> void:
+	var date: String = "2026-03-%02dT10:00:00+00:00" % _day
+	OS.set_environment("GIT_AUTHOR_DATE", date)
+	OS.set_environment("GIT_COMMITTER_DATE", date)
+
+
+func _write(path: String, text: String) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(text)
+	file.close()
+
+
+func _git(repo: String, args: PackedStringArray) -> String:
+	var output: Array = []
+	OS.execute("git", PackedStringArray(["-C", repo]) + args, output, true)
+	return String(output[0]).strip_edges() if not output.is_empty() else ""

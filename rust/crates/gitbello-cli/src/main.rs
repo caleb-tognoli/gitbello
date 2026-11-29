@@ -12,13 +12,14 @@ mod syntax_fixture;
 mod whitespace_fixture;
 
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use gitbello_core::git::GitRunner;
 use gitbello_core::graph::{
-    CommitMatcher, CommitSearch, GraphIndex, GraphLoader, LoadState, RowLayout, SegmentKind,
-    SEARCH_CHUNK_ROWS,
+    CommitMatcher, CommitSearch, FilteredGraph, GraphIndex, GraphLoader, LoadState, RowLayout,
+    SegmentKind, SEARCH_CHUNK_ROWS,
 };
 
 const USAGE: &str = "usage: gitbello-cli <command>
@@ -26,7 +27,8 @@ const USAGE: &str = "usage: gitbello-cli <command>
 commands:
   version                          print the core version
   graph <path> [--rows a..b]       print graph rows (default 0..50)
-  graph-bench <path>               time a full graph load and print metrics
+  graph-bench <path>               time a full graph load, searches and filtered
+                                   histories, and print metrics
   status <path> [--time]           working tree status (moves paired as in Changes)
   refs <path>                      branches, remote branches, tags
   worktrees <path>                 worktrees of the repository
@@ -386,16 +388,63 @@ fn graph_bench(args: &[String]) -> Result<()> {
         "search chunk    max {:.1} us per {SEARCH_CHUNK_ROWS} rows (read lock held)",
         max_chunk
     );
+    let runner = repo_cmds::runner()?;
+    for (text, paths) in [
+        ("fix", &[][..]),
+        ("", &["builtin/"][..]),
+        ("fix", &["builtin/"][..]),
+        ("", &["Documentation/RelNotes/"][..]),
+    ] {
+        time_filter(&loader, &runner, &path, text, paths);
+    }
     Ok(())
+}
+
+/// A search with its git passes (message, paths), then the filtered history
+/// of its matches ("only matches").
+fn time_filter(loader: &GraphLoader, runner: &GitRunner, repo: &Path, text: &str, paths: &[&str]) {
+    let query = gitbello_core::graph::HistoryQuery {
+        text: text.to_owned(),
+        paths: paths.iter().map(|&p| p.to_owned()).collect(),
+    };
+    let Some(search) = CommitSearch::new(&query, loader.reader()) else {
+        return;
+    };
+    let began = Instant::now();
+    search.run_now(Some((runner, repo)));
+    let searched = began.elapsed();
+    let rows = search.match_rows();
+    let began = Instant::now();
+    let filtered = FilteredGraph::build(&loader.index(), &rows);
+    let built = began.elapsed();
+    let began = Instant::now();
+    let slice = filtered.index().layouts(0, 50.min(filtered.row_count()));
+    let first = began.elapsed();
+    std::hint::black_box(slice);
+    let label = match (text.is_empty(), paths.is_empty()) {
+        (false, true) => format!("text {text:?}"),
+        (true, false) => format!("paths {paths:?}"),
+        _ => format!("text {text:?} paths {paths:?}"),
+    };
+    println!(
+        "filter {label}: {} matches, search with passes {:.1} ms, filtered build {:.1} ms, first 50 rows {:.2} ms",
+        rows.len(),
+        searched.as_secs_f64() * 1e3,
+        built.as_secs_f64() * 1e3,
+        first.as_secs_f64() * 1e3
+    );
 }
 
 /// A whole search of the loaded graph, as one job runs it.
 fn time_search(loader: &GraphLoader, query: &str) -> (usize, Duration) {
-    let Some(search) = CommitSearch::new(query, loader.reader()) else {
+    let Some(search) = CommitSearch::new(
+        &gitbello_core::graph::HistoryQuery::text(query),
+        loader.reader(),
+    ) else {
         return (0, Duration::ZERO);
     };
     let began = Instant::now();
-    search.run_now();
+    search.run_now(None);
     (search.match_count(), began.elapsed())
 }
 

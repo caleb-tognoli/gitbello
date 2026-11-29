@@ -159,6 +159,24 @@ search ed47fdf7  1 matches in 6.8 ms     (hash prefix, plus subjects and authors
 search chunk    max 0.30 ms per 4096 rows (read lock held)
 ```
 
+History filter (2026-11-29, same repository, 85,790 commits, git 2.53.0,
+Windows 11, release build): the git passes (message, paths) after the index
+scan, then the filtered history of the matches. Two runs; the path pass varies
+with the OS cache:
+
+```text
+text "fix"                        21028 matches  passes  788-847 ms   filtered build 27-30 ms
+paths builtin/                    14303 matches  passes 1268-3257 ms  filtered build 22 ms
+text "fix" + paths builtin/        3636 matches  passes 2055-2966 ms  filtered build 8 ms
+paths Documentation/RelNotes/      2360 matches  passes  745-783 ms   filtered build 5 ms
+first 50 filtered rows            0.01-0.02 ms
+```
+
+The passes run as background read jobs: subject, author and hash matches show
+first, and the filtered list keeps the old rows (under the loading line) until
+its build lands. With both text and paths the two passes run one after the
+other.
+
 A whole search fits in a frame, and loading or the UI's slice reads wait at
 most one chunk for the read lock.
 

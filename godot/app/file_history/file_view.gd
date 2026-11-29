@@ -218,6 +218,8 @@ func _build_bar() -> void:
 	_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(_icon)
 	_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_path.folder_links = true
+	_path.folder_clicked.connect(FolderHistory.request)
 	row.add_child(_path)
 	_start.theme_type_variation = &"FileHistoryStart"
 	_start.mouse_filter = Control.MOUSE_FILTER_PASS

@@ -9,7 +9,9 @@ extends PanelContainer
 ## while the text has focus. Enter and Shift+Enter submit, Down leaves the
 ## field, Escape clears the text (then leaves; with `escape_cancels`, it
 ## emits `cancelled` instead); Alt+Down opens the options
-## (the `view.options` action). Styles are the `FilterField*` theme types.
+## (the `view.options` action). Controls added with `add_leading` sit
+## before the text (History's path chips), and `key_handler` sees the text's
+## keys first (a completion list). Styles are the `FilterField*` theme types.
 
 ## The text or the options changed.
 signal changed()
@@ -32,6 +34,10 @@ const THEME_TYPE: StringName = &"FilterField"
 
 ## Escape emits `cancelled` and keeps the text (a find bar closes on it).
 var escape_cancels: bool = false
+
+## `func(key: InputEventKey) -> bool`: sees each key pressed in the text
+## first; true when it handled it (the field then ignores it).
+var key_handler: Callable = Callable()
 
 var _options_button: Button = null
 var _popover: OptionsPopover = null
@@ -93,13 +99,27 @@ func text_box() -> LineEdit:
 ## when `error`; "" hides it.
 func set_count(value: String, error: bool = false) -> void:
 	_count.text = value
+	_count.tooltip_text = ""
 	_count.theme_type_variation = &"FilterFieldCountError" if error else &"FilterFieldCount"
 	_count.visible = not value.is_empty()
+
+
+## The count's label (to give it a tooltip after `set_count`).
+func count_label() -> Label:
+	return _count
 
 
 ## What the count says, or "".
 func count_text() -> String:
 	return _count.text if _count.visible else ""
+
+
+## Puts `control` before the text, after the search icon (or after the
+## controls added before it).
+func add_leading(control: Control) -> void:
+	var row: Node = _text.get_parent()
+	row.add_child(control)
+	row.move_child(control, _text.get_index())
 
 
 ## Adds a flat icon button after the divider; returns it to connect.
@@ -222,6 +242,9 @@ func _update_options_button() -> void:
 
 func _on_text_key(event: InputEvent) -> void:
 	var key: InputEventKey = event as InputEventKey
+	if key != null and key.pressed and key_handler.is_valid() and bool(key_handler.call(key)):
+		_text.accept_event()
+		return
 	if key != null and key.pressed and key.keycode in [KEY_ENTER, KEY_KP_ENTER]:
 		submitted.emit(key.shift_pressed)
 		_text.accept_event()

@@ -238,6 +238,15 @@ func _ready() -> void:
 	_build_image_views()
 	# The path's folders are cut to the header's width.
 	_path.resized.connect(func() -> void: _show_path(_path_shown[0], _path_shown[1], _path_shown[2]))
+	# A folder of the path opens its history (Folder history).
+	_path.meta_underlined = false
+	_path.meta_clicked.connect(func(meta: Variant) -> void: FolderHistory.request(String(meta)))
+	_path.meta_hover_started.connect(func(meta: Variant) -> void:
+		_path.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		_path.tooltip_text = tr("Folder history: %s") % String(meta))
+	_path.meta_hover_ended.connect(func(_meta: Variant) -> void:
+		_path.mouse_default_cursor_shape = Control.CURSOR_ARROW
+		_show_path(_path_shown[0], _path_shown[1], _path_shown[2]))
 	_apply_theme()
 
 
@@ -1533,7 +1542,17 @@ func _show_path(path: String, original: String, similarity: int) -> void:
 	var room: float = _path.size.x - 2.0 - (dot * 2.0 if _unsaved else 0.0)
 	var parts: PackedStringArray = FileRowPainter.header_path(path, original, room, measure)
 	_path.push_color(FileRowPainter.dir_color(self))
-	_path.add_text(parts[0])
+	var dir: String = path.get_base_dir()
+	if not dir.is_empty() and parts[0] == dir + "/" and FolderHistory.opener.is_valid():
+		# Shown whole: each folder links to its history.
+		var folder: String = ""
+		for segment: String in dir.split("/", false):
+			folder += segment + "/"
+			_path.push_meta(folder)
+			_path.add_text(segment + "/")
+			_path.pop()
+	else:
+		_path.add_text(parts[0])
 	_path.pop()
 	_path.add_text(parts[1])
 	if _unsaved and not path.is_empty():

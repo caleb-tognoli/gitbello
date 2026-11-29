@@ -64,8 +64,8 @@ gitbello needs **git 2.40 or newer**.
 
 **Reading code and history**
 - Unified and side-by-side diffs with syntax highlighting, changed words and a minimap.
-- A fast commit graph for the current branch or all branches, with search by subject,
-  author or hash.
+- A fast commit graph for the current branch or all branches, with search by message,
+  author, hash or path, and a view of only the matching commits (Folder history).
 
 **Shelves** are stashes tied to a branch: shelve, restore, rename or discard them, whole
 or a file at a time. Switching branch with changes offers to shelve them and to bring

@@ -1295,6 +1295,18 @@ impl AppCore {
         .unwrap_or(false)
     }
 
+    /// Whether History's search shows only the matching commits (saved in
+    /// the config).
+    #[func]
+    fn history_only_matches(&self) -> bool {
+        runtime_cell::with(|rt| rt.history_only_matches()).unwrap_or(false)
+    }
+
+    #[func]
+    fn set_history_only_matches(&mut self, value: bool) -> bool {
+        runtime_cell::with(|rt| rt.set_history_only_matches(value)).unwrap_or(false)
+    }
+
     /// `ff-only`, `merge` or `rebase`: what a plain pull does.
     #[func]
     fn pull_mode(&self) -> GString {

@@ -29,7 +29,10 @@ use crate::diff::{
 use crate::git::{
     CancelToken, CommandLog, GitError, GitErrorKind, GitRunner, GitVersion, Progress,
 };
-use crate::graph::{CommitSearch, GraphLoader, LoadState, GRAPH_JOB_LABEL, SEARCH_JOB_LABEL};
+use crate::graph::{
+    CommitSearch, GraphLoader, HistoryQuery, LoadState, GRAPH_JOB_LABEL, PASS_JOB_LABEL,
+    SEARCH_JOB_LABEL,
+};
 use crate::highlight::hints::HINT_LINES;
 use crate::highlight::{
     detect, line_text, DiffStates, LineState, LineStates, StatesStatus, Syntax,
@@ -73,6 +76,7 @@ mod compare;
 mod draft;
 mod file_history;
 mod find;
+mod history_filter;
 mod ignore;
 mod new_worktree;
 mod patch;
@@ -110,6 +114,7 @@ pub use file_history::{
 };
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
+pub use history_filter::{HistoryIndex, FILTER_JOB_LABEL, TRACKED_PATHS_JOB_LABEL};
 use ignore::{apply_ignore_picks, reload_ignore_rules, IgnoreState};
 pub use ignore::{
     HIDE_EDITS_JOB_LABEL, IGNORE_JOB_LABEL, IGNORE_PREVIEW_JOB_LABEL, IGNORE_RULES_JOB_LABEL,
@@ -331,6 +336,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | FILE_STATS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
         ENDINGS_SCAN_JOB_LABEL => (Background, true),
+        PASS_JOB_LABEL | FILTER_JOB_LABEL | TRACKED_PATHS_JOB_LABEL => (Normal, false),
         SUMMARY_JOB_LABEL
         | ACTIVITY_JOB_LABEL
         | AUTO_FETCH_JOB_LABEL
@@ -848,11 +854,13 @@ pub struct RepoState {
     /// the same delay as the graph, even while the history is hidden (the
     /// undo strip and amend use it).
     head_info_stale: bool,
-    /// The history search's query ("" for none) and its search of `graph`.
-    search_query: String,
+    /// The history search's query (empty for none) and its search of `graph`.
+    search_query: HistoryQuery,
     search: Option<CommitSearch>,
     /// `(version, done)` of the search when last reported.
     search_reported: (u64, bool),
+    /// The search's matches alone, while History shows only them.
+    history_filter: history_filter::HistoryFilterState,
     open_error: Option<GitError>,
     /// The fetch running or queued (manual or automatic), if any.
     fetch_job: Option<JobId>,
@@ -933,9 +941,10 @@ impl RepoState {
             loaded: RefreshSet::EMPTY,
             graph_dirty_since: None,
             head_info_stale: false,
-            search_query: String::new(),
+            search_query: HistoryQuery::default(),
             search: None,
             search_reported: (0, false),
+            history_filter: Default::default(),
             open_error: None,
             fetch_job: None,
             next_auto_fetch: None,
@@ -1343,6 +1352,11 @@ impl RepoState {
 
     /// The history search's query, or "".
     pub fn search_query(&self) -> &str {
+        &self.search_query.text
+    }
+
+    /// The history search's text and paths.
+    pub fn history_query(&self) -> &HistoryQuery {
         &self.search_query
     }
 
@@ -4561,8 +4575,15 @@ impl Runtime {
     /// `SearchChanged` reports progress. A blank query ends the search. The
     /// search follows the graph as it loads and reruns when it reloads.
     pub fn search_commits(&mut self, key: &Path, query: &str) {
+        self.search_history(key, HistoryQuery::text(query));
+    }
+
+    /// Finds the commits matching `query`'s text (as [`Runtime::search_commits`],
+    /// plus whole messages) that touched its paths. An empty query ends the
+    /// search.
+    pub fn search_history(&mut self, key: &Path, query: HistoryQuery) {
         if let Some(state) = self.repos.get_mut(key) {
-            state.search_query = query.to_owned();
+            state.search_query = query;
             state.restart_search();
         }
     }
@@ -4580,6 +4601,7 @@ impl Runtime {
         self.swap_reloaded_graphs(&mut out);
         self.report_refreshing(&mut out);
         self.advance_searches(&mut out);
+        self.advance_history_filters(&mut out);
         self.advance_file_histories(&mut out);
         self.advance_blames(&mut out);
         self.advance_repo_searches(&mut out);
@@ -4710,7 +4732,12 @@ impl Runtime {
         }
         // Searches report through `SearchChanged`, not as jobs; file
         // histories through `FileHistoryChanged`.
-        if label == SEARCH_JOB_LABEL || label == FILE_HISTORY_JOB_LABEL || label == BLAME_JOB_LABEL
+        if label == SEARCH_JOB_LABEL
+            || label == PASS_JOB_LABEL
+            || label == FILTER_JOB_LABEL
+            || label == TRACKED_PATHS_JOB_LABEL
+            || label == FILE_HISTORY_JOB_LABEL
+            || label == BLAME_JOB_LABEL
         {
             return;
         }
@@ -5366,7 +5393,7 @@ impl Runtime {
         for state in self.repos.values_mut() {
             let reported = match &state.search {
                 Some(search) => {
-                    search.submit_if_behind(&self.scheduler, state.key.clone());
+                    search.submit_if_behind(&self.scheduler, &self.runner, state.key.clone());
                     (search.version(), search.is_done())
                 }
                 None => (0, false),

@@ -49,8 +49,8 @@ static func commit() -> Array:
 ## A changed file's menu in Changes (`ignore` is the Ignore ▸ submenu, or
 ## &"" when the files cannot be ignored).
 static func changed_file(ignore: Variant) -> Array:
-	return [&"diff.open_file", &"changes.show_file", &"file_history.open", &"changes.copy_path", &"",
-		&"conflict.file_ours", &"conflict.file_theirs", &"conflict.reopen", &"",
+	return [&"diff.open_file", &"changes.show_file", &"file_history.open", FolderHistory.submenu(),
+		&"changes.copy_path", &"", &"conflict.file_ours", &"conflict.file_theirs", &"conflict.reopen", &"",
 		ignore, &"changes.restore_line_endings", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
 
 
@@ -70,7 +70,8 @@ static func hidden_edits_file() -> Array:
 ## A file of a commit, a comparison or a shelf, then `extra` (what restores
 ## or removes it).
 static func file_at_commit(extra: Array = []) -> Array:
-	var out: Array = [&"diff.open_file", &"file_history.open", &"diff.copy_path", &"diff.open_web", &""]
+	var out: Array = [&"diff.open_file", &"file_history.open", FolderHistory.submenu(), &"diff.copy_path",
+		&"diff.open_web", &""]
 	out.append_array(extra)
 	return out
 
@@ -79,7 +80,7 @@ static func file_at_commit(extra: Array = []) -> Array:
 static func diff(extra: Array = [], file_history: bool = true) -> Array:
 	var out: Array = [&"diff.copy", &"diff.select_all", &"", &"diff.open_file"]
 	if file_history:
-		out.append_array([&"file_history.open", &"file_history.lines"])
+		out.append_array([&"file_history.open", &"file_history.lines", FolderHistory.submenu()])
 	out.append(&"diff.open_web")
 	out.append_array([&"", &"diff.toggle_minimap", &""])
 	out.append_array(extra)

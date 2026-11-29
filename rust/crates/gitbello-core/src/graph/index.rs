@@ -122,6 +122,9 @@ pub struct GraphIndex {
     /// `parent_start[row]..parent_start[row + 1]` indexes `parents`.
     parent_start: Vec<u32>,
     parents: Vec<NodeId>,
+    /// Per entry of `parents`: the edge skips commits left out of a filtered
+    /// history ([`GraphIndex::subset`]). Empty for a full history.
+    gaps: Vec<bool>,
     author: Vec<u32>,
     author_time: Vec<i64>,
     /// `subject_start[row]..subject_start[row + 1]` indexes `subjects`.
@@ -282,7 +285,8 @@ impl GraphIndex {
             self.coauthor_start.push(offset(self.coauthor_ids.len()));
         }
 
-        self.lanes.step(node, &self.parents[first_parent..], None);
+        self.lanes
+            .step(node, &self.parents[first_parent..], &[], None);
         self.max_width = self.max_width.max(self.lanes.width());
     }
 
@@ -368,7 +372,12 @@ impl GraphIndex {
         let checkpoint = start / CHECKPOINT_INTERVAL;
         let mut state = self.checkpoints[checkpoint].clone();
         for row in checkpoint * CHECKPOINT_INTERVAL..start {
-            state.step(self.row_node[row], self.parent_nodes(row), None);
+            state.step(
+                self.row_node[row],
+                self.parent_nodes(row),
+                self.parent_gaps(row),
+                None,
+            );
         }
         (start..end)
             .map(|row| {
@@ -376,11 +385,69 @@ impl GraphIndex {
                 state.step(
                     self.row_node[row],
                     self.parent_nodes(row),
+                    self.parent_gaps(row),
                     Some(&mut layout),
                 );
                 layout
             })
             .collect()
+    }
+
+    /// Rows of `row`'s loaded parents, in parent order (parents not loaded
+    /// are left out).
+    pub(crate) fn parent_rows(&self, row: usize) -> impl Iterator<Item = usize> + '_ {
+        self.parent_nodes(row)
+            .iter()
+            .filter_map(|&node| match self.node_row[node as usize] {
+                NO_ROW => None,
+                r => Some(r as usize),
+            })
+    }
+
+    /// An index of rows `keep` (ascending) of this one, in the same order,
+    /// for a filtered history: `parents[i]` lists the parents of row
+    /// `keep[i]` as positions in `keep`, each with whether its edge skips
+    /// rows left out. Identities keep their ids.
+    pub(crate) fn subset(&self, keep: &[u32], parents: &[Vec<(u32, bool)>]) -> GraphIndex {
+        let mut out = GraphIndex {
+            hash_len: self.hash_len,
+            identities: self.identities.clone(),
+            ..GraphIndex::new()
+        };
+        out.node_row = (0..offset(keep.len())).collect();
+        for (i, (&row, edges)) in keep.iter().zip(parents).enumerate() {
+            let row = row as usize;
+            if i.is_multiple_of(CHECKPOINT_INTERVAL) {
+                out.checkpoints.push(out.lanes.clone());
+            }
+            let first_parent = out.parents.len();
+            for &(parent, gap) in edges {
+                out.parents.push(parent);
+                out.gaps.push(gap);
+            }
+            out.hashes.extend_from_slice(self.hash(row));
+            out.row_node.push(offset(i));
+            out.parent_start.push(offset(out.parents.len()));
+            out.author.push(self.author[row]);
+            out.author_time.push(self.author_time[row]);
+            out.subjects.push_str(self.subject(row));
+            out.subject_start.push(offset(out.subjects.len()));
+            let coauthors = self.coauthor_ids(row);
+            if !coauthors.is_empty() {
+                out.coauthor_ids.extend_from_slice(coauthors);
+                out.coauthor_rows.push(offset(i));
+                out.coauthor_start.push(offset(out.coauthor_ids.len()));
+            }
+            out.lanes.step(
+                offset(i),
+                &out.parents[first_parent..],
+                &out.gaps[first_parent..],
+                None,
+            );
+            out.max_width = out.max_width.max(out.lanes.width());
+        }
+        out.shrink_to_fit();
+        out
     }
 
     pub fn memory(&self) -> IndexMemory {
@@ -395,6 +462,7 @@ impl GraphIndex {
             + vec_bytes(self.node_row.capacity(), size_of::<u32>())
             + vec_bytes(self.parent_start.capacity(), size_of::<u32>())
             + vec_bytes(self.parents.capacity(), size_of::<NodeId>())
+            + self.gaps.capacity()
             + vec_bytes(self.author.capacity(), size_of::<u32>())
             + vec_bytes(self.author_time.capacity(), size_of::<i64>())
             + vec_bytes(self.subject_start.capacity(), size_of::<u32>())
@@ -420,6 +488,7 @@ impl GraphIndex {
         self.node_row.shrink_to_fit();
         self.parent_start.shrink_to_fit();
         self.parents.shrink_to_fit();
+        self.gaps.shrink_to_fit();
         self.author.shrink_to_fit();
         self.author_time.shrink_to_fit();
         self.subject_start.shrink_to_fit();
@@ -433,6 +502,19 @@ impl GraphIndex {
 
     fn parent_nodes(&self, row: usize) -> &[NodeId] {
         &self.parents[self.parent_start[row] as usize..self.parent_start[row + 1] as usize]
+    }
+
+    /// How many parents `row` has, loaded or not.
+    pub(crate) fn parent_count(&self, row: usize) -> usize {
+        self.parent_nodes(row).len()
+    }
+
+    /// Which of `row`'s parent edges are gaps; empty for a full history.
+    pub(crate) fn parent_gaps(&self, row: usize) -> &[bool] {
+        if self.gaps.is_empty() {
+            return &[];
+        }
+        &self.gaps[self.parent_start[row] as usize..self.parent_start[row + 1] as usize]
     }
 
     fn new_node(&mut self) -> NodeId {
@@ -462,7 +544,7 @@ fn offset(len: usize) -> u32 {
 }
 
 /// Interned `(name, email)` pairs, keyed as `name  email`.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct Interner {
     ids: HashMap<Box<str>, u32>,
     /// Key and the byte length of the name part.

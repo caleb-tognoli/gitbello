@@ -1,13 +1,16 @@
 //! History search over real graph loads: following a load in
-//! progress, cancelling, and through the runtime (new queries, graph reloads).
+//! progress, cancelling, whole messages and paths through git, and through
+//! the runtime (new queries, graph reloads, only the matches).
 
 use crate::support;
 
 use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
-use gitbello_core::graph::{CommitMatcher, CommitSearch, GraphLoader, SEARCH_CHUNK_ROWS};
-use gitbello_core::runtime::RuntimeEvent;
+use gitbello_core::graph::{
+    CommitMatcher, CommitSearch, GraphLoader, HistoryQuery, SegmentKind, SEARCH_CHUNK_ROWS,
+};
+use gitbello_core::runtime::{Runtime, RuntimeEvent};
 use support::rt::{open, poll_until};
 use support::TestRepo;
 
@@ -39,11 +42,17 @@ fn linear_history(commits: usize) -> String {
     out
 }
 
-/// Runs `search` to the end on this thread, following the load.
-fn finish(search: &CommitSearch) {
+/// A text search over `loader`'s graph.
+fn text_search(query: &str, loader: &GraphLoader) -> Option<CommitSearch> {
+    CommitSearch::new(&HistoryQuery::text(query), loader.reader())
+}
+
+/// Runs `search` to the end on this thread, following the load, with its
+/// git passes in `repo`.
+fn finish(search: &CommitSearch, repo: &TestRepo) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !search.is_done() {
-        search.run_now();
+        search.run_now(Some((repo.runner(), repo.path())));
         assert!(Instant::now() < deadline, "search did not finish");
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -56,8 +65,8 @@ fn search_follows_a_load_in_progress_and_matches_a_full_scan() {
     repo.fast_import(&linear_history(commits));
     let loader = GraphLoader::start(repo.runner().clone(), repo.path().to_path_buf());
     // Started right away, so (on most runs) rows are still arriving.
-    let search = CommitSearch::new("change 1", loader.reader()).expect("a query");
-    finish(&search);
+    let search = text_search("change 1", &loader).expect("a query");
+    finish(&search, &repo);
     assert_eq!(search.searched(), commits);
 
     let mut expected = Vec::new();
@@ -88,15 +97,15 @@ fn search_follows_a_load_in_progress_and_matches_a_full_scan() {
     assert!(!search.is_match(first + 1) || expected.contains(&(first + 1)));
 
     // Authors and hash prefixes.
-    let grace = CommitSearch::new("NAVY.MIL", loader.reader()).expect("a query");
-    finish(&grace);
+    let grace = text_search("NAVY.MIL", &loader).expect("a query");
+    finish(&grace, &repo);
     assert_eq!(
         grace.match_count(),
         (1..=commits).filter(|i| i % 3 == 1).count()
     );
     let hash = index.commit(5).expect("row 5").hash_hex();
-    let by_hash = CommitSearch::new(&hash[..8], loader.reader()).expect("a query");
-    finish(&by_hash);
+    let by_hash = text_search(&hash[..8], &loader).expect("a query");
+    finish(&by_hash, &repo);
     assert_eq!(by_hash.matches(0, 10), [5]);
 }
 
@@ -105,12 +114,12 @@ fn a_cancelled_search_stops() {
     let repo = TestRepo::init();
     repo.fast_import(&linear_history(50));
     let loader = GraphLoader::start(repo.runner().clone(), repo.path().to_path_buf());
-    let search = CommitSearch::new("change", loader.reader()).expect("a query");
+    let search = text_search("change", &loader).expect("a query");
     search.cancel();
-    search.run_now();
+    search.run_now(None);
     assert_eq!(search.searched(), 0);
     assert_eq!(search.match_count(), 0);
-    assert!(CommitSearch::new("  ", loader.reader()).is_none());
+    assert!(text_search("  ", &loader).is_none());
 }
 
 fn search_changed(events: &[RuntimeEvent]) -> bool {
@@ -157,4 +166,184 @@ fn runtime_searches_reruns_after_a_reload_and_clears() {
     let events = poll_until(&mut rt, |_, ev| search_changed(ev));
     assert!(search_changed(&events));
     assert!(rt.repo(&key).and_then(|s| s.search()).is_none());
+}
+
+/// A finished load of `repo`'s current branch.
+fn loaded(repo: &TestRepo) -> GraphLoader {
+    let loader = GraphLoader::start(repo.runner().clone(), repo.path().to_path_buf());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !loader.progress().is_finished() {
+        assert!(Instant::now() < deadline, "load did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    loader
+}
+
+fn search(repo: &TestRepo, loader: &GraphLoader, text: &str, paths: &[&str]) -> Vec<usize> {
+    let query = HistoryQuery {
+        text: text.to_owned(),
+        paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let search = CommitSearch::new(&query, loader.reader()).expect("a query");
+    finish(&search, repo);
+    assert!(search.pass_error().is_none(), "{:?}", search.pass_error());
+    search.matches(0, usize::MAX)
+}
+
+#[test]
+fn the_text_matches_whole_messages() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "1\n", "Add parser\n\nIt reads the Widget format.");
+    repo.commit("a.txt", "2\n", "Fix typo");
+    repo.commit("a.txt", "3\n", "Widget docs");
+    let loader = loaded(&repo);
+    // Rows newest first: 0 "Widget docs", 1 "Fix typo", 2 "Add parser".
+    assert_eq!(search(&repo, &loader, "widget", &[]), [0, 2]);
+    assert_eq!(search(&repo, &loader, "WIDGET FORMAT", &[]), [2]);
+    assert_eq!(
+        search(&repo, &loader, "nothing like it", &[]),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn paths_match_the_commits_that_touched_them() {
+    let repo = TestRepo::init();
+    repo.commit("src/app/main.gd", "1\n", "Start the app");
+    repo.commit("docs/guide.md", "1\n", "Write the guide");
+    repo.commit("src/app/main.gd", "2\n", "Fix the app");
+    repo.commit("src/core/lib.rs", "1\n", "Add the core");
+    repo.git(&["rm", "--quiet", "docs/guide.md"]);
+    repo.git(&["commit", "--quiet", "-m", "Drop the guide"]);
+    let loader = loaded(&repo);
+    // Rows: 0 Drop the guide, 1 Add the core, 2 Fix the app, 3 Write the
+    // guide, 4 Start the app.
+    assert_eq!(search(&repo, &loader, "", &["src/app/"]), [2, 4]);
+    assert_eq!(search(&repo, &loader, "", &["src/app"]), [2, 4], "no slash");
+    assert_eq!(search(&repo, &loader, "", &["src"]), [1, 2, 4]);
+    assert_eq!(search(&repo, &loader, "", &["*.md"]), [0, 3], "a glob");
+    assert_eq!(
+        search(&repo, &loader, "", &["docs/guide.md"]),
+        [0, 3],
+        "a deleted file"
+    );
+    assert_eq!(
+        search(&repo, &loader, "", &["src/core", "docs"]),
+        [0, 1, 3],
+        "any of several paths"
+    );
+    assert_eq!(
+        search(&repo, &loader, "fix", &["src/app/"]),
+        [2],
+        "text and path"
+    );
+    assert_eq!(
+        search(&repo, &loader, "fix", &["docs"]),
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        search(&repo, &loader, "", &["nowhere/"]),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn paths_are_read_from_the_top_of_the_worktree() {
+    let repo = TestRepo::init();
+    repo.commit("a b/ü.txt", "1\n", "Add a file with spaces and ü");
+    repo.commit("other.txt", "1\n", "Other");
+    let loader = loaded(&repo);
+    assert_eq!(search(&repo, &loader, "", &["a b/ü.txt"]), [1]);
+    assert_eq!(search(&repo, &loader, "", &["a b\\"]), [1], "backslashes");
+}
+
+fn only_matches_shown(rt: &Runtime, key: &std::path::Path) -> Option<Vec<String>> {
+    let state = rt.repo(key)?;
+    let filter = state.history_filter()?;
+    let index = filter.index();
+    Some(
+        (0..filter.row_count())
+            .map(|row| index.subject(row).to_owned())
+            .collect(),
+    )
+}
+
+#[test]
+fn only_matches_shows_the_matches_linked_over_the_rest() {
+    let repo = TestRepo::init();
+    repo.commit("src/app.gd", "1\n", "Start the app");
+    repo.commit("README.md", "1\n", "Readme");
+    repo.commit(
+        "src/app.gd",
+        "2\n",
+        "Fix the app\n\nAlso mentions the readme.",
+    );
+    let (mut rt, key) = open(&repo);
+    rt.set_history_only_matches(true);
+    rt.search_history(
+        &key,
+        HistoryQuery {
+            text: String::new(),
+            paths: vec!["src".into()],
+        },
+    );
+    let events = poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_some());
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RuntimeEvent::GraphReset { .. })));
+    assert_eq!(
+        only_matches_shown(&rt, &key),
+        Some(vec!["Fix the app".into(), "Start the app".into()])
+    );
+    let state = rt.repo(&key).expect("repo");
+    assert!(!state.history_filter_pending());
+    let (rows, progress) = state.history_progress().expect("rows");
+    assert_eq!((rows, progress.is_finished()), (2, true));
+    let index = state.history_index().expect("index");
+    let layouts = index.layouts(0, 2);
+    let out = layouts[0]
+        .segments
+        .iter()
+        .find(|s| s.kind == SegmentKind::Out)
+        .expect("an edge to the parent");
+    assert!(out.gap, "the edge skips Readme");
+    drop(index);
+    assert!(state.history_is_match(1));
+    assert_eq!(state.history_match_index(1), Some(1));
+    assert_eq!(state.history_next_match(1, true, 2), Some(0), "wraps");
+    assert!(state.history_match_overview(2, 4).is_empty());
+
+    // Another path: a new search, built again.
+    rt.search_history(
+        &key,
+        HistoryQuery {
+            text: String::new(),
+            paths: vec!["src".into(), "README.md".into()],
+        },
+    );
+    poll_until(&mut rt, |rt, _| {
+        only_matches_shown(rt, &key).is_some_and(|rows| rows.len() == 3)
+    });
+
+    // The message pass adds rows to a text search.
+    rt.search_commits(&key, "readme");
+    poll_until(&mut rt, |rt, _| {
+        only_matches_shown(rt, &key) == Some(vec!["Fix the app".into(), "Readme".into()])
+    });
+
+    // Off: the whole history again.
+    rt.set_history_only_matches(false);
+    let events = poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_none());
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RuntimeEvent::GraphReset { .. })));
+    let state = rt.repo(&key).expect("repo");
+    assert_eq!(state.history_progress().map(|(rows, _)| rows), Some(3));
+    assert!(state.history_is_match(1) && !state.history_is_match(2));
+
+    // On again, then the search ends: the whole history.
+    rt.set_history_only_matches(true);
+    poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_some());
+    rt.search_commits(&key, "");
+    poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_none());
 }

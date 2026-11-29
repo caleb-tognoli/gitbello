@@ -28,8 +28,20 @@ var links_parents: bool = true
 ## Asks for the people's profile pictures (set by the owner).
 var session: RepoSession = null
 
+## Text marked in the summary and the message (History's search; any
+## case), or "".
+var highlight: String = "":
+	set(value):
+		if highlight == value:
+			return
+		highlight = value
+		if is_node_ready():
+			_show_texts()
+
 var _parent_links: Array[LinkButton] = []
 var _shown_oid: String = ""
+var _summary_text: String = ""
+var _body_text: String = ""
 
 @onready var _summary: RichTextLabel = %Summary
 @onready var _who: Control = %Who
@@ -83,7 +95,7 @@ func _notification(what: int) -> void:
 func show_text(text: String) -> void:
 	_shown_oid = ""
 	_clear_parents()
-	_summary.text = text
+	_summary_text = text
 	_who.hide()
 	_ids.hide()
 	_show_body("")
@@ -91,7 +103,7 @@ func show_text(text: String) -> void:
 
 ## Shows a commit: `info` as `RepoSession.commit_info()` gives it.
 func show_info(info: Dictionary) -> void:
-	_summary.text = String(info["summary"])
+	_summary_text = String(info["summary"])
 	_show_people(info)
 	_date.text = date_format.call(int(info["time"])) if date_format.is_valid() else str(info["time"])
 	_date.tooltip_text = tr("Author date")
@@ -112,11 +124,17 @@ func commit_oid() -> String:
 
 
 func summary_text() -> String:
-	return _summary.text
+	return _summary_text
 
 
 func body_text() -> String:
-	return _body.text
+	return _body_text
+
+
+## The `highlight` spans of the message as drawn ([start, end) in
+## `body_text()`), for tests.
+func body_marks() -> Array[Vector2i]:
+	return CommitHeader.spans(_body_text, highlight)
 
 
 func has_body() -> bool:
@@ -311,11 +329,43 @@ func _request_parent(source: String, oid: String, origin: LinkButton) -> void:
 
 
 func _show_body(text: String) -> void:
-	_body.text = text
+	_body_text = text
+	_show_texts()
 	_body.scroll_to_line(0)
 	_body.visible = not text.is_empty()
 	_body_separator.visible = _body.visible
 	body_shown.emit(_body.visible)
+
+
+func _show_texts() -> void:
+	var color: Color = get_theme_color(&"match_color", CommitList.LIST_THEME_TYPE)
+	CommitHeader._mark(_summary, _summary_text, highlight, color)
+	CommitHeader._mark(_body, _body_text, highlight, color)
+
+
+## Where `query` is in `text` (any case), as [start, end) spans.
+static func spans(text: String, query: String) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	if query.is_empty():
+		return out
+	var found: int = text.findn(query)
+	while found >= 0:
+		out.append(Vector2i(found, found + query.length()))
+		found = text.findn(query, found + query.length())
+	return out
+
+
+## Shows `text` in `label` with `query`'s matches on `color`.
+static func _mark(label: RichTextLabel, text: String, query: String, color: Color) -> void:
+	label.clear()
+	var at: int = 0
+	for span: Vector2i in CommitHeader.spans(text, query):
+		label.add_text(text.substr(at, span.x - at))
+		label.push_bgcolor(color)
+		label.add_text(text.substr(span.x, span.y - span.x))
+		label.pop()
+		at = span.y
+	label.add_text(text.substr(at))
 
 
 func _apply_theme() -> void:
@@ -328,3 +378,5 @@ func _apply_theme() -> void:
 		rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		rect.custom_minimum_size = Vector2(icon_size, icon_size)
 		rect.self_modulate = tint
+	if is_node_ready():
+		_show_texts()  # The match colour follows the theme.

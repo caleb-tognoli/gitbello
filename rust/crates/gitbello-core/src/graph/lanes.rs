@@ -11,6 +11,10 @@
 //!
 //! A row's layout depends only on the rows above it, so rows never change once
 //! appended.
+//!
+//! A filtered history (only the commits a search matches) links each commit
+//! to its nearest shown ancestors; an edge that skips hidden commits is a
+//! gap, and its segments carry the `gap` flag (drawn dotted).
 
 /// Dense id of a commit, assigned when its hash is first seen.
 pub type NodeId = u32;
@@ -21,6 +25,8 @@ pub struct Lane {
     pub expects: NodeId,
     /// Color index; the UI maps it onto its palette with a modulo.
     pub color: u16,
+    /// Every edge the lane carries skips hidden commits.
+    pub gap: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,6 +43,8 @@ pub struct Segment {
     pub from: u16,
     pub to: u16,
     pub color: u16,
+    /// Part of an edge that skips hidden commits (a filtered history).
+    pub gap: bool,
 }
 
 /// Everything needed to draw one row of the graph.
@@ -80,8 +88,17 @@ impl LaneState {
         self.lanes.capacity() * std::mem::size_of::<Option<Lane>>()
     }
 
-    /// Advances past one commit. When `out` is given it receives the row's layout.
-    pub fn step(&mut self, node: NodeId, parents: &[NodeId], out: Option<&mut RowLayout>) {
+    /// Advances past one commit. When `out` is given it receives the row's
+    /// layout. `gaps[i]` says the edge to `parents[i]` skips hidden commits;
+    /// an empty `gaps` means none does.
+    pub fn step(
+        &mut self,
+        node: NodeId,
+        parents: &[NodeId],
+        gaps: &[bool],
+        out: Option<&mut RowLayout>,
+    ) {
+        let gap_at = |i: usize| gaps.get(i).copied().unwrap_or(false);
         let mut out = out;
         if let Some(layout) = out.as_deref_mut() {
             layout.segments.clear();
@@ -100,6 +117,7 @@ impl LaneState {
                 self.lanes[column] = Some(Lane {
                     expects: node,
                     color,
+                    gap: false,
                 });
                 (column, true)
             }
@@ -125,6 +143,7 @@ impl LaneState {
                     from: to_u16(i),
                     to: to_u16(to),
                     color: lane.color,
+                    gap: lane.gap,
                 });
             }
         }
@@ -144,12 +163,14 @@ impl LaneState {
                 .iter()
                 .take(column)
                 .position(|lane| lane.is_some_and(|l| l.expects == first));
+            let first_gap = gap_at(0);
             let (target, target_color) = match joined {
-                Some(j) => (j, self.lanes[j].map_or(color, |lane| lane.color)),
+                Some(j) => (j, self.join_lane(j, first_gap, color)),
                 None => {
                     self.lanes[column] = Some(Lane {
                         expects: first,
                         color,
+                        gap: first_gap,
                     });
                     (column, color)
                 }
@@ -160,21 +181,24 @@ impl LaneState {
                     from: to_u16(column),
                     to: to_u16(target),
                     color: target_color,
+                    gap: first_gap,
                 });
             }
-            for &parent in rest {
+            for (offset, &parent) in rest.iter().enumerate() {
+                let edge_gap = gap_at(offset + 1);
                 let existing = self
                     .lanes
                     .iter()
                     .position(|lane| lane.is_some_and(|l| l.expects == parent));
                 let (target, lane_color) = match existing {
-                    Some(j) => (j, self.lanes[j].map_or(0, |lane| lane.color)),
+                    Some(j) => (j, self.join_lane(j, edge_gap, 0)),
                     None => {
                         let j = self.free_column();
                         let lane_color = self.take_color();
                         self.lanes[j] = Some(Lane {
                             expects: parent,
                             color: lane_color,
+                            gap: edge_gap,
                         });
                         (j, lane_color)
                     }
@@ -185,6 +209,7 @@ impl LaneState {
                         from: to_u16(column),
                         to: to_u16(target),
                         color: lane_color,
+                        gap: edge_gap,
                     });
                 }
             }
@@ -192,6 +217,18 @@ impl LaneState {
 
         while self.lanes.last().is_some_and(Option::is_none) {
             self.lanes.pop();
+        }
+    }
+
+    /// An edge joins lane `column` (which exists): a solid edge makes a
+    /// dotted lane solid. Returns the lane's colour (`fallback` without one).
+    fn join_lane(&mut self, column: usize, gap: bool, fallback: u16) -> u16 {
+        match self.lanes[column].as_mut() {
+            Some(lane) => {
+                lane.gap &= gap;
+                lane.color
+            }
+            None => fallback,
         }
     }
 
@@ -227,6 +264,14 @@ mod tests {
             from,
             to,
             color,
+            gap: false,
+        }
+    }
+
+    fn gap(kind: SegmentKind, from: u16, to: u16, color: u16) -> Segment {
+        Segment {
+            gap: true,
+            ..seg(kind, from, to, color)
         }
     }
 
@@ -237,7 +282,7 @@ mod tests {
             .iter()
             .map(|(node, parents)| {
                 let mut row = RowLayout::default();
-                state.step(*node, parents, Some(&mut row));
+                state.step(*node, parents, &[], Some(&mut row));
                 row
             })
             .collect();
@@ -339,6 +384,50 @@ mod tests {
         assert_eq!(state.width(), 3);
     }
 
+    /// Lays out `(node, parents, gaps)` rows in order.
+    fn layout_gaps(rows: &[(NodeId, &[NodeId], &[bool])]) -> Vec<RowLayout> {
+        let mut state = LaneState::new();
+        rows.iter()
+            .map(|(node, parents, gaps)| {
+                let mut row = RowLayout::default();
+                state.step(*node, parents, gaps, Some(&mut row));
+                row
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_gap_edge_is_dotted_down_to_its_parent() {
+        // A=0 -> B=1 skips hidden commits; tip D=3 -> C=2; B -> C is direct.
+        let rows = layout_gaps(&[(0, &[1], &[true]), (3, &[2], &[]), (1, &[2], &[false])]);
+        assert_eq!(rows[0].segments, vec![gap(Out, 0, 0, 0)]);
+        assert_eq!(
+            rows[1].segments,
+            vec![gap(Pass, 0, 0, 0), seg(Out, 1, 1, 1)]
+        );
+        assert_eq!(
+            rows[2].segments,
+            vec![gap(In, 0, 0, 0), seg(Pass, 1, 1, 1), seg(Out, 0, 0, 0)]
+        );
+    }
+
+    #[test]
+    fn a_solid_edge_joining_a_dotted_lane_makes_it_solid() {
+        // X=0 reaches P=2 through a gap; Y=1 links to P directly and joins X's lane.
+        let rows = layout_gaps(&[(0, &[2], &[true]), (1, &[2], &[false]), (2, &[], &[])]);
+        assert_eq!(
+            rows[1].segments,
+            vec![gap(Pass, 0, 0, 0), seg(Out, 1, 0, 0)]
+        );
+        assert_eq!(rows[2].segments, vec![seg(In, 0, 0, 0)]);
+    }
+
+    #[test]
+    fn a_merge_marks_only_its_gap_parent() {
+        let rows = layout_gaps(&[(0, &[1, 2], &[false, true])]);
+        assert_eq!(rows[0].segments, vec![seg(Out, 0, 0, 0), gap(Out, 0, 1, 1)]);
+    }
+
     #[test]
     fn layout_is_independent_of_whether_it_is_recorded() {
         let rows: &[(NodeId, &[NodeId])] = &[(0, &[1, 2]), (2, &[3]), (1, &[3]), (3, &[])];
@@ -346,8 +435,8 @@ mod tests {
         let mut silent = LaneState::new();
         for (node, parents) in rows {
             let mut row = RowLayout::default();
-            recorded.step(*node, parents, Some(&mut row));
-            silent.step(*node, parents, None);
+            recorded.step(*node, parents, &[], Some(&mut row));
+            silent.step(*node, parents, &[], None);
             assert_eq!(recorded, silent);
         }
     }

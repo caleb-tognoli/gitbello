@@ -12,7 +12,7 @@ use gitbello_core::diff::minimap::{
 use gitbello_core::diff::version::VersionSide;
 use gitbello_core::diff::{Expand, PatchMode};
 use gitbello_core::draft::{Caret, EditKind};
-use gitbello_core::graph::{to_hex, LoadState};
+use gitbello_core::graph::{to_hex, HistoryQuery, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
 use gitbello_core::ignore::{self, Untrack};
 use gitbello_core::jobs::{JobId, RefreshSet};
@@ -3733,7 +3733,7 @@ impl RepoSession {
 
     #[func]
     fn graph_find_commit(&self, oid: GString) -> i64 {
-        self.read(|state| state.graph()?.index().row_for_oid(&oid.to_string()))
+        self.read(|state| state.history_index()?.row_for_oid(&oid.to_string()))
             .flatten()
             .filter(|&row| row < self.reported_rows)
             .map_or(-1, to_i64)
@@ -3763,10 +3763,9 @@ impl RepoSession {
         }
         self.read(|state| {
             let mut rows = VarDictionary::new();
-            let Some(loader) = state.graph() else {
+            let Some(index) = state.history_index() else {
                 return rows;
             };
-            let index = loader.index();
             if let Some(commit) = index.commit(row) {
                 for parent in commit.parent_rows {
                     if parent < self.reported_rows {
@@ -3783,7 +3782,8 @@ impl RepoSession {
     /// `subject`, `author`, `email`, `time` (unix seconds), `coauthors`
     /// (`[{name, email}]`, the author left out), `column`, `color`,
     /// `width` (columns used), `segments` (PackedInt32Array of
-    /// `kind, from, to, color` quadruples; kind 0 = pass, 1 = in, 2 = out),
+    /// `kind, from, to, color` quadruples; kind 0 = pass, 1 = in, 2 = out,
+    /// plus 4 for an edge that skips commits hidden by only-matches),
     /// `refs` (`{name, kind, is_head, remote, remotes}` labels; kind is branch,
     /// remote or tag; `remote` names a remote branch's remote; `remotes` lists
     /// the remote branches merged into a local one)
@@ -3797,11 +3797,9 @@ impl RepoSession {
             .min(self.reported_rows.saturating_sub(start));
         self.read(|state| {
             let mut rows = Array::new();
-            let Some(loader) = state.graph() else {
+            let Some(index) = state.history_index() else {
                 return rows;
             };
-            let search = state.search();
-            let index = loader.index();
             for (offset, layout) in index.layouts(start, count).iter().enumerate() {
                 let row = start + offset;
                 let Some(commit) = index.commit(row) else {
@@ -3810,7 +3808,7 @@ impl RepoSession {
                 let hash = to_hex(commit.hash);
                 let mut segments = PackedInt32Array::new();
                 for segment in &layout.segments {
-                    segments.push(segment.kind as i32);
+                    segments.push(segment.kind as i32 | if segment.gap { 4 } else { 0 });
                     segments.push(i32::from(segment.from));
                     segments.push(i32::from(segment.to));
                     segments.push(i32::from(segment.color));
@@ -3828,10 +3826,10 @@ impl RepoSession {
                     "width" => i64::from(layout.width()),
                     "segments" => &segments,
                     "refs" => &convert::labels(state.labels(&hash)),
-                    "match" => search.is_some_and(|s| s.is_match(row)),
+                    "match" => state.history_is_match(row),
                     "in_head" => state.in_head(&hash),
                     "outgoing" => state.is_outgoing(&hash),
-                    "merge" => commit.parent_count > 1,
+                    "merge" => index.is_merge(row),
                 });
             }
             rows
@@ -3848,20 +3846,67 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.search_commits(&self.key, &query.to_string()));
     }
 
-    /// The history search: `{query, matches, searched, done}` (match count,
-    /// rows searched from the top); `{}` without a search.
+    /// Searches History for `text` (as `search_commits`, whole messages
+    /// included) among the commits that touched any of `paths` (from the
+    /// top of the worktree; globs allowed). Both empty end the search.
+    #[func]
+    fn search_history(&self, text: GString, paths: PackedStringArray) {
+        let query = HistoryQuery {
+            text: text.to_string(),
+            paths: paths.as_slice().iter().map(GString::to_string).collect(),
+        };
+        runtime_cell::with(|rt| rt.search_history(&self.key, query));
+    }
+
+    /// The history search: `{query, paths, matches, searched, done,
+    /// filtered, pending, error}` (match count, rows searched from the top;
+    /// `filtered`: History lists only the matches; `pending`: a new list of
+    /// them is on its way; `error`: a git pass failed); `{}` without a search.
     #[func]
     fn search_info(&self) -> VarDictionary {
         self.read(|state| {
             let Some(search) = state.search() else {
                 return VarDictionary::new();
             };
+            let paths: PackedStringArray = search
+                .history_query()
+                .paths
+                .iter()
+                .map(|p| gstr(p))
+                .collect();
             vdict! {
                 "query" => &gstr(search.query()),
+                "paths" => &paths,
                 "matches" => to_i64(search.match_count()),
                 "searched" => to_i64(search.searched()),
                 "done" => search.is_done(),
+                "filtered" => state.history_filter().is_some(),
+                "pending" => state.history_filter_pending(),
+                "error" => &gstr(&search.pass_error().unwrap_or_default()),
             }
+        })
+        .unwrap_or_default()
+    }
+
+    /// Lists the tracked paths for `history_path_completions` (again when
+    /// the last list is old); `search_changed` says when it lands.
+    #[func]
+    fn load_history_paths(&self) {
+        runtime_cell::with(|rt| rt.load_history_paths(&self.key));
+    }
+
+    /// Up to `limit` tracked paths (folders end in `/`) for History's path
+    /// field: those starting with `typed`, then those with a folder or name
+    /// starting with it.
+    #[func]
+    fn history_path_completions(&self, typed: GString, limit: i64) -> PackedStringArray {
+        let limit = usize::try_from(limit).unwrap_or(0);
+        self.read(|state| {
+            state
+                .history_path_completions(&typed.to_string(), limit)
+                .iter()
+                .map(|p| gstr(p))
+                .collect()
         })
         .unwrap_or_default()
     }
@@ -3872,8 +3917,7 @@ impl RepoSession {
     fn search_overview(&self, buckets: i64) -> PackedByteArray {
         let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
         let rows = self.reported_rows;
-        self.read(|state| state.search().map(|s| s.overview(rows, buckets)))
-            .flatten()
+        self.read(|state| state.history_match_overview(rows, buckets))
             .map(|flags| PackedByteArray::from(flags.as_slice()))
             .unwrap_or_default()
     }
@@ -3884,7 +3928,7 @@ impl RepoSession {
         let Ok(row) = usize::try_from(row) else {
             return -1;
         };
-        self.read(|state| state.search().and_then(|s| s.match_index(row)))
+        self.read(|state| state.history_match_index(row))
             .flatten()
             .map_or(-1, to_i64)
     }
@@ -3895,23 +3939,9 @@ impl RepoSession {
     fn next_match(&self, row: i64, forward: bool) -> i64 {
         let row = usize::try_from(row).unwrap_or(0);
         let limit = self.reported_rows;
-        self.read(|state| {
-            let search = state.search()?;
-            // Matches past the reported rows are not in the list yet.
-            search
-                .next_match(row, forward)
-                .filter(|&found| found < limit)
-                .or_else(|| {
-                    let wrapped = if forward {
-                        search.matches(0, 1).first().copied()
-                    } else {
-                        search.next_match(limit, false)
-                    };
-                    wrapped.filter(|&found| found < limit)
-                })
-        })
-        .flatten()
-        .map_or(-1, to_i64)
+        self.read(|state| state.history_next_match(row, forward, limit))
+            .flatten()
+            .map_or(-1, to_i64)
     }
 
     /// Load timings and index size, for the status bar and benchmarks.
@@ -4129,9 +4159,7 @@ impl RepoSession {
         if self.graph_done {
             return;
         }
-        let progress = self
-            .read(|s| s.graph().map(|g| (g.row_count(), g.progress())))
-            .flatten();
+        let progress = self.read(|s| s.history_progress()).flatten();
         let Some((rows, progress)) = progress else {
             return;
         };

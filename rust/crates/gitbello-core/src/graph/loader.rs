@@ -298,7 +298,7 @@ impl GraphReader {
             == LoadState::Done
     }
 
-    fn tips(&self) -> Vec<String> {
+    pub(crate) fn tips(&self) -> Vec<String> {
         self.shared
             .tips
             .lock()

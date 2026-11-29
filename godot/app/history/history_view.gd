@@ -4,15 +4,20 @@ extends HSplitContainer
 ## the selected commit's details and diff on the right. Right moves from the
 ## list into the details' files, and from there into the diff; Left goes back.
 ## HEAD is selected initially; reloads follow it or preserve a historical selection.
-## Above the list, a search finds commits by subject, author or hash
-## (`RepoSession.search_commits`) and highlights them in place: the graph
-## stays whole, other rows are dimmed. The field counts the matches
-## ("3/41"). When a search finishes, the first match from the selected
-## commit down is selected; Enter and Shift+Enter (or F3, Shift+F3 and the
-## field's arrows, shown while searching) step through the matches. The
-## field's options (`OptionsPopover`) pick the branches (Current | All), the
-## rows (Compact | Detailed) and the graph; there is no row between the
-## field and the list.
+## Above the list, a search finds commits by message, author or hash among
+## those that touched the field's paths (`RepoSession.search_history`). The
+## funnel button (`history.only_matches`, saved) lists only the matches,
+## linked over the rest by dotted lines; off, they are highlighted in place:
+## the graph stays whole, other rows are dimmed. The field counts the
+## matches ("3/41"). When a search finishes, the first match from the
+## selected commit down is selected; Enter and Shift+Enter (or F3, Shift+F3
+## and the field's arrows, shown while highlighting) step through them.
+## Paths are chips before the text (`PathChips`): Tab turns the text, or the
+## current tracked path the list under the field offers (`PathCompletion`),
+## into one; Backspace in the empty field removes the last, Escape clears
+## the text, then the paths. The field's options (`OptionsPopover`) pick the
+## branches (Current | All), the rows (Compact | Detailed) and the graph;
+## there is no row between the field and the list.
 
 signal repo_loaded(row_count: int, error: String)
 
@@ -58,6 +63,18 @@ var _follow_head: bool = false
 
 ## The search field's options: branches, rows and graph.
 var _options: OptionsPopover = null
+## The paths searched, before the text (made in `_ready`, so a view never
+## in the tree leaks nothing).
+var _paths: PathChips = null
+## The tracked paths completing the text (made in `_ready`).
+var _completion: PathCompletion = null
+## Lists only the matches (`history.only_matches`).
+var _funnel: Button = null
+## The completion list found nothing for the text: asks again when the
+## tracked paths arrive (they are listed when the field takes the focus).
+var _completion_waiting: bool = false
+## The field was focused for a folder (`focus_path_entry`).
+var _folder_entry: bool = false
 var _refs_popover: RefsPopover = null
 ## Over the commit list while the history loads or reloads.
 var _loading: LoadingIndicator = LoadingIndicator.new()
@@ -108,6 +125,27 @@ func _ready() -> void:
 		button.pressed.connect(step_match.bind(entry[1]))
 		button.hide()
 		_match_buttons.append(button)
+	_funnel = _search.add_button(&"Filter", "")
+	_funnel.toggle_mode = true
+	_funnel.pressed.connect(func() -> void:
+		_funnel.set_pressed_no_signal(Core.history_only_matches())
+		Actions.run_action(&"history.only_matches", _funnel))
+	_paths = PathChips.new()
+	_completion = PathCompletion.new()
+	_search.add_leading(_paths)
+	_paths.paths_changed.connect(func(_paths_now: PackedStringArray) -> void: _on_search_text())
+	add_child(_completion)
+	_completion.picked.connect(add_path)
+	_search.key_handler = _on_search_key
+	_search.text_box().focus_entered.connect(func() -> void:
+		if session != null:
+			session.load_history_paths())
+	_search.text_box().focus_exited.connect(func() -> void:
+		_folder_entry = false
+		# A click on a row lands before the focus leaves.
+		(func() -> void:
+			_completion.hide()
+			_update_header()).call_deferred())
 	_search.changed.connect(_on_search_text)
 	_search.submitted.connect(func(backwards: bool) -> void: step_match(not backwards))
 	_search.done.connect(func() -> void: _commit_list.grab_focus())
@@ -128,7 +166,127 @@ func _ready() -> void:
 	add_to_group(GROUP)
 	set_compact(Core.history_compact())
 	set_show_graph(Core.history_graph())
+	set_only_matches(Core.history_only_matches())
 	_apply_theme()
+
+
+## Lists only the matches (the setting is saved by the action), or
+## highlights them among the rest.
+func set_only_matches(value: bool) -> void:
+	_funnel.set_pressed_no_signal(value)
+	_funnel.tooltip_text = _funnel_tip()
+	_update_match_buttons()
+	_update_header()
+	_update_loading()
+
+
+func _funnel_tip() -> String:
+	return TooltipCard.text_for(tr("Show all commits") if _funnel.button_pressed else tr("Show only matches"),
+			Actions.shortcut_text(&"history.only_matches"))
+
+
+## The paths searched (from the top of the worktree; folders end in `/`).
+func paths() -> PackedStringArray:
+	return _paths.paths() if _paths != null else PackedStringArray()
+
+
+## Searches `paths` with the field's text, as chips.
+func set_paths(value: PackedStringArray) -> void:
+	_paths.set_paths(value)
+	_on_search_text()
+
+
+## Adds `path` to the paths searched and clears the text.
+func add_path(path: String) -> void:
+	_completion.hide()
+	var value: String = path.strip_edges().replace("\\", "/")
+	if value.is_empty():
+		return
+	var now: PackedStringArray = _paths.paths()
+	if not now.has(value):
+		now.append(value)
+	_paths.set_paths(now)
+	_search.text_box().text = ""
+	if _folder_entry:
+		_folder_entry = false
+		if not Core.history_only_matches():
+			Actions.run_action(&"history.only_matches", _funnel)
+	_on_search_text()
+
+
+## Folder history: lists only the commits that touched `folder` (the funnel
+## goes on), with no text.
+func show_folder(folder: String) -> void:
+	if not Core.history_only_matches():
+		Actions.run_action(&"history.only_matches", _funnel)
+	_paths.set_paths(PackedStringArray([folder]))
+	_search.text_box().text = ""
+	_on_search_text()
+	_commit_list.grab_focus()
+
+
+## Focuses the field for a folder (Folder history…): the first path added
+## from it turns the funnel on.
+func focus_path_entry() -> void:
+	_folder_entry = true
+	_search.text_box().text = ""
+	_on_search_text()
+	_search.focus_text()
+
+
+## The list of tracked paths under the field, for tests.
+func path_completion() -> PathCompletion:
+	return _completion
+
+
+## The paths' chips, for tests.
+func path_chips() -> PathChips:
+	return _paths
+
+
+## The funnel button, for tests.
+func funnel_button() -> Button:
+	return _funnel
+
+
+## Keys in the search text before the field's own: the completion list's,
+## Tab (a path), Backspace in an empty field (the last path) and Escape in
+## an empty field (the paths).
+func _on_search_key(key: InputEventKey) -> bool:
+	if _completion.handle_key(key):
+		_update_header()  # Escape may have closed the list.
+		return true
+	var empty: bool = _search.text().is_empty()
+	match key.keycode:
+		KEY_TAB:
+			if empty or key.shift_pressed:
+				return false
+			add_path(_search.text())
+			return true
+		KEY_BACKSPACE:
+			return empty and _paths.remove_last()
+		KEY_ESCAPE:
+			if empty and not _paths.paths().is_empty():
+				set_paths(PackedStringArray())
+				return true
+	return false
+
+
+## Offers the tracked paths starting with the text, or with a folder or
+## name starting with it once the text has a `/`.
+func _update_completion() -> void:
+	var typed: String = _search.text().strip_edges()
+	_completion_waiting = false
+	if session == null or typed.is_empty() or not _search.text_box().has_focus():
+		_completion.hide()
+		return
+	var found: PackedStringArray = session.history_path_completions(typed, 8)
+	_completion_waiting = found.is_empty()
+	var starts: bool = found.size() > 0 and found[0].to_lower().begins_with(typed.to_lower())
+	if not starts and not typed.contains("/"):
+		found = PackedStringArray()
+	_completion.show_for(_search, found)
+	_update_header()
 
 
 ## Two-line rows (with the author line) or compact one-line rows.
@@ -184,6 +342,7 @@ func _notification(what: int) -> void:
 		_update_empty()
 		for i: int in _match_buttons.size():
 			_match_buttons[i].tooltip_text = _match_tip(i == 1)
+		_funnel.tooltip_text = _funnel_tip()
 
 
 ## The tooltip of the previous (`next` false) or next match button.
@@ -225,7 +384,7 @@ func set_session(value: RepoSession) -> void:
 		var saved: Dictionary = Core.repo_ui_state(session.repo_path())
 		session.set_history_all_branches(int(saved.get("history_all_branches", 0)) == 1)
 		if is_node_ready():
-			session.search_commits(_search.text())
+			session.search_history(_search.text(), _paths.paths())
 	_commit_list.session = session
 	_details.session = session
 	_load_error = ""
@@ -500,14 +659,29 @@ func _first_match_from(row: int) -> int:
 func _on_search_text() -> void:
 	_cancel_parent_navigation()
 	_jump_pending = true
-	for button: Button in _match_buttons:
-		button.visible = not _search.text().strip_edges().is_empty()
-	_commit_list.set_search(_search.text())
+	_update_match_buttons()
+	_commit_list.set_search(_search.text(), _searching())
+	_details.header().highlight = _search.text().strip_edges()
+	_update_completion()
 	if session != null:
-		session.search_commits(_search.text())
+		session.search_history(_search.text(), _paths.paths())
+
+
+## Whether there is text or a path to search.
+func _searching() -> bool:
+	return not _search.text().strip_edges().is_empty() or not _paths.paths().is_empty()
+
+
+## The arrows step through matches while they are highlighted, not while
+## only they are listed.
+func _update_match_buttons() -> void:
+	for button: Button in _match_buttons:
+		button.visible = _searching() and not Core.history_only_matches()
 
 
 func _on_search_changed() -> void:
+	if _completion.visible or _completion_waiting:
+		_update_completion()  # The tracked paths may have arrived.
 	_commit_list.reload_matches()
 	if _jump_pending and bool(session.search_info().get("done", false)):
 		_jump_pending = false
@@ -529,10 +703,17 @@ func _update_header() -> void:
 		return
 	var matches: int = int(info["matches"])
 	var index: int = session.search_match_index(_commit_list.cursor)
-	if not bool(info["done"]):
+	if not String(info.get("error", "")).is_empty():
+		_search.set_count(tr("Search failed"), true)
+		_search.count_label().tooltip_text = String(info["error"])
+	elif not bool(info["done"]):
 		_search.set_count(tr("Searching…"))
+	elif matches == 0 and _completion != null and _completion.visible:
+		_search.set_count("")  # A path being typed, not a failed search.
 	elif matches == 0:
 		_search.set_count(tr("No matches"), true)
+	elif bool(info.get("filtered", false)):
+		_search.set_count(ListHeader.number_text(matches))
 	elif index >= 0:
 		_search.set_count("%d/%s" % [index + 1, ListHeader.number_text(matches)])
 	else:
@@ -613,9 +794,10 @@ func _update_loading() -> void:
 		_update_empty()
 		return
 	var rows: int = session.graph_row_count()
+	var filtering: bool = bool(session.search_info().get("pending", false))
 	if _graph_loading and rows == 0:
 		_loading.show_loading(true, tr("Loading history…"))
-	elif _graph_loading or session.graph_reloading():
+	elif _graph_loading or session.graph_reloading() or filtering:
 		_loading.show_loading(false, tr("Updating…"))
 	else:
 		_loading.hide_loading()

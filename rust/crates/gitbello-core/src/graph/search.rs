@@ -1,24 +1,31 @@
-//! Find in the history: which loaded commits match a query
-//! by subject, author name or email (ignoring case), or by hash prefix.
+//! Find in the history: which commits match a [`HistoryQuery`].
 //!
-//! It reads only what the graph index holds, so there is no git call. A
-//! [`CommitSearch`] scans the index in chunks of [`SEARCH_CHUNK_ROWS`] under
-//! short read locks (loading and the UI's slice reads go on in between) as
-//! read jobs on the scheduler; while the graph is still loading, the owner
-//! submits another job whenever rows arrived that are not searched yet.
+//! The text matches subjects, author names and emails (ignoring case) and
+//! hash prefixes from the graph index, with no git call: a [`CommitSearch`]
+//! scans the index in chunks of [`SEARCH_CHUNK_ROWS`] under short read locks
+//! (loading and the UI's slice reads go on in between) as read jobs on the
+//! scheduler; while the graph is still loading, the owner submits another
+//! job whenever rows arrived that are not searched yet. Once the graph has
+//! finished loading, git passes add what the index does not hold: commits
+//! whose whole message contains the text (`git log --grep`) and, for paths,
+//! the commits that touched them (`git log -- <paths>`).
 
+use std::collections::HashSet;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::index::GraphIndex;
 use super::loader::GraphReader;
-use crate::git::CancelToken;
-use crate::jobs::{JobId, JobOutput, JobScheduler, JobSpec};
+use crate::git::{CancelToken, GitError, GitRunner};
+use crate::jobs::{JobOutput, JobScheduler, JobSpec};
 
 /// Label of search jobs on the scheduler.
 pub const SEARCH_JOB_LABEL: &str = "search commits";
+
+/// Label of the git passes (messages, paths) of a search.
+pub const PASS_JOB_LABEL: &str = "search commit messages and paths";
 
 /// Rows scanned per read lock.
 pub const SEARCH_CHUNK_ROWS: usize = 4096;
@@ -158,66 +165,247 @@ pub(crate) fn contains_folded(haystack: &str, needle: &str) -> bool {
     }
 }
 
+/// What History looks for: text (subject, author, hash prefix in the index;
+/// the whole message through git) and paths (commits that touched any of
+/// them, as `git log -- <paths>` lists them). Both given: commits matching
+/// both.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryQuery {
+    pub text: String,
+    /// Pathspecs relative to the top of the worktree (globs allowed).
+    pub paths: Vec<String>,
+}
+
+impl HistoryQuery {
+    pub fn text(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            paths: Vec::new(),
+        }
+    }
+
+    /// No text (blank) and no paths: nothing to look for.
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.paths.is_empty()
+    }
+}
+
+/// A git pass over the whole history: the rows it listed, once done.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+enum Pass {
+    /// Not needed for this query.
+    #[default]
+    Unused,
+    /// Waits for the graph to finish loading.
+    Waiting,
+    Running,
+    /// The rows git listed, ascending.
+    Done(Vec<u32>),
+    /// git failed (the error); it counts as matching nothing.
+    Failed(String),
+}
+
+impl Pass {
+    fn needed(used: bool) -> Self {
+        if used {
+            Self::Waiting
+        } else {
+            Self::Unused
+        }
+    }
+
+    fn is_settled(&self) -> bool {
+        matches!(self, Self::Unused | Self::Done(_) | Self::Failed(_))
+    }
+
+    fn rows(&self) -> &[u32] {
+        match self {
+            Self::Done(rows) => rows,
+            _ => &[],
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Shared {
-    matcher: Mutex<CommitMatcher>,
-    /// Matching rows, ascending.
+    /// `None` without text: every commit matches the text then.
+    matcher: Mutex<Option<CommitMatcher>>,
+    /// There is text (`matcher` is set).
+    has_text: bool,
+    /// Rows the index matches (subject, author, hash), ascending.
+    text_rows: Mutex<Vec<u32>>,
+    /// Message pass (`git log --grep`) and path pass (`git log -- <paths>`).
+    body: Mutex<Pass>,
+    paths: Mutex<Pass>,
+    /// The matches: text rows and body rows, within the path rows.
     matches: Mutex<Vec<u32>>,
     /// Rows `0..searched` are searched.
     searched: AtomicUsize,
-    /// A job is queued or running.
+    /// An index scan is queued or running.
     running: AtomicBool,
-    /// Bumped whenever `matches` or `searched` change.
+    /// Bumped whenever `matches`, `searched` or a pass change.
     version: AtomicU64,
     cancel: CancelToken,
+}
+
+impl Shared {
+    fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Rebuilds `matches` from the text rows and the passes.
+    fn combine(&self) {
+        // Not `matcher`: the index scan holds it while it calls this.
+        let has_text = self.has_text;
+        let body = Self::lock(&self.body).clone();
+        let paths = Self::lock(&self.paths).clone();
+        let text = has_text.then(|| union(&Self::lock(&self.text_rows), body.rows()));
+        let combined = match (text, paths) {
+            (Some(text), Pass::Unused) => text,
+            (Some(text), paths) => intersect(&text, paths.rows()),
+            (None, paths) => paths.rows().to_vec(),
+        };
+        *Self::lock(&self.matches) = combined;
+        self.version.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+/// Sorted union of two ascending lists.
+fn union(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => {
+                out.push(a[i]);
+                i += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                out.push(b[j]);
+                j += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
+}
+
+/// Sorted intersection of two ascending lists.
+fn intersect(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut out = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                out.push(a[i]);
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    out
 }
 
 /// A search of one graph load, filled by read jobs. Dropping it cancels them.
 #[derive(Debug)]
 pub struct CommitSearch {
-    query: String,
+    query: HistoryQuery,
     graph: GraphReader,
     shared: Arc<Shared>,
 }
 
 impl CommitSearch {
-    /// A search for `query` over `graph`; `None` for a blank query. Nothing
+    /// A search for `query` over `graph`; `None` for an empty query. Nothing
     /// is searched until [`CommitSearch::submit_if_behind`] or [`CommitSearch::run_now`].
-    pub fn new(query: &str, graph: GraphReader) -> Option<Self> {
-        let matcher = CommitMatcher::new(query)?;
-        Some(Self {
-            query: query.to_owned(),
+    pub fn new(query: &HistoryQuery, graph: GraphReader) -> Option<Self> {
+        if query.is_empty() {
+            return None;
+        }
+        let matcher = CommitMatcher::new(&query.text);
+        let has_text = matcher.is_some();
+        let search = Self {
+            query: query.clone(),
             graph,
             shared: Arc::new(Shared {
                 matcher: Mutex::new(matcher),
+                has_text,
+                text_rows: Mutex::new(Vec::new()),
+                body: Mutex::new(Pass::needed(has_text)),
+                paths: Mutex::new(Pass::needed(!query.paths.is_empty())),
                 matches: Mutex::new(Vec::new()),
                 searched: AtomicUsize::new(0),
                 running: AtomicBool::new(false),
-                version: AtomicU64::new(0),
+                version: AtomicU64::new(next_version_base()),
                 cancel: CancelToken::new(),
             }),
-        })
+        };
+        if !has_text {
+            // Nothing to scan in the index: only the path pass decides.
+            search.shared.searched.store(usize::MAX, Ordering::Release);
+        }
+        Some(search)
     }
 
-    /// The query as given.
+    /// The query's text as given.
     pub fn query(&self) -> &str {
+        &self.query.text
+    }
+
+    pub fn history_query(&self) -> &HistoryQuery {
         &self.query
     }
 
     /// Rows searched so far (from the top).
     pub fn searched(&self) -> usize {
-        self.shared.searched.load(Ordering::Acquire)
+        self.shared
+            .searched
+            .load(Ordering::Acquire)
+            .min(self.graph.row_count())
     }
 
-    /// Whether every row is searched and the graph has finished loading.
-    pub fn is_done(&self) -> bool {
+    /// Whether the index scan has reached every row of a finished graph.
+    fn scan_done(&self) -> bool {
         // Read `running` first: a job clears it only after storing `searched`.
         !self.shared.running.load(Ordering::Acquire)
             && self.graph.is_finished()
-            && self.searched() >= self.graph.row_count()
+            && self.shared.searched.load(Ordering::Acquire) >= self.graph.row_count()
     }
 
-    /// Changes whenever matches or progress change.
+    /// Whether every row is searched, the graph has finished loading and
+    /// the git passes are done.
+    pub fn is_done(&self) -> bool {
+        self.scan_done()
+            && Shared::lock(&self.shared.body).is_settled()
+            && Shared::lock(&self.shared.paths).is_settled()
+    }
+
+    /// Whether the matches are whole enough to show only them: the index
+    /// scan is done and so is the path pass (which decides every row). The
+    /// message pass may still add rows.
+    pub fn is_filterable(&self) -> bool {
+        self.scan_done() && Shared::lock(&self.shared.paths).is_settled()
+    }
+
+    /// A git pass that failed: its error.
+    pub fn pass_error(&self) -> Option<String> {
+        [&self.shared.paths, &self.shared.body]
+            .iter()
+            .find_map(|pass| match &*Shared::lock(pass) {
+                Pass::Failed(error) => Some(error.clone()),
+                _ => None,
+            })
+    }
+
+    /// Changes whenever matches or progress change; never the same for
+    /// two searches.
     pub fn version(&self) -> u64 {
         self.shared.version.load(Ordering::Acquire)
     }
@@ -234,6 +422,11 @@ impl CommitSearch {
             .take(count)
             .map(|&row| row as usize)
             .collect()
+    }
+
+    /// Every matching row, ascending.
+    pub fn match_rows(&self) -> Vec<u32> {
+        self.lock_matches().clone()
     }
 
     pub fn is_match(&self, row: usize) -> bool {
@@ -271,13 +464,38 @@ impl CommitSearch {
     }
 
     /// Submits a read job for the loaded rows not searched yet, unless one is
-    /// queued or running or nothing is left. Call each poll while loading.
-    pub fn submit_if_behind(&self, scheduler: &JobScheduler, repo: PathBuf) -> Option<JobId> {
-        if self.shared.cancel.is_cancelled()
-            || self.searched() >= self.graph.row_count()
+    /// queued or running or nothing is left, and the git passes once the
+    /// graph has finished loading. Call each poll while loading.
+    pub fn submit_if_behind(&self, scheduler: &JobScheduler, runner: &GitRunner, repo: PathBuf) {
+        if self.shared.cancel.is_cancelled() {
+            return;
+        }
+        if self.graph.is_finished() {
+            for (pass, kind) in [
+                (&self.shared.paths, PassKind::Paths),
+                (&self.shared.body, PassKind::Body),
+            ] {
+                let mut state = Shared::lock(pass);
+                if *state != Pass::Waiting {
+                    continue;
+                }
+                *state = Pass::Running;
+                drop(state);
+                let (shared, graph, runner) =
+                    (Arc::clone(&self.shared), self.graph.clone(), runner.clone());
+                let query = self.query.clone();
+                let spec = JobSpec::read(repo.clone(), PASS_JOB_LABEL, move |ctx| {
+                    run_pass(&shared, &graph, &runner, ctx.repo(), &query, kind);
+                    Ok(JobOutput::Done)
+                })
+                .with_cancel(self.shared.cancel.clone());
+                scheduler.submit(spec);
+            }
+        }
+        if self.shared.searched.load(Ordering::Acquire) >= self.graph.row_count()
             || self.shared.running.swap(true, Ordering::AcqRel)
         {
-            return None;
+            return;
         }
         let shared = Arc::clone(&self.shared);
         let graph = self.graph.clone();
@@ -286,13 +504,28 @@ impl CommitSearch {
             Ok(JobOutput::Done)
         })
         .with_cancel(self.shared.cancel.clone());
-        Some(scheduler.submit(spec))
+        scheduler.submit(spec);
     }
 
-    /// Searches the loaded rows not searched yet on this thread (CLI, tests).
-    pub fn run_now(&self) {
+    /// Searches the loaded rows not searched yet on this thread, and runs
+    /// the git passes when `runner` is given and the graph has finished
+    /// loading (CLI, tests).
+    pub fn run_now(&self, runner: Option<(&GitRunner, &Path)>) {
         if !self.shared.running.swap(true, Ordering::AcqRel) {
             run(&self.shared, &self.graph);
+        }
+        let Some((runner, repo)) = runner.filter(|_| self.graph.is_finished()) else {
+            return;
+        };
+        for (pass, kind) in [
+            (&self.shared.paths, PassKind::Paths),
+            (&self.shared.body, PassKind::Body),
+        ] {
+            let waiting = *Shared::lock(pass) == Pass::Waiting;
+            if waiting {
+                *Shared::lock(pass) = Pass::Running;
+                run_pass(&self.shared, &self.graph, runner, repo, &self.query, kind);
+            }
         }
     }
 
@@ -301,10 +534,7 @@ impl CommitSearch {
     }
 
     fn lock_matches(&self) -> std::sync::MutexGuard<'_, Vec<u32>> {
-        self.shared
-            .matches
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        Shared::lock(&self.shared.matches)
     }
 }
 
@@ -317,10 +547,11 @@ impl Drop for CommitSearch {
 /// Scans from `searched` to the rows loaded now, one chunk per read lock,
 /// then clears `running`.
 fn run(shared: &Shared, graph: &GraphReader) {
-    let mut matcher = shared
-        .matcher
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
+    let mut matcher = Shared::lock(&shared.matcher);
+    let Some(matcher) = matcher.as_mut() else {
+        shared.running.store(false, Ordering::Release);
+        return;
+    };
     let mut found = Vec::new();
     loop {
         if shared.cancel.is_cancelled() {
@@ -337,15 +568,116 @@ fn run(shared: &Shared, graph: &GraphReader) {
         if end <= start {
             break;
         }
-        shared
-            .matches
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(&found);
+        Shared::lock(&shared.text_rows).extend_from_slice(&found);
         shared.searched.store(end, Ordering::Release);
-        shared.version.fetch_add(1, Ordering::AcqRel);
+        shared.combine();
     }
     shared.running.store(false, Ordering::Release);
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PassKind {
+    Paths,
+    Body,
+}
+
+/// Runs one git pass over the graph's tips and stores the rows it listed.
+fn run_pass(
+    shared: &Shared,
+    graph: &GraphReader,
+    runner: &GitRunner,
+    repo: &Path,
+    query: &HistoryQuery,
+    kind: PassKind,
+) {
+    let result = pass_rows(graph, runner, repo, query, kind, &shared.cancel);
+    if shared.cancel.is_cancelled() {
+        return;
+    }
+    let pass = match kind {
+        PassKind::Paths => &shared.paths,
+        PassKind::Body => &shared.body,
+    };
+    *Shared::lock(pass) = match result {
+        Ok(rows) => Pass::Done(rows),
+        Err(error) => Pass::Failed(error.to_string()),
+    };
+    shared.combine();
+}
+
+/// The rows of the commits `git log` lists for the pass: those that touched
+/// the paths (git's default history simplification, as File history), or
+/// whose message contains the text (any case).
+fn pass_rows(
+    graph: &GraphReader,
+    runner: &GitRunner,
+    repo: &Path,
+    query: &HistoryQuery,
+    kind: PassKind,
+    cancel: &CancelToken,
+) -> Result<Vec<u32>, GitError> {
+    let tips = graph.tips();
+    if tips.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut args: Vec<String> = vec!["log".into(), "--format=%H".into(), "--stdin".into()];
+    match kind {
+        PassKind::Body => {
+            args.push("--regexp-ignore-case".into());
+            args.push("--fixed-strings".into());
+            args.push(format!("--grep={}", query.text.trim()));
+        }
+        PassKind::Paths => {
+            args.push("--".into());
+            args.extend(query.paths.iter().map(|path| top_pathspec(path)));
+        }
+    }
+    let mut input = tips.join("\n");
+    input.push('\n');
+    let output = runner
+        .read(repo)
+        .args(&args)
+        .stdin(input)
+        .cancel_token(cancel)
+        .run()?;
+    let listed: HashSet<Vec<u8>> = output
+        .stdout_text()
+        .lines()
+        .filter_map(|line| from_hex(line.trim()))
+        .collect();
+    let index = graph.index();
+    Ok((0..index.row_count())
+        .filter(|&row| listed.contains(index.hash(row)))
+        .filter_map(|row| u32::try_from(row).ok())
+        .collect())
+}
+
+/// A path typed in History as a pathspec from the top of the worktree; one
+/// with its own magic (`:(…)`) is kept as typed.
+fn top_pathspec(path: &str) -> String {
+    let path = path.trim().replace('\\', "/");
+    if path.starts_with(':') {
+        path
+    } else {
+        format!(":(top){path}")
+    }
+}
+
+fn from_hex(hex: &str) -> Option<Vec<u8>> {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// Where a new search's versions start: far from every earlier search's, so
+/// a version names one state of one search.
+fn next_version_base() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1 << 32);
+    NEXT.fetch_add(1 << 32, Ordering::Relaxed)
 }
 
 #[cfg(test)]
