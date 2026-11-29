@@ -28,6 +28,8 @@ use gitbello_core::ui_state::{self, UiState};
 const RECENT_KEY: &str = "compare_recent";
 /// The app-wide UI state list holding the folder patches were last saved to.
 const PATCH_FOLDER_KEY: &str = "patch_folder";
+/// Per-worktree list holding the unsent commit message: `[summary, body]`.
+const COMMIT_DRAFT_KEY: &str = "commit_draft";
 use gitbello_core::worktrees::{free_worktree_path, new_worktree_path_error};
 use godot::prelude::*;
 
@@ -373,6 +375,15 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::CommitLoaded { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("commit_loaded", &[]);
+            }
+        }
+        RuntimeEvent::CommitTemplate { repo, template } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let (summary, body) = split_message(template.as_deref().unwrap_or(""));
+                session.emit_signal(
+                    "commit_template_loaded",
+                    &[gstr(&summary).to_variant(), gstr(&body).to_variant()],
+                );
             }
         }
         RuntimeEvent::HeadMessage { repo, message } => {
@@ -1016,6 +1027,41 @@ impl AppCore {
     fn set_repo_ui_state(&mut self, repo: GString, name: GString, value: i64) -> GString {
         self.ui_state
             .set(Path::new(&repo.to_string()), &name.to_string(), value)
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// The unsent commit message saved for worktree `worktree`:
+    /// `[summary, body]`, or empty when there is none.
+    #[func]
+    fn commit_draft(&self, worktree: GString) -> PackedStringArray {
+        let list = self
+            .ui_state
+            .list(Path::new(&worktree.to_string()), COMMIT_DRAFT_KEY);
+        let mut out = PackedStringArray::new();
+        if let [summary, body] = list.as_slice() {
+            out.push(summary.as_str());
+            out.push(body.as_str());
+        }
+        out
+    }
+
+    /// Saves the unsent commit message of `worktree`; an empty one removes
+    /// it. Returns an error message, or an empty string.
+    #[func]
+    fn set_commit_draft(&mut self, worktree: GString, summary: GString, body: GString) -> GString {
+        let worktree = PathBuf::from(worktree.to_string());
+        let (summary, body) = (summary.to_string(), body.to_string());
+        if self.ui_state.list(&worktree, COMMIT_DRAFT_KEY) == [summary.clone(), body.clone()] {
+            return GString::new();
+        }
+        let saved = if summary.trim().is_empty() && body.trim().is_empty() {
+            self.ui_state.remove_list(&worktree, COMMIT_DRAFT_KEY)
+        } else {
+            self.ui_state
+                .set_list(&worktree, COMMIT_DRAFT_KEY, vec![summary, body])
+        };
+        saved
             .err()
             .map_or_else(GString::new, |e| gstr(&e.to_string()))
     }

@@ -370,10 +370,12 @@ func run() -> void:
 	var rejected: bool = await wait_until(func() -> bool: return not box.is_busy() and box.output_text().contains("hook says no"))
 	expect(rejected, "hook output is shown: %s" % box.output_text())
 	expect(box.is_amend(), "a rejected amend stays in amend mode")
+	expect(box.can_commit_anyway(), "a hook's rejection offers Commit anyway")
 	expect_eq(box.summary(), "Add notes (amended)", "message kept after a failed commit")
 	DirAccess.remove_absolute(hook_path)
 	cancel.pressed.emit()
 	expect_eq(box.summary(), "Next task", "cancelling a failed amend restores the draft")
+	expect(not box.can_commit_anyway(), "Commit anyway goes with the amend")
 
 	var prepare_finished: Array[bool] = [false]
 	session.job_finished.connect(func(_job: int, label: String, _ok: bool, _error: Dictionary) -> void:

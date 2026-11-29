@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Commit box
+- When a pre-commit or commit-msg hook rejects a commit, **Commit anyway** under its output
+  commits again without hooks (`--no-verify`), for a commit or an amend.
+- An empty commit box starts with the repository's `commit.template`, without its comment
+  lines, and gets it back after each commit; Commit waits until the summary is your own.
+- The message you are writing is kept per worktree when you close its tab or quit, and comes
+  back when you open it again.
+
 ### Auto-fetch
 - Auto-fetch waits while the connection is metered (a phone hotspot, a capped plan, as
   Windows or NetworkManager reports it) and says so on the Sync button's tooltip. Settings →

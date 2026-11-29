@@ -213,6 +213,8 @@ pub enum JobOutput {
     Saved(Box<crate::runtime::SaveOutcome>),
     /// The HEAD commit's message.
     HeadMessage(String),
+    /// The commit message template, cleaned (`None`: none).
+    CommitTemplate(Option<String>),
     Amend(Box<crate::backend::AmendSnapshot>),
     AmendChanges {
         generation: u64,

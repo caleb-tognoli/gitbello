@@ -91,6 +91,21 @@ impl UiState {
         self.save()
     }
 
+    /// Removes the list `name` of `repo` and saves the file when it was there.
+    pub fn remove_list(&mut self, repo: &Path, name: &str) -> Result<(), ConfigError> {
+        let key = key(repo);
+        let Some(lists) = self.lists.get_mut(&key) else {
+            return Ok(());
+        };
+        if lists.remove(name).is_none() {
+            return Ok(());
+        }
+        if lists.is_empty() {
+            self.lists.remove(&key);
+        }
+        self.save()
+    }
+
     /// The app-wide list `name` (such as the folder patches were last
     /// saved to), empty when none.
     pub fn app_list(&self, name: &str) -> Vec<String> {
@@ -222,6 +237,32 @@ mod tests {
 
         fs::write(&file, "not [toml").unwrap();
         assert!(UiState::load(Some(file)).get(&repo).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn removes_a_list_and_its_empty_table() {
+        let dir = std::env::temp_dir().join(format!("gitbello ui drafts {}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join(FILE_NAME);
+        let worktree = dir.join("wt");
+        let mut state = UiState::load(Some(file.clone()));
+        let draft = vec!["Fix login".to_owned(), "Body\nline".to_owned()];
+        state
+            .set_list(&worktree, "commit_draft", draft.clone())
+            .unwrap();
+        assert_eq!(
+            UiState::load(Some(file.clone())).list(&worktree, "commit_draft"),
+            draft
+        );
+
+        state.remove_list(&worktree, "commit_draft").unwrap();
+        state.remove_list(&worktree, "commit_draft").unwrap();
+        assert!(UiState::load(Some(file.clone()))
+            .list(&worktree, "commit_draft")
+            .is_empty());
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("wt"), "no empty table left: {text}");
         let _ = fs::remove_dir_all(&dir);
     }
 

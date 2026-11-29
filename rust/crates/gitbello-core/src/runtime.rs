@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::activity::{self, RepoActivity};
 use crate::backend::{
-    CliBackend, GitBackend, IndexWrite, PatchGuard, ShelfChange, CONTENT_MERGE_LIMIT,
+    CliBackend, CommitOptions, GitBackend, IndexWrite, PatchGuard, ShelfChange, CONTENT_MERGE_LIMIT,
 };
 use crate::changes::{self, ChangeFilter, ChangeList, FilePick, PickState, PickSummary, Selection};
 use crate::config::{Config, ConfigError};
@@ -177,6 +177,7 @@ pub const LINE_STATES_JOB_LABEL: &str = "read line states";
 pub const OLD_FILE_LIMIT: usize = 16 * 1024 * 1024;
 pub const COMMIT_DETAILS_JOB_LABEL: &str = "read commit";
 pub const HEAD_MESSAGE_JOB_LABEL: &str = "read HEAD message";
+pub const COMMIT_TEMPLATE_JOB_LABEL: &str = "read commit template";
 pub const STAGE_JOB_LABEL: &str = "stage";
 pub const UNSTAGE_JOB_LABEL: &str = "unstage";
 pub const COMMIT_JOB_LABEL: &str = "commit";
@@ -317,6 +318,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | MARKDOWN_IMAGES_JOB_LABEL
         | IMAGE_SIDES_JOB_LABEL
         | HEAD_MESSAGE_JOB_LABEL
+        | COMMIT_TEMPLATE_JOB_LABEL
         | SHELF_FILES_JOB_LABEL
         | LOCATION_JOB_LABEL
         | DEFAULT_BRANCH_JOB_LABEL
@@ -459,6 +461,12 @@ pub enum RuntimeEvent {
     HeadMessage {
         repo: PathBuf,
         message: String,
+    },
+    /// The commit message template, requested with
+    /// [`Runtime::load_commit_template`]; `None` when there is none.
+    CommitTemplate {
+        repo: PathBuf,
+        template: Option<String>,
     },
     /// Progress of jobs other than refreshes and diff loads (graph loads, writes).
     Job {
@@ -3268,6 +3276,22 @@ impl Runtime {
     /// Commits the selection (or amends HEAD with it) with `message`, through
     /// a temporary index (ARCHITECTURE §3.10). `None` when it cannot be committed.
     pub fn commit(&self, key: &Path, message: String, amend: bool) -> Option<JobId> {
+        let options = CommitOptions {
+            amend,
+            skip_hooks: false,
+        };
+        self.commit_with(key, message, options)
+    }
+
+    /// [`Self::commit`] with every option; `skip_hooks` applies to a plain
+    /// commit or amend, not to finishing a merge or cherry-pick.
+    pub fn commit_with(
+        &self,
+        key: &Path,
+        message: String,
+        options: CommitOptions,
+    ) -> Option<JobId> {
+        let amend = options.amend;
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.can_commit(amend))?;
         if state.commit_mode().locks_picks() {
@@ -3317,8 +3341,22 @@ impl Runtime {
                         write.paths.dedup();
                     }
                     backend
-                        .commit_selection(&toplevel, &write, &message, amend, cancel)
+                        .commit_selection(&toplevel, &write, &message, options, cancel)
                         .map(|()| JobOutput::Done)
+                })),
+        )
+    }
+
+    /// Reads the commit message template; it arrives as
+    /// [`RuntimeEvent::CommitTemplate`].
+    pub fn load_commit_template(&self, key: &Path) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        Some(
+            self.scheduler
+                .submit(JobSpec::read(key, COMMIT_TEMPLATE_JOB_LABEL, move |ctx| {
+                    ctx.backend()
+                        .commit_template(&toplevel, ctx.cancel_token())
+                        .map(JobOutput::CommitTemplate)
                 })),
         )
     }
@@ -5015,6 +5053,17 @@ impl Runtime {
                 return;
             }
         }
+        if label == COMMIT_TEMPLATE_JOB_LABEL {
+            if let EventKind::Finished(result) = kind {
+                // A failed read is no template.
+                let template = match result {
+                    Ok(JobOutput::CommitTemplate(template)) => template,
+                    _ => None,
+                };
+                out.push(RuntimeEvent::CommitTemplate { repo, template });
+            }
+            return;
+        }
         if let Some(refresh) = RefreshKind::from_label(&label) {
             match kind {
                 // Nothing changed: no event, so the UI does no work. A file
@@ -5568,6 +5617,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Draft(_)
         | JobOutput::Saved(_)
         | JobOutput::HeadMessage(_)
+        | JobOutput::CommitTemplate(_)
         | JobOutput::Amend(_)
         | JobOutput::AmendChanges { .. }
         | JobOutput::Commit(_)

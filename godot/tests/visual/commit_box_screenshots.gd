@@ -1,12 +1,16 @@
 extends Node
-## The commit summary's character count, in numbered shots per theme, each
-## with a 2x crop of the commit box: a summary under 50 characters (no count),
-## one of 59 (muted count), one of 88 (warning count) and the same unfocused.
+## The commit box in numbered shots per theme, each with a 2x crop of the
+## box: the summary's character count (under 50 characters: no count, 59:
+## muted, 88: warning, and unfocused), then the box filled from
+## `commit.template` and a pre-commit hook's rejection with Commit anyway.
 ## Pass --repo=<CLI fixture repo-1> --out=<directory> and set GITBELLO_CONFIG
-## to a scratch config before launching windowed (read-only on the repository).
+## to a scratch config before launching windowed. It sets `commit.template`
+## and adds a rejecting pre-commit hook for the run, then removes both;
+## nothing is committed (throwaway fixtures only).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
+const TEMPLATE: String = "# Summary: TICKET-<n> what changed\nTICKET-\n\n# Why it changed\nWhy:\n\nRefs:\n"
 const SUMMARIES: Array[Array] = [
 	["under-50", "Fix the stash order after a rename"],
 	["59-muted", "Keep the stash order when a branch is renamed in a worktree"],
@@ -39,6 +43,12 @@ func _ready() -> void:
 		return
 	page.show_view(WorktreeView.View.CHANGES)
 	var box: CommitBox = page.changes().commit_box()
+	var template_path: String = OS.get_cache_dir().path_join("gitbello-shot-template.txt")
+	var file: FileAccess = FileAccess.open(template_path, FileAccess.WRITE)
+	file.store_string(TEMPLATE)
+	file.close()
+	_git(repo, ["config", "commit.template", template_path])
+	var hook_path: String = repo.path_join(".git/hooks/pre-commit")
 	for theme: String in ["dark", "light"]:
 		Actions.run_action(StringName("view.theme_" + theme))
 		for entry: Array in SUMMARIES:
@@ -47,10 +57,33 @@ func _ready() -> void:
 			await _shot("%s-%s" % [entry[0], theme], box)
 		get_viewport().gui_release_focus()
 		await _shot("88-warning-unfocused-" + theme, box)
+		box.set_message("", "")
+		session.load_commit_template()
+		if not await _wait(func() -> bool: return box.summary() == "TICKET-"):
+			return
+		print("TEMPLATE summary=%s body=%s reason=%s" % [box.summary(), box.body().c_escape(), box.block_reason()])
+		await _shot("template-" + theme, box)
+		file = FileAccess.open(hook_path, FileAccess.WRITE)
+		file.store_string("#!/bin/sh\necho 'lint: src/login.rs:12: unused variable `token`' >&2\nexit 1\n")
+		file.close()
+		box.set_message("TICKET-12 Fix login", "Why: the session expired")
+		box.commit()
+		if not await _wait(func() -> bool: return not box.is_busy() and box.can_commit_anyway()):
+			return
+		print("HOOK output=%s anyway=%s" % [box.output_text(), box.can_commit_anyway()])
+		await _shot("hook-rejected-" + theme, box)
+		DirAccess.remove_absolute(hook_path)
+	_git(repo, ["config", "--unset", "commit.template"])
+	DirAccess.remove_absolute(template_path)
 	box.set_message("", "")
+	box.save_draft()
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+static func _git(repo: String, args: PackedStringArray) -> void:
+	OS.execute("git", PackedStringArray(["-C", repo]) + args)
 
 
 func _wait(predicate: Callable) -> bool:

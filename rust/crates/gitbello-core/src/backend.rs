@@ -185,6 +185,17 @@ pub trait GitBackend: Send + Sync {
     }
     /// Full message of the HEAD commit (for amending).
     fn head_message(&self, repo: &Path, cancel: &CancelToken) -> Result<String, GitError>;
+    /// The commit message template (`commit.template`, a path relative to
+    /// `toplevel` when not absolute) cleaned as `git commit` shows it (see
+    /// [`crate::commit_message`]); `None` when unset, unreadable, too large
+    /// or only comments.
+    fn commit_template(
+        &self,
+        _toplevel: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        Ok(None)
+    }
 
     /// `git add -A` of `paths` (worktree-root relative), or of everything.
     fn stage(
@@ -212,13 +223,14 @@ pub trait GitBackend: Send + Sync {
     /// Commits `write` (or amends HEAD with it) through a temporary index
     /// that starts as `write.base` or HEAD's tree, so a failure or a rejecting
     /// hook leaves the real index untouched. After the commit, `write.paths`
-    /// are reset to it in the real index.
+    /// are reset to it in the real index. A failure that a pre-commit or
+    /// commit-msg hook caused has kind [`GitErrorKind::HookRejected`].
     fn commit_selection(
         &self,
         toplevel: &Path,
         write: &IndexWrite,
         message: &str,
-        amend: bool,
+        options: CommitOptions,
         cancel: &CancelToken,
     ) -> Result<(), GitError>;
 
@@ -1109,6 +1121,51 @@ pub struct IndexWrite {
     pub paths: Vec<PathBuf>,
 }
 
+/// How [`GitBackend::commit_selection`] commits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CommitOptions {
+    /// Amend HEAD instead of adding a commit.
+    pub amend: bool,
+    /// Skip the pre-commit and commit-msg hooks (`--no-verify`).
+    pub skip_hooks: bool,
+}
+
+/// Hooks that `git commit` runs and `--no-verify` skips.
+const COMMIT_HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
+
+/// Whether `git commit`'s stderr says why it failed in git's own words
+/// (no identity, nothing to commit, an empty message), so the failure was
+/// not a hook's.
+fn git_explains_commit_failure(stderr: &str) -> bool {
+    [
+        "identity unknown",
+        "unable to auto-detect email address",
+        "nothing to commit",
+        "nothing added to commit",
+        "no changes added to commit",
+        "Aborting commit due to empty commit message",
+    ]
+    .iter()
+    .any(|needle| stderr.contains(needle))
+}
+
+/// Whether git runs the hook at `path`: it exists and, outside Windows, is
+/// executable (git ignores a hook that is not, with a hint).
+fn hook_runs(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
+
 /// Name of the temporary index under the worktree's git dir.
 const COMMIT_INDEX: &str = "gitbello-commit-index";
 
@@ -1674,6 +1731,38 @@ impl GitBackend for CliBackend {
         Ok(out.stdout_text())
     }
 
+    fn commit_template(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        // `git config --get` exits with 1 when the key is unset.
+        let get = |args: &[&str]| match self.read(toplevel, args, cancel) {
+            Ok(out) => Ok(Some(
+                out.stdout_text().trim_end_matches(['\r', '\n']).to_owned(),
+            )),
+            Err(err) if err.exit_code == Some(1) => Ok(None),
+            Err(err) => Err(err),
+        };
+        let Some(path) =
+            get(&["config", "--path", "--get", "commit.template"])?.filter(|p| !p.is_empty())
+        else {
+            return Ok(None);
+        };
+        let path = toplevel.join(path);
+        let too_large = fs::metadata(&path)
+            .map(|m| m.len() > crate::commit_message::TEMPLATE_LIMIT as u64)
+            .unwrap_or(true);
+        if too_large {
+            return Ok(None);
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            return Ok(None);
+        };
+        let comment = get(&["config", "--get", "core.commentChar"])?.unwrap_or_default();
+        Ok(crate::commit_message::clean_template(&text, &comment))
+    }
+
     fn stage(
         &self,
         toplevel: &Path,
@@ -1730,7 +1819,7 @@ impl GitBackend for CliBackend {
         toplevel: &Path,
         write: &IndexWrite,
         message: &str,
-        amend: bool,
+        options: CommitOptions,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         let args = [
@@ -1745,7 +1834,9 @@ impl GitBackend for CliBackend {
             let _ = fs::remove_file(index.with_extension("lock"));
         };
         remove(&index);
-        let committed = self.commit_with_index(toplevel, &index, write, message, amend, cancel);
+        let committed = self
+            .commit_with_index(toplevel, &index, write, message, options, cancel)
+            .map_err(|error| self.hook_rejection(toplevel, error, options));
         remove(&index);
         committed?;
         // The commit exists: bring the real index along, whatever happens.
@@ -3408,7 +3499,7 @@ impl CliBackend {
         index: &Path,
         write: &IndexWrite,
         message: &str,
-        amend: bool,
+        options: CommitOptions,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         if let Some((head, branch)) = &write.expected_head {
@@ -3443,13 +3534,52 @@ impl CliBackend {
             .env("GIT_INDEX_FILE", index)
             .cancel_token(cancel)
             .args(["commit", "-F", "-"]);
-        if amend {
+        if options.amend {
             commit = commit.arg("--amend");
             if write.base.is_some() {
                 commit = commit.arg("--allow-empty");
             }
         }
+        if options.skip_hooks {
+            commit = commit.arg("--no-verify");
+        }
         commit.stdin(message.as_bytes().to_vec()).run().map(drop)
+    }
+
+    /// `error` with kind [`GitErrorKind::HookRejected`] when a hook most
+    /// likely refused the commit: git exited with 1 without saying why in
+    /// its own words (hooks print their own output, git adds nothing), and
+    /// a pre-commit or commit-msg hook is installed where `core.hooksPath`
+    /// (or the git dir) puts them.
+    fn hook_rejection(
+        &self,
+        toplevel: &Path,
+        mut error: GitError,
+        options: CommitOptions,
+    ) -> GitError {
+        if options.skip_hooks
+            || error.kind != GitErrorKind::Other
+            || error.exit_code != Some(1)
+            || git_explains_commit_failure(&error.stderr)
+        {
+            return error;
+        }
+        let names: Vec<String> = COMMIT_HOOKS.iter().map(|h| format!("hooks/{h}")).collect();
+        let mut args = vec!["rev-parse", "--path-format=absolute"];
+        for name in &names {
+            args.extend(["--git-path", name.as_str()]);
+        }
+        let Ok(output) = self.read(toplevel, &args, &CancelToken::new()) else {
+            return error;
+        };
+        if output
+            .stdout_text()
+            .lines()
+            .any(|line| hook_runs(Path::new(line.trim())))
+        {
+            error.kind = GitErrorKind::HookRejected;
+        }
+        error
     }
 
     fn write_selection_index(

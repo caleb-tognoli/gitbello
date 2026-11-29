@@ -68,6 +68,10 @@ pub enum GitErrorKind {
     /// A revision that does not name a commit (Compare's sides).
     #[error("unknown revision")]
     UnknownRevision,
+    /// A pre-commit or commit-msg hook refused the commit (its output is
+    /// in stderr); committing again with `--no-verify` skips it.
+    #[error("a hook rejected the commit")]
+    HookRejected,
     #[error("git failed")]
     Other,
 }

@@ -9,6 +9,7 @@ pub mod avatars;
 pub mod backend;
 pub mod blame;
 pub mod changes;
+pub mod commit_message;
 pub mod compare;
 pub mod config;
 pub mod diff;

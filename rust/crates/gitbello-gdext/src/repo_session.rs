@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use gitbello_core::backend::CommitOptions;
 use gitbello_core::blame::{BlameMinimap, BlameOptions};
 use gitbello_core::changes::{commit_message, ChangeFilter, PickState};
 use gitbello_core::compare::{CompareMode, CompareRequest, CompareSide, OnlyOn};
@@ -214,6 +215,10 @@ impl RepoSession {
     /// `undo_commit` finished; the undone commit's message.
     #[signal]
     fn commit_undone(summary: GString, body: GString);
+    /// The commit message template, split like a message (both empty when
+    /// there is none), after `load_commit_template`.
+    #[signal]
+    fn commit_template_loaded(summary: GString, body: GString);
 
     /// The key passed to every core call (the opened path, normalized).
     #[func]
@@ -3619,6 +3624,29 @@ impl RepoSession {
             return -1;
         };
         job_id(runtime_cell::with(|rt| rt.commit(&self.key, message, amend)).flatten())
+    }
+
+    /// [`Self::commit`] without the pre-commit and commit-msg hooks
+    /// (`--no-verify`), after a hook rejected the commit (error kind
+    /// `hook_rejected`).
+    #[func]
+    fn commit_skipping_hooks(&self, summary: GString, body: GString, amend: bool) -> i64 {
+        let Some(message) = commit_message(&summary.to_string(), &body.to_string()) else {
+            return -1;
+        };
+        let options = CommitOptions {
+            amend,
+            skip_hooks: true,
+        };
+        job_id(runtime_cell::with(|rt| rt.commit_with(&self.key, message, options)).flatten())
+    }
+
+    /// Reads the commit message template (`commit.template`); it arrives as
+    /// `commit_template_loaded` (empty when there is none). Returns the job
+    /// id, or -1 before the repository is open.
+    #[func]
+    fn load_commit_template(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.load_commit_template(&self.key)).flatten())
     }
 
     #[func]

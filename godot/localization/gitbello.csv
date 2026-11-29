@@ -230,6 +230,8 @@ keys,en,it
 "Merges","Merges","Unisce"
 "No repository","No repository","Nessun repository"
 "Write a summary","Write a summary","Scrivi un riepilogo"
+"Commit anyway","Commit anyway","Esegui commit comunque"
+"Skips pre-commit and commit-msg hooks","Skips pre-commit and commit-msg hooks","Salta gli hook pre-commit e commit-msg"
 "Reading the changes","Reading the changes","Lettura delle modifiche"
 "Resolve conflicts first","Resolve conflicts first","Risolvi prima i conflitti"
 "Nothing included","Nothing included","Niente incluso"

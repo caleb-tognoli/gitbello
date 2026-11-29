@@ -93,7 +93,7 @@ impl GitBackend for FakeBackend {
         _: &Path,
         _: &gitbello_core::backend::IndexWrite,
         _: &str,
-        _: bool,
+        _: gitbello_core::backend::CommitOptions,
         _: &CancelToken,
     ) -> Result<(), GitError> {
         Ok(())

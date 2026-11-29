@@ -15,6 +15,7 @@ mod branches;
 mod busy;
 mod changes;
 mod commit_details;
+mod commit_message;
 mod compare;
 mod content_merge;
 mod diff_layout;

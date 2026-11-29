@@ -9,6 +9,10 @@ extends VBoxContainer
 ## Under the button, the undo strip offers the last unpushed commit (UX.md).
 ## Past 50 characters the summary shows its length at its right edge, in the
 ## warning colour past 72; it never blocks committing.
+## When a pre-commit or commit-msg hook rejects the commit, Commit anyway
+## under its output commits again without hooks. An empty box starts with
+## `commit.template` (an untouched template counts as empty), and the unsent
+## message is kept per worktree across restarts (`Core.commit_draft`).
 
 ## A commit or amend finished successfully.
 signal committed()
@@ -25,6 +29,8 @@ const COMMIT_LABEL: String = "commit"
 const SUMMARY_COUNT_FROM: int = 50
 ## Summaries longer than this show it in the warning colour.
 const SUMMARY_LONG_FROM: int = 72
+## The unsent message is saved this long after the last keystroke.
+const DRAFT_SAVE_DELAY: float = 1.0
 
 var session: RepoSession = null:
 	set = set_session
@@ -55,6 +61,12 @@ var _undo_icon: TextureRect = TextureRect.new()
 var _undo_label: Label = Label.new()
 var _undo_button: Button = Button.new()
 var _summary_count: Label = Label.new()
+var _commit_anyway: Button = Button.new()
+## The commit message template, `[summary, body]` (both empty: none).
+var _template: PackedStringArray = PackedStringArray(["", ""])
+## The worktree whose draft the box holds (`RepoSession.repo_path()`).
+var _draft_key: String = ""
+var _draft_timer: Timer = Timer.new()
 
 @onready var _summary: LineEdit = %Summary
 @onready var _body: TextEdit = %Body
@@ -74,9 +86,23 @@ func _ready() -> void:
 	_summary.add_child(_summary_count)
 	_apply_theme()
 	_commit_button.icon = Actions.icon(&"changes.commit")
-	_summary.text_changed.connect(func(_t: String) -> void: update_state())
+	_summary.text_changed.connect(func(_t: String) -> void:
+		update_state()
+		_draft_timer.start())
 	_summary.text_submitted.connect(func(_t: String) -> void: _body.grab_focus())
-	_body.text_changed.connect(update_state)
+	_body.text_changed.connect(func() -> void:
+		update_state()
+		_draft_timer.start())
+	_draft_timer.one_shot = true
+	_draft_timer.wait_time = DRAFT_SAVE_DELAY
+	_draft_timer.timeout.connect(save_draft)
+	add_child(_draft_timer)
+	_commit_anyway.text = tr("Commit anyway")
+	_commit_anyway.tooltip_text = tr("Skips pre-commit and commit-msg hooks")
+	_commit_anyway.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_commit_anyway.pressed.connect(func() -> void: _submit_commit(_commit_anyway, true))
+	_commit_anyway.hide()
+	_output.add_sibling(_commit_anyway)
 	_cancel_amend.pressed.connect(func() -> void: Actions.run_action(&"changes.cancel_amend", _cancel_amend))
 	_commit_button.pressed.connect(commit)
 	_commit_button.resized.connect(func() -> void:
@@ -111,6 +137,8 @@ func _ready() -> void:
 	_reason.hide()
 	_commit_button.add_sibling(_reason)
 	_undo_strip.hide()
+	if session != null:
+		_restore_draft()
 	update_state()
 
 
@@ -121,11 +149,20 @@ func _notification(what: int) -> void:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_undo_button.text = tr("Undo")
+		_commit_anyway.text = tr("Commit anyway")
+		_commit_anyway.tooltip_text = tr("Skips pre-commit and commit-msg hooks")
 		update_state()
+	elif what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		save_draft()
 
 
 func set_session(value: RepoSession) -> void:
+	if value == session:
+		return
 	if session != null:
+		save_draft()
+		session.opened.disconnect(_load_template)
+		session.commit_template_loaded.disconnect(_on_template_loaded)
 		session.job_finished.disconnect(_on_job_finished)
 		session.job_cancelled.disconnect(_on_job_cancelled)
 		session.head_message_loaded.disconnect(_on_head_message_loaded)
@@ -135,6 +172,8 @@ func set_session(value: RepoSession) -> void:
 		session.commit_undone.disconnect(suggest_message)
 	session = value
 	if session != null:
+		session.opened.connect(_load_template)
+		session.commit_template_loaded.connect(_on_template_loaded)
 		session.job_finished.connect(_on_job_finished)
 		session.job_cancelled.connect(_on_job_cancelled)
 		session.head_message_loaded.connect(_on_head_message_loaded)
@@ -142,6 +181,9 @@ func set_session(value: RepoSession) -> void:
 		session.operation_changed.connect(update_state)
 		session.head_changed.connect(update_state)
 		session.commit_undone.connect(suggest_message)
+	_restore_draft()
+	if session != null and session.is_ready():
+		_load_template()
 	if is_node_ready():
 		update_state()
 
@@ -162,7 +204,82 @@ func set_message(summary_text: String, body_text: String) -> void:
 
 ## Fills the message with `summary` and `body` unless the user wrote one.
 func suggest_message(summary_text: String, body_text: String) -> void:
-	if _summary.text.strip_edges().is_empty() and _body.text.strip_edges().is_empty():
+	if is_blank():
+		set_message(summary_text, body_text)
+
+
+## Whether the box holds no message of the user's: empty, or the untouched
+## commit template.
+func is_blank() -> bool:
+	var summary_text: String = _summary.text.strip_edges()
+	var body_text: String = _body.text.strip_edges()
+	if summary_text.is_empty() and body_text.is_empty():
+		return true
+	return summary_text == _template[0].strip_edges() and body_text == _template[1].strip_edges()
+
+
+## The commit message template, `[summary, body]` (for tests).
+func template() -> PackedStringArray:
+	return _template
+
+
+## Whether Commit anyway shows (a hook rejected the last commit).
+func can_commit_anyway() -> bool:
+	return _commit_anyway.visible
+
+
+## Commits again without hooks after a hook rejected the commit. Returns
+## whether it started.
+func commit_anyway(origin: Control = null) -> bool:
+	return can_commit_anyway() and _submit_commit(origin, true)
+
+
+## Saves the unsent message for this worktree (an empty box or the
+## untouched template removes it). While amending it is the message set
+## aside; while a merge or cherry-pick is committed nothing changes.
+func save_draft() -> void:
+	_draft_timer.stop()
+	if _draft_key.is_empty() or not is_node_ready():
+		return
+	var summary_text: String = _summary.text
+	var body_text: String = _body.text
+	if _amending:
+		summary_text = _draft_summary
+		body_text = _draft_body
+	elif session != null and session.commit_mode() in ["merge", "cherry_pick"]:
+		return
+	elif is_blank():
+		summary_text = ""
+		body_text = ""
+	var error: String = Core.set_commit_draft(_draft_key, summary_text, body_text)
+	if not error.is_empty():
+		push_warning("Could not save the commit message draft: %s" % error)
+
+
+## Puts the saved draft of the session's worktree in the box, else empties
+## it (the template follows once it is read).
+func _restore_draft() -> void:
+	_draft_key = session.repo_path() if session != null else ""
+	_template = PackedStringArray(["", ""])
+	if not is_node_ready():
+		return
+	var draft: PackedStringArray = Core.commit_draft(_draft_key) if not _draft_key.is_empty() else PackedStringArray()
+	if draft.size() == 2:
+		set_message(draft[0], draft[1])
+	else:
+		set_message("", "")
+
+
+func _load_template() -> void:
+	if session != null:
+		session.load_commit_template()
+
+
+## Shows the new template in a blank box (one holding the old template too).
+func _on_template_loaded(summary_text: String, body_text: String) -> void:
+	var blank: bool = is_blank()
+	_template = PackedStringArray([summary_text, body_text])
+	if blank and not _amending and (session == null or not session.commit_mode() in ["merge", "cherry_pick"]):
 		set_message(summary_text, body_text)
 
 
@@ -198,6 +315,7 @@ func begin_amend(target: Dictionary) -> void:
 	_amend_subject = String(target.get("subject", ""))
 	_amending = true
 	_output.hide()
+	_commit_anyway.hide()
 	_message_job = session.begin_amend(_amend_head)
 	if _message_job < 0:
 		cancel_amend()
@@ -218,6 +336,7 @@ func cancel_amend() -> void:
 	_draft_summary = ""
 	_draft_body = ""
 	_output.hide()
+	_commit_anyway.hide()
 
 
 func is_busy() -> bool:
@@ -248,7 +367,8 @@ func block_reason() -> String:
 		return _resolve_reason()
 	if not reason.is_empty():
 		return tr(reason)
-	if _summary.text.strip_edges().is_empty():
+	var summary_text: String = _summary.text.strip_edges()
+	if summary_text.is_empty() or (summary_text == _template[0].strip_edges() and not _amending):
 		return tr("Write a summary")
 	return ""
 
@@ -422,11 +542,15 @@ func _commits_unsaved() -> bool:
 	return rows.is_empty() or String(rows[0].get("pick", "none")) != "none"
 
 
-func _submit_commit(origin: Control = null) -> bool:
+func _submit_commit(origin: Control = null, skip_hooks: bool = false) -> bool:
 	if not can_commit() or (_amending and not session.is_amending()):
 		return false
 	_output.hide()
-	_job = session.commit(_summary.text, _body.text, _amending)
+	_commit_anyway.hide()
+	if skip_hooks:
+		_job = session.commit_skipping_hooks(_summary.text, _body.text, _amending)
+	else:
+		_job = session.commit(_summary.text, _body.text, _amending)
 	if feedback != null:
 		feedback.track(session, _job, "Amending" if _amending else "Committing", "",
 				origin if origin != null else _commit_button, func(_ok: bool) -> void: update_state())
@@ -462,7 +586,7 @@ func _clear_filled_message() -> void:
 	var filled: PackedStringArray = _filled_message
 	_filled_message = PackedStringArray(["", ""])
 	if filled != _filled_message and _summary.text == filled[0] and _body.text == filled[1]:
-		set_message("", "")
+		set_message(_template[0], _template[1])
 
 
 ## "58" at the summary's right edge past 50 characters, in the warning colour
@@ -544,7 +668,8 @@ func _on_job_finished(job: int, label: String, ok: bool, error: Dictionary) -> v
 		if _amending:
 			cancel_amend()
 		else:
-			set_message("", "")
+			set_message(_template[0], _template[1])
+		save_draft()
 		committed.emit()
 	else:
 		_show_error(error)
@@ -559,6 +684,7 @@ func _show_error(error: Dictionary) -> void:
 	var stderr: String = String(error.get("stderr", "")).strip_edges()
 	_output.text = stderr if not stderr.is_empty() else tr(String(error.get("title", "Commit failed")))
 	_output.show()
+	_commit_anyway.visible = String(error.get("kind", "")) == "hook_rejected"
 
 
 func _apply_theme() -> void:

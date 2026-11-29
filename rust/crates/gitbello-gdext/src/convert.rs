@@ -78,6 +78,7 @@ pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
         GitErrorKind::FolderLeft => "folder_left",
         GitErrorKind::TrackedMatches => "tracked_matches",
         GitErrorKind::UnknownRevision => "unknown_revision",
+        GitErrorKind::HookRejected => "hook_rejected",
         _ => "other",
     }
 }
