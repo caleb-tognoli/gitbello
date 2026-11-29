@@ -477,6 +477,7 @@ pub static XML: LanguageDef = LanguageDef {
         "xaml",
         "axaml",
         "resx",
+        "repx",
         "nuspec",
         "wxs",
         "storyboard",

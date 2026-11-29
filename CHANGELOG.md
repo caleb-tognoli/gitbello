@@ -87,6 +87,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   declarations; LESS `.@{name}-icon` and SCSS `.icon-#{$size}-x` read as one class.
 - Postgres `$$` function bodies, `<!DOCTYPE html>`, Ruby's `a ? b :c` and PowerShell's
   `$env:NAME` inside strings are coloured correctly.
+- DevExpress report layouts (`.repx`) are highlighted as XML.
+- C# `using` directives and `namespace` names read as plain names all the way through,
+  instead of colouring only their first part as a type.
 
 ### Ignore rules
 - Hide my edits, in the Changes files' Ignore ▸ menu, keeps a modified file tracked but

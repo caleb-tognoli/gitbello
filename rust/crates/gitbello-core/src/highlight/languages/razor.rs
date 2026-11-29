@@ -598,6 +598,12 @@ impl Run {
                 cx.push(j, j + 1, TokenKind::Macro);
                 (self.header(cx, start), true)
             }
+            // C# colours these itself: their names plain all the way through.
+            "using" | "namespace" if cx.at_line_start(j) => {
+                cx.push(j, j + 1, TokenKind::Macro);
+                cx.embed(self.csharp, start, len);
+                (len, false)
+            }
             w if DIRECTIVES.contains(&w) && cx.at_line_start(j) => {
                 cx.push(j, j + 1, TokenKind::Macro);
                 cx.push(start, end, TokenKind::Keyword);

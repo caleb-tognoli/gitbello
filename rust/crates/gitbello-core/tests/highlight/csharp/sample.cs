@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using static System.Math;
+using Json = System.Text.Json;
 
 #nullable enable
-namespace Store;
+namespace Store.Orders.Checkout;
 
 /// <summary>A bag of items.</summary>
 [Serializable]
@@ -20,6 +22,7 @@ public class Bag<T> : IEnumerable<T> where T : notnull
         var label = $"Added {item} ({_items.Count:D2} of {{max}})";
         var path = @"C:\no\escapes ""quoted""";
         var both = $@"{path}\{label}";
+        using Stream s = File.OpenRead(path);
         char c = 'x'; decimal price = 9.99m; long big = 0xFF_FFL;
         foreach (var x in _items) Console.WriteLine(x?.ToString() ?? "null");
         return await Task.FromResult(true); /* block */

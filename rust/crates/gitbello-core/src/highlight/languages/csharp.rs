@@ -116,7 +116,6 @@ static SPEC: Spec = Spec {
         ("interface", TokenKind::Type),
         ("enum", TokenKind::Type),
         ("record", TokenKind::Type),
-        ("namespace", TokenKind::Type),
     ],
     hash_words: true,
     hook: Some(hook),
@@ -124,13 +123,73 @@ static SPEC: Spec = Spec {
     ..Spec::EMPTY
 };
 
-/// C#'s own rules: raw strings and attributes.
+/// C#'s own rules: raw strings, attributes, using directives and namespace
+/// declarations.
 fn hook(_spec: &'static Spec, cx: &mut Cx<'_>, i: usize) -> Option<usize> {
     match cx.chars()[i] {
         '$' | '"' => raw_string(cx, i),
         '[' => attributes(cx, i),
+        'n' | 'u' => directive(cx, i),
         _ => None,
     }
+}
+
+/// A using directive (`using A.B;`, `using static A.B;`, `using X = A.B;`)
+/// or a namespace declaration (`namespace A.B.C`): its keywords coloured and
+/// its names plain all the way through, since they name namespaces as often
+/// as types. Using declarations (`using Stream s = …`, `using var`) and
+/// statements (`using (…)`) are left to the usual rules. Razor's `@using`
+/// and `@namespace` directives come here too.
+fn directive(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
+    let chars = cx.chars();
+    if i > 0 && (is_ident(chars[i - 1]) || chars[i - 1] == '.') {
+        return None;
+    }
+    let end = ident_end(chars, i);
+    let word: String = chars[i..end].iter().collect();
+    let using = match word.as_str() {
+        "using" => true,
+        "namespace" => false,
+        _ => return None,
+    };
+    let mut keywords = vec![(i, end)];
+    let mut at = skip_space(chars, end);
+    if using {
+        let next = ident_end(chars, at);
+        if chars[at..next].iter().copied().eq("static".chars()) {
+            keywords.push((at, next));
+            at = skip_space(chars, next);
+        }
+    }
+    let name = name_end(chars, at);
+    if name == at {
+        return None;
+    }
+    let after = skip_space(chars, name);
+    let comment = chars.get(after) == Some(&'/') && matches!(chars.get(after + 1), Some('/' | '*'));
+    let end = match chars.get(after) {
+        None => name,
+        _ if comment => name,
+        Some(';') => name,
+        Some('{') if !using => name,
+        // An alias: its name plain, and a dotted target plain too; any
+        // other target (`List<int>`, a tuple) is lexed as code.
+        Some('=') if using && chars.get(after + 1) != Some(&'=') => {
+            let target = skip_space(chars, after + 1);
+            let target_end = name_end(chars, target);
+            let rest = skip_space(chars, target_end);
+            if target_end > target && matches!(chars.get(rest), None | Some(';')) {
+                target_end
+            } else {
+                target
+            }
+        }
+        _ => return None,
+    };
+    for (from, to) in keywords {
+        cx.push(from, to, TokenKind::Keyword);
+    }
+    Some(end)
 }
 
 /// Where a raw string's `$` count sits in its line state (its quote count

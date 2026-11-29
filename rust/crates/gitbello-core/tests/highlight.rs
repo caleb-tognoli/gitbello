@@ -357,3 +357,40 @@ fn lexing_from_a_kept_state_matches_lexing_from_the_start() {
         );
     }
 }
+
+/// The coloured words of each line of `text`, as `word:kind`.
+fn coloured(language: &str, text: &str) -> Vec<Vec<String>> {
+    let language = Language::by_id(language).expect("language");
+    let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let syntax = Syntax::new(Some(language), &lines);
+    whole_pass(&syntax, &lines)
+        .iter()
+        .zip(&lines)
+        .map(|(tokens, line)| {
+            tokens
+                .iter()
+                .map(|t| format!("{}:{:?}", &line[t.start..t.end], t.kind))
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn csharp_using_directives_and_namespaces_are_plain_names() {
+    let got = coloured(
+        "csharp",
+        "namespace Store.Orders // block\n\
+         {\n\
+         using Stream s = File.OpenRead(p);\n\
+         using Map = System.Collections.Generic.Dictionary<string, int>;\n\
+         var t = System.IO.File.ReadAllText(p);\n\
+         }",
+    );
+    assert_eq!(got[0], ["namespace:Keyword", "// block:Comment"]);
+    // A using declaration keeps its type.
+    assert_eq!(got[2][..2], ["using:Keyword", "Stream:Type"]);
+    // A generic alias target is code; the alias name stays plain.
+    assert_eq!(got[3][..2], ["using:Keyword", "System:Type"]);
+    // Qualified code keeps its type head.
+    assert_eq!(got[4][..2], ["var:Type", "System:Type"]);
+}

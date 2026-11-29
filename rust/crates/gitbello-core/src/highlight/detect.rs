@@ -89,6 +89,7 @@ mod tests {
         assert_eq!(id("index.HTML", None), Some("html"));
         assert_eq!(id("icons/a.svg", None), Some("xml"));
         assert_eq!(id("App.csproj", None), Some("xml"));
+        assert_eq!(id("Report.repx", None), Some("xml"));
         assert_eq!(id("a.scss", None), Some("scss"));
         assert_eq!(id("a.less", None), Some("less"));
         assert_eq!(id("data.csv", None), Some("csv"));
