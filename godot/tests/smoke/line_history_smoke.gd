@@ -30,7 +30,7 @@ func run() -> void:
 	var view: FileView = worktree.file_view()
 	var list: FileHistoryList = view.version_list()
 	expect_eq(ActionRegistry.context_for(&"file_history.lines"), ActionRegistry.GLOBAL, "it works anywhere")
-	expect_eq(Actions.shortcut_label(&"file_history.lines"), "Ctrl+Alt+H", "its shortcut")
+	expect_eq(Actions.shortcut_label(&"file_history.lines"), Shortcuts.display("Ctrl+Alt+H"), "its shortcut")
 	expect(Actions.conflicts(&"file_history.lines", "Ctrl+Alt+H").is_empty(), "the shortcut is free")
 	expect(&"file_history.lines" in Menus.diff(), "the diffs' menus offer it")
 

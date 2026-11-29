@@ -187,9 +187,12 @@ func _ready() -> void:
 
 func _exit_tree() -> void:
 	get_tree().auto_accept_quit = true
-	# Static, so they would outlive this window's lambdas.
-	FolderHistory.opener = Callable()
-	FolderHistory.file_source = Callable()
+	# Static, so they would outlive this window's lambdas. Only ours: a Main
+	# freed after the next one started (smoke tests) must not clear its.
+	if FolderHistory.opener.get_object() == self:
+		FolderHistory.opener = Callable()
+	if FolderHistory.file_source.get_object() == self:
+		FolderHistory.file_source = Callable()
 
 
 func _notification(what: int) -> void:
