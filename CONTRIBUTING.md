@@ -64,14 +64,47 @@ cargo xtask build            # build gdext (debug) and copy into godot/bin
 cargo xtask build --release
 cargo xtask run              # build + launch Godot project
 cargo xtask test             # cargo test for the whole workspace
-cargo xtask check            # fmt --check + clippy -D warnings + test
-cargo xtask smoke [--only <name>]   # headless Godot smoke scripts (or those matching <name>)
+cargo xtask quick            # while working: fmt, clippy, unit tests, the core tests and
+                             # smoke tests your changes pick, the smoke compile pass
+cargo xtask quick --dry-run  # only print what quick would run and why
+cargo xtask check            # fmt --check + clippy -D warnings + every test
+cargo xtask smoke            # every headless Godot smoke test, sharded, + the compile pass
+cargo xtask smoke --only <text>      # the smoke tests whose file name contains <text>
+cargo xtask smoke --tests <a_smoke.gd,b_smoke.gd>   # exactly these, in order, in one process
+cargo xtask smoke --shards <n>       # split over <n> Godot processes (default min(4, cores / 2))
+cargo xtask smoke --compile-only     # load every script and run no test
 cargo xtask bench-graph <repo> [--ui] [--record]   # graph load + scroll benchmark (read-only)
 cargo xtask bless-highlight  # rewrite the syntax samples' expected tokens (review the diff)
 ```
 
-`cargo xtask help` lists every task. Run `cargo xtask check` and `cargo xtask smoke`
-before opening a pull request; CI runs both on Linux, Windows and macOS.
+`cargo xtask help` lists every task.
+
+### Which check when
+
+- **While working:** `cargo xtask quick` after each change (about 30 s after a one-file
+  core edit on a 20-core machine). It looks at what changed since the merge-base with
+  `main` plus your staged, unstaged and untracked files, and prints each file with the
+  tests it picked and why. On a branch cut from another branch, pass
+  `--base <that branch>` so it skips the parent's changes. `--core merge,reset` and
+  `--smoke merge_smoke.gd` add tests its rules missed.
+- **Before calling a change done, and again if the code changes before it merges:**
+  `cargo xtask check` and `cargo xtask smoke`, the full suites. `quick` picks tests by
+  names and can miss a test that a change breaks from afar.
+- **CI** runs `check` and `smoke` on Linux, Windows and macOS.
+
+A smoke shard that fails prints the `--tests` line that replays it alone; replay it
+before blaming your change on a timing-sensitive check.
+
+How `quick` picks: a core source picks the test modules named after it
+(`src/runtime/branch_delete.rs` → `branch_delete::`) or listed for it in
+`CORE_ALIASES` in `rust/xtask/src/quick.rs`; a shared core file (`runtime.rs`,
+`backend.rs`, `jobs.rs`, `lib.rs`, … in `CORE_HUBS`) picks the modules that name the
+items around its changed lines, else the items that use them; shared test code, a
+workspace build file or a file no rule covers runs every module. A script or scene picks
+the smoke tests that name its `class_name` or file name, else those named after its
+folder; a gdext function picks the smoke tests of the scripts that call it;
+`project.godot` and the smoke runner pick every smoke test. A new core source needs a
+`CORE_ALIASES` row unless its name already names a module (xtask's tests check).
 
 ### Tests
 
@@ -85,7 +118,8 @@ before opening a pull request; CI runs both on Linux, Windows and macOS.
 - **Smoke tests:** `godot/tests/smoke/*_smoke.gd` instantiate scenes, drive them with a
   fixture repository and assert on node state. `cargo xtask smoke` builds the library,
   imports the project headless, creates throwaway fixtures and a scratch config
-  (`GITBELLO_CONFIG`), and runs them. Add one for each UI feature.
+  (`GITBELLO_CONFIG`) per shard, and runs them in a few Godot processes beside a compile
+  pass that loads every script. Add one for each UI feature.
 - **Visual and performance scripts:** `godot/tests/visual/` captures screenshots of a
   feature in both themes and `godot/tests/perf/` times hot paths. Each script's header
   says what it expects; [AGENTS.md](AGENTS.md) lists them all with their arguments.
@@ -97,9 +131,11 @@ before opening a pull request; CI runs both on Linux, Windows and macOS.
 ## Conventions
 
 - **Rust:** edition 2021+, `rustfmt` defaults, `clippy -D warnings`. Use `thiserror` for errors in core and `anyhow` only in xtask and cli. No `unwrap()` outside tests.
-- **GDScript:** typed only: every variable, parameter and return value is typed (the
-  untyped-declaration warning is an error in project settings), and a change leaves no
-  GDScript warnings. `snake_case` files and functions, `PascalCase` classes (`class_name`). One scene per feature component. Signals for upward communication, method calls for downward.
+- **GDScript:** typed only: every variable, parameter and return value is typed, and a
+  change leaves no GDScript warnings. Every warning Godot turns on by default is set to
+  error in `project.godot` (untyped declarations included), so a script with a warning
+  fails to load: the smoke compile pass (`cargo xtask smoke --compile-only`, also part
+  of `quick` and `smoke`) catches it, while an import alone may not. `snake_case` files and functions, `PascalCase` classes (`class_name`). One scene per feature component. Signals for upward communication, method calls for downward.
 - **Theming:** no hardcoded colors or sizes in scenes. Use the theme and its type variations. The theme is built at runtime by `godot/app/theme/app_theme.gd` (one palette per theme plus the user's accent colour); add colours, sizes and variations there. Icons are SVGs in `godot/themes/icons/` drawn in the Godot editor's greys (`#e0e0e0`) and imported as `DPITexture` (copy an existing `.svg.import`), so the light theme can recolour them; get them with `AppTheme.icon(&"Name")`. An action's icon is set once, in `ActionRegistry.ICONS`; a button that runs an action takes it from there (`Actions.icon(id)`), so an operation shows the same icon in menus, the palette, toolbars and empty states. Keep `godot/themes/icons/LICENSES.md` up to date.
 - **Localization:** every fixed user-facing string uses English as its translation key in `godot/localization/gitbello.csv` (English and Italian columns). Display it with `tr()`/`TranslationServer.translate()` and refresh dynamic controls on `NOTIFICATION_TRANSLATION_CHANGED`. Do not translate paths, refs, user content, Git commands/progress or raw stderr. `godot/app/localization/l10n.gd` applies the persisted language choice.
 - **Actions:** every user-facing operation is an Action in the action registry (id,
@@ -158,7 +194,7 @@ for example `feat(ui): show the summary's length past 50 characters` or
    the interfaces between core, gdext and GDScript.
 2. Branch from `main` and keep the pull request to one feature or fix. If it grows much
    larger than planned, split it.
-3. Run `cargo xtask check` and `cargo xtask smoke`; both must pass.
+3. Run `cargo xtask check` and `cargo xtask smoke` (not just `quick`); both must pass.
 4. Update the feature's doc in `docs/` and `CHANGELOG.md` when behaviour changes.
 5. Open the pull request against `main` and fill in the template: what changed, how you
    tested it, and screenshots of both themes for UI changes.

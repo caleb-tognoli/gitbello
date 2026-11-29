@@ -708,3 +708,61 @@ two `rev-parse` calls the job does not make): `commit-tree` of the fixup,
 commits naming the conflicted files took 136–219 ms (the first run cold).
 The job also builds the selection's tree in a temporary index first, as the
 absorb check does.
+
+## Smoke suite: shards and a compile-only pass
+
+`cargo xtask smoke` wall time, warm build, on the machine above (20 threads,
+nothing else running). Before: `df21a2c`, one Godot process. After: four shards
+plus a compile process (`min(4, cores / 2)`), split by the last run's times.
+
+| Run | Min | Median | Max | Runs |
+|---|---|---|---|---|
+| Before (one process) | 213.2 s | 221.8 s | 269.4 s | 3 |
+| After (4 shards) | 76.3 s | 84.3 s | 97.3 s | 11 |
+| `--shards 1` (one process, as before) | | 190.7 s in Godot | | 1 |
+| `--compile-only` | | 11-14 s in Godot (236 scripts) | | many |
+
+In the sharded runs the four shards end within a few seconds of each other
+(tests take 55-72 s per shard). The other ~20 s are the build check, the
+import and the fixtures (each shard builds its own, ~12 s, alongside the import).
+Tests run slower side by side: `merge_smoke` takes 16-17 s alone and 19 s
+in a shard.
+
+The known timing-sensitive checks (`action_menu_smoke` "and stops after a
+moment", `merge_smoke`'s undo checks, `worktrees_smoke`'s delete-while-in-use)
+failed 0 times in the 11 sharded runs and the 3 single-process ones. They
+did fail with the machine already busy (another session's core suite and a release
+build): a sharded run then took 244 s, and `merge_smoke`, `home_smoke` and
+`worktrees_smoke` "tracking the remote branch" failed. That same shard
+replayed alone passed in 80 s.
+
+Lowering low processor mode's sleep per frame from 6.9 ms to 1 ms
+(`OS.low_processor_usage_mode_sleep_usec`) saved nothing (86.5 s, 90.6 s and
+140.2 s), and its first run failed `branches_smoke` and `worktrees_smoke`, so
+the runner keeps the default.
+
+## `cargo xtask quick`
+
+Wall time of `cargo xtask quick`, warm build, on the machine above, each after a
+fresh one-line edit (`cargo xtask check` takes ~130 s and `cargo xtask smoke`
+~85 s on the same machine).
+
+| Edit | Picks | fmt | library + cli | clippy | test build | unit | core | Godot | Total |
+|---|---|---|---|---|---|---|---|---|---|
+| `src/runtime/branch_delete.rs` (3 runs) | `branch_delete::`, compile pass | 1.2-1.8 s | 6.5-7.5 s | 3.4-3.6 s | 3.5-4.5 s | 1.8-2.0 s | 6.5-8.0 s | 21.0-23.6 s | 28.7-32.9 s |
+| a helper in `src/runtime.rs` | `line_states::`, `minimap::` (its callers), compile pass | 3.8 s | 19.2 s | 5.1 s | 7.8 s | 2.0 s | 3.1 s | 20.1 s | 43.2 s |
+| `godot/ui/diff_view/diff_minimap.gd` | 4 smoke tests | 1.2 s | 6.6 s | 3.3 s | 3.5 s | 1.7 s | none | 38.4 s | 54.8 s |
+| an unused variable in a script | `compare_smoke` | 1.3 s | 6.5 s | 5.6 s | 3.6 s | 1.5 s | none | 11.2 s (fails) | 19.1 s, fails |
+
+With only the compile pass to run in Godot, clippy, the test build and the tests
+run beside it (Godot: the import, then the compile pass of 236 scripts), so the
+Rust columns overlap the Godot one. With smoke tests to run they go one after the
+other: beside smoke tests the same load failed `worktrees_smoke` "tracking the
+remote branch" (backlog #86) in 3 of 4 runs and 0 of 4 one after the other, with
+`--core merge,worktrees,shelf_files,selection,absorb` and
+`--smoke merge_smoke.gd,worktrees_smoke.gd,action_menu_smoke.gd,branches_smoke.gd,home_smoke.gd`:
+
+| Order | Totals | Failed runs |
+|---|---|---|
+| Side by side | 83.8, 87.0, 107.8, 87.8 s | 3 of 4 (`worktrees_smoke` each time) |
+| One after the other | 119.3, 92.8, 108.6, 97.4 s | 0 of 4 |

@@ -1,5 +1,6 @@
 //! Project tasks: `cargo xtask <command>`. Run `cargo xtask help` for the list.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -11,6 +12,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+mod quick;
+mod quick_run;
+
+use quick_run::quick;
+
 const USAGE: &str = "usage: cargo xtask <command> [options]
 
 commands:
@@ -21,8 +27,20 @@ commands:
   bless-highlight         rewrite the expected syntax tokens of the samples in
                           gitbello-core/tests/highlight (review the diff)
   check                   fmt --check + clippy -D warnings + test
-  smoke [--only <text>]   build, import, then run headless Godot smoke tests
-                          (only those whose file name contains <text>)
+  quick [--base <ref>] [--dry-run] [--core <a,b>] [--smoke <a_smoke.gd,...>]
+                          while working: fmt, clippy, unit tests, the core test
+                          modules and smoke tests the changes since <ref>
+                          (default main) and the uncommitted ones pick, and
+                          the smoke compile pass; prints what it picked and why
+  smoke [--only <text>] [--shards <n>]
+                          build, import, then run headless Godot smoke tests
+                          (only those whose file name contains <text>) split
+                          over <n> processes (default min(4, cores / 2)), and
+                          check that every script compiles
+  smoke --tests <a_smoke.gd,b_smoke.gd,...>
+                          run exactly these tests in this order in one process
+                          (replays a shard: each run prints its shards' lists)
+  smoke --compile-only    build, import and check that every script compiles
   bench-graph <path> [--ui] [--record]
                           time a graph load of <path> (read-only); --ui adds the
                           windowed scroll benchmark; --record appends to docs/perf.md
@@ -39,7 +57,8 @@ const SMOKE_PASS_MARKER: &str = "SMOKE PASSED";
 /// Output fragments that fail a smoke run even when Godot exits with 0.
 const SMOKE_FAIL_MARKERS: &[&str] = &["SCRIPT ERROR", "Parse Error", "ERROR:"];
 
-/// The whole suite: about 145 s locally on Windows (import, fixtures, tests).
+/// For each smoke process. The whole suite in one process takes about 200 s
+/// on Windows; a shard of four, about a quarter of that.
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn main() -> Result<()> {
@@ -54,6 +73,7 @@ fn main() -> Result<()> {
         "test" => cargo_test(rest),
         "bless-highlight" => bless_highlight(),
         "check" => check(),
+        "quick" => quick(rest),
         "smoke" => smoke(rest),
         "bench-graph" => bench_graph(rest),
         "help" | "--help" | "-h" => {
@@ -136,8 +156,17 @@ fn run_status(mut cmd: Command) -> Result<()> {
 }
 
 fn build(profile: Profile) -> Result<()> {
+    build_with(profile, &[])
+}
+
+/// Builds gitbello-gdext, and `others` in the same cargo run, then copies
+/// the library into godot/bin.
+fn build_with(profile: Profile, others: &[&str]) -> Result<()> {
     let mut cmd = cargo();
     cmd.args(["build", "--package", "gitbello-gdext"]);
+    for package in others {
+        cmd.args(["--package", package]);
+    }
     if let Profile::Release = profile {
         cmd.arg("--release");
     }
@@ -241,44 +270,261 @@ fn check() -> Result<()> {
     cargo_test(&[])
 }
 
-fn smoke(args: &[String]) -> Result<()> {
-    let only = match args {
-        [] => None,
-        [flag, text] if flag == "--only" => Some(text.clone()),
-        _ => bail!("usage: cargo xtask smoke [--only <text>]"),
-    };
-    build(Profile::Debug)?;
-    let godot = find_godot()?;
-    import(&godot)?;
+/// What `cargo xtask smoke` was asked to do.
+#[derive(Debug, Default, PartialEq)]
+struct SmokeArgs {
+    only: Option<String>,
+    tests: Option<Vec<String>>,
+    shards: Option<usize>,
+    compile_only: bool,
+    /// `quick` built gitbello-cli already (cargo's lock is busy meanwhile).
+    prebuilt: bool,
+}
 
+impl SmokeArgs {
+    fn parse(args: &[String]) -> Result<Self> {
+        let mut parsed = SmokeArgs::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let mut value = || {
+                args.next()
+                    .with_context(|| format!("`{arg}` needs a value\n\n{SMOKE_USAGE}"))
+            };
+            match arg.as_str() {
+                "--only" => parsed.only = Some(value()?.clone()),
+                "--tests" => {
+                    let list: Vec<String> = value()?
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    if list.is_empty() {
+                        bail!("`--tests` needs at least one test file");
+                    }
+                    parsed.tests = Some(list);
+                }
+                "--shards" => {
+                    let n: usize = value()?.parse().context("`--shards` takes a number")?;
+                    if n == 0 {
+                        bail!("`--shards` must be at least 1");
+                    }
+                    parsed.shards = Some(n);
+                }
+                "--compile-only" => parsed.compile_only = true,
+                other => bail!("unexpected argument `{other}`\n\n{SMOKE_USAGE}"),
+            }
+        }
+        if parsed.only.is_some() && parsed.tests.is_some() {
+            bail!("`--only` and `--tests` cannot be combined");
+        }
+        if parsed.tests.is_some() && parsed.shards.is_some_and(|n| n > 1) {
+            bail!("`--tests` runs its list in one process, in order");
+        }
+        if parsed.compile_only
+            && (parsed.only.is_some() || parsed.tests.is_some() || parsed.shards.is_some())
+        {
+            bail!("`--compile-only` runs no test: drop `--only`, `--tests` and `--shards`");
+        }
+        Ok(parsed)
+    }
+}
+
+const SMOKE_USAGE: &str = "usage: cargo xtask smoke [--only <text> | --tests <a_smoke.gd,...>] \
+                           [--shards <n>]\n       cargo xtask smoke --compile-only";
+
+/// Most shards a run starts by default (more mostly adds fixture builds).
+const MAX_DEFAULT_SHARDS: usize = 4;
+
+type Times = BTreeMap<String, u64>;
+
+fn smoke(args: &[String]) -> Result<()> {
+    let args = SmokeArgs::parse(args)?;
+    build(Profile::Debug)?;
+    run_smoke(&args, &find_godot()?)
+}
+
+/// Runs the smoke tests (the library is built) in a throwaway folder.
+fn run_smoke(args: &SmokeArgs, godot: &Path) -> Result<()> {
     // Throwaway repositories and config; the tests never touch real ones.
-    let fixtures = env::temp_dir().join(format!("gitbello-smoke-{}", std::process::id()));
-    remove_tree(&fixtures);
-    fs::create_dir_all(&fixtures)?;
-    // Windows runners can use an 8.3 TEMP path (RUNNER~1). Match the long
-    // paths returned by git and the core before passing paths to Godot.
-    let fixtures = fs::canonicalize(&fixtures)?;
+    let root = env::temp_dir().join(format!("gitbello-smoke-{}", std::process::id()));
+    remove_tree(&root);
+    fs::create_dir_all(&root)?;
+    let root = long_path(&root)?;
+    let result = smoke_in(args, godot, &root);
+    remove_tree(&root);
+    result
+}
+
+/// Windows runners can use an 8.3 TEMP path (RUNNER~1). Match the long
+/// paths returned by git and the core before passing paths to Godot.
+fn long_path(path: &Path) -> Result<PathBuf> {
+    let path = fs::canonicalize(path)?;
     #[cfg(windows)]
-    let fixtures = {
-        let text = fixtures.to_string_lossy();
+    let path = {
+        let text = path.to_string_lossy();
         match text.strip_prefix(r"\\?\") {
-            Some(path) if path.as_bytes().get(1) == Some(&b':') => PathBuf::from(path),
-            _ => fixtures,
+            Some(long) if long.as_bytes().get(1) == Some(&b':') => PathBuf::from(long),
+            _ => path,
         }
     };
-    let mut cli_build = cargo();
-    cli_build.args(["build", "--package", "gitbello-cli"]);
-    run_status(cli_build)?;
+    Ok(path)
+}
+
+fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
+    if args.compile_only {
+        import(godot)?;
+        let job = SmokeJob::new(root, "compile", vec!["--compile-only".to_owned()])?;
+        return finish_smoke(&[job.run(godot)?], None);
+    }
+
+    let all = smoke_test_files()?;
+    let selected: Vec<String> = match (&args.tests, &args.only) {
+        (Some(list), _) => {
+            if let Some(unknown) = list.iter().find(|name| !all.contains(name)) {
+                bail!("no smoke test `{unknown}` in godot/tests/smoke");
+            }
+            list.clone()
+        }
+        (None, Some(text)) => all
+            .iter()
+            .filter(|name| name.contains(text.as_str()))
+            .cloned()
+            .collect(),
+        (None, None) => all.clone(),
+    };
+    if selected.is_empty() {
+        bail!(
+            "no smoke test matches `{}`",
+            args.only.as_deref().unwrap_or_default()
+        );
+    }
+    let record_path = target_dir().join("smoke-times.tsv");
+    let record = read_record(&record_path);
+    // A `--tests` list runs in order in one process; `quick` shards its own.
+    let shards: Vec<Vec<String>> = if args.tests.is_some() && args.shards.unwrap_or(1) == 1 {
+        vec![selected.clone()]
+    } else {
+        split_tests(
+            &selected,
+            args.shards.unwrap_or_else(default_shards),
+            &record,
+        )
+    };
+    // A single full process checks every script itself, as it always did;
+    // otherwise one more process does it beside the shards.
+    let separate_compile = shards.len() > 1 || args.tests.is_some() || args.only.is_some();
+
+    if !args.prebuilt {
+        let mut cli_build = cargo();
+        cli_build.args(["build", "--package", "gitbello-cli"]);
+        run_status(cli_build)?;
+    }
     let cli = target_dir()
         .join("debug")
         .join(format!("gitbello-cli{}", env::consts::EXE_SUFFIX));
+
+    // Every shard gets its own fixtures, built while Godot imports.
+    let mut jobs = Vec::new();
+    let mut builders = Vec::new();
+    for (i, tests) in shards.iter().enumerate() {
+        let name = format!("s{}", i + 1);
+        eprintln!(
+            "[{name}] {} test(s), replay with: cargo xtask smoke --tests {}",
+            tests.len(),
+            tests.join(",")
+        );
+        let mut extra = vec![format!("--tests={}", tests.join(","))];
+        if separate_compile {
+            extra.push("--no-compile".to_owned());
+        }
+        let job = SmokeJob::new(root, &name, extra)?;
+        let (cli, dir) = (cli.clone(), job.dir.clone());
+        builders.push(thread::spawn(move || build_fixtures(&cli, &dir)));
+        jobs.push(job);
+    }
+    if separate_compile {
+        jobs.insert(
+            0,
+            SmokeJob::new(root, "compile", vec!["--compile-only".to_owned()])?,
+        );
+    }
+    let imported = import(godot);
+    for builder in builders {
+        builder
+            .join()
+            .map_err(|_| anyhow::anyhow!("fixture builder panicked"))??;
+    }
+    imported?;
+
+    let started = Instant::now();
+    let handles: Vec<_> = jobs
+        .into_iter()
+        .map(|job| {
+            let godot = godot.to_path_buf();
+            thread::spawn(move || job.run(&godot))
+        })
+        .collect();
+    let mut results = Vec::new();
+    for handle in handles {
+        let result = handle
+            .join()
+            .map_err(|_| anyhow::anyhow!("smoke process thread panicked"))??;
+        results.push(result);
+    }
+    let elapsed = started.elapsed();
+
+    let mut times = record;
+    let mut ran = Times::new();
+    for result in &results {
+        ran.extend(test_times(&result.output.text));
+    }
+    times.extend(ran.clone());
+    // Tests that were deleted or renamed drop out.
+    times.retain(|name, _| all.contains(name));
+    if let Err(err) = write_record(&record_path, &times) {
+        eprintln!("warning: could not save {}: {err}", record_path.display());
+    }
+    finish_smoke(&results, Some(elapsed))?;
+    // A test that never reported must not pass silently.
+    let missing: Vec<&str> = selected
+        .iter()
+        .filter(|name| !ran.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        bail!("smoke: these tests never reported: {}", missing.join(", "));
+    }
+    Ok(())
+}
+
+/// min(4, cores / 2), at least 1.
+fn default_shards() -> usize {
+    let cores = thread::available_parallelism().map_or(1, usize::from);
+    (cores / 2).clamp(1, MAX_DEFAULT_SHARDS)
+}
+
+/// The `*_smoke.gd` file names in godot/tests/smoke, sorted.
+fn smoke_test_files() -> Result<Vec<String>> {
+    let dir = godot_project_dir().join("tests").join("smoke");
+    let mut names: Vec<String> = fs::read_dir(&dir)
+        .with_context(|| format!("failed to read {}", dir.display()))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|name| name.ends_with("_smoke.gd"))
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+/// Builds one shard's fixture repositories in `dir`.
+fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
     let mut fixture = Command::new(cli);
     // repo-1..5 for the shell test, repo-6 for the commit cycle, repo-7 for
     // lines, repo-8 for sync, repo-9 for branches and tags, repo-10 for worktrees,
     // repo-17 for history editing, repo-18 for revert and reset, repo-19 for
     // typing in the diff, repo-20 for its unsaved edits, repo-21 for Search,
     // repo-22 for Find in file, repo-23 for Absorb.
-    fixture.arg("fixture").arg(&fixtures).args([
+    fixture.arg("fixture").arg(dir).args([
         "--repos",
         "23",
         "--images",
@@ -288,77 +534,271 @@ fn smoke(args: &[String]) -> Result<()> {
         "--history",
         "--markdown",
     ]);
-    run_status(fixture)?;
-    // No auto-fetch moving badges mid-test, and a terminal command that
-    // cannot start anything.
-    fs::write(
-        fixtures.join("config.toml"),
-        "auto_fetch_minutes = 0\n\
-         terminal_command = \"gitbello-smoke-missing-terminal\"\n",
-    )?;
-
-    // No network: every avatar source at a local server that hangs up at
-    // once. (A port nothing listens on fails too, but Windows retries a
-    // refused connection for about two seconds, which backs lookups up.)
-    let avatars = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let avatar_endpoint = format!("http://{}", avatars.local_addr()?);
-    thread::spawn(move || {
-        for stream in avatars.incoming() {
-            drop(stream);
-        }
-    });
-
-    // Commits made by the app get a fixed identity and none of the user's
-    // (or CI's) git config.
-    let mut cmd = Command::new(&godot);
-    cmd.arg("--headless")
-        .arg("--path")
-        .arg(godot_project_dir())
-        .arg("res://tests/smoke/smoke_runner.tscn")
-        .arg("--")
-        .arg(format!("--fixtures={}", fixtures.display()))
-        .args(only.map(|text| format!("--only={text}")))
-        .env("GITBELLO_CONFIG", fixtures.join("config.toml"))
-        // Versions written for Open go with the fixtures.
-        .env("GITBELLO_CACHE_DIR", fixtures.join("cache"))
-        .env("GITBELLO_AVATAR_ENDPOINT", &avatar_endpoint)
-        .env("GIT_CONFIG_GLOBAL", fixtures.join("global.gitconfig"))
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
-        .env("GIT_CONFIG_VALUE_0", "false")
-        .env("GIT_AUTHOR_NAME", "Smoke Test")
-        .env("GIT_AUTHOR_EMAIL", "smoke@example.com")
-        .env("GIT_COMMITTER_NAME", "Smoke Test")
-        .env("GIT_COMMITTER_EMAIL", "smoke@example.com");
-    let output = run_captured(cmd, SMOKE_TIMEOUT);
-    remove_tree(&fixtures);
-    let output = output?;
-
-    let failure = if output.timed_out {
-        Some(format!(
-            "smoke runner timed out after {}s",
-            SMOKE_TIMEOUT.as_secs()
-        ))
-    } else if let Some(marker) = SMOKE_FAIL_MARKERS
-        .iter()
-        .find(|marker| output.text.contains(**marker))
-    {
-        Some(format!("smoke tests reported `{marker}`"))
-    } else if !output.success {
-        Some("smoke runner exited with failure".to_owned())
-    } else if !output.text.contains(SMOKE_PASS_MARKER) {
-        Some(format!("smoke runner did not print `{SMOKE_PASS_MARKER}`"))
-    } else {
-        None
-    };
-    match failure {
-        Some(reason) => {
-            annotate_failure(&reason, &output.text, SMOKE_FAIL_MARKERS);
-            bail!("{reason}")
-        }
-        None => Ok(()),
+    let display = format!("{fixture:?}");
+    let output = fixture
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("failed to start {display}"))?;
+    if !output.status.success() {
+        std::io::stderr().write_all(&output.stdout).ok();
+        std::io::stderr().write_all(&output.stderr).ok();
+        bail!("command failed ({}): {display}", output.status);
     }
+    Ok(())
+}
+
+/// One Godot smoke process: a shard of the tests, or the compile check.
+struct SmokeJob {
+    name: String,
+    dir: PathBuf,
+    extra: Vec<String>,
+}
+
+struct SmokeResult {
+    name: String,
+    output: Captured,
+    elapsed: Duration,
+}
+
+impl SmokeJob {
+    /// Creates the job's folder, empty for the fixtures.
+    fn new(root: &Path, name: &str, extra: Vec<String>) -> Result<Self> {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir)?;
+        Ok(SmokeJob {
+            name: name.to_owned(),
+            dir,
+            extra,
+        })
+    }
+
+    fn run(self, godot: &Path) -> Result<SmokeResult> {
+        // No auto-fetch moving badges mid-test, and a terminal command that
+        // cannot start anything.
+        fs::write(
+            self.dir.join("config.toml"),
+            "auto_fetch_minutes = 0\n\
+             terminal_command = \"gitbello-smoke-missing-terminal\"\n",
+        )?;
+        // No network: every avatar source at a local server that hangs up at
+        // once. (A port nothing listens on fails too, but Windows retries a
+        // refused connection for about two seconds, which backs lookups up.)
+        let avatars = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let avatar_endpoint = format!("http://{}", avatars.local_addr()?);
+        thread::spawn(move || {
+            for stream in avatars.incoming() {
+                drop(stream);
+            }
+        });
+
+        // Commits made by the app get a fixed identity and none of the user's
+        // (or CI's) git config. Godot's own log goes with the job, not to
+        // the user data folder every process shares.
+        let dir = &self.dir;
+        let mut cmd = Command::new(godot);
+        cmd.arg("--headless")
+            .arg("--log-file")
+            .arg(dir.join("godot.log"))
+            .arg("--path")
+            .arg(godot_project_dir())
+            .arg("res://tests/smoke/smoke_runner.tscn")
+            .arg("--")
+            .arg(format!("--fixtures={}", dir.display()))
+            .args(&self.extra)
+            .env("GITBELLO_CONFIG", dir.join("config.toml"))
+            // Versions written for Open go with the fixtures.
+            .env("GITBELLO_CACHE_DIR", dir.join("cache"))
+            .env("GITBELLO_AVATAR_ENDPOINT", &avatar_endpoint)
+            .env("GIT_CONFIG_GLOBAL", dir.join("global.gitconfig"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "commit.gpgsign")
+            .env("GIT_CONFIG_VALUE_0", "false")
+            .env("GIT_AUTHOR_NAME", "Smoke Test")
+            .env("GIT_AUTHOR_EMAIL", "smoke@example.com")
+            .env("GIT_COMMITTER_NAME", "Smoke Test")
+            .env("GIT_COMMITTER_EMAIL", "smoke@example.com");
+        let started = Instant::now();
+        let output = run_captured_as(cmd, SMOKE_TIMEOUT, Some(&self.name))?;
+        Ok(SmokeResult {
+            name: self.name,
+            output,
+            elapsed: started.elapsed(),
+        })
+    }
+}
+
+impl SmokeResult {
+    /// Why this process failed, or None.
+    fn failure(&self) -> Option<String> {
+        let output = &self.output;
+        if output.timed_out {
+            Some(format!("timed out after {}s", SMOKE_TIMEOUT.as_secs()))
+        } else if let Some(marker) = SMOKE_FAIL_MARKERS
+            .iter()
+            .find(|marker| output.text.contains(**marker))
+        {
+            Some(format!("reported `{marker}`"))
+        } else if !output.success {
+            Some("exited with failure".to_owned())
+        } else if !output.text.contains(SMOKE_PASS_MARKER) {
+            Some(format!("did not print `{SMOKE_PASS_MARKER}`"))
+        } else {
+            None
+        }
+    }
+}
+
+/// Prints the summary and fails if any process failed.
+fn finish_smoke(results: &[SmokeResult], elapsed: Option<Duration>) -> Result<()> {
+    let count = |result: &SmokeResult| test_times(&result.output.text).len();
+    eprintln!();
+    match elapsed {
+        Some(elapsed) => eprintln!(
+            "smoke: {} test(s) in {} process(es), {:.1} s",
+            results.iter().map(count).sum::<usize>(),
+            results.len(),
+            elapsed.as_secs_f64()
+        ),
+        None => eprintln!("smoke: compile check only"),
+    }
+    let failed: Vec<(&SmokeResult, String)> = results
+        .iter()
+        .filter_map(|r| r.failure().map(|reason| (r, reason)))
+        .collect();
+    for result in results {
+        let status = result.failure().unwrap_or_else(|| "passed".to_owned());
+        eprintln!(
+            "  [{}] {} test(s), {:.1} s: {status}",
+            result.name,
+            count(result),
+            result.elapsed.as_secs_f64()
+        );
+    }
+    if failed.is_empty() {
+        return Ok(());
+    }
+    // Every failure again, below the interleaved output.
+    let prefixed: String = failed
+        .iter()
+        .flat_map(|(result, _)| {
+            result
+                .output
+                .text
+                .lines()
+                .map(move |line| format!("[{}] {line}\n", result.name))
+        })
+        .collect();
+    eprintln!("failures:");
+    for (result, _) in &failed {
+        for line in failure_lines(&result.output.text) {
+            eprintln!("[{}] {line}", result.name);
+        }
+    }
+    let reason = failed
+        .iter()
+        .map(|(result, reason)| format!("[{}] {reason}", result.name))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let reason = format!("smoke failed: {reason}");
+    annotate_failure(&reason, &prefixed, SMOKE_FAIL_MARKERS);
+    bail!("{reason}")
+}
+
+/// The runner's lines worth repeating: failed tests, errors with the line
+/// that says where, and the failure list.
+fn failure_lines(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut picked = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if SMOKE_FAIL_MARKERS.iter().any(|m| line.contains(m)) {
+            // Godot prints where on the next line (`   at: ...`).
+            let end = (i + 2).min(lines.len());
+            picked.extend(&lines[i..end]);
+            i = end;
+            continue;
+        }
+        if line.starts_with("FAIL") || line.starts_with("  - ") {
+            picked.push(line);
+        }
+        i += 1;
+    }
+    picked
+}
+
+/// Splits `tests` into at most `count` shards of about equal time, longest
+/// first (by `record`; a test without a time counts as the median one).
+/// Without any time this is a round-robin over the sorted names. Each
+/// shard runs its tests in name order, as one process always did.
+fn split_tests(tests: &[String], count: usize, record: &Times) -> Vec<Vec<String>> {
+    let count = count.clamp(1, tests.len().max(1));
+    let mut known: Vec<u64> = tests
+        .iter()
+        .filter_map(|t| record.get(t).copied())
+        .collect();
+    known.sort_unstable();
+    let median = known.get(known.len() / 2).copied().unwrap_or(1);
+    let mut weighted: Vec<(u64, &String)> = tests
+        .iter()
+        .map(|t| (record.get(t).copied().unwrap_or(median), t))
+        .collect();
+    weighted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+    let mut shards: Vec<(u64, Vec<String>)> = vec![(0, Vec::new()); count];
+    for (weight, test) in weighted {
+        // The least loaded shard; the first one on a tie.
+        let lightest = (0..count).min_by_key(|&i| (shards[i].0, i)).unwrap_or(0);
+        shards[lightest].0 += weight;
+        shards[lightest].1.push(test.clone());
+    }
+    shards
+        .into_iter()
+        .map(|(_, mut list)| {
+            list.sort();
+            list
+        })
+        .filter(|list| !list.is_empty())
+        .collect()
+}
+
+/// Each test's time from the runner's `ok  <file> (<ms> ms)` and
+/// `FAIL <file> (<ms> ms)` lines.
+fn test_times(text: &str) -> Times {
+    text.lines()
+        .filter_map(|line| {
+            let rest = line
+                .strip_prefix("ok  ")
+                .or_else(|| line.strip_prefix("FAIL "))?;
+            let (file, ms) = rest.trim().split_once(" (")?;
+            let ms = ms.trim_end().strip_suffix(" ms)")?.parse().ok()?;
+            file.ends_with("_smoke.gd").then(|| (file.to_owned(), ms))
+        })
+        .collect()
+}
+
+/// The last known time of each test: `<file>\t<ms>` lines.
+fn read_record(path: &Path) -> Times {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (file, ms) = line.split_once('\t')?;
+            Some((file.to_owned(), ms.trim().parse().ok()?))
+        })
+        .collect()
+}
+
+fn write_record(path: &Path, times: &Times) -> Result<()> {
+    let text: String = times
+        .iter()
+        .map(|(file, ms)| format!("{file}\t{ms}\n"))
+        .collect();
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, text)?;
+    Ok(())
 }
 
 /// On GitHub Actions, repeats the interesting output lines as an error
@@ -371,9 +811,14 @@ fn annotate_failure(reason: &str, text: &str, markers: &[&str]) {
     let mut picked: Vec<&str> = Vec::new();
     let mut next_unpicked = 0;
     for (i, line) in lines.iter().enumerate() {
+        // Smoke shards' lines start with `[s1] `.
+        let body = match line.split_once("] ") {
+            Some((name, body)) if name.starts_with('[') => body,
+            _ => line,
+        };
         let interesting = markers.iter().any(|m| line.contains(m))
-            || line.starts_with("FAIL")
-            || line.starts_with("  - ");
+            || body.starts_with("FAIL")
+            || body.starts_with("  - ");
         if interesting {
             // Keep a little context (Godot prints the location on the next lines).
             let end = (i + 6).min(lines.len());
@@ -605,9 +1050,16 @@ struct Captured {
 }
 
 /// Runs `cmd`, echoing and capturing its output, and kills it after `timeout`.
-fn run_captured(mut cmd: Command, timeout: Duration) -> Result<Captured> {
+fn run_captured(cmd: Command, timeout: Duration) -> Result<Captured> {
+    run_captured_as(cmd, timeout, None)
+}
+
+/// As `run_captured`; with a `name`, each echoed line starts with `[name] `
+/// (processes running side by side), while the captured text stays as is.
+fn run_captured_as(mut cmd: Command, timeout: Duration, name: Option<&str>) -> Result<Captured> {
     let display = format!("{cmd:?}");
-    eprintln!("$ {display}");
+    let prefix = name.map(|name| format!("[{name}] "));
+    eprintln!("{}$ {display}", prefix.as_deref().unwrap_or_default());
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -615,8 +1067,14 @@ fn run_captured(mut cmd: Command, timeout: Duration) -> Result<Captured> {
         .spawn()
         .with_context(|| format!("failed to start {display}"))?;
 
-    let stdout = child.stdout.take().map(|s| thread::spawn(move || tee(s)));
-    let stderr = child.stderr.take().map(|s| thread::spawn(move || tee(s)));
+    let stdout = child.stdout.take().map(|s| {
+        let prefix = prefix.clone();
+        thread::spawn(move || tee(s, prefix.as_deref()))
+    });
+    let stderr = child.stderr.take().map(|s| {
+        let prefix = prefix.clone();
+        thread::spawn(move || tee(s, prefix.as_deref()))
+    });
 
     let started = Instant::now();
     let status = loop {
@@ -625,7 +1083,11 @@ fn run_captured(mut cmd: Command, timeout: Duration) -> Result<Captured> {
         }
         if started.elapsed() > timeout {
             child.kill().ok();
-            eprintln!("timed out after {}s: {display}", timeout.as_secs());
+            eprintln!(
+                "{}timed out after {}s: {display}",
+                prefix.as_deref().unwrap_or_default(),
+                timeout.as_secs()
+            );
             break child.wait()?;
         }
         thread::sleep(Duration::from_millis(50));
@@ -643,19 +1105,197 @@ fn run_captured(mut cmd: Command, timeout: Duration) -> Result<Captured> {
     })
 }
 
-/// Copies a child stream to our stderr while collecting it.
-fn tee(mut stream: impl Read) -> String {
+/// Copies a child stream to our stderr while collecting it; with a
+/// `prefix`, line by line, each line written whole and prefixed.
+fn tee(mut stream: impl Read, prefix: Option<&str>) -> String {
     let mut collected = Vec::new();
     let mut buf = [0u8; 8192];
+    // Bytes of a line not yet echoed (prefixed mode only).
+    let mut pending = Vec::new();
     loop {
         match stream.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
                 let chunk = &buf[..n];
-                std::io::stderr().write_all(chunk).ok();
                 collected.extend_from_slice(chunk);
+                let Some(prefix) = prefix else {
+                    std::io::stderr().write_all(chunk).ok();
+                    continue;
+                };
+                pending.extend_from_slice(chunk);
+                if let Some(end) = pending.iter().rposition(|&b| b == b'\n') {
+                    let lines: Vec<u8> = pending.drain(..=end).collect();
+                    echo_lines(&lines, prefix);
+                }
             }
         }
     }
+    if let Some(prefix) = prefix.filter(|_| !pending.is_empty()) {
+        pending.push(b'\n');
+        echo_lines(&pending, prefix);
+    }
     String::from_utf8_lossy(&collected).into_owned()
+}
+
+/// Writes complete lines to stderr under one lock, each after `prefix`.
+fn echo_lines(lines: &[u8], prefix: &str) {
+    let mut out = Vec::with_capacity(lines.len() + prefix.len() * 4);
+    for line in lines.split_inclusive(|&b| b == b'\n') {
+        out.extend_from_slice(prefix.as_bytes());
+        out.extend_from_slice(line);
+    }
+    std::io::stderr().lock().write_all(&out).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn times(list: &[(&str, u64)]) -> Times {
+        list.iter()
+            .map(|(name, ms)| ((*name).to_owned(), *ms))
+            .collect()
+    }
+
+    #[test]
+    fn split_without_times_is_a_round_robin() {
+        let tests = names(&[
+            "a_smoke.gd",
+            "b_smoke.gd",
+            "c_smoke.gd",
+            "d_smoke.gd",
+            "e_smoke.gd",
+        ]);
+        let shards = split_tests(&tests, 2, &Times::new());
+        assert_eq!(
+            shards,
+            vec![
+                names(&["a_smoke.gd", "c_smoke.gd", "e_smoke.gd"]),
+                names(&["b_smoke.gd", "d_smoke.gd"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_puts_the_longest_tests_apart() {
+        let tests = names(&["a_smoke.gd", "b_smoke.gd", "c_smoke.gd", "d_smoke.gd"]);
+        let record = times(&[
+            ("a_smoke.gd", 1_000),
+            ("b_smoke.gd", 16_000),
+            ("c_smoke.gd", 9_000),
+            ("d_smoke.gd", 8_000),
+        ]);
+        // b (16) | c (9), d (8) | a (1) to the lighter first shard: 17 s each.
+        let shards = split_tests(&tests, 2, &record);
+        assert_eq!(
+            shards,
+            vec![
+                names(&["a_smoke.gd", "b_smoke.gd"]),
+                names(&["c_smoke.gd", "d_smoke.gd"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_gives_new_tests_the_median_time() {
+        let tests = names(&["a_smoke.gd", "b_smoke.gd", "c_smoke.gd", "new_smoke.gd"]);
+        let record = times(&[("a_smoke.gd", 1), ("b_smoke.gd", 10), ("c_smoke.gd", 100)]);
+        let shards = split_tests(&tests, 2, &record);
+        // c (100) | b (10), new (10 = median), a (1).
+        assert_eq!(
+            shards,
+            vec![
+                names(&["c_smoke.gd"]),
+                names(&["a_smoke.gd", "b_smoke.gd", "new_smoke.gd"]),
+            ]
+        );
+    }
+
+    #[test]
+    fn split_never_makes_empty_shards() {
+        let tests = names(&["a_smoke.gd", "b_smoke.gd"]);
+        let shards = split_tests(&tests, 4, &Times::new());
+        assert_eq!(shards, vec![names(&["a_smoke.gd"]), names(&["b_smoke.gd"])]);
+        assert_eq!(split_tests(&tests, 0, &Times::new()).len(), 1);
+    }
+
+    #[test]
+    fn test_times_reads_ok_and_fail_lines() {
+        let text = "Godot Engine v4.7\n\
+                    ok   a_smoke.gd (1234 ms)\n\
+                    \x20 ! b_smoke.gd: expected 1, got 2\n\
+                    FAIL b_smoke.gd (56 ms)\r\n\
+                    ok   not a test (1 ms)\n\
+                    SMOKE FAILED: 1 failure(s)\n";
+        assert_eq!(
+            test_times(text),
+            times(&[("a_smoke.gd", 1234), ("b_smoke.gd", 56)])
+        );
+    }
+
+    #[test]
+    fn record_round_trips_and_new_runs_replace_old_times() {
+        let dir = env::temp_dir().join(format!("xtask-record-{}", std::process::id()));
+        let path = dir.join("smoke-times.tsv");
+        assert!(read_record(&path).is_empty());
+        let old = times(&[("a_smoke.gd", 10), ("b_smoke.gd", 20)]);
+        write_record(&path, &old).unwrap();
+        assert_eq!(read_record(&path), old);
+
+        // A partial run (--only b) keeps a's time.
+        let mut merged = read_record(&path);
+        merged.extend(test_times("ok   b_smoke.gd (25 ms)\n"));
+        write_record(&path, &merged).unwrap();
+        assert_eq!(
+            read_record(&path),
+            times(&[("a_smoke.gd", 10), ("b_smoke.gd", 25)])
+        );
+        remove_tree(&dir);
+    }
+
+    #[test]
+    fn failure_lines_keep_errors_with_their_place() {
+        let text = [
+            "ok   a_smoke.gd (1 ms)",
+            "FAIL b_smoke.gd (2 ms)",
+            "  ! b_smoke.gd: it opens",
+            "SCRIPT ERROR: Cannot call method 'x' on a null value.",
+            "   at: run (res://tests/smoke/b_smoke.gd:80)",
+            "   GDScript backtrace (most recent call first):",
+            "  - b_smoke.gd: it opens",
+            "SMOKE FAILED: 1 failure(s)",
+        ]
+        .join("\n");
+        let text = text.as_str();
+        assert_eq!(
+            failure_lines(text),
+            vec![
+                "FAIL b_smoke.gd (2 ms)",
+                "SCRIPT ERROR: Cannot call method 'x' on a null value.",
+                "   at: run (res://tests/smoke/b_smoke.gd:80)",
+                "  - b_smoke.gd: it opens",
+            ]
+        );
+    }
+
+    #[test]
+    fn smoke_args_refuse_conflicting_options() {
+        let args = |list: &[&str]| SmokeArgs::parse(&names(list));
+        assert_eq!(args(&[]).unwrap(), SmokeArgs::default());
+        assert_eq!(args(&["--shards", "2"]).unwrap().shards, Some(2));
+        assert_eq!(
+            args(&["--tests", "a_smoke.gd, b_smoke.gd"]).unwrap().tests,
+            Some(names(&["a_smoke.gd", "b_smoke.gd"]))
+        );
+        assert!(args(&["--shards", "0"]).is_err());
+        assert!(args(&["--only"]).is_err());
+        assert!(args(&["--only", "a", "--tests", "a_smoke.gd"]).is_err());
+        assert!(args(&["--tests", "a_smoke.gd", "--shards", "2"]).is_err());
+        assert!(args(&["--compile-only", "--only", "a"]).is_err());
+        assert!(args(&["--bogus"]).is_err());
+    }
 }

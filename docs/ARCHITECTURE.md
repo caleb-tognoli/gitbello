@@ -224,7 +224,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - **Parser unit tests:** captured git output fixtures, including unusual cases (renames, copies, unmerged entries, submodules, unicode paths, CRLF, records split across chunks).
 - **Integration tests:** real temp repos created with the fixture builders in `gitbello-core/tests/support`, with local bare repos standing in as remotes. Every operation in `CliBackend` gets at least one success test and one failure test.
 - **Scheduler tests:** ordering, coalescing and cancellation, using a fake backend.
-- **Smoke tests:** headless Godot scripts under `godot/tests/smoke/` that load scenes, open fixture repos (`gitbello-cli fixture`) and assert on node state. `cargo xtask smoke` builds the fixtures and a scratch config.
+- **Smoke tests:** headless Godot scripts under `godot/tests/smoke/` that load scenes, open fixture repos (`gitbello-cli fixture`) and assert on node state. `cargo xtask smoke` splits them over up to four headless Godot processes (balanced by the last run's times, kept in `target/smoke-times.tsv`), each with its own fixtures, scratch config, cache and git config, while one more process checks that every script compiles (`--compile-only` runs only that check; `--tests` replays one shard's list in order).
 - **Screenshot scripts:** `godot/tests/visual/` walk features in numbered shots for review (listed in AGENTS.md).
 - **Performance:** `cargo xtask bench-graph`, `gitbello-cli` benches and `godot/tests/perf/` scenes; results go in [perf.md](perf.md).
 - **Manual test scripts** for Caleb at the end of each feature.

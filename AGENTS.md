@@ -14,7 +14,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first (imported above): it has the proje
 6. **Keep large data in Rust.** Godot asks for visible slices (`get_rows(start, count)`). Never send a full history or a large diff to GDScript in one call.
 7. **Every core feature gets tests** against real temporary repositories built with the fixture helpers in `gitbello-core/tests/support`. Parsers get unit tests with captured git output.
 8. **Never run state-changing git commands on real repositories outside a temp dir** while developing or testing, including this repository's own repo. Only read-only commands are allowed on real repos (for example, the graph performance benchmark).
-9. **Typed GDScript only.** Every variable, parameter and return value is typed. The untyped-declaration warning is set to error in project settings.
+9. **Typed GDScript only.** Every variable, parameter and return value is typed. Every GDScript warning Godot turns on by default (untyped declarations included) is set to error in project settings, so a script with a warning fails to load; the smoke compile pass (part of `quick` and `smoke`) catches it.
 10. **Every user-facing operation is an Action** registered in the action registry (id, label, shortcut, enabled predicate). Menus, context menus, shortcuts and the command palette all read from the registry.
 
 ## Working agreement
@@ -22,7 +22,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first (imported above): it has the proje
 - Work on one task at a time. Do not start the next one without approval.
 - Pending work is tracked on Caleb's backlog board (`~/skillbelle/backlog/gitbello`, kept with the `skillbelle:backlog` skill), not in the repository.
 - Ask before adding a new crate or Godot addon, changing the architecture in ARCHITECTURE.md, or changing public interfaces between core, gdext and GDScript.
-- Run `cargo xtask check` before declaring any task done.
+- While working, run `cargo xtask quick` after each change (CONTRIBUTING's "Which check when"); on a branch cut from another branch (a conduct batch's, say), pass `--base <that branch>`. Before declaring a task done (before the review summary), run the full `cargo xtask check` and `cargo xtask smoke` once and put both results in the summary; run them again if the code changes before it merges. A smoke failure in a known timing-sensitive check: replay its shard with the printed `--tests` line before treating it as yours.
 - A change anyone can see in the app, including core changes that alter how something draws (syntax highlighting, diff layout, colours), is not done until its visual script (listed under "Verifying work without seeing the UI") has run in both themes and you have looked at every shot. Save them as the screenshot rules in your instructions say and report what each shows. If no script covers the change, say so in the review summary.
 - At the end of a task, stop and post a review summary covering:
   - what was built
@@ -36,7 +36,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) first (imported above): it has the proje
 ## Verifying work without seeing the UI
 
 - Prefer testing logic in core (`cargo test`) or through `gitbello-cli`, for example `gitbello-cli status <path>` or `gitbello-cli graph <path> --rows 0..50`.
-- For UI, write headless smoke scripts under `godot/tests/smoke/`, run with `cargo xtask smoke`. They instantiate scenes, drive them with a fixture repo, and assert on node state.
+- For UI, write headless smoke scripts under `godot/tests/smoke/`, run with `cargo xtask smoke` (one with `--only <name>`). They instantiate scenes, drive them with a fixture repo, and assert on node state. `cargo xtask quick --dry-run` shows which tests your changes pick; when it misses one, add it with `--core <module>` or `--smoke <file>`.
 - `cargo xtask smoke` creates throwaway fixture repos (`gitbello-cli fixture`) and a scratch config (`GITBELLO_CONFIG`); smoke tests get them as `--fixtures=<dir>`. Never point tests at the real config.
 - To look at the UI, run `res://tests/visual/shell_screenshots.tscn -- --repos=<a>;<b> --out=<dir>` (windowed, with `GITBELLO_CONFIG` set to a scratch file) and read the PNGs.
 - `res://tests/visual/history_screenshots.tscn -- --fixtures=<CLI fixture dir> --out=<dir>` captures Current branch and All branches in dark/light themes. It fetches the fixture's local remote; use throwaway CLI fixtures and `GITBELLO_CONFIG=<fixtures>/config.toml` only.

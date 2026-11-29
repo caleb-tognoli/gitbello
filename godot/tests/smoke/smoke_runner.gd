@@ -1,8 +1,13 @@
 extends Node
 ## Headless smoke-test runner, launched by `cargo xtask smoke`.
-## Checks that every script compiles, runs each `*_smoke.gd` in this folder
-## (only those whose name contains `--only=<text>`, if given), prints SMOKE
-## PASSED or SMOKE FAILED, and quits with exit code 0 or 1.
+## Checks that every script compiles, runs each `*_smoke.gd` in this folder,
+## prints SMOKE PASSED or SMOKE FAILED, and quits with exit code 0 or 1.
+## User arguments (after `--`):
+## - `--only=<text>`: only the tests whose file name contains <text>
+## - `--tests=<a_smoke.gd,b_smoke.gd>`: exactly these tests, in this order
+##   (one shard of a sharded run, replayed)
+## - `--compile-only`: check that every script compiles, run no test
+## - `--no-compile`: skip that check (another process of the run does it)
 
 const SMOKE_DIR: String = "res://tests/smoke"
 const SKIP_DIRS: PackedStringArray = [".godot", "bin"]
@@ -11,29 +16,78 @@ const SKIP_DIRS: PackedStringArray = [".godot", "bin"]
 func _ready() -> void:
 	# As in the app (main.gd): every window autoscrolls.
 	AutoScroll.install(get_tree())
-	var failures: PackedStringArray = PackedStringArray()
-	for path: String in _find_files("res://", ".gd"):
-		var script: GDScript = load(path) as GDScript
-		if script == null or not script.can_instantiate():
-			failures.append("%s: script does not compile" % path)
-
 	var only: String = ""
+	var listed: PackedStringArray = PackedStringArray()
+	var compile: bool = true
+	var run_tests: bool = true
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--only="):
 			only = arg.trim_prefix("--only=")
-	var ran: int = 0
-	for path: String in _find_files(SMOKE_DIR, "_smoke.gd"):
-		if not only.is_empty() and not path.get_file().contains(only):
-			continue
+		elif arg.begins_with("--tests="):
+			listed = arg.trim_prefix("--tests=").split(",", false)
+		elif arg == "--compile-only":
+			run_tests = false
+		elif arg == "--no-compile":
+			compile = false
+
+	var failures: PackedStringArray = PackedStringArray()
+	if compile:
+		var started: int = Time.get_ticks_msec()
+		var count: int = 0
+		for path: String in _find_files("res://", ".gd"):
+			count += 1
+			var script: GDScript = load(path) as GDScript
+			if script == null or not script.can_instantiate():
+				failures.append("%s: script does not compile" % path)
+		print("compiled %d scripts (%d ms)" % [count, Time.get_ticks_msec() - started])
+	if run_tests:
+		await _run_tests(_test_paths(only, listed, failures), failures)
+
+	if failures.is_empty():
+		print("SMOKE PASSED")
+		get_tree().quit(0)
+	else:
+		for failure: String in failures:
+			printerr("  - %s" % failure)
+		printerr("SMOKE FAILED: %d failure(s)" % failures.size())
+		get_tree().quit(1)
+
+
+## The tests to run: the `--tests` list in its order, else every test (whose
+## name contains `only`).
+func _test_paths(only: String, listed: PackedStringArray,
+		failures: PackedStringArray) -> PackedStringArray:
+	var all: PackedStringArray = _find_files(SMOKE_DIR, "_smoke.gd")
+	var paths: PackedStringArray = PackedStringArray()
+	if not listed.is_empty():
+		for file: String in listed:
+			var path: String = SMOKE_DIR.path_join(file.strip_edges())
+			if all.has(path):
+				paths.append(path)
+			else:
+				failures.append("%s: no such smoke test" % file)
+	else:
+		for path: String in all:
+			if only.is_empty() or path.get_file().contains(only):
+				paths.append(path)
+	if paths.is_empty() and failures.is_empty():
+		failures.append("no smoke test ran (filter: %s)" % only)
+	return paths
+
+
+func _run_tests(paths: PackedStringArray, failures: PackedStringArray) -> void:
+	for path: String in paths:
 		var script: GDScript = load(path) as GDScript
 		if script == null or not script.can_instantiate():
-			continue  # already reported as not compiling
+			var message: String = "%s: script does not compile" % path
+			if not failures.has(message):  # else the compile check reported it
+				failures.append(message)
+			continue
 		var test: SmokeTest = script.new() as SmokeTest
 		if test == null:
 			failures.append("%s: not a SmokeTest" % path)
 			continue
 		add_child(test)
-		ran += 1
 		# Every test starts like a fresh launch, with an empty library (Home
 		# would load a summary of every repository the tests before added)
 		# and no tabs to restore (they would come before the test's own).
@@ -50,17 +104,6 @@ func _ready() -> void:
 		print("%s %s (%d ms)" % ["ok  " if test.failures.is_empty() else "FAIL", path.get_file(),
 				Time.get_ticks_msec() - started])
 		test.queue_free()
-
-	if ran == 0:
-		failures.append("no smoke test ran (filter: %s)" % only)
-	if failures.is_empty():
-		print("SMOKE PASSED")
-		get_tree().quit(0)
-	else:
-		for failure: String in failures:
-			printerr("  - %s" % failure)
-		printerr("SMOKE FAILED: %d failure(s)" % failures.size())
-		get_tree().quit(1)
 
 
 func _find_files(dir_path: String, suffix: String) -> PackedStringArray:

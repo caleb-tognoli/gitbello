@@ -10,7 +10,6 @@ publish = false
 [[bin]]
 name = "xtask"
 path = "src/main.rs"
-test = false
 
 [dependencies]
 anyhow.workspace = true
