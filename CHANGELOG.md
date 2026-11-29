@@ -4,7 +4,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 (`workspace.package.version`), `godot/project.godot` (`application/config/version`) and
 `godot/export_presets.cfg`, and shown in Help > About.
 
-## Unreleased
+## 1.3.0
 
 ### History filter
 - History's search matches whole commit messages, not only subjects; the commit's details
@@ -60,23 +60,27 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - The conflict resolver takes typing too: edit the lines around the conflicts and the lines
   a choice wrote, while the conflicts themselves stay as git wrote them until you choose.
   A choice on a file with unsaved edits saves them first.
+
 ### Ignore whitespace
 - History's, Compare's and a shelf's diffs can hide changes that only touch whitespace (a
   re-indent, trailing spaces, tabs for spaces, line endings): the toggle next to Whole file
   in the diff's header, or View → Diff → Ignore whitespace. It is saved. A file whose only
   changes are whitespace says "Only whitespace changed", with Show changes. The Changes diff
   always shows every change.
+
 ### History of these lines
 - History of these lines (Ctrl+Alt+H, in every diff's menu, the blame's menu and the palette)
   lists the commits that changed the selected lines (or the caret's) in File history, each
   with its change to them; git follows the lines through edits around them and renames. A
   "Lines 40–44 ×" chip on the bar goes back to the whole file. The uncommitted changes show
   only while they edit the lines, and the lines follow HEAD as it moves.
+
 ### Find in file
 - Ctrl+F in a diff or the Blame opens a find bar at its top right: the matches of the whole
   file counted as you type (lines in collapsed gaps too, which open when you step onto one),
   tinted and marked on the minimap, F3 / Shift+F3 to step, Match case and Whole word. It
   stays open across files; Escape leaves the caret at the match. Also Edit → Find in file.
+
 ### Search
 - Search in files (Ctrl+Shift+F, Edit menu) searches the text of every file of the
   worktree as you type, in a closable Search tab: results grouped by file with every match
@@ -109,6 +113,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - DevExpress report layouts (`.repx`) are highlighted as XML.
 - C# `using` directives and `namespace` names read as plain names all the way through,
   instead of colouring only their first part as a type.
+- C# interpolated raw strings (`$"""…"""`, `$$"""…"""`) and raw strings with four or
+  more quotes no longer turn the rest of the file into a string.
+- C# attributes colour their arguments (strings, numbers, `typeof(…)`) like other code;
+  attributes on parameters and before a declaration on the same line are recognised too.
+- Razor closing tags keep their tag colour in markup nested inside several `@if` and
+  `@foreach` blocks, and `@<tag>` templates in C# are coloured as markup.
+- Razor component attribute values that are text or a name (`@bind:event="oninput"`,
+  `@bind:format="yyyy-MM-dd"`, `@ref="counter"`) are coloured as strings.
 
 ### Ignore rules
 - Hide my edits, in the Changes files' Ignore ▸ menu, keeps a modified file tracked but
@@ -199,16 +211,6 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Icons
 - An operation shows the same icon everywhere: Clone, Open repository, New worktree,
   New branch, Tag and the Copy ▸ items now match between menus, buttons and empty states.
-
-### Syntax highlighting
-- C# interpolated raw strings (`$"""…"""`, `$$"""…"""`) and raw strings with four or
-  more quotes no longer turn the rest of the file into a string.
-- C# attributes colour their arguments (strings, numbers, `typeof(…)`) like other code;
-  attributes on parameters and before a declaration on the same line are recognised too.
-- Razor closing tags keep their tag colour in markup nested inside several `@if` and
-  `@foreach` blocks, and `@<tag>` templates in C# are coloured as markup.
-- Razor component attribute values that are text or a name (`@bind:event="oninput"`,
-  `@bind:format="yyyy-MM-dd"`, `@ref="counter"`) are coloured as strings.
 
 ### Fixes and polish
 - History's All branches no longer shows git notes, the commits `git maintenance` prefetches,
