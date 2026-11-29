@@ -8,7 +8,7 @@ use gitbello_core::activity::{
 };
 use gitbello_core::backend::CliBackend;
 use gitbello_core::git::CancelToken;
-use support::{path_arg, TestRepo};
+use support::TestRepo;
 
 /// The fixture clock starts at 1_700_000_000 (Tuesday 2023-11-14, UTC).
 const NOW: i64 = 1_700_000_000;
@@ -223,9 +223,14 @@ fn finds_the_work_left_behind() {
         LeftKind::Uncommitted,
         "uncommitted work comes first"
     );
+    // git names the worktree by its real path (macOS's /private/var, the
+    // long form of a Windows 8.3 temp folder).
     assert_eq!(
-        uncommitted.worktree.as_deref().map(path_arg),
-        Some(path_arg(&wt))
+        uncommitted
+            .worktree
+            .as_ref()
+            .map(|p| p.canonicalize().unwrap()),
+        Some(wt.canonicalize().unwrap())
     );
     assert!(uncommitted.since.is_some(), "dated by its newest file");
     let shelf = week.left.last().expect("a shelf");

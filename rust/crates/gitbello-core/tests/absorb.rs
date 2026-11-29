@@ -556,6 +556,9 @@ fn changes_left_out_in_the_preview_stay() {
         repo.git(&["diff", "HEAD", "--name-only"]).trim(),
         "f.txt\ng.txt"
     );
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
+    });
     let undo = rt.repo(&key).and_then(|s| s.rebase_undo()).cloned();
     let done = undo.and_then(|u| u.rewrite).expect("a history edit");
     assert_eq!((done.changes, done.commits), (1, 1));
