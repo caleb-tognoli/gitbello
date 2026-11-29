@@ -610,11 +610,18 @@ diff --git a/gone.rs b/gone.rs
 
     #[test]
     fn cargo_json_names_the_test_binaries() {
-        let line = r#"{"reason":"compiler-artifact","package_id":"path+file:///C:/r/core#1.2.0","manifest_path":"C:\\r\\core\\Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"core","src_path":"x"},"profile":{"opt_level":"0","test":true},"executable":"C:\\t\\debug\\deps\\core-1.exe","fresh":true}"#;
+        // Paths with `/`, which every platform splits on (cargo writes `\\` on
+        // Windows, which Linux and macOS read as part of a file name).
+        let line = r#"{"reason":"compiler-artifact","package_id":"path+file:///r/core#1.2.0","manifest_path":"/r/core/Cargo.toml","target":{"kind":["test"],"crate_types":["bin"],"name":"core","src_path":"x"},"profile":{"opt_level":"0","test":true},"executable":"/t/debug/deps/core-1","fresh":true}"#;
         let binary = test_binary(line).unwrap();
         assert!(binary.is_core());
-        assert_eq!(binary.exe, PathBuf::from(r"C:\t\debug\deps\core-1.exe"));
-        assert_eq!(binary.dir, PathBuf::from(r"C:\r\core"));
+        assert_eq!(binary.exe, PathBuf::from("/t/debug/deps/core-1"));
+        assert_eq!(binary.dir, PathBuf::from("/r/core"));
+        let escaped = line.replace("/r/core/Cargo.toml", r"\\r\\core\\Cargo.toml");
+        assert_eq!(
+            json_str(&escaped, "manifest_path").as_deref(),
+            Some(r"\r\core\Cargo.toml")
+        );
         let lib = line.replace(r#""kind":["test"]"#, r#""kind":["lib"]"#);
         assert!(!test_binary(&lib).unwrap().is_core());
         // A binary built for the tests to run, not a test.
