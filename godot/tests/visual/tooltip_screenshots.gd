@@ -6,7 +6,8 @@ extends Node
 ## disabled reasons; then the light theme. Each shot prints the card's lines
 ## (a palette shot its rows and hints). Pass --repo=<CLI fixture repo-1>
 ## --out=<directory>, with GITBELLO_CONFIG set to a scratch config, windowed
-## (read-only on the repository).
+## (read-only on the repository). With GITBELLO_METERED=yes it waits for
+## auto-fetch to pause (about 5 s) so the Sync card shows the metered line.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -50,6 +51,9 @@ func _ready() -> void:
 			switch_button = button
 	await _hover_shot("view-switch-history", switch_button)
 	await _hover_shot("branch-button", view._branch_button)
+	if OS.get_environment("GITBELLO_METERED") == "yes":
+		if not await _wait(func() -> bool: return Core.auto_fetch_paused()):
+			return
 	await _hover_shot("sync-button", view._sync_button)
 	await _hover_shot("commit-button-disabled", changes.commit_box()._commit_button)
 	var panel: DiffPanel = changes.diff_panel()
@@ -78,6 +82,7 @@ func _ready() -> void:
 	Actions.run_action(&"view.theme_light")
 	await _settle(30)
 	await _hover_shot("branch-button-light", view._branch_button)
+	await _hover_shot("sync-button-light", view._sync_button)
 	await _hover_shot("commit-button-light", changes.commit_box()._commit_button)
 	await _palette_shot("shelf", "palette-shelf-light")
 

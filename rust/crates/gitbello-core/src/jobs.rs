@@ -274,6 +274,8 @@ pub enum JobOutput {
         remote: Option<String>,
         tags: Option<HashMap<String, String>>,
     },
+    /// Whether the connection is metered, asked before an auto-fetch.
+    Metered(crate::metered::Metered),
     /// Tag `name` was pushed to, or deleted on, `remote`.
     TagPushed {
         remote: String,

@@ -292,6 +292,8 @@ func setup(value: RepoSession) -> void:
 	session.diff_changed.connect(_update_banner)
 	# Whether a diverged branch was rewritten (Force push) arrives with HEAD's info.
 	session.head_changed.connect(_update_header)
+	if not Core.auto_fetch_paused_changed.is_connected(_on_auto_fetch_paused):
+		Core.auto_fetch_paused_changed.connect(_on_auto_fetch_paused)
 	session.open_failed.connect(_on_open_failed)
 	session.missing.connect(_on_missing)
 	session.job_started.connect(_on_job_started)
@@ -1267,6 +1269,11 @@ func _notification(what: int) -> void:
 			_update_overlay()
 
 
+func _on_auto_fetch_paused(_paused: bool) -> void:
+	if session != null:
+		_update_header()
+
+
 func _update_header() -> void:
 	var branch: String = session.current_branch()
 	var head: String = String(session.status().get("oid", ""))
@@ -1315,6 +1322,8 @@ func _update_header() -> void:
 		var seconds: int = feedback.seconds_since_fetch(session.repo_path())
 		if seconds >= 0:
 			facts.append(tr("Fetched %s") % _ago(seconds))
+	if Core.auto_fetch_paused():
+		facts.append(tr("Auto-fetch paused · metered connection"))
 	if not session.can_fetch() and session.is_ready():
 		facts = PackedStringArray([tr("No remote (Repository → Remotes…)")])
 	var tooltip: String = TooltipCard.text_for(caption, Actions.shortcut_text(&"sync.sync"), facts)

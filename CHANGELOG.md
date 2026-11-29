@@ -6,6 +6,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Auto-fetch
+- Auto-fetch waits while the connection is metered (a phone hotspot, a capped plan, as
+  Windows or NetworkManager reports it) and says so on the Sync button's tooltip. Settings →
+  General → Auto-fetch on metered connections turns it back on.
+- Open worktrees of one repository share one auto-fetch instead of each fetching it, and a
+  fetch, tag push or tag delete in one updates the others' knowledge of the remote's tags.
+
 ### Activity
 - Home has a Views section above the filter, with a tile per view of the app (Activity).
 - The Activity tab (View → Activity, or its tile on Home) shows a week of your work across

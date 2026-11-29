@@ -4,13 +4,16 @@
 use crate::support;
 
 use std::fs;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gitbello_core::config::Config;
 use gitbello_core::git::GitErrorKind;
+use gitbello_core::metered::Metered;
 use gitbello_core::ops::{PullMode, UpstreamRewrite, AUTO_FETCH_JOB_LABEL};
-use gitbello_core::runtime::{JobState, Runtime, RuntimeEvent};
-use support::rt::{finish, open, poll_until, settle, succeed};
+use gitbello_core::runtime::{JobState, Runtime, RuntimeEvent, METERED_CHECK_JOB_LABEL};
+use support::rt::{finish, open, poll_until, settle, succeed, WAIT};
 use support::TestRepo;
 
 /// `main` pushed to a bare `origin`, plus a second clone of it.
@@ -309,6 +312,7 @@ fn auto_fetch_runs_on_its_interval_and_reports_failures_once() {
     let mut config = Config::default();
     config.auto_fetch_minutes = 0;
     let mut rt = Runtime::with_runner(config, None, repo.app_runner());
+    rt.set_metered_probe(|| Metered::No);
     rt.set_auto_fetch_interval(Some(Duration::from_millis(200)));
     let key = rt.open(repo.path());
     poll_until(&mut rt, |rt, _| {
@@ -339,4 +343,126 @@ fn auto_fetch_runs_on_its_interval_and_reports_failures_once() {
     };
     let events = poll_until(&mut rt, |_, ev| started(ev) >= 3);
     assert_eq!(failures(&events), 1, "{events:#?}");
+}
+
+/// When each auto-fetch of `events` started, as the poll loop saw it.
+fn auto_fetch_starts(
+    rt: &mut Runtime,
+    window: Duration,
+    mut done: impl FnMut(&[Instant]) -> bool,
+) -> Vec<Instant> {
+    let deadline = Instant::now() + window;
+    let mut starts = Vec::new();
+    while Instant::now() < deadline && !done(&starts) {
+        for event in rt.poll() {
+            if matches!(&event, RuntimeEvent::Job { label, state: JobState::Started, .. }
+                if label == AUTO_FETCH_JOB_LABEL)
+            {
+                starts.push(Instant::now());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    starts
+}
+
+#[test]
+fn auto_fetch_waits_while_the_connection_is_metered() {
+    let (repo, _other) = shared();
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let mut rt = Runtime::with_runner(config, None, repo.app_runner());
+    let metered = Arc::new(AtomicBool::new(true));
+    let asks = Arc::new(AtomicUsize::new(0));
+    rt.set_metered_probe({
+        let (metered, asks) = (Arc::clone(&metered), Arc::clone(&asks));
+        move || {
+            asks.fetch_add(1, Ordering::SeqCst);
+            if metered.load(Ordering::SeqCst) {
+                Metered::Yes
+            } else {
+                Metered::No
+            }
+        }
+    });
+    rt.set_auto_fetch_interval(Some(Duration::from_millis(150)));
+    let key = rt.open(repo.path());
+    let events = poll_until(&mut rt, |_, ev| {
+        ev.contains(&RuntimeEvent::AutoFetchPaused { paused: true })
+    });
+    assert!(rt.auto_fetch_paused());
+    // It asks again each interval, and never fetches meanwhile.
+    let starts = auto_fetch_starts(&mut rt, Duration::from_millis(800), |_| false);
+    assert!(starts.is_empty(), "fetched on a metered connection");
+    assert!(
+        asks.load(Ordering::SeqCst) >= 3,
+        "rechecks: {}",
+        asks.load(Ordering::SeqCst)
+    );
+    assert!(
+        !events.iter().any(
+            |e| matches!(e, RuntimeEvent::Job { label, .. } if label == METERED_CHECK_JOB_LABEL)
+        ),
+        "the check is no repository job"
+    );
+
+    // Off the hotspot: the next recheck fetches.
+    metered.store(false, Ordering::SeqCst);
+    let events = poll_until(&mut rt, |_, ev| {
+        ev.iter().any(|e| {
+            matches!(e, RuntimeEvent::Job { label, state: JobState::Started, .. }
+            if label == AUTO_FETCH_JOB_LABEL)
+        })
+    });
+    assert!(events.contains(&RuntimeEvent::AutoFetchPaused { paused: false }));
+    assert!(!rt.auto_fetch_paused());
+    poll_until(&mut rt, |rt, _| !rt.repo(&key).unwrap().is_fetching());
+
+    // Metered again, with auto-fetch on metered connections turned on.
+    metered.store(true, Ordering::SeqCst);
+    rt.config_mut().auto_fetch_on_metered = true;
+    let before = asks.load(Ordering::SeqCst);
+    let starts = auto_fetch_starts(&mut rt, WAIT, |s| !s.is_empty());
+    assert!(
+        !starts.is_empty(),
+        "fetches on a metered connection when told to"
+    );
+    assert_eq!(asks.load(Ordering::SeqCst), before, "nothing to ask");
+    assert!(!rt.auto_fetch_paused());
+
+    // A manual fetch never asks.
+    rt.config_mut().auto_fetch_on_metered = false;
+    rt.set_auto_fetch_interval(Some(Duration::from_secs(3600)));
+    poll_until(&mut rt, |rt, _| !rt.repo(&key).unwrap().is_fetching());
+    let before = asks.load(Ordering::SeqCst);
+    let job = rt.fetch(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(asks.load(Ordering::SeqCst), before);
+}
+
+#[test]
+fn auto_fetch_runs_once_per_repository_across_its_worktrees() {
+    let (repo, _other) = shared();
+    let worktree = repo.add_worktree("topic", "wörktree");
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let mut rt = Runtime::with_runner(config, None, repo.app_runner());
+    rt.set_metered_probe(|| Metered::No);
+    let interval = Duration::from_millis(400);
+    rt.set_auto_fetch_interval(Some(interval));
+    let main = rt.open(repo.path());
+    let other = rt.open(&worktree);
+    poll_until(&mut rt, |rt, _| {
+        [&main, &other]
+            .iter()
+            .all(|k| rt.repo(k).is_some_and(|s| s.can_fetch()))
+    });
+    // One fetch moves every worktree's remote-tracking refs, so the next
+    // waits a whole interval, whichever worktree runs it.
+    let starts = auto_fetch_starts(&mut rt, WAIT, |s| s.len() >= 4);
+    assert!(starts.len() >= 4, "auto-fetches: {}", starts.len());
+    for pair in starts.windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= interval * 4 / 5, "fetched again after {gap:?}");
+    }
 }

@@ -142,6 +142,9 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::CommandsLogged => {
             core.emit_signal("commands_logged", &[]);
         }
+        RuntimeEvent::AutoFetchPaused { paused } => {
+            core.emit_signal("auto_fetch_paused_changed", &[paused.to_variant()]);
+        }
         RuntimeEvent::LibraryChanged { error } => {
             core.emit_signal(
                 "library_changed",
@@ -496,6 +499,10 @@ impl AppCore {
     /// New entries are in the git command log (`command_log`).
     #[signal]
     fn commands_logged();
+    /// Auto-fetch started or stopped waiting for a metered connection to
+    /// end (`auto_fetch_paused`).
+    #[signal]
+    fn auto_fetch_paused_changed(paused: bool);
 
     /// The repository library changed; `error` is why saving it failed, or "".
     #[signal]
@@ -1293,8 +1300,14 @@ impl AppCore {
         path_str(&free_worktree_path(Path::new(&path.to_string())))
     }
 
+    /// Whether auto-fetch is waiting for a metered connection to end.
+    #[func]
+    fn auto_fetch_paused(&self) -> bool {
+        runtime_cell::with(|rt| rt.auto_fetch_paused()).unwrap_or(false)
+    }
+
     /// The settings the Settings dialog edits: `{pull_mode,
-    /// auto_fetch_minutes, terminal_command,
+    /// auto_fetch_minutes, auto_fetch_on_metered, terminal_command,
     /// worktree_template, branch_prefix, language, accent, added_color,
     /// removed_color, clone_folder, diff_minimap, ignore_hint,
     /// save_without_asking, avatars,
@@ -1309,6 +1322,7 @@ impl AppCore {
             vdict! {
                 "pull_mode" => c.pull_mode.as_str(),
                 "auto_fetch_minutes" => i64::from(c.auto_fetch_minutes),
+                "auto_fetch_on_metered" => c.auto_fetch_on_metered,
                 "terminal_command" => &gstr(c.terminal_command.as_deref().unwrap_or_default()),
                 "worktree_template" => &gstr(&c.worktree_template),
                 "branch_prefix" => &gstr(&c.branch_prefix),
@@ -1352,6 +1366,13 @@ impl AppCore {
             {
                 Some(minutes) => Some(minutes),
                 None => return gstr("The auto-fetch interval must be a whole number of minutes."),
+            },
+        };
+        let on_metered = match settings.get("auto_fetch_on_metered") {
+            None => None,
+            Some(value) => match value.try_to::<bool>() {
+                Ok(on) => Some(on),
+                Err(_) => return gstr("Auto-fetch on metered connections must be true or false."),
             },
         };
         let template = text("worktree_template");
@@ -1445,6 +1466,9 @@ impl AppCore {
             }
             if let Some(minutes) = minutes {
                 config.auto_fetch_minutes = minutes;
+            }
+            if let Some(on) = on_metered {
+                config.auto_fetch_on_metered = on;
             }
             if let Some(terminal) = text("terminal_command") {
                 let terminal = terminal.trim();

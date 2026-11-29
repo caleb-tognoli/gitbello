@@ -86,6 +86,8 @@ pub struct Config {
     pub branch_prefix: String,
     /// 0 disables auto-fetch.
     pub auto_fetch_minutes: u32,
+    /// Auto-fetch on a metered connection too (it waits otherwise).
+    pub auto_fetch_on_metered: bool,
     /// How `pull` integrates the upstream.
     pub pull_mode: PullMode,
     /// Command for "Open terminal here" (`{path}` as above); `None` uses the
@@ -206,6 +208,7 @@ impl Default for Config {
             worktree_template: DEFAULT_WORKTREE_TEMPLATE.to_owned(),
             branch_prefix: String::new(),
             auto_fetch_minutes: DEFAULT_AUTO_FETCH_MINUTES,
+            auto_fetch_on_metered: false,
             pull_mode: PullMode::FastForwardOnly,
             terminal_command: None,
             clone_folder: None,
@@ -310,6 +313,7 @@ const KEYS: &[&str] = &[
     "worktree_template",
     "branch_prefix",
     "auto_fetch_minutes",
+    "auto_fetch_on_metered",
     "pull_mode",
     // Open in editor's command (no longer offered): read and dropped.
     "editor_command",
@@ -388,6 +392,7 @@ impl Config {
             branch_prefix: take_string(&mut table, "branch_prefix")?.unwrap_or_default(),
             auto_fetch_minutes: take_u32(&mut table, "auto_fetch_minutes")?
                 .unwrap_or(defaults.auto_fetch_minutes),
+            auto_fetch_on_metered: take_bool(&mut table, "auto_fetch_on_metered")?.unwrap_or(false),
             pull_mode: match take_string(&mut table, "pull_mode")? {
                 None => defaults.pull_mode,
                 Some(text) => PullMode::parse(&text).ok_or(ConfigError::Invalid {
@@ -468,6 +473,9 @@ impl Config {
             "auto_fetch_minutes".into(),
             Value::Integer(i64::from(self.auto_fetch_minutes)),
         );
+        if self.auto_fetch_on_metered {
+            table.insert("auto_fetch_on_metered".into(), Value::Boolean(true));
+        }
         table.insert(
             "pull_mode".into(),
             Value::String(self.pull_mode.as_str().into()),
@@ -769,6 +777,7 @@ mod tests {
             worktree_template: "{repo_parent}/wt/{branch_slug}".into(),
             branch_prefix: "ädä/".into(),
             auto_fetch_minutes: 0,
+            auto_fetch_on_metered: true,
             pull_mode: PullMode::Rebase,
             terminal_command: Some("wt -d \"{path}\"".into()),
             clone_folder: Some(PathBuf::from("D:\\cödé")),

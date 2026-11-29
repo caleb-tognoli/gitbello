@@ -285,6 +285,35 @@ fn write_replacing(file: &Path, text: &str) -> std::io::Result<()> {
 }
 
 impl Runtime {
+    /// Gives `repo`'s tags of its default remote to the repository's other
+    /// open worktrees on that remote (they share the remote-tracking refs
+    /// and the saved file, not this run's list), and lists their local-only
+    /// commits again where the tags' commits changed.
+    pub(super) fn share_remote_tags(&mut self, repo: &Path) {
+        let Some(state) = self.repos.get(repo) else {
+            return;
+        };
+        let (Some(paths), Some(tags)) = (state.paths.as_ref(), state.remote.tags.as_ref()) else {
+            return;
+        };
+        let (common, tags) = (paths.common_dir.clone(), tags.clone());
+        for (key, sibling) in self.repos.iter_mut() {
+            let same_repo = sibling.paths.as_ref().map(|p| &p.common_dir) == Some(&common);
+            if key == repo || !same_repo || sibling.default_remote().as_deref() != Some(&tags.0) {
+                continue;
+            }
+            if sibling.remote.tags.as_ref() == Some(&tags) {
+                continue;
+            }
+            let before = sibling.tag_commits();
+            sibling.remote.tags = Some(tags.clone());
+            sibling.remote.saved = None;
+            if sibling.tag_commits() != before {
+                submit_local_only(&self.scheduler, sibling);
+            }
+        }
+    }
+
     /// Keeps what fetches, tag pushes and the local-only listing learnt of
     /// the remote, saves the tags to `tags_dir` and lists the local-only
     /// commits again when the tags' commits changed. Returns whether

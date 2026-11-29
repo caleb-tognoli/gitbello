@@ -8,7 +8,7 @@ const MAIN: PackedScene = preload("res://app/main/main.tscn")
 func run() -> void:
 	var before: Dictionary = Core.settings()
 	var before_theme: String = Core.theme_choice()
-	Core.set_settings({"auto_fetch_minutes": 10, "branch_prefix": "", "accent": "", "added_color": "",
+	Core.set_settings({"auto_fetch_minutes": 10, "auto_fetch_on_metered": false, "branch_prefix": "", "accent": "", "added_color": "",
 		"removed_color": "", "language": "en"})
 	L10n.apply("en")
 	Core.set_theme_choice("system")
@@ -36,6 +36,15 @@ func run() -> void:
 	settings.get_revert_button(&"auto_fetch_minutes").pressed.emit()
 	expect_eq(int(Core.settings()["auto_fetch_minutes"]), 10, "revert restores the interval")
 	expect_eq(minutes.value, 10.0, "the control follows the reverted value")
+
+	var metered: CheckBox = settings.get_control(&"auto_fetch_on_metered") as CheckBox
+	expect(metered != null and not metered.button_pressed, "auto-fetch on metered connections starts off")
+	expect(not settings.get_revert_button(&"auto_fetch_on_metered").visible, "off is the default")
+	metered.button_pressed = true
+	expect_eq(bool(Core.settings()["auto_fetch_on_metered"]), true, "the switch saves immediately")
+	settings.get_revert_button(&"auto_fetch_on_metered").pressed.emit()
+	expect_eq(bool(Core.settings()["auto_fetch_on_metered"]), false, "revert turns it off")
+	expect(not Core.auto_fetch_paused(), "auto-fetch is not paused without a metered answer")
 
 	settings.show_category("Worktrees")
 	var prefix: LineEdit = settings.get_control(&"branch_prefix") as LineEdit

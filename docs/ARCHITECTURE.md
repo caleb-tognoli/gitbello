@@ -136,7 +136,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - Ignore `objects/` churn and any path git would ignore. Status does the real work; the watcher only decides whether a status refresh is needed.
 - **Dropped events:** when the OS drops events (an inotify queue overflow, an FSEvents rescan) or the watcher reports an error, every worktree whose watched folders hold the reported paths (all of them when there are none) gets a full refresh. notify reports no overflow on Windows; focus in covers it there.
 - **Window focus in** (`NOTIFICATION_APPLICATION_FOCUS_IN`) triggers a cheap refresh of the active tab as a reliable fallback.
-- **Auto-fetch:** a configurable interval (default 10 min). Every fetch, automatic or not, then reads the default remote's tags with `git ls-remote --tags` (kept in the cache folder for the next run; for Open on <host> and Push tag; [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md#copy-and-open-on-host)). It runs with `--prune`, one repository at a time, staggered, skips repositories with a write queued, and reports one failure per failure streak.
+- **Auto-fetch:** a configurable interval (default 10 min). Every fetch, automatic or not, then reads the default remote's tags with `git ls-remote --tags` (kept in the cache folder for the next run; for Open on <host> and Push tag; [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md#copy-and-open-on-host)). It runs with `--prune`, one repository at a time, staggered, skips repositories with a write queued, and reports one failure per failure streak. Worktrees of one repository share one timer: any fetch in one of them (automatic or not) restarts the interval for all, and its remote tags go to the other open worktrees on the same remote. Before an auto-fetch the core asks on a worker whether the connection is metered (`metered.rs`: Windows' Network List Manager cost through hand-written COM calls, NetworkManager's `Metered` through `busctl` on Linux, unknown elsewhere; `GITBELLO_METERED=yes|no` overrides it): while it is, auto-fetch waits and asks again every minute, unless `auto_fetch_on_metered` is set. An unknown answer fetches.
 
 ### 3.7 Godot app structure and settings
 
@@ -173,7 +173,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   - worktree path template and branch prefix
   - terminal command (default: the platform's terminal)
   - pull mode (`ff-only` by default, `merge` or `rebase`)
-  - auto-fetch interval
+  - auto-fetch interval, and whether it runs on metered connections (`auto_fetch_on_metered`, off)
   - keybindings
   - theme override, interface language, accent colour, added/removed colours
   - diff settings (`diff_text_mode`, `diff_image_mode`, `diff_markdown_mode`, `diff_minimap`), history rows and graph, blame options, avatar settings and providers, the ignore-folder hint

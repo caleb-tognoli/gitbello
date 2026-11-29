@@ -298,3 +298,37 @@ fn remote_knowledge_is_unknown_without_a_remote() {
     assert_eq!(state.commit_on_remote(&oid), None, "no remote");
     assert_eq!(state.tag_on_remote("v1"), None);
 }
+
+#[test]
+fn a_fetch_shares_the_remote_tags_with_the_other_open_worktrees() {
+    use gitbello_core::runtime::TagOnRemote;
+    use support::rt::poll_until;
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.add_remote();
+    repo.git(&["tag", "v1"]);
+    repo.git(&["push", "--quiet", "origin", "v1"]);
+    repo.git(&["tag", "local"]);
+    let worktree = repo.add_worktree("topic", "wörktree");
+    let (mut rt, key) = open(&repo);
+    let other = rt.open(&worktree);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&other)
+            .is_some_and(|s| s.refs().is_some() && s.remote_list().len() == 1)
+    });
+    settle(&mut rt, &other);
+    let tag =
+        |rt: &Runtime, key: &Path, name: &str| rt.repo(key).expect("open").tag_on_remote(name);
+    assert_eq!(tag(&rt, &other, "v1"), None, "unknown before a fetch");
+
+    // A fetch in one worktree: the other knows the tags without fetching.
+    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    settle(&mut rt, &other);
+    assert_eq!(tag(&rt, &other, "v1"), Some(TagOnRemote::Same));
+    assert_eq!(tag(&rt, &other, "local"), Some(TagOnRemote::Missing));
+
+    // So does a tag push.
+    ok(&mut rt, &key, |rt| rt.push_tag(&key, "local"));
+    settle(&mut rt, &other);
+    assert_eq!(tag(&rt, &other, "local"), Some(TagOnRemote::Same));
+}

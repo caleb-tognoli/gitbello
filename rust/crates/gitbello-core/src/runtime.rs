@@ -47,6 +47,7 @@ use crate::merge::{
     HeadInfo, MergeMode, MergePreview, OperationDetails, RebaseCheck, RebaseUndo, RunDone,
     UndoMode, UndoableCommit,
 };
+use crate::metered::Metered;
 use crate::new_repo::{self, CloneOptions, CreateOptions, FIRST_COMMIT_MESSAGE};
 use crate::ops::{
     CheckoutChanges, CheckoutTarget, PullMode, PushSpec, RefOp, SyncOp, UpstreamRewrite,
@@ -244,6 +245,17 @@ pub const PUSH_TAG_JOB_LABEL: &str = "push tag";
 /// (or the interval, if shorter), so opening many tabs does not stampede.
 const AUTO_FETCH_FIRST_DELAY: Duration = Duration::from_secs(5);
 
+/// Label of the question whether the connection is metered, asked before
+/// an auto-fetch (see [`crate::metered`]).
+pub const METERED_CHECK_JOB_LABEL: &str = "metered check";
+
+/// An answer to [`METERED_CHECK_JOB_LABEL`] serves auto-fetches this long.
+const METERED_FRESH: Duration = Duration::from_secs(30);
+
+/// While the connection is metered, auto-fetch asks again this often (or
+/// at the interval, if shorter), so leaving a hotspot fetches soon.
+const METERED_RECHECK: Duration = Duration::from_secs(60);
+
 /// Jobs that can leave the repository changed even when they fail (a
 /// conflicted pull, a checkout whose stashed changes did not re-apply).
 const REFRESH_ON_FAILURE: &[&str] = &[
@@ -317,7 +329,11 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | FILE_STATS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
         ENDINGS_SCAN_JOB_LABEL => (Background, true),
-        SUMMARY_JOB_LABEL | ACTIVITY_JOB_LABEL | AUTO_FETCH_JOB_LABEL | SEARCH_JOB_LABEL
+        SUMMARY_JOB_LABEL
+        | ACTIVITY_JOB_LABEL
+        | AUTO_FETCH_JOB_LABEL
+        | METERED_CHECK_JOB_LABEL
+        | SEARCH_JOB_LABEL
         | GRAPH_JOB_LABEL => (Background, false),
         _ => return None,
     };
@@ -511,6 +527,11 @@ pub enum RuntimeEvent {
     },
     /// New entries in the git command log.
     CommandsLogged,
+    /// Auto-fetch started or stopped waiting for a metered connection to
+    /// end ([`Runtime::auto_fetch_paused`]).
+    AutoFetchPaused {
+        paused: bool,
+    },
     /// The repository library changed; `error` when saving it failed.
     LibraryChanged {
         error: Option<String>,
@@ -2092,6 +2113,19 @@ pub struct Runtime {
     log_seq: u64,
     diff_generation: u64,
     auto_fetch_override: Option<Duration>,
+    /// Asks whether the connection is metered (tests fake it).
+    metered_probe: Arc<dyn Fn() -> Metered + Send + Sync>,
+    /// The last answer and when it came.
+    metered: Option<(Metered, Instant)>,
+    metered_job: Option<JobId>,
+    /// Auto-fetch waits for a metered connection to end.
+    auto_fetch_paused: bool,
+    /// Repositories whose fetch just ended: their open sibling worktrees
+    /// take the same next auto-fetch (one fetch serves them all).
+    fetch_timers_to_share: Vec<PathBuf>,
+    /// Repositories whose remote tags just changed (a fetch, a tag push or
+    /// delete): their open sibling worktrees take them too.
+    tags_to_share: Vec<PathBuf>,
     /// Events of synchronous calls, returned by the next poll.
     pending: Vec<RuntimeEvent>,
     library: RepoLibrary,
@@ -2172,6 +2206,12 @@ impl Runtime {
             log_seq: 0,
             diff_generation: 0,
             auto_fetch_override: None,
+            metered_probe: Arc::new(crate::metered::connection),
+            metered: None,
+            metered_job: None,
+            auto_fetch_paused: false,
+            fetch_timers_to_share: Vec::new(),
+            tags_to_share: Vec::new(),
             pending: Vec::new(),
             library: RepoLibrary::default(),
             summaries: HashMap::new(),
@@ -4335,21 +4375,58 @@ impl Runtime {
         })
     }
 
+    /// Replaces how the runtime asks whether the connection is metered
+    /// (tests fake the answer).
+    pub fn set_metered_probe(&mut self, probe: impl Fn() -> Metered + Send + Sync + 'static) {
+        self.metered_probe = Arc::new(probe);
+        self.metered = None;
+    }
+
+    /// Whether auto-fetch is waiting for a metered connection to end (off
+    /// while `auto_fetch_on_metered` is set or auto-fetch is off).
+    pub fn auto_fetch_paused(&self) -> bool {
+        self.auto_fetch_paused
+    }
+
+    fn set_auto_fetch_paused(&mut self, paused: bool, out: &mut Vec<RuntimeEvent>) {
+        if self.auto_fetch_paused != paused {
+            self.auto_fetch_paused = paused;
+            out.push(RuntimeEvent::AutoFetchPaused { paused });
+        }
+    }
+
     /// Starts the next due auto-fetch (ARCHITECTURE §3.6): one repository at a
-    /// time, never while a write to it is queued or running.
-    fn run_auto_fetch(&mut self) {
+    /// time, never while a write to it is queued or running, and, unless
+    /// `auto_fetch_on_metered`, not while the connection is metered.
+    fn run_auto_fetch(&mut self, out: &mut Vec<RuntimeEvent>) {
         let Some(interval) = self.auto_fetch_interval() else {
+            self.set_auto_fetch_paused(false, out);
             return;
         };
-        if self.repos.values().any(RepoState::is_fetching) {
+        let ask_metered = !self.config.auto_fetch_on_metered;
+        if !ask_metered {
+            self.set_auto_fetch_paused(false, out);
+        }
+        if self.metered_job.is_some() || self.repos.values().any(RepoState::is_fetching) {
             return;
         }
         let now = Instant::now();
+        // A worktree opened after its siblings takes their timer: one fetch
+        // serves every worktree of a repository.
+        let timers: HashMap<PathBuf, Instant> = self
+            .repos
+            .values()
+            .filter_map(|s| Some((s.paths.as_ref()?.common_dir.clone(), s.next_auto_fetch?)))
+            .collect();
         let due = self.repos.values_mut().find_map(|state| {
             if !state.can_fetch() {
                 return None;
             }
-            let first = now + interval.min(AUTO_FETCH_FIRST_DELAY);
+            let first = state
+                .paths
+                .as_ref()
+                .and_then(|p| timers.get(&p.common_dir).copied())
+                .unwrap_or(now + interval.min(AUTO_FETCH_FIRST_DELAY));
             let next = *state.next_auto_fetch.get_or_insert(first);
             (next <= now).then(|| state.key.clone())
         });
@@ -4359,7 +4436,68 @@ impl Runtime {
         if self.scheduler.has_write(&key) {
             return;
         }
+        // A recent "not metered" serves the next fetches; "metered" pushed
+        // every timer to the recheck, which asks again.
+        let fresh = self.metered.is_some_and(|(metered, at)| {
+            !metered.is_metered() && now.duration_since(at) < METERED_FRESH
+        });
+        if ask_metered && !fresh {
+            let probe = Arc::clone(&self.metered_probe);
+            let spec = JobSpec::read(&key, METERED_CHECK_JOB_LABEL, move |_| {
+                Ok(JobOutput::Metered(probe()))
+            });
+            self.metered_job = Some(self.scheduler.submit(spec));
+            return;
+        }
         self.submit_fetch(&key, AUTO_FETCH_JOB_LABEL);
+    }
+
+    /// Takes the answer of [`METERED_CHECK_JOB_LABEL`]: metered pushes every
+    /// auto-fetch to the next recheck, else the due one starts next poll.
+    fn apply_metered_check(&mut self, kind: EventKind, out: &mut Vec<RuntimeEvent>) {
+        let metered = match kind {
+            EventKind::Finished(Ok(JobOutput::Metered(metered))) => metered,
+            EventKind::Finished(_) => Metered::Unknown,
+            EventKind::Cancelled => {
+                self.metered_job = None;
+                return;
+            }
+            EventKind::Started | EventKind::Progress(_) => return,
+        };
+        self.metered_job = None;
+        let now = Instant::now();
+        self.metered = Some((metered, now));
+        if metered.is_metered() {
+            let wait = self
+                .auto_fetch_interval()
+                .map_or(METERED_RECHECK, |i| i.min(METERED_RECHECK));
+            for state in self.repos.values_mut() {
+                state.next_auto_fetch = Some(now + wait);
+            }
+        }
+        self.set_auto_fetch_paused(metered.is_metered(), out);
+    }
+
+    /// Hands what a job learnt for all of a repository's worktrees (the
+    /// next auto-fetch, the remote's tags) to its other open worktrees.
+    fn share_with_siblings(&mut self) {
+        for repo in std::mem::take(&mut self.fetch_timers_to_share) {
+            let Some(state) = self.repos.get(&repo) else {
+                continue;
+            };
+            let next = state.next_auto_fetch;
+            let Some(common) = state.paths.as_ref().map(|p| p.common_dir.clone()) else {
+                continue;
+            };
+            for (key, sibling) in self.repos.iter_mut() {
+                if *key != repo && sibling.paths.as_ref().map(|p| &p.common_dir) == Some(&common) {
+                    sibling.next_auto_fetch = next;
+                }
+            }
+        }
+        for repo in std::mem::take(&mut self.tags_to_share) {
+            self.share_remote_tags(&repo);
+        }
     }
 
     fn toplevel_of(&self, key: &Path) -> Option<PathBuf> {
@@ -4407,7 +4545,8 @@ impl Runtime {
         self.advance_file_histories(&mut out);
         self.advance_blames(&mut out);
         self.advance_repo_searches(&mut out);
-        self.run_auto_fetch();
+        self.share_with_siblings();
+        self.run_auto_fetch(&mut out);
         let latest = self.runner.log().latest_seq();
         if latest != self.log_seq {
             self.log_seq = latest;
@@ -4438,6 +4577,10 @@ impl Runtime {
                 }
                 self.submit_activity();
             }
+            return;
+        }
+        if label == METERED_CHECK_JOB_LABEL {
+            self.apply_metered_check(kind, out);
             return;
         }
         if label == SUMMARY_JOB_LABEL {
@@ -4790,6 +4933,14 @@ impl Runtime {
         if Self::apply_reset_event(state, job, &label, &kind, &repo, out) {
             return;
         }
+        if matches!(
+            kind,
+            EventKind::Finished(Ok(JobOutput::Fetched { .. }
+                | JobOutput::TagPushed { .. }
+                | JobOutput::TagDeleted { .. }))
+        ) {
+            self.tags_to_share.push(repo.clone());
+        }
         if Self::apply_remote_event(
             &self.scheduler,
             state,
@@ -4998,6 +5149,7 @@ impl Runtime {
             if finished && state.fetch_job == Some(job) {
                 state.fetch_job = None;
                 state.next_auto_fetch = auto_fetch_interval.map(|i| Instant::now() + i);
+                self.fetch_timers_to_share.push(repo.clone());
             }
             match &kind {
                 EventKind::Finished(Ok(_)) => state.auto_fetch_failed = false,
@@ -5434,6 +5586,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::FoldInCheck(_)
         | JobOutput::Rebased(_)
         | JobOutput::Fetched { .. }
+        | JobOutput::Metered(_)
         | JobOutput::TagPushed { .. }
         | JobOutput::TagDeleted { .. }
         | JobOutput::LocalOnly { .. }

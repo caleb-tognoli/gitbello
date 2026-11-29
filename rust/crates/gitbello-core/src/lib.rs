@@ -26,6 +26,7 @@ pub mod launch;
 pub mod library;
 pub mod line_log;
 pub mod merge;
+pub mod metered;
 pub mod moves;
 pub mod new_repo;
 

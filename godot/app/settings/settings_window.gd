@@ -16,6 +16,7 @@ const CATEGORIES: Array = [
 			[&"pull_mode", "Pull", &"option", ["Fast-forward only", "Merge", "Rebase"],
 				["ff-only", "merge", "rebase"]],
 			[&"auto_fetch_minutes", "Auto-fetch", &"spin", [0, 99999, 1, " min"]],
+			[&"auto_fetch_on_metered", "Auto-fetch on metered connections", &"check"],
 			[&"terminal_command", "Terminal", &"line", "Platform default"],
 			[&"clone_folder", "Clone folder", &"line", "Folder of the last clone"],
 			[&"ignore_hint", "Suggest folders to ignore", &"check"],
@@ -47,6 +48,7 @@ const CATEGORIES: Array = [
 const DETAILS: Dictionary = {
 	&"pull_mode": "How Pull integrates the remote branch into the current branch",
 	&"auto_fetch_minutes": "Minutes between automatic fetches; 0 turns auto-fetch off",
+	&"auto_fetch_on_metered": "Off, auto-fetch waits while the connection is metered (a phone hotspot, a capped plan)",
 	&"terminal_command": "The command for Open terminal here; {path} is replaced by the folder. Leave empty for the platform's terminal.",
 	&"clone_folder": "Where Clone puts repositories. Empty uses the folder of the last clone.",
 	&"worktree_template": "Relative paths start at the repository root. {repo_parent}, {repo_name}, {repo}, {branch_slug} and {branch} are filled in.",
@@ -65,6 +67,7 @@ const DETAILS: Dictionary = {
 const DEFAULTS: Dictionary = {
 	&"pull_mode": "ff-only",
 	&"auto_fetch_minutes": 10,
+	&"auto_fetch_on_metered": false,
 	&"terminal_command": "",
 	&"clone_folder": "",
 	&"worktree_template": ".worktrees/{branch_slug}",

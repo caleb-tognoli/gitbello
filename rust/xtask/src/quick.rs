@@ -69,6 +69,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ),
     ("src/in_use.rs", &["worktrees"]),
     ("src/launch.rs", &["git_runner", "worktrees"]),
+    ("src/metered.rs", &["sync"]),
     ("src/new_repo.rs", &["add_repository", "library"]),
     ("src/path_log.rs", &["file_history"]),
     ("src/paths.rs", &[]),
