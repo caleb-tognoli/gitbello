@@ -370,6 +370,10 @@ fn resets_keeping_changes_and_undoes() {
     reset(&mut rt, &key, &a, ResetMode::KeepChanges);
     assert_eq!(repo.head(), a);
     assert_eq!(status(&repo), [" M base.txt", "?? b.txt", "?? c.txt"]);
+    // The undo is offered once HEAD's info reloads, a moment after the refs.
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
+    });
     let undo_info = rt.repo(&key).unwrap().rebase_undo().cloned().unwrap();
     assert_eq!(undo_info.branch, "main");
     assert_eq!(undo_info.before, before);
