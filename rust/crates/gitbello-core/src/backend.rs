@@ -43,6 +43,7 @@ mod amend;
 mod blame;
 mod compare;
 mod grep;
+mod identity;
 mod ignore;
 mod line_log;
 mod merge;
@@ -53,6 +54,7 @@ mod path_log;
 mod people;
 mod shelf_files;
 mod shelf_parts;
+mod trust;
 
 pub use absorb::AbsorbInput;
 pub use activity::{parse_ident_email, ActivityLog, LoggedCommit, ReflogEntry};
@@ -335,6 +337,30 @@ pub trait GitBackend: Send + Sync {
     fn write_commit_graph(&self, repo: &Path, cancel: &CancelToken) -> Result<(), GitError>;
     /// git's global `init.defaultBranch`, or `None` when it is not set.
     fn global_default_branch(&self, cancel: &CancelToken) -> Result<Option<String>, GitError>;
+    /// Adds the repository of `folder` to git's global `safe.directory` when
+    /// git refuses it for its owner ([`GitErrorKind::UnsafeRepository`]);
+    /// `false` when git does not refuse it.
+    fn trust_folder(&self, folder: &Path, cancel: &CancelToken) -> Result<bool, GitError>;
+    /// Who `repo` commits as (`git var GIT_AUTHOR_IDENT`) and where the email
+    /// is set; `None` when git has no name and email.
+    fn commit_identity(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Option<crate::identity::CommitIdentity>, GitError>;
+    /// The global config's own `user.name` and `user.email`, when both are set.
+    fn global_identity(&self, cancel: &CancelToken) -> Result<Option<(String, String)>, GitError>;
+    /// Sets `user.name` and `user.email` in `repo`'s config or globally.
+    fn set_identity(
+        &self,
+        repo: &Path,
+        name: &str,
+        email: &str,
+        scope: crate::identity::IdentityScope,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError>;
+    /// Removes `user.name` and `user.email` from `repo`'s own config.
+    fn unset_identity(&self, repo: &Path, cancel: &CancelToken) -> Result<(), GitError>;
     /// The first of HEAD's root commits (in name order), or `None` on an
     /// unborn branch.
     fn root_commit(&self, repo: &Path, cancel: &CancelToken) -> Result<Option<String>, GitError>;
@@ -2166,6 +2192,37 @@ impl GitBackend for CliBackend {
             .cancel_token(cancel)
             .run()
             .map(drop)
+    }
+
+    fn trust_folder(&self, folder: &Path, cancel: &CancelToken) -> Result<bool, GitError> {
+        self.add_safe_directory(folder, cancel)
+    }
+
+    fn commit_identity(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Option<crate::identity::CommitIdentity>, GitError> {
+        self.read_commit_identity(repo, cancel)
+    }
+
+    fn global_identity(&self, cancel: &CancelToken) -> Result<Option<(String, String)>, GitError> {
+        self.read_global_identity(cancel)
+    }
+
+    fn set_identity(
+        &self,
+        repo: &Path,
+        name: &str,
+        email: &str,
+        scope: crate::identity::IdentityScope,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.write_identity(repo, name, email, scope, cancel)
+    }
+
+    fn unset_identity(&self, repo: &Path, cancel: &CancelToken) -> Result<(), GitError> {
+        self.remove_repo_identity(repo, cancel)
     }
 
     fn global_default_branch(&self, cancel: &CancelToken) -> Result<Option<String>, GitError> {

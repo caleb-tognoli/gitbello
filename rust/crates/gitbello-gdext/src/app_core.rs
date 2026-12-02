@@ -354,6 +354,14 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("head_changed", &[]);
             }
         }
+        RuntimeEvent::IdentityChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("identity_changed", &[]);
+            }
+        }
+        RuntimeEvent::IdentitiesLoaded => {
+            core.emit_signal("identities_loaded", &[]);
+        }
         RuntimeEvent::CommitUndone { repo, message } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let (summary, body) = split_message(&message);
@@ -526,6 +534,10 @@ impl AppCore {
     /// The activity of library entry `path` (see `activity`) arrived.
     #[signal]
     fn activity_ready(path: GString);
+
+    /// `load_identities` finished (`identities`).
+    #[signal]
+    fn identities_loaded();
 
     /// The profile picture of `email` (normalized: trimmed, lowercase)
     /// arrived or went away; see `avatar`.
@@ -893,6 +905,44 @@ impl AppCore {
         let expected = (!expected.as_os_str().is_empty()).then_some(expected);
         job_id(runtime_cell::with(|rt| {
             rt.check_location(Path::new(&path.to_string()), expected.as_deref())
+        }))
+    }
+
+    /// Reads the global identity and the identity of every Home repository
+    /// in the background (Commit as…'s list); `identities_loaded` says when.
+    #[func]
+    fn load_identities(&mut self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.load_identities()))
+    }
+
+    /// The identities `load_identities` read last, the global one first:
+    /// `[{name, email, global}]` (empty before the first read).
+    #[func]
+    fn identities(&self) -> Array<VarDictionary> {
+        runtime_cell::with(|rt| {
+            rt.identities()
+                .unwrap_or_default()
+                .iter()
+                .map(|k| {
+                    vdict! {
+                        "name" => &gstr(&k.name),
+                        "email" => &gstr(&k.email),
+                        "global" => k.global,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Adds the repository of folder `path`, which git refuses for its
+    /// owner, to git's global `safe.directory`, then opens again what git
+    /// refused (worktrees, Home summaries). Returns the job id
+    /// (`repository_job_*` signals).
+    #[func]
+    fn trust_folder(&mut self, path: GString) -> i64 {
+        job_id(runtime_cell::with(|rt| {
+            rt.trust_folder(Path::new(&path.to_string()))
         }))
     }
 

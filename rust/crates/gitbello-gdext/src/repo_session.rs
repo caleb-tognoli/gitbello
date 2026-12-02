@@ -14,6 +14,7 @@ use gitbello_core::diff::{Expand, PatchMode};
 use gitbello_core::draft::{Caret, EditKind};
 use gitbello_core::graph::{to_hex, HistoryQuery, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
+use gitbello_core::identity::{IdentityScope, IdentitySource};
 use gitbello_core::ignore::{self, Untrack};
 use gitbello_core::jobs::{JobId, RefreshSet};
 use gitbello_core::line_log::LineRange;
@@ -212,6 +213,9 @@ impl RepoSession {
     /// (`undoable_commit`, `in_head` in `graph_rows`).
     #[signal]
     fn head_changed();
+    /// Who this worktree commits as changed (`commit_identity`).
+    #[signal]
+    fn identity_changed();
     /// `undo_commit` finished; the undone commit's message.
     #[signal]
     fn commit_undone(summary: GString, body: GString);
@@ -1307,6 +1311,60 @@ impl RepoSession {
         };
         let path = PathBuf::from(path.to_string());
         job_id(runtime_cell::with(|rt| rt.resolve_file(&self.key, &path, choice)).flatten())
+    }
+
+    /// Who this worktree commits as: `{loaded, missing, name, email, source}`;
+    /// `source` is `repository`, `global`, `system`, `environment` or
+    /// `include`, with `source_file` the included file's name.
+    #[func]
+    fn commit_identity(&self) -> VarDictionary {
+        let Some(read) = self.read(|s| s.commit_identity().map(|i| i.cloned())) else {
+            return vdict! { "loaded" => false, "missing" => false };
+        };
+        match read {
+            None => vdict! { "loaded" => false, "missing" => false },
+            Some(None) => vdict! { "loaded" => true, "missing" => true },
+            Some(Some(identity)) => {
+                let (source, file) = match &identity.source {
+                    IdentitySource::Repository => ("repository", ""),
+                    IdentitySource::Global => ("global", ""),
+                    IdentitySource::System => ("system", ""),
+                    IdentitySource::Environment => ("environment", ""),
+                    IdentitySource::Include(file) => ("include", file.as_str()),
+                };
+                vdict! {
+                    "loaded" => true,
+                    "missing" => false,
+                    "name" => &gstr(&identity.name),
+                    "email" => &gstr(&identity.email),
+                    "source" => source,
+                    "source_file" => &gstr(file),
+                }
+            }
+        }
+    }
+
+    /// Edit name and email…: saves them for this repository, or globally
+    /// with `global`. Returns the job id (label `set commit identity`), or -1
+    /// when either is empty.
+    #[func]
+    fn set_identity(&self, name: GString, email: GString, global: bool) -> i64 {
+        let scope = if global {
+            IdentityScope::Global
+        } else {
+            IdentityScope::Repository
+        };
+        let (name, email) = (name.to_string(), email.to_string());
+        job_id(runtime_cell::with(|rt| rt.set_identity(&self.key, &name, &email, scope)).flatten())
+    }
+
+    /// Commit as…: this repository commits as `name` and `email`; `global`
+    /// (the global identity) removes the repository's own setting instead.
+    /// Label `set commit identity`.
+    #[func]
+    fn use_identity(&self, name: GString, email: GString, global: bool) -> i64 {
+        let (name, email) = (name.to_string(), email.to_string());
+        job_id(runtime_cell::with(|rt| rt.use_identity(&self.key, &name, &email, global)).flatten())
     }
 
     /// Brings back the conflicts of a resolved file. Label `reopen conflicts`.

@@ -525,7 +525,18 @@ func _apply_summary(control: Control, summary: Dictionary) -> void:
 			status.add_child(_small_button("Locate…", func() -> void: ops.relocate(path)))
 			status.add_child(_small_button("Remove", func() -> void: ops.remove(path)))
 		return
-	if not (summary["error"] as Dictionary).is_empty():
+	var error: Dictionary = summary["error"]
+	if String(error.get("kind", "")) == "unsafe_repository":
+		status.add_child(_icon(&"StatusWarning"))
+		var untrusted: Label = _label(tr("Not trusted"), &"ErrorLabel")
+		untrusted.tooltip_text = tr(WorktreeView.UNTRUSTED_TEXT)
+		untrusted.mouse_filter = Control.MOUSE_FILTER_PASS
+		status.add_child(untrusted)
+		if row:
+			var path: String = String(control.get_meta(&"path"))
+			status.add_child(_small_button("Trust", func() -> void: ops.trust(path)))
+		return
+	if not error.is_empty():
 		status.add_child(_label(tr("Not a repository"), &"ErrorLabel"))
 		return
 	var dot: StringName = &""

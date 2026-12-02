@@ -8,7 +8,11 @@ extends VBoxContainer
 ## finishes and, while it cannot, why under it ("Resolve login.rs first").
 ## Under the button, the undo strip offers the last unpushed commit (UX.md).
 ## Past 50 characters the summary shows its length at its right edge, in the
-## warning colour past 72; it never blocks committing.
+## warning colour past 72; it never blocks committing. At the summary's left
+## edge, before a divider, an avatar button shows who commits (its card: name,
+## email, where it is set) and opens Commit as…; without a name and email it
+## shows a warning and the commit button reads "Set name and email…" and opens
+## Commit as… instead of committing.
 ## When a pre-commit or commit-msg hook rejects the commit, Commit anyway
 ## under its output commits again without hooks. An empty box starts with
 ## `commit.template` (an untouched template counts as empty), and the unsent
@@ -25,6 +29,14 @@ const REWRITE_DONE: Dictionary[String, String] = {
 }
 const THEME_TYPE: StringName = &"CommitBox"
 const COMMIT_LABEL: String = "commit"
+## Why Commit cannot run without a name and email (`commit_block_reason`).
+const IDENTITY_MISSING: String = "Set your name and email"
+const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
+## Where an identity is set, by `commit_identity()["source"]`.
+const IDENTITY_SOURCES: Dictionary[String, String] = {
+	"repository": "This repository", "global": "Global setting", "system": "System setting",
+	"environment": "Environment",
+}
 ## Summaries longer than this show their character count.
 const SUMMARY_COUNT_FROM: int = 50
 ## Summaries longer than this show it in the warning colour.
@@ -67,6 +79,14 @@ var _template: PackedStringArray = PackedStringArray(["", ""])
 ## The worktree whose draft the box holds (`RepoSession.repo_path()`).
 var _draft_key: String = ""
 var _draft_timer: Timer = Timer.new()
+## Who commits, inside the summary's left edge: an avatar button, a divider.
+var _identity_lead: HBoxContainer = HBoxContainer.new()
+var _identity_button: Button = Button.new()
+var _identity_avatar: AvatarView = AvatarView.new()
+var _identity_picker: IdentityPicker = IdentityPicker.new()
+var _identity_form: FormDialog = null
+## The running Commit as… or Edit name and email… job, or -1.
+var _identity_job: int = -1
 
 @onready var _summary: LineEdit = %Summary
 @onready var _body: TextEdit = %Body
@@ -78,6 +98,7 @@ var _draft_timer: Timer = Timer.new()
 
 
 func _ready() -> void:
+	_build_identity_lead()
 	_summary_count.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_summary_count.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_summary_count.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -104,7 +125,7 @@ func _ready() -> void:
 	_commit_anyway.hide()
 	_output.add_sibling(_commit_anyway)
 	_cancel_amend.pressed.connect(func() -> void: Actions.run_action(&"changes.cancel_amend", _cancel_amend))
-	_commit_button.pressed.connect(commit)
+	_commit_button.pressed.connect(func() -> void: commit())
 	_commit_button.resized.connect(func() -> void:
 		if _job < 0:
 			_commit_button.text = _fitted_button_text())
@@ -170,7 +191,10 @@ func set_session(value: RepoSession) -> void:
 		session.operation_changed.disconnect(update_state)
 		session.head_changed.disconnect(update_state)
 		session.commit_undone.disconnect(suggest_message)
+		session.identity_changed.disconnect(update_state)
 	session = value
+	_identity_picker.session = value
+	_identity_avatar.session = value
 	if session != null:
 		session.opened.connect(_load_template)
 		session.commit_template_loaded.connect(_on_template_loaded)
@@ -181,6 +205,7 @@ func set_session(value: RepoSession) -> void:
 		session.operation_changed.connect(update_state)
 		session.head_changed.connect(update_state)
 		session.commit_undone.connect(suggest_message)
+		session.identity_changed.connect(update_state)
 	_restore_draft()
 	if session != null and session.is_ready():
 		_load_template()
@@ -496,6 +521,15 @@ func update_state() -> void:
 	_fill_operation_message(mode)
 	_update_summary_count()
 	_update_undo_strip()
+	_update_identity()
+	if needs_identity():
+		# The button is the fix: it opens Commit as….
+		_commit_button.disabled = _identity_job >= 0
+		_commit_button.icon = AppTheme.icon(&"User")
+		_commit_button.text = tr("Set name and email…")
+		_commit_button.tooltip_text = tr(IDENTITY_MISSING)
+		_reason.hide()
+		return
 	_commit_button.disabled = not can_commit()
 	_commit_button.icon = AppTheme.icon(&"GitMerge") if mode == "merge" else Actions.icon(&"changes.commit")
 	if _job >= 0:
@@ -512,9 +546,148 @@ func update_state() -> void:
 	_reason.visible = not why.is_empty() and mode in ["merge", "cherry_pick"]
 
 
+# --- Commit identity ------------------------------------------------------------
+
+## The summary's lead: the avatar button and a divider, in the room the
+## field's `CommitSummary` style leaves at its left edge.
+func _build_identity_lead() -> void:
+	_summary.theme_type_variation = &"CommitSummary"
+	_identity_lead.name = "IdentityLead"
+	_identity_lead.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_identity_lead.add_theme_constant_override(&"separation", 0)
+	_identity_lead.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
+	_identity_button.name = "IdentityButton"
+	_identity_button.theme_type_variation = &"FilterFieldButton"
+	_identity_button.focus_mode = Control.FOCUS_ALL
+	_identity_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_identity_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_identity_button.pressed.connect(func() -> void:
+		Actions.run_action(&"changes.commit_identity", _identity_button))
+	_identity_button.resized.connect(_center_avatar)
+	_identity_avatar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_identity_button.add_child(_identity_avatar)
+	_identity_lead.add_child(_identity_button)
+	var divider: VSeparator = VSeparator.new()
+	divider.theme_type_variation = &"FilterFieldDivider"
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_identity_lead.add_child(divider)
+	_summary.add_child(_identity_lead)
+	_identity_picker.chosen.connect(_use_identity)
+	_identity_picker.edit_requested.connect(edit_identity)
+	add_child(_identity_picker)
+
+
+func _center_avatar() -> void:
+	_identity_avatar.size = Vector2(_identity_avatar.diameter, _identity_avatar.diameter)
+	_identity_avatar.position = ((_identity_button.size - _identity_avatar.size) / 2.0).round()
+
+
+## Who the worktree commits as (`RepoSession.commit_identity`).
+func identity() -> Dictionary:
+	return session.commit_identity() if session != null else {}
+
+
+## Whether git has no name and email here and that is what stops Commit.
+func needs_identity() -> bool:
+	return session != null and _job < 0 and session.commit_block_reason(_amending) == IDENTITY_MISSING
+
+
+## Where the identity is set, as its card says ("Global setting", a file name).
+static func identity_source_text(info: Dictionary) -> String:
+	var source: String = String(info.get("source", ""))
+	if source == "include":
+		return String(info.get("source_file", ""))
+	return String(TranslationServer.translate(IDENTITY_SOURCES.get(source, "")))
+
+
+## The avatar button: who commits, or a warning without a name and email.
+func _update_identity() -> void:
+	var info: Dictionary = identity()
+	var loaded: bool = bool(info.get("loaded", false))
+	var missing: bool = bool(info.get("missing", false))
+	_identity_lead.visible = loaded
+	_identity_button.disabled = _identity_job >= 0
+	_identity_avatar.visible = loaded and not missing
+	_identity_button.icon = AppTheme.tintable_icon(&"StatusWarning") if missing else null
+	if missing:
+		_identity_button.add_theme_color_override(&"icon_normal_color", get_theme_color(&"warning_color", FormDialog.THEME_TYPE))
+		_identity_button.tooltip_text = TooltipCard.text_for(tr(IDENTITY_MISSING),
+				Actions.shortcut_text(&"changes.commit_identity"))
+		return
+	_identity_button.remove_theme_color_override(&"icon_normal_color")
+	_identity_avatar.person = String(info.get("name", ""))
+	_identity_avatar.email = String(info.get("email", ""))
+	_identity_button.tooltip_text = TooltipCard.text_for(String(info.get("name", "")),
+			Actions.shortcut_text(&"changes.commit_identity"),
+			PackedStringArray([String(info.get("email", "")), identity_source_text(info)]))
+
+
+## Commit as…: the identities in use, over the commit row.
+func open_identity() -> void:
+	if session == null or not is_visible_in_tree():
+		return
+	var info: Dictionary = identity()
+	var current: Dictionary = {}
+	if not bool(info.get("missing", true)):
+		current = {"name": info["name"], "email": info["email"]}
+	_identity_picker.open_above(_summary, current)
+
+
+func identity_picker() -> IdentityPicker:
+	return _identity_picker
+
+
+func _use_identity(name_text: String, email: String, global: bool) -> void:
+	_start_identity_job(session.use_identity(name_text, email, global))
+
+
+## Edit name and email…: a form filled with who commits now, saving to this
+## repository or the global config.
+func edit_identity() -> void:
+	if session == null:
+		return
+	if _identity_form == null:
+		_identity_form = FORM.instantiate() as FormDialog
+		add_child(_identity_form)
+	var info: Dictionary = identity()
+	_identity_form.begin("Name and email", "Save", func(values: Dictionary) -> void:
+		_start_identity_job(session.set_identity(String(values["name"]), String(values["email"]),
+				String(values["scope"]) == "global")))
+	_identity_form.add_line("name", "Name", String(info.get("name", "")))
+	_identity_form.add_line("email", "Email", String(info.get("email", "")), false, "you@example.com")
+	var scope: SegmentedControl = SegmentedControl.new()
+	scope.add_choice("repository", null, tr("This repository"))
+	scope.add_choice("global", null, tr("Global setting"))
+	# Someone without any identity likely wants it everywhere.
+	scope.set_value("global" if bool(info.get("missing", false)) else "repository")
+	_identity_form.add_control("scope", tr("Save to"), scope)
+	scope.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_identity_form.validator = func(values: Dictionary) -> String:
+		if String(values["name"]).is_empty():
+			return "Enter a name"
+		if not String(values["email"]).contains("@"):
+			return "Enter an email address"
+		return ""
+	_identity_form.open()
+
+
+func identity_form() -> FormDialog:
+	return _identity_form
+
+
+func _start_identity_job(job: int) -> void:
+	if job < 0:
+		return
+	_identity_job = job
+	update_state()
+
+
 ## Commits (or amends) with the current message. Returns whether it started.
 ## The progress shows on `origin`, else on the button.
 func commit(origin: Control = null) -> bool:
+	if needs_identity():
+		open_identity()
+		return false
 	if not can_commit():
 		return false
 	if _commits_unsaved():
@@ -595,7 +768,7 @@ func _update_summary_count() -> void:
 	var length: int = _summary.text.length()
 	var shown: bool = length > SUMMARY_COUNT_FROM
 	_summary_count.visible = shown
-	var field: StringName = &"CommitSummaryCounted" if shown else &""
+	var field: StringName = &"CommitSummaryCounted" if shown else &"CommitSummary"
 	if _summary.theme_type_variation != field:
 		_summary.theme_type_variation = field
 	if not shown:
@@ -654,6 +827,12 @@ func _on_head_message_loaded(summary_text: String, body_text: String) -> void:
 
 
 func _on_job_finished(job: int, label: String, ok: bool, error: Dictionary) -> void:
+	if job == _identity_job:
+		_identity_job = -1
+		if not ok:
+			_show_error(error)
+		update_state()
+		return
 	if job == _message_job:
 		_message_job = -1
 		if _amending and not ok:
@@ -694,6 +873,16 @@ func _apply_theme() -> void:
 	var margin: float = get_theme_stylebox(&"normal", &"LineEdit").get_margin(SIDE_RIGHT)
 	_summary_count.offset_right = -margin
 	_summary_count.offset_left = -margin - float(get_theme_constant(&"count_room", THEME_TYPE))
+	# The avatar button fills the field's height inside its border, as wide
+	# as the room the field leaves, less the divider.
+	var room: float = float(get_theme_constant(&"identity_room", THEME_TYPE))
+	var inset: float = float(get_theme_constant(&"identity_inset", THEME_TYPE))
+	_identity_lead.offset_left = inset
+	_identity_lead.offset_top = inset
+	_identity_lead.offset_bottom = -inset
+	_identity_button.custom_minimum_size.x = room - inset
+	_identity_avatar.diameter = float(get_theme_constant(&"avatar_size", THEME_TYPE))
+	_center_avatar()
 
 
 ## "Absorbed 5 changes into 2 commits", or "Absorbed “Fix login” into 2 commits".

@@ -104,7 +104,7 @@ text = "Cancel"
 [node name="Summary" type="LineEdit" parent="Files/CommitPanel/CommitBox"]
 unique_name_in_owner = true
 layout_mode = 2
-placeholder_text = "Summary (required)"
+placeholder_text = "Summary"
 
 [node name="Body" type="TextEdit" parent="Files/CommitPanel/CommitBox"]
 unique_name_in_owner = true

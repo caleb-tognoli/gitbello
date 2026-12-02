@@ -4,6 +4,20 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 (`workspace.package.version`), `godot/project.godot` (`application/config/version`) and
 `godot/export_presets.cfg`, and shown in Help > About.
 
+## Unreleased
+
+### Repositories
+- A repository git refuses because another account owns its folder says **Not trusted**
+  in its tab and on Home, with **Trust this folder**, which adds it to git's global
+  `safe.directory` and opens it.
+
+### Commit box
+- Your avatar at the start of the summary field shows who you commit as, with where that email is
+  set. A click lists the identities used in your Home repositories to commit as one of them
+  in this repository, or edits the name and email here or globally.
+- Without a name and email, the commit button reads **Set name and email…** instead of
+  failing with git's "Please tell me who you are".
+
 ## 1.3.0
 
 ### History filter

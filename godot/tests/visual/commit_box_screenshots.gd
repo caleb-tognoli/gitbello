@@ -2,11 +2,16 @@ extends Node
 ## The commit box in numbered shots per theme, each with a 2x crop of the
 ## box: the summary's character count (under 50 characters: no count, 59:
 ## muted, 88: warning, and unfocused), then the box filled from
-## `commit.template` and a pre-commit hook's rejection with Commit anyway.
+## `commit.template` and a pre-commit hook's rejection with Commit anyway;
+## then who commits, each in both themes: no name and email (the warning and
+## Set name and email…), Edit name and email…'s form, the avatar with its card
+## (drawn in) and Commit as… with a Home repository's identity.
 ## Pass --repo=<CLI fixture repo-1> --out=<directory> and set GITBELLO_CONFIG
-## to a scratch config before launching windowed. It sets `commit.template`
-## and adds a rejecting pre-commit hook for the run, then removes both;
-## nothing is committed (throwaway fixtures only).
+## and GIT_CONFIG_GLOBAL to scratch files before launching windowed (it quits
+## without the latter and writes identities into it). It sets
+## `commit.template` and adds a rejecting pre-commit hook for the run, then
+## removes both, and adds a repository beside the fixture to Home; nothing is
+## committed (throwaway fixtures only).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -16,6 +21,8 @@ const SUMMARIES: Array[Array] = [
 	["59-muted", "Keep the stash order when a branch is renamed in a worktree"],
 	["88-warning", "Keep the stash order when a branch is renamed in another worktree of the same repository"],
 ]
+const IDENT_ENV: PackedStringArray = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+		"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]
 
 var _out: String = ""
 var _step: int = 1
@@ -29,11 +36,14 @@ func _ready() -> void:
 			repo = arg.trim_prefix("--repo=")
 		elif arg.begins_with("--out="):
 			_out = arg.trim_prefix("--out=")
-	if repo.is_empty() or _out.is_empty():
-		printerr("commit_box_screenshots: pass --repo=<fixture> --out=<directory>")
+	if repo.is_empty() or _out.is_empty() or OS.get_environment("GIT_CONFIG_GLOBAL").is_empty():
+		printerr("commit_box_screenshots: pass --repo=<fixture> --out=<directory> and set GIT_CONFIG_GLOBAL")
 		get_tree().quit(2)
 		return
 	DirAccess.make_dir_recursive_absolute(_out)
+	# Someone to commit as until the identity shots take it away.
+	for key: String in IDENT_ENV:
+		OS.set_environment(key, "fixture@example.com" if key.ends_with("EMAIL") else "Fixture")
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	await get_tree().process_frame
@@ -77,9 +87,88 @@ func _ready() -> void:
 	DirAccess.remove_absolute(template_path)
 	box.set_message("", "")
 	box.save_draft()
+	if not await _identity_shots(main, repo):
+		return
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## Who commits: nobody, the form, the avatar's card and Commit as….
+func _identity_shots(main: Main, repo: String) -> bool:
+	for key: String in IDENT_ENV:
+		OS.unset_environment(key)
+	var file: FileAccess = FileAccess.open(OS.get_environment("GIT_CONFIG_GLOBAL"), FileAccess.WRITE)
+	# Without it git may guess an email from the machine's name.
+	file.store_string("[user]\n\tuseConfigOnly = true\n")
+	file.close()
+	var work: String = repo.get_base_dir().path_join("identity-work")
+	DirAccess.make_dir_recursive_absolute(work)
+	_git(work, ["init", "-q", "-b", "main"])
+	_git(work, ["config", "user.name", "Sam Lee"])
+	_git(work, ["config", "user.email", "sam@work.example"])
+	Core.library_add(work)
+	# Opened again, so the identity is read without the environment's.
+	while main.tab_count() > 0:
+		main.close_tab(0)
+	var page: RepoTab = main.open_repo(repo)
+	if not await _wait(func() -> bool: return page.session.is_ready()):
+		return false
+	page.show_view(WorktreeView.View.CHANGES)
+	var box: CommitBox = page.changes().commit_box()
+	if not await _wait(func() -> bool: return bool(box.identity().get("missing", false))):
+		return false
+	box.set_message("Fix login", "")
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		print("IDENTITY %s reason=%s" % [box.identity(), page.session.commit_block_reason(false)])
+		await _shot("no-identity-" + theme, box)
+		box.edit_identity()
+		var form: FormDialog = box.identity_form()
+		(form.field("name") as LineEdit).text = "Sam Lee"
+		(form.field("email") as LineEdit).text = "sam@home.example"
+		form.revalidate()
+		print("FORM %s error=%s" % [form.values(), form.error_text()])
+		await _shot("edit-name-and-email-" + theme, box, form, _centered(form))
+		if theme == "light":
+			form.submit()
+		else:
+			form.hide()
+	if not await _wait(func() -> bool: return box.identity().get("email", "") == "sam@home.example"):
+		return false
+	var avatar: Button = box.find_child("IdentityButton", true, false) as Button
+	var picker: IdentityPicker = box.identity_picker()
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		print("CARD %s" % avatar.tooltip_text.c_escape())
+		var card: PanelContainer = PanelContainer.new()
+		card.theme_type_variation = &"TooltipPanel"
+		card.add_child(TooltipCard.from_text(avatar.tooltip_text))
+		main.add_child(card)
+		await get_tree().process_frame
+		card.reset_size()
+		card.position = avatar.get_global_rect().position - Vector2(0, card.size.y + 4)
+		await _shot("identity-card-" + theme, box, null, Rect2i(), card.get_global_rect())
+		card.queue_free()
+		box.open_identity()
+		if not await _wait(func() -> bool: return picker.labels().has("Sam Lee <sam@work.example>")):
+			return false
+		print("PICKER %s" % [picker.labels()])
+		var at: Vector2 = (box.find_child("Summary", true, false) as Control).get_global_rect().position
+		var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
+		var where: Rect2i = Rect2i(Vector2i(at * scale) - Vector2i(0, picker.size.y), picker.size)
+		await _shot("commit-as-" + theme, box, picker, where)
+		picker.hide()
+	Core.library_remove(work)
+	box.set_message("", "")
+	box.save_draft()
+	return true
+
+
+## Where a dialog centred on the window sits in it, in pixels.
+func _centered(window: Window) -> Rect2i:
+	var room: Vector2i = get_viewport().get_texture().get_size()
+	return Rect2i(Vector2i((Vector2(room) - Vector2(window.size)) / 2.0), window.size)
 
 
 static func _git(repo: String, args: PackedStringArray) -> void:
@@ -97,16 +186,26 @@ func _wait(predicate: Callable) -> bool:
 	return true
 
 
-## The window, then a 2x crop of the commit box.
-func _shot(file_name: String, box: CommitBox) -> void:
+## The window, then a 2x crop of the commit box; `window` (a popup or a
+## dialog, its own window) is drawn in at `where`, and the crop takes in it
+## and `extra` too.
+func _shot(file_name: String, box: CommitBox, window: Window = null, where: Rect2i = Rect2i(),
+		extra: Rect2 = Rect2()) -> void:
 	for frame: int in 30:
 		await get_tree().process_frame
 	var image: Image = get_viewport().get_texture().get_image()
+	var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
+	var area: Rect2 = box.get_global_rect().grow(6)
+	if extra.has_area():
+		area = area.merge(extra.grow(6))
+	if window != null:
+		var drawn: Image = window.get_texture().get_image()
+		drawn.convert(image.get_format())
+		image.blit_rect(drawn, Rect2i(Vector2i.ZERO, drawn.get_size()), where.position)
+		area = area.merge(Rect2(Vector2(where.position) / scale, Vector2(drawn.get_size()) / scale).grow(6))
 	var stem: String = "%02d-%s" % [_step, file_name]
 	_step += 1
 	image.save_png(_out.path_join(stem + ".png"))
-	var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
-	var area: Rect2 = box.get_global_rect().grow(6)
 	var rect: Rect2i = Rect2i(Rect2(area.position * scale, area.size * scale))
 	rect = rect.intersection(Rect2i(Vector2i.ZERO, image.get_size()))
 	var crop: Image = image.get_region(rect)

@@ -77,12 +77,14 @@ mod draft;
 mod file_history;
 mod find;
 mod history_filter;
+mod identity;
 mod ignore;
 mod new_worktree;
 mod patch;
 mod repo_search;
 mod reset;
 mod shelve_lines;
+mod trust;
 mod web_pages;
 use absorb::AbsorbState;
 pub use absorb::{ABSORB_CHECK_JOB_LABEL, FOLD_IN_CHECK_JOB_LABEL};
@@ -115,6 +117,7 @@ pub use file_history::{
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
 pub use history_filter::{HistoryIndex, FILTER_JOB_LABEL, TRACKED_PATHS_JOB_LABEL};
+pub use identity::{IDENTITIES_JOB_LABEL, IDENTITY_JOB_LABEL, IDENTITY_WRITE_JOB_LABEL};
 use ignore::{apply_ignore_picks, reload_ignore_rules, IgnoreState};
 pub use ignore::{
     HIDE_EDITS_JOB_LABEL, IGNORE_JOB_LABEL, IGNORE_PREVIEW_JOB_LABEL, IGNORE_RULES_JOB_LABEL,
@@ -129,6 +132,7 @@ pub use repo_search::{
 };
 use reset::ResetState;
 pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};
+pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
 pub use web_pages::{TagOnRemote, LOCAL_ONLY_JOB_LABEL};
 
@@ -157,6 +161,7 @@ pub const REPOSITORY_JOB_LABELS: &[&str] = &[
     DEFAULT_BRANCH_JOB_LABEL,
     SCAN_JOB_LABEL,
     LOCATION_JOB_LABEL,
+    TRUST_FOLDER_JOB_LABEL,
 ];
 
 /// The initial branch of new repositories when git's global
@@ -224,6 +229,9 @@ pub const UNDO_RESOLVE_JOB_LABEL: &str = "undo conflict choice";
 pub const MARK_RESOLVED_JOB_LABEL: &str = "mark resolved";
 pub const REOPEN_JOB_LABEL: &str = "reopen conflicts";
 pub const HEAD_INFO_JOB_LABEL: &str = "read HEAD";
+/// Why Commit cannot run without a name and email (the commit box offers
+/// to set them instead).
+pub const IDENTITY_MISSING_REASON: &str = "Set your name and email";
 pub const UNDO_COMMIT_JOB_LABEL: &str = "undo commit";
 
 /// Block choices remembered for undo, per repository.
@@ -534,6 +542,12 @@ pub enum RuntimeEvent {
     HeadInfoChanged {
         repo: PathBuf,
     },
+    /// Who `repo` commits as changed ([`RepoState::commit_identity`]).
+    IdentityChanged {
+        repo: PathBuf,
+    },
+    /// [`Runtime::load_identities`] finished.
+    IdentitiesLoaded,
     /// A commit was undone; its message goes back into the commit box.
     CommitUndone {
         repo: PathBuf,
@@ -799,6 +813,9 @@ pub struct RepoState {
     /// The last rebase made here, for the undo strip.
     last_rebase: Option<RebaseUndo>,
     head_info: HeadInfo,
+    /// Who this worktree commits as: `None` until read, `Some(None)` when
+    /// git has no name and email.
+    identity: Option<Option<crate::identity::CommitIdentity>>,
     labels: HashMap<String, Vec<RefLabel>>,
     changes: ChangeList,
     change_filter: ChangeFilter,
@@ -908,6 +925,7 @@ impl RepoState {
             rebase_check_requested: None,
             last_rebase: None,
             head_info: HeadInfo::default(),
+            identity: None,
             labels: HashMap::new(),
             changes: ChangeList::default(),
             change_filter: ChangeFilter::default(),
@@ -1831,6 +1849,9 @@ impl RepoState {
                 "Commit the cherry-pick first"
             });
         }
+        if self.identity_missing() {
+            return Some(IDENTITY_MISSING_REASON);
+        }
         if amend {
             return status.oid.is_none().then_some("No commits yet");
         }
@@ -2153,6 +2174,8 @@ pub struct Runtime {
     library: RepoLibrary,
     /// By [`path_key`].
     summaries: HashMap<String, RepoSummary>,
+    /// The identities [`Runtime::load_identities`] read last.
+    identities: Option<Vec<crate::identity::KnownIdentity>>,
     summary_queue: VecDeque<PathBuf>,
     /// Keys of queued and running summary reads.
     summary_wanted: HashSet<String>,
@@ -2237,6 +2260,7 @@ impl Runtime {
             pending: Vec::new(),
             library: RepoLibrary::default(),
             summaries: HashMap::new(),
+            identities: None,
             summary_queue: VecDeque::new(),
             summary_wanted: HashSet::new(),
             summary_running: 0,
@@ -2632,8 +2656,14 @@ impl Runtime {
             return key;
         }
         self.repos.insert(key.clone(), RepoState::new(key.clone()));
+        self.submit_open(&key);
+        key
+    }
+
+    /// Resolves worktree `key` (label [`OPEN_JOB_LABEL`]).
+    fn submit_open(&self, key: &Path) {
         self.scheduler
-            .submit(JobSpec::read(&key, OPEN_JOB_LABEL, |ctx| {
+            .submit(JobSpec::read(key, OPEN_JOB_LABEL, |ctx| {
                 let (repo, cancel, backend) = (ctx.repo(), ctx.cancel_token(), ctx.backend());
                 let paths = backend.repo_paths(repo, cancel)?;
                 let toplevel = if paths.bare {
@@ -2643,7 +2673,6 @@ impl Runtime {
                 };
                 Ok(JobOutput::Opened { toplevel, paths })
             }));
-        key
     }
 
     /// Closes a repository: cancels its jobs, stops watching, drops its state.
@@ -2681,6 +2710,14 @@ impl Runtime {
     /// The window regained focus: refresh `key` in case file events were missed.
     pub fn on_focus(&self, key: &Path) {
         self.refresh(key, RefreshSet::on_focus());
+        // The global config is not watched.
+        if self
+            .repos
+            .get(key)
+            .is_some_and(|s| s.is_ready() && !s.missing)
+        {
+            identity::submit_identity(&self.scheduler, key);
+        }
     }
 
     /// Shows the diff of `target` (or nothing). A diff over the size limit
@@ -4625,6 +4662,9 @@ impl Runtime {
         let Some(kind) = apply_avatar(self, &label, kind, out) else {
             return;
         };
+        if self.apply_identity_event(&label, &kind, &repo, out) {
+            return;
+        }
         if label == ACTIVITY_JOB_LABEL {
             if let EventKind::Finished(_) | EventKind::Cancelled = kind {
                 self.activity_running = self.activity_running.saturating_sub(1);
@@ -4690,6 +4730,10 @@ impl Runtime {
                     if label == CLONE_REPOSITORY_JOB_LABEL {
                         self.write_commit_graph(&repo);
                     }
+                    JobState::Finished(None)
+                }
+                EventKind::Finished(Ok(_)) if label == TRUST_FOLDER_JOB_LABEL => {
+                    self.retry_untrusted();
                     JobState::Finished(None)
                 }
                 EventKind::Finished(result) => JobState::Finished(result.err()),
@@ -4758,6 +4802,7 @@ impl Runtime {
                     state.paths = Some(paths);
                     self.scheduler.request_refresh(&repo, RefreshSet::all());
                     submit_head_info(&self.scheduler, &repo);
+                    identity::submit_identity(&self.scheduler, &repo);
                     // After the refreshes, so the first status and refs never
                     // wait behind it.
                     submit_load_remote_tags(
@@ -5672,6 +5717,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::ConflictScan { .. }
         | JobOutput::ConflictWritten(_)
         | JobOutput::HeadInfo(_)
+        | JobOutput::Identity(_)
+        | JobOutput::Identities(_)
         | JobOutput::CommitUndone(_)
         | JobOutput::IgnorePreview(_)
         | JobOutput::IgnoreRules(_)

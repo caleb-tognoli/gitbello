@@ -72,8 +72,24 @@ pub enum GitErrorKind {
     /// in stderr); committing again with `--no-verify` skips it.
     #[error("a hook rejected the commit")]
     HookRejected,
+    /// git refuses a repository owned by another account
+    /// (`safe.directory`); [`GitError::safe_directory`] is the folder to trust.
+    #[error("the folder is not trusted")]
+    UnsafeRepository,
+    /// git has no name or email to commit with.
+    #[error("no name and email to commit with")]
+    IdentityUnknown,
     #[error("git failed")]
     Other,
+}
+
+/// `'a b'` → `a b` (git quotes a path for the shell when it needs to,
+/// `'\''` standing for a quote); anything else as it is.
+fn shell_unquote(value: &str) -> String {
+    match value.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+        Some(inner) => inner.replace("'\''", "'"),
+        None => value.to_owned(),
+    }
 }
 
 fn stderr_suffix(stderr: &str) -> String {
@@ -93,6 +109,27 @@ impl GitError {
             stderr: stderr.into(),
             kind,
         }
+    }
+
+    /// The `safe.directory` value git suggests for an
+    /// [`GitErrorKind::UnsafeRepository`] error (the folder as git spells it),
+    /// else the folder named in "dubious ownership in repository at '…'".
+    pub fn safe_directory(&self) -> Option<String> {
+        if self.kind != GitErrorKind::UnsafeRepository {
+            return None;
+        }
+        let suggested = self.stderr.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("git config --global --add safe.directory ")
+                .map(|v| shell_unquote(v.trim()))
+        });
+        suggested
+            .or_else(|| {
+                let at = self.stderr.find("repository at '")? + "repository at '".len();
+                let rest = &self.stderr[at..];
+                Some(rest[..rest.find('\'')?].to_owned())
+            })
+            .filter(|v| !v.is_empty())
     }
 
     /// Builds the error for a git process that exited unsuccessfully.
@@ -118,7 +155,14 @@ impl GitErrorKind {
     /// runner always sets.
     pub fn classify(stdout: &str, stderr: &str) -> Self {
         let has = |needle: &str| stderr.contains(needle) || stdout.contains(needle);
-        if has("not a git repository") {
+        if has("detected dubious ownership in repository") {
+            Self::UnsafeRepository
+        } else if has("Author identity unknown")
+            || has("empty ident name")
+            || has("unable to auto-detect email address")
+        {
+            Self::IdentityUnknown
+        } else if has("not a git repository") {
             Self::NotARepository
         } else if has(".lock': File exists") || has(".lock': file exists") {
             Self::LockExists
@@ -259,6 +303,14 @@ mod tests {
             ),
             ("", "fatal: tag 'v1.0' already exists\n", GitErrorKind::AlreadyExists),
             ("", "fatal: bad revision 'nope'\n", GitErrorKind::Other),
+            ("", WINDOWS_DUBIOUS, GitErrorKind::UnsafeRepository),
+            ("", LINUX_DUBIOUS, GitErrorKind::UnsafeRepository),
+            ("", NO_IDENTITY, GitErrorKind::IdentityUnknown),
+            (
+                "",
+                "fatal: empty ident name (for <sam@example.com>) not allowed\n",
+                GitErrorKind::IdentityUnknown,
+            ),
         ];
         for (stdout, stderr, expected) in cases {
             assert_eq!(
@@ -267,6 +319,63 @@ mod tests {
                 "{stderr}{stdout}"
             );
         }
+    }
+
+    /// git 2.53 on Windows, `git status` in a folder another account owns.
+    const WINDOWS_DUBIOUS: &str =
+        "fatal: detected dubious ownership in repository at 'D:/shared/tools'
+'D:/shared/tools' is owned by:
+	BUILTIN/Administrators (S-1-5-32-544)
+but the current user is:
+	PC/sam (S-1-5-21-1-2-3-1001)
+To add an exception for this directory, call:
+
+	git config --global --add safe.directory D:/shared/tools
+";
+    /// git 2.43 on Linux, a folder another user owns.
+    const LINUX_DUBIOUS: &str =
+        "fatal: detected dubious ownership in repository at '/srv/repos/my tools'
+To add an exception for this directory, call:
+
+	git config --global --add safe.directory '/srv/repos/my tools'
+";
+    const NO_IDENTITY: &str = "Author identity unknown
+
+*** Please tell me who you are.
+
+Run
+
+  git config --global user.email \"you@example.com\"
+  git config --global user.name \"Your Name\"
+
+to set your account's default identity.
+Omit --global to set the identity only in this repository.
+
+fatal: unable to auto-detect email address (got 'sam@PC.(none)')
+";
+
+    #[test]
+    fn safe_directory_is_the_value_git_suggests() {
+        let err = GitError::from_exit("status", Some(128), b"", WINDOWS_DUBIOUS.as_bytes());
+        assert_eq!(err.safe_directory().as_deref(), Some("D:/shared/tools"));
+        // git quotes a path with spaces for the shell; the folder is inside.
+        let err = GitError::from_exit("status", Some(128), b"", LINUX_DUBIOUS.as_bytes());
+        assert_eq!(err.safe_directory().as_deref(), Some("/srv/repos/my tools"));
+        let err = GitError::new(
+            "status",
+            GitErrorKind::UnsafeRepository,
+            "fatal: detected dubious ownership in repository at '/a/b'
+",
+        );
+        assert_eq!(err.safe_directory().as_deref(), Some("/a/b"));
+        let err = GitError::from_exit(
+            "status",
+            Some(128),
+            b"",
+            b"fatal: not a git repository
+",
+        );
+        assert_eq!(err.safe_directory(), None);
     }
 
     #[test]

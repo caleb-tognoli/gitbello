@@ -67,6 +67,8 @@ const GROUP: StringName = &"worktree_views"
 ## Sizes once saved per repository, read once to start the app-wide ones.
 const PANE_NAMES: Array[String] = ["sidebar_width", "shelves_files_width", "details_height", "details_files_width"]
 const OLD_SIDEBAR_NAMES: Array[String] = ["history_width", "changes_width", "shelves_width"]
+## Why git refuses a folder for its owner (`safe.directory`).
+const UNTRUSTED_TEXT: String = "Another account owns this folder, so git won't open it."
 
 var session: RepoSession = null
 var view: View = View.HISTORY
@@ -112,6 +114,8 @@ var _has_wanted: bool = false
 var _changes_badge: CountBadge = CountBadge.new()
 ## The blocking job the overlay shows, or -1.
 var _overlay_job: int = -1
+## The running Trust this folder job, or -1.
+var _trust_job: int = -1
 var _overlay_doing: String = ""
 var _overlay_detail: String = ""
 ## One left-column width shared by Changes, History and Shelves.
@@ -143,10 +147,13 @@ var _resolver_button: Button = Button.new()
 @onready var _overlay_cancel: Button = %OverlayCancel
 @onready var _error_panel: Control = %ErrorPanel
 @onready var _error_label: Label = %ErrorLabel
+@onready var _trust_button: Button = %TrustButton
 
 
 func _ready() -> void:
 	add_to_group(GROUP)
+	_trust_button.icon = Actions.icon(&"repo.trust_folder")
+	_trust_button.pressed.connect(func() -> void: Actions.run_action(&"repo.trust_folder", _trust_button))
 	_build_banner_text()
 	_switch.theme_type_variation = &"ViewSwitch"
 	var group: ButtonGroup = ButtonGroup.new()
@@ -295,6 +302,9 @@ func setup(value: RepoSession) -> void:
 	if not Core.auto_fetch_paused_changed.is_connected(_on_auto_fetch_paused):
 		Core.auto_fetch_paused_changed.connect(_on_auto_fetch_paused)
 	session.open_failed.connect(_on_open_failed)
+	session.opened.connect(_on_opened)
+	if not Core.repository_job_finished.is_connected(_on_trust_finished):
+		Core.repository_job_finished.connect(_on_trust_finished)
 	session.missing.connect(_on_missing)
 	session.job_started.connect(_on_job_started)
 	session.job_progress.connect(_on_job_progress)
@@ -1478,9 +1488,52 @@ func show_missing() -> void:
 func _on_open_failed(error: Dictionary) -> void:
 	_layout.hide()
 	_error_panel.show()
-	_error_label.text = "%s\n%s\n\n%s" % [
-		session.repo_path(),
-		tr(String(error.get("title", ""))),
-		tr(String(error.get("message", ""))),
-	]
+	var untrusted: bool = String(error.get("kind", "")) == "unsafe_repository"
+	_trust_button.visible = untrusted
+	_trust_button.disabled = false
+	if untrusted:
+		_error_label.text = "%s\n%s\n\n%s" % [session.repo_path(), tr("Not trusted"), tr(UNTRUSTED_TEXT)]
+	else:
+		_error_label.text = "%s\n%s\n\n%s" % [
+			session.repo_path(),
+			tr(String(error.get("title", ""))),
+			tr(String(error.get("message", ""))),
+		]
+	state_changed.emit()
+
+
+## Whether the tab offers Trust this folder (git refused it for its owner).
+func can_trust() -> bool:
+	return _error_panel.visible and _trust_button.visible and not _trust_button.disabled
+
+
+## Trust this folder: adds it to git's `safe.directory`; the session opens
+## again once that is done, or a toast says why not.
+func trust_folder() -> void:
+	if not can_trust():
+		return
+	var job: int = Core.trust_folder(session.repo_path())
+	if job < 0:
+		return
+	_trust_button.disabled = true
+	_trust_job = job
+
+
+func _on_trust_finished(job: int, _path: String, _label: String, ok: bool, error: Dictionary) -> void:
+	if job != _trust_job:
+		return
+	_trust_job = -1
+	_trust_button.disabled = false
+	if not ok and feedback != null and feedback.toasts != null:
+		feedback.toasts.show_toast(tr("Cannot trust this folder"), String(error.get("message", "")),
+			String(error.get("stderr", "")))
+
+
+## The session opened after it had failed (its folder trusted since).
+func _on_opened() -> void:
+	if not _error_panel.visible or not session.open_error().is_empty():
+		return
+	_error_panel.hide()
+	_trust_button.hide()
+	_layout.show()
 	state_changed.emit()

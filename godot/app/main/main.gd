@@ -841,6 +841,11 @@ func _register_actions() -> void:
 			func() -> void: _library.scan())
 	Actions.register(&"repo.create", "Create repository…", "Repository", _library.create)
 	Actions.register(&"repo.init", "Initialize folder…", "Repository", func() -> void: _library.init_folder())
+	var can_trust: Callable = func() -> bool: return current_view() != null and current_view().can_trust()
+	Actions.register(&"repo.trust_folder", "Trust this folder", "Repository",
+			func() -> void: current_view().trust_folder(), PackedStringArray(), can_trust,
+			_says("git doesn't refuse this folder"))
+	Actions.set_visible(&"repo.trust_folder", can_trust)
 	Actions.register(&"repo.refresh", "Refresh", "Repository",
 			func() -> void: current_page().session.refresh(), PackedStringArray(["F5"]), has_repo, no_repo)
 	Actions.register(&"tab.close", "Close tab", "Tabs",
@@ -1305,11 +1310,22 @@ func _register_change_actions() -> void:
 			_says("No changes left here"))
 	var commit: ActionRegistry.Action = Actions.register(&"changes.commit", "Commit", "Changes",
 			func() -> void: changes.call().commit(), PackedStringArray(["Ctrl+Enter"]),
-			func() -> bool: return in_changes.call() and current_page().changes().commit_box().can_commit(),
+			func() -> bool:
+				if not in_changes.call():
+					return false
+				var box: CommitBox = current_page().changes().commit_box()
+				# Without a name and email, Commit opens Commit as….
+				return box.can_commit() or box.needs_identity(),
 			func() -> String:
 				var page: RepoTab = current_page()
 				return page.changes().commit_box().block_reason() if page != null and page.session != null 						else "No repository")
 	commit.in_text_fields = true
+	Actions.register(&"changes.commit_identity", "Commit as…", "Changes",
+			func() -> void: changes.call().commit_box().open_identity(), PackedStringArray(),
+			func() -> bool: return in_changes.call() and bool(changes.call().commit_box().identity().get("loaded", false)),
+			func() -> String:
+				var why: String = _view_block(WorktreeView.View.CHANGES)
+				return why if not why.is_empty() else "Reading who commits here")
 	var absorb_reason: Callable = func() -> String:
 		var page: RepoTab = current_page()
 		if page == null or page.session == null or not page.session.is_ready():

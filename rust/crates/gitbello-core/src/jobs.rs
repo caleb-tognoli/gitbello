@@ -357,6 +357,10 @@ pub enum JobOutput {
     Version(PathBuf),
     /// git's global `init.defaultBranch`, or `None` when it is not set.
     DefaultBranch(Option<String>),
+    /// Who a worktree commits as (`None`: git has no name and email).
+    Identity(Box<Option<crate::identity::CommitIdentity>>),
+    /// The identities in use across Home's repositories.
+    Identities(Vec<crate::identity::KnownIdentity>),
     /// Jobs whose effect is elsewhere (writes, graph loads).
     Done,
 }

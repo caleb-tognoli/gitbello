@@ -1181,9 +1181,20 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	# the field's right edge; the field leaves room for it while it shows.
 	var count_room: int = 30
 	theme.set_constant(&"count_room", &"CommitBox", count_room)
-	_variation(theme, &"CommitSummaryCounted", &"LineEdit")
+	# Who commits sits at the summary's left edge: an avatar button (inset
+	# from the field's border, the avatar `avatar_size` across) and a divider;
+	# the text starts after `identity_room`.
+	var identity_room: int = 32
+	theme.set_constant(&"identity_room", &"CommitBox", identity_room)
+	theme.set_constant(&"identity_inset", &"CommitBox", 2)
+	theme.set_constant(&"avatar_size", &"CommitBox", 20)
+	_variation(theme, &"CommitSummary", &"LineEdit")
+	_variation(theme, &"CommitSummaryCounted", &"CommitSummary")
 	for state: StringName in [&"normal", &"focus", &"read_only"]:
-		var counted: StyleBox = theme.get_stylebox(state, &"LineEdit").duplicate() as StyleBox
+		var summary: StyleBox = theme.get_stylebox(state, &"LineEdit").duplicate() as StyleBox
+		summary.content_margin_left += identity_room
+		theme.set_stylebox(state, &"CommitSummary", summary)
+		var counted: StyleBox = summary.duplicate() as StyleBox
 		counted.content_margin_right += count_room
 		theme.set_stylebox(state, &"CommitSummaryCounted", counted)
 	_variation(theme, &"CommitSummaryCount", &"Label")

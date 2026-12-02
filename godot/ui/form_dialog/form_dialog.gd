@@ -719,7 +719,8 @@ func field(key: String) -> Control:
 	return _fields.get(key)
 
 
-## Current values: text for lines, texts and choices, bool for check boxes.
+## Current values: text for lines, texts and choices, the chosen id for
+## segments, bool for check boxes.
 func values() -> Dictionary:
 	var out: Dictionary = {}
 	for key: String in _fields:
@@ -733,6 +734,8 @@ func values() -> Dictionary:
 		elif control is OptionButton:
 			var choice: OptionButton = control as OptionButton
 			out[key] = choice.get_item_text(choice.selected) if choice.selected >= 0 else ""
+		elif control is SegmentedControl:
+			out[key] = (control as SegmentedControl).value()
 		elif control is ColorPickerButton:
 			out[key] = "#" + (control as ColorPickerButton).color.to_html(false)
 	return out

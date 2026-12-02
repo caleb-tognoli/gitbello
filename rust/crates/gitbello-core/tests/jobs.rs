@@ -164,6 +164,32 @@ impl GitBackend for FakeBackend {
     fn write_commit_graph(&self, _: &Path, _: &CancelToken) -> Result<(), GitError> {
         Ok(())
     }
+    fn trust_folder(&self, _: &Path, _: &CancelToken) -> Result<bool, GitError> {
+        Ok(false)
+    }
+    fn commit_identity(
+        &self,
+        _: &Path,
+        _: &CancelToken,
+    ) -> Result<Option<gitbello_core::identity::CommitIdentity>, GitError> {
+        Ok(None)
+    }
+    fn global_identity(&self, _: &CancelToken) -> Result<Option<(String, String)>, GitError> {
+        Ok(None)
+    }
+    fn set_identity(
+        &self,
+        _: &Path,
+        _: &str,
+        _: &str,
+        _: gitbello_core::identity::IdentityScope,
+        _: &CancelToken,
+    ) -> Result<(), GitError> {
+        Ok(())
+    }
+    fn unset_identity(&self, _: &Path, _: &CancelToken) -> Result<(), GitError> {
+        Ok(())
+    }
     fn global_default_branch(&self, _: &CancelToken) -> Result<Option<String>, GitError> {
         Ok(None)
     }

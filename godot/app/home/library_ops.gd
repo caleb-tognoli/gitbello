@@ -38,6 +38,8 @@ var _status: Label = null
 var _progress: ProgressBar = null
 ## Location checks: job id -> `func(result: Dictionary) -> void`.
 var _checks: Dictionary[int, Callable] = {}
+## Running Trust jobs (`trust`).
+var _trusts: Dictionary[int, bool] = {}
 var _clone_destination_edited: bool = false
 ## The folder a clone goes in while its destination follows the URL.
 var _clone_parent: String = ""
@@ -384,6 +386,16 @@ func relocate_to(chosen: String, path: String) -> void:
 		_relocate(path, root))
 
 
+## Trust: adds entry `path`, which git refuses for its owner, to git's
+## `safe.directory`; its summary is read again once that is done.
+func trust(path: String) -> void:
+	var job: int = Core.trust_folder(path)
+	if job < 0:
+		_toast_error("Cannot trust this folder", L10n.runtime_error(Core.start_error()))
+		return
+	_trusts[job] = true
+
+
 func rename(path: String, current_name: String) -> void:
 	_form.begin("Rename", "Rename", func(fields: Dictionary) -> void:
 		Core.library_rename(path, String(fields["name"])))
@@ -525,6 +537,10 @@ func _on_job_finished(job: int, path: String, label: String, ok: bool, error: Di
 		if not ok:
 			_toast_commit_graph_error(path, error)
 		return
+	if _trusts.erase(job):
+		if not ok:
+			_toast_error("Cannot trust this folder", String(error.get("message", "")))
+		return
 	if _checks.has(job):
 		var done: Callable = _checks[job]
 		_checks.erase(job)
@@ -557,6 +573,7 @@ func _on_job_cancelled(job: int, _path: String, _label: String) -> void:
 	if job == _default_branch_job:
 		_default_branch_job = -1
 	_checks.erase(job)
+	_trusts.erase(job)
 	if _clones.erase(job):
 		clones_changed.emit()
 	elif job == _form_job:
