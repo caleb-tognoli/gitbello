@@ -15,6 +15,7 @@ pub mod config;
 pub mod diff;
 pub mod draft;
 pub mod file_history;
+pub mod folded;
 pub mod fuzzy;
 pub mod git;
 pub mod graph;

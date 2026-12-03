@@ -650,6 +650,18 @@ static func _add_buttons(theme: Theme, p: Palette, focus: StyleBox) -> void:
 	# different sizes (Enter still presses the focused half)
 	theme.set_stylebox(&"focus", &"SplitPrimaryButton", StyleBoxEmpty.new())
 	theme.set_stylebox(&"focus", &"SplitMenuButton", StyleBoxEmpty.new())
+	# A toolbar button with a ▾ part (SplitButton): one raised button, a
+	# full-height line before the ▾
+	_variation(theme, &"SplitButton", &"Button")
+	var split_arrow: int = ARROW_DOWN.get_width() + 2 * SPLIT_ARROW_PADDING
+	var split_margins: Vector4 = Vector4(10, 4, 10 + split_arrow, 4)
+	# A 1 px border, like Branch's, so it reads as one button in both themes
+	for state: Array in [[&"normal", p.raised, p.border], [&"hover", p.hover, p.border],
+			[&"pressed", Color(p.accent, 0.35), p.accent], [&"hover_pressed", Color(p.accent, 0.35), p.accent],
+			[&"disabled", Color(p.raised, 0.5), p.border]]:
+		theme.set_stylebox(state[0], &"SplitButton", _box(state[1], 4, split_margins, state[2], 1))
+	theme.set_constant(&"arrow_width", &"SplitButton", split_arrow)
+	theme.set_color(&"separator_color", &"SplitButton", p.border)
 	# The main button of a dialog that deletes or discards, in the error colour
 	_variation(theme, &"DangerButton", &"PrimaryButton")
 	var danger_text: Color = readable_text([p.error, p.error.lightened(0.08), p.error.darkened(0.1)], p.text)
@@ -1597,6 +1609,56 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"negation_color", &"IgnoreRulesDialog", p.added)
 	theme.set_color(&"tracked_color", &"IgnoreRulesDialog", p.modified)
 	theme.set_color(&"unused_color", &"IgnoreRulesDialog", Color(p.text_muted, 0.8))
+	# Repository → Folded files…: group rows with pattern chips
+	theme.set_constant(&"width", &"FoldedFilesDialog", 760)
+	theme.set_constant(&"height", &"FoldedFilesDialog", 460)
+	theme.set_constant(&"separation", &"FoldedFilesDialog", 8)
+	theme.set_constant(&"row_separation", &"FoldedFilesDialog", 8)
+	theme.set_constant(&"name_width", &"FoldedFilesDialog", 190)
+	theme.set_constant(&"field_width", &"FoldedFilesDialog", 140)
+	_variation(theme, &"FoldedFilesSection", &"Label")
+	theme.set_font(&"font", &"FoldedFilesSection", bold_font())
+	_variation(theme, &"FoldedFilesCount", &"Label")
+	theme.set_color(&"font_color", &"FoldedFilesCount", p.text_muted)
+	_variation(theme, &"FoldedFilesError", &"Label")
+	theme.set_color(&"font_color", &"FoldedFilesError", p.error)
+	_variation(theme, &"FoldedPatternChip", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"FoldedPatternChip", _box(p.hover, 4, Vector4(7, 1, 1, 1)))
+	_variation(theme, &"FoldedPatternText", &"Label")
+	theme.set_font(&"font", &"FoldedPatternText", mono_font())
+	_variation(theme, &"FoldedPatternRemove", &"ToolbarButton")
+	var chip_x: Vector4 = Vector4(2, 2, 2, 2)
+	theme.set_stylebox(&"normal", &"FoldedPatternRemove", _box(Color.TRANSPARENT, 4, chip_x))
+	theme.set_stylebox(&"hover", &"FoldedPatternRemove", _box(p.border, 4, chip_x))
+	theme.set_stylebox(&"pressed", &"FoldedPatternRemove", _box(Color(p.accent, 0.25), 4, chip_x))
+	theme.set_constant(&"icon_max_width", &"FoldedPatternRemove", 12)
+	theme.set_color(&"icon_normal_color", &"FoldedPatternRemove", Color(1, 1, 1, 0.6))
+	# The group's name, typed over in place, and its count in a pill under it
+	_variation(theme, &"FoldedGroupName", &"LineEdit")
+	theme.set_font(&"font", &"FoldedGroupName", bold_font())
+	var name_box: Vector4 = Vector4(4, 1, 4, 1)
+	theme.set_stylebox(&"normal", &"FoldedGroupName", _box(Color.TRANSPARENT, 4, name_box))
+	theme.set_stylebox(&"focus", &"FoldedGroupName", _box(Color.TRANSPARENT, 4, name_box, p.accent, 1))
+	# LineEdit's height counts its read-only box too
+	theme.set_stylebox(&"read_only", &"FoldedGroupName", _box(Color.TRANSPARENT, 4, name_box))
+	_variation(theme, &"FoldedGroupBadge", &"Label")
+	theme.set_stylebox(&"normal", &"FoldedGroupBadge", _box(Color(p.text, 0.1), 8, Vector4(7, 0, 7, 1)))
+	theme.set_color(&"font_color", &"FoldedGroupBadge", p.text_muted)
+	theme.set_font_size(&"font_size", &"FoldedGroupBadge", 11)
+	# + after the chips and the field it opens: no taller than a chip
+	_variation(theme, &"FoldedPatternAdd", &"ToolbarButton")
+	var add_box: Vector4 = Vector4(4, 1, 4, 1)
+	theme.set_stylebox(&"normal", &"FoldedPatternAdd", _box(Color.TRANSPARENT, 4, add_box))
+	theme.set_stylebox(&"hover", &"FoldedPatternAdd", _box(p.hover, 4, add_box))
+	theme.set_stylebox(&"pressed", &"FoldedPatternAdd", _box(Color(p.accent, 0.25), 4, add_box))
+	theme.set_stylebox(&"hover_pressed", &"FoldedPatternAdd", _box(Color(p.accent, 0.25), 4, add_box))
+	theme.set_constant(&"icon_max_width", &"FoldedPatternAdd", 12)
+	_variation(theme, &"FoldedPatternField", &"LineEdit")
+	theme.set_font(&"font", &"FoldedPatternField", mono_font())
+	var field_box: Vector4 = Vector4(7, 1, 7, 1)
+	theme.set_stylebox(&"normal", &"FoldedPatternField", _box(p.hover, 4, field_box))
+	theme.set_stylebox(&"focus", &"FoldedPatternField", _box(Color.TRANSPARENT, 4, field_box, p.accent, 1))
+	theme.set_stylebox(&"read_only", &"FoldedPatternField", _box(p.hover, 4, field_box))
 	theme.set_constant(&"bottom_margin", &"Toasts", 40)
 
 

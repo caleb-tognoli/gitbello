@@ -40,6 +40,11 @@ pub struct CompareState {
     /// Indices into the shown comparison's files that the filter shows.
     shown: Vec<usize>,
     focus: Option<Focus>,
+    /// The repository's Folded files groups and the ones opened here.
+    fold: Arc<crate::folded::FoldRules>,
+    fold_open: HashSet<String>,
+    /// The list's rows: items are indices into `shown`.
+    rows: crate::folded::FoldedRows,
 }
 
 impl CompareState {
@@ -53,7 +58,48 @@ impl CompareState {
             filter: String::new(),
             shown: Vec::new(),
             focus: None,
+            fold: Arc::default(),
+            fold_open: HashSet::new(),
+            rows: crate::folded::FoldedRows::default(),
         }
+    }
+
+    /// The list's rows: files (indices for [`Self::shown_file`]) and folded
+    /// groups' headers.
+    pub fn rows(&self) -> &crate::folded::FoldedRows {
+        &self.rows
+    }
+
+    /// The row showing `path` (none while its group is closed).
+    pub fn row_of(&self, path: &Path) -> Option<usize> {
+        self.rows.row_of_item(self.shown_index(path)?)
+    }
+
+    pub(super) fn set_fold(&mut self, fold: Arc<crate::folded::FoldRules>, open: HashSet<String>) {
+        self.fold = fold;
+        self.fold_open = open;
+        self.build_rows();
+    }
+
+    fn build_rows(&mut self) {
+        let Some(result) = self.shown_comparison() else {
+            self.rows = crate::folded::FoldedRows::default();
+            return;
+        };
+        let body = self
+            .shown
+            .iter()
+            .enumerate()
+            .filter_map(|(row, &i)| result.files.get(i).map(|f| (row, f.path.as_path())));
+        let rows = crate::folded::FoldedRows::build(
+            &[],
+            body,
+            &[],
+            &self.fold,
+            &self.fold_open,
+            !self.filter.trim().is_empty(),
+        );
+        self.rows = rows;
     }
 
     pub fn request(&self) -> &CompareRequest {
@@ -143,6 +189,7 @@ impl CompareState {
             Some(result) => filter_files(&result.files, &self.filter),
             None => Vec::new(),
         };
+        self.build_rows();
     }
 }
 
@@ -165,7 +212,9 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key).filter(|s| s.is_ready()) else {
             return;
         };
-        state.compare = Some(CompareState::new(request));
+        let mut compare = CompareState::new(request);
+        compare.set_fold(state.fold.clone(), state.fold_open.compare.clone());
+        state.compare = Some(compare);
         state.compare_diff = None;
         self.diff_generation += 1;
         submit_compare(&self.scheduler, state, self.diff_generation);

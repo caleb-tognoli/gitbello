@@ -15,11 +15,11 @@ extends AcceptDialog
 ## status change.
 
 const THEME_TYPE: StringName = &"IgnoreRulesDialog"
-## The toolbar's buttons: id, label, icon, tooltip. Add's ▾ ("add_more")
-## follows Add; Stop tracking… only shows for a rule matching tracked files.
+## The toolbar's buttons: id, label, icon, tooltip. Add is a `SplitButton`
+## whose ▾ ("add_more") lists templates; Stop tracking… only shows for a rule
+## matching tracked files.
 const BUTTONS: Array[Array] = [
 	["add", "Add", &"Add", "New rule in this file"],
-	["add_more", "", &"ChevronDown", "Rules from a template"],
 	["remove", "Remove", &"Remove", "The selected rule"],
 	["untrack", "Stop tracking…", &"GitIgnore", "Files this rule matches; they stay on disk"],
 	["show_edits", "Show edits again", &"Restore", "The selected file's edits show in Changes again"],
@@ -69,18 +69,17 @@ func _ready() -> void:
 	split.add_child(left)
 	var toolbar: HBoxContainer = HBoxContainer.new()
 	left.add_child(toolbar)
-	# Add and its ▾ sit together, a hair apart.
-	var pair: HBoxContainer = HBoxContainer.new()
-	pair.add_theme_constant_override(&"separation", 1)
-	toolbar.add_child(pair)
 	for entry: Array in BUTTONS:
-		var action_button: Button = Button.new()
+		var action_button: Button = (SplitButton.new() as Button) if entry[0] == "add" else Button.new()
 		action_button.set_meta(&"label", entry[1])
 		action_button.set_meta(&"tooltip", entry[3])
 		action_button.icon = AppTheme.icon(entry[2])
 		action_button.pressed.connect(press.bind(String(entry[0])))
-		(pair if String(entry[0]).begins_with("add") else toolbar).add_child(action_button)
+		toolbar.add_child(action_button)
 		_buttons[String(entry[0])] = action_button
+	var add: SplitButton = _buttons["add"] as SplitButton
+	add.menu_tooltip = "Rules from a template"
+	add.menu_requested.connect(press.bind("add_more"))
 	add_child(_add_menu)
 	_lines.hide_root = true
 	_lines.columns = 2
@@ -262,7 +261,7 @@ func press(id: String) -> void:
 				_ops.open_pattern("")
 		"add_more":
 			_fill_add_menu()
-			var under: Button = _buttons["add_more"]
+			var under: Button = _buttons["add"]
 			_add_menu.open_at(under.get_screen_position() + Vector2(0.0, under.size.y))
 		"remove":
 			if _is_rule(line):
@@ -482,7 +481,7 @@ func _on_line_selected() -> void:
 
 func _show_hidden() -> void:
 	var on_edits: bool = _source == EDITS
-	for id: String in ["add", "add_more", "remove"]:
+	for id: String in ["add", "remove"]:
 		_buttons[id].visible = not on_edits
 	_buttons["show_edits"].visible = on_edits
 	if on_edits:

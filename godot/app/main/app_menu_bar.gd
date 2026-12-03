@@ -29,7 +29,7 @@ const MENUS: Array[Array] = [
 	["Repository", [&"sync.fetch", &"sync.pull", ["Pull with", [&"sync.pull_merge", &"sync.pull_rebase",
 			&"sync.pull_ff_only"], {&"sync.pull_merge": "Merge", &"sync.pull_rebase": "Rebase",
 			&"sync.pull_ff_only": "Fast-forward only"}], &"sync.push", &"sync.force_push", &"",
-		&"repo.remotes", &"repo.tags", &"repo.ignore_rules", &"", &"changes.shelve", &"shelf.restore_left", &"",
+		&"repo.remotes", &"repo.tags", &"repo.ignore_rules", &"repo.folded_files", &"", &"changes.shelve", &"shelf.restore_left", &"",
 		["Open in", [&"repo.open_terminal", &"repo.show_in_file_manager"], {&"repo.open_terminal": "Terminal",
 			&"repo.show_in_file_manager": "File manager"}], &"",
 		&"operation.continue", &"operation.skip", &"operation.open_resolver", &"operation.abort", &"",

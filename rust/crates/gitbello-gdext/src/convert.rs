@@ -19,6 +19,7 @@ use gitbello_core::diff::{
     DiffContent, DiffKind, FileDiff, LayoutRow, LineKind,
 };
 use gitbello_core::file_history::FileVersion;
+use gitbello_core::folded::{FoldGroup, FoldedGroup};
 use gitbello_core::git::{GitError, GitErrorKind};
 use gitbello_core::highlight::{DiffStates, LineState, Syntax, TokenKind};
 use gitbello_core::ignore::{
@@ -430,6 +431,60 @@ pub fn commit_file_row(file: &CommitFile) -> VarDictionary {
         "original_path" => &file.original_path.as_deref().map_or_else(GString::new, path_str),
         "code" => change_letter(file.change),
     }
+}
+
+/// A folded group's header in a file list: `{kind: "group", name, count,
+/// open}`.
+pub fn folded_group_row(group: &FoldedGroup) -> VarDictionary {
+    vdict! {
+        "kind" => "group",
+        "name" => &gstr(&group.name),
+        "count" => to_i64(group.items.len()),
+        "open" => group.open,
+    }
+}
+
+/// A Folded files group as saved: `{name, patterns, on}`.
+pub fn fold_group(group: &FoldGroup) -> VarDictionary {
+    let patterns: PackedStringArray = group.patterns.iter().map(|p| gstr(p)).collect();
+    vdict! {
+        "name" => &gstr(&group.name),
+        "patterns" => &patterns,
+        "on" => group.on,
+    }
+}
+
+/// Groups from [`fold_group`]'s form; entries without a name are skipped,
+/// and so are names seen before.
+pub fn fold_groups(groups: &Array<VarDictionary>) -> Vec<FoldGroup> {
+    let mut out: Vec<FoldGroup> = Vec::new();
+    for dict in groups.iter_shared() {
+        let name = dict
+            .get("name")
+            .and_then(|v| v.try_to::<GString>().ok())
+            .map(|n| n.to_string().trim().to_owned())
+            .unwrap_or_default();
+        if name.is_empty() || out.iter().any(|g| g.name == name) {
+            continue;
+        }
+        let patterns = dict
+            .get("patterns")
+            .and_then(|v| v.try_to::<PackedStringArray>().ok())
+            .map(|list| {
+                list.as_slice()
+                    .iter()
+                    .map(|p| p.to_string().trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let on = dict
+            .get("on")
+            .and_then(|v| v.try_to::<bool>().ok())
+            .unwrap_or(true);
+        out.push(FoldGroup { name, patterns, on });
+    }
+    out
 }
 
 /// One side of a comparison: `{spec, name, kind, full_name, oid}` (`name`

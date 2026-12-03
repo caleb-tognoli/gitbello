@@ -124,6 +124,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.commit_loaded.disconnect(_on_commit_loaded)
 		session.commit_diff_changed.disconnect(_on_diff_changed)
+		session.folded_changed.disconnect(_on_folded_changed)
 	session = value
 	_header.session = session
 	show_placeholder()
@@ -131,6 +132,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.commit_loaded.connect(_on_commit_loaded)
 		session.commit_diff_changed.connect(_on_diff_changed)
+		session.folded_changed.connect(_on_folded_changed)
 
 
 func file_list() -> CommitFileList:
@@ -228,6 +230,12 @@ func focus_files() -> void:
 		_files.select_only(0)
 
 
+## Folded files changed: the shown commit's files fold another way.
+func _on_folded_changed() -> void:
+	if not _shown_oid.is_empty():
+		_files.reload()
+
+
 func _on_commit_loaded() -> void:
 	var info: Dictionary = session.commit_info()
 	if info.is_empty() or _requested_oid.is_empty() or not String(info["oid"]).begins_with(_requested_oid):
@@ -323,8 +331,9 @@ func diff_menu() -> ActionMenu:
 
 
 ## The file list's context menu (the right-clicked file is selected): Open.
-func _show_file_menu(_row: int, at_position: Vector2) -> void:
-	_file_menu.open(Menus.file_at_commit(), _files.get_screen_position() + at_position)
+func _show_file_menu(row: int, at_position: Vector2) -> void:
+	_file_menu.open(Menus.folded_group() if _files.is_group_row(row) else Menus.file_at_commit([&"folded.fold_file"]),
+			_files.get_screen_position() + at_position)
 
 
 ## The file list's context menu, for tests.

@@ -242,6 +242,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.refreshing_changed.disconnect(_update_loading)
 		session.status_changed.disconnect(reload)
+		session.folded_changed.disconnect(reload)
 		session.operation_changed.disconnect(_on_operation_changed)
 		session.diff_changed.disconnect(_on_diff_changed)
 		session.selection_changed.disconnect(_on_selection_changed)
@@ -258,6 +259,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.refreshing_changed.connect(_update_loading)
 		session.status_changed.connect(reload)
+		session.folded_changed.connect(reload)
 		session.operation_changed.connect(_on_operation_changed)
 		session.diff_changed.connect(_on_diff_changed)
 		session.selection_changed.connect(_on_selection_changed)
@@ -496,7 +498,7 @@ func shelve_selected() -> void:
 	var paths: PackedStringArray = PackedStringArray()
 	for index: int in _list.highlighted_rows():
 		var row: Dictionary = _list.row(index)
-		if not row.is_empty() and not bool(row.get("conflicted", false)) and not bool(row.get("ignored", false)):
+		if row.has("path") and not bool(row.get("conflicted", false)) and not bool(row.get("ignored", false)):
 			paths.append(String(row["path"]))
 	_unsaved.before_action(func() -> void: ops.shelve(paths), paths)
 
@@ -514,13 +516,13 @@ func can_shelve() -> bool:
 ## a dialog.
 func shelve_listed() -> void:
 	if ops != null and session != null:
-		var paths: PackedStringArray = session.change_paths(0, _listed_changes())
+		var paths: PackedStringArray = session.shown_change_paths()
 		_unsaved.before_action(func() -> void: ops.shelve(paths), paths)
 
 
 func discard_listed() -> void:
 	if session != null:
-		_discard_paths(session.change_paths(0, _listed_changes()))
+		_discard_paths(session.shown_change_paths())
 
 
 func shelve_checked() -> void:
@@ -546,11 +548,6 @@ func can_shelve_lines() -> bool:
 func discard_checked() -> void:
 	if session != null:
 		_discard_paths(session.shown_picked_paths())
-
-
-## Rows of changed files shown (the ignored ones after them left out).
-func _listed_changes() -> int:
-	return session.shown_change_count() - session.shown_ignored_count()
 
 
 func _show_header_menu(at: Vector2) -> void:
@@ -1096,6 +1093,8 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 				&"changes.undo_discard"])
 		if has_conflict_blocks():
 			ids = Menus.conflict_block()
+	elif _list.is_group_row(_list.cursor):
+		ids = Menus.folded_group()
 	elif _highlights_ignored():
 		# An ignored file is not a change: it can only be opened or brought back.
 		ids = Menus.hidden_edits_file() if can_show_edits() else Menus.ignored_file()

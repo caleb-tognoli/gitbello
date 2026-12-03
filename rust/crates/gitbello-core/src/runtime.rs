@@ -76,6 +76,7 @@ mod compare;
 mod draft;
 mod file_history;
 mod find;
+mod folded;
 mod history_filter;
 mod identity;
 mod ignore;
@@ -116,6 +117,8 @@ pub use file_history::{
 };
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
+use folded::fold_rules;
+pub use folded::FoldedSettings;
 pub use history_filter::{HistoryIndex, FILTER_JOB_LABEL, TRACKED_PATHS_JOB_LABEL};
 pub use identity::{IDENTITIES_JOB_LABEL, IDENTITY_JOB_LABEL, IDENTITY_WRITE_JOB_LABEL};
 use ignore::{apply_ignore_picks, reload_ignore_rules, IgnoreState};
@@ -561,6 +564,11 @@ pub enum RuntimeEvent {
         paused: bool,
     },
     /// The repository library changed; `error` when saving it failed.
+    /// Folded files groups changed: the lists' rows (Changes, the commit's
+    /// files, Compare) were rebuilt.
+    FoldedChanged {
+        repo: PathBuf,
+    },
     LibraryChanged {
         error: Option<String>,
     },
@@ -819,6 +827,12 @@ pub struct RepoState {
     labels: HashMap<String, Vec<RefLabel>>,
     changes: ChangeList,
     change_filter: ChangeFilter,
+    /// The Folded files groups of this repository (see [`folded`]).
+    fold: Arc<crate::folded::FoldRules>,
+    /// The groups opened in each list, for this session.
+    fold_open: crate::folded::OpenGroups,
+    /// The loaded commit's files, with its folded groups.
+    commit_rows: crate::folded::FoldedRows,
     selection: Selection,
     amend: Option<AmendSession>,
     /// [`Selection::line_states`] of the Changes diff, per line.
@@ -929,6 +943,9 @@ impl RepoState {
             labels: HashMap::new(),
             changes: ChangeList::default(),
             change_filter: ChangeFilter::default(),
+            fold: Arc::default(),
+            fold_open: crate::folded::OpenGroups::default(),
+            commit_rows: crate::folded::FoldedRows::default(),
             selection: Selection::default(),
             amend: None,
             diff_picks: Vec::new(),
@@ -1504,13 +1521,20 @@ impl RepoState {
         };
         let in_flow = self.operation.is_some() || status.has_conflicts();
         let resolved: &[PathBuf] = if in_flow { &self.resolved } else { &[] };
-        self.changes = ChangeList::grouped(
+        let mut changes = ChangeList::grouped(
             status,
             &self.selection,
             &self.change_filter,
             resolved,
             &self.endings_only,
         );
+        changes.fold(
+            status,
+            &self.fold,
+            &self.fold_open.changes,
+            &self.change_filter,
+        );
+        self.changes = changes;
     }
 
     /// Whether `path` is a modified file whose only unstaged changes are
@@ -2460,6 +2484,7 @@ impl Runtime {
     pub fn load_library(&mut self, path: Option<PathBuf>) -> Option<ConfigError> {
         let (library, error) = RepoLibrary::load(path, &self.config.known_repos);
         self.library = library;
+        self.refresh_fold_rules();
         error
     }
 
@@ -4800,6 +4825,7 @@ impl Runtime {
                     out.push(RuntimeEvent::LibraryChanged { error });
                     state.toplevel = Some(toplevel);
                     state.paths = Some(paths);
+                    state.fold = Arc::new(fold_rules(&self.config, &self.library, state));
                     self.scheduler.request_refresh(&repo, RefreshSet::all());
                     submit_head_info(&self.scheduler, &repo);
                     identity::submit_identity(&self.scheduler, &repo);
@@ -4966,6 +4992,7 @@ impl Runtime {
                             .is_some_and(|r| details.oid.starts_with(r)) =>
                 {
                     state.commit = Some(*details);
+                    state.rebuild_commit_rows();
                     out.push(RuntimeEvent::CommitLoaded { repo });
                 }
                 EventKind::Finished(Err(error)) if error.kind != GitErrorKind::Cancelled => {

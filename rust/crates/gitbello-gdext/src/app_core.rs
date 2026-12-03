@@ -380,6 +380,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("version_ready", &[path.to_variant(), error.to_variant()]);
             }
         }
+        RuntimeEvent::FoldedChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("folded_changed", &[]);
+            }
+        }
         RuntimeEvent::CommitLoaded { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("commit_loaded", &[]);

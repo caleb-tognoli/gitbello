@@ -12,6 +12,7 @@ use gitbello_core::diff::minimap::{
 use gitbello_core::diff::version::VersionSide;
 use gitbello_core::diff::{Expand, PatchMode};
 use gitbello_core::draft::{Caret, EditKind};
+use gitbello_core::folded::{self, FoldGroup, FoldList, FoldedRows, ListRow};
 use gitbello_core::graph::{to_hex, HistoryQuery, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
 use gitbello_core::identity::{IdentityScope, IdentitySource};
@@ -120,6 +121,10 @@ impl RepoSession {
     /// The commit requested with `load_commit` arrived (`commit_info`).
     #[signal]
     fn commit_loaded();
+    /// Folded files groups changed: Changes, the commit's files and Compare
+    /// have new rows (docs/FOLDED_FILES.md).
+    #[signal]
+    fn folded_changed();
     /// The commit file diff loaded or failed (`commit_diff_info`).
     #[signal]
     fn commit_diff_changed();
@@ -1780,9 +1785,18 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.set_change_filter(&self.key, filter));
     }
 
-    /// Rows `start..start + count` of the changed files shown:
-    /// `{path, original_path, code, pick, conflicted, as_staged}` (code is
-    /// `M`, `A`, `D`, `R`, `?`, `U`, ...; pick is `all`, `none` or `partial`).
+    /// Rows the Changes list shows: the files, with the files Folded files
+    /// groups take under their headers (closed groups hide theirs).
+    #[func]
+    fn change_row_count(&self) -> i64 {
+        self.read(|s| to_i64(s.changes().rows().len())).unwrap_or(0)
+    }
+
+    /// Rows `start..start + count` of the Changes list: a file is
+    /// `{path, original_path, code, pick, conflicted, as_staged, folded}`
+    /// (code is `M`, `A`, `D`, `R`, `?`, `U`, ...; pick is `all`, `none` or
+    /// `partial`; `folded` under a group's header); a group's header is
+    /// `convert::folded_group_row` with the pick of its files.
     #[func]
     fn change_rows(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
@@ -1792,15 +1806,36 @@ impl RepoSession {
             let Some(status) = s.changes_status() else {
                 return rows;
             };
-            for &i in s.changes().indices().iter().skip(start).take(count) {
-                rows.push(&convert::change_row(&status.changes[i], s));
+            let list = s.changes().rows();
+            for row in list.rows().iter().skip(start).take(count) {
+                match *row {
+                    ListRow::Item(i) => {
+                        let mut dict = convert::change_row(&status.changes[i], s);
+                        if list.group_of_item(i).is_some() {
+                            dict.set("folded", true);
+                        }
+                        rows.push(&dict);
+                    }
+                    ListRow::Group(g) => {
+                        let group = &list.groups()[g];
+                        let pick = s.selection().state_of(
+                            group
+                                .items
+                                .iter()
+                                .map(|&i| status.changes[i].path.as_path()),
+                        );
+                        let mut dict = convert::folded_group_row(group);
+                        dict.set("pick", pick.id());
+                        rows.push(&dict);
+                    }
+                }
             }
             rows
         })
         .unwrap_or_default()
     }
 
-    /// Paths of rows `start..start + count`.
+    /// Paths of rows `start..start + count` ("" for a group's header).
     #[func]
     fn change_paths(&self, start: i64, count: i64) -> PackedStringArray {
         let start = usize::try_from(start).unwrap_or(0);
@@ -1810,27 +1845,51 @@ impl RepoSession {
                 return PackedStringArray::new();
             };
             s.changes()
-                .indices()
+                .rows()
+                .rows()
                 .iter()
                 .skip(start)
                 .take(count)
+                .map(|row| match *row {
+                    ListRow::Item(i) => path_str(&status.changes[i].path),
+                    ListRow::Group(_) => GString::new(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Every changed file the filter shows (folded ones included, ignored
+    /// ones left out): what the list header's Shelve all and Discard all act on.
+    #[func]
+    fn shown_change_paths(&self) -> PackedStringArray {
+        self.read(|s| {
+            let Some(status) = s.changes_status() else {
+                return PackedStringArray::new();
+            };
+            let changes = s.changes();
+            let listed = changes.indices().len() - changes.ignored();
+            changes.indices()[..listed]
+                .iter()
                 .map(|&i| path_str(&status.changes[i].path))
                 .collect()
         })
         .unwrap_or_default()
     }
 
-    /// Row of `path`, or -1.
+    /// Row of `path`, or -1 (also while its group is closed).
     #[func]
     fn change_index(&self, path: GString) -> i64 {
         let path = PathBuf::from(path.to_string());
         self.read(|s| {
             let status = s.changes_status()?;
-            s.changes()
+            let i = s
+                .changes()
                 .indices()
                 .iter()
-                .position(|&i| status.changes[i].path == path)
-                .map(to_i64)
+                .copied()
+                .find(|&i| status.changes[i].path == path)?;
+            s.changes().rows().row_of_item(i).map(to_i64)
         })
         .flatten()
         .unwrap_or(-1)
@@ -2515,20 +2574,40 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.set_compare_filter(&self.key, &text.to_string()));
     }
 
-    /// The files the filter shows, rows `start..start + count`
-    /// (`convert::compare_file_row`).
+    /// Rows of Compare's file list (the files the filter shows, folded
+    /// groups' headers, closed groups' files left out).
+    #[func]
+    fn compare_row_count(&self) -> i64 {
+        self.read(|s| s.compare().map_or(0, |c| to_i64(c.rows().len())))
+            .unwrap_or(0)
+    }
+
+    /// Rows `start..start + count` of Compare's file list: a file is
+    /// `convert::compare_file_row` (with `folded` under a group's header), a
+    /// group's header `convert::folded_group_row`.
     #[func]
     fn compare_files(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             let mut rows = Array::new();
-            if let Some(compare) = s.compare() {
-                let end = start.saturating_add(count).min(compare.shown_count());
-                for index in start..end {
-                    if let Some(file) = compare.shown_file(index) {
-                        rows.push(&convert::compare_file_row(file));
+            let Some(compare) = s.compare() else {
+                return rows;
+            };
+            let list = compare.rows();
+            for row in list.rows().iter().skip(start).take(count) {
+                match *row {
+                    ListRow::Item(i) => {
+                        let Some(file) = compare.shown_file(i) else {
+                            continue;
+                        };
+                        let mut dict = convert::compare_file_row(file);
+                        if list.group_of_item(i).is_some() {
+                            dict.set("folded", true);
+                        }
+                        rows.push(&dict);
                     }
+                    ListRow::Group(g) => rows.push(&convert::folded_group_row(&list.groups()[g])),
                 }
             }
             rows
@@ -2536,11 +2615,12 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// The row of `path` among the shown files, or -1.
+    /// The row of `path` in Compare's file list, or -1 (also while its group
+    /// is closed).
     #[func]
     fn compare_file_index(&self, path: GString) -> i64 {
         let path = PathBuf::from(path.to_string());
-        self.read(|s| s.compare()?.shown_index(&path))
+        self.read(|s| s.compare()?.row_of(&path))
             .flatten()
             .map_or(-1, to_i64)
     }
@@ -3110,17 +3190,39 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// Files of the loaded commit, rows `start..start + count`:
-    /// `{path, original_path, code}`.
+    /// Rows of the loaded commit's file list (its files, folded groups'
+    /// headers, closed groups' files left out).
+    #[func]
+    fn commit_row_count(&self) -> i64 {
+        self.read(|s| to_i64(s.commit_rows().len())).unwrap_or(0)
+    }
+
+    /// Rows `start..start + count` of the loaded commit's file list: a file
+    /// is `{path, original_path, code, folded}`, a group's header
+    /// `convert::folded_group_row`.
     #[func]
     fn commit_files(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             let mut rows = Array::new();
-            if let Some(commit) = s.commit() {
-                for file in commit.files.iter().skip(start).take(count) {
-                    rows.push(&convert::commit_file_row(file));
+            let Some(commit) = s.commit() else {
+                return rows;
+            };
+            let list = s.commit_rows();
+            for row in list.rows().iter().skip(start).take(count) {
+                match *row {
+                    ListRow::Item(i) => {
+                        let Some(file) = commit.files.get(i) else {
+                            continue;
+                        };
+                        let mut dict = convert::commit_file_row(file);
+                        if list.group_of_item(i).is_some() {
+                            dict.set("folded", true);
+                        }
+                        rows.push(&dict);
+                    }
+                    ListRow::Group(g) => rows.push(&convert::folded_group_row(&list.groups()[g])),
                 }
             }
             rows
@@ -3128,14 +3230,21 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// The row of `path` (repository-relative) in the loaded commit's files
-    /// (`commit_files`), or -1.
+    /// The row of `path` (repository-relative) in the loaded commit's file
+    /// list (`commit_files`), or -1 (also while its group is closed).
     #[func]
     fn commit_file_index(&self, path: GString) -> i64 {
         let path = PathBuf::from(path.to_string());
-        self.read(|s| s.commit()?.files.iter().position(|file| file.path == path))
-            .flatten()
-            .map_or(-1, to_i64)
+        self.read(|s| {
+            let i = s
+                .commit()?
+                .files
+                .iter()
+                .position(|file| file.path == path)?;
+            s.commit_rows().row_of_item(i)
+        })
+        .flatten()
+        .map_or(-1, to_i64)
     }
 
     /// Shows the diff of `path` in the loaded commit; `commit_diff_changed` follows.
@@ -3365,6 +3474,166 @@ impl RepoSession {
     #[func]
     fn undo_discard(&self) -> i64 {
         job_id(runtime_cell::with(|rt| rt.undo_discard(&self.key)).flatten())
+    }
+
+    // --- Folded files (docs/FOLDED_FILES.md) -----------------------------
+
+    /// Opens or closes the group `name` in `list` (`changes`, `commit` or
+    /// `compare`) for this session; the list's rows change at once (no
+    /// signal). Returns whether they changed.
+    #[func]
+    fn set_folded_open(&self, list: GString, name: GString, open: bool) -> bool {
+        let Some(list) = FoldList::parse(&list.to_string()) else {
+            return false;
+        };
+        runtime_cell::with(|rt| rt.set_fold_open(&self.key, list, &name.to_string(), open))
+            .unwrap_or(false)
+    }
+
+    /// The files group `name` holds in `list` (`changes`, `commit` or
+    /// `compare`), open or not: what its header's check box and menu act on.
+    #[func]
+    fn folded_group_paths(&self, list: GString, name: GString) -> PackedStringArray {
+        let name = name.to_string();
+        let list = FoldList::parse(&list.to_string());
+        self.read(|s| {
+            let paths: Vec<PathBuf> = match list {
+                Some(FoldList::Changes) => match s.changes_status() {
+                    Some(status) => group_items(s.changes().rows(), &name)
+                        .map(|i| status.changes[i].path.clone())
+                        .collect(),
+                    None => Vec::new(),
+                },
+                Some(FoldList::Commit) => match s.commit() {
+                    Some(commit) => group_items(s.commit_rows(), &name)
+                        .filter_map(|i| commit.files.get(i).map(|f| f.path.clone()))
+                        .collect(),
+                    None => Vec::new(),
+                },
+                Some(FoldList::Compare) => match s.compare() {
+                    Some(compare) => group_items(compare.rows(), &name)
+                        .filter_map(|i| compare.shown_file(i).map(|f| f.path.clone()))
+                        .collect(),
+                    None => Vec::new(),
+                },
+                None => Vec::new(),
+            };
+            paths.iter().map(|p| path_str(p)).collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The row of group `name`'s header in `list` (`changes`, `commit` or
+    /// `compare`), or -1.
+    #[func]
+    fn folded_group_row(&self, list: GString, name: GString) -> i64 {
+        let name = name.to_string();
+        let list = FoldList::parse(&list.to_string());
+        self.read(|s| match list {
+            Some(FoldList::Changes) => s.changes().rows().row_of_group(&name),
+            Some(FoldList::Commit) => s.commit_rows().row_of_group(&name),
+            Some(FoldList::Compare) => s.compare()?.rows().row_of_group(&name),
+            None => None,
+        })
+        .flatten()
+        .map_or(-1, to_i64)
+    }
+
+    /// What Folded files shows for this repository: `{repo_name, repo,
+    /// global, global_off}`; `repo` and `global` are groups `{name,
+    /// patterns, on, count}` (count: changed files the group folds on its
+    /// own), `global_off` the global groups switched off here.
+    #[func]
+    fn folded_settings(&self) -> VarDictionary {
+        let settings = runtime_cell::with(|rt| rt.folded_settings(&self.key)).unwrap_or_default();
+        let name = runtime_cell::with(|rt| rt.folded_repo_name(&self.key)).unwrap_or_default();
+        let groups = |list: &[FoldGroup]| {
+            let mut out: Array<VarDictionary> = Array::new();
+            for group in list {
+                let mut dict = convert::fold_group(group);
+                dict.set(
+                    "count",
+                    self.read(|s| to_i64(s.folded_count(group))).unwrap_or(0),
+                );
+                out.push(&dict);
+            }
+            out
+        };
+        let mut out = VarDictionary::new();
+        out.set("repo_name", &gstr(&name));
+        out.set("repo", &groups(&settings.repo));
+        out.set("global", &groups(&settings.global));
+        let off: PackedStringArray = settings.global_off.iter().map(|n| gstr(n)).collect();
+        out.set("global_off", &off);
+        out
+    }
+
+    /// Saves this repository's groups and the global groups switched off
+    /// here (`groups` as in `folded_settings`); `folded_changed` follows on
+    /// the next poll when the lists change. Returns an error text ("" when
+    /// saved).
+    #[func]
+    fn set_repo_folded(
+        &self,
+        groups: Array<VarDictionary>,
+        global_off: PackedStringArray,
+    ) -> GString {
+        let groups = convert::fold_groups(&groups);
+        let off: Vec<String> = global_off
+            .as_slice()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        match runtime_cell::with(|rt| rt.set_repo_folded(&self.key, groups, off)) {
+            Some(Err(err)) => gstr(&err.to_string()),
+            _ => GString::new(),
+        }
+    }
+
+    /// Saves every repository's groups (see `set_repo_folded`).
+    #[func]
+    fn set_global_folded(&self, groups: Array<VarDictionary>) -> GString {
+        let groups = convert::fold_groups(&groups);
+        match runtime_cell::with(|rt| rt.set_global_folded(groups)) {
+            Some(Err(err)) => gstr(&err.to_string()),
+            _ => GString::new(),
+        }
+    }
+
+    /// A group header's "Don't fold here": switches off this repository's
+    /// group `name`, or the global one here. Returns an error text ("" when
+    /// saved or when no group folds by that name).
+    #[func]
+    fn fold_off_here(&self, name: GString) -> GString {
+        match runtime_cell::with(|rt| rt.fold_off_here(&self.key, &name.to_string())) {
+            Some(Err(err)) => gstr(&err.to_string()),
+            _ => GString::new(),
+        }
+    }
+
+    /// How many changed files `patterns` fold, for Fold file…'s preview.
+    #[func]
+    fn folded_preview(&self, patterns: PackedStringArray) -> i64 {
+        let group = FoldGroup {
+            name: String::new(),
+            patterns: patterns
+                .as_slice()
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+            on: true,
+        };
+        self.read(|s| to_i64(s.folded_count(&group))).unwrap_or(0)
+    }
+
+    /// The templates Folded files offers: groups `{name, patterns, on}`.
+    #[func]
+    fn folded_templates(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        for group in folded::templates() {
+            out.push(&convert::fold_group(&group));
+        }
+        out
     }
 
     // --- Ignore rules (docs/IGNORE_RULES.md) ---------------------------
@@ -4273,4 +4542,12 @@ fn absorb_source(oid: &GString) -> gitbello_core::absorb::AbsorbSource {
     } else {
         gitbello_core::absorb::AbsorbSource::Commit(oid)
     }
+}
+
+/// The items of the group named `name` in `rows` (none without one).
+fn group_items<'a>(rows: &'a FoldedRows, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    rows.groups()
+        .iter()
+        .filter(move |g| g.name == name)
+        .flat_map(|g| g.items.iter().copied())
 }

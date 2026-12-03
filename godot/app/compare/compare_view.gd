@@ -262,6 +262,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.compare_changed.disconnect(_on_compare_changed)
 		session.compare_diff_changed.disconnect(_on_diff_changed)
+		session.folded_changed.disconnect(_on_folded_changed)
 	session = value
 	_files.session = session
 	_commits.session = session
@@ -271,6 +272,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.compare_changed.connect(_on_compare_changed)
 		session.compare_diff_changed.connect(_on_diff_changed)
+		session.folded_changed.connect(_on_folded_changed)
 
 
 # --- Opening and closing --------------------------------------------------------
@@ -484,6 +486,12 @@ func _remember() -> void:
 			bool(_request["working"]), String(_request["mode"]), names[0], names[1])
 	if not error.is_empty():
 		push_warning(error)
+
+
+## Folded files changed: the files fold another way.
+func _on_folded_changed() -> void:
+	if not _info.is_empty() and int(_info.get("shown_count", 0)) > 0:
+		_show_files()
 
 
 func _show_files() -> void:
@@ -755,9 +763,12 @@ func restore_side_name(which: String) -> String:
 	return tr("the parent commit") if which == "left" else tr("this commit")
 
 
-func _show_file_menu(_row: int, at_position: Vector2) -> void:
-	_show_actions(_file_menu, Menus.file_at_commit([&"compare.save_file_patch", &"", &"compare.restore_left",
-			&"compare.restore_right"]), _files.get_screen_position() + at_position, {
+func _show_file_menu(row: int, at_position: Vector2) -> void:
+	if _files.is_group_row(row):
+		_show_actions(_file_menu, Menus.folded_group(), _files.get_screen_position() + at_position, {})
+		return
+	_show_actions(_file_menu, Menus.file_at_commit([&"folded.fold_file", &"", &"compare.save_file_patch", &"",
+			&"compare.restore_left", &"compare.restore_right"]), _files.get_screen_position() + at_position, {
 		&"compare.save_file_patch": tr("Save as patch…"),
 		&"compare.restore_left": tr("Restore from %s") % restore_side_name("left"),
 		&"compare.restore_right": tr("Restore from %s") % restore_side_name("right"),

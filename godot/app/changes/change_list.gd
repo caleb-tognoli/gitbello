@@ -1,9 +1,10 @@
 class_name ChangeList
-extends VirtualList
+extends FoldingFileList
 ## The changed files of a worktree, one list with commit checkboxes (UX.md
-## Changes view): conflicted files first, then the rest by path. Rows come
-## from `RepoSession.change_rows()` (the files the filter shows) for a window
-## around the visible range only.
+## Changes view): conflicted files first, then the rest by path, then Folded
+## files groups (docs/FOLDED_FILES.md), whose header's checkbox checks their
+## files. Rows come from `RepoSession.change_rows()` (the files the filter
+## shows) for a window around the visible range only.
 ## During a merge or other operation, a line under the conflicted and resolved
 ## files sets them apart from the rest.
 ## The checkboxes are the only multi-file selection: one row is highlighted at
@@ -16,28 +17,25 @@ signal pick_toggled(paths: PackedStringArray, include: bool)
 ## The row under the cursor changed (an empty path when none).
 signal current_changed(path: String)
 
-## Rows fetched beyond each edge of the visible range.
-const FETCH_MARGIN: int = 64
 ## Larger selections are not carried over a reload (only the cursor is).
 const MAX_KEPT_SELECTION: int = 500
-var session: RepoSession = null
 ## The file typed in the diff while it has unsaved edits: its row ends with
 ## a dot.
 var unsaved_path: String = ""
 
-var _count: int = 0
-var _cache: Dictionary[int, Dictionary] = {}
 ## Highlighted paths and cursor path, recorded when the user changes the
 ## highlight (while rows and status still agree).
 var _kept_paths: PackedStringArray = PackedStringArray()
 var _kept_cursor: String = ""
+## The group whose header had the cursor ("" for a file).
+var _kept_group: String = ""
 var _reloading: bool = false
-var _painter: FileRowPainter = FileRowPainter.new()
 var _divider_color: Color = Color.WHITE
 
 
 func _ready() -> void:
 	super()
+	fold_list = "changes"
 	_painter.show_picks = true
 	multi_select = false
 	_update_theme()
@@ -57,13 +55,14 @@ func _notification(what: int) -> void:
 func reload() -> void:
 	var kept: PackedStringArray = _kept_paths
 	var cursor_path: String = _kept_cursor
+	var cursor_group: String = _kept_group
 	var old_cursor: int = cursor
 	_reloading = true
 	_cache.clear()
-	_count = session.shown_change_count() if session != null else 0
+	_count = _read_row_count()
 	refresh()
 	_selected.clear()
-	var new_cursor: int = _find(cursor_path)
+	var new_cursor: int = group_row(cursor_group) if not cursor_group.is_empty() else _find(cursor_path)
 	for path: String in kept:
 		var index: int = _find(path)
 		if index >= 0:
@@ -86,21 +85,7 @@ func reload_picks() -> void:
 	queue_redraw()
 
 
-## `{path, original_path, code, pick, conflicted, resolved, as_staged, locked}`
-## of a row (see `RepoSession.change_rows`), or {}.
-func row(index: int) -> Dictionary:
-	if index < 0 or index >= row_count():
-		return {}
-	if not _cache.has(index):
-		_fetch(index, 1)
-	return _cache.get(index, {})
-
-
-func path_at(index: int) -> String:
-	return String(row(index).get("path", ""))
-
-
-## Paths of `rows`, in row order.
+## Paths of `rows`, in row order (a group's header has none).
 func paths(rows: PackedInt32Array) -> PackedStringArray:
 	var out: PackedStringArray = PackedStringArray()
 	if rows.is_empty() or session == null:
@@ -111,7 +96,7 @@ func paths(rows: PackedInt32Array) -> PackedStringArray:
 	var first: int = sorted[0]
 	var span: PackedStringArray = session.change_paths(first, sorted[sorted.size() - 1] - first + 1)
 	for index: int in sorted:
-		if index - first < span.size():
+		if index - first < span.size() and not span[index - first].is_empty():
 			out.append(span[index - first])
 	return out
 
@@ -124,7 +109,8 @@ func highlighted_rows() -> PackedInt32Array:
 	return rows
 
 
-## Toggles the checkbox of the highlighted row. Conflicted files are skipped.
+## Toggles the checkbox of the highlighted row (a group's header: its
+## files). Conflicted files are skipped.
 func toggle_selection() -> void:
 	toggle_rows(highlighted_rows())
 
@@ -132,14 +118,20 @@ func toggle_selection() -> void:
 func toggle_rows(rows: PackedInt32Array) -> void:
 	var include: bool = false
 	var picked: PackedInt32Array = PackedInt32Array()
+	var group_files: PackedStringArray = PackedStringArray()
 	for index: int in rows:
 		var data: Dictionary = row(index)
 		if data.is_empty() or bool(data.get("conflicted", false)) or bool(data.get("ignored", false)):
 			continue
-		picked.append(index)
+		if is_group(data):
+			group_files.append_array(group_paths(String(data["name"])))
+		else:
+			picked.append(index)
 		include = include or String(data.get("pick", "none")) != "all"
-	if not picked.is_empty():
-		pick_toggled.emit(paths(picked), include)
+	var files: PackedStringArray = paths(picked)
+	files.append_array(group_files)
+	if not files.is_empty():
+		pick_toggled.emit(files, include)
 
 
 ## Clears the highlight and the cursor.
@@ -155,25 +147,12 @@ func ensure_cursor() -> void:
 		select_only(0)
 
 
-func _get_row_count() -> int:
-	return _count
+func _read_row_count() -> int:
+	return session.change_row_count() if session != null else 0
 
 
-func _prepare_rows(first: int, count: int) -> void:
-	for index: int in range(first, first + count):
-		if not _cache.has(index):
-			var start: int = maxi(0, first - FETCH_MARGIN)
-			_cache.clear()
-			_fetch(start, first + count + FETCH_MARGIN - start)
-			return
-
-
-func _fetch(start: int, count: int) -> void:
-	if session == null:
-		return
-	var rows: Array[Dictionary] = session.change_rows(start, count)
-	for j: int in rows.size():
-		_cache[start + j] = rows[j]
+func _fetch_rows(start: int, count: int) -> Array[Dictionary]:
+	return session.change_rows(start, count)
 
 
 func _find(path: String) -> int:
@@ -203,6 +182,7 @@ func _draw_row(index: int, rect: Rect2, _selected_row: bool) -> void:
 		data = data.duplicate()
 		data["unsaved"] = true
 	_painter.draw(self, rect, data)
+	_draw_group_line(index, rect, data)
 	if index + 1 < row_count() and _in_conflict_group(data) and not _in_conflict_group(_cache.get(index + 1, {})):
 		draw_line(Vector2(rect.position.x, rect.end.y - 0.5), Vector2(rect.end.x, rect.end.y - 0.5), _divider_color)
 
@@ -215,6 +195,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 	var data: Dictionary = row(row_at(at_position))
 	if data.is_empty():
 		return ""
+	if is_group(data):
+		return tr("Folded files: %s") % String(data["name"])
 	var tip: String = String(data["path"])
 	var rename: String = FileRowPainter.rename_tip(data)
 	if not rename.is_empty():
@@ -250,6 +232,7 @@ func _on_selection_changed() -> void:
 	if _reloading:
 		return
 	_kept_cursor = path_at(cursor)
+	_kept_group = group_name(cursor)
 	_kept_paths = PackedStringArray()
 	var rows: PackedInt32Array = selected_rows()
 	if rows.size() <= MAX_KEPT_SELECTION:

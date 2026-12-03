@@ -45,6 +45,8 @@ var _restoring: bool = false
 var _remotes_dialog: RemotesDialog = RemotesDialog.new()
 var _tags_dialog: TagsDialog = TagsDialog.new()
 var _ignore_rules_dialog: IgnoreRulesDialog = IgnoreRulesDialog.new()
+var _folded_files_dialog: FoldedFilesDialog = FoldedFilesDialog.new()
+var _fold_file_form: FoldFileForm = FoldFileForm.new()
 var _about: AboutDialog = AboutDialog.new()
 var _activity: ActivityPage = ACTIVITY_PAGE.instantiate() as ActivityPage
 ## Spins the busy tabs' icons.
@@ -83,8 +85,11 @@ func _ready() -> void:
 	_feedback.toasts = _toasts
 	_feedback.busy_changed.connect(func(_session: RepoSession) -> void: _update_tab_icons())
 	add_child(_feedback)
-	for dialog: Window in [_remotes_dialog, _tags_dialog, _ignore_rules_dialog, _about]:
+	for dialog: Window in [_remotes_dialog, _tags_dialog, _ignore_rules_dialog, _folded_files_dialog, _about]:
 		add_child(dialog)
+	add_child(_fold_file_form)
+	_fold_file_form.failed.connect(func(error: String) -> void:
+		_toasts.show_toast("Cannot save Folded files", error))
 	_library.name = "Library"
 	_library.toasts = _toasts
 	_library.is_open = func(path: String) -> bool: return page_for(path) != null
@@ -549,6 +554,14 @@ func tags_dialog() -> TagsDialog:
 
 func ignore_rules_dialog() -> IgnoreRulesDialog:
 	return _ignore_rules_dialog
+
+
+func folded_files_dialog() -> FoldedFilesDialog:
+	return _folded_files_dialog
+
+
+func fold_file_form() -> FoldFileForm:
+	return _fold_file_form
 
 
 ## The tab of repository or worktree `repo_path` (a session key), or null.
@@ -1400,6 +1413,26 @@ func _register_sync_actions() -> void:
 	Actions.register(&"repo.ignore_rules", "Ignore rules…", "Repository",
 			func() -> void: _ignore_rules_dialog.open(current_page().changes().ignore_ops()), PackedStringArray(),
 			is_ready, not_ready)
+	Actions.register(&"repo.folded_files", "Folded files…", "Repository",
+			func() -> void: _folded_files_dialog.open(current_page().session), PackedStringArray(),
+			is_ready, not_ready)
+	var fold_file: ActionRegistry.Action = Actions.register(&"folded.fold_file", "Fold file…", "Repository",
+			func() -> void: _fold_file_form.open(current_page().session, fold_paths()), PackedStringArray(),
+			func() -> bool: return is_ready.call() and not fold_paths().is_empty(),
+			_says("Select a file that isn't conflicted"))
+	fold_file.dynamic_label = func() -> String:
+		var count: int = fold_paths().size()
+		return tr("Fold %d files…") % count if count > 1 else ""
+	# A Folded files group's header menu: the header under the cursor.
+	Actions.register(&"folded.off_here", "Stop folding here", "Repository",
+			func() -> void:
+				var group: String = folded_header()
+				var error: String = current_page().session.fold_off_here(group)
+				if not error.is_empty():
+					_toasts.show_toast("Cannot save Folded files", error),
+			PackedStringArray(),
+			func() -> bool: return is_ready.call() and not folded_header().is_empty(),
+			_says("Select a folded group"))
 
 
 ## Branch, tag and commit actions. They act on the ref of a context menu or
@@ -2221,6 +2254,53 @@ func _open_path() -> String:
 	if page.view == WorktreeView.View.FILE:
 		return page.active_view().file_view().version_path()
 	return _view_diff_panel(page).shown_path()
+
+
+## The files Fold file… adds a pattern for: the highlighted files of the
+## current view's file list (Changes, the commit's files or Compare's), none
+## while one is conflicted or ignored.
+func fold_paths() -> PackedStringArray:
+	var page: RepoTab = current_page()
+	if page == null or page.session == null:
+		return PackedStringArray()
+	match page.view:
+		WorktreeView.View.CHANGES:
+			return page.changes().ignore_paths()
+		WorktreeView.View.HISTORY:
+			return _list_paths(page.history().details().files())
+		WorktreeView.View.COMPARE:
+			return _list_paths(page.active_view().compare().file_list())
+	return PackedStringArray()
+
+
+## The files of `list`'s highlighted rows (the cursor's when none are).
+static func _list_paths(list: FoldingFileList) -> PackedStringArray:
+	var rows: PackedInt32Array = list.selected_rows()
+	if rows.is_empty() and list.cursor >= 0:
+		rows = PackedInt32Array([list.cursor])
+	var out: PackedStringArray = PackedStringArray()
+	for index: int in rows:
+		var path: String = list.path_at(index)
+		if not path.is_empty():
+			out.append(path)
+	return out
+
+
+## The Folded files group whose header has the cursor in the current
+## view's file list (Changes, the commit's files or Compare's), or "".
+func folded_header() -> String:
+	var page: RepoTab = current_page()
+	if page == null or page.session == null:
+		return ""
+	var list: FoldingFileList = null
+	match page.view:
+		WorktreeView.View.CHANGES:
+			list = page.changes().list()
+		WorktreeView.View.HISTORY:
+			list = page.history().details().files()
+		WorktreeView.View.COMPARE:
+			list = page.active_view().compare().file_list()
+	return list.group_name(list.cursor) if list != null else ""
 
 
 ## The diff panel of `page`'s current view (Changes' for File history and

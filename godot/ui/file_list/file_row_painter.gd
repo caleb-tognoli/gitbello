@@ -12,6 +12,9 @@ extends RefCounted
 ## `EOL` chip. The file typed in the diff while it has unsaved edits
 ## (`unsaved`) ends with a dot.
 ## An `ignored` row ("Show ignored files") is drawn muted, with no checkbox.
+## A Folded files group's header (`kind: "group"`, docs/FOLDED_FILES.md) has
+## an arrow in the status icon's column, its name and its file count at the
+## right edge; the files under an open one (`folded`) are indented a column.
 ## Colors and sizes come from the `ChangeList` theme type.
 
 const THEME_TYPE: StringName = &"ChangeList"
@@ -64,6 +67,7 @@ var _chip_font_size: int = 0
 var _chip_box: StyleBoxFlat = StyleBoxFlat.new()
 var _ignored_color: Color = Color.WHITE
 var _unsaved_color: Color = Color.WHITE
+var _divider_color: Color = Color.WHITE
 ## Draw the commit-selection checkbox before each row.
 var show_picks: bool = false
 var _picks: PickPainter = PickPainter.new()
@@ -86,6 +90,7 @@ func update_theme(control: Control) -> void:
 	_chip_box.set_corner_radius_all(control.get_theme_constant(&"chip_radius", THEME_TYPE))
 	_ignored_color = control.get_theme_color(&"ignored_color", THEME_TYPE)
 	_unsaved_color = control.get_theme_color(&"unsaved_color", THEME_TYPE)
+	_divider_color = control.get_theme_color(&"divider_color", THEME_TYPE)
 	_code_colors.clear()
 	for code: String in CODE_COLORS:
 		_code_colors[code] = control.get_theme_color(CODE_COLORS[code], THEME_TYPE)
@@ -93,6 +98,9 @@ func update_theme(control: Control) -> void:
 
 func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	if data.is_empty() or _font == null:
+		return
+	if String(data.get("kind", "")) == "group":
+		_draw_group(canvas, rect, data)
 		return
 	var baseline: float = rect.position.y + (rect.size.y + _font.get_ascent(_font_size) - _font.get_descent(_font_size)) / 2.0
 	var x: float = rect.position.x + _padding
@@ -103,6 +111,8 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 			_picks.draw(canvas, _picks.box_rect(rect, x), "none" if conflicted else String(data.get("pick", "none")),
 					conflicted or bool(data.get("locked", false)))
 		x += pick_width()
+	if bool(data.get("folded", false)):
+		x += _code_width
 	var code: String = String(data.get("code", ""))
 	var resolved: bool = bool(data.get("resolved", false))
 	var icon: Texture2D = AppTheme.icon(&"StatusSuccess") if resolved else code_icon(code)
@@ -157,9 +167,53 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 			_font_size, name_color)
 
 
+func _draw_group(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
+	var x: float = rect.position.x + _padding
+	if show_picks:
+		_picks.draw(canvas, _picks.box_rect(rect, x), String(data.get("pick", "none")), false)
+		x += pick_width()
+	var top: float = rect.position.y + (rect.size.y - _icon_size) / 2.0
+	var arrow: Texture2D = AppTheme.icon(&"GuiTreeArrowDown" if bool(data.get("open", false)) else &"GuiTreeArrowRight")
+	if arrow != null:
+		canvas.draw_texture_rect(arrow, Rect2(x, top, _icon_size, _icon_size), false, _dir_color)
+	x += _code_width
+	# The name, then its count in a chip right after it.
+	var count_text: String = str(int(data.get("count", 0)))
+	var chip_width: float = _chip_width(count_text)
+	var gap: float = roundf(_padding / 2.0)
+	var room: float = rect.end.x - _padding - chip_width - gap - x
+	var text_top: float = rect.position.y + (rect.size.y - _font.get_height(_font_size)) / 2.0
+	var name_width: float = 0.0
+	if room > 0.0:
+		var group_text: String = String(data.get("name", ""))
+		_trimmed(group_text, room).draw(canvas.get_canvas_item(), Vector2(x, text_top), _path_color)
+		name_width = minf(_text_width(group_text), room)
+	_draw_chip(canvas, count_text, x + name_width + gap + chip_width, rect)
+
+
+## Draws the line above a group's header drawn in `rect` (not on the first
+## row), parting it from the rows above.
+func draw_group_line(canvas: CanvasItem, rect: Rect2) -> void:
+	var y: float = rect.position.y + 0.5
+	canvas.draw_line(Vector2(rect.position.x, y), Vector2(rect.end.x, y), _divider_color)
+
+
+## Whether `at` (in the row's coordinates) is on the arrow of a group's
+## header drawn in `rect`.
+func is_on_arrow(rect: Rect2, at: Vector2) -> bool:
+	# Without a checkbox, the padding before the arrow counts too.
+	var left: float = rect.position.x + _padding + pick_width()
+	return at.x >= (left if show_picks else rect.position.x) and at.x < left + _code_width
+
+
 ## How wide the unsaved dot is beside text of `font_size`.
 static func unsaved_dot_size(font_size: int) -> float:
 	return roundf(float(font_size) * 0.5)
+
+
+## How wide `_draw_chip` draws `text`.
+func _chip_width(text: String) -> float:
+	return _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, _chip_font_size).x + roundf(_padding / 2.0) * 2.0
 
 
 ## Draws `text` in a small chip ending at `right`, centred in `rect`;

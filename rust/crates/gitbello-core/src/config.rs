@@ -13,6 +13,7 @@ use toml::{Table, Value};
 
 use crate::avatars::Providers;
 use crate::diff::viewer::{DiffMode, Viewer};
+use crate::folded::FoldGroup;
 use crate::ops::PullMode;
 
 /// ARCHITECTURE D15: worktrees go in the repository's locally ignored `.worktrees` folder.
@@ -142,6 +143,8 @@ pub struct Config {
     pub avatar_providers: Providers,
     /// Action id to shortcut text (`"Ctrl+Shift+P"`); overrides the defaults.
     pub keybindings: BTreeMap<String, String>,
+    /// Folded files groups for every repository (docs/FOLDED_FILES.md).
+    pub folded_files: Vec<FoldGroup>,
     /// Keys this version does not model, kept as read.
     extra: Table,
 }
@@ -236,6 +239,7 @@ impl Default for Config {
             avatars: true,
             avatar_providers: Providers::ALL,
             keybindings: BTreeMap::new(),
+            folded_files: Vec::new(),
             extra: Table::new(),
         }
     }
@@ -345,6 +349,7 @@ const KEYS: &[&str] = &[
     "avatars",
     "avatar_providers",
     "keybindings",
+    "folded_files",
 ];
 
 impl Config {
@@ -455,6 +460,7 @@ impl Config {
             avatars: take_bool(&mut table, "avatars")?.unwrap_or(true),
             avatar_providers: take_providers(&mut table, "avatar_providers")?,
             keybindings: migrate_keybindings(take_string_map(&mut table, "keybindings")?),
+            folded_files: crate::folded::parse_groups(table.remove("folded_files")),
             extra: table,
         };
         Ok(config)
@@ -573,6 +579,12 @@ impl Config {
                 .map(|(action, shortcut)| (action.clone(), Value::String(shortcut.clone())))
                 .collect();
             table.insert("keybindings".into(), Value::Table(bindings));
+        }
+        if !self.folded_files.is_empty() {
+            table.insert(
+                "folded_files".into(),
+                crate::folded::groups_value(&self.folded_files),
+            );
         }
         for (key, value) in &self.extra {
             if !KEYS.contains(&key.as_str()) {
@@ -812,6 +824,7 @@ mod tests {
             avatars: false,
             avatar_providers: Providers::ALL.with(crate::avatars::Provider::Gravatar, false),
             keybindings: [("palette".to_owned(), "Ctrl+Shift+K".to_owned())].into(),
+            folded_files: vec![crate::folded::FoldGroup::new("Lockfiles", &["*.lock"])],
             extra: Table::new(),
         };
         assert_eq!(Config::parse(&config.to_toml()).unwrap(), config);

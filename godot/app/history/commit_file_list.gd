@@ -1,22 +1,15 @@
 class_name CommitFileList
-extends VirtualList
+extends FoldingFileList
 ## Files changed by the loaded commit, from `RepoSession.commit_files()`,
-## fetched for a window around the visible rows.
+## fetched for a window around the visible rows; Folded files groups
+## (docs/FOLDED_FILES.md) come after the other files.
 
 ## The row under the cursor changed (empty `path` when none).
 signal current_changed(path: String)
 
-const FETCH_MARGIN: int = 64
-
-var session: RepoSession = null
-
-var _count: int = 0
-var _cache: Dictionary[int, Dictionary] = {}
-var _painter: FileRowPainter = FileRowPainter.new()
-
-
 func _ready() -> void:
 	super()
+	fold_list = "commit"
 	_painter.update_theme(self)
 	selection_changed.connect(func() -> void: current_changed.emit(path_at(cursor)))
 
@@ -27,9 +20,10 @@ func _notification(what: int) -> void:
 		queue_redraw()
 
 
-## Shows `count` files of the newly loaded commit (no selection).
+## Shows the newly loaded commit's `count` files, with its folded groups
+## (none when `count` is 0; no selection).
 func show_files(count: int) -> void:
-	_count = count
+	_count = _read_row_count() if count > 0 else 0
 	_cache.clear()
 	clear_selection()
 	cursor = -1
@@ -37,45 +31,41 @@ func show_files(count: int) -> void:
 	refresh()
 
 
-func row(index: int) -> Dictionary:
-	if index < 0 or index >= _count or session == null:
-		return {}
-	if not _cache.has(index):
-		_fetch(index, 1)
-	return _cache.get(index, {})
+## Reads the rows again after Folded files changed, keeping the cursor's
+## file (or group).
+func reload() -> void:
+	var path: String = path_at(cursor)
+	var group: String = group_name(cursor)
+	_count = _read_row_count()
+	_cache.clear()
+	refresh()
+	var kept: int = group_row(group) if not group.is_empty() else (
+			session.commit_file_index(path) if session != null and not path.is_empty() else -1)
+	select_only(kept)
+	if kept >= 0:
+		scroll_to_row(kept)
 
 
-func path_at(index: int) -> String:
-	return String(row(index).get("path", ""))
+func _read_row_count() -> int:
+	return session.commit_row_count() if session != null else 0
 
 
-func _get_row_count() -> int:
-	return _count
-
-
-func _prepare_rows(first: int, count: int) -> void:
-	for index: int in range(first, first + count):
-		if not _cache.has(index):
-			var start: int = maxi(0, first - FETCH_MARGIN)
-			_cache.clear()
-			_fetch(start, first + count + FETCH_MARGIN - start)
-			return
-
-
-func _fetch(start: int, count: int) -> void:
-	var rows: Array[Dictionary] = session.commit_files(start, count)
-	for i: int in rows.size():
-		_cache[start + i] = rows[i]
+func _fetch_rows(start: int, count: int) -> Array[Dictionary]:
+	return session.commit_files(start, count)
 
 
 func _draw_row(index: int, rect: Rect2, _selected_row: bool) -> void:
-	_painter.draw(self, rect, _cache.get(index, {}))
+	var data: Dictionary = _cache.get(index, {})
+	_painter.draw(self, rect, data)
+	_draw_group_line(index, rect, data)
 
 
 func _get_tooltip(at_position: Vector2) -> String:
 	var data: Dictionary = row(row_at(at_position))
 	if data.is_empty():
 		return ""
+	if is_group(data):
+		return tr("Folded files: %s") % String(data["name"])
 	var lines: PackedStringArray = PackedStringArray([String(data["path"])])
 	var rename: String = FileRowPainter.rename_tip(data)
 	if not rename.is_empty():

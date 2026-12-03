@@ -51,7 +51,7 @@ static func commit() -> Array:
 static func changed_file(ignore: Variant) -> Array:
 	return [&"diff.open_file", &"changes.show_file", &"file_history.open", FolderHistory.submenu(),
 		&"changes.copy_path", &"", &"conflict.file_ours", &"conflict.file_theirs", &"conflict.reopen", &"",
-		ignore, &"changes.restore_line_endings", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
+		ignore, &"folded.fold_file", &"changes.restore_line_endings", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
 
 
 ## An ignored file's menu ("Show ignored files"): open it or bring it back.
@@ -74,6 +74,11 @@ static func file_at_commit(extra: Array = []) -> Array:
 		&"diff.open_web", &""]
 	out.append_array(extra)
 	return out
+
+
+## A Folded files group header's menu (docs/FOLDED_FILES.md).
+static func folded_group() -> Array:
+	return [&"folded.off_here", &"", &"repo.folded_files"]
 
 
 ## A diff's menu: copy, open, view, then `extra` (what changes the file).

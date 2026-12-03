@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::diff::{build_patch, DiffKind, DiffTarget, FileDiff, LineKind, PatchMode};
+use crate::folded::{FoldRules, FoldedRows};
 use crate::repo::{Change, FileChange, FileState, RepoStatus};
 
 /// Indices into [`RepoStatus::changes`]: conflicted files first (with the
@@ -20,6 +21,11 @@ pub struct ChangeList {
     total: usize,
     /// Ignored files among those shown (the last ones).
     ignored: usize,
+    /// Conflicted and resolved files among those shown (the first ones).
+    conflicts: usize,
+    /// The rows the list shows: `indices` with the files Folded files
+    /// groups take moved under their headers ([`Self::fold`]).
+    rows: FoldedRows,
 }
 
 impl ChangeList {
@@ -68,11 +74,51 @@ impl ChangeList {
             .iter()
             .filter(|&&i| status.changes[i].state == FileState::Ignored)
             .count();
+        let conflicts = indices
+            .iter()
+            .take_while(|&&i| {
+                let change = &status.changes[i];
+                is_conflicted(change) || resolved.contains(&change.path)
+            })
+            .count();
+        let rows = FoldedRows::plain(indices.iter().copied());
         Self {
             indices,
             total,
             ignored,
+            conflicts,
+            rows,
         }
+    }
+
+    /// Moves the files `rules` fold under their groups' headers, after the
+    /// other files and before ignored ones; conflicted and resolved files
+    /// never fold. A group is open when `open` names it, or while `filter`
+    /// is active (every group left then holds matches).
+    pub fn fold(
+        &mut self,
+        status: &RepoStatus,
+        rules: &FoldRules,
+        open: &HashSet<String>,
+        filter: &ChangeFilter,
+    ) {
+        if rules.is_empty() {
+            self.rows = FoldedRows::plain(self.indices.iter().copied());
+            return;
+        }
+        let tail_start = self.indices.len() - self.ignored;
+        let head = &self.indices[..self.conflicts.min(tail_start)];
+        let body = self.indices[head.len()..tail_start]
+            .iter()
+            .map(|&i| (i, status.changes[i].path.as_path()));
+        let tail = &self.indices[tail_start..];
+        self.rows = FoldedRows::build(head, body, tail, rules, open, filter.is_active());
+    }
+
+    /// The rows shown: files (indices into [`RepoStatus::changes`]) and
+    /// folded groups' headers.
+    pub fn rows(&self) -> &FoldedRows {
+        &self.rows
     }
 
     pub fn indices(&self) -> &[usize] {

@@ -15,6 +15,7 @@ use toml::{Table, Value};
 
 use crate::backend::GitBackend;
 use crate::config::ConfigError;
+use crate::folded::FoldGroup;
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::repo::{FileState, Head, RepoPaths};
 use crate::runtime::normalize;
@@ -41,6 +42,10 @@ pub struct RepoEntry {
     pub root_commit: Option<String>,
     /// What new worktrees of this repository get (UX.md New task).
     pub setup: WorktreeSetup,
+    /// This repository's own Folded files groups (docs/FOLDED_FILES.md).
+    pub folded: Vec<FoldGroup>,
+    /// Global Folded files groups switched off in this repository.
+    pub folded_global_off: Vec<String>,
     extra: Table,
 }
 
@@ -54,6 +59,8 @@ impl RepoEntry {
             last_opened_at: None,
             root_commit: None,
             setup: WorktreeSetup::default(),
+            folded: Vec::new(),
+            folded_global_off: Vec::new(),
             extra: Table::new(),
         }
     }
@@ -100,6 +107,14 @@ impl RepoEntry {
             }
             _ => WorktreeSetup::default(),
         };
+        let folded = crate::folded::parse_groups(table.remove("folded"));
+        let folded_global_off = match table.remove("folded_global_off") {
+            Some(Value::Array(items)) => items
+                .into_iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
+            _ => Vec::new(),
+        };
         Some(Self {
             path,
             display_name,
@@ -108,6 +123,8 @@ impl RepoEntry {
             last_opened_at,
             root_commit,
             setup,
+            folded,
+            folded_global_off,
             extra: table,
         })
     }
@@ -141,6 +158,13 @@ impl RepoEntry {
                 setup.insert("command".into(), Value::String(self.setup.command.clone()));
             }
             table.insert("setup".into(), Value::Table(setup));
+        }
+        if !self.folded.is_empty() {
+            table.insert("folded".into(), crate::folded::groups_value(&self.folded));
+        }
+        if !self.folded_global_off.is_empty() {
+            let off = self.folded_global_off.iter().cloned().map(Value::String);
+            table.insert("folded_global_off".into(), Value::Array(off.collect()));
         }
         for (key, value) in &self.extra {
             table.entry(key.clone()).or_insert_with(|| value.clone());
@@ -302,6 +326,26 @@ impl RepoLibrary {
         true
     }
 
+    /// Sets `path`'s own Folded files groups and the global ones switched off
+    /// there. Returns whether it changed.
+    pub fn set_folded(
+        &mut self,
+        path: &Path,
+        groups: Vec<FoldGroup>,
+        global_off: Vec<String>,
+    ) -> bool {
+        let Some(i) = self.index(path) else {
+            return false;
+        };
+        let entry = &mut self.entries[i];
+        if entry.folded == groups && entry.folded_global_off == global_off {
+            return false;
+        }
+        entry.folded = groups;
+        entry.folded_global_off = global_off;
+        true
+    }
+
     /// Records the root commit read for `path`. Returns whether it changed.
     pub fn set_root_commit(&mut self, path: &Path, root: &str) -> bool {
         let Some(i) = self.index(path) else {
@@ -334,6 +378,10 @@ impl RepoLibrary {
             entry.display_name = entry.display_name.or(other.display_name);
             if entry.setup.is_empty() {
                 entry.setup = other.setup;
+            }
+            if entry.folded.is_empty() && entry.folded_global_off.is_empty() {
+                entry.folded = other.folded;
+                entry.folded_global_off = other.folded_global_off;
             }
         }
         entry.path = new;
@@ -610,6 +658,26 @@ mod tests {
         assert_eq!(loaded.entries(), library.entries());
         let recent: Vec<String> = loaded.recent(5).iter().map(|e| e.name()).collect();
         assert_eq!(recent, ["c", "Alpha"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn keeps_each_repositorys_folded_groups() {
+        let dir = temp("folded");
+        let file = dir.join(FILE_NAME);
+        let (mut library, _) = RepoLibrary::load(Some(file.clone()), &[]);
+        library.touch(Path::new("/r/a"), 1);
+        library.touch(Path::new("/r/b"), 2);
+        let groups = vec![FoldGroup::new("Snapshots", &["*.snap"])];
+        let off = vec!["Lockfiles".to_owned()];
+        assert!(library.set_folded(Path::new("/r/a"), groups.clone(), off.clone()));
+        assert!(!library.set_folded(Path::new("/r/a"), groups.clone(), off.clone()));
+        assert!(!library.set_folded(Path::new("/r/x"), groups.clone(), off.clone()));
+        library.save().unwrap();
+        let (loaded, _) = RepoLibrary::load(Some(file), &[]);
+        let a = loaded.get(Path::new("/r/a")).unwrap();
+        assert_eq!((&a.folded, &a.folded_global_off), (&groups, &off));
+        assert!(loaded.get(Path::new("/r/b")).unwrap().folded.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 
