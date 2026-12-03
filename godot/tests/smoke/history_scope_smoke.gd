@@ -32,7 +32,10 @@ func run() -> void:
 	expect(history.find_child("GoToHead", true, false) == null, "there is no current-commit button")
 	expect(history.find_child("Tracking", true, false) == null, "there is no tracking row")
 	var options: OptionsPopover = history.options_popover()
-	expect_eq(options.ids(), PackedStringArray(["scope", "rows", "graph"]), "the options are branches, rows and the graph")
+	expect_eq(options.ids(), PackedStringArray(["show", "scope", "rows", "graph"]),
+			"the options are Show, branches, rows and the graph")
+	var show: SegmentedControl = options.control("show") as SegmentedControl
+	expect_eq(show.ids(), PackedStringArray(["all", "matches"]), "Show: All | Matches")
 	var scope: SegmentedControl = options.control("scope") as SegmentedControl
 	expect_eq(scope.ids(), PackedStringArray(["current", "all"]), "branches: Current | All")
 	expect_eq(scope.choice_button("current").text, "Current", "the first choice is current")

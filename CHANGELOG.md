@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### History filter
+- History's funnel button is now the first row of the search field's options: Show All
+  highlights the matches among every commit, Show Matches lists only them. The options
+  button shows a badge while a search lists only matches, and clearing the search keeps
+  your choice. View → History has Show all commits and Show only matching commits.
+- Folder history no longer switches to Show Matches: it searches the folder the way Show
+  is set.
+
 ### Repositories
 - A repository git refuses because another account owns its folder says **Not trusted**
   in its tab and on Home, with **Trust this folder**, which adds it to git's global

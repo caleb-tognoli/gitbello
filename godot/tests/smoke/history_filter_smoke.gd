@@ -1,10 +1,11 @@
 extends SmokeTest
 ## History's filter: the text matches whole messages (the details mark a
-## match in the body), the funnel (`history.only_matches`) lists only the
-## matches linked by dotted edges, paths are chips added with Tab (from the
-## completion list or as typed), Backspace and Escape remove them, and Folder
-## history lists the commits that touched a folder. Builds its own repository
-## in the fixtures folder. Skipped without `--fixtures`.
+## match in the body), the options' Show Matches (`history.show_matches`)
+## lists only the matches linked by dotted edges with the options badge on
+## while searching, paths are chips added with Tab (from the completion list
+## or as typed), Backspace and Escape remove them, and Folder history
+## searches a folder without changing Show. Builds its own repository in the
+## fixtures folder. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -27,20 +28,31 @@ func run() -> void:
 	var list: CommitList = history.commit_list()
 	var field: FilterField = history.search_field()
 	expect(await wait_until(func() -> bool: return list.row_count() == 5), "the five commits load")
-	expect(not history.funnel_button().button_pressed, "the funnel starts off")
-	expect(Actions.get_action(&"history.only_matches") != null, "Show only matching commits is an action")
+	var options: OptionsPopover = history.options_popover()
+	expect_eq(options.value("show"), "all", "Show starts on All")
+	expect_eq(options.ids()[0], "show", "Show is the options' first row")
+	expect(not options.is_counted("show"), "Show is no filter the field clears")
+	expect(Actions.get_action(&"history.show_all") != null and Actions.get_action(&"history.show_matches") != null,
+			"Show all commits and Show only matching commits are actions")
+	expect(Actions.get_action(&"history.only_matches") == null, "the old toggle is gone")
+	expect_eq(field.options_badge().count, 0, "no badge without a search")
 
-	# Funnel off: a body-only match is highlighted among the rest.
+	# Show All: a body-only match is highlighted among the rest.
 	field.set_text("widget")
 	expect(await wait_until(func() -> bool: return history.status_text() == "1/1"), "the body's word matches: %s" % history.status_text())
 	expect_eq(list.row_count(), 5, "every commit stays listed")
 	expect(await wait_until(func() -> bool: return history.details().summary_text() == "Fix the parser"), "the match is selected")
 	expect_eq(history.details().header().body_marks().size(), 1, "the details mark the match in the message")
+	expect_eq(field.options_badge().count, 0, "no badge while All highlights the matches")
 
-	# Funnel on: only the matches.
-	expect(Actions.run_action(&"history.only_matches"), "the funnel's action runs")
+	# Show Matches: only the matches.
+	expect(Actions.run_action(&"history.show_matches"), "Show only matching commits runs")
 	expect(Core.history_only_matches(), "the setting is saved")
-	expect(history.funnel_button().button_pressed, "the funnel shows on")
+	expect_eq(options.value("show"), "matches", "the options show Matches")
+	expect(Actions.get_action(&"history.show_matches").is_checked() and not Actions.get_action(&"history.show_all").is_checked(),
+			"the menu checks Only matches")
+	expect_eq(field.options_badge().count, 1, "the badge counts Show while searching")
+	expect(field.options_button().button_pressed, "the options button looks pressed")
 	expect(await wait_until(func() -> bool: return list.row_count() == 1), "only the match is listed: %d rows" % list.row_count())
 	expect(await wait_until(func() -> bool: return history.status_text() == "1"), "the field counts the matches: %s" % history.status_text())
 	expect_eq(list.hash_at(0), _git(repo, ["rev-parse", "HEAD~2"]), "the listed row is the match")
@@ -74,6 +86,11 @@ func run() -> void:
 	press("Escape")
 	expect(history.paths().is_empty(), "Escape in the empty field clears the paths")
 	expect(await wait_until(func() -> bool: return list.row_count() == 5), "without a search every commit is listed")
+	expect_eq(field.options_badge().count, 0, "no badge without a search")
+	expect(not field.options_button().button_pressed, "nor a pressed options button")
+	field.clear_filters()
+	expect(Core.history_only_matches(), "clearing the field keeps Show on Matches")
+	expect_eq(options.value("show"), "matches", "and the options say so")
 
 	# Folder history.
 	expect_eq(FolderHistory.parents("src/app/main.gd"), PackedStringArray(["src/app/", "src/"]), "a file's folders, innermost first")
@@ -89,11 +106,19 @@ func run() -> void:
 	expect_eq(label.folder_at(1.0), "src/", "the path's first folder is a link")
 	label.queue_free()
 
-	# Funnel off again: the whole graph, the folder's commits highlighted.
-	expect(Actions.run_action(&"history.only_matches"), "the funnel turns off")
-	expect(not Core.history_only_matches(), "and is saved off")
+	# Show All from the options: the whole graph, the folder's commits highlighted.
+	(options.control("show") as SegmentedControl).choice_button("all").pressed.emit()
+	expect(not Core.history_only_matches(), "the options' All is saved")
+	expect_eq(field.options_badge().count, 0, "the badge goes")
 	expect(await wait_until(func() -> bool: return list.row_count() == 5), "every commit is listed again")
 	expect(await wait_until(func() -> bool: return history.status_text().ends_with("/3")), "the three matches are counted: %s" % history.status_text())
+
+	# Folder history leaves Show alone: it highlights a folder's commits.
+	FolderHistory.request("src/app/")
+	expect_eq(history.paths(), PackedStringArray(["src/app/"]), "Folder history searches the folder")
+	expect(not Core.history_only_matches(), "Show stays on All")
+	expect(await wait_until(func() -> bool: return history.status_text().ends_with("/2")), "the folder's two commits are highlighted: %s" % history.status_text())
+	expect_eq(list.row_count(), 5, "among every commit")
 	main.queue_free()
 
 

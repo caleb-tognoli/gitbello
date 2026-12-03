@@ -146,7 +146,8 @@ func _ready() -> void:
 	Actions.set_checked(&"history.compact_rows", func() -> bool: return Core.history_compact(), true)
 	Actions.set_checked(&"history.detailed_rows", func() -> bool: return not Core.history_compact(), true)
 	Actions.set_checked(&"history.toggle_graph", func() -> bool: return Core.history_graph())
-	Actions.set_checked(&"history.only_matches", func() -> bool: return Core.history_only_matches())
+	Actions.set_checked(&"history.show_all", func() -> bool: return not Core.history_only_matches(), true)
+	Actions.set_checked(&"history.show_matches", func() -> bool: return Core.history_only_matches(), true)
 	var all_branches: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.session != null and page.session.is_ready() \
@@ -1139,7 +1140,9 @@ func _register_change_actions() -> void:
 	Actions.register(&"history.all_branches", "Every branch", "History",
 			func() -> void: current_page().history().set_all_branches(true), PackedStringArray(), history_ready,
 			not_in_history)
-	Actions.register(&"history.only_matches", "Show only matching commits", "History", _toggle_history_only_matches)
+	Actions.register(&"history.show_all", "Show all commits", "History", _set_history_only_matches.bind(false))
+	Actions.register(&"history.show_matches", "Show only matching commits", "History",
+			_set_history_only_matches.bind(true))
 	var view_ready: Callable = func() -> bool:
 		return current_view() != null and current_view().session != null and current_view().session.is_ready()
 	Actions.register(&"history.folder_history", "Folder history…", "History",
@@ -2279,8 +2282,7 @@ func _focused_filter_field() -> FilterField:
 
 
 ## History's search lists only the matching commits, or highlights them.
-func _toggle_history_only_matches() -> void:
-	var value: bool = not Core.history_only_matches()
+func _set_history_only_matches(value: bool) -> void:
 	Core.set_history_only_matches(value)
 	get_tree().call_group(HistoryView.GROUP, &"set_only_matches", value)
 

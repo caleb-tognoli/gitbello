@@ -1,16 +1,18 @@
 extends Node
 ## History's filter in numbered shots, dark then light, each with a 2x crop
 ## of the search field and the top of the list: the whole history; a text
-## matching a commit's body (highlighted, the details mark it); only matches
-## (the funnel); a path being typed with the completion list; the path's chip
+## matching a commit's body (highlighted, the details mark it); the options
+## with Show on All, then Matches picked; only matches (the badge on the
+## options button); a path being typed with the completion list; the path's chip
 ## and its commits linked by dotted edges (with a 3x crop of the graph); two
-## paths on a counted chip and its popover; paths with text; the funnel off
+## paths on a counted chip and its popover; paths with text; Show All
 ## with paths; Folder history ▸ in the Changes list's menu; a folder's
-## history across a merged branch (3x graph crop); Folder history… from the
-## palette; then the light theme. Each shot prints the field's count, the
-## paths and the rows (match, dotted edges). Builds its repository in
-## `<work>` (throwaway); it saves the funnel setting, so launch with
-## `GITBELLO_CONFIG` set to a scratch file.
+## history across a merged branch, highlighted (Show All) then listed alone
+## (3x graph crop); Folder history… from the palette; then the light theme
+## (with the options on Matches). Each shot prints the field's count, Show,
+## the badge, the paths and the rows (match, dotted edges). Builds its
+## repository in `<work>` (throwaway); it saves the Show setting, so launch
+## with `GITBELLO_CONFIG` set to a scratch file.
 ##
 ##   --work=<empty dir> --out=<dir>
 
@@ -67,11 +69,18 @@ func _ready() -> void:
 		return
 	await _shot(history, "text-matches-body")
 
+	# The options: Show on All, then Matches picked.
+	await _options_shot(history, "show-options")
+	var show: SegmentedControl = history.options_popover().control("show") as SegmentedControl
+	print("SHOW tooltips: ", show.choice_button("all").tooltip_text.replace("\n", " | "), " / ",
+			show.choice_button("matches").tooltip_text.replace("\n", " | "))
+	show.choice_button("matches").pressed.emit()
+	await _popup_shot(history.options_popover(), "show-matches-picked")
+	history.options_popover().hide()
+
 	# Only the matches.
-	Actions.run_action(&"history.only_matches")
 	if not await _wait(func() -> bool: return list.row_count() == 3):
 		return
-	print("FUNNEL tooltip: ", history.funnel_button().tooltip_text.replace("\n", " | "))
 	await _shot(history, "only-matches")
 
 	# A path: typed, offered, taken with Tab.
@@ -108,11 +117,11 @@ func _ready() -> void:
 		return
 	await _shot(history, "paths-and-text")
 
-	# The funnel off: the paths' matches highlighted in the whole graph.
-	Actions.run_action(&"history.only_matches")
+	# Show All: the paths' matches highlighted in the whole graph.
+	Actions.run_action(&"history.show_all")
 	if not await _wait(func() -> bool: return list.row_count() == 12 and history.status_text().contains("/")):
 		return
-	await _shot(history, "funnel-off-with-paths")
+	await _shot(history, "show-all-with-paths")
 	field.set_text("")
 	history.set_paths(PackedStringArray())
 
@@ -130,16 +139,21 @@ func _ready() -> void:
 	await _menu_shot(changes.context_menu(), "folder-history-menu")
 	changes.context_menu().hide()
 
-	# A folder's history across the merged branch.
+	# A folder's history across the merged branch: highlighted while Show is
+	# All (Folder history leaves it alone), then listed alone.
 	FolderHistory.request("src/parser/")
-	if not await _wait(func() -> bool: return page.view == WorktreeView.View.HISTORY and list.row_count() == 2 \
+	if not await _wait(func() -> bool: return page.view == WorktreeView.View.HISTORY \
+			and history.status_text().ends_with("/2")):
+		return
+	await _shot(history, "folder-history-all", true)
+	Actions.run_action(&"history.show_matches")
+	if not await _wait(func() -> bool: return list.row_count() == 2 \
 			and not bool(session.search_info().get("pending", true))):
 		return
 	await _shot(history, "folder-history", true)
 
 	# Folder history… from the palette: the field waits for a folder.
 	history.set_paths(PackedStringArray())
-	Actions.run_action(&"history.only_matches")
 	if not await _wait(func() -> bool: return list.row_count() == 12):
 		return
 	Actions.run_action(&"history.folder_history")
@@ -156,12 +170,16 @@ func _ready() -> void:
 	# Light.
 	Actions.run_action(&"view.theme_light")
 	history.set_paths(PackedStringArray())
-	Actions.run_action(&"history.only_matches")
+	Actions.run_action(&"history.show_all")
 	field.set_text("widget")
 	if not await _wait(func() -> bool: return list.row_count() == 12 and history.status_text().contains("/")):
 		return
 	await _shot(history, "light-text-matches-body")
-	Actions.run_action(&"history.only_matches")
+	Actions.run_action(&"history.show_matches")
+	if not await _wait(func() -> bool: return list.row_count() == 3):
+		return
+	await _options_shot(history, "light-show-matches-options")
+	history.options_popover().hide()
 	field.set_text("")
 	history.set_paths(PackedStringArray(["src/app/"]))
 	if not await _wait(func() -> bool: return list.row_count() == 5 and not bool(session.search_info().get("pending", true))):
@@ -244,9 +262,9 @@ func _crop(image: Image, area: Rect2, scale: int, file_name: String) -> void:
 
 func _print_state(history: HistoryView, path: String) -> void:
 	var session: RepoSession = history.session
-	print("SHOT %s count='%s' paths=%s funnel=%s details='%s' marks=%s" % [path, history.status_text(),
-			history.paths(), Core.history_only_matches(), history.details().summary_text(),
-			history.details().header().body_marks()])
+	print("SHOT %s count='%s' paths=%s show=%s badge=%d details='%s' marks=%s" % [path, history.status_text(),
+			history.paths(), history.options_popover().value("show"), history.search_field().options_badge().count,
+			history.details().summary_text(), history.details().header().body_marks()])
 	for row: Dictionary in session.graph_rows(0, mini(history.commit_list().row_count(), 12)):
 		var dotted: int = 0
 		var segments: PackedInt32Array = row["segments"]
@@ -281,6 +299,17 @@ func _popup_shot(popup: Window, shot_name: String) -> void:
 	var path: String = _out.path_join("%02d-%s.png" % [_step, shot_name])
 	image.save_png(path)
 	print("SHOT ", path)
+
+
+## Opens the search field's options and shoots them drawn in under the
+## options button, right edges aligned.
+func _options_shot(history: HistoryView, shot_name: String) -> void:
+	var field: FilterField = history.search_field()
+	field.open_options()
+	await get_tree().process_frame
+	var button: Rect2 = field.options_button().get_global_rect()
+	_anchor = Vector2(button.end.x - float(history.options_popover().size.x), button.end.y)
+	await _popup_shot(history.options_popover(), shot_name)
 
 
 func _menu_shot(menu: ActionMenu, shot_name: String) -> void:

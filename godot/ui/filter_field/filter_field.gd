@@ -43,6 +43,9 @@ var _options_button: Button = null
 var _popover: OptionsPopover = null
 ## The count on the options button (made by `add_options`).
 var _badge: CountBadge = null
+## Options on that the badge counts besides the popover's filters
+## (`set_extra_count`).
+var _extra_count: int = 0
 
 @onready var _search_icon: TextureRect = %SearchIcon
 @onready var _text: LineEdit = %Text
@@ -203,6 +206,16 @@ func options_badge() -> CountBadge:
 	return _badge
 
 
+## Adds `value` to the badge: options on that are not the popover's
+## filters, so clearing leaves them alone and they make the field no more
+## active (History's Show Matches while searching).
+func set_extra_count(value: int) -> void:
+	if value == _extra_count:
+		return
+	_extra_count = value
+	_update_options_button()
+
+
 ## Sets the filter options back to their defaults (not the text or view
 ## settings).
 func clear_options() -> void:
@@ -231,11 +244,12 @@ func _options_changed() -> void:
 	changed.emit()
 
 
-## The badge counts the filters on; the button looks pressed meanwhile.
+## The badge counts the filters on (and `set_extra_count`'s); the button
+## looks pressed meanwhile.
 func _update_options_button() -> void:
 	if _options_button == null:
 		return
-	var count: int = _popover.count()
+	var count: int = _popover.count() + _extra_count
 	_badge.count = count
 	_options_button.set_pressed_no_signal(count > 0)
 

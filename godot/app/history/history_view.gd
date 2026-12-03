@@ -6,17 +6,18 @@ extends HSplitContainer
 ## HEAD is selected initially; reloads follow it or preserve a historical selection.
 ## Above the list, a search finds commits by message, author or hash among
 ## those that touched the field's paths (`RepoSession.search_history`). The
-## funnel button (`history.only_matches`, saved) lists only the matches,
-## linked over the rest by dotted lines; off, they are highlighted in place:
-## the graph stays whole, other rows are dimmed. The field counts the
+## options' Show row (All | Matches, `history.show_all` / `show_matches`,
+## saved app-wide) lists only the matches, linked over the rest by dotted
+## lines, with the options button's badge on while searching; All highlights
+## them in place: the graph stays whole, other rows are dimmed. The field counts the
 ## matches ("3/41"). When a search finishes, the first match from the
 ## selected commit down is selected; Enter and Shift+Enter (or F3, Shift+F3
 ## and the field's arrows, shown while highlighting) step through them.
 ## Paths are chips before the text (`PathChips`): Tab turns the text, or the
 ## current tracked path the list under the field offers (`PathCompletion`),
 ## into one; Backspace in the empty field removes the last, Escape clears
-## the text, then the paths. The field's options (`OptionsPopover`) pick the
-## branches (Current | All), the rows (Compact | Detailed) and the graph;
+## the text, then the paths. The field's options (`OptionsPopover`) pick
+## Show, the branches (Current | All), the rows (Compact | Detailed) and the graph;
 ## there is no row between the field and the list.
 
 signal repo_loaded(row_count: int, error: String)
@@ -30,6 +31,12 @@ const REVEAL_WAIT: float = 1.0
 const ROWS_CHOICES: Array[Dictionary] = [
 	{"id": "compact", "icon": "RowsOneLine", "label": "Compact", "tooltip": "Compact rows", "action": "history.compact_rows"},
 	{"id": "detailed", "icon": "RowsTwoLine", "label": "Detailed", "tooltip": "Detailed rows", "action": "history.detailed_rows"},
+]
+## The Show choice of History's options: a search highlights the matches in
+## every commit, or lists only them.
+const SHOW_CHOICES: Array[Dictionary] = [
+	{"id": "all", "icon": "GitGraph", "label": "All", "tooltip": "Show all commits", "action": "history.show_all"},
+	{"id": "matches", "icon": "Filter", "label": "Matches", "tooltip": "Show only matches", "action": "history.show_matches"},
 ]
 ## Right-click or the menu key on a commit; `at_position` is in screen coordinates.
 signal commit_menu_requested(at_position: Vector2)
@@ -68,13 +75,9 @@ var _options: OptionsPopover = null
 var _paths: PathChips = null
 ## The tracked paths completing the text (made in `_ready`).
 var _completion: PathCompletion = null
-## Lists only the matches (`history.only_matches`).
-var _funnel: Button = null
 ## The completion list found nothing for the text: asks again when the
 ## tracked paths arrive (they are listed when the field takes the focus).
 var _completion_waiting: bool = false
-## The field was focused for a folder (`focus_path_entry`).
-var _folder_entry: bool = false
 var _refs_popover: RefsPopover = null
 ## Over the commit list while the history loads or reloads.
 var _loading: LoadingIndicator = LoadingIndicator.new()
@@ -125,11 +128,6 @@ func _ready() -> void:
 		button.pressed.connect(step_match.bind(entry[1]))
 		button.hide()
 		_match_buttons.append(button)
-	_funnel = _search.add_button(&"Filter", "")
-	_funnel.toggle_mode = true
-	_funnel.pressed.connect(func() -> void:
-		_funnel.set_pressed_no_signal(Core.history_only_matches())
-		Actions.run_action(&"history.only_matches", _funnel))
 	_paths = PathChips.new()
 	_completion = PathCompletion.new()
 	_search.add_leading(_paths)
@@ -141,7 +139,6 @@ func _ready() -> void:
 		if session != null:
 			session.load_history_paths())
 	_search.text_box().focus_exited.connect(func() -> void:
-		_folder_entry = false
 		# A click on a row lands before the focus leaves.
 		(func() -> void:
 			_completion.hide()
@@ -151,6 +148,7 @@ func _ready() -> void:
 	_search.done.connect(func() -> void: _commit_list.grab_focus())
 	_options = _search.add_options()
 	_options.add_section("Filter", &"", &"Filter")
+	_options.add_segmented("show", "Show", SHOW_CHOICES, "all")
 	_options.add_segmented("scope", "Branches", [
 		{"id": "current", "icon": "GitBranch", "label": "Current", "tooltip": "Current branch only",
 			"action": "history.current_branch"},
@@ -173,16 +171,10 @@ func _ready() -> void:
 ## Lists only the matches (the setting is saved by the action), or
 ## highlights them among the rest.
 func set_only_matches(value: bool) -> void:
-	_funnel.set_pressed_no_signal(value)
-	_funnel.tooltip_text = _funnel_tip()
+	_options.set_value("show", "matches" if value else "all")
 	_update_match_buttons()
 	_update_header()
 	_update_loading()
-
-
-func _funnel_tip() -> String:
-	return TooltipCard.text_for(tr("Show all commits") if _funnel.button_pressed else tr("Show only matches"),
-			Actions.shortcut_text(&"history.only_matches"))
 
 
 ## The paths searched (from the top of the worktree; folders end in `/`).
@@ -207,28 +199,20 @@ func add_path(path: String) -> void:
 		now.append(value)
 	_paths.set_paths(now)
 	_search.text_box().text = ""
-	if _folder_entry:
-		_folder_entry = false
-		if not Core.history_only_matches():
-			Actions.run_action(&"history.only_matches", _funnel)
 	_on_search_text()
 
 
-## Folder history: lists only the commits that touched `folder` (the funnel
-## goes on), with no text.
+## Folder history: searches the commits that touched `folder`, with no
+## text (listed alone or highlighted, as Show says).
 func show_folder(folder: String) -> void:
-	if not Core.history_only_matches():
-		Actions.run_action(&"history.only_matches", _funnel)
 	_paths.set_paths(PackedStringArray([folder]))
 	_search.text_box().text = ""
 	_on_search_text()
 	_commit_list.grab_focus()
 
 
-## Focuses the field for a folder (Folder history…): the first path added
-## from it turns the funnel on.
+## Focuses the empty field for a folder (Folder history…).
 func focus_path_entry() -> void:
-	_folder_entry = true
 	_search.text_box().text = ""
 	_on_search_text()
 	_search.focus_text()
@@ -242,11 +226,6 @@ func path_completion() -> PathCompletion:
 ## The paths' chips, for tests.
 func path_chips() -> PathChips:
 	return _paths
-
-
-## The funnel button, for tests.
-func funnel_button() -> Button:
-	return _funnel
 
 
 ## Keys in the search text before the field's own: the completion list's,
@@ -314,6 +293,8 @@ func _update_compact_item() -> void:
 func _on_option(id: String, value: Variant) -> void:
 	var source: Button = _search.options_button()
 	match id:
+		"show":
+			Actions.run_action(&"history.show_matches" if value == "matches" else &"history.show_all", source)
 		"scope":
 			Actions.run_action(&"history.all_branches" if value == "all" else &"history.current_branch", source)
 		"rows":
@@ -342,7 +323,6 @@ func _notification(what: int) -> void:
 		_update_empty()
 		for i: int in _match_buttons.size():
 			_match_buttons[i].tooltip_text = _match_tip(i == 1)
-		_funnel.tooltip_text = _funnel_tip()
 
 
 ## The tooltip of the previous (`next` false) or next match button.
@@ -673,10 +653,12 @@ func _searching() -> bool:
 
 
 ## The arrows step through matches while they are highlighted, not while
-## only they are listed.
+## only they are listed; then the options button's badge counts Show.
 func _update_match_buttons() -> void:
+	var only: bool = Core.history_only_matches()
 	for button: Button in _match_buttons:
-		button.visible = _searching() and not Core.history_only_matches()
+		button.visible = _searching() and not only
+	_search.set_extra_count(1 if _searching() and only else 0)
 
 
 func _on_search_changed() -> void:
