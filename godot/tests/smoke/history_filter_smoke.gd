@@ -3,9 +3,12 @@ extends SmokeTest
 ## match in the body), the options' Show Matches (`history.show_matches`)
 ## lists only the matches linked by dotted edges with the options badge on
 ## while searching, paths are chips added with Tab (from the completion list
-## or as typed), Backspace and Escape remove them, and Folder history
-## searches a folder without changing Show. Builds its own repository in the
-## fixtures folder. Skipped without `--fixtures`.
+## or as typed), Backspace and Escape remove them, History of ▸ lists the
+## file then its folders and searches either without changing Show, and
+## History of… shows the path placeholder until a path is added or the field
+## is left. While a search runs the list shows its loading line, the field no
+## count. Builds its own repository in the fixtures folder. Skipped without
+## `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -39,7 +42,13 @@ func run() -> void:
 
 	# Show All: a body-only match is highlighted among the rest.
 	field.set_text("widget")
+	# While the search runs the list's loading line shows, not a count.
+	expect(not bool(session.search_info().get("done", true)), "the search runs in the background")
+	expect(history.loading_indicator().is_loading(), "the loading line shows while it searches")
+	expect_eq(history.status_text(), "", "the field counts nothing while it searches")
 	expect(await wait_until(func() -> bool: return history.status_text() == "1/1"), "the body's word matches: %s" % history.status_text())
+	expect(await wait_until(func() -> bool: return not history.loading_indicator().is_loading()),
+			"the loading line goes once it is done: %s reloading=%s" % [session.search_info(), session.graph_reloading()])
 	expect_eq(list.row_count(), 5, "every commit stays listed")
 	expect(await wait_until(func() -> bool: return history.details().summary_text() == "Fix the parser"), "the match is selected")
 	expect_eq(history.details().header().body_marks().size(), 1, "the details mark the match in the message")
@@ -92,19 +101,55 @@ func run() -> void:
 	expect(Core.history_only_matches(), "clearing the field keeps Show on Matches")
 	expect_eq(options.value("show"), "matches", "and the options say so")
 
-	# Folder history.
+	# History of a file or folder.
 	expect_eq(FolderHistory.parents("src/app/main.gd"), PackedStringArray(["src/app/", "src/"]), "a file's folders, innermost first")
+	var source: Callable = FolderHistory.file_source
+	FolderHistory.file_source = func() -> String: return "src/app/main.gd"
+	var submenu: Dictionary = FolderHistory.submenu()
+	expect_eq(String(submenu["text"]), "History of", "the submenu is History of")
+	expect_eq(submenu["icon"], &"History", "with History's icon")
+	var entries: Array = (submenu["fill"] as Callable).call()
+	var labels: PackedStringArray = PackedStringArray()
+	for entry: Dictionary in entries:
+		labels.append(String(entry["label"]))
+	expect_eq(labels, PackedStringArray(["main.gd", "src/app/", "src/"]), "the file first, then its folders")
+	expect_eq(entries[0]["icon"], &"TextFile", "the file has a file icon")
+	FolderHistory.file_source = func() -> String: return ""
+	expect((FolderHistory.submenu()["fill"] as Callable).call().is_empty(), "nothing without a file")
+	FolderHistory.file_source = source
+	FolderHistory.request("src/app/main.gd")
+	expect_eq(history.paths(), PackedStringArray(["src/app/main.gd"]), "History of a file searches the file")
+	expect(await wait_until(func() -> bool: return list.row_count() == 2), "the file's two commits are listed: %d" % list.row_count())
 	FolderHistory.request("src/")
-	expect_eq(history.paths(), PackedStringArray(["src/"]), "Folder history searches the folder")
+	expect_eq(history.paths(), PackedStringArray(["src/"]), "History of a folder searches the folder")
 	expect(await wait_until(func() -> bool: return list.row_count() == 3), "the commits that touched src/ are listed: %d" % list.row_count())
 	var label: PathLabel = PathLabel.new()
-	label.folder_links = true
+	label.path_links = true
 	add_child(label)
 	label.path = "src/app/main.gd"
 	label.size = Vector2(600.0, 24.0)
 	await get_tree().process_frame
-	expect_eq(label.folder_at(1.0), "src/", "the path's first folder is a link")
+	expect_eq(label.link_at(1.0), "src/", "the path's first folder is a link")
+	expect_eq(label.link_at(label.full_width() - 1.0), "src/app/main.gd", "the file name links to the file")
+	expect_eq(label.link_at(label.full_width() + 1.0), "", "nothing past the path")
 	label.queue_free()
+
+	# History of… asks for a path: the placeholder says so until one is added.
+	expect(Actions.run_action(&"history.folder_history"), "History of… runs")
+	expect_eq(Actions.get_action(&"history.folder_history").label, "History of…", "it is called History of…")
+	expect(history.path_entry(), "the field waits for a path")
+	expect_eq(field.text_box().placeholder_text, "File or folder…", "the placeholder asks for a file or folder")
+	field.set_text("docs/guide.md")
+	press("Tab")
+	expect(not history.path_entry(), "adding a path ends it")
+	expect_eq(field.text_box().placeholder_text, "Search commits", "the placeholder is back")
+	expect(Actions.run_action(&"history.folder_history"), "History of… runs again")
+	expect(history.path_entry(), "the field waits again")
+	list.grab_focus()
+	expect(await wait_until(func() -> bool: return not history.path_entry()), "leaving the field ends it")
+	expect_eq(field.text_box().placeholder_text, "Search commits", "and the placeholder is back")
+	FolderHistory.request("src/")
+	expect(await wait_until(func() -> bool: return list.row_count() == 3), "src/ again: %d" % list.row_count())
 
 	# Show All from the options: the whole graph, the folder's commits highlighted.
 	(options.control("show") as SegmentedControl).choice_button("all").pressed.emit()

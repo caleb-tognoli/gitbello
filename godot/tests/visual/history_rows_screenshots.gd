@@ -79,7 +79,7 @@ func _ready() -> void:
 		if (list.row_data(row).get("refs", []) as Array).size() > (list.row_data(most).get("refs", []) as Array).size():
 			most = row
 	list.select_only(most)
-	var wanted: String = String(list.row_data(most)["hash"])
+	var wanted: String = list.hash_at(most)
 	if not await _wait(func() -> bool: return history.details().commit_oid() == wanted):
 		return
 	await _shot(out, "%02d-details-refs" % step)

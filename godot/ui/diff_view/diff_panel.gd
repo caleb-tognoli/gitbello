@@ -238,12 +238,12 @@ func _ready() -> void:
 	_build_image_views()
 	# The path's folders are cut to the header's width.
 	_path.resized.connect(func() -> void: _show_path(_path_shown[0], _path_shown[1], _path_shown[2]))
-	# A folder of the path opens its history (Folder history).
+	# The file or a folder of the path opens its history (History of).
 	_path.meta_underlined = false
 	_path.meta_clicked.connect(func(meta: Variant) -> void: FolderHistory.request(String(meta)))
 	_path.meta_hover_started.connect(func(meta: Variant) -> void:
 		_path.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		_path.tooltip_text = tr("Folder history: %s") % String(meta))
+		_path.tooltip_text = tr("History of %s") % String(meta))
 	_path.meta_hover_ended.connect(func(_meta: Variant) -> void:
 		_path.mouse_default_cursor_shape = Control.CURSOR_ARROW
 		_show_path(_path_shown[0], _path_shown[1], _path_shown[2]))
@@ -1554,7 +1554,12 @@ func _show_path(path: String, original: String, similarity: int) -> void:
 	else:
 		_path.add_text(parts[0])
 	_path.pop()
-	_path.add_text(parts[1])
+	if not path.is_empty() and FolderHistory.opener.is_valid():
+		_path.push_meta(path)
+		_path.add_text(parts[1])
+		_path.pop()
+	else:
+		_path.add_text(parts[1])
 	if _unsaved and not path.is_empty():
 		_path.add_text(" ")
 		_path.add_image(AppTheme.dot(get_theme_color(&"unsaved_color", FileRowPainter.THEME_TYPE)),

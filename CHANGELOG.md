@@ -20,6 +20,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   your choice. View → History has Show all commits and Show only matching commits.
 - Folder history no longer switches to Show Matches: it searches the folder the way Show
   is set.
+- Folder history is now **History of**: its submenu lists the file itself before its
+  folders, and the file name in a diff's header or File history's path is a link too.
+  **History of…** in the palette says "File or folder…" in the empty field.
+- While a search runs, History shows the loading line along the list's top instead of
+  "Searching…" in the field.
+- The commit hash in the commit details, a shelf's details and the merge dialog is muted
+  like the date beside it instead of link-coloured, and its tooltip shows the full hash.
 
 ### Repositories
 - A repository git refuses because another account owns its folder says **Not trusted**

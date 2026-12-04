@@ -6,9 +6,11 @@ extends Node
 ## options button); a path being typed with the completion list; the path's chip
 ## and its commits linked by dotted edges (with a 3x crop of the graph); two
 ## paths on a counted chip and its popover; paths with text; Show All
-## with paths; Folder history ▸ in the Changes list's menu; a folder's
-## history across a merged branch, highlighted (Show All) then listed alone
-## (3x graph crop); Folder history… from the palette; then the light theme
+## with paths; History of ▸ in the Changes list's menu (the file, then its
+## folders); a folder's history across a merged branch, highlighted (Show
+## All) then listed alone (3x graph crop); a file's history listed alone;
+## History of… from the palette (the empty field's placeholder, then a
+## folder typed and added); then the light theme
 ## (with the options on Matches). Each shot prints the field's count, Show,
 ## the badge, the paths and the rows (match, dotted edges). Builds its
 ## repository in `<work>` (throwaway); it saves the Show setting, so launch
@@ -125,7 +127,7 @@ func _ready() -> void:
 	field.set_text("")
 	history.set_paths(PackedStringArray())
 
-	# Folder history ▸ in the Changes list's menu.
+	# History of ▸ in the Changes list's menu.
 	page.show_view(WorktreeView.View.CHANGES)
 	var changes: ChangesView = page.changes()
 	if not await _wait(func() -> bool: return session.change_count() == 1):
@@ -135,12 +137,12 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_anchor = rows.get_global_rect().position + Vector2(120, rows.row_height() * 0.5)
 	rows.context_menu_requested.emit(0, Vector2(120, rows.row_height() * 0.5))
-	_beside = "Folder history"
+	_beside = "History of"
 	await _menu_shot(changes.context_menu(), "folder-history-menu")
 	changes.context_menu().hide()
 
 	# A folder's history across the merged branch: highlighted while Show is
-	# All (Folder history leaves it alone), then listed alone.
+	# All (History of leaves it alone), then listed alone.
 	FolderHistory.request("src/parser/")
 	if not await _wait(func() -> bool: return page.view == WorktreeView.View.HISTORY \
 			and history.status_text().ends_with("/2")):
@@ -152,11 +154,22 @@ func _ready() -> void:
 		return
 	await _shot(history, "folder-history", true)
 
-	# Folder history… from the palette: the field waits for a folder.
+	# A file's history (History of the file), listed alone.
+	FolderHistory.request("src/app/main.gd")
+	if not await _wait(func() -> bool: return list.row_count() == 3 \
+			and not bool(session.search_info().get("pending", true))):
+		return
+	await _shot(history, "file-history-of", true)
+
+	# History of… from the palette: the field waits for a file or folder.
 	history.set_paths(PackedStringArray())
+	Actions.run_action(&"history.show_matches")
 	if not await _wait(func() -> bool: return list.row_count() == 12):
 		return
 	Actions.run_action(&"history.folder_history")
+	await get_tree().process_frame
+	print("PLACEHOLDER '%s'" % field.text_box().placeholder_text)
+	await _shot(history, "palette-path-entry")
 	field.set_text("src/")
 	if not await _wait(func() -> bool: return history.path_completion().visible):
 		return

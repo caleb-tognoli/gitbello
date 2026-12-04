@@ -1158,12 +1158,12 @@ func _register_change_actions() -> void:
 			_set_history_only_matches.bind(true))
 	var view_ready: Callable = func() -> bool:
 		return current_view() != null and current_view().session != null and current_view().session.is_ready()
-	Actions.register(&"history.folder_history", "Folder history…", "History",
+	Actions.register(&"history.folder_history", "History of…", "History",
 			func() -> void: current_view().ask_folder_history(), PackedStringArray(), view_ready,
 			_says("Open a repository"))
-	FolderHistory.opener = func(folder: String) -> void:
+	FolderHistory.opener = func(path: String) -> void:
 		if view_ready.call():
-			current_view().show_folder_history(folder)
+			current_view().show_folder_history(path)
 	FolderHistory.file_source = func() -> String:
 		return String(current_view().file_history_target().get("path", "")) if view_ready.call() else ""
 	var current_commit: ActionRegistry.Action = Actions.register(&"history.go_to_current_commit", "Go to current commit", "History",

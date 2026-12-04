@@ -664,15 +664,16 @@ func show_in_history(oid: String, in_head: bool, file: String = "") -> void:
 	_history.reveal_commit(oid, in_head, file)
 
 
-## Shows History listing only the commits that touched `folder`.
-func show_folder_history(folder: String) -> void:
+## Shows History listing only the commits that touched `path` (a file, or
+## a folder ending in `/`).
+func show_folder_history(path: String) -> void:
 	if session == null:
 		return
 	show_view(View.HISTORY)
-	_history.show_folder(folder)
+	_history.show_folder(path)
 
 
-## Shows History with its field ready for a folder (Folder history…).
+## Shows History with its field ready for a file or folder (History of…).
 func ask_folder_history() -> void:
 	if session == null:
 		return

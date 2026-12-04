@@ -1,7 +1,7 @@
 extends Node
 ## Numbered shots of History without a header row: the list under the search
-## field, the field's match count while searching ("Searching…", "2/2",
-## "No matches"), the options popover (Branches, Rows, Show graph), compact
+## field, the field's match count once a search is done (nothing while it
+## runs, "2/2", "No matches"), the options popover (Branches, Rows, Show graph), compact
 ## rows, rows without the graph, the light theme and an empty repository
 ## (the list says "No commits yet"). Each step also saves a 2x crop
 ## of the search field. Read-only on the repositories; it saves the row and

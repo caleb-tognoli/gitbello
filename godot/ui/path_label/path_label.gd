@@ -3,18 +3,21 @@ extends Control
 ## One path on one line, as the file lists write it: the folder muted, the
 ## file name in the text colour. When it is too narrow the folder is cut
 ## first (`src/compo…/file.rs`), then the name. Colours come from the
-## `ChangeList` theme type. With `folder_links`, a click on a folder of a
-## path drawn whole emits `folder_clicked` with that folder (`src/app/`).
+## `ChangeList` theme type. With `path_links`, a click on a folder of a path
+## drawn whole emits `path_clicked` with that folder (`src/app/`), and a
+## click on the file name with the whole path.
 
-## A folder of the path was clicked (with `folder_links`), ending in `/`.
-signal folder_clicked(folder: String)
+## The file name or a folder (ending in `/`) of the path was clicked (with
+## `path_links`).
+signal path_clicked(path: String)
 
 const THEME_TYPE: StringName = &"ChangeList"
 
-## Folders of a path drawn whole are clickable (`folder_clicked`).
-var folder_links: bool = false
+## The file name and the folders of a path drawn whole are clickable
+## (`path_clicked`).
+var path_links: bool = false
 
-## The folder under the mouse, and the tooltip it replaced.
+## The link under the mouse, and the tooltip it replaced.
 var _hovered: String = ""
 var _saved_tip: String = ""
 
@@ -34,39 +37,39 @@ func _init() -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
-	if not folder_links:
+	if not path_links:
 		return
 	var motion: InputEventMouseMotion = event as InputEventMouseMotion
 	if motion != null:
-		var folder: String = folder_at(motion.position.x)
-		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not folder.is_empty() else Control.CURSOR_ARROW
-		if not folder.is_empty() and _hovered.is_empty():
+		var link: String = link_at(motion.position.x)
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not link.is_empty() else Control.CURSOR_ARROW
+		if not link.is_empty() and _hovered.is_empty():
 			_saved_tip = tooltip_text
-		if folder != _hovered:
-			tooltip_text = tr("Folder history: %s") % folder if not folder.is_empty() else _saved_tip
-			_hovered = folder
+		if link != _hovered:
+			tooltip_text = tr("History of %s") % link if not link.is_empty() else _saved_tip
+			_hovered = link
 	var click: InputEventMouseButton = event as InputEventMouseButton
 	if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
-		var folder: String = folder_at(click.position.x)
-		if not folder.is_empty():
+		var link: String = link_at(click.position.x)
+		if not link.is_empty():
 			accept_event()
-			folder_clicked.emit(folder)
+			path_clicked.emit(link)
 
 
-## The folder (ending in `/`) drawn at `x`, when the path is drawn whole;
-## "" over the file name or a cut path.
-func folder_at(x: float) -> String:
-	var folder: String = path.get_base_dir()
-	if folder.is_empty() or not fits():
+## What is drawn at `x` when the path is drawn whole: a folder (ending in
+## `/`), or the whole path over the file name; "" past the path or when it
+## is cut.
+func link_at(x: float) -> String:
+	if path.is_empty() or not fits() or x < 0.0 or x >= full_width():
 		return ""
 	var font: Font = get_theme_font(&"font", &"Label")
 	var font_size: int = get_theme_font_size(&"font_size", &"Label")
 	var at: String = ""
-	for segment: String in folder.split("/", false):
+	for segment: String in path.get_base_dir().split("/", false):
 		at += segment + "/"
 		if x < font.get_string_size(at, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x:
 			return at
-	return ""
+	return path
 
 
 func _notification(what: int) -> void:

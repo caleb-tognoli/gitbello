@@ -1,22 +1,23 @@
 class_name FolderHistory
 extends RefCounted
-## Folder history: History listing only the commits that touched a folder
-## (`HistoryView.show_folder`). Menus, the diff header's path and File
-## history's bar open it through `request`; the main window sets `opener`.
+## History of a file or folder: History listing only the commits that
+## touched it (`HistoryView.show_folder`). Menus, the diff header's path and
+## File history's bar open it through `request`; the main window sets `opener`.
 
-## `func(folder: String) -> void`: shows `folder`'s history in the current
-## tab. Set by the main window.
+## `func(path: String) -> void`: shows `path`'s history in the current tab.
+## Set by the main window.
 static var opener: Callable = Callable()
 
-## `func() -> String`: the file whose folders Folder history ▸ lists (the
+## `func() -> String`: the file History of ▸ lists with its folders (the
 ## file a file menu acts on), or "". Set by the main window.
 static var file_source: Callable = Callable()
 
 
-## Shows `folder`'s history (`src/app/`, from the top of the worktree).
-static func request(folder: String) -> void:
-	if opener.is_valid() and not folder.is_empty():
-		opener.call(folder)
+## Shows the history of `path`, a file (`src/app/main.gd`) or a folder
+## (`src/app/`), from the top of the worktree.
+static func request(path: String) -> void:
+	if opener.is_valid() and not path.is_empty():
+		opener.call(path)
 
 
 ## The folders `path` is in, innermost first, each ending in `/`:
@@ -30,12 +31,15 @@ static func parents(path: String) -> PackedStringArray:
 	return out
 
 
-## Folder history ▸ for a file's menu: one item per folder of the file the
-## menu acts on (`file_source`), greyed when it has none.
+## History of ▸ for a file's menu: the file the menu acts on
+## (`file_source`), then its folders innermost first; greyed without a file.
 static func submenu() -> Dictionary:
-	return ActionMenu.dynamic(TranslationServer.translate("Folder history"), func() -> Array:
+	return ActionMenu.dynamic(TranslationServer.translate("History of"), func() -> Array:
 		var out: Array = []
 		var path: String = String(file_source.call()) if file_source.is_valid() else ""
+		if path.is_empty() or path.ends_with("/"):
+			return out
+		out.append({"label": path.get_file(), "run": FolderHistory.request.bind(path), "icon": &"TextFile"})
 		for folder: String in FolderHistory.parents(path):
 			out.append({"label": folder, "run": FolderHistory.request.bind(folder), "icon": &"Folder"})
-		return out, &"Folder")
+		return out, &"History")

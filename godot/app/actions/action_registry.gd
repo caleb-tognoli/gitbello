@@ -65,7 +65,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"history.toggle_graph": &"GitGraph",
 	&"history.show_all": &"GitGraph",
 	&"history.show_matches": &"Filter",
-	&"history.folder_history": &"Folder",
+	&"history.folder_history": &"History",
 	&"view.options": &"Sliders",
 	&"history.go_to_current_commit": &"GitCommit",
 	&"diff.copy": &"ActionCopy",

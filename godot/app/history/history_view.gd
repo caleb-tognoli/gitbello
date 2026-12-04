@@ -78,6 +78,9 @@ var _completion: PathCompletion = null
 ## The completion list found nothing for the text: asks again when the
 ## tracked paths arrive (they are listed when the field takes the focus).
 var _completion_waiting: bool = false
+## The field waits for a path (History of…): its placeholder says so until
+## it loses the focus or a path is added.
+var _path_entry: bool = false
 var _refs_popover: RefsPopover = null
 ## Over the commit list while the history loads or reloads.
 var _loading: LoadingIndicator = LoadingIndicator.new()
@@ -142,6 +145,8 @@ func _ready() -> void:
 		# A click on a row lands before the focus leaves.
 		(func() -> void:
 			_completion.hide()
+			if not _search.text_box().has_focus():
+				_set_path_entry(false)
 			_update_header()).call_deferred())
 	_search.changed.connect(_on_search_text)
 	_search.submitted.connect(func(backwards: bool) -> void: step_match(not backwards))
@@ -198,24 +203,38 @@ func add_path(path: String) -> void:
 	if not now.has(value):
 		now.append(value)
 	_paths.set_paths(now)
+	_set_path_entry(false)
 	_search.text_box().text = ""
 	_on_search_text()
 
 
-## Folder history: searches the commits that touched `folder`, with no
-## text (listed alone or highlighted, as Show says).
-func show_folder(folder: String) -> void:
-	_paths.set_paths(PackedStringArray([folder]))
+## History of a file or folder: searches the commits that touched `path`,
+## with no text (listed alone or highlighted, as Show says).
+func show_folder(path: String) -> void:
+	_paths.set_paths(PackedStringArray([path]))
 	_search.text_box().text = ""
 	_on_search_text()
 	_commit_list.grab_focus()
 
 
-## Focuses the empty field for a folder (Folder history…).
+## Focuses the empty field for a file or folder (History of…).
 func focus_path_entry() -> void:
 	_search.text_box().text = ""
 	_on_search_text()
 	_search.focus_text()
+	_set_path_entry(true)
+
+
+## Whether the field waits for a path (History of…).
+func path_entry() -> bool:
+	return _path_entry
+
+
+func _set_path_entry(on: bool) -> void:
+	if _path_entry == on:
+		return
+	_path_entry = on
+	_search.placeholder = "File or folder…" if on else "Search commits"
 
 
 ## The list of tracked paths under the field, for tests.
@@ -477,8 +496,8 @@ func details() -> CommitDetails:
 	return _details
 
 
-## What the search field counts: "Searching…", "3/41", "41" (no match
-## selected), "No matches", or "" without a search.
+## What the search field counts: "3/41", "41" (no match selected), "No
+## matches", or "" without a search or while it runs (the loading line shows).
 func status_text() -> String:
 	return _search.count_text()
 
@@ -645,6 +664,7 @@ func _on_search_text() -> void:
 	_update_completion()
 	if session != null:
 		session.search_history(_search.text(), _paths.paths())
+		_update_loading()
 
 
 ## Whether there is text or a path to search.
@@ -672,10 +692,11 @@ func _on_search_changed() -> void:
 			if row >= 0:
 				_select(row)
 	_update_header()
+	_update_loading()
 
 
-## The search field's count: "Searching…" until the search finishes, then
-## "3/41" (the selected commit is the third match), "41" when the selection
+## The search field's count: nothing until the search finishes (the list's
+## loading line shows meanwhile), then "3/41" (the selected commit is the third match), "41" when the selection
 ## is not a match, or "No matches"; nothing without a search.
 func _update_header() -> void:
 	_update_scope()
@@ -689,7 +710,7 @@ func _update_header() -> void:
 		_search.set_count(tr("Search failed"), true)
 		_search.count_label().tooltip_text = String(info["error"])
 	elif not bool(info["done"]):
-		_search.set_count(tr("Searching…"))
+		_search.set_count("")
 	elif matches == 0 and _completion != null and _completion.visible:
 		_search.set_count("")  # A path being typed, not a failed search.
 	elif matches == 0:
@@ -769,14 +790,18 @@ func _on_graph_loaded(row_count: int, error: String) -> void:
 
 
 ## The list's loading indicator: blocking until the first rows arrive, over
-## the rows while more stream in or a reload runs behind them.
+## the rows while more stream in, a reload runs behind them or a search runs.
 func _update_loading() -> void:
 	if session == null:
 		_loading.hide_loading()
 		_update_empty()
 		return
 	var rows: int = session.graph_row_count()
-	var filtering: bool = bool(session.search_info().get("pending", false))
+	var info: Dictionary = session.search_info()
+	# `pending` (the matches-only list being built) stays set while Show is
+	# All, which builds none: it counts only with Matches.
+	var filtering: bool = (bool(info.get("pending", false)) and Core.history_only_matches()) \
+			or not bool(info.get("done", true))
 	if _graph_loading and rows == 0:
 		_loading.show_loading(true, tr("Loading history…"))
 	elif _graph_loading or session.graph_reloading() or filtering:

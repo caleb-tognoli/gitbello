@@ -220,6 +220,7 @@ stretch_mode = 5
 [node name="ShelfHash" type="Label" parent="Right/ShelfDetails/Info/Meta/Hash"]
 unique_name_in_owner = true
 layout_mode = 2
+mouse_filter = 1
 theme_type_variation = &"DetailsHash"
 
 [node name="ShelfAuto" type="Label" parent="Right/ShelfDetails/Info/Meta"]
