@@ -51,7 +51,12 @@ func run() -> void:
 		expect_eq(Actions.disabled_reason(&"tag.delete"), tr("Select a tag"), "a tag action asks for a tag")
 		expect_eq(Actions.disabled_reason(&"branch.checkout"), tr("Select a branch"),
 				"Check out without a branch asks for one instead of saying it is checked out")
+	# Close the tabs first: that closes their sessions in Core, which would
+	# otherwise hand the next test repo-1's session still under this Main.
+	while main.tab_count() > 0:
+		main.close_tab(0)
 	main.queue_free()
+	await get_tree().process_frame
 
 
 ## The app's actions: every registered one but the tests' probes.
