@@ -33,6 +33,7 @@ pub mod metered;
 pub mod moves;
 pub mod new_repo;
 
+pub mod oplog;
 pub mod ops;
 pub mod patch;
 pub mod path_log;

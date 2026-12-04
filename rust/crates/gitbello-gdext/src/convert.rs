@@ -2327,3 +2327,112 @@ pub fn search_preview_lines(
     }
     out
 }
+
+/// A worktree's checkout for GDScript: `{branch}` (full ref) or `{detached}`
+/// (oid); empty for none.
+fn oplog_head(head: Option<&gitbello_core::oplog::Head>) -> VarDictionary {
+    use gitbello_core::oplog::Head;
+    match head {
+        Some(Head::Branch(name)) => vdict! { "branch" => &gstr(name) },
+        Some(Head::Detached(oid)) => vdict! { "detached" => &gstr(oid) },
+        None => VarDictionary::new(),
+    }
+}
+
+fn subjects_dict(subjects: &std::collections::BTreeMap<String, String>) -> VarDictionary {
+    let mut out = VarDictionary::new();
+    for (oid, subject) in subjects {
+        out.set(&gstr(oid), &gstr(subject));
+    }
+    out
+}
+
+/// An operation log entry (UX.md Operation log): `{id, time, label,
+/// worktree, refs: [{name, before, after}], heads: [{worktree, before,
+/// after}], subjects: {oid: subject}}`; a missing oid is "".
+pub fn oplog_entry(entry: &gitbello_core::oplog::OpEntry) -> VarDictionary {
+    let mut refs: Array<VarDictionary> = Array::new();
+    for change in &entry.refs {
+        refs.push(&vdict! {
+            "name" => &gstr(&change.name),
+            "before" => &gstr(change.before.as_deref().unwrap_or("")),
+            "after" => &gstr(change.after.as_deref().unwrap_or("")),
+        });
+    }
+    let mut heads: Array<VarDictionary> = Array::new();
+    for change in &entry.heads {
+        heads.push(&vdict! {
+            "worktree" => &path_str(&change.worktree),
+            "before" => &oplog_head(change.before.as_ref()),
+            "after" => &oplog_head(change.after.as_ref()),
+        });
+    }
+    vdict! {
+        "id" => i64::try_from(entry.id).unwrap_or(i64::MAX),
+        "time" => entry.time,
+        "label" => &gstr(&entry.label),
+        "worktree" => &path_str(&entry.worktree),
+        "refs" => &refs,
+        "heads" => &heads,
+        "subjects" => &subjects_dict(&entry.subjects),
+    }
+}
+
+/// What a restore does: `{entry, empty, refs: [{name, action (move,
+/// recreate, delete, keep), from, to, worktree, pushed}], heads: [{worktree,
+/// from, to}], block: {kind (operation, changes, checked_out), worktree,
+/// operation, paths, branch} or empty, subjects: {oid: subject}}`.
+pub fn restore_plan(plan: &gitbello_core::oplog::RestorePlan) -> VarDictionary {
+    use gitbello_core::oplog::RestoreBlock;
+    let mut refs: Array<VarDictionary> = Array::new();
+    for r in &plan.refs {
+        refs.push(&vdict! {
+            "name" => &gstr(&r.name),
+            "action" => &gstr(r.action.id()),
+            "from" => &gstr(r.from.as_deref().unwrap_or("")),
+            "to" => &gstr(r.to.as_deref().unwrap_or("")),
+            "worktree" => &r.worktree.as_deref().map_or_else(GString::new, path_str),
+            "pushed" => r.pushed,
+        });
+    }
+    let mut heads: Array<VarDictionary> = Array::new();
+    for h in &plan.heads {
+        heads.push(&vdict! {
+            "worktree" => &path_str(&h.worktree),
+            "from" => &oplog_head(Some(&h.from)),
+            "to" => &oplog_head(Some(&h.to)),
+        });
+    }
+    let block = match &plan.block {
+        None => VarDictionary::new(),
+        Some(RestoreBlock::Operation {
+            worktree,
+            operation,
+        }) => vdict! {
+            "kind" => "operation",
+            "worktree" => &path_str(worktree),
+            "operation" => &gstr(operation_id(Some(*operation))),
+        },
+        Some(RestoreBlock::Changes { worktree, paths }) => {
+            let list: PackedStringArray = paths.iter().map(|p| path_str(p)).collect();
+            vdict! {
+                "kind" => "changes",
+                "worktree" => &path_str(worktree),
+                "paths" => &list,
+            }
+        }
+        Some(RestoreBlock::CheckedOut { worktree, branch }) => vdict! {
+            "kind" => "checked_out",
+            "worktree" => &path_str(worktree),
+            "branch" => &gstr(branch),
+        },
+    };
+    vdict! {
+        "entry" => i64::try_from(plan.entry).unwrap_or(i64::MAX),
+        "empty" => plan.is_empty(),
+        "refs" => &refs,
+        "heads" => &heads,
+        "block" => &block,
+        "subjects" => &subjects_dict(&plan.subjects),
+    }
+}

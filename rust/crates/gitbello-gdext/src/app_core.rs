@@ -320,6 +320,17 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("fold_in_check_ready", &[]);
             }
         }
+        RuntimeEvent::OpLogLoaded { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("oplog_loaded", &[]);
+            }
+        }
+        RuntimeEvent::RestorePlanLoaded { repo, entry } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let entry = i64::try_from(entry).unwrap_or(i64::MAX);
+                session.emit_signal("restore_plan_ready", &[entry.to_variant()]);
+            }
+        }
         RuntimeEvent::ResetCheckLoaded { repo, target } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("reset_check_ready", &[gstr(&target).to_variant()]);

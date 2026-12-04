@@ -251,6 +251,10 @@ One dialog, which first reads what the branch would lose (`load_branch_delete_in
 - **Three rows**, in plain words with git's flag in their tooltips: **Keep changes staged** (`--soft`), **Keep changes** (`--mixed`, focused) and **Discard everything** (`--hard`, a red bin), each with a one-line hint ("Their changes stay staged", …). Discard everything first puts every local change, untracked files included, on a shelf "Before reset to “subject”", so nothing is lost.
 - **Undo:** the undo commit strip (see above). No toast.
 
+## Operation log
+
+**Edit → Operation log…** lists what moved the repository's branches, tags and checkouts (gitbello's writes and changes made outside it), newest first, and restores them to before any entry, with a confirmation and Undo. See [OPERATION_LOG.md](OPERATION_LOG.md).
+
 ## History editing
 
 One-shot edits of a commit of the current branch, each run at once as an interactive rebase whose todo gitbello writes (`app/repo_tab/repo_ops.gd` `rewrite_commit`, core `history_edit.rs`). A planner view for several steps at once is not built.

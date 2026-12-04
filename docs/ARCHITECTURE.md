@@ -255,4 +255,5 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md): `ActionMenu`, the menu bar, undo, tooltip cards, options popovers, Settings → Keyboard.
 - [IGNORE_RULES.md](IGNORE_RULES.md) and [SHELF_FILE_ACTIONS.md](SHELF_FILE_ACTIONS.md): those two features in depth.
 - [FOLDED_FILES.md](FOLDED_FILES.md): pattern groups that fold files under a header in Changes, a commit's files and Compare.
+- [OPERATION_LOG.md](OPERATION_LOG.md): the log of ref changes per repository and Restore.
 - [perf.md](perf.md): measured timings.

@@ -199,6 +199,13 @@ impl RepoSession {
     /// (`reset_check`, empty when it failed).
     #[signal]
     fn reset_check_ready(target: GString);
+    /// `load_oplog` finished (`oplog_entries`).
+    #[signal]
+    fn oplog_loaded();
+    /// The plan `load_restore_plan(entry)` asked for arrived (`restore_plan`,
+    /// empty when it failed).
+    #[signal]
+    fn restore_plan_ready(entry: i64);
     /// The check requested with `load_absorb_check` arrived (`absorb_check`,
     /// empty with `absorb_check_error` when it failed).
     #[signal]
@@ -1088,6 +1095,64 @@ impl RepoSession {
         };
         let (target, subject) = (target.to_string(), subject.to_string());
         job_id(runtime_cell::with(|rt| rt.reset_head(&self.key, &target, mode, &subject)).flatten())
+    }
+
+    // --- Operation log (UX.md) -------------------------------------------
+
+    /// Reads the operation log (recording changes made outside gitbello
+    /// first); `oplog_loaded` follows.
+    #[func]
+    fn load_oplog(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.load_oplog(&self.key)).flatten())
+    }
+
+    /// The log's entries, newest first (`convert::oplog_entry`); empty
+    /// until `oplog_loaded`.
+    #[func]
+    fn oplog_entries(&self) -> Array<VarDictionary> {
+        self.read(|s| {
+            s.oplog()
+                .map(|entries| entries.iter().map(convert::oplog_entry).collect())
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Works out what restoring to just before entry `entry` does;
+    /// `restore_plan_ready(entry)` follows.
+    #[func]
+    fn load_restore_plan(&self, entry: i64) -> i64 {
+        let Ok(entry) = u64::try_from(entry) else {
+            return -1;
+        };
+        job_id(runtime_cell::with(|rt| rt.load_restore_plan(&self.key, entry)).flatten())
+    }
+
+    /// The plan of the last `load_restore_plan` (`convert::restore_plan`);
+    /// empty until it arrived or when it failed.
+    #[func]
+    fn restore_plan(&self) -> VarDictionary {
+        self.read(|s| s.restore_plan().map(convert::restore_plan))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Restores the refs to just before entry `entry` as its loaded plan
+    /// says. Label `restore operation`; -1 without that plan, while it is
+    /// blocked or during an operation.
+    #[func]
+    fn restore_operation(&self, entry: i64) -> i64 {
+        let Ok(entry) = u64::try_from(entry) else {
+            return -1;
+        };
+        job_id(runtime_cell::with(|rt| rt.restore_operation(&self.key, entry)).flatten())
+    }
+
+    /// Takes back the newest restore (its toast's Undo). Label `undo
+    /// restore`.
+    #[func]
+    fn undo_restore(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.undo_restore(&self.key)).flatten())
     }
 
     /// Aborts the operation in progress (merge, cherry-pick, rebase, ...).

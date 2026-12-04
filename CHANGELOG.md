@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Operation log
+- **Edit → Operation log…** lists what moved your branches, tags and checkouts, newest
+  first: gitbello's commits, checkouts, merges, rebases, resets and branch changes, and
+  changes made outside gitbello. Restore puts every branch, tag and checkout back as it was
+  before an entry, in every worktree, after a confirmation that lists what moves, what is
+  recreated or deleted and what a worktree keeps, and warns when a branch was pushed since.
+  Local changes stay, and the toast offers Undo.
+
 ### Activity
 - The side panel stays readable with long names: events sit under one heading per branch
   and per repository, each row is its icon, its text and its time (always shown), and the

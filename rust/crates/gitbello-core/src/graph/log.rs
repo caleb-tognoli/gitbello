@@ -15,7 +15,8 @@ const COAUTHOR_SEP: char = '\x1e';
 /// worktrees' detached HEADs) but the ones that are not branches or tags. Stashes are
 /// listed separately; notes are their own root history; `git maintenance` writes
 /// `refs/prefetch/*` ahead of the remote-tracking branches; `refs/original/*` holds
-/// filter-branch backups and `refs/replace/*` replacement objects. Fetched namespaces
+/// filter-branch backups and `refs/replace/*` replacement objects;
+/// `refs/gitbello/oplog/*` keeps commits for the operation log. Fetched namespaces
 /// such as `refs/pull/*` stay: the user fetched them on purpose.
 pub const ALL_REFS_ARGS: &[&str] = &[
     "--exclude=refs/stash",
@@ -23,6 +24,7 @@ pub const ALL_REFS_ARGS: &[&str] = &[
     "--exclude=refs/prefetch/*",
     "--exclude=refs/original/*",
     "--exclude=refs/replace/*",
+    "--exclude=refs/gitbello/oplog/*",
     "--all",
 ];
 

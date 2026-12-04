@@ -49,6 +49,7 @@ mod merge;
 mod minimap;
 mod moves;
 mod open_version;
+mod oplog;
 mod patch;
 mod remotes;
 mod reset;

@@ -15,7 +15,7 @@ extends MenuBar
 const MENUS: Array[Array] = [
 	["File", [&"home.open", &"", &"repo.add_existing", "Open recent", &"repo.clone", &"repo.scan", &"repo.create",
 		&"repo.init", &"", &"tab.close", &"", &"app.settings", &"", &"app.quit"]],
-	["Edit", [&"edit.undo", &"", &"diff.copy", &"diff.select_all", &"",
+	["Edit", [&"edit.undo", &"edit.operation_log", &"", &"diff.copy", &"diff.select_all", &"",
 		&"view.find", &"diff.find", &"diff.find_next", &"diff.find_previous", &"search.open",
 		&"history.next_match", &"history.previous_match", &"search.next_match", &"search.previous_match"]],
 	["View", [&"view.changes", &"view.history", &"view.shelves", &"view.compare", &"view.file_history",

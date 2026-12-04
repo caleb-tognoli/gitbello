@@ -49,6 +49,7 @@ mod line_log;
 mod merge;
 mod merged;
 mod moves;
+mod oplog;
 mod patch;
 mod path_log;
 mod people;
@@ -533,6 +534,76 @@ pub trait GitBackend: Send + Sync {
         oid: &str,
         cancel: &CancelToken,
     ) -> Result<u32, GitError>;
+    /// The local branches and tags and every worktree's HEAD (the operation
+    /// log's snapshot). Read-only.
+    fn ref_snapshot(
+        &self,
+        _repo: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<crate::oplog::RefSnapshot, GitError> {
+        Err(unsupported("ref snapshots"))
+    }
+    /// Applies `updates` all at once or none (`update-ref --stdin`), with
+    /// `message` in the reflogs.
+    fn update_refs(
+        &self,
+        _repo: &Path,
+        _updates: &[crate::oplog::RefUpdate],
+        _message: &str,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("ref updates"))
+    }
+    /// The subject of each of `oids` that is a commit. Read-only.
+    fn commit_subjects(
+        &self,
+        _repo: &Path,
+        _oids: &[String],
+        _cancel: &CancelToken,
+    ) -> Result<HashMap<String, String>, GitError> {
+        Err(unsupported("commit subjects"))
+    }
+    /// The refs under `prefix` (`refs/gitbello/oplog/`), name and object.
+    /// Read-only.
+    fn list_refs(
+        &self,
+        _repo: &Path,
+        _prefix: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<(String, String)>, GitError> {
+        Err(unsupported("ref lists"))
+    }
+    /// The repository-relative paths that differ between commits `from` and
+    /// `to`. Read-only.
+    fn changed_paths(
+        &self,
+        _repo: &Path,
+        _from: &str,
+        _to: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        Err(unsupported("changed paths"))
+    }
+    /// Checks out `head` in `worktree`, carrying local changes (refusing
+    /// when they clash).
+    fn restore_checkout(
+        &self,
+        _worktree: &Path,
+        _head: &crate::oplog::Head,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("restore checkouts"))
+    }
+    /// `reset --keep oid` in `worktree`: moves its branch, keeping local
+    /// changes (refusing when they clash).
+    fn reset_keep(
+        &self,
+        _worktree: &Path,
+        _oid: &str,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("keep resets"))
+    }
     /// The tags `remote` has, each with the commit it names (asks the
     /// remote: network).
     fn remote_tags(
@@ -2315,6 +2386,65 @@ impl GitBackend for CliBackend {
             .cancel_token(cancel)
             .run()
             .map(drop)
+    }
+
+    fn ref_snapshot(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<crate::oplog::RefSnapshot, GitError> {
+        self.ref_snapshot_impl(repo, cancel)
+    }
+
+    fn update_refs(
+        &self,
+        repo: &Path,
+        updates: &[crate::oplog::RefUpdate],
+        message: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.update_refs_impl(repo, updates, message, cancel)
+    }
+
+    fn commit_subjects(
+        &self,
+        repo: &Path,
+        oids: &[String],
+        cancel: &CancelToken,
+    ) -> Result<HashMap<String, String>, GitError> {
+        self.commit_subjects_impl(repo, oids, cancel)
+    }
+
+    fn list_refs(
+        &self,
+        repo: &Path,
+        prefix: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<(String, String)>, GitError> {
+        self.list_refs_impl(repo, prefix, cancel)
+    }
+
+    fn changed_paths(
+        &self,
+        repo: &Path,
+        from: &str,
+        to: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        self.changed_paths_impl(repo, from, to, cancel)
+    }
+
+    fn restore_checkout(
+        &self,
+        worktree: &Path,
+        head: &crate::oplog::Head,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.restore_checkout_impl(worktree, head, cancel)
+    }
+
+    fn reset_keep(&self, worktree: &Path, oid: &str, cancel: &CancelToken) -> Result<(), GitError> {
+        self.reset_keep_impl(worktree, oid, cancel)
     }
 
     fn ref_op(&self, toplevel: &Path, op: &RefOp, cancel: &CancelToken) -> Result<(), GitError> {

@@ -44,6 +44,7 @@ var _kinds: Dictionary[StringName, TabPage] = {}
 var _restoring: bool = false
 var _remotes_dialog: RemotesDialog = RemotesDialog.new()
 var _tags_dialog: TagsDialog = TagsDialog.new()
+var _operation_log_dialog: OperationLogDialog = OperationLogDialog.new()
 var _ignore_rules_dialog: IgnoreRulesDialog = IgnoreRulesDialog.new()
 var _folded_files_dialog: FoldedFilesDialog = FoldedFilesDialog.new()
 var _fold_file_form: FoldFileForm = FoldFileForm.new()
@@ -85,7 +86,7 @@ func _ready() -> void:
 	_feedback.toasts = _toasts
 	_feedback.busy_changed.connect(func(_session: RepoSession) -> void: _update_tab_icons())
 	add_child(_feedback)
-	for dialog: Window in [_remotes_dialog, _tags_dialog, _ignore_rules_dialog, _folded_files_dialog, _about]:
+	for dialog: Window in [_remotes_dialog, _tags_dialog, _operation_log_dialog, _ignore_rules_dialog, _folded_files_dialog, _about]:
 		add_child(dialog)
 	add_child(_fold_file_form)
 	_fold_file_form.failed.connect(func(error: String) -> void:
@@ -550,6 +551,10 @@ func remotes_dialog() -> RemotesDialog:
 
 func tags_dialog() -> TagsDialog:
 	return _tags_dialog
+
+
+func operation_log_dialog() -> OperationLogDialog:
+	return _operation_log_dialog
 
 
 func ignore_rules_dialog() -> IgnoreRulesDialog:
@@ -1413,6 +1418,13 @@ func _register_sync_actions() -> void:
 	Actions.register(&"repo.ignore_rules", "Ignore rules…", "Repository",
 			func() -> void: _ignore_rules_dialog.open(current_page().changes().ignore_ops()), PackedStringArray(),
 			is_ready, not_ready)
+	Actions.register(&"edit.operation_log", "Operation log…", "Edit",
+			func() -> void: _operation_log_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
+	Actions.register(&"oplog.restore", "Restore to before this…", "Edit",
+			func() -> void: _operation_log_dialog.restore_selected(), PackedStringArray(),
+			func() -> bool: return _operation_log_dialog.restore_block().is_empty(),
+			func() -> String: return _operation_log_dialog.restore_block())
+	Actions.set_visible(&"oplog.restore", func() -> bool: return _operation_log_dialog.visible)
 	Actions.register(&"repo.folded_files", "Folded files…", "Repository",
 			func() -> void: _folded_files_dialog.open(current_page().session), PackedStringArray(),
 			is_ready, not_ready)

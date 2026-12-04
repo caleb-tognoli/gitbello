@@ -1456,6 +1456,16 @@ func revert_commits(oids: PackedStringArray) -> void:
 
 ## Reset to here: opens the dialog for `commit` (`{hash, subject}`); its
 ## rows wait for the check of what moves (`RepoSession.load_reset_check`).
+## Restores the refs to just before operation log entry `entry` (`what`
+## names it), with Undo on its toast.
+func restore_operation(entry: int, what: String) -> int:
+	var shown: String = ShortHash.subject(what)
+	var undo: Callable = func() -> void:
+		_track(session.undo_restore(), tr("Undoing the restore"), tr("Undid the restore"))
+	return _track(session.restore_operation(entry), tr("Restoring to before %s") % shown,
+			tr("Restored to before %s") % shown, Callable(), null, undo)
+
+
 func reset_to(commit: Dictionary) -> void:
 	var oid: String = String(commit.get("hash", ""))
 	if oid.is_empty():

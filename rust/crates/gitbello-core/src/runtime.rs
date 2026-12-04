@@ -81,6 +81,7 @@ mod history_filter;
 mod identity;
 mod ignore;
 mod new_worktree;
+mod oplog;
 mod patch;
 mod repo_search;
 mod reset;
@@ -129,6 +130,10 @@ pub use ignore::{
 };
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, StaleBase, FETCH_TIMEOUT};
+use oplog::OpLogState;
+pub use oplog::{
+    OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
+};
 use repo_search::repo_search_after_status;
 pub use repo_search::{
     RepoSearch, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL, SEARCH_PREVIEW_JOB_LABEL,
@@ -551,6 +556,16 @@ pub enum RuntimeEvent {
     },
     /// [`Runtime::load_identities`] finished.
     IdentitiesLoaded,
+    /// [`Runtime::load_oplog`] finished ([`RepoState::oplog`]).
+    OpLogLoaded {
+        repo: PathBuf,
+    },
+    /// The plan [`Runtime::load_restore_plan`] asked for arrived
+    /// ([`RepoState::restore_plan`], none when it failed).
+    RestorePlanLoaded {
+        repo: PathBuf,
+        entry: u64,
+    },
     /// A commit was undone; its message goes back into the commit box.
     CommitUndone {
         repo: PathBuf,
@@ -903,6 +918,7 @@ pub struct RepoState {
     cleanup: Option<Vec<CleanupCandidate>>,
     ignore: IgnoreState,
     reset: ResetState,
+    oplog: OpLogState,
     absorb: AbsorbState,
     branch_delete: BranchDeleteState,
     new_worktree: NewWorktreeState,
@@ -988,6 +1004,7 @@ impl RepoState {
             cleanup: None,
             ignore: IgnoreState::default(),
             reset: ResetState::default(),
+            oplog: OpLogState::default(),
             absorb: AbsorbState::default(),
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
@@ -2200,6 +2217,8 @@ pub struct Runtime {
     summaries: HashMap<String, RepoSummary>,
     /// The identities [`Runtime::load_identities`] read last.
     identities: Option<Vec<crate::identity::KnownIdentity>>,
+    /// The operation logs the job worker writes (UX.md Operation log).
+    oplog: Arc<crate::oplog::OpLog>,
     summary_queue: VecDeque<PathBuf>,
     /// Keys of queued and running summary reads.
     summary_wanted: HashSet<String>,
@@ -2258,6 +2277,8 @@ impl Runtime {
         let (scheduler, events) =
             JobScheduler::new(backend.clone(), JobScheduler::default_workers());
         scheduler.set_policy(job_policy);
+        let oplog = Arc::new(crate::oplog::OpLog::new());
+        scheduler.set_oplog(Arc::clone(&oplog));
         let scheduler = Arc::new(scheduler);
         let weak: Weak<JobScheduler> = Arc::downgrade(&scheduler);
         let (watcher, watch_error) =
@@ -2292,6 +2313,7 @@ impl Runtime {
             library: RepoLibrary::default(),
             summaries: HashMap::new(),
             identities: None,
+            oplog,
             summary_queue: VecDeque::new(),
             summary_wanted: HashSet::new(),
             summary_running: 0,
@@ -4733,6 +4755,9 @@ impl Runtime {
         if self.apply_identity_event(&label, &kind, &repo, out) {
             return;
         }
+        if self.apply_oplog_event(&label, &kind, &repo, out) {
+            return;
+        }
         if label == ACTIVITY_JOB_LABEL {
             if let EventKind::Finished(_) | EventKind::Cancelled = kind {
                 self.activity_running = self.activity_running.saturating_sub(1);
@@ -5803,6 +5828,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::HeadInfo(_)
         | JobOutput::Identity(_)
         | JobOutput::Identities(_)
+        | JobOutput::OpLog(_)
+        | JobOutput::RestorePlan(_)
         | JobOutput::CommitUndone(_)
         | JobOutput::IgnorePreview(_)
         | JobOutput::IgnoreRules(_)

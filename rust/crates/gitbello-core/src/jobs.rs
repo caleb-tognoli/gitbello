@@ -22,7 +22,7 @@ use std::fmt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::activity::{RepoEvents, RepoLeft};
@@ -35,6 +35,7 @@ use crate::library::{LocationCheck, RepoSummary};
 use crate::merge::{
     ConflictFile, HeadInfo, MergePreview, OperationDetails, RebaseCheck, RebaseUndo,
 };
+use crate::oplog::OpLog;
 use crate::repo::{
     CommitDetails, Ref, Remote, RepoPaths, RepoStatus, ShelfFile, StashEntry, Worktree,
 };
@@ -363,6 +364,10 @@ pub enum JobOutput {
     Identity(Box<Option<crate::identity::CommitIdentity>>),
     /// The identities in use across Home's repositories.
     Identities(Vec<crate::identity::KnownIdentity>),
+    /// The operation log, newest first.
+    OpLog(Vec<crate::oplog::OpEntry>),
+    /// What a restore would do.
+    RestorePlan(Box<crate::oplog::RestorePlan>),
     /// Jobs whose effect is elsewhere (writes, graph loads).
     Done,
 }
@@ -552,6 +557,8 @@ struct State {
 
 struct Inner {
     backend: Arc<dyn GitBackend>,
+    /// Captures the ref changes of write jobs (UX.md Operation log).
+    oplog: OnceLock<Arc<OpLog>>,
     workers: usize,
     state: Mutex<State>,
     wake: Condvar,
@@ -724,6 +731,7 @@ impl JobScheduler {
         let workers = workers.max(1);
         let inner = Arc::new(Inner {
             backend,
+            oplog: OnceLock::new(),
             workers,
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
@@ -746,6 +754,11 @@ impl JobScheduler {
     /// while background jobs run).
     pub fn default_workers() -> usize {
         thread::available_parallelism().map_or(3, |n| n.get().clamp(3, 4))
+    }
+
+    /// Logs the ref changes of write jobs in `oplog` from now on (once).
+    pub fn set_oplog(&self, oplog: Arc<OpLog>) {
+        let _ = self.inner.oplog.set(oplog);
     }
 
     /// Sets how reads that leave priority and superseding at their defaults
@@ -964,6 +977,12 @@ fn worker(inner: &Inner) {
             backend: Arc::clone(&inner.backend),
             events: inner.events.clone(),
         };
+        let capture = match (access, inner.oplog.get()) {
+            (JobAccess::Write, Some(oplog)) if !cancel.is_cancelled() => {
+                oplog.begin(inner.backend.as_ref(), &repo, &label)
+            }
+            _ => None,
+        };
         let result = if cancel.is_cancelled() {
             Err(GitError::new(label.as_str(), GitErrorKind::Cancelled, ""))
         } else {
@@ -977,6 +996,11 @@ fn worker(inner: &Inner) {
                 ))
             })
         };
+        // Logged before the job's event goes out, so whatever the event
+        // triggers sees the entry.
+        if let (Some(capture), Some(oplog)) = (capture, inner.oplog.get()) {
+            oplog.finish(inner.backend.as_ref(), capture);
+        }
         let succeeded = result.is_ok();
         // A shelf swap completes without cancellation once it starts writing.
         // Deliver that committed result (including Undo) even if cancellation

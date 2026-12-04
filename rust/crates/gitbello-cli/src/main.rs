@@ -7,6 +7,7 @@ mod highlight_cmds;
 mod history_fixture;
 mod image_fixture;
 mod markdown_fixture;
+mod oplog_cmd;
 mod repo_cmds;
 mod syntax_fixture;
 mod whitespace_fixture;
@@ -46,6 +47,10 @@ commands:
                                    where Absorb puts the tracked changes (or a
                                    commit's) and folds them in (rewrites
                                    history: throwaway repos only)
+  oplog <root> [--restore N [--dry-run]] [--time]
+                                   the operation log, newest first; --restore
+                                   restores to before entry N (moves refs:
+                                   throwaway repos only)
   file-history <root> <file> [--from <rev>] [--rows a..b] [--lines a..b] [--patch] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
@@ -105,6 +110,7 @@ fn main() -> Result<()> {
         Some("compare") => repo_cmds::compare(rest),
         Some("patch") => repo_cmds::patch(rest),
         Some("absorb") => repo_cmds::absorb(rest),
+        Some("oplog") => oplog_cmd::run(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
         Some("search") => repo_cmds::search(rest),

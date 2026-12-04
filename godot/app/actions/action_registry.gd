@@ -47,6 +47,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"repo.tags": &"GitTag",
 	&"repo.ignore_rules": &"GitIgnore",
 	&"repo.folded_files": &"FileList",
+	&"edit.operation_log": &"History",
+	&"oplog.restore": &"Restore",
 	&"folded.fold_file": &"FileList",
 	&"folded.off_here": &"ExpandAll",
 	&"view.changes": &"FileList",
