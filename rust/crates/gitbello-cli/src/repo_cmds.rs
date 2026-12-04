@@ -1238,9 +1238,12 @@ pub fn absorb(args: &[String]) -> Result<()> {
 
 /// `activity [--week YYYY-MM-DD] [--utc-offset <minutes>] <repo>…`: the week
 /// holding that date (default: now) of each repository as Activity reads it,
-/// with the work left behind and how long each read took (read-only).
+/// with the work left behind (the week's, as Activity shows it) and how long
+/// each of the two reads took (read-only).
 pub fn activity(args: &[String]) -> Result<()> {
-    use gitbello_core::activity::{date_start, read_activity, week_start, DAY, WEEK};
+    use gitbello_core::activity::{
+        combine, date_start, read_events, read_left, week_start, DAY, WEEK,
+    };
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
@@ -1290,14 +1293,20 @@ pub fn activity(args: &[String]) -> Result<()> {
     let total = Instant::now();
     for repo in &repos {
         let started = Instant::now();
-        let read = read_activity(&backend, repo, start, now, &CancelToken::new());
-        let took = started.elapsed();
+        let events = read_events(&backend, repo, start, &CancelToken::new());
+        let events_took = started.elapsed();
+        let started = Instant::now();
+        let left = read_left(&backend, repo, &CancelToken::new());
+        let left_took = started.elapsed();
+        let read = combine(Some(&events), Some(&left), start, now);
         println!(
-            "\n{}  ({} events, {} left behind, {:.0} ms){}",
+            "\n{}  ({} events in {:.0} ms, {} of {} left behind in {:.0} ms){}",
             repo.display(),
             read.events.len(),
+            events_took.as_secs_f64() * 1e3,
             read.left.len(),
-            took.as_secs_f64() * 1e3,
+            left.left.len(),
+            left_took.as_secs_f64() * 1e3,
             if read.missing { "  MISSING" } else { "" }
         );
         if let Some(email) = &read.email {

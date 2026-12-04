@@ -101,6 +101,9 @@ func run() -> void:
 	var commit_row: Dictionary = _row(activity, repo, SUBJECT)
 	expect_eq(String(commit_row.get("branch", "")), "main", "the commit is on main")
 	expect_eq(String(commit_row.get("kind", "")), "commit", "the row is a commit")
+	var tip: String = (commit_row["button"] as Button).tooltip_text
+	expect(tip.begins_with(SUBJECT + "\n") and tip.contains("Committed · main · activity repo"),
+			"the row's card names the subject, what, the branch and the repository: %s" % tip)
 	expect(activity.panel_summary().contains("2 commits"), "the cell's summary counts: %s" % activity.panel_summary())
 	# The repository's week ends with its loose ends; a day lists every repository.
 	grid.set_pick(ActivityGrid.Pick.REPO, repo)
@@ -142,16 +145,22 @@ func run() -> void:
 			"the copied text has the title and the commit: %s" % text)
 	ActivityPage.clipboard = saved_clipboard
 
-	# Paging: last week has no event of ours, only the loose ends.
+	# Paging: last week has nothing of ours (no event, and the loose ends
+	# were last touched this week); this week stays, faded, until it is read.
 	var this_week: int = activity.week()
 	activity.next_week()
 	expect_eq(activity.week(), this_week, "there is no week after this one")
 	activity.previous_week()
 	expect_eq(activity.week(), this_week - 7 * 86400, "Previous week goes back a week")
-	expect(await wait_until(func() -> bool: return activity.read_count() == Core.library_rows().size()),
+	expect(activity.held() and _grid_row(activity, repo) != {}, "this week stays shown while last week is read")
+	expect(Core.activity_busy(), "last week's events are being read")
+	var kept: Dictionary = Core.activity(repo)
+	expect(bool(kept.get("left_read", false)) and not bool(kept.get("events_read", true)),
+			"the loose ends are kept; only the events are read again: %s" % [kept.keys()])
+	expect(await wait_until(func() -> bool: return not activity.held() and activity.read_count() == Core.library_rows().size()),
 			"last week is read")
 	activity.rebuild()
-	expect_eq(int(_grid_row(activity, repo).get("total", -1)), 0, "last week has no event of ours")
+	expect_eq(_grid_row(activity, repo), {}, "last week has nothing of ours")
 	expect_eq(int(grid.pick()["kind"]), ActivityGrid.Pick.NONE, "another week starts on its summary")
 	activity.next_week()
 	expect_eq(activity.week(), this_week, "Next week comes back")

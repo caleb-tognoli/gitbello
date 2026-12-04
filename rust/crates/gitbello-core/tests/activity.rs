@@ -204,8 +204,9 @@ fn finds_the_work_left_behind() {
         "solo's own commit counts, not main's unpushed one: {left:?}"
     );
     assert!(
-        left.iter().all(|l| l.1 != "stale"),
-        "an old branch is not left behind: {left:?}"
+        left.iter()
+            .any(|l| l.0 == LeftKind::NeverPushed && l.1 == "stale"),
+        "an old branch never pushed is left behind too: {left:?}"
     );
     assert!(
         left.iter()
@@ -243,6 +244,47 @@ fn finds_the_work_left_behind() {
             .iter()
             .any(|e| e.kind == EventKind::Shelf && e.text == "Try this later"),
         "a shelf made this week is on the timeline"
+    );
+
+    // A past week lists only the loose ends last touched in it.
+    let then = read(&repo, week_start(NOW - 60 * DAY, 0));
+    let left: Vec<(LeftKind, String)> = then
+        .left
+        .iter()
+        .map(|l| (l.kind, l.branch.clone().unwrap_or_default()))
+        .collect();
+    assert_eq!(left, [(LeftKind::NeverPushed, "stale".to_owned())]);
+}
+
+#[test]
+fn a_past_week_keeps_the_loose_ends_dated_in_it() {
+    use gitbello_core::activity::{left_for_week, LeftBehind};
+    let item = |name: &str, since: Option<i64>| LeftBehind {
+        kind: LeftKind::Shelf,
+        branch: None,
+        worktree: None,
+        count: 0,
+        since,
+        oid: None,
+        name: name.into(),
+    };
+    let start = this_week() - 2 * WEEK;
+    let all = [
+        item("before", Some(start - 1)),
+        item("first second", Some(start)),
+        item("last second", Some(start + WEEK - 1)),
+        item("after", Some(start + WEEK)),
+        item("undated", None),
+    ];
+    let names = |left: Vec<LeftBehind>| left.into_iter().map(|l| l.name).collect::<Vec<_>>();
+    assert_eq!(
+        names(left_for_week(&all, start, NOW)),
+        ["first second", "last second"]
+    );
+    assert_eq!(
+        names(left_for_week(&all, this_week(), NOW)).len(),
+        all.len(),
+        "the current week shows everything still open"
     );
 }
 
@@ -283,18 +325,39 @@ fn the_runtime_reads_every_library_repository_for_the_week_asked() {
     rt.library_add(repo.path());
     rt.library_add(&missing);
 
-    let repos = rt.load_activity(this_week() - WEEK, NOW);
+    let repos = rt.load_activity(this_week() - WEEK, NOW, true);
     assert_eq!(repos.len(), 2);
+    assert!(rt.activity_busy());
     // Another week asked for before the first arrives replaces it.
-    let repos = rt.load_activity(this_week(), NOW);
+    let repos = rt.load_activity(this_week(), NOW, false);
+    let mut left_early = false;
     let events = poll_until(&mut rt, |rt, _| {
-        repos.iter().all(|p| rt.activity(p).is_some())
+        // Every repository's events arrive before any left-behind work.
+        let reads: Vec<_> = repos
+            .iter()
+            .map(|p| rt.activity(p).unwrap_or_default())
+            .collect();
+        left_early |= reads.iter().any(|r| r.left_read) && reads.iter().any(|r| !r.events_read);
+        !rt.activity_busy()
     });
+    assert!(
+        !left_early,
+        "a left-behind read arrived before every week's events"
+    );
     assert!(events
         .iter()
         .any(|e| matches!(e, RuntimeEvent::ActivityLoaded { .. })));
     let mine = rt.activity(&normalize(repo.path())).expect("read");
     assert_eq!(mine.week_start, this_week());
+    assert!(mine.events_read && mine.left_read);
     assert_eq!(mine.events.len(), 1, "{:?}", mine.events);
     assert!(rt.activity(&normalize(&missing)).is_some_and(|a| a.missing));
+
+    // Paging keeps the work left behind and reads only the week's events.
+    rt.load_activity(this_week() - WEEK, NOW, false);
+    let kept = rt.activity(&normalize(repo.path())).expect("kept");
+    assert!(kept.left_read && !kept.events_read, "{kept:?}");
+    poll_until(&mut rt, |rt, _| !rt.activity_busy());
+    let last = rt.activity(&normalize(repo.path())).expect("read");
+    assert!(last.events_read && last.events.is_empty(), "{last:?}");
 }

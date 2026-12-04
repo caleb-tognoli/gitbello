@@ -3,22 +3,32 @@ extends Node
 ## the week's summary (2x crop of the grid), a cell picked (2x crop), a
 ## repository's week, a day, a Left cell, a filter, no match, last week, a
 ## week with only loose ends, a narrow window (the panel under the grid), a
-## panel row opened on History and Home's Views (2x crop). Each shot prints
-## the grid's rows (with each cell's hover card) and the panel.
-## Builds three repositories (one idle) with remotes in `<work>` with commits dated
-## through this week: pass --work=<empty dir> --out=<dir> and launch windowed
-## with `GITBELLO_CONFIG` and `GIT_CONFIG_GLOBAL` set to scratch files (it
-## quits without them; the script writes an identity into the latter).
+## panel row opened on History and Home's Views (2x crop); then reads in
+## progress (placeholder rows, loose ends still read, the last week kept
+## faded while another is read: the page's read hooks stand in for the
+## core), and long names (a long repository, a 60-character branch, long
+## subjects and shelf, two repositories named alike): a cell, the week, the
+## summary, a narrow window and Italian (2x crops of the panel). Each shot
+## prints the grid's rows (with each cell's hover card) and the panel's rows
+## with their cards.
+## Builds five repositories (one idle) with remotes in `<work>` with commits
+## dated through this week: pass --work=<empty dir> --out=<dir> and launch
+## windowed with `GITBELLO_CONFIG` and `GIT_CONFIG_GLOBAL` set to scratch
+## files (it quits without them; the script writes an identity into the
+## latter).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
 const DAY: int = 86400
+const LONG_REPO: String = "gitbello-enterprise-integrations"
+const LONG_BRANCH: String = "feature/activity-detail-readable-with-very-long-branch-names"
 
 var _out: String = ""
 var _step: int = 1
 var _week: int = 0
 var _offset: int = 0
 var _now: int = 0
+var _work: String = ""
 
 
 func _ready() -> void:
@@ -41,6 +51,7 @@ func _ready() -> void:
 	_now = int(Time.get_unix_time_from_system())
 	_offset = RelativeDate.local_offset()
 	_week = Core.activity_week_start(_now, _offset)
+	_work = work
 	var orbit: String = work.path_join("orbit")
 	var atlas: String = work.path_join("atlas")
 	_build_orbit(work, orbit)
@@ -132,7 +143,106 @@ func _ready() -> void:
 		await _shot("home-views-" + theme, activity, crop)
 		while main.tab_bar().tab_count > 0:
 			main.close_tab(0)
+		Actions.run_action(&"view.activity")
+		if not await _reads_in_progress(activity, theme):
+			return
+		if not await _long_names(activity, theme):
+			return
+		while main.tab_bar().tab_count > 0:
+			main.close_tab(0)
 	get_tree().quit(0)
+
+
+## Reads in progress, through the page's read hooks: nothing read yet
+## (placeholder rows), every week's events but no loose ends, then another
+## week asked for (the last one kept, faded).
+func _reads_in_progress(activity: ActivityPage, theme: String) -> bool:
+	activity.show_week(_week)
+	if not await _read(activity):
+		return false
+	activity.grid().set_pick(ActivityGrid.Pick.NONE)
+	# The page's own hooks go back at the end: lambdas of this script would
+	# outlive it and crash the quit.
+	var saved_read_of: Callable = ActivityPage.read_of
+	var saved_reading: Callable = ActivityPage.reading
+	ActivityPage.reading = func() -> bool: return true
+	ActivityPage.read_of = func(_path: String) -> Dictionary: return {}
+	activity.rebuild()
+	await _shot("loading-nothing-read-" + theme, activity, _grid_area(activity))
+	ActivityPage.read_of = func(path: String) -> Dictionary:
+		var read: Dictionary = Core.activity(path).duplicate()
+		read["left_read"] = false
+		read["left"] = []
+		return read
+	activity.rebuild()
+	await _shot("loading-left-behind-" + theme, activity)
+	ActivityPage.read_of = saved_read_of
+	activity.rebuild()
+	ActivityPage.read_of = func(path: String) -> Dictionary:
+		var read: Dictionary = Core.activity(path).duplicate()
+		read["events_read"] = false
+		read["events"] = []
+		return read
+	activity.previous_week()
+	await _shot("loading-previous-week-" + theme, activity)
+	ActivityPage.read_of = saved_read_of
+	ActivityPage.reading = saved_reading
+	activity.show_week(_week)
+	return await _read(activity)
+
+
+## Long names: a repository with a long name, a 60-character branch, long
+## subjects and a long shelf name, and a second "atlas" told apart by its
+## folder; a cell, the repository's week, the summary, a narrow window and
+## Italian.
+func _long_names(activity: ActivityPage, theme: String) -> bool:
+	var long_repo: String = _work.path_join(LONG_REPO)
+	if not DirAccess.dir_exists_absolute(long_repo):
+		_build_long(long_repo)
+		var mirror: String = _work.path_join("mirror").path_join("atlas")
+		DirAccess.make_dir_recursive_absolute(mirror)
+		_git(mirror, ["init", "-q", "-b", "main"])
+		_commit(mirror, 2, 9, 0, "tiles.txt", "Mirror the atlas tiles")
+		OS.unset_environment("GIT_AUTHOR_DATE")
+		OS.unset_environment("GIT_COMMITTER_DATE")
+	var mirror_repo: String = _work.path_join("mirror").path_join("atlas")
+	Core.library_add(long_repo)
+	Core.library_add(mirror_repo)
+	activity.refresh()
+	if not await _read(activity):
+		return false
+	var grid: ActivityGrid = activity.grid()
+	var path: String = ""
+	for row: Dictionary in grid.rows():
+		if String(row["repo"]).replace("\\", "/").ends_with(LONG_REPO):
+			path = String(row["repo"])
+	grid.set_pick(ActivityGrid.Pick.CELL, path, 3)
+	await _shot("long-names-cell-" + theme, activity, _panel_area(activity))
+	grid.set_pick(ActivityGrid.Pick.REPO, path)
+	await _shot("long-names-week-" + theme, activity, _panel_area(activity))
+	grid.set_pick(ActivityGrid.Pick.NONE)
+	await _shot("long-names-summary-" + theme, activity)
+	var full: Vector2i = DisplayServer.window_get_size()
+	DisplayServer.window_set_size(Vector2i(900, full.y))
+	grid.set_pick(ActivityGrid.Pick.CELL, path, 3)
+	await _shot("long-names-narrow-" + theme, activity)
+	DisplayServer.window_set_size(full)
+	TranslationServer.set_locale("it")
+	await _shot("long-names-italian-" + theme, activity, _panel_area(activity))
+	TranslationServer.set_locale("en")
+	# The next theme's shots start from the two repositories again.
+	Core.library_remove(long_repo)
+	Core.library_remove(mirror_repo)
+	activity.refresh()
+	return await _read(activity)
+
+
+## The panel, for a 2x crop.
+func _panel_area(activity: ActivityPage) -> Rect2:
+	for node: Node in activity.find_children("*", "PanelContainer", true, false):
+		if (node as PanelContainer).theme_type_variation == &"ActivityPanel":
+			return (node as Control).get_global_rect().grow(4.0)
+	return Rect2()
 
 
 ## The grid with its column headers, for a 2x crop.
@@ -174,6 +284,26 @@ func _build_orbit(work: String, repo: String) -> void:
 	_git(repo, ["switch", "-q", "main"])
 	_write(repo.path_join("checklist.txt"), "fuel\nweather\ncomms\n")
 	_write(repo.path_join("planner.txt"), "planner 2.3\nwindows: 3\n")
+
+
+## gitbello-enterprise-integrations: this week a long branch with long
+## subjects, created from main, never pushed; a shelf with a long name and an
+## uncommitted edit.
+func _build_long(repo: String) -> void:
+	_git(_work, ["init", "-q", "--bare", LONG_REPO + ".git"])
+	_git(_work, ["init", "-q", "-b", "main", LONG_REPO])
+	_git(repo, ["remote", "add", "origin", _work.path_join(LONG_REPO + ".git")])
+	_commit(repo, -2, 10, 0, "panel.txt", "Start the integrations panel")
+	_git(repo, ["push", "-q", "-u", "origin", "main"])
+	_git_at(repo, ["switch", "-q", "-c", LONG_BRANCH], 3, 9, 10)
+	_commit(repo, 3, 9, 40, "rows.txt",
+			"Group the panel's rows under their branch and drop the repeated branch chip from every row")
+	_commit(repo, 3, 11, 5, "time.txt", "Keep the time visible when the subject has to be trimmed to fit")
+	_write(repo.path_join("rows.txt"), "skeleton\n")
+	_git_at(repo, ["stash", "push", "-q", "-m",
+			"WIP: placeholder rows for repositories still being read, before the core split"], 3, 12, 30)
+	_commit(repo, 3, 14, 22, "names.txt", "Tell two repositories named alike apart by their parent folders")
+	_write(repo.path_join("panel.txt"), "Start the integrations panel\nwider\n")
 
 
 ## atlas: a branch merged with a merge commit, then two commits on main not
@@ -231,7 +361,10 @@ func _write(path: String, text: String) -> void:
 # --- Shots ---------------------------------------------------------------------
 
 func _read(activity: ActivityPage) -> bool:
-	if not await _wait(func() -> bool: return activity.read_count() == Core.library_rows().size()):
+	# A refresh shows the loose ends it has while it reads them again: wait
+	# for that read too, so no shot catches the loading line.
+	if not await _wait(func() -> bool:
+			return activity.read_count() == Core.library_rows().size() and not Core.activity_busy()):
 		return false
 	activity.rebuild()
 	return true
@@ -271,12 +404,16 @@ func _shot(file_name: String, activity: ActivityPage, area: Rect2 = Rect2()) -> 
 		crop.resize(crop.get_width() * 2, crop.get_height() * 2, Image.INTERPOLATE_NEAREST)
 		crop.save_png(_out.path_join(stem + "-crop.png"))
 	print("SHOT ", _out.path_join(stem + ".png"), " | ", activity.title_text(), " | ", activity.status_text(),
-			" | pick ", activity.grid().pick(), " | idle: ", activity.idle_text())
+			" | pick ", activity.grid().pick(), " | held ", activity.held(), " | loading ", activity.loading().is_loading())
 	for grid_row: Dictionary in activity.grid().rows():
-		print("  grid %s %s total %d left %d" % [grid_row["name"], grid_row["days"], grid_row["total"], grid_row["left"]])
-		for day: int in 7:
-			if not String(grid_row["tooltips"][day]).is_empty():
-				print("    day %d: %s" % [day, String(grid_row["tooltips"][day]).replace("\n", " / ")])
+		print("  grid %s %s total %d left %d%s%s" % [grid_row["name"], grid_row["days"], grid_row["total"], grid_row["left"],
+				" (days being read)" if bool(grid_row.get("pending", false)) else "",
+				" (left being read)" if bool(grid_row.get("left_pending", false)) else ""])
+		var tips: Array = grid_row["tooltips"]
+		for day: int in tips.size():
+			if not String(tips[day]).is_empty():
+				print("    day %d: %s" % [day, String(tips[day]).replace("\n", " / ")])
 	print("  panel: %s · %s" % [activity.panel_title(), activity.panel_summary()])
 	for row: Dictionary in activity.shown_rows():
-		print("  [%s] %s · %s · %s" % [row["section"], String(row["repo"]).get_file(), row["branch"], row["text"]])
+		print("  [%s] %s · %s · %s | card: %s" % [row["section"], String(row["repo"]).get_file(), row["branch"], row["text"],
+				(row["button"] as Button).tooltip_text.replace("\n", " / ")])

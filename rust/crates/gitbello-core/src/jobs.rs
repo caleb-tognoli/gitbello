@@ -25,7 +25,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use crate::activity::RepoActivity;
+use crate::activity::{RepoEvents, RepoLeft};
 use crate::avatars::AvatarAnswer;
 use crate::backend::{GitBackend, ShelfChange};
 use crate::diff::image::ImageSides;
@@ -348,8 +348,10 @@ pub enum JobOutput {
     Avatar(Box<(String, AvatarAnswer)>),
     /// Repositories a folder scan found.
     Scan(Vec<ScanHit>),
-    /// A week of a repository's activity and its work left behind.
-    Activity(Box<RepoActivity>),
+    /// A week of a repository's activity events.
+    ActivityEvents(Box<RepoEvents>),
+    /// The work left behind in a repository.
+    ActivityLeft(Box<RepoLeft>),
     /// Where a chosen folder leads (Add existing folder, Change location).
     Location(Box<LocationCheck>),
     /// The file Open hands to the default app (a working copy, or a version

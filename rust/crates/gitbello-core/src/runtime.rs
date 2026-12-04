@@ -13,7 +13,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use crate::activity::{self, RepoActivity};
+use crate::activity::{self, RepoActivity, RepoEvents, RepoLeft};
 use crate::backend::{
     CliBackend, CommitOptions, GitBackend, IndexWrite, PatchGuard, ShelfChange, CONTENT_MERGE_LIMIT,
 };
@@ -2205,11 +2205,18 @@ pub struct Runtime {
     summary_wanted: HashSet<String>,
     summary_running: usize,
     /// The week Activity asked for last (see [`activity::week_start`]) and
-    /// what arrived of it, by [`path_key`].
+    /// what arrived of its events, by [`path_key`].
     activity_week: Option<i64>,
     activity_now: i64,
-    activity: HashMap<String, RepoActivity>,
+    activity_events: HashMap<String, RepoEvents>,
+    /// The work left behind as last read, whatever the week, by
+    /// [`path_key`].
+    activity_left: HashMap<String, RepoLeft>,
+    /// Events are read before any left-behind work.
     activity_queue: VecDeque<PathBuf>,
+    activity_left_queue: VecDeque<PathBuf>,
+    /// Keys of queued and running left-behind reads.
+    activity_left_wanted: HashSet<String>,
     activity_running: usize,
     scans: HashMap<JobId, Vec<ScanHit>>,
     locations: HashMap<JobId, LocationCheck>,
@@ -2290,8 +2297,11 @@ impl Runtime {
             summary_running: 0,
             activity_week: None,
             activity_now: 0,
-            activity: HashMap::new(),
+            activity_events: HashMap::new(),
+            activity_left: HashMap::new(),
             activity_queue: VecDeque::new(),
+            activity_left_queue: VecDeque::new(),
+            activity_left_wanted: HashSet::new(),
             activity_running: 0,
             scans: HashMap::new(),
             locations: HashMap::new(),
@@ -2558,13 +2568,17 @@ impl Runtime {
 
     /// Reads the week from `start` (Unix seconds, see
     /// [`activity::week_start`]) of every repository of the library in the
-    /// background, a few at a time; each arrives as
+    /// background, a few at a time, and the work left behind in each: the
+    /// left-behind work is kept across weeks and read again only with
+    /// `left` (or when it has not been read). Every week's events are read
+    /// before any left-behind work; each read arrives as
     /// [`RuntimeEvent::ActivityLoaded`]. Asking for another week drops what
-    /// was read of the last one. `now` dates the never-pushed cut-off.
-    /// Returns the repositories it reads, in library order.
-    pub fn load_activity(&mut self, start: i64, now: i64) -> Vec<PathBuf> {
+    /// was read of the last one's events. `now` tells the current week
+    /// ([`activity::left_for_week`]). Returns the repositories it reads, in
+    /// library order.
+    pub fn load_activity(&mut self, start: i64, now: i64, left: bool) -> Vec<PathBuf> {
         if self.activity_week != Some(start) {
-            self.activity.clear();
+            self.activity_events.clear();
         }
         self.activity_week = Some(start);
         self.activity_now = now;
@@ -2575,36 +2589,65 @@ impl Runtime {
             .map(|e| e.path.clone())
             .collect();
         self.activity_queue = repos.iter().cloned().collect();
+        for path in &repos {
+            let key = path_key(path);
+            if (left || !self.activity_left.contains_key(&key))
+                && self.activity_left_wanted.insert(key)
+            {
+                self.activity_left_queue.push_back(path.clone());
+            }
+        }
         self.submit_activity();
         repos
     }
 
-    /// What arrived of `path`'s activity for the week asked for last.
-    pub fn activity(&self, path: &Path) -> Option<&RepoActivity> {
-        self.activity.get(&path_key(path))
+    /// What arrived of `path`'s activity for the week asked for last: its
+    /// events once read, and the left-behind work last read kept to that
+    /// week; `None` before either.
+    pub fn activity(&self, path: &Path) -> Option<RepoActivity> {
+        let start = self.activity_week?;
+        let key = path_key(path);
+        let events = self.activity_events.get(&key);
+        let left = self.activity_left.get(&key);
+        (events.is_some() || left.is_some())
+            .then(|| activity::combine(events, left, start, self.activity_now))
+    }
+
+    /// Activity reads are queued or running.
+    pub fn activity_busy(&self) -> bool {
+        self.activity_running > 0
+            || !self.activity_queue.is_empty()
+            || !self.activity_left_queue.is_empty()
     }
 
     fn submit_activity(&mut self) {
         let Some(start) = self.activity_week else {
             return;
         };
-        let now = self.activity_now;
         while self.activity_running < ACTIVITY_JOBS {
-            let Some(path) = self.activity_queue.pop_front() else {
+            if let Some(path) = self.activity_queue.pop_front() {
+                self.activity_running += 1;
+                self.scheduler
+                    .submit(JobSpec::read(path, ACTIVITY_JOB_LABEL, move |ctx| {
+                        let read = activity::read_events(
+                            ctx.backend(),
+                            ctx.repo(),
+                            start,
+                            ctx.cancel_token(),
+                        );
+                        Ok(JobOutput::ActivityEvents(Box::new(read)))
+                    }));
+            } else if let Some(path) = self.activity_left_queue.pop_front() {
+                self.activity_running += 1;
+                self.scheduler
+                    .submit(JobSpec::read(path, ACTIVITY_JOB_LABEL, move |ctx| {
+                        let read =
+                            activity::read_left(ctx.backend(), ctx.repo(), ctx.cancel_token());
+                        Ok(JobOutput::ActivityLeft(Box::new(read)))
+                    }));
+            } else {
                 return;
-            };
-            self.activity_running += 1;
-            self.scheduler
-                .submit(JobSpec::read(path, ACTIVITY_JOB_LABEL, move |ctx| {
-                    let read = activity::read_activity(
-                        ctx.backend(),
-                        ctx.repo(),
-                        start,
-                        now,
-                        ctx.cancel_token(),
-                    );
-                    Ok(JobOutput::Activity(Box::new(read)))
-                }));
+            }
         }
     }
 
@@ -4693,12 +4736,25 @@ impl Runtime {
         if label == ACTIVITY_JOB_LABEL {
             if let EventKind::Finished(_) | EventKind::Cancelled = kind {
                 self.activity_running = self.activity_running.saturating_sub(1);
-                if let EventKind::Finished(Ok(JobOutput::Activity(read))) = kind {
-                    // A read of a week asked for before the last is dropped.
-                    if self.activity_week == Some(read.week_start) {
-                        self.activity.insert(path_key(&repo), *read);
+                match kind {
+                    EventKind::Finished(Ok(JobOutput::ActivityEvents(read))) => {
+                        // A read of a week asked for before the last is dropped.
+                        if self.activity_week == Some(read.week_start) {
+                            self.activity_events.insert(path_key(&repo), *read);
+                            out.push(RuntimeEvent::ActivityLoaded { repo });
+                        }
+                    }
+                    EventKind::Finished(Ok(JobOutput::ActivityLeft(read))) => {
+                        let key = path_key(&repo);
+                        self.activity_left_wanted.remove(&key);
+                        self.activity_left.insert(key, *read);
                         out.push(RuntimeEvent::ActivityLoaded { repo });
                     }
+                    EventKind::Finished(_) | EventKind::Cancelled => {
+                        // A failed or cancelled left read may be asked for again.
+                        self.activity_left_wanted.remove(&path_key(&repo));
+                    }
+                    _ => {}
                 }
                 self.submit_activity();
             }
@@ -5705,7 +5761,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Summary(_)
         | JobOutput::Avatar(_)
         | JobOutput::Scan(_)
-        | JobOutput::Activity(_)
+        | JobOutput::ActivityEvents(_)
+        | JobOutput::ActivityLeft(_)
         | JobOutput::Location(_)
         | JobOutput::Version(_)
         | JobOutput::MarkdownImages { .. }

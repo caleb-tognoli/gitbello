@@ -839,14 +839,15 @@ impl AppCore {
     }
 
     /// Reads the week from `start` (`activity_week_start`) of every library
-    /// repository in the background, a few at a time, each ending with
-    /// `activity_ready`; another week drops what was read of the last one.
-    /// `now` dates the never-pushed cut-off. Returns the repositories read,
-    /// in library order.
+    /// repository in the background, a few at a time: first every
+    /// repository's events, then the work left behind (kept across weeks;
+    /// read again with `left`). Each read ends with `activity_ready`; another
+    /// week drops what was read of the last one's events. `now` tells the
+    /// current week. Returns the repositories read, in library order.
     #[func]
-    fn load_activity(&mut self, start: i64, now: i64) -> PackedStringArray {
+    fn load_activity(&mut self, start: i64, now: i64, left: bool) -> PackedStringArray {
         runtime_cell::with(|rt| {
-            rt.load_activity(start, now)
+            rt.load_activity(start, now, left)
                 .iter()
                 .map(|p| path_str(p))
                 .collect()
@@ -854,17 +855,28 @@ impl AppCore {
         .unwrap_or_default()
     }
 
-    /// What was read of `path` for the week asked for last, or {}:
-    /// `{week_start, missing, error (as git_error's, or {}), email, events:
+    /// Activity reads are queued or running.
+    #[func]
+    fn activity_busy(&self) -> bool {
+        runtime_cell::with(|rt| rt.activity_busy()).unwrap_or(false)
+    }
+
+    /// What has arrived of `path` for the week asked for last, or {}:
+    /// `{week_start, events_read, left_read, missing, error (as git_error's,
+    /// or {}), email, events:
     /// [{time, day (0 Monday … 6), kind (commit, merge, branch_created,
     /// rebase, fast_forward, shelf), branch, oid, text}] newest first, left:
     /// [{kind (uncommitted, unpushed, never_pushed, shelf), branch,
-    /// worktree, count, since (-1 unknown), oid, name}]}`.
+    /// worktree, count, since (-1 unknown), oid, name}] (the week's)}`.
     #[func]
     fn activity(&self, path: GString) -> VarDictionary {
-        runtime_cell::with(|rt| rt.activity(Path::new(&path.to_string())).map(activity_dict))
-            .flatten()
-            .unwrap_or_default()
+        runtime_cell::with(|rt| {
+            rt.activity(Path::new(&path.to_string()))
+                .as_ref()
+                .map(activity_dict)
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     /// Looks for repositories under `root`, `depth` folders down; returns
@@ -1730,6 +1742,8 @@ fn activity_dict(read: &RepoActivity) -> VarDictionary {
         .collect();
     vdict! {
         "week_start" => read.week_start,
+        "events_read" => read.events_read,
+        "left_read" => read.left_read,
         "missing" => read.missing,
         "error" => &read.error.as_ref().map(convert::error_dict).unwrap_or_default(),
         "email" => &gstr(read.email.as_deref().unwrap_or_default()),

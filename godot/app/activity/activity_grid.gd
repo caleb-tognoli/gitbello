@@ -4,7 +4,9 @@ extends Control
 ## day of the week, each cell shaded by how many events that day had, then the
 ## work left behind. Drawn in one control. A click or the
 ## arrow keys pick a cell, a repository name, a day header or a Left cell;
-## Escape picks nothing. Each cell's tooltip names its counts.
+## Escape picks nothing. Each cell's tooltip names its counts. A repository
+## still being read is a placeholder row (its days, or only its Left cell),
+## not pickable until its read arrives.
 
 ## The pick changed (`pick()`).
 signal picked()
@@ -20,7 +22,9 @@ const LEFT_COLUMN: int = 7
 const NAME_COLUMN: int = -1
 
 ## `{repo, name, days: Array[int] (7 counts), total, left, tooltips:
-## Array[String] (7)}`, in display order.
+## Array[String] (7), pending (its days not read yet), left_pending (its
+## Left not read yet)}`, in display order; `pending` and `left_pending` may
+## be left out.
 var _rows: Array[Dictionary] = []
 ## Days of the week still to come (drawn dashed): from this day on, or 7.
 var _future_from: int = 7
@@ -52,7 +56,7 @@ func set_rows(new_rows: Array[Dictionary], day_titles: PackedStringArray, day_to
 	_future_from = future_from
 	if _pick in [Pick.CELL, Pick.REPO, Pick.LEFT]:
 		_pick_row = _row_of(picked_repo)
-		if _pick_row < 0 or (_pick == Pick.LEFT and int(_rows[_pick_row]["left"]) == 0):
+		if _pick_row < 0 or _pending(_pick_row) or (_pick == Pick.LEFT and int(_rows[_pick_row]["left"]) == 0):
 			_pick = Pick.NONE
 	update_minimum_size()
 	queue_redraw()
@@ -73,7 +77,7 @@ func pick() -> Dictionary:
 ## Picks `kind` of `repo` (its row) and `day`; NONE clears.
 func set_pick(kind: Pick, repo: String = "", day: int = -1) -> void:
 	var row: int = _row_of(repo)
-	if kind in [Pick.CELL, Pick.REPO, Pick.LEFT] and row < 0:
+	if kind in [Pick.CELL, Pick.REPO, Pick.LEFT] and (row < 0 or _pending(row)):
 		kind = Pick.NONE
 	_pick = kind
 	_pick_row = row
@@ -107,6 +111,15 @@ func _font() -> Font:
 
 func _font_size() -> int:
 	return get_theme_font_size(&"font_size", &"Label")
+
+
+## `row`'s days are still being read.
+func _pending(row: int) -> bool:
+	return bool(_rows[row].get("pending", false))
+
+
+func _left_pending(row: int) -> bool:
+	return bool(_rows[row].get("left_pending", false))
 
 
 func _name_width() -> float:
@@ -199,11 +212,14 @@ func _draw() -> void:
 		var lit: bool = (_pick in [Pick.DAY, Pick.CELL] and _pick_day == day) or _hover == Vector2i(day, -1)
 		_text(_day_titles[day] if day < _day_titles.size() else "", _rect(-1, day), HORIZONTAL_ALIGNMENT_CENTER,
 				text if lit else muted, lit)
-	_text(tr("Left"), _rect(-1, LEFT_COLUMN), HORIZONTAL_ALIGNMENT_CENTER, text if _pick == Pick.LEFT else muted,
+	# The column's title may be wider than its counts ("Indietro"): it takes
+	# half the gap on each side.
+	var left_gap: float = float(get_theme_constant(&"left_gap", THEME_TYPE)) / 2.0
+	_text(tr("Left"), _rect(-1, LEFT_COLUMN).grow_individual(left_gap, 0.0, left_gap, 0.0), HORIZONTAL_ALIGNMENT_CENTER, text if _pick == Pick.LEFT else muted,
 			_pick == Pick.LEFT)
 	for row: int in _rows.size():
 		var data: Dictionary = _rows[row]
-		var lit_row: bool = _pick in [Pick.NONE, Pick.DAY] or _pick_row == row
+		var lit_row: bool = (_pick in [Pick.NONE, Pick.DAY] or _pick_row == row) and not _pending(row)
 		_text(String(data["name"]), _rect(row, NAME_COLUMN).grow_side(SIDE_RIGHT, -8.0), HORIZONTAL_ALIGNMENT_LEFT,
 				text if lit_row else muted, true)
 		var days: Array = data["days"]
@@ -211,6 +227,9 @@ func _draw() -> void:
 			var rect: Rect2 = _rect(row, day)
 			if day >= _future_from:
 				_dashed(rect.grow(-0.5), get_theme_color(&"future_border", THEME_TYPE))
+				continue
+			if _pending(row):
+				_placeholder(rect)
 				continue
 			var box: StyleBoxFlat = StyleBoxFlat.new()
 			box.set_corner_radius_all(radius)
@@ -222,7 +241,9 @@ func _draw() -> void:
 			if _pick == Pick.CELL and _pick_row == row and _pick_day == day:
 				_ring(rect)
 		var left: int = int(data["left"])
-		if left > 0:
+		if _left_pending(row):
+			_placeholder(_rect(row, LEFT_COLUMN))
+		elif left > 0:
 			var left_rect: Rect2 = _rect(row, LEFT_COLUMN)
 			var chip: StyleBoxFlat = StyleBoxFlat.new()
 			chip.set_corner_radius_all(radius)
@@ -236,6 +257,14 @@ func _draw() -> void:
 				_ring(left_rect)
 
 
+## A cell still being read: the empty shade, fainter.
+func _placeholder(rect: Rect2) -> void:
+	var box: StyleBoxFlat = StyleBoxFlat.new()
+	box.set_corner_radius_all(get_theme_constant(&"radius", THEME_TYPE))
+	box.bg_color = get_theme_color(&"pending_color", THEME_TYPE)
+	draw_style_box(box, rect)
+
+
 ## A day still to come: a dashed outline, nothing inside.
 func _dashed(rect: Rect2, color: Color) -> void:
 	var corners: PackedVector2Array = [rect.position, Vector2(rect.end.x, rect.position.y), rect.end,
@@ -244,12 +273,17 @@ func _dashed(rect: Rect2, color: Color) -> void:
 		draw_dashed_line(corners[i], corners[i + 1], color, 1.0, 3.0, true, true)
 
 
+## `value` in `rect`, trimmed with an ellipsis when it does not fit.
 func _text(value: String, rect: Rect2, align: HorizontalAlignment, color: Color, bold: bool = false) -> void:
 	var font: Font = get_theme_font(&"name_font", THEME_TYPE) if bold else _font()
 	var size_px: int = _font_size()
-	var y: float = rect.position.y + (rect.size.y - font.get_height(size_px)) / 2.0 + font.get_ascent(size_px)
-	draw_string(font, Vector2(rect.position.x, y), value, align, rect.size.x, size_px, color,
-			TextServer.JUSTIFICATION_NONE, TextServer.DIRECTION_AUTO, TextServer.ORIENTATION_HORIZONTAL)
+	var line: TextLine = TextLine.new()
+	line.add_string(value, font, size_px)
+	line.width = rect.size.x
+	line.alignment = align
+	line.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var y: float = rect.position.y + (rect.size.y - line.get_size().y) / 2.0
+	line.draw(get_canvas_item(), Vector2(rect.position.x, y), color)
 
 
 ## The ring around a picked cell or Left cell, a little away from it.
@@ -315,7 +349,9 @@ func _pickable(hit: Vector2i) -> bool:
 	if row < 0 or row >= _rows.size():
 		return false
 	if column == LEFT_COLUMN:
-		return int(_rows[row]["left"]) > 0
+		return int(_rows[row]["left"]) > 0 and not _left_pending(row)
+	if _pending(row):
+		return false
 	return column == NAME_COLUMN or (column >= 0 and column < mini(7, _future_from))
 
 
@@ -368,8 +404,11 @@ func _get_tooltip(at_position: Vector2) -> String:
 	if hit.y < 0 or hit.y >= _rows.size():
 		return ""
 	var data: Dictionary = _rows[hit.y]
+	if hit.x == NAME_COLUMN:
+		var path: String = String(data["repo"]).replace("\\", "/")
+		return path if String(data["name"]) == path.get_file() else "%s\n%s" % [data["name"], path]
+	if _pending(hit.y) or (hit.x == LEFT_COLUMN and _left_pending(hit.y)):
+		return tr("Reading…")
 	if hit.x >= 0 and hit.x < 7:
 		return (data["tooltips"] as Array)[hit.x] if hit.x < _future_from else ""
-	if hit.x == NAME_COLUMN:
-		return String(data["repo"]).replace("\\", "/")
 	return ""

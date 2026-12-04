@@ -554,16 +554,17 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<ActivityLog, GitError> {
         Err(unsupported("activity logs"))
     }
-    /// Commits of `oid` that no remote branch and none of `tracked` (local
-    /// branches with an upstream, whose unpushed commits count on their
-    /// own) has; 0 when the repository has no remote branches.
+    /// For each of `oids`, its commits that no remote branch and none of
+    /// `tracked` (local branches with an upstream, whose unpushed commits
+    /// count on their own) has, in one git call; all 0 when the repository
+    /// has no remote branches.
     fn never_pushed(
         &self,
         _repo: &Path,
-        _oid: &str,
+        _oids: &[String],
         _tracked: &[String],
         _cancel: &CancelToken,
-    ) -> Result<u32, GitError> {
+    ) -> Result<Vec<u32>, GitError> {
         Err(unsupported("never-pushed counts"))
     }
     /// Up to `limit` commits of HEAD, the branches and the tags that no
@@ -2878,24 +2879,35 @@ impl GitBackend for CliBackend {
     fn never_pushed(
         &self,
         repo: &Path,
-        oid: &str,
+        oids: &[String],
         tracked: &[String],
         cancel: &CancelToken,
-    ) -> Result<u32, GitError> {
-        if !self.has_remote_branches(repo, cancel)? {
-            return Ok(0);
+    ) -> Result<Vec<u32>, GitError> {
+        if oids.is_empty() || !self.has_remote_branches(repo, cancel)? {
+            return Ok(vec![0; oids.len()]);
         }
-        let mut args = vec!["rev-list", "--count", oid, "--not", "--remotes"];
-        args.extend(tracked.iter().map(String::as_str));
-        args.push("--");
-        let out = self.read(repo, &args, cancel)?;
-        out.stdout_text().trim().parse().map_err(|_| {
-            GitError::new(
-                "rev-list --count",
-                GitErrorKind::UnexpectedOutput,
-                out.stdout_text().trim(),
-            )
-        })
+        // Every commit of the tips that no remote branch and no tracked
+        // branch has, with its parents; revisions on stdin (read without
+        // the command line's --not) so many branches fit.
+        let mut input = String::new();
+        for oid in oids {
+            input.push_str(oid);
+            input.push('\n');
+        }
+        for name in tracked {
+            input.push('^');
+            input.push_str(name);
+            input.push('\n');
+        }
+        let out = self
+            .runner
+            .read(repo)
+            .args(["rev-list", "--parents", "--stdin", "--not", "--remotes"])
+            .stdin(input)
+            .cancel_token(cancel)
+            .run()?;
+        let text = out.stdout_text();
+        Ok(count_unpushed(&text, oids))
     }
 
     fn unreferenced_count(
@@ -3976,4 +3988,45 @@ fn read_tail(path: &Path, max: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     Some(bytes)
+}
+
+/// For each of `tips`, how many commits of `rev-list --parents` output
+/// (`<commit> <parent>…` lines: the commits left out of some set) it
+/// reaches through commits of that output.
+fn count_unpushed(rev_list: &str, tips: &[String]) -> Vec<u32> {
+    let parents: std::collections::HashMap<&str, Vec<&str>> = rev_list
+        .lines()
+        .filter_map(|line| {
+            let mut oids = line.split_whitespace();
+            Some((oids.next()?, oids.collect()))
+        })
+        .collect();
+    tips.iter()
+        .map(|tip| {
+            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            let mut stack: Vec<&str> = vec![tip.as_str()];
+            while let Some(oid) = stack.pop() {
+                if let Some((key, up)) = parents.get_key_value(oid) {
+                    if seen.insert(key) {
+                        stack.extend(up.iter().copied());
+                    }
+                }
+            }
+            u32::try_from(seen.len()).unwrap_or(u32::MAX)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod never_pushed_tests {
+    use super::count_unpushed;
+
+    #[test]
+    fn counts_each_tips_commits_through_shared_and_merged_history() {
+        // m merges b and c, which share a; d is alone; a's parent p is pushed
+        // (not in the output).
+        let out = "m b c\nb a\nc a\na p\nd\n";
+        let tips = ["m", "b", "d", "p", "x"].map(String::from);
+        assert_eq!(count_unpushed(out, &tips), [4, 2, 1, 0, 0]);
+    }
 }

@@ -6,6 +6,20 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Activity
+- The side panel stays readable with long names: events sit under one heading per branch
+  and per repository, each row is its icon, its text and its time (always shown), and the
+  rest (what happened, the branch, the repository, the hash) is in the row's hover card.
+  The panel takes the room the grid leaves on wide windows, and repository names trim with
+  an ellipsis, two repositories with the same name showing their folders.
+- Activity shows its shape while it reads: a placeholder row per repository not read yet,
+  the loading line along the top, and "Reading…" instead of "No activity". Each week's
+  commits come first, the slower loose ends after, and paging to another week keeps the
+  last one, faded, until the new one is in, rereading only its commits.
+- A past week's Left lists only the loose ends last touched that week (this week still
+  lists everything open), and branches never pushed count whatever their age.
+- The missing-folders notice and the idle repositories count are gone.
+
 ### Folded files
 - Files you rarely read, such as lockfiles or generated code, can fold under a closed header
   at the end of Changes, a commit's files and Compare, with their count. They still commit

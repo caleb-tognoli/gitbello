@@ -2,7 +2,11 @@
 //! week (your commits on every branch, branches created, rebases,
 //! fast-forward merges, shelves made) and the work left behind in it
 //! (uncommitted worktrees, branches ahead of their upstream or never
-//! pushed, shelves). Read with [`read_activity`], never fetched or watched.
+//! pushed, shelves). Read in two parts, so the week shows before the slow
+//! part: [`read_events`] (a week's events, tens of milliseconds) and
+//! [`read_left`] (the work left behind as of now: a status of every
+//! worktree), kept to a week by [`left_for_week`]; [`read_activity`] does
+//! both. Never fetched or watched.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -14,9 +18,6 @@ use crate::repo::{shelves, FileState, RefKind};
 
 pub const DAY: i64 = 86_400;
 pub const WEEK: i64 = 7 * DAY;
-/// A branch without an upstream is left behind only while its last commit
-/// is this recent: older ones are likely abandoned.
-pub const NEVER_PUSHED_DAYS: i64 = 30;
 /// Changed files whose modification times give an uncommitted worktree's age.
 const MTIME_FILES: usize = 200;
 
@@ -128,7 +129,7 @@ impl LeftKind {
     }
 }
 
-/// Work left behind, whatever week is read.
+/// Work left behind, as of the read ([`left_for_week`] keeps a week's).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftBehind {
     pub kind: LeftKind,
@@ -146,7 +147,8 @@ pub struct LeftBehind {
     pub name: String,
 }
 
-/// What [`read_activity`] found in one repository.
+/// What [`read_activity`] found in one repository, or what has arrived
+/// of its two reads (see `events_read` and `left_read`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RepoActivity {
     /// The week read (see [`week_start`]).
@@ -160,12 +162,39 @@ pub struct RepoActivity {
     /// Newest first.
     pub events: Vec<ActivityEvent>,
     /// Uncommitted work first, then unpushed and never-pushed branches,
-    /// then shelves; each newest first.
+    /// then shelves; each newest first. Only the week's (see
+    /// [`left_for_week`]).
+    pub left: Vec<LeftBehind>,
+    /// The week's events have been read.
+    pub events_read: bool,
+    /// The work left behind has been read.
+    pub left_read: bool,
+}
+
+/// A week's events in one repository ([`read_events`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoEvents {
+    /// The week read (see [`week_start`]).
+    pub week_start: i64,
+    pub missing: bool,
+    pub error: Option<GitError>,
+    pub email: Option<String>,
+    /// Newest first.
+    pub events: Vec<ActivityEvent>,
+}
+
+/// The work left behind in one repository as of the read ([`read_left`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RepoLeft {
+    pub missing: bool,
+    pub error: Option<GitError>,
+    /// As [`RepoActivity::left`], whatever the week.
     pub left: Vec<LeftBehind>,
 }
 
 /// Reads the week from `start` (see [`week_start`]) of repository `repo`
-/// and what is left behind in it; `now` dates the never-pushed cut-off.
+/// and the work left behind in it, kept to the week by [`left_for_week`]
+/// (`now` tells whether `start` is the current week).
 pub fn read_activity(
     backend: &dyn GitBackend,
     repo: &Path,
@@ -173,9 +202,66 @@ pub fn read_activity(
     now: i64,
     cancel: &CancelToken,
 ) -> RepoActivity {
+    let events = read_events(backend, repo, start, cancel);
+    let left = read_left(backend, repo, cancel);
+    combine(Some(&events), Some(&left), start, now)
+}
+
+/// What has arrived of a repository's two reads as one [`RepoActivity`]
+/// of the week from `start`; the left-behind work is [`left_for_week`]'s.
+pub fn combine(
+    events: Option<&RepoEvents>,
+    left: Option<&RepoLeft>,
+    start: i64,
+    now: i64,
+) -> RepoActivity {
     let mut out = RepoActivity {
         week_start: start,
         ..RepoActivity::default()
+    };
+    if let Some(read) = events {
+        out.events_read = true;
+        out.missing = read.missing;
+        out.error.clone_from(&read.error);
+        out.email.clone_from(&read.email);
+        out.events.clone_from(&read.events);
+    }
+    if let Some(read) = left {
+        out.left_read = true;
+        out.missing |= read.missing;
+        if out.error.is_none() {
+            out.error.clone_from(&read.error);
+        }
+        out.left = left_for_week(&read.left, start, now);
+    }
+    out
+}
+
+/// The work left behind that the week from `start` shows: in the current
+/// week (the one holding `now`, or a later one) all of it; in a past week
+/// only what was last touched in it (an item with no date only in the
+/// current week).
+pub fn left_for_week(left: &[LeftBehind], start: i64, now: i64) -> Vec<LeftBehind> {
+    if now < start + WEEK {
+        return left.to_vec();
+    }
+    left.iter()
+        .filter(|l| l.since.is_some_and(|t| (start..start + WEEK).contains(&t)))
+        .cloned()
+        .collect()
+}
+
+/// Reads your events of the week from `start` in `repo`: commits and the
+/// branch moves of the reflogs, and the shelves made.
+pub fn read_events(
+    backend: &dyn GitBackend,
+    repo: &Path,
+    start: i64,
+    cancel: &CancelToken,
+) -> RepoEvents {
+    let mut out = RepoEvents {
+        week_start: start,
+        ..RepoEvents::default()
     };
     if !repo.is_dir() {
         out.missing = true;
@@ -187,7 +273,7 @@ pub fn read_activity(
             out.email = log.email.clone();
             out.events = week_events(&log, start, end);
         }
-        Err(error) => fail(&mut out, error),
+        Err(error) => keep_first(&mut out.error, error),
     }
     match backend.stashes(repo, cancel) {
         Ok(entries) => {
@@ -197,11 +283,32 @@ pub fn read_activity(
                         start,
                         shelf.time,
                         EventKind::Shelf,
-                        shelf.branch.clone(),
-                        shelf.oid.clone(),
-                        shelf.name.clone(),
+                        shelf.branch,
+                        shelf.oid,
+                        shelf.name,
                     ));
                 }
+            }
+        }
+        Err(error) => keep_first(&mut out.error, error),
+    }
+    out.events
+        .sort_by(|a, b| b.time.cmp(&a.time).then(a.oid.cmp(&b.oid)));
+    out
+}
+
+/// Reads the work left behind in `repo` now: every worktree with
+/// uncommitted changes, every branch ahead of its upstream or with commits
+/// never pushed, every shelf.
+pub fn read_left(backend: &dyn GitBackend, repo: &Path, cancel: &CancelToken) -> RepoLeft {
+    let mut out = RepoLeft::default();
+    if !repo.is_dir() {
+        out.missing = true;
+        return out;
+    }
+    match backend.stashes(repo, cancel) {
+        Ok(entries) => {
+            for shelf in shelves(&entries) {
                 out.left.push(LeftBehind {
                     kind: LeftKind::Shelf,
                     branch: shelf.branch,
@@ -213,7 +320,7 @@ pub fn read_activity(
                 });
             }
         }
-        Err(error) => fail(&mut out, error),
+        Err(error) => keep_first(&mut out.error, error),
     }
     match backend.worktrees(repo, cancel) {
         Ok(worktrees) => {
@@ -242,11 +349,11 @@ pub fn read_activity(
                             name: String::new(),
                         });
                     }
-                    Err(error) => fail(&mut out, error),
+                    Err(error) => keep_first(&mut out.error, error),
                 }
             }
         }
-        Err(error) => fail(&mut out, error),
+        Err(error) => keep_first(&mut out.error, error),
     }
     match backend.refs(repo, cancel) {
         Ok(refs) => {
@@ -255,23 +362,26 @@ pub fn read_activity(
                 .filter(|r| r.kind == RefKind::Branch && r.upstream.is_some() && !r.tracking.gone)
                 .map(|r| r.name.clone())
                 .collect();
-            for r in refs.iter().filter(|r| r.kind == RefKind::Branch) {
-                let has_upstream = r.upstream.is_some() && !r.tracking.gone;
-                let (kind, count) = if has_upstream {
+            let branches: Vec<_> = refs.iter().filter(|r| r.kind == RefKind::Branch).collect();
+            let has_upstream = |r: &crate::repo::Ref| r.upstream.is_some() && !r.tracking.gone;
+            // Never-pushed counts of every branch without an upstream, in one call.
+            let solo: Vec<String> = branches
+                .iter()
+                .filter(|r| !has_upstream(r))
+                .map(|r| r.commit().to_owned())
+                .collect();
+            let mut solo_counts = match backend.never_pushed(repo, &solo, &tracked, cancel) {
+                Ok(counts) => counts.into_iter(),
+                Err(error) => {
+                    keep_first(&mut out.error, error);
+                    Vec::new().into_iter()
+                }
+            };
+            for r in branches {
+                let (kind, count) = if has_upstream(r) {
                     (LeftKind::Unpushed, r.tracking.ahead)
-                } else if r
-                    .committed_at
-                    .is_some_and(|t| t >= now - NEVER_PUSHED_DAYS * DAY)
-                {
-                    match backend.never_pushed(repo, r.commit(), &tracked, cancel) {
-                        Ok(count) => (LeftKind::NeverPushed, count),
-                        Err(error) => {
-                            fail(&mut out, error);
-                            continue;
-                        }
-                    }
                 } else {
-                    continue;
+                    (LeftKind::NeverPushed, solo_counts.next().unwrap_or(0))
                 };
                 if count > 0 {
                     out.left.push(LeftBehind {
@@ -286,19 +396,17 @@ pub fn read_activity(
                 }
             }
         }
-        Err(error) => fail(&mut out, error),
+        Err(error) => keep_first(&mut out.error, error),
     }
-    out.events
-        .sort_by(|a, b| b.time.cmp(&a.time).then(a.oid.cmp(&b.oid)));
     out.left
         .sort_by(|a, b| a.kind.cmp(&b.kind).then(b.since.cmp(&a.since)));
     out
 }
 
 /// Keeps the first error.
-fn fail(out: &mut RepoActivity, error: GitError) {
-    if out.error.is_none() {
-        out.error = Some(error);
+fn keep_first(slot: &mut Option<GitError>, error: GitError) {
+    if slot.is_none() {
+        *slot = Some(error);
     }
 }
 
