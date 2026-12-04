@@ -127,3 +127,202 @@
          ^^^^^ string
               ^^^^ type
                   ^^^^^ string
+|
+| -- PostgreSQL
+  ^^^^^^^^^^^^^ comment
+| CREATE EXTENSION IF NOT EXISTS citext;
+  ^^^^^^ keyword
+         ^^^^^^^^^ keyword
+                   ^^ keyword.control
+                      ^^^ keyword
+                          ^^^^^^ keyword
+                                 ^^^^^^ type
+| CREATE TYPE mood AS ENUM ('sad', 'ok');
+  ^^^^^^ keyword
+                   ^^ keyword
+                      ^^^^ keyword
+                            ^^^^^ string
+                                   ^^^^ string
+| CREATE TABLE tags (
+  ^^^^^^ keyword
+         ^^^^^ keyword
+|     id int8 GENERATED ALWAYS AS IDENTITY,
+         ^^^^ type
+              ^^^^^^^^^ keyword
+                        ^^^^^^ keyword
+                               ^^ keyword
+                                  ^^^^^^^^ keyword
+|     label citext NOT NULL,
+            ^^^^^^ type
+                   ^^^ keyword
+                       ^^^^ constant
+|     hits int4range,
+           ^^^^^^^^^ type
+|     seen tstzrange DEFAULT tstzrange(now(), NULL),
+           ^^^^^^^^^ type
+                     ^^^^^^^ keyword
+                             ^^^^^^^^^ type
+                                       ^^^ function
+                                              ^^^^ constant
+|     addr inet
+           ^^^^ type
+| );
+| CREATE INDEX CONCURRENTLY tags_label ON tags (label) INCLUDE (hits);
+  ^^^^^^ keyword
+         ^^^^^ keyword
+               ^^^^^^^^^^^^ keyword
+                                       ^^ keyword
+                                                       ^^^^^^^ keyword
+|
+| CREATE OR REPLACE FUNCTION public.upsert_tag (p_label text) RETURNS SETOF record
+  ^^^^^^ keyword
+         ^^ keyword
+            ^^^^^^^ keyword
+                    ^^^^^^^^ keyword
+                                    ^^^^^^^^^^ function
+                                                        ^^^^ type
+                                                              ^^^^^^^ keyword
+                                                                      ^^^^^ keyword
+                                                                            ^^^^^^ type
+| LANGUAGE plpgsql SECURITY DEFINER STABLE AS $body$
+  ^^^^^^^^ keyword
+                   ^^^^^^^^ keyword
+                            ^^^^^^^ keyword
+                                    ^^^^^^ keyword
+                                           ^^ keyword
+                                              ^^^^^^ string
+| DECLARE n integer;
+  ^^^^^^^ keyword
+            ^^^^^^^ type
+| BEGIN
+  ^^^^^ keyword
+|     INSERT INTO tags (label) VALUES (p_label)
+      ^^^^^^ keyword
+             ^^^^ keyword
+                               ^^^^^^ keyword
+|     ON CONFLICT (label) DO UPDATE SET hits = EXCLUDED.hits RETURNING id INTO n;
+      ^^ keyword
+         ^^^^^^^^ keyword
+                          ^^ keyword
+                             ^^^^^^ keyword
+                                    ^^^ keyword
+                                               ^^^^^^^^ variable
+                                                             ^^^^^^^^^ keyword
+                                                                          ^^^^ keyword
+|     GET DIAGNOSTICS n = ROW_COUNT;
+      ^^^ keyword
+          ^^^^^^^^^^^ keyword
+                          ^^^^^^^^^ variable
+|     IF NOT FOUND THEN
+      ^^ keyword.control
+         ^^^ keyword
+             ^^^^^ variable
+                   ^^^^ keyword.control
+|         RAISE EXCEPTION 'no tag %', p_label USING ERRCODE = 'P0002';
+          ^^^^^ keyword.control
+                ^^^^^^^^^ keyword.control
+                          ^^^^^^^^^^ string
+                                              ^^^^^ keyword
+                                                    ^^^^^^^ keyword
+                                                              ^^^^^^^ string
+|     END IF;
+      ^^^ keyword.control
+          ^^ keyword.control
+|     FOR n IN SELECT id FROM tags LOOP
+      ^^^ keyword
+            ^^ keyword
+               ^^^^^^ keyword
+                         ^^^^ keyword
+                                   ^^^^ keyword.control
+|         CONTINUE WHEN n < 0;
+          ^^^^^^^^ keyword.control
+                   ^^^^ keyword.control
+                            ^ number
+|         PERFORM pg_notify('tags', n::text);
+          ^^^^^^^ keyword
+                  ^^^^^^^^^ function
+                            ^^^^^^ string
+                                       ^^^^ type
+|     END LOOP;
+      ^^^ keyword.control
+          ^^^^ keyword.control
+|     RETURN QUERY SELECT coalesce (label, '-'), nullif(n, 0) FROM tags;
+      ^^^^^^ keyword.control
+                   ^^^^^^ keyword
+                          ^^^^^^^^ function
+                                           ^^^ string
+                                                 ^^^^^^ function
+                                                           ^ number
+                                                              ^^^^ keyword
+| END;
+  ^^^ keyword.control
+| $body$;
+  ^^^^^^ string
+|
+| CREATE TRIGGER tags_touch BEFORE UPDATE ON tags
+  ^^^^^^ keyword
+         ^^^^^^^ keyword
+                            ^^^^^^ keyword
+                                   ^^^^^^ keyword
+                                          ^^ keyword
+| FOR EACH ROW EXECUTE FUNCTION touch();
+  ^^^ keyword
+      ^^^^ keyword
+               ^^^^^^^ keyword
+                       ^^^^^^^^ keyword
+                                ^^^^^ function
+|
+| SELECT t.label, u.tag, u.n, count(*) FILTER (WHERE u.n > 1)
+  ^^^^^^ keyword
+                              ^^^^^ function
+                                       ^^^^^^ keyword
+                                               ^^^^^ keyword
+                                                           ^ number
+| FROM tags t
+  ^^^^ keyword
+| CROSS JOIN LATERAL unnest(t.labels) WITH ORDINALITY AS u(tag, n)
+  ^^^^^ keyword
+        ^^^^ keyword
+             ^^^^^^^ keyword
+                     ^^^^^^ function
+                                      ^^^^ keyword
+                                           ^^^^^^^^^^ keyword
+                                                      ^^ keyword
+| WHERE t.label SIMILAR TO 'a%' AND current_timestamp AT TIME ZONE 'UTC' > now()
+  ^^^^^ keyword
+                ^^^^^^^ keyword
+                        ^^ keyword
+                           ^^^^ string
+                                ^^^ keyword
+                                    ^^^^^^^^^^^^^^^^^ constant
+                                                      ^^ keyword
+                                                         ^^^^ type
+                                                              ^^^^ keyword
+                                                                   ^^^^^ string
+                                                                           ^^^ function
+| ORDER BY t.label NULLS LAST
+  ^^^^^ keyword
+        ^^ keyword
+                   ^^^^^ keyword
+| FETCH FIRST 10 ROWS ONLY
+  ^^^^^ keyword
+              ^^ number
+                      ^^^^ keyword
+| FOR UPDATE SKIP LOCKED;
+  ^^^ keyword
+      ^^^^^^ keyword
+             ^^^^ keyword
+                  ^^^^^^ keyword
+| DROP FUNCTION IF EXISTS old_tag;
+  ^^^^ keyword
+       ^^^^^^^^ keyword
+                ^^ keyword.control
+                   ^^^^^^ keyword
+| SELECT CAST(hits AS numeric(10, 2)) FROM tags;
+  ^^^^^^ keyword
+         ^^^^ keyword
+                   ^^ keyword
+                      ^^^^^^^ type
+                              ^^ number
+                                  ^ number
+                                      ^^^^ keyword

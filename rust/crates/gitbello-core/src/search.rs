@@ -171,7 +171,7 @@ impl GrepRecord {
 /// The text of a line whose matches git wrapped in [`MATCH_START`] and
 /// [`MATCH_END`], and where those matches are (in characters).
 fn read_marked(bytes: &[u8]) -> (String, Vec<(u32, u32)>) {
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let bytes = crate::diff::strip_bom(bytes.strip_suffix(b"\r").unwrap_or(bytes));
     let mut text = String::new();
     let mut chars: u32 = 0;
     let mut ranges: Vec<(u32, u32)> = Vec::new();
@@ -822,6 +822,8 @@ fn preview(
 pub fn display_ranges(text: &str, ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
     use crate::diff::{MAX_DISPLAY_CHARS, TAB_WIDTH};
     let text = text.strip_suffix('\r').unwrap_or(text);
+    // Ranges count from after a byte order mark, as `read_marked` reads.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     // Column of each character, and of the end.
     let mut columns: Vec<u32> = Vec::new();
     let mut column = 0usize;
@@ -954,6 +956,22 @@ mod tests {
             vec![(4, 6), (8, 9)]
         );
         assert_eq!(display_ranges("plain", &[(0, 5)]), vec![(0, 5)]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_a_column() {
+        // Godot drops it, so the text and its matches count from after it.
+        let marked = [
+            b"\xEF\xBB\xBFusing ".as_slice(),
+            MATCH_START,
+            b"System",
+            MATCH_END,
+        ]
+        .concat();
+        let (text, ranges) = read_marked(&marked);
+        assert_eq!(text, "using System");
+        assert_eq!(ranges, [(6, 12)]);
+        assert_eq!(display_ranges("\u{feff}using System", &ranges), [(6, 12)]);
     }
 
     #[test]

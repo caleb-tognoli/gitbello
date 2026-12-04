@@ -425,6 +425,15 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_order_mark_is_not_a_column() {
+        // Line 1 of a file saved with a BOM: columns count from after it.
+        assert_eq!(
+            query("using").line_ranges(b"\xEF\xBB\xBFusing x;"),
+            [(0, 5)]
+        );
+    }
+
+    #[test]
     fn matches_do_not_overlap() {
         assert_eq!(query("aa").ranges("aaaa"), [(0, 2), (2, 4)]);
     }

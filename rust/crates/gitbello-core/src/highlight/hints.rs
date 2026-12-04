@@ -89,7 +89,16 @@ impl Syntax {
 
     /// The tokens of `line`, from the start state; empty for plain text.
     pub fn highlight(&self, line: &str) -> Vec<super::Token> {
-        self.highlight_from(line, LineState::default()).0
+        self.tokens_from(line, LineState::default())
+    }
+
+    /// The tokens of `line` lexed from `state`, without the state after it
+    /// (only the coloured part of a long line is read).
+    fn tokens_from(&self, line: &str, state: LineState) -> Vec<super::Token> {
+        match self.language {
+            Some(language) => super::highlight_tokens(language, line, &self.hints, state),
+            None => Vec::new(),
+        }
     }
 
     /// The tokens of `line` lexed from `state`, and the state the next line
@@ -107,7 +116,7 @@ impl Syntax {
         if self.language.is_none() {
             return LineState::default();
         }
-        let text = String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(bytes));
+        let text = String::from_utf8_lossy(raw_line(bytes));
         self.highlight_from(&text, state).1
     }
 
@@ -123,24 +132,36 @@ impl Syntax {
     /// delimiter, a Makefile recipe) and a token over a tab covers the
     /// spaces it is shown as.
     pub fn highlight_line_from(&self, bytes: &[u8], state: LineState) -> Vec<super::Token> {
-        self.highlight_line_next(bytes, state).0
+        self.line_tokens(bytes, |text| (self.tokens_from(text, state), state))
+            .0
     }
 
     /// [`Syntax::highlight_line_from`], with the state the next line starts
-    /// in.
+    /// in (which reads the whole of a long line: see
+    /// [`super::MAX_STATE_CHARS`]).
     pub fn highlight_line_next(
         &self,
         bytes: &[u8],
         state: LineState,
+    ) -> (Vec<super::Token>, LineState) {
+        self.line_tokens(bytes, |text| self.highlight_from(text, state))
+    }
+
+    /// The tokens `lex` finds in a raw line, moved to the columns of its
+    /// displayed text, and the state it gives.
+    fn line_tokens(
+        &self,
+        bytes: &[u8],
+        lex: impl FnOnce(&str) -> (Vec<super::Token>, LineState),
     ) -> (Vec<super::Token>, LineState) {
         use crate::diff::{MAX_DISPLAY_CHARS, TAB_WIDTH};
         if self.language.is_none() {
             return (Vec::new(), LineState::default());
         }
         // Borrowed when the line is valid UTF-8 (no copy per line).
-        let text = String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(bytes));
+        let text = String::from_utf8_lossy(raw_line(bytes));
         if !text.contains('\t') {
-            let (mut tokens, next) = self.highlight_from(&text, state);
+            let (mut tokens, next) = lex(&text);
             clip(&mut tokens, MAX_DISPLAY_CHARS);
             return (tokens, next);
         }
@@ -160,7 +181,7 @@ impl Syntax {
             };
         }
         columns.push(column);
-        let (mut tokens, next) = self.highlight_from(&text, state);
+        let (mut tokens, next) = lex(&text);
         for token in &mut tokens {
             token.start = columns[token.start];
             token.end = columns[token.end];
@@ -170,11 +191,16 @@ impl Syntax {
     }
 }
 
-/// A raw line as lexers read it: lossy UTF-8 without its trailing `\r`,
-/// tabs kept.
+/// A raw line as lexers read it: lossy UTF-8 without its trailing `\r` or a
+/// leading byte order mark, tabs kept.
 pub fn line_text(bytes: &[u8]) -> String {
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
-    String::from_utf8_lossy(bytes).into_owned()
+    String::from_utf8_lossy(raw_line(bytes)).into_owned()
+}
+
+/// A raw line without its trailing `\r` and a leading byte order mark, which
+/// the shown text drops too ([`crate::diff::strip_bom`]).
+fn raw_line(bytes: &[u8]) -> &[u8] {
+    crate::diff::strip_bom(bytes.strip_suffix(b"\r").unwrap_or(bytes))
 }
 
 /// Cuts `tokens` at column `limit`.
@@ -241,5 +267,18 @@ mod tests {
         let cut = crate::diff::MAX_DISPLAY_CHARS;
         assert_eq!(spans(&rust, long.as_bytes()), [(4, cut, "string")]);
         assert!(spans(&Syntax::plain(), b"\tfn").is_empty());
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_a_column() {
+        // Godot drops a leading BOM from the shown text, so tokens start
+        // after it, where the text does.
+        let bom = b"\xEF\xBB\xBFusing System;\r";
+        let csharp = Syntax::new(Language::by_id("csharp"), &[]);
+        assert_eq!(spans(&csharp, bom)[0], (0, 5, "keyword"));
+        assert_eq!(crate::diff::display_text(bom), "using System;");
+        assert_eq!(line_text(bom), "using System;");
+        let sql = Syntax::new(Language::by_id("sql"), &[]);
+        assert_eq!(spans(&sql, b"\xEF\xBB\xBFSELECT 1")[0], (0, 6, "keyword"));
     }
 }

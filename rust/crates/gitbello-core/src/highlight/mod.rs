@@ -26,8 +26,13 @@ pub use languages::{fence_language, Language, LanguageDef};
 pub use lexer::{language_tag, Cx, Lexer, LineState};
 pub use states::{DiffStates, LineStates, StatesStatus};
 
-/// Characters of a line that are lexed; the rest stays plain.
+/// Characters of a line that are coloured; the rest stays plain.
 pub const MAX_LEXED_CHARS: usize = 10_000;
+
+/// Characters of a line read for the state the next line starts in: a block
+/// comment or a string opened before [`MAX_LEXED_CHARS`] and closed after it
+/// does not run on. Past this, the next line starts in the start state.
+pub const MAX_STATE_CHARS: usize = 1_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
@@ -36,17 +41,51 @@ pub struct Token {
     pub kind: TokenKind,
 }
 
-/// Tokens of one line, sorted and non-overlapping, and the state the next
-/// line starts in. Only the first [`MAX_LEXED_CHARS`] are lexed.
+/// Tokens of one line, sorted and non-overlapping, up to
+/// [`MAX_LEXED_CHARS`], and the state the next line starts in: read from the
+/// whole line up to [`MAX_STATE_CHARS`], the start state past that.
 pub fn highlight(
     language: Language,
     line: &str,
     hints: &FileHints,
     state: LineState,
 ) -> (Vec<Token>, LineState) {
+    let chars: Vec<char> = line.chars().take(MAX_STATE_CHARS + 1).collect();
+    if chars.len() > MAX_STATE_CHARS {
+        let (tokens, _) = lex(language, &chars[..MAX_LEXED_CHARS], hints, state);
+        return (tokens, LineState::default());
+    }
+    let (mut tokens, next) = lex(language, &chars, hints, state);
+    if chars.len() > MAX_LEXED_CHARS {
+        tokens.retain(|t| t.start < MAX_LEXED_CHARS);
+        if let Some(last) = tokens.last_mut() {
+            last.end = last.end.min(MAX_LEXED_CHARS);
+        }
+    }
+    (tokens, next)
+}
+
+/// [`highlight`]'s tokens alone: only the first [`MAX_LEXED_CHARS`] are
+/// read, so a long line costs no more than that (rows lexed for display).
+pub fn highlight_tokens(
+    language: Language,
+    line: &str,
+    hints: &FileHints,
+    state: LineState,
+) -> Vec<Token> {
     let chars: Vec<char> = line.chars().take(MAX_LEXED_CHARS).collect();
+    lex(language, &chars, hints, state).0
+}
+
+/// The tokens of `chars` from `state`, and the state after them.
+fn lex(
+    language: Language,
+    chars: &[char],
+    hints: &FileHints,
+    state: LineState,
+) -> (Vec<Token>, LineState) {
     let mut tokens = Vec::new();
-    let mut cx = Cx::new(&chars, hints, &mut tokens, state);
+    let mut cx = Cx::new(chars, hints, &mut tokens, state);
     language.lexer().lex(&mut cx);
     let next = LineState::next(cx.wide_state(), cx.nested());
     (tokens, next)
@@ -127,6 +166,27 @@ mod tests {
         let line = format!("\"{}", "a".repeat(MAX_LEXED_CHARS * 2));
         let tokens = kinds("rust", &line);
         assert_eq!(tokens[0].0.chars().count(), MAX_LEXED_CHARS);
+    }
+
+    #[test]
+    fn a_cut_line_hands_on_its_whole_state() {
+        let js = Language::by_id("javascript").unwrap();
+        let hints = FileHints::default();
+        let start = LineState::default();
+        // A comment opened before the cut and closed after it ends there.
+        let closed = format!("x = 1 /* {} */ + 2;", "a".repeat(MAX_LEXED_CHARS));
+        let (tokens, next) = highlight(js, &closed, &hints, start);
+        assert!(next.is_start());
+        assert_eq!(tokens.last().map(|t| t.end), Some(MAX_LEXED_CHARS));
+        assert_eq!(highlight_tokens(js, &closed, &hints, start), tokens);
+        // One still open at the end of the line goes on.
+        let open = format!("x = 1 /* {}", "a".repeat(MAX_LEXED_CHARS));
+        assert!(!highlight(js, &open, &hints, start).1.is_start());
+        // Past the state limit, the next line starts afresh.
+        let huge = format!("/* {}", "a".repeat(MAX_STATE_CHARS));
+        let (tokens, next) = highlight(js, &huge, &hints, start);
+        assert!(next.is_start());
+        assert_eq!(tokens[0].end, MAX_LEXED_CHARS);
     }
 
     #[test]

@@ -28,3 +28,46 @@ CREATE FUNCTION one() RETURNS int AS $$
   BEGIN RETURN 1; END;
 $$ LANGUAGE plpgsql;
 SELECT $tag$text$tag$;
+
+-- PostgreSQL
+CREATE EXTENSION IF NOT EXISTS citext;
+CREATE TYPE mood AS ENUM ('sad', 'ok');
+CREATE TABLE tags (
+    id int8 GENERATED ALWAYS AS IDENTITY,
+    label citext NOT NULL,
+    hits int4range,
+    seen tstzrange DEFAULT tstzrange(now(), NULL),
+    addr inet
+);
+CREATE INDEX CONCURRENTLY tags_label ON tags (label) INCLUDE (hits);
+
+CREATE OR REPLACE FUNCTION public.upsert_tag (p_label text) RETURNS SETOF record
+LANGUAGE plpgsql SECURITY DEFINER STABLE AS $body$
+DECLARE n integer;
+BEGIN
+    INSERT INTO tags (label) VALUES (p_label)
+    ON CONFLICT (label) DO UPDATE SET hits = EXCLUDED.hits RETURNING id INTO n;
+    GET DIAGNOSTICS n = ROW_COUNT;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'no tag %', p_label USING ERRCODE = 'P0002';
+    END IF;
+    FOR n IN SELECT id FROM tags LOOP
+        CONTINUE WHEN n < 0;
+        PERFORM pg_notify('tags', n::text);
+    END LOOP;
+    RETURN QUERY SELECT coalesce (label, '-'), nullif(n, 0) FROM tags;
+END;
+$body$;
+
+CREATE TRIGGER tags_touch BEFORE UPDATE ON tags
+FOR EACH ROW EXECUTE FUNCTION touch();
+
+SELECT t.label, u.tag, u.n, count(*) FILTER (WHERE u.n > 1)
+FROM tags t
+CROSS JOIN LATERAL unnest(t.labels) WITH ORDINALITY AS u(tag, n)
+WHERE t.label SIMILAR TO 'a%' AND current_timestamp AT TIME ZONE 'UTC' > now()
+ORDER BY t.label NULLS LAST
+FETCH FIRST 10 ROWS ONLY
+FOR UPDATE SKIP LOCKED;
+DROP FUNCTION IF EXISTS old_tag;
+SELECT CAST(hits AS numeric(10, 2)) FROM tags;

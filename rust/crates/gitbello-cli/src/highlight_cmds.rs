@@ -9,7 +9,7 @@ use std::time::Instant;
 use anyhow::{bail, Context, Result};
 use gitbello_core::diff::display_text;
 use gitbello_core::highlight::{
-    detect, dump, Language, LineStates, Syntax, TokenKind, MAX_LEXED_CHARS,
+    detect, dump, Language, LineStates, Syntax, TokenKind, MAX_LEXED_CHARS, MAX_STATE_CHARS,
 };
 
 /// The core's syntax samples, for the bench and the fixture.
@@ -92,6 +92,7 @@ pub fn bench(args: &[String]) -> Result<()> {
     let mut total_lines = 0usize;
     let mut total_secs = 0f64;
     let mut ten_thousand = None;
+    let mut whole_line = None;
     for sample in samples(&dir)? {
         let text = fs::read(&sample)?;
         let lines: Vec<String> = text.split(|&b| b == b'\n').map(display_text).collect();
@@ -156,6 +157,12 @@ pub fn bench(args: &[String]) -> Result<()> {
             let states = LineStates::of_text(&syntax, &big, || false);
             let ms = started.elapsed().as_secs_f64() * 1e3;
             ten_thousand = Some((states.map_or(0, |s| s.line_count()), ms));
+            // A minified line as long as the state limit: the state the next
+            // line starts in reads all of it.
+            let huge: String = long.chars().cycle().take(MAX_STATE_CHARS).collect();
+            let started = Instant::now();
+            std::hint::black_box(syntax.next_state(huge.as_bytes(), Default::default()));
+            whole_line = Some(started.elapsed().as_secs_f64() * 1e3);
         }
         total_lines += lexed;
         total_secs += secs;
@@ -171,6 +178,9 @@ pub fn bench(args: &[String]) -> Result<()> {
     }
     if let Some((lines, ms)) = ten_thousand {
         println!("states of {lines} lines of Rust: {ms:.1} ms");
+    }
+    if let Some(ms) = whole_line {
+        println!("state after a {MAX_STATE_CHARS}-char line of Rust: {ms:.1} ms");
     }
     Ok(())
 }

@@ -3,7 +3,8 @@
 //! missing, some replaced by their neighbour) and the working tree holds the
 //! sample itself, so every file's diff has context, added and removed lines.
 //! `bin/tool` is the Python sample without an extension, found by its
-//! shebang.
+//! shebang; `bom/Program.cs` is the C# sample as a new file that starts with
+//! a byte order mark.
 
 use std::fs;
 use std::path::Path;
@@ -61,6 +62,15 @@ pub fn build(git: &Git<'_>, dir: &Path) -> Result<()> {
     )?;
     for (path, text) in &files {
         fs::write(repo.join(path), text)?;
+    }
+    // A new file saved with a byte order mark, as Visual Studio saves C#.
+    if let Some((_, csharp)) = files.iter().find(|(p, _)| p.starts_with("csharp")) {
+        let bom = repo.join("bom").join("Program.cs");
+        fs::create_dir_all(bom.parent().context("folder")?)?;
+        fs::write(
+            bom,
+            [b"\xEF\xBB\xBF".as_slice(), csharp.as_bytes()].concat(),
+        )?;
     }
     Ok(())
 }

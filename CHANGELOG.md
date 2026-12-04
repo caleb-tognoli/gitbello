@@ -62,6 +62,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Without a name and email, the commit button reads **Set name and email…** instead of
   failing with git's "Please tell me who you are".
 
+### Syntax highlighting
+- Files saved with a byte order mark (C# and SQL from Visual Studio) colour their first
+  line's first word in full, and Find in file and Search mark the right characters there.
+- A comment or string opened before an over-long line's cut and closed after it no longer
+  colours every line below as a comment.
+- SQL knows PostgreSQL and PL/pgSQL: `ON CONFLICT`, `LATERAL`, `RAISE`, `PERFORM`, trigger
+  `NEW`/`OLD`, range and network types, and common functions such as `coalesce` even with a
+  space before `(`; a table alias with columns (`AS u(a, b)`) is no longer a function.
+
 ## 1.3.0
 
 ### History filter

@@ -709,10 +709,18 @@ pub fn changed_ranges(old: &str, new: &str) -> Option<((usize, usize), (usize, u
     Some(((prefix, a.len() - suffix), (prefix, b.len() - suffix)))
 }
 
-/// Line text prepared for display: lossy UTF-8, one trailing `\r` dropped,
-/// tabs expanded to [`TAB_WIDTH`] stops, at most [`MAX_DISPLAY_CHARS`].
+/// `bytes` without a leading UTF-8 byte order mark. Godot drops it when a
+/// string reaches it, so every text and column that leaves the core counts
+/// from the character after it.
+pub fn strip_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// Line text prepared for display: lossy UTF-8, one trailing `\r` and a
+/// leading byte order mark ([`strip_bom`]) dropped, tabs expanded to
+/// [`TAB_WIDTH`] stops, at most [`MAX_DISPLAY_CHARS`].
 pub fn display_text(bytes: &[u8]) -> String {
-    let bytes = bytes.strip_suffix(b"\r").unwrap_or(bytes);
+    let bytes = strip_bom(bytes.strip_suffix(b"\r").unwrap_or(bytes));
     let text = String::from_utf8_lossy(bytes);
     let mut out = String::with_capacity(text.len());
     let mut column = 0;
@@ -984,6 +992,7 @@ b
     fn display_text_expands_tabs_and_truncates() {
         assert_eq!(display_text(b"a\tb\t\tc"), "a   b       c");
         assert_eq!(display_text(&[0xff, b'x']), "\u{fffd}x");
+        assert_eq!(display_text(b"\xEF\xBB\xBFa\tb\r"), "a   b");
         let long = vec![b'x'; MAX_DISPLAY_CHARS + 10];
         let shown = display_text(&long);
         assert_eq!(shown.chars().count(), MAX_DISPLAY_CHARS + 1);

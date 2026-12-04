@@ -161,6 +161,18 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_closed_past_the_cut_ends_on_its_line() {
+        use crate::highlight::MAX_LEXED_CHARS;
+        let js = Syntax::new(Language::by_id("javascript"), &[]);
+        let long = format!("x = 1 /* {} */ + 2;", "a".repeat(MAX_LEXED_CHARS));
+        let text = format!("{long}\nlet y = 2;\n");
+        let states = LineStates::of_text(&js, text.as_bytes(), || false).unwrap();
+        assert!(states.before(1).is_start());
+        let tokens = js.highlight_line_from(b"let y = 2;", states.before(1));
+        assert_eq!(tokens[0].kind, TokenKind::Keyword);
+    }
+
+    #[test]
     fn diff_lines_take_the_state_of_their_side() {
         let rust = Syntax::new(Language::by_id("rust"), &[]);
         let old = LineStates::of_text(

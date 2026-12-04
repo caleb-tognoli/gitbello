@@ -19,7 +19,7 @@ Not offered: user configuration of any kind (mappings, custom languages, colours
 
 Detection runs in the diff job (`JobOutput::Diff.syntax`) and is stored on `DiffState`/`ConflictState` with the hints: the first line comes from the diff when a hunk starts at line 1, else from the working file's first 256 bytes, else from the blob's (`Backend::blob_head`, which defaults to `None` so test backends need nothing).
 
-Only the first 10,000 characters of a line are lexed (minified files); the rest is plain. Lines are lexed with their tabs; tokens map to display columns (tab width 4).
+Only the first 10,000 characters of a line are coloured (minified files, `MAX_LEXED_CHARS`); the rest is plain. The state the next line starts in is read from the whole line up to 1,000,000 characters (`MAX_STATE_CHARS`, in the line states pass on a worker thread), so a comment or string opened before the cut and closed after it ends on its line; past that limit the next line starts in the start state. Rows lexed for display read only the coloured part. Lines are lexed with their tabs; tokens map to display columns (tab width 4). A leading byte order mark is not a column: Godot drops it from the text it shows, so core strips it from the text, the lexers' input and the match columns of Find in file and Search (`diff::strip_bom`).
 
 ## Token kinds
 
