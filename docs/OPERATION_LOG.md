@@ -15,6 +15,10 @@ local only: remotes and remote-tracking branches are never touched or recorded.
   `jobs.rs`). An entry is written only when something moved; it is named after the job
   (commit, checkout, merge, rebase, reset, create branch, …). Write jobs that never move
   refs (stage, discard, push, shelve, ignore, … `oplog::NOT_CAPTURED`) take no snapshot.
+- **Fetches** (Sync's fetch and auto-fetch) run as read jobs, so commits don't wait for the
+  network, but are captured all the same (`oplog::captures_read`): the tags they bring in
+  make a **Fetch** entry. A write in another worktree still running when a fetch ends
+  lands in that entry too.
 - **Changes made outside gitbello** (a terminal, another tool) become **Outside gitbello**
   entries. They are noticed the next time the refs are read: before gitbello's next write,
   or when the log loads. Their time is when they were noticed.
@@ -51,10 +55,14 @@ local only: remotes and remote-tracking branches are never touched or recorded.
   **Checks out** for the HEADs, a ⚠ "main was pushed since: the next push needs force" for
   each branch whose upstream has commits the restored one lacks, and "Local changes stay".
 - **Kept:** a branch the restore would delete but a worktree has checked out (made after
-  the entry) stays. Restore never creates or removes worktrees.
+  the entry) stays, and so does a tag a fetch, auto-fetch or pull brought in since (its
+  tooltip says so: the next fetch would bring it back). Restore never creates or removes
+  worktrees.
 - **Blocked** (Restore greyed in the confirmation, with why): an operation in progress in
-  any worktree, local changes in any worktree to files the restore would change, or a
-  branch to check out that another worktree has checked out.
+  any worktree, local changes in any worktree to files the restore would change, untracked
+  files the restore's checkout would overwrite (a path it adds, or a file or folder in its
+  way; ignored files are not checked, git overwrites them), or a branch to check out that
+  another worktree has checked out.
 - **How it applies** (`oplog::apply`): one atomic `update-ref --stdin` for the refs no
   worktree has checked out, `switch` (or `switch --detach`) for each HEAD, a second batch
   for refs those switches freed, then `reset --keep` in each worktree whose checked-out
@@ -66,9 +74,3 @@ local only: remotes and remote-tracking branches are never touched or recorded.
 
 `gitbello-cli oplog <root> [--restore N [--dry-run]] [--time]` prints the log, or the plan
 of restoring to before entry N (and restores it without `--dry-run`), with timings.
-
-## Known limits
-
-- Tags a fetch brings in show as Outside gitbello entries.
-- Untracked files a restore would overwrite are not checked first; git stops there and
-  the refs already moved stay moved (the partial restore is logged and can be undone).

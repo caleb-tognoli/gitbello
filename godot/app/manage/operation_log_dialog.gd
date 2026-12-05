@@ -455,8 +455,8 @@ func _warning(text: String) -> HBoxContainer:
 	return row
 
 
-## "    main  a1b2c3d → e4f5g6h  in wt-1", with the commits' subjects in its
-## tooltip.
+## "    main  a1b2c3d → e4f5g6h  in wt-1" ("fetched" for a kept fetched tag),
+## with the commits' subjects in its tooltip.
 func _ref_line(r: Dictionary, subjects: Dictionary) -> HBoxContainer:
 	var row: HBoxContainer = HBoxContainer.new()
 	var ref_label: Label = _plain("    " + short_ref(String(r["name"])))
@@ -481,11 +481,17 @@ func _ref_line(r: Dictionary, subjects: Dictionary) -> HBoxContainer:
 		at.tooltip_text = worktree
 		at.mouse_filter = Control.MOUSE_FILTER_PASS
 		row.add_child(at)
+	elif bool(r.get("fetched", false)):
+		var fetched: Label = _plain(tr("fetched"))
+		fetched.theme_type_variation = &"DimLabel"
+		row.add_child(fetched)
 	var tips: PackedStringArray = PackedStringArray()
 	for oid: String in [from, to]:
 		if subjects.has(oid):
 			tips.append("%s  %s" % [ShortHash.of(oid), String(subjects[oid])])
-	if String(r["action"]) == "keep":
+	if bool(r.get("fetched", false)):
+		tips.append(tr("Fetched: the next fetch would bring it back"))
+	elif String(r["action"]) == "keep":
 		tips.append(tr("A worktree has it checked out"))
 	ref_label.tooltip_text = "\n".join(tips)
 	ref_label.mouse_filter = Control.MOUSE_FILTER_PASS
@@ -608,13 +614,18 @@ static func block_text(block: Dictionary) -> String:
 		"operation":
 			return _t("Finish the operation in progress in %s first") % worktree
 		"changes":
-			var paths: PackedStringArray = block.get("paths", PackedStringArray())
-			var shown: PackedStringArray = paths.slice(0, 3)
-			var listed: String = ", ".join(shown) + ("…" if paths.size() > 3 else "")
-			return _t("Local changes in %s clash: %s") % [worktree, listed]
+			return _t("Local changes in %s clash: %s") % [worktree, _listed(block)]
+		"untracked":
+			return _t("Untracked files in %s would be overwritten: %s") % [worktree, _listed(block)]
 		"checked_out":
 			return _t("%s is checked out in %s") % [short_ref(String(block.get("branch", ""))), worktree]
 	return ""
+
+
+## A block's first three paths, joined.
+static func _listed(block: Dictionary) -> String:
+	var paths: PackedStringArray = block.get("paths", PackedStringArray())
+	return ", ".join(paths.slice(0, 3)) + ("…" if paths.size() > 3 else "")
 
 
 ## `main` for `refs/heads/main`, `v1.0` for a tag.

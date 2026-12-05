@@ -4,7 +4,8 @@
 //! entry.
 //!
 //! - **Capture.** The job worker snapshots the refs around every write job
-//!   that can move them ([`OpLog::begin`], [`OpLog::finish`]); an entry is
+//!   that can move them, and around fetches ([`OpLog::begin`],
+//!   [`OpLog::finish`]); an entry is
 //!   written only when something moved. A difference between the last
 //!   recorded state and a fresh snapshot, found before a write or when the
 //!   log is read, becomes an [`OUTSIDE_LABEL`] entry.
@@ -26,6 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::backend::GitBackend;
 use crate::git::{CancelToken, GitError, GitErrorKind};
+use crate::ops::{AUTO_FETCH_JOB_LABEL, FETCH_JOB_LABEL, PULL_JOB_LABEL};
 use crate::repo::Operation;
 
 /// Label of the restore's own write job (and of its entry).
@@ -97,9 +99,23 @@ const NOT_CAPTURED: &[&str] = &[
     "prepare amend",
 ];
 
+/// Read jobs that are captured all the same: fetches run as reads so
+/// commits need not wait for the network, but the tags they follow in
+/// belong to them, not to the next outside entry.
+const CAPTURED_READS: &[&str] = &[FETCH_JOB_LABEL, AUTO_FETCH_JOB_LABEL];
+
+/// Jobs whose new tags came from a remote: Restore keeps those tags (the
+/// next fetch would bring them back).
+const FETCHING: &[&str] = &[FETCH_JOB_LABEL, AUTO_FETCH_JOB_LABEL, PULL_JOB_LABEL];
+
 /// Whether write jobs labelled `label` are captured.
 pub fn captures(label: &str) -> bool {
     !NOT_CAPTURED.contains(&label)
+}
+
+/// Whether read jobs labelled `label` are captured.
+pub fn captures_read(label: &str) -> bool {
+    CAPTURED_READS.contains(&label)
 }
 
 /// What a worktree has checked out.
@@ -536,7 +552,8 @@ pub enum RefAction {
     Recreate,
     /// Deletes it.
     Delete,
-    /// Would delete it, but a worktree has it checked out: left as it is.
+    /// Would delete it, but a worktree has it checked out, or it is a tag
+    /// a fetch brought in ([`PlannedRef::fetched`]): left as it is.
     Keep,
 }
 
@@ -566,6 +583,9 @@ pub struct PlannedRef {
     /// A local branch whose upstream has commits `to` lacks and `from` has:
     /// the next push needs force.
     pub pushed: bool,
+    /// A tag a fetch or pull brought in since: kept, as the next fetch
+    /// would bring it back.
+    pub fetched: bool,
 }
 
 /// A worktree whose checkout Restore changes.
@@ -586,6 +606,12 @@ pub enum RestoreBlock {
     },
     /// Local changes there to files the restore would change.
     Changes {
+        worktree: PathBuf,
+        paths: Vec<PathBuf>,
+    },
+    /// Untracked files there that the restore's checkout would overwrite
+    /// (a path, or a folder or file in its way, that the target adds).
+    Untracked {
         worktree: PathBuf,
         paths: Vec<PathBuf>,
     },
@@ -652,6 +678,29 @@ pub fn targets(
     (refs, heads)
 }
 
+/// Keeps the tags `plan` would delete that a fetch or pull from entry `id`
+/// on created (the first entry to name them did, out of nothing).
+pub fn keep_fetched_tags(plan: &mut RestorePlan, entries: &[OpEntry], id: u64) {
+    let mut first: BTreeMap<&str, bool> = BTreeMap::new();
+    // Oldest first: the entry whose "before" Restore goes back to.
+    for entry in entries.iter().filter(|e| e.id >= id) {
+        let fetching = FETCHING.contains(&entry.label.as_str());
+        for change in &entry.refs {
+            first
+                .entry(change.name.as_str())
+                .or_insert(fetching && change.before.is_none());
+        }
+    }
+    for planned in &mut plan.refs {
+        let fetched = planned.name.starts_with("refs/tags/")
+            && first.get(planned.name.as_str()) == Some(&true);
+        if fetched && planned.action == RefAction::Delete {
+            planned.action = RefAction::Keep;
+            planned.fetched = true;
+        }
+    }
+}
+
 /// The plan for `targets` from `current`, before the checks that need git
 /// (blocks, pushed branches, subjects).
 pub fn plan_changes(
@@ -706,6 +755,7 @@ pub fn plan_changes(
             to: to.clone(),
             worktree,
             pushed: false,
+            fetched: false,
         });
     }
     RestorePlan {
@@ -781,7 +831,8 @@ impl OpLog {
         Ok(Arc::clone(family))
     }
 
-    /// Before write job `label` runs in `repo`: records changes made since
+    /// Before captured job `label` (a write, or a fetch: [`captures_read`])
+    /// runs in `repo`: records changes made since
     /// the last entry as an outside entry (unless another capture is
     /// running there, whose entry takes them). `None` when the job is not
     /// captured or the refs cannot be read; the job runs either way.
@@ -860,6 +911,7 @@ impl OpLog {
         }
         let current = backend.ref_snapshot(repo, cancel)?;
         let mut plan = plan_changes(id, &targets(&entries, id), &current);
+        keep_fetched_tags(&mut plan, &entries, id);
         check_plan(backend, repo, &current, &mut plan, cancel)?;
         for entry in entries.iter().filter(|e| e.id >= id) {
             for (oid, subject) in &entry.subjects {
@@ -911,6 +963,16 @@ impl OpLog {
     }
 }
 
+/// Whether untracked `path` is in the way of a checkout that changes
+/// `changed`: the same path, a path under it (`path` stands where the
+/// target has a folder) or a folder of it (the target has a file there).
+fn in_the_way(path: &Path, changed: &BTreeSet<&PathBuf>) -> bool {
+    path.ancestors()
+        .filter(|a| !a.as_os_str().is_empty())
+        .any(|a| changed.contains(&a.to_path_buf()))
+        || changed.iter().any(|c| c.starts_with(path))
+}
+
 /// The reason a blocked restore gives.
 pub fn block_message(block: &RestoreBlock) -> String {
     match block {
@@ -920,6 +982,16 @@ pub fn block_message(block: &RestoreBlock) -> String {
         ),
         RestoreBlock::Changes { worktree, paths } => format!(
             "local changes in {} to files the restore changes: {}",
+            worktree.display(),
+            paths
+                .iter()
+                .take(3)
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        RestoreBlock::Untracked { worktree, paths } => format!(
+            "untracked files in {} would be overwritten: {}",
             worktree.display(),
             paths
                 .iter()
@@ -1168,6 +1240,23 @@ fn check_plan(
             plan.block = Some(RestoreBlock::Changes {
                 worktree: path.clone(),
                 paths: clashing,
+            });
+            return Ok(());
+        }
+        // git stops at these after the first refs moved, so they block up
+        // front. Ignored files are expendable to git and not checked.
+        let untracked: Vec<PathBuf> = status
+            .changes
+            .iter()
+            .filter(|c| matches!(c.state, crate::repo::FileState::Untracked))
+            .map(|c| &c.path)
+            .filter(|p| in_the_way(p, &changed))
+            .cloned()
+            .collect();
+        if !untracked.is_empty() {
+            plan.block = Some(RestoreBlock::Untracked {
+                worktree: path.clone(),
+                paths: untracked,
             });
             return Ok(());
         }

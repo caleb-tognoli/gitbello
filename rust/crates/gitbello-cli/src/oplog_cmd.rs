@@ -78,6 +78,8 @@ fn print_plan(plan: &RestorePlan) {
             .map_or(String::new(), |w| format!(" (in {})", w.display()));
         let pushed = if r.pushed {
             " ⚠ next push needs force"
+        } else if r.fetched {
+            " (fetched)"
         } else {
             ""
         };

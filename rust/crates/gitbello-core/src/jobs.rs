@@ -981,8 +981,9 @@ fn worker(inner: &Inner) {
             backend: Arc::clone(&inner.backend),
             events: inner.events.clone(),
         };
-        let capture = match (access, inner.oplog.get()) {
-            (JobAccess::Write, Some(oplog)) if !cancel.is_cancelled() => {
+        let captured = access == JobAccess::Write || crate::oplog::captures_read(label.as_str());
+        let capture = match inner.oplog.get() {
+            Some(oplog) if captured && !cancel.is_cancelled() => {
                 oplog.begin(inner.backend.as_ref(), &repo, &label)
             }
             _ => None,

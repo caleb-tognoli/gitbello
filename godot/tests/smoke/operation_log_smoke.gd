@@ -67,6 +67,12 @@ func _test_describe() -> void:
 		"paths": PackedStringArray(["a", "b", "c", "d"])}), "Local changes in r clash: a, b, c…", "clashing changes block")
 	expect_eq(OperationLogDialog.block_text({"kind": "checked_out", "worktree": "/r/wt", "branch": "refs/heads/x"}),
 			"x is checked out in wt", "a checked-out branch blocks")
+	expect_eq(OperationLogDialog.block_text({"kind": "untracked", "worktree": "/r",
+		"paths": PackedStringArray(["a", "b"])}), "Untracked files in r would be overwritten: a, b",
+			"untracked files in the way block")
+	expect_eq(OperationLogDialog.describe({"id": 8, "time": 0, "label": "auto-fetch", "worktree": "/r",
+		"refs": [{"name": "refs/tags/v2", "before": "", "after": b}], "heads": [], "subjects": {}})["verb"],
+			"Fetch", "an auto-fetch entry reads Fetch")
 
 
 func _test_dialog(main: Main, session: RepoSession, repo: String) -> void:

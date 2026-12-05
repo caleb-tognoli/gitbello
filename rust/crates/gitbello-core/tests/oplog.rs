@@ -263,6 +263,59 @@ fn blocks_on_clashing_changes_and_operations() {
 }
 
 #[test]
+fn blocks_on_untracked_files_the_checkout_would_overwrite() {
+    let repo = TestRepo::init();
+    repo.commit("base.txt", "base\n", "base");
+    let (mut rt, key) = open(&repo);
+    repo.write("lib/b.txt", "b\n");
+    commit(&mut rt, &key, &repo, "a.txt", "add a and lib");
+    let added = oid(&repo, "HEAD");
+    // Undone outside gitbello: restoring to before that brings both back.
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    settle(&mut rt, &key);
+    let id = log(&mut rt, &key)[0].id;
+    let blocked = |rt: &mut Runtime| plan(rt, &key, id).block;
+
+    // Untracked files elsewhere, and an ignored one in the way, don't block.
+    repo.write("notes.txt", "mine\n");
+    fs::write(repo.path().join(".git/info/exclude"), "a.txt\n").expect("write");
+    repo.write("a.txt", "ignored\n");
+    settle(&mut rt, &key);
+    assert_eq!(blocked(&mut rt), None);
+
+    // An untracked file at a path the restore adds.
+    fs::write(repo.path().join(".git/info/exclude"), "").expect("write");
+    settle(&mut rt, &key);
+    match blocked(&mut rt) {
+        Some(RestoreBlock::Untracked { paths, .. }) => {
+            assert_eq!(paths, [PathBuf::from("a.txt")]);
+        }
+        other => panic!("expected untracked files, got {other:?}"),
+    }
+    assert!(rt.restore_operation(&key, id).is_none());
+
+    // A file where the restore adds a folder.
+    fs::remove_file(repo.path().join("a.txt")).expect("remove");
+    repo.write("lib", "a file\n");
+    settle(&mut rt, &key);
+    match blocked(&mut rt) {
+        Some(RestoreBlock::Untracked { paths, .. }) => {
+            assert_eq!(paths, [PathBuf::from("lib")]);
+        }
+        other => panic!("expected untracked files, got {other:?}"),
+    }
+
+    // Moved away: the restore runs and leaves the other file alone.
+    fs::remove_file(repo.path().join("lib")).expect("remove");
+    settle(&mut rt, &key);
+    restore(&mut rt, &key, id);
+    settle(&mut rt, &key);
+    assert_eq!(oid(&repo, "main"), added);
+    assert!(repo.path().join("lib/b.txt").exists());
+    assert!(repo.path().join("notes.txt").exists());
+}
+
+#[test]
 fn keeps_a_branch_a_new_worktree_has_checked_out() {
     let repo = TestRepo::init();
     repo.commit("base.txt", "base\n", "base");
@@ -310,6 +363,50 @@ fn warns_when_a_pushed_branch_would_need_force() {
         repo.git(&["log", "-1", "--format=%s", "origin/main"]),
         "add a"
     );
+}
+
+#[test]
+fn logs_fetched_tags_as_a_fetch_and_keeps_them_on_restore() {
+    let repo = TestRepo::init();
+    repo.commit("base.txt", "base\n", "base");
+    let remote = repo.add_remote();
+    let other = repo.clone_remote(&remote, "other");
+    let (mut rt, key) = open(&repo);
+    commit(&mut rt, &key, &repo, "a.txt", "add a");
+    // Someone else tags their commit and pushes both.
+    repo.push_from(&other, "b.txt", "b\n", "add b");
+    repo.command_in(&other)
+        .args(["tag", "v1"])
+        .run()
+        .expect("tag");
+    repo.command_in(&other)
+        .args(["push", "-q", "origin", "v1"])
+        .run()
+        .expect("push tag");
+
+    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    // A tag made outside gitbello after it.
+    repo.git(&["tag", "mine"]);
+    settle(&mut rt, &key);
+    let entries = log(&mut rt, &key);
+    assert_eq!(labels(&entries), ["outside", "fetch", "commit"]);
+    let fetched: Vec<&str> = entries[1].refs.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(fetched, ["refs/tags/v1"]);
+
+    // Back to before the commit: the fetched tag stays, the outside one goes.
+    let planned = restore(&mut rt, &key, entries[2].id);
+    let action = |name: &str| {
+        planned
+            .refs
+            .iter()
+            .find(|r| r.name == name)
+            .map(|r| (r.action, r.fetched))
+    };
+    assert_eq!(action("refs/tags/v1"), Some((RefAction::Keep, true)));
+    assert_eq!(action("refs/tags/mine"), Some((RefAction::Delete, false)));
+    settle(&mut rt, &key);
+    let tags = repo.git(&["tag", "--list"]);
+    assert_eq!(tags.lines().collect::<Vec<_>>(), ["v1"]);
 }
 
 #[test]

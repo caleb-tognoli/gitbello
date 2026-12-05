@@ -2525,8 +2525,8 @@ pub fn oplog_entry(entry: &gitbello_core::oplog::OpEntry) -> VarDictionary {
 }
 
 /// What a restore does: `{entry, empty, refs: [{name, action (move,
-/// recreate, delete, keep), from, to, worktree, pushed}], heads: [{worktree,
-/// from, to}], block: {kind (operation, changes, checked_out), worktree,
+/// recreate, delete, keep), from, to, worktree, pushed, fetched}], heads: [{worktree,
+/// from, to}], block: {kind (operation, changes, untracked, checked_out), worktree,
 /// operation, paths, branch} or empty, subjects: {oid: subject}}`.
 pub fn restore_plan(plan: &gitbello_core::oplog::RestorePlan) -> VarDictionary {
     use gitbello_core::oplog::RestoreBlock;
@@ -2539,6 +2539,7 @@ pub fn restore_plan(plan: &gitbello_core::oplog::RestorePlan) -> VarDictionary {
             "to" => &gstr(r.to.as_deref().unwrap_or("")),
             "worktree" => &r.worktree.as_deref().map_or_else(GString::new, path_str),
             "pushed" => r.pushed,
+            "fetched" => r.fetched,
         });
     }
     let mut heads: Array<VarDictionary> = Array::new();
@@ -2563,6 +2564,14 @@ pub fn restore_plan(plan: &gitbello_core::oplog::RestorePlan) -> VarDictionary {
             let list: PackedStringArray = paths.iter().map(|p| path_str(p)).collect();
             vdict! {
                 "kind" => "changes",
+                "worktree" => &path_str(worktree),
+                "paths" => &list,
+            }
+        }
+        Some(RestoreBlock::Untracked { worktree, paths }) => {
+            let list: PackedStringArray = paths.iter().map(|p| path_str(p)).collect();
+            vdict! {
+                "kind" => "untracked",
                 "worktree" => &path_str(worktree),
                 "paths" => &list,
             }

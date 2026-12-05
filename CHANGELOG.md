@@ -62,6 +62,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   before an entry, in every worktree, after a confirmation that lists what moves, what is
   recreated or deleted and what a worktree keeps, and warns when a branch was pushed since.
   Local changes stay, and the toast offers Undo.
+- Tags a fetch brings in get a **Fetch** entry, and Restore keeps them (under Kept) rather
+  than deleting what the next fetch brings back.
+- Restore greys out with "Untracked files in … would be overwritten" when its checkout
+  would overwrite untracked files, instead of stopping halfway.
 
 ### Encodings
 - A file whose only change is a UTF-8 byte order mark added or removed shows a card ("Byte

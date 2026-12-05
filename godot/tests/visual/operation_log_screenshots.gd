@@ -8,7 +8,10 @@ extends Node
 ## the pushed warning, a tag and a branch deleted, a branch a worktree has
 ## kept, main checked out again), Restore greyed during a merge, the toast
 ## with Undo after the restore and the log with it. Light: the log with a
-## selected entry and the confirmation.
+## selected entry and the confirmation. Then, dark: a Fetch entry (a tag
+## fetched from the remote), the confirmation keeping that tag (its tooltip
+## printed) and Restore blocked by an untracked file the checkout would
+## overwrite; light: the block and the kept tag again.
 ## Builds its own repository with a remote and a worktree in `--work` and
 ## restores there: an empty throwaway folder only, with `GITBELLO_CONFIG`
 ## set to a scratch file.
@@ -163,9 +166,68 @@ func _run() -> void:
 	await _shot_window(confirm, "light-confirmation", dialog)
 	confirm.hide()
 	dialog.hide()
+
+	# A tag fetched from the remote: a Fetch entry, kept by Restore.
+	Actions.run_action(&"view.theme_dark")
+	_git(work, ["-C", "origin.git", "tag", "v1.1", "main"])
+	session.fetch()
+	await _until(func() -> bool: return not _git(repo, ["tag", "--list", "v1.1"]).is_empty())
+	await _frames(20)
+	Actions.run_action(&"edit.operation_log")
+	await _until(func() -> bool: return dialog.rows().size() > 0 and dialog.rows()[0].begins_with("Fetch ·"))
+	dialog.select_entry(_entry_id(session, "fetch", 0))
+	await _shot_window(dialog, "fetch-entry", dialog)
+	dialog.select_entry(outside)
+	await _frames(5)
+	Actions.run_action(&"oplog.restore")
+	await _until(func() -> bool: return confirm.visible and not confirm.get_ok_button().disabled)
+	await _shot_window(confirm, "confirmation-fetched-tag-kept", dialog)
+	_print_tooltips(confirm)
+	confirm.hide()
+	dialog.hide()
+
+	# An untracked file where a restore brings a file back blocks it.
+	_git(repo, ["rm", "-q", "README.md"])
+	_git(repo, IDENTITY + PackedStringArray(["commit", "-q", "-m", "Drop readme"]))
+	_write(repo, "README.md", "# Mine\n")
+	session.refresh()
+	await _frames(20)
+	Actions.run_action(&"edit.operation_log")
+	await _until(func() -> bool: return dialog.rows().size() > 0 and dialog.rows()[0].begins_with("Outside ·"))
+	var dropped: int = _entry_id(session, "outside", 0)
+	dialog.select_entry(dropped)
+	await _frames(5)
+	Actions.run_action(&"oplog.restore")
+	await _until(func() -> bool: return confirm.visible and "Untracked" in " ".join(dialog.confirmation_lines()))
+	await _shot_window(confirm, "untracked-blocked", dialog)
+	confirm.hide()
+
+	# Light: the block, then (the file moved away) the kept tag.
+	Actions.run_action(&"view.theme_light")
+	Actions.run_action(&"oplog.restore")
+	await _until(func() -> bool: return confirm.visible and "Untracked" in " ".join(dialog.confirmation_lines()))
+	await _shot_window(confirm, "light-untracked-blocked", dialog)
+	confirm.hide()
+	DirAccess.remove_absolute(repo.path_join("README.md"))
+	session.refresh()
+	await _frames(20)
+	dialog.select_entry(outside)
+	await _frames(5)
+	Actions.run_action(&"oplog.restore")
+	await _until(func() -> bool: return confirm.visible and not confirm.get_ok_button().disabled)
+	await _shot_window(confirm, "light-confirmation-fetched-tag-kept", dialog)
+	confirm.hide()
+	dialog.hide()
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
 	get_tree().quit(0)
+
+
+## Prints the confirmation's lines that carry a tooltip, with it.
+func _print_tooltips(window: Window) -> void:
+	for label: Label in window.find_children("*", "Label", true, false):
+		if not label.tooltip_text.is_empty():
+			print("  tooltip: %s → %s" % [label.text.strip_edges(), label.tooltip_text.replace("\n", " / ")])
 
 
 ## The id of the `index`th entry labelled `label` (newest first; -1 for the
