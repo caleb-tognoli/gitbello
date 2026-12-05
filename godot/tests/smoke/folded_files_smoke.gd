@@ -36,6 +36,20 @@ func run() -> void:
 	var first_pick: String = String(list.row(2).get("pick", ""))
 	expect(first_pick in ["all", "none"], "the header's checkbox shows its files' state: %s" % first_pick)
 
+	# The discard form knows a folded file's change: an untracked lockfile in
+	# the closed group is marked new (it leaves the disk).
+	var form: FormDialog = view.discard_form()
+	session.pick_all(false)
+	expect(await wait_until(func() -> bool: return session.picked_count() == 0), "nothing is checked")
+	session.pick_files(PackedStringArray(["web/yarn.lock"]), true)
+	expect(await wait_until(func() -> bool: return session.picked_count() == 1), "the folded lockfile is checked")
+	expect(Actions.run_action(&"changes.discard"), "Discard… runs on it")
+	expect_eq(form.item_texts(), PackedStringArray(["web/yarn.lock"]), "the form lists the folded file")
+	expect_eq(form.item_facts("file"), PackedStringArray(["new file"]), "and marks it new while its group is closed")
+	form.hide()
+	session.pick_all(true)
+	expect(await wait_until(func() -> bool: return session.picked_count() == 4), "every file is checked again")
+
 	# Down steps over the closed group; Right opens it, Right again goes in.
 	list.grab_focus()
 	list.select_only(1)
@@ -119,6 +133,26 @@ func run() -> void:
 			"the commit's files unfold: %s" % [_describe(files)])
 	Actions.run_action(&"compare.close")
 	page.show_view(WorktreeView.View.CHANGES)
+
+	# A staged rename is marked renamed, from its old path.
+	_git(repo, ["mv", "b.rs", "c.rs"])
+	session.refresh()
+	expect(await wait_until(func() -> bool:
+		var codes: Array = session.change_codes(PackedStringArray(["c.rs"]))
+		return String(codes[0]["code"]) == "R"), "the move reads as a rename")
+	expect_eq(String(session.change_codes(PackedStringArray(["c.rs"]))[0]["original_path"]), "b.rs", "from b.rs")
+	session.pick_all(false)
+	expect(await wait_until(func() -> bool: return session.picked_count() == 0), "nothing is checked")
+	session.pick_files(PackedStringArray(["c.rs"]), true)
+	expect(await wait_until(func() -> bool: return session.picked_count() == 1), "the renamed file is checked")
+	expect(Actions.run_action(&"changes.discard"), "Discard… runs on it")
+	expect_eq(form.item_facts("file"), PackedStringArray(["renamed"]), "the form marks it renamed")
+	form.hide()
+	_git(repo, ["mv", "c.rs", "b.rs"])
+	session.refresh()
+	session.pick_all(true)
+	expect(await wait_until(func() -> bool: return session.change_index("c.rs") == -1 and list.row_count() == 4),
+			"the rename is taken back")
 	await _window(main, page, list)
 
 	while main.tab_count() > 0:

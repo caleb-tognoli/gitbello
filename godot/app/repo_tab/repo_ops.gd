@@ -770,8 +770,9 @@ func _shelf_facts(shelf: Dictionary) -> Array[Dictionary]:
 	return out
 
 
-## Asks before Changes discards: `files` are `{path, code}` (a row each, a
-## new file marked: it leaves the disk), `lines` the number of diff lines
+## Asks before Changes discards: `files` are `{path, code, original_path}` (a
+## row each, a new file marked: it leaves the disk; a renamed one says from
+## where), `lines` the number of diff lines
 ## when discarding lines of the one file. While amending the files go back
 ## to the commit being amended, which the form says. Past `max_rows` files
 ## the rest are counted. Runs `run` on Discard.
@@ -795,6 +796,8 @@ func confirm_discard(files: Array[Dictionary], run: Callable, amending: bool = f
 			facts.append(_fact(tr("new file"), &"warning", tr("Not in git yet: it leaves the disk")))
 		elif code == "D":
 			facts.append(_fact(tr("deleted")))
+		elif code == "R":
+			facts.append(_fact(tr("renamed"), &"", tr("From %s") % String(file.get("original_path", ""))))
 		items.append({"icon": _file_icon(code), "text": String(file["path"]), "facts": facts})
 	if items.size() == 1:
 		_form.add_item("file", items[0]["icon"], items[0]["text"], true, true, items[0]["facts"])

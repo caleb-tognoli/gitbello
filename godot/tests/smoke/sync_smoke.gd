@@ -6,7 +6,8 @@ extends SmokeTest
 ## and ends without a success toast (the button shows the result). Also: a
 ## fetch from the keyboard shows a progress toast, branches in the palette,
 ## a missing terminal reported as a toast, and Push tag offered for a tag the
-## remote lacks, not once it is pushed. Uses fixture `repo-8`. Skipped
+## remote lacks, not once it is pushed; Commit and push from the commit
+## button's ▾ and Ctrl+Shift+Enter. Uses fixture `repo-8`. Skipped
 ## without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -108,6 +109,7 @@ func run() -> void:
 	session.refresh()
 	expect(await wait_until(func() -> bool: return session.current_branch() == "main" and _head_ref(session) == "main"),
 			"back on main")
+	await _commit_push(main, page, session)
 
 	# The palette lists branches to check out.
 	press("Ctrl+K")
@@ -147,6 +149,50 @@ func run() -> void:
 		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## Commit and push: the commit button's ▾ offers it (opening above the
+## button), Ctrl+Shift+Enter commits then pushes, and it is greyed while
+## amending a pushed commit.
+func _commit_push(main: Main, page: RepoTab, session: RepoSession) -> void:
+	var repo: String = session.repo_path()
+	write_file(repo.path_join("pushed.txt"), "commit and push\n")
+	session.refresh()
+	page.show_view(WorktreeView.View.CHANGES)
+	var box: CommitBox = page.changes().commit_box()
+	expect(await wait_until(func() -> bool: return session.change_index("pushed.txt") >= 0), "a new file to commit")
+	box.set_message("Commit and push this", "")
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"changes.commit_push")),
+			"Commit and push is ready: %s" % box.push_block_reason())
+	expect(box.more_button().visible and not box.more_button().disabled, "the commit button has its ▾")
+	expect_eq(box.more_button().get_parent().get_child_count(), 2,
+			"the ▾'s row holds only the button and the ▾ (the undo strip and reason stay under it)")
+	box.open_more_menu()
+	expect_eq(box.more_menu().labels(), PackedStringArray(["Commit and push"]), "the ▾ offers Commit and push")
+	expect(box.more_menu().position.y + box.more_menu().size.y <= int(box.more_button().get_screen_position().y) + 1,
+			"its menu opens above the button")
+	box.more_menu().hide()
+	expect("Commit and push" in main.menu_bar().labels("Commit"), "the Commit menu has it")
+	box.focus_summary()
+	press("Ctrl+Shift+Enter")
+	expect(await wait_until(func() -> bool:
+		return _git(repo, ["log", "-1", "--format=%s", "@{upstream}"]) == "Commit and push this"),
+			"Ctrl+Shift+Enter committed and pushed: upstream at %s" % _git(repo, ["log", "-1", "--format=%s", "@{upstream}"]))
+	expect(await wait_until(func() -> bool: return _ahead(session) == 0 and _behind(session) == 0),
+			"nothing left to push: ahead %d" % _ahead(session))
+
+	# Amending the pushed commit would need a force push: greyed, saying why.
+	write_file(repo.path_join("pushed.txt"), "amended\n")
+	session.refresh()
+	expect(await wait_until(func() -> bool: return session.change_index("pushed.txt") >= 0), "an edit to amend with")
+	box.begin_amend({"hash": String(session.status().get("oid", "")), "subject": "Commit and push this"})
+	expect(await wait_until(func() -> bool: return box.is_amend() and box.can_commit()), "amending the pushed commit")
+	expect(not Actions.is_enabled(&"changes.commit_push"), "Commit and push is greyed while amending a pushed commit")
+	expect_eq(box.push_block_reason(), "Amending a pushed commit needs a force push", "and says why")
+	box.cancel_amend()
+	expect(await wait_until(func() -> bool: return not box.is_amend()), "no longer amending")
+	_git(repo, ["checkout", "--", "pushed.txt"])
+	session.refresh()
 
 
 ## Commits `file` outside the app, then pushes (or publishes) it with Sync.

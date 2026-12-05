@@ -20,6 +20,8 @@ extends VBoxContainer
 
 ## A commit or amend finished successfully.
 signal committed()
+## A commit started by Commit and push succeeded: push the branch now.
+signal push_requested()
 
 ## The undo strip after a history edit made here (`%s`: the commit's subject).
 const REWRITE_DONE: Dictionary[String, String] = {
@@ -89,6 +91,12 @@ var _identity_picker: IdentityPicker = IdentityPicker.new()
 var _identity_form: FormDialog = null
 ## The running Commit as… or Edit name and email… job, or -1.
 var _identity_job: int = -1
+## Whether the running (or last failed) commit pushes once it succeeds: set
+## by `commit`, so Commit anyway after a hook's rejection keeps it.
+var _push_after: bool = false
+## The ▾ joined to the commit button, and its menu (Commit and push).
+var _more_button: Button = null
+var _more_menu: ActionMenu = null
 
 @onready var _summary: LineEdit = %Summary
 @onready var _body: TextEdit = %Body
@@ -163,6 +171,8 @@ func _ready() -> void:
 	_reason.clip_text = true
 	_reason.hide()
 	_commit_button.add_sibling(_reason)
+	# Once the reason and the undo strip took their places under the button.
+	_build_more_button()
 	_undo_strip.hide()
 	if session != null:
 		_restore_draft()
@@ -388,6 +398,28 @@ func can_commit() -> bool:
 	return session != null and _job < 0 and block_reason().is_empty()
 
 
+## Whether Commit and push can run: the commit can, and the branch can be
+## pushed after it without a force push.
+func can_commit_push() -> bool:
+	return can_commit() and not needs_identity() and push_block_reason().is_empty()
+
+
+## Why Commit and push is disabled, or "".
+func push_block_reason() -> String:
+	if needs_identity():
+		return tr(IDENTITY_MISSING)
+	var why: String = block_reason()
+	if not why.is_empty():
+		return why
+	if session.default_remote().is_empty():
+		return tr("No remote (Repository → Remotes…)")
+	if session.current_branch().is_empty():
+		return tr("No branch checked out")
+	if _amending and session.amend_requires_force_push():
+		return tr("Amending a pushed commit needs a force push")
+	return ""
+
+
 ## Why the commit button is disabled, or "".
 func block_reason() -> String:
 	if session == null:
@@ -540,9 +572,14 @@ func update_state() -> void:
 		_commit_button.icon = AppTheme.icon(&"User")
 		_commit_button.text = tr("Set name and email…")
 		_commit_button.tooltip_text = tr(IDENTITY_MISSING)
+		_show_more_button(false)
 		_reason.hide()
 		return
+	_show_more_button(true)
 	_commit_button.disabled = not can_commit()
+	_more_button.disabled = _commit_button.disabled
+	_more_button.tooltip_text = TooltipCard.text_for(tr("Commit and push"), Actions.shortcut_text(&"changes.commit_push"),
+			PackedStringArray([push_block_reason() if _job < 0 else ""]))
 	_commit_button.icon = AppTheme.icon(&"GitMerge") if mode == "merge" else Actions.icon(&"changes.commit")
 	if _job >= 0:
 		_commit_button.text = tr("Amending…") if _amending else tr("Committing…")
@@ -694,16 +731,18 @@ func _start_identity_job(job: int) -> void:
 	update_state()
 
 
-## Commits (or amends) with the current message. Returns whether it started.
-## The progress shows on `origin`, else on the button.
-func commit(origin: Control = null) -> bool:
+## Commits (or amends) with the current message; with `push`, pushes the
+## branch once the commit succeeds (Commit and push). Returns whether it
+## started. The progress shows on `origin`, else on the button.
+func commit(origin: Control = null, push: bool = false) -> bool:
 	if needs_identity():
 		open_identity()
 		return false
-	if not can_commit():
+	if not can_commit() or (push and not can_commit_push()):
 		return false
+	_push_after = push
 	if _commits_unsaved():
-		unsaved.before_action(func() -> void: commit(origin))
+		unsaved.before_action(func() -> void: commit(origin, push))
 		return false
 	if _amending and session.amend_requires_force_push():
 		_confirm_origin = origin
@@ -714,6 +753,49 @@ func commit(origin: Control = null) -> bool:
 		_amend_confirm.popup_centered()
 		return false
 	return _submit_commit(origin)
+
+
+## The ▾ joined to the commit button's right edge: its menu, opening above
+## it, holds Commit and push.
+func _build_more_button() -> void:
+	var row: HBoxContainer = HBoxContainer.new()
+	row.name = "CommitRow"
+	row.add_theme_constant_override(&"separation", 0)
+	_commit_button.add_sibling(row)
+	_commit_button.reparent(row)
+	_commit_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_more_button = Button.new()
+	_more_button.name = "CommitMore"
+	_more_button.icon = AppTheme.ARROW_DOWN
+	_more_button.theme_type_variation = &"SplitMenuButton"
+	_more_button.pressed.connect(open_more_menu)
+	row.add_child(_more_button)
+	_more_menu = ActionMenu.new()
+	add_child(_more_menu)
+
+
+func _show_more_button(shown: bool) -> void:
+	_more_button.visible = shown
+	_commit_button.theme_type_variation = &"SplitPrimaryButton" if shown else &"PrimaryButton"
+
+
+## Opens the ▾'s menu above the commit button, right-aligned with the ▾.
+func open_more_menu() -> void:
+	if _more_menu.fill([&"changes.commit_push"]) == 0:
+		return
+	_more_menu.reset_size()
+	var right: Vector2 = _more_button.get_screen_position() + Vector2(_more_button.size.x, 0.0)
+	var left_x: float = maxf(_commit_button.get_screen_position().x, right.x - float(_more_menu.size.x))
+	_more_menu.open_at(Vector2(left_x, right.y - float(_more_menu.size.y)))
+
+
+## The ▾ joined to the commit button and its menu (for tests and screenshots).
+func more_button() -> Button:
+	return _more_button
+
+
+func more_menu() -> ActionMenu:
+	return _more_menu
 
 
 ## Whether the file typed in the diff has unsaved edits and is in the
@@ -865,6 +947,9 @@ func _on_job_finished(job: int, label: String, ok: bool, error: Dictionary) -> v
 			set_message(_template[0], _template[1])
 		save_draft()
 		committed.emit()
+		if _push_after:
+			_push_after = false
+			push_requested.emit()
 	else:
 		_show_error(error)
 	update_state()

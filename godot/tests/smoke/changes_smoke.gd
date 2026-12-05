@@ -231,7 +231,19 @@ func run() -> void:
 	expect_eq(view.menu_labels(), PackedStringArray(["Absorb changes…", "Shelve 1 file…", "Discard 1 file…"]),
 			"the header's menu counts the checked files")
 	view.context_menu().hide()
-	expect_eq(Actions.get_action(&"changes.discard").label, "Discard…", "the palette's label stays plain")
+	var palette: CommandPalette = _main.palette()
+	palette.open()
+	palette.set_query("changes: discard 1")
+	expect_eq(palette.visible_labels().slice(0, 1), PackedStringArray(["Changes: Discard 1 file…"]),
+			"the palette counts the checked files: %s" % palette.visible_labels())
+	expect_eq(palette.visible_details().slice(0, 1), PackedStringArray([""]),
+			"without Delete, which takes the highlighted file")
+	palette.set_query("shelves: shelve 1")
+	expect_eq(palette.visible_labels().slice(0, 1), PackedStringArray(["Shelves: Shelve 1 file…"]),
+			"Shelve… counts too: %s" % palette.visible_labels())
+	palette.close()
+	expect("Shelve 1 file…" in _main.menu_bar().labels("Repository"),
+			"so does Repository → Shelve…: %s" % _main.menu_bar().labels("Repository"))
 	expect(Actions.run_action(&"changes.discard"), "Discard… runs from the palette")
 	expect(discard_form.visible and discard_form.title == "Discard changes", "it asks with the discard form")
 	expect_eq(discard_form.item_texts(), PackedStringArray(["notes.txt"]), "the checked file, not the highlighted one")
@@ -252,6 +264,11 @@ func run() -> void:
 	expect_eq(view.menu_labels(), PackedStringArray(["Absorb changes…", "Shelve all…", "Discard all…"]),
 			"with nothing checked they take every listed file")
 	view.context_menu().hide()
+	palette.open()
+	palette.set_query("changes: discard all")
+	expect_eq(palette.visible_labels().slice(0, 1), PackedStringArray(["Changes: Discard all…"]),
+			"the palette says all with nothing checked: %s" % palette.visible_labels())
+	palette.close()
 	expect(Actions.run_action(&"changes.discard"), "Discard… with nothing checked runs")
 	expect_eq(discard_form.item_texts(), PackedStringArray(["app.txt", "notes.txt"]), "and lists every file")
 	expect_eq(discard_form.get_ok_button().text, "Discard 2 files", "its button counts them")

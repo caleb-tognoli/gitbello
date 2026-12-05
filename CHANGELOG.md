@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Commit and push
+- **Commit and push** (Ctrl+Shift+Enter, the commit button's ▾, the Commit menu and the
+  palette) commits, then pushes or publishes the branch. It is greyed while amending a
+  pushed commit.
+- The palette and Repository → Shelve… say what Shelve and Discard take ("Discard 3
+  files…"), and the palette no longer shows Delete beside Discard.
+- The discard form marks a file in a closed Folded files group as new when it is, and a
+  renamed file as renamed.
+
 ### Search results
 - Search's file rows draw like the file lists: the status icon of a file with local
   changes (modified, new, renamed as `old → new`…), the folder muted, then the name.

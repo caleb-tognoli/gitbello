@@ -1,7 +1,8 @@
 extends Node
 ## The commit box in numbered shots per theme, each with a 2x crop of the
 ## box: the summary's character count (under 50 characters: no count, 59:
-## muted, 88: warning, and unfocused), then the box filled from
+## muted, 88: warning, and unfocused), the commit button's ▾ menu with Commit
+## and push (opening above it), then the box filled from
 ## `commit.template` and a pre-commit hook's rejection with Commit anyway;
 ## then who commits, each in both themes: no name and email (the warning and
 ## Set name and email…), Edit name and email…'s form, the avatar with its card
@@ -67,6 +68,17 @@ func _ready() -> void:
 			await _shot("%s-%s" % [entry[0], theme], box)
 		get_viewport().gui_release_focus()
 		await _shot("88-warning-unfocused-" + theme, box)
+		# The commit button's ▾ with Commit and push, opening above it.
+		box.set_message(String(SUMMARIES[0][1]), "")
+		box.open_more_menu()
+		var menu: ActionMenu = box.more_menu()
+		var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
+		var more: Rect2 = box.more_button().get_global_rect()
+		var menu_at: Vector2i = Vector2i(Vector2(more.end.x, more.position.y) * scale) - menu.size
+		print("MORE %s tooltip=%s enabled=%s" % [menu.labels(true), box.more_button().tooltip_text.c_escape(),
+				Actions.is_enabled(&"changes.commit_push")])
+		await _shot("commit-and-push-menu-" + theme, box, menu, Rect2i(menu_at, menu.size))
+		menu.hide()
 		box.set_message("", "")
 		session.load_commit_template()
 		if not await _wait(func() -> bool: return box.summary() == "TICKET-"):

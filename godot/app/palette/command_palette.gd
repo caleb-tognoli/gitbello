@@ -85,6 +85,15 @@ func visible_labels() -> PackedStringArray:
 	return out
 
 
+## The shortcut hint (or other detail) of each listed entry, as
+## `visible_labels` orders them (for tests).
+func visible_details() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for entry: Dictionary in _visible:
+		out.append(String(entry.get("detail", "")))
+	return out
+
+
 func set_query(text: String) -> void:
 	_query.text = text
 	_filter()
@@ -98,10 +107,17 @@ func _collect() -> void:
 	_entries.clear()
 	for action: ActionRegistry.Action in Actions.listed():
 		var id: StringName = action.id
+		var label: String = action.label
+		var detail: String = Actions.shortcut_label(id)
+		if action.palette_dynamic and action.dynamic_label.is_valid():
+			var now: String = String(action.dynamic_label.call())
+			if not now.is_empty():
+				label = tr(now)
+				detail = ""
 		_entries.append({
 			"action": id,
-			"label": "%s: %s" % [action.category, action.label],
-			"detail": Actions.shortcut_label(id),
+			"label": "%s: %s" % [action.category, label],
+			"detail": detail,
 			"icon": Actions.icon(id),
 			"run": func() -> void: Actions.run_action(id),
 		})

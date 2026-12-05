@@ -204,6 +204,9 @@ func _ready() -> void:
 	_diff_panel.clear("No file selected")
 	add_child(_unsaved)
 	_commit_box.unsaved = _unsaved
+	_commit_box.push_requested.connect(func() -> void:
+		if ops != null:
+			ops.push())
 	_diff_panel.disk_action.connect(func(id: String) -> void:
 		if id == "reload":
 			session.reload_draft()
@@ -491,11 +494,13 @@ func _acts_on_file() -> bool:
 	return _scope == &"row" or (_scope == &"" and Actions.by_shortcut())
 
 
-## The list header menu's label of Shelve… or Discard… (`discard_label` picks
-## which): "Shelve all…" when every listed file is checked or none is, else
-## "Shelve 3 files…"; "" elsewhere (the action's own label).
+## The label of Shelve… or Discard… (`discard_label` picks which) where they
+## take the checked files (the list header's menu, the palette, the menu
+## bar): "Shelve all…" when every listed file is checked or none is, else
+## "Shelve 3 files…"; "" in a file's or the diff's menu (the action's own
+## label: it takes that file).
 func scope_label(discard_label: bool) -> String:
-	if _scope != &"header" or session == null:
+	if _scope == &"row" or session == null:
 		return ""
 	var checked: int = session.shown_picked_paths().size()
 	if checked == 0 or checked >= session.shown_change_count():
@@ -819,16 +824,12 @@ func _discard_paths(paths: PackedStringArray) -> void:
 					null, Callable(), undo_discard), _commit_box.is_amend(), 0, DISCARD_FORM_ROWS)
 
 
-## `paths` as `{path, code}` for the discard form, with each file's change
-## code as the list has it ("" for a file in a closed group).
+## `paths` as `{path, code, original_path}` for the discard form, with each
+## file's change code (a file in a closed Folded files group included).
 func _files_of(paths: PackedStringArray) -> Array[Dictionary]:
-	var codes: Dictionary[String, String] = {}
-	for row: Dictionary in session.change_rows(0, session.change_row_count()):
-		if row.has("path"):
-			codes[String(row["path"])] = String(row.get("code", ""))
 	var out: Array[Dictionary] = []
-	for path: String in paths:
-		out.append({"path": path, "code": codes.get(path, "")})
+	for file: Dictionary in session.change_codes(paths):
+		out.append(file)
 	return out
 
 
@@ -921,8 +922,9 @@ func discard_form() -> FormDialog:
 	return ops.form() if ops != null else null
 
 
-func commit() -> bool:
-	return _commit_box.commit()
+## Commits; with `push`, pushes the branch once the commit succeeds.
+func commit(push: bool = false) -> bool:
+	return _commit_box.commit(null, push)
 
 
 func begin_amend(target: Dictionary) -> void:

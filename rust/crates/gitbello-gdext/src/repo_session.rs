@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::CommitOptions;
 use gitbello_core::blame::{BlameFollow, BlameMinimap, BlameOptions};
-use gitbello_core::changes::{commit_message, ChangeFilter, PickState};
+use gitbello_core::changes::{change_code, commit_message, ChangeFilter, PickState};
 use gitbello_core::compare::{CompareMode, CompareRequest, CompareSide, OnlyOn};
 use gitbello_core::diff::find::FindQuery;
 use gitbello_core::diff::image::{ImageSides, SideImage};
@@ -2067,6 +2067,32 @@ impl RepoSession {
                 }
             }
             rows
+        })
+        .unwrap_or_default()
+    }
+
+    /// `paths` as `{path, code, original_path}` with each file's change code
+    /// whether or not a closed Folded files group hides its row ("" for a
+    /// path not changed); for the discard form.
+    #[func]
+    fn change_codes(&self, paths: PackedStringArray) -> Array<VarDictionary> {
+        self.read(|s| {
+            let status = s.changes_status();
+            paths
+                .as_slice()
+                .iter()
+                .map(|path| {
+                    let wanted = PathBuf::from(path.to_string());
+                    let change = status.and_then(|st| st.changes.iter().find(|c| c.path == wanted));
+                    vdict! {
+                        "path" => path,
+                        "code" => change.map_or("", change_code),
+                        "original_path" => &change
+                            .and_then(|c| c.original_path.as_deref())
+                            .map_or_else(GString::new, path_str),
+                    }
+                })
+                .collect()
         })
         .unwrap_or_default()
     }

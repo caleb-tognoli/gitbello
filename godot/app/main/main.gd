@@ -1201,6 +1201,7 @@ func _register_change_actions() -> void:
 			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No changed files"))
 	Actions.get_action(&"changes.discard").dynamic_label = func() -> String:
 		return changes.call().scope_label(true) if in_changes.call() else ""
+	Actions.get_action(&"changes.discard").palette_dynamic = true
 	Actions.register(&"changes.shelve_lines", "Shelve lines…", "Changes",
 			func() -> void: changes.call().shelve_lines(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_shelve_lines(),
@@ -1283,6 +1284,7 @@ func _register_change_actions() -> void:
 			_says("No changed files"))
 	Actions.get_action(&"changes.shelve").dynamic_label = func() -> String:
 		return current_page().changes().scope_label(false) if in_changes.call() else ""
+	Actions.get_action(&"changes.shelve").palette_dynamic = true
 	var has_shelf: Callable = func() -> bool:
 		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES \
 				and not current_page().changes().selected_shelf().is_empty()
@@ -1346,6 +1348,14 @@ func _register_change_actions() -> void:
 				var page: RepoTab = current_page()
 				return page.changes().commit_box().block_reason() if page != null and page.session != null 						else "No repository")
 	commit.in_text_fields = true
+	var commit_push: ActionRegistry.Action = Actions.register(&"changes.commit_push", "Commit and push", "Changes",
+			func() -> void: changes.call().commit(true), PackedStringArray(["Ctrl+Shift+Enter"]),
+			func() -> bool: return in_changes.call() and current_page().changes().commit_box().can_commit_push(),
+			func() -> String:
+				var page: RepoTab = current_page()
+				return page.changes().commit_box().push_block_reason() if page != null and page.session != null \
+						else "No repository")
+	commit_push.in_text_fields = true
 	Actions.register(&"changes.commit_identity", "Commit as…", "Changes",
 			func() -> void: changes.call().commit_box().open_identity(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and bool(changes.call().commit_box().identity().get("loaded", false)),

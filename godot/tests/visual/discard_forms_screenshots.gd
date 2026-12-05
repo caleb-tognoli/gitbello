@@ -2,9 +2,11 @@ extends Node
 ## The discard forms in numbered shots, dark then light, each window with a
 ## 2x copy: a shelf (file count, branch, age), a shelved file (its shelf),
 ## Discard on one new file from the list (Delete), the header's menu with
-## three files checked and Discard… on them (a new and a deleted file
-## marked), every file (the list scrolls past ten), lines of the diff, and
-## Discard while amending (its title and note). Each shot prints the form's
+## three files checked, the palette's counted Discard and Discard… on them (a
+## new and a deleted file marked), every file (the list scrolls past ten),
+## lines of the diff, Discard while amending (its title and note), and a
+## staged rename with a new file in a closed Folded files group (the list,
+## then the form on both and on each). Each shot prints the form's
 ## title, rows, facts and button. Nothing is discarded: every form is
 ## cancelled. Builds its own repository in `--work`: an empty throwaway
 ## folder only, with `GITBELLO_CONFIG` set to a scratch file.
@@ -94,6 +96,12 @@ func _walk(theme: String) -> void:
 	view.list_header().context_menu_requested.emit(_anchor - view.list_header().get_global_rect().position)
 	await _shot("header-menu-three-checked" + suffix, view.context_menu())
 	view.context_menu().hide()
+	var palette: CommandPalette = _main.palette()
+	palette.open()
+	palette.set_query("discard")
+	print("PALETTE %s · %s" % [palette.visible_labels(), palette.visible_details()])
+	await _shot("palette-three-checked" + suffix, null)
+	palette.close()
 	Actions.run_action(&"changes.discard")
 	await _form_shot(form, "three-checked" + suffix)
 
@@ -127,6 +135,43 @@ func _walk(theme: String) -> void:
 	await _form_shot(form, "amending" + suffix)
 	box.cancel_amend()
 	await _until(func() -> bool: return not box.is_amend())
+	session.pick_all(true)
+	await _until(func() -> bool: return session.picked_count() == 3 + MORE)
+
+	# A rename and a new file in a closed Folded files group: the form marks
+	# both (the list shows the group closed).
+	var repo: String = session.repo_path()
+	_git(repo, ["mv", "src/extra.gd", "src/helpers.gd"])
+	_write(repo, "deps.lock", "lock\n")
+	var groups: Array[Dictionary] = [{"name": "Lockfiles", "patterns": PackedStringArray(["*.lock"]), "on": true}]
+	session.set_global_folded(groups)
+	session.refresh()
+	await _until(func() -> bool: return session.change_index("src/helpers.gd") >= 0 \
+			and session.change_index("deps.lock") == -1 and session.change_count() == 5 + MORE)
+	session.pick_all(false)
+	await _until(func() -> bool: return session.picked_count() == 0)
+	session.pick_files(PackedStringArray(["src/helpers.gd", "deps.lock"]), true)
+	await _until(func() -> bool: return session.picked_count() == 2)
+	# The closed group's header is the last row: bring it into view.
+	list.scroll_to_row(list.row_count() - 1)
+	await _shot("folded-and-renamed-list" + suffix, null)
+	Actions.run_action(&"changes.discard")
+	print("CODES %s" % [session.change_codes(PackedStringArray(["src/helpers.gd", "deps.lock"]))])
+	await _form_shot(form, "folded-and-renamed" + suffix)
+	session.pick_files(PackedStringArray(["deps.lock"]), false)
+	await _until(func() -> bool: return session.picked_count() == 1)
+	Actions.run_action(&"changes.discard")
+	await _form_shot(form, "renamed" + suffix)
+	session.pick_files(PackedStringArray(["src/helpers.gd"]), false)
+	session.pick_files(PackedStringArray(["deps.lock"]), true)
+	await _until(func() -> bool: return session.picked_count() == 1)
+	Actions.run_action(&"changes.discard")
+	await _form_shot(form, "folded-new-file" + suffix)
+	_git(repo, ["mv", "src/helpers.gd", "src/extra.gd"])
+	DirAccess.remove_absolute(repo.path_join("deps.lock"))
+	session.set_global_folded([] as Array[Dictionary])
+	session.refresh()
+	await _until(func() -> bool: return session.change_count() == 3 + MORE)
 	session.pick_all(true)
 	await _until(func() -> bool: return session.picked_count() == 3 + MORE)
 

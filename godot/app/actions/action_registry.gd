@@ -85,6 +85,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"changes.clear_filter_options": &"Clear",
 	&"changes.focus_message": &"GitCommit",
 	&"changes.commit": &"GitCommit",
+	&"changes.commit_push": &"GitPush",
 	&"changes.commit_identity": &"User",
 	&"changes.discard": &"Remove",
 	&"changes.shelve_lines": &"GitShelf",
@@ -437,6 +438,11 @@ class Action:
 	## Returns the menu label right now ("Undo discard" for Edit → Undo), or ""
 	## for `menu_label`'s usual one. An invalid Callable means it never changes.
 	var dynamic_label: Callable = Callable()
+	## Whether the palette shows `dynamic_label` (when it says something) in
+	## place of `label`, without the shortcut: from the palette the action
+	## takes what its dynamic label counts, the shortcut something else
+	## (Discard… takes the checked files, Delete the highlighted one).
+	var palette_dynamic: bool = false
 	## Returns whether the action is on: menus show it as a check (or a radio
 	## item with `radio`). An invalid Callable means it is not checkable.
 	var checked: Callable = Callable()
