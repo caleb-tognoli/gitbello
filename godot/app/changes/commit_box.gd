@@ -72,6 +72,8 @@ var _undo_strip: HBoxContainer = HBoxContainer.new()
 var _undo_icon: TextureRect = TextureRect.new()
 var _undo_label: Label = Label.new()
 var _undo_button: Button = Button.new()
+## After a rebase or history edit: the branch before and after, in Compare.
+var _compare_button: Button = Button.new()
 var _summary_count: Label = Label.new()
 var _commit_anyway: Button = Button.new()
 ## The commit message template, `[summary, body]` (both empty: none).
@@ -148,7 +150,11 @@ func _ready() -> void:
 	_undo_button.icon = AppTheme.icon(&"Undo")
 	_undo_button.pressed.connect(func() -> void: Actions.run_action(&"commit.undo", _undo_button))
 	_undo_strip.add_child(_undo_icon)
+	_compare_button.text = tr("Compare")
+	_compare_button.pressed.connect(func() -> void:
+		Actions.run_action(&"commit.compare_versions", _compare_button))
 	_undo_strip.add_child(_undo_label)
+	_undo_strip.add_child(_compare_button)
 	_undo_strip.add_child(_undo_button)
 	_commit_button.add_sibling(_undo_strip)
 	_reason.theme_type_variation = &"DimLabel"
@@ -170,6 +176,7 @@ func _notification(what: int) -> void:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_undo_button.text = tr("Undo")
+		_compare_button.text = tr("Compare")
 		_commit_anyway.text = tr("Commit anyway")
 		_commit_anyway.tooltip_text = tr("Skips pre-commit and commit-msg hooks")
 		update_state()
@@ -320,6 +327,11 @@ func undo_strip() -> HBoxContainer:
 
 func undo_text() -> String:
 	return _undo_label.text if _undo_strip.visible else ""
+
+
+## The undo strip's Compare (for tests).
+func undo_compare_button() -> Button:
+	return _compare_button
 
 
 func is_amend() -> bool:
@@ -780,7 +792,8 @@ func _update_summary_count() -> void:
 
 
 ## The last unpushed commit: a commit or merge icon, its subject and Undo;
-## after a rebase made here, the rebase ("Rebased topic onto main").
+## after a rebase made here, the rebase ("Rebased topic onto main"). After a
+## rebase or history edit, Compare shows the branch before and after.
 func _update_undo_strip() -> void:
 	var commit_info: Dictionary = session.undoable_commit() if session != null else {}
 	_undo_strip.visible = not commit_info.is_empty() and _job < 0
@@ -810,6 +823,8 @@ func _update_undo_strip() -> void:
 		_undo_label.text = tr("Rebased %s onto %s") % [session.current_branch(), onto]
 	_undo_label.tooltip_text = _undo_label.text
 	_undo_button.tooltip_text = Actions.tooltip(&"commit.undo")
+	_compare_button.visible = not String(commit_info.get("versions_before", "")).is_empty()
+	_compare_button.tooltip_text = Actions.tooltip(&"commit.compare_versions")
 
 
 func _on_head_message_loaded(summary_text: String, body_text: String) -> void:

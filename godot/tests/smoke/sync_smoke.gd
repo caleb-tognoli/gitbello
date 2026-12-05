@@ -41,6 +41,12 @@ func run() -> void:
 			and button.counts().behind == 1),
 			"Sync shows both directions: %s" % button.text)
 
+	# Sync ▾ compares the branch with its upstream, commit by commit.
+	expect(Actions.is_visible(&"sync.compare_versions") and Actions.is_enabled(&"sync.compare_versions"),
+			"Sync ▾ offers Compare versions")
+	expect_eq(page.active_view().ops().versions_sides(), {"old": "main", "new": "origin/main"},
+			"from the branch to the upstream")
+
 	# Sync on diverged branches with ff-only pulls: merge or rebase, then push.
 	expect(Actions.run_action(&"sync.sync", button), "Sync runs")
 	expect(await wait_until(func() -> bool: return "Pull and rebase" in toasts.fix_labels()),
@@ -71,6 +77,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.upstream_rewrite().get("shared", false) == true),
 			"the amend is a rewrite of a shared branch: %s" % [session.upstream_rewrite()])
 	expect_eq(button.text, "Sync", "a shared branch keeps Sync")
+	expect_eq(ops.versions_sides(), {"old": "origin/main", "new": "main"}, "a rewrite compares the upstream with it")
 	expect(Actions.run_action(&"sync.sync", button), "Sync runs on the rewritten main")
 	expect(await wait_until(func() -> bool: return "Force push…" in toasts.fix_labels()),
 			"the toast offers Force push: %s" % [toasts.fix_labels()])

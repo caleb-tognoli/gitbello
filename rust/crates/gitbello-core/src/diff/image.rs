@@ -268,7 +268,10 @@ pub fn read_sides(
 /// image by name, not a conflict's side (those read their stages apart).
 pub fn reads_early(target: &DiffTarget) -> bool {
     ImageFormat::for_path(&target.path).is_some()
-        && !matches!(target.kind, DiffKind::ConflictSide { .. })
+        && !matches!(
+            target.kind,
+            DiffKind::ConflictSide { .. } | DiffKind::Interdiff
+        )
 }
 
 /// Reads both sides of `target` without its diff, so the pictures can show

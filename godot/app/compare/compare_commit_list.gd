@@ -11,11 +11,35 @@ extends CommitList
 ## difference (from the left side's tip, so its commits show undone); off,
 ## only what the right side changed since the fork, and the left side's
 ## commits are dimmed. Without shared history it stays on.
+## In Versions mode (two versions of a branch) one section lists the pairs,
+## newest first, under their counts ("1 kept · 1 edited · 1 dropped");
+## an edited, dropped or added commit has a chip in the change's colour, and
+## a dropped one is dimmed.
 
 ## The cursor moved to a commit (its `oid`) or to All changes ("").
 signal focus_changed(oid: String)
 ## The Include pill was clicked.
 signal include_toggled()
+
+## One-line rows the cursor skips.
+const HEADER_KINDS: Array[String] = ["right", "left", "more", "versions", "capped"]
+## Headers a click folds.
+const FOLDING_KINDS: Array[String] = ["right", "left", "versions"]
+## Commits a side may have for Versions mode (`range_diff::VERSIONS_LIMIT`).
+const VERSIONS_LIMIT: int = 200
+## Versions mode: the chip of each pair that has one, and its colour.
+const PAIR_CHIPS: Dictionary[String, String] = {"edited": "Edited", "dropped": "Dropped", "added": "Added"}
+const PAIR_COLORS: Dictionary[String, StringName] = {
+	"edited": &"edited_color", "dropped": &"dropped_color", "added": &"added_color",
+}
+const PAIR_TIPS: Dictionary[String, String] = {
+	"same": "Kept: the same change and message",
+	"edited": "Edited: the change or message differs",
+	"dropped": "Dropped: only the old version has it",
+	"added": "Added: only the new version has it",
+}
+## Theme type of the pairs' chips.
+const VERSIONS_THEME_TYPE: StringName = &"CompareVersions"
 
 ## The side names for the section headers.
 var _left_name: String = ""
@@ -26,6 +50,14 @@ var _file_count: int = 0
 var _truncated: bool = false
 ## Folded sections ("right", "left"), kept while the sides keep their names.
 var _collapsed: Dictionary[String, bool] = {}
+## Versions mode: the pairs' counts by kind, and whether a side had too
+## many commits to pair (with each side's count).
+var _versions: bool = false
+var _pairs: Dictionary = {}
+var _capped: bool = false
+var _old_count: int = 0
+var _new_count: int = 0
+var _chip_box: StyleBoxFlat = StyleBoxFlat.new()
 ## The rows, in runs: {kind, start (row), count, index (of the first
 ## commit, for `commit` runs)}.
 var _runs: Array[Dictionary] = []
@@ -65,6 +97,11 @@ func show_commits(info: Dictionary, left_name: String, right_name: String, focus
 	_file_count = int(info.get("all_file_count", 0))
 	_include_locked = not bool(info.get("can_fork", true))
 	_included = _include_locked or String(info.get("mode", "")) == "exact"
+	_versions = String(info.get("mode", "")) == "versions"
+	_pairs = info.get("pairs", {})
+	_capped = bool(info.get("versions_capped", false))
+	_old_count = int(info.get("only_left", 0))
+	_new_count = int(info.get("only_right", 0))
 	_layout()
 	reload()
 	var row: int = row_of(focus)
@@ -77,18 +114,19 @@ func show_commits(info: Dictionary, left_name: String, right_name: String, focus
 
 
 ## What row `row` is: `all`, `right` or `left` (a section header),
-## `commit`, `more` (commits left out) or "".
+## `versions` (Versions mode's header), `commit`, `more` (commits left out),
+## `capped` (too many commits to pair) or "".
 func kind_at(row: int) -> String:
 	var run: Dictionary = _run_of(row)
 	return String(run.get("kind", ""))
 
 
-## Whether section `kind` ("right" or "left") is folded.
+## Whether section `kind` ("right", "left" or "versions") is folded.
 func is_collapsed(kind: String) -> bool:
 	return bool(_collapsed.get(kind, false))
 
 
-## Folds or unfolds section `kind` ("right" or "left"). The cursor stays on
+## Folds or unfolds section `kind` ("right", "left" or "versions"). The cursor stays on
 ## its commit, or moves to All changes when that commit is folded away.
 func toggle_section(kind: String) -> void:
 	var focused: String = String(commit_at(cursor).get("oid", "")) if kind_at(cursor) == "commit" else ""
@@ -171,8 +209,16 @@ func _commit_index(row: int) -> int:
 ## then "more" when the list was cut short.
 func _layout() -> void:
 	_runs.clear()
-	var listed_left: int = _total - _listed_right
 	_add_run("all", 1)
+	if _versions:
+		if _capped:
+			_add_run("capped", 1)
+		elif _total > 0:
+			_add_run("versions", 1)
+			if not is_collapsed("versions"):
+				_add_run("commit", _total, 0)
+		return
+	var listed_left: int = _total - _listed_right
 	for side: Array in [["right", _listed_right, 0], ["left", listed_left, _listed_right]]:
 		var kind: String = side[0]
 		var count: int = side[1]
@@ -209,7 +255,7 @@ func _get_row_count() -> int:
 ## Section headers and "more" are one-line rows; All changes and the
 ## commits have History's height.
 func _run_height(kind: String) -> float:
-	if kind in ["right", "left", "more"]:
+	if kind in HEADER_KINDS:
 		return float(maxi(1, get_theme_constant(&"row_height", THEME_TYPE)))
 	return row_height()
 
@@ -290,9 +336,9 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		var kind: String = kind_at(row_at(mouse.position))
-		if kind in ["right", "left", "more"]:
+		if kind in HEADER_KINDS:
 			grab_focus()
-			if kind != "more" and mouse.button_index == MOUSE_BUTTON_LEFT and not mouse.double_click:
+			if kind in FOLDING_KINDS and mouse.button_index == MOUSE_BUTTON_LEFT and not mouse.double_click:
 				toggle_section(kind)
 			accept_event()
 			return
@@ -317,8 +363,11 @@ func _set_pill_hovered(value: bool) -> void:
 	queue_redraw()
 
 
-## The left side's commits fade while All changes leaves them out.
+## The left side's commits fade while All changes leaves them out; in
+## Versions mode, the dropped commits.
 func _is_dimmed(row: int, data: Dictionary) -> bool:
+	if _versions:
+		return super(row, data) or String(data.get("pair", "")) == "dropped"
 	return super(row, data) or (not _included and _side_of(row) == "left")
 
 
@@ -333,7 +382,7 @@ func _side_of(row: int) -> String:
 ## Moves off a section header in the direction the cursor went.
 func _on_selection() -> void:
 	var kind: String = kind_at(cursor)
-	if kind in ["right", "left", "more"]:
+	if kind in HEADER_KINDS:
 		var step: int = -1 if cursor < _last_cursor else 1
 		var row: int = cursor + step
 		while row >= 0 and row < row_count() and kind_at(row) not in ["all", "commit"]:
@@ -382,6 +431,10 @@ func _draw_row(row: int, rect: Rect2, selected_row: bool) -> void:
 			_draw_section(tr("Only on %s (%d)") % [_left_name, _total - _listed_right], name_rect, is_collapsed(kind))
 		"more":
 			_draw_section(tr("More commits are not listed"), inner, false, false)
+		"versions":
+			_draw_section(versions_text(), inner, is_collapsed(kind))
+		"capped":
+			_draw_section(tr("Too many commits to pair (%d and %d)") % [_old_count, _new_count], inner, false, false)
 
 
 ## A section's name, after its fold arrow, centred in its row.
@@ -443,16 +496,73 @@ func _get_tooltip(at_position: Vector2) -> String:
 					return tr("No shared history: every difference is shown.")
 				return tr("Compare with %s's tip: these commits show as undone.") % _left_name
 		"all":
+			if _versions:
+				return tr("Every file that differs between the two versions")
 			return tr("Every file the comparison changes")
+		"capped":
+			return tr("Pairing compares every commit with every other: up to %d on each side.") % VERSIONS_LIMIT
 		"commit":
 			var shown: String = super(at_position)
 			if not shown.is_empty():
 				return shown
 			var data: Dictionary = commit_at(row)
 			var lines: PackedStringArray = PackedStringArray()
+			var pair: String = String(data.get("pair", ""))
+			if PAIR_TIPS.has(pair):
+				lines.append(tr(PAIR_TIPS[pair]))
 			if int(data.get("parents", 0)) > 1:
 				lines.append(tr("Merge commit"))
 			if bool(data.get("in_head", false)):
 				lines.append(tr("Already in the current branch"))
 			return "\n".join(lines)
 	return ""
+
+
+## Versions mode's header: the pairs' counts ("1 kept · 2 edited").
+func versions_text() -> String:
+	var parts: PackedStringArray = PackedStringArray()
+	for entry: Array in [["same", "%d kept"], ["edited", "%d edited"], ["dropped", "%d dropped"], ["added", "%d added"]]:
+		var count: int = int(_pairs.get(entry[0], 0))
+		if count > 0:
+			parts.append(tr(String(entry[1])) % count)
+	return " · ".join(parts)
+
+
+## Whether the list shows two versions' pairs.
+func shows_versions() -> bool:
+	return _versions
+
+
+func _trailing_width(data: Dictionary) -> float:
+	var pair: String = String(data.get("pair", ""))
+	if not _versions or not PAIR_CHIPS.has(pair):
+		return 0.0
+	return _pair_chip_size(tr(PAIR_CHIPS[pair])).x
+
+
+func _draw_trailing(_row: int, data: Dictionary, rect: Rect2, alpha: float) -> void:
+	var pair: String = String(data.get("pair", ""))
+	if not PAIR_CHIPS.has(pair):
+		return
+	var text: String = tr(PAIR_CHIPS[pair])
+	var color: Color = get_theme_color(PAIR_COLORS[pair], VERSIONS_THEME_TYPE)
+	# A dropped commit's chip keeps its colour: it says why the row is faded.
+	if pair != "dropped":
+		color.a *= alpha
+	var chip_size: Vector2 = _pair_chip_size(text)
+	var chip: Rect2 = Rect2(rect.position.x, roundf(rect.get_center().y - chip_size.y * 0.5), chip_size.x, chip_size.y)
+	_chip_box.bg_color = Color(color, color.a * 0.16)
+	_chip_box.set_corner_radius_all(get_theme_constant(&"chip_radius", VERSIONS_THEME_TYPE))
+	draw_style_box(_chip_box, chip)
+	var font: Font = get_theme_font(&"font", &"Label")
+	var font_size: int = get_theme_font_size(&"chip_font_size", VERSIONS_THEME_TYPE)
+	var baseline: float = chip.position.y + (chip.size.y + font.get_ascent(font_size) - font.get_descent(font_size)) * 0.5
+	draw_string(font, Vector2(chip.position.x + float(get_theme_constant(&"chip_padding", VERSIONS_THEME_TYPE)), baseline),
+			text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, color)
+
+
+func _pair_chip_size(text: String) -> Vector2:
+	var font: Font = get_theme_font(&"font", &"Label")
+	var font_size: int = get_theme_font_size(&"chip_font_size", VERSIONS_THEME_TYPE)
+	var text_size: Vector2 = font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size)
+	return Vector2(text_size.x + float(get_theme_constant(&"chip_padding", VERSIONS_THEME_TYPE)) * 2.0, text_size.y)

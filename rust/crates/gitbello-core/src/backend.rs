@@ -54,6 +54,7 @@ mod oplog;
 mod patch;
 mod path_log;
 mod people;
+mod range_diff;
 mod shelf_files;
 mod shelf_parts;
 mod trust;
@@ -1039,6 +1040,31 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<Comparison, GitError> {
         Err(unsupported("compare commit"))
     }
+    /// Compare's Versions mode: the exact difference of the two sides plus
+    /// their commits paired by `git range-diff` ([`crate::range_diff`]),
+    /// each side counted from its merge base with `default_base` (the
+    /// default branch's short name) when it has one.
+    fn compare_versions(
+        &self,
+        _toplevel: &Path,
+        _request: &CompareRequest,
+        _default_base: Option<&str>,
+        _cancel: &CancelToken,
+    ) -> Result<Comparison, GitError> {
+        Err(unsupported("compare versions"))
+    }
+    /// An edited commit's interdiff between its versions `old` and `new`:
+    /// a file per section whose patches differ, the message
+    /// ([`crate::range_diff::MESSAGE_PATH`]) first.
+    fn compare_interdiff(
+        &self,
+        _toplevel: &Path,
+        _old: &str,
+        _new: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Comparison, GitError> {
+        Err(unsupported("compare interdiff"))
+    }
     /// Writes `paths` as commit `oid` has them into the working tree (not
     /// the index); a path `oid` lacks is deleted. Returns the backup: the
     /// bytes of each path that existed, and an empty id for each that did
@@ -1636,6 +1662,9 @@ impl GitBackend for CliBackend {
         }
         if let DiffKind::CommitLines { .. } | DiffKind::HeadLines { .. } = target.kind {
             return self.lines_diff(toplevel, target, limit, cancel);
+        }
+        if target.kind == DiffKind::Interdiff {
+            return self.interdiff_diff(toplevel, target, limit, cancel);
         }
         let amend_index = if target.kind == DiffKind::Amend {
             let base = target
@@ -3353,6 +3382,26 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Comparison, GitError> {
         self.compare_one_commit(toplevel, oid, cancel)
+    }
+
+    fn compare_versions(
+        &self,
+        toplevel: &Path,
+        request: &CompareRequest,
+        default_base: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<Comparison, GitError> {
+        self.compare_versions_impl(toplevel, request, default_base, cancel)
+    }
+
+    fn compare_interdiff(
+        &self,
+        toplevel: &Path,
+        old: &str,
+        new: &str,
+        cancel: &CancelToken,
+    ) -> Result<Comparison, GitError> {
+        self.compare_interdiff_impl(toplevel, old, new, cancel)
     }
 
     fn restore_from(

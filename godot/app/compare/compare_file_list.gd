@@ -4,7 +4,8 @@ extends FoldingFileList
 ## the ones its filter shows), fetched for a window around the visible rows;
 ## Folded files groups (docs/FOLDED_FILES.md) come after the other files.
 ## Each row is drawn like the other file lists (the line counts are in the
-## list's header and the diff's).
+## list's header and the diff's). An edited commit of Versions mode lists
+## its message first, as "Message", when it changed.
 
 ## The row under the cursor changed (empty `path` when none).
 signal current_changed(path: String)
@@ -43,7 +44,11 @@ func _read_row_count() -> int:
 
 
 func _fetch_rows(start: int, count: int) -> Array[Dictionary]:
-	return session.compare_files(start, count)
+	var rows: Array[Dictionary] = session.compare_files(start, count)
+	for data: Dictionary in rows:
+		if bool(data.get("message", false)):
+			data["label"] = tr("Message")
+	return rows
 
 
 func _draw_row(index: int, rect: Rect2, _selected_row: bool) -> void:
@@ -60,6 +65,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return ""
 	if is_group(data):
 		return tr("Folded files: %s") % String(data["name"])
+	if bool(data.get("message", false)):
+		return tr("The commit message changed")
 	var status: String = tr("Untracked") if bool(data.get("untracked", false)) \
 			else FileRowPainter.code_name(String(data.get("code", "")))
 	var lines: PackedStringArray = PackedStringArray([String(data["path"])])

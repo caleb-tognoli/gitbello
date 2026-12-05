@@ -53,6 +53,8 @@ pub fn new_source(target: &DiffTarget) -> Option<VersionSource> {
         | DiffKind::Amend
         | DiffKind::Working => Some(VersionSource::Working(target.path.clone())),
         DiffKind::Staged => Some(VersionSource::Blob(format!(":{path}"))),
+        // Patches, not files.
+        DiffKind::Interdiff => None,
         DiffKind::ConflictSide { stage } => Some(VersionSource::Blob(format!(":{stage}:{path}"))),
         DiffKind::Commit | DiffKind::CommitLines { .. } | DiffKind::AmendStaged => target
             .commit
@@ -67,7 +69,7 @@ pub fn new_source(target: &DiffTarget) -> Option<VersionSource> {
 pub fn old_source(target: &DiffTarget) -> Option<VersionSource> {
     let path = slashed(target.original_path.as_deref().unwrap_or(&target.path));
     match target.kind {
-        DiffKind::Untracked => None,
+        DiffKind::Untracked | DiffKind::Interdiff => None,
         DiffKind::Unstaged => Some(VersionSource::Blob(format!(":{path}"))),
         DiffKind::Staged | DiffKind::Head | DiffKind::HeadLines { .. } => {
             Some(VersionSource::Blob(format!("HEAD:{path}")))

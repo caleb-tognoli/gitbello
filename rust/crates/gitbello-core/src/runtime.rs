@@ -2102,6 +2102,7 @@ impl DiffState {
                 .diff
                 .as_ref()
                 .is_some_and(|d| image::image_format(d, &self.target.path).is_some())
+            && self.target.kind != DiffKind::Interdiff
     }
 
     /// The preview of a Markdown diff, once read (see
@@ -6647,7 +6648,8 @@ fn diff_syntax(
     diff: &FileDiff,
     cancel: &CancelToken,
 ) -> Syntax {
-    if diff.content != DiffContent::Text {
+    // An interdiff's lines are patch lines, each led by its own marker.
+    if diff.content != DiffContent::Text || target.kind == DiffKind::Interdiff {
         return Syntax::plain();
     }
     let lines: Vec<String> = diff
@@ -6741,7 +6743,11 @@ struct DiffInputs {
 fn diff_inputs(state: &RepoState, target: &DiffTarget) -> Option<DiffInputs> {
     if matches!(
         target.kind,
-        DiffKind::Amend | DiffKind::AmendStaged | DiffKind::Commit | DiffKind::CommitLines { .. }
+        DiffKind::Amend
+            | DiffKind::AmendStaged
+            | DiffKind::Commit
+            | DiffKind::CommitLines { .. }
+            | DiffKind::Interdiff
     ) {
         return None;
     }
@@ -6886,7 +6892,9 @@ fn settle_images(diff: &mut DiffState) {
     let Some(loaded) = diff.diff.as_ref() else {
         return;
     };
-    if image::image_format(loaded, &diff.target.path).is_none() {
+    if image::image_format(loaded, &diff.target.path).is_none()
+        || diff.target.kind == DiffKind::Interdiff
+    {
         diff.images = None;
         diff.images_for = Some(generation);
         return;

@@ -1695,12 +1695,30 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	# focused. Its own vertical padding sets the bar's height.
 	_variation(theme, &"FilterBar", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"FilterBar", _box(p.background))
-	# Compare's bar of sides: a filter bar with a line under it.
+	# Compare's bar: the sides and counts at the left, the mode and actions at
+	# the right, a line under it.
 	_variation(theme, &"CompareBar", &"PanelContainer")
-	var compare_bar: StyleBoxFlat = _box(p.background)
+	var compare_bar: StyleBoxFlat = _box(p.background, 0, Vector4(8, 6, 8, 6))
 	compare_bar.border_color = p.border
 	compare_bar.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"CompareBar", compare_bar)
+	# Its buttons: raised with a 1 px border, like Branch's; a side's chip
+	# leaves room for the ▾ that says it opens the picker.
+	var side_arrow: int = ARROW_DOWN.get_width() + 2 * 4
+	for entry: Array in [[&"CompareBarButton", Vector4(10, 4, 10, 4)], [&"CompareSide", Vector4(10, 4, 6 + side_arrow, 4)]]:
+		_variation(theme, entry[0], &"Button")
+		for state: Array in [[&"normal", p.raised, p.border], [&"hover", p.hover, p.border],
+				[&"pressed", Color(p.accent, 0.35), p.accent], [&"hover_pressed", Color(p.accent, 0.35), p.accent],
+				[&"disabled", Color(p.raised, 0.5), p.border]]:
+			theme.set_stylebox(state[0], entry[0], _box(state[1], 4, entry[1], state[2], 1))
+	theme.set_constant(&"arrow_width", &"CompareSide", side_arrow)
+	# Compare's Versions mode: a pair's chip in the change's colour.
+	theme.set_color(&"edited_color", &"CompareVersions", p.modified)
+	theme.set_color(&"dropped_color", &"CompareVersions", p.removed)
+	theme.set_color(&"added_color", &"CompareVersions", p.added)
+	theme.set_font_size(&"chip_font_size", &"CompareVersions", 10)
+	theme.set_constant(&"chip_radius", &"CompareVersions", 3)
+	theme.set_constant(&"chip_padding", &"CompareVersions", 4)
 	# File history: a row says what its commit did to the file, as a
 	# chip in the change's colour and the lines added and removed; the bar's
 	# "as of …" names a start other than the current branch.
@@ -2330,6 +2348,32 @@ static func _add_options(theme: Theme, p: Palette) -> void:
 		for color: StringName in [&"font_pressed_color", &"font_hover_pressed_color", &"icon_pressed_color",
 				&"icon_hover_pressed_color"]:
 			theme.set_color(color, part, accent_text)
+	# Quiet ones, in a toolbar (Compare's Changes | Versions): one outline,
+	# the chosen one raised in the text colour, the others muted.
+	_variation(theme, &"QuietSegmented", &"HBoxContainer")
+	theme.set_constant(&"separation", &"QuietSegmented", 0)
+	var quiet: Vector4 = Vector4(10, 4, 10, 4)
+	for part: StringName in [&"QuietSegmentedButton", &"QuietSegmentedButtonFirst", &"QuietSegmentedButtonLast",
+			&"QuietSegmentedButtonOnly"]:
+		_variation(theme, part, &"Button")
+		var left: bool = part == &"QuietSegmentedButtonFirst" or part == &"QuietSegmentedButtonOnly"
+		var right: bool = part == &"QuietSegmentedButtonLast" or part == &"QuietSegmentedButtonOnly"
+		for state: Array in [[&"normal", Color.TRANSPARENT], [&"hover", p.hover],
+				[&"pressed", Color(p.text, 0.14)], [&"hover_pressed", Color(p.text, 0.18)],
+				[&"disabled", Color.TRANSPARENT]]:
+			var box: StyleBoxFlat = _box(state[1], 0, quiet, p.border, 1)
+			if not left:
+				box.border_width_left = 0
+			box.corner_radius_top_left = 4 if left else 0
+			box.corner_radius_bottom_left = 4 if left else 0
+			box.corner_radius_top_right = 4 if right else 0
+			box.corner_radius_bottom_right = 4 if right else 0
+			theme.set_stylebox(state[0], part, box)
+		theme.set_stylebox(&"focus", part, focus)
+		for color: StringName in [&"font_color", &"font_hover_color", &"font_focus_color"]:
+			theme.set_color(color, part, p.text_muted)
+		for color: StringName in [&"font_pressed_color", &"font_hover_pressed_color"]:
+			theme.set_color(color, part, p.text)
 	# Toggle chips: an outlined pill, filled with the accent when on.
 	_variation(theme, &"ToggleChip", &"Button")
 	var chip: Vector4 = Vector4(8, 2, 10, 2)

@@ -53,6 +53,7 @@ mod moves;
 mod open_version;
 mod oplog;
 mod patch;
+mod range_diff;
 mod remotes;
 mod reset;
 mod runtime;

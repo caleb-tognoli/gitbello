@@ -1424,6 +1424,15 @@ func _register_sync_actions() -> void:
 			func() -> void: ops.call().push(), PackedStringArray(["Ctrl+P"]), can_push, push_reason)
 	Actions.register(&"sync.force_push", "Force push…", "Sync",
 			func() -> void: ops.call().force_push(), PackedStringArray(), can_push, push_reason)
+	var versions: Callable = func() -> Dictionary: return ops.call().versions_sides() if is_ready.call() else {}
+	Actions.register(&"sync.compare_versions", "Compare versions", "Sync",
+			func() -> void:
+				var sides: Dictionary = versions.call()
+				if not sides.is_empty():
+					current_view().open_compare(String(sides["old"]), String(sides["new"]), false, "versions"),
+			PackedStringArray(), func() -> bool: return not versions.call().is_empty(),
+			_says("The branch and its upstream have not diverged"))
+	Actions.set_visible(&"sync.compare_versions", func() -> bool: return not versions.call().is_empty())
 	Actions.register(&"sync.cancel", "Cancel the running git operation", "Sync",
 			func() -> void: _feedback.cancel_latest(session.call()), PackedStringArray(),
 			func() -> bool: return is_ready.call() and _feedback.is_busy(session.call()),
@@ -1944,6 +1953,17 @@ func _register_merge_actions() -> void:
 			func() -> void: ops.call().undo_commit(), PackedStringArray(),
 			func() -> bool: return is_ready.call() and not session.call().undoable_commit().is_empty(),
 			_says("No unpushed commit"))
+	# The undo strip's Compare: the branch before and after a rebase or
+	# history edit made here, commit by commit.
+	var rewritten: Callable = func() -> bool:
+		return is_ready.call() and not String(session.call().undoable_commit().get("versions_before", "")).is_empty()
+	Actions.register(&"commit.compare_versions", "Compare before and after", "Changes",
+			func() -> void:
+				var undo: Dictionary = session.call().undoable_commit()
+				var branch: String = session.call().current_branch()
+				current_view().open_compare(String(undo["versions_before"]),
+						branch if not branch.is_empty() else String(undo["versions_after"]), false, "versions"),
+			PackedStringArray(), rewritten, _says("Nothing rebased or edited here"))
 	_register_edit_undo(is_ready, session)
 
 
@@ -2702,6 +2722,11 @@ func _register_compare_actions() -> void:
 			func() -> void: page.call().compare().toggle_full_difference(), PackedStringArray(),
 			func() -> bool: return shown.call() and page.call().compare().can_toggle_full_difference(),
 			_says("Every difference already shown"))
+	Actions.register(&"compare.versions", "Compare versions commit by commit", "Compare",
+			func() -> void: page.call().compare().toggle_versions(), PackedStringArray(),
+			func() -> bool: return shown.call() and page.call().compare().can_toggle_versions(),
+			func() -> String:
+				return page.call().compare().versions_reason() if shown.call() else tr("No comparison open"))
 	Actions.register(&"compare.pick_left", "Change the left side…", "Compare",
 			func() -> void: page.call().compare().pick_side("left"), PackedStringArray(), shown, no_comparison)
 	Actions.register(&"compare.pick_right", "Change the right side…", "Compare",

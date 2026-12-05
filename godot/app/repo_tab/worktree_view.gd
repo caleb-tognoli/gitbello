@@ -24,7 +24,7 @@ signal worktree_delete_requested(path: String, force: bool, branch: String, remo
 enum View { HISTORY, CHANGES, SHELVES, COMPARE, FILE, SEARCH }
 
 const SYNC_MENU: Array[StringName] = [&"sync.fetch", &"", &"sync.pull_merge", &"sync.pull_rebase", &"",
-	&"sync.push", &"sync.force_push"]
+	&"sync.push", &"sync.force_push", &"", &"sync.compare_versions"]
 ## Jobs that change the worktree's files: its panes dim while they run.
 const BLOCKING: Dictionary[String, String] = {
 	"checkout": "Switching branches",
@@ -1047,6 +1047,10 @@ func _sync_explanation(id: StringName) -> String:
 		&"sync.force_push":
 			return tr("Replace %s with your %s; refused if it has unfetched commits") % [
 					upstream if not upstream.is_empty() else remote, branch]
+		&"sync.compare_versions":
+			var sides: Dictionary = _ops.versions_sides()
+			if not sides.is_empty():
+				return tr("%s → %s, commit by commit") % [String(sides["old"]), String(sides["new"])]
 		&"sync.cancel":
 			return tr("Stop the running git command")
 	return ""

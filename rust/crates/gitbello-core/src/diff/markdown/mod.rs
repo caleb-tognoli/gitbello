@@ -382,7 +382,8 @@ pub fn read_sides(
     diff: &FileDiff,
     cancel: &CancelToken,
 ) -> Result<Option<Arc<MarkdownDiff>>, GitError> {
-    if !previews(diff, &target.path) {
+    // An interdiff's lines are patch lines, not the file's.
+    if !previews(diff, &target.path) || target.kind == crate::diff::DiffKind::Interdiff {
         return Ok(None);
     }
     let header = &diff.header;

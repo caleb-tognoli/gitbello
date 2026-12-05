@@ -30,6 +30,7 @@ use gitbello_core::merge::{
     ConflictFile, ConflictKind, ConflictRow, ConflictRowKind, MergePreview, PreviewCommit,
     PreviewConflict, RebaseCheck,
 };
+use gitbello_core::range_diff::{PairKind, VersionPair};
 use gitbello_core::repo::{
     Change, CommitDetails, CommitFile, Conflict, FileChange, FileState, Head, Operation, Ref,
     RefKind, RepoStatus, Shelf, ShelfFile, StashEntry, Worktree,
@@ -543,7 +544,10 @@ pub fn compare_side(side: &ResolvedSide) -> VarDictionary {
 /// is `none`, `loading` (nothing loaded yet), `error` or `ready`;
 /// `reloading` says a new read runs behind a shown result. `request` is
 /// `{left, right, working, mode}` as asked (`mode` "" for the default).
-/// The result's fields are left out until one loaded.
+/// The result's fields are left out until one loaded. In Versions mode
+/// (`mode` `versions`) it adds `pairs` (`{same, edited, dropped, added}`
+/// counts) and `versions_capped`; `interdiff` says the files shown are an
+/// edited commit's interdiff (a file row with `message` is its message).
 pub fn compare_info(state: Option<&CompareState>) -> VarDictionary {
     let Some(state) = state else {
         return vdict! { "state" => "none" };
@@ -584,6 +588,7 @@ pub fn compare_info(state: Option<&CompareState>) -> VarDictionary {
         info.set("focus_error", &error_dict(error));
     }
     if let Some(shown) = state.shown_comparison() {
+        info.set("interdiff", shown.interdiff);
         info.set("file_count", to_i64(shown.files.len()));
         info.set(
             "additions",
@@ -619,8 +624,31 @@ pub fn compare_info(state: Option<&CompareState>) -> VarDictionary {
         info.set("base", &gstr(&cmp.base));
         info.set("only_right", i64::from(cmp.only_right));
         info.set("only_left", i64::from(cmp.only_left));
+        if cmp.mode == CompareMode::Versions {
+            let count =
+                |kind: PairKind| to_i64(cmp.pairs.iter().filter(|p| p.kind == kind).count());
+            info.set(
+                "pairs",
+                &vdict! {
+                    "same" => count(PairKind::Same),
+                    "edited" => count(PairKind::Edited),
+                    "dropped" => count(PairKind::Dropped),
+                    "added" => count(PairKind::Added),
+                },
+            );
+            info.set("versions_capped", cmp.versions_capped);
+        }
     }
     info
+}
+
+/// Adds a Versions mode row's pair to a `compare_commit_row`: `pair`
+/// (`same`, `edited`, `dropped` or `added`) and the two versions' hashes
+/// `old_oid` and `new_oid` (empty for the version without it).
+pub fn add_pair(row: &mut VarDictionary, pair: &VersionPair) {
+    row.set("pair", pair.kind.id());
+    row.set("old_oid", &gstr(pair.old.as_deref().unwrap_or_default()));
+    row.set("new_oid", &gstr(pair.new.as_deref().unwrap_or_default()));
 }
 
 /// A commit only on one side, shaped like a History row (`graph_rows`)
@@ -773,6 +801,8 @@ pub fn compare_file_row(file: &CompareFile) -> VarDictionary {
         "additions" => additions,
         "deletions" => deletions,
         "untracked" => file.untracked,
+        // Versions mode: an edited commit's message, not a file.
+        "message" => gitbello_core::range_diff::is_message(&file.path),
     }
 }
 
@@ -1108,9 +1138,16 @@ pub fn operation_info(state: &RepoState) -> VarDictionary {
 /// After several commits were cherry-picked or reverted here in one run,
 /// `run` is `cherry_pick` or `revert` (else empty) and `run_count` the
 /// commits it made; Undo takes back the whole run.
+///
+/// After a rebase or history edit, `versions_before` and `versions_after`
+/// are the branch's tip before and after (Compare's Versions mode); else
+/// they are empty.
 pub fn undoable_commit(state: &RepoState) -> VarDictionary {
     let undo = state.rebase_undo();
     let rewrite = undo.and_then(|u| u.rewrite.as_ref());
+    // A rebase or history edit rewrote commits: Compare's Versions mode
+    // shows the branch before and after.
+    let versions = undo.filter(|u| u.reset.is_none() && u.run.is_none() && u.before != u.after);
     let (oid, subject, body, time, merge) = match (state.undoable_commit(), undo) {
         (Some(c), _) => (
             c.oid.as_str(),
@@ -1136,6 +1173,8 @@ pub fn undoable_commit(state: &RepoState) -> VarDictionary {
         "run_count" => undo.and_then(|u| u.run).map_or(0, |r| i64::from(r.count)),
         "rewrite_changes" => rewrite.map_or(0, |r| i64::from(r.changes)),
         "rewrite_commits" => rewrite.map_or(0, |r| i64::from(r.commits)),
+        "versions_before" => &gstr(versions.map_or("", |u| u.before.as_str())),
+        "versions_after" => &gstr(versions.map_or("", |u| u.after.as_str())),
     }
 }
 
@@ -1295,7 +1334,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
         DiffKind::Amend => "amend",
         DiffKind::AmendStaged => "staged",
         // A line history's diffs read like Compare's: read-only.
-        DiffKind::Commit | DiffKind::CommitLines { .. } => "commit",
+        DiffKind::Commit | DiffKind::CommitLines { .. } | DiffKind::Interdiff => "commit",
         DiffKind::Working | DiffKind::HeadLines { .. } => "working",
         DiffKind::ConflictSide { .. } => "conflict_side",
     };
@@ -1307,6 +1346,10 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
         // Ignore whitespace applies to this diff, and leaves it out now.
         "whitespace_toggle" => target.kind.ignores_whitespace(),
         "whitespace_hidden" => target.ignore_whitespace,
+        // Compare's Versions mode: a diff of two patches, not of files.
+        "interdiff" => target.kind == DiffKind::Interdiff,
+        "message" => target.kind == DiffKind::Interdiff
+            && gitbello_core::range_diff::is_message(&target.path),
     };
     let size = |s: Option<u64>| s.map_or(-1, |s| i64::try_from(s).unwrap_or(i64::MAX));
     match (state.diff(), state.error()) {
@@ -1365,7 +1408,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
             info.set("new_size", new_size);
             info.set("bytes", bytes);
             let offered = match target.kind {
-                DiffKind::CommitLines { .. } | DiffKind::HeadLines { .. } => {
+                DiffKind::CommitLines { .. } | DiffKind::HeadLines { .. } | DiffKind::Interdiff => {
                     viewer::offered_lines(diff)
                 }
                 _ => viewer::offered(diff, &target.path),

@@ -69,6 +69,8 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return String(session.undoable_commit().get("rewrite", "")) == "reword"),
 			"the undo strip offers the reword")
 	expect_eq(String(session.undoable_commit()["rewrite_subject"]), "Reworded in gitbello", "with the new subject")
+	expect_eq(String(session.undoable_commit()["versions_before"]), head, "the strip's Compare starts from the old HEAD")
+	expect(Actions.is_enabled(&"commit.compare_versions"), "Compare before and after is offered")
 	expect(await wait_until(func() -> bool: return _codes(session) == dirty), "local changes are kept")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.undo")) and Actions.run_action(&"commit.undo"), "Undo runs")
 	expect(await wait_until(func() -> bool: return String(session.status().get("oid", "")) == head),

@@ -39,6 +39,7 @@ pub mod ops;
 pub mod patch;
 pub mod path_log;
 pub mod paths;
+pub mod range_diff;
 pub mod repo;
 pub mod reset;
 pub mod runtime;

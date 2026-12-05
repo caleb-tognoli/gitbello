@@ -1,9 +1,9 @@
 # Compare
 
-Compare two states of a repository: branches, remote branches, tags, commits or the working copy.
+Compare two states of a repository: branches, remote branches, tags, commits or the working copy, or two versions of a branch commit by commit ([Versions](#versions)).
 
 ```
-[ ⎇ main v ] ⇄ [ ⎇ feature v ]                                    (🕘)
+[ ⎇ main ▾ ] ⇄ [ ⎇ feature ▾ ]  ↑5 ↓2      [ Changes | Versions ] | (🕘)
 +------------------------+------------------------------------------+
 | All changes            | selected commit's details (as History)   |
 | Only on feature (5)    +--------------+---------------------------+
@@ -23,11 +23,30 @@ Compare two states of a repository: branches, remote branches, tags, commits or 
 ## View
 
 - A *Compare* view joins the switch only while a comparison is open, with a close × on its tab. One comparison per worktree: opening another replaces it. Not restored on restart. Compare keeps its own diff slot, so the History and Changes selections are untouched.
-- **Bar:** the two side chips with ⇄ between them, a line under the bar, and a Recent button at the far right (`compare.recent`) that opens a popover of the repository's last 5 comparisons (kept per repository in its UI state, with the Include setting and the subjects of commit sides; the one open is skipped). Before it, **Merge…** (`compare.merge`) while the left side is the checked-out branch and the right side a branch, tag or commit: it opens the merge dialog on the right side, greyed with why when there is nothing to merge ("main already has everything in topic") or an operation is in progress.
+- **Bar:** at the left, the two side chips (bordered, with a ▾ for the picker) with ⇄ between them and the ↑↓ counts; at the right, **Changes | Versions** (a quiet switch: the chosen one raised), a divider, **Merge…** and a Recent button (`compare.recent`) that opens a popover of the repository's last 5 comparisons (kept per repository in its UI state, with the Include setting and the subjects of commit sides; the one open is skipped). A line under the bar. **Merge…** (`compare.merge`) while the left side is the checked-out branch and the right side a branch, tag or commit: it opens the merge dialog on the right side, greyed with why when there is nothing to merge ("main already has everything in topic") or an operation is in progress.
 - **Left:** the commit list (`CompareCommitList`, a `CommitList` with History's two-line rows without the graph): All changes ("N changed files"), then "Only on <right> (N)" and "Only on <left> (N)" as one-line section headers with a fold arrow (a click folds the section, moving the cursor to All changes when its commit is folded away; the cursor skips section names). The list stops at 2000 commits with a "More commits are not listed" row.
 - **Right:** the selected commit's details (`CommitHeader`, without a merge's parent links, which navigate History; Copy through `compare.copy_hash`) over its files beside the diff. All changes shows every file of the comparison, without a details block. Narrowing to a commit compares it with its first parent (a root commit with the empty tree). The details' height and the files' width follow History's.
 - **Files:** like Changes without checkboxes: status letters, renames as old → new, the filter field (a filter in double quotes names one exact path, or one renamed from it: `compare::filter_files`). The diff is read-only and keeps the diff modes, the minimap and the image viewer. File rows have no `+N −M`; the list header keeps the totals. Large ranges stay in Rust: the list is fetched in slices.
 - **Refresh:** a working-copy side refreshes with the file watcher like Changes; ref sides refresh when refs move (commit, fetch, checkout). The selected file and commit are kept when they still exist.
+
+## Versions
+
+Two versions of a branch (before and after a rebase, your branch and its rewritten upstream), commit by commit: `git range-diff`, in the same view.
+
+```
+[ ⎇ old ▾ ] ⇄ [ ⎇ topic ▾ ]  ↑3 ↓3       [ Changes | Versions ] | (🕘)
+| All changes                     | Message      | -+five            |
+| 1 kept · 1 edited · 1 dropped · 1 added        | ++FIVE            |
+|  Add x                  [Added] | long.txt     |                   |
+|  Edit long             [Edited] |              |                   |
+|  Add g (dimmed)       [Dropped] |              |                   |
+|  Add e                          |              |                   |
+```
+
+- **Changes | Versions** in the bar (`compare.versions`, "Compare versions commit by commit") switches modes; Recent keeps the mode, a side picked from the picker and ⇄ keep it. The working copy is not a version: Versions is greyed for it ("The working copy is not a version"). Merge… and the Include pill hide; the side chips' tooltips say Old version / New version and the counts' tooltip counts each version's commits.
+- **Pairing:** each version's commits since it left the default branch (`merge-base(side, <default base>)..side`), so a rebase onto a default branch that moved does not list its new commits as added; when a side is on the default branch, the commits only on each side (`merge-base(old, new)..side`); with unrelated histories, all of each side's. `git range-diff --no-color --no-notes --abbrev=40 -s` pairs them; merges are left out, as range-diff does. Over 200 commits on either side (`range_diff::VERSIONS_LIMIT`; pairing compares every commit with every other) the list says "Too many commits to pair (N and M)" and only All changes shows.
+- **List:** All changes (the two tips' full difference), then a header counting the pairs ("1 kept · 2 edited · 1 dropped", zeros left out; a click folds it), then one row per pair, newest first in the new version's order, a dropped commit where it was. Edited, dropped and added commits have a chip in the change's colour (`CompareVersions` theme type); a dropped commit's row is dimmed and its chip is not. The row's tooltip says what the chip means.
+- **An edited commit** lists what differs between its two patches, one row per file (`git range-diff --creation-factor=999 -U1000000 old^! new^!`, the interdiff with whole-file context, cut into hunks of 3 context lines): **Message** first when the message changed, then each file whose patch changed. The diff is a diff of patches: each line keeps its own `+`/`-`/` ` marker after the interdiff's (`-+five`, `++FIVE`), numbered by patch line. No Restore or Save as patch on them ("Shows how a patch changed"); Message has no file menu. A kept, dropped or added commit shows its own files, as in Changes mode, and cherry-pick and revert work on any commit (a dropped one can come back with Cherry-pick).
 
 ## Entry points
 
@@ -37,6 +56,8 @@ All actions, so also in the palette:
 - **Branch → Compare…** (Ctrl+Shift+C): the current branch on the left, the right picker open. A comparison opened only to pick its other side is replaced by the pick.
 - File history's **Compare versions** opens Compare filtered to the file's exact path.
 - The merge dialog's **Compare** shows the current branch beside what is merged ([UX.md](UX.md) Merge and rebase).
+- The undo strip's **Compare** after a rebase, history edit, Absorb or fold-in made here (`commit.compare_versions`, "Compare before and after"): the branch before (left) and after (right), in Versions.
+- **Sync ▾ → Compare versions** (`sync.compare_versions`) while the branch and its upstream diverged, in Versions: when you rewrote pushed commits (amend, rebase), the upstream → the branch; otherwise the branch → the upstream (it was rewritten elsewhere). The item shows only then; its tooltip names the two sides.
 
 ## Actions
 
@@ -50,4 +71,5 @@ All actions, so also in the palette:
 
 - `compare.rs` (sides, resolve, merge base, counts, the file list with stats and renames, `filter_files`), `backend/compare.rs` (`git merge-base`, `rev-list --left-right --count`, a left-right log for the two commit sections, `diff -z -M --raw --numstat <base> <right>`; against the working copy `diff <base>` plus untracked files from status), `runtime/compare.rs` (the comparison a worktree shows, its selected commit and diff slot). File diffs between any two sides are `DiffTarget` kinds (tree vs tree, working copy vs a commit). All reads, run as jobs.
 - `gitbello-cli compare <repo> <left> <right|--working> [--fork|--exact] [--file <path>]` for headless checks.
+- Versions: `range_diff.rs` (pairs and interdiff parsing; the interdiff's sections as unified diffs; the message at the reserved path `.git/message`), `backend/range_diff.rs` (the ranges, `rev-list --count --no-merges`, `range-diff -s`, the pairs' commits through the side log, the interdiff), `DiffKind::Interdiff` (old and new commit in the target's commit side). `gitbello-cli range-diff <root> <old> <new> [--base <ref>] [--pair N]` prints the pairs, or pair N's interdiff files.
 - Save as patch: `patch.rs` (what a patch holds, the file names), `backend/patch.rs` (`diff --binary -M --submodule=short` with fixed prefixes; `rev-list --no-walk --parents` refusing merges, then `format-patch --stdout -1` per commit), `runtime/patch.rs` (`save_compare_patch`, `save_patch`, a `save patch` job); `gitbello-cli patch <root> --out <file> (--commits <oid>… | <base> <right|--working> [--file <path>]…)`.

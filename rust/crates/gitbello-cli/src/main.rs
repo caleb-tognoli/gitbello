@@ -10,6 +10,7 @@ mod history_fixture;
 mod image_fixture;
 mod markdown_fixture;
 mod oplog_cmd;
+mod range_diff_cmd;
 mod repo_cmds;
 mod syntax_fixture;
 mod whitespace_fixture;
@@ -49,6 +50,9 @@ commands:
                                    where Absorb puts the tracked changes (or a
                                    commit's) and folds them in (rewrites
                                    history: throwaway repos only)
+  range-diff <root> <old> <new> [--base <ref>] [--pair N]
+                                   two versions of a branch paired as Compare's
+                                   Versions mode does, or pair N's interdiff
   oplog <root> [--restore N [--dry-run]] [--time]
                                    the operation log, newest first; --restore
                                    restores to before entry N (moves refs:
@@ -118,6 +122,7 @@ fn main() -> Result<()> {
         Some("patch") => repo_cmds::patch(rest),
         Some("absorb") => repo_cmds::absorb(rest),
         Some("oplog") => oplog_cmd::run(rest),
+        Some("range-diff") => range_diff_cmd::run(rest),
         Some("fast-forward") => fast_forward_cmd::run(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),

@@ -69,6 +69,11 @@ pub enum DiffKind {
     /// The working tree against HEAD, only the hunks that touch HEAD's
     /// lines `start..=end`. Read-only.
     HeadLines { start: u32, end: u32 },
+    /// Compare's Versions mode: how one file's change (or, with an empty
+    /// path, the message) differs between two versions of a commit
+    /// (`git range-diff`, see [`crate::range_diff`]): `commit.parent` is the
+    /// old version, `commit.oid` the new one. Read-only.
+    Interdiff,
 }
 
 /// The commit or amend selection snapshot a diff reads.
@@ -139,7 +144,7 @@ pub fn side_specs(target: &DiffTarget) -> (String, Option<String>) {
             )
         }
         DiffKind::Unstaged | DiffKind::Untracked => (format!(":{path}"), None),
-        DiffKind::Commit | DiffKind::CommitLines { .. } => {
+        DiffKind::Commit | DiffKind::CommitLines { .. } | DiffKind::Interdiff => {
             let side = target.commit.as_ref();
             let oid = side.map_or("HEAD", |c| c.oid.as_str());
             // `<oid>^` is missing for a root commit, which reads as "no old side".

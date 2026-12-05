@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Compare versions
+- Compare's **Changes | Versions** switch compares two versions of a branch commit by
+  commit: each commit is kept, edited, dropped or added, and an edited commit shows how
+  its message and each file's patch changed. The undo strip's **Compare** opens the branch
+  before and after a rebase or history edit, and **Sync ▾ → Compare versions** the branch
+  beside its upstream when they diverged.
+- Compare's bar is restyled: bordered side chips with a ▾ and the counts at the left, the
+  mode switch, Merge… and Recent at the right.
+
 ### Blame
 - **Skip this commit** (the blame's and a version's menu) hides a reformat or a bulk rename:
   its lines go to the commits before it, in every blame of the repository and every

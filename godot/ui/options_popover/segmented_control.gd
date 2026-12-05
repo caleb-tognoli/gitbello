@@ -3,13 +3,22 @@ extends HBoxContainer
 ## An either/or choice as joined buttons, such as Rows `Compact |
 ## Detailed`: each an icon and a short label, the chosen one filled with the
 ## accent. A click or Left / Right (with a segment focused) chooses; choosing
-## the chosen one again does nothing. Styles are the `Segmented` and
-## `SegmentedButton*` theme types.
+## the chosen one again does nothing. Styles are the `<style>` and
+## `<style>Button*` theme types (`Segmented`, or `QuietSegmented` in a
+## toolbar).
 
 ## The user chose `id` (not sent by `set_value`).
 signal selected(id: String)
 
 const THEME_TYPE: StringName = &"Segmented"
+
+## The theme types' prefix: `Segmented` (the chosen one in the accent) or
+## `QuietSegmented` (the chosen one raised, for a toolbar).
+var style: StringName = THEME_TYPE:
+	set(value):
+		style = value
+		theme_type_variation = value
+		_update_parts()
 
 var _group: ButtonGroup = ButtonGroup.new()
 var _buttons: Array[Button] = []
@@ -101,11 +110,6 @@ func _update_parts() -> void:
 	for i: int in _buttons.size():
 		var first: bool = i == 0
 		var last: bool = i == _buttons.size() - 1
-		if first and last:
-			_buttons[i].theme_type_variation = &"SegmentedButtonOnly"
-		elif first:
-			_buttons[i].theme_type_variation = &"SegmentedButtonFirst"
-		elif last:
-			_buttons[i].theme_type_variation = &"SegmentedButtonLast"
-		else:
-			_buttons[i].theme_type_variation = &"SegmentedButton"
+		var part: String = "ButtonOnly" if first and last else "ButtonFirst" if first \
+				else "ButtonLast" if last else "Button"
+		_buttons[i].theme_type_variation = StringName(String(style) + part)

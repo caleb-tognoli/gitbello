@@ -97,6 +97,9 @@ impl CliBackend {
             deletions: 0,
             commits,
             commits_truncated,
+            pairs: Vec::new(),
+            versions_capped: false,
+            interdiff: false,
         };
         comparison.count_lines();
         Ok(comparison)
@@ -186,6 +189,9 @@ impl CliBackend {
             deletions: 0,
             commits: Vec::new(),
             commits_truncated: false,
+            pairs: Vec::new(),
+            versions_capped: false,
+            interdiff: false,
         };
         comparison.count_lines();
         Ok(comparison)

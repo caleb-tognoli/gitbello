@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::diff::{CommitSide, DiffKind, DiffTarget};
 use crate::graph::SHORT_HASH_LEN;
+use crate::range_diff::VersionPair;
 use crate::repo::{git_path, Change};
 
 /// The right side of a comparison.
@@ -30,6 +31,10 @@ pub enum CompareMode {
     SinceFork,
     /// From the left side itself.
     Exact,
+    /// The sides are two versions of a branch: their commits are paired
+    /// (`git range-diff`, see [`crate::range_diff`]) and the files are the
+    /// exact difference of the two tips.
+    Versions,
 }
 
 impl CompareMode {
@@ -37,6 +42,7 @@ impl CompareMode {
         match self {
             Self::SinceFork => "fork",
             Self::Exact => "exact",
+            Self::Versions => "versions",
         }
     }
 
@@ -44,6 +50,7 @@ impl CompareMode {
         match id {
             "fork" => Some(Self::SinceFork),
             "exact" => Some(Self::Exact),
+            "versions" => Some(Self::Versions),
             _ => None,
         }
     }
@@ -178,6 +185,18 @@ pub struct Comparison {
     pub commits: Vec<CompareCommit>,
     /// More commits than listed.
     pub commits_truncated: bool,
+    /// Versions mode: what happened to each listed commit, one per entry
+    /// of `commits` (a dropped commit is listed as the old version's, the
+    /// others as the new version's).
+    pub pairs: Vec<VersionPair>,
+    /// Versions mode: a side has more than
+    /// [`crate::range_diff::VERSIONS_LIMIT`] commits, so none are paired
+    /// (`only_left` and `only_right` count them).
+    pub versions_capped: bool,
+    /// The files are an edited commit's interdiff sections (Versions mode
+    /// narrowed to a pair: left is the old version, right the new one); a
+    /// file at [`crate::range_diff::MESSAGE_PATH`] is the message.
+    pub interdiff: bool,
 }
 
 impl Comparison {
@@ -189,6 +208,18 @@ impl Comparison {
     /// The diff of `file`: the base against the right side's commit or the
     /// working tree.
     pub fn target(&self, file: &CompareFile) -> DiffTarget {
+        if self.interdiff {
+            return DiffTarget {
+                kind: DiffKind::Interdiff,
+                path: file.path.clone(),
+                original_path: file.original_path.clone(),
+                commit: Some(CommitSide {
+                    oid: self.right.oid.clone().unwrap_or_default(),
+                    parent: self.left.oid.clone(),
+                }),
+                ignore_whitespace: false,
+            };
+        }
         let base = self.base.clone();
         let (kind, commit) = match (&self.right.kind, file.untracked) {
             (_, true) => (DiffKind::Untracked, None),
@@ -214,6 +245,12 @@ impl Comparison {
             commit,
             ignore_whitespace: false,
         }
+    }
+
+    /// The pair listed for commit `oid` (Versions mode).
+    pub fn pair(&self, oid: &str) -> Option<&VersionPair> {
+        let index = self.commits.iter().position(|c| c.oid == oid)?;
+        self.pairs.get(index)
     }
 
     pub fn file(&self, path: &Path) -> Option<&CompareFile> {

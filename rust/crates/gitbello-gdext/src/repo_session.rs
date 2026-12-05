@@ -2651,7 +2651,8 @@ impl RepoSession {
 
     /// Opens a comparison of `left` (any revision) with `right` (a revision,
     /// or the working copy when `working`), replacing any other; `mode` is
-    /// `fork`, `exact` or "" for the default. `compare_changed` follows.
+    /// `fork`, `exact`, `versions` (two versions of a branch, commit by
+    /// commit) or "" for the default. `compare_changed` follows.
     #[func]
     fn open_compare(&self, left: GString, right: GString, working: bool, mode: GString) {
         let request = CompareRequest {
@@ -2666,7 +2667,7 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.open_compare(&self.key, request));
     }
 
-    /// `fork`, `exact` or "" (the default) for the open comparison.
+    /// `fork`, `exact`, `versions` or "" (the default) for the open comparison.
     #[func]
     fn set_compare_mode(&self, mode: GString) {
         let mode = CompareMode::parse(&mode.to_string());
@@ -2756,7 +2757,8 @@ impl RepoSession {
     }
 
     /// Commits only on one side, rows `start..start + count`, the right
-    /// side's first (`convert::compare_commit_row`).
+    /// side's first (`convert::compare_commit_row`); in Versions mode the
+    /// pairs, newest first, each row with its pair (`convert::add_pair`).
     #[func]
     fn compare_commits(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
@@ -2767,7 +2769,12 @@ impl RepoSession {
                 let end = start.saturating_add(count).min(compare.commit_count());
                 for index in start..end {
                     if let Some(commit) = compare.commit(index) {
-                        rows.push(&convert::compare_commit_row(commit, s.labels(&commit.oid)));
+                        let mut row = convert::compare_commit_row(commit, s.labels(&commit.oid));
+                        let pair = compare.comparison().and_then(|c| c.pairs.get(index));
+                        if let Some(pair) = pair {
+                            convert::add_pair(&mut row, pair);
+                        }
+                        rows.push(&row);
                     }
                 }
             }

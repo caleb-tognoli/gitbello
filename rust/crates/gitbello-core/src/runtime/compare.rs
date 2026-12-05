@@ -294,6 +294,13 @@ impl Runtime {
             error: None,
         });
         compare.refilter();
+        // Versions mode: an edited commit shows how its change changed.
+        let edited = compare
+            .result
+            .as_ref()
+            .and_then(|r| r.pair(oid))
+            .filter(|p| p.kind == crate::range_diff::PairKind::Edited)
+            .and_then(|p| p.old.clone());
         let (key, oid) = (state.key.clone(), oid.to_owned());
         let Some(toplevel) = state.toplevel.clone() else {
             return;
@@ -301,7 +308,12 @@ impl Runtime {
         self.scheduler
             .submit(JobSpec::read(&key, COMPARE_COMMIT_JOB_LABEL, move |ctx| {
                 let backend = ctx.backend();
-                let comparison = backend.compare_commit(&toplevel, &oid, ctx.cancel_token())?;
+                let comparison = match &edited {
+                    Some(old) => {
+                        backend.compare_interdiff(&toplevel, old, &oid, ctx.cancel_token())?
+                    }
+                    None => backend.compare_commit(&toplevel, &oid, ctx.cancel_token())?,
+                };
                 let details = backend.commit_details(ctx.repo(), &oid, ctx.cancel_token())?;
                 Ok(JobOutput::Compare {
                     generation,
@@ -333,6 +345,10 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let compare = self.repos.get(key)?.compare.as_ref()?;
         let shown = compare.shown_comparison()?;
+        // An interdiff's files are patches, not files of either side.
+        if shown.interdiff {
+            return None;
+        }
         let oid = match side {
             // A narrowed commit's left side is its parent.
             OnlyOn::Left => shown.left.oid.clone()?,
@@ -410,10 +426,20 @@ fn submit_compare(scheduler: &JobScheduler, state: &mut RepoState, generation: u
     compare.generation = generation;
     compare.loading = true;
     let request = compare.request.clone();
+    let versions = request.mode == Some(CompareMode::Versions);
+    let default_base = state.default_base();
     scheduler.submit(JobSpec::read(&key, COMPARE_JOB_LABEL, move |ctx| {
-        let comparison = ctx
-            .backend()
-            .compare(&toplevel, &request, ctx.cancel_token())?;
+        let backend = ctx.backend();
+        let comparison = if versions {
+            backend.compare_versions(
+                &toplevel,
+                &request,
+                default_base.as_deref(),
+                ctx.cancel_token(),
+            )?
+        } else {
+            backend.compare(&toplevel, &request, ctx.cancel_token())?
+        };
         Ok(JobOutput::Compare {
             generation,
             comparison: Box::new(comparison),

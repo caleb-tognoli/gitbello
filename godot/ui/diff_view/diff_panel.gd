@@ -1559,6 +1559,11 @@ func path_tooltip() -> String:
 func _show_path(path: String, original: String, similarity: int) -> void:
 	_path_shown = [path, original, similarity]
 	_path.clear()
+	if bool(_info.get("message", false)):
+		# Compare's Versions mode: an edited commit's message, not a file.
+		_path.add_text(tr("Message"))
+		_path.tooltip_text = tr("The commit message changed")
+		return
 	_path.tooltip_text = path
 	var font: Font = _path.get_theme_font(&"normal_font")
 	var font_size: int = _path.get_theme_font_size(&"normal_font_size")

@@ -15,6 +15,9 @@ extends VBoxContainer
 ## Each side is a chip that opens a `ComparePicker`. A working-copy
 ## side follows the files; ref sides follow the refs. With the current
 ## branch on the left, Merge… in the bar merges the right side into it.
+## The bar's Changes | Versions switch compares two versions of a branch
+## instead (Versions mode, docs/COMPARE.md): the commits paired one by one,
+## an edited commit's files showing how its patch changed.
 
 ## The user closed the comparison.
 signal closed()
@@ -63,6 +66,8 @@ var _swap_button: Button = Button.new()
 var _right_button: Button = Button.new()
 var _counts: SyncCounts = SyncCounts.new()
 var _merge_button: Button = Button.new()
+## Changes | Versions.
+var _mode_switch: SegmentedControl = SegmentedControl.new()
 var _recent_button: Button = Button.new()
 var _recent: CompareRecentPopover = CompareRecentPopover.new()
 ## The commits | the details (the shared left-pane width).
@@ -144,26 +149,50 @@ func _build_bar() -> void:
 		button.focus_mode = Control.FOCUS_NONE
 	_swap_button.pressed.connect(func() -> void: Actions.run_action(&"compare.swap", _swap_button))
 	_recent_button.pressed.connect(func() -> void: Actions.run_action(&"compare.recent", _recent_button))
-	_merge_button.theme_type_variation = &"ToolbarButton"
+	_merge_button.theme_type_variation = &"CompareBarButton"
 	_merge_button.focus_mode = Control.FOCUS_NONE
 	_merge_button.pressed.connect(func() -> void: Actions.run_action(&"compare.merge", _merge_button))
 	for entry: Array in [[_left_button, "left"], [_right_button, "right"]]:
 		var button: Button = entry[0]
 		var which: String = entry[1]
-		button.theme_type_variation = &"SegmentButton"
+		button.theme_type_variation = &"CompareSide"
 		button.focus_mode = Control.FOCUS_NONE
 		button.pressed.connect(func() -> void: pick_side(which))
+		button.draw.connect(_draw_side_arrow.bind(button))
 	row.add_child(_left_button)
 	row.add_child(_swap_button)
 	row.add_child(_right_button)
 	row.add_child(_counts)
 	_counts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_counts.mouse_filter = Control.MOUSE_FILTER_PASS
-	row.add_child(_merge_button)
+	# The mode and the actions at the right.
+	var spacer: Control = Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(spacer)
+	_mode_switch.style = &"QuietSegmented"
+	_mode_switch.add_choice("changes", null, tr("Changes"))
+	_mode_switch.add_choice("versions", null, tr("Versions"))
+	_mode_switch.set_value("changes")
+	_mode_switch.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	for id: String in _mode_switch.ids():
+		_mode_switch.choice_button(id).focus_mode = Control.FOCUS_NONE
+	_mode_switch.selected.connect(func(_id: String) -> void: Actions.run_action(&"compare.versions", _mode_switch))
+	row.add_child(_mode_switch)
 	var divider: VSeparator = VSeparator.new()
 	divider.theme_type_variation = &"HeaderDivider"
 	row.add_child(divider)
+	row.add_child(_merge_button)
 	row.add_child(_recent_button)
+
+
+## A side chip's ▾ at its right: it opens the picker.
+func _draw_side_arrow(button: Button) -> void:
+	var arrow: Texture2D = AppTheme.ARROW_DOWN
+	var width: float = float(button.get_theme_constant(&"arrow_width", &"CompareSide"))
+	var at: Vector2 = Vector2(button.size.x - width + (width - arrow.get_width()) * 0.5 - 2.0,
+			(button.size.y - arrow.get_height()) * 0.5)
+	button.draw_texture(arrow, at, Color(1, 1, 1, 0.6))
 
 
 ## The files' column: the filter, the count and the list.
@@ -367,8 +396,45 @@ func toggle_full_difference() -> void:
 ## Whether the full difference can be toggled: the sides share history and
 ## the left side has commits of its own (otherwise both give the same files).
 func can_toggle_full_difference() -> bool:
-	return has_comparison() and bool(_info.get("can_fork", false)) \
+	return has_comparison() and not shows_versions() and bool(_info.get("can_fork", false)) \
 			and (int(_info.get("only_left", 0)) > 0 or shows_full_difference())
+
+
+## Whether the comparison shows two versions of a branch, commit by commit.
+func shows_versions() -> bool:
+	return shown_mode() == "versions"
+
+
+## Whether Changes | Versions can switch: both sides are revisions.
+func can_toggle_versions() -> bool:
+	return versions_reason().is_empty()
+
+
+func versions_reason() -> String:
+	if not has_comparison():
+		return tr("No comparison open")
+	if bool(_request.get("working", false)):
+		return tr("The working copy is not a version")
+	return ""
+
+
+## Switches between the changes and the two versions' pairs (All changes
+## selected).
+func toggle_versions() -> void:
+	if not can_toggle_versions():
+		_update_bar()
+		return
+	var versions: bool = shows_versions()
+	if not focused_commit().is_empty():
+		session.focus_compare_commit("")
+		_files.show_files(0)
+	set_mode("" if versions else "versions")
+
+
+## Whether the shown files are an edited commit's interdiff (how its patch
+## changed between the versions).
+func shows_interdiff() -> bool:
+	return bool(_info.get("interdiff", false))
 
 
 ## Opens the picker of `which` side (`left` or `right`) under its chip.
@@ -386,10 +452,12 @@ func picker() -> ComparePicker:
 
 
 func _on_side_chosen(spec: String, working: bool) -> void:
+	var versions: bool = shows_versions()
 	if _picking == "left":
-		open(spec, String(_request["right"]), bool(_request["working"]))
+		var right_working: bool = bool(_request["working"])
+		open(spec, String(_request["right"]), right_working, "versions" if versions and not right_working else "")
 	else:
-		open(String(_request["left"]), spec, working)
+		open(String(_request["left"]), spec, working, "versions" if versions and not working else "")
 
 
 ## The repository's recent comparisons, newest first, without the open one.
@@ -736,7 +804,7 @@ func file_history_start() -> Dictionary:
 func can_restore(which: String) -> bool:
 	if session == null or not has_comparison() or current_file().is_empty():
 		return false
-	if String(_info.get("state", "")) != "ready":
+	if String(_info.get("state", "")) != "ready" or shows_interdiff():
 		return false
 	return which == "left" or focused_commit() != "" or not bool(_request.get("working", false))
 
@@ -764,6 +832,8 @@ func restore_side_name(which: String) -> String:
 
 
 func _show_file_menu(row: int, at_position: Vector2) -> void:
+	if bool(_files.row(row).get("message", false)):
+		return
 	if _files.is_group_row(row):
 		_show_actions(_file_menu, Menus.folded_group(), _files.get_screen_position() + at_position, {})
 		return
@@ -813,6 +883,8 @@ func save_patch() -> void:
 func file_patch_reason() -> String:
 	if session == null or String(_info.get("state", "")) != "ready":
 		return tr("No comparison open")
+	if shows_interdiff():
+		return tr("Shows how a patch changed")
 	return tr("Select a file") if current_file().is_empty() else ""
 
 
@@ -848,14 +920,33 @@ func _update_bar() -> void:
 	var ahead: int = int(_info.get("only_right", 0))
 	var behind: int = int(_info.get("only_left", 0))
 	_counts.set_counts(ahead, behind)
-	_counts.tooltip_text = "\n".join([tr("%d commits only on %s") % [ahead, _side_name("right")],
-			tr("%d commits only on %s") % [behind, _side_name("left")]]) if loaded else ""
-	_merge_button.visible = not merge_target().is_empty()
+	if shows_versions():
+		_counts.tooltip_text = "\n".join([tr("%d commits in the new version") % ahead,
+				tr("%d commits in the old version") % behind]) if loaded else ""
+	else:
+		_counts.tooltip_text = "\n".join([tr("%d commits only on %s") % [ahead, _side_name("right")],
+				tr("%d commits only on %s") % [behind, _side_name("left")]]) if loaded else ""
+	_update_mode_switch()
+	_merge_button.visible = not shows_versions() and not merge_target().is_empty()
 	_merge_button.text = tr("Merge…")
 	_merge_button.icon = Actions.icon(&"compare.merge")
 	_merge_button.disabled = not can_merge()
 	_merge_button.tooltip_text = tr("Merge %s into %s") % [_side_name("right"), _side_name("left")] \
 			if can_merge() else merge_reason()
+
+
+## Changes | Versions: the shown mode, Versions greyed for the working copy.
+func _update_mode_switch() -> void:
+	if _mode_switch.ids().is_empty():
+		return
+	_mode_switch.choice_button("changes").text = tr("Changes")
+	_mode_switch.choice_button("versions").text = tr("Versions")
+	_mode_switch.set_value("versions" if shows_versions() else "changes")
+	var can_versions: bool = can_toggle_versions()
+	_mode_switch.choice_button("versions").disabled = not can_versions and not shows_versions()
+	_mode_switch.choice_button("changes").tooltip_text = tr("What the right side changed")
+	_mode_switch.choice_button("versions").tooltip_text = Actions.tooltip(&"compare.versions") \
+			if can_versions else versions_reason()
 
 
 ## What Merge… merges into the current branch: `{target, shown}` (a full
@@ -904,7 +995,10 @@ func _show_side(button: Button, which: String) -> void:
 	button.icon = AppTheme.icon(SIDE_ICONS.get(kind, &"GitCommit"))
 	var label: String = _side_name(which)
 	button.text = label if label.length() <= MAX_CHIP_CHARS else label.left(MAX_CHIP_CHARS - 1) + "…"
-	var tip: PackedStringArray = PackedStringArray([tr("Base (left side)") if which == "left" else tr("Compared (right side)")])
+	var role: String = tr("Base (left side)") if which == "left" else tr("Compared (right side)")
+	if shows_versions():
+		role = tr("Old version") if which == "left" else tr("New version")
+	var tip: PackedStringArray = PackedStringArray([role])
 	if not String(side.get("full_name", "")).is_empty():
 		tip.append(String(side["full_name"]))
 	if not String(side.get("oid", "")).is_empty():
@@ -1014,6 +1108,11 @@ func list_header() -> ListHeader:
 func bar_button(which: String) -> BaseButton:
 	return {"left": _left_button, "swap": _swap_button, "right": _right_button, "merge": _merge_button,
 			"recent": _recent_button}[which]
+
+
+## The bar's Changes | Versions switch.
+func mode_switch() -> SegmentedControl:
+	return _mode_switch
 
 
 func counts() -> SyncCounts:

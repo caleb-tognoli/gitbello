@@ -123,7 +123,8 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 		canvas.draw_texture_rect(icon, Rect2(x, top, _icon_size, _icon_size), false,
 				_resolved_color if resolved else _code_colors.get(code, _dir_color))
 	x += _code_width
-	var path: String = String(data["path"]) + ("/" if bool(data.get("ignored_dir", false)) else "")
+	# `label` stands in for a row that is not a file (Compare's commit message).
+	var path: String = String(data.get("label", data["path"])) + ("/" if bool(data.get("ignored_dir", false)) else "")
 	var name: String = path.trim_suffix("/").get_file() + ("/" if path.ends_with("/") else "")
 	var lead: PackedStringArray = path_lead(path, String(data.get("original_path", "")))
 	var room: float = rect.end.x - _padding - x

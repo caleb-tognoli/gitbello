@@ -398,6 +398,23 @@ func sync_state() -> String:
 	return "fetch"
 
 
+## Sync ▾'s Compare versions while the current branch and its upstream
+## diverged: `{old, new}`, the upstream → the branch when you rewrote pushed
+## commits (amend, rebase), else the branch → the upstream (it was rewritten
+## elsewhere); empty when they did not diverge.
+func versions_sides() -> Dictionary:
+	var upstream: String = upstream_name()
+	if upstream.is_empty():
+		return {}
+	var branch: String = session.current_branch()
+	var head: Dictionary = _branch_ref("branch", branch)
+	if int(head.get("ahead", 0)) == 0 or int(head.get("behind", 0)) == 0:
+		return {}
+	if not session.upstream_rewrite().is_empty():
+		return {"old": upstream, "new": branch}
+	return {"old": branch, "new": upstream}
+
+
 ## The current branch's upstream (`origin/main`), or "".
 func upstream_name() -> String:
 	if session == null or session.current_branch().is_empty():
