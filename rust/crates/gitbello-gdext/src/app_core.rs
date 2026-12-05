@@ -30,6 +30,8 @@ const RECENT_KEY: &str = "compare_recent";
 const PATCH_FOLDER_KEY: &str = "patch_folder";
 /// Per-worktree list holding the unsent commit message: `[summary, body]`.
 const COMMIT_DRAFT_KEY: &str = "commit_draft";
+/// UI state list holding a repository's last search in files (one entry).
+const SEARCH_QUERY_KEY: &str = "search_query";
 use gitbello_core::worktrees::{free_worktree_path, new_worktree_path_error};
 use godot::prelude::*;
 
@@ -1309,6 +1311,89 @@ impl AppCore {
             rt.save_config().is_ok()
         })
         .unwrap_or(false)
+    }
+
+    /// Search in repo's saved options: `{match_case, regex, whole_word,
+    /// untracked, ignored}` (bools).
+    #[func]
+    fn search_options(&self) -> VarDictionary {
+        runtime_cell::with(|rt| {
+            let c = rt.config();
+            vdict! {
+                "match_case" => c.search_match_case,
+                "regex" => c.search_regex,
+                "whole_word" => c.search_whole_word,
+                "untracked" => c.search_untracked,
+                "ignored" => c.search_ignored,
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// Saves Search's options; `options` as `search_options` gives them
+    /// (a missing key is off). Returns whether the config was saved.
+    #[func]
+    fn set_search_options(&mut self, options: VarDictionary) -> bool {
+        let flag =
+            |name: &str| options.get(name).and_then(|v| v.try_to::<bool>().ok()) == Some(true);
+        runtime_cell::with(|rt| {
+            let c = rt.config_mut();
+            let next = (
+                flag("match_case"),
+                flag("regex"),
+                flag("whole_word"),
+                flag("untracked"),
+                flag("ignored"),
+            );
+            let now = (
+                c.search_match_case,
+                c.search_regex,
+                c.search_whole_word,
+                c.search_untracked,
+                c.search_ignored,
+            );
+            if next == now {
+                return true;
+            }
+            (
+                c.search_match_case,
+                c.search_regex,
+                c.search_whole_word,
+                c.search_untracked,
+                c.search_ignored,
+            ) = next;
+            rt.save_config().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
+    /// The text last searched in files in repository `repo`, or "".
+    #[func]
+    fn search_query(&self, repo: GString) -> GString {
+        let list = self
+            .ui_state
+            .list(Path::new(&repo.to_string()), SEARCH_QUERY_KEY);
+        gstr(list.first().map_or("", String::as_str))
+    }
+
+    /// Remembers `text` as `repo`'s last search in files; "" forgets it.
+    /// Returns an error message, or an empty string.
+    #[func]
+    fn set_search_query(&mut self, repo: GString, text: GString) -> GString {
+        let repo = PathBuf::from(repo.to_string());
+        let text = text.to_string();
+        let saved = self.ui_state.list(&repo, SEARCH_QUERY_KEY);
+        if saved.first().map_or("", String::as_str) == text {
+            return GString::new();
+        }
+        let result = if text.is_empty() {
+            self.ui_state.remove_list(&repo, SEARCH_QUERY_KEY)
+        } else {
+            self.ui_state.set_list(&repo, SEARCH_QUERY_KEY, vec![text])
+        };
+        result
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
     }
 
     /// Whether blame skips changes that only touched whitespace (saved in

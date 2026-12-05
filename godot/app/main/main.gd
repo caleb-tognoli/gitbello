@@ -2597,6 +2597,14 @@ func _register_search_actions() -> void:
 			on_disk, not_on_disk)
 	Actions.register(&"search.copy_path", "Copy path", "Search",
 			func() -> void: _copy(search.call().target_absolute()), PackedStringArray(), has_target, no_target)
+	var has_results: Callable = func() -> bool: return shown.call() and search.call().has_matches()
+	var no_results: Callable = func() -> String: return _or(not_shown.call(), "No matches")
+	Actions.register(&"search.copy_results", "Copy results", "Search",
+			func() -> void: search.call().copy_results("lines", clipboard), PackedStringArray(), has_results,
+			no_results)
+	Actions.register(&"search.copy_paths", "Copy file paths", "Search",
+			func() -> void: search.call().copy_results("paths", clipboard), PackedStringArray(), has_results,
+			no_results)
 	var commit: Callable = func() -> Dictionary:
 		return page.call().commit_target() if is_ready.call() else {}
 	Actions.register(&"commit.search", "Search in this commit…", "History",

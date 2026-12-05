@@ -3,7 +3,7 @@
 # files and docs that mention "token" (one of them a minified line of 3000
 # characters), a CSV of 12,000 "item" rows to hit the 10,000-match cap, two
 # commits (the second renames the token type), a local edit that adds a
-# token line and an untracked notes file.
+# token line, an untracked notes file and an ignored build log.
 #
 #   tests/visual/search_prep.sh <new directory>
 #
@@ -171,4 +171,8 @@ EOF
 cat > notes.txt <<'EOF'
 TODO: rotate the token on every refresh.
 EOF
+# Ignored build output that mentions a token (Include ignored).
+mkdir -p build
+printf 'build/\n' > .git/info/exclude
+printf 'warn: token expired for ada\n' > build/server.log
 echo "search_prep: built $repo"

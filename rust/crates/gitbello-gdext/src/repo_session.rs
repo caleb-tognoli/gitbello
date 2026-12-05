@@ -29,7 +29,7 @@ use gitbello_core::runtime::{
     BranchDelete, DiffSlot, DiffState, DraftOp, FileHistoryRequest, FileSelection, FindSlot,
     RepoState,
 };
-use gitbello_core::search::SearchQuery;
+use gitbello_core::search::{ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
 use gitbello_core::worktree_setup::WorktreeSetup;
 use gitbello_core::worktrees::{worktree_path, CleanupReason};
@@ -2980,7 +2980,8 @@ impl RepoSession {
 
     /// Searches the files for `text` (`git grep`), with `options`: `{rev
     /// (a commit whose tree to search, "" for the working copy), match_case,
-    /// regex, whole_word, untracked, paths (the path filter: comma- or
+    /// regex, whole_word, untracked, ignored (untracked and ignored files),
+    /// paths (the path filter: comma- or
     /// space-separated pathspecs, `!` to leave out)}`. An empty text clears
     /// the results; the same search again does nothing. `repo_search_changed`
     /// follows, again as lines arrive.
@@ -3002,6 +3003,7 @@ impl RepoSession {
             regex: flag("regex"),
             whole_word: flag("whole_word"),
             untracked: flag("untracked"),
+            ignored: flag("ignored"),
             paths: string("paths"),
             rev: (!rev.is_empty()).then_some(rev),
         };
@@ -3088,6 +3090,32 @@ impl RepoSession {
     #[func]
     fn repo_search_fold_all(&self, folded: bool) {
         runtime_cell::with(|rt| rt.fold_all_search_files(&self.key, folded));
+    }
+
+    /// The search's results as text for the clipboard: `kind` "lines"
+    /// (`path:line: text` each) or "paths" (each file once), paths relative
+    /// to the root. `{text, count (entries), capped (the search stopped at
+    /// its cap)}`; count 0 without results.
+    #[func]
+    fn repo_search_text(&self, kind: GString) -> VarDictionary {
+        let kind = if kind == "paths" {
+            ResultsText::Paths
+        } else {
+            ResultsText::Lines
+        };
+        let (text, count, capped) = self
+            .read(|s| {
+                let results = s.repo_search()?.results()?;
+                let (text, count) = results.to_text(kind);
+                Some((text, count, results.is_capped()))
+            })
+            .flatten()
+            .unwrap_or_default();
+        vdict! {
+            "text" => text.as_str(),
+            "count" => i64::try_from(count).unwrap_or(i64::MAX),
+            "capped" => capped,
+        }
     }
 
     /// See `convert::search_preview_info`.

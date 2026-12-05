@@ -59,7 +59,7 @@ commands:
                                    Find in file over a file's diff, its
                                    collapsed gaps included: the count and
                                    the first matches
-  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--untracked] [--paths <filter>] [--lines a..b] [--time]
+  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--untracked] [--ignored] [--paths <filter>] [--lines a..b] [--time]
                                    who last changed each line (the working
                                    copy without --rev; default lines 0..50)
   op-state <path>                  git dirs and in-progress operation

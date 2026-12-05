@@ -132,6 +132,16 @@ fn untracked_files_only_when_asked() {
         ..query("a needle")
     };
     assert_eq!(found(&search(&repo, &untracked)), ["new.txt:1"]);
+    // Include ignored: the ignored file too, and untracked ones without
+    // asking for them.
+    let ignored = SearchQuery {
+        ignored: true,
+        ..query("a needle")
+    };
+    assert_eq!(
+        found(&search(&repo, &ignored)),
+        ["ignored.txt:1", "new.txt:1"]
+    );
 }
 
 #[test]

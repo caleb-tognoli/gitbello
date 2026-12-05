@@ -17,6 +17,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   marked, since it leaves the disk) with "Discard 3 files"; diff lines their count. While
   amending it says the files go back to the commit being amended.
 
+### Search
+- **Include ignored** in Search's options also searches the files `.gitignore` hides
+  (build output, dependencies, local config).
+- **Copy results** and **Copy file paths** in a match's menu and the palette copy every
+  result as `path:line: text` lines, or each matching file once, for pasting into an issue
+  or a chat.
+- Search keeps its options (but not the Files filter) across restarts, and each repository
+  reopens Search with the text last searched in it.
+
 ### Operation log
 - **Edit → Operation log…** lists what moved your branches, tags and checkouts, newest
   first: gitbello's commits, checkouts, merges, rebases, resets and branch changes, and

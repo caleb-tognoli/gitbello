@@ -134,6 +134,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"search.open_file": &"ExternalLink",
 	&"search.show_file": &"Folder",
 	&"search.copy_path": &"ActionCopy",
+	&"search.copy_results": &"ActionCopy",
+	&"search.copy_paths": &"ActionCopy",
 	&"search.clear_options": &"Clear",
 	&"commit.search": &"Search",
 	&"file_history.open": &"FileHistory",

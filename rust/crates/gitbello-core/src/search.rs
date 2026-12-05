@@ -82,6 +82,9 @@ pub struct SearchQuery {
     pub whole_word: bool,
     /// Also untracked files that are not ignored (the working copy only).
     pub untracked: bool,
+    /// Also the files `.gitignore` and the other exclude files hide, and
+    /// untracked ones (the working copy only).
+    pub ignored: bool,
     /// Which files: comma- or space-separated pathspecs, `!` before one
     /// leaves its files out (`*.rs, !tests/`).
     pub paths: String,
@@ -110,7 +113,8 @@ impl SearchQuery {
     }
 
     /// The options after [`GREP_ARGS`]: case, pattern kind, words,
-    /// untracked files and the pattern (never read as a flag: `-e`).
+    /// untracked and ignored files and the pattern (never read as a flag:
+    /// `-e`).
     pub fn options(&self) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         if !self.match_case {
@@ -120,8 +124,11 @@ impl SearchQuery {
         if self.whole_word {
             args.push("-w".to_owned());
         }
-        if self.untracked && self.rev.is_none() {
+        if (self.untracked || self.ignored) && self.rev.is_none() {
             args.push("--untracked".to_owned());
+        }
+        if self.ignored && self.rev.is_none() {
+            args.push("--no-exclude-standard".to_owned());
         }
         args.push("-e".to_owned());
         args.push(self.text.clone());
@@ -346,6 +353,15 @@ impl SearchLine {
     }
 }
 
+/// What Copy results and Copy file paths take out of a search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultsText {
+    /// `path:line: text` for each matching line.
+    Lines,
+    /// Each file with matches, once.
+    Paths,
+}
+
 /// What a search found so far.
 #[derive(Debug, Default)]
 pub struct SearchResults {
@@ -432,6 +448,40 @@ impl SearchResults {
             Ok(at) => &lines[at].ranges,
             Err(_) => &[],
         }
+    }
+
+    /// The results as text, one entry per line, paths relative to the
+    /// root with `/` (as `git grep` prints them): `path:line: text` for
+    /// [`ResultsText::Lines`] (a long line's window, `…` where it was cut),
+    /// or each file's path once for [`ResultsText::Paths`]. Returns the
+    /// text and how many entries it has.
+    pub fn to_text(&self, kind: ResultsText) -> (String, usize) {
+        let slashed = |file: &SearchFile| file.path.to_string_lossy().replace('\\', "/");
+        let mut out = String::new();
+        let count = match kind {
+            ResultsText::Paths => {
+                for file in &self.files {
+                    out.push_str(&slashed(file));
+                    out.push('\n');
+                }
+                self.files.len()
+            }
+            ResultsText::Lines => {
+                for file in &self.files {
+                    let path = slashed(file);
+                    for line in &self.lines[file.lines.clone()] {
+                        let lead = if line.clip > 0 { "…" } else { "" };
+                        let tail = if line.cut_end { "…" } else { "" };
+                        out.push_str(&format!(
+                            "{path}:{}: {lead}{}{tail}\n",
+                            line.number, line.text
+                        ));
+                    }
+                }
+                self.lines.len()
+            }
+        };
+        (out, count)
     }
 }
 
@@ -999,5 +1049,62 @@ mod tests {
         query.whole_word = true;
         query.rev = Some("abc".to_owned());
         assert_eq!(query.options(), vec!["-E", "-w", "-e", "-x"]);
+    }
+
+    fn record(path: &str, number: u32, text: &str) -> GrepRecord {
+        GrepRecord {
+            path: PathBuf::from(path),
+            number,
+            text: text.to_owned(),
+            ranges: vec![(0, 1)],
+        }
+    }
+
+    #[test]
+    fn results_as_text() {
+        let mut results = SearchResults::default();
+        results.push(record("src/main.rs", 2, "let needle = 1;"));
+        results.push(record("src/main.rs", 9, "needle()"));
+        let long = format!("{}needle{}", "a".repeat(300), "b".repeat(600));
+        let mut cut = record("docs/a file è.txt", 1, &long);
+        cut.ranges = vec![(300, 306)];
+        results.push(cut);
+        let (lines, count) = results.to_text(ResultsText::Lines);
+        assert_eq!(count, 3);
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines[0], "src/main.rs:2: let needle = 1;");
+        assert_eq!(lines[1], "src/main.rs:9: needle()");
+        // A long line: its window, cut at both ends.
+        let window = format!("{}needle{}", "a".repeat(100), "b".repeat(394));
+        assert_eq!(lines[2], format!("docs/a file è.txt:1: …{window}…"));
+        let (paths, count) = results.to_text(ResultsText::Paths);
+        assert_eq!(count, 2);
+        assert_eq!(paths, "src/main.rs\ndocs/a file è.txt\n");
+        assert_eq!(
+            SearchResults::default().to_text(ResultsText::Paths),
+            (String::new(), 0)
+        );
+    }
+
+    #[test]
+    fn ignored_files_imply_untracked_ones() {
+        let mut query = SearchQuery {
+            text: "x".to_owned(),
+            ignored: true,
+            ..SearchQuery::default()
+        };
+        assert_eq!(
+            query.options(),
+            vec![
+                "-i",
+                "-F",
+                "--untracked",
+                "--no-exclude-standard",
+                "-e",
+                "x"
+            ]
+        );
+        query.rev = Some("abc".to_owned());
+        assert_eq!(query.options(), vec!["-i", "-F", "-e", "x"]);
     }
 }

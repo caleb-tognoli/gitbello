@@ -132,6 +132,13 @@ pub struct Config {
     /// Read-only diffs (History, Compare, shelves) leave out
     /// changes that only touch whitespace (`git diff -w`).
     pub diff_ignore_whitespace: bool,
+    /// Search in repo's options (docs/SEARCH.md), kept across restarts:
+    /// Match case, Regex, Whole word, Include untracked, Include ignored.
+    pub search_match_case: bool,
+    pub search_regex: bool,
+    pub search_whole_word: bool,
+    pub search_untracked: bool,
+    pub search_ignored: bool,
     /// Offer to ignore a folder such as `node_modules/` that fills Changes.
     pub ignore_hint: bool,
     /// Save a file's unsaved edits before an action on it (ticking lines,
@@ -234,6 +241,11 @@ impl Default for Config {
             blame_ignore_whitespace: false,
             blame_detect_moves: false,
             diff_ignore_whitespace: false,
+            search_match_case: false,
+            search_regex: false,
+            search_whole_word: false,
+            search_untracked: false,
+            search_ignored: false,
             ignore_hint: true,
             save_without_asking: false,
             avatars: true,
@@ -344,6 +356,11 @@ const KEYS: &[&str] = &[
     "blame_ignore_whitespace",
     "blame_detect_moves",
     "diff_ignore_whitespace",
+    "search_match_case",
+    "search_regex",
+    "search_whole_word",
+    "search_untracked",
+    "search_ignored",
     "ignore_hint",
     "save_without_asking",
     "avatars",
@@ -455,6 +472,11 @@ impl Config {
             blame_detect_moves: take_bool(&mut table, "blame_detect_moves")?.unwrap_or(false),
             diff_ignore_whitespace: take_bool(&mut table, "diff_ignore_whitespace")?
                 .unwrap_or(false),
+            search_match_case: take_bool(&mut table, "search_match_case")?.unwrap_or(false),
+            search_regex: take_bool(&mut table, "search_regex")?.unwrap_or(false),
+            search_whole_word: take_bool(&mut table, "search_whole_word")?.unwrap_or(false),
+            search_untracked: take_bool(&mut table, "search_untracked")?.unwrap_or(false),
+            search_ignored: take_bool(&mut table, "search_ignored")?.unwrap_or(false),
             ignore_hint: take_bool(&mut table, "ignore_hint")?.unwrap_or(true),
             save_without_asking: take_bool(&mut table, "save_without_asking")?.unwrap_or(false),
             avatars: take_bool(&mut table, "avatars")?.unwrap_or(true),
@@ -557,6 +579,15 @@ impl Config {
             "diff_ignore_whitespace".into(),
             Value::Boolean(self.diff_ignore_whitespace),
         );
+        for (key, on) in [
+            ("search_match_case", self.search_match_case),
+            ("search_regex", self.search_regex),
+            ("search_whole_word", self.search_whole_word),
+            ("search_untracked", self.search_untracked),
+            ("search_ignored", self.search_ignored),
+        ] {
+            table.insert(key.into(), Value::Boolean(on));
+        }
         table.insert("ignore_hint".into(), Value::Boolean(self.ignore_hint));
         table.insert(
             "save_without_asking".into(),
@@ -819,6 +850,11 @@ mod tests {
             blame_ignore_whitespace: true,
             blame_detect_moves: true,
             diff_ignore_whitespace: true,
+            search_match_case: true,
+            search_regex: true,
+            search_whole_word: true,
+            search_untracked: true,
+            search_ignored: true,
             ignore_hint: false,
             save_without_asking: true,
             avatars: false,

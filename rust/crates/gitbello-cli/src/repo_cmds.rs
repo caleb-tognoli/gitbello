@@ -888,6 +888,7 @@ pub fn search(args: &[String]) -> Result<()> {
             "--regex" => query.regex = true,
             "--word" => query.whole_word = true,
             "--untracked" => query.untracked = true,
+            "--ignored" => query.ignored = true,
             "--paths" => query.paths = iter.next().context("--paths needs a filter")?.clone(),
             "--lines" => {
                 let spec = iter.next().context("--lines needs a range like 0..50")?;

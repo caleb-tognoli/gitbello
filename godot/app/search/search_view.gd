@@ -2,12 +2,14 @@ class_name SearchView
 extends VBoxContainer
 ## Search in repo (SEARCH.md): the text of every file of the working copy,
 ## or of one commit's tree, searched with `git grep` as you type. On the left
-## a field (with Match case, Regex, Whole word, Include untracked and a Files
-## filter in its options; a commit's chip before it while it searches that
-## commit) over the results, grouped by file; on the right the selected
-## match's file, as the searched source has it, every match tinted. A search
-## of the working copy runs again when the files change, keeping the
-## selected match; a commit's never does.
+## a field (with Match case, Regex, Whole word, Include untracked, Include
+## ignored and a Files filter in its options; a commit's chip before it
+## while it searches that commit) over the results, grouped by file; on the
+## right the selected match's file, as the searched source has it, every
+## match tinted. A search of the working copy runs again when the files
+## change, keeping the selected match; a commit's never does. Its options
+## (not the Files filter) and each repository's last query outlive a
+## restart.
 
 ## The user closed the view.
 signal closed()
@@ -24,10 +26,18 @@ const OPTION_CHIPS: Array[Dictionary] = [
 	{"id": "whole_word", "icon": "SelectAll", "label": "Whole word"},
 	{"id": "untracked", "icon": "FileAdded", "label": "Include untracked",
 		"tooltip": "Also search files git does not track yet"},
+	{"id": "ignored", "icon": "GitIgnore", "label": "Include ignored",
+		"tooltip": "Also search the files .gitignore hides (build output, dependencies); can be slow"},
 ]
+## The options kept across restarts (`Core.search_options`): the chips,
+## not the Files filter.
+const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "untracked", "ignored"]
+## The options that only apply to the working copy (greyed for a commit).
+const WORKING_COPY_OPTIONS: Array[String] = ["untracked", "ignored"]
 ## A match's context menu.
 const MENU_ACTIONS: Array[StringName] = [&"search.blame_line", &"file_history.open", &"", &"search.open_file",
-	&"search.show_file", &"search.copy_path", &"", &"search.collapse_all", &"search.expand_all"]
+	&"search.show_file", &"search.copy_path", &"", &"search.copy_results", &"search.copy_paths", &"",
+	&"search.collapse_all", &"search.expand_all"]
 ## The preview's menu.
 const PREVIEW_MENU_ACTIONS: Array[StringName] = [&"diff.copy", &"diff.select_all", &"", &"search.blame_line",
 	&"search.open_file"]
@@ -48,6 +58,13 @@ var _preview_key: String = ""
 var _preview_line: int = 0
 var _preview_lines: int = 0
 var _debounce: Timer = Timer.new()
+## The repository whose last query the field holds (`RepoSession.repo_path`),
+## once the view opened on it; "" before. Its query is saved when the view
+## closes, leaves the repository or the app quits.
+var _query_repo: String = ""
+## The saved options as this view last read or wrote them: a change made
+## here is saved; another view's is not undone by this one.
+var _saved_options: Dictionary = {}
 ## The header the user put the cursor on (`{file, path}`), kept there
 ## through folds and reruns until the cursor moves to a line; empty for none.
 var _header: Dictionary = {}
@@ -135,6 +152,10 @@ func _ready() -> void:
 	_debounce.wait_time = DEBOUNCE_MSEC / 1000.0
 	_debounce.timeout.connect(_run)
 	add_child(_debounce)
+	var saved: Dictionary = Core.search_options()
+	for id: String in SAVED_OPTIONS:
+		_saved_options[id] = bool(saved.get(id, false))
+		_field.set_option(id, bool(_saved_options[id]))
 	_update_scope()
 	_show_results()
 	_show_preview()
@@ -183,6 +204,8 @@ func _build_bar() -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		save_query()
 	if what == NOTIFICATION_PREDELETE:
 		for node: Node in [_loading, _empty, _preview_loading, _preview_empty]:
 			if is_instance_valid(node) and node.get_parent() == null:
@@ -200,6 +223,8 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.repo_search_changed.disconnect(_on_search_changed)
 		session.repo_search_preview_changed.disconnect(_show_preview)
+	save_query()
+	_query_repo = ""
 	session = value
 	_list.session = session
 	if session != null:
@@ -214,6 +239,10 @@ func set_session(value: RepoSession) -> void:
 ## searches that commit, an empty one the working copy; null keeps the scope.
 func open(text: String = "", scope: Variant = null) -> void:
 	_open = true
+	if session != null and _query_repo != session.repo_path():
+		_query_repo = session.repo_path()
+		if text.is_empty() and _field.text().is_empty():
+			text = Core.search_query(_query_repo)
 	if scope is Dictionary:
 		_scope = (scope as Dictionary).duplicate()
 		_update_scope()
@@ -228,6 +257,7 @@ func is_open() -> bool:
 
 ## Ends the search and closes the view.
 func close() -> void:
+	save_query()
 	_open = false
 	_debounce.stop()
 	if session != null:
@@ -267,8 +297,8 @@ func _update_scope() -> void:
 	_scope_chip.text = ShortHash.of(oid)
 	_scope_chip.tooltip_text = "%s\n%s" % [String(_scope.get("subject", "")), tr("Search the working copy instead")] \
 			if not oid.is_empty() else ""
-	var untracked: ToggleChip = _options.control("untracked") as ToggleChip
-	untracked.disabled = not oid.is_empty()
+	for id: String in WORKING_COPY_OPTIONS:
+		(_options.control(id) as ToggleChip).disabled = not oid.is_empty()
 
 
 ## The search the field and options ask for: `[text, options]`.
@@ -278,12 +308,29 @@ func query() -> Array:
 		var id: String = String(chip["id"])
 		options[id] = bool(_options.value(id))
 	if not String(options["rev"]).is_empty():
-		options["untracked"] = false
+		for id: String in WORKING_COPY_OPTIONS:
+			options[id] = false
 	return [_field.text(), options]
+
+
+## Saves the field's text as the repository's last query ("" forgets it),
+## once the view opened on it.
+func save_query() -> void:
+	if _query_repo.is_empty() or not is_node_ready():
+		return
+	var error: String = Core.set_search_query(_query_repo, _field.text())
+	if not error.is_empty():
+		push_warning("Could not save the last search: %s" % error)
 
 
 func _run() -> void:
 	_debounce.stop()
+	var options: Dictionary = {}
+	for id: String in SAVED_OPTIONS:
+		options[id] = bool(_options.value(id))
+	if options != _saved_options:
+		_saved_options = options
+		Core.set_search_options(options)
 	if session == null or not _open:
 		return
 	var asked: Array = query()
@@ -537,6 +584,27 @@ func _show_menu(row: int, at_position: Vector2) -> void:
 	if line >= 0 and session != null:
 		session.repo_search_select(line)
 	_popup_menu(MENU_ACTIONS, _list.get_screen_position() + at_position)
+
+
+## Copies the results to the clipboard through `copy` (`kind` "lines":
+## `path:line: text` each, "paths": each file once) and says how many.
+func copy_results(kind: String, copy: Callable) -> void:
+	if session == null:
+		return
+	var out: Dictionary = session.repo_search_text(kind)
+	var count: int = int(out.get("count", 0))
+	if count == 0:
+		return
+	copy.call(String(out.get("text", "")))
+	var text: String
+	if kind == "paths":
+		text = tr("Copied 1 file path") if count == 1 else tr("Copied %s file paths") % thousands(count)
+	else:
+		text = tr("Copied 1 line") if count == 1 else tr("Copied %s lines") % thousands(count)
+	if bool(out.get("capped", false)):
+		text += "\n" + tr("Stopped at %s matches. Narrow the search.") % thousands(int(_info.get("matches", 0)))
+	if feedback != null:
+		feedback.toasts.show_success(text)
 
 
 func _popup_menu(ids: Array[StringName], at: Vector2) -> void:

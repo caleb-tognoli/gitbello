@@ -1,15 +1,17 @@
 extends Node
 ## Search in numbered shots, dark then light: the empty tab after
 ## Ctrl+Shift+F, a search's results with the selected match's file, the
-## options popover with the Files filter, a filtered search, a folded file,
-## F3 into another file, a long minified line, a match's menu, a regex, a
+## options popover with the Files filter, Include ignored finding the build
+## log, a filtered search, a folded file, F3 into another file, a long
+## minified line, a match's menu, Copy results' toast, a regex, a
 ## failed regex, no match with an option on, the 10,000-match cap, History's
 ## commit menu with Search in this commit… and that commit's search with its
 ## chip; then the results, the options, the cap and the commit's search in
 ## the light theme. Each shot prints what the field counts and the selected
 ## match. Pass --repo=<repository built by tests/visual/search_prep.sh>
 ## --out=<directory> and set GITBELLO_CONFIG to a scratch config before
-## launching windowed (read-only on the repository).
+## launching windowed (read-only on the repository; it saves Search's options
+## and last query, and copies nothing to the clipboard).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -55,6 +57,13 @@ func _ready() -> void:
 	_search.field().open_options()
 	await _shot("options", _search.field().options_popover())
 	_search.field().options_popover().hide()
+	_search.field().set_option("ignored", true)
+	if not await _settled():
+		return
+	await _shot("include-ignored")
+	_search.field().set_option("ignored", false)
+	if not await _settled():
+		return
 	_search.field().options_popover().set_value("paths", "src/, !src/auth/login.rs")
 	_search.field().options_popover().changed.emit("paths", "src/, !src/auth/login.rs")
 	if not await _settled():
@@ -94,6 +103,17 @@ func _ready() -> void:
 	list.context_menu_requested.emit(menu_row, menu_at)
 	await _shot("menu", _search.menu(), list.get_global_rect().position + menu_at)
 	_search.menu().hide()
+	var clipboard: Callable = Main.clipboard
+	var copied: Array[String] = []
+	Main.clipboard = func(text: String) -> void: copied.append(text)
+	Actions.run_action(&"search.copy_results")
+	await _shot("copied-toast")
+	Main.clipboard = clipboard
+	var copied_text: String = ""
+	if not copied.is_empty():
+		copied_text = copied.back()
+	var copied_lines: PackedStringArray = copied_text.split(char(10), false)
+	print("COPIED %d lines, first: %s" % [copied_lines.size(), copied_lines[0].left(120) if not copied_lines.is_empty() else "-"])
 
 	_search.field().set_option("regex", true)
 	if not await _query("tok(en|ens)\\b"):
