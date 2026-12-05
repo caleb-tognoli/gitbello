@@ -69,6 +69,7 @@ use crate::worktrees::{cleanup_candidates, default_base, CleanupCandidate};
 
 mod absorb;
 mod amend;
+mod apply_patch;
 mod avatars;
 mod blame;
 mod branch_delete;
@@ -94,6 +95,8 @@ mod worktree_move;
 use absorb::AbsorbState;
 pub use absorb::{ABSORB_CHECK_JOB_LABEL, FOLD_IN_CHECK_JOB_LABEL};
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
+use apply_patch::ApplyPatchState;
+pub use apply_patch::{is_patch_file, DiscardBackup, PatchCheckOutput};
 use avatars::{apply_avatar, AvatarBook};
 pub use avatars::{Picture, AVATAR_CACHE_JOB_LABEL, AVATAR_JOB_LABEL};
 use blame::{apply_blame_commit, apply_blamed_version, blame_after_status};
@@ -550,6 +553,11 @@ pub enum RuntimeEvent {
     AbsorbCheckLoaded {
         repo: PathBuf,
     },
+    /// The check requested with [`Runtime::load_patch_check`] (see
+    /// `RepoState::patch_check_error` when it failed).
+    PatchCheckLoaded {
+        repo: PathBuf,
+    },
     /// The check requested with [`Runtime::load_fold_in_check`] (none when
     /// it failed: Fold in then runs unchecked).
     FoldInCheckLoaded {
@@ -908,8 +916,10 @@ pub struct RepoState {
     /// What each diff and the blame find (see [`find`]).
     finds: Finds,
     repo_search: Option<RepoSearch>,
-    /// Backups of recent discards, newest last.
-    discards: Vec<Vec<(PathBuf, String)>>,
+    /// Backups of recent discards (and applied patches), newest last.
+    discards: Vec<DiscardBackup>,
+    /// Apply patch's check.
+    apply_patch: ApplyPatchState,
     /// The order the file-level undos above were pushed in (Edit → Undo).
     undo_order: UndoOrder,
     /// Modified files whose only unstaged changes are line endings or the
@@ -1020,6 +1030,7 @@ impl RepoState {
             finds: Finds::default(),
             repo_search: None,
             discards: Vec::new(),
+            apply_patch: ApplyPatchState::default(),
             undo_order: UndoOrder::default(),
             endings_only: HashSet::new(),
             whitespace_shown: HashSet::new(),
@@ -3523,16 +3534,21 @@ impl Runtime {
     pub fn undo_discard(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
-        let files = state.discards.pop()?;
+        let backup = state.discards.pop()?;
         state.undo_popped(UndoKind::Discard);
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_DISCARD_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
-                ctx.backend()
-                    .restore_backup(&toplevel, &files, ctx.cancel_token())
-                    .map(|()| JobOutput::Done)
+                let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                backend.restore_backup(&toplevel, &backup.files, cancel)?;
+                // The index last: it refreshes its entries against the files
+                // just written back.
+                if let Some(index) = &backup.index {
+                    backend.restore_index(&toplevel, index, cancel)?;
+                }
+                Ok(JobOutput::Done)
             },
         )))
     }
@@ -5292,6 +5308,9 @@ impl Runtime {
         if Self::apply_absorb_event(state, &label, &kind, &repo, out) {
             return;
         }
+        if Self::apply_patch_event(state, job, &label, &kind, &repo, out) {
+            return;
+        }
         if Self::apply_reset_event(state, job, &label, &kind, &repo, out) {
             return;
         }
@@ -5674,7 +5693,11 @@ impl Runtime {
         }
         if let EventKind::Finished(Ok(JobOutput::Discarded(backups))) = &kind {
             if !backups.is_empty() {
-                state.discards.push(backups.clone());
+                state.discards.push(DiscardBackup {
+                    files: backups.clone(),
+                    index: None,
+                    patch: false,
+                });
                 let excess = state.discards.len().saturating_sub(MAX_DISCARD_UNDO);
                 state.discards.drain(..excess);
                 state.undo_pushed(UndoKind::Discard, job);
@@ -5964,6 +5987,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Commit(_)
         | JobOutput::Compare { .. }
         | JobOutput::Discarded(_)
+        | JobOutput::PatchCheck(_)
+        | JobOutput::PatchApplied(_)
         | JobOutput::ShelvedLines(_)
         | JobOutput::EndingsOnly(_)
         | JobOutput::WorkingStats { .. }
@@ -6152,8 +6177,8 @@ fn folder_error(
 /// Fetches `task`'s remote, then adds the worktree with its new branch. On
 /// failure, removes what `git worktree add` left behind (it may have
 /// created the branch before refusing the folder).
-/// Where the run of several cherry-picks or reverts in progress started, if
-/// that is what `operation` is.
+/// Where the run of several cherry-picks, reverts or mailbox patches in
+/// progress started, if that is what `operation` is.
 fn sequence_start(
     backend: &dyn GitBackend,
     toplevel: &Path,
@@ -6161,7 +6186,9 @@ fn sequence_start(
     cancel: &CancelToken,
 ) -> Result<Option<String>, GitError> {
     match operation {
-        Operation::CherryPick | Operation::Revert => backend.sequence_start(toplevel, cancel),
+        Operation::CherryPick | Operation::Revert | Operation::ApplyMailbox => {
+            backend.sequence_start(toplevel, cancel)
+        }
         _ => Ok(None),
     }
 }

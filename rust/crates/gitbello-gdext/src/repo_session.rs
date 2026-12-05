@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use gitbello_core::apply_patch::ApplyHow;
 use gitbello_core::backend::CommitOptions;
 use gitbello_core::blame::{BlameFollow, BlameMinimap, BlameOptions};
 use gitbello_core::changes::{change_code, commit_message, ChangeFilter, PickState};
@@ -214,6 +215,10 @@ impl RepoSession {
     /// empty with `absorb_check_error` when it failed).
     #[signal]
     fn absorb_check_ready();
+    /// The check requested with `load_patch_check` arrived (`patch_check`,
+    /// empty with `patch_check_error` when it failed).
+    #[signal]
+    fn patch_check_ready();
     /// The check requested with `load_fold_in_check` arrived (`fold_in_check`).
     #[signal]
     fn fold_in_check_ready();
@@ -495,7 +500,8 @@ impl RepoSession {
 
     /// The newest undo, for Edit → Undo: `discard`, `ignore_rule`,
     /// `shelf_discard`, `conflict_choice`, `save`, `worktree_move` (a move
-    /// of one of the repository's worktrees), or empty when there is none.
+    /// of one of the repository's worktrees), `apply_patch` (a discard's
+    /// undo that takes back an applied patch), or empty when there is none.
     #[func]
     fn newest_undo(&self) -> GString {
         runtime_cell::with(|rt| rt.newest_undo_id(&self.key).map(gstr))
@@ -3858,6 +3864,61 @@ impl RepoSession {
     fn can_restore_bom(&self, paths: PackedStringArray) -> bool {
         let paths = path_list(&paths);
         self.read(|s| s.can_restore_bom(&paths)).unwrap_or(false)
+    }
+
+    // --- Apply patch (docs/APPLY_PATCH.md) ---------------------------------
+
+    /// Reads the patch in `files` (several in file-name order, as one) and
+    /// checks it against the working copy; `patch_check_ready` follows. -1
+    /// when it cannot run.
+    #[func]
+    fn load_patch_check(&self, files: PackedStringArray) -> i64 {
+        let files = path_list(&files);
+        job_id(runtime_cell::with(|rt| rt.load_patch_check(&self.key, files)).flatten())
+    }
+
+    /// See `convert::patch_check`; empty until it arrived, when it failed or
+    /// once it was applied.
+    #[func]
+    fn patch_check(&self) -> VarDictionary {
+        self.read(|s| {
+            let check = s.patch_check()?;
+            Some(convert::patch_check(
+                check,
+                s.patch_commits_block().as_ref(),
+            ))
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Why the last `load_patch_check` failed: `Not a patch`, a file that
+    /// could not be read, or git's message; "" otherwise.
+    #[func]
+    fn patch_check_error(&self) -> GString {
+        self.read(|s| gstr(s.patch_check_error().unwrap_or_default()))
+            .unwrap_or_default()
+    }
+
+    /// Why no patch can be applied now (an operation in progress,
+    /// conflicts, amending), or "".
+    #[func]
+    fn apply_patch_block(&self) -> GString {
+        self.read(|s| gstr(s.apply_patch_block().unwrap_or_default()))
+            .unwrap_or_default()
+    }
+
+    /// Applies the checked patch: `changes` to the working copy (3-way when
+    /// it does not apply cleanly; backed up first for `undo_discard`) or
+    /// `commits` (`git am --3way`; several undo as one run). -1 when the
+    /// check does not allow it. Label `apply patch`.
+    #[func]
+    fn apply_patch(&self, how: GString) -> i64 {
+        let how = match how.to_string().as_str() {
+            "commits" => ApplyHow::Commits,
+            _ => ApplyHow::Changes,
+        };
+        job_id(runtime_cell::with(|rt| rt.apply_patch_file(&self.key, how)).flatten())
     }
 
     #[func]

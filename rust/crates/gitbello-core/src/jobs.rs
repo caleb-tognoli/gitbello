@@ -235,6 +235,10 @@ pub enum JobOutput {
     Cleanup(Vec<CleanupCandidate>),
     /// A discard finished; these `(path, blob id)` backups can undo it.
     Discarded(Vec<(PathBuf, String)>),
+    /// A patch was read and checked (`Runtime::load_patch_check`).
+    PatchCheck(Box<crate::runtime::PatchCheckOutput>),
+    /// A patch was applied to the working copy; its backup undoes it.
+    PatchApplied(Box<crate::runtime::DiscardBackup>),
     /// Lines were shelved: the picks of the files they left.
     ShelvedLines(Vec<(PathBuf, crate::changes::FilePick)>),
     /// The modified files whose only unstaged changes are line endings or

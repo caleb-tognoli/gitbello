@@ -1578,7 +1578,7 @@ func _side_names(conflict: Dictionary) -> PackedStringArray:
 		ours = String(info.get("head_name", "")) if not String(info.get("head_name", "")).is_empty() else "HEAD"
 	var subject: String = String(info.get("other_name", ""))
 	match String(info.get("kind", "")) if not subject.is_empty() else "":
-		"cherry_pick":
+		"cherry_pick", "am":
 			return PackedStringArray([ours, ShortHash.subject(subject, "", PICK_SUBJECT_LENGTH)])
 		"revert":
 			return PackedStringArray([ours, tr("Revert %s") % ShortHash.subject(subject, "", REVERT_SUBJECT_LENGTH)])

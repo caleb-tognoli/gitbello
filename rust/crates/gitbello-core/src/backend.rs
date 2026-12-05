@@ -41,6 +41,7 @@ use crate::worktrees::new_worktree_path_error;
 mod absorb;
 mod activity;
 mod amend;
+mod apply;
 mod blame;
 mod compare;
 mod decoded;
@@ -65,6 +66,7 @@ mod trust;
 pub use absorb::AbsorbInput;
 pub use activity::{parse_ident_email, ActivityLog, LoggedCommit, ReflogEntry};
 pub use amend::AmendSnapshot;
+pub use apply::IndexBackup;
 pub use merged::{ContentMerge, CONTENT_MERGE_LIMIT};
 
 /// A shelf replacement, retained to undo a per-file discard.
@@ -314,6 +316,57 @@ pub trait GitBackend: Send + Sync {
         guard: &PatchGuard,
         cancel: &CancelToken,
     ) -> Result<(), GitError>;
+    /// What `git apply --check` says about a patch file's bytes (and, when
+    /// it refuses, `git apply --3way --check`), against the working copy.
+    fn check_patch(
+        &self,
+        _toplevel: &Path,
+        _patch: &[u8],
+        _cancel: &CancelToken,
+    ) -> Result<crate::apply_patch::ApplyCheck, GitError> {
+        Err(unsupported("apply patch"))
+    }
+    /// Applies a patch file's bytes to the working copy (`git apply`), or
+    /// with `three_way` to the index and working copy, leaving conflicts
+    /// (`git apply --3way`, which succeeds then).
+    fn apply_patch_file(
+        &self,
+        _toplevel: &Path,
+        _patch: &[u8],
+        _three_way: bool,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("apply patch"))
+    }
+    /// Makes commits of a mailbox's patches on HEAD (`git am --3way`).
+    /// Returns whether it stopped at a patch (an operation in progress).
+    fn apply_mailbox(
+        &self,
+        _toplevel: &Path,
+        _patch: &[u8],
+        _cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        Err(unsupported("apply patch"))
+    }
+    /// The index entries of `paths`, for [`GitBackend::restore_index`].
+    fn backup_index(
+        &self,
+        _toplevel: &Path,
+        _paths: &[PathBuf],
+        _cancel: &CancelToken,
+    ) -> Result<IndexBackup, GitError> {
+        Err(unsupported("index backups"))
+    }
+    /// Puts the index entries of a [`GitBackend::backup_index`] back
+    /// (conflict stages included go).
+    fn restore_index(
+        &self,
+        _toplevel: &Path,
+        _backup: &IndexBackup,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("index backups"))
+    }
     /// Stores the working-tree bytes of `paths` (those that exist) as blobs,
     /// unfiltered, so a discard can be undone. Returns `(path, blob id)`.
     fn backup(
@@ -2264,6 +2317,52 @@ impl GitBackend for CliBackend {
         };
         run(true)?;
         run(false)
+    }
+
+    fn check_patch(
+        &self,
+        toplevel: &Path,
+        patch: &[u8],
+        cancel: &CancelToken,
+    ) -> Result<crate::apply_patch::ApplyCheck, GitError> {
+        self.check_patch_impl(toplevel, patch, cancel)
+    }
+
+    fn apply_patch_file(
+        &self,
+        toplevel: &Path,
+        patch: &[u8],
+        three_way: bool,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.apply_patch_file_impl(toplevel, patch, three_way, cancel)
+    }
+
+    fn apply_mailbox(
+        &self,
+        toplevel: &Path,
+        patch: &[u8],
+        cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        self.apply_mailbox_impl(toplevel, patch, cancel)
+    }
+
+    fn backup_index(
+        &self,
+        toplevel: &Path,
+        paths: &[PathBuf],
+        cancel: &CancelToken,
+    ) -> Result<IndexBackup, GitError> {
+        self.backup_index_impl(toplevel, paths, cancel)
+    }
+
+    fn restore_index(
+        &self,
+        toplevel: &Path,
+        backup: &IndexBackup,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.restore_index_impl(toplevel, backup, cancel)
     }
 
     fn backup(

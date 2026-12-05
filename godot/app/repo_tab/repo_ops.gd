@@ -142,6 +142,7 @@ var _leave_button: Button = null
 var _pending_switch: Dictionary = {}
 var _merge_dialog: MergeDialog = null
 var _absorb_dialog: AbsorbDialog = null
+var _apply_patch: ApplyPatchFlow = null
 ## Fold in's conflict check is running (a second Fold in waits for it).
 var _fold_checking: bool = false
 ## The control that opened the merge dialog (where its job reports).
@@ -213,6 +214,10 @@ func _ready() -> void:
 	_absorb_dialog.absorb_requested.connect(_run_absorb)
 	_absorb_dialog.session = session
 	add_child(_absorb_dialog)
+	_apply_patch = ApplyPatchFlow.new()
+	_apply_patch.changes_requested.connect(changes_requested.emit)
+	_apply_patch.session = session
+	add_child(_apply_patch)
 
 
 func _notification(what: int) -> void:
@@ -235,6 +240,8 @@ func set_session(value: RepoSession) -> void:
 		_merge_dialog.session = value
 	if _absorb_dialog != null:
 		_absorb_dialog.session = value
+	if _apply_patch != null:
+		_apply_patch.session = value
 	if session != null:
 		session.job_finished.connect(_on_job_finished)
 		session.cleanup_loaded.connect(_on_cleanup_loaded)
@@ -1563,6 +1570,16 @@ func absorb(commit: Dictionary = {}) -> void:
 
 func absorb_dialog() -> AbsorbDialog:
 	return _absorb_dialog
+
+
+## Apply patch… (APPLY_PATCH.md): `files` (dropped ones), or asks for them.
+func apply_patch(files: PackedStringArray = PackedStringArray()) -> void:
+	_apply_patch.feedback = feedback
+	_apply_patch.start(files)
+
+
+func apply_patch_flow() -> ApplyPatchFlow:
+	return _apply_patch
 
 
 func _run_absorb(oid: String, skipped: PackedStringArray) -> void:

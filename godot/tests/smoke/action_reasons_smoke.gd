@@ -46,7 +46,7 @@ func run() -> void:
 					"every greyed action says why in view %d of repo-1" % view)
 		expect_eq(Actions.disabled_reason(&"changes.clear_filters"), tr("Switch to Changes"),
 				"a view's action names the view to switch to")
-		expect_eq(Actions.disabled_reason(&"operation.skip"), tr("No rebase in progress"),
+		expect_eq(Actions.disabled_reason(&"operation.skip"), tr("Nothing to skip"),
 				"Skip says there is no rebase")
 		expect_eq(Actions.disabled_reason(&"tag.delete"), tr("Select a tag"), "a tag action asks for a tag")
 		expect_eq(Actions.disabled_reason(&"branch.checkout"), tr("Select a branch"),

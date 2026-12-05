@@ -633,7 +633,7 @@ impl CliBackend {
     }
 
     /// The path of `name` in the git directory (`rev-parse --git-path`).
-    fn git_path(
+    pub(super) fn git_path(
         &self,
         toplevel: &Path,
         name: &str,
@@ -649,17 +649,23 @@ impl CliBackend {
     }
 
     /// Where a sequence of picks (or reverts) started, while one is in
-    /// progress: `sequencer/head`, which git writes for several commits only.
+    /// progress: `sequencer/head`, which git writes for several commits only;
+    /// for a `git am` in progress, where it started.
     pub(super) fn sequence_start_impl(
         &self,
         toplevel: &Path,
         cancel: &CancelToken,
     ) -> Result<Option<String>, GitError> {
         let path = self.git_path(toplevel, "sequencer/head", cancel)?;
-        Ok(fs::read_to_string(path)
+        let head = fs::read_to_string(path)
             .ok()
             .map(|head| head.trim().to_owned())
-            .filter(|head| !head.is_empty()))
+            .filter(|head| !head.is_empty());
+        match head {
+            Some(head) => Ok(Some(head)),
+            // A `git am` of several patches runs the same way.
+            None => self.mailbox_start(toplevel, cancel),
+        }
     }
 
     /// Whether git's sequencer has picks (or reverts) left to apply.

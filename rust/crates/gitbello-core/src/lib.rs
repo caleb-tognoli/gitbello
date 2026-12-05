@@ -5,6 +5,7 @@
 
 pub mod absorb;
 pub mod activity;
+pub mod apply_patch;
 pub mod avatars;
 pub mod backend;
 pub mod blame;

@@ -1,5 +1,6 @@
 //! Dev-only headless harness for `gitbello-core`.
 
+mod apply_patch_cmd;
 mod busy_bench;
 mod encoding_fixture;
 mod eol_fixture;
@@ -54,6 +55,11 @@ commands:
                                    or one file's diff in it
   patch <root> --out <file> (--commits <oid>... | <base> <right|--working> [--file <path>]...)
                                    save a diff or commits as a patch (Save as patch)
+  apply-patch <root> <file>... [--changes|--commits] [--time]
+                                   what a patch holds and whether it applies
+                                   (Apply patch's check); --changes applies it
+                                   to the working copy, --commits as commits
+                                   (these write: throwaway repos only)
   absorb <root> [--commit <rev>] [--pushed] [--dry-run] [--time]
                                    where Absorb puts the tracked changes (or a
                                    commit's) and folds them in (rewrites
@@ -132,6 +138,7 @@ fn main() -> Result<()> {
         Some("find") => repo_cmds::find(rest),
         Some("compare") => repo_cmds::compare(rest),
         Some("patch") => repo_cmds::patch(rest),
+        Some("apply-patch") => apply_patch_cmd::run(rest),
         Some("absorb") => repo_cmds::absorb(rest),
         Some("oplog") => oplog_cmd::run(rest),
         Some("range-diff") => range_diff_cmd::run(rest),

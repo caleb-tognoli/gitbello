@@ -144,7 +144,7 @@ The panes switch between **Changes**, **History**, **Shelves**, **Compare**, **F
 
 While a merge, rebase or cherry-pick is in progress, a full-width banner sits under the Branch/Sync row: "Merging feature/login into main · 2 of 3 conflicts left" (cherry-pick: "Cherry-picking 'subject'", the subject dimmed; rebase: "Rebasing fix onto main · commit 2 of 5"; an interactive rebase, which history edits run as: "Editing history of fix"). It is the only red element in the UI, and the chip shows a marker too. Buttons:
 - **Continue**, disabled until no conflict is left. Merge and cherry-pick: the same as the commit box's button. Rebase: `rebase --continue` with no editor.
-- **Skip** (rebase only).
+- **Skip** (rebase and `git am`: "Skip this commit").
 - **Abort**, always confirmed; the confirmation says how many resolved files go back.
 - **Open resolver**: selects the first unresolved file in Changes.
 
@@ -259,6 +259,10 @@ One dialog, which first reads what the branch would lose (`load_branch_delete_in
 ## Operation log
 
 **Edit → Operation log…** lists what moved the repository's branches, tags and checkouts (gitbello's writes and changes made outside it), newest first, and restores them to before any entry, with a confirmation and Undo. See [OPERATION_LOG.md](OPERATION_LOG.md).
+
+## Apply patch
+
+**Repository → Apply patch…** (or patch files dropped on a repository tab) checks the files, then shows a form: a plain diff's files, or a mailbox's commits (As commits) or files (Changes only), with what does not fit and whether a 3-way merge is needed. Changes get a toast with Undo; several commits undo from the strip ("Applied 3 patches"); a `git am` stopped on a conflict shows in the operation banner. See [APPLY_PATCH.md](APPLY_PATCH.md).
 
 ## History editing
 

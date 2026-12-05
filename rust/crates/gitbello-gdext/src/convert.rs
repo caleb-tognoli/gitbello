@@ -55,6 +55,90 @@ pub fn to_i64(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
+/// Apply patch's form (`RepoSession.patch_check`): `{sources, format
+/// (diff|mailbox), commits: [{subject, author}], files: [{path, old_path,
+/// code (A, D, M, R, C), added, removed, binary, failure, conflict}],
+/// clean, applies, three_way, error, commits_block (""|staged|edited),
+/// edited}`. A file's `failure` is why `git apply --check` refused it
+/// (`does_not_apply`, `exists`, `missing`, `index`, or git's words; "" when
+/// it applies) and `conflict` whether a 3-way apply leaves it conflicted;
+/// `three_way` is true when the patch only applies 3-way; `edited` lists
+/// the uncommitted files that block commits.
+pub fn patch_check(
+    check: &gitbello_core::apply_patch::PatchCheck,
+    block: Option<&gitbello_core::apply_patch::CommitsBlock>,
+) -> VarDictionary {
+    use gitbello_core::apply_patch::{CommitsBlock, PatchFailure, PatchFileChange, PatchFormat};
+    let failure_id = |path: &Path| -> String {
+        let failure = check.check.failing.iter().find(|(p, _)| p == path);
+        match failure.map(|(_, f)| f) {
+            None => String::new(),
+            Some(PatchFailure::DoesNotApply) => "does_not_apply".to_owned(),
+            Some(PatchFailure::AlreadyExists) => "exists".to_owned(),
+            Some(PatchFailure::Missing) => "missing".to_owned(),
+            Some(PatchFailure::DiffersFromIndex) => "index".to_owned(),
+            Some(PatchFailure::Other(text)) => text.clone(),
+        }
+    };
+    let conflicts = check.check.three_way.as_deref().unwrap_or_default();
+    let mut files: Array<VarDictionary> = Array::new();
+    for file in &check.patch.files {
+        let code = match file.change {
+            PatchFileChange::Added => "A",
+            PatchFileChange::Deleted => "D",
+            PatchFileChange::Modified => "M",
+            PatchFileChange::Renamed => "R",
+            PatchFileChange::Copied => "C",
+        };
+        let old = file.old_path.as_deref();
+        let mut failure = failure_id(&file.path);
+        if failure.is_empty() {
+            failure = old.map(failure_id).unwrap_or_default();
+        }
+        files.push(&vdict! {
+            "path" => &path_str(&file.path),
+            "old_path" => &old.map(path_str).unwrap_or_default(),
+            "code" => code,
+            "added" => i64::from(file.added),
+            "removed" => i64::from(file.removed),
+            "binary" => file.binary,
+            "failure" => &gstr(&failure),
+            "conflict" => conflicts.contains(&file.path),
+        });
+    }
+    let mut commits: Array<VarDictionary> = Array::new();
+    for commit in &check.patch.commits {
+        commits.push(&vdict! {
+            "subject" => &gstr(&commit.subject),
+            "author" => &gstr(&commit.author),
+        });
+    }
+    let sources: PackedStringArray = check.sources.iter().map(|p| path_str(p)).collect();
+    let (block_id, edited): (&str, PackedStringArray) = match block {
+        None => ("", PackedStringArray::new()),
+        Some(CommitsBlock::StagedChanges) => ("staged", PackedStringArray::new()),
+        Some(CommitsBlock::EditedFiles(paths)) => {
+            ("edited", paths.iter().map(|p| path_str(p)).collect())
+        }
+    };
+    let format = match check.patch.format {
+        PatchFormat::Diff => "diff",
+        PatchFormat::Mailbox => "mailbox",
+    };
+    vdict! {
+        "sources" => &sources,
+        "format" => format,
+        "commits" => &commits,
+        "files" => &files,
+        "clean" => check.check.is_clean(),
+        "applies" => check.check.applies(),
+        "three_way" => !check.check.is_clean() && check.check.three_way.is_some(),
+        "error" => &gstr(check.check.error.as_deref().unwrap_or_default()),
+        "commits_block" => block_id,
+        "edited" => &edited,
+    }
+}
+
 /// Stable snake_case id for an error kind, for GDScript to match on.
 pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
     match kind {

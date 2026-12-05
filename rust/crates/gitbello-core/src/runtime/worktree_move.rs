@@ -18,6 +18,7 @@ use crate::in_use::processes_using;
 use crate::jobs::{JobId, JobOutput, JobSpec, RefreshSet};
 use crate::library::path_key;
 use crate::ops::WorktreeOp;
+use crate::undo_order::UndoKind;
 use crate::worktrees::free_worktree_path;
 
 pub const MOVE_WORKTREE_JOB_LABEL: &str = "move worktree";
@@ -180,6 +181,10 @@ impl Runtime {
         match (own, moved) {
             (Some((_, Some(own_job))), Some(move_job)) if move_job > own_job => {
                 Some("worktree_move")
+            }
+            // A discard's undo that takes back an applied patch says so.
+            (Some((UndoKind::Discard, _)), _) if state.newest_discard_is_patch() => {
+                Some("apply_patch")
             }
             (Some((kind, _)), _) => Some(kind.id()),
             (None, Some(_)) => Some("worktree_move"),

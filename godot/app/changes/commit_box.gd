@@ -888,9 +888,10 @@ func _update_undo_strip() -> void:
 	var reset: bool = not String(commit_info.get("reset", "")).is_empty()
 	var run: String = String(commit_info.get("run", ""))
 	if not run.is_empty():
-		_undo_icon.texture = AppTheme.icon(&"GitRevert" if run == "revert" else &"GitCherryPick")
-		_undo_label.text = (tr("Reverted %d commits") if run == "revert" else tr("Cherry-picked %d commits")) \
-				% int(commit_info.get("run_count", 0))
+		var run_icons: Dictionary[String, StringName] = {"revert": &"GitRevert", "am": &"Load"}
+		var run_texts: Dictionary[String, String] = {"revert": "Reverted %d commits", "am": "Applied %d patches"}
+		_undo_icon.texture = AppTheme.icon(run_icons.get(run, &"GitCherryPick"))
+		_undo_label.text = tr(run_texts.get(run, "Cherry-picked %d commits")) % int(commit_info.get("run_count", 0))
 	elif reset:
 		_undo_icon.texture = AppTheme.icon(&"GitReset")
 		var head: String = session.current_branch()

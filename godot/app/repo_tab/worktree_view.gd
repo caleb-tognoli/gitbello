@@ -1415,11 +1415,11 @@ func _update_banner() -> void:
 				text = tr("Editing history of %s") % (head if not head.is_empty() else "HEAD")
 			else:
 				text = tr("Rebasing %s onto %s") % [head if not head.is_empty() else "HEAD", _onto_name(oid)]
-	var steps: int = int(info.get("steps", 0)) if operation == "rebase" else 0
+	var steps: int = int(info.get("steps", 0)) if operation in ["rebase", "am"] else 0
 	_banner_step.visible = steps > 0
 	_banner_step.text = "%d / %d" % [int(info.get("step", 0)), steps] if steps > 0 else ""
 	var subject: String = ""
-	if operation in ["cherry_pick", "revert"]:
+	if operation in ["cherry_pick", "revert", "am"]:
 		subject = other
 	elif operation == "rebase":
 		subject = String(info.get("message", "")).strip_edges().get_slice("\n", 0)
@@ -1441,7 +1441,7 @@ func _update_banner() -> void:
 	_banner.theme_type_variation = &"OperationBannerReady" if all_resolved else &"OperationBanner"
 	_banner_icon.texture = AppTheme.tintable_icon(&"StatusSuccess" if all_resolved else &"GitConflict")
 	_banner_icon.modulate = _banner.get_theme_color(&"icon_color", _banner.theme_type_variation)
-	_skip_button.visible = operation == "rebase"
+	_skip_button.visible = operation in ["rebase", "am"]
 	# Not while the conflict is already open in the Changes view.
 	_resolver_button.visible = left > 0 and not (view == View.CHANGES and _changes.is_conflict_shown())
 	# A merge or cherry-pick is committed with the commit box: the banner

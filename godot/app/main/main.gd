@@ -801,10 +801,23 @@ func _update_page_tabs() -> void:
 
 
 ## A dropped repository folder opens; a folder outside any repository offers
-## Initialize or Scan (see `LibraryOps.add_folder`).
+## Initialize or Scan (see `LibraryOps.add_folder`). Dropped patches (files
+## that read as a diff or mailbox, whatever their name) go to Apply patch on
+## the open repository.
 func _on_files_dropped(files: PackedStringArray) -> void:
+	var patches: PackedStringArray = PackedStringArray()
 	for file: String in files:
-		_library.add_folder(file if DirAccess.dir_exists_absolute(file) else file.get_base_dir())
+		if FileAccess.file_exists(file) and Core.is_patch_file(file):
+			patches.append(file)
+		else:
+			_library.add_folder(file if DirAccess.dir_exists_absolute(file) else file.get_base_dir())
+	if patches.is_empty():
+		return
+	var page: RepoTab = current_page()
+	if page == null or page.session == null or not page.session.is_ready():
+		_toasts.show_toast("Cannot apply a patch", tr("Open a repository first"))
+		return
+	page.ops().apply_patch(patches)
 
 
 func _apply_theme() -> void:
@@ -1469,6 +1482,12 @@ func _register_sync_actions() -> void:
 			func() -> void: _remotes_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.tags", "Tags…", "Repository",
 			func() -> void: _tags_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
+	var patch_block: Callable = func() -> String:
+		var block: String = _repo_block()
+		return block if not block.is_empty() else String(session.call().apply_patch_block())
+	Actions.register(&"repo.apply_patch", "Apply patch…", "Repository",
+			func() -> void: ops.call().apply_patch(), PackedStringArray(),
+			func() -> bool: return patch_block.call().is_empty(), patch_block)
 	Actions.register(&"repo.ignore_rules", "Ignore rules…", "Repository",
 			func() -> void: _ignore_rules_dialog.open(current_page().changes().ignore_ops()), PackedStringArray(),
 			is_ready, not_ready)
@@ -1915,9 +1934,9 @@ func _register_merge_actions() -> void:
 					and int(conflicts.call()) == 0,
 			func() -> String:
 				return "Resolve conflicts first" if int(conflicts.call()) > 0 else "Nothing in progress")
-	Actions.register(&"operation.skip", "Skip this commit of the rebase", "Repository",
+	Actions.register(&"operation.skip", "Skip this commit", "Repository",
 			func() -> void: ops.call().skip_operation(), PackedStringArray(),
-			func() -> bool: return String(operation.call()) == "rebase", _says("No rebase in progress"))
+			func() -> bool: return String(operation.call()) in ["rebase", "am"], _says("Nothing to skip"))
 	Actions.register(&"operation.open_resolver", "Open the conflict resolver", "Repository",
 			func() -> void: current_view().open_resolver(), PackedStringArray(),
 			func() -> bool: return int(conflicts.call()) > 0, _says("No conflicts"))
@@ -1996,11 +2015,13 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 			func() -> bool: return is_ready.call() and not session.call().newest_worktree_move().is_empty(),
 			_says("No moved worktree"))
 	var kinds: Dictionary[String, StringName] = {
-		"discard": &"changes.undo_discard", "ignore_rule": &"changes.undo_ignore",
+		"discard": &"changes.undo_discard", "apply_patch": &"changes.undo_discard",
+		"ignore_rule": &"changes.undo_ignore",
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
 		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move"}
 	var labels: Dictionary[String, String] = {
-		"discard": "Undo discard", "ignore_rule": "Undo ignore rule", "save": "Undo save",
+		"discard": "Undo discard", "apply_patch": "Undo apply patch",
+		"ignore_rule": "Undo ignore rule", "save": "Undo save",
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
 		"hide": "Undo hide edits", "show": "Undo show edits", "worktree_move": "Undo move worktree"}
 	var newest: Callable = func() -> String:

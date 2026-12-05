@@ -26,6 +26,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Prune missing worktrees moved to the Repository menu. Home's Change location now
   repairs the moved repository's linked worktrees.
 
+### Apply patch
+- **Repository → Apply patch…** applies `.patch`, `.diff`, `.mbox` and `.eml` files, or
+  patch files dropped on a repository tab: a plain diff to the working copy, a mailbox
+  as commits (with their authors and messages) or as changes only. The form lists the
+  files and commits and says what doesn't fit; a patch made against older lines can be
+  applied with a 3-way merge, leaving conflicts to resolve.
+- Applied changes undo from the toast or Edit → Undo (the staged state too); several
+  commits undo from the strip ("Applied 3 patches"). A `git am` stopped on a conflict
+  shows in the banner with its step, subject, Skip, Continue and Abort.
+
 ### Commit and push
 - **Commit and push** (Ctrl+Shift+Enter, the commit button's ▾, the Commit menu and the
   palette) commits, then pushes or publishes the branch. It is greyed while amending a

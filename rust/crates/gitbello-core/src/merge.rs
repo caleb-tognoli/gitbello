@@ -393,7 +393,16 @@ pub fn read_operation_details(
                 .filter(|n| !(n.len() >= 40 && n.bytes().all(|b| b.is_ascii_hexdigit())))
                 .map(short);
         }
-        Operation::ApplyMailbox => {}
+        Operation::ApplyMailbox => {
+            // The patch it stopped at, of how many, and its subject.
+            let number =
+                |name: &str| line(&format!("rebase-apply/{name}")).and_then(|t| t.parse().ok());
+            details.step = number("next").zip(number("last"));
+            details.other_name = read("rebase-apply/final-commit")
+                .or_else(|| read("rebase-apply/msg"))
+                .and_then(|m| m.lines().next().map(|l| l.trim().to_owned()))
+                .filter(|s| !s.is_empty());
+        }
     }
     details
 }

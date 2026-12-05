@@ -323,6 +323,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("absorb_check_ready", &[]);
             }
         }
+        RuntimeEvent::PatchCheckLoaded { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("patch_check_ready", &[]);
+            }
+        }
         RuntimeEvent::FoldInCheckLoaded { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("fold_in_check_ready", &[]);
@@ -1185,6 +1190,13 @@ impl AppCore {
             .set_app_list(PATCH_FOLDER_KEY, vec![folder.to_string()])
             .err()
             .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// Whether the file at `path` starts like a diff or a mailbox (a dropped
+    /// file Apply patch takes); reads its first 64 KiB.
+    #[func]
+    fn is_patch_file(&self, path: GString) -> bool {
+        gitbello_core::runtime::is_patch_file(Path::new(&path.to_string()))
     }
 
     /// A patch's file name: `commit` (`a` the subject: `0001-<slug>.patch`),

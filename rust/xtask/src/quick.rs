@@ -41,6 +41,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/backend/amend.rs",
         &["selection", "moves", "shelf_lines"],
     ),
+    ("src/backend/apply.rs", &["apply_patch"]),
     ("src/backend/decoded.rs", &["encoding"]),
     ("src/backend/grep.rs", &["search"]),
     ("src/backend/merged.rs", &["branch_delete", "worktrees"]),
