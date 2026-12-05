@@ -1,7 +1,7 @@
 extends Node
 ## Edit → Operation log… (UX.md Operation log) in numbered shots, dark then
-## light, each dialog with a 2x copy; every shot prints the rows, the
-## selected entry's refs and the confirmation's lines. Dark: the Edit menu,
+## light, each dialog with a 2x copy; every shot prints the rows, the chips
+## painted over them, the selected entry's refs and the confirmation's lines. Dark: the Edit menu,
 ## the log (a commit made outside gitbello, a branch, a tag, a worktree
 ## added outside, a branch switched to), an entry selected with its refs,
 ## the filter, a row's menu, Restore's confirmation (main moved back with
@@ -306,6 +306,7 @@ func _shot_window(window: Window, step: String, dialog: OperationLogDialog, menu
 	big.save_png(path.trim_suffix(".png") + "-2x.png")
 	print("SHOT ", path, " · ", window.title)
 	print("  rows: ", " | ".join(dialog.rows()))
+	print("  chips: ", " | ".join(dialog.painted_chips()))
 	print("  refs: ", " | ".join(dialog.detail_rows()))
 	if window == dialog.confirmation():
 		print("  lines: ", " | ".join(dialog.confirmation_lines()))

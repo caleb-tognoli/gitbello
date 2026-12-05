@@ -4,8 +4,9 @@ extends SmokeTest
 ## commit, a commit link its hash; a branch only on another branch reads
 ## "On another branch" and Enter shows All branches with its commit
 ## selected; a commit no ref reaches reads "Not on any branch". A switch to
-## History from the keyboard focuses the search field, a click on the
-## switch's button the list. Builds its own repository in the fixtures
+## History from the keyboard (View → History included) focuses the search
+## field, a click on the switch's button or a mouse pick of View → History
+## the list. Builds its own repository in the fixtures
 ## folder. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -87,6 +88,21 @@ func run() -> void:
 	await get_tree().process_frame
 	expect_eq(page.view, WorktreeView.View.HISTORY, "the button shows History")
 	expect(list.has_focus(), "a click keeps the list focused")
+	# View → History: picked with the mouse like a click, from the keyboard
+	# like the shortcut.
+	var bar: AppMenuBar = main.menu_bar()
+	bar.labels("View")
+	page.show_view(WorktreeView.View.CHANGES)
+	await get_tree().process_frame
+	expect(bar.menu("View").press_id(&"view.history", true), "View → History is picked with the mouse")
+	await get_tree().process_frame
+	expect_eq(page.view, WorktreeView.View.HISTORY, "the menu shows History")
+	expect(list.has_focus(), "a mouse pick keeps the list focused")
+	page.show_view(WorktreeView.View.CHANGES)
+	await get_tree().process_frame
+	expect(bar.menu("View").press_id(&"view.history"), "View → History is picked from the keyboard")
+	await get_tree().process_frame
+	expect(field.text_box().has_focus(), "a keyboard pick focuses the search field")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()

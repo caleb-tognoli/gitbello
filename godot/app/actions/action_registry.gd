@@ -467,6 +467,8 @@ var _actions: Dictionary[StringName, Action] = {}
 var _origin: Control = null
 ## Whether the action running now came from its shortcut.
 var _by_shortcut: bool = false
+## Whether the action running now came from the mouse (see `by_pointer()`).
+var _by_pointer: bool = false
 var _overrides: Dictionary[StringName, String] = {}
 var _parsed: Dictionary[StringName, Array] = {}
 
@@ -605,6 +607,23 @@ func _run_by_shortcut(id: StringName) -> bool:
 ## button or the palette): Delete acts on the focused file.
 func by_shortcut() -> bool:
 	return _by_shortcut
+
+
+## Runs `id` as `run_action` does, for a click or a mouse pick in a menu
+## (see `by_pointer()`).
+func run_by_pointer(id: StringName, source: Control = null) -> bool:
+	var outer: bool = _by_pointer
+	_by_pointer = true
+	var ran: bool = run_action(id, source)
+	_by_pointer = outer
+	return ran
+
+
+## Whether the action running now came from the mouse (a click, a menu item
+## picked with it), not the keyboard: History then leaves its search field
+## alone.
+func by_pointer() -> bool:
+	return _by_pointer
 
 
 ## The control that started the action running now, or null.

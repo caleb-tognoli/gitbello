@@ -142,6 +142,17 @@ func _test_dialog(main: Main, session: RepoSession, repo: String) -> void:
 			"and feature")
 	expect(await wait_until(func() -> bool: return dialog.rows().size() == 4 and dialog.rows()[0].begins_with("Undo restore ·")),
 			"the undo is logged: %s" % ", ".join(dialog.rows()))
+	# Chips stay on their rows when a new entry pushes them down and a
+	# selected entry opens its refs (the list can draw twice in a frame).
+	dialog.select_entry(ids[1])
+	var chipped: int = 0
+	for row: String in dialog.rows():
+		if not row.split(" · ")[2].is_empty():
+			chipped += 1
+	for frame: int in 10:
+		await get_tree().process_frame
+	var painted: PackedStringArray = dialog.painted_chips()
+	expect_eq(painted.size(), chipped, "one chip per row with a branch: %s" % ", ".join(painted))
 
 	# Greyed during a merge.
 	_git(repo, AUTHOR + PackedStringArray(["merge", "clash"]))

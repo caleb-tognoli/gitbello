@@ -66,11 +66,23 @@ var _runs: Array[Callable] = []
 var _subs: Array[ActionMenu] = []
 ## Ticks until which the open menu redraws every frame (see `REDRAW_MS`).
 var _redraw_until: int = 0
+## Whether the open menu last heard a mouse button rather than a key: an item
+## picked then was picked with the mouse (`ActionRegistry.by_pointer()`).
+var _pointer: bool = false
 
 
 func _init() -> void:
 	id_pressed.connect(_on_id)
+	about_to_popup.connect(func() -> void: _pointer = false)
+	window_input.connect(_on_window_input)
 	set_process(false)
+
+
+func _on_window_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		_pointer = true
+	elif event is InputEventKey and event.is_pressed():
+		_pointer = false
 
 
 func _process(_delta: float) -> void:
@@ -218,17 +230,19 @@ func press(label: String) -> bool:
 	return false
 
 
-## Chooses the enabled action `id`, here or in a submenu (for tests).
-func press_id(id: StringName) -> bool:
+## Chooses the enabled action `id`, here or in a submenu, as a mouse pick
+## (`pointer`) or a key would (for tests).
+func press_id(id: StringName, pointer: bool = false) -> bool:
 	for i: int in item_count:
 		if is_item_separator(i):
 			continue
 		if _ids[get_item_id(i)] == id and not is_item_disabled(i):
 			hide()
+			_pointer = pointer
 			_on_id(get_item_id(i))
 			return true
 		var child: PopupMenu = get_item_submenu_node(i)
-		if child is ActionMenu and (child as ActionMenu).press_id(id):
+		if child is ActionMenu and (child as ActionMenu).press_id(id, pointer):
 			hide()
 			return true
 	return false
@@ -411,5 +425,10 @@ func _choose(item_id: int) -> void:
 		chosen.emit(&"")
 		return
 	chosen.emit(id)
-	if auto_run:
+	if not auto_run:
+		return
+	# A native menu (macOS's menu bar) reports no input: count it as a click.
+	if _pointer or is_native_menu():
+		Actions.run_by_pointer(id, origin)
+	else:
 		Actions.run_action(id, origin)

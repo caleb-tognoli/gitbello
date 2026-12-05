@@ -43,9 +43,12 @@ var _entries: Array[Dictionary] = []
 ## The entry whose plan the confirmation waits for or shows, or -1.
 var _asked: int = -1
 var _now: int = 0
-## The chips the rows drew in frame `_chips_frame`: `[branch, rect]`.
+## The chips the rows noted in the Tree's last finished draw: `[branch, rect]`.
 var _chips: Array[Array] = []
-var _chips_frame: int = -1
+## The chips noted by the draw in progress. The Tree can draw more than once
+## in a frame (a selected entry opening its refs moves the rows below), so
+## each draw starts its own list rather than adding to the frame's.
+var _drawing_chips: Array[Array] = []
 var _chip_layer: Control = Control.new()
 
 
@@ -77,6 +80,8 @@ func _ready() -> void:
 	_chip_layer.clip_contents = true
 	_chip_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_chip_layer.draw.connect(_paint_chips)
+	# Emitted once the Tree's cells are drawn: their notes are complete.
+	_tree.draw.connect(_on_tree_drawn)
 	_tree.add_child(_chip_layer)
 	box.add_child(_tree)
 	_empty.theme_type_variation = &"DimLabel"
@@ -248,6 +253,7 @@ func _rebuild() -> void:
 	_now = int(Time.get_unix_time_from_system())
 	_tree.clear()
 	_chips.clear()
+	_drawing_chips.clear()
 	_chip_layer.queue_redraw()
 	var root: TreeItem = _tree.create_item()
 	var needle: String = _filter.text.strip_edges().to_lower()
@@ -353,12 +359,22 @@ func _on_filter_input(event: InputEvent) -> void:
 ## Notes where a row's chip goes; the layer over the Tree draws it (the
 ## selected row's highlight covers what a cell draws itself).
 func _draw_chip(item: TreeItem, rect: Rect2) -> void:
-	var frame: int = Engine.get_frames_drawn()
-	if frame != _chips_frame:
-		_chips_frame = frame
-		_chips.clear()
-	_chips.append([String(item.get_metadata(CHIP)), rect])
+	_drawing_chips.append([String(item.get_metadata(CHIP)), rect])
+
+
+## The Tree finished a draw: its notes replace the last draw's.
+func _on_tree_drawn() -> void:
+	_chips = _drawing_chips
+	_drawing_chips = []
 	_chip_layer.queue_redraw()
+
+
+## Each painted chip as "branch @ y" (for tests).
+func painted_chips() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for entry: Array in _chips:
+		out.append("%s @ %d" % [String(entry[0]), int((entry[1] as Rect2).position.y)])
+	return out
 
 
 func _paint_chips() -> void:
