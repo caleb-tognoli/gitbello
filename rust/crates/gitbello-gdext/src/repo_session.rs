@@ -493,11 +493,12 @@ impl RepoSession {
         web_page(page)
     }
 
-    /// The newest file-level undo, for Edit → Undo: `discard`, `ignore_rule`,
-    /// `shelf_discard`, `conflict_choice`, `save`, or empty when there is none.
+    /// The newest undo, for Edit → Undo: `discard`, `ignore_rule`,
+    /// `shelf_discard`, `conflict_choice`, `save`, `worktree_move` (a move
+    /// of one of the repository's worktrees), or empty when there is none.
     #[func]
     fn newest_undo(&self) -> GString {
-        self.read(|s| s.newest_undo().map(|k| gstr(k.id())))
+        runtime_cell::with(|rt| rt.newest_undo_id(&self.key).map(gstr))
             .flatten()
             .unwrap_or_default()
     }
@@ -507,7 +508,10 @@ impl RepoSession {
     /// dropped, and for a job that pushed none.
     #[func]
     fn undo_live(&self, job: i64) -> bool {
-        u64::try_from(job).is_ok_and(|job| self.read(|s| s.undo_live(job)).unwrap_or(false))
+        u64::try_from(job).is_ok_and(|job| {
+            self.read(|s| s.undo_live(job)).unwrap_or(false)
+                || runtime_cell::with(|rt| rt.worktree_move_live(job)).unwrap_or(false)
+        })
     }
 
     /// Local then remote branches: `{name, short_name, commit, is_head,
@@ -1912,6 +1916,57 @@ impl RepoSession {
         self.worktree_op(WorktreeOp::Unlock {
             path: PathBuf::from(path.to_string()),
         })
+    }
+
+    /// Moves linked worktree `from` to `to` (`-2`… when taken); run it from
+    /// another worktree's session. A program running from the folder fails
+    /// it (`in_use`, command `worktree move <from>`). Label `move worktree`;
+    /// `moved_worktree(job)` says where it went.
+    #[func]
+    fn move_worktree(&self, from: GString, to: GString) -> i64 {
+        let (from, to) = (
+            PathBuf::from(from.to_string()),
+            PathBuf::from(to.to_string()),
+        );
+        job_id(runtime_cell::with(|rt| rt.move_worktree(&self.key, &from, &to)).flatten())
+    }
+
+    /// Moves the repository's newest moved worktree back (Edit → Undo);
+    /// -1 when there is none. Label `undo move worktree`.
+    #[func]
+    fn undo_worktree_move(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.undo_worktree_move(&self.key)).flatten())
+    }
+
+    /// `{from, to}` of the move Edit → Undo takes back, or empty.
+    #[func]
+    fn newest_worktree_move(&self) -> VarDictionary {
+        runtime_cell::with(|rt| rt.newest_worktree_move(&self.key))
+            .flatten()
+            .map(|moved| moved_dict(&moved))
+            .unwrap_or_default()
+    }
+
+    /// `{from, to}` of a finished move, undo or locate job, or empty.
+    #[func]
+    fn moved_worktree(&self, job: i64) -> VarDictionary {
+        u64::try_from(job)
+            .ok()
+            .and_then(|job| runtime_cell::with(|rt| rt.moved_worktree(job)).flatten())
+            .map(|moved| moved_dict(&moved))
+            .unwrap_or_default()
+    }
+
+    /// Points missing worktree `old` at folder `picked` once it is that
+    /// worktree (`git worktree repair`); else fails with `wrong_worktree`
+    /// saying what it is. Label `locate worktree`.
+    #[func]
+    fn locate_worktree(&self, old: GString, picked: GString) -> i64 {
+        let (old, picked) = (
+            PathBuf::from(old.to_string()),
+            PathBuf::from(picked.to_string()),
+        );
+        job_id(runtime_cell::with(|rt| rt.locate_worktree(&self.key, &old, &picked)).flatten())
     }
 
     /// Forgets worktrees whose folders are gone. Label `prune worktrees`.
@@ -4898,4 +4953,11 @@ fn group_items<'a>(rows: &'a FoldedRows, name: &'a str) -> impl Iterator<Item = 
         .iter()
         .filter(move |g| g.name == name)
         .flat_map(|g| g.items.iter().copied())
+}
+
+fn moved_dict(moved: &gitbello_core::runtime::MovedWorktree) -> VarDictionary {
+    vdict! {
+        "from" => &path_str(&moved.from),
+        "to" => &path_str(&moved.to),
+    }
 }

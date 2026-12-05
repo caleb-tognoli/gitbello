@@ -770,7 +770,6 @@ static func _add_menus(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"WorktreeListFooter", &"HBoxContainer")
 	theme.set_constant(&"separation", &"WorktreeListFooter", 2)
 	theme.set_color(&"icon_color", &"WorktreeList", Color(1, 1, 1, 0.6))
-	theme.set_color(&"warning_color", &"WorktreeList", p.modified)
 	theme.set_constant(&"width", &"WorktreeList", 380)
 	theme.set_constant(&"max_height", &"WorktreeList", 400)
 	theme.set_constant(&"empty_height", &"WorktreeList", 48)

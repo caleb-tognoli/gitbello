@@ -327,6 +327,8 @@ pub enum JobOutput {
     WorktreeDeleteInfo(Box<crate::runtime::WorktreeDeleteInfo>),
     /// A new worktree was created (`Runtime::create_worktree`).
     WorktreeCreated(Box<crate::runtime::CreatedWorktree>),
+    /// Where a moved or located worktree is now.
+    WorktreeMoved(crate::runtime::MovedWorktree),
     WorktreeSetupDone(Box<crate::worktree_setup::SetupOutcome>),
     /// The create of the worktree at this path was undone.
     WorktreeUndone(PathBuf),

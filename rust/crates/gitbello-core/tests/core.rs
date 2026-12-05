@@ -68,4 +68,5 @@ mod sync;
 mod syntax_detection;
 mod trust;
 mod watch;
+mod worktree_move;
 mod worktrees;

@@ -21,6 +21,12 @@ signal close_requested(path: String)
 ## `keep` (`{name, oid}`, unless empty) keeps a detached worktree's commit
 ## as a new branch first.
 signal delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary)
+## The user asked to move worktree `from` to folder `to` (`-2`… when taken);
+## `undo` takes back the repository's newest move. The tab closes its view
+## first and runs `run_worktree_move` from another worktree.
+signal move_requested(from: String, to: String, undo: bool)
+## Missing worktree `from` was found at `to` (Locate…).
+signal worktree_located(from: String, to: String)
 ## The Changes view should show; with `conflicts`, at the first conflicted file.
 signal changes_requested(conflicts: bool)
 ## The merge dialog's Compare: show the current branch beside `target`.
@@ -93,6 +99,13 @@ var _switch_then: Callable = Callable()
 ## Worktree deletions started here, to try again with the same choices:
 ## path (forward slashes) -> `{force, branch, remote}`.
 var _worktree_deletes: Dictionary[String, Dictionary] = {}
+## Moves run here by their worktree (`/` paths): `{from, to, undo}`, for
+## Try again.
+var _worktree_moves: Dictionary[String, Dictionary] = {}
+## The worktree Move… moves, and the branch its folder is named after ("" when
+## detached).
+var _move_from: String = ""
+var _move_branch: String = ""
 ## New worktrees started here, shown once created: job id -> `{setup}`
 ## (whether to run the repository's setup there).
 var _tasks: Dictionary[int, Dictionary] = {}
@@ -2044,8 +2057,11 @@ func _edit_task_folder() -> void:
 	_show_task_folder()
 
 
-## The branch the worktree will have: the chosen row's, else the typed name.
+## The branch the worktree will have: the chosen row's, else the typed name
+## (Move…: the moved worktree's branch).
 func _worktree_branch() -> String:
+	if _form_kind == "move_worktree":
+		return _move_branch
 	var choice: Dictionary = _branch_list.choice()
 	return String(choice["branch"]) if not choice.is_empty() else _typed_name(_form.values())
 
@@ -2063,6 +2079,9 @@ func _asked_folder() -> String:
 func _show_task_folder() -> void:
 	var asked: String = _asked_folder()
 	var free: String = Core.free_worktree_path(asked) if not asked.is_empty() else ""
+	# Move…'s worktree does not take its own folder.
+	if _form_kind == "move_worktree" and Paths.same(asked, _move_from):
+		free = asked
 	var taken: bool = not asked.is_empty() and not Paths.same(free, asked)
 	_folder_buttons.visible = not _folder_edited
 	# While typed, the field above has the label; this line only says it is taken.
@@ -2484,7 +2503,7 @@ func _on_form_field(key: String) -> void:
 	if _form_kind == "cleanup_shelves":
 		_show_shelf_cleanup_count()
 		return
-	if _form_kind != "task":
+	if _form_kind != "task" and _form_kind != "move_worktree":
 		return
 	if key == "folder":
 		_folder_edited = true
@@ -2509,6 +2528,114 @@ func unlock_worktree(path: String) -> void:
 	_track(session.unlock_worktree(path), "Unlocking")
 
 
+## Asks where linked worktree `worktree` (a chip's ref: `path`, `short`,
+## `branch`, `detached`) goes: New worktree's folder row, named after its
+## branch. When its folder already has that name, or it is detached, the row
+## starts as the field on its current folder and Move waits for a change.
+func move_worktree(worktree: Dictionary) -> void:
+	_move_from = String(worktree["path"])
+	_move_branch = "" if bool(worktree.get("detached", false)) else String(worktree.get("branch", ""))
+	_folder_edited = false
+	_folder_parent = ""
+	_begin_form("move_worktree", tr("Move worktree %s") % String(worktree.get("short", _folder_name(_move_from))),
+			"Move", func(_values: Dictionary) -> void: move_requested.emit(_move_from, _asked_folder(), false))
+	_form.add_folder("folder", "Folder", "", "", _pick_task_folder)
+	_form.set_field_visible("folder", false)
+	_form.add_control("folder_preview", "Folder", _folder_preview())
+	var named: String = _task_folder(_move_branch) if not _move_branch.is_empty() else ""
+	if named.is_empty() or Paths.same(named, _move_from):
+		_folder_edited = true
+		(_form.field("folder") as LineEdit).text = _shown_folder(_move_from)
+		_form.set_field_visible("folder", true)
+	_show_task_folder()
+	_form.validator = _check_move
+	_form.open()
+	if _folder_edited:
+		var line: LineEdit = _form.field("folder") as LineEdit
+		line.grab_focus()
+		line.caret_column = line.text.length()
+
+
+func _check_move(_values: Dictionary) -> String:
+	var asked: String = _asked_folder()
+	if asked.is_empty():
+		return tr("Choose a folder")
+	if Paths.same(asked, _move_from):
+		return tr("Already here")
+	return ""
+
+
+## Moves worktree `pending.from` to `pending.to` (or, with `pending.undo`,
+## takes back the repository's newest move), from this worktree; `then`
+## gets `{from, to}` of where it went, or {} when it failed. A move shows a
+## toast with Undo.
+func run_worktree_move(pending: Dictionary, then: Callable) -> int:
+	var from: String = String(pending["from"])
+	var to: String = String(pending["to"])
+	_worktree_moves[from.replace("\\", "/")] = pending
+	var undo: bool = bool(pending["undo"])
+	var job: int = session.undo_worktree_move() if undo else session.move_worktree(from, to)
+	var shown_to: String = to if undo else Core.free_worktree_path(to)
+	var done: String = "" if undo else tr("Moved %s → %s") % [_folder_name(from), _folder_name(shown_to)]
+	var doing: String = tr("Moving %s back") % _folder_name(from) if undo else tr("Moving %s") % _folder_name(from)
+	return _track(job, doing, done, func(ok: bool) -> void:
+			then.call(session.moved_worktree(job) if ok else {}),
+			null, Callable() if undo else undo_worktree_move)
+
+
+## Takes back the repository's newest worktree move (Edit → Undo, the
+## toast's Undo).
+func undo_worktree_move() -> void:
+	var newest: Dictionary = session.newest_worktree_move()
+	if not newest.is_empty():
+		move_requested.emit(String(newest["to"]), String(newest["from"]), true)
+
+
+## Moves again the worktree whose move failed with `error` (a program was
+## running from its folder), to the same folder.
+func retry_worktree_move(error: Dictionary) -> void:
+	var pending: Dictionary = _worktree_moves.get(moved_worktree(error), {})
+	if not pending.is_empty():
+		move_requested.emit(String(pending["from"]), String(pending["to"]), bool(pending["undo"]))
+
+
+## The worktree a failed move was moving (`worktree move <path>`), or "".
+static func moved_worktree(error: Dictionary) -> String:
+	var command: String = String(error.get("command", ""))
+	return command.trim_prefix("worktree move ") if command.begins_with("worktree move ") else ""
+
+
+## Locate…: asks where missing worktree `worktree` (a chip's ref) went, in
+## the native folder dialog opened at its old folder's parent.
+func locate_worktree(worktree: Dictionary) -> void:
+	var old: String = String(worktree["path"])
+	var dialog: FileDialog = FileDialog.new()
+	dialog.use_native_dialog = true
+	dialog.access = FileDialog.ACCESS_FILESYSTEM
+	dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	dialog.title = tr("Locate %s") % _folder_name(old)
+	var parent: String = old.replace("\\", "/").trim_suffix("/").get_base_dir()
+	if DirAccess.dir_exists_absolute(parent):
+		dialog.current_dir = parent
+	dialog.dir_selected.connect(func(picked: String) -> void: locate_worktree_at(old, picked))
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			dialog.queue_free())
+	add_child(dialog)
+	dialog.popup_centered_ratio(0.6)
+
+
+## Points missing worktree `old` at folder `picked` (refused with a reason
+## when it is not that worktree); `worktree_located` follows.
+func locate_worktree_at(old: String, picked: String) -> int:
+	var job: int = session.locate_worktree(old, picked)
+	return _track(job, tr("Locating %s") % _folder_name(old), tr("Found %s") % _folder_name(picked),
+			func(ok: bool) -> void:
+				var moved: Dictionary = session.moved_worktree(job) if ok else {}
+				if not moved.is_empty():
+					worktree_located.emit(String(moved["from"]), String(moved["to"])))
+
+
 ## Asks before deleting `worktree` (a chip's ref: `path`, `short`, `branch`,
 ## `detached`, `changed`, `locked`), offering to delete its branch too
 ## (ticked once the check finds it merged) and its remote branch. It opens
@@ -2520,6 +2647,7 @@ func remove_worktree(worktree: Dictionary) -> void:
 	var listed: Dictionary = _worktree_at(path)
 	var branch: String = "" if bool(worktree.get("detached", false)) else String(worktree.get("branch", ""))
 	_worktree_delete = {"path": path, "changed": int(worktree.get("changed", 0)),
+		"missing": bool(worktree.get("prunable", false)),
 		"locked": bool(worktree.get("locked", false)), "operation": String(listed.get("operation", "")),
 		"head": String(listed.get("head", "")), "unreferenced": 0, "branch_info": {}, "rebasing": false}
 	_begin_form("delete_worktree", "Delete worktree", "Delete", _submit_worktree_delete)
@@ -2528,7 +2656,9 @@ func remove_worktree(worktree: Dictionary) -> void:
 			_folder_facts(), false, path)
 	if not branch.is_empty():
 		_add_branch_rows(_start_delete_info(branch, {"kind": "worktree"}))
-	_worktree_info_job = session.load_worktree_delete_info(path) if branch.is_empty() else -1
+	# A missing folder has nothing to check: no changes, operation or HEAD left.
+	_worktree_info_job = session.load_worktree_delete_info(path) \
+			if branch.is_empty() and not bool(_worktree_delete["missing"]) else -1
 	_form.validator = _check_worktree_delete
 	_form.make_destructive()
 	_form.open()
@@ -2586,6 +2716,8 @@ func _on_worktree_info(job: int) -> void:
 ## What deleting the worktree loses: its changes and lock, the operation in
 ## progress there, and the commits on no branch unless they are kept.
 func _folder_facts() -> Array[Dictionary]:
+	if bool(_worktree_delete.get("missing", false)):
+		return [_fact(tr("Folder already gone"), &"", tr("Only git's record of the worktree goes"), &"StatusWarning")]
 	var out: Array[Dictionary] = _worktree_facts(_worktree_delete)
 	var operation: String = String(_worktree_delete["operation"])
 	if OPERATION_FACTS.has(operation):

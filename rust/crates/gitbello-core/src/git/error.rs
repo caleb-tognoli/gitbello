@@ -76,6 +76,10 @@ pub enum GitErrorKind {
     /// (`safe.directory`); [`GitError::safe_directory`] is the folder to trust.
     #[error("the folder is not trusted")]
     UnsafeRepository,
+    /// A folder picked as a worktree's new place is not that worktree
+    /// (stderr says what it is instead); nothing was changed.
+    #[error("wrong folder")]
+    WrongWorktree,
     /// git has no name or email to commit with.
     #[error("no name and email to commit with")]
     IdentityUnknown,

@@ -4,7 +4,8 @@ extends PopupPanel
 ## list: a filter, then one row each with its marker, folder and branch, the
 ## changed files and the commits to push and pull in pills (`SyncCounts`),
 ## the shown worktree's row highlighted, then the worktree actions: New
-## worktree, Clean up and, while a folder is missing, Prune.
+## worktree and Clean up (a missing folder's row offers Locate… and Delete…
+## in its menu; Prune is in the Repository menu).
 ## Typing filters by folder or branch; Enter chooses the first match (the
 ## shown worktree when there is no filter; with no match, New worktree with
 ## the text as the branch name), Down moves into the rows and Up on
@@ -23,7 +24,7 @@ const THEME_TYPE: StringName = &"WorktreeList"
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
 ## The footer's actions: `[id, icon, with its label]`.
 const FOOTER: Array[Array] = [[&"task.new", &"Add", true], [&"", &"", false],
-[&"worktree.cleanup", &"Clear", false], [&"worktree.prune", &"StatusWarning", false]]
+[&"worktree.cleanup", &"Clear", false]]
 
 var _box: VBoxContainer = VBoxContainer.new()
 var _filter: FilterField = FILTER_FIELD.instantiate() as FilterField
@@ -94,10 +95,6 @@ func _ready() -> void:
 		button.pressed.connect(func() -> void: _run(id))
 		_footer.add_child(button)
 		_footer_buttons[id] = button
-	_footer_buttons[&"worktree.prune"].add_theme_color_override(&"icon_normal_color",
-			get_theme_color(&"warning_color", THEME_TYPE))
-	_footer_buttons[&"worktree.prune"].add_theme_color_override(&"icon_hover_color",
-			get_theme_color(&"warning_color", THEME_TYPE))
 	# The footer reads its actions when the list opens.
 	_filter.placeholder = tr("Filter worktrees")
 	popup_hide.connect(func() -> void:
@@ -276,8 +273,6 @@ func _update_texts() -> void:
 		button.text = action.label if bool(button.get_meta(&"labelled")) else ""
 		button.tooltip_text = Actions.tooltip(id)
 		button.disabled = not enabled
-		# Prune only shows while a folder is missing.
-		button.visible = enabled or id != &"worktree.prune"
 
 
 ## Closes the list and runs action `id` from the strip's icon.

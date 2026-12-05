@@ -828,6 +828,20 @@ impl AppCore {
         moved
     }
 
+    /// Moves the UI state kept for worktree `old` (its view, settings and
+    /// commit draft) to `new`, after the worktree moved.
+    #[func]
+    fn move_ui_state(&mut self, old: GString, new: GString) -> GString {
+        let (old, new) = (
+            PathBuf::from(old.to_string()),
+            PathBuf::from(new.to_string()),
+        );
+        self.ui_state
+            .rename(&old, &new)
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
     /// Reads the summaries of library entries `paths` in the background
     /// (a few at a time); each one ends with `repo_summary_ready`.
     #[func]

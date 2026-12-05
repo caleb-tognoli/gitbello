@@ -79,6 +79,7 @@ pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
         GitErrorKind::AlreadyExists => "already_exists",
         GitErrorKind::InUse => "in_use",
         GitErrorKind::FolderLeft => "folder_left",
+        GitErrorKind::WrongWorktree => "wrong_worktree",
         GitErrorKind::TrackedMatches => "tracked_matches",
         GitErrorKind::UnknownRevision => "unknown_revision",
         GitErrorKind::HookRejected => "hook_rejected",

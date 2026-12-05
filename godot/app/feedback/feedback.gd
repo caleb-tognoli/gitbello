@@ -219,14 +219,15 @@ func _forget(session: RepoSession) -> void:
 				toasts.finish_progress(item.toast)
 
 
-## Closes the Undo toasts of `session` whose undo entry is gone, and forgets
-## toasts already closed.
-func _close_undone(session: RepoSession) -> void:
+## Closes the Undo toasts whose undo entry is gone, and forgets toasts
+## already closed. Any session's job can take an entry back: a worktree move
+## is undone from whichever worktree is shown.
+func _close_undone(_session: RepoSession) -> void:
 	for tie: Dictionary in _undo_toasts.duplicate():
 		# Closed toasts are freed: check before casting.
 		if not is_instance_valid(tie["panel"]) or (tie["panel"] as Node).is_queued_for_deletion():
 			_undo_toasts.erase(tie)
-		elif tie["session"] == session and not session.undo_live(int(tie["job"])):
+		elif not (tie["session"] as RepoSession).undo_live(int(tie["job"])):
 			_undo_toasts.erase(tie)
 			toasts.close_toast(tie["panel"] as PanelContainer)
 

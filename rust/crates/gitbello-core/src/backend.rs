@@ -3117,6 +3117,13 @@ impl GitBackend for CliBackend {
             }
             WorktreeOp::Unlock { path } => cmd.arg("unlock").arg(worktree_arg(path)),
             WorktreeOp::Prune => cmd.arg("prune"),
+            WorktreeOp::Move { path, to } => cmd
+                .arg("move")
+                .arg(worktree_arg(path))
+                .arg(worktree_arg(to)),
+            WorktreeOp::Repair { paths } => paths
+                .iter()
+                .fold(cmd.arg("repair"), |cmd, path| cmd.arg(worktree_arg(path))),
         };
         cmd.cancel_token(cancel).run().map(drop)
     }

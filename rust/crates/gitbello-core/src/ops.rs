@@ -294,6 +294,17 @@ pub enum WorktreeOp {
     },
     /// Forgets worktrees whose folders are gone.
     Prune,
+    /// Moves linked worktree `path` to `to` (its parent must exist).
+    Move {
+        path: PathBuf,
+        to: PathBuf,
+    },
+    /// Mends the links between the repository and its worktrees after
+    /// folders moved: `paths` are where moved worktrees are now (empty: the
+    /// repository itself moved).
+    Repair {
+        paths: Vec<PathBuf>,
+    },
 }
 
 impl WorktreeOp {
@@ -304,6 +315,8 @@ impl WorktreeOp {
             Self::Lock { .. } => "lock worktree",
             Self::Unlock { .. } => "unlock worktree",
             Self::Prune => "prune worktrees",
+            Self::Move { .. } => "move worktree",
+            Self::Repair { .. } => "repair worktrees",
         }
     }
 }

@@ -30,6 +30,16 @@ var _active: WorktreeView = null
 ## A worktree delete waiting for the shown worktree to load: `{path, force,
 ## branch}`, or empty.
 var _pending_delete: Dictionary = {}
+## A worktree move waiting for the shown worktree to load (see
+## `_move_worktree`), or empty.
+var _pending_move: Dictionary = {}
+## The missing worktree whose chip was chosen (a `worktrees()` entry): the
+## missing panel shows instead of a view, with Locate… and Delete…; else {}.
+var _missing: Dictionary = {}
+var _missing_panel: CenterContainer = CenterContainer.new()
+var _missing_label: Label = Label.new()
+var _locate_button: Button = Button.new()
+var _missing_delete_button: Button = Button.new()
 
 @onready var _strip: WorktreeStrip = %Strip
 @onready var _pages: Control = %Pages
@@ -46,6 +56,46 @@ func _ready() -> void:
 	_strip.worktree_reveal_requested.connect(func(wt: Dictionary) -> void:
 		if _active != null and not bool(wt["prunable"]):
 			_active.ops().show_in_file_manager(String(wt["path"])))
+	_build_missing_panel()
+
+
+## The panel a missing worktree's chip shows: its folder, that it no longer
+## exists, and Locate… / Delete….
+func _build_missing_panel() -> void:
+	_missing_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_missing_panel.hide()
+	var box: VBoxContainer = VBoxContainer.new()
+	_missing_panel.add_child(box)
+	_missing_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(_missing_label)
+	var buttons: HBoxContainer = HBoxContainer.new()
+	buttons.alignment = BoxContainer.ALIGNMENT_CENTER
+	box.add_child(buttons)
+	_locate_button.theme_type_variation = &"PrimaryButton"
+	_locate_button.pressed.connect(func() -> void:
+		if _active != null and not _missing.is_empty():
+			_active.ops().locate_worktree(worktree_ref(_missing)))
+	buttons.add_child(_locate_button)
+	_missing_delete_button.pressed.connect(func() -> void:
+		if _active != null and not _missing.is_empty():
+			_active.ops().remove_worktree(worktree_ref(_missing)))
+	buttons.add_child(_missing_delete_button)
+	_pages.add_child(_missing_panel)
+	_update_missing_texts()
+
+
+func _update_missing_texts() -> void:
+	_locate_button.text = tr("Locate…")
+	_locate_button.icon = Actions.icon(&"worktree.locate")
+	_missing_delete_button.text = tr("Delete…")
+	_missing_delete_button.icon = Actions.icon(&"worktree.remove")
+	if not _missing.is_empty():
+		_missing_label.text = tr("%s\n\nThis worktree's folder no longer exists.") % String(_missing["path"])
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
+		_update_missing_texts()
 
 
 ## Shows the worktree of `first` (taking ownership of the session).
@@ -53,12 +103,17 @@ func setup(first: RepoSession) -> void:
 	_activate(_add_view(first))
 
 
-## Shows worktree `path`, making its view first if needed. Returns whether it
-## is shown (false when its folder cannot be opened).
+## Shows worktree `path`, making its view first if needed (a missing linked
+## worktree shows the missing panel). Returns whether it is shown (false when
+## its folder cannot be opened).
 func show_worktree(path: String) -> bool:
 	var existing: WorktreeView = view_for(path)
 	if existing != null:
 		_activate(existing)
+		return true
+	var listed: Dictionary = _listed(path)
+	if bool(listed.get("prunable", false)) and not bool(listed.get("is_main", false)) and _active != null:
+		_show_missing(listed)
 		return true
 	var opened: RepoSession = Core.open_session(path)
 	if opened == null:
@@ -74,6 +129,54 @@ func view_for(path: String) -> WorktreeView:
 		if Paths.same(v.worktree_path(), path) or Paths.same(v.repo_path(), path):
 			return v
 	return null
+
+
+## The missing worktree shown in place of a view (`worktrees()` entry), or {}.
+func missing_worktree() -> Dictionary:
+	return _missing
+
+
+## The missing panel's Locate… and Delete… buttons, for tests.
+func missing_buttons() -> Array[Button]:
+	return [_locate_button, _missing_delete_button]
+
+
+## The panel's text, for tests ("" while hidden).
+func missing_text() -> String:
+	return _missing_label.text if _missing_panel.visible else ""
+
+
+## `worktrees()`'s entry for `path`, or {}.
+func _listed(path: String) -> Dictionary:
+	for wt: Dictionary in worktrees():
+		if Paths.same(String(wt["path"]), path):
+			return wt
+	return {}
+
+
+## Shows missing worktree `wt` in place of the selected worktree's view,
+## which stays the tab's session (its operations run the panel's buttons).
+func _show_missing(wt: Dictionary) -> void:
+	if _active.has_unsaved_edits():
+		_active.leave_edits(_show_missing.bind(wt), _refresh_strip)
+		return
+	_missing = wt
+	for v: WorktreeView in _views:
+		v.visible = false
+	_missing_panel.show()
+	_update_missing_texts()
+	_refresh_strip()
+	state_changed.emit()
+
+
+## Hides the missing panel and shows the selected worktree's view again.
+func _hide_missing() -> void:
+	if _missing.is_empty():
+		return
+	_missing = {}
+	_missing_panel.hide()
+	if _active != null:
+		_active.visible = true
 
 
 ## Whether `path` is one of this repository's worktrees.
@@ -316,12 +419,14 @@ func _connect(v: WorktreeView) -> void:
 	v.worktree_open_requested.connect(_on_open_requested)
 	v.worktree_close_requested.connect(close_worktree)
 	v.worktree_delete_requested.connect(_delete_worktree)
+	v.worktree_move_requested.connect(_move_worktree)
+	v.worktree_located.connect(_on_worktree_located)
 	v.worktree_missing.connect(_on_worktree_missing.bind(v))
 
 
 func _disconnect(v: WorktreeView) -> void:
 	for sig: Signal in [v.state_changed, v.notice, v.worktree_open_requested, v.worktree_close_requested,
-			v.worktree_delete_requested, v.worktree_missing]:
+			v.worktree_delete_requested, v.worktree_move_requested, v.worktree_located, v.worktree_missing]:
 		for connection: Dictionary in sig.get_connections():
 			var callable: Callable = connection["callable"]
 			if callable.get_object() == self:
@@ -340,6 +445,8 @@ func _activate(v: WorktreeView) -> void:
 	if _active != null and _active != v and _active.has_unsaved_edits() and _views.has(_active):
 		_active.leave_edits(_activate.bind(v), _refresh_strip)
 		return
+	_missing = {}
+	_missing_panel.hide()
 	_active = v
 	for other: WorktreeView in _views:
 		other.visible = other == v
@@ -364,6 +471,7 @@ func _on_view_state(v: WorktreeView) -> void:
 	if v == _active:
 		_refresh_strip()
 		_run_pending_delete()
+		_run_pending_move()
 	state_changed.emit()
 
 
@@ -386,16 +494,65 @@ func _run_pending_delete() -> void:
 			String(pending["remote"]), pending["keep"] as Dictionary)
 
 
+## Moves worktree `from` to folder `to` from another worktree (`undo`: takes
+## back the repository's newest move, `to` its old folder): its own view
+## closes first (unsaved diff edits asked about), showing the main worktree,
+## and opens again at the new folder when it was the one shown, or at the old
+## one when the move failed.
+func _move_worktree(from: String, to: String, undo: bool) -> void:
+	var v: WorktreeView = view_for(from)
+	if v != null and v.has_unsaved_edits():
+		v.leave_edits(_move_worktree.bind(from, to, undo))
+		return
+	var shown: bool = v != null and v == _active and _missing.is_empty()
+	close_worktree(from)
+	_pending_move = {"from": from, "to": to, "undo": undo, "shown": shown}
+	_run_pending_move()
+
+
+## Runs the pending move once the shown worktree has loaded.
+func _run_pending_move() -> void:
+	if _pending_move.is_empty() or _active == null or not _active.session.is_ready():
+		return
+	var pending: Dictionary = _pending_move
+	_pending_move = {}
+	_active.ops().run_worktree_move(pending, _after_move.bind(pending))
+
+
+## A move ended: `moved` is `{from, to}`, or {} when it failed. The UI state
+## kept for the worktree goes with it.
+func _after_move(moved: Dictionary, pending: Dictionary) -> void:
+	if not moved.is_empty():
+		Core.move_ui_state(String(moved["from"]), String(moved["to"]))
+		if bool(pending["shown"]):
+			show_worktree(String(moved["to"]))
+	elif bool(pending["shown"]):
+		show_worktree(String(pending["from"]))
+
+
+## Missing worktree `from` was found at `to`: its UI state follows, and the
+## missing panel shows it at its new folder.
+func _on_worktree_located(from: String, to: String) -> void:
+	Core.move_ui_state(from, to)
+	if not _missing.is_empty() and Paths.same(String(_missing["path"]), from):
+		_hide_missing()
+		show_worktree(to)
+
+
 func _refresh_strip() -> void:
 	if _active == null or not is_node_ready():
 		return
 	var list: Array[Dictionary] = worktrees()
+	# The missing worktree was deleted, pruned or found: back to the view.
+	if not _missing.is_empty() and not list.is_empty() \
+			and not bool(_listed(String(_missing["path"])).get("prunable", false)):
+		_hide_missing()
 	if list.is_empty():
 		# Not read yet: show the selected worktree alone.
 		list.append({"path": _active.worktree_path(), "name": _active.worktree_path().replace("\\", "/").get_file(),
 			"branch": session.current_branch(), "head": "", "detached": false, "bare": false, "locked": false,
 			"lock_reason": "", "prunable": false, "is_main": true, "is_current": true, "badge": "", "changed": -1})
-	_strip.show_worktrees(list, _active.worktree_path())
+	_strip.show_worktrees(list, String(_missing["path"]) if not _missing.is_empty() else _active.worktree_path())
 
 
 ## A worktree's menu at a screen position, over `host` when it comes from a
@@ -415,6 +572,8 @@ func _on_chip_menu(wt: Dictionary, at_position: Vector2, host: Window = null) ->
 func current_worktree_ref() -> Dictionary:
 	if _active == null:
 		return {}
+	if not _missing.is_empty():
+		return worktree_ref(_missing)
 	for wt: Dictionary in worktrees():
 		if String(wt["path"]) == _active.worktree_path():
 			return worktree_ref(wt)

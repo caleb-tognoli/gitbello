@@ -1990,14 +1990,19 @@ func _register_merge_actions() -> void:
 ## discard, an ignore rule, a shelf discard or a conflict choice, whichever
 ## came last (core keeps the order). Undo last commit stays apart.
 func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
+	# A move of one of the repository's worktrees, undone from whichever is shown.
+	Actions.register(&"worktree.undo_move", "Undo move", "Worktrees",
+			func() -> void: current_page().ops().undo_worktree_move(), PackedStringArray(),
+			func() -> bool: return is_ready.call() and not session.call().newest_worktree_move().is_empty(),
+			_says("No moved worktree"))
 	var kinds: Dictionary[String, StringName] = {
 		"discard": &"changes.undo_discard", "ignore_rule": &"changes.undo_ignore",
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
-		"save": &"changes.undo_save"}
+		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move"}
 	var labels: Dictionary[String, String] = {
 		"discard": "Undo discard", "ignore_rule": "Undo ignore rule", "save": "Undo save",
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
-		"hide": "Undo hide edits", "show": "Undo show edits"}
+		"hide": "Undo hide edits", "show": "Undo show edits", "worktree_move": "Undo move worktree"}
 	var newest: Callable = func() -> String:
 		return String(session.call().newest_undo()) if is_ready.call() else ""
 	# The ignore stack also holds hidden and shown edits: name what Undo takes back.
@@ -2025,7 +2030,7 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 
 
 ## Worktree actions: the new-task and cleanup flows, and a chip's show,
-## open, lock, remove and prune.
+## open, lock, move, locate, remove and prune.
 func _register_worktree_actions() -> void:
 	var is_ready: Callable = func() -> bool:
 		var page: RepoTab = current_page()
@@ -2097,19 +2102,41 @@ func _register_worktree_actions() -> void:
 			func() -> void: ops.call().unlock_worktree(String(worktree.call()["path"])), PackedStringArray(),
 			func() -> bool: return bool(worktree.call().get("locked", false)),
 			func() -> String: return _or(_repo_block(), "Not locked"))
+	# A missing worktree's Delete… forgets it (its folder is already gone).
 	Actions.register(&"worktree.remove", "Delete…", "Worktrees",
 			func() -> void: ops.call().remove_worktree(worktree.call()), PackedStringArray(),
 			func() -> bool:
 				var wt: Dictionary = worktree.call()
-				return openable.call() and not bool(wt["is_main"]),
+				return not wt.is_empty() and not bool(wt["is_main"]),
+			func() -> String:
+				if worktree.call().is_empty():
+					return _or(_repo_block(), "Select a worktree")
+				return "The main worktree can't be deleted")
+	Actions.register(&"worktree.move", "Move…", "Worktrees",
+			func() -> void: ops.call().move_worktree(worktree.call()), PackedStringArray(),
+			func() -> bool:
+				var wt: Dictionary = worktree.call()
+				return openable.call() and not bool(wt["is_main"]) and not bool(wt["locked"]),
 			func() -> String:
 				var why: String = String(not_openable.call())
 				if why == "Worktree folder is missing":
-					return "Worktree folder is missing (Prune)"
-				return _or(why, "The main worktree can't be deleted"))
-	# The main worktree cannot be locked or deleted; Lock and Unlock show by turns.
+					return "Worktree folder is missing (Locate…)"
+				if not why.is_empty():
+					return why
+				if bool(worktree.call()["is_main"]):
+					return "The main worktree can't be moved"
+				return "Locked: unlock it first")
+	Actions.register(&"worktree.locate", "Locate…", "Worktrees",
+			func() -> void: ops.call().locate_worktree(worktree.call()), PackedStringArray(),
+			func() -> bool: return bool(worktree.call().get("prunable", false)),
+			func() -> String: return _or(_repo_block(), "Worktree folder is not missing"))
+	# The main worktree cannot be locked, moved or deleted; Lock and Unlock
+	# show by turns, and Locate… takes Move…'s place while the folder is missing.
 	var not_main: Callable = func() -> bool: return not bool(worktree.call().get("is_main", false))
 	Actions.set_visible(&"worktree.remove", not_main)
+	Actions.set_visible(&"worktree.move", func() -> bool:
+		return not_main.call() and not bool(worktree.call().get("prunable", false)))
+	Actions.set_visible(&"worktree.locate", func() -> bool: return bool(worktree.call().get("prunable", false)))
 	Actions.set_visible(&"worktree.lock", func() -> bool:
 		return not_main.call() and not bool(worktree.call().get("locked", false)))
 	Actions.set_visible(&"worktree.unlock", func() -> bool: return bool(worktree.call().get("locked", false)))
@@ -2149,6 +2176,9 @@ func _start_point(ref: Dictionary, commit: Dictionary) -> Array:
 ## The text of a toast about `error` in `repo_path` (`Toasts.message_provider`):
 ## git's, unless files whose edits are hidden are what is in the way.
 func _error_message(repo_path: String, error: Dictionary, message: String) -> String:
+	# Locate…'s refusals are the core's own sentences.
+	if String(error.get("kind", "")) == "wrong_worktree":
+		return tr(message)
 	if String(error.get("kind", "")) != "local_changes":
 		return message
 	var page: RepoTab = page_for(repo_path)
@@ -2198,6 +2228,8 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 		"in_use", "folder_left":
 			if not RepoOps.removed_worktree(error).is_empty():
 				fixes.append({"label": "Try again", "run": func() -> void: ops.retry_worktree_delete(error)})
+			elif not RepoOps.moved_worktree(error).is_empty():
+				fixes.append({"label": "Try again", "run": func() -> void: ops.retry_worktree_move(error)})
 	return fixes
 
 

@@ -230,9 +230,9 @@ func _update_style() -> void:
 
 
 ## The name in full text when shown or hovered, dimmed when its folder is
-## missing, muted otherwise; at most the theme's `max_width` wide, then "…".
+## missing (unless shown: the missing panel), muted otherwise; at most the theme's `max_width` wide, then "…".
 func _update_name_style() -> void:
-	if not worktree.is_empty() and bool(worktree["prunable"]):
+	if not worktree.is_empty() and bool(worktree["prunable"]) and not selected:
 		_name.theme_type_variation = &"WorktreeChipNameMissing"
 	elif selected or _hovered:
 		_name.theme_type_variation = &"WorktreeChipNameSelected"

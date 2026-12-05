@@ -30,13 +30,14 @@ static func ref(type: String) -> Array:
 
 
 ## A worktree's menu: its own items, then Branch ▸ (the menu of the branch
-## checked out there, with `branch_scope`: see `ActionMenu.scope`), then Lock
-## beside Delete (a lock keeps the worktree from being deleted or pruned).
+## checked out there, with `branch_scope`: see `ActionMenu.scope`), then Move…
+## (Locate… while its folder is missing), Lock beside Delete (a lock keeps the
+## worktree from being moved, deleted or pruned).
 static func worktree(branch_scope: Callable = Callable()) -> Array:
 	var out: Array = [_open(&"worktree.open_terminal", &"worktree.show_in_file_manager"), &"worktree.copy_path", &""]
 	if branch_scope.is_valid():
 		out.append_array([ActionMenu.scoped(_t("Branch"), ref("branch"), branch_scope, &"GitBranch"), &""])
-	out.append_array([&"worktree.lock", &"worktree.unlock", &"worktree.remove"])
+	out.append_array([&"worktree.move", &"worktree.locate", &"worktree.lock", &"worktree.unlock", &"worktree.remove"])
 	return out
 
 

@@ -84,6 +84,21 @@ impl UndoOrder {
         UndoKind::ALL.into_iter().find(|k| len(*k) > 0)
     }
 
+    /// [`Self::newest`] with the job that pushed it, `None` for an entry
+    /// pushed before the order was kept.
+    pub fn newest_entry(
+        &self,
+        len: impl Fn(UndoKind) -> usize,
+    ) -> Option<(UndoKind, Option<JobId>)> {
+        if let Some((kind, job)) = self.live(&len).next() {
+            return Some((kind, Some(job)));
+        }
+        UndoKind::ALL
+            .into_iter()
+            .find(|k| len(*k) > 0)
+            .map(|kind| (kind, None))
+    }
+
     /// Whether the entry `job` pushed is still on its stack (false once it
     /// was undone or dropped, or when `job` pushed none).
     pub fn is_live(&self, job: JobId, len: impl Fn(UndoKind) -> usize) -> bool {

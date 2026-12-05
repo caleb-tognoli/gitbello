@@ -90,6 +90,7 @@ mod shelf_ops;
 mod shelve_lines;
 mod trust;
 mod web_pages;
+mod worktree_move;
 use absorb::AbsorbState;
 pub use absorb::{ABSORB_CHECK_JOB_LABEL, FOLD_IN_CHECK_JOB_LABEL};
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
@@ -164,6 +165,11 @@ use shelf_ops::{ShelfOpsState, ShelfUndo};
 pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
 pub use web_pages::{TagOnRemote, LOCAL_ONLY_JOB_LABEL};
+use worktree_move::SharedMoves;
+pub use worktree_move::{
+    located_error, MovedWorktree, LOCATE_WORKTREE_JOB_LABEL, MOVE_WORKTREE_JOB_LABEL,
+    REPAIR_WORKTREES_JOB_LABEL, UNDO_MOVE_WORKTREE_JOB_LABEL,
+};
 
 /// Label of the job that resolves a repository when it is opened.
 pub const OPEN_JOB_LABEL: &str = "open repository";
@@ -1763,6 +1769,12 @@ impl RepoState {
         self.undo_order.newest(|kind| self.undo_len(kind))
     }
 
+    /// [`Self::newest_undo`] with the job that pushed it (`None` for an
+    /// entry pushed without one).
+    pub(crate) fn newest_undo_entry(&self) -> Option<(UndoKind, Option<JobId>)> {
+        self.undo_order.newest_entry(|kind| self.undo_len(kind))
+    }
+
     fn undo_len(&self, kind: UndoKind) -> usize {
         match kind {
             UndoKind::Discard => self.discards.len(),
@@ -2323,6 +2335,8 @@ pub struct Runtime {
     /// Folders (normalized) of removed worktrees that git could not fully
     /// delete; removing one again deletes the rest.
     leftover_worktrees: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Worktree moves and locates: results, and what Edit → Undo takes back.
+    worktree_moves: SharedMoves,
     /// How long a new worktree waits for its base's fetch.
     fetch_timeout: Duration,
     /// Where Open writes versions from the index and commits.
@@ -2408,6 +2422,7 @@ impl Runtime {
             locations: HashMap::new(),
             default_branch: FALLBACK_DEFAULT_BRANCH.to_owned(),
             leftover_worktrees: Arc::default(),
+            worktree_moves: Arc::default(),
             fetch_timeout: FETCH_TIMEOUT,
             versions_dir: crate::paths::versions_dir(),
             remote_tags_dir: crate::paths::cache_dir().map(|dir| dir.join("remote-tags")),
@@ -2636,6 +2651,10 @@ impl Runtime {
     pub fn library_relocate(&mut self, old: &Path, new: &Path) -> bool {
         let moved = self.library.relocate(old, new);
         if moved {
+            // Its linked worktrees still point at the old folder.
+            if new.exists() {
+                self.repair_worktrees(new);
+            }
             self.summaries.remove(&path_key(old));
             self.summaries.remove(&path_key(&normalize(new)));
         }
@@ -5990,6 +6009,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::WorktreeCreated(_)
         | JobOutput::WorktreeSetupDone(_)
         | JobOutput::WorktreeUndone(_)
+        | JobOutput::WorktreeMoved(_)
         | JobOutput::FastForwarded(_)
         | JobOutput::FastForwardUndone(_)
         | JobOutput::DefaultBranch(_) => {}

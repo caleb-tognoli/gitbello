@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Worktree folders
+- **Move…** on a worktree's menu moves its folder, named after its branch by default (or
+  anywhere you type or pick), keeping its view, settings and commit draft. Undo in the
+  toast or Edit → Undo moves it back.
+- A worktree whose folder was moved by hand gets **Locate…**: pick where it went and
+  gitbello links it again (`git worktree repair`). Choosing its chip shows Locate… and
+  Delete…; Delete… on a missing worktree forgets it and can still delete its branch.
+- Prune missing worktrees moved to the Repository menu. Home's Change location now
+  repairs the moved repository's linked worktrees.
+
 ### Commit and push
 - **Commit and push** (Ctrl+Shift+Enter, the commit button's ▾, the Commit menu and the
   palette) commits, then pushes or publishes the branch. It is greyed while amending a

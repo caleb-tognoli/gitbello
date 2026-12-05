@@ -37,7 +37,7 @@ func run() -> void:
 	strip.list_button().pressed.emit()
 	var all_list: WorktreeListPopover = strip.all_list()
 	expect_eq(all_list.rows().size(), 2, "the list has both real worktrees")
-	expect(not all_list.footer_button(&"worktree.prune").visible, "Prune shows only while a folder is missing")
+	expect(all_list.footer_button(&"worktree.prune") == null, "Prune is in the Repository menu, not the footer")
 	var cleanup: Button = all_list.footer_button(&"worktree.cleanup")
 	expect(cleanup.visible and not cleanup.disabled and cleanup.text.is_empty(), "Clean up is an icon in the footer")
 	expect_eq(all_list.footer_button(&"task.new").text, "New worktree…", "the footer's New worktree is labelled")
@@ -88,9 +88,9 @@ func run() -> void:
 	await get_tree().process_frame
 	var branch_menu: ActionMenu = page.context_menu().submenu("Branch")
 	var chip_menu: ActionMenu = page.context_menu()
-	expect_eq(chip_menu.top_labels(), PackedStringArray(["Open in", "Copy path", "Branch", "Lock…", "Delete…"]),
-			"the chip's menu: its own items, Branch ▸, then Lock beside Delete")
-	expect(chip_menu.item_count == 7 and chip_menu.is_item_separator(2) and chip_menu.is_item_separator(4),
+	expect_eq(chip_menu.top_labels(), PackedStringArray(["Open in", "Copy path", "Branch", "Move…", "Lock…", "Delete…"]),
+			"the chip's menu: its own items, Branch ▸, then Move, Lock and Delete")
+	expect(chip_menu.item_count == 8 and chip_menu.is_item_separator(2) and chip_menu.is_item_separator(4),
 			"Branch ▸ in a group of its own")
 	if branch_menu != null:
 		expect(&"branch.rename" in branch_menu.action_ids() and &"branch.copy_name" in branch_menu.action_ids(),
