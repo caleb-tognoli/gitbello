@@ -10,7 +10,7 @@ Three lists fold: Changes, a History commit's files and Compare's files. Shelves
 - **The header.** An arrow (▸ closed, ▾ open), the group's name and its file count in a chip right after it; its tooltip reads "Folded files: <group>". In Changes it also has a checkbox: all, none or some of its files checked, and a click (or Space) checks or clears every file it holds. The files under an open header are indented one column.
 - **Opening and closing.** Groups start closed. A click on the arrow, a double-click on the header, Enter, Right and Left open and close one; Right on an open header goes to its first file, Left on a folded file to its header. A closed group's files are not rows, so Up and Down step over them. Each list remembers which groups are open for the session (nothing is saved).
 - **Filters.** While Changes' text filter or a popover filter, or Compare's filter, is on, the groups holding matches open and show the matching files; when it clears they go back to how they were.
-- **What doesn't change.** Conflicted and resolved files never fold. Counts (the Changes header, a commit's "N changed files", Compare's) include folded files, and so does what Shelve all and Discard all act on.
+- **What doesn't change.** Conflicted and resolved files never fold. Counts (the Changes header, a commit's "N changed files", Compare's) include folded files, and so does what Shelve… and Discard… act on from the list header.
 - **The header's menu:** Stop folding here (switches the group off in this repository: its own group, or a global one only here) and Folded files….
 
 ## 2. Folded files…

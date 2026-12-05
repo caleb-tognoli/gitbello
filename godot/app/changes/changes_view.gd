@@ -46,12 +46,15 @@ var feedback: Feedback = null:
 ## Runs the shelf flows (forms, confirmations); set by the worktree view.
 var ops: RepoOps = null
 
-var _confirm: ConfirmationDialog = ConfirmationDialog.new()
 ## The diff's unsaved edits and the questions that guard them.
 var _unsaved: UnsavedEdits = UnsavedEdits.new()
-## Runs when the user confirms the discard dialog.
-var _pending_discard: Callable = Callable()
 var _menu: ActionMenu = ActionMenu.new()
+## Which menu the running Shelve… or Discard… came from: &"row" (a file's
+## or the diff's), &"header" (the list header's), else &"" (the palette, the
+## menu bar or a shortcut); set while a menu fills and runs its choice.
+var _scope: StringName = &""
+## The most files a discard form lists (the rest are counted).
+const DISCARD_FORM_ROWS: int = 100
 ## The quick rules and the Ignore dialog.
 var _ignore: IgnoreOps = IgnoreOps.new()
 ## The quick rules of the Ignore submenu, by item id.
@@ -199,11 +202,6 @@ func _ready() -> void:
 	_diff_panel.open_side_requested.connect(func(side: String) -> void: session.open_version("changes", side))
 	add_child(_both_menu)
 	_diff_panel.clear("No file selected")
-	_confirm.confirmed.connect(func() -> void:
-		if _pending_discard.is_valid():
-			_pending_discard.call()
-		_pending_discard = Callable())
-	add_child(_confirm)
 	add_child(_unsaved)
 	_commit_box.unsaved = _unsaved
 	_diff_panel.disk_action.connect(func(id: String) -> void:
@@ -491,44 +489,57 @@ func _on_shelf_replaced(old_oid: String, new_oid: String) -> void:
 	_shelves.replace_shelf(old_oid, new_oid)
 
 
-## Shelves the highlighted file after asking for a name.
-func shelve_selected() -> void:
-	if ops == null:
+## Shelve…: from a file's menu or a shortcut, the highlighted file; else
+## (the list header's menu, the palette, the menu bar) the checked files,
+## a partly checked one with its checked lines, or every listed file when
+## none is checked. Asks for a name. Paths are taken before any dialog.
+func shelve() -> void:
+	if ops == null or session == null:
 		return
+	if _acts_on_file():
+		var file: PackedStringArray = _shelvable_highlighted()
+		_unsaved.before_action(func() -> void: ops.shelve(file), file)
+		return
+	var checked: PackedStringArray = session.shown_picked_paths()
+	var picked: bool = not checked.is_empty()
+	var paths: PackedStringArray = checked if picked else session.shown_change_paths()
+	_unsaved.before_action(func() -> void: ops.shelve(paths, picked), paths)
+
+
+func can_shelve() -> bool:
+	if _acts_on_file():
+		return not _shelvable_highlighted().is_empty()
+	return session != null and session.shown_change_count() > 0
+
+
+func _shelvable_highlighted() -> PackedStringArray:
 	var paths: PackedStringArray = PackedStringArray()
 	for index: int in _list.highlighted_rows():
 		var row: Dictionary = _list.row(index)
 		if row.has("path") and not bool(row.get("conflicted", false)) and not bool(row.get("ignored", false)):
 			paths.append(String(row["path"]))
-	_unsaved.before_action(func() -> void: ops.shelve(paths), paths)
+	return paths
 
 
-func can_shelve() -> bool:
-	for index: int in _list.highlighted_rows():
-		var row: Dictionary = _list.row(index)
-		if not bool(row.get("conflicted", true)) and not bool(row.get("ignored", false)):
-			return true
-	return false
+## Whether Shelve… and Discard… act on the highlighted file (or the diff's
+## lines) rather than the checked files: run from a file's or the diff's
+## menu, or by a shortcut.
+func _acts_on_file() -> bool:
+	return _scope == &"row" or (_scope == &"" and Actions.by_shortcut())
 
 
-## Header actions cover the listed files ("all") or the checked ones among
-## them ("selected"), never the highlighted row. Capture paths before opening
-## a dialog.
-func shelve_listed() -> void:
-	if ops != null and session != null:
-		var paths: PackedStringArray = session.shown_change_paths()
-		_unsaved.before_action(func() -> void: ops.shelve(paths), paths)
-
-
-func discard_listed() -> void:
-	if session != null:
-		_discard_paths(session.shown_change_paths())
-
-
-func shelve_checked() -> void:
-	if ops != null and session != null:
-		var paths: PackedStringArray = session.shown_picked_paths()
-		_unsaved.before_action(func() -> void: ops.shelve(paths, true), paths)
+## The list header menu's label of Shelve… or Discard… (`discard_label` picks
+## which): "Shelve all…" when every listed file is checked or none is, else
+## "Shelve 3 files…"; "" elsewhere (the action's own label).
+func scope_label(discard_label: bool) -> String:
+	if _scope != &"header" or session == null:
+		return ""
+	var checked: int = session.shown_picked_paths().size()
+	if checked == 0 or checked >= session.shown_change_count():
+		return tr("Discard all…") if discard_label else tr("Shelve all…")
+	if checked == 1:
+		return tr("Discard 1 file…") if discard_label else tr("Shelve 1 file…")
+	return (tr("Discard %d files…") if discard_label else tr("Shelve %d files…")) % checked
 
 
 ## Shelves the diff lines the selection touches (or the caret's line).
@@ -545,14 +556,26 @@ func can_shelve_lines() -> bool:
 	return session != null and session.can_shelve_lines() and not _diff_view.selected_or_cursor().is_empty()
 
 
-func discard_checked() -> void:
-	if session != null:
-		_discard_paths(session.shown_picked_paths())
-
-
 func _show_header_menu(at: Vector2) -> void:
-	_menu.open([&"changes.absorb", &"", &"changes.shelve_checked", &"changes.shelve_listed", &"",
-		&"changes.discard_checked", &"changes.discard_listed"], at)
+	_open_menu([&"changes.absorb", &"", &"changes.shelve", &"changes.discard"], at, &"header")
+
+
+## Opens the shared menu with `ids` at `at`; Shelve… and Discard… in it act
+## on `scope` (see `_scope`).
+func _open_menu(ids: Array, at: Vector2, scope: StringName = &"") -> void:
+	_menu.scope = func(body: Callable) -> Variant:
+		_scope = scope
+		var result: Variant = body.call()
+		_scope = &""
+		return result
+	# Delete takes the highlighted file, not what the header's Discard… takes.
+	var no_keys: Array[StringName] = []
+	if scope == &"header":
+		no_keys.append(&"changes.discard")
+	_menu.hidden_shortcuts = no_keys
+	_scope = scope
+	_menu.open(ids, at)
+	_scope = &""
 
 
 func context_menu() -> ActionMenu:
@@ -604,7 +627,7 @@ func _show_shelf_file(oid: String, path: String) -> void:
 
 
 func _show_shelf_menu(_shelf: Dictionary, at: Vector2) -> void:
-	_menu.open([&"shelf.restore", &"shelf.rename", &"", &"shelf.discard"], at)
+	_open_menu([&"shelf.restore", &"shelf.rename", &"", &"shelf.discard"], at)
 
 
 func _show_shelf_file_menu(row: int, at: Vector2) -> void:
@@ -612,7 +635,7 @@ func _show_shelf_file_menu(row: int, at: Vector2) -> void:
 	if path.is_empty():
 		return
 	_shelf_files.choose_path(path)
-	_menu.open(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"]),
+	_open_menu(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"]),
 		_shelf_files.get_screen_position() + at)
 
 
@@ -681,15 +704,6 @@ func diff_view_focused() -> bool:
 	return _diff_view.has_focus()
 
 
-## Toggles the focused checkboxes: the diff's highlighted lines when it has
-## focus, else the highlighted files.
-func toggle_selected() -> void:
-	if _diff_view.has_focus():
-		toggle_diff_lines()
-	else:
-		_list.toggle_selection()
-
-
 ## Picks the highlighted diff lines, or leaves them out when all are picked.
 ## Returns whether anything changed.
 func toggle_diff_lines() -> bool:
@@ -730,34 +744,57 @@ func _absolute(path: String) -> String:
 	return session.toplevel().path_join(path)
 
 
-## Discards the focused selection after a confirmation: diff lines, or the
-## highlighted file (back to the last commit; `undo_discard` brings them
-## back, untracked files included).
-func discard_selection() -> void:
-	if _diff_view.has_focus():
-		_discard_lines()
+## Discard…: from a file's or the diff's menu or a shortcut, the diff's
+## selected lines when the diff has focus, else the highlighted file; else
+## (the list header's menu, the palette) the checked files, or every listed
+## file when none is checked. Asks first (`RepoOps.confirm_discard`); back
+## to the last commit, and `undo_discard` brings them back, untracked files
+## included.
+func discard() -> void:
+	if session == null:
 		return
-	var rows: PackedInt32Array = PackedInt32Array()
-	for index: int in _list.highlighted_rows():
-		if not bool(_list.row(index).get("ignored", false)):
-			rows.append(index)
-	_discard_paths(_list.paths(rows))
+	if _acts_on_file():
+		if _diff_view.has_focus():
+			_discard_lines()
+			return
+		var rows: PackedInt32Array = PackedInt32Array()
+		for index: int in _list.highlighted_rows():
+			if not bool(_list.row(index).get("ignored", false)):
+				rows.append(index)
+		_discard_paths(_list.paths(rows))
+		return
+	var checked: PackedStringArray = session.shown_picked_paths()
+	_discard_paths(checked if not checked.is_empty() else session.shown_change_paths())
+
+
+func can_discard() -> bool:
+	return _acts_on_file() or (session != null and session.shown_change_count() > 0)
 
 
 func _discard_paths(paths: PackedStringArray) -> void:
-	if paths.is_empty():
+	if paths.is_empty() or ops == null:
 		return
 	if _unsaved.blocks(paths):
 		_unsaved.before_action(_discard_paths.bind(paths), paths)
 		return
-	var question: String = tr("Discard the changes in %s? They go back to the last commit. You can undo this with %s.")
-	if _commit_box.is_amend():
-		question = tr("Discard working edits in %s? Files return to the original commit being amended. To leave changes out of the amended commit, uncheck them instead. You can undo this with %s.")
-	_ask(question % [_describe(paths), Actions.shortcut_label(&"changes.undo_discard")], func() -> void:
+	ops.confirm_discard(_files_of(paths), func() -> void:
 		var job: int = session.discard_paths(paths)
 		if feedback != null:
 			feedback.track(session, job, "Discarding", tr("Discarded the changes in %s") % _describe(paths),
-					null, Callable(), undo_discard))
+					null, Callable(), undo_discard), _commit_box.is_amend(), 0, DISCARD_FORM_ROWS)
+
+
+## `paths` as `{path, code}` for the discard form, with each file's change
+## code as the list has it ("" for a file in a closed group).
+func _files_of(paths: PackedStringArray) -> Array[Dictionary]:
+	var codes: Dictionary[String, String] = {}
+	for row: Dictionary in session.change_rows(0, session.change_row_count()):
+		if row.has("path"):
+			codes[String(row["path"])] = String(row.get("code", ""))
+	var out: Array[Dictionary] = []
+	for path: String in paths:
+		out.append({"path": path, "code": codes.get(path, "")})
+	return out
 
 
 ## Restore line endings: the files get back the line endings (and final
@@ -822,9 +859,9 @@ func undo_save() -> void:
 		feedback.track(session, job, "Undoing save", "", _diff_panel)
 
 
-## The discard confirmation, for tests.
-func confirm_dialog() -> ConfirmationDialog:
-	return _confirm
+## The discard form (`RepoOps.confirm_discard`), for tests.
+func discard_form() -> FormDialog:
+	return ops.form() if ops != null else null
 
 
 func commit() -> bool:
@@ -948,20 +985,11 @@ func _discard_lines() -> void:
 	if _unsaved.blocks():
 		_unsaved.before_action(_discard_lines)
 		return
+	if ops == null:
+		return
 	var path: String = String(session.diff_info().get("path", ""))
-	var what: String = tr("the selected lines") if rows.size() > 1 else tr("the selected line")
-	_ask(tr("Discard %s in %s? You can undo this with %s.") % [
-		what, path.get_file(), Actions.shortcut_label(&"changes.undo_discard")],
-		func() -> void: session.apply_lines("discard", rows))
-
-
-func _ask(text: String, on_confirm: Callable) -> void:
-	_confirm.title = tr("Discard changes")
-	_confirm.dialog_text = text
-	_confirm.ok_button_text = tr("Discard")
-	_pending_discard = on_confirm
-	_confirm.popup_centered()
-	_confirm.get_ok_button().grab_focus()
+	ops.confirm_discard(_files_of(PackedStringArray([path])),
+			func() -> void: session.apply_lines("discard", rows), false, rows.size())
 
 
 static func _describe(paths: PackedStringArray) -> String:
@@ -1085,8 +1113,8 @@ func _on_selection_changed() -> void:
 ## Context menu for the list or the diff: the actions that apply right now.
 func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	# The files' menu acts on the highlighted file: open it, resolve it, ignore
-	# it, then shelve or discard it. The checked files' actions are in the
-	# header's.
+	# it, then shelve or discard it (the header's Shelve… and Discard… take
+	# the checked files).
 	var ids: Array = Menus.changed_file(_ignore_menu())
 	if source == _diff_view:
 		ids = Menus.diff([&"changes.restore_line_endings", &"changes.shelve_lines", &"changes.discard",
@@ -1101,7 +1129,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	var count: int = _list.highlighted_rows().size()
 	if source != _diff_view and count > 1:
 		ids.push_front(ActionMenu.title(tr("%d files") % count))
-	_menu.open(ids, source.get_screen_position() + at_position)
+	_open_menu(ids, source.get_screen_position() + at_position, &"row")
 
 
 ## The Ignore ▸ submenu of the files' menu: the quick rules for the

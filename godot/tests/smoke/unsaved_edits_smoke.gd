@@ -84,10 +84,10 @@ func run() -> void:
 	await _type_at_end("Z")
 	list.select_only(_session.change_index("app.txt"))
 	list.grab_focus()
-	_view.discard_selection()
+	press("Delete")
 	expect(_dialog_says("Save them first?"), "Discard asks to save first")
 	_unsaved.answer("cancel")
-	expect(not _view.confirm_dialog().visible, "Cancel does not go on to the discard question")
+	expect(not _view.discard_form().visible, "Cancel does not go on to the discard question")
 
 	# Another file: Save / Discard / Cancel. Cancel keeps the file shown.
 	_select(list, "notes.txt")

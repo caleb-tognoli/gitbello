@@ -41,7 +41,8 @@ func run() -> void:
 	# Shelve app.txt (highlighted first) under a name.
 	var list: ChangeList = view.list()
 	expect_eq(list.path_at(list.cursor), "app.txt", "app.txt is highlighted")
-	expect(Actions.run_action(&"changes.shelve"), "Shelve… runs")
+	view.list().context_menu_requested.emit(list.cursor, Vector2.ZERO)
+	expect(view.context_menu().press_id(&"changes.shelve"), "the file's Shelve… runs")
 	var ops: RepoOps = page.ops()
 	var form: FormDialog = ops.form()
 	expect(await wait_until(func() -> bool: return form.visible), "the shelve form asks for a name")
@@ -190,9 +191,10 @@ func run() -> void:
 	var wip: Dictionary = _shelf(session, "work in progress")
 	expect(shelves.select_shelf(String(wip.get("oid", ""))), "the stash can be selected")
 	expect(Actions.run_action(&"shelf.discard"), "Discard shelf… runs")
-	var confirm: ConfirmationDialog = ops.confirm_dialog()
-	expect(await wait_until(func() -> bool: return confirm.visible), "discarding asks first")
-	confirm.get_ok_button().pressed.emit()
+	expect(await wait_until(func() -> bool: return form.visible and form.title == "Discard shelf"), "discarding asks first")
+	expect_eq(form.item_texts(), PackedStringArray(["work in progress"]), "the form names the shelf")
+	expect(form.item_facts("shelf").size() >= 1, "with its facts: %s" % form.item_facts("shelf"))
+	expect(form.submit(), "Discard submits")
 	expect(await wait_until(func() -> bool: return session.shelves().is_empty()), "the stash is dropped")
 	expect(await wait_until(func() -> bool: return page.view == WorktreeView.View.CHANGES),
 			"discarding the last shelf returns to Changes")
@@ -213,10 +215,10 @@ func run() -> void:
 	var header_label: Control = view.list_header().get_node("%Label") as Control
 	_click_at(header_label.get_global_rect().get_center(), MOUSE_BUTTON_RIGHT)
 	expect(view.context_menu().visible, "right-clicking the changed-file count opens its menu")
-	expect_eq(view.menu_labels(), PackedStringArray(["Absorb changes…", "Shelve selected…", "Shelve all…", "Discard selected…", "Discard all…"]),
-			"the header offers operations on the checked files and the whole list")
+	expect_eq(view.menu_labels(), PackedStringArray(["Absorb changes…", "Shelve all…", "Discard all…"]),
+			"the header offers Shelve and Discard of the checked files, all of them here")
 	view.context_menu().hide()
-	expect(Actions.run_action(&"changes.shelve_listed"), "header Shelve runs")
+	expect(Actions.run_action(&"changes.shelve"), "Shelve… runs on the checked files")
 	expect(form.visible, "bulk shelving asks for a name")
 	(form.field("name") as LineEdit).text = "Final shelf"
 	expect(form.submit(), "bulk shelf submits")
@@ -261,9 +263,9 @@ func run() -> void:
 	# The same header action honors the visible list even when filtered.
 	for query: String in ["app.txt", ""]:
 		view.filter_field().set_text(query)
-		expect(Actions.run_action(&"changes.discard_listed"), "header Discard runs")
-		expect(view.confirm_dialog().visible, "bulk discard asks for confirmation")
-		view.confirm_dialog().get_ok_button().pressed.emit()
+		expect(Actions.run_action(&"changes.discard"), "Discard… runs on the checked files")
+		expect(form.visible and form.title == "Discard changes", "bulk discard asks for confirmation")
+		expect(form.submit(), "Discard submits")
 		var remaining: int = 1 if not query.is_empty() else 0
 		expect(await wait_until(func() -> bool: return session.change_count() == remaining), "discard covers only listed paths")
 		if not query.is_empty():
@@ -295,8 +297,9 @@ func run() -> void:
 	view.context_menu().hide()
 	var original_oid: String = String(view.selected_shelf()["oid"])
 	expect(Actions.run_action(&"shelf.discard_file"), "discard the selected shelved file")
-	expect(ops.confirm_dialog().visible, "file discard asks for confirmation")
-	ops.confirm_dialog().get_ok_button().pressed.emit()
+	expect(form.visible and form.title == "Discard shelved file", "file discard asks for confirmation")
+	expect_eq(form.item_texts(), PackedStringArray(["notes.txt"]), "the form names the file")
+	expect(form.submit(), "Discard submits")
 	expect(await wait_until(func() -> bool: return view.shelf_files().row_count() == 1 and String(view.selected_shelf().get("oid", "")) != original_oid), "discard selects the remainder and reloads its files")
 	expect_eq(session.change_count(), 0, "discarding a shelved file leaves the working copy alone")
 	expect_eq(String(view.selected_shelf().get("name", "")), "File actions", "the shelf keeps its name")
@@ -310,7 +313,7 @@ func run() -> void:
 	expect_eq(read_file(repo.path_join("app.txt")), "v2\n", "app.txt stays shelved")
 	expect_eq(view.selected_shelf_file(), "app.txt", "next remaining file is selected")
 	expect(Actions.run_action(&"shelf.discard_file"), "discard the last shelved file")
-	ops.confirm_dialog().get_ok_button().pressed.emit()
+	expect(form.submit(), "Discard submits")
 	expect(await wait_until(func() -> bool: return session.shelves().is_empty() and page.view == WorktreeView.View.CHANGES), "last-file discard uses the normal empty-shelf fallback")
 	expect(Actions.run_action(&"shelf.undo_discard"), "undo last-file discard")
 	expect(await wait_until(func() -> bool: return session.shelves().size() == 1), "the shelf reappears")

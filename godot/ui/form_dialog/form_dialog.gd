@@ -215,6 +215,11 @@ func _fit_lists() -> void:
 		var rows: Control = scroll.get_child(0) as Control
 		var frame: float = scroll.get_theme_stylebox(&"panel").get_minimum_size().y
 		var full: float = rows.get_combined_minimum_size().y + frame
+		var max_rows: int = int(scroll.get_meta(&"max_rows", 0))
+		if max_rows > 0 and rows.get_child_count() > max_rows:
+			var row_height: float = (rows.get_child(0) as Control).get_combined_minimum_size().y \
+					+ float(rows.get_theme_constant(&"separation"))
+			full = minf(full, frame + row_height * (max_rows + 0.5))
 		var least: float = minf(full, frame + float(get_theme_constant(&"icon_size", THEME_TYPE) * 6))
 		scroll.custom_minimum_size.y = clampf(share, least, full)
 
@@ -364,6 +369,43 @@ func browse_folder(key: String) -> void:
 func add_item(key: String, icon: StringName, text: String, value: bool = true, fixed: bool = false,
 		facts: Array = [], indent: bool = false, tooltip: String = "", rename_key: String = "",
 		lead: String = "") -> CheckBox:
+	var row: HBoxContainer = _item_row(key, icon, text, value, fixed, facts, indent, tooltip, rename_key, lead)
+	_add_label("")
+	_box.add_child(row)
+	return row.get_meta(&"check") as CheckBox
+
+
+## Fixed item rows (`{icon, text, facts, tooltip}`, see `add_item`) in a list
+## that scrolls past `max_rows` rows, or sooner when the window is short:
+## everything a delete form acts on when that can be many things.
+func add_items(items: Array, max_rows: int = 10) -> ScrollContainer:
+	var rows: VBoxContainer = VBoxContainer.new()
+	for item: Dictionary in items:
+		rows.add_child(_item_row("", StringName(item.get("icon", &"")), String(item["text"]), true, true,
+				item.get("facts", []), false, String(item.get("tooltip", ""))))
+	var scroll: ScrollContainer = add_list("items", "", rows)
+	scroll.set_meta(&"max_rows", max_rows)
+	return scroll
+
+
+## The names in the item rows' chips (`add_item`, `add_items`), in order,
+## for tests and screenshots.
+func item_texts() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	_collect_item_texts(_box, out)
+	return out
+
+
+func _collect_item_texts(node: Node, out: PackedStringArray) -> void:
+	for child: Node in node.get_children():
+		if child.has_meta(&"check"):
+			out.append((child.get_meta(&"check") as CheckBox).accessibility_name)
+		else:
+			_collect_item_texts(child, out)
+
+
+func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: bool,
+		facts: Array, indent: bool, tooltip: String, rename_key: String = "", lead: String = "") -> HBoxContainer:
 	var row: HBoxContainer = HBoxContainer.new()
 	row.tooltip_text = tooltip
 	var check: CheckBox = CheckBox.new()
@@ -415,12 +457,11 @@ func add_item(key: String, icon: StringName, text: String, value: bool = true, f
 		check.toggled.connect(func(_on: bool) -> void:
 			_touched[key] = true
 			_touch(key))
-	_add_label("")
-	_box.add_child(row)
+	row.set_meta(&"check", check)
 	if not key.is_empty():
 		_fields[key] = check
 		_facts[key] = facts_box
-	return check
+	return row
 
 
 ## Replaces the facts of item `key` (see `add_item`).

@@ -103,10 +103,6 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"changes.show_edits": &"Restore",
 	&"changes.ignore_hint": &"GitIgnore",
 	&"changes.shelve": &"GitShelf",
-	&"changes.shelve_listed": &"GitShelf",
-	&"changes.discard_listed": &"Remove",
-	&"changes.shelve_checked": &"GitShelf",
-	&"changes.discard_checked": &"Remove",
 	&"view.shelves": &"GitShelf",
 	&"view.compare": &"GitCompare",
 	&"branch.compare": &"GitCompare",
@@ -455,6 +451,8 @@ var _actions: Dictionary[StringName, Action] = {}
 ## The control that started the action running now (null between runs, or
 ## when it came from a shortcut or the palette).
 var _origin: Control = null
+## Whether the action running now came from its shortcut.
+var _by_shortcut: bool = false
 var _overrides: Dictionary[StringName, String] = {}
 var _parsed: Dictionary[StringName, Array] = {}
 
@@ -579,6 +577,20 @@ func run_action(id: StringName, source: Control = null) -> bool:
 	_origin = outer
 	action_ran.emit(id)
 	return true
+
+
+func _run_by_shortcut(id: StringName) -> bool:
+	var outer: bool = _by_shortcut
+	_by_shortcut = true
+	var ran: bool = run_action(id)
+	_by_shortcut = outer
+	return ran
+
+
+## Whether the action running now came from its shortcut (not a menu, a
+## button or the palette): Delete acts on the focused file.
+func by_shortcut() -> bool:
+	return _by_shortcut
 
 
 ## The control that started the action running now, or null.
@@ -739,7 +751,7 @@ func _input(event: InputEvent) -> void:
 		return
 	if not action.in_text_fields and (not _is_command_key(key) or _is_text_editing_key(key)):
 		return
-	if run_action(id):
+	if _run_by_shortcut(id):
 		get_viewport().set_input_as_handled()
 
 
@@ -764,7 +776,7 @@ func _shortcut_input(event: InputEvent) -> void:
 	if key == null or not key.pressed or key.echo:
 		return
 	var id: StringName = action_for_event(key)
-	if id != &"" and run_action(id):
+	if id != &"" and _run_by_shortcut(id):
 		get_viewport().set_input_as_handled()
 
 

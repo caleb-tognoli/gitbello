@@ -1056,23 +1056,6 @@ func _register_change_actions() -> void:
 	var has_file: Callable = func() -> bool:
 		return in_changes.call() and not current_page().changes().current_path().is_empty()
 	var no_file: Callable = _says("Select a changed file")
-	var has_listed: Callable = func() -> bool:
-		return in_changes.call() and current_page().session.shown_change_count() > 0
-	Actions.register(&"changes.shelve_listed", "Shelve all…", "Changes",
-			func() -> void: changes.call().shelve_listed(), PackedStringArray(), has_listed,
-			_says("No changed files"))
-	Actions.register(&"changes.discard_listed", "Discard all…", "Changes",
-			func() -> void: changes.call().discard_listed(), PackedStringArray(), has_listed,
-			_says("No changed files"))
-	# "Selected" files are the checked ones the list shows.
-	var has_checked: Callable = func() -> bool:
-		return in_changes.call() and not current_page().session.shown_picked_paths().is_empty()
-	Actions.register(&"changes.shelve_checked", "Shelve selected…", "Changes",
-			func() -> void: changes.call().shelve_checked(), PackedStringArray(), has_checked,
-			_says("No checked files"))
-	Actions.register(&"changes.discard_checked", "Discard selected…", "Changes",
-			func() -> void: changes.call().discard_checked(), PackedStringArray(), has_checked,
-			_says("No checked files"))
 	Actions.register(&"changes.clear_filters", "Clear all filters", "Changes",
 			func() -> void: changes.call().filter_field().clear_filters(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and changes.call().filter_field().is_active(),
@@ -1083,11 +1066,9 @@ func _register_change_actions() -> void:
 			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No filter options on"))
 	var not_in_changes: Callable = func() -> String: return _view_block(WorktreeView.View.CHANGES)
 	var not_ready: Callable = _repo_block
-	Actions.register(&"changes.toggle_selected", "Include or leave out the selection", "Changes",
-			func() -> void: changes.call().toggle_selected(), PackedStringArray(), in_changes, not_in_changes)
-	Actions.register(&"changes.include_all", "Include all changes", "Changes",
+	Actions.register(&"changes.include_all", "Include all", "Changes",
 			func() -> void: changes.call().pick_all(true), PackedStringArray(["Ctrl+Shift+S"]), repo_ready, not_ready)
-	Actions.register(&"changes.exclude_all", "Leave out all changes", "Changes",
+	Actions.register(&"changes.exclude_all", "Leave out all", "Changes",
 			func() -> void: changes.call().pick_all(false), PackedStringArray(["Ctrl+Shift+U"]), repo_ready, not_ready)
 	# Find in file: Ctrl+F in a diff or a blame opens its find bar (below);
 	# F3 and Shift+F3 step while one is open, before History's and Search's.
@@ -1199,9 +1180,14 @@ func _register_change_actions() -> void:
 				current_page().show_view(WorktreeView.View.CHANGES)
 				changes.call().focus_message(),
 			PackedStringArray(["Ctrl+Shift+M"]), repo_ready, not_ready)
+	# Shelve… and Discard… act on the file from its menu or a shortcut, else on
+	# the checked files (ChangesView.discard, ChangesView.shelve).
 	Actions.register(&"changes.discard", "Discard…", "Changes",
-			func() -> void: changes.call().discard_selection(), PackedStringArray(["Delete"]), in_changes,
-			not_in_changes)
+			func() -> void: changes.call().discard(), PackedStringArray(["Delete"]),
+			func() -> bool: return in_changes.call() and changes.call().can_discard(),
+			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No changed files"))
+	Actions.get_action(&"changes.discard").dynamic_label = func() -> String:
+		return changes.call().scope_label(true) if in_changes.call() else ""
 	Actions.register(&"changes.shelve_lines", "Shelve lines…", "Changes",
 			func() -> void: changes.call().shelve_lines(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_shelve_lines(),
@@ -1273,9 +1259,11 @@ func _register_change_actions() -> void:
 	# Shelves (UX.md Shelves): on the highlighted file, the selected shelf,
 	# or the newest one left on this branch by a switch.
 	Actions.register(&"changes.shelve", "Shelve…", "Shelves",
-			func() -> void: changes.call().shelve_selected(), PackedStringArray(),
+			func() -> void: changes.call().shelve(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_shelve(),
-			_says("Select a changed file"))
+			_says("No changed files"))
+	Actions.get_action(&"changes.shelve").dynamic_label = func() -> String:
+		return current_page().changes().scope_label(false) if in_changes.call() else ""
 	var has_shelf: Callable = func() -> bool:
 		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES \
 				and not current_page().changes().selected_shelf().is_empty()

@@ -1,11 +1,11 @@
 extends Node
 ## Shelving lines in numbered shots, menus drawn in and their items printed
 ## (greyed ones with why): f.txt with line 9 unticked, the diff's menu with
-## Shelve lines…, the list header's menu, Shelve selected…'s form and the
+## Shelve lines…, the list header's menu, Shelve…'s form (checked files) and the
 ## Changes list after it (only the ticked line left f.txt), the shelf's
 ## preview, Shelve lines… on the line left (its form, then the list), both
 ## shelves restored onto each other's lines, a new file's diff menu (Shelve
-## lines… greyed), then the diff's menu, the list after Shelve selected… and
+## lines… greyed), then the diff's menu, the list after Shelve… and
 ## the shelf's preview in the light theme. `--before` (a build without
 ## Shelve lines…) shoots the first five only, under the same names.
 ## Builds its own repository in `--work` and shelves and restores there: an
@@ -76,7 +76,7 @@ func _run() -> void:
 	view.list_header().context_menu_requested.emit(_anchor - view.list_header().get_global_rect().position)
 	await _shot("header-menu", view.context_menu())
 	view.context_menu().hide()
-	Actions.run_action(&"changes.shelve_checked")
+	Actions.run_action(&"changes.shelve")
 	await _until(func() -> bool: return form.visible)
 	(form.field("name") as LineEdit).text = "Half of f.txt"
 	await _shot_window(form, "shelve-selected-form")
@@ -127,7 +127,7 @@ func _run() -> void:
 	await _shot("new-file-diff-menu", view.context_menu())
 	view.context_menu().hide()
 
-	# Light: the diff's menu, Shelve selected… again, the shelf's preview.
+	# Light: the diff's menu, Shelve… again, the shelf's preview.
 	Actions.run_action(&"view.theme_light")
 	DirAccess.remove_absolute(repo.path_join("new.txt"))
 	await _until(func() -> bool: return session.change_index("new.txt") < 0)
@@ -139,7 +139,7 @@ func _run() -> void:
 	diff.context_menu_requested.emit(_row(diff, "two"), _anchor - diff.get_global_rect().position)
 	await _shot("diff-menu-light", view.context_menu())
 	view.context_menu().hide()
-	Actions.run_action(&"changes.shelve_checked")
+	Actions.run_action(&"changes.shelve")
 	await _until(func() -> bool: return form.visible)
 	(form.field("name") as LineEdit).text = "Half of f.txt"
 	form.submit()

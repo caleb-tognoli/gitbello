@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Shelve and Discard
+- Changes has one **Shelve…** and one **Discard…** instead of six: a file's menu and Delete
+  act on that file, the list header's menu and the palette on the checked files (every
+  listed file when none is checked), and the header's menu says how many ("Shelve 3
+  files…", "Discard all…"). "Include or leave out the selection" is gone (click the box or
+  press Space); "Include all" and "Leave out all" keep Ctrl+Shift+S and Ctrl+Shift+U.
+- Discarding asks with the same narrow form as Delete branch: a shelf shows its file count,
+  branch, age and "auto"; a shelved file its shelf; changed files one row each (a new file
+  marked, since it leaves the disk) with "Discard 3 files"; diff lines their count. While
+  amending it says the files go back to the commit being amended.
+
 ### Operation log
 - **Edit → Operation log…** lists what moved your branches, tags and checkouts, newest
   first: gitbello's commits, checkouts, merges, rebases, resets and branch changes, and

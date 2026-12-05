@@ -1,5 +1,5 @@
 extends SmokeTest
-## Shelving lines: "Shelve selected…" takes only the ticked lines of a partly
+## Shelving lines: Shelve… on the checked files takes only the ticked lines of a partly
 ## ticked file, and "Shelve lines…" in the Changes diff's menu shelves the
 ## lines the selection touches; restoring puts them back onto the lines left.
 ## Builds its own repository in the fixtures folder. Skipped without `--fixtures`.
@@ -34,7 +34,7 @@ func run() -> void:
 	session.pick_lines(_lines(diff, ["9", "nine"]), false)
 	expect(await wait_until(func() -> bool: return String(session.change_rows(0, 1)[0].get("pick", "")) == "partial"),
 			"f.txt is partly ticked")
-	expect(Actions.run_action(&"changes.shelve_checked"), "Shelve selected… runs")
+	expect(Actions.run_action(&"changes.shelve"), "Shelve… runs on the checked files")
 	expect(await wait_until(func() -> bool: return form.visible), "it asks for a name")
 	(form.field("name") as LineEdit).text = "ticked"
 	expect(form.submit(), "the form submits")

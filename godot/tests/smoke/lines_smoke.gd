@@ -101,7 +101,7 @@ func run() -> void:
 	press("Down")
 	expect_eq(diff.line_text(diff.cursor), "line b", "cursor on +line b")
 	press("Delete")
-	var dialog: ConfirmationDialog = view.confirm_dialog()
+	var dialog: FormDialog = view.discard_form()
 	expect(await wait_until(func() -> bool: return dialog.visible), "discard asks for confirmation")
 	press("Enter")
 	expect(await wait_until(func() -> bool: return read_file(readme) == "# repo 7\nline a\n"),

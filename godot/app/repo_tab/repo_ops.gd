@@ -627,19 +627,98 @@ func restore_shelf_file(shelf: Dictionary, path: String) -> void:
 			tr("Restoring %s") % path.get_file())
 
 
+## Discards `path` from `shelf` after the delete form: the file and the
+## shelf it leaves. The toast offers Undo.
 func discard_shelf_file(shelf: Dictionary, path: String) -> void:
-	_ask("Discard shelved file", tr("Discard %s from “%s”? You can undo this discard.") % [path, shelf["name"]], "Discard",
-			func() -> void:
-				_track(session.discard_shelf_file(String(shelf["oid"]), path), "Discarding shelved file",
-						tr("Discarded %s from the shelf") % path.get_file(), Callable(), null, undo_shelf_discard), true)
+	_begin_form("discard_shelf_file", "Discard shelved file", "Discard", func(_values: Dictionary) -> void:
+		_track(session.discard_shelf_file(String(shelf["oid"]), path), "Discarding shelved file",
+				tr("Discarded %s from the shelf") % path.get_file(), Callable(), null, undo_shelf_discard))
+	_form.narrow()
+	var code: String = ""
+	for file: Dictionary in session.shelf_files(String(shelf["oid"])):
+		if String(file["path"]) == path:
+			code = String(file["code"])
+	_form.add_item("file", _file_icon(code), path, true, true, [_fact(String(shelf["name"]), &"", "", &"GitShelf")])
+	_form.make_destructive()
+	_form.open()
 
 
+## Discards `shelf` after the delete form: the shelf with its files, branch
+## and age. The toast offers Undo.
 func discard_shelf(shelf: Dictionary) -> void:
+	var oid: String = String(shelf["oid"])
 	var shelf_name: String = String(shelf["name"])
-	_ask("Discard shelf", tr("Discard the shelf “%s”? Its changes are lost unless you undo right away.") % shelf_name, "Discard",
-			func() -> void:
-				_track(session.discard_shelf(String(shelf["oid"])), "Discarding the shelf",
-						tr("Discarded the shelf “%s”") % shelf_name, Callable(), null, undo_shelf_discard), true)
+	_begin_form("discard_shelf", "Discard shelf", "Discard", func(_values: Dictionary) -> void:
+		_track(session.discard_shelf(oid), "Discarding the shelf",
+				tr("Discarded the shelf “%s”") % shelf_name, Callable(), null, undo_shelf_discard))
+	_form.narrow()
+	_form.add_item("shelf", &"GitShelf", shelf_name, true, true, _shelf_facts(shelf))
+	_form.make_destructive()
+	_form.open()
+	if session.shelf_files(oid).is_empty():
+		# The count follows once the files are read.
+		session.shelf_files_loaded.connect(func(loaded: String) -> void:
+			if loaded == oid and _form_kind == "discard_shelf" and _form.visible:
+				_form.set_item_facts("shelf", _shelf_facts(shelf)), CONNECT_ONE_SHOT)
+		session.load_shelf_files(oid)
+
+
+## A shelf's facts in its discard form: its files (once read), its branch,
+## its age and "auto" for an automatic shelf.
+func _shelf_facts(shelf: Dictionary) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var files: int = session.shelf_files(String(shelf["oid"])).size()
+	if files > 0:
+		out.append(_fact(_files(files)))
+	var branch: String = String(shelf["branch"])
+	if not branch.is_empty():
+		out.append(_fact(branch, &"", "", &"GitBranch"))
+	out.append(_fact(ago(int(Time.get_unix_time_from_system()) - int(shelf["time"]))))
+	if bool(shelf["auto"]):
+		out.append(_fact(tr("auto"), &"", tr("Left when switching branch")))
+	return out
+
+
+## Asks before Changes discards: `files` are `{path, code}` (a row each, a
+## new file marked: it leaves the disk), `lines` the number of diff lines
+## when discarding lines of the one file. While amending the files go back
+## to the commit being amended, which the form says. Past `max_rows` files
+## the rest are counted. Runs `run` on Discard.
+func confirm_discard(files: Array[Dictionary], run: Callable, amending: bool = false, lines: int = 0,
+		max_rows: int = 100) -> void:
+	var ok_text: String = tr("Discard")
+	if lines == 0 and files.size() > 1:
+		ok_text = tr("Discard %d files") % files.size()
+	_begin_form("discard", "Discard working edits" if amending else "Discard changes", ok_text,
+			func(_values: Dictionary) -> void: run.call())
+	_form.narrow()
+	if amending:
+		_form.add_note("Back to the commit being amended. Uncheck to leave out instead.")
+	var items: Array[Dictionary] = []
+	for file: Dictionary in files.slice(0, max_rows):
+		var code: String = String(file.get("code", ""))
+		var facts: Array[Dictionary] = []
+		if lines > 0:
+			facts.append(_fact(tr("1 line") if lines == 1 else tr("%d lines") % lines))
+		elif code == "?":
+			facts.append(_fact(tr("new file"), &"warning", tr("Not in git yet: it leaves the disk")))
+		elif code == "D":
+			facts.append(_fact(tr("deleted")))
+		items.append({"icon": _file_icon(code), "text": String(file["path"]), "facts": facts})
+	if items.size() == 1:
+		_form.add_item("file", items[0]["icon"], items[0]["text"], true, true, items[0]["facts"])
+	else:
+		_form.add_items(items)
+	if files.size() > max_rows:
+		_form.add_note(tr("and %d more") % (files.size() - max_rows))
+	_form.make_destructive()
+	_form.open()
+	_form.get_ok_button().grab_focus()
+
+
+## The icon of a file with change `code` (as in the file lists).
+static func _file_icon(code: String) -> StringName:
+	return FileRowPainter.CODE_ICONS.get(code, &"FileModified")
 
 
 func undo_shelf_discard() -> void:

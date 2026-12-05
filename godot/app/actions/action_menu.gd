@@ -46,6 +46,10 @@ var origin: Control = null
 ## Action id -> the text shown instead of its `menu_label` (set before
 ## `fill`): "Publish branch" for a push that publishes.
 var label_overrides: Dictionary[StringName, String] = {}
+## Actions whose shortcut this menu leaves out: here the item acts on
+## something else than the key does (the list header's Discard… takes the
+## checked files, Delete the highlighted one).
+var hidden_shortcuts: Array[StringName] = []
 ## `func(id: StringName) -> String`: the tooltip of an enabled item (a
 ## disabled one shows why it is disabled), or an invalid Callable for none.
 var tooltip_for: Callable = Callable()
@@ -293,7 +297,7 @@ func _add_action(id: StringName) -> void:
 	if action.is_checkable():
 		set_item_checked(index, action.is_checked())
 	var shortcuts: PackedStringArray = Actions.shown_shortcuts(id)
-	if not shortcuts.is_empty():
+	if not shortcuts.is_empty() and not id in hidden_shortcuts:
 		var event: InputEventKey = Shortcuts.parse(shortcuts[0])
 		if event != null:
 			var shortcut: Shortcut = Shortcut.new()
