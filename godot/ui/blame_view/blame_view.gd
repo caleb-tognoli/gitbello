@@ -6,7 +6,7 @@ extends DiffView
 ##
 ## Rows come from `source` as `RepoSession.blame_lines` gives them: unchanged
 ## lines plus `commit`, `first`, `author`, `email`, `time`, `summary`, `age`,
-## `working`, `own` and `focus`. The gutter names a commit on the first line
+## `working`, `own`, `focus`, `skipped` and `from`. The gutter names a commit on the first line
 ## of its run (and on the top row, so a long run keeps its name while it scrolls)
 ## with the author's avatar and name and, at its edge, the date. It
 ## draws a line between runs and a bar in the commit's age: faint for the
@@ -15,7 +15,10 @@ extends DiffView
 ## gutter. The blamed version's own lines (`own`: what its diff showed as
 ## added) are drawn as added lines, with the + mark; the focused commit's
 ## lines are tinted in the lists' selection colour (over the green on the
-## version's own lines). Clicking the gutter (or
+## version's own lines). A line still on a skipped commit (`skipped`: git
+## found no earlier commit for it) has its name and picture muted; a line
+## from another file (`from`, its path there) says so in the tooltip.
+## Clicking the gutter (or
 ## Enter on a line) emits `commit_clicked`. Colours and sizes come from the
 ## `BlameView` theme type.
 
@@ -25,6 +28,8 @@ signal commit_clicked(oid: String, row: int)
 const BLAME_THEME_TYPE: StringName = &"BlameView"
 ## Shaped gutter texts kept (cleared when full).
 const TEXT_CACHE: int = 512
+## How opaque a skipped commit's picture is.
+const SKIPPED_ALPHA: float = 0.45
 
 ## Asks for the authors' profile pictures (`AvatarPainter`).
 var session: RepoSession = null
@@ -151,12 +156,14 @@ func _draw_lead(index: int, data: Dictionary, rect: Rect2) -> void:
 				rect.end.x - _padding - x)
 		return
 	var author: String = String(data.get("author", ""))
+	var skipped: bool = bool(data.get("skipped", false))
 	AvatarPainter.draw(self, self, Vector2(x + _avatar * 0.5, center), _avatar, author,
-			String(data.get("email", "")), AppTheme.bold_font(), Color(0, 0, 0, 0), 1.5, 1.0,
-			session)
+			String(data.get("email", "")), AppTheme.bold_font(), Color(0, 0, 0, 0), 1.5,
+			SKIPPED_ALPHA if skipped else 1.0, session)
 	x += _avatar + _gap
 	var author_width: float = _widths[&"author"]
-	_draw_gutter_text(&"author", author, x, center, _blame_colors[&"author_color"], author_width)
+	_draw_gutter_text(&"author", author, x, center,
+			_blame_colors[&"meta_color"] if skipped else _blame_colors[&"author_color"], author_width)
 	x += author_width + _gap
 	var date: TextLine = _text(&"date", RelativeDate.text(int(data.get("time", 0)), _now, _utc_offset), _widths[&"date"])
 	# Dates end at the gutter's edge.
@@ -207,7 +214,8 @@ func _set_hover_commit(oid: String) -> void:
 
 
 ## Over the gutter: the commit's subject, its author and exact date, and
-## its full hash.
+## its full hash; then where the line came from (another file) and why it
+## is still on a skipped commit.
 func _get_tooltip(at_position: Vector2) -> String:
 	var row: int = row_at(at_position)
 	if row < 0 or at_position.x >= _lead_width():
@@ -217,8 +225,13 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return ""
 	if bool(data.get("working", false)):
 		return tr("Not committed yet")
-	return "%s\n%s · %s\n%s" % [String(data.get("summary", "")), String(data.get("author", "")),
+	var text: String = "%s\n%s · %s\n%s" % [String(data.get("summary", "")), String(data.get("author", "")),
 			RelativeDate.exact(int(data.get("time", 0)), _utc_offset), String(data["commit"])]
+	if not String(data.get("from", "")).is_empty():
+		text += "\n" + tr("From %s") % String(data["from"])
+	if bool(data.get("skipped", false)):
+		text += "\n" + tr("Skipped commit: no earlier commit has this line")
+	return text
 
 
 func _update_theme() -> void:

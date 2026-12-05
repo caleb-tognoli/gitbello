@@ -61,7 +61,7 @@ commands:
   file-history <root> <file> [--from <rev>] [--rows a..b] [--lines a..b] [--patch] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
-  blame <root> <file> [--rev <rev>] [-w] [-M] [--lines a..b] [--time]
+  blame <root> <file> [--rev <rev>] [-w] [-M|-C] [--ignore-rev <oid>]... [--lines a..b] [--time]
   find <root> <file> <text> [--staged] [--case] [--word] [--split] [--time]
                                    Find in file over a file's diff, its
                                    collapsed gaps included: the count and

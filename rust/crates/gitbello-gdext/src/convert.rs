@@ -1,6 +1,6 @@
 //! Core models to Godot dictionaries and arrays. Conversion only.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gitbello_core::blame::BlameLoad;
 use gitbello_core::changes::{change_code, is_conflicted, FilePick};
@@ -2030,12 +2030,15 @@ pub fn ignore_preview(preview: &IgnorePreview) -> VarDictionary {
 }
 
 /// A blame: `{open, state, oid, path, lines, blamed, commits, loading,
-/// error, focus}`. `state` is `loading` (the text or more lines are to
+/// error, focus, focus_lines, skipped, skipped_listed, skips_own}`. `state` is `loading` (the text or more lines are to
 /// come), `done`, `error`, `binary`, `too_large` or `missing` (the working
 /// copy has no such file); `oid` is empty for the working copy; `lines` and
 /// `blamed` count the file's lines and those git has reported so far;
 /// `focus` is the focused commit's hash, `focus_lines` whether any line
-/// is blamed on it.
+/// is blamed on it; `skipped` the skipped commits' hashes (the
+/// repository's, for every blame), `skipped_listed` how many of them an
+/// ignore file names, `skips_own` whether the user skipped or took back
+/// any (what Clear undoes).
 pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
     let Some(blame) = blame else {
         return vdict! { "open" => false };
@@ -2069,6 +2072,17 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
         "focus_lines" => blame
             .focus()
             .is_some_and(|oid| table.next_run_of(oid, 0, true).is_some()),
+        "skipped" => &table
+            .skips()
+            .oids
+            .iter()
+            .map(|oid| GString::from(oid.as_str()))
+            .collect::<PackedStringArray>(),
+        "skipped_listed" => to_i64(table.skips().listed.len()),
+        "skips_own" => {
+            let skips = table.skips();
+            skips.oids.len() > skips.listed.len() || skips.named.len() > skips.listed.len()
+        },
     }
 }
 
@@ -2078,8 +2092,11 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
 /// until git reports the line), `first` (the line starts a run of its
 /// commit), `author`, `email`, `time`, `summary`, `age` (0 for the oldest
 /// commit of the file, 1 for the newest), `working` (not committed yet),
-/// `own` (the blamed version's own line: what its diff showed as added)
-/// and `focus` (the line is the focused commit's).
+/// `own` (the blamed version's own line: what its diff showed as added),
+/// `focus` (the line is the focused commit's), `skipped` (the line is
+/// on a skipped commit: git found no earlier one to give it to) and `from`
+/// (the file the line came from when it is none of the names the file had:
+/// lines copied from another file; else "").
 /// Adds `found`, the `[start, end)` pairs `query` matches, to each text line
 /// of `rows` (side by side, to both sides of `{left, right}` rows): a find
 /// in a diff or the blame (`FindResults` gives the matches' order).
@@ -2120,7 +2137,15 @@ pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split:
     }
 }
 
-pub fn blame_rows(blame: &BlameState, start: usize, count: usize) -> Array<VarDictionary> {
+///
+/// `names` are the names the file had (its history's): a line from any
+/// other path came from another file.
+pub fn blame_rows(
+    blame: &BlameState,
+    names: &[PathBuf],
+    start: usize,
+    count: usize,
+) -> Array<VarDictionary> {
     let focus = blame.focus();
     let table = blame.table();
     let syntax = table.syntax();
@@ -2148,12 +2173,20 @@ pub fn blame_rows(blame: &BlameState, start: usize, count: usize) -> Array<VarDi
                 row.set("working", commit.is_working());
                 row.set("own", table.is_own(line));
                 row.set("focus", focus == Some(commit.oid.as_str()));
+                row.set("skipped", table.is_skipped(line));
+                let from = table
+                    .block_of(line)
+                    .map(|block| &block.path)
+                    .filter(|path| !names.is_empty() && !names.contains(path));
+                row.set("from", &from.map(|p| path_str(p)).unwrap_or_default());
             }
             None => {
                 row.set("commit", &GString::new());
                 row.set("first", false);
                 row.set("own", false);
                 row.set("focus", false);
+                row.set("skipped", false);
+                row.set("from", &GString::new());
             }
         }
         out.push(&row);
@@ -2162,7 +2195,9 @@ pub fn blame_rows(blame: &BlameState, start: usize, count: usize) -> Array<VarDi
 }
 
 /// What blame says of line `line` (0-based): `{commit, author, email, time,
-/// summary, working, boundary, path, orig_line, previous, previous_path}`.
+/// summary, working, boundary, skipped, path, orig_line, previous,
+/// previous_path}`. `skipped`: the commit is skipped and git found no
+/// earlier one for the line.
 /// `path` is the file's name in the commit, `orig_line` the line's number
 /// there, `previous` the commit the line came from ("" when this commit
 /// added it). Empty until git reports the line.
@@ -2183,6 +2218,7 @@ pub fn blame_line(blame: &BlameState, line: usize) -> VarDictionary {
         "summary" => &gstr(&commit.summary),
         "working" => commit.is_working(),
         "boundary" => commit.boundary,
+        "skipped" => table.is_skipped(line),
         "path" => &path_str(&block.path),
         "orig_line" => table.orig_line(line).map_or(0, i64::from),
         "previous" => &previous,

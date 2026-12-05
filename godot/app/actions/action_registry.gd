@@ -150,6 +150,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"file_history.lines": &"FileHistory",
 	&"blame.before": &"History",
 	&"blame.show_changes": &"FileHistory",
+	&"blame.toggle_skip": &"Skip",
 	&"shelf.restore": &"Restore",
 	&"shelf.restore_file": &"Restore",
 	&"shelf.discard_file": &"Remove",

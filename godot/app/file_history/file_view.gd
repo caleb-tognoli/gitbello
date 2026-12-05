@@ -48,19 +48,30 @@ const SLOT: String = "file"
 ## A version's context menu.
 const VERSION_MENU_ACTIONS: Array[StringName] = [&"file_history.compare_versions", &"",
 	&"file_history.open_version", &"file_history.show_in_history", &"file_history.copy_hash", &"",
-	&"file_history.restore"]
+	&"blame.toggle_skip", &"", &"file_history.restore"]
 ## The blame's slot for the minimap and the next and previous change.
 const BLAME_SLOT: String = "blame"
 ## A blamed line's context menu.
-const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"file_history.lines", &"",
+const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"blame.toggle_skip",
+	&"file_history.lines", &"",
 	&"file_history.show_in_history", &"file_history.copy_hash", &"", &"diff.copy", &"diff.select_all", &"",
 	&"file_history.open_version", &"", &"diff.toggle_minimap"]
 ## The blame options' chips: id, icon, label and action.
 const BLAME_OPTIONS: Array[Dictionary] = [
 	{"id": "ignore_whitespace", "icon": "TextFile", "label": "Ignore whitespace",
 		"action": "blame.toggle_ignore_whitespace"},
-	{"id": "detect_moves", "icon": "GitRebase", "label": "Detect moved lines", "action": "blame.toggle_detect_moves"},
 ]
+## The Follow lines choice of the blame's options: `Core.blame_follow` ids.
+const FOLLOW_CHOICES: Array[Dictionary] = [
+	{"id": "off", "label": "Off", "tooltip": "Don't follow moved lines", "action": "blame.follow_off"},
+	{"id": "file", "label": "In file", "tooltip": "Follow lines moved within the file", "action": "blame.follow_file"},
+	{"id": "files", "label": "Across files", "tooltip": "Follow lines moved or copied from other files",
+		"action": "blame.follow_files"},
+]
+## The action of each Follow lines choice.
+const FOLLOW_ACTIONS: Dictionary[String, StringName] = {
+	"off": &"blame.follow_off", "file": &"blame.follow_file", "files": &"blame.follow_files",
+}
 ## Characters of the start's name on its chip (the tooltip has all of it).
 const MAX_START_CHARS: int = 40
 const DIFF_PANEL: PackedScene = preload("res://ui/diff_view/diff_panel.tscn")
@@ -134,6 +145,14 @@ var _blame_status: Label = Label.new()
 var _blame_options: Button = Button.new()
 var _blame_popover: OptionsPopover = OptionsPopover.new()
 var _blame_badge: CountBadge = CountBadge.new()
+## The options' Skipped commits row: how many, and Clear.
+var _skipped_text: Label = Label.new()
+var _skipped_clear: Button = Button.new()
+## The commits blame skips, kept while a blame runs again (its list is
+## read before its lines).
+var _skipped: PackedStringArray = PackedStringArray()
+var _skipped_listed: int = 0
+var _skips_own: bool = false
 var _blame_area: Control = Control.new()
 var _blame_view: BlameView = BlameView.new()
 var _blame_loading: LoadingIndicator = LoadingIndicator.new()
@@ -278,9 +297,27 @@ func _build_blame() -> void:
 	var chips: Array[Dictionary] = []
 	chips.assign(BLAME_OPTIONS)
 	_blame_popover.add_chips("", chips)
-	_blame_popover.changed.connect(func(id: String, on: bool) -> void:
+	_blame_popover.add_segmented("follow", "Follow lines", FOLLOW_CHOICES, Core.blame_follow(), "off", true)
+	var skipped_row: HBoxContainer = HBoxContainer.new()
+	_skipped_text.theme_type_variation = &"OptionsRowLabel"
+	_skipped_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_skipped_text.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	skipped_row.add_child(_skipped_text)
+	_skipped_clear.theme_type_variation = &"OptionsClear"
+	_skipped_clear.icon = AppTheme.tintable_icon(&"Close")
+	_skipped_clear.focus_mode = Control.FOCUS_ALL
+	_skipped_clear.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_skipped_clear.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_skipped_clear.pressed.connect(func() -> void: Actions.run_action(&"blame.clear_skips", _skipped_clear))
+	skipped_row.add_child(_skipped_clear)
+	_blame_popover.add_control("Skipped commits", skipped_row)
+	_blame_popover.changed.connect(func(id: String, value: Variant) -> void:
+		if id == "follow":
+			if String(value) != Core.blame_follow():
+				Actions.run_action(FOLLOW_ACTIONS.get(String(value), &"blame.follow_off"), _blame_options)
+			return
 		for option: Dictionary in BLAME_OPTIONS:
-			if option["id"] == id and on != _blame_option(id):
+			if option["id"] == id and bool(value) != _blame_option(id):
 				Actions.run_action(StringName(option["action"]), _blame_options))
 	add_child(_blame_popover)
 	_blame_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -391,6 +428,11 @@ func set_session(value: RepoSession) -> void:
 	_details_header.session = session
 	_blame_view.session = session
 	_request = {}
+	# Another repository skips other commits.
+	_skipped = PackedStringArray()
+	_skipped_listed = 0
+	_skips_own = false
+	_list.skipped = _skipped
 	if session != null:
 		session.file_history_changed.connect(_on_history_changed)
 		session.blame_changed.connect(_on_blame_changed)
@@ -809,7 +851,7 @@ func _blame_selected() -> void:
 		session.close_blame()
 	else:
 		session.blame_file_version("" if _selected == "working" else _selected,
-				Core.blame_ignore_whitespace(), Core.blame_detect_moves())
+				Core.blame_ignore_whitespace(), Core.blame_follow())
 	_on_blame_changed()
 
 
@@ -890,6 +932,14 @@ func _on_blame_changed() -> void:
 		_blame_info["focus"] = ""
 		session.focus_blame_commit("")
 	_list.marked = String(_blame_info.get("focus", "")) if is_open else ""
+	# A blame that runs again reads its skipped commits first: keep the last
+	# ones meanwhile.
+	if is_open and (state != "loading" or not PackedStringArray(info.get("skipped", [])).is_empty()):
+		_skipped = PackedStringArray(info.get("skipped", []))
+		_skipped_listed = int(info.get("skipped_listed", 0))
+		_skips_own = bool(info.get("skips_own", false))
+		_list.skipped = _skipped
+		_update_blame_options()
 	_update_blame_status()
 	_show_blame_details()
 
@@ -1060,16 +1110,79 @@ func show_blame_changes() -> void:
 			String(line.get("path", "")))
 
 
-## Shows the saved blame options in the popover and counts those on.
+## Shows the saved blame options and the skipped commits in the popover,
+## and counts those on (skipped commits count as one).
 func _update_blame_options() -> void:
 	for option: Dictionary in BLAME_OPTIONS:
 		_blame_popover.set_value(String(option["id"]), _blame_option(String(option["id"])))
-	_blame_badge.count = _blame_popover.count()
+	_blame_popover.set_value("follow", Core.blame_follow())
+	_skipped_text.text = skipped_text()
+	_skipped_clear.visible = _skips_own
+	_skipped_clear.text = tr("Clear")
+	_skipped_clear.tooltip_text = Actions.tooltip(&"blame.clear_skips", false)
+	_blame_badge.count = _blame_popover.count() + (1 if not _skipped.is_empty() else 0)
 
 
 ## Whether blame option `id` is on (saved in the config).
 static func _blame_option(id: String) -> bool:
-	return Core.blame_ignore_whitespace() if id == "ignore_whitespace" else Core.blame_detect_moves()
+	return Core.blame_ignore_whitespace() if id == "ignore_whitespace" else false
+
+
+## The options' count of skipped commits: "None", "3", or "3 (2 from
+## .git-blame-ignore-revs)".
+func skipped_text() -> String:
+	if _skipped.is_empty():
+		return tr("None")
+	if _skipped_listed == 0:
+		return str(_skipped.size())
+	return tr("%d (%d from %s)") % [_skipped.size(), _skipped_listed, ".git-blame-ignore-revs"]
+
+
+## The commit Skip this commit acts on: the blamed line's, else (in the
+## versions' menu) the version under the cursor (`target_commit`).
+func skip_target() -> String:
+	return target_commit()
+
+
+## Whether blame skips commit `oid`.
+func is_skipped(oid: String) -> bool:
+	return not oid.is_empty() and _skipped.has(oid)
+
+
+func can_toggle_skip() -> bool:
+	return session != null and not skip_target().is_empty()
+
+
+func toggle_skip_reason() -> String:
+	var line: Dictionary = {} if _list.has_focus() else blame_target()
+	if not line.is_empty() and bool(line.get("working", false)):
+		return tr("Line not committed yet")
+	return tr("Select a commit")
+
+
+## Skip this commit, or Don't skip this commit when it is skipped.
+func toggle_skip_label() -> String:
+	return "Don't skip this commit" if is_skipped(skip_target()) else ""
+
+
+## Skips the target commit in every blame of the repository, or takes it
+## back; the blame runs again.
+func toggle_skip() -> void:
+	if not can_toggle_skip():
+		return
+	var oid: String = skip_target()
+	session.skip_blame_commit(oid, not is_skipped(oid))
+
+
+## Whether Clear has the user's own skips (or kept commits) to drop.
+func can_clear_skips() -> bool:
+	return session != null and has_history() and _skips_own
+
+
+## Drops the user's own skips and keeps: back to the ignore files'.
+func clear_skips() -> void:
+	if can_clear_skips():
+		session.clear_blame_skips()
 
 
 ## The blame's minimap follows the diffs' (`DiffPanel.GROUP`).

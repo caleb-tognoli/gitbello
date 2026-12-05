@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::{CliBackend, GitBackend};
 use gitbello_core::blame::{
-    BlameLoad, BlameLoader, BlameMinimap, BlameOptions, BlameRequest, BlameSource,
+    BlameFollow, BlameLoad, BlameLoader, BlameMinimap, BlameOptions, BlameRequest, BlameSource,
 };
+use gitbello_core::blame_skips;
 use gitbello_core::diff::minimap::{Mark, MinimapSource};
 use gitbello_core::git::{CancelToken, GitErrorKind};
 use gitbello_core::highlight::LineState;
@@ -28,6 +29,8 @@ fn request(rev: Option<&str>, path: &str, options: BlameOptions) -> BlameRequest
         rev: rev.map(str::to_owned),
         path: PathBuf::from(path),
         options,
+        skips_from: None,
+        skip: Vec::new(),
     }
 }
 
@@ -151,7 +154,7 @@ fn whitespace_changes_can_be_ignored() {
         "a.txt",
         BlameOptions {
             ignore_whitespace: true,
-            detect_moves: false,
+            follow: BlameFollow::Off,
         },
     );
     assert_eq!(subjects(&ignoring), ["Add", "Add"]);
@@ -174,10 +177,159 @@ fn moved_lines_can_be_followed() {
         "a.txt",
         BlameOptions {
             ignore_whitespace: false,
-            detect_moves: true,
+            follow: BlameFollow::InFile,
         },
     );
     assert!(subjects(&following).iter().all(|s| s == "Add"));
+}
+
+/// A file written by "Write", then reformatted by "Reformat", which also
+/// added a line of its own.
+fn reformatted() -> TestRepo {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "one\ntwo\nthree\n", "Write");
+    repo.commit("a.txt", "ONE\ntwo\nTHREE\nfour\n", "Reformat");
+    repo
+}
+
+/// A blame of HEAD's `a.txt` that reads the repository's skips.
+fn blame_skipping(repo: &TestRepo, skip: &[String]) -> BlameLoader {
+    let mut request = request(Some("HEAD"), "a.txt", BlameOptions::default());
+    request.skips_from = Some(repo.path().join(".git"));
+    request.skip = skip.to_vec();
+    let loader = BlameLoader::load(&backend(repo), repo.path(), &request);
+    assert_eq!(loader.state(), BlameLoad::Done);
+    loader
+}
+
+#[test]
+fn a_skipped_commit_s_lines_go_to_the_commit_before() {
+    let repo = reformatted();
+    let reformat = repo.head();
+    let plain = blame_skipping(&repo, &[]);
+    assert_eq!(
+        subjects(&plain),
+        ["Reformat", "Write", "Reformat", "Reformat"]
+    );
+    assert!(plain.table().skips().is_empty());
+    let skipping = blame_skipping(&repo, std::slice::from_ref(&reformat));
+    assert_eq!(subjects(&skipping), ["Write", "Write", "Write", "Reformat"]);
+    let table = skipping.table();
+    assert!(table.skips().contains(&reformat));
+    let marked: Vec<bool> = (0..4).map(|line| table.is_skipped(line)).collect();
+    assert_eq!(
+        marked,
+        [false, false, false, true],
+        "the line only the skipped commit has stays on it, marked"
+    );
+}
+
+#[test]
+fn the_repository_s_ignore_file_and_git_config_s_are_read() {
+    let repo = reformatted();
+    let reformat = repo.head();
+    // Abbreviated, with a comment: git hosts' format. A name that is no
+    // commit is left out.
+    repo.write(
+        ".git-blame-ignore-revs",
+        &format!("# Reformat\n{}\nnot-a-commit\n", &reformat[..10]),
+    );
+    let skipping = blame_skipping(&repo, &[]);
+    assert_eq!(subjects(&skipping), ["Write", "Write", "Write", "Reformat"]);
+    assert_eq!(
+        skipping.table().skips().listed.iter().collect::<Vec<_>>(),
+        [&reformat],
+        "resolved to the full hash"
+    );
+
+    // A file git's config names counts too (git reads it as well, and
+    // fails on a name that is no commit, as it does outside gitbello).
+    std::fs::remove_file(repo.path().join(".git-blame-ignore-revs")).expect("remove");
+    repo.write("revs.txt", &format!("{reformat}\n"));
+    repo.git(&["config", "blame.ignoreRevsFile", "revs.txt"]);
+    let configured = blame_skipping(&repo, &[]);
+    assert_eq!(
+        subjects(&configured),
+        ["Write", "Write", "Write", "Reformat"]
+    );
+    assert_eq!(configured.table().skips().listed.len(), 1);
+}
+
+#[test]
+fn saved_choices_skip_and_take_back_commits() {
+    let repo = reformatted();
+    let reformat = repo.head();
+    let common = repo.path().join(".git");
+    blame_skips::set_skip(&common, &reformat, true, false).expect("skip");
+    let skipping = blame_skipping(&repo, &[]);
+    assert_eq!(subjects(&skipping), ["Write", "Write", "Write", "Reformat"]);
+    assert!(
+        skipping.table().skips().listed.is_empty(),
+        "the user's, not listed"
+    );
+
+    // A commit the ignore file names, taken back, is blamed again.
+    blame_skips::clear(&common).expect("clear");
+    repo.write(".git-blame-ignore-revs", &format!("{reformat}\n"));
+    blame_skips::set_skip(&common, &reformat, false, true).expect("keep");
+    let kept = blame_skipping(&repo, &[]);
+    assert_eq!(
+        subjects(&kept),
+        ["Reformat", "Write", "Reformat", "Reformat"]
+    );
+    assert!(kept.table().skips().named.contains(&reformat));
+    blame_skips::clear(&common).expect("clear");
+    let back = blame_skipping(&repo, &[]);
+    assert!(
+        back.table().skips().contains(&reformat),
+        "Clear: the file again"
+    );
+}
+
+#[test]
+fn lines_copied_from_other_files_can_be_followed() {
+    let repo = TestRepo::init();
+    let block: String = (1..=20)
+        .map(|n| format!("helper code line number {n}\n"))
+        .collect();
+    let rest: String = (1..=20)
+        .map(|n| format!("main program line number {n}\n"))
+        .collect();
+    repo.commit("big.txt", &format!("{rest}{block}"), "Write helpers");
+    // The helpers leave big.txt (which stays) for a new file.
+    repo.write("big.txt", &rest);
+    repo.write("small.txt", &format!("header\n{block}"));
+    repo.git(&["add", "big.txt", "small.txt"]);
+    repo.git(&["commit", "-q", "-m", "Split out"]);
+    let follow = |follow: BlameFollow| {
+        let loader = blame_with(
+            &repo,
+            Some("HEAD"),
+            "small.txt",
+            BlameOptions {
+                ignore_whitespace: false,
+                follow,
+            },
+        );
+        let table = loader.table();
+        let from: Vec<PathBuf> = (0..table.line_count())
+            .filter_map(|line| table.block_of(line).map(|b| b.path.clone()))
+            .collect();
+        (subjects(&loader), from)
+    };
+    let (in_file, _) = follow(BlameFollow::InFile);
+    assert!(in_file.iter().all(|s| s == "Split out"), "{in_file:?}");
+    let (across, from) = follow(BlameFollow::AcrossFiles);
+    assert_eq!(across[0], "Split out");
+    assert!(
+        across[1..].iter().all(|s| s == "Write helpers"),
+        "{across:?}"
+    );
+    assert_eq!(
+        from[1],
+        PathBuf::from("big.txt"),
+        "the line says where it came from"
+    );
 }
 
 #[test]
@@ -232,6 +384,7 @@ fn a_cancelled_blame_stops() {
         Some("HEAD"),
         Path::new(NEW),
         BlameOptions::default(),
+        &[],
         &cancel,
         &mut |_| {},
     );
@@ -492,6 +645,56 @@ fn the_runtime_blames_a_version_and_focuses_a_commit() {
     // Closing the history ends the blame.
     rt.close_file_history(&key);
     assert!(rt.repo(&key).and_then(|s| s.blame()).is_none());
+}
+
+#[test]
+fn skipping_a_commit_blames_again_and_reaches_every_worktree() {
+    let repo = reformatted();
+    let reformat = repo.head();
+    let (mut rt, key) = open(&repo);
+    open_history(&mut rt, &key, "a.txt");
+    blame_version(&mut rt, &key, FileSelection::Working);
+    assert_eq!(
+        blamed(&rt, &key),
+        ["Reformat", "Write", "Reformat", "Reformat"]
+    );
+
+    rt.set_blame_skip(&key, &reformat, true).expect("a job");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.blame())
+            .is_some_and(|b| b.load() == BlameLoad::Done && b.table().skips().contains(&reformat))
+    });
+    assert_eq!(blamed(&rt, &key), ["Write", "Write", "Write", "Reformat"]);
+    let saved = blame_skips::read_choices(&repo.path().join(".git")).expect("read");
+    assert!(saved.skip.contains(&reformat), "saved in the common dir");
+
+    rt.set_blame_skip(&key, &reformat, false).expect("a job");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.blame())
+            .is_some_and(|b| b.load() == BlameLoad::Done && b.table().skips().is_empty())
+    });
+    assert_eq!(
+        blamed(&rt, &key),
+        ["Reformat", "Write", "Reformat", "Reformat"]
+    );
+
+    rt.set_blame_skip(&key, &reformat, true).expect("a job");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.blame())
+            .is_some_and(|b| b.load() == BlameLoad::Done && !b.table().skips().is_empty())
+    });
+    rt.clear_blame_skips(&key).expect("a job");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.blame())
+            .is_some_and(|b| b.load() == BlameLoad::Done && b.table().skips().is_empty())
+    });
+    assert!(blame_skips::read_choices(&repo.path().join(".git"))
+        .expect("read")
+        .is_empty());
 }
 
 #[test]

@@ -4,6 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use gitbello_core::activity::{self, RepoActivity};
 use gitbello_core::avatars::{Provider, Providers};
+use gitbello_core::blame::BlameFollow;
 use gitbello_core::changes::split_message;
 use gitbello_core::compare::{push_recent, CompareMode, CompareSide, RecentComparison};
 use gitbello_core::config::{parse_accent, LanguageChoice, OpenTab, ThemeChoice};
@@ -1426,17 +1427,23 @@ impl AppCore {
         runtime_cell::with(|rt| rt.set_diff_ignore_whitespace(value).is_ok()).unwrap_or(false)
     }
 
-    /// Whether blame follows lines moved within the file (saved in the
-    /// config).
+    /// How far blame follows moved lines (saved in the config): "off",
+    /// "file" (within the file, `-M`) or "files" (also from other files,
+    /// `-C`).
     #[func]
-    fn blame_detect_moves(&self) -> bool {
-        runtime_cell::with(|rt| rt.config().blame_detect_moves).unwrap_or(false)
+    fn blame_follow(&self) -> GString {
+        runtime_cell::with(|rt| GString::from(rt.config().blame_follow.id()))
+            .unwrap_or_else(|| GString::from("off"))
     }
 
+    /// Saves `id` (see `blame_follow`); false for an unknown one.
     #[func]
-    fn set_blame_detect_moves(&mut self, value: bool) -> bool {
+    fn set_blame_follow(&mut self, id: GString) -> bool {
+        let Some(follow) = BlameFollow::from_id(&id.to_string()) else {
+            return false;
+        };
         runtime_cell::with(|rt| {
-            rt.config_mut().blame_detect_moves = value;
+            rt.config_mut().blame_follow = follow;
             rt.save_config().is_ok()
         })
         .unwrap_or(false)

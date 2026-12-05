@@ -11,8 +11,10 @@ extends CommitList
 ## and the uncommitted changes are left out. Ctrl+click selects a second
 ## version, to compare the two. The row of `marked` (the commit the blame
 ## has the focus on) has an accent outline and Blame's icon: at the end of
-## a two-line row's subject line, before a compact row's subject. Colours and sizes come from the
-## `FileHistory` theme type.
+## a two-line row's subject line, before a compact row's subject. The rows
+## of `skipped` commits (blame passes over them) are drawn faded, as rows a
+## search does not match. Colours and sizes come from the `FileHistory`
+## theme type.
 
 ## The cursor moved to a commit (its `oid`), or to the uncommitted changes
 ## (`working`).
@@ -37,6 +39,14 @@ var marked: String = "":
 			marked = value
 			# A compact row's subject makes room for the marker.
 			_text.clear()
+			queue_redraw()
+
+## The commits blame skips (`RepoSession.blame_info`'s `skipped`): their
+## rows are faded.
+var skipped: PackedStringArray = PackedStringArray():
+	set(value):
+		if value != skipped:
+			skipped = value
 			queue_redraw()
 
 var _has_working: bool = false
@@ -200,6 +210,16 @@ func _draw_row(row: int, rect: Rect2, selected_row: bool) -> void:
 		_draw_trailing(row, data, Rect2(inner.end.x - marks_width, rect.position.y, marks_width, rect.size.y), 1.0)
 	if not compact:
 		_draw_divider(row, rect, inner.position.x)
+
+
+## Faded: a skipped commit's row, or one the search does not match.
+func _is_dimmed(row: int, data: Dictionary) -> bool:
+	return super(row, data) or (not skipped.is_empty() and skipped.has(String(data.get("oid", ""))))
+
+
+## Whether commit `oid` is skipped by blame.
+func is_skipped(oid: String) -> bool:
+	return skipped.has(oid)
 
 
 func _is_marked(data: Dictionary) -> bool:

@@ -12,6 +12,7 @@ use thiserror::Error;
 use toml::{Table, Value};
 
 use crate::avatars::Providers;
+use crate::blame::BlameFollow;
 use crate::diff::viewer::{DiffMode, Viewer};
 use crate::folded::FoldGroup;
 use crate::ops::PullMode;
@@ -127,8 +128,10 @@ pub struct Config {
     pub history_only_matches: bool,
     /// Blame skips changes that only touched whitespace (`git blame -w`).
     pub blame_ignore_whitespace: bool,
-    /// Blame follows lines moved within the file (`git blame -M`).
-    pub blame_detect_moves: bool,
+    /// How far blame follows moved lines: within the file (`git blame
+    /// -M`) or also from other files (`-C`). Saved as `blame_follow`;
+    /// the old `blame_detect_moves = true` reads as within the file.
+    pub blame_follow: BlameFollow,
     /// Read-only diffs (History, Compare, shelves) leave out
     /// changes that only touch whitespace (`git diff -w`).
     pub diff_ignore_whitespace: bool,
@@ -239,7 +242,7 @@ impl Default for Config {
             history_graph: true,
             history_only_matches: false,
             blame_ignore_whitespace: false,
-            blame_detect_moves: false,
+            blame_follow: BlameFollow::Off,
             diff_ignore_whitespace: false,
             search_match_case: false,
             search_regex: false,
@@ -314,6 +317,19 @@ fn take_mode(
     }
 }
 
+/// `blame_follow`, else the older `blame_detect_moves` switch.
+fn take_follow(table: &mut Table) -> Result<BlameFollow, ConfigError> {
+    let moves = take_bool(table, "blame_detect_moves")?.unwrap_or(false);
+    match take_string(table, "blame_follow")? {
+        Some(text) => BlameFollow::from_id(&text).ok_or(ConfigError::Invalid {
+            key: "blame_follow",
+            expected: "\"off\", \"file\" or \"files\"",
+        }),
+        None if moves => Ok(BlameFollow::InFile),
+        None => Ok(BlameFollow::Off),
+    }
+}
+
 /// An optional `#rrggbb` colour at `key` (see [`parse_accent`]).
 fn take_color(table: &mut Table, key: &'static str) -> Result<Option<String>, ConfigError> {
     match take_string(table, key)? {
@@ -354,6 +370,8 @@ const KEYS: &[&str] = &[
     "history_graph",
     "history_only_matches",
     "blame_ignore_whitespace",
+    "blame_follow",
+    // Detect moved lines, now `blame_follow`: read and dropped.
     "blame_detect_moves",
     "diff_ignore_whitespace",
     "search_match_case",
@@ -469,7 +487,7 @@ impl Config {
             history_only_matches: take_bool(&mut table, "history_only_matches")?.unwrap_or(false),
             blame_ignore_whitespace: take_bool(&mut table, "blame_ignore_whitespace")?
                 .unwrap_or(false),
-            blame_detect_moves: take_bool(&mut table, "blame_detect_moves")?.unwrap_or(false),
+            blame_follow: take_follow(&mut table)?,
             diff_ignore_whitespace: take_bool(&mut table, "diff_ignore_whitespace")?
                 .unwrap_or(false),
             search_match_case: take_bool(&mut table, "search_match_case")?.unwrap_or(false),
@@ -572,8 +590,8 @@ impl Config {
             Value::Boolean(self.blame_ignore_whitespace),
         );
         table.insert(
-            "blame_detect_moves".into(),
-            Value::Boolean(self.blame_detect_moves),
+            "blame_follow".into(),
+            Value::String(self.blame_follow.id().into()),
         );
         table.insert(
             "diff_ignore_whitespace".into(),
@@ -848,7 +866,7 @@ mod tests {
             history_graph: false,
             history_only_matches: true,
             blame_ignore_whitespace: true,
-            blame_detect_moves: true,
+            blame_follow: BlameFollow::AcrossFiles,
             diff_ignore_whitespace: true,
             search_match_case: true,
             search_regex: true,
@@ -900,6 +918,18 @@ mod tests {
             Value::String("ctrl+k".into())
         );
         assert_eq!(reparsed["auto_fetch_minutes"], Value::Integer(7));
+    }
+
+    #[test]
+    fn the_old_detect_moves_switch_reads_as_follow_in_file() {
+        let config = Config::parse("blame_detect_moves = true\n").unwrap();
+        assert_eq!(config.blame_follow, BlameFollow::InFile);
+        let saved = config.to_toml();
+        assert!(!saved.contains("blame_detect_moves"), "{saved}");
+        assert!(saved.contains("blame_follow = \"file\""), "{saved}");
+        let both = Config::parse("blame_detect_moves = true\nblame_follow = \"off\"\n").unwrap();
+        assert_eq!(both.blame_follow, BlameFollow::Off, "the new key wins");
+        assert!(Config::parse("blame_follow = \"far\"\n").is_err());
     }
 
     #[test]

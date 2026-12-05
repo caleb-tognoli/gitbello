@@ -44,7 +44,7 @@ func _ready() -> void:
 	get_window().size = Vector2i(1280, 800)
 	Core.set_history_compact(false)
 	Core.set_blame_ignore_whitespace(false)
-	Core.set_blame_detect_moves(false)
+	Core.set_blame_follow("off")
 	var page: RepoTab = main.open_repo(fixtures.path_join("history"))
 	var session: RepoSession = page.session
 	if not await _wait(func() -> bool: return session.is_ready() and session.change_count() >= 1):

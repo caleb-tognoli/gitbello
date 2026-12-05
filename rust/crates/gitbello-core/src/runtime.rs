@@ -95,7 +95,10 @@ use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
 use avatars::{apply_avatar, AvatarBook};
 pub use avatars::{Picture, AVATAR_CACHE_JOB_LABEL, AVATAR_JOB_LABEL};
 use blame::{apply_blame_commit, apply_blamed_version, blame_after_status};
-pub use blame::{BlameState, BLAME_COMMIT_JOB_LABEL, BLAME_JOB_LABEL, BLAME_VERSION_JOB_LABEL};
+pub use blame::{
+    BlameState, BLAME_COMMIT_JOB_LABEL, BLAME_JOB_LABEL, BLAME_SKIP_JOB_LABEL,
+    BLAME_VERSION_JOB_LABEL,
+};
 use branch_delete::BranchDeleteState;
 pub use branch_delete::{
     BranchDelete, BranchDeleteInfo, DeletedBranch, RemoteBranch, WorktreeDeleteInfo,
@@ -4912,6 +4915,9 @@ impl Runtime {
                 state,
             });
             return;
+        }
+        if label == BLAME_SKIP_JOB_LABEL {
+            self.apply_blame_skip(&repo, &kind, out);
         }
         let auto_fetch_interval = self.auto_fetch_interval();
         let Some(state) = self.repos.get_mut(&repo) else {

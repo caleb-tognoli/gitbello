@@ -2,15 +2,51 @@
 //! `git blame --incremental` reports, and the last commit that changed
 //! some paths before a revision.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::{read_limited, unexpected, CliBackend, Limited};
 use crate::blame::{BlameBlock, BlameOptions, BlameParser, BlameSource, BLAME_ARGS};
+use crate::blame_skips::{parse_ignore_revs, IGNORE_REVS_FILE};
 use crate::git::{CancelToken, GitError, GitErrorKind};
 
 const READ_CHUNK: usize = 64 * 1024;
+/// More skipped commits than this go to git in a file, not as arguments
+/// (Windows caps a command line at 32,767 characters).
+const SKIP_ARGS_MAX: usize = 200;
+
+/// A file of skipped commits for one blame, removed when dropped.
+struct SkipFile(PathBuf);
+
+impl SkipFile {
+    fn write(skip: &[String]) -> Result<Self, GitError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "gitbello-blame-skips-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut text = skip.join("\n");
+        text.push('\n');
+        fs::write(&path, text).map_err(|err| {
+            GitError::new(
+                format!("write {}", path.display()),
+                GitErrorKind::Io,
+                err.to_string(),
+            )
+        })?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for SkipFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 
 fn slashed(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
@@ -80,21 +116,36 @@ impl CliBackend {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn stream_blame(
         &self,
         toplevel: &Path,
         rev: Option<&str>,
         path: &Path,
         options: BlameOptions,
+        skip: &[String],
         cancel: &CancelToken,
         sink: &mut dyn FnMut(BlameBlock),
     ) -> Result<(), GitError> {
+        // gitbello reads the ignore files itself: an empty name clears
+        // the ones git's config names.
         let mut cmd = self
             .runner
             .read(toplevel)
             .env("GIT_LITERAL_PATHSPECS", "1")
             .args(BLAME_ARGS)
-            .args(options.args());
+            .args(options.args())
+            .arg("--ignore-revs-file=");
+        let mut _skip_file = None;
+        if skip.len() > SKIP_ARGS_MAX {
+            let file = SkipFile::write(skip)?;
+            cmd = cmd.arg(format!("--ignore-revs-file={}", file.0.display()));
+            _skip_file = Some(file);
+        } else {
+            for oid in skip {
+                cmd = cmd.arg(format!("--ignore-rev={}", checked_rev("blame", oid)?));
+            }
+        }
         if let Some(rev) = rev {
             cmd = cmd.arg(checked_rev("blame", rev)?);
         }
@@ -125,6 +176,62 @@ impl CliBackend {
         parser
             .finish()
             .map_err(|err| unexpected(&[command.as_str()], err))
+    }
+
+    pub(super) fn read_blame_ignore_revs(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<BTreeSet<String>, GitError> {
+        let mut files = vec![toplevel.join(IGNORE_REVS_FILE)];
+        let configured = match self
+            .runner
+            .read(toplevel)
+            .args(["config", "--get-all", "--type=path", "blame.ignoreRevsFile"])
+            .cancel_token(cancel)
+            .run()
+        {
+            Ok(out) => out.stdout_text(),
+            // Exit code 1: not set.
+            Err(err) if err.exit_code == Some(1) => String::new(),
+            Err(err) => return Err(err),
+        };
+        for line in configured.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let file = toplevel.join(line);
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+        let mut revs = Vec::new();
+        for file in &files {
+            if let Ok(text) = fs::read_to_string(file) {
+                revs.extend(parse_ignore_revs(&text));
+            }
+        }
+        if revs.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        // Abbreviated hashes and tags become full commit hashes.
+        let mut input = String::new();
+        for rev in &revs {
+            input.push_str(rev);
+            input.push_str("^{commit}\n");
+        }
+        let out = self
+            .runner
+            .read(toplevel)
+            .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+            .stdin(input.into_bytes())
+            .cancel_token(cancel)
+            .run()?;
+        Ok(out
+            .stdout_text()
+            .lines()
+            .filter_map(|line| {
+                let (oid, kind) = line.split_once(' ')?;
+                (kind.trim() == "commit").then(|| oid.to_owned())
+            })
+            .collect())
     }
 
     pub(super) fn find_last_change(

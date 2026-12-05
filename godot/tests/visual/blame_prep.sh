@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the repository `blame_screenshots.tscn` captures: one file written
 # by four people over two years (added, grown, renamed, a line here and
-# there, a commit that only re-indents, a co-authored one), with two lines
-# not committed yet.
+# there, a commit that only re-indents, a co-authored one, a function moved
+# into a new file), with two lines not committed yet.
 #
 #   tests/visual/blame_prep.sh <new directory>
 #
@@ -131,6 +131,20 @@ Co-authored-by: Tom Becker <tom@example.com>"
 
 sed -i 's|^const IDLE_LIMIT: Duration = Duration::from_secs(900);|const IDLE_LIMIT: Duration = Duration::from_secs(20 * 60);|' src/server/session.rs
 commit "Tom Becker" tom@example.com "2026-11-09T09:20:00+01:00" "Give idle sessions twenty minutes"
+
+# The token check leaves for a file of its own: blame follows it there
+# with Follow lines across files (-C).
+sed -i '/^fn constant_time_eq(a: &str, b: &str) -> bool {$/,$d' src/server/session.rs
+sed -i '${/^$/d}' src/server/session.rs
+cat > src/server/crypto.rs <<'EOF'
+//! Comparisons that take the same time whatever the input.
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes().zip(b.bytes()).fold(0, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+EOF
+commit "Priya Nair" priya@example.com "2026-11-20T12:00:00+01:00" "Move the token check into crypto"
 
 # Not committed yet.
 sed -i 's|^    pub fn close(&mut self, user: &str) {|    pub fn close(\&mut self, user: \&str) {\n        log::debug!("session of {user} closed");|' src/server/session.rs

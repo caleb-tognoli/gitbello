@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::CommitOptions;
-use gitbello_core::blame::{BlameMinimap, BlameOptions};
+use gitbello_core::blame::{BlameFollow, BlameMinimap, BlameOptions};
 use gitbello_core::changes::{commit_message, ChangeFilter, PickState};
 use gitbello_core::compare::{CompareMode, CompareRequest, CompareSide, OnlyOn};
 use gitbello_core::diff::find::FindQuery;
@@ -3202,11 +3202,13 @@ impl RepoSession {
     // --- Blame --------------------------------------------------------
 
     /// Blames the open file history's file as version `oid` has it (the
-    /// working copy for ""), with `git blame`'s `-w` and `-M` as asked.
-    /// `blame_changed` follows, again as lines arrive. The same blame is
-    /// kept; a version without the file closes the blame.
+    /// working copy for ""), with `git blame`'s `-w` as asked and `follow`
+    /// ("off", "file" for `-M`, "files" for `-C`), skipping the
+    /// repository's skipped commits. `blame_changed` follows, again as
+    /// lines arrive. The same blame is kept; a version without the file
+    /// closes the blame.
     #[func]
-    fn blame_file_version(&self, oid: GString, ignore_whitespace: bool, detect_moves: bool) {
+    fn blame_file_version(&self, oid: GString, ignore_whitespace: bool, follow: GString) {
         let oid = oid.to_string();
         let selection = if oid.is_empty() {
             FileSelection::Working
@@ -3215,9 +3217,26 @@ impl RepoSession {
         };
         let options = BlameOptions {
             ignore_whitespace,
-            detect_moves,
+            follow: BlameFollow::from_id(&follow.to_string()).unwrap_or_default(),
         };
         runtime_cell::with(|rt| rt.blame_file_version(&self.key, &selection, options));
+    }
+
+    /// Skips commit `oid` (a full hash) in every blame of the repository,
+    /// or takes it back (`skip` false); saved in its git dir, and the open
+    /// blames run again (`blame_changed`). Label `skip blame commit`; -1
+    /// when nothing is blamed here.
+    #[func]
+    fn skip_blame_commit(&self, oid: GString, skip: bool) -> i64 {
+        let oid = oid.to_string();
+        job_id(runtime_cell::with(|rt| rt.set_blame_skip(&self.key, &oid, skip)).flatten())
+    }
+
+    /// Drops the repository's own skips and keeps: blame skips what its
+    /// ignore files name again. Label `skip blame commit`.
+    #[func]
+    fn clear_blame_skips(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.clear_blame_skips(&self.key)).flatten())
     }
 
     #[func]
@@ -3238,7 +3257,8 @@ impl RepoSession {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
-            let rows = convert::blame_rows(s.blame()?, start, count);
+            let names = s.file_history().map(|h| h.names()).unwrap_or_default();
+            let rows = convert::blame_rows(s.blame()?, &names, start, count);
             convert::mark_found(&rows, s.find_query(FindSlot::Blame), false);
             Some(rows)
         })

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use crate::backend::GitBackend;
+use crate::blame_skips::{read_choices, BlameSkips};
 use crate::diff::looks_binary;
 use crate::diff::minimap::{Mark, MiniLine, MiniRow, MinimapSource};
 use crate::git::{CancelToken, GitError, GitErrorKind};
@@ -40,13 +41,46 @@ const WHAT: &str = "blame";
 /// No block yet (in [`BlameTable`]'s line table).
 const NONE: u32 = u32::MAX;
 
+/// How far blame follows lines that moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BlameFollow {
+    /// A line belongs to the commit that put it where it is.
+    #[default]
+    Off,
+    /// Lines moved or copied within the file (`-M`).
+    InFile,
+    /// Also lines moved or copied from other files changed in the same
+    /// commit (`-C`, which includes `-M`).
+    AcrossFiles,
+}
+
+impl BlameFollow {
+    /// The name saved in the config (`blame_follow`).
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::InFile => "file",
+            Self::AcrossFiles => "files",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "off" => Some(Self::Off),
+            "file" => Some(Self::InFile),
+            "files" => Some(Self::AcrossFiles),
+            _ => None,
+        }
+    }
+}
+
 /// How lines are traced.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct BlameOptions {
     /// Skip changes that only touched whitespace (`-w`).
     pub ignore_whitespace: bool,
-    /// Follow lines moved or copied within the file (`-M`).
-    pub detect_moves: bool,
+    /// How far moved lines are followed (`-M`, `-C`).
+    pub follow: BlameFollow,
 }
 
 impl BlameOptions {
@@ -56,8 +90,10 @@ impl BlameOptions {
         if self.ignore_whitespace {
             args.push("-w");
         }
-        if self.detect_moves {
-            args.push("-M");
+        match self.follow {
+            BlameFollow::Off => {}
+            BlameFollow::InFile => args.push("-M"),
+            BlameFollow::AcrossFiles => args.push("-C"),
         }
         args
     }
@@ -303,6 +339,11 @@ pub struct BlameRequest {
     /// The file's name there, relative to the worktree root.
     pub path: PathBuf,
     pub options: BlameOptions,
+    /// The repository's common dir: its saved skips and ignore files
+    /// apply ([`crate::blame_skips`]). `None` skips only `skip`.
+    pub skips_from: Option<PathBuf>,
+    /// More commits to skip, by full hash.
+    pub skip: Vec<String>,
 }
 
 /// The text to blame, as read before blame runs.
@@ -362,6 +403,9 @@ pub struct BlameTable {
     /// How the text is coloured, and the state each line starts in.
     syntax: Syntax,
     states: LineStates,
+    /// The commits skipped: lines still blamed on one are lines git could
+    /// not give to an earlier commit.
+    skips: BlameSkips,
 }
 
 impl BlameTable {
@@ -477,6 +521,20 @@ impl BlameTable {
     /// Lines git has reported a block for so far.
     pub fn blamed_count(&self) -> usize {
         self.blamed
+    }
+
+    /// The commits this blame skipped.
+    pub fn skips(&self) -> &BlameSkips {
+        &self.skips
+    }
+
+    /// Whether line `line` (0-based) is blamed on a skipped commit: git
+    /// found no earlier commit to give it to.
+    pub fn is_skipped(&self, line: usize) -> bool {
+        !self.skips.is_empty()
+            && self
+                .commit_of(line)
+                .is_some_and(|commit| self.skips.contains(&commit.oid))
     }
 
     /// The bytes of line `line` (0-based), without its newline.
@@ -654,6 +712,8 @@ pub struct BlameProgress {
     pub state: BlameLoad,
     /// Time from the start until the text was read.
     pub text: Option<Duration>,
+    /// Time from the start until the skipped commits were read.
+    pub skips: Option<Duration>,
     /// Time from the start until the first block.
     pub first_block: Option<Duration>,
     /// Time from the start until blame ended.
@@ -664,6 +724,7 @@ pub struct BlameProgress {
 struct Status {
     state: BlameLoad,
     text: Option<Duration>,
+    skips: Option<Duration>,
     first_block: Option<Duration>,
     total: Option<Duration>,
 }
@@ -732,6 +793,7 @@ impl BlameLoader {
                 status: Mutex::new(Status {
                     state: BlameLoad::Loading,
                     text: None,
+                    skips: None,
                     first_block: None,
                     total: None,
                 }),
@@ -779,6 +841,7 @@ impl BlameLoader {
             commits,
             state: status.state.clone(),
             text: status.text,
+            skips: status.skips,
             first_block: status.first_block,
             total: status.total,
         }
@@ -819,6 +882,25 @@ fn text_syntax(path: &Path, text: &[u8]) -> Syntax {
     Syntax::new(detect(path, lines.first().map(String::as_str)), &lines)
 }
 
+/// The commits `request`'s blame skips: the repository's (its ignore
+/// files, then the user's choices) and the request's own.
+fn skips_of(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    request: &BlameRequest,
+    cancel: &CancelToken,
+) -> Result<BlameSkips, GitError> {
+    let mut skips = match &request.skips_from {
+        Some(common_dir) => BlameSkips::new(
+            backend.blame_ignore_revs(toplevel, cancel)?,
+            &read_choices(common_dir)?,
+        ),
+        None => BlameSkips::default(),
+    };
+    skips.oids.extend(request.skip.iter().cloned());
+    Ok(skips)
+}
+
 fn load(
     backend: &dyn GitBackend,
     toplevel: &Path,
@@ -856,11 +938,16 @@ fn load(
     if shared.table.read().map_or(true, |t| t.line_count() == 0) {
         return Ok(BlameLoad::Done);
     }
+    let skips = skips_of(backend, toplevel, request, &shared.cancel)?;
+    let skip: Vec<String> = skips.oids.iter().cloned().collect();
+    shared.table_mut().skips = skips;
+    shared.status().skips = Some(shared.started.elapsed());
     backend.blame(
         toplevel,
         request.rev.as_deref(),
         &request.path,
         request.options,
+        &skip,
         &shared.cancel,
         &mut |block| {
             shared.table_mut().apply(block);

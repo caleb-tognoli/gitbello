@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Blame
+- **Skip this commit** (the blame's and a version's menu) hides a reformat or a bulk rename:
+  its lines go to the commits before it, in every blame of the repository and every
+  worktree. Skipped versions stay in the list, greyed, with **Don't skip this commit**;
+  lines no earlier commit has stay on it, muted. Skips are saved inside `.git`.
+- The repository's `.git-blame-ignore-revs` (and `blame.ignoreRevsFile`) counts as skipped.
+  Blame's options show how many commits are skipped, with **Clear** back to the file's.
+- **Follow lines: Off | In file | Across files** replaces Detect moved lines: Across files
+  follows lines moved or copied from other files (`-C`), and their tooltip says where from.
+
 ### Sync
 - **Repository → Fast-forward ▸** moves the local branches that are only behind their
   upstream to it without switching (all of them, or one from its row), so `main` is current

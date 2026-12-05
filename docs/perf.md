@@ -664,6 +664,19 @@ the rest is git's walk, streamed into the gutter as it goes
 
 - **Options.** `Makefile` with `-w -M` (Ignore whitespace and Detect moved
   lines): 2.03 to 2.09 s, 1,000 commits named instead of 956.
+- **Skips and Follow lines** (2026-12-05, gitbello's own
+  `rust/crates/gitbello-core/src/runtime.rs`, 7,368 lines, 70 commits; debug
+  build, Windows, git 2.53, warm, three runs each). Reading the skipped
+  commits (the choices file, `.git-blame-ignore-revs` and one
+  `git config --get-all blame.ignoreRevsFile`) sits between the text and the
+  first block: 23 to 27 ms. Times from the request:
+
+  ```text
+  follow        text      skips     first block   blame
+  Off           36-37 ms  61-64 ms  95-107 ms     156-195 ms
+  In file (-M)  35-37 ms  59-66 ms  94-104 ms     331-340 ms
+  Across (-C)   33-36 ms  58-62 ms  110-119 ms    1.01-1.09 s
+  ```
 - **Working copy.** `Makefile` without `--rev` (the file on disk, no
   uncommitted lines): the text in under 1 ms, the first block in 8 to
   10 ms, the blame in 1.22 to 1.41 s.

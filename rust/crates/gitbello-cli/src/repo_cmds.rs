@@ -798,24 +798,36 @@ fn line_history(
     Ok(())
 }
 
-/// `blame <root> <file> [--rev <rev>] [-w] [-M] [--lines a..b] [--time]`:
-/// the commit each line was last changed by, and with `--time` how long
-/// the text, the first block and the whole blame took.
+/// `blame <root> <file> [--rev <rev>] [-w] [-M|-C] [--ignore-rev <oid>]…
+/// [--lines a..b] [--time]`: the commit each line was last changed by,
+/// skipping what the app skips (the repository's ignore files and saved
+/// skips) and each `--ignore-rev` (a full hash); `*` marks a line still on
+/// a skipped commit. With `--time`, how long the text, the skips, the first
+/// block and the whole blame took.
 pub fn blame(args: &[String]) -> Result<()> {
-    use gitbello_core::blame::{BlameLoad, BlameLoader, BlameOptions, BlameRequest};
+    use gitbello_core::backend::GitBackend;
+    use gitbello_core::blame::{BlameFollow, BlameLoad, BlameLoader, BlameOptions, BlameRequest};
     use gitbello_core::diff::display_text;
+    use gitbello_core::git::CancelToken;
 
     let mut positional = Vec::new();
     let mut rev = None;
     let mut options = BlameOptions::default();
     let mut lines = 0..50;
     let mut time = false;
+    let mut skip = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--rev" => rev = Some(iter.next().context("--rev needs a revision")?.clone()),
             "-w" => options.ignore_whitespace = true,
-            "-M" => options.detect_moves = true,
+            "-M" => options.follow = BlameFollow::InFile,
+            "-C" => options.follow = BlameFollow::AcrossFiles,
+            "--ignore-rev" => skip.push(
+                iter.next()
+                    .context("--ignore-rev needs a commit hash")?
+                    .clone(),
+            ),
             "--lines" => {
                 let spec = iter.next().context("--lines needs a range like 0..50")?;
                 lines = crate::parse_range(spec)?;
@@ -828,10 +840,15 @@ pub fn blame(args: &[String]) -> Result<()> {
         bail!("blame needs a worktree root and a file (relative to it)");
     };
     let backend = backend()?;
+    let paths = backend
+        .repo_paths(Path::new(root), &CancelToken::new())
+        .context("not a repository")?;
     let request = BlameRequest {
         rev,
         path: PathBuf::from(file),
         options,
+        skips_from: Some(Path::new(root).join(paths.common_dir)),
+        skip,
     };
     let loader = BlameLoader::load(&backend, Path::new(root), &request);
     let progress = loader.progress();
@@ -850,20 +867,32 @@ pub fn blame(args: &[String]) -> Result<()> {
             Some(commit) => format!("{:.7} {:<16.16}", commit.oid, commit.author),
             None => format!("{:7} {:<16}", "", ""),
         };
-        let mark = if table.starts_run(line) { "+" } else { " " };
+        let mark = match (table.is_skipped(line), table.starts_run(line)) {
+            (true, _) => "*",
+            (false, true) => "+",
+            (false, false) => " ",
+        };
         println!(
             "{who} {mark}{:>5}  {}",
             line + 1,
             display_text(table.line_text(line))
         );
     }
+    let skips = table.skips().clone();
     drop(table);
-    eprintln!("{} lines · {} commits", progress.lines, progress.commits);
+    eprintln!(
+        "{} lines · {} commits · {} skipped ({} from ignore files)",
+        progress.lines,
+        progress.commits,
+        skips.oids.len(),
+        skips.listed.len()
+    );
     if time {
         let ms = |d: Option<std::time::Duration>| d.map_or(0.0, |d| d.as_secs_f64() * 1e3);
         eprintln!(
-            "text {:.0} ms · first block {:.0} ms · blame {:.0} ms",
+            "text {:.0} ms · skips {:.0} ms · first block {:.0} ms · blame {:.0} ms",
             ms(progress.text),
+            ms(progress.skips),
             ms(progress.first_block),
             ms(progress.total)
         );

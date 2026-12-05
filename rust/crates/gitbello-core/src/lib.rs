@@ -8,6 +8,7 @@ pub mod activity;
 pub mod avatars;
 pub mod backend;
 pub mod blame;
+pub mod blame_skips;
 pub mod changes;
 pub mod commit_message;
 pub mod compare;

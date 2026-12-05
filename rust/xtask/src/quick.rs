@@ -50,6 +50,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/backend/shelf_parts.rs",
         &["shelf_files", "shelf_lines", "shelves"],
     ),
+    ("src/blame_skips.rs", &["blame"]),
     ("src/diff/encoding.rs", &["encoding", "line_endings"]),
     ("src/diff/eol.rs", &["line_endings", "encoding"]),
     ("src/diff/markdown/", &["markdown_diffs"]),

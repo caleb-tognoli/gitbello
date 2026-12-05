@@ -204,6 +204,13 @@ func add_checks(rows: Array[Dictionary]) -> void:
 	section.add_child(scroll)
 
 
+## Adds a row named `label` ("" for none) holding `content`, which the
+## caller fills and keeps current: no option, nothing counted (a count with
+## its own button, say).
+func add_control(label: String, content: Control) -> void:
+	_add_row(label, content)
+
+
 ## Adds a row named `label` with a one-line text field (`placeholder` and
 ## `tooltip` are keys); its value is the text, "" by default, sent as
 ## `changed` as it is typed. Enter closes the popover.

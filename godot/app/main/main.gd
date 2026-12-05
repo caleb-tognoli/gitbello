@@ -2531,10 +2531,28 @@ func _register_file_history_actions() -> void:
 			func() -> void:
 				Core.set_blame_ignore_whitespace(not Core.blame_ignore_whitespace())
 				get_tree().call_group(FileView.GROUP, &"refresh_blame_options"))
-	Actions.register(&"blame.toggle_detect_moves", "Detect moved lines in blame", "Blame",
-			func() -> void:
-				Core.set_blame_detect_moves(not Core.blame_detect_moves())
-				get_tree().call_group(FileView.GROUP, &"refresh_blame_options"))
+	for follow: Array in [[&"blame.follow_off", "off", "Don't follow moved lines in blame"],
+			[&"blame.follow_file", "file", "Follow lines moved within the file in blame"],
+			[&"blame.follow_files", "files", "Follow lines moved from other files in blame"]]:
+		var id: String = String(follow[1])
+		var action_id: StringName = StringName(follow[0])
+		Actions.register(action_id, String(follow[2]), "Blame",
+				func() -> void:
+					Core.set_blame_follow(id)
+					get_tree().call_group(FileView.GROUP, &"refresh_blame_options"))
+		Actions.set_checked(action_id, func() -> bool: return Core.blame_follow() == id, true)
+	var skip: ActionRegistry.Action = Actions.register(&"blame.toggle_skip", "Skip this commit in blame", "Blame",
+			func() -> void: page.call().file_view().toggle_skip(), PackedStringArray(),
+			func() -> bool: return shown.call() and page.call().file_view().can_toggle_skip(),
+			func() -> String:
+				return page.call().file_view().toggle_skip_reason() if shown.call() else tr("No blame open"))
+	skip.menu_label = "Skip this commit"
+	skip.dynamic_label = func() -> String:
+		return page.call().file_view().toggle_skip_label() if shown.call() else ""
+	Actions.register(&"blame.clear_skips", "Clear skipped commits", "Blame",
+			func() -> void: page.call().file_view().clear_skips(), PackedStringArray(),
+			func() -> bool: return shown.call() and page.call().file_view().can_clear_skips(),
+			_says("No commits skipped by you"))
 	Actions.register(&"view.file_history", "File history", "View",
 			func() -> void: page.call().show_view(WorktreeView.View.FILE), PackedStringArray(),
 			has_open, no_history)

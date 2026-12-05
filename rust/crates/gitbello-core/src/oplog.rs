@@ -75,6 +75,7 @@ const NOT_CAPTURED: &[&str] = &[
     "undo shelf discard",
     "forget shelf undo",
     "trust folder",
+    "skip blame commit",
     "set commit identity",
     "clone repository",
     "create repository",

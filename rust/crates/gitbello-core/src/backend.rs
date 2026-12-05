@@ -5,7 +5,7 @@
 //! Commands that take paths run in the worktree root with literal pathspecs,
 //! so status paths can be passed back unchanged.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -1150,17 +1150,32 @@ pub trait GitBackend: Send + Sync {
     }
     /// Blames `path` as commit `rev` has it (the working tree without
     /// one): each run of lines goes to `sink` as git finds it, newest
-    /// commits first. A cancel ends it with [`GitErrorKind::Cancelled`].
+    /// commits first. Commits in `skip` (full hashes) are passed over;
+    /// git reads no ignore file of its own. A cancel ends it with
+    /// [`GitErrorKind::Cancelled`].
+    #[allow(clippy::too_many_arguments)]
     fn blame(
         &self,
         _toplevel: &Path,
         _rev: Option<&str>,
         _path: &Path,
         _options: BlameOptions,
+        _skip: &[String],
         _cancel: &CancelToken,
         _sink: &mut dyn FnMut(BlameBlock),
     ) -> Result<(), GitError> {
         Err(unsupported("blame"))
+    }
+    /// The commits the ignore files name, by full hash: the worktree's
+    /// [`crate::blame_skips::IGNORE_REVS_FILE`] and every
+    /// `blame.ignoreRevsFile` of git's config (missing files and names
+    /// that are not commits are left out).
+    fn blame_ignore_revs(
+        &self,
+        _toplevel: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<BTreeSet<String>, GitError> {
+        Ok(BTreeSet::new())
     }
     /// The newest commit `rev` reaches that changed any of `paths`
     /// (literal), by git's history simplification: the files are in `rev`
@@ -3451,10 +3466,19 @@ impl GitBackend for CliBackend {
         rev: Option<&str>,
         path: &Path,
         options: BlameOptions,
+        skip: &[String],
         cancel: &CancelToken,
         sink: &mut dyn FnMut(BlameBlock),
     ) -> Result<(), GitError> {
-        self.stream_blame(toplevel, rev, path, options, cancel, sink)
+        self.stream_blame(toplevel, rev, path, options, skip, cancel, sink)
+    }
+
+    fn blame_ignore_revs(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<BTreeSet<String>, GitError> {
+        self.read_blame_ignore_revs(toplevel, cancel)
     }
 
     fn last_change(

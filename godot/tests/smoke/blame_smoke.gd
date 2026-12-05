@@ -6,9 +6,12 @@ extends SmokeTest
 ## go of it, blames before a commit (the version under the old name) until
 ## the commit that added the file, shows a line's changes in History (the
 ## commit with the file selected), the Blame and File history actions, a
-## deleting commit's message, the options, and the menus that offer Blame.
+## deleting commit's message, the options (Follow lines included), Skip
+## this commit (the blame's and a version's menus, the faded row, the
+## options' count and Clear), and the menus that offer Blame.
 ## On fixture `history` (see `file_history_smoke`).
-## Read-only on the repository; the options go to the scratch config.
+## Read-only on the files; the options go to the scratch config, skips to
+## the fixture's git dir (cleared at the end).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -44,7 +47,7 @@ func run() -> void:
 	expect(not Actions.is_enabled(&"blame.before"), "nothing to blame before without a blame")
 	expect_eq(Actions.get_action(&"blame.before").reason.call(), tr("No blame open"), "and it says why")
 	Core.set_blame_ignore_whitespace(false)
-	Core.set_blame_detect_moves(false)
+	Core.set_blame_follow("off")
 
 	# From Changes: the working copy, the caret's line kept.
 	page.show_view(WorktreeView.View.CHANGES)
@@ -184,7 +187,9 @@ func run() -> void:
 	var options: OptionsPopover = view.blame_options_popover()
 	view.blame_options_button().pressed.emit()
 	expect(options.visible, "the options open")
-	expect_eq(options.ids(), PackedStringArray(["ignore_whitespace", "detect_moves"]), "with both options as chips")
+	expect_eq(options.ids(), PackedStringArray(["ignore_whitespace", "follow"]), "Ignore whitespace and Follow lines")
+	expect_eq(String(options.value("follow")), "off", "following nothing")
+	expect_eq(view.skipped_text(), tr("None"), "no commits skipped")
 	expect_eq((options.control("ignore_whitespace") as ToggleChip).text, tr("Ignore whitespace"), "named")
 	expect_eq(view.blame_options_badge().count, 0, "no count while both are off")
 	(options.control("ignore_whitespace") as ToggleChip).button_pressed = true
@@ -199,12 +204,65 @@ func run() -> void:
 	expect(await _blamed(session, view), "and blames again")
 	expect(Actions.run_action(&"blame.toggle_ignore_whitespace"), "Ignore whitespace runs")
 	expect(await _blamed(session, view), "the blame runs again")
-	Actions.run_action(&"blame.toggle_detect_moves")
-	expect(Core.blame_detect_moves() and await _blamed(session, view), "Detect moved lines too")
+	Actions.run_action(&"blame.follow_file")
+	expect(Core.blame_follow() == "file" and await _blamed(session, view), "Follow lines in the file")
+	expect_eq(String(session.blame_info().get("state", "")), "done", "blames")
+	(options.control("follow") as SegmentedControl).choice_button("files").pressed.emit()
+	expect_eq(Core.blame_follow(), "files", "the segment saves Across files")
+	expect(Actions.get_action(&"blame.follow_files").is_checked(), "its action is checked")
+	expect_eq(view.blame_options_badge().count, 2, "the button counts both options")
+	expect(await _blamed(session, view), "the blame runs again")
 	Actions.run_action(&"blame.toggle_ignore_whitespace")
-	Actions.run_action(&"blame.toggle_detect_moves")
-	expect(not Core.blame_ignore_whitespace() and not Core.blame_detect_moves(), "both off again")
+	Actions.run_action(&"blame.follow_off")
+	expect(not Core.blame_ignore_whitespace() and Core.blame_follow() == "off", "both off again")
+	expect_eq(String(options.value("follow")), "off", "the segment follows")
 	expect(await _blamed(session, view), "and blamed again")
+
+	# Skip this commit: the caret's line's commit, in every blame.
+	blame.grab_focus()
+	blame.go_to_line(9)
+	blame.context_menu_requested.emit(9, Vector2(40.0, 190.0))
+	expect(_menu_has(view.blame_menu(), tr("Skip this commit")), "the blame's menu offers Skip this commit")
+	view.blame_menu().hide()
+	expect_eq(view.skip_target(), tokens, "it acts on the caret's line")
+	expect(Actions.run_action(&"blame.toggle_skip"), "Skip this commit runs")
+	expect(await wait_until(func() -> bool:
+		return PackedStringArray(session.blame_info().get("skipped", [])).has(tokens)) and await _blamed(session, view),
+			"the commit is skipped and the blame runs again")
+	rows = session.blame_lines(0, 20)
+	expect(String(rows[9].get("summary", "")) != "Check tokens" or bool(rows[9]["skipped"]),
+			"its line goes to an earlier commit, or is marked")
+	expect(list.is_skipped(tokens), "its version is faded in the list")
+	expect_eq(view.skipped_text(), "1", "the options count it")
+	expect_eq(view.blame_options_badge().count, 1, "and the button")
+	expect(Actions.is_enabled(&"blame.clear_skips"), "Clear is on")
+	# Its version, blamed: still skipped; its menu takes it back.
+	var tokens_row: int = list.row_of(tokens)
+	list.select_only(tokens_row)
+	expect(await wait_until(func() -> bool: return String(session.blame_info().get("oid", "")) == tokens)
+			and await _blamed(session, view), "a skipped version is blamed")
+	expect(PackedStringArray(session.blame_info()["skipped"]).has(tokens), "with its commit still skipped")
+	list.grab_focus()
+	list.context_menu_requested.emit(tokens_row, Vector2(10, 10))
+	expect(_menu_has(view.version_menu(), tr("Don't skip this commit")),
+			"the version's menu takes it back: %s" % str(view.version_menu().action_ids()))
+	view.version_menu().hide()
+	expect(Actions.run_action(&"blame.toggle_skip"), "Don't skip this commit runs")
+	expect(await wait_until(func() -> bool:
+		var info_now: Dictionary = session.blame_info()
+		return PackedStringArray(info_now.get("skipped", [])).is_empty() and String(info_now.get("state", "")) == "done"),
+			"nothing is skipped")
+	expect(await wait_until(func() -> bool: return not list.is_skipped(tokens)), "the row is not faded")
+	# Clear drops the user's skips.
+	expect(Actions.run_action(&"blame.toggle_skip"), "skipped again")
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"blame.clear_skips")), "Clear is on again")
+	expect(Actions.run_action(&"blame.clear_skips"), "Clear runs")
+	expect(await wait_until(func() -> bool:
+		return PackedStringArray(session.blame_info().get("skipped", [])).is_empty() and view.skipped_text() == tr("None")),
+			"nothing is skipped after Clear")
+	list.select_only(1)
+	expect(await wait_until(func() -> bool: return String(session.blame_info().get("oid", "")) == newest)
+			and await _blamed(session, view), "back on the newest version")
 
 	expect(view.left_pane().visible, "the versions stay beside the blame")
 	expect(blame.gutter_width() > 0.0 and blame.gutter_width() < blame.size.x * 0.5,
