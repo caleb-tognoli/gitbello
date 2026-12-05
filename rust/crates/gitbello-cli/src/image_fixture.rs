@@ -1,11 +1,14 @@
 //! The image repositories `fixture --images` adds: `images` and
 //! `images-conflict`, for the image viewer's smoke test and screenshots.
 //!
-//! `images` commits `logo.png` (64×64), `icon.svg`, `old.png` and
-//! `photo.png`, then recolours `logo.png` in a second commit. Its working
-//! tree changes `logo.png` (80×64, the circle moved), recolours `icon.svg`,
-//! deletes `old.png` and adds `new.png` (a transparent gradient), `huge.png`
-//! (past the 20 MB preview limit) and `wide.png` (17000 px wide).
+//! `images` commits `logo.png` (64×64), `icon.svg`, `old.png`,
+//! `photo.png`, `same.png` and `pixel.png`, then recolours `logo.png` in a
+//! second commit. Its working tree changes `logo.png` (80×64, the circle
+//! moved), recolours `icon.svg`, deletes `old.png`, re-encodes `same.png`
+//! (RGB instead of RGBA, with a text chunk: other bytes, the same pixels),
+//! changes one pixel of `pixel.png` and adds `new.png` (a transparent
+//! gradient), `huge.png` (past the 20 MB preview limit) and `wide.png`
+//! (17000 px wide).
 //!
 //! `images-conflict` stops in a merge where both sides changed `photo.png`
 //! (ours green 48×32, theirs red 64×40).
@@ -33,6 +36,8 @@ pub fn build(git: &Git<'_>, dir: &Path) -> Result<()> {
         &circle(32, 32, 16.0, 16.0, [200, 120, 40]),
     )?;
     put(&repo, "photo.png", &stripes(48, 32, [90, 90, 90]))?;
+    put(&repo, "same.png", &png(40, 40, checker))?;
+    put(&repo, "pixel.png", &png(40, 40, checker))?;
     git.run(&repo, &["add", "--all"], None)?;
     git.run(&repo, &["commit", "--quiet", "-F", "-"], Some("Add images"))?;
     put(
@@ -53,6 +58,23 @@ pub fn build(git: &Git<'_>, dir: &Path) -> Result<()> {
         &circle(80, 64, 44.0, 30.0, [230, 140, 30]),
     )?;
     put(&repo, "icon.svg", svg("#e11d48").as_bytes())?;
+    // Re-encoded: three channels and a text chunk, every pixel the same.
+    put(
+        &repo,
+        "same.png",
+        &encode(40, 40, false, b"Software\0an optimiser", checker),
+    )?;
+    put(
+        &repo,
+        "pixel.png",
+        &png(40, 40, |x, y| {
+            if (x, y) == (20, 20) {
+                [255, 0, 0, 255]
+            } else {
+                checker(x, y)
+            }
+        }),
+    )?;
     fs::remove_file(repo.join("old.png"))?;
     put(&repo, "new.png", &gradient(96, 64))?;
     // Stored (uncompressed) RGBA: 2400×2400×4 is about 23 MB.
@@ -135,6 +157,15 @@ fn stripes(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     })
 }
 
+/// Opaque teal and white squares of 5 px.
+fn checker(x: u32, y: u32) -> [u8; 4] {
+    if (x / 5 + y / 5).is_multiple_of(2) {
+        [20, 150, 140, 255]
+    } else {
+        [250, 250, 250, 255]
+    }
+}
+
 /// Colour left to right, fading out top to bottom.
 fn gradient(width: u32, height: u32) -> Vec<u8> {
     png(width, height, |x, y| {
@@ -147,11 +178,24 @@ fn gradient(width: u32, height: u32) -> Vec<u8> {
 /// An RGBA PNG with `pixel(x, y)` for each pixel, deflate-stored (no
 /// compression), so it needs no crate.
 pub(crate) fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
-    let mut raw = Vec::with_capacity((height * (width * 4 + 1)) as usize);
+    encode(width, height, true, b"", pixel)
+}
+
+/// A PNG of `pixel(x, y)`: RGBA with `alpha`, else RGB (alpha dropped),
+/// with a `tEXt` chunk of `text` (`keyword\0text`) unless it is empty.
+fn encode(
+    width: u32,
+    height: u32,
+    alpha: bool,
+    text: &[u8],
+    pixel: impl Fn(u32, u32) -> [u8; 4],
+) -> Vec<u8> {
+    let channels: usize = if alpha { 4 } else { 3 };
+    let mut raw = Vec::with_capacity(height as usize * (width as usize * channels + 1));
     for y in 0..height {
         raw.push(0);
         for x in 0..width {
-            raw.extend_from_slice(&pixel(x, y));
+            raw.extend_from_slice(&pixel(x, y)[..channels]);
         }
     }
     let mut zlib = vec![0x78, 0x01];
@@ -171,9 +215,12 @@ pub(crate) fn png(width: u32, height: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) 
     let mut ihdr = Vec::new();
     ihdr.extend_from_slice(&width.to_be_bytes());
     ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    ihdr.extend_from_slice(&[8, if alpha { 6 } else { 2 }, 0, 0, 0]);
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     chunk(&mut out, b"IHDR", &ihdr);
+    if !text.is_empty() {
+        chunk(&mut out, b"tEXt", text);
+    }
     chunk(&mut out, b"IDAT", &zlib);
     chunk(&mut out, b"IEND", &[]);
     out

@@ -62,7 +62,7 @@ impl CliBackend {
         }
         let mut args = RANGE_DIFF_ARGS.to_vec();
         args.extend(["-s", &old_range, &new_range]);
-        let out = self.read(toplevel, &args, cancel)?;
+        let out = self.read_diff(toplevel, &args, cancel)?;
         let mut pairs = parse_pairs(&out.stdout_text());
         // Newest first, as History lists them.
         pairs.reverse();
@@ -255,7 +255,7 @@ impl CliBackend {
         let (old_range, new_range) = (format!("{old}^!"), format!("{new}^!"));
         let mut args = RANGE_DIFF_ARGS.to_vec();
         args.extend([FORCE_PAIR, WHOLE_CONTEXT, &old_range, &new_range]);
-        let out = self.read(toplevel, &args, cancel)?;
+        let out = self.read_diff(toplevel, &args, cancel)?;
         Ok(parse_interdiff(&out.stdout_text()))
     }
 

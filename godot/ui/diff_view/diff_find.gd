@@ -168,8 +168,11 @@ func open() -> void:
 	show()
 	_layout()
 	if not was_open:
-		for id: String in last_options:
-			_field.options_popover().set_value(id, true)
+		# Every view's bar opens with the last find's options, on and off.
+		for chip: Dictionary in OPTION_CHIPS:
+			var id: String = String(chip["id"])
+			_field.options_popover().set_value(id, last_options.has(id))
+		_field.refresh_options()
 	if was_open and text == _field.text():
 		_field.focus_text()
 		return

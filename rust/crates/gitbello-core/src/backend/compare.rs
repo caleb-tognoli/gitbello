@@ -392,7 +392,7 @@ impl CliBackend {
     ) -> Result<Vec<CompareFile>, GitError> {
         let out = self.read(toplevel, status_args, cancel)?;
         let listed = parse_name_status(&out.stdout).map_err(|e| unexpected(status_args, e))?;
-        let out = self.read(toplevel, stat_args, cancel)?;
+        let out = self.read_diff(toplevel, stat_args, cancel)?;
         let stats: HashMap<PathBuf, Option<(u32, u32)>> =
             parse_numstat(&out.stdout).into_iter().collect();
         let mut files: Vec<CompareFile> = listed

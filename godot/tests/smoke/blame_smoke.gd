@@ -187,7 +187,8 @@ func run() -> void:
 	var options: OptionsPopover = view.blame_options_popover()
 	view.blame_options_button().pressed.emit()
 	expect(options.visible, "the options open")
-	expect_eq(options.ids(), PackedStringArray(["ignore_whitespace", "follow"]), "Ignore whitespace and Follow lines")
+	expect_eq(options.ids(), PackedStringArray(["ignore_whitespace", DiffPanel.OPTION_MINIMAP, "follow"]),
+			"Ignore whitespace, Show minimap and Follow lines")
 	expect_eq(String(options.value("follow")), "off", "following nothing")
 	expect_eq(view.skipped_text(), tr("None"), "no commits skipped")
 	expect_eq((options.control("ignore_whitespace") as ToggleChip).text, tr("Ignore whitespace"), "named")
@@ -198,6 +199,16 @@ func run() -> void:
 	expect(Core.blame_ignore_whitespace(), "Ignore whitespace is saved")
 	expect_eq(view.blame_options_badge().count, 1, "the button counts it")
 	expect(await _blamed(session, view), "the blame runs again")
+	# Show minimap: the diffs' setting, not counted.
+	var minimap: ToggleChip = options.control(DiffPanel.OPTION_MINIMAP) as ToggleChip
+	expect_eq(minimap.button_pressed, Core.diff_minimap(), "Show minimap as saved")
+	var minimap_on: bool = Core.diff_minimap()
+	minimap.button_pressed = not minimap_on
+	expect_eq(Core.diff_minimap(), not minimap_on, "the chip turns the minimap over")
+	expect_eq(view.blame_options_badge().count, 1, "not counted")
+	Actions.run_action(&"diff.toggle_minimap")
+	expect(Core.diff_minimap() == minimap_on and minimap.button_pressed == minimap_on,
+			"the action turns it back, the chip follows")
 	Actions.run_action(&"blame.toggle_ignore_whitespace")
 	expect(not bool(options.value("ignore_whitespace")) and view.blame_options_badge().count == 0,
 			"the action turns it off, the chip and the count follow")

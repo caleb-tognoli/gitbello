@@ -137,6 +137,7 @@ impl CliBackend {
         if ignore_whitespace {
             cmd = cmd.arg("-w");
         }
+        cmd = cmd.args(self.algorithm(toplevel, cancel).arg());
         let mut stream = cmd.arg("--").arg(&old_path).arg(&new_path).stream()?;
         let command = stream.command().to_owned();
         let mut output = Vec::new();

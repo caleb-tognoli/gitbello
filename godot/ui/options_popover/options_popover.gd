@@ -35,6 +35,8 @@ var _controls: Dictionary[String, Control] = {}
 var _defaults: Dictionary[String, Variant] = {}
 var _counted: Dictionary[String, bool] = {}
 var _section_of: Dictionary[String, int] = {}
+## Why option `id` is greyed out (a key, its tooltip), for the greyed ones.
+var _reasons: Dictionary[String, String] = {}
 ## Texts to translate again: `[object, property, key, action]` (the action
 ## adds its shortcut, for tooltips).
 var _texts: Array[Array] = []
@@ -62,6 +64,8 @@ func _notification(what: int) -> void:
 		_refresh_texts()
 	elif what == NOTIFICATION_THEME_CHANGED:
 		_apply_icon_theme()
+		for id: String in _reasons:
+			_style_disabled(id)
 
 
 ## Starts a section titled `heading` (as written, not in capitals), below a
@@ -250,9 +254,32 @@ func set_value(id: String, new_value: Variant) -> void:
 		(node as SegmentedControl).set_value(String(new_value))
 	elif node is BaseButton:
 		(node as BaseButton).set_pressed_no_signal(bool(new_value))
+		_style_disabled(id)
 	elif node is LineEdit:
 		(node as LineEdit).text = String(new_value)
 	_update_clear_buttons()
+
+
+## Greys option `id` (a chip or a check row) out with `reason` (a key) as its
+## tooltip, or enables it again with "". A greyed chip that is on keeps a
+## faint fill (the `disabled_on` style), so it still reads as on.
+func set_disabled(id: String, reason: String) -> void:
+	var button: BaseButton = _controls.get(id) as BaseButton
+	if button == null:
+		return
+	if reason.is_empty():
+		_reasons.erase(id)
+	else:
+		_reasons[id] = reason
+	button.disabled = not reason.is_empty()
+	button.mouse_default_cursor_shape = Control.CURSOR_ARROW if button.disabled else Control.CURSOR_POINTING_HAND
+	_style_disabled(id)
+	_refresh_texts()
+
+
+## Why option `id` is greyed out (a key), or "" when it is not.
+func disabled_reason(id: String) -> String:
+	return _reasons.get(id, "")
 
 
 ## How many counted options differ from their default.
@@ -377,7 +404,21 @@ func _track(object: Object, property: StringName, key: String, action: StringNam
 func _refresh_texts() -> void:
 	for entry: Array in _texts:
 		_set_text(entry[0], entry[1], String(entry[2]), entry[3])
+	for id: String in _reasons:
+		_controls[id].tooltip_text = String(TranslationServer.translate(_reasons[id]))
 	_update_clear_buttons()
+
+
+## A greyed chip that is on draws `disabled_on` (Godot has no pressed
+## variant of the disabled style).
+func _style_disabled(id: String) -> void:
+	var chip: ToggleChip = _controls.get(id) as ToggleChip
+	if chip == null:
+		return
+	if chip.disabled and chip.button_pressed:
+		chip.add_theme_stylebox_override(&"disabled", chip.get_theme_stylebox(&"disabled_on", ToggleChip.THEME_TYPE))
+	else:
+		chip.remove_theme_stylebox_override(&"disabled")
 
 
 static func _set_text(object: Object, property: StringName, key: String, action: StringName) -> void:

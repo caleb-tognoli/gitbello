@@ -55,7 +55,7 @@ const BLAME_SLOT: String = "blame"
 const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"blame.toggle_skip",
 	&"file_history.lines", &"",
 	&"file_history.show_in_history", &"file_history.copy_hash", &"", &"diff.copy", &"diff.select_all", &"",
-	&"file_history.open_version", &"", &"diff.toggle_minimap"]
+	&"file_history.open_version"]
 ## The blame options' chips: id, icon, label and action.
 const BLAME_OPTIONS: Array[Dictionary] = [
 	{"id": "ignore_whitespace", "icon": "TextFile", "label": "Ignore whitespace",
@@ -80,8 +80,7 @@ const DIFF_PANEL: PackedScene = preload("res://ui/diff_view/diff_panel.tscn")
 const LINES_SLOT: String = "lines"
 ## The line history diff's context menu.
 const LINES_MENU_ACTIONS: Array[StringName] = [&"file_history.lines", &"", &"diff.copy", &"diff.select_all", &"",
-	&"file_history.open_version", &"file_history.show_in_history", &"file_history.copy_hash", &"",
-	&"diff.toggle_minimap"]
+	&"file_history.open_version", &"file_history.show_in_history", &"file_history.copy_hash"]
 
 var session: RepoSession = null:
 	set = set_session
@@ -296,6 +295,9 @@ func _build_blame() -> void:
 	_blame_popover.add_section("Blame", &"", &"User")
 	var chips: Array[Dictionary] = []
 	chips.assign(BLAME_OPTIONS)
+	# The diffs' minimap setting, beside the blame's options (not counted).
+	chips.append({"id": DiffPanel.OPTION_MINIMAP, "icon": "Minimap", "label": "Show minimap",
+		"action": "diff.toggle_minimap", "value": Core.diff_minimap(), "default": true, "counted": false})
 	_blame_popover.add_chips("", chips)
 	_blame_popover.add_segmented("follow", "Follow lines", FOLLOW_CHOICES, Core.blame_follow(), "off", true)
 	var skipped_row: HBoxContainer = HBoxContainer.new()
@@ -315,6 +317,10 @@ func _build_blame() -> void:
 		if id == "follow":
 			if String(value) != Core.blame_follow():
 				Actions.run_action(FOLLOW_ACTIONS.get(String(value), &"blame.follow_off"), _blame_options)
+			return
+		if id == DiffPanel.OPTION_MINIMAP:
+			if bool(value) != Core.diff_minimap():
+				Actions.run_action(&"diff.toggle_minimap", _blame_options)
 			return
 		for option: Dictionary in BLAME_OPTIONS:
 			if option["id"] == id and bool(value) != _blame_option(id):
@@ -1127,6 +1133,7 @@ func _update_blame_options() -> void:
 	for option: Dictionary in BLAME_OPTIONS:
 		_blame_popover.set_value(String(option["id"]), _blame_option(String(option["id"])))
 	_blame_popover.set_value("follow", Core.blame_follow())
+	_blame_popover.set_value(DiffPanel.OPTION_MINIMAP, Core.diff_minimap())
 	_skipped_text.text = skipped_text()
 	_skipped_clear.visible = _skips_own
 	_skipped_clear.text = tr("Clear")
@@ -1199,6 +1206,7 @@ func clear_skips() -> void:
 ## The blame's minimap follows the diffs' (`DiffPanel.GROUP`).
 func set_minimap_enabled(value: bool) -> void:
 	_blame_view.set_minimap_enabled(value)
+	_blame_popover.set_value(DiffPanel.OPTION_MINIMAP, value)
 
 
 func _on_blame_key(event: InputEvent) -> void:

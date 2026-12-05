@@ -9,6 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crate::blame::{BlameBlock, BlameOptions, BlameSource};
 use crate::changes::IndexEntry;
@@ -170,6 +171,11 @@ pub trait GitBackend: Send + Sync {
         paths: &[PathBuf],
         cancel: &CancelToken,
     ) -> Result<Vec<PathBuf>, GitError>;
+
+    /// The line diff `repo`'s diffs run with (see [`DiffAlgorithm`]).
+    fn diff_algorithm(&self, _repo: &Path, _cancel: &CancelToken) -> DiffAlgorithm {
+        DiffAlgorithm::Histogram
+    }
 
     /// Diff of one file. `toplevel` is the worktree root. Output larger than
     /// `limit` bytes is not parsed and comes back as [`DiffContent::TooLarge`].
@@ -1350,6 +1356,7 @@ pub struct CliBackend {
     /// The last moves found per worktree, with the fingerprint of the files
     /// they were found among.
     moves: moves::MoveCache,
+    algorithms: AlgorithmCache,
 }
 
 impl CliBackend {
@@ -1357,11 +1364,45 @@ impl CliBackend {
         Self {
             runner,
             moves: moves::MoveCache::default(),
+            algorithms: AlgorithmCache::default(),
         }
     }
 
     pub fn runner(&self) -> &GitRunner {
         &self.runner
+    }
+
+    /// `repo`'s diff algorithm (see [`DiffAlgorithm`]), read on first use.
+    /// A cancelled read is not kept; a config git cannot read keeps
+    /// histogram (its diffs fail anyway, and a retry adds no read).
+    pub(crate) fn algorithm(&self, repo: &Path, cancel: &CancelToken) -> DiffAlgorithm {
+        let cache = &self.algorithms.0;
+        if let Some(found) = cache.lock().ok().and_then(|c| c.get(repo).copied()) {
+            return found;
+        }
+        let algorithm = match self.read(repo, &["config", "--get", "diff.algorithm"], cancel) {
+            Ok(out) => {
+                DiffAlgorithm::from_config(Some(out.stdout_text().trim_end_matches(['\r', '\n'])))
+            }
+            Err(err) if err.kind == GitErrorKind::Cancelled => return DiffAlgorithm::Histogram,
+            // `git config --get` exits with 1 when the key is unset.
+            Err(_) => DiffAlgorithm::Histogram,
+        };
+        if let Ok(mut cache) = cache.lock() {
+            cache.insert(repo.to_path_buf(), algorithm);
+        }
+        algorithm
+    }
+
+    /// `args` as a read in `repo`, with its diff algorithm's flag.
+    fn read_diff(
+        &self,
+        repo: &Path,
+        args: &[&str],
+        cancel: &CancelToken,
+    ) -> Result<GitOutput, GitError> {
+        let args = with_algorithm(args, self.algorithm(repo, cancel));
+        self.read(repo, &args, cancel)
     }
 
     fn read(
@@ -1493,6 +1534,80 @@ fn pathspec_input(paths: &[PathBuf]) -> Vec<u8> {
 
 const PATHSPEC_STDIN: [&str; 2] = ["--pathspec-from-file=-", "--pathspec-file-nul"];
 
+/// The line diff a repository's diffs run with: its `diff.algorithm`, or
+/// histogram when that is unset. Every diff that shows hunks or counts
+/// lines passes it as [`DiffAlgorithm::arg`], plumbing (`diff-tree`)
+/// included, which ignores `diff.algorithm` on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffAlgorithm {
+    Myers,
+    Minimal,
+    Patience,
+    Histogram,
+    /// A value git rejects: no flag, so diffs behave as they would without
+    /// gitbello (porcelain `git diff` refuses the config, plumbing ignores it).
+    Unknown,
+}
+
+impl DiffAlgorithm {
+    /// From `diff.algorithm`'s value (`None` when unset); git compares it
+    /// without case.
+    pub fn from_config(value: Option<&str>) -> Self {
+        let Some(value) = value else {
+            return Self::Histogram;
+        };
+        match value.to_ascii_lowercase().as_str() {
+            "myers" | "default" => Self::Myers,
+            "minimal" => Self::Minimal,
+            "patience" => Self::Patience,
+            "histogram" => Self::Histogram,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// The `--diff-algorithm` flag (none for [`DiffAlgorithm::Unknown`]).
+    pub fn arg(self) -> Option<&'static str> {
+        match self {
+            Self::Myers => Some("--diff-algorithm=myers"),
+            Self::Minimal => Some("--diff-algorithm=minimal"),
+            Self::Patience => Some("--diff-algorithm=patience"),
+            Self::Histogram => Some("--diff-algorithm=histogram"),
+            Self::Unknown => None,
+        }
+    }
+
+    /// The draft differ's algorithm for these diffs; `None` where it has
+    /// no port (patience) or git's own diff fails (unknown).
+    pub fn draft(self) -> Option<crate::draft::xdiff::Algorithm> {
+        use crate::draft::xdiff::Algorithm;
+        match self {
+            Self::Myers => Some(Algorithm::Myers),
+            Self::Minimal => Some(Algorithm::Minimal),
+            Self::Histogram => Some(Algorithm::Histogram),
+            Self::Patience | Self::Unknown => None,
+        }
+    }
+}
+
+/// Each repository's [`DiffAlgorithm`], read once (by the path asked
+/// with), so a changed `diff.algorithm` applies after a restart.
+#[derive(Debug, Clone, Default)]
+struct AlgorithmCache(Arc<Mutex<HashMap<PathBuf, DiffAlgorithm>>>);
+
+/// `args` (a git command line, after any `-c` pairs) with `algorithm`'s
+/// flag right after the subcommand, before any `--`.
+fn with_algorithm<'a>(args: &[&'a str], algorithm: DiffAlgorithm) -> Vec<&'a str> {
+    let mut out = args.to_vec();
+    if let Some(arg) = algorithm.arg() {
+        let mut at = 0;
+        while out.get(at) == Some(&"-c") {
+            at += 2;
+        }
+        out.insert((at + 1).min(out.len()), arg);
+    }
+    out
+}
+
 /// `git diff` arguments that keep the output stable whatever the user's
 /// config: no external diff or textconv, standard prefixes, full-tree paths.
 const DIFF_ARGS: &[&str] = &[
@@ -1572,6 +1687,10 @@ fn unexpected(args: &[&str], err: ParseError) -> GitError {
 }
 
 impl GitBackend for CliBackend {
+    fn diff_algorithm(&self, repo: &Path, cancel: &CancelToken) -> DiffAlgorithm {
+        self.algorithm(repo, cancel)
+    }
+
     fn repo_paths(&self, repo: &Path, cancel: &CancelToken) -> Result<RepoPaths, GitError> {
         let out = self.read(repo, REPO_PATHS_ARGS, cancel)?;
         parse_repo_paths(&out.stdout).map_err(|e| unexpected(REPO_PATHS_ARGS, e))
@@ -1753,6 +1872,7 @@ impl GitBackend for CliBackend {
             ),
             _ => None,
         };
+        let algorithm = self.algorithm(toplevel, cancel).arg();
         let mut cmd = self.runner.read(toplevel).env("GIT_LITERAL_PATHSPECS", "1");
         if let Some(index) = &amend_index {
             cmd = cmd.env("GIT_INDEX_FILE", &index.0);
@@ -1761,13 +1881,13 @@ impl GitBackend for CliBackend {
             cmd = cmd.env("GIT_INDEX_FILE", &index.0);
         }
         if let (DiffKind::Commit, Some(commit)) = (target.kind, &target.commit) {
-            cmd = cmd.args(DIFF_TREE_ARGS);
+            cmd = cmd.args(DIFF_TREE_ARGS).args(algorithm);
             cmd = match &commit.parent {
                 Some(parent) => cmd.args([parent, &commit.oid]),
                 None => cmd.args(["--root", &commit.oid]),
             };
         } else {
-            cmd = cmd.args(DIFF_ARGS);
+            cmd = cmd.args(DIFF_ARGS).args(algorithm);
         }
         let ignore_whitespace = target.ignore_whitespace && target.kind.ignores_whitespace();
         if ignore_whitespace {
@@ -2085,7 +2205,7 @@ impl GitBackend for CliBackend {
         let files = parse_name_status(&out.stdout).map_err(|e| unexpected(&args, e))?;
         let mut stat_args = vec!["diff-tree", "-r", "-M", "--shortstat", "--no-commit-id"];
         stat_args.extend(&range);
-        let stat = self.read(repo, &stat_args, cancel)?;
+        let stat = self.read_diff(repo, &stat_args, cancel)?;
         (details.additions, details.deletions) = parse_shortstat(&stat.stdout);
         details.files = files;
         Ok(details)
@@ -2282,6 +2402,7 @@ impl GitBackend for CliBackend {
                 "--numstat",
                 "-z",
             ])
+            .args(self.algorithm(toplevel, cancel).arg())
             .cancel_token(cancel)
             .run()?;
         Ok(parse_numstat(&out.stdout))
@@ -4008,6 +4129,7 @@ impl CliBackend {
             .runner
             .read(toplevel)
             .args(DIFF_ARGS)
+            .args(self.algorithm(toplevel, cancel).arg())
             .args([&base, &side])
             .stream()?;
         let command = stream.command().to_owned();

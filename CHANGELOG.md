@@ -6,6 +6,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Diffs
+- Diffs use git's **histogram** algorithm unless the repository sets `diff.algorithm`, so a
+  function added between two others shows as one added block instead of a jumble of matched
+  braces and blank lines. A set `diff.algorithm` now applies to History's diffs too.
+
 ### History search
 - History's search finds what git resolves: a branch, a tag, `HEAD~3`, `main@{1}`, a hash
   or a commit link from GitHub, GitLab, Bitbucket, Azure DevOps or Gitea, and every commit
@@ -64,6 +69,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   says why. Undo puts them all back.
 - The menu bar's Pull and Push moved to **Worktree → Sync ▸**, one flat list with Pull's
   merge, rebase and fast-forward-only variants.
+
+### Diff options
+- The diff header's ¶ toggle is now a **diff options** button with **Show whitespace changes**
+  and **Show minimap**; its badge shows while whitespace changes are hidden. Where hiding
+  them doesn't apply (Changes, the resolver, added files) the chip is greyed and says why.
+  View → Diff's item is now **Show whitespace changes**, checked while they show.
+- The minimap toggle left the diff, resolver, blame and line-history context menus; it stays
+  in View → Diff, and Blame's options have **Show minimap**.
+- An image whose pixels didn't change (re-exported, optimised, metadata edited) says
+  **Same pixels** after its sizes.
+- Find in file: side by side, an unchanged line's matches are tinted once, on the right, as
+  the count has them; a bar opened in another view takes the last find's options, on and off.
 
 ### Shelve and Discard
 - Changes has one **Shelve…** and one **Discard…** instead of six: a file's menu and Delete

@@ -1906,7 +1906,9 @@ pub fn diff_rows(
             LayoutRow::Marker(marker) => marker_line(&marker),
         };
         if split {
-            out.push(&vdict! { "left" => &line, "right" => &line });
+            // Two dictionaries: marking one side (`mark_found`) leaves the
+            // other alone.
+            out.push(&vdict! { "left" => &line.duplicate_shallow(), "right" => &line });
         } else {
             out.push(&line);
         }
@@ -2147,7 +2149,8 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
 /// (the file the line came from when it is none of the names the file had:
 /// lines copied from another file; else "").
 /// Adds `found`, the `[start, end)` pairs `query` matches, to each text line
-/// of `rows` (side by side, to both sides of `{left, right}` rows): a find
+/// of `rows` (side by side, to the sides of `{left, right}` rows that core
+/// counts: an unchanged line's right side only): a find
 /// in a diff or the blame (`FindResults` gives the matches' order).
 pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split: bool) {
     let Some(query) = query else {
@@ -2177,6 +2180,12 @@ pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split:
         if split {
             for side in ["left", "right"] {
                 if let Some(Ok(mut line)) = row.get(side).map(|v| v.try_to::<VarDictionary>()) {
+                    // An unchanged line shows on both sides: tinted on the
+                    // right only, where core counts it (`FindResults::in_diff`).
+                    let context = line.get("kind").and_then(|v| v.try_to::<i64>().ok()) == Some(1);
+                    if side == "left" && context {
+                        continue;
+                    }
                     mark(&mut line);
                 }
             }

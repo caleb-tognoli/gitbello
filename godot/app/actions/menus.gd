@@ -86,8 +86,7 @@ static func diff(extra: Array = [], file_history: bool = true) -> Array:
 	var out: Array = [&"diff.copy", &"diff.select_all", &"", &"diff.open_file"]
 	if file_history:
 		out.append_array([&"file_history.open", &"file_history.lines", FolderHistory.submenu()])
-	out.append(&"diff.open_web")
-	out.append_array([&"", &"diff.toggle_minimap", &""])
+	out.append_array([&"diff.open_web", &""])
 	out.append_array(extra)
 	return out
 
@@ -95,8 +94,7 @@ static func diff(extra: Array = [], file_history: bool = true) -> Array:
 ## The resolver's menu on a conflict block.
 static func conflict_block() -> Array:
 	return [&"conflict.use_ours", &"conflict.use_theirs", &"conflict.use_both", &"conflict.use_both_reversed",
-		&"", &"conflict.undo", &"", &"diff.copy", &"diff.select_all", &"", &"diff.open_file", &"file_history.open",
-		&"", &"diff.toggle_minimap"]
+		&"", &"conflict.undo", &"", &"diff.copy", &"diff.select_all", &"", &"diff.open_file", &"file_history.open"]
 
 
 ## A Home row's menu.

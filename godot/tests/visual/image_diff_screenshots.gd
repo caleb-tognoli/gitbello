@@ -1,9 +1,11 @@
 extends Node
 ## The image viewer, in numbered shots per theme: a PNG of another
 ## size split, onion skin, swipe, difference, at 100% and zoomed in; an SVG;
-## a deleted and an added (transparent) image alone; an image too wide and
+## a deleted and an added (transparent) image alone; a re-encoded image
+## with Same pixels and a one-pixel change without it; an image too wide and
 ## one past 20 MB; a commit's image in History; and a binary image conflict's
-## card. The split shot also gets a 2x crop of the header's right end. Pass
+## card. The split and the Same pixels shots also get a 2x crop of the
+## header's right end. Pass
 ## --fixtures=<dir with the CLI's `images` and `images-conflict`>
 ## --out=<directory> and set GITBELLO_CONFIG to a scratch config before
 ## launching windowed. It saves the image mode: throwaway fixtures only.
@@ -17,6 +19,7 @@ var _step: int = 1
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var fixtures: String = ""
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--fixtures="):
@@ -34,7 +37,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var page: RepoTab = main.open_repo(fixtures.path_join("images"))
 	var session: RepoSession = page.session
-	if not await _wait(func() -> bool: return session.is_ready() and session.change_count() >= 6):
+	if not await _wait(func() -> bool: return session.is_ready() and session.change_count() >= 8):
 		return
 	var changes: ChangesView = page.changes()
 	var panel: DiffPanel = changes.diff_panel()
@@ -62,6 +65,12 @@ func _ready() -> void:
 			if not await _select(changes, session, entry[0], images, entry[2], entry[3]):
 				return
 			await _shot("%s-%s" % [entry[1], theme], panel)
+		for entry: Array in [["same.png", "same-pixels"], ["pixel.png", "one-pixel-changed"]]:
+			if not await _select(changes, session, entry[0], images, true, true):
+				return
+			print("%s: Same pixels %s, tooltip: %s" % [entry[0], panel.same_pixels_chip().visible,
+					panel.same_pixels_chip().tooltip_text])
+			await _shot("%s-%s" % [entry[1], theme], panel, true)
 		if not await _select(changes, session, "wide.png", images, false, false):
 			return
 		await _shot("too-wide-" + theme, panel)

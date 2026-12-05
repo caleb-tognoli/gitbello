@@ -9,14 +9,25 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
+/// The line diff git runs (`--diff-algorithm`); patience is not ported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Algorithm {
+    /// `myers` (git's default): Myers with xdiff's cost heuristics.
+    #[default]
+    Myers,
+    /// `minimal`: Myers without the cost heuristics.
+    Minimal,
+    /// `histogram`: see [`super::xhistogram`].
+    Histogram,
+}
+
 /// How to diff, as the `git diff` flags the app runs (`--unified=3`, the
-/// default `diff.algorithm` and `diff.indentHeuristic`).
+/// algorithm and `diff.indentHeuristic`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
     /// Lines of context around each change.
     pub context: usize,
-    /// `diff.algorithm=minimal`: no cost heuristics.
-    pub minimal: bool,
+    pub algorithm: Algorithm,
     /// `diff.indentHeuristic` (on by default).
     pub indent_heuristic: bool,
 }
@@ -25,7 +36,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             context: 3,
-            minimal: false,
+            algorithm: Algorithm::Myers,
             indent_heuristic: true,
         }
     }
@@ -55,7 +66,7 @@ const FUNC_LINE_MAX: usize = 80;
 /// A quick hash for the record classes (FxHash's mix, eight bytes a step):
 /// every line of both files is hashed on each re-diff.
 #[derive(Default)]
-struct Fx(u64);
+pub(super) struct Fx(u64);
 
 impl Fx {
     fn add(&mut self, word: u64) {
@@ -95,7 +106,20 @@ struct Side<'a> {
     dend: isize,
 }
 
-impl Side<'_> {
+impl<'a> Side<'a> {
+    /// A side with no record changed, spanning the whole file.
+    fn new(recs: &'a [&'a [u8]]) -> Self {
+        Self {
+            rchg: vec![false; recs.len() + 2],
+            ha: Vec::new(),
+            recs,
+            rindex: Vec::new(),
+            rha: Vec::new(),
+            dstart: 0,
+            dend: recs.len() as isize - 1,
+        }
+    }
+
     fn nrec(&self) -> isize {
         self.recs.len() as isize
     }
@@ -121,8 +145,22 @@ impl Side<'_> {
 
 /// The changes between `old` and `new`, in order.
 pub fn changes(old: &[&[u8]], new: &[&[u8]], options: &Options) -> Vec<Change> {
-    let (mut a, mut b) = prepare(old, new, options);
-    do_diff(&mut a, &mut b, options);
+    let (mut a, mut b) = if options.algorithm == Algorithm::Histogram {
+        let (mut a, mut b) = (Side::new(old), Side::new(new));
+        let (n1, n2) = (old.len(), new.len());
+        super::xhistogram::diff(
+            old,
+            new,
+            &mut a.rchg[1..=n1],
+            &mut b.rchg[1..=n2],
+            &fall_back,
+        );
+        (a, b)
+    } else {
+        let (mut a, mut b) = prepare(old, new, options);
+        do_diff(&mut a, &mut b, options);
+        (a, b)
+    };
     change_compact(&mut a, &mut b, options);
     change_compact(&mut b, &mut a, options);
     build_script(&a, &b)
@@ -133,6 +171,17 @@ pub fn changes(old: &[&[u8]], new: &[&[u8]], options: &Options) -> Vec<Change> {
 pub fn unified(old: &[&[u8]], new: &[&[u8]], options: &Options) -> Vec<u8> {
     let changes = changes(old, new, options);
     emit(old, new, &changes, options)
+}
+
+/// git's `xdl_fall_back_diff` for histogram: a Myers diff of one part of
+/// the files, as if the part were the whole files, marking its changed
+/// records in `changed1` and `changed2`.
+fn fall_back(old: &[&[u8]], new: &[&[u8]], changed1: &mut [bool], changed2: &mut [bool]) {
+    let options = Options::default();
+    let (mut a, mut b) = prepare(old, new, &options);
+    do_diff(&mut a, &mut b, &options);
+    changed1.copy_from_slice(&a.rchg[1..=old.len()]);
+    changed2.copy_from_slice(&b.rchg[1..=new.len()]);
 }
 
 /// git classifies every record of both files, then trims the common
@@ -147,13 +196,8 @@ fn prepare<'a>(
     options: &Options,
 ) -> (Side<'a>, Side<'a>) {
     let side = |recs: &'a [&'a [u8]]| Side {
-        rchg: vec![false; recs.len() + 2],
         ha: vec![usize::MAX; recs.len()],
-        recs,
-        rindex: Vec::new(),
-        rha: Vec::new(),
-        dstart: 0,
-        dend: 0,
+        ..Side::new(recs)
     };
     let mut a = side(old);
     let mut b = side(new);
@@ -183,7 +227,12 @@ fn prepare<'a>(
             }
         }
     }
-    cleanup_records(&mut a, &mut b, &counts, options.minimal);
+    cleanup_records(
+        &mut a,
+        &mut b,
+        &counts,
+        options.algorithm == Algorithm::Minimal,
+    );
     (a, b)
 }
 
@@ -331,7 +380,13 @@ fn do_diff(a: &mut Side, b: &mut Side, options: &Options) {
     let ha2 = std::mem::take(&mut b.rha);
     // xdiff recurses into both halves; the order does not matter (each
     // box only marks its own records), so a stack does the same.
-    let mut boxes = vec![(0isize, n1, 0isize, n2, options.minimal)];
+    let mut boxes = vec![(
+        0isize,
+        n1,
+        0isize,
+        n2,
+        options.algorithm == Algorithm::Minimal,
+    )];
     while let Some((mut off1, mut lim1, mut off2, mut lim2, need_min)) = boxes.pop() {
         while off1 < lim1 && off2 < lim2 && ha1[off1 as usize] == ha2[off2 as usize] {
             off1 += 1;

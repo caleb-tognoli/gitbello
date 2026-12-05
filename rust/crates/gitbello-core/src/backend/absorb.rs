@@ -213,6 +213,7 @@ impl CliBackend {
             .read(toplevel)
             .env("GIT_LITERAL_PATHSPECS", "1")
             .args(U0_ARGS)
+            .args(self.algorithm(toplevel, cancel).arg())
             .arg(if renames { "-M" } else { "--no-renames" })
             .args([from, to, "--"]);
         for path in paths {
@@ -250,6 +251,7 @@ impl CliBackend {
                 .runner
                 .read(toplevel)
                 .args(U0_ARGS)
+                .args(self.algorithm(toplevel, cancel).arg())
                 .args(["--no-renames", &parent, &tree, "--"])
                 .cancel_token(cancel)
                 .run()?;
@@ -289,6 +291,7 @@ impl CliBackend {
         if let Some(parent) = &last.parent {
             range.extend(["--not".to_owned(), parent.clone()]);
         }
+        let algorithm = self.algorithm(toplevel, cancel).arg();
         let log = |extra: &[&str], paths: &[String]| {
             self.runner
                 .read(toplevel)
@@ -301,6 +304,7 @@ impl CliBackend {
                     ABSORB_LOG_FORMAT,
                 ])
                 .args(extra)
+                .args(algorithm)
                 .args(&range)
                 .arg("--")
                 .args(paths)

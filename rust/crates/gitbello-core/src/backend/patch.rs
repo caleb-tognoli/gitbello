@@ -65,6 +65,7 @@ impl CliBackend {
     ) -> Result<Vec<u8>, GitError> {
         let mut args = DIFF_ARGS.to_vec();
         args.extend(PATCH_DIFF_ARGS);
+        args.extend(self.algorithm(toplevel, cancel).arg());
         args.push(refuse_option(base)?);
         if let Some(right) = right {
             args.push(refuse_option(right)?);
@@ -131,7 +132,7 @@ impl CliBackend {
         for oid in &commits {
             let mut args = FORMAT_PATCH_ARGS.to_vec();
             args.push(oid);
-            text.extend_from_slice(&self.read(toplevel, &args, cancel)?.stdout);
+            text.extend_from_slice(&self.read_diff(toplevel, &args, cancel)?.stdout);
         }
         Ok(text)
     }

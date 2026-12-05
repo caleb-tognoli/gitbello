@@ -32,7 +32,7 @@ func run() -> void:
 	var session: RepoSession = page.session
 	page.show_view(WorktreeView.View.CHANGES)
 	var changes: ChangesView = page.changes()
-	expect(await wait_until(func() -> bool: return session.change_count() == 6), "six changed images")
+	expect(await wait_until(func() -> bool: return session.change_count() == 8), "eight changed images")
 
 	# The working copy, from the list's menu.
 	expect(await _select(changes, session, "logo.png"), "logo.png's diff loads")

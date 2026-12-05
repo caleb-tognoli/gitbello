@@ -24,6 +24,11 @@ extends VBoxContainer
 ## While the file typed in the diff has unsaved edits its path ends with a
 ## dot (`set_unsaved`); a file changed on disk under them gets a strip with
 ## Reload and Overwrite (`show_disk_changed`, `disk_action`).
+## The header's options button (not on images) opens the diff's options:
+## Show whitespace changes, greyed with the reason where hiding them does
+## not apply, and Show minimap; its badge shows while whitespace changes
+## are hidden. An image whose sides decode to the same pixels gets a Same
+## pixels chip after its sizes.
 
 const GROUP: StringName = &"diff_panels"
 ## Icon, title and description of each mode, by `viewer:mode`.
@@ -58,6 +63,15 @@ const EMPTY_TITLES: Dictionary[String, String] = {
 const EMPTY_ICONS: Dictionary[String, StringName] = {
 	"A": &"FileAdded", "D": &"FileDeleted", "R": &"FileRenamed", "C": &"FileAdded",
 }
+## The diff options' ids (`options_popover`).
+const OPTION_WHITESPACE: String = "show_whitespace"
+const OPTION_MINIMAP: String = "show_minimap"
+## Why a diff cannot hide its whitespace changes (the greyed chip's tooltip).
+const WHITESPACE_CHANGES: String = "Changes always shows every change"
+const WHITESPACE_RESOLVER: String = "The resolver always shows every change"
+const WHITESPACE_LINES: String = "Line history always shows every change"
+const WHITESPACE_MODIFIED: String = "Only on modified files"
+const WHITESPACE_TEXT: String = "Only on text"
 
 ## The user asked to load a diff past the size limit.
 signal load_full_requested()
@@ -114,8 +128,15 @@ var _code: String = ""
 ## `[path, original_path, similarity]` of the header, redrawn on theme changes.
 var _path_shown: Array = ["", "", -1]
 var _base_button: Button = Button.new()
-## Ignore whitespace (`diff.ignore_whitespace`), on read-only diffs only.
-var _whitespace_button: Button = Button.new()
+## The diff's options: the header's button, its badge (whitespace changes
+## hidden) and its popover (made in `_ready`).
+var _options_button: Button = Button.new()
+var _options_badge: CountBadge = CountBadge.new()
+var _options: OptionsPopover = null
+## Why the diff shown cannot hide its whitespace changes (a key), or "".
+var _whitespace_reason: String = ""
+## Same pixels, after an image's sizes.
+var _same_pixels: Label = Label.new()
 ## A conflict without blocks: an icon over the message, the sides' sizes for a
 ## binary file, and buttons named after the sides.
 var _card: HBoxContainer = HBoxContainer.new()
@@ -177,6 +198,8 @@ var _full: Dictionary[String, Image] = {}
 var _full_order: PackedStringArray = PackedStringArray()
 ## Size at 100% of each decoded image by id (an SVG's is only known decoded).
 var _decoded_sizes: Dictionary[String, Vector2] = {}
+## `pixel_hash` of each decoded image by id, from its full-resolution data.
+var _pixel_hashes: Dictionary[String, String] = {}
 ## The image diff shown and its notes, for the header.
 var _image_info: Dictionary = {}
 var _image_notes: PackedStringArray = PackedStringArray()
@@ -213,16 +236,13 @@ func _ready() -> void:
 	_base_button.toggled.connect(func(on: bool) -> void: base_requested.emit(on))
 	_base_button.hide()
 	_whole_button.add_sibling(_base_button)
-	_whitespace_button.icon = AppTheme.icon(&"Whitespace")
-	_whitespace_button.toggle_mode = true
-	_whitespace_button.focus_mode = Control.FOCUS_NONE
-	_whitespace_button.theme_type_variation = &"IconToggle"
-	_whitespace_button.toggled.connect(func(on: bool) -> void:
-		if on != Core.diff_ignore_whitespace():
-			Actions.run_action(&"diff.ignore_whitespace", _whitespace_button))
-	_whitespace_button.hide()
-	_whole_button.add_sibling(_whitespace_button)
+	_build_options()
 	_build_conflict_bar()
+	_same_pixels.theme_type_variation = &"SamePixelsChip"
+	_same_pixels.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_same_pixels.mouse_filter = Control.MOUSE_FILTER_PASS
+	_same_pixels.hide()
+	_stats.add_sibling(_same_pixels)
 	_card.alignment = BoxContainer.ALIGNMENT_CENTER
 	_load_button.add_sibling(_card)
 	_card.hide()
@@ -251,6 +271,53 @@ func _ready() -> void:
 		_path.mouse_default_cursor_shape = Control.CURSOR_ARROW
 		_show_path(_path_shown[0], _path_shown[1], _path_shown[2]))
 	_apply_theme()
+
+
+## The options button at the header's right end, after the mode picker (as
+## the file list's and File history's options buttons are), and its popover.
+## The chips run the actions, so menus, the palette and every panel stay in
+## step.
+func _build_options() -> void:
+	_options = OptionsPopover.new()
+	_options.add_section("Diff", &"", &"TextFile")
+	var chips: Array[Dictionary] = [
+		{"id": OPTION_WHITESPACE, "icon": "Whitespace", "label": "Show whitespace changes",
+			"action": "diff.ignore_whitespace", "value": not Core.diff_ignore_whitespace(), "default": true},
+		{"id": OPTION_MINIMAP, "icon": "Minimap", "label": "Show minimap", "action": "diff.toggle_minimap",
+			"value": Core.diff_minimap(), "default": true, "counted": false},
+	]
+	_options.add_chips("", chips)
+	_options.changed.connect(func(id: String, value: Variant) -> void:
+		if id == OPTION_WHITESPACE and bool(value) == Core.diff_ignore_whitespace():
+			Actions.run_action(&"diff.ignore_whitespace", _options_button)
+		elif id == OPTION_MINIMAP and bool(value) != Core.diff_minimap():
+			Actions.run_action(&"diff.toggle_minimap", _options_button)
+		update_options())
+	add_child(_options)
+	_options_button.icon = AppTheme.icon(&"Sliders")
+	_options_button.focus_mode = Control.FOCUS_NONE
+	_options_button.theme_type_variation = &"DetailsIconButton"
+	_options_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_options_button.tooltip_text = tr("Diff options")
+	_options_button.pressed.connect(func() -> void:
+		update_options()
+		_options.open_below(_options_button))
+	_options_button.add_child(_options_badge)
+	_options_button.hide()
+	_switch.add_sibling(_options_button)
+
+
+## Shows the saved diff options in the popover: whitespace changes as the
+## setting has them where hiding applies, else shown and greyed with the
+## reason; the badge counts them hidden.
+func update_options() -> void:
+	if _options == null:
+		return
+	var applies: bool = _whitespace_reason.is_empty()
+	_options.set_value(OPTION_WHITESPACE, not Core.diff_ignore_whitespace() if applies else true)
+	_options.set_disabled(OPTION_WHITESPACE, _whitespace_reason)
+	_options.set_value(OPTION_MINIMAP, Core.diff_minimap())
+	_options_badge.count = _options.count()
 
 
 func _build_image_views() -> void:
@@ -535,6 +602,8 @@ func _notification(what: int) -> void:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_update_layout_tooltips()
+		_options_button.tooltip_text = tr("Diff options")
+		_update_same_pixels()
 		if not _info.is_empty():
 			show_info(_info)
 		else:
@@ -781,6 +850,7 @@ func set_change_source(source: Callable) -> void:
 ## Shows the minimap's preview, or only its strip of change marks.
 func set_minimap_enabled(value: bool) -> void:
 	_view.set_minimap_enabled(value)
+	update_options()
 
 
 ## Clears the diff and shows the empty state `placeholder` (a translation
@@ -799,7 +869,7 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	_stats.text = ""
 	show_counts(_added, _removed, 0, 0)
 	_show_whole_button(false, false)
-	_whitespace_button.hide()
+	_options_button.hide()
 	_base_button.hide()
 	_show_conflict_bar(0, PackedStringArray())
 	_show_side_bar({}, PackedStringArray())
@@ -847,10 +917,10 @@ func show_info(info: Dictionary) -> void:
 	_stats.text = "  ·  ".join(translated_notes)
 	show_counts(_added, _removed, int(info.get("additions", 0)), int(info.get("deletions", 0)))
 	_retry.hide()
-	_show_whitespace_button(info)
 	# A diff still loading keeps the picker it had (no flicker between files).
 	if info.has("modes"):
 		_set_offered(String(info.get("viewer", "none")), info["modes"])
+	_show_options(info)
 	match state:
 		"loading":
 			# An image's sides, read while its diff loads, show already
@@ -885,6 +955,7 @@ func show_info(info: Dictionary) -> void:
 			_show_side_bar({}, PackedStringArray())
 			show_message(tr("Cannot show this diff.\n%s") % tr(String(error.get("message", error.get("title", "")))))
 			_retry.show()
+			_options_button.hide()
 			_set_offered("none", PackedStringArray())
 			_shown = ""
 			return
@@ -1054,10 +1125,42 @@ func _update_image_stats() -> void:
 	if not text.is_empty():
 		stats.append(text)
 	_stats.text = "  ·  ".join(stats)
+	_update_same_pixels()
+
+
+## Same pixels shows once both sides of the image shown decoded to the same
+## size and pixels: never for a side that did not decode in full.
+func _update_same_pixels() -> void:
+	var hashes: PackedStringArray = PackedStringArray()
+	for key: String in ["old", "new"]:
+		var side: Dictionary = _image_info.get(key, {})
+		var id: String = String(side.get("id", ""))
+		if String(side.get("state", "")) == "image" and _pixel_hashes.has(id):
+			hashes.append(_pixel_hashes[id])
+	_same_pixels.visible = hashes.size() == 2 and hashes[0] == hashes[1]
+	_same_pixels.text = tr("Same pixels")
+	_same_pixels.tooltip_text = tr("Only the file's bytes changed: the pixels are the same")
+
+
+## A digest of `image`'s size and pixels as 8-bit RGBA, so a re-encode
+## that only changes the colour type (RGB to opaque RGBA, a palette) hashes
+## the same. Run on a worker thread, on the full-resolution image.
+static func pixel_hash(image: Image) -> String:
+	var rgba: Image = image
+	if image.get_format() != Image.FORMAT_RGBA8 or image.has_mipmaps():
+		rgba = image.duplicate() as Image
+		rgba.clear_mipmaps()
+		rgba.convert(Image.FORMAT_RGBA8)
+	var context: HashingContext = HashingContext.new()
+	context.start(HashingContext.HASH_SHA256)
+	context.update(var_to_bytes(rgba.get_size()))
+	context.update(rgba.get_data())
+	return context.finish().hex_encode()
 
 
 func _hide_images() -> void:
 	_image_info = {}
+	_same_pixels.hide()
 	_view.show()
 	if _image_view.visible:
 		_image_view.hide()
@@ -1188,6 +1291,8 @@ func _decode_task(token: int, bytes: PackedByteArray, format: String) -> void:
 			var sharp: Image = ImageDiffView.decode(bytes, format, svg_scale)
 			if sharp != null:
 				image = sharp
+	# Before the preview is cut from it: the full-resolution pixels.
+	var pixels: String = pixel_hash(image) if image != null else ""
 	var preview: Image = image
 	var full: Image = null
 	if image != null and maxi(image.get_width(), image.get_height()) > PREVIEW_SIDE:
@@ -1202,10 +1307,10 @@ func _decode_task(token: int, bytes: PackedByteArray, format: String) -> void:
 					Image.INTERPOLATE_BILINEAR)
 	if preview != null:
 		preview.generate_mipmaps()
-	_arrived.call_deferred(token, preview, full, logical)
+	_arrived.call_deferred(token, preview, full, logical, pixels)
 
 
-func _arrived(token: int, preview: Image, full: Image, logical: Vector2) -> void:
+func _arrived(token: int, preview: Image, full: Image, logical: Vector2, pixels: String) -> void:
 	if _tasks.has(token):
 		WorkerThreadPool.wait_for_task_completion(_tasks[token])
 		_tasks.erase(token)
@@ -1213,6 +1318,11 @@ func _arrived(token: int, preview: Image, full: Image, logical: Vector2) -> void
 	_pending.erase(token)
 	if job.is_empty():
 		return
+	if not pixels.is_empty():
+		_pixel_hashes[String(job[2])] = pixels
+		if _pixel_hashes.size() > IMAGE_CACHE * 4:
+			_pixel_hashes.erase(_pixel_hashes.keys()[0])
+		_update_same_pixels()
 	if preview == null:
 		var target: ImageDiffView = job[0]
 		if target.ids[job[1]] == job[2]:
@@ -1432,27 +1542,52 @@ func base_button() -> Button:
 	return _base_button
 
 
-## Ignore whitespace shows on read-only text diffs (not on an added or
-## deleted file, an image or the Changes diff), pressed while it is on.
-func _show_whitespace_button(info: Dictionary) -> void:
-	var code: String = String(info.get("code", ""))
-	_whitespace_button.visible = bool(info.get("whitespace_toggle", false)) \
-			and _viewer != "image" and code not in ["A", "D"] \
-			and String(info.get("content", "text")) in ["text", "empty"]
-	_whitespace_button.set_pressed_no_signal(Core.diff_ignore_whitespace())
-	var tip: String = tr("Show whitespace changes") if Core.diff_ignore_whitespace() \
-			else tr("Hide whitespace changes")
-	_whitespace_button.tooltip_text = TooltipCard.text_for(tip, Actions.shortcut_text(&"diff.ignore_whitespace"))
+## The options button shows on every diff but an image's; the whitespace
+## chip is greyed where hiding does not apply.
+func _show_options(info: Dictionary) -> void:
+	_whitespace_reason = whitespace_reason(info)
+	_options_button.visible = _viewer != "image" and String(info.get("viewer", "")) != "image" \
+			and String(info.get("state", "none")) not in ["none", "error"]
+	update_options()
 
 
-## The Ignore whitespace toggle (for tests).
-func whitespace_button() -> Button:
-	return _whitespace_button
+## Why the diff of `info` cannot hide its whitespace changes (a key), or ""
+## when it can: only read-only diffs of a commit or the working copy do
+## (`whitespace_toggle`), on a modified text file.
+static func whitespace_reason(info: Dictionary) -> String:
+	var kind: String = String(info.get("kind", ""))
+	var content: String = String(info.get("content", "text"))
+	if not bool(info.get("whitespace_toggle", false)):
+		if content == "conflict" or kind == "conflict_side":
+			return WHITESPACE_RESOLVER
+		if kind in ["commit", "working"]:
+			return WHITESPACE_LINES
+		return WHITESPACE_CHANGES
+	if String(info.get("code", "")) in ["A", "D"]:
+		return WHITESPACE_MODIFIED
+	if content not in ["text", "empty"]:
+		return WHITESPACE_TEXT
+	return ""
 
 
-## Whether the diff shown can hide its whitespace changes.
-func can_ignore_whitespace() -> bool:
-	return is_visible_in_tree() and _whitespace_button.visible
+## The options button (for tests).
+func options_button() -> Button:
+	return _options_button
+
+
+## The options popover (for tests).
+func options_popover() -> OptionsPopover:
+	return _options
+
+
+## The options button's badge (for tests).
+func options_badge() -> CountBadge:
+	return _options_badge
+
+
+## The Same pixels chip (for tests).
+func same_pixels_chip() -> Label:
+	return _same_pixels
 
 
 func _show_whole_button(shown: bool, pressed: bool) -> void:

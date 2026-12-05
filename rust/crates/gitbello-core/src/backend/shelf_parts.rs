@@ -172,6 +172,7 @@ impl CliBackend {
                 .runner
                 .read(repo)
                 .args(DIFF_ARGS)
+                .args(self.algorithm(repo, cancel).arg())
                 .args(["--binary", "--no-renames", from, to, "--"])
                 .env("GIT_LITERAL_PATHSPECS", "1")
                 .cancel_token(cancel);

@@ -46,6 +46,7 @@ impl CliBackend {
                     .runner
                     .read(toplevel)
                     .args(LINE_LOG_ARGS)
+                    .args(self.algorithm(toplevel, cancel).arg())
                     .args(["-1", "--format="])
                     .arg(&commit.oid)
                     .arg(range.log_arg(&target.path))
@@ -91,6 +92,7 @@ impl CliBackend {
             .runner
             .read(toplevel)
             .args(LINE_LOG_ARGS)
+            .args(self.algorithm(toplevel, cancel).arg())
             .arg(&tip)
             .arg(range.log_arg(path))
             .stream()?;

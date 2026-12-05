@@ -191,6 +191,12 @@ func set_option(id: String, on: bool) -> void:
 	_options_changed()
 
 
+## Updates the options button's badge after options were set on the
+## popover directly (`OptionsPopover.set_value`), without sending `changed`.
+func refresh_options() -> void:
+	_update_options_button()
+
+
 ## Whether there is text or a filter option on.
 func is_active() -> bool:
 	return not _text.text.strip_edges().is_empty() or (_popover != null and _popover.count() > 0)

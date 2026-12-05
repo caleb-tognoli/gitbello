@@ -18,6 +18,7 @@ mod commit_details;
 mod commit_message;
 mod compare;
 mod content_merge;
+mod diff_algorithm;
 mod diff_layout;
 mod diff_retry;
 mod draft_diff;

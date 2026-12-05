@@ -2,10 +2,12 @@ extends Node
 ## The diff header's mode picker, in numbered shots per theme: a
 ## modified file unified and side by side (two modes), then the untracked
 ## file, a deleted file and a file added in a commit (one mode: no picker),
-## each with a 2x crop of the header's right end. With
-## --whitespace-repo=<the CLI's whitespace fixture>, then Ignore whitespace
-## on History's diffs: the re-indent with it off and on, its tooltip, the
-## whitespace-only card, Show changes and the renamed file's card. Pass
+## each with a 2x crop of the header's right end, and the modified file's
+## diff options (Show whitespace changes greyed with its reason). With
+## --whitespace-repo=<the CLI's whitespace fixture>, then hiding whitespace
+## on History's diffs: the re-indent shown and hidden (the options popover
+## and its badge each time), the whitespace-only card, Show changes and
+## the renamed file's card; each options shot prints the chips. Pass
 ## --repo=<CLI fixture repo> --out=<directory> and set GITBELLO_CONFIG to a
 ## scratch config before launching windowed. It deletes README.md from the
 ## repo's working tree and saves the text mode and the whitespace setting:
@@ -52,6 +54,7 @@ func _ready() -> void:
 		if not await _select(changes, session, "app.txt"):
 			return
 		await _shot("modified-unified-" + theme, changes.diff_panel())
+		await _options_shot("modified-options-" + theme, changes.diff_panel())
 		Actions.run_action(&"diff.cycle_mode")
 		await _shot("modified-split-" + theme, changes.diff_panel())
 		for entry: Array in [["notes.txt", "untracked"], ["README.md", "deleted"]]:
@@ -103,11 +106,17 @@ func _whitespace_shots(main: Main, repo: String) -> bool:
 		if not await _select_commit_file(details, session, "src/app.rs", false):
 			return false
 		await _shot("whitespace-shown-" + theme, panel)
-		Actions.run_action(&"diff.ignore_whitespace")
+		await _options_shot("whitespace-shown-options-" + theme, panel)
+		# Off from the popover's chip, as a click does.
+		var chip: ToggleChip = panel.options_popover().control(DiffPanel.OPTION_WHITESPACE) as ToggleChip
+		chip.button_pressed = false
 		if not await _select_commit_file(details, session, "src/app.rs", true):
 			return false
 		await _shot("whitespace-hidden-" + theme, panel)
-		print("TOOLTIP ", panel.whitespace_button().tooltip_text.replace("\n", " | "))
+		await _options_shot("whitespace-hidden-options-" + theme, panel)
+		if not await _select_commit_file(details, session, "added.txt", true):
+			return false
+		await _options_shot("whitespace-added-options-" + theme, panel)
 		# Show changes holds for the session, so each theme takes its own
 		# file: style.css in dark (then the rename's card), notes.txt in
 		# light (then style.css, still shown).
@@ -170,6 +179,46 @@ func _wait(predicate: Callable) -> bool:
 			return false
 		await get_tree().process_frame
 	return true
+
+
+## The window with `panel`'s diff options open under their button (drawn
+## in: the OS moves popups of the off-screen window), then a 2x crop of the
+## header's right end with the popover; prints the chips and the badge.
+func _options_shot(file_name: String, panel: DiffPanel) -> void:
+	var popover: OptionsPopover = panel.options_popover()
+	panel.options_button().pressed.emit()
+	for id: String in popover.ids():
+		var chip: ToggleChip = popover.control(id) as ToggleChip
+		print("CHIP %s: %s%s | %s" % [chip.text, "on" if chip.button_pressed else "off",
+				", greyed" if chip.disabled else "", chip.tooltip_text.replace("\n", " | ")])
+	print("BADGE ", panel.options_badge().count)
+	for frame: int in 30:
+		await get_tree().process_frame
+	var image: Image = get_viewport().get_texture().get_image()
+	var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
+	var button: Rect2 = panel.options_button().get_global_rect()
+	var at: Vector2i = Vector2i(0, 0)
+	if popover.visible:
+		var menu: Image = popover.get_texture().get_image()
+		menu.convert(image.get_format())
+		at = Vector2i(Vector2(button.end.x * scale.x - menu.get_width(), button.end.y * scale.y + 2.0))
+		at.x = clampi(at.x, 0, maxi(0, image.get_width() - menu.get_width()))
+		at.y = clampi(at.y, 0, maxi(0, image.get_height() - menu.get_height()))
+		image.blit_rect(menu, Rect2i(Vector2i.ZERO, menu.get_size()), at)
+		var crop_rect: Rect2i = Rect2i(Vector2i(int((button.end.x - CROP_WIDTH) * scale.x), int(button.position.y * scale.y) - 8),
+				Vector2i(int(CROP_WIDTH * scale.x), at.y + menu.get_height() + 8 - int(button.position.y * scale.y) + 8))
+		crop_rect = crop_rect.intersection(Rect2i(Vector2i.ZERO, image.get_size()))
+		var crop: Image = image.get_region(crop_rect)
+		crop.resize(crop.get_width() * 2, crop.get_height() * 2, Image.INTERPOLATE_NEAREST)
+		var stem: String = "%02d-%s" % [_step, file_name]
+		crop.save_png(_out.path_join(stem + "-2x.png"))
+	else:
+		printerr("diff_modes_screenshots: %s: the options did not open" % file_name)
+	var path: String = _out.path_join("%02d-%s.png" % [_step, file_name])
+	_step += 1
+	image.save_png(path)
+	popover.hide()
+	print("SHOT ", path)
 
 
 ## The window, then a 2x crop of `panel`'s header's right end.

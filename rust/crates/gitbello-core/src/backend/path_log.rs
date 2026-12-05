@@ -48,6 +48,7 @@ impl CliBackend {
             .read(toplevel)
             .env("GIT_LITERAL_PATHSPECS", "1")
             .args(PATH_LOG_ARGS)
+            .args(self.algorithm(toplevel, cancel).arg())
             .arg(&tip)
             .arg("--");
         for path in paths {
@@ -116,6 +117,7 @@ impl CliBackend {
             .read(toplevel)
             .env("GIT_LITERAL_PATHSPECS", "1")
             .args(MERGE_DIFF_ARGS)
+            .args(self.algorithm(toplevel, cancel).arg())
             .arg("--");
         for path in paths {
             cmd = cmd.arg(path);
@@ -252,6 +254,7 @@ impl CliBackend {
                     .read(toplevel)
                     .env("GIT_LITERAL_PATHSPECS", "1")
                     .args(WORKING_DIFF_ARGS)
+                    .args(self.algorithm(toplevel, cancel).arg())
                     .args(["--numstat", &base, "--"]);
                 if let Some(original) = &target.original_path {
                     cmd = cmd.arg(original);

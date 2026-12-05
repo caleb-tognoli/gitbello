@@ -114,6 +114,18 @@ func run() -> void:
 	_diff.side_by_side = true
 	expect(await wait_until(func() -> bool: return find.match_count() == 13 and find.current_index() >= 0),
 			"side by side counts the same: %d" % find.match_count())
+	# An unchanged line shows on both sides but is tinted on the right only,
+	# where it is counted.
+	var right_tints: int = 0
+	for split_row: int in _diff.row_count():
+		var data: Dictionary = _diff.row_data(split_row)
+		var left: Dictionary = data.get("left", {})
+		var right: Dictionary = data.get("right", {})
+		expect(not (int(left.get("kind", -1)) == DiffView.KIND_CONTEXT and left.has("found")),
+				"row %d: no tint on an unchanged line's left side" % split_row)
+		if int(right.get("kind", -1)) == DiffView.KIND_CONTEXT and right.has("found"):
+			right_tints += 1
+	expect(right_tints > 0, "unchanged lines are tinted on the right")
 	_diff.side_by_side = false
 	expect(await wait_until(func() -> bool: return find.match_count() == 13), "and unified again")
 
@@ -132,6 +144,9 @@ func run() -> void:
 	press("F3")
 	expect(await wait_until(func() -> bool: return _diff.find_current.x >= 0), "l35 is current")
 	var at: Vector4i = _diff.find_current
+	# Match case on: the next bar to open, in any view, takes it.
+	find.field().set_option("match_case", true)
+	expect(await wait_until(func() -> bool: return find.match_count() == 1), "l35 with Match case")
 	find.field().text_box().grab_focus()
 	press("Escape")
 	await get_tree().process_frame
@@ -160,12 +175,30 @@ func run() -> void:
 	press("Ctrl+F")
 	await get_tree().process_frame
 	expect(blame.find != null and blame.find.is_open(), "Ctrl+F in the blame opens its find bar")
+	expect(blame.find.field().options() == PackedStringArray(["match_case"]),
+			"the blame's bar opens with the last find's options: %s" % blame.find.field().options())
+	expect_eq(blame.find.field().options_badge().count, 1, "its badge counts Match case")
 	blame.find.field().set_text("L60")
 	expect(await wait_until(func() -> bool: return blame.find.match_count() == 1 and _found_row(blame) == 59),
 			"the blame finds L60 on its line: %d" % _found_row(blame))
+	# Options changed here reach the Changes bar, on and off.
+	blame.find.field().set_option("match_case", false)
+	blame.find.field().set_option("whole_word", true)
+	expect(await wait_until(func() -> bool: return blame.find.match_count() == 1), "L60 as a whole word")
 	press("Escape")
 	await get_tree().process_frame
 	expect(not blame.find.is_open(), "Escape closes it")
+	page.show_view(WorktreeView.View.CHANGES)
+	_diff.grab_focus()
+	await get_tree().process_frame
+	press("Ctrl+F")
+	await get_tree().process_frame
+	expect(find.is_open(), "Ctrl+F opens the Changes bar again")
+	expect(find.field().options() == PackedStringArray(["whole_word"]),
+			"with the blame's last options, Match case off: %s" % find.field().options())
+	expect_eq(find.field().options_badge().count, 1, "its badge counts Whole word")
+	press("Escape")
+	await get_tree().process_frame
 
 
 func _found_row(view: DiffView) -> int:

@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use gitbello_core::draft::xdiff::{records, unified, Options};
+use gitbello_core::draft::xdiff::{records, unified, Algorithm, Options};
 
 use crate::support::TestRepo;
 
@@ -185,6 +185,18 @@ fn hunks_by_file(out: &[u8]) -> Vec<(String, Vec<u8>)> {
 }
 
 fn check(seed: u64, cases: Vec<(Vec<u8>, Vec<u8>)>) {
+    check_with(seed, cases, Algorithm::Myers);
+}
+
+/// Diffs every case with the draft's port and with git, both running
+/// `algorithm`, and fails on the first difference.
+fn check_with(seed: u64, cases: Vec<(Vec<u8>, Vec<u8>)>, algorithm: Algorithm) {
+    let name = match algorithm {
+        Algorithm::Myers => "myers",
+        Algorithm::Minimal => "minimal",
+        Algorithm::Histogram => "histogram",
+    };
+    let config = format!("diff.algorithm={name}");
     let repo = TestRepo::init();
     // Hunk headers would take function lines from a language's driver.
     fs::write(repo.path().join(".gitattributes"), "* -text\n").expect("test fixture");
@@ -200,7 +212,7 @@ fn check(seed: u64, cases: Vec<(Vec<u8>, Vec<u8>)>) {
         .command()
         .args([
             "-c",
-            "diff.algorithm=myers",
+            config.as_str(),
             "-c",
             "diff.indentHeuristic=true",
             "diff",
@@ -224,10 +236,14 @@ fn check(seed: u64, cases: Vec<(Vec<u8>, Vec<u8>)>) {
             .find(|(n, _)| *n == name)
             .map(|(_, h)| h.clone())
             .unwrap_or_default();
-        let ours = unified(&records(old), &records(new), &Options::default());
+        let options = Options {
+            algorithm,
+            ..Options::default()
+        };
+        let ours = unified(&records(old), &records(new), &options);
         if ours != git {
             failures.push(format!(
-                "seed {seed} case {i}:\n--- git\n{}\n--- ours\n{}",
+                "{name} seed {seed} case {i}:\n--- git\n{}\n--- ours\n{}",
                 String::from_utf8_lossy(&git),
                 String::from_utf8_lossy(&ours)
             ));
@@ -289,4 +305,140 @@ fn large_rewrites_hit_the_cost_heuristics_like_git() {
         cases.push((a, b));
     }
     check(23, cases);
+}
+
+#[test]
+fn samples_with_edits_diff_like_git_histogram() {
+    let mut rng = Lcg(7);
+    let mut cases = Vec::new();
+    for sample in samples() {
+        for _ in 0..6 {
+            let new = edit(&mut rng, &sample);
+            cases.push((sample.clone(), new));
+        }
+    }
+    check_with(7, cases, Algorithm::Histogram);
+}
+
+#[test]
+fn generated_files_diff_like_git_histogram_and_minimal() {
+    for algorithm in [Algorithm::Histogram, Algorithm::Minimal] {
+        let mut rng = Lcg(13);
+        let mut cases = Vec::new();
+        for i in 0..300 {
+            let old = generated(&mut rng, 5 + i % 120);
+            let mut new = edit(&mut rng, &old);
+            if i % 3 == 0 {
+                new = edit(&mut rng, &new);
+            }
+            cases.push((old, new));
+        }
+        check_with(13, cases, algorithm);
+    }
+}
+
+#[test]
+fn large_rewrites_diff_like_git_histogram() {
+    let mut rng = Lcg(29);
+    let mut cases = Vec::new();
+    for i in 0..6 {
+        let old = generated(&mut rng, 3000 + i * 500);
+        let mut new = old.clone();
+        for _ in 0..60 {
+            new = edit(&mut rng, &new);
+        }
+        cases.push((old, new));
+        let a = generated(&mut rng, 2000);
+        let b = generated(&mut rng, 2000);
+        cases.push((a, b));
+    }
+    check_with(29, cases, Algorithm::Histogram);
+}
+
+/// A function between two others, ending like them in `}` and a blank line.
+fn functions(names: &[&str]) -> Vec<u8> {
+    let mut out = String::new();
+    for name in names {
+        out.push_str(&format!(
+            "fn {name}() {{\n    let x = {name}_value();\n    println!(\"{{x}}\");\n}}\n\n"
+        ));
+    }
+    out.into_bytes()
+}
+
+#[test]
+fn an_inserted_function_is_one_added_block_with_histogram() {
+    let old = functions(&["first", "last"]);
+    let new = functions(&["first", "middle", "last"]);
+    let ours = unified(
+        &records(&old),
+        &records(&new),
+        &Options {
+            algorithm: Algorithm::Histogram,
+            ..Options::default()
+        },
+    );
+    let text = String::from_utf8(ours).expect("text");
+    let added: Vec<&str> = text.lines().filter(|l| l.starts_with('+')).collect();
+    assert_eq!(added.len(), 5, "{text}");
+    assert!(!text.lines().any(|l| l.starts_with('-')), "{text}");
+    check_with(1, vec![(old, new)], Algorithm::Histogram);
+}
+
+#[test]
+fn repeated_lines_fall_back_to_myers_like_git() {
+    // Every common line occurs more than 64 times in the old file, so git
+    // diffs these parts with Myers; a few unique lines split others off.
+    let mut rng = Lcg(31);
+    let mut cases = Vec::new();
+    for i in 0..40 {
+        let mut old = String::new();
+        for k in 0..(150 + i * 7) {
+            match rng.below(5) {
+                0 => old.push_str("}\n"),
+                1 => old.push('\n'),
+                2 => old.push_str("    return;\n"),
+                3 if k % 37 == 0 => old.push_str(&format!("unique {k}\n")),
+                _ => old.push_str("{\n"),
+            }
+        }
+        let old = old.into_bytes();
+        let mut new = edit(&mut rng, &old);
+        new = edit(&mut rng, &new);
+        cases.push((old, new));
+    }
+    check_with(31, cases, Algorithm::Histogram);
+}
+
+#[test]
+fn crlf_and_missing_final_newline_diff_like_git_histogram() {
+    let mut rng = Lcg(37);
+    let mut cases = Vec::new();
+    for i in 0..60 {
+        let old = generated(&mut rng, 10 + i * 3);
+        let crlf = |text: &[u8]| -> Vec<u8> {
+            String::from_utf8_lossy(text)
+                .replace('\n', "\r\n")
+                .into_bytes()
+        };
+        let mut new = edit(&mut rng, &old);
+        let mut old = old;
+        if i % 2 == 0 {
+            old = crlf(&old);
+            new = crlf(&new);
+        }
+        if i % 3 == 0 {
+            // No final newline on one side or both.
+            while new.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                new.pop();
+            }
+        }
+        if i % 5 == 0 {
+            while old.last().is_some_and(|b| *b == b'\n' || *b == b'\r') {
+                old.pop();
+            }
+        }
+        cases.push((old, new));
+    }
+    check_with(37, cases, Algorithm::Histogram);
 }

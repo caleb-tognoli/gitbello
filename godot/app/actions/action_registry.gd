@@ -263,7 +263,6 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"diff.find_previous": "Previous match",
 	&"diff.cycle_mode": "Next mode",
 	&"diff.toggle_whole_file": "Whole file",
-	&"diff.ignore_whitespace": "Ignore whitespace",
 	&"diff.toggle_minimap": "Minimap",
 	&"history.toggle_graph": "Graph",
 	&"history.next_match": "Next match",

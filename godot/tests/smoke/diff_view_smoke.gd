@@ -3,7 +3,9 @@ extends SmokeTest
 ## the lines between hunks open from the hunk headers' expanders or all at
 ## once with Show whole file; the minimap scrolls it and marks its changes,
 ## jumps ease, F7 and Shift+F7 step through the changes, and tiles are
-## rendered ahead.
+## rendered ahead. The header's diff options: Show whitespace changes greyed
+## with the reason (Changes shows every change), Show minimap turning the
+## preview off and on.
 ## Uses fixture `repo-12`; GDScript only writes
 ## long.txt, the app runs git. Skipped without `--fixtures`.
 
@@ -52,6 +54,7 @@ func run() -> void:
 	expect_eq(diff.expander_label(9), "43 lines hidden", "the header says what it hides")
 	expect_eq(diff.expander_label(18), "Show 37 more lines", "the end row says what follows")
 	expect(Actions.is_enabled(&"diff.toggle_whole_file"), "Show whole file is offered")
+	_test_options(view.diff_panel())
 
 	# Up from the second header: 20 more lines between it and its hunk.
 	diff.press_expander(9, "up")
@@ -122,6 +125,28 @@ func run() -> void:
 	await get_tree().process_frame
 
 
+## The Changes diff's options: the button, whitespace greyed with its
+## reason (whatever the setting), no badge, the minimap as saved.
+func _test_options(panel: DiffPanel) -> void:
+	expect(panel.options_button().visible, "the header has the diff options")
+	var header: Node = panel.options_button().get_parent()
+	expect_eq(panel.options_button().get_index(), header.get_child_count() - 1, "at the header's right end")
+	expect_eq(header.get_child(header.get_child_count() - 2).name, &"LayoutSwitch", "after the mode picker")
+	var options: OptionsPopover = panel.options_popover()
+	var whitespace: ToggleChip = options.control(DiffPanel.OPTION_WHITESPACE) as ToggleChip
+	expect(whitespace.disabled and whitespace.button_pressed, "Show whitespace changes is greyed, on")
+	expect_eq(options.disabled_reason(DiffPanel.OPTION_WHITESPACE), DiffPanel.WHITESPACE_CHANGES, "with the reason")
+	expect_eq(whitespace.tooltip_text, tr(DiffPanel.WHITESPACE_CHANGES), "as its tooltip")
+	Core.set_diff_ignore_whitespace(true)
+	panel.update_options()
+	expect(whitespace.button_pressed and panel.options_badge().count == 0, "hiding elsewhere leaves it on, no badge")
+	Core.set_diff_ignore_whitespace(false)
+	panel.update_options()
+	expect_eq((options.control(DiffPanel.OPTION_MINIMAP) as ToggleChip).button_pressed, Core.diff_minimap(),
+			"Show minimap as saved")
+	expect(not options.is_counted(DiffPanel.OPTION_MINIMAP), "the minimap is not counted")
+
+
 ## The minimap of the whole file (102 rows): it replaces the scroll bar,
 ## renders tiles, marks the changes, scrolls on clicks, drags and the wheel,
 ## falls back to its strip when turned off, and dims lines left out.
@@ -183,13 +208,17 @@ func _test_minimap(diff: DiffView, session: RepoSession) -> void:
 
 	await _test_changes(diff)
 
-	# Off: only the strip, as wide as a scroll bar.
-	Actions.run_action(&"diff.toggle_minimap")
-	expect(not Core.diff_minimap() and not minimap.is_full(), "the toggle turns the preview off")
+	# Off from the diff options: only the strip, as wide as a scroll bar.
+	var options: OptionsPopover = (diff.get_parent().get_parent() as DiffPanel).options_popover()
+	var chip: ToggleChip = options.control(DiffPanel.OPTION_MINIMAP) as ToggleChip
+	expect(chip.button_pressed, "Show minimap is on")
+	chip.button_pressed = false
+	expect(not Core.diff_minimap() and not minimap.is_full(), "the chip turns the preview off")
 	expect_eq(minimap.size.x, float(minimap.get_theme_constant(&"strip_only_width", DiffMinimap.THEME_TYPE)),
 			"the strip alone stays")
 	Actions.run_action(&"diff.toggle_minimap")
-	expect(Core.diff_minimap() and minimap.is_full(), "the toggle turns it back on")
+	expect(Core.diff_minimap() and minimap.is_full(), "the action turns it back on")
+	expect(chip.button_pressed, "and the chip follows")
 	# A narrow diff keeps only the strip too.
 	get_window().size = Vector2i(900, 700)
 	expect(await wait_until(func() -> bool: return not minimap.is_full(), 5000),

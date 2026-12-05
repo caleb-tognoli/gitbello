@@ -6,8 +6,9 @@ extends SmokeTest
 ## whole levels, the images stay in view however far they are dragged, the
 ## header shows the sizes, an SVG renders sharper than its size, added and
 ## deleted images show alone, a side past the limits says so (Load
-## past 20 MB), History shows a commit's image, and a binary image conflict
-## previews ours and theirs. Uses the `images` fixtures (read-only here).
+## past 20 MB), a re-encoded PNG says Same pixels while a one-pixel change
+## does not, the diff options button hides on images, History shows a
+## commit's image, and a binary image conflict previews ours and theirs. Uses the `images` fixtures (read-only here).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -30,7 +31,7 @@ func run() -> void:
 	var changes: ChangesView = page.changes()
 	var panel: DiffPanel = changes.diff_panel()
 	var images: ImageDiffView = panel.image_view()
-	expect(await wait_until(func() -> bool: return session.change_count() == 6), "six changed images")
+	expect(await wait_until(func() -> bool: return session.change_count() == 8), "eight changed images")
 
 	# A modified PNG of another size.
 	expect(await _select(changes, session, "logo.png"), "logo.png's diff loads")
@@ -44,6 +45,8 @@ func run() -> void:
 	var stats: String = (panel.find_child("DiffStats", true, false) as Label).text
 	expect(stats.contains("64×64 → 80×64"), "the header shows the dimensions: %s" % stats)
 	expect(not panel.whole_file_button().visible, "no whole-file toggle for an image")
+	expect(not panel.options_button().visible, "no diff options for an image")
+	expect(not panel.same_pixels_chip().visible, "other pixels: no Same pixels")
 	await _early_sides(panel, session, images)
 	_zooming(images)
 
@@ -83,6 +86,24 @@ func run() -> void:
 	expect(await _select(changes, session, "new.png"), "new.png's diff loads")
 	expect(await _loaded(images, false, true), "the new side decodes")
 	expect(panel.counts_text().is_empty(), "no line counts for an image")
+
+	# Re-encoded with the same pixels (RGB with a text chunk, was RGBA): the
+	# chip; one pixel changed: none.
+	expect(await _select(changes, session, "same.png"), "same.png's diff loads")
+	expect(await _loaded(images, true, true), "both sides of same.png decode")
+	expect(await wait_until(func() -> bool: return panel.same_pixels_chip().visible), "same.png says Same pixels")
+	expect_eq(panel.same_pixels_chip().text, tr("Same pixels"), "named")
+	expect(panel.same_pixels_chip().tooltip_text.contains(tr("Only the file's bytes changed: the pixels are the same")),
+			"its tooltip says only the bytes changed")
+	expect(await _select(changes, session, "pixel.png"), "pixel.png's diff loads")
+	expect(await _loaded(images, true, true), "both sides of pixel.png decode")
+	await get_tree().process_frame
+	expect(not panel.same_pixels_chip().visible, "one pixel changed: no Same pixels")
+	expect(await _select(changes, session, "same.png"), "same.png again")
+	expect(await wait_until(func() -> bool: return panel.same_pixels_chip().visible), "the chip again, from the cache")
+	expect(await _select(changes, session, "new.png"), "an added image")
+	expect(await _loaded(images, false, true), "its side decodes")
+	expect(not panel.same_pixels_chip().visible, "one side: no Same pixels")
 
 	# Past the limits.
 	expect(await _select(changes, session, "wide.png"), "wide.png's diff loads")

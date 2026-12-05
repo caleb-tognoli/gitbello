@@ -1180,6 +1180,11 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"DiffHeaderRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"DiffHeaderRow", 6)
 	theme.set_constant(&"layout_gap", &"DiffHeader", 10)
+	# Same pixels after an image's sizes: a quiet grey pill.
+	_variation(theme, &"SamePixelsChip", &"Label")
+	theme.set_color(&"font_color", &"SamePixelsChip", p.text)
+	theme.set_stylebox(&"normal", &"SamePixelsChip", _box(Color(p.text, 0.08), 9, Vector4(8, 1, 8, 1)))
+	theme.set_font_size(&"font_size", &"SamePixelsChip", 12)
 	# Line counts in the git colours: `+12 −3`
 	for entry: Array in [[&"StatAdded", p.added], [&"StatRemoved", p.removed]]:
 		_variation(theme, entry[0], &"Label")
@@ -2429,6 +2434,8 @@ static func _add_options(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"pressed", &"ToggleChip", _box(p.accent, 11, chip, p.accent, 1))
 	theme.set_stylebox(&"hover_pressed", &"ToggleChip", _box(p.accent.lightened(0.08), 11, chip, p.accent.lightened(0.08), 1))
 	theme.set_stylebox(&"disabled", &"ToggleChip", _box(Color.TRANSPARENT, 11, chip, Color(p.border, 0.5), 1))
+	# A greyed chip that is on (`OptionsPopover.set_disabled`): a faint fill.
+	theme.set_stylebox(&"disabled_on", &"ToggleChip", _box(Color(p.accent, 0.22), 11, chip, Color(p.accent, 0.22), 1))
 	var chip_focus: StyleBoxFlat = focus.duplicate() as StyleBoxFlat
 	chip_focus.set_corner_radius_all(12)
 	theme.set_stylebox(&"focus", &"ToggleChip", chip_focus)

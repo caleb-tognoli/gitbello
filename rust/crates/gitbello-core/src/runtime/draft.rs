@@ -572,9 +572,18 @@ pub(super) fn sync_draft(scheduler: &JobScheduler, state: &mut RepoState) {
                 Some((header, bytes))
             };
             let working = read_working(&file_path);
+            let algorithm = backend.diff_algorithm(ctx.repo(), cancel).draft();
             let draft = match (&git, &base, &working) {
                 (Some(git), Some((header, base)), Some(Ok(bytes))) => Some(
-                    Draft::new(&draft_path, header.clone(), base, bytes, Some(git)).map(Box::new),
+                    Draft::new(
+                        &draft_path,
+                        header.clone(),
+                        base,
+                        bytes,
+                        Some(git),
+                        algorithm,
+                    )
+                    .map(Box::new),
                 ),
                 (Some(_), _, Some(Err(err))) => Some(Err(*err)),
                 (Some(_), _, None) => Some(Err(DraftError::NotText)),
@@ -637,7 +646,8 @@ pub(super) fn sync_conflict_draft(scheduler: &JobScheduler, state: &mut RepoStat
     let draft_path = path;
     slot.job = Some(
         scheduler.submit(JobSpec::read(&state.key, DRAFT_JOB_LABEL, move |_ctx| {
-            let draft = Draft::new(&draft_path, DiffHeader::default(), &[], &bytes, None);
+            // The resolver's draft is never diffed against git.
+            let draft = Draft::new(&draft_path, DiffHeader::default(), &[], &bytes, None, None);
             Ok(JobOutput::Draft(Box::new(DraftOutput {
                 path: draft_path,
                 working: None,

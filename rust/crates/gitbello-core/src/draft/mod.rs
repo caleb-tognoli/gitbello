@@ -14,6 +14,7 @@
 //! row shows (git has no record for it).
 
 pub mod xdiff;
+mod xhistogram;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -256,13 +257,16 @@ fn class(ch: char) -> u8 {
 impl Draft {
     /// A draft of `working` (the file's bytes), diffed against `base` with
     /// `header` (from the diff git printed, `git` when it is at hand: it
-    /// tells whether git turns CRLF endings into LF before comparing).
+    /// tells whether git turns CRLF endings into LF before comparing) by
+    /// `algorithm`, the one git ran; `None` when git ran one the draft has
+    /// no port of (patience), so it cannot match git and diffs with Myers.
     pub fn new(
         path: &Path,
         header: DiffHeader,
         base: &[u8],
         working: &[u8],
         git: Option<&FileDiff>,
+        algorithm: Option<xdiff::Algorithm>,
     ) -> Result<Self, DraftError> {
         if working.len() > MAX_DRAFT_BYTES || base.len() > MAX_DRAFT_BYTES {
             return Err(DraftError::TooLarge);
@@ -284,12 +288,17 @@ impl Draft {
             dirty: false,
             conflict: false,
             matches_git: true,
-            options: xdiff::Options::default(),
+            options: xdiff::Options {
+                algorithm: algorithm.unwrap_or_default(),
+                ..xdiff::Options::default()
+            },
             undo: Vec::new(),
             redo: Vec::new(),
             group_open: false,
         };
-        if let Some(git) = git {
+        if git.is_some() && algorithm.is_none() {
+            draft.matches_git = false;
+        } else if let Some(git) = git {
             draft.matches_git = draft.diff() == *git;
             if !draft.matches_git && draft.lines.iter().any(|l| l.ending == Ending::CrLf) {
                 draft.clean_crlf = true;
@@ -901,6 +910,7 @@ mod tests {
             base.as_bytes(),
             working.as_bytes(),
             None,
+            Some(xdiff::Algorithm::Myers),
         )
         .unwrap()
     }
@@ -1095,8 +1105,9 @@ mod tests {
 
     #[test]
     fn rejects_binary_and_large_files() {
-        let new =
-            |w: &[u8]| Draft::new(Path::new("f"), DiffHeader::default(), b"", w, None).map(|_| ());
+        let new = |w: &[u8]| {
+            Draft::new(Path::new("f"), DiffHeader::default(), b"", w, None, None).map(|_| ())
+        };
         assert_eq!(new(b"a\0b"), Err(DraftError::NotText));
         assert_eq!(new(&[0xff, 0xfe]), Err(DraftError::NotText));
         assert_eq!(
