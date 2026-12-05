@@ -1,5 +1,6 @@
 //! The new-worktree flow (UX.md New task): creating a worktree for a new,
-//! existing or remote branch, its setup, and undoing a create.
+//! existing or remote branch, its setup, restoring a shelf in it (Restore in
+//! new worktree), and undoing a create.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,14 +9,16 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{normalize, remove_worktree, worktree_refresh, RemoteBranch, RepoState, Runtime};
+use super::{
+    normalize, remove_worktree, shelf_refresh, worktree_refresh, RemoteBranch, RepoState, Runtime,
+};
 use crate::backend::{GitBackend, ProgressSink};
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::jobs::{EventKind, JobId, JobOutput, JobSpec, RefreshKind, RefreshSet};
 use crate::library::{library_root, path_key};
 use crate::ops::{
     NewWorktree, RefOp, SyncOp, WorktreeOp, WorktreeStart, NEW_TASK_JOB_LABEL,
-    UNDO_NEW_WORKTREE_JOB_LABEL, WORKTREE_SETUP_JOB_LABEL,
+    RESTORE_SHELF_IN_WORKTREE_JOB_LABEL, UNDO_NEW_WORKTREE_JOB_LABEL, WORKTREE_SETUP_JOB_LABEL,
 };
 use crate::repo::FileState;
 use crate::worktree_setup::{copy_entries, run_command, SetupOutcome, WorktreeSetup};
@@ -53,6 +56,17 @@ pub struct CreatedWorktree {
     /// The branch's commit once created, to tell whether it moved since.
     pub tip: String,
     pub stale: Option<StaleBase>,
+    /// The shelf restored in it afterwards (Restore in new worktree), which
+    /// undo stores back.
+    pub restored_shelf: Option<RestoredShelf>,
+}
+
+/// A shelf [`Runtime::restore_shelf_in_new_worktree`] restored (and dropped).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoredShelf {
+    pub oid: String,
+    /// Its stash message, to store it back.
+    pub subject: String,
 }
 
 #[derive(Debug, Default)]
@@ -61,6 +75,9 @@ pub(super) struct NewWorktreeState {
     created: Vec<(JobId, CreatedWorktree)>,
     /// Running setups by [`path_key`] of their worktree.
     setups: HashMap<String, JobId>,
+    /// Running restores in created worktrees: the worktree's [`path_key`]
+    /// and the shelf.
+    restores: HashMap<JobId, (String, RestoredShelf)>,
 }
 
 impl RepoState {
@@ -219,10 +236,48 @@ impl Runtime {
         Some(job)
     }
 
+    /// Restores shelf `oid` in the worktree at `path`, which a create made
+    /// (Restore in new worktree), and drops it on success. Undoing the create
+    /// then stores the shelf back. `None` when the worktree came from no
+    /// create here or the shelf is unknown. Label
+    /// [`RESTORE_SHELF_IN_WORKTREE_JOB_LABEL`].
+    pub fn restore_shelf_in_new_worktree(
+        &mut self,
+        key: &Path,
+        path: &Path,
+        oid: &str,
+    ) -> Option<JobId> {
+        let state = self.repos.get(key).filter(|s| s.is_ready())?;
+        state.created_at(path)?;
+        let shelf = state.shelves.iter().find(|s| s.oid == oid)?;
+        let restored = RestoredShelf {
+            oid: shelf.oid.clone(),
+            subject: shelf.subject.clone(),
+        };
+        let (target, oid) = (path.to_path_buf(), oid.to_owned());
+        let job = self.scheduler.submit(JobSpec::write(
+            key,
+            RESTORE_SHELF_IN_WORKTREE_JOB_LABEL,
+            shelf_refresh(),
+            move |ctx| {
+                ctx.backend()
+                    .restore_shelf(&target, &oid, ctx.cancel_token())
+                    .map(|()| JobOutput::Done)
+            },
+        ));
+        let state = self.repos.get_mut(key)?;
+        let entry = (path_key(&normalize(path)), restored);
+        state.new_worktree.restores.insert(job, entry);
+        Some(job)
+    }
+
     /// Undoes the create of the worktree at `path`: stops its setup, then
     /// deletes the worktree (setup's untracked files included) and the
     /// branch if the create made it. Refused, with nothing deleted, once the
-    /// worktree has changes to tracked files or its branch moved. Label
+    /// worktree has changes to tracked files or its branch moved. A shelf
+    /// restored in it goes back on the stash first; then the worktree may
+    /// hold that shelf's changes, and nothing else (but other untracked
+    /// files). Label
     /// [`UNDO_NEW_WORKTREE_JOB_LABEL`].
     pub fn undo_new_worktree(&mut self, key: &Path, path: &Path) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
@@ -263,6 +318,21 @@ impl Runtime {
             }
             WORKTREE_SETUP_JOB_LABEL if finished => {
                 state.new_worktree.setups.retain(|_, id| *id != job);
+            }
+            RESTORE_SHELF_IN_WORKTREE_JOB_LABEL if finished => {
+                let restore = state.new_worktree.restores.remove(&job);
+                if let (Some((path, shelf)), EventKind::Finished(Ok(_))) = (restore, kind) {
+                    let created = state
+                        .new_worktree
+                        .created
+                        .iter_mut()
+                        .rev()
+                        .map(|(_, c)| c)
+                        .find(|c| path_key(&normalize(&c.path)) == path);
+                    if let Some(created) = created {
+                        created.restored_shelf = Some(shelf);
+                    }
+                }
             }
             UNDO_NEW_WORKTREE_JOB_LABEL => {
                 if let EventKind::Finished(Ok(JobOutput::WorktreeUndone(path))) = kind {
@@ -364,6 +434,7 @@ fn create_job(
         created_branch,
         tip,
         stale,
+        restored_shelf: None,
     })
 }
 
@@ -496,7 +567,16 @@ fn undo_job(
     cancel: &CancelToken,
 ) -> Result<(), GitError> {
     let refuse = |kind, message: &str| GitError::new("undo new worktree", kind, message);
-    if created.path.join(".git").exists() {
+    if let Some(shelf) = &created.restored_shelf {
+        if created.path.join(".git").exists()
+            && !backend.worktree_holds_shelf(&created.path, &shelf.oid, cancel)?
+        {
+            return Err(refuse(
+                GitErrorKind::LocalChanges,
+                "error: the worktree changed since the shelf was restored",
+            ));
+        }
+    } else if created.path.join(".git").exists() {
         let status = backend.status(&created.path, cancel)?;
         let edited = status
             .changes
@@ -516,6 +596,10 @@ fn undo_job(
             GitErrorKind::Other,
             &format!("error: branch '{}' has new commits", created.branch),
         ));
+    }
+    if let Some(shelf) = &created.restored_shelf {
+        // Back on the stash before its changes go with the worktree.
+        backend.store_shelf(repo, &shelf.oid, &shelf.subject, cancel)?;
     }
     // A setup just stopped may still hold files for a moment (Windows).
     let mut tries = 0;

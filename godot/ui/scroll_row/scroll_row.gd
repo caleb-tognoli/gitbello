@@ -46,6 +46,12 @@ var _right_fade: Fade = Fade.new()
 var _scroll: ScrollContainer = ScrollContainer.new()
 var _content: HBoxContainer = HBoxContainer.new()
 var _overflowing: bool = false
+## When set (the Shelves band), a plain wheel turn or an up-down swipe over
+## the row scrolls this container while it has more to show vertically,
+## and the row only when it has none; Shift+wheel and sideways wheels and
+## swipes always scroll the row. Unset (the worktree strip), every wheel
+## scrolls the row.
+var vertical_wheel_target: ScrollContainer = null
 var _tween: Tween = null
 ## Where the running arrow scroll ends.
 var _target: int = 0
@@ -57,6 +63,7 @@ func _init() -> void:
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	# Focus reveals controls clear of the arrows (`_on_focus_changed`).
 	_scroll.follow_focus = false
+	_scroll.gui_input.connect(_on_scroll_input)
 	_scroll.add_child(_content)
 	add_child(_scroll)
 	_right_fade.side = 1
@@ -231,6 +238,36 @@ func _spans() -> Array[Vector2]:
 		if control != null and control.visible and not control.is_queued_for_deletion():
 			spans.append(Vector2(control.position.x, control.position.x + control.size.x))
 	return spans
+
+
+## Whether `vertical_wheel_target` has more to show than fits.
+func _target_scrolls() -> bool:
+	if vertical_wheel_target == null or not is_instance_valid(vertical_wheel_target):
+		return false
+	var bar: VScrollBar = vertical_wheel_target.get_v_scroll_bar()
+	return bar.max_value - bar.page > 0.5
+
+
+## Hands plain wheels and up-down swipes to `vertical_wheel_target` while it
+## scrolls (the row's own container would turn them sideways).
+func _on_scroll_input(event: InputEvent) -> void:
+	if not _target_scrolls():
+		return
+	var page: float = vertical_wheel_target.get_v_scroll_bar().page
+	var wheel: InputEventMouseButton = event as InputEventMouseButton
+	if wheel != null and not wheel.shift_pressed \
+			and wheel.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		if wheel.pressed:
+			var direction: float = -1.0 if wheel.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0
+			vertical_wheel_target.scroll_vertical += roundi(direction * page / 8.0 * wheel.factor)
+		_scroll.accept_event()
+		return
+	var pan: InputEventPanGesture = event as InputEventPanGesture
+	if pan != null:
+		vertical_wheel_target.scroll_vertical += roundi(page * pan.delta.y / 8.0)
+		if pan.delta.x != 0.0:
+			scroll_to(roundi(_scroll.scroll_horizontal + _scroll.get_h_scroll_bar().page * pan.delta.x / 8.0), false)
+		_scroll.accept_event()
 
 
 func _scrolling() -> bool:

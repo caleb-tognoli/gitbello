@@ -98,6 +98,9 @@ var _worktree_deletes: Dictionary[String, Dictionary] = {}
 var _tasks: Dictionary[int, Dictionary] = {}
 ## Setups started here: job id -> the worktree's path.
 var _setups: Dictionary[int, String] = {}
+## The shelf the New worktree form restores once it creates (see
+## `new_worktree`), "" for none.
+var _restore_after: String = ""
 ## Which flow the form shows (`task`, `cleanup`, ...), for field changes.
 var _form_kind: String = ""
 ## The new-task folder was edited by hand: stop following the branch name.
@@ -116,6 +119,9 @@ var _folder_label: Label = null
 var _folder_buttons: HBoxContainer = null
 var _cleanup_requested: bool = false
 var _cleanup_list: Array[Dictionary] = []
+## Clean up shelves…: the branch it lists ("" for all) and its rows.
+var _shelf_cleanup_branch: String = ""
+var _shelf_cleanup_list: Array[Dictionary] = []
 ## Switching with local changes: bring them (OK) or leave them (a button).
 var _switch: ConfirmationDialog = ConfirmationDialog.new()
 var _leave_button: Button = null
@@ -694,6 +700,19 @@ func rename_shelf(shelf: Dictionary, shelf_name: String) -> void:
 		_track(session.rename_shelf(String(shelf["oid"]), shelf_name), "Renaming the shelf")
 
 
+## Moves `shelf` to local branch `branch` (UX.md Shelves: Move to branch);
+## the toast offers Undo.
+func move_shelf(shelf: Dictionary, branch: String) -> void:
+	var oid: String = String(shelf["oid"])
+	var job: int = session.move_shelf(oid, branch)
+	if job < 0:
+		return
+	_track(job, tr("Moving “%s”") % String(shelf["name"]), tr("Moved “%s” to %s") % [String(shelf["name"]), branch],
+			Callable(), null, func() -> void:
+				if session.can_undo_shelf_move(oid):
+					_track(session.undo_shelf_move(oid), tr("Moving “%s” back") % String(shelf["name"])))
+
+
 func restore_shelf_file(shelf: Dictionary, path: String) -> void:
 	_track(session.restore_shelf_file(String(shelf["oid"]), path),
 			tr("Restoring %s") % path.get_file())
@@ -798,6 +817,89 @@ func undo_shelf_discard() -> void:
 		_track(session.undo_shelf_discard(), "Restoring the shelf")
 
 
+## Clean up shelves… (UX.md Shelves): once the shelves are checked, a form
+## listing those whose branch is gone (ticked), older than three months
+## (ticked when automatic) or merged into the default branch (unticked),
+## newest first; the ticked ones are discarded in one step, with Undo.
+## `branch` (unless "") lists only that branch's shelves.
+func cleanup_shelves(branch: String = "") -> void:
+	if session.load_shelf_cleanup() < 0:
+		return
+	_shelf_cleanup_branch = branch
+	if not session.shelf_cleanup_loaded.is_connected(_on_shelf_cleanup_loaded):
+		session.shelf_cleanup_loaded.connect(_on_shelf_cleanup_loaded, CONNECT_ONE_SHOT)
+
+
+func _on_shelf_cleanup_loaded() -> void:
+	_shelf_cleanup_list.clear()
+	for shelf: Dictionary in session.shelf_cleanup():
+		if _shelf_cleanup_branch.is_empty() or String(shelf["branch"]) == _shelf_cleanup_branch:
+			_shelf_cleanup_list.append(shelf)
+	if _shelf_cleanup_list.is_empty():
+		if feedback != null and feedback.toasts != null:
+			feedback.toasts.show_success(tr("No shelves to clean up"))
+		return
+	_begin_form("cleanup_shelves", "Clean up shelves", "Discard", _run_shelf_cleanup)
+	_form.narrow()
+	var items: Array[Dictionary] = []
+	for i: int in _shelf_cleanup_list.size():
+		var shelf: Dictionary = _shelf_cleanup_list[i]
+		var auto: bool = bool(shelf["auto"])
+		var ticked: bool = bool(shelf["gone"]) or (bool(shelf["old"]) and auto)
+		items.append({"key": "shelf%d" % i, "value": ticked, "icon": &"GitShelf", "text": String(shelf["name"]),
+				"facts": _cleanup_shelf_facts(shelf)})
+	_form.add_items(items)
+	_form.validator = _check_shelf_cleanup
+	_form.make_destructive()
+	_show_shelf_cleanup_count()
+	_form.open()
+
+
+## A cleanup row's badges: its branch, age (a warning past three months),
+## file count, auto, then gone or merged.
+func _cleanup_shelf_facts(shelf: Dictionary) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var branch: String = String(shelf["branch"])
+	if not branch.is_empty():
+		out.append(_fact(branch, &"", "", &"GitBranch"))
+	var age: int = int(Time.get_unix_time_from_system()) - int(shelf["time"])
+	out.append(_fact(ago(age), &"warning" if bool(shelf["old"]) else &"",
+			tr("Older than three months") if bool(shelf["old"]) else ""))
+	out.append(_fact(_files(int(shelf["files"]))))
+	if bool(shelf["auto"]):
+		out.append(_fact(tr("auto"), &"", tr("Shelved automatically")))
+	if bool(shelf["gone"]):
+		out.append(_fact(tr("Shelf branch gone"), &"warning", tr("Branch deleted")))
+	elif bool(shelf["merged"]):
+		out.append(_fact(tr("merged"), &"success", tr("Merged into %s") % base_branch()))
+	return out
+
+
+func _shelf_cleanup_oids(values: Dictionary) -> PackedStringArray:
+	var oids: PackedStringArray = PackedStringArray()
+	for i: int in _shelf_cleanup_list.size():
+		if bool(values.get("shelf%d" % i, false)):
+			oids.append(String(_shelf_cleanup_list[i]["oid"]))
+	return oids
+
+
+## Discard counts the ticked shelves.
+func _show_shelf_cleanup_count() -> void:
+	var count: int = _shelf_cleanup_oids(_form.values()).size()
+	_form.ok_button_text = tr("Discard %d") % count if count > 1 else tr("Discard")
+
+
+func _check_shelf_cleanup(values: Dictionary) -> String:
+	return "" if not _shelf_cleanup_oids(values).is_empty() else tr("Select a shelf")
+
+
+func _run_shelf_cleanup(values: Dictionary) -> void:
+	var oids: PackedStringArray = _shelf_cleanup_oids(values)
+	_track(session.discard_shelves(oids), "Discarding shelves",
+			tr("Discarded 1 shelf") if oids.size() == 1 else tr("Discarded %d shelves") % oids.size(),
+			Callable(), null, undo_shelf_discard)
+
+
 # --- Branches -----------------------------------------------------------------
 
 ## Asks for a name and creates a branch at `start` (a ref or hash, shown as
@@ -843,7 +945,10 @@ func rename_branch(branch: String) -> void:
 func _rename_branch(values: Dictionary, old: String) -> void:
 	var new: String = String(values["name"])
 	if new != old:
-		_track(session.rename_branch(old, new), tr("Renaming %s") % old, tr("Renamed %s to %s") % [old, new])
+		_track(session.rename_branch(old, new), tr("Renaming %s") % old, tr("Renamed %s to %s") % [old, new],
+				Callable(), null, func() -> void:
+					if session.can_undo_rename_branch(old, new):
+						_track(session.undo_rename_branch(old, new), tr("Renaming %s back") % new))
 
 
 ## Why local `branch` cannot be deleted, or "" when it can: deleting the
@@ -1844,7 +1949,10 @@ func show_in_file_manager(path: String = "") -> void:
 ## branch (✎ edits it, the folder button picks one; a taken folder gets
 ## `-2`…); and Run setup when the repository has one. `branch` and `base`
 ## (unless "") fill in the name and the base; a commit's hash shows short.
-func new_worktree(branch: String = "", base: String = "") -> void:
+## `shelf_to_restore` (unless "") is a shelf to restore in the new worktree once
+## it is made, before its setup (Restore in new worktree).
+func new_worktree(branch: String = "", base: String = "", shelf_to_restore: String = "") -> void:
+	_restore_after = shelf_to_restore
 	_folder_edited = false
 	_folder_parent = ""
 	_base = base if not base.is_empty() else session.default_base()
@@ -1994,8 +2102,91 @@ func _on_worktree_choice() -> void:
 
 func _on_base_chosen(base: String) -> void:
 	_base = base
+	_clear_commit_base()
 	_base_button.text = _base_label(base)
 	_form.revalidate()
+
+
+## What the From button shows (for tests): its text, or a commit's subject
+## and short hash.
+func base_text() -> String:
+	var parts: Node = _base_button.get_node_or_null(^"Commit") if _base_button != null else null
+	if parts == null:
+		return _base_button.text if _base_button != null else ""
+	return "%s %s" % [(parts.get_child(0) as Label).text, (parts.get_child(1) as Label).text]
+
+
+## From shows commit `oid` by name (Restore in new worktree…): the branch
+## or tag at it (`prefer` first), else its subject with the short hash
+## muted, never the bare hash; From stays the commit.
+func _show_base_name(oid: String, subject: String, prefer: String) -> void:
+	var ref_name: String = _ref_name_at(oid, prefer)
+	if not ref_name.is_empty():
+		_base_button.text = ref_name
+	elif not subject.is_empty():
+		_show_commit_base(subject, ShortHash.of(oid))
+
+
+## The name of a branch or tag at commit `oid`: `prefer` when it is one,
+## else the first local branch (A–Z), tag, then remote branch; "" for none.
+func _ref_name_at(oid: String, prefer: String) -> String:
+	var local: Array[String] = []
+	var remote: Array[String] = []
+	for ref: Dictionary in session.branch_refs():
+		var short: String = String(ref["short_name"])
+		if String(ref["commit"]) != oid or short.ends_with("/HEAD"):
+			continue
+		var is_local: bool = String(ref["kind"]) == "branch"
+		if is_local and short == prefer:
+			return short
+		(local if is_local else remote).append(short)
+	local.sort()
+	if not local.is_empty():
+		return local[0]
+	for tag: Dictionary in session.tags():
+		if String(tag["commit"]) == oid:
+			return String(tag["name"])
+	remote.sort()
+	return remote[0] if not remote.is_empty() else ""
+
+
+## The From button as a commit: its subject, then the short hash muted,
+## left of the ▾.
+func _show_commit_base(subject: String, short: String) -> void:
+	_clear_commit_base()
+	_base_button.text = subject
+	_base_button.custom_minimum_size.y = _base_button.get_combined_minimum_size().y
+	_base_button.text = ""
+	var parts: HBoxContainer = HBoxContainer.new()
+	parts.name = "Commit"
+	parts.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parts.set_anchors_preset(Control.PRESET_FULL_RECT)
+	var style: StyleBox = _base_button.get_theme_stylebox(&"normal")
+	var arrow: float = float(AppTheme.ARROW_DOWN.get_width()) + float(_base_button.get_theme_constant(&"h_separation"))
+	parts.offset_left = style.get_margin(SIDE_LEFT)
+	parts.offset_right = -style.get_margin(SIDE_RIGHT) - arrow
+	var title: Label = Label.new()
+	title.text = subject
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title.clip_text = true
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	title.add_theme_color_override(&"font_color", _base_button.get_theme_color(&"font_color"))
+	parts.add_child(title)
+	var hash_label: Label = Label.new()
+	hash_label.text = short
+	hash_label.theme_type_variation = &"DimLabel"
+	hash_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	parts.add_child(hash_label)
+	_base_button.add_child(parts)
+
+
+func _clear_commit_base() -> void:
+	var parts: Node = _base_button.get_node_or_null(^"Commit")
+	if parts != null:
+		_base_button.remove_child(parts)
+		parts.queue_free()
+		_base_button.custom_minimum_size.y = 0.0
 
 
 ## "copy .env*, .vscode/ · npm ci", or "" without a setup.
@@ -2038,16 +2229,17 @@ static func _base_label(base: String) -> String:
 func _create_worktree(values: Dictionary) -> void:
 	var choice: Dictionary = _branch_list.choice()
 	_start_create({"branch": String(choice["branch"]), "start": String(choice["start"]), "base": _base,
-		"upstream": String(choice["upstream"]), "path": _asked_folder()}, bool(values.get("setup", false)))
+		"upstream": String(choice["upstream"]), "path": _asked_folder()}, bool(values.get("setup", false)), null,
+		_restore_after)
 
 
 ## Starts creating the worktree `spec` describes (see
 ## `RepoSession.create_worktree`); once created it shows, with a toast that
 ## offers Undo, and the setup runs when `setup` is set.
-func _start_create(spec: Dictionary, setup: bool, origin: Control = null) -> int:
+func _start_create(spec: Dictionary, setup: bool, origin: Control = null, shelf_to_restore: String = "") -> int:
 	var job: int = session.create_worktree(spec)
 	if job >= 0:
-		_tasks[job] = {"setup": setup}
+		_tasks[job] = {"setup": setup, "restore": shelf_to_restore}
 	var start: String = String(spec["start"])
 	var doing: String = tr("Creating the worktree %s") % String(spec["branch"]) if start == "new" \
 			else tr("Checking out %s") % String(spec["upstream"] if start == "remote" else spec["branch"])
@@ -2091,6 +2283,69 @@ func new_worktree_spec(ref: Dictionary) -> Dictionary:
 	return {"branch": branch, "start": "remote", "upstream": short}
 
 
+## Restore in new worktree… (UX.md Shelves): New worktree with the branch
+## named after `shelf` (the branch prefix, then its name as a branch name,
+## `-2`… when taken) and From the commit it was made on; once the worktree
+## is made, the shelf is restored there, then the setup runs. From shows
+## that commit by name (`_show_base_name`).
+func restore_shelf_in_new_worktree(shelf: Dictionary) -> void:
+	var base: String = String(shelf.get("base", ""))
+	new_worktree(shelf_branch_name(String(shelf["name"])), base, String(shelf["oid"]))
+	if not base.is_empty():
+		_show_base_name(base, String(shelf.get("base_subject", "")), String(shelf.get("branch", "")))
+
+
+## The branch Restore in new worktree… suggests for a shelf called `shelf_name`.
+func shelf_branch_name(shelf_name: String) -> String:
+	var slug: String = ""
+	for c: String in shelf_name.strip_edges().to_lower():
+		var keep: bool = (c >= "a" and c <= "z") or (c >= "0" and c <= "9") or c in [".", "_", "/"] \
+				or c.unicode_at(0) > 127
+		slug += c if keep else "-"
+	while slug.contains("--"):
+		slug = slug.replace("--", "-")
+	while slug.contains("//"):
+		slug = slug.replace("//", "/")
+	slug = slug.lstrip("-./").rstrip("-./")
+	slug = slug.replace("..", ".").replace("/.", "/").replace(".lock", "-lock")
+	if slug.is_empty():
+		slug = "shelf"
+	var wanted: String = String(Core.settings()["branch_prefix"]) + slug
+	var taken: Dictionary[String, bool] = {}
+	for ref: Dictionary in session.branch_refs():
+		if String(ref["kind"]) == "branch":
+			taken[String(ref["short_name"])] = true
+	var out: String = wanted
+	var n: int = 2
+	while taken.has(out):
+		out = "%s-%d" % [wanted, n]
+		n += 1
+	return out
+
+
+## The New worktree form's follow-up for a shelf: restores `oid` in new
+## worktree `made`, then runs the setup (`setup`) whatever came of it. The
+## create's toast with Undo follows the restore; a failed restore keeps the
+## worktree and the shelf.
+func _restore_in_created(made: Dictionary, oid: String, setup: bool) -> void:
+	var path: String = String(made["path"])
+	var shelf_name: String = oid.left(7)
+	for shelf: Dictionary in session.shelves():
+		if String(shelf["oid"]) == oid:
+			shelf_name = String(shelf["name"])
+	var finish: Callable = func(ok: bool) -> void:
+		if ok:
+			made["restored"] = shelf_name
+		_show_created(made)
+		if setup:
+			run_setup(path)
+	var job: int = session.restore_shelf_in_new_worktree(path, oid)
+	if job < 0:
+		finish.call(false)
+		return
+	_track(job, tr("Restoring “%s” in %s") % [shelf_name, path.get_file()], "", finish)
+
+
 ## Runs the repository's setup in new worktree `path`.
 func run_setup(path: String) -> void:
 	var job: int = session.run_worktree_setup(path)
@@ -2106,6 +2361,8 @@ func _show_created(made: Dictionary) -> void:
 		return
 	var path: String = String(made["path"])
 	var text: String = tr("New worktree %s") % path.get_file()
+	if made.has("restored"):
+		text += "  ·  " + tr("restored “%s”") % String(made["restored"])
 	var stale: Dictionary = made.get("stale", {})
 	if not stale.is_empty():
 		var fetched: int = int(stale["fetched_at"])
@@ -2220,6 +2477,9 @@ func _on_form_field(key: String) -> void:
 		return
 	if _form_kind == "cleanup":
 		_show_cleanup_choices()
+		return
+	if _form_kind == "cleanup_shelves":
+		_show_shelf_cleanup_count()
 		return
 	if _form_kind != "task":
 		return
@@ -2523,6 +2783,9 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 		var made: Dictionary = session.created_worktree(job) if ok else {}
 		if not made.is_empty():
 			open_requested.emit(String(made["path"]))
+			if not String(task["restore"]).is_empty():
+				_restore_in_created(made, String(task["restore"]), bool(task["setup"]))
+				return
 			_show_created(made)
 			if bool(task["setup"]):
 				run_setup(String(made["path"]))

@@ -57,6 +57,8 @@ mod people;
 mod range_diff;
 mod shelf_files;
 mod shelf_parts;
+mod shelf_worktree;
+mod stash_counts;
 mod trust;
 
 pub use absorb::AbsorbInput;
@@ -139,6 +141,27 @@ pub trait GitBackend: Send + Sync {
     fn worktrees(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<Worktree>, GitError>;
     fn operation(&self, repo: &Path, cancel: &CancelToken) -> Result<Option<Operation>, GitError>;
     fn stashes(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<StashEntry>, GitError>;
+    /// [`GitBackend::stashes`] with each entry's file count (the stash
+    /// refresh behind the Shelves view; writes use the cheaper list).
+    fn counted_stashes(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<StashEntry>, GitError> {
+        self.stashes(repo, cancel)
+    }
+    /// Whether the worktree at `toplevel` holds exactly shelf `oid` as a
+    /// restore left it (tracked, staged and the shelf's untracked files);
+    /// other untracked files do not count. Undoing Restore in new worktree
+    /// asks it.
+    fn worktree_holds_shelf(
+        &self,
+        _toplevel: &Path,
+        _oid: &str,
+        _cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        Ok(false)
+    }
     /// The subset of `paths` that git ignores (used by the watcher to skip
     /// changes in build output and similar).
     fn ignored(
@@ -1615,6 +1638,23 @@ impl GitBackend for CliBackend {
     fn stashes(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<StashEntry>, GitError> {
         let out = self.read(repo, STASH_LIST_ARGS, cancel)?;
         parse_stash_list(&out.stdout).map_err(|e| unexpected(STASH_LIST_ARGS, e))
+    }
+
+    fn counted_stashes(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<StashEntry>, GitError> {
+        self.read_counted_stashes(repo, cancel)
+    }
+
+    fn worktree_holds_shelf(
+        &self,
+        toplevel: &Path,
+        oid: &str,
+        cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        self.read_worktree_holds_shelf(toplevel, oid, cancel)
     }
 
     fn ignored(

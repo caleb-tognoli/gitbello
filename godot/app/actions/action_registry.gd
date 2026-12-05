@@ -160,6 +160,10 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"shelf.rename": &"Rename",
 	&"shelf.discard": &"Remove",
 	&"shelf.undo_discard": &"Undo",
+	&"shelf.move_other": &"GitBranch",
+	&"shelf.cleanup": &"Clear",
+	&"shelf.cleanup_branch": &"Clear",
+	&"shelf.restore_new_worktree": &"GitWorktree",
 	&"sync.sync": &"Reload",
 	&"sync.fetch": &"GitFetch",
 	&"sync.pull": &"GitPull",
@@ -239,7 +243,6 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"worktree.unlock": &"Unlock",
 	&"changes.include_all": &"CommitIncluded",
 	&"changes.exclude_all": &"CommitExcluded",
-	&"shelf.filter_branches": &"Filter",
 }
 
 ## Short labels for menus and tooltip cards (`Action.menu_label`), where the
@@ -279,6 +282,10 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"shelf.restore": "Restore",
 	&"shelf.rename": "Rename",
 	&"shelf.discard": "Discard…",
+	&"shelf.move_other": "Move to branch…",
+	&"shelf.cleanup": "Clean up…",
+	&"shelf.cleanup_branch": "Clean up these shelves…",
+	&"shelf.restore_new_worktree": "Restore in new worktree…",
 	&"shelf.restore_file": "Restore",
 	&"shelf.discard_file": "Discard",
 	&"shelf.undo_discard": "Undo shelf discard",

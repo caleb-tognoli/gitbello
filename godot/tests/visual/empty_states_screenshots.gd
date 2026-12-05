@@ -61,11 +61,11 @@ func _ready() -> void:
 		await _shot("changes-after-clear-filter-" + mode)
 
 		page.show_view(WorktreeView.View.SHELVES)
-		changes.shelf_list().filter_field().set_text("zzz-none")
-		if not await _wait(func() -> bool: return changes.shelf_list().empty_state().visible):
+		changes.shelf_band().filter_field().set_text("zzz-none")
+		if not await _wait(func() -> bool: return changes.shelf_band().empty_state().visible):
 			return
 		await _shot("shelves-filter-no-match-" + mode)
-		changes.shelf_list().filter_field().set_text("")
+		changes.shelf_band().filter_field().set_text("")
 
 		var compare: CompareView = worktree.compare()
 		worktree.open_compare("main", "main", false)

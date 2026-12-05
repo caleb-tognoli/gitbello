@@ -354,7 +354,9 @@ pub fn stashes(entries: &[StashEntry]) -> Array<VarDictionary> {
     out
 }
 
-/// Shelf rows: `{oid, branch, name, auto, made_here, time}`.
+/// Shelf rows: `{oid, branch, name, auto, made_here, time, files,
+/// branch_exists, base, base_subject}` (`files` -1 while not counted;
+/// `base` the commit it was made on, `base_subject` its subject or "").
 pub fn shelves(list: &[Shelf]) -> Array<VarDictionary> {
     let mut out = Array::new();
     for s in list {
@@ -365,6 +367,10 @@ pub fn shelves(list: &[Shelf]) -> Array<VarDictionary> {
             "auto" => s.auto,
             "made_here" => s.made_here,
             "time" => s.time,
+            "files" => s.files.map_or(-1, |n| i64::try_from(n).unwrap_or(i64::MAX)),
+            "branch_exists" => s.branch_exists,
+            "base" => &gstr(&s.base),
+            "base_subject" => &gstr(&s.base_subject),
         });
     }
     out

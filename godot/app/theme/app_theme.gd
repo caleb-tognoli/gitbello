@@ -1870,17 +1870,61 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"pressed", &"SectionHeaderButton", _box(p.hover, 0, section))
 	theme.set_color(&"font_color", &"SectionHeaderButton", p.text_muted)
 	theme.set_color(&"icon_normal_color", &"SectionHeaderButton", p.text_muted)
-	_variation(theme, &"ShelfNames", &"ItemList")
-	theme.set_stylebox(&"panel", &"ShelfNames", _box(p.background, 0, Vector4(8, 2, 8, 2)))
-	theme.set_constant(&"v_separation", &"ShelfNames", 8)
-	theme.set_color(&"group_color", &"ShelfNames", p.text_muted)
-	theme.set_color(&"group_background", &"ShelfNames", p.surface)
-	_variation(theme, &"ShelfTitle", &"ToolbarButton")
-	theme.set_font(&"font", &"ShelfTitle", bold_font())
-	theme.set_font_size(&"font_size", &"ShelfTitle", 17)
-	_variation(theme, &"ShelfNameEdit", &"LineEdit")
-	theme.set_font(&"font", &"ShelfNameEdit", bold_font())
-	theme.set_font_size(&"font_size", &"ShelfNameEdit", 17)
+	# The Shelves band: a row per branch (its name in an aligned column, then
+	# the shelves as chips in a scroll row), on the scroll rows' fade colour.
+	_variation(theme, &"ShelfBand", &"PanelContainer")
+	var band: StyleBoxFlat = _box(p.surface, 0, Vector4(8, 6, 4, 6))
+	band.border_color = p.border
+	band.border_width_bottom = 1
+	theme.set_stylebox(&"panel", &"ShelfBand", band)
+	theme.set_constant(&"label_width", &"ShelfBand", 180)
+	theme.set_constant(&"row_separation", &"ShelfBand", 2)
+	theme.set_constant(&"chip_separation", &"ShelfBand", 4)
+	# A row a dragged chip would move to, and how near the band's top or
+	# bottom edge the drag scrolls it.
+	theme.set_stylebox(&"drop", &"ShelfBand", _box(Color(p.accent, 0.14), 4, Vector4.ZERO, Color(p.accent, 0.6), 1))
+	theme.set_constant(&"autoscroll_edge", &"ShelfBand", 24)
+	# The Shelves filter bar: the field's fill and line under the actions at
+	# its right end too (the field draws its own line over this one).
+	_variation(theme, &"ShelfFilterBar", &"PanelContainer")
+	var shelf_bar: StyleBoxFlat = _box(p.raised, 0, Vector4(0, 0, 4, 0))
+	shelf_bar.border_color = p.border
+	shelf_bar.border_width_bottom = 1
+	theme.set_stylebox(&"panel", &"ShelfFilterBar", shelf_bar)
+	_variation(theme, &"ShelfFilterRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ShelfFilterRow", 2)
+	_variation(theme, &"ShelfBandRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ShelfBandRow", 8)
+	_variation(theme, &"ShelfRowLabel", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ShelfRowLabel", 6)
+	for entry: Array in [[&"ShelfRowName", p.text], [&"ShelfRowNameCurrent", p.text],
+			[&"ShelfRowNameMuted", p.text_muted]]:
+		_variation(theme, entry[0], &"Label")
+		theme.set_color(&"font_color", entry[0], entry[1])
+	theme.set_font(&"font", &"ShelfRowNameCurrent", bold_font())
+	# Shelf chips: a quiet fill, the selected one in the accent tint
+	var shelf_chip: Vector4 = Vector4(8, 3, 8, 3)
+	for entry: Array in [[&"ShelfChip", p.hover.lerp(p.surface, 0.5)], [&"ShelfChipHover", p.hover],
+			[&"ShelfChipSelected", Color(p.accent, 0.25)]]:
+		_variation(theme, entry[0], &"PanelContainer")
+		theme.set_stylebox(&"panel", entry[0], _box(entry[1], 6, shelf_chip))
+	theme.set_stylebox(&"focus", &"ShelfChip", _box(Color.TRANSPARENT, 6, Vector4.ZERO, p.accent, 2))
+	theme.set_constant(&"max_width", &"ShelfChip", 220)
+	theme.set_constant(&"separation", &"ShelfChip", 6)
+	theme.set_constant(&"icon_size", &"ShelfChip", 12)
+	theme.set_color(&"auto_color", &"ShelfChip", Color(1, 1, 1, 0.7))
+	for entry: Array in [[&"ShelfChipName", p.text], [&"ShelfChipNameSelected", p.text]]:
+		_variation(theme, entry[0], &"Label")
+		theme.set_color(&"font_color", entry[0], entry[1])
+	_variation(theme, &"ShelfChipAge", &"Label")
+	theme.set_color(&"font_color", &"ShelfChipAge", p.text_muted)
+	theme.set_font_size(&"font_size", &"ShelfChipAge", 12)
+	# Renaming in the chip: a field no taller than the name
+	_variation(theme, &"ShelfChipNameEdit", &"LineEdit")
+	var chip_field: Vector4 = Vector4(3, 0, 3, 0)
+	theme.set_stylebox(&"normal", &"ShelfChipNameEdit", _box(p.background, 3, chip_field))
+	theme.set_stylebox(&"focus", &"ShelfChipNameEdit", _box(Color.TRANSPARENT, 3, chip_field, p.accent, 1))
+	theme.set_stylebox(&"read_only", &"ShelfChipNameEdit", _box(p.background, 3, chip_field))
 	_variation(theme, &"ShelfDiscardButton", &"ToolbarButton")
 	for color: StringName in [&"font_hover_color", &"font_pressed_color", &"font_hover_pressed_color"]:
 		theme.set_color(color, &"ShelfDiscardButton", p.error)

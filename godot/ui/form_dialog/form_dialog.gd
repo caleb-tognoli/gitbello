@@ -113,6 +113,9 @@ func begin(title_text: String, ok_text: String, on_submit: Callable) -> void:
 		for child: Node in parent.get_children():
 			parent.remove_child(child)
 			child.queue_free()
+	# A form without labels (`_fit_label_column`) left one column: hiding a
+	# field before `open` must hide its label too (`set_field_visible`).
+	_box.columns = 2
 	_intro.hide()
 	_fields.clear()
 	_ref_names.clear()
@@ -375,14 +378,18 @@ func add_item(key: String, icon: StringName, text: String, value: bool = true, f
 	return row.get_meta(&"check") as CheckBox
 
 
-## Fixed item rows (`{icon, text, facts, tooltip}`, see `add_item`) in a list
-## that scrolls past `max_rows` rows, or sooner when the window is short:
-## everything a delete form acts on when that can be many things.
+## Item rows (`{icon, text, facts, tooltip}`, see `add_item`) in a list that
+## scrolls past `max_rows` rows, or sooner when the window is short:
+## everything a delete form acts on when that can be many things. A row with
+## a `key` can be ticked (field `key`, ticked when its `value` is true);
+## the others are fixed.
 func add_items(items: Array, max_rows: int = 10) -> ScrollContainer:
 	var rows: VBoxContainer = VBoxContainer.new()
 	for item: Dictionary in items:
-		rows.add_child(_item_row("", StringName(item.get("icon", &"")), String(item["text"]), true, true,
-				item.get("facts", []), false, String(item.get("tooltip", ""))))
+		var key: String = String(item.get("key", ""))
+		rows.add_child(_item_row(key, StringName(item.get("icon", &"")), String(item["text"]),
+				bool(item.get("value", true)), key.is_empty(), item.get("facts", []), false,
+				String(item.get("tooltip", ""))))
 	var scroll: ScrollContainer = add_list("items", "", rows)
 	scroll.set_meta(&"max_rows", max_rows)
 	return scroll

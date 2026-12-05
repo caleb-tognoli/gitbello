@@ -121,6 +121,9 @@ func run() -> void:
 		page.show_view(which)
 		for frame: int in 3:
 			await get_tree().process_frame
+		if which == WorktreeView.View.SHELVES:
+			expect(not page.changes().left_pane().is_visible_in_tree(), "Shelves has no sidebar")
+			continue
 		var left: Control = page.history().left_pane() if which == WorktreeView.View.HISTORY else page.changes().left_pane()
 		expect_eq(roundi(left.size.x), 520, "switching views keeps the sidebar width")
 	page.show_view(WorktreeView.View.CHANGES)
@@ -139,6 +142,8 @@ func run() -> void:
 		page.show_view(which)
 		for frame: int in 3:
 			await get_tree().process_frame
+		if which == WorktreeView.View.SHELVES:
+			continue
 		var left: Control = page.history().left_pane() if which == WorktreeView.View.HISTORY else page.changes().left_pane()
 		expect_eq(roundi(left.size.x), 400, "compact-window view switching keeps the sidebar width")
 	get_window().size = original_size

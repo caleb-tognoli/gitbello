@@ -30,6 +30,26 @@ static func text(when: int, now: int, utc_offset: int) -> String:
 	return _date(when, now, utc_offset)
 
 
+## A chip's short age of `when` at `now` (unix seconds): "now", "5m", "2h",
+## "3d" (under two weeks), "2w" (under two months), "4mo", "1y".
+static func short(when: int, now: int) -> String:
+	var seconds: int = maxi(0, now - when)
+	if seconds < 60:
+		return TranslationServer.translate("now (short age)")
+	if seconds < 3600:
+		return TranslationServer.translate("%dm (short age)") % floori(seconds / 60.0)
+	if seconds < 86400:
+		return TranslationServer.translate("%dh (short age)") % floori(seconds / 3600.0)
+	var days: int = floori(seconds / 86400.0)
+	if days < 14:
+		return TranslationServer.translate("%dd (short age)") % days
+	if days < 60:
+		return TranslationServer.translate("%dw (short age)") % floori(days / 7.0)
+	if days < 365:
+		return TranslationServer.translate("%dmo (short age)") % floori(days / 30.0)
+	return TranslationServer.translate("%dy (short age)") % floori(days / 365.0)
+
+
 ## `YYYY-MM-DD HH:MM` in local time.
 static func exact(when: int, utc_offset: int) -> String:
 	return Time.get_datetime_string_from_unix_time(when + utc_offset, true).left(16)

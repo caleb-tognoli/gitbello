@@ -164,6 +164,76 @@ fn rename_the_newest_shelf_leaves_older_shelves_alone() {
 }
 
 #[test]
+fn shelves_carry_their_file_count_and_whether_their_branch_exists() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "base");
+    repo.commit("b.txt", "b\n", "more");
+    repo.git(&["checkout", "-q", "-b", "feature"]);
+    repo.write("a.txt", "a2\n");
+    repo.write("new.txt", "n\n");
+    let (mut rt, key) = open(&repo);
+    let job = rt.shelve(
+        &key,
+        vec![PathBuf::from("a.txt"), PathBuf::from("new.txt")],
+        "two files",
+    );
+    succeed(&mut rt, &key, job);
+
+    // Made elsewhere: a staged edit the working copy undid, and a rename.
+    repo.write("b.txt", "b2\n");
+    repo.git(&["add", "b.txt"]);
+    repo.write("b.txt", "b\n");
+    repo.git(&["mv", "a.txt", "c.txt"]);
+    repo.git(&["stash", "push", "-q", "-m", "by hand"]);
+    refresh_stashes(&mut rt, &key);
+    for (name, count) in [("two files", 2), ("by hand", 2)] {
+        let shelf = named(&rt, &key, name);
+        assert_eq!(shelf.files, Some(count), "{name}");
+        assert_eq!(
+            shelf.base_subject, "more",
+            "{name}: the base commit's subject"
+        );
+        rt.load_shelf_files(&key, &shelf.oid).expect("job");
+        poll_until(&mut rt, |_, ev| {
+            ev.iter()
+                .any(|e| matches!(e, RuntimeEvent::ShelfLoaded { oid, .. } if *oid == shelf.oid))
+        });
+        let listed = rt
+            .repo(&key)
+            .and_then(|s| s.shelf_files(&shelf.oid))
+            .map(<[_]>::len);
+        assert_eq!(listed, Some(count), "{name}: as many as its file list");
+    }
+    assert!(shelves(&rt, &key).iter().all(|s| s.branch_exists));
+
+    let refresh_refs = |rt: &mut Runtime| {
+        use gitbello_core::jobs::{RefreshKind, RefreshSet};
+        rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Refs));
+        settle(rt, &key);
+    };
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["branch", "-q", "-D", "feature"]);
+    refresh_refs(&mut rt);
+    assert!(
+        shelves(&rt, &key).iter().all(|s| !s.branch_exists),
+        "no local feature branch: {:?}",
+        shelves(&rt, &key)
+    );
+    // A remote branch of that name is not enough.
+    repo.git(&["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+    refresh_refs(&mut rt);
+    assert!(shelves(&rt, &key).iter().all(|s| !s.branch_exists));
+    repo.git(&["branch", "-q", "feature"]);
+    refresh_refs(&mut rt);
+    assert!(shelves(&rt, &key).iter().all(|s| s.branch_exists));
+    refresh_stashes(&mut rt, &key);
+    assert!(
+        shelves(&rt, &key).iter().all(|s| s.branch_exists),
+        "kept when the stash list is read again"
+    );
+}
+
+#[test]
 fn shelves_are_found_by_commit_after_other_stashes_move() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "base");

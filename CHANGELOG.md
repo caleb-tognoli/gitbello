@@ -6,6 +6,27 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Shelves band
+- Shelves drops its sidebar for a band of branch rows: each branch's shelves are chips
+  (name, a short age, a mark on automatic ones) and the selected shelf's files and diff
+  take the full width below. The current branch comes first, a deleted branch is struck
+  through and stashes made without a branch get a **No branch** row. A chip's card shows
+  the branch, date, hash and file count.
+- One filter matches shelf and branch names (the branch picker is gone); Restore, Discard
+  and ⋯ sit beside it. Arrows move between chips and rows, Enter goes to the files and F2
+  or a double-click renames in the chip.
+- **Move to branch ▸** in a shelf's menu lists the current and recently checked-out
+  branches, then Other branch… (a filterable branch list, also the palette's Move shelf to
+  branch…). Dragging a chip onto another branch's row moves it too, the band scrolling near
+  its edges. The toast offers Undo.
+- **Clean up shelves…** (⋯, the palette, a deleted branch's row) lists the shelves of deleted
+  branches, old ones and merged ones with check boxes, ticks the deleted branches' and the old
+  automatic ones, discards them in one step and offers Undo.
+- **Restore in new worktree…** (Restore's ▾, a shelf's menu, the palette) opens New worktree
+  named after the shelf and based where it was made; the shelf is restored there before the
+  setup runs, and Undo puts it back and removes the worktree.
+- The filter row's buttons sit on the field's background instead of a darker strip.
+
 ### Compare versions
 - Compare's **Changes | Versions** switch compares two versions of a branch commit by
   commit: each commit is kept, edited, dropped or added, and an edited commit shows how
@@ -45,6 +66,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   branch, age and "auto"; a shelved file its shelf; changed files one row each (a new file
   marked, since it leaves the disk) with "Discard 3 files"; diff lines their count. While
   amending it says the files go back to the commit being amended.
+
+### Shelves follow a renamed branch
+- Renaming a branch in gitbello moves its shelves (stashes made elsewhere too) to the new
+  name, keeping their dates and automatic flag, so they no longer sit under a name that is
+  gone. The rename's toast offers Undo, which moves them back too.
 
 ### Search
 - **Include ignored** in Search's options also searches the files `.gitignore` hides

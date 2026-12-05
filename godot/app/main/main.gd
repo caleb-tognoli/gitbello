@@ -431,7 +431,7 @@ func _open_activity_target(target: Dictionary) -> void:
 				await get_tree().process_frame
 			if is_instance_valid(view) and view.session != null and not view.session.shelves().is_empty():
 				view.show_view(WorktreeView.View.SHELVES)
-				view.changes().shelf_list().select_shelf(String(target["oid"]))
+				view.changes().shelf_band().select_shelf(String(target["oid"]))
 
 
 func library_ops() -> LibraryOps:
@@ -1167,10 +1167,20 @@ func _register_change_actions() -> void:
 					return "Leave the text field"
 				return _or(why, "No commits yet"))
 	current_commit.hidden = true
+	# The Shelves band (its chips) reveals its selection like a list.
 	var reveal_selection: ActionRegistry.Action = Actions.register(&"list.reveal_selection", "Scroll to selected row",
-			"View", func() -> void: VirtualList.reveal_in(VirtualList.revealable(get_viewport().gui_get_focus_owner())),
+			"View", func() -> void:
+				var focus: Control = get_viewport().gui_get_focus_owner()
+				if focus is ShelfBand:
+					(focus as ShelfBand).reveal_selection()
+				else:
+					VirtualList.reveal_in(VirtualList.revealable(focus)),
 			PackedStringArray(["K"]),
-			func() -> bool: return VirtualList.revealable(get_viewport().gui_get_focus_owner()) != null,
+			func() -> bool:
+				var focus: Control = get_viewport().gui_get_focus_owner()
+				if focus is ShelfBand:
+					return (focus as ShelfBand).has_selection()
+				return VirtualList.revealable(focus) != null,
 			_says("Focus a list with a selection"))
 	reveal_selection.hidden = true
 	Actions.register(&"changes.show_file", "Show in file manager", "Changes",
@@ -1276,28 +1286,6 @@ func _register_change_actions() -> void:
 		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES \
 				and not current_page().changes().selected_shelf().is_empty()
 	var no_shelf: Callable = _says("Select a shelf")
-	var in_shelves: Callable = func() -> bool:
-		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES
-	var not_in_shelves: Callable = func() -> String: return _view_block(WorktreeView.View.SHELVES)
-	var toggle_group: ActionRegistry.Action = Actions.register(&"shelf.toggle_branch_group", "Expand or collapse shelf branch", "Shelves",
-			func() -> void: changes.call().shelf_list().toggle_pending_group(), PackedStringArray(), in_shelves,
-			not_in_shelves)
-	toggle_group.hidden = true
-	Actions.register(&"shelf.filter_branches", "Filter shelves by branch…", "Shelves",
-			func() -> void: changes.call().shelf_list().open_branches(), PackedStringArray(), in_shelves,
-			not_in_shelves)
-	Actions.register(&"shelf.scope_none", "Clear shelf branch selection", "Shelves",
-			func() -> void: changes.call().shelf_list().set_branches(PackedStringArray()), PackedStringArray(), in_shelves,
-			not_in_shelves)
-	var toggle_branch: ActionRegistry.Action = Actions.register(&"shelf.toggle_filter_branch", "Toggle shelf branch filter", "Shelves",
-			func() -> void: changes.call().shelf_list().toggle_pending_branch(), PackedStringArray(), in_shelves,
-			not_in_shelves)
-	toggle_branch.hidden = true
-	for all_branches: bool in [false, true]:
-		Actions.register(&"shelf.scope_all" if all_branches else &"shelf.scope_current",
-				"Shelves on all branches" if all_branches else "Shelves on this branch", "Shelves",
-				func() -> void: current_page().changes().shelf_list().set_scope(all_branches), PackedStringArray(),
-				in_shelves, not_in_shelves)
 	Actions.register(&"shelf.restore", "Restore shelf", "Shelves",
 			func() -> void: current_page().ops().restore_shelf(changes.call().selected_shelf()),
 			PackedStringArray(), has_shelf, no_shelf)
@@ -1325,6 +1313,26 @@ func _register_change_actions() -> void:
 			PackedStringArray(),
 			func() -> bool: return repo_ready.call() and not current_page().changes().left_shelf().is_empty(),
 			_says("No changes left here"))
+	Actions.register(&"shelf.move_other", "Move shelf to branch…", "Shelves",
+			func() -> void: changes.call().pick_move_branch(), PackedStringArray(), has_shelf, no_shelf)
+	Actions.register(&"shelf.restore_new_worktree", "Restore shelf in new worktree…", "Shelves",
+			func() -> void: current_page().ops().restore_shelf_in_new_worktree(changes.call().selected_shelf()),
+			PackedStringArray(),
+			func() -> bool: return has_shelf.call() and not current_page().session.main_worktree().is_empty(),
+			no_shelf)
+	var in_shelves: Callable = func() -> bool:
+		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES
+	Actions.register(&"shelf.cleanup", "Clean up shelves…", "Shelves",
+			func() -> void: current_page().ops().cleanup_shelves(), PackedStringArray(),
+			func() -> bool: return in_shelves.call() and current_page().changes().shelf_band().shelf_count() > 0,
+			func() -> String: return _or(_view_block(WorktreeView.View.SHELVES), "No shelves"))
+	var cleanup_branch: ActionRegistry.Action = Actions.register(&"shelf.cleanup_branch",
+			"Clean up these shelves…", "Shelves",
+			func() -> void: current_page().ops().cleanup_shelves(changes.call().row_menu_branch()),
+			PackedStringArray(),
+			func() -> bool: return in_shelves.call() and not changes.call().row_menu_branch().is_empty(),
+			_says("Right-click a deleted branch's row"))
+	cleanup_branch.hidden = true
 	var commit: ActionRegistry.Action = Actions.register(&"changes.commit", "Commit", "Changes",
 			func() -> void: changes.call().commit(), PackedStringArray(["Ctrl+Enter"]),
 			func() -> bool:

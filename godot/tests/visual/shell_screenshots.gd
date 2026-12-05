@@ -303,10 +303,10 @@ func _ready() -> void:
 	deadline = Time.get_ticks_msec() + WAIT_MS
 	while Time.get_ticks_msec() < deadline and not page.changes().offer_bar().visible:
 		await get_tree().process_frame
-	var shelf_list: ShelfList = page.changes().shelf_list()
+	var shelf_band: ShelfBand = page.changes().shelf_band()
 	page.show_view(WorktreeView.View.SHELVES)
 	if not page.session.shelves().is_empty():
-		shelf_list.select_shelf(String(page.session.shelves()[0]["oid"]))
+		shelf_band.select_shelf(String(page.session.shelves()[0]["oid"]))
 	await _settle()
 	await _shot(out, "shelves")
 

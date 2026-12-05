@@ -23,7 +23,7 @@ func run() -> void:
 	expect(page.is_visible_in_tree(), "it opens on the Keyboard page")
 	expect(page.search.text_box().has_focus(), "the page's filter has focus")
 	expect(not page.row(&"worktree.select_1").is_empty(), "hidden actions with a default key are listed")
-	expect(page.row(&"shelf.toggle_branch_group").is_empty(), "hidden actions without a key are not")
+	expect(page.row(&"home.row_open").is_empty(), "hidden actions without a key are not")
 	var about: Dictionary = page.row(&"app.about")
 	expect(not about.is_empty(), "actions without a shortcut are listed")
 	var add_chip: ShortcutChip = (about.chips as HBoxContainer).get_child(0) as ShortcutChip

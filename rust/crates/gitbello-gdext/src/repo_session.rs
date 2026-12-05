@@ -170,6 +170,10 @@ impl RepoSession {
     /// `load_cleanup` finished (`cleanup_candidates`).
     #[signal]
     fn cleanup_loaded();
+    /// `load_shelf_cleanup` finished (`shelf_cleanup`, empty when the
+    /// check failed).
+    #[signal]
+    fn shelf_cleanup_loaded();
     /// The info `load_branch_delete_info` returned `job` for arrived
     /// (`branch_delete_info`).
     #[signal]
@@ -633,9 +637,10 @@ impl RepoSession {
 
     // --- Shelves (UX.md Shelves) ---------------------------------------------
 
-    /// Every shelf, newest first: `{oid, branch, name, auto, made_here, time}`
-    /// (stashes made elsewhere included, `made_here` false; `branch` empty
-    /// when unknown).
+    /// Every shelf, newest first: `{oid, branch, name, auto, made_here, time,
+    /// files, branch_exists}` (stashes made elsewhere included, `made_here`
+    /// false; `branch` empty when unknown; `files` -1 while not counted;
+    /// `branch_exists` false when no local branch has that name).
     #[func]
     fn shelves(&self) -> Array<VarDictionary> {
         self.read(|s| convert::shelves(s.shelves()))
@@ -770,6 +775,76 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.undo_shelf_discard(&self.key)).flatten())
     }
 
+    /// Moves shelf `oid` to local branch `branch` (its date and automatic
+    /// flag kept); -1 when it is unknown or already there. Label
+    /// `move shelf`; `undo_shelf_move` moves it back.
+    #[func]
+    fn move_shelf(&self, oid: GString, branch: GString) -> i64 {
+        job_id(
+            runtime_cell::with(|rt| {
+                rt.move_shelf(&self.key, &oid.to_string(), &branch.to_string())
+            })
+            .flatten(),
+        )
+    }
+
+    /// Whether the last move of shelf `oid` can be undone.
+    #[func]
+    fn can_undo_shelf_move(&self, oid: GString) -> bool {
+        self.read(|s| s.can_undo_shelf_move(&oid.to_string()))
+            .unwrap_or(false)
+    }
+
+    /// Moves shelf `oid` back to the branch its last move took it from
+    /// (a stale error when it moved again since). Label `undo shelf move`.
+    #[func]
+    fn undo_shelf_move(&self, oid: GString) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.undo_shelf_move(&self.key, &oid.to_string())).flatten())
+    }
+
+    /// Looks for shelves to clean up; `shelf_cleanup_loaded` follows.
+    /// Label `check shelves`.
+    #[func]
+    fn load_shelf_cleanup(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.load_shelf_cleanup(&self.key)).flatten())
+    }
+
+    /// The shelves Clean up shelves offers, newest first: `{oid, name,
+    /// branch, auto, made_here, time, files, gone, old, merged}`; branch is
+    /// "" for a shelf without one, time is Unix seconds. Each shelf once,
+    /// with all its reasons.
+    #[func]
+    fn shelf_cleanup(&self) -> Array<VarDictionary> {
+        self.read(|s| {
+            let mut out = Array::new();
+            for c in s.shelf_cleanup().unwrap_or_default() {
+                out.push(&vdict! {
+                    "oid" => &gstr(&c.shelf.oid),
+                    "name" => &gstr(&c.shelf.name),
+                    "branch" => &gstr(c.shelf.branch.as_deref().unwrap_or_default()),
+                    "auto" => c.shelf.auto,
+                    "made_here" => c.shelf.made_here,
+                    "time" => c.shelf.time,
+                    "files" => to_i64(c.files),
+                    "gone" => c.gone,
+                    "old" => c.old,
+                    "merged" => c.merged,
+                });
+            }
+            out
+        })
+        .unwrap_or_default()
+    }
+
+    /// Drops the shelves `oids` in one step (those gone meanwhile are
+    /// skipped); one `undo_shelf_discard` (and Edit → Undo) stores them all
+    /// back. Label `discard shelves`.
+    #[func]
+    fn discard_shelves(&self, oids: PackedStringArray) -> i64 {
+        let oids: Vec<String> = oids.as_slice().iter().map(GString::to_string).collect();
+        job_id(runtime_cell::with(|rt| rt.discard_shelves(&self.key, oids)).flatten())
+    }
+
     /// Creates branch `name` at `start` (a branch, ref or hash), optionally
     /// switching to it. Label `create branch` (`checkout` errors as well).
     #[func]
@@ -781,13 +856,35 @@ impl RepoSession {
         })
     }
 
-    /// Label `rename branch`.
+    /// Label `rename branch`. Once it succeeds, the branch's shelves follow
+    /// in a job labelled `move shelves` (it fails as a whole, leaving them
+    /// on `old`); `undo_rename_branch` renames it back.
     #[func]
     fn rename_branch(&self, old: GString, new: GString) -> i64 {
         self.ref_op(RefOp::RenameBranch {
             old: old.to_string(),
             new: new.to_string(),
         })
+    }
+
+    /// Whether the rename of `old` to `new` made in gitbello can be undone.
+    #[func]
+    fn can_undo_rename_branch(&self, old: GString, new: GString) -> bool {
+        self.read(|s| s.can_undo_rename_branch(&old.to_string(), &new.to_string()))
+            .unwrap_or(false)
+    }
+
+    /// Renames `new` back to `old` (a stale error when `old` exists again
+    /// or `new` is gone); the shelves follow back (`move shelves`). Label
+    /// `undo rename branch`.
+    #[func]
+    fn undo_rename_branch(&self, old: GString, new: GString) -> i64 {
+        job_id(
+            runtime_cell::with(|rt| {
+                rt.undo_rename_branch(&self.key, &old.to_string(), &new.to_string())
+            })
+            .flatten(),
+        )
     }
 
     /// `force` deletes an unmerged branch. Label `delete branch`.
@@ -1679,11 +1776,27 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.run_worktree_setup(&self.key, &path)).flatten())
     }
 
+    /// Restores shelf `oid` in new worktree `path` (Restore in new
+    /// worktree) and drops it; undoing the create stores it back. -1 when
+    /// this session did not create `path` or the shelf is unknown. Label
+    /// `restore shelf in new worktree`.
+    #[func]
+    fn restore_shelf_in_new_worktree(&self, path: GString, oid: GString) -> i64 {
+        let path = PathBuf::from(path.to_string());
+        let oid = oid.to_string();
+        job_id(
+            runtime_cell::with(|rt| rt.restore_shelf_in_new_worktree(&self.key, &path, &oid))
+                .flatten(),
+        )
+    }
+
     /// Undoes the create of new worktree `path` (see `created_worktree`):
     /// stops its setup, then deletes the worktree and the branch the create
     /// made. Fails, deleting nothing, once the worktree has changes to
-    /// tracked files or its branch has new commits. -1 when this session
-    /// did not create it. Label `undo new worktree`.
+    /// tracked files or its branch has new commits. A shelf restored there
+    /// (`restore_shelf_in_new_worktree`) goes back on the stash first, and
+    /// then only changes made since the restore refuse it. -1 when this
+    /// session did not create it. Label `undo new worktree`.
     #[func]
     fn undo_new_worktree(&self, path: GString) -> i64 {
         let path = PathBuf::from(path.to_string());

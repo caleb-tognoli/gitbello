@@ -44,7 +44,7 @@ func run() -> void:
 			await get_tree().process_frame
 			expect_eq(_empty_reasons(actions), PackedStringArray(),
 					"every greyed action says why in view %d of repo-1" % view)
-		expect_eq(Actions.disabled_reason(&"shelf.filter_branches"), tr("Switch to Shelves"),
+		expect_eq(Actions.disabled_reason(&"changes.clear_filters"), tr("Switch to Changes"),
 				"a view's action names the view to switch to")
 		expect_eq(Actions.disabled_reason(&"operation.skip"), tr("No rebase in progress"),
 				"Skip says there is no rebase")

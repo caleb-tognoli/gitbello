@@ -23,8 +23,8 @@ pub use refs::{
     Remote, Tracking, REFS_ARGS,
 };
 pub use stash::{
-    parse_stash_list, shelf_message, shelves, Shelf, ShelfFile, StashEntry, AUTO_SHELF_PREFIX,
-    SHELF_PREFIX, STASH_LIST_ARGS,
+    count_stash_files, parse_stash_list, shelf_message, shelves, stash_files_log_input, Shelf,
+    ShelfFile, StashEntry, AUTO_SHELF_PREFIX, SHELF_PREFIX, STASH_FILES_LOG_ARGS, STASH_LIST_ARGS,
 };
 pub use status::{
     parse_status, Change, Conflict, FileChange, FileState, Head, RepoStatus, STATUS_ARGS,

@@ -6,8 +6,9 @@ extends HSplitContainer
 ## (text and options, like GitHub Desktop's) narrows the files shown; the
 ## check-all box then covers the files shown only. The checkboxes are the commit
 ## selection kept in core (ARCHITECTURE §3.10). With no changes, suggested actions
-## take the diff's place. The Shelves view reuses the preview pane with a
-## dedicated shelf browser and details, without commit controls. A conflicted
+## take the diff's place. The Shelves view hides the list column and shows
+## the shelf band (`ShelfBand`) over the shelf's files and the diff, without
+## commit controls. A conflicted
 ## file shows the resolver in the diff's place (UX.md Conflict resolver).
 ## Keyboard: arrows move, Space or Enter toggle the checkbox of the
 ## highlighted file or diff lines (a hunk header takes its hunk), Right and
@@ -68,10 +69,13 @@ var _hint_close: Button = Button.new()
 var _hint_menu: ActionMenu = ActionMenu.new()
 ## The diff shows a shelved file (not a change): keep it over status reloads.
 var _showing_shelf: bool = false
+## Opened by `pick_move_branch`.
+var _move_popover: BranchPopover = null
+## The branch of the shelf row whose menu opened last (`row_menu_branch`).
+var _row_menu_branch: String = ""
 var _shelves_mode: bool = false
 var _shelf_oid: String = ""
 var _shelf_path: String = ""
-var _editing_shelf: Dictionary = {}
 ## After a block choice, the cursor goes to the next conflict once it reloads.
 var _jump_to_block: bool = false
 ## What the last block choice wrote, shown once the file reloads: `[first
@@ -88,6 +92,8 @@ const CONFLICT_WAIT_MSEC: int = 5000
 ## (a reverted one's is shorter, after "Revert"), so the block buttons fit.
 const PICK_SUBJECT_LENGTH: int = 22
 const REVERT_SUBJECT_LENGTH: int = 15
+## Recently checked-out branches in Move to branch ▸ (after the current one).
+const MOVE_RECENT: int = 8
 
 @onready var _files: VBoxContainer = %Files
 @onready var _filter_bar: Control = %FilterBar
@@ -103,18 +109,10 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 @onready var _diff_panel: DiffPanel = %DiffPanel
 @onready var _diff_view: DiffView = _diff_panel.view()
 @onready var _empty: EmptyState = %Empty
-@onready var _shelves: ShelfList = %Shelves
+@onready var _shelves: ShelfBand = %Shelves
 @onready var _offer_bar: Control = %OfferBar
 @onready var _offer_label: Label = %OfferLabel
 @onready var _offer_button: Button = %OfferButton
-@onready var _commit_panel: Control = %CommitPanel
-@onready var _shelf_details: Control = %ShelfDetails
-@onready var _shelf_title: Button = %ShelfTitle
-@onready var _shelf_name_edit: LineEdit = %ShelfNameEdit
-@onready var _shelf_branch: Label = %ShelfBranch
-@onready var _shelf_date: Label = %ShelfDate
-@onready var _shelf_hash: Label = %ShelfHash
-@onready var _shelf_auto: Label = %ShelfAuto
 @onready var _shelf_files: ShelfFileList = %ShelfFiles
 @onready var _shelf_files_box: Control = %ShelfFilesBox
 @onready var _shelf_files_header: ListHeader = %ShelfFilesHeader
@@ -215,23 +213,21 @@ func _ready() -> void:
 	add_child(_ignore)
 	_shelves.menu_requested.connect(_show_shelf_menu)
 	_shelves.shelf_selected.connect(_on_shelf_selected)
+	_shelves.more_requested.connect(func(at: Vector2) -> void: _open_menu(_shelves.more_items, at))
+	_shelves.restore_menu_requested.connect(func(at: Vector2) -> void: _open_menu(_shelves.restore_items, at))
+	_shelves.row_menu_requested.connect(_show_shelf_row_menu)
+	_shelves.move_requested.connect(func(shelf: Dictionary, branch: String) -> void:
+		if ops != null:
+			ops.move_shelf(shelf, branch))
+	_shelves.rename_requested.connect(func(shelf: Dictionary, new_name: String) -> void:
+		if ops != null:
+			ops.rename_shelf(shelf, new_name))
+	_shelves.files_requested.connect(_focus_shelf_files)
 	_shelf_files.current_changed.connect(func(path: String) -> void:
 		if not path.is_empty():
 			_show_shelf_file(_shelf_oid, path))
 	_shelf_files.gui_input.connect(_on_shelf_files_key)
 	_shelf_files.context_menu_requested.connect(_show_shelf_file_menu)
-	_shelves.names().gui_input.connect(_on_shelf_names_key)
-	_shelf_title.pressed.connect(func() -> void: Actions.run_action(&"shelf.rename", _shelf_title))
-	_shelf_name_edit.text_submitted.connect(func(_text: String) -> void: _finish_shelf_name(true))
-	_shelf_name_edit.focus_exited.connect(func() -> void: _finish_shelf_name(true))
-	_shelf_name_edit.gui_input.connect(func(event: InputEvent) -> void:
-		if event.is_action_pressed("ui_cancel"):
-			_shelf_name_edit.accept_event()
-			_finish_shelf_name(false))
-	for entry: Array in [[%RestoreShelf, &"shelf.restore"], [%DiscardShelf, &"shelf.discard"]]:
-		var button: Button = entry[0]
-		var id: StringName = entry[1]
-		button.pressed.connect(func() -> void: Actions.run_action(id, button))
 	_apply_shelf_theme()
 	_offer_button.icon = Actions.icon(&"shelf.restore_left")
 	_offer_button.pressed.connect(func() -> void: Actions.run_action(&"shelf.restore_left", _offer_button))
@@ -251,6 +247,7 @@ func set_session(value: RepoSession) -> void:
 		session.shelf_replaced.disconnect(_on_shelf_replaced)
 		session.badge_changed.disconnect(_update_empty)
 		session.refs_changed.disconnect(_update_empty)
+		session.refs_changed.disconnect(reload_shelves)
 		session.ignore_rules_ready.disconnect(_on_ignore_rules_ready)
 	session = value
 	if _diff_view != null and _diff_view.editor != null:
@@ -269,6 +266,8 @@ func set_session(value: RepoSession) -> void:
 		# The remote and the commits to push or pull can arrive after the status.
 		session.badge_changed.connect(_update_empty)
 		session.refs_changed.connect(_update_empty)
+		# A deleted or new branch strikes its shelves' row or clears it.
+		session.refs_changed.connect(reload_shelves)
 		session.ignore_rules_ready.connect(_on_ignore_rules_ready)
 	_list.session = session
 	_commit_box.session = session
@@ -329,7 +328,7 @@ func focus_filter() -> void:
 	_filter.focus_text()
 
 
-func shelf_list() -> ShelfList:
+func shelf_band() -> ShelfBand:
 	return _shelves
 
 
@@ -359,17 +358,7 @@ func _notification(what: int) -> void:
 
 func _apply_shelf_theme() -> void:
 	_files.custom_minimum_size.x = float(get_theme_constant(&"min_left_width", &"Panes"))
-	for entry: Array in [[%RestoreShelf, &"shelf.restore"], [%DiscardShelf, &"shelf.discard"]]:
-		(entry[0] as Button).icon = Actions.icon(entry[1])
 	_shelf_files_box.custom_minimum_size.x = float(get_theme_constant(&"min_files_width", &"CommitDetails"))
-	var tint: Color = get_theme_color(&"icon_tint", &"CommitDetails")
-	var icon_size: float = float(get_theme_constant(&"icon_size", &"CommitDetails"))
-	for entry: Array in [[%ShelfBranchIcon, &"GitBranch"], [%ShelfDateIcon, &"Clock"], [%ShelfHashIcon, &"GitCommit"]]:
-		var icon: TextureRect = entry[0]
-		icon.texture = AppTheme.icon(entry[1])
-		icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		icon.custom_minimum_size = Vector2(icon_size, icon_size)
-		icon.self_modulate = tint
 
 
 func offer_bar() -> Control:
@@ -387,16 +376,12 @@ func offer_label_text() -> String:
 func show_shelves_view(enabled: bool) -> void:
 	if _shelves_mode == enabled:
 		return
-	_finish_shelf_name(false)
 	_shelves_mode = enabled
 	_showing_shelf = enabled
-	_list.visible = not enabled
-	_commit_panel.visible = not enabled
+	# The band and the shelf's files take the whole width.
+	_files.visible = not enabled
 	_shelves.visible = enabled
-	_shelf_details.visible = enabled
 	_shelf_files_box.visible = enabled
-	if not enabled:
-		_shelves.branch_picker().hide()
 	_update_header()
 	_update_offer()
 	_update_empty()
@@ -417,10 +402,7 @@ func _on_shelf_selected(shelf: Dictionary) -> void:
 		return
 	var oid: String = String(shelf.get("oid", ""))
 	var changed: bool = oid != _shelf_oid
-	if changed:
-		_finish_shelf_name(false)
 	_shelf_oid = oid
-	_shelf_details.visible = not shelf.is_empty()
 	_update_empty()
 	if changed or shelf.is_empty():
 		_shelf_path = ""
@@ -430,51 +412,30 @@ func _on_shelf_selected(shelf: Dictionary) -> void:
 	shelf_selection_changed.emit()
 	if shelf.is_empty():
 		return
-	_shelf_title.text = String(shelf["name"])
-	_shelf_title.tooltip_text = tr("%s\nClick to rename") % shelf["name"]
-	(%RestoreShelf as Button).tooltip_text = tr("Restore into %s, then remove the shelf") % session.current_branch()
-	(%DiscardShelf as Button).tooltip_text = Actions.tooltip(&"shelf.discard")
-	var branch: String = String(shelf["branch"])
-	_shelf_branch.text = branch if not branch.is_empty() else tr("No branch")
-	var offset: int = int(Time.get_time_zone_from_system()["bias"]) * 60
-	_shelf_date.text = Time.get_datetime_string_from_unix_time(int(shelf["time"]) + offset, true).left(16)
-	_shelf_hash.text = ShortHash.of(oid)
-	_shelf_hash.tooltip_text = oid
-	_shelf_auto.visible = bool(shelf["auto"])
 	if changed:
 		_shelf_files_header.set_text(tr("Loading files…"))
 		session.load_shelf_files(oid)
 
 
+## Renames the selected shelf in its chip (`shelf.rename`).
 func edit_shelf_name() -> void:
-	var shelf: Dictionary = selected_shelf()
-	if shelf.is_empty():
-		return
-	_editing_shelf = shelf.duplicate()
-	_shelf_name_edit.text = String(shelf["name"])
-	_shelf_title.hide()
-	_shelf_name_edit.show()
-	_shelf_name_edit.grab_focus()
-	_shelf_name_edit.select_all()
+	_shelves.edit_selected()
 
 
-func _finish_shelf_name(save: bool) -> void:
-	if _editing_shelf.is_empty():
-		return
-	var shelf: Dictionary = _editing_shelf
-	var new_name: String = _shelf_name_edit.text.strip_edges()
-	_editing_shelf = {}
-	_shelf_title.show()
-	_shelf_name_edit.hide()
-	if save and not new_name.is_empty() and ops != null:
-		ops.rename_shelf(shelf, new_name)
-
-
-## Re-reads the shelves (after every stash list change).
+## Re-reads the shelves (after every stash list or refs change).
 func reload_shelves() -> void:
 	if not is_node_ready() or session == null:
 		return
-	_shelves.show_shelves(session.shelves(), session.current_branch())
+	var shelves: Array[Dictionary] = session.shelves()
+	# Where a deleted branch still is, for its row's tooltip.
+	var remote_branches: PackedStringArray = PackedStringArray()
+	for shelf: Dictionary in shelves:
+		if not bool(shelf.get("branch_exists", true)):
+			for ref: Dictionary in session.branch_refs():
+				if String(ref.get("kind", "")) == "remote":
+					remote_branches.append(String(ref["short_name"]))
+			break
+	_shelves.show_shelves(shelves, session.current_branch(), remote_branches)
 	_update_offer()
 
 
@@ -628,8 +589,80 @@ func _show_shelf_file(oid: String, path: String) -> void:
 	session.select_shelf_file(oid, path, false)
 
 
-func _show_shelf_menu(_shelf: Dictionary, at: Vector2) -> void:
-	_open_menu([&"shelf.restore", &"shelf.rename", &"", &"shelf.discard"], at)
+func _show_shelf_menu(shelf: Dictionary, at: Vector2) -> void:
+	_open_menu([&"shelf.restore", &"shelf.restore_new_worktree", &"shelf.rename", move_menu(shelf), &"",
+			&"shelf.discard"], at)
+
+
+## A row's menu: a deleted branch's row offers Clean up these shelves….
+func _show_shelf_row_menu(branch: String, at: Vector2) -> void:
+	if branch.is_empty() or not _shelves.row_gone(branch):
+		return
+	_row_menu_branch = branch
+	_open_menu([&"shelf.cleanup_branch"], at)
+
+
+## The deleted branch whose row's menu is open (or last was), "" for none.
+func row_menu_branch() -> String:
+	return _row_menu_branch if _shelves.row_gone(_row_menu_branch) else ""
+
+
+## Move to branch ▸ for `shelf`: the current branch and the ones last checked
+## out (`MOVE_RECENT` at most, the shelf's own left out), then Other branch….
+func move_menu(shelf: Dictionary) -> Dictionary:
+	var entries: Array = []
+	for branch: String in move_targets(String(shelf.get("branch", ""))):
+		entries.append(ActionMenu.item(branch, func() -> void:
+			if ops != null:
+				ops.move_shelf(shelf, branch), &"GitBranch"))
+	entries.append(&"")
+	entries.append(&"shelf.move_other")
+	return ActionMenu.family(tr("Move to branch"), entries, {&"shelf.move_other": tr("Other branch…")}, &"GitBranch")
+
+
+## The branches Move to branch ▸ lists for a shelf of `own` (see `move_menu`).
+func move_targets(own: String) -> PackedStringArray:
+	var head: String = ""
+	var recent: Array[Dictionary] = []
+	for ref: Dictionary in session.branch_refs() if session != null else []:
+		if String(ref["kind"]) != "branch" or String(ref["short_name"]) == own:
+			continue
+		if bool(ref["is_head"]):
+			head = String(ref["short_name"])
+		elif int(ref.get("checked_out_at", 0)) > 0:
+			recent.append(ref)
+	recent.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a["checked_out_at"]) > int(b["checked_out_at"]))
+	var out: PackedStringArray = PackedStringArray()
+	if not head.is_empty():
+		out.append(head)
+	for ref: Dictionary in recent.slice(0, MOVE_RECENT):
+		out.append(String(ref["short_name"]))
+	return out
+
+
+## Opens the branch list to pick where the selected shelf moves
+## (`shelf.move_other`), under its chip.
+func pick_move_branch() -> void:
+	var shelf: Dictionary = selected_shelf()
+	if shelf.is_empty() or ops == null:
+		return
+	if _move_popover == null:
+		_move_popover = BranchPopover.new()
+		add_child(_move_popover)
+		_move_popover.move_chosen.connect(func(ref: Dictionary) -> void:
+			var moving: Dictionary = selected_shelf()
+			if not moving.is_empty() and ops != null:
+				ops.move_shelf(moving, String(ref["short"])))
+	_move_popover.session = session
+	var anchor: Control = _shelves.chip(String(shelf["oid"]))
+	_move_popover.open_to_move(anchor if anchor != null else _shelves.more_button(), String(shelf["name"]),
+			String(shelf.get("branch", "")))
+
+
+## The branch list `pick_move_branch` opens, or null before it opened (tests).
+func move_popover() -> BranchPopover:
+	return _move_popover
 
 
 func _show_shelf_file_menu(row: int, at: Vector2) -> void:
@@ -687,7 +720,7 @@ func loading_indicator() -> LoadingIndicator:
 ## hides every file, or the summary when there is nothing to list.
 func focus_files() -> void:
 	if _shelves_mode:
-		_shelves.focus_list()
+		_shelves.focus_band()
 		return
 	if _list.row_count() > 0:
 		_list.grab_focus()
@@ -1086,7 +1119,6 @@ func _update_empty() -> void:
 	if _shelves_mode:
 		_empty.hide()
 		var has_shelf: bool = not _shelf_oid.is_empty()
-		_shelf_details.visible = has_shelf
 		_shelf_files_split.visible = has_shelf
 		_diff_panel.visible = has_shelf
 		return
@@ -1441,18 +1473,21 @@ func _on_diff_key(event: InputEvent) -> void:
 		_diff_view.accept_event()
 
 
-func _on_shelf_names_key(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_right", false, true) and _shelf_files.row_count() > 0:
+## Enter on a chip, or Down from the band's last row.
+func _focus_shelf_files() -> void:
+	if _shelf_files.row_count() > 0:
 		_shelf_files.grab_focus()
-		_shelves.names().accept_event()
 
 
+## Right goes on to the diff; Up from the first file or Escape goes back to
+## the band.
 func _on_shelf_files_key(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_right", false, true) and _diff_view.row_count() > 0:
 		_diff_view.grab_focus()
 		_shelf_files.accept_event()
-	elif event.is_action_pressed("ui_left", false, true):
-		_shelves.focus_list()
+	elif event.is_action_pressed("ui_cancel", false, true) \
+			or (event.is_action_pressed("ui_up", false, true) and _shelf_files.cursor <= 0):
+		_shelves.focus_band()
 		_shelf_files.accept_event()
 
 

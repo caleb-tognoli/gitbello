@@ -2,8 +2,7 @@ extends Node
 ## The options popovers in the app, numbered, dark then light: Changes' options (at
 ## their defaults, then two filters on with the count and Clear), History's
 ## (then All branches and Compact chosen), File history's rows, and Blame's
-## with an option on and its count. Then, dark: the shelves' branch filter
-## (all, then one branch off with the count), a chip focused from the
+## with an option on and its count. Then, dark: a chip focused from the
 ## keyboard, a hovered segment's tooltip with its shortcut, Changes' and
 ## History's in Italian, and History's at the minimum window size. Each
 ## popover shot has a 2x crop of the popover and the button under it. Popups
@@ -11,8 +10,7 @@ extends Node
 ## the graph and the blame options: throwaway fixtures and a scratch
 ## `GITBELLO_CONFIG` only.
 ##
-##   --fixtures=<dir of `gitbello-cli fixture <dir> --repos 1 --history`,
-##   its history repo prepared by tests/visual/options_app_prep.sh> --out=<dir>
+##   --fixtures=<dir of `gitbello-cli fixture <dir> --repos 1 --history`> --out=<dir>
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const FILE: String = "src/login/auth.rs"
@@ -99,17 +97,6 @@ func _ready() -> void:
 		view.blame_options_popover().hide()
 		Actions.run_action(&"blame.toggle_ignore_whitespace")
 	Actions.run_action(&"view.theme_dark")
-	# Shelves: the branch filter, all branches, then one left out.
-	page.show_view(WorktreeView.View.SHELVES)
-	var shelves: ShelfList = page.changes().shelf_list()
-	if not await _wait(func() -> bool: return shelves.shelf_count() >= 3):
-		return
-	shelves.open_branches()
-	await _shot("dark-shelf-branches", shelves.branch_picker())
-	shelves.branch_check("spike").button_pressed = false
-	await _shot("dark-shelf-branches-one-off", shelves.branch_picker())
-	shelves.branch_picker().hide()
-	Actions.run_action(&"shelf.scope_all")
 	# Changes: Alt+Down from the field, then a chip focused from the keyboard.
 	page.show_view(WorktreeView.View.CHANGES)
 	var field: FilterField = page.changes().filter_field()

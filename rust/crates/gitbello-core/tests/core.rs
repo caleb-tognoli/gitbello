@@ -61,6 +61,7 @@ mod search;
 mod selection;
 mod shelf_files;
 mod shelf_lines;
+mod shelf_ops;
 mod shelves;
 mod sync;
 mod syntax_detection;

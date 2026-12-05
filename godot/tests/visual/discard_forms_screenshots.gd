@@ -66,7 +66,7 @@ func _walk(theme: String) -> void:
 	# A shelf, then one of its files.
 	_page.show_view(WorktreeView.View.SHELVES)
 	var oid: String = String(session.shelves()[0]["oid"])
-	view.shelf_list().select_shelf(oid)
+	view.shelf_band().select_shelf(oid)
 	await _until(func() -> bool: return view.shelf_files().row_count() == 2)
 	Actions.run_action(&"shelf.discard")
 	await _form_shot(form, "shelf" + suffix)

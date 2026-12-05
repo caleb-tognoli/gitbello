@@ -1,7 +1,7 @@
 //! Worktrees through the runtime: add, lock, remove and prune,
 //! creating worktrees (bases, fetch fallback, free folders, rollback, setup
-//! and undo), the cleanup flow, missing folders and
-//! badges across open worktrees.
+//! and undo), a shelf restored in a new worktree and its undo, the cleanup
+//! flow, missing folders and badges across open worktrees.
 
 use crate::support;
 
@@ -513,6 +513,126 @@ fn undo_refuses_once_there_is_work_in_the_worktree() {
     settle_worktrees(&mut rt, &key);
     assert!(listed(&rt, &key, &committed));
     assert!(rt.repo(&key).unwrap().branch("committed").is_some());
+}
+
+/// A repository with one shelf on `main` holding a tracked edit, a staged
+/// new file and an untracked file; its runtime, key, the shelf's commit and
+/// its base.
+fn with_shelf() -> (TestRepo, Runtime, PathBuf, String, String) {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let base = rev(&repo, repo.path(), "HEAD");
+    repo.write("a.txt", "shelved\n");
+    repo.write("staged.txt", "staged\n");
+    repo.git(&["add", "staged.txt"]);
+    repo.write("loose.txt", "untracked\n");
+    repo.git(&[
+        "stash",
+        "push",
+        "--quiet",
+        "--include-untracked",
+        "-m",
+        "gitbello-shelf: main: wip",
+    ]);
+    let (rt, key) = open(&repo);
+    let oid = rt.repo(&key).expect("open").shelves()[0].oid.clone();
+    (repo, rt, key, oid, base)
+}
+
+/// Creates worktree `name` from `base` and restores shelf `oid` there.
+fn restore_in_new(
+    rt: &mut Runtime,
+    key: &Path,
+    repo: &TestRepo,
+    name: &str,
+    base: &str,
+    oid: &str,
+) -> PathBuf {
+    let path = repo.sibling(name);
+    let (_, error) = create(rt, key, name, new_branch(base), &path);
+    assert!(error.is_none(), "{error:?}");
+    ok(rt, key, |rt| {
+        rt.restore_shelf_in_new_worktree(key, &path, oid)
+    });
+    path
+}
+
+#[test]
+fn a_shelf_restored_in_a_new_worktree_goes_back_on_undo() {
+    let (repo, mut rt, key, oid, base) = with_shelf();
+    let before = rt.repo(&key).unwrap().shelves()[0].clone();
+
+    let path = restore_in_new(&mut rt, &key, &repo, "wip", &base, &oid);
+    let read = |file: &str| fs::read_to_string(path.join(file)).unwrap();
+    assert_eq!(read("a.txt"), "shelved\n");
+    assert_eq!(read("loose.txt"), "untracked\n");
+    let staged = repo
+        .command_in(&path)
+        .args(["diff", "--cached", "--name-only"])
+        .run()
+        .unwrap();
+    assert_eq!(
+        staged.stdout_text().trim(),
+        "staged.txt",
+        "the staged part comes back staged"
+    );
+    assert!(
+        rt.repo(&key).unwrap().shelves().is_empty(),
+        "restored, so dropped"
+    );
+
+    // A setup's copies are not the shelf's changes.
+    fs::write(path.join(".env"), "copied\n").unwrap();
+    ok(&mut rt, &key, |rt| rt.undo_new_worktree(&key, &path));
+    settle_worktrees(&mut rt, &key);
+    assert!(!path.exists() && !listed(&rt, &key, &path));
+    assert!(rt.repo(&key).unwrap().branch("wip").is_none());
+    let shelves = rt.repo(&key).unwrap().shelves().to_vec();
+    assert_eq!(shelves.len(), 1, "{shelves:?}");
+    let after = &shelves[0];
+    assert_eq!(
+        (&after.oid, &after.name, &after.branch, after.time),
+        (&before.oid, &before.name, &before.branch, before.time),
+        "the same shelf is back, on its branch, with its date"
+    );
+}
+
+#[test]
+fn undo_after_a_restore_refuses_once_the_worktree_changed() {
+    let (repo, mut rt, key, oid, base) = with_shelf();
+    let path = restore_in_new(&mut rt, &key, &repo, "wip", &base, &oid);
+    let write = |file: &str, text: &str| fs::write(path.join(file), text).unwrap();
+    let refused = |rt: &mut Runtime| {
+        let error = outcome(rt, &key, |rt| rt.undo_new_worktree(&key, &path)).expect("refused");
+        assert_eq!(error.kind, GitErrorKind::LocalChanges, "{error}");
+        assert!(path.join("a.txt").is_file());
+        assert!(
+            rt.repo(&key).unwrap().shelves().is_empty(),
+            "nothing stored back"
+        );
+    };
+
+    write("a.txt", "edited after\n");
+    refused(&mut rt);
+    write("a.txt", "shelved\n");
+
+    // A file only the shelf had counts too.
+    write("loose.txt", "edited after\n");
+    refused(&mut rt);
+    fs::remove_file(path.join("loose.txt")).unwrap();
+    refused(&mut rt);
+    write("loose.txt", "untracked\n");
+
+    // So does the staged part.
+    let git = |args: &[&str]| repo.command_in(&path).args(args).run().unwrap();
+    git(&["reset", "--quiet"]);
+    refused(&mut rt);
+    git(&["add", "staged.txt"]);
+
+    ok(&mut rt, &key, |rt| rt.undo_new_worktree(&key, &path));
+    assert!(!path.exists());
+    // The stash list is read again after the undo's job ends.
+    poll_until(&mut rt, |rt, _| rt.repo(&key).unwrap().shelves().len() == 1);
 }
 
 #[test]

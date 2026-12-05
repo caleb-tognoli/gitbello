@@ -12,6 +12,7 @@ mod markdown_fixture;
 mod oplog_cmd;
 mod range_diff_cmd;
 mod repo_cmds;
+mod shelf_cmds;
 mod syntax_fixture;
 mod whitespace_fixture;
 
@@ -37,6 +38,13 @@ commands:
   refs <path>                      branches, remote branches, tags
   worktrees <path>                 worktrees of the repository
   stashes <path>                   stash list
+  shelf-cleanup <root>             the shelves Clean up shelves offers (branch
+                                   gone, old, merged) with file counts, timed
+                                   (read-only)
+  shelf-move <root> <oid> <branch> moves a shelf to another branch
+  shelf-drop <root> <oid>...       drops several shelves in one step
+  rename-branch <root> <old> <new> renames a branch; its shelves follow
+                                   (these three write: throwaway repos only)
   diff <root> <file> [--staged|--untracked] [--full]
                                    one file's diff (root = worktree root)
   preview <root> <file> [--staged|--untracked] [--time]
@@ -115,6 +123,10 @@ fn main() -> Result<()> {
         Some("refs") => repo_cmds::refs(rest),
         Some("worktrees") => repo_cmds::worktrees(rest),
         Some("stashes") => repo_cmds::stashes(rest),
+        Some("shelf-cleanup") => shelf_cmds::cleanup(rest),
+        Some("shelf-move") => shelf_cmds::move_shelf(rest),
+        Some("shelf-drop") => shelf_cmds::drop(rest),
+        Some("rename-branch") => shelf_cmds::rename_branch(rest),
         Some("diff") => repo_cmds::diff(rest),
         Some("preview") => repo_cmds::preview(rest),
         Some("find") => repo_cmds::find(rest),

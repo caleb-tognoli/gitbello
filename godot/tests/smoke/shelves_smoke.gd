@@ -1,20 +1,255 @@
 extends SmokeTest
-## Shelve a file, leave changes behind on a switch, come
-## back and restore them from the offer, preview and restore a shelf from the
-## Shelved section, and discard a shelf with undo. Uses fixture `repo-11`
-## (app.txt edited, notes.txt untracked, a stash "work in progress" on main);
-## the app runs git. Skipped without `--fixtures`.
+## The Shelves band, first on made-up shelves: row order (current branch,
+## then by newest shelf, "No branch" last), chips newest first by time (a
+## re-stored shelf keeps its place), chip and row texts and tooltips, gone
+## branches struck through, the four-row cap and the wheel, the keyboard,
+## the filter and renaming in place. Then in the app on fixture `repo-11`
+## (app.txt edited, notes.txt untracked, a stash "work in progress" on
+## main): shelve a file, pointer and keyboard selection, the filter, leave
+## changes behind on a switch and restore them from the offer, a deleted
+## branch's row, preview and restore, discard with undo, the header's bulk
+## actions, renaming in a chip, the menus and the per-file actions; the app
+## runs git. The app part is skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
+const BAND: PackedScene = preload("res://app/changes/shelf_band.tscn")
+const NOW: int = 1_800_000_000
 var _mouse_entered: bool = false
 
 
 func run() -> void:
+	L10n.apply("en")
+	await _check_band()
 	var fixtures: String = fixtures_dir()
 	if fixtures.is_empty():
-		print("shelves_smoke: no --fixtures, skipped")
+		print("shelves_smoke: no --fixtures, the app part skipped")
 		return
-	var repo: String = fixtures.path_join("repo-11")
+	await _check_app(fixtures.path_join("repo-11"))
+
+
+# --- The band on its own -----------------------------------------------------------
+
+func _fake(oid: String, shelf_name: String, branch: String, age: int, extra: Dictionary = {}) -> Dictionary:
+	var shelf: Dictionary = {"oid": oid, "name": shelf_name, "branch": branch, "time": NOW - age,
+		"auto": false, "made_here": true, "files": -1, "branch_exists": true}
+	shelf.merge(extra, true)
+	return shelf
+
+
+func _check_band() -> void:
+	var band: ShelfBand = BAND.instantiate() as ShelfBand
+	ThemeManager.apply(self)
+	add_child(band)
+	band.position = Vector2.ZERO
+	band.size = Vector2(900.0, 300.0)
+	band.now = NOW
+	# In stash-list order: the re-stored "older on top" sits at stash@{0}
+	# with its old time.
+	var shelves: Array[Dictionary] = [
+		_fake("a1", "older on top", "main", 7200, {"files": 3}),
+		_fake("a2", "newest main", "main", 60, {"files": 1}),
+		_fake("a3", "topic work", "topic", 120, {"auto": true}),
+		_fake("a4", "old feature", "gone", 30, {"branch_exists": false}),
+		_fake("a5", "detached", "", 10),
+		_fake("a6", "deleted", "dead", 86400 * 20, {"branch_exists": false}),
+	]
+	band.show_shelves(shelves, "main", PackedStringArray(["origin/gone", "origin/main"]))
+	await _settle()
+	expect_eq(band.row_branches(), PackedStringArray(["main", "gone", "topic", "dead", ""]),
+			"the current branch first, then by newest shelf, No branch last")
+	expect_eq(band.row_texts(), PackedStringArray(["newest main", "older on top", "old feature", "topic work",
+			"deleted", "detached"]), "each row's chips newest first by time, a re-stored shelf behind newer ones")
+	expect_eq(band.chip("a2").texts(), {"name": "newest main", "age": "1m", "auto": false}, "a chip shows name and age")
+	expect_eq(band.chip("a1").texts()["age"], "2h", "hours")
+	expect_eq(band.chip("a6").texts()["age"], "2w", "weeks")
+	expect_eq(band.chip("a5").texts()["age"], "now", "under a minute is now")
+	expect(band.chip("a3").texts()["auto"], "an automatic shelf has its mark")
+	var lines: PackedStringArray = band.chip("a1").tooltip_lines()
+	expect(lines[0] == "older on top" and lines[1] == "main" and "3 files" in lines,
+			"the tooltip has the name, branch and file count: %s" % lines)
+	expect(not "Shelved automatically" in lines, "a hand-made shelf says nothing about being automatic")
+	expect("Shelved automatically" in band.chip("a3").tooltip_lines(), "an automatic one does")
+	expect(band.chip("a2").tooltip_lines().has("1 file"), "one file")
+	expect_eq(band.chip("a5").tooltip_lines()[1], "No branch", "a chip without a branch says so")
+	expect(band.row_label("gone").struck and band.row_label("dead").struck, "gone branches are struck through")
+	expect(not band.row_label("main").struck and not band.row_label("").struck, "the others are not")
+	expect_eq(band.row_label("").text, "No branch", "the row of stashes made without a branch")
+	expect_eq(_row_tooltip(band, "main"), "main\nCurrent branch\n2 shelves", "the current branch's row")
+	expect_eq(_row_tooltip(band, "gone"), "gone\nOnly on origin\n1 shelf", "a branch only on a remote")
+	expect_eq(_row_tooltip(band, "dead"), "dead\nBranch deleted\n1 shelf", "a deleted branch")
+	expect_eq(_row_tooltip(band, ""), "No branch\nStashes made without a branch\n1 shelf", "No branch")
+	var label_x: float = band.chips("main")[0].global_position.x
+	expect(absf(band.chips("dead")[0].global_position.x - label_x) < 0.5, "the chips start in one column")
+	var name_label: Label = band.row_label("topic")
+	var name_width: float = name_label.get_theme_font(&"font").get_string_size("topic", HORIZONTAL_ALIGNMENT_LEFT,
+			-1.0, name_label.get_theme_font_size(&"font_size")).x
+	expect(name_label.size.x >= name_width, "the column fits a short branch name (%s < %s)" % [name_label.size.x, name_width])
+
+	# Four rows show; the band scrolls past them, and a plain wheel over a row
+	# scrolls the band.
+	var scroll: ScrollContainer = band.rows_scroll()
+	var bar: VScrollBar = scroll.get_v_scroll_bar()
+	expect(bar.max_value - bar.page > 0.5, "five rows overflow the band (%s of %s)" % [bar.page, bar.max_value])
+	expect(scroll.size.y < band.row_control("").position.y + band.row_control("").size.y,
+			"the fifth row is out of view")
+	var wheel: InputEventMouseButton = InputEventMouseButton.new()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	wheel.pressed = true
+	wheel.factor = 1.0
+	wheel.position = band.chip("a2").get_global_rect().get_center()
+	wheel.global_position = wheel.position
+	get_viewport().push_input(wheel)
+	await _settle()
+	expect(scroll.scroll_vertical > 0, "the wheel over a row scrolls the band down")
+	scroll.scroll_vertical = 0
+
+	# The keyboard: Left and Right along a row, Up and Down across rows, Down
+	# from the last row and Enter to the files.
+	var files_asked: Array[int] = [0]
+	band.files_requested.connect(func() -> void: files_asked[0] += 1)
+	var picked: Array[String] = [""]
+	band.shelf_selected.connect(func(shelf: Dictionary) -> void: picked[0] = String(shelf.get("oid", "")))
+	expect_eq(String(band.selected_shelf()["oid"]), "a2", "the first row's newest shelf starts selected")
+	band.focus_band()
+	press("Right")
+	expect_eq(String(band.selected_shelf()["oid"]), "a1", "Right moves along the row")
+	expect_eq(picked[0], "a1", "and reports the shelf")
+	expect(band.chip("a1").focused and not band.chip("a2").focused, "the focus ring follows")
+	press("Right")
+	expect_eq(String(band.selected_shelf()["oid"]), "a1", "Right stops at the row's end")
+	press("Up")
+	expect_eq(String(band.selected_shelf()["oid"]), "a1", "Up stops at the first row")
+	press("Down")
+	expect_eq(String(band.selected_shelf()["oid"]), "a4", "Down goes to the next row")
+	for i: int in 3:
+		press("Down")
+	expect_eq(String(band.selected_shelf()["oid"]), "a5", "down to the last row")
+	await _settle()
+	expect(scroll.scroll_vertical > 0, "the band scrolls to the selection")
+	expect_eq(files_asked[0], 0, "no hand-over yet")
+	press("Down")
+	expect_eq(files_asked[0], 1, "Down from the last row asks for the files")
+	press("Enter")
+	expect_eq(files_asked[0], 2, "Enter asks for the files")
+
+	# A click on a row's name selects its newest shelf; right-click asks for
+	# the row's menu.
+	var row_menus: Array[String] = []
+	band.row_menu_requested.connect(func(branch: String, _at: Vector2) -> void: row_menus.append(branch))
+	var name_click: InputEventMouseButton = InputEventMouseButton.new()
+	name_click.button_index = MOUSE_BUTTON_LEFT
+	name_click.pressed = true
+	band.row_control("topic").get_child(0).gui_input.emit(name_click)
+	expect_eq(String(band.selected_shelf()["oid"]), "a3", "a click on a row's name selects its newest shelf")
+	name_click.button_index = MOUSE_BUTTON_RIGHT
+	band.row_control("dead").get_child(0).gui_input.emit(name_click)
+	expect_eq(row_menus, ["dead"] as Array[String], "right-click on a row's name asks for its menu")
+	var more: Array[int] = [0]
+	band.more_requested.connect(func(_at: Vector2) -> void: more[0] += 1)
+	band.more_button().pressed.emit()
+	expect_eq(more[0], 1, "⋯ asks for its menu")
+
+	# The filter matches shelf names and branch names, case aside.
+	band.filter_field().set_text("TOPIC")
+	expect_eq(band.row_branches(), PackedStringArray(["topic"]), "a branch name matches its row")
+	band.filter_field().set_text("old")
+	expect_eq(band.row_texts(), PackedStringArray(["older on top", "old feature"]), "shelf names match")
+	expect_eq(String(band.selected_shelf()["oid"]), "a1", "a hidden selection moves to the first shown")
+	band.filter_field().set_text("nothing like it")
+	expect(band.row_branches().is_empty() and band.selected_shelf().is_empty(), "no match, no selection")
+	expect(band.empty_state().visible and band.empty_state().title() == "No matches", "No matches shows")
+	expect(band.restore_button().disabled and band.discard_button().disabled, "Restore and Discard grey out")
+	expect(band.empty_state().press("Clear filter"), "Clear filter is offered")
+	expect_eq(band.row_branches().size(), 5, "Clear filter brings every row back")
+	expect(not band.empty_state().visible, "and hides No matches")
+
+	# Renaming in place: Enter saves, Escape and a blank name keep the name,
+	# leaving the field saves.
+	var rename_asks: Array[String] = []
+	band.rename_requested.connect(func(shelf: Dictionary, text: String) -> void:
+		rename_asks.append("%s=%s" % [shelf["oid"], text]))
+	band.select_shelf("a2")
+	band.edit_selected()
+	var editing: ShelfChip = band.editing_chip()
+	expect(editing == band.chip("a2") and editing.name_field().has_focus(), "the chip's name turns into a field")
+	expect_eq(editing.name_field().text, "newest main", "holding the name")
+	editing.name_field().text = "Cancelled"
+	press("Escape")
+	expect(band.editing_chip() == null and rename_asks.is_empty(), "Escape keeps the name")
+	expect(band.has_focus(), "and gives the band the focus back")
+	band.edit_selected()
+	band.editing_chip().name_field().text = "   "
+	band.editing_chip().name_field().text_submitted.emit("   ")
+	expect(rename_asks.is_empty(), "a blank name keeps the name")
+	band.edit_selected()
+	band.editing_chip().name_field().text = "newest main"
+	band.editing_chip().name_field().text_submitted.emit("newest main")
+	expect(rename_asks.is_empty(), "the same name asks for nothing")
+	band.edit_selected()
+	band.editing_chip().name_field().text = "Renamed"
+	# A refresh while renaming waits for the field to close.
+	band.show_shelves(shelves.slice(0, 5), "main", PackedStringArray(["origin/gone"]))
+	expect(band.editing_chip() != null, "a refresh does not close the field")
+	band.editing_chip().name_field().text_submitted.emit("Renamed")
+	expect_eq(rename_asks, ["a2=Renamed"] as Array[String], "Enter saves")
+	await _settle()
+	expect_eq(band.row_branches().size(), 4, "the refresh lands after the field closes")
+	band.edit_selected()
+	band.editing_chip().name_field().text = "Away"
+	band.restore_button().grab_focus()
+	expect_eq(rename_asks, ["a2=Renamed", "a2=Away"] as Array[String], "leaving the field saves")
+
+	# Dropping a dragged chip: onto another existing branch's row only.
+	var moves: Array[String] = []
+	band.move_requested.connect(func(shelf: Dictionary, branch: String) -> void:
+		moves.append("%s>%s" % [shelf["oid"], branch]))
+	var topic_drag: Dictionary = {"kind": "shelf", "shelf": band.chip("a3").shelf}
+	expect(band.can_drop_on("main", topic_drag), "a chip drops on another branch's row")
+	expect(not band.can_drop_on("topic", topic_drag), "not on its own row")
+	expect(not band.can_drop_on("gone", topic_drag), "not on a gone branch's row")
+	expect(not band.can_drop_on("", topic_drag), "not on No branch")
+	expect(not band.can_drop_on("main", {"kind": "file"}), "only chips drop")
+	expect(band.can_drop_on("topic", {"kind": "shelf", "shelf": band.chip("a5").shelf}),
+			"a stash without a branch drops on a branch")
+	# A real pointer drag onto another row's name marks the row and asks to
+	# move; dropping on a row's chips does the same.
+	band.rows_scroll().scroll_vertical = 0
+	await _settle()
+	var main_name: Vector2 = (band.row_control("main").get_child(0) as Control).get_global_rect().get_center()
+	await _drag(band.chip("a3").get_global_rect().get_center(), main_name, func() -> void:
+		expect(band.drop_row() == band.row_control("main"), "the row under a dragged chip is marked"))
+	expect(band.drop_row() == null, "the mark goes on drop")
+	expect_eq(moves, ["a3>main"] as Array[String], "dropping on a row's name asks to move the shelf there")
+	band.drop_on("main", {"kind": "shelf", "shelf": band.chip("a5").shelf})
+	band.drop_on("topic", topic_drag)
+	band.drop_on("gone", topic_drag)
+	expect_eq(moves, ["a3>main", "a5>main"] as Array[String], "drops on refused rows ask nothing")
+	# Autoscroll near the rows' edges, faster nearer them.
+	expect(band.autoscroll_step(2.0, 200.0, 0.1) < band.autoscroll_step(12.0, 200.0, 0.1), "near the top: up")
+	expect(band.autoscroll_step(12.0, 200.0, 0.1) < 0.0, "within the edge zone")
+	expect(band.autoscroll_step(198.0, 200.0, 0.1) > band.autoscroll_step(188.0, 200.0, 0.1), "near the bottom: down")
+	expect(band.autoscroll_step(188.0, 200.0, 0.1) > 0.0, "within the edge zone")
+	expect_eq(band.autoscroll_step(100.0, 200.0, 0.1), 0.0, "not in the middle")
+	expect_eq(band.autoscroll_step(-5.0, 200.0, 0.1), 0.0, "nor outside")
+	# Restore is a split button whose ▾ asks for Restore in new worktree.
+	var split: SplitButton = band.restore_button() as SplitButton
+	expect(split != null, "Restore is a split button")
+	var restore_menus: Array[int] = [0]
+	band.restore_menu_requested.connect(func(_at: Vector2) -> void: restore_menus[0] += 1)
+	split.menu_requested.emit()
+	expect_eq(restore_menus[0], 1, "its ▾ asks for the menu")
+	expect_eq(band.restore_items, [&"shelf.restore_new_worktree"] as Array[StringName], "holding Restore in new worktree")
+	band.queue_free()
+	await get_tree().process_frame
+
+
+func _row_tooltip(band: ShelfBand, branch: String) -> String:
+	return (band.row_control(branch).get_child(0) as Control).tooltip_text
+
+
+# --- The app ------------------------------------------------------------------------
+
+func _check_app(repo: String) -> void:
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	await get_tree().process_frame
@@ -28,12 +263,19 @@ func run() -> void:
 			"repo-11 has two changes and one stash")
 	press("Alt+1")
 	var view: ChangesView = page.changes()
-	var shelves: ShelfList = view.shelf_list()
-	expect(not shelves.visible, "Changes does not contain the shelf browser")
+	var shelves: ShelfBand = view.shelf_band()
+	expect(not shelves.is_visible_in_tree(), "Changes does not show the band")
 	expect(page.active_view().shelves_button().visible, "a repository with a stash shows Shelves")
 	expect(Actions.run_action(&"view.shelves"), "Shelves opens through the registry")
-	expect(shelves.visible and shelves.shelf_count() == 1, "the dedicated view lists the fixture's stash")
-	expect("work in progress" in " ".join(shelves.row_texts()), "the stash is named in the browser")
+	expect(shelves.is_visible_in_tree() and shelves.shelf_count() == 1, "the band lists the fixture's stash")
+	expect_eq(shelves.row_branches(), PackedStringArray(["main"]), "in main's row")
+	var wip_oid: String = String(_shelf(session, "work in progress")["oid"])
+	expect_eq(shelves.chip(wip_oid).texts()["name"], "work in progress", "the stash is a chip")
+	expect(await wait_until(func() -> bool: return shelves.chip(wip_oid) != null \
+			and shelves.chip(wip_oid).tooltip_lines().has("1 file")),
+			"its tooltip counts its file: %s" % [shelves.chip(wip_oid).tooltip_lines()])
+	expect(not view.list().is_visible_in_tree(), "the Changes list column is hidden")
+	expect(view.shelf_files().is_visible_in_tree(), "the shelf's files show under the band")
 	expect(not view.commit_box().is_visible_in_tree(), "Shelves has no commit form")
 	expect(not Actions.is_enabled(&"changes.commit"), "commit is disabled in Shelves")
 	press("Alt+1")
@@ -51,48 +293,51 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.change_count() == 1 and shelves.shelf_count() == 2),
 			"app.txt was shelved: %d changes, %d shelves" % [session.change_count(), shelves.shelf_count()])
 	expect_eq(read_file(repo.path_join("app.txt")), "v2\n", "app.txt is back to the last commit")
-	# Real pointer input on two distinct flat rows (the old tree rebuilt itself
-	# during native mouse selection and failed in the windowed app).
 	for frame: int in 3:
 		await get_tree().process_frame
 	_click_at(page.active_view().shelves_button().get_global_rect().get_center())
 	await get_tree().process_frame
 	expect_eq(page.view, WorktreeView.View.SHELVES, "clicking the navigation button opens Shelves")
-	expect(shelves.select_shelf(String(_shelf(session, "app edit")["oid"])), "select the newer shelf first")
-	var names: ItemList = shelves.names()
-	var older_row: int = shelves.row_for_shelf(String(_shelf(session, "work in progress")["oid"]))
-	_click_at(names.global_position + names.get_item_rect(older_row).get_center())
+	var edit_oid: String = String(_shelf(session, "app edit")["oid"])
+	expect_eq(shelves.row_texts(), PackedStringArray(["app edit", "work in progress"]), "the newer shelf comes first")
+	expect(shelves.select_shelf(edit_oid), "select the newer shelf")
+	for frame: int in 3:
+		await get_tree().process_frame
+	# Real pointer input on a chip.
+	_click_at(shelves.chip(wip_oid).get_global_rect().get_center())
 	expect(await wait_until(func() -> bool: return String(view.selected_shelf().get("name", "")) == "work in progress"),
-			"clicking a different shelf selects it")
+			"clicking a chip selects it")
+	expect(shelves.has_focus(), "and focuses the band")
 	expect(await wait_until(func() -> bool: return _diff_has(view.diff_view(), "stashed change")),
 			"clicking a shelf opens its saved file preview")
-	expect_eq(names.item_count, 3, "two shelf names and one branch heading, without files")
-	expect_eq(shelves.branch_groups(), PackedStringArray(["main"]), "shelves are grouped by branch")
-	expect(not names.is_item_selectable(0), "branch headings cannot be selected")
-	expect_eq(names.get_item_text(1), "app edit", "shelf rows contain only names")
-	_click_at(names.global_position + names.get_item_rect(0).get_center())
-	await get_tree().process_frame
-	expect_eq(names.item_count, 1, "clicking the branch heading collapses its shelves")
-	expect(not shelves.branch_expanded("main"), "branch is collapsed")
-	expect_eq(String(view.selected_shelf().get("name", "")), "work in progress", "collapsing preserves the detail selection")
-	session.refresh()
-	await get_tree().process_frame
-	expect(not shelves.branch_expanded("main"), "refresh preserves the collapsed state")
-	_click_at(names.global_position + names.get_item_rect(0).get_center())
-	await get_tree().process_frame
-	expect_eq(names.item_count, 3, "clicking again expands the branch")
+	press("Left")
+	expect_eq(String(view.selected_shelf().get("name", "")), "app edit", "Left selects the chip before")
+	expect(await wait_until(func() -> bool: return view.shelf_files().row_count() == 1 \
+			and _diff_has(view.diff_view(), "local edit")), "its files and diff load")
+	press("Enter")
+	expect(view.shelf_files().has_focus(), "Enter goes to the shelf's files")
+	press("Escape")
+	expect(shelves.has_focus(), "Escape goes back to the band")
+	press("Down")
+	expect(view.shelf_files().has_focus(), "Down from the last row goes to the files")
+	press("Up")
+	expect(shelves.has_focus(), "Up from the first file goes back")
+	expect(Actions.run_action(&"list.reveal_selection"), "K runs on the band")
+
+	# The filter.
 	shelves.filter_field().set_text("APP EDIT")
 	expect_eq(shelves.row_texts(), PackedStringArray(["app edit"]), "name filtering ignores case")
 	shelves.filter_field().set_text("no matching shelf")
-	expect(view.selected_shelf().is_empty(), "no-match filtering clears the selected shelf")
-	expect(not view.shelf_files_split().visible and not view.diff_panel().visible, "an empty filter hides the whole right-hand file/diff area")
-	expect(not (view.get_node("%ShelfDetails") as Control).visible, "empty filtering hides the details too")
-	expect(not Actions.is_enabled(&"shelf.restore"), "no-match filtering disables shelf actions")
-	expect(not (view.get_node("%RestoreShelf") as Button).is_visible_in_tree(), "empty results hide the title-row actions")
-	shelves.filter_field().set_text("")
+	expect(view.selected_shelf().is_empty(), "no match clears the selected shelf")
+	expect(not view.shelf_files_split().visible, "no match hides the files and diff")
+	expect(not Actions.is_enabled(&"shelf.restore"), "no match disables shelf actions")
+	expect(shelves.empty_state().press("Clear filter"), "Clear filter shows")
+	expect_eq(shelves.row_texts().size(), 2, "Clear filter brings the shelves back")
+	expect(view.shelf_files_split().visible, "and the files and diff")
 	press("Ctrl+F")
-	expect(shelves.filter_field().text_box().has_focus(), "Ctrl+F focuses the shelf-name filter")
+	expect(shelves.filter_field().text_box().has_focus(), "Ctrl+F focuses the band's filter")
 	press("Escape")
+	expect(shelves.has_focus(), "Escape in the filter goes to the band")
 	press("Alt+1")
 
 	# Switch with notes.txt still changed: leave it on main.
@@ -107,51 +352,19 @@ func run() -> void:
 	expect(not view.offer_bar().visible, "no offer on topic")
 	expect(page.active_view().shelves_button().visible, "other branches' shelves keep the button visible")
 	expect(Actions.run_action(&"view.shelves"), "shelves can be opened on a clean branch")
-	expect(not shelves.branch_expanded("main") and shelves.branch_expanded("topic"), "only the current branch starts expanded")
-	expect_eq(names.item_count, 1, "other branches initially show only their heading")
-	expect(shelves.select_shelf(String(_shelf(session, "app edit")["oid"])), "explicit selection opens the shelf's branch")
+	expect_eq(shelves.row_branches(), PackedStringArray(["main"]), "main's row stays")
+	expect(await wait_until(func() -> bool: return _auto_chips(shelves, "main") == 1),
+			"the changes left behind are an automatic chip: %s" % [session.shelves()])
 	expect(await wait_until(func() -> bool: return view.diff_panel().visible and view.diff_view().row_count() > 0),
 			"a clean working copy still shows the shelf preview")
 	expect(not view.empty_state().visible, "No local changes does not cover the shelf preview")
-	expect(Actions.run_action(&"shelf.scope_current"), "This branch filter runs")
-	expect(view.selected_shelf().is_empty(), "topic has no shelves of its own")
-	expect(not Actions.is_enabled(&"shelf.restore"), "nothing can be restored in an empty scope")
-	expect(Actions.run_action(&"shelf.scope_all"), "All branches filter runs")
-	expect(not view.selected_shelf().is_empty(), "other branches' shelves can be selected")
-	# A shelf on a second branch exercises choosing several branches at once.
 	write_file(repo.path_join("topic.txt"), "topic work\n")
 	session.refresh()
 	expect(await wait_until(func() -> bool: return session.change_count() == 1), "topic edit is seen")
 	expect(await _job_ok(session, session.shelve(PackedStringArray(["topic.txt"]), "topic work")), "shelf on topic created")
-	expect(await wait_until(func() -> bool: return not _shelf(session, "topic work").is_empty()), "topic shelf listed")
-	expect(Actions.run_action(&"shelf.filter_branches"), "branch picker opens through the registry")
-	expect(shelves.branch_picker().visible, "branch picker is visible")
-	var main_check: CheckBox = shelves.branch_check("main")
-	var topic_check: CheckBox = shelves.branch_check("topic")
-	expect(main_check != null and topic_check != null, "picker lists both branches")
-	expect(shelves.branch_picker() is OptionsPopover, "the branch filter is the shared options popover")
-	expect_eq(main_check.theme_type_variation, &"OptionsCheck", "branches are check rows in the options style")
-	_flip(main_check)
-	expect_eq(shelves.row_texts(), PackedStringArray(["topic work"]), "one branch can be excluded")
-	_flip(topic_check)
-	expect(shelves.row_texts().is_empty(), "no selected branches produces an empty list")
-	expect_eq(shelves.empty_state().title(), "No branches selected", "the reason appears in the list")
-	expect(not view.shelf_files_split().is_visible_in_tree(), "no duplicate message or split panes on the right")
-	_flip(main_check)
-	_flip(topic_check)
-	expect_eq(shelves.selected_branches().size(), 2, "several branches can be selected together")
-	expect_eq(shelves.branch_groups(), PackedStringArray(["topic", "main"]), "current branch first, with separate branch groups")
-	expect(view.shelf_files_split().visible, "the right-hand panes return with a selection")
-	expect_eq(shelves.branch_badge().count, 2, "the filter uses the shared branch count badge")
-	var has_badge: bool = false
-	for child: Node in main_check.get_children():
-		if child is CountBadge:
-			has_badge = (child as CountBadge).count == 3
-	expect(has_badge, "branch shelf counts use the same CountBadge component as navigation")
-	expect(Actions.run_action(&"shelf.scope_all"), "select all branches")
-	expect(shelves.all_branches(), "all includes branches added later")
-	shelves.branch_picker().hide()
-	expect(await _job_ok(session, session.discard_shelf(String(_shelf(session, "topic work")["oid"]))), "remove the temporary topic shelf")
+	expect(await wait_until(func() -> bool: return session.change_count() == 0), "topic is clean again")
+	expect(await wait_until(func() -> bool: return shelves.row_branches() == PackedStringArray(["topic", "main"])),
+			"the current branch's row comes first: %s" % [shelves.row_branches()])
 	press("Alt+1")
 
 	# Back on main: the changes left there are offered back.
@@ -165,10 +378,25 @@ func run() -> void:
 			"notes.txt is back and the offer is gone")
 	expect_eq(read_file(repo.path_join("notes.txt")), "untracked\n", "notes.txt has its content")
 
+	# A deleted branch's row is struck through.
+	expect(Actions.run_action(&"view.shelves"), "open Shelves again")
+	expect(await wait_until(func() -> bool: return shelves.row_branches() == PackedStringArray(["main", "topic"])),
+			"main's row first now: %s" % [shelves.row_branches()])
+	expect(not shelves.row_label("topic").struck, "topic still exists")
+	_git(repo, ["branch", "-D", "topic"])
+	session.refresh()
+	expect(await wait_until(func() -> bool: return shelves.row_label("topic") != null and shelves.row_label("topic").struck),
+			"deleting topic strikes its row through")
+	expect("Branch deleted" in (shelves.row_control("topic").get_child(0) as Control).tooltip_text,
+			"and its tooltip says so")
+	expect(await _job_ok(session, session.discard_shelf(String(_shelf(session, "topic work")["oid"]))),
+			"remove the topic shelf")
+	expect(await wait_until(func() -> bool: return shelves.row_branches() == PackedStringArray(["main"])),
+			"its row goes with it")
+
 	# Preview a shelved file, then restore that shelf.
 	var shelf: Dictionary = _shelf(session, "app edit")
 	expect(not shelf.is_empty(), "the app edit shelf is listed")
-	expect(Actions.run_action(&"view.shelves"), "open Shelves to preview the saved edit")
 	shelves.select_shelf(String(shelf["oid"]))
 	expect(await wait_until(func() -> bool: return view.shelf_files().choose_path("app.txt")),
 			"its files load: %s" % [shelves.row_texts()])
@@ -182,15 +410,15 @@ func run() -> void:
 	session.refresh()
 	expect(await wait_until(func() -> bool: return _diff_has(diff, "local edit")), "refresh preserves the shelf preview")
 	expect(shelves.select_shelf(String(shelf["oid"])), "the shelf can be selected")
-	expect(Actions.run_action(&"shelf.restore"), "Restore shelf runs")
+	shelves.restore_button().pressed.emit()
 	expect(await wait_until(func() -> bool: return read_file(repo.path_join("app.txt")) == "local edit\n"),
-			"app.txt has the shelved edit again; errors: %s" % [operation_errors])
+			"Restore puts the shelved edit back; errors: %s" % [operation_errors])
 	expect(await wait_until(func() -> bool: return _shelf(session, "app edit").is_empty()), "the restored shelf is gone")
 
 	# Discard the fixture's stash, then undo.
 	var wip: Dictionary = _shelf(session, "work in progress")
 	expect(shelves.select_shelf(String(wip.get("oid", ""))), "the stash can be selected")
-	expect(Actions.run_action(&"shelf.discard"), "Discard shelf… runs")
+	shelves.discard_button().pressed.emit()
 	expect(await wait_until(func() -> bool: return form.visible and form.title == "Discard shelf"), "discarding asks first")
 	expect_eq(form.item_texts(), PackedStringArray(["work in progress"]), "the form names the shelf")
 	expect(form.item_facts("shelf").size() >= 1, "with its facts: %s" % form.item_facts("shelf"))
@@ -206,7 +434,6 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return page.active_view().shelves_button().visible),
 			"Undo makes the Shelves button reappear")
 	expect_eq(page.view, WorktreeView.View.CHANGES, "Undo does not steal the active view")
-	# Removing a shelf from outside the UI also updates navigation.
 	expect(await _job_ok(session, session.discard_shelf(String(wip["oid"]))), "remove the remaining fixture shelf")
 	expect(await wait_until(func() -> bool: return not page.active_view().shelves_button().visible), "empty again")
 	list.select_only(0)
@@ -227,32 +454,49 @@ func run() -> void:
 	expect(Actions.run_action(&"view.shelves"), "open the only shelf")
 	expect(await wait_until(func() -> bool: return session.change_count() == 0 and _diff_has(diff, "local edit")),
 			"preview remains visible with all changes shelved")
-	var title: Button = view.get_node("%ShelfTitle") as Button
-	var name_edit: LineEdit = view.get_node("%ShelfNameEdit") as LineEdit
-	for frame: int in 3:
-		await get_tree().process_frame
-	_click_at(title.get_global_rect().get_center())
-	expect(name_edit.is_visible_in_tree() and name_edit.has_focus(), "clicking the shelf title edits it inline")
+
+	# Renaming in the chip.
+	var final_chip: ShelfChip = shelves.chip(String(view.selected_shelf()["oid"]))
+	final_chip.clicked.emit(MOUSE_BUTTON_LEFT, Vector2.ZERO, true)
+	var field: LineEdit = shelves.editing_chip().name_field() if shelves.editing_chip() != null else null
+	expect(field != null and field.has_focus(), "double-clicking a chip renames it in place")
 	expect(not form.visible, "renaming has no dialog")
-	name_edit.text = "Cancelled name"
+	if field != null:
+		field.text = "Cancelled name"
 	press("Escape")
-	expect(not name_edit.visible and title.visible, "Escape exits inline editing")
+	expect(shelves.editing_chip() == null, "Escape ends renaming")
 	expect_eq(String(view.selected_shelf().get("name", "")), "Final shelf", "Escape keeps the original name")
-	expect(Actions.run_action(&"shelf.rename"), "the registry also starts inline rename")
-	name_edit.text = "   "
-	name_edit.text_submitted.emit(name_edit.text)
+	expect(Actions.run_action(&"shelf.rename"), "the registry also starts renaming")
+	shelves.editing_chip().name_field().text = "   "
+	shelves.editing_chip().name_field().text_submitted.emit("   ")
 	expect_eq(String(view.selected_shelf().get("name", "")), "Final shelf", "blank names keep the original")
-	Actions.run_action(&"shelf.rename")
-	name_edit.text = "Renamed shelf"
-	name_edit.text_submitted.emit(name_edit.text)
+	press("F2")
+	expect(shelves.editing_chip() != null, "F2 on the band renames")
+	shelves.editing_chip().name_field().text = "Renamed shelf"
+	shelves.editing_chip().name_field().text_submitted.emit("Renamed shelf")
 	expect(await wait_until(func() -> bool: return String(view.selected_shelf().get("name", "")) == "Renamed shelf"),
 			"rename keeps the selected shelf")
 	Actions.run_action(&"shelf.rename")
-	name_edit.text = "Click-away name"
-	(view.get_node("%RestoreShelf") as Button).grab_focus()
-	expect(await wait_until(func() -> bool: return String(view.selected_shelf().get("name", "")) == "Click-away name"), "leaving the field saves the inline name")
-	expect_eq((view.get_node("%RestoreShelf") as Button).get_parent(), title.get_parent(), "Restore shares the name row")
-	expect_eq((view.get_node("%DiscardShelf") as Button).get_parent(), title.get_parent(), "Discard shares the name row")
+	shelves.editing_chip().name_field().text = "Click-away name"
+	shelves.restore_button().grab_focus()
+	expect(await wait_until(func() -> bool: return String(view.selected_shelf().get("name", "")) == "Click-away name"),
+			"leaving the field saves the name")
+
+	# The menus: ⋯ and a chip's.
+	shelves.more_button().pressed.emit()
+	expect(view.context_menu().visible, "⋯ opens its menu")
+	expect_eq(view.context_menu().action_ids(), [&"shelf.rename", &"shelf.cleanup", &"shelf.undo_discard"] as Array[StringName],
+			"⋯ has Rename, Clean up and Undo shelf discard")
+	view.context_menu().hide()
+	final_chip = shelves.chip(String(view.selected_shelf()["oid"]))
+	final_chip.clicked.emit(MOUSE_BUTTON_RIGHT, final_chip.get_screen_position(), false)
+	expect(view.context_menu().visible, "right-clicking a chip opens its menu")
+	expect_eq(view.context_menu().action_ids(), [&"shelf.restore", &"shelf.restore_new_worktree", &"shelf.rename",
+			&"shelf.move_other", &"shelf.discard"] as Array[StringName],
+			"a chip's menu: Restore, in a new worktree, Rename, Move (Other only: no other branch) and Discard")
+	view.context_menu().hide()
+	expect_eq(shelves.restore_button().get_parent(), shelves.discard_button().get_parent(),
+			"Restore and Discard share the filter's row")
 	expect(Actions.run_action(&"shelf.restore"), "restore the last shelf")
 	expect(await wait_until(func() -> bool: return session.shelves().is_empty() and page.view == WorktreeView.View.CHANGES),
 			"restoring the last shelf returns to Changes")
@@ -329,11 +573,64 @@ func run() -> void:
 	await get_tree().process_frame
 
 
+## How many chips of `branch`'s row show the automatic mark.
+func _auto_chips(band: ShelfBand, branch: String) -> int:
+	var count: int = 0
+	for item: ShelfChip in band.chips(branch):
+		if bool(item.texts()["auto"]):
+			count += 1
+	return count
+
+
+func _settle() -> void:
+	for frame: int in 4:
+		await get_tree().process_frame
+
+
+func _git(repo: String, args: Array[String]) -> void:
+	var output: Array = []
+	OS.execute("git", PackedStringArray(["-C", repo]) + PackedStringArray(args), output, true)
+
+
 func _shelf(session: RepoSession, shelf_name: String) -> Dictionary:
 	for shelf: Dictionary in session.shelves():
 		if String(shelf["name"]) == shelf_name:
 			return shelf
 	return {}
+
+
+## Drags with the left button from `from` to `to` (screen points) in steps;
+## `over` runs while the pointer rests over `to`, before the release.
+func _drag(from: Vector2, to: Vector2, over: Callable = Callable()) -> void:
+	if not _mouse_entered:
+		get_viewport().notify_mouse_entered()
+		_mouse_entered = true
+	var press_event: InputEventMouseButton = InputEventMouseButton.new()
+	press_event.button_index = MOUSE_BUTTON_LEFT
+	press_event.pressed = true
+	press_event.position = from
+	press_event.global_position = from
+	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.position = from
+	motion.global_position = from
+	get_viewport().push_input(motion, true)
+	get_viewport().push_input(press_event, true)
+	for i: int in range(1, 9):
+		motion = InputEventMouseMotion.new()
+		motion.button_mask = MOUSE_BUTTON_MASK_LEFT
+		motion.position = from.lerp(to, float(i) / 8.0)
+		motion.global_position = motion.position
+		motion.relative = (to - from) / 8.0
+		get_viewport().push_input(motion, true)
+		await get_tree().process_frame
+	if over.is_valid():
+		over.call()
+	var release: InputEventMouseButton = press_event.duplicate() as InputEventMouseButton
+	release.pressed = false
+	release.position = to
+	release.global_position = to
+	get_viewport().push_input(release, true)
+	await _settle()
 
 
 func _click_at(at: Vector2, button: MouseButton = MOUSE_BUTTON_LEFT) -> void:
@@ -375,8 +672,3 @@ func _job_ok(session: RepoSession, job: int) -> bool:
 	var finished: bool = await wait_until(func() -> bool: return done[0])
 	session.job_finished.disconnect(on_finished)
 	return finished and done[1]
-
-
-## Clicks a check row: it flips and sends `toggled`, as the mouse would.
-func _flip(check: CheckBox) -> void:
-	check.button_pressed = not check.button_pressed

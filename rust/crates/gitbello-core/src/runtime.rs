@@ -86,6 +86,7 @@ mod oplog;
 mod patch;
 mod repo_search;
 mod reset;
+mod shelf_ops;
 mod shelve_lines;
 mod trust;
 mod web_pages;
@@ -139,7 +140,7 @@ pub use ignore::{
     STOP_IGNORING_JOB_LABEL, UNDO_IGNORE_JOB_LABEL, UNTRACK_IGNORED_JOB_LABEL,
 };
 use new_worktree::NewWorktreeState;
-pub use new_worktree::{CreatedWorktree, StaleBase, FETCH_TIMEOUT};
+pub use new_worktree::{CreatedWorktree, RestoredShelf, StaleBase, FETCH_TIMEOUT};
 use oplog::OpLogState;
 pub use oplog::{
     OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
@@ -150,6 +151,13 @@ pub use repo_search::{
 };
 use reset::ResetState;
 pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};
+pub use shelf_ops::{
+    cleanup_scan, drop_shelves, move_branch_shelves, move_one_shelf, moved_message, BranchRename,
+    DroppedShelf, MovedShelf, ShelfCandidate, DISCARD_SHELVES_JOB_LABEL, MAX_SHELF_OPS_UNDO,
+    MOVE_SHELF_JOB_LABEL, MOVE_SHELVES_JOB_LABEL, OLD_SHELF_SECONDS, SHELF_CLEANUP_JOB_LABEL,
+    UNDO_RENAME_BRANCH_JOB_LABEL, UNDO_SHELF_MOVE_JOB_LABEL,
+};
+use shelf_ops::{ShelfOpsState, ShelfUndo};
 pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
 pub use web_pages::{TagOnRemote, LOCAL_ONLY_JOB_LABEL};
@@ -293,6 +301,7 @@ const METERED_RECHECK: Duration = Duration::from_secs(60);
 /// Jobs that can leave the repository changed even when they fail (a
 /// conflicted pull, a checkout whose stashed changes did not re-apply).
 const REFRESH_ON_FAILURE: &[&str] = &[
+    crate::ops::RESTORE_SHELF_IN_WORKTREE_JOB_LABEL,
     CHECKOUT_JOB_LABEL,
     RESTORE_FROM_JOB_LABEL,
     DELETE_BRANCH_JOB_LABEL,
@@ -480,6 +489,11 @@ pub enum RuntimeEvent {
     },
     /// The candidates requested with [`Runtime::load_cleanup`] arrived.
     CleanupLoaded {
+        repo: PathBuf,
+    },
+    /// The shelves requested with [`Runtime::load_shelf_cleanup`] arrived
+    /// (none when the check failed).
+    ShelfCleanupLoaded {
         repo: PathBuf,
     },
     /// The files of a shelf, requested with [`Runtime::load_shelf_files`].
@@ -831,8 +845,8 @@ pub struct RepoState {
     shelves: Vec<Shelf>,
     /// Files of shelves, by commit (a shelf's content never changes).
     shelf_files: HashMap<String, Vec<ShelfFile>>,
-    /// Discarded shelves `(commit, subject)`, newest last, for undo.
-    dropped_shelves: Vec<ShelfChange>,
+    /// Discarded shelves and shelf files, newest last, for undo.
+    dropped_shelves: Vec<ShelfUndo>,
     operation: Option<Operation>,
     operation_details: Option<OperationDetails>,
     /// The conflicted file selected in the Changes view.
@@ -935,6 +949,7 @@ pub struct RepoState {
     absorb: AbsorbState,
     branch_delete: BranchDeleteState,
     new_worktree: NewWorktreeState,
+    shelf_ops: ShelfOpsState,
     fast_forward: FastForwardState,
     /// The status plus the ignored paths, while "Show ignored files" is on.
     listed: Option<RepoStatus>,
@@ -1022,6 +1037,7 @@ impl RepoState {
             absorb: AbsorbState::default(),
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
+            shelf_ops: ShelfOpsState::default(),
             fast_forward: FastForwardState::default(),
             listed: None,
             remote: RemoteKnowledge::default(),
@@ -1518,6 +1534,25 @@ impl RepoState {
                 .map(|c| c.path.clone())
                 .collect()
         })
+    }
+
+    /// Marks the shelves whose branch has no local branch (once the refs
+    /// are read; until then every branch counts as existing).
+    fn mark_shelf_branches(&mut self) {
+        let Some(refs) = &self.refs else {
+            return;
+        };
+        let local: HashSet<&str> = refs
+            .iter()
+            .filter(|r| r.kind == RefKind::Branch)
+            .map(|r| r.short_name.as_str())
+            .collect();
+        for shelf in &mut self.shelves {
+            shelf.branch_exists = shelf
+                .branch
+                .as_deref()
+                .is_none_or(|branch| local.contains(branch));
+        }
     }
 
     fn rebuild_changes(&mut self) {
@@ -3850,7 +3885,10 @@ impl Runtime {
     pub fn undo_shelf_discard(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         // Keep a failed/stale Undo available; only remove it after success.
-        let change = self.repos.get(key)?.dropped_shelves.last()?.clone();
+        let change = match self.repos.get(key)?.dropped_shelves.last()?.clone() {
+            ShelfUndo::Change(change) => change,
+            ShelfUndo::Dropped(group) => return self.undo_shelf_drops(key, group),
+        };
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_SHELF_DISCARD_JOB_LABEL,
@@ -3954,14 +3992,24 @@ impl Runtime {
             .get(key)
             .and_then(RepoState::current_branch)
             .map(str::to_owned);
+        // A rename's shelves follow it (`apply_shelf_ops_event`).
+        let renamed = match &op {
+            RefOp::RenameBranch { old, new } => Some(BranchRename {
+                old: old.clone(),
+                new: new.clone(),
+            }),
+            _ => None,
+        };
         Some(
             self.scheduler
                 .submit(JobSpec::write(key, label, refresh, move |ctx| {
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                     let (Some(operation), Some(branch)) = (run, branch) else {
-                        return backend
-                            .ref_op(&toplevel, &op, cancel)
-                            .map(|()| JobOutput::Done);
+                        backend.ref_op(&toplevel, &op, cancel)?;
+                        return Ok(match renamed {
+                            Some(rename) => JobOutput::BranchRenamed(Box::new(rename)),
+                            None => JobOutput::Done,
+                        });
                     };
                     let before = backend.resolve(&toplevel, "HEAD", cancel)?;
                     backend.ref_op(&toplevel, &op, cancel)?;
@@ -4822,6 +4870,7 @@ impl Runtime {
         if self.apply_oplog_event(&label, &kind, &repo, out) {
             return;
         }
+        self.apply_shelf_ops_event(job, &label, &kind, &repo, out);
         if label == ACTIVITY_JOB_LABEL {
             if let EventKind::Finished(_) | EventKind::Cancelled = kind {
                 self.activity_running = self.activity_running.saturating_sub(1);
@@ -5468,21 +5517,23 @@ impl Runtime {
             self.scheduler.request_refresh(&repo, RefreshSet::all());
         }
         if let EventKind::Finished(Ok(JobOutput::ShelfDropped { oid, subject })) = &kind {
-            state.dropped_shelves.push(ShelfChange {
+            state.dropped_shelves.push(ShelfUndo::Change(ShelfChange {
                 old_oid: oid.clone(),
                 new_oid: None,
                 subject: subject.clone(),
-            });
+            }));
             state.undo_pushed(UndoKind::ShelfDiscard, job);
         }
         if let EventKind::Finished(Ok(JobOutput::ShelfChanged { change, remember })) = &kind {
             if *remember {
-                state.dropped_shelves.push(change.clone());
+                state
+                    .dropped_shelves
+                    .push(ShelfUndo::Change(change.clone()));
                 state.undo_pushed(UndoKind::ShelfDiscard, job);
             }
         }
         if let EventKind::Finished(Ok(JobOutput::ShelfUndone(change))) = &kind {
-            if state.dropped_shelves.last() == Some(change) {
+            if state.dropped_shelves.last() == Some(&ShelfUndo::Change(change.clone())) {
                 state.dropped_shelves.pop();
                 state.undo_popped(UndoKind::ShelfDiscard);
             }
@@ -5501,7 +5552,14 @@ impl Runtime {
         // Bound the Undo history and release its old protection refs on a
         // worker. A failed/crashed edit keeps its recovery reference.
         let excess = state.dropped_shelves.len().saturating_sub(MAX_SHELF_UNDO);
-        let expired: Vec<ShelfChange> = state.dropped_shelves.drain(..excess).collect();
+        let expired: Vec<ShelfChange> = state
+            .dropped_shelves
+            .drain(..excess)
+            .filter_map(|undo| match undo {
+                ShelfUndo::Change(change) => Some(change),
+                ShelfUndo::Dropped(_) => None,
+            })
+            .collect();
         if let Some(toplevel) = state.toplevel.clone() {
             for change in expired {
                 self.scheduler.submit(JobSpec::write(
@@ -5543,6 +5601,10 @@ impl Runtime {
             DISCARD_SHELF_JOB_LABEL,
             UNDO_SHELF_DISCARD_JOB_LABEL,
             CHECKOUT_JOB_LABEL,
+            MOVE_SHELVES_JOB_LABEL,
+            MOVE_SHELF_JOB_LABEL,
+            UNDO_SHELF_MOVE_JOB_LABEL,
+            DISCARD_SHELVES_JOB_LABEL,
         ]
         .contains(&label.as_str());
         let ignore_job = IGNORE_WRITE_LABELS.contains(&label.as_str());
@@ -5825,6 +5887,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
             state.refs = Some(refs);
             state.remotes = Some(remotes.iter().map(|r| r.name.clone()).collect());
             state.remote_list = Some(remotes);
+            state.mark_shelf_branches();
         }
         JobOutput::Worktrees(worktrees) => state.worktrees = Some(worktrees),
         JobOutput::Operation(details) => {
@@ -5838,6 +5901,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         }
         JobOutput::Stashes(stashes) => {
             state.shelves = shelves(&stashes);
+            state.mark_shelf_branches();
             let live: std::collections::HashSet<&str> =
                 state.shelves.iter().map(|s| s.oid.as_str()).collect();
             state
@@ -5878,6 +5942,13 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::BlamedVersion(_)
         | JobOutput::ShelfFiles(..)
         | JobOutput::ShelfDropped { .. }
+        | JobOutput::ShelfMoved(_)
+        | JobOutput::ShelfMoveUndone(_)
+        | JobOutput::ShelvesDropped(_)
+        | JobOutput::ShelfDropsUndone(_)
+        | JobOutput::ShelfCleanup(_)
+        | JobOutput::BranchRenamed(_)
+        | JobOutput::BranchRenameUndone(_)
         | JobOutput::MergePreview(_)
         | JobOutput::RebaseCheck(_)
         | JobOutput::ResetCheck(_)

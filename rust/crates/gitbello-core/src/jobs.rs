@@ -260,6 +260,20 @@ pub enum JobOutput {
         remember: bool,
     },
     ShelfUndone(ShelfChange),
+    /// A shelf moved to another branch (`Runtime::move_shelf`), and the
+    /// move undone.
+    ShelfMoved(Box<crate::runtime::MovedShelf>),
+    ShelfMoveUndone(Box<crate::runtime::MovedShelf>),
+    /// Shelves dropped in one step (`Runtime::discard_shelves`), and stored
+    /// back by its undo.
+    ShelvesDropped(Vec<crate::runtime::DroppedShelf>),
+    ShelfDropsUndone(Vec<crate::runtime::DroppedShelf>),
+    /// The shelves Clean up shelves offers (`Runtime::load_shelf_cleanup`).
+    ShelfCleanup(Vec<crate::runtime::ShelfCandidate>),
+    /// A branch renamed in gitbello (its shelves follow), and the rename
+    /// undone (`Runtime::undo_rename_branch`).
+    BranchRenamed(Box<crate::runtime::BranchRename>),
+    BranchRenameUndone(Box<crate::runtime::BranchRename>),
     /// What merging a branch would do (see `Runtime::load_merge_preview`).
     MergePreview(Box<MergePreview>),
     /// What rebasing onto a branch would do (`Runtime::load_rebase_check`).
@@ -616,7 +630,9 @@ impl Inner {
                 RefreshKind::Operation => backend
                     .operation_details(repo, cancel)
                     .map(JobOutput::Operation),
-                RefreshKind::Stashes => backend.stashes(repo, cancel).map(JobOutput::Stashes),
+                RefreshKind::Stashes => backend
+                    .counted_stashes(repo, cancel)
+                    .map(JobOutput::Stashes),
                 RefreshKind::WorktreeBadges => {
                     worktree_badges(backend, repo, cancel).map(JobOutput::WorktreeBadges)
                 }
@@ -1012,7 +1028,14 @@ fn worker(inner: &Inner) {
         // was requested during its final steps.
         let committed_shelf = matches!(
             &result,
-            Ok(JobOutput::ShelfChanged { .. } | JobOutput::ShelfUndone(_))
+            Ok(JobOutput::ShelfChanged { .. }
+                | JobOutput::ShelfUndone(_)
+                | JobOutput::ShelfMoved(_)
+                | JobOutput::ShelfMoveUndone(_)
+                | JobOutput::ShelvesDropped(_)
+                | JobOutput::ShelfDropsUndone(_)
+                | JobOutput::BranchRenamed(_)
+                | JobOutput::BranchRenameUndone(_))
         );
         let cancelled = !committed_shelf
             && (cancel.is_cancelled()

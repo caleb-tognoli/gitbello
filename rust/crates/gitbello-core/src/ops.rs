@@ -333,6 +333,8 @@ pub struct NewWorktree {
 pub const NEW_TASK_JOB_LABEL: &str = "new task";
 pub const WORKTREE_SETUP_JOB_LABEL: &str = "worktree setup";
 pub const UNDO_NEW_WORKTREE_JOB_LABEL: &str = "undo new worktree";
+/// Restore in new worktree's step: the shelf restored in the created worktree.
+pub const RESTORE_SHELF_IN_WORKTREE_JOB_LABEL: &str = "restore shelf in new worktree";
 pub const CLEANUP_JOB_LABEL: &str = "clean up worktrees";
 pub const FETCH_JOB_LABEL: &str = "fetch";
 pub const AUTO_FETCH_JOB_LABEL: &str = "auto-fetch";

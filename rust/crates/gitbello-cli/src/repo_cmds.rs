@@ -491,17 +491,25 @@ pub fn compare(args: &[String]) -> Result<()> {
 pub fn stashes(args: &[String]) -> Result<()> {
     let repo = repo_arg(args, "stashes")?;
     let backend = backend()?;
-    let stashes = backend.stashes(&repo, &CancelToken::new())?;
+    let started = std::time::Instant::now();
+    let stashes = backend.counted_stashes(&repo, &CancelToken::new())?;
+    let elapsed = started.elapsed();
     if stashes.is_empty() {
         println!("No stashes");
     }
-    for s in stashes {
+    for s in &stashes {
         let branch = s
             .branch
             .as_deref()
             .map_or(String::new(), |b| format!("{b}: "));
-        println!("stash@{{{}}}  {branch}{}", s.index, s.message);
+        let files = s.files.map_or(String::new(), |n| format!("  ({n} files)"));
+        println!("stash@{{{}}}  {branch}{}{files}", s.index, s.message);
     }
+    eprintln!(
+        "{} stash(es) read and counted in {:.1} ms",
+        stashes.len(),
+        elapsed.as_secs_f64() * 1e3
+    );
     print_command_log(&backend);
     Ok(())
 }

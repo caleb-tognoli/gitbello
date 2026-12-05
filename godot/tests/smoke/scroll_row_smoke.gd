@@ -91,6 +91,38 @@ func run() -> void:
 	get_viewport().push_input(wheel)
 	await _settle()
 	expect(scroll.scroll_horizontal > 0, "the wheel scrolls sideways")
+	expect(row.vertical_wheel_target == null, "the wheel goes to the row by default")
+
+	# With a vertical target that scrolls, a plain wheel scrolls it instead,
+	# and Shift+wheel still scrolls the row.
+	var outer: ScrollContainer = ScrollContainer.new()
+	outer.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	outer.size = Vector2(420.0, 40.0)
+	outer.position = Vector2(0.0, 100.0)
+	add_child(outer)
+	var tall: Control = Control.new()
+	tall.custom_minimum_size = Vector2(10.0, 400.0)
+	outer.add_child(tall)
+	row.vertical_wheel_target = outer
+	row.scroll_to(0, false)
+	await _settle()
+	get_viewport().push_input(wheel)
+	await _settle()
+	expect(outer.scroll_vertical > 0 and scroll.scroll_horizontal == 0,
+			"a plain wheel scrolls the target (%d) and not the row (%d)" % [outer.scroll_vertical, scroll.scroll_horizontal])
+	var shifted: InputEventMouseButton = wheel.duplicate() as InputEventMouseButton
+	shifted.shift_pressed = true
+	get_viewport().push_input(shifted)
+	await _settle()
+	expect(scroll.scroll_horizontal > 0, "Shift+wheel scrolls the row")
+	tall.custom_minimum_size.y = 10.0
+	row.scroll_to(0, false)
+	await _settle()
+	get_viewport().push_input(wheel)
+	await _settle()
+	expect(scroll.scroll_horizontal > 0, "a target that fits leaves the wheel to the row")
+	row.vertical_wheel_target = null
+	outer.queue_free()
 
 	row.size = Vector2(1000.0, 32.0)
 	await _settle()

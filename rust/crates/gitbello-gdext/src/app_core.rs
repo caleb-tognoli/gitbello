@@ -303,6 +303,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("cleanup_loaded", &[]);
             }
         }
+        RuntimeEvent::ShelfCleanupLoaded { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("shelf_cleanup_loaded", &[]);
+            }
+        }
         RuntimeEvent::MergePreviewLoaded { repo, target } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("merge_preview_ready", &[gstr(&target).to_variant()]);

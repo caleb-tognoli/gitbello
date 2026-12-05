@@ -1,5 +1,7 @@
 # Per-file shelf actions
 
+Operations on a branch's shelves (following a renamed branch, moving a shelf, cleanup) are in [SHELF_OPERATIONS.md](SHELF_OPERATIONS.md).
+
 ## User-visible behavior
 
 - Right-clicking a file in the Shelves file list selects that file and offers **Restore file** and **Discard file** through the action registry.
