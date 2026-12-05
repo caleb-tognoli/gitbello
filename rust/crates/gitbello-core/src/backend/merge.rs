@@ -53,7 +53,7 @@ fn stale_conflict(path: &Path) -> GitError {
 
 impl CliBackend {
     /// Whether `ancestor` is an ancestor of (or the same as) `of`.
-    fn is_ancestor(
+    pub(super) fn is_ancestor_impl(
         &self,
         repo: &Path,
         ancestor: &str,
@@ -143,11 +143,11 @@ impl CliBackend {
             message: default_merge_message(target, branch),
             ..MergePreview::default()
         };
-        preview.up_to_date = self.is_ancestor(toplevel, &oid, &head, cancel)?;
+        preview.up_to_date = self.is_ancestor_impl(toplevel, &oid, &head, cancel)?;
         if preview.up_to_date {
             return Ok(preview);
         }
-        preview.can_ff = self.is_ancestor(toplevel, &head, &oid, cancel)?;
+        preview.can_ff = self.is_ancestor_impl(toplevel, &head, &oid, cancel)?;
         let range = format!("{head}..{oid}");
         let count = self.read(toplevel, &["rev-list", "--count", &range], cancel)?;
         preview.commit_count = count.stdout_text().trim().parse().unwrap_or(0);

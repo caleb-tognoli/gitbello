@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Sync
+- **Repository → Fast-forward ▸** moves the local branches that are only behind their
+  upstream to it without switching (all of them, or one from its row), so `main` is current
+  when you next branch from it.
+  Branches checked out in a worktree are fast-forwarded there, so their files follow; one
+  with changes in the way, or in the middle of a merge or rebase, is skipped and the toast
+  says why. Undo puts them all back.
+- The menu bar's Pull and Push moved to **Worktree → Sync ▸**, one flat list with Pull's
+  merge, rebase and fast-forward-only variants.
+
 ### Shelve and Discard
 - Changes has one **Shelve…** and one **Discard…** instead of six: a file's menu and Delete
   act on that file, the list header's menu and the palette on the checked files (every

@@ -22,6 +22,7 @@ mod diff_layout;
 mod diff_retry;
 mod draft_diff;
 mod drafts;
+mod fast_forward;
 mod file_history;
 mod find_in_file;
 mod folded;

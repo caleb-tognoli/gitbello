@@ -888,6 +888,64 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.undo_branch_delete(&self.key, &id.to_string())).flatten())
     }
 
+    /// The local branches only behind their upstream, A–Z: `{branch,
+    /// upstream, behind}` (what Fast-forward branches moves).
+    #[func]
+    fn fast_forward_candidates(&self) -> Array<VarDictionary> {
+        let mut out: Array<VarDictionary> = Array::new();
+        for c in self
+            .read(|s| s.fast_forward_candidates())
+            .unwrap_or_default()
+        {
+            out.push(&vdict! {
+                "branch" => &gstr(&c.branch),
+                "upstream" => &gstr(&c.upstream),
+                "behind" => i64::from(c.behind),
+            });
+        }
+        out
+    }
+
+    /// Fast-forwards the branches only behind their upstream named in
+    /// `only` (every one when it is empty), as last fetched: ones checked
+    /// out nowhere move, ones checked out in a worktree are fast-forwarded
+    /// there. -1 when none is. Label `fast-forward branches`; what it did is
+    /// `fast_forwarded(job)`.
+    #[func]
+    fn fast_forward_branches(&self, only: PackedStringArray) -> i64 {
+        let only: Vec<String> = only.as_slice().iter().map(|s| s.to_string()).collect();
+        job_id(runtime_cell::with(|rt| rt.fast_forward_branches(&self.key, &only)).flatten())
+    }
+
+    /// What fast-forward `job` did (`convert::fast_forward_result`), empty
+    /// until it finished or once it was undone.
+    #[func]
+    fn fast_forwarded(&self, job: i64) -> VarDictionary {
+        let Ok(job) = u64::try_from(job) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| s.fast_forwarded(job).map(convert::fast_forward_result))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Whether fast-forward `job` moved branches Undo can put back.
+    #[func]
+    fn can_undo_fast_forward(&self, job: i64) -> bool {
+        u64::try_from(job)
+            .is_ok_and(|job| self.read(|s| s.can_undo_fast_forward(job)).unwrap_or(false))
+    }
+
+    /// Puts back what fast-forward `job` moved, each branch while it is still
+    /// where it left it. Label `undo fast-forward`.
+    #[func]
+    fn undo_fast_forward(&self, job: i64) -> i64 {
+        let Ok(job) = u64::try_from(job) else {
+            return -1;
+        };
+        job_id(runtime_cell::with(|rt| rt.undo_fast_forward(&self.key, job)).flatten())
+    }
+
     /// Makes `branch` track `upstream` (`origin/x`); empty unsets it.
     /// Label `set upstream`.
     #[func]

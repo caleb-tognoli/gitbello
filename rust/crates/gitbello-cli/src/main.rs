@@ -2,6 +2,7 @@
 
 mod busy_bench;
 mod eol_fixture;
+mod fast_forward_cmd;
 mod fixture;
 mod highlight_cmds;
 mod history_fixture;
@@ -51,6 +52,11 @@ commands:
                                    the operation log, newest first; --restore
                                    restores to before entry N (moves refs:
                                    throwaway repos only)
+  fast-forward <root> [--dry-run] [--time]
+                                   the local branches only behind their
+                                   upstream, fast-forwarded as Repository
+                                   → Fast-forward ▸ All does (moves refs and pulls
+                                   worktrees: throwaway repos only)
   file-history <root> <file> [--from <rev>] [--rows a..b] [--lines a..b] [--patch] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
@@ -111,6 +117,7 @@ fn main() -> Result<()> {
         Some("patch") => repo_cmds::patch(rest),
         Some("absorb") => repo_cmds::absorb(rest),
         Some("oplog") => oplog_cmd::run(rest),
+        Some("fast-forward") => fast_forward_cmd::run(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
         Some("search") => repo_cmds::search(rest),

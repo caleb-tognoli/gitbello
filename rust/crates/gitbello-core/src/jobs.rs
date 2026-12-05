@@ -313,6 +313,10 @@ pub enum JobOutput {
     BranchDeleted(Box<crate::runtime::DeletedBranch>),
     /// The delete was undone.
     BranchRestored(Box<crate::runtime::DeletedBranch>),
+    /// Branches were fast-forwarded (`Runtime::fast_forward_branches`).
+    FastForwarded(Box<crate::runtime::FastForwardResult>),
+    /// The fast-forward of this job was undone.
+    FastForwardUndone(JobId),
     /// What an ignore rule would do (see `Runtime::load_ignore_preview`).
     IgnorePreview(Box<crate::ignore::IgnorePreview>),
     /// The rules viewer's model (`Runtime::load_ignore_rules`).

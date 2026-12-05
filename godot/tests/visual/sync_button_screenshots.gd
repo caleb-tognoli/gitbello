@@ -3,11 +3,16 @@ extends Node
 ## one outgoing commit, the ▾ menu, the busy state at two progress steps,
 ## Sync after a fetch finds an incoming commit, the branch list, the worktree
 ## chip's tooltip, the list of every worktree, the "No local changes"
-## suggestion and Home. Pass
+## suggestion and Home; then Repository with its Fast-forward ▸ open (after
+## `release` and the linked worktree's `feature/login` are made to track
+## `origin/main` while only behind it), Worktree with its Sync ▸ open, and the
+## toast after All 2 branches, dark and light, printing the menus' items.
+## Pass
 ## --fixtures=<CLI fixture dir> --out=<directory>, with GITBELLO_CONFIG at a
 ## scratch config inside it, and launch windowed. It fetches `repo-8` from its
-## local remote, and expects `repo-1` without changes (stash them first):
-## throwaway CLI fixtures only.
+## local remote, adds branch `release` and fast-forwards branches there, and
+## expects `repo-1` without changes (stash them first): throwaway CLI
+## fixtures only.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -90,9 +95,63 @@ func _ready() -> void:
 	await _shot(out, "11-no-changes")
 	Actions.run_action(&"home.open")
 	await _shot(out, "12-home")
+	# Fast-forward branches: `release` (checked out nowhere) and the linked
+	# worktree's `feature/login`, both only behind origin/main.
+	var repo_8: String = fixtures.path_join("repo-8")
+	_git(repo_8, ["branch", "--quiet", "release", "origin/main~1"])
+	_git(repo_8, ["branch", "--quiet", "-u", "origin/main", "release"])
+	_git(repo_8, ["branch", "--quiet", "-u", "origin/main", "feature/login"])
+	page = main.open_repo(repo_8)
+	session.refresh()
+	if not await _wait(func() -> bool: return session.fast_forward_candidates().size() == 2):
+		return
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		for frame: int in 10:
+			await get_tree().process_frame
+		var bar: AppMenuBar = main.menu_bar()
+		for shown: Array in [["Repository", 140, "Fast-forward", "13-fast-forward-menu", "14-fast-forward-menu-light"],
+				["Worktree", 228, "Sync", "15-worktree-sync-menu", "16-worktree-sync-menu-light"]]:
+			var title: String = String(shown[0])
+			for label: String in bar.labels(title):
+				print("MENU ", title, ": ", label)
+			var menu: ActionMenu = bar.menu(title)
+			menu.popup(Rect2i(Vector2i(bar.get_screen_position()) + Vector2i(int(shown[1]), int(bar.size.y)),
+					Vector2i.ZERO))
+			await get_tree().process_frame
+			# The submenu's row highlighted and the submenu open beside it (rows
+			# are 24 px, a separator 4 px).
+			var row_top: int = 4
+			for i: int in menu.item_count:
+				if menu.get_item_text(i) == String(shown[2]):
+					menu.set_focused_item(i)
+					break
+				row_top += 4 if menu.is_item_separator(i) else 24
+			var sub: ActionMenu = menu.submenu(String(shown[2]))
+			sub.popup(Rect2i(menu.position + Vector2i(menu.size.x - 4, row_top - 4), Vector2i.ZERO))
+			await _shot(out, String(shown[3]) if theme == "dark" else String(shown[4]))
+			print("SUBMENU ", shown[2], " open=", sub.visible, ": ", sub.labels(true))
+			sub.hide()
+			menu.hide()
+	Actions.run_action(&"view.theme_dark")
+	Actions.run_action(&"sync.fast_forward_branches")
+	if not await _wait(func() -> bool: return main.toasts().toast_texts().size() > 0 \
+			and session.fast_forward_candidates().is_empty()):
+		return
+	print("TOAST ", main.toasts().toast_texts(), " ", main.toasts().fix_labels())
+	await _shot(out, "17-fast-forwarded")
+	Actions.run_action(&"view.theme_light")
+	await _shot(out, "18-fast-forwarded-light")
+	Actions.run_action(&"view.theme_dark")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+static func _git(repo: String, args: PackedStringArray) -> String:
+	var output: Array = []
+	OS.execute("git", PackedStringArray(["-C", repo]) + args, output, true)
+	return String(output[0]).strip_edges() if not output.is_empty() else ""
 
 
 func _close_menus(view: WorktreeView) -> void:

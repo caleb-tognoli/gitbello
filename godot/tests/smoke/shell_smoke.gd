@@ -494,12 +494,23 @@ func _check_menus(main: Main) -> void:
 	var worktree_ids: Array[StringName] = bar.menu("Worktree").action_ids()
 	expect(&"task.new" in worktree_ids and &"worktree.setup" in worktree_ids and &"worktree.cleanup" in worktree_ids,
 			"Worktree has the worktree management: %s" % [worktree_ids])
+	for id: StringName in [&"sync.pull", &"sync.push", &"sync.force_push"]:
+		expect(id in worktree_ids and not id in repository_ids,
+				"%s is in Worktree (it acts on this worktree's branch), not Repository" % id)
+	expect(&"sync.fetch" in repository_ids and bar.menu("Repository").submenu(tr("Fast-forward")) != null,
+			"Fetch and Fast-forward ▸ (the whole repository) stay in Repository: %s" % [repository])
+	var sync: ActionMenu = bar.menu("Worktree").submenu(tr("Sync"))
+	var sync_ids: Array[StringName] = [&"sync.pull", &"sync.pull_merge", &"sync.pull_rebase", &"sync.pull_ff_only",
+			&"sync.push", &"sync.force_push"]
+	expect(sync != null and sync.action_ids() == sync_ids,
+			"Worktree → Sync ▸ holds pull and push, flat: %s" % [sync.action_ids() if sync != null else []])
 	expect(Actions.get_action(&"worktree.add_existing") == null, "New worktree covers existing branches: no separate entry")
 	bar.labels("Branch")
 	expect(not &"changes.shelve" in bar.menu("Branch").action_ids(), "Branch keeps only branch operations")
 	expect(not &"operation.continue" in repository_ids and not &"operation.abort" in repository_ids,
 			"operation-only commands are hidden while idle")
-	expect("Push" in repository, "Push is enabled with commits to push: %s" % [repository])
+	var worktree: PackedStringArray = bar.labels("Worktree")
+	expect("Push" in worktree, "Push is enabled with commits to push: %s" % [worktree])
 	var edit_labels: PackedStringArray = bar.labels("Edit")
 	expect(bar.menu("Edit").action_ids()[0] == &"edit.undo" and (tr("Undo") + " (disabled)") in edit_labels,
 			"Edit starts with one Undo: %s" % [edit_labels])

@@ -32,6 +32,8 @@ const BLOCKING: Dictionary[String, String] = {
 	"restore shelf": "Restoring the shelf",
 	"restore shelf file": "Restoring the shelved file",
 	"pull": "Pulling",
+	"fast-forward branches": "Fast-forwarding",
+	"undo fast-forward": "Undoing the fast-forward",
 	"cherry-pick": "Cherry-picking",
 	"revert": "Reverting",
 	"reset": "Resetting",

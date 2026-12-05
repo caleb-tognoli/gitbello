@@ -15,6 +15,8 @@ const ACTIVITY_OPEN_WAIT_MSEC: int = 5000
 const CHIP_SHORTCUTS: int = 9
 ## Alt+1 … Alt+5 show the switch's first … fifth view.
 const VIEW_SHORTCUTS: int = 6
+## Branches Repository → Fast-forward ▸ lists one by one (All covers the rest).
+const FAST_FORWARD_ROWS: int = 15
 ## Repositories File → Open recent lists.
 const RECENT_MENU: int = 12
 ## Where Help → What's new and Report an issue go.
@@ -1382,6 +1384,36 @@ func _register_sync_actions() -> void:
 		var label: String = {"ff-only": "Pull, fast-forward only", "merge": "Pull and merge", "rebase": "Pull and rebase"}[mode]
 		Actions.register(StringName("sync.pull_" + mode.replace("-", "_")), label, "Sync",
 				func() -> void: ops.call().pull(mode), PackedStringArray(), can_pull, pull_reason)
+	var behind: Callable = func() -> Array[Dictionary]:
+		var none: Array[Dictionary] = []
+		return session.call().fast_forward_candidates() if is_ready.call() else none
+	var fast_forward: ActionRegistry.Action = Actions.register(&"sync.fast_forward_branches",
+			"Fast-forward branches", "Sync", func() -> void: ops.call().fast_forward_branches(),
+			PackedStringArray(), func() -> bool: return not (behind.call() as Array[Dictionary]).is_empty(),
+			func() -> String: return _or(_repo_block(), "No branch is only behind its upstream"))
+	fast_forward.dynamic_label = func() -> String:
+		var list: Array[Dictionary] = behind.call()
+		if list.size() == 1:
+			return tr("Fast-forward %s") % String(list[0]["branch"])
+		return tr("Fast-forward %d branches") % list.size() if list.size() > 1 else ""
+	# Repository → Fast-forward ▸: all of them first (when there are several),
+	# then a row per branch.
+	_menu_bar.dynamic_menus["Fast-forward"] = func() -> Array:
+		var list: Array[Dictionary] = behind.call()
+		var rows: Array = []
+		if list.size() > 1:
+			rows.append({"label": tr("All %d branches") % list.size(), "icon": &"GitFastForward",
+					"run": func() -> void: Actions.run_action(&"sync.fast_forward_branches")})
+			rows.append({})
+		for i: int in mini(list.size(), FAST_FORWARD_ROWS):
+			var branch: String = String(list[i]["branch"])
+			rows.append({"label": "%s ↓%d" % [branch, int(list[i]["behind"])], "icon": &"GitBranch",
+					"tooltip": tr("Up to %s") % String(list[i]["upstream"]),
+					"run": func() -> void: ops.call().fast_forward_branches(PackedStringArray([branch]))})
+		if list.size() > FAST_FORWARD_ROWS:
+			rows.append({"label": tr("%d more") % (list.size() - FAST_FORWARD_ROWS), "disabled": true,
+					"run": Callable()})
+		return rows
 	Actions.register(&"sync.push", "Push", "Sync",
 			func() -> void: ops.call().push(), PackedStringArray(["Ctrl+P"]), can_push, push_reason)
 	Actions.register(&"sync.force_push", "Force push…", "Sync",

@@ -22,6 +22,7 @@ signal busy_changed(session: RepoSession)
 const VERBS: Dictionary[String, String] = {
 	"fetch": "Fetching",
 	"pull": "Pulling",
+	"fast-forward branches": "Fast-forwarding",
 	"push": "Pushing",
 	"push tag": "Pushing tag",
 	"checkout": "Checking out",

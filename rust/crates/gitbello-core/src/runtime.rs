@@ -74,6 +74,7 @@ mod blame;
 mod branch_delete;
 mod compare;
 mod draft;
+mod fast_forward;
 mod file_history;
 mod find;
 mod folded;
@@ -110,6 +111,12 @@ use draft::{apply_draft, git_diff_shown, sync_conflict_draft, sync_draft, DraftS
 pub use draft::{
     DraftOp, DraftOutput, DraftStatus, SaveOutcome, DRAFT_JOB_LABEL, SAVE_DRAFT_JOB_LABEL,
     UNDO_SAVE_JOB_LABEL,
+};
+use fast_forward::FastForwardState;
+pub use fast_forward::{
+    fast_forward_candidates, fast_forward_job, undo_fast_forward_job, FastForwardCandidate,
+    FastForwardResult, FastForwardSkip, FastForwarded, SkipReason, FAST_FORWARD_JOB_LABEL,
+    UNDO_FAST_FORWARD_JOB_LABEL,
 };
 use file_history::{apply_file_commit, apply_working_stats, file_history_after_status};
 pub use file_history::{
@@ -922,6 +929,7 @@ pub struct RepoState {
     absorb: AbsorbState,
     branch_delete: BranchDeleteState,
     new_worktree: NewWorktreeState,
+    fast_forward: FastForwardState,
     /// The status plus the ignored paths, while "Show ignored files" is on.
     listed: Option<RepoStatus>,
     /// The default remote's tags and the commits it lacks.
@@ -1008,6 +1016,7 @@ impl RepoState {
             absorb: AbsorbState::default(),
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
+            fast_forward: FastForwardState::default(),
             listed: None,
             remote: RemoteKnowledge::default(),
         }
@@ -5172,6 +5181,7 @@ impl Runtime {
             return;
         }
         Self::apply_new_worktree_event(state, job, &label, &kind);
+        Self::apply_fast_forward_event(state, job, &kind);
         if label == MERGE_PREVIEW_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::MergePreview(mut preview))) = kind {
                 if state.merge_preview_requested.as_deref() != Some(preview.target.as_str()) {
@@ -5841,6 +5851,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::WorktreeCreated(_)
         | JobOutput::WorktreeSetupDone(_)
         | JobOutput::WorktreeUndone(_)
+        | JobOutput::FastForwarded(_)
+        | JobOutput::FastForwardUndone(_)
         | JobOutput::DefaultBranch(_) => {}
         JobOutput::ShelfChanged { .. } | JobOutput::ShelfUndone(_) => {}
     }

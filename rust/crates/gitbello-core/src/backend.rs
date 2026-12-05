@@ -604,6 +604,17 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<(), GitError> {
         Err(unsupported("keep resets"))
     }
+    /// Whether `ancestor` is an ancestor of (or the same as) `of`.
+    /// Read-only.
+    fn is_ancestor(
+        &self,
+        _repo: &Path,
+        _ancestor: &str,
+        _of: &str,
+        _cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        Err(unsupported("ancestry checks"))
+    }
     /// The tags `remote` has, each with the commit it names (asks the
     /// remote: network).
     fn remote_tags(
@@ -2445,6 +2456,16 @@ impl GitBackend for CliBackend {
 
     fn reset_keep(&self, worktree: &Path, oid: &str, cancel: &CancelToken) -> Result<(), GitError> {
         self.reset_keep_impl(worktree, oid, cancel)
+    }
+
+    fn is_ancestor(
+        &self,
+        repo: &Path,
+        ancestor: &str,
+        of: &str,
+        cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        self.is_ancestor_impl(repo, ancestor, of, cancel)
     }
 
     fn ref_op(&self, toplevel: &Path, op: &RefOp, cancel: &CancelToken) -> Result<(), GitError> {

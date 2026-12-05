@@ -19,9 +19,10 @@ extends PopupMenu
 ##   actions with shorter labels, flat when only one of them shows;
 ## - `ActionMenu.scoped(title, entries, scope, icon)`: a submenu whose actions
 ##   act on another target (a worktree's Branch ▸);
-## - `ActionMenu.dynamic(title, fill, icon)`: a submenu of plain items built on
-##   each fill by `fill() -> Array[Dictionary]` of `{label, run: Callable,
-##   tooltip?, icon?, disabled?}`; shown greyed when empty;
+## - `ActionMenu.dynamic(title, fill, icon, empty_tooltip)`: a submenu of plain
+##   items built on each fill by `fill() -> Array[Dictionary]` of `{label,
+##   run: Callable, tooltip?, icon?, disabled?}` (`{}` is a separator); shown
+##   greyed when empty, with `empty_tooltip`;
 ## - `ActionMenu.item(label, run, icon, disabled, tooltip)`: a plain item that
 ##   is not an action (a choice: a template, a side, a folder hint).
 
@@ -118,8 +119,9 @@ static func scoped(text: String, entries: Array, scope_call: Callable, icon: Str
 	return {"kind": "sub", "text": text, "entries": entries, "icon": icon, "scope": scope_call}
 
 
-static func dynamic(text: String, fill_entries: Callable, icon: StringName = &"") -> Dictionary:
-	return {"kind": "dynamic", "text": text, "fill": fill_entries, "icon": icon}
+static func dynamic(text: String, fill_entries: Callable, icon: StringName = &"",
+		empty_tooltip: String = "") -> Dictionary:
+	return {"kind": "dynamic", "text": text, "fill": fill_entries, "icon": icon, "empty_tooltip": empty_tooltip}
 
 
 static func item(text: String, run: Callable, icon: StringName = &"", disabled: bool = false,
@@ -362,6 +364,8 @@ func _add_entry(entry: Dictionary) -> void:
 			child._trim_separators()
 			_add_sub(child, String(entry["text"]), StringName(entry.get("icon", &"")))
 			set_item_disabled(item_count - 1, child.item_count == 0)
+			if child.item_count == 0:
+				set_item_tooltip(item_count - 1, String(entry.get("empty_tooltip", "")))
 
 
 func _new_sub() -> ActionMenu:

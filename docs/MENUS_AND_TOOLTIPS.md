@@ -17,7 +17,7 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 - **Titles** only where the target is not obvious: a labelled separator naming it on menus from graph ref chips, multi-selections ("3 files") and the worktree list.
 - **Shortcuts** show in every menu.
 - **Drawing:** a menu opened with `open_at` redraws every frame for `REDRAW_MS` (300 ms). On Windows the right-click that brings the app to the front can show the menu's window after its only frame was drawn (low processor mode), which left it blank.
-- **Icons:** nearly every item has one where it is specific; no repeats inside a family, no forced matches (left without: the conflict side choices, Short hash, Subject, Pull with ▸). Checkable items show the check mark and the icon. The menu bar's submenus take theirs from `AppMenuBar.SUB_ICONS`.
+- **Icons:** nearly every item has one where it is specific; no repeats inside a family, no forced matches (left without: the conflict side choices, Short hash, Subject). Checkable items show the check mark and the icon. The menu bar's submenus take theirs from `AppMenuBar.SUB_ICONS`.
 
 ## Menu bar
 
@@ -25,8 +25,8 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 File       Home, Open…, Open recent ▸, Clone…, Scan…, New ▸ | Close tab | Settings… | Quit
 Edit       Copy, Select all | Undo | Find, Next / Previous match
 View       Changes, History, Shelves, Compare, File history | Diff ▸ | History ▸ | Palette, Git log
-Repository Fetch, Pull with ▸, Push ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Refresh
-Worktree   New…, Setup… | Terminal, File manager, Copy path | Lock / Unlock | Clean up…, Prune, Delete…
+Repository Fetch, Fast-forward ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Refresh
+Worktree   New…, Setup… | Sync ▸ | Terminal, File manager, Copy path | Lock / Unlock | Clean up…, Prune, Delete…
 Branch     Switch…, New… | Merge / Rebase…, Compare… | Rename…, Upstream…
 Commit     Commit, Amend…, Undo last | Cherry-pick…, Revert…, Reset to here…, Check out… | New tag… | Copy hash
 Help       Shortcuts…, What's new, Report an issue, Open config folder | About

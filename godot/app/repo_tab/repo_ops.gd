@@ -461,6 +461,61 @@ func pull(mode: String = "") -> int:
 	return _track(session.pull(mode), tr("Pulling %s") % branch, "", Callable(), null, Callable(), "Pulling")
 
 
+## Fast-forwards the branches only behind their upstream named in `only`,
+## every one when it is empty (Repository → Fast-forward ▸); the toast names
+## what moved and what was skipped, with Undo.
+func fast_forward_branches(only: PackedStringArray = PackedStringArray()) -> int:
+	var count: int = only.size() if not only.is_empty() else session.fast_forward_candidates().size()
+	var job: int = session.fast_forward_branches(only)
+	var doing: String = tr("Fast-forwarding %s") % only[0] if only.size() == 1 \
+			else tr("Fast-forwarding 1 branch") if count == 1 else tr("Fast-forwarding %d branches") % count
+	return _track(job, doing, "", func(ok: bool) -> void:
+		if ok:
+			_show_fast_forwarded(job), null, Callable(), "Fast-forwarding")
+
+
+## The toast after fast-forward `job`: the branches moved, then each one
+## skipped with why; Undo when something moved.
+func _show_fast_forwarded(job: int) -> void:
+	if feedback == null or feedback.toasts == null:
+		return
+	var done: Dictionary = session.fast_forwarded(job)
+	var moved: PackedStringArray = []
+	for m: Dictionary in done.get("moved", []) as Array:
+		moved.append(String(m["branch"]))
+	var skipped: PackedStringArray = []
+	for s: Dictionary in done.get("skipped", []) as Array:
+		skipped.append(tr("%s skipped: %s") % [String(s["branch"]), _fast_forward_skip(s)])
+	if moved.is_empty():
+		feedback.toasts.show_toast(tr("Nothing fast-forwarded"), "
+".join(skipped))
+		return
+	var names: String = ", ".join(moved) if moved.size() <= 4 else tr("%d branches") % moved.size()
+	var parts: PackedStringArray = [tr("Fast-forwarded %s") % names]
+	parts.append_array(skipped)
+	feedback.toasts.show_success("  ·  ".join(parts), func() -> void: undo_fast_forward(job, names))
+
+
+## Why a fast-forward skipped a branch (`RepoSession.fast_forwarded`).
+func _fast_forward_skip(skip: Dictionary) -> String:
+	match String(skip["reason"]):
+		"not_behind":
+			return tr("moved since the last refresh")
+		"operation":
+			var op: String = String(skip["operation"])
+			return tr(String(OPERATION_FACTS.get(op, op)))
+		"local_changes":
+			return tr("local changes in the way")
+	return String(skip["text"])
+
+
+## Puts back what fast-forward `job` moved (`names` for the toasts).
+func undo_fast_forward(job: int, names: String) -> void:
+	if not session.can_undo_fast_forward(job):
+		return
+	_track(session.undo_fast_forward(job), tr("Putting back %s") % names, tr("Put back %s") % names)
+
+
 ## Pushes the current branch; one without an upstream is published (the push
 ## sets it).
 func push() -> int:

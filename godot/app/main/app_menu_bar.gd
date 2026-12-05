@@ -26,15 +26,15 @@ const MENUS: Array[Array] = [
 			&"history.detailed_rows", &"", &"history.toggle_graph", &"", &"history.show_all",
 			&"history.show_matches", &"", &"history.folder_history"]], &"",
 		&"app.command_palette", &"view.toggle_git_log"]],
-	["Repository", [&"sync.fetch", &"sync.pull", ["Pull with", [&"sync.pull_merge", &"sync.pull_rebase",
-			&"sync.pull_ff_only"], {&"sync.pull_merge": "Merge", &"sync.pull_rebase": "Rebase",
-			&"sync.pull_ff_only": "Fast-forward only"}], &"sync.push", &"sync.force_push", &"",
+	["Repository", [&"sync.fetch", "Fast-forward", &"",
 		&"repo.remotes", &"repo.tags", &"repo.ignore_rules", &"repo.folded_files", &"", &"changes.shelve", &"shelf.restore_left", &"",
 		["Open in", [&"repo.open_terminal", &"repo.show_in_file_manager"], {&"repo.open_terminal": "Terminal",
 			&"repo.show_in_file_manager": "File manager"}], &"",
 		&"operation.continue", &"operation.skip", &"operation.open_resolver", &"operation.abort", &"",
 		&"repo.refresh"]],
 	["Worktree", [&"task.new", &"worktree.setup", &"",
+		["Sync", [&"sync.pull", &"sync.pull_merge", &"sync.pull_rebase", &"sync.pull_ff_only", &"", &"sync.push",
+			&"sync.force_push"]], &"",
 		["Open in", [&"worktree.open_terminal", &"worktree.show_in_file_manager"], {
 			&"worktree.open_terminal": "Terminal", &"worktree.show_in_file_manager": "File manager"}],
 		&"worktree.copy_path", &"", &"worktree.lock", &"worktree.unlock", &"", &"worktree.cleanup",
@@ -51,6 +51,9 @@ const MENUS: Array[Array] = [
 
 ## Submenu name -> `func() -> Array[Dictionary]` of `{label, run: Callable}`.
 var dynamic_menus: Dictionary[String, Callable] = {}
+## Dynamic submenus that stand for an action: greyed (empty), they say why
+## with its disabled reason.
+const DYNAMIC_ACTIONS: Dictionary[String, StringName] = {"Fast-forward": &"sync.fast_forward_branches"}
 var _focus_before_menu: Control = null
 var _keyboard_menu_open: bool = false
 
@@ -210,7 +213,7 @@ func _fill(popup: ActionMenu, ids: Array) -> void:
 ## Icons of the submenus, by title.
 const SUB_ICONS: Dictionary[String, StringName] = {
 	"Open recent": &"Clock", "Diff": &"Panels2", "History": &"RowsTwoLine",
-	"Open in": &"ExternalLink", "Copy": &"ActionCopy",
+	"Open in": &"ExternalLink", "Copy": &"ActionCopy", "Sync": &"Reload", "Fast-forward": &"GitFastForward",
 }
 
 
@@ -221,7 +224,10 @@ func _entries(ids: Array) -> Array:
 			var title: String = String(id)
 			var fill: Callable = func() -> Array:
 				return dynamic_menus[title].call() if dynamic_menus.has(title) else []
-			out.append(ActionMenu.dynamic(tr(title), fill, SUB_ICONS.get(title, &"")))
+			var empty_tip: String = ""
+			if DYNAMIC_ACTIONS.has(title):
+				empty_tip = Actions.disabled_reason(DYNAMIC_ACTIONS[title])
+			out.append(ActionMenu.dynamic(tr(title), fill, SUB_ICONS.get(title, &""), empty_tip))
 		elif id is Array and (id as Array).size() > 2:
 			var item_labels: Dictionary = {}
 			for action: Variant in id[2]:

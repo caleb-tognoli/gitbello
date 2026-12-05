@@ -162,6 +162,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"sync.pull_merge": &"GitMerge",
 	&"sync.pull_rebase": &"GitRebase",
 	&"sync.pull_ff_only": &"GitFastForward",
+	&"sync.fast_forward_branches": &"GitFastForward",
 	&"sync.push": &"GitPush",
 	&"sync.force_push": &"StatusWarning",
 	&"sync.cancel": &"Close",

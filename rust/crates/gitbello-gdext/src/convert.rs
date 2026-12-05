@@ -133,6 +133,41 @@ pub fn badge_dict(badge: &Badge) -> VarDictionary {
     }
 }
 
+/// What a fast-forward did: `{moved: [{branch, upstream, worktree}],
+/// skipped: [{branch, worktree, reason, operation, text}]}` (`worktree` ""
+/// when checked out nowhere; `reason` `not_behind`, `operation`,
+/// `local_changes` or `failed`, with `operation` its id and `text` git's
+/// message).
+pub fn fast_forward_result(result: &gitbello_core::runtime::FastForwardResult) -> VarDictionary {
+    use gitbello_core::runtime::SkipReason;
+    let worktree =
+        |w: &Option<std::path::PathBuf>| w.as_deref().map_or_else(GString::new, path_str);
+    let mut moved: Array<VarDictionary> = Array::new();
+    for m in &result.moved {
+        moved.push(&vdict! {
+            "branch" => &gstr(&m.branch),
+            "upstream" => &gstr(&m.upstream),
+            "worktree" => &worktree(&m.worktree),
+        });
+    }
+    let mut skipped: Array<VarDictionary> = Array::new();
+    for s in &result.skipped {
+        let (operation, text) = match &s.reason {
+            SkipReason::Operation(op) => (operation_id(Some(*op)), ""),
+            SkipReason::Failed(text) => ("", text.as_str()),
+            _ => ("", ""),
+        };
+        skipped.push(&vdict! {
+            "branch" => &gstr(&s.branch),
+            "worktree" => &worktree(&s.worktree),
+            "reason" => &gstr(s.reason.id()),
+            "operation" => &gstr(operation),
+            "text" => &gstr(text),
+        });
+    }
+    vdict! { "moved" => &moved, "skipped" => &skipped }
+}
+
 pub fn operation_id(operation: Option<Operation>) -> &'static str {
     match operation {
         None => "",

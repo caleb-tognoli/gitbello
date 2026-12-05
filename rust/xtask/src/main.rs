@@ -523,10 +523,11 @@ fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
     // lines, repo-8 for sync, repo-9 for branches and tags, repo-10 for worktrees,
     // repo-17 for history editing, repo-18 for revert and reset, repo-19 for
     // typing in the diff, repo-20 for its unsaved edits, repo-21 for Search,
-    // repo-22 for Find in file, repo-23 for Absorb.
+    // repo-22 for Find in file, repo-23 for Absorb, repo-24 for
+    // fast-forwarding branches.
     fixture.arg("fixture").arg(dir).args([
         "--repos",
-        "23",
+        "24",
         "--images",
         "--eol",
         "--whitespace",
