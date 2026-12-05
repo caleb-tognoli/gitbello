@@ -3,7 +3,8 @@
 # files and docs that mention "token" (one of them a minified line of 3000
 # characters), a CSV of 12,000 "item" rows to hit the 10,000-match cap, two
 # commits (the second renames the token type), a local edit that adds a
-# token line, an untracked notes file and an ignored build log.
+# token line, a staged rename of the guide, an untracked notes file and an
+# ignored build log.
 #
 #   tests/visual/search_prep.sh <new directory>
 #
@@ -171,6 +172,8 @@ EOF
 cat > notes.txt <<'EOF'
 TODO: rotate the token on every refresh.
 EOF
+# A rename in its folder, staged (Search's row reads `docs/guide.md → sign-in.md`).
+git mv docs/guide.md docs/sign-in.md
 # Ignored build output that mentions a token (Include ignored).
 mkdir -p build
 printf 'build/\n' > .git/info/exclude

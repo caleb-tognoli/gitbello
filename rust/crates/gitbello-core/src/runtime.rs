@@ -149,7 +149,8 @@ pub use oplog::{
 };
 use repo_search::repo_search_after_status;
 pub use repo_search::{
-    RepoSearch, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL, SEARCH_PREVIEW_JOB_LABEL,
+    RepoSearch, SearchFileChange, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL,
+    SEARCH_PREVIEW_JOB_LABEL,
 };
 use reset::ResetState;
 pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};

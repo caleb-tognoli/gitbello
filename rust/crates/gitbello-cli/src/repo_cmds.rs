@@ -909,9 +909,10 @@ pub fn blame(args: &[String]) -> Result<()> {
 }
 
 /// `search <root> <text> …`: Search in repo, as the app runs it: a line per
-/// match `path:line: text`, matches as `[…]`.
+/// match `path:line: text`, matches as `[…]`, and with `--context N` the
+/// lines around them, `path-line- text`.
 pub fn search(args: &[String]) -> Result<()> {
-    use gitbello_core::search::{SearchLoad, SearchLoader, SearchQuery};
+    use gitbello_core::search::{ResultLine, SearchLoad, SearchLoader, SearchQuery};
 
     let mut positional = Vec::new();
     let mut query = SearchQuery::default();
@@ -924,8 +925,11 @@ pub fn search(args: &[String]) -> Result<()> {
             "--case" => query.match_case = true,
             "--regex" => query.regex = true,
             "--word" => query.whole_word = true,
-            "--untracked" => query.untracked = true,
             "--ignored" => query.ignored = true,
+            "--context" => {
+                let n = iter.next().context("--context needs a number of lines")?;
+                query.context = n.parse().context("--context needs a number of lines")?;
+            }
             "--paths" => query.paths = iter.next().context("--paths needs a filter")?.clone(),
             "--lines" => {
                 let spec = iter.next().context("--lines needs a range like 0..50")?;
@@ -948,10 +952,29 @@ pub fn search(args: &[String]) -> Result<()> {
         SearchLoad::Loading | SearchLoad::Cancelled => bail!("the search did not finish"),
     }
     let results = loader.results();
-    for line in results.lines().iter().skip(lines.start).take(lines.len()) {
+    let entries = (0..results.files().len()).flat_map(|file| {
+        results
+            .file_lines(file)
+            .into_iter()
+            .map(move |line| (file, line))
+    });
+    for (file, entry) in entries.skip(lines.start).take(lines.len()) {
         let path = results
-            .file(line.file)
-            .map(|f| f.path.display().to_string());
+            .file(file)
+            .map(|f| f.path.display().to_string())
+            .unwrap_or_default();
+        let line = match entry {
+            ResultLine::Context(at) => {
+                if let Some(line) = results.context_line(at) {
+                    println!("{path}-{}- {}", line.number, line.text);
+                }
+                continue;
+            }
+            ResultLine::Match(at) => match results.line(at) {
+                Some(line) => line,
+                None => continue,
+            },
+        };
         let mut shown = String::new();
         let mut at = 0usize;
         let chars: Vec<char> = line.text.chars().collect();
@@ -964,7 +987,7 @@ pub fn search(args: &[String]) -> Result<()> {
             at = to;
         }
         shown.extend(&chars[at..]);
-        println!("{}:{}: {shown}", path.unwrap_or_default(), line.number);
+        println!("{path}:{}: {shown}", line.number);
     }
     drop(results);
     eprintln!(

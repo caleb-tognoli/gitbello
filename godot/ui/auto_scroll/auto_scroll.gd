@@ -92,7 +92,17 @@ static func _ensure(viewport: Viewport) -> void:
 	var node: AutoScroll = AutoScroll.new()
 	node.name = "AutoScroll"
 	viewport.set_meta(META, node)
-	viewport.add_child.call_deferred(node, false, Node.INTERNAL_MODE_FRONT)
+	node._attach.call_deferred(weakref(viewport))
+
+
+## Joins the viewport `ref` holds, or frees itself when that window was
+## freed first (built and dropped within one frame), so it never leaks.
+func _attach(ref: WeakRef) -> void:
+	var viewport: Viewport = ref.get_ref() as Viewport
+	if viewport == null or viewport.is_queued_for_deletion():
+		queue_free()
+		return
+	viewport.add_child(self, false, Node.INTERNAL_MODE_FRONT)
 
 
 func _init() -> void:

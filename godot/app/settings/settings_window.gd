@@ -40,6 +40,7 @@ const CATEGORIES: Array = [
 			[&"added_color", "Added colour", &"change_color"],
 			[&"removed_color", "Removed colour", &"change_color"],
 			[&"diff_minimap", "Show minimap", &"check"],
+			[&"search_context", "Search context lines", &"spin", [0, 10, 1, ""]],
 			[&"avatars", "Show profile pictures", &"check"],
 			[&"avatar_providers", "Picture sources", &"providers"],
 		],
@@ -61,6 +62,7 @@ const DETAILS: Dictionary = {
 	&"ignore_hint": "Offers to ignore a folder such as node_modules/ when it fills Changes",
 	&"save_without_asking": "Ticking lines, Commit, Stage, Shelve or Discard on a file you are editing saves it first instead of asking",
 	&"diff_minimap": "A small picture of the whole diff beside it. Off, only the strip of change marks shows.",
+	&"search_context": "Lines Search shows above and below each match",
 	&"avatars": "Looks up authors' pictures by email on GitHub, GitLab, Gravatar and Libravatar. Off, avatars show initials.",
 	&"avatar_providers": "Which services are asked for profile pictures. GitHub and GitLab get the email; Gravatar and Libravatar a hash of it.",
 }
@@ -80,6 +82,7 @@ const DEFAULTS: Dictionary = {
 	&"diff_minimap": true,
 	&"ignore_hint": true,
 	&"save_without_asking": false,
+	&"search_context": 0,
 	&"avatars": true,
 	&"avatar_providers": AvatarPictures.PROVIDERS,
 }
@@ -446,6 +449,8 @@ func _set_value(key: StringName, value: Variant) -> bool:
 				ThemeManager.apply(self)
 			elif error.is_empty() and key == &"diff_minimap":
 				get_tree().call_group(DiffPanel.GROUP, &"set_minimap_enabled", bool(value))
+			elif error.is_empty() and key == &"search_context":
+				get_tree().call_group(SearchView.GROUP, &"context_lines_changed")
 			elif error.is_empty() and key == &"avatars":
 				AvatarPictures.shared().set_enabled(bool(value))
 				_refresh(&"avatar_providers")

@@ -3,16 +3,19 @@ extends SmokeTest
 ## Ctrl+Shift+R) with the selected text, the field focused; a search's results
 ## (a file header, its matching lines, the count in the field), the preview
 ## of the selected match with its marks, no match and its empty state,
-## Include untracked (and Blame greyed on an untracked file), Include ignored,
-## Regex and Match case, the Files filter, folding (a header click, Left,
-## Collapse all / Expand all), Copy results and Copy file paths, F3 /
-## Shift+F3, the menu, Blame at this line opening File history, a commit's
-## search from History's menu with its chip, the quiet rerun after an edit,
-## the tab's ×, and the options and last query a new view starts with. On
-## CLI fixture `repo-21` (README.md `# repo 21`, app.txt `local edit` over
-## `v2`, untracked notes.txt); it edits app.txt, adds an ignored hidden.log
-## and saves Search's options (put back at the end). Skipped without
-## `--fixtures`.
+## untracked files searched always (their header's status icon, Blame greyed
+## on one; a changed file's `M`), Include ignored, Regex and Match case, the
+## Files filter, folding (a header click, Left, Collapse all / Expand all),
+## Copy results and Copy file paths, F3 / Shift+F3, the menu, Blame at this
+## line opening File history, a commit's search from History's menu with
+## its chip (no status icons), the quiet rerun after an edit, Context lines
+## (muted rows around the matches, a gap between groups, Up/Down skipping
+## them, a click selecting the match, Copy results), the tab's ×, and the
+## options and last query a new view starts with. On CLI fixture `repo-21`
+## (README.md `# repo 21`, app.txt `local edit` over `v2`, untracked
+## notes.txt); it edits app.txt, adds an ignored hidden.log and an untracked
+## ctx.txt (deleted again) and saves Search's options (put back at the end).
+## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -103,33 +106,36 @@ func run() -> void:
 	expect_eq(int(search.info()["matches"]), 1, "and any character with it")
 	search.field().set_option("regex", false)
 
-	# Include untracked: notes.txt, which Blame cannot open.
+	# Untracked files are always searched: notes.txt, marked new, which
+	# Blame cannot open. No Include untracked option any more.
+	expect(search.field().options_popover().control("untracked") == null, "no Include untracked option")
 	await _search(search, "untracked")
-	expect_eq(int(search.info()["matches"]), 0, "untracked files are left out by default")
-	search.field().set_option("untracked", true)
-	await _settle(search)
-	expect_eq(int(search.info()["matches"]), 1, "Include untracked finds notes.txt")
+	expect_eq(int(search.info()["matches"]), 1, "notes.txt is searched though git does not track it")
 	expect_eq(list.path_at(0), "notes.txt", "in notes.txt")
+	expect_eq(String(list.row_data(0).get("code", "")), "?", "its header marks it untracked")
 	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "its line is selected")
 	expect(not Actions.is_enabled(&"search.blame_line"), "no Blame for an untracked file")
 	expect_eq(Actions.disabled_reason(&"search.blame_line"), tr("Not committed yet"), "and it says why")
-	search.field().set_option("untracked", false)
+	await _search(search, "local")
+	expect_eq(String(list.row_data(0).get("code", "")), "M", "app.txt's header marks it modified")
+	await _search(search, "repo")
+	expect_eq(String(list.row_data(0).get("code", "")), "", "README.md has no local changes: no icon")
 
-	# Include ignored: a file the excludes hide, and untracked ones with it.
+	# Include ignored: a file the excludes hide too.
 	write_file(repo.path_join(".git/info/exclude"), "hidden.log\n")
 	write_file(repo.path_join("hidden.log"), "untracked and ignored\n")
 	await _search(search, "untracked")
-	expect_eq(int(search.info()["matches"]), 0, "ignored files are left out by default")
+	expect_eq(int(search.info()["matches"]), 1, "ignored files are left out by default")
 	search.field().set_option("ignored", true)
 	await _settle(search)
 	expect_eq(int(search.info()["matches"]), 2, "Include ignored finds hidden.log and notes.txt: %s" % search.info())
 	expect(bool(Core.search_options()["ignored"]), "Include ignored is saved")
 	search.field().set_option("ignored", false)
 
-	# Two files: folding by a click, Left, and Collapse all / Expand all.
+	# Three files: folding by a click, Left, and Collapse all / Expand all.
 	await _search(search, "e")
 	info = search.info()
-	expect_eq(int(info["files"]), 2, "README.md and app.txt: %s" % info)
+	expect_eq(int(info["files"]), 3, "README.md, app.txt and notes.txt: %s" % info)
 	var files: int = int(info["files"])
 	var all_rows: int = list.row_count()
 	expect(Actions.is_enabled(&"search.collapse_all") and not Actions.is_enabled(&"search.expand_all"),
@@ -197,6 +203,7 @@ func run() -> void:
 	expect_eq(search.scope_chip().text, ShortHash.of(head), "with its short hash")
 	expect_eq(int(search.info()["matches"]), 1, "HEAD's app.txt says v2")
 	expect_eq(String(search.info()["rev"]), head, "searched in HEAD")
+	expect_eq(String(list.row_data(0).get("code", "")), "", "a commit's files have no status icon")
 	expect(await wait_until(func() -> bool: return search.where_text() == ShortHash.of(head)),
 			"the preview reads the commit's file")
 	expect(not Actions.is_enabled(&"search.open_file"), "a commit's file is not on disk to open")
@@ -229,6 +236,53 @@ func run() -> void:
 	search.field().set_option("whole_word", true)
 	await _settle(search)
 
+	# Context lines: muted rows around the matches, a gap between groups.
+	write_file(repo.path_join("ctx.txt"), "alpha\nneedle one\ngamma\ndelta\nepsilon\nzeta\nneedle two\neta\n")
+	await _search(search, "needle")
+	expect_eq(list.row_count(), 3, "without context: a header and two matches")
+	expect(search.field().options_popover().control("context") == null, "Context lines is not in the options")
+	var context_spin: SpinBox = main.settings_window().get_control(&"search_context") as SpinBox
+	expect(context_spin != null, "Context lines is in Settings")
+	context_spin.value = 1
+	await get_tree().create_timer(0.4).timeout
+	expect(await wait_until(func() -> bool: return list.row_count() == 7), "a line around each match: %d rows" % list.row_count())
+	var kinds: Array[String] = []
+	var numbers: Array[int] = []
+	for row: int in list.row_count():
+		kinds.append(String(list.row_data(row).get("kind", "")))
+		numbers.append(int(list.row_data(row).get("number", 0)))
+	expect_eq(kinds, ["file", "context", "line", "context", "context", "line", "context"], "matches with context")
+	expect_eq(numbers, [0, 1, 2, 3, 6, 7, 8], "in line order")
+	expect(bool(list.row_data(4).get("gap", false)), "a gap before line 6")
+	expect(not bool(list.row_data(3).get("gap", false)), "none before line 3")
+	expect_eq(int(search.info()["matches"]), 2, "the count stays on the matches")
+	expect_eq(search.field().options_badge().count, 1, "the badge counts Whole word only")
+	expect_eq(int(Core.settings().get("search_context", -1)), 1, "Context lines is saved")
+	list.grab_focus()
+	list.put_cursor(2)
+	press("Down")
+	expect_eq(list.cursor, 5, "Down steps over the context lines")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 1), "onto the second match")
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	click.position = Vector2(40.0, list.row_top(1) + list.row_height() * 0.5 - list.scroll_offset())
+	list._gui_input(click)
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0),
+			"a click on a context line selects its match")
+	expect(await wait_until(func() -> bool: return list.cursor == 2), "the cursor goes to the match")
+	var copied_context: Array[String] = []
+	var saved_clipboard: Callable = Main.clipboard
+	Main.clipboard = func(text: String) -> void: copied_context.append(text)
+	expect(Actions.run_action(&"search.copy_results"), "Copy results runs with context lines")
+	Main.clipboard = saved_clipboard
+	expect_eq(String(copied_context.back()).split("\n", false).slice(0, 3),
+			PackedStringArray(["ctx.txt-1- alpha", "ctx.txt:2: needle one", "ctx.txt-3- gamma"]), "context lines marked as grep marks them")
+	context_spin.value = 2
+	await get_tree().create_timer(0.4).timeout
+	expect(await wait_until(func() -> bool: return list.row_count() == 9), "two lines around each match: %d rows" % list.row_count())
+	DirAccess.remove_absolute(repo.path_join("ctx.txt"))
+
 	# The tab's × closes it, back to the view it came from.
 	expect(Actions.run_action(&"search.close"), "Close search runs")
 	expect(not worktree.search_button().visible, "the tab goes")
@@ -237,15 +291,16 @@ func run() -> void:
 
 	# A new view (after a restart) starts with the saved options and, on
 	# opening, the repository's last query; a prefill wins over it.
-	expect_eq(Core.search_query(session.repo_path()), "edit", "closing saved the last query")
+	expect_eq(Core.search_query(session.repo_path()), "needle", "closing saved the last query")
 	var again: SearchView = SearchView.new()
 	add_child(again)
 	again.session = session
 	expect(bool(again.field().options_popover().value("whole_word")), "the new view has Whole word on")
 	expect(not bool(again.field().options_popover().value("match_case")), "and Match case off")
 	expect_eq(again.field().options_badge().count, 1, "the badge counts it")
+	expect_eq(int((again.query()[1] as Dictionary).get("context", -1)), 2, "and searches with 2 context lines")
 	again.open()
-	expect_eq(again.field().text(), "edit", "opening fills the last query")
+	expect_eq(again.field().text(), "needle", "opening fills the last query")
 	again.close()
 	again.queue_free()
 	await get_tree().process_frame
@@ -259,6 +314,7 @@ func run() -> void:
 	await get_tree().process_frame
 	Core.set_search_query(session.repo_path(), "")
 	Core.set_search_options({})
+	Core.set_settings({"search_context": 0})
 	main.queue_free()
 	await get_tree().process_frame
 

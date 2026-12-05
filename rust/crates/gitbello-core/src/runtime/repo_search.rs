@@ -1,18 +1,21 @@
 //! Search in repo: a worktree's search ([`Runtime::search_repo`]), its
-//! results as rows (a row per file, then its matching lines unless the file
-//! is folded), the selected line and the preview of its file.
+//! results as rows (a row per file, then its matching lines and the context
+//! lines around them unless the file is folded), the selected line and the
+//! preview of its file.
 //!
 //! A search of the working copy runs again after every status refresh (an
 //! edit, a checkout): the new results load behind the ones shown and
 //! replace them once done, keeping the selected line (the nearest one of the
 //! same file). A commit's search never runs again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLockReadGuard;
 
 use super::*;
+use crate::changes::change_code;
 use crate::search::{
-    PreviewLoad, PreviewLoader, PreviewText, SearchLoad, SearchLoader, SearchQuery, SearchResults,
+    PreviewLoad, PreviewLoader, PreviewText, ResultLine, SearchLoad, SearchLoader, SearchQuery,
+    SearchResults,
 };
 
 pub use crate::search::{SEARCH_JOB_LABEL as REPO_SEARCH_JOB_LABEL, SEARCH_PREVIEW_JOB_LABEL};
@@ -24,6 +27,17 @@ pub enum SearchRow {
     File(usize),
     /// Matching line `index` ([`SearchResults::line`]).
     Line(usize),
+    /// Context line `index` ([`SearchResults::context_line`]).
+    Context(usize),
+}
+
+/// How a file of a working copy's search stands in the status: its code
+/// (as [`change_code`]: `M`, `A`, `?`, `R`…) and, for a rename that is not
+/// committed yet, the name it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchFileChange {
+    pub code: &'static str,
+    pub original_path: Option<PathBuf>,
 }
 
 /// The file shown beside the results.
@@ -75,6 +89,9 @@ pub struct RepoSearch {
     /// Bumped when `folded` changes.
     folds: u64,
     rows: Vec<SearchRow>,
+    /// Per row: a line that does not follow the row before it in its file
+    /// (with context lines, a gap between their groups).
+    gaps: Vec<bool>,
     /// `(swaps, loader version, folds)` when `rows` was built.
     rows_stamp: Option<(u64, u64, u64)>,
     /// The selected line: its file and number.
@@ -111,6 +128,12 @@ impl RepoSearch {
     pub fn rows(&self, start: usize, count: usize) -> &[SearchRow] {
         let end = start.saturating_add(count).min(self.rows.len());
         self.rows.get(start.min(end)..end).unwrap_or_default()
+    }
+
+    /// Whether row `row` starts a group of lines apart from the row above
+    /// (context lines on, the same file, not the next line).
+    pub fn gap_before(&self, row: usize) -> bool {
+        self.gaps.get(row).copied().unwrap_or(false)
     }
 
     pub fn is_folded(&self, path: &Path) -> bool {
@@ -157,15 +180,29 @@ impl RepoSearch {
             return;
         }
         let mut rows = Vec::new();
+        let mut gaps = Vec::new();
+        let with_context = self.query.context > 0;
         if let Some(results) = self.results() {
             for (index, file) in results.files().iter().enumerate() {
                 rows.push(SearchRow::File(index));
-                if !self.folded.contains(&file.path) {
-                    rows.extend(file.lines.clone().map(SearchRow::Line));
+                gaps.push(false);
+                if self.folded.contains(&file.path) {
+                    continue;
+                }
+                let mut last: Option<u32> = None;
+                for line in results.file_lines(index) {
+                    let number = results.number_of(line);
+                    gaps.push(with_context && last.is_some() && number != last.map(|n| n + 1));
+                    last = number;
+                    rows.push(match line {
+                        ResultLine::Match(at) => SearchRow::Line(at),
+                        ResultLine::Context(at) => SearchRow::Context(at),
+                    });
                 }
             }
         }
         self.rows = rows;
+        self.gaps = gaps;
         self.rows_stamp = Some(stamp);
     }
 
@@ -196,6 +233,34 @@ impl RepoState {
     /// The search started with [`Runtime::search_repo`].
     pub fn repo_search(&self) -> Option<&RepoSearch> {
         self.repo_search.as_ref()
+    }
+
+    /// How each of `paths` stands in the status, when the search is of the
+    /// working copy: `None` for a file without local changes, and for every
+    /// file of a commit's search.
+    pub fn search_file_changes(&self, paths: &[&Path]) -> Vec<Option<SearchFileChange>> {
+        let working = self
+            .repo_search
+            .as_ref()
+            .is_some_and(|s| s.query.rev.is_none());
+        let status = self.status.as_ref().filter(|_| working);
+        let Some(status) = status else {
+            return vec![None; paths.len()];
+        };
+        let wanted: HashSet<&Path> = paths.iter().copied().collect();
+        let found: HashMap<&Path, SearchFileChange> = status
+            .changes
+            .iter()
+            .filter(|c| wanted.contains(c.path.as_path()))
+            .map(|c| {
+                let change = SearchFileChange {
+                    code: change_code(c),
+                    original_path: c.original_path.clone(),
+                };
+                (c.path.as_path(), change)
+            })
+            .collect();
+        paths.iter().map(|p| found.get(p).cloned()).collect()
     }
 }
 

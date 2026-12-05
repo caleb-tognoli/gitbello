@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Search results
+- Search's file rows draw like the file lists: the status icon of a file with local
+  changes (modified, new, renamed as `old → new`…), the folder muted, then the name.
+- A working-copy search always includes untracked files; the Include untracked option is
+  gone.
+- **Search context lines** (Settings → Interface, 0 to 10) shows lines above and below
+  each match, muted, with a dashed line between groups. Up and Down still walk the
+  matches; a click on a context line selects its match, and Copy results includes them.
+
 ### Diffs
 - Diffs use git's **histogram** algorithm unless the repository sets `diff.algorithm`, so a
   function added between two others shows as one added block instead of a jumble of matched

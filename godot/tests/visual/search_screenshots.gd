@@ -1,17 +1,22 @@
 extends Node
 ## Search in numbered shots, dark then light: the empty tab after
-## Ctrl+Shift+F, a search's results with the selected match's file, the
-## options popover with the Files filter, Include ignored finding the build
-## log, a filtered search, a folded file, F3 into another file, a long
-## minified line, a match's menu, Copy results' toast, a regex, a
-## failed regex, no match with an option on, the 10,000-match cap, History's
-## commit menu with Search in this commit… and that commit's search with its
-## chip; then the results, the options, the cap and the commit's search in
-## the light theme. Each shot prints what the field counts and the selected
-## match. Pass --repo=<repository built by tests/visual/search_prep.sh>
+## Ctrl+Shift+F, a search's results with the selected match's file (the file
+## rows' status icons: modified, renamed in its folder, untracked notes), the
+## results narrow, the options popover with the Files filter, Include
+## ignored finding the build log, a filtered search, Settings → Interface
+## with Search context lines at 2 and the results with them (with a 2x crop
+## of the list), a folded file, F3 into another
+## file, a long minified line, a match's menu, Copy results' toast, a regex,
+## a failed regex, no match with an option on, the 10,000-match cap,
+## History's commit menu with Search in this commit… and that commit's search
+## with its chip; then the results, Context lines, the options, the cap and
+## the commit's search in the light theme. Each shot prints what the field
+## counts and the selected match, and the file rows with their status codes.
+## Pass --repo=<repository built by tests/visual/search_prep.sh>
 ## --out=<directory> and set GITBELLO_CONFIG to a scratch config before
-## launching windowed (read-only on the repository; it saves Search's options
-## and last query, and copies nothing to the clipboard).
+## launching windowed (read-only on the repository; it saves Search's options,
+## the context lines setting and the last query, and copies nothing to the
+## clipboard).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -20,6 +25,7 @@ var _out: String = ""
 var _step: int = 1
 var _search: SearchView = null
 var _session: RepoSession = null
+var _main: Main = null
 
 
 func _ready() -> void:
@@ -38,6 +44,7 @@ func _ready() -> void:
 	get_window().size = Vector2i(1400, 860)
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
+	_main = main
 	await get_tree().process_frame
 	var page: RepoTab = main.open_repo(repo)
 	_session = page.session
@@ -54,6 +61,12 @@ func _ready() -> void:
 	if not await _query("token"):
 		return
 	await _shot("results")
+	# The results narrow: the folders give way before the names.
+	var split: HSplitContainer = _search.files_split()
+	var wide: int = split.split_offset
+	split.split_offset = wide - 200
+	await _shot("results-narrow")
+	split.split_offset = wide
 	_search.field().open_options()
 	await _shot("options", _search.field().options_popover())
 	_search.field().options_popover().hide()
@@ -72,6 +85,7 @@ func _ready() -> void:
 	_search.field().clear_options()
 	if not await _settled():
 		return
+	await _context_shots("", list)
 	# The first file folded from the keyboard, the cursor on its header.
 	list.grab_focus()
 	list.put_cursor(1)
@@ -153,6 +167,7 @@ func _ready() -> void:
 	if not await _query("token"):
 		return
 	await _shot("results-light")
+	await _context_shots("-light", list)
 	_search.field().open_options()
 	await _shot("options-light", _search.field().options_popover())
 	_search.field().options_popover().hide()
@@ -230,3 +245,53 @@ func _shot(file_name: String, popup: Window = null, anchor: Vector2 = Vector2(-1
 	var found: Dictionary = _search.selected_match()
 	print("SHOT %s | count %s | selected %s:%s" % [path, _search.field().count_text(),
 			found.get("path", "-"), found.get("number", "-")])
+	var rows: PackedStringArray = PackedStringArray()
+	var list: SearchResultsList = _search.results()
+	for row: int in mini(list.row_count(), 40):
+		var data: Dictionary = list.row_data(row)
+		if String(data.get("kind", "")) == "file":
+			var moved_from: String = String(data.get("original_path", ""))
+			rows.append("[%s] %s%s" % [data.get("code", ""), (moved_from + " -> ") if not moved_from.is_empty() else "",
+					data.get("path", "")])
+	if not rows.is_empty():
+		print("  FILES " + " | ".join(rows))
+
+
+## Search context lines at 2 (Settings → Interface, shot the first time),
+## the results with their muted context rows and gaps, a 2x crop of the
+## list's top; back to 0.
+func _context_shots(suffix: String, list: SearchResultsList) -> void:
+	var settings: SettingsWindow = _main.settings_window()
+	Actions.run_action(&"app.settings")
+	settings.show_category("Interface")
+	(settings.get_control(&"search_context") as SpinBox).value = 2
+	if suffix.is_empty():
+		await _shot("settings-context", settings)
+	settings.hide()
+	if not await _settled():
+		return
+	await _wait(func() -> bool: return int(_search.info().get("context_lines", 0)) > 0)
+	await _shot("context" + suffix)
+	await _crop("context-crop" + suffix, Rect2(list.get_global_rect().position,
+			Vector2(list.size.x, minf(list.size.y, 320.0))), 2)
+	var kinds: PackedStringArray = PackedStringArray()
+	for row: int in mini(list.row_count(), 14):
+		var data: Dictionary = list.row_data(row)
+		kinds.append("%s%s:%s" % ["~" if bool(data.get("gap", false)) else "", data.get("kind", ""),
+				data.get("number", data.get("path", ""))])
+	print("  ROWS " + " ".join(kinds))
+	(settings.get_control(&"search_context") as SpinBox).value = 0
+	await _settled()
+
+
+## `rect` of the window, scaled `scale` times, saved as the next shot.
+func _crop(file_name: String, rect: Rect2, scale: int) -> void:
+	await get_tree().process_frame
+	var image: Image = get_viewport().get_texture().get_image()
+	var area: Rect2i = Rect2i(rect).intersection(Rect2i(Vector2i.ZERO, image.get_size()))
+	var cropped: Image = image.get_region(area)
+	cropped.resize(area.size.x * scale, area.size.y * scale, Image.INTERPOLATE_NEAREST)
+	var path: String = _out.path_join("%02d-%s.png" % [_step, file_name])
+	_step += 1
+	cropped.save_png(path)
+	print("SHOT %s" % path)

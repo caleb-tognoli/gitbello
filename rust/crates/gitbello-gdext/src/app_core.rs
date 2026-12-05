@@ -1320,7 +1320,7 @@ impl AppCore {
     }
 
     /// Search in repo's saved options: `{match_case, regex, whole_word,
-    /// untracked, ignored}` (bools).
+    /// ignored}` (bools). Context lines is a setting (`settings`).
     #[func]
     fn search_options(&self) -> VarDictionary {
         runtime_cell::with(|rt| {
@@ -1329,7 +1329,6 @@ impl AppCore {
                 "match_case" => c.search_match_case,
                 "regex" => c.search_regex,
                 "whole_word" => c.search_whole_word,
-                "untracked" => c.search_untracked,
                 "ignored" => c.search_ignored,
             }
         })
@@ -1348,14 +1347,12 @@ impl AppCore {
                 flag("match_case"),
                 flag("regex"),
                 flag("whole_word"),
-                flag("untracked"),
                 flag("ignored"),
             );
             let now = (
                 c.search_match_case,
                 c.search_regex,
                 c.search_whole_word,
-                c.search_untracked,
                 c.search_ignored,
             );
             if next == now {
@@ -1365,7 +1362,6 @@ impl AppCore {
                 c.search_match_case,
                 c.search_regex,
                 c.search_whole_word,
-                c.search_untracked,
                 c.search_ignored,
             ) = next;
             rt.save_config().is_ok()
@@ -1543,8 +1539,9 @@ impl AppCore {
     /// auto_fetch_minutes, auto_fetch_on_metered, terminal_command,
     /// worktree_template, branch_prefix, language, accent, added_color,
     /// removed_color, clone_folder, diff_minimap, ignore_hint,
-    /// save_without_asking, avatars,
-    /// avatar_providers}` (provider names: github, gitlab, gravatar,
+    /// save_without_asking, search_context, avatars,
+    /// avatar_providers}` (search_context: the lines Search shows around
+    /// each match, 0 to `search::MAX_CONTEXT`) (provider names: github, gitlab, gravatar,
     /// libravatar); an empty terminal command
     /// means the platform's, an empty colour the theme's (else `#rrggbb`), an
     /// empty clone folder the last one used.
@@ -1567,6 +1564,7 @@ impl AppCore {
                 "diff_minimap" => c.diff_minimap,
                 "ignore_hint" => c.ignore_hint,
                 "save_without_asking" => c.save_without_asking,
+                "search_context" => i64::from(c.search_context),
                 "avatars" => c.avatars,
                 "avatar_providers" => &c
                     .avatar_providers
@@ -1661,6 +1659,23 @@ impl AppCore {
                 Err(_) => return gstr("Save without asking must be true or false."),
             },
         };
+        let search_context = match settings.get("search_context") {
+            None => None,
+            Some(value) => match value
+                .try_to::<i64>()
+                .ok()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n <= gitbello_core::search::MAX_CONTEXT)
+            {
+                Some(lines) => Some(lines),
+                None => {
+                    return gstr(&format!(
+                        "Search context lines must be a whole number from 0 to {}.",
+                        gitbello_core::search::MAX_CONTEXT
+                    ))
+                }
+            },
+        };
         let avatars = match settings.get("avatars") {
             None => None,
             Some(value) => match value.try_to::<bool>() {
@@ -1693,6 +1708,9 @@ impl AppCore {
             }
             if let Some(on) = save_without_asking {
                 config.save_without_asking = on;
+            }
+            if let Some(lines) = search_context {
+                config.search_context = lines;
             }
             if let Some(mode) = pull_mode {
                 config.pull_mode = mode;

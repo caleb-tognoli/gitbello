@@ -1,24 +1,29 @@
 class_name SearchResultsList
 extends VirtualList
 ## Search's results (`RepoSession.repo_search_rows`, fetched for a window
-## around the visible rows): a header row per file (a fold arrow, the file
-## name, its folder muted, the number of matches at the right edge), then,
-## unless the file is folded, its matching lines (the line number, the text
-## with its leading blanks dropped and every match tinted, "…" where the core
-## clipped the line).
+## around the visible rows): a header row per file (a fold arrow, then the
+## file drawn as the file lists draw it by `FileRowPainter`: its status icon
+## when it has local changes (an unchanged file's folder starts in the icon's
+## place), the folder muted, the name; the number of matches at
+## the right edge), then, unless the file is folded, its matching lines (the
+## line number, the text with its leading blanks dropped and every match
+## tinted, "…" where the core clipped the line) and the context lines around
+## them, muted, a dashed line between groups that do not follow each other.
 ##
 ## Up and Down walk the matching lines and stop on a folded file's header
 ## only; Left folds the file of the line the cursor is on, Right opens a
-## folded one. Clicking a header folds or opens its file; Enter or a
-## double-click on a line emits `line_activated`. Colours and sizes come
-## from the `SearchResults` theme type.
+## folded one. Clicking a header folds or opens its file; clicking a context
+## line selects its match. Enter or a double-click on a line emits
+## `line_activated` with that line's number. Colours and sizes come from the
+## `SearchResults` theme type, the file rows' from `ChangeList`.
 
 ## The cursor moved onto matching line `line` (its index among the results).
 signal line_selected(line: int)
 ## Fold (hide the lines of) or open the file at `path`.
 signal fold_requested(path: String, folded: bool)
-## Enter or a double-click on matching line `line`.
-signal line_activated(line: int)
+## Enter or a double-click on matching line `line`, or on a context line
+## of it; `number` is the clicked line's (1-based).
+signal line_activated(line: int, number: int)
 ## The cursor moved onto the header of file `file` (at `path`).
 signal header_selected(file: int, path: String)
 
@@ -40,6 +45,11 @@ var _icon_size: float = 0.0
 var _number_width: float = 0.0
 var _colors: Dictionary[StringName, Color] = {}
 var _char_width: float = 0.0
+var _painter: FileRowPainter = FileRowPainter.new()
+## The file rows' padding (`ChangeList`), which the painter adds at both ends.
+var _file_padding: float = 0.0
+## The width of the file rows' status icon column (`ChangeList`).
+var _code_width: float = 0.0
 
 
 func _init() -> void:
@@ -84,10 +94,16 @@ func is_file_row(row: int) -> bool:
 	return String(row_data(row).get("kind", "")) == "file"
 
 
-## The matching line of `row` (its index among the results), -1 for a header.
+## The matching line of `row` (its index among the results; a context
+## line's is the match it goes with), -1 for a header.
 func line_at(row: int) -> int:
 	var data: Dictionary = row_data(row)
-	return int(data["line"]) if String(data.get("kind", "")) == "line" else -1
+	return int(data.get("line", -1)) if String(data.get("kind", "")) in ["line", "context"] else -1
+
+
+## The line number of `row` (1-based), 0 for a header.
+func number_at(row: int) -> int:
+	return int(row_data(row).get("number", 0))
 
 
 ## The path of `row`'s file ("" past the rows).
@@ -126,8 +142,14 @@ func _draw_row(row: int, rect: Rect2, _selected_row: bool) -> void:
 	var data: Dictionary = _rows.get(row, {})
 	if data.is_empty():
 		return
-	if String(data.get("kind", "")) == "file":
+	var kind: String = String(data.get("kind", ""))
+	if kind == "file":
 		_draw_file(data, rect)
+		return
+	if bool(data.get("gap", false)):
+		_draw_gap(rect)
+	if kind == "context":
+		_draw_context(data, rect)
 	else:
 		_draw_line(data, rect)
 
@@ -146,24 +168,44 @@ func _draw_file(data: Dictionary, rect: Rect2) -> void:
 	draw_string(_font, Vector2(right - count_width, baseline), count_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size,
 			_colors[&"count_color"])
 	right -= count_width + _gap * 2.0
-	var path: String = String(data.get("path", ""))
-	var file_name: String = path.get_file()
-	var folder: String = path.get_base_dir()
-	var room: float = right - x
-	if room <= 0.0:
+	if right <= x:
 		return
-	var name_width: float = _font.get_string_size(file_name, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x
-	draw_string(_font, Vector2(x, baseline), file_name, HORIZONTAL_ALIGNMENT_LEFT, room, _font_size,
-			_colors[&"path_color"])
-	x += name_width + _gap
-	if folder.is_empty() or x >= right:
+	# The status icon, the muted folder and the name, as the file lists draw them.
+	# An unchanged file leaves no empty icon column: its path starts there.
+	var code: String = String(data.get("code", ""))
+	var start: float = x - _file_padding - (_code_width if code.is_empty() else 0.0)
+	var file_rect: Rect2 = Rect2(start, rect.position.y, right - start + _file_padding, rect.size.y)
+	_painter.draw(self, file_rect, {"path": data.get("path", ""), "original_path": data.get("original_path", ""),
+			"code": data.get("code", "")})
+
+
+## The dashed line above a group of lines that does not follow the one
+## above it, from the line numbers to the right edge.
+func _draw_gap(rect: Rect2) -> void:
+	var left: float = rect.position.x + _padding + _indent
+	var y: float = rect.position.y + 0.5
+	draw_dashed_line(Vector2(left, y), Vector2(rect.end.x - _padding, y), _colors[&"gap_color"], 1.0, 3.0)
+
+
+func _draw_context(data: Dictionary, rect: Rect2) -> void:
+	var left: float = rect.position.x + _padding + _indent
+	var baseline: float = _baseline(rect, _mono, _mono_size)
+	var number: String = str(int(data.get("number", 0)))
+	var number_width: float = _mono.get_string_size(number, HORIZONTAL_ALIGNMENT_LEFT, -1, _mono_size).x
+	draw_string(_mono, Vector2(left + _number_width - number_width, baseline), number, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			_mono_size, _colors[&"context_number_color"])
+	var x: float = left + _number_width + _gap * 1.5
+	var right: float = rect.end.x - _padding
+	var chars: int = int((right - x) / _char_width) if _char_width > 0.0 else 0
+	if chars <= 0:
 		return
-	# The folder shortens from its start: its last parts say the most.
-	var measure: Callable = func(text: String) -> float:
-		return _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x
-	var shown: String = FileRowPainter.left_trimmed(folder, right - x, 0, measure)
-	draw_string(_font, Vector2(x, baseline), shown, HORIZONTAL_ALIGNMENT_LEFT, right - x, _font_size,
-			_colors[&"dir_color"])
+	# Its leading blanks dropped, as the matches drop theirs.
+	var text: String = String(data.get("text", "")).lstrip(" \t")
+	if bool(data.get("cut_end", false)):
+		text += "…"
+	if text.length() > chars:
+		text = text.substr(0, maxi(0, chars - 1)) + "…"
+	draw_string(_mono, Vector2(x, baseline), text, HORIZONTAL_ALIGNMENT_LEFT, -1, _mono_size, _colors[&"context_color"])
 
 
 func _draw_line(data: Dictionary, rect: Rect2) -> void:
@@ -242,8 +284,11 @@ func _update_theme() -> void:
 	_icon_size = float(get_theme_constant(&"icon_size", RESULTS_THEME_TYPE))
 	_number_width = _char_width * float(get_theme_constant(&"number_chars", RESULTS_THEME_TYPE))
 	for color_name: StringName in [&"path_color", &"dir_color", &"count_color", &"arrow_color", &"number_color",
-			&"text_color", &"match_bg"]:
+			&"text_color", &"match_bg", &"context_color", &"context_number_color", &"gap_color"]:
 		_colors[color_name] = get_theme_color(color_name, RESULTS_THEME_TYPE)
+	_painter.update_theme(self)
+	_file_padding = float(get_theme_constant(&"padding", FileRowPainter.THEME_TYPE))
+	_code_width = float(get_theme_constant(&"code_width", FileRowPainter.THEME_TYPE))
 
 
 # --- Input ----------------------------------------------------------------------
@@ -265,7 +310,7 @@ func _gui_input(event: InputEvent) -> void:
 				_move_to(row)
 				_toggle_fold(row)
 		elif mouse.double_click:
-			line_activated.emit(line_at(row))
+			line_activated.emit(line_at(row), number_at(row))
 		else:
 			_move_to(row)
 		accept_event()
@@ -301,7 +346,7 @@ func _on_key(key: InputEventKey) -> bool:
 		if is_file_row(cursor):
 			_toggle_fold(cursor)
 		else:
-			line_activated.emit(line_at(cursor))
+			line_activated.emit(line_at(cursor), number_at(cursor))
 		return true
 	return false
 

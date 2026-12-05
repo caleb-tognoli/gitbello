@@ -136,12 +136,14 @@ pub struct Config {
     /// changes that only touch whitespace (`git diff -w`).
     pub diff_ignore_whitespace: bool,
     /// Search in repo's options (docs/SEARCH.md), kept across restarts:
-    /// Match case, Regex, Whole word, Include untracked, Include ignored.
+    /// Match case, Regex, Whole word, Include ignored, and how many
+    /// context lines show around each match. The old `search_untracked`
+    /// (untracked files are always searched now) is read and dropped.
     pub search_match_case: bool,
     pub search_regex: bool,
     pub search_whole_word: bool,
-    pub search_untracked: bool,
     pub search_ignored: bool,
+    pub search_context: u32,
     /// Offer to ignore a folder such as `node_modules/` that fills Changes.
     pub ignore_hint: bool,
     /// Save a file's unsaved edits before an action on it (ticking lines,
@@ -247,8 +249,8 @@ impl Default for Config {
             search_match_case: false,
             search_regex: false,
             search_whole_word: false,
-            search_untracked: false,
             search_ignored: false,
+            search_context: 0,
             ignore_hint: true,
             save_without_asking: false,
             avatars: true,
@@ -377,8 +379,10 @@ const KEYS: &[&str] = &[
     "search_match_case",
     "search_regex",
     "search_whole_word",
+    // Include untracked, now always on: read and dropped.
     "search_untracked",
     "search_ignored",
+    "search_context",
     "ignore_hint",
     "save_without_asking",
     "avatars",
@@ -493,8 +497,10 @@ impl Config {
             search_match_case: take_bool(&mut table, "search_match_case")?.unwrap_or(false),
             search_regex: take_bool(&mut table, "search_regex")?.unwrap_or(false),
             search_whole_word: take_bool(&mut table, "search_whole_word")?.unwrap_or(false),
-            search_untracked: take_bool(&mut table, "search_untracked")?.unwrap_or(false),
             search_ignored: take_bool(&mut table, "search_ignored")?.unwrap_or(false),
+            search_context: take_u32(&mut table, "search_context")?
+                .unwrap_or(0)
+                .min(crate::search::MAX_CONTEXT),
             ignore_hint: take_bool(&mut table, "ignore_hint")?.unwrap_or(true),
             save_without_asking: take_bool(&mut table, "save_without_asking")?.unwrap_or(false),
             avatars: take_bool(&mut table, "avatars")?.unwrap_or(true),
@@ -601,11 +607,14 @@ impl Config {
             ("search_match_case", self.search_match_case),
             ("search_regex", self.search_regex),
             ("search_whole_word", self.search_whole_word),
-            ("search_untracked", self.search_untracked),
             ("search_ignored", self.search_ignored),
         ] {
             table.insert(key.into(), Value::Boolean(on));
         }
+        table.insert(
+            "search_context".into(),
+            Value::Integer(i64::from(self.search_context)),
+        );
         table.insert("ignore_hint".into(), Value::Boolean(self.ignore_hint));
         table.insert(
             "save_without_asking".into(),
@@ -784,6 +793,17 @@ mod tests {
     }
 
     #[test]
+    fn drops_include_untracked_and_keeps_the_context_lines() {
+        let old = Config::parse("search_untracked = true\nsearch_context = 2\n").unwrap();
+        assert_eq!(old.search_context, 2);
+        let saved = old.to_toml();
+        assert!(!saved.contains("search_untracked"), "{saved}");
+        assert!(saved.contains("search_context = 2"), "{saved}");
+        let many = Config::parse("search_context = 40\n").unwrap();
+        assert_eq!(many.search_context, crate::search::MAX_CONTEXT);
+    }
+
+    #[test]
     fn drops_the_old_editor_command() {
         let old = Config::parse("editor_command = \"subl -n {path}\"").unwrap();
         assert!(!old.to_toml().contains("editor_command"));
@@ -871,8 +891,8 @@ mod tests {
             search_match_case: true,
             search_regex: true,
             search_whole_word: true,
-            search_untracked: true,
             search_ignored: true,
+            search_context: 3,
             ignore_hint: false,
             save_without_asking: true,
             avatars: false,

@@ -3158,8 +3158,9 @@ impl RepoSession {
 
     /// Searches the files for `text` (`git grep`), with `options`: `{rev
     /// (a commit whose tree to search, "" for the working copy), match_case,
-    /// regex, whole_word, untracked, ignored (untracked and ignored files),
-    /// paths (the path filter: comma- or
+    /// regex, whole_word, ignored (ignored files too; untracked ones are
+    /// always searched), context (lines shown around each match, 0 to
+    /// `MAX_CONTEXT`), paths (the path filter: comma- or
     /// space-separated pathspecs, `!` to leave out)}`. An empty text clears
     /// the results; the same search again does nothing. `repo_search_changed`
     /// follows, again as lines arrive.
@@ -3180,8 +3181,12 @@ impl RepoSession {
             match_case: flag("match_case"),
             regex: flag("regex"),
             whole_word: flag("whole_word"),
-            untracked: flag("untracked"),
             ignored: flag("ignored"),
+            context: options
+                .get("context")
+                .and_then(|v| v.try_to::<i64>().ok())
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(0),
             paths: string("paths"),
             rev: (!rev.is_empty()).then_some(rev),
         };
@@ -3206,7 +3211,7 @@ impl RepoSession {
     fn repo_search_rows(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
-        self.read(|s| Some(convert::search_rows(s.repo_search()?, start, count)))
+        self.read(|s| Some(convert::search_rows(s, s.repo_search()?, start, count)))
             .flatten()
             .unwrap_or_default()
     }

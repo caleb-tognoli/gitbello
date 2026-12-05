@@ -1247,6 +1247,10 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"arrow_color", &"SearchResults", p.text_muted)
 	theme.set_color(&"number_color", &"SearchResults", p.text_muted)
 	theme.set_color(&"text_color", &"SearchResults", p.text)
+	# Context lines around the matches, and the line between their groups.
+	theme.set_color(&"context_color", &"SearchResults", p.text_muted)
+	theme.set_color(&"context_number_color", &"SearchResults", Color(p.text_muted, 0.6))
+	theme.set_color(&"gap_color", &"SearchResults", Color(p.text_muted, 0.35))
 	theme.set_color(&"match_bg", &"SearchResults", Color(p.modified, 0.4))
 	theme.set_font_size(&"font_size", &"SearchResults", 12)
 	theme.set_constant(&"padding", &"SearchResults", 8)

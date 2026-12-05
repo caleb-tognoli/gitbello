@@ -1,15 +1,16 @@
 class_name SearchView
 extends VBoxContainer
 ## Search in repo (SEARCH.md): the text of every file of the working copy,
-## or of one commit's tree, searched with `git grep` as you type. On the left
-## a field (with Match case, Regex, Whole word, Include untracked, Include
-## ignored and a Files filter in its options; a commit's chip before it
-## while it searches that commit) over the results, grouped by file; on the
-## right the selected match's file, as the searched source has it, every
-## match tinted. A search of the working copy runs again when the files
-## change, keeping the selected match; a commit's never does. Its options
-## (not the Files filter) and each repository's last query outlive a
-## restart.
+## or of one commit's tree, searched with `git grep` as you type (the
+## working copy's untracked files included). On the left a field (with Match
+## case, Regex, Whole word, Include ignored and a Files filter in its
+## options; a commit's chip before it while it searches that commit) over
+## the results, grouped by file, with Settings' context lines around the
+## matches; on the right the
+## selected match's file, as the searched source has it, every match tinted.
+## A search of the working copy runs again when the files change, keeping
+## the selected match; a commit's never does. Its options (not the Files
+## filter) and each repository's last query outlive a restart.
 
 ## The user closed the view.
 signal closed()
@@ -17,6 +18,8 @@ signal closed()
 ## HEAD), named `start_name`.
 signal blame_requested(path: String, start: String, start_name: String, line: int)
 
+## Every open Search view (Settings' context lines reruns them).
+const GROUP: StringName = &"search_views"
 ## How long typing pauses before the search runs (ms).
 const DEBOUNCE_MSEC: int = 250
 ## The options' chips: id, icon, label.
@@ -24,16 +27,14 @@ const OPTION_CHIPS: Array[Dictionary] = [
 	{"id": "match_case", "icon": "TextFile", "label": "Match case"},
 	{"id": "regex", "icon": "Search", "label": "Regex", "tooltip": "Regular expression (extended)"},
 	{"id": "whole_word", "icon": "SelectAll", "label": "Whole word"},
-	{"id": "untracked", "icon": "FileAdded", "label": "Include untracked",
-		"tooltip": "Also search files git does not track yet"},
 	{"id": "ignored", "icon": "GitIgnore", "label": "Include ignored",
 		"tooltip": "Also search the files .gitignore hides (build output, dependencies); can be slow"},
 ]
-## The options kept across restarts (`Core.search_options`): the chips,
-## not the Files filter.
-const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "untracked", "ignored"]
+## The options kept across restarts (`Core.search_options`): the chips, not
+## the Files filter.
+const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "ignored"]
 ## The options that only apply to the working copy (greyed for a commit).
-const WORKING_COPY_OPTIONS: Array[String] = ["untracked", "ignored"]
+const WORKING_COPY_OPTIONS: Array[String] = ["ignored"]
 ## A match's context menu.
 const MENU_ACTIONS: Array[StringName] = [&"search.blame_line", &"file_history.open", &"", &"search.open_file",
 	&"search.show_file", &"search.copy_path", &"", &"search.copy_results", &"search.copy_paths", &"",
@@ -68,6 +69,9 @@ var _saved_options: Dictionary = {}
 ## The header the user put the cursor on (`{file, path}`), kept there
 ## through folds and reruns until the cursor moves to a line; empty for none.
 var _header: Dictionary = {}
+## The line (1-based) a double-click or Enter in the results activated,
+## while its action runs; 0 otherwise.
+var _activated_number: int = 0
 
 var _split: HSplitContainer = HSplitContainer.new()
 var _left: VBoxContainer = VBoxContainer.new()
@@ -94,6 +98,7 @@ var _menu: ActionMenu = ActionMenu.new()
 
 
 func _ready() -> void:
+	add_to_group(GROUP)
 	theme_type_variation = &"PaneColumn"
 	_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_split)
@@ -113,7 +118,11 @@ func _ready() -> void:
 	_list.fold_requested.connect(func(path: String, folded: bool) -> void:
 		if session != null:
 			session.repo_search_fold(PackedStringArray([path]), folded))
-	_list.line_activated.connect(func(_line: int) -> void: Actions.run_action(&"search.blame_line", _list))
+	_list.line_activated.connect(func(_line: int, number: int) -> void:
+		# Blame opens on the line activated, a context line's too.
+		_activated_number = number
+		Actions.run_action(&"search.blame_line", _list)
+		_activated_number = 0)
 	_list.context_menu_requested.connect(_show_menu)
 	_list_area.add_child(_loading)
 	for label: Label in [_message, _preview_message]:
@@ -307,6 +316,7 @@ func query() -> Array:
 	for chip: Dictionary in OPTION_CHIPS:
 		var id: String = String(chip["id"])
 		options[id] = bool(_options.value(id))
+	options["context"] = int(Core.settings().get("search_context", 0))
 	if not String(options["rev"]).is_empty():
 		for id: String in WORKING_COPY_OPTIONS:
 			options[id] = false
@@ -327,7 +337,7 @@ func _run() -> void:
 	_debounce.stop()
 	var options: Dictionary = {}
 	for id: String in SAVED_OPTIONS:
-		options[id] = bool(_options.value(id))
+		options[id] = _options.value(id)
 	if options != _saved_options:
 		_saved_options = options
 		Core.set_search_options(options)
@@ -389,7 +399,8 @@ func has_fold(folded: bool) -> bool:
 		return false
 	if not folded:
 		return int(_info.get("rows", 0)) > int(_info.get("files", 0))
-	return int(_info.get("rows", 0)) < int(_info.get("files", 0)) + int(_info.get("lines", 0))
+	return int(_info.get("rows", 0)) < int(_info.get("files", 0)) + int(_info.get("lines", 0)) \
+			+ int(_info.get("context_lines", 0))
 
 
 func _show_results() -> void:
@@ -536,9 +547,11 @@ func searched_subject() -> String:
 	return String(_scope.get("subject", ""))
 
 
-## The line Blame opens on (0-based): the selected match's when it is in the
-## target file, else -1.
+## The line Blame opens on (0-based): the line just activated in the
+## results, else the selected match's when it is in the target file, else -1.
 func target_line() -> int:
+	if _activated_number > 0:
+		return _activated_number - 1
 	var found: Dictionary = selected_match()
 	if found.is_empty() or String(found["path"]) != target_path():
 		return -1
@@ -668,5 +681,10 @@ func where_text() -> String:
 
 
 ## Runs the search typed now, without waiting for the pause.
+## Settings' context lines changed: search again with them.
+func context_lines_changed() -> void:
+	_debounce.start()
+
+
 func run_now() -> void:
 	_run()

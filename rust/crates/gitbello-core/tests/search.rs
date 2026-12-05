@@ -10,7 +10,8 @@ use gitbello_core::backend::CliBackend;
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::runtime::{Runtime, RuntimeEvent, SearchRow};
 use gitbello_core::search::{
-    PreviewLoad, PreviewLoader, SearchLoad, SearchLoader, SearchQuery, MAX_MATCHES,
+    PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader, SearchQuery,
+    MAX_MATCHES,
 };
 use support::rt::{open, poll_until, settle};
 use support::TestRepo;
@@ -118,22 +119,19 @@ fn the_options_narrow_the_search() {
 }
 
 #[test]
-fn untracked_files_only_when_asked() {
+fn untracked_files_always_ignored_ones_when_asked() {
     let repo = sample();
     repo.write("new.txt", "a needle\n");
     std::fs::write(repo.path().join(".gitignore"), "ignored.txt\n").expect("write");
     repo.write("ignored.txt", "a needle\n");
-    assert_eq!(
-        found(&search(&repo, &query("a needle"))),
-        Vec::<String>::new()
-    );
-    let untracked = SearchQuery {
-        untracked: true,
+    assert_eq!(found(&search(&repo, &query("a needle"))), ["new.txt:1"]);
+    // A commit's tree has no untracked files.
+    let head = SearchQuery {
+        rev: Some(repo.head()),
         ..query("a needle")
     };
-    assert_eq!(found(&search(&repo, &untracked)), ["new.txt:1"]);
-    // Include ignored: the ignored file too, and untracked ones without
-    // asking for them.
+    assert!(found(&search(&repo, &head)).is_empty());
+    // Include ignored: the ignored file too.
     let ignored = SearchQuery {
         ignored: true,
         ..query("a needle")
@@ -142,6 +140,54 @@ fn untracked_files_only_when_asked() {
         found(&search(&repo, &ignored)),
         ["ignored.txt:1", "new.txt:1"]
     );
+}
+
+#[test]
+fn context_lines_come_apart_from_the_matches() {
+    let repo = TestRepo::init();
+    repo.commit(
+        "a.txt",
+        "one\nneedle 1\nthree\nfour\nfive\nsix\nneedle 2\neight\n",
+        "Add a",
+    );
+    for rev in [None, Some(repo.head())] {
+        let around = SearchQuery {
+            context: 1,
+            rev: rev.clone(),
+            ..query("needle")
+        };
+        let loader = search(&repo, &around);
+        assert_eq!(loader.state(), SearchLoad::Done, "{rev:?}");
+        assert_eq!(found(&loader), ["a.txt:2", "a.txt:7"], "{rev:?}");
+        let results = loader.results();
+        assert_eq!(results.match_count(), 2);
+        let numbers: Vec<(u32, bool)> = results
+            .file_lines(0)
+            .into_iter()
+            .map(|l| {
+                let match_line = matches!(l, ResultLine::Match(_));
+                (results.number_of(l).expect("number"), match_line)
+            })
+            .collect();
+        assert_eq!(
+            numbers,
+            [
+                (1, false),
+                (2, true),
+                (3, false),
+                (6, false),
+                (7, true),
+                (8, false)
+            ],
+            "{rev:?}"
+        );
+        assert_eq!(results.context_line(0).expect("context").text, "one");
+        let (text, _) = results.to_text(ResultsText::Lines);
+        assert!(
+            text.starts_with("a.txt-1- one\na.txt:2: needle 1\n"),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -288,6 +334,101 @@ fn the_runtime_selects_folds_and_steps() {
     let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
     assert_eq!(search.row_count(), 0);
     assert!(search.load().is_none());
+}
+
+#[test]
+fn the_runtime_shows_context_rows_with_gaps() {
+    let repo = TestRepo::init();
+    repo.commit(
+        "a.txt",
+        "one\nneedle 1\nthree\nfour\nfive\nsix\nneedle 2\neight\n",
+        "Add a",
+    );
+    let (mut rt, key) = open(&repo);
+    rt.search_repo(
+        &key,
+        SearchQuery {
+            context: 1,
+            ..query("needle")
+        },
+    );
+    wait_search(&mut rt, &key);
+    let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    assert_eq!(
+        search.rows(0, 8),
+        [
+            SearchRow::File(0),
+            SearchRow::Context(0),
+            SearchRow::Line(0),
+            SearchRow::Context(1),
+            SearchRow::Context(2),
+            SearchRow::Line(1),
+            SearchRow::Context(3)
+        ]
+    );
+    // A gap before line 6, the start of the second group, only.
+    let gaps: Vec<bool> = (0..7).map(|row| search.gap_before(row)).collect();
+    assert_eq!(gaps, [false, false, false, false, true, false, false]);
+    // Stepping walks the matches only.
+    assert_eq!(rt.step_search(&key, true), Some(1));
+    assert_eq!(rt.step_search(&key, true), Some(0));
+    // Without context lines, no gaps between the matches.
+    rt.search_repo(&key, query("needle"));
+    wait_search(&mut rt, &key);
+    let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    assert_eq!(search.row_count(), 3);
+    assert!(!search.gap_before(2));
+}
+
+#[test]
+fn file_rows_know_how_the_working_copy_changed_them() {
+    let repo = sample();
+    repo.write("src/main.rs", "fn main() {\n    let needle = 2;\n}\n");
+    repo.write("new.txt", "a needle\n");
+    repo.git(&["mv", "tests/t.rs", "tests/moved.rs"]);
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    rt.search_repo(&key, query("needle"));
+    wait_search(&mut rt, &key);
+    let state = rt.repo(&key).expect("repo");
+    let paths = [
+        Path::new("src/main.rs"),
+        Path::new("new.txt"),
+        Path::new("tests/moved.rs"),
+        Path::new(SPACED),
+    ];
+    let changes: Vec<(String, Option<PathBuf>)> = state
+        .search_file_changes(&paths)
+        .into_iter()
+        .map(|c| {
+            c.map_or((String::new(), None), |c| {
+                (c.code.to_owned(), c.original_path)
+            })
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("M".to_owned(), None),
+            ("?".to_owned(), None),
+            ("R".to_owned(), Some(PathBuf::from("tests/t.rs"))),
+            (String::new(), None)
+        ]
+    );
+    // A commit's search shows none.
+    rt.search_repo(
+        &key,
+        SearchQuery {
+            rev: Some(repo.head()),
+            ..query("needle")
+        },
+    );
+    wait_search(&mut rt, &key);
+    let state = rt.repo(&key).expect("repo");
+    assert!(state
+        .search_file_changes(&paths)
+        .iter()
+        .all(Option::is_none));
 }
 
 #[test]

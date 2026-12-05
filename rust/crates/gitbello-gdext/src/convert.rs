@@ -2297,7 +2297,7 @@ fn ranges_array(ranges: &[(u32, u32)]) -> PackedInt32Array {
 
 /// The worktree's search: `{open}` without one, else `{open, state
 /// (idle, loading, done, error), error (error_dict), text, rev, files, lines,
-/// matches, capped, rows, reloading, selected (the selected line's index
+/// context_lines, matches, capped, rows, reloading, selected (the selected line's index
 /// among the results, -1 for none), selected_row (-1 when hidden or none)}`.
 pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
     let Some(search) = search else {
@@ -2314,14 +2314,15 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
         Some(SearchLoad::Failed(error)) => error_dict(error),
         _ => VarDictionary::new(),
     };
-    let (files, lines, matches, capped) = match search.results() {
+    let (files, lines, context_lines, matches, capped) = match search.results() {
         Some(results) => (
             results.files().len(),
             results.line_count(),
+            results.context_line_count(),
             results.match_count(),
             results.is_capped(),
         ),
-        None => (0, 0, 0, false),
+        None => (0, 0, 0, 0, false),
     };
     let selected = search.selected_line();
     let selected_row = selected.and_then(|line| search.row_of_line(line));
@@ -2334,6 +2335,7 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
         "rev" => &gstr(query.rev.as_deref().unwrap_or_default()),
         "files" => to_i64(files),
         "lines" => to_i64(lines),
+        "context_lines" => to_i64(context_lines),
         "matches" => to_i64(matches),
         "capped" => capped,
         "rows" => to_i64(search.row_count()),
@@ -2344,29 +2346,78 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
 }
 
 /// Rows `start..start + count` of the results: a file's header `{kind
-/// "file", file, path, matches, folded}`, or a matching line `{kind "line",
+/// "file", file, path, matches, folded, code, original_path}` (`code` and
+/// `original_path` as the Changes list has them, "" for a file without
+/// local changes and in a commit's search), a matching line `{kind "line",
 /// line, file, path, number, text, ranges (the matches in `text`, as
 /// `[start, end)` pairs of columns), clipped (characters cut before
-/// `text`), cut_end, selected}`.
-pub fn search_rows(search: &RepoSearch, start: usize, count: usize) -> Array<VarDictionary> {
+/// `text`), cut_end, selected, gap}`, or a context line around matches
+/// `{kind "context", line (the match it goes with), file, path, number,
+/// text, cut_end, gap}`. `gap`: the row starts a group of lines that does
+/// not follow the row above (context lines on).
+pub fn search_rows(
+    state: &RepoState,
+    search: &RepoSearch,
+    start: usize,
+    count: usize,
+) -> Array<VarDictionary> {
     let mut out = Array::new();
     // Before the results' guard: it reads them too.
     let selected = search.selected_line();
     let Some(results) = search.results() else {
         return out;
     };
-    for row in search.rows(start, count) {
+    let rows = search.rows(start, count);
+    let headers: Vec<&Path> = rows
+        .iter()
+        .filter_map(|row| match *row {
+            SearchRow::File(index) => results.file(index).map(|f| f.path.as_path()),
+            _ => None,
+        })
+        .collect();
+    let mut changes = state.search_file_changes(&headers).into_iter();
+    let file_path = |file: usize| {
+        results
+            .file(file)
+            .map(|f| path_str(&f.path))
+            .unwrap_or_default()
+    };
+    for (offset, row) in rows.iter().enumerate() {
+        let gap = search.gap_before(start + offset);
         let dict = match *row {
             SearchRow::File(index) => {
                 let Some(file) = results.file(index) else {
                     continue;
                 };
+                let change = changes.next().flatten();
+                let original = change
+                    .as_ref()
+                    .and_then(|c| c.original_path.as_deref())
+                    .map_or_else(GString::new, path_str);
                 vdict! {
                     "kind" => "file",
                     "file" => to_i64(index),
                     "path" => &path_str(&file.path),
                     "matches" => to_i64(file.matches),
                     "folded" => search.is_folded(&file.path),
+                    "code" => change.as_ref().map_or("", |c| c.code),
+                    "original_path" => &original,
+                }
+            }
+            SearchRow::Context(index) => {
+                let Some(line) = results.context_line(index) else {
+                    continue;
+                };
+                let line_of = results.match_of_context(index);
+                vdict! {
+                    "kind" => "context",
+                    "line" => line_of.map_or(-1, to_i64),
+                    "file" => to_i64(line.file),
+                    "path" => &file_path(line.file),
+                    "number" => i64::from(line.number),
+                    "text" => &gstr(&display_text(line.text.as_bytes())),
+                    "cut_end" => line.cut_end,
+                    "gap" => gap,
                 }
             }
             SearchRow::Line(index) => {
@@ -2389,6 +2440,7 @@ pub fn search_rows(search: &RepoSearch, start: usize, count: usize) -> Array<Var
                     "clipped" => line.clip > 0,
                     "cut_end" => line.cut_end,
                     "selected" => selected == Some(index),
+                    "gap" => gap,
                 }
             }
         };

@@ -1,15 +1,18 @@
 //! Search in repo: the lines of a repository's files that contain a text
 //! (`git grep`), in the working copy or in a commit's tree.
 //!
-//! git prints one record per matching line, `<path>\0<line>\0<text>\n`, a
-//! commit's paths prefixed with `<commit>:`. The matches in the text are
+//! git prints one record per matching line, `<path>\0<line>\0<column>\0<text>\n`,
+//! and, with context lines asked for, `<path>\0<line>\0<text>\n` for each
+//! line around them (only a match has a column) and `--` between groups; a
+//! commit's paths are prefixed with `<commit>:`. The matches in the text are
 //! wrapped in the colour codes of `color.grep.match`, set to `reverse` with
 //! every other colour off, so each match's place in the line is read from
 //! the output itself, whatever the pattern ([`GrepParser`]).
 //!
 //! A [`SearchLoader`] reads that stream on a job into a [`SearchResults`]
-//! table, files in git's order and their lines in order, while readers take
-//! short read locks. It stops at [`MAX_MATCHES`]. A [`PreviewLoader`] reads
+//! table, files in git's order and their lines in order (the context lines
+//! apart from the matches), while readers take short read locks. It stops
+//! at [`MAX_MATCHES`]. A [`PreviewLoader`] reads
 //! one file's text, coloured, for the preview beside the results.
 
 use std::ops::Range;
@@ -39,6 +42,8 @@ pub const MAX_MATCHES: usize = 10_000;
 pub const LINE_CHARS: usize = 500;
 /// How much of a long line the window keeps before its first match.
 const LEAD_CHARS: usize = 100;
+/// The most context lines a search shows above and below each match.
+pub const MAX_CONTEXT: u32 = 10;
 
 /// `git -c …` settings for a search: every colour off but the matches',
 /// which are drawn reversed (`ESC[7m` … `ESC[m`), and no fallback to
@@ -58,14 +63,7 @@ pub const GREP_CONFIG: &[&str] = &[
 ];
 
 /// `git grep` arguments before the options of a [`SearchQuery`].
-pub const GREP_ARGS: &[&str] = &[
-    "grep",
-    "--color=always",
-    "-n",
-    "--no-column",
-    "-I",
-    "--null",
-];
+pub const GREP_ARGS: &[&str] = &["grep", "--color=always", "-n", "--column", "-I", "--null"];
 
 const MATCH_START: &[u8] = b"\x1b[7m";
 const MATCH_END: &[u8] = b"\x1b[m";
@@ -80,11 +78,11 @@ pub struct SearchQuery {
     pub regex: bool,
     /// Only matches that are whole words.
     pub whole_word: bool,
-    /// Also untracked files that are not ignored (the working copy only).
-    pub untracked: bool,
-    /// Also the files `.gitignore` and the other exclude files hide, and
-    /// untracked ones (the working copy only).
+    /// Also the files `.gitignore` and the other exclude files hide (the
+    /// working copy only; its untracked files are always searched).
     pub ignored: bool,
+    /// Lines shown above and below each match (at most [`MAX_CONTEXT`]).
+    pub context: u32,
     /// Which files: comma- or space-separated pathspecs, `!` before one
     /// leaves its files out (`*.rs, !tests/`).
     pub paths: String,
@@ -112,9 +110,9 @@ impl SearchQuery {
             .collect()
     }
 
-    /// The options after [`GREP_ARGS`]: case, pattern kind, words,
-    /// untracked and ignored files and the pattern (never read as a flag:
-    /// `-e`).
+    /// The options after [`GREP_ARGS`]: case, pattern kind, words, the
+    /// working copy's untracked and ignored files, context lines and the
+    /// pattern (never read as a flag: `-e`).
     pub fn options(&self) -> Vec<String> {
         let mut args: Vec<String> = Vec::new();
         if !self.match_case {
@@ -124,11 +122,15 @@ impl SearchQuery {
         if self.whole_word {
             args.push("-w".to_owned());
         }
-        if (self.untracked || self.ignored) && self.rev.is_none() {
+        if self.rev.is_none() {
             args.push("--untracked".to_owned());
+            if self.ignored {
+                args.push("--no-exclude-standard".to_owned());
+            }
         }
-        if self.ignored && self.rev.is_none() {
-            args.push("--no-exclude-standard".to_owned());
+        let context = self.context.min(MAX_CONTEXT);
+        if context > 0 {
+            args.push(format!("-C{context}"));
         }
         args.push("-e".to_owned());
         args.push(self.text.clone());
@@ -136,7 +138,8 @@ impl SearchQuery {
     }
 }
 
-/// One matching line as git printed it.
+/// One line as git printed it: a matching line, or a context line around
+/// matches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GrepRecord {
     pub path: PathBuf,
@@ -144,33 +147,43 @@ pub struct GrepRecord {
     pub number: u32,
     /// The whole line, without its line ending.
     pub text: String,
-    /// The matches, as `[start, end)` character offsets in `text`.
+    /// The matches, as `[start, end)` character offsets in `text`; none
+    /// for a context line.
     pub ranges: Vec<(u32, u32)>,
+    /// A line around the matches, not a match.
+    pub context: bool,
 }
 
 impl GrepRecord {
-    /// Reads `<path>\0<line>\0<text>`; `prefix` (`<commit>:`) is cut from
-    /// the path of a commit's search.
+    /// Reads a match, `<path>\0<line>\0<column>\0<text>`, or a context
+    /// line, `<path>\0<line>\0<text>` (`-I` leaves out files with NULs, so
+    /// a text never holds one); `prefix` (`<commit>:`) is cut from the path
+    /// of a commit's search.
     pub fn parse(record: &[u8], prefix: &[u8]) -> Result<Self, ParseError> {
         let bad = || ParseError::new("grep", String::from_utf8_lossy(record));
-        let mut fields = record.splitn(3, |&b| b == 0);
-        let path = fields.next().ok_or_else(bad)?;
-        let number = fields.next().ok_or_else(bad)?;
-        let text = fields.next().ok_or_else(bad)?;
+        let number_of =
+            |field: &[u8]| -> Option<u32> { std::str::from_utf8(field).ok()?.parse().ok() };
+        let fields: Vec<&[u8]> = record.splitn(4, |&b| b == 0).collect();
+        let (path, number, text, context) = match fields.as_slice() {
+            [path, number, column, text] => {
+                number_of(column).ok_or_else(bad)?;
+                (*path, *number, *text, false)
+            }
+            [path, number, text] => (*path, *number, *text, true),
+            _ => return Err(bad()),
+        };
         let path = path.strip_prefix(prefix).unwrap_or(path);
         if path.is_empty() {
             return Err(bad());
         }
-        let number: u32 = std::str::from_utf8(number)
-            .ok()
-            .and_then(|n| n.parse().ok())
-            .ok_or_else(bad)?;
+        let number = number_of(number).ok_or_else(bad)?;
         let (text, ranges) = read_marked(text);
         Ok(Self {
             path: git_path(path),
             number,
             text,
-            ranges,
+            ranges: if context { Vec::new() } else { ranges },
+            context,
         })
     }
 }
@@ -278,7 +291,8 @@ impl GrepParser {
     }
 
     fn record(&self, line: &[u8], sink: &mut dyn FnMut(GrepRecord)) -> Result<(), ParseError> {
-        if line.is_empty() {
+        // `--` parts groups of context lines.
+        if line.is_empty() || line == b"--" {
             return Ok(());
         }
         sink(GrepRecord::parse(line, &self.prefix)?);
@@ -294,6 +308,47 @@ pub struct SearchFile {
     pub lines: Range<usize>,
     /// Matches in those lines.
     pub matches: usize,
+    /// Its context lines among [`SearchResults::context_line`].
+    pub context: Range<usize>,
+}
+
+/// A line of a file's results: a match or a context line, by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResultLine {
+    /// [`SearchResults::line`] `index`.
+    Match(usize),
+    /// [`SearchResults::context_line`] `index`.
+    Context(usize),
+}
+
+/// A line shown around matches, kept short.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextLine {
+    /// Index of its file.
+    pub file: usize,
+    /// 1-based.
+    pub number: u32,
+    /// The line, or its first [`LINE_CHARS`] characters.
+    pub text: String,
+    /// The line goes on after `text`.
+    pub cut_end: bool,
+}
+
+impl ContextLine {
+    fn new(file: usize, record: GrepRecord) -> Self {
+        let cut_end = record.text.chars().count() > LINE_CHARS;
+        let text = if cut_end {
+            record.text.chars().take(LINE_CHARS).collect()
+        } else {
+            record.text
+        };
+        Self {
+            file,
+            number: record.number,
+            text,
+            cut_end,
+        }
+    }
 }
 
 /// A matching line, kept short.
@@ -356,7 +411,8 @@ impl SearchLine {
 /// What Copy results and Copy file paths take out of a search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResultsText {
-    /// `path:line: text` for each matching line.
+    /// `path:line: text` for each matching line, `path-line- text` for each
+    /// context line.
     Lines,
     /// Each file with matches, once.
     Paths,
@@ -367,24 +423,37 @@ pub enum ResultsText {
 pub struct SearchResults {
     files: Vec<SearchFile>,
     lines: Vec<SearchLine>,
+    context: Vec<ContextLine>,
     matches: usize,
     capped: bool,
 }
 
 impl SearchResults {
-    /// Adds a line; files come in order, so a new path is a new file.
+    /// Adds a line; files come in order, so a new path is a new file. Past
+    /// the cap nothing is added (the context after the last match).
     pub fn push(&mut self, record: GrepRecord) {
-        let count = record.ranges.len().max(1);
+        if self.capped {
+            return;
+        }
         let same = self.files.last().is_some_and(|f| f.path == record.path);
         if !same {
-            let at = self.lines.len();
+            let (at, context) = (self.lines.len(), self.context.len());
             self.files.push(SearchFile {
                 path: record.path.clone(),
                 lines: at..at,
                 matches: 0,
+                context: context..context,
             });
         }
         let file = self.files.len() - 1;
+        if record.context {
+            self.context.push(ContextLine::new(file, record));
+            if let Some(entry) = self.files.last_mut() {
+                entry.context.end = self.context.len();
+            }
+            return;
+        }
+        let count = record.ranges.len().max(1);
         self.lines.push(SearchLine::new(file, record));
         if let Some(entry) = self.files.last_mut() {
             entry.lines.end = self.lines.len();
@@ -398,6 +467,48 @@ impl SearchResults {
 
     pub fn files(&self) -> &[SearchFile] {
         &self.files
+    }
+
+    pub fn context_line(&self, index: usize) -> Option<&ContextLine> {
+        self.context.get(index)
+    }
+
+    /// Context lines kept around the matches.
+    pub fn context_line_count(&self) -> usize {
+        self.context.len()
+    }
+
+    /// File `file`'s matches and context lines, in line order.
+    pub fn file_lines(&self, file: usize) -> Vec<ResultLine> {
+        let Some(entry) = self.files.get(file) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(entry.lines.len() + entry.context.len());
+        let mut context = entry.context.clone().peekable();
+        for at in entry.lines.clone() {
+            let number = self.lines[at].number;
+            while let Some(c) = context.next_if(|&c| self.context[c].number < number) {
+                out.push(ResultLine::Context(c));
+            }
+            out.push(ResultLine::Match(at));
+        }
+        out.extend(context.map(ResultLine::Context));
+        out
+    }
+
+    /// The line number of `line`.
+    pub fn number_of(&self, line: ResultLine) -> Option<u32> {
+        match line {
+            ResultLine::Match(at) => self.lines.get(at).map(|l| l.number),
+            ResultLine::Context(at) => self.context.get(at).map(|l| l.number),
+        }
+    }
+
+    /// The match context line `index` goes with: the nearest one in its
+    /// file.
+    pub fn match_of_context(&self, index: usize) -> Option<usize> {
+        let line = self.context.get(index)?;
+        self.nearest_line(line.file, line.number)
     }
 
     pub fn file(&self, index: usize) -> Option<&SearchFile> {
@@ -467,18 +578,31 @@ impl SearchResults {
                 self.files.len()
             }
             ResultsText::Lines => {
-                for file in &self.files {
+                for (index, file) in self.files.iter().enumerate() {
                     let path = slashed(file);
-                    for line in &self.lines[file.lines.clone()] {
-                        let lead = if line.clip > 0 { "…" } else { "" };
-                        let tail = if line.cut_end { "…" } else { "" };
-                        out.push_str(&format!(
-                            "{path}:{}: {lead}{}{tail}\n",
-                            line.number, line.text
-                        ));
+                    for entry in self.file_lines(index) {
+                        match entry {
+                            ResultLine::Match(at) => {
+                                let line = &self.lines[at];
+                                let lead = if line.clip > 0 { "…" } else { "" };
+                                let tail = if line.cut_end { "…" } else { "" };
+                                out.push_str(&format!(
+                                    "{path}:{}: {lead}{}{tail}\n",
+                                    line.number, line.text
+                                ));
+                            }
+                            ResultLine::Context(at) => {
+                                let line = &self.context[at];
+                                let tail = if line.cut_end { "…" } else { "" };
+                                out.push_str(&format!(
+                                    "{path}-{}- {}{tail}\n",
+                                    line.number, line.text
+                                ));
+                            }
+                        }
                     }
                 }
-                self.lines.len()
+                self.lines.len() + self.context.len()
             }
         };
         (out, count)
@@ -914,11 +1038,11 @@ mod tests {
 
     #[test]
     fn reads_matches_from_the_colours() {
-        // Captured from `git grep --color=always -n --null -i -e foo` with
-        // GREP_CONFIG.
-        let output = b"a b.txt\x001\x00\x1b[7mfoo\x1b[m bar \x1b[7mfoo\x1b[m\n\
-                       a b.txt\x003\x00\x1b[7mFoo\x1b[m end\n\
-                       \xc3\xbc.txt\x001\x00x \x1b[7mfoo\x1b[m\n";
+        // Captured from `git grep --color=always -n --column --null -i -e
+        // foo` with GREP_CONFIG.
+        let output = b"a b.txt\x001\x001\x00\x1b[7mfoo\x1b[m bar \x1b[7mfoo\x1b[m\n\
+                       a b.txt\x003\x001\x00\x1b[7mFoo\x1b[m end\n\
+                       \xc3\xbc.txt\x001\x003\x00x \x1b[7mfoo\x1b[m\n";
         let out = records(output, None);
         assert_eq!(out.len(), 3);
         assert_eq!(out[0].path, git_path(b"a b.txt"));
@@ -933,20 +1057,20 @@ mod tests {
 
     #[test]
     fn counts_characters_not_bytes() {
-        let out = records("p\x002\x00héé \x1b[7mñ\x1b[m!\n".as_bytes(), None);
+        let out = records("p\x002\x005\x00héé \x1b[7mñ\x1b[m!\n".as_bytes(), None);
         assert_eq!(out[0].text, "héé ñ!");
         assert_eq!(out[0].ranges, vec![(4, 5)]);
     }
 
     #[test]
     fn cuts_a_commits_prefix_and_crlf() {
-        let output = b"0123abc:src/x.rs\x0010\x00let \x1b[7mx\x1b[m = 1;\r\n";
+        let output = b"0123abc:src/x.rs\x0010\x005\x00let \x1b[7mx\x1b[m = 1;\r\n";
         let out = records(output, Some("0123abc"));
         assert_eq!(out[0].path, git_path(b"src/x.rs"));
         assert_eq!(out[0].text, "let x = 1;");
         assert_eq!(out[0].ranges, vec![(4, 5)]);
         // A match running into the line ending.
-        let out = records(b"p\x001\x00end \x1b[7mx\r\x1b[m\n", None);
+        let out = records(b"p\x001\x005\x00end \x1b[7mx\r\x1b[m\n", None);
         assert_eq!(out[0].text, "end x");
         assert_eq!(out[0].ranges, vec![(4, 5)]);
     }
@@ -957,6 +1081,8 @@ mod tests {
         assert!(parser.feed(b"no fields\n", &mut |_| {}).is_err());
         let mut parser = GrepParser::new(None);
         assert!(parser.feed(b"p\x00x\x00text\n", &mut |_| {}).is_err());
+        let mut parser = GrepParser::new(None);
+        assert!(parser.feed(b"p\x001\x00x\x00text\n", &mut |_| {}).is_err());
     }
 
     #[test]
@@ -964,7 +1090,7 @@ mod tests {
         let mut text = "a".repeat(1000);
         text.push_str("\x1b[7mneedle\x1b[m");
         text.push_str(&"b".repeat(1000));
-        let out = records(format!("p\x001\x00{text}\n").as_bytes(), None);
+        let out = records(format!("p\x001\x001001\x00{text}\n").as_bytes(), None);
         let line = SearchLine::new(0, out[0].clone());
         assert_eq!(line.text.chars().count(), LINE_CHARS);
         assert_eq!(line.clip, 900);
@@ -982,6 +1108,7 @@ mod tests {
             number,
             text: "x".to_owned(),
             ranges: vec![(0, 1)],
+            context: false,
         };
         results.push(record("a", 1));
         results.push(record("a", 5));
@@ -1040,15 +1167,19 @@ mod tests {
     fn builds_the_options() {
         let mut query = SearchQuery {
             text: "-x".to_owned(),
-            untracked: true,
             ..SearchQuery::default()
         };
+        // The working copy's untracked files are always searched.
         assert_eq!(query.options(), vec!["-i", "-F", "--untracked", "-e", "-x"]);
         query.match_case = true;
         query.regex = true;
         query.whole_word = true;
         query.rev = Some("abc".to_owned());
         assert_eq!(query.options(), vec!["-E", "-w", "-e", "-x"]);
+        query.context = 2;
+        assert_eq!(query.options(), vec!["-E", "-w", "-C2", "-e", "-x"]);
+        query.context = 99;
+        assert_eq!(query.options(), vec!["-E", "-w", "-C10", "-e", "-x"]);
     }
 
     fn record(path: &str, number: u32, text: &str) -> GrepRecord {
@@ -1057,6 +1188,7 @@ mod tests {
             number,
             text: text.to_owned(),
             ranges: vec![(0, 1)],
+            context: false,
         }
     }
 
@@ -1084,6 +1216,113 @@ mod tests {
             SearchResults::default().to_text(ResultsText::Paths),
             (String::new(), 0)
         );
+    }
+
+    #[test]
+    fn reads_context_lines_and_group_separators() {
+        // Captured from `git grep --color=always -n --column -I --null -C 1
+        // -E -e 'foo|^$'` with GREP_CONFIG (git 2.53): only a match has a
+        // column, an empty line can match, `--` parts the groups.
+        let output = b"x.txt\x001\x00a\n\
+                       x.txt\x002\x001\x00\n\
+                       x.txt\x003\x001\x00\x1b[7mfoo\x1b[m\n\
+                       x.txt\x004\x00\n\
+                       --\n\
+                       x.txt\x009\x002\x00f\x1b[7mo\x1b[m\x1b[7mo\x1b[m\n\
+                       x.txt\x0010\x00h\n";
+        let out = records(output, None);
+        let summary: Vec<(u32, bool, &str)> = out
+            .iter()
+            .map(|r| (r.number, r.context, r.text.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (1, true, "a"),
+                (2, false, ""),
+                (3, false, "foo"),
+                (4, true, ""),
+                (9, false, "foo"),
+                (10, true, "h")
+            ]
+        );
+        assert_eq!(out[4].ranges, vec![(1, 2), (2, 3)]);
+        assert!(out[0].ranges.is_empty());
+        // A commit's context lines lose its prefix too.
+        let out = records(b"abc:y.rs\x007\x00// near\n", Some("abc"));
+        assert_eq!(out[0].path, git_path(b"y.rs"));
+        assert!(out[0].context);
+    }
+
+    #[test]
+    fn keeps_context_lines_apart_from_matches() {
+        let mut results = SearchResults::default();
+        let line = |path: &str, number: u32, context: bool| GrepRecord {
+            path: PathBuf::from(path),
+            number,
+            text: format!("line {number}"),
+            ranges: if context { Vec::new() } else { vec![(0, 4)] },
+            context,
+        };
+        // A file that starts with context, two groups, then another file.
+        for (number, context) in [(1, true), (2, false), (3, true), (7, true), (8, false)] {
+            results.push(line("a", number, context));
+        }
+        results.push(line("b", 4, true));
+        results.push(line("b", 5, false));
+        assert_eq!(results.files().len(), 2);
+        assert_eq!(results.line_count(), 3);
+        assert_eq!(results.match_count(), 3);
+        assert_eq!(results.files()[0].context, 0..3);
+        assert_eq!(results.files()[1].context, 3..4);
+        assert_eq!(
+            results.file_lines(0),
+            [
+                ResultLine::Context(0),
+                ResultLine::Match(0),
+                ResultLine::Context(1),
+                ResultLine::Context(2),
+                ResultLine::Match(1)
+            ]
+        );
+        assert_eq!(results.number_of(ResultLine::Context(2)), Some(7));
+        // Each context line goes with the nearest match of its file.
+        assert_eq!(results.match_of_context(1), Some(0));
+        assert_eq!(results.match_of_context(2), Some(1));
+        assert_eq!(results.match_of_context(3), Some(2));
+        // Matches still find their ranges among the lines.
+        assert_eq!(results.ranges_of(0, 8), &[(0, 4)]);
+        assert!(results.ranges_of(0, 7).is_empty());
+        let (text, count) = results.to_text(ResultsText::Lines);
+        assert_eq!(count, 7);
+        assert_eq!(
+            text.lines().take(3).collect::<Vec<_>>(),
+            ["a-1- line 1", "a:2: line 2", "a-3- line 3"]
+        );
+    }
+
+    #[test]
+    fn context_after_the_cap_is_dropped() {
+        let mut results = SearchResults::default();
+        for n in 0..MAX_MATCHES {
+            results.push(GrepRecord {
+                path: PathBuf::from("a"),
+                number: u32::try_from(n).unwrap() + 1,
+                text: "x".to_owned(),
+                ranges: vec![(0, 1)],
+                context: false,
+            });
+        }
+        assert!(results.is_capped());
+        results.push(GrepRecord {
+            path: PathBuf::from("b"),
+            number: 1,
+            text: "near".to_owned(),
+            ranges: Vec::new(),
+            context: true,
+        });
+        assert_eq!(results.files().len(), 1);
+        assert!(results.context_line(0).is_none());
     }
 
     #[test]
