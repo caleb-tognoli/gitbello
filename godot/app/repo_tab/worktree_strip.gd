@@ -2,10 +2,10 @@ class_name WorktreeStrip
 extends PanelContainer
 ## The row of worktree chips at the top of a repository tab (UX.md): a
 ## worktree icon that opens the worktree list (a filter, every worktree and
-## the worktree actions), the main worktree, a thin line, then the linked
-## ones by folder name. The icon and the main worktree's chip stay at the
-## start of the first line; the linked chips wrap onto a second line, and
-## past two lines they scroll vertically (`ChipFlow`).
+## the worktree actions), then the chips: the main worktree first (a home
+## icon and its branch), then the linked ones by folder name. The icon stays
+## at the start of the first line; the chips wrap beside it, and past two
+## lines they scroll vertically (`ChipFlow`).
 
 ## A chip was activated: show worktree `path`.
 signal worktree_chosen(path: String)
@@ -19,16 +19,12 @@ signal new_worktree_requested(branch: String)
 signal worktree_reveal_requested(worktree: Dictionary)
 
 var _row: HBoxContainer = HBoxContainer.new()
-## Lines of linked chips shown before the strip scrolls.
+## Lines of chips shown before the strip scrolls.
 const MAX_LINES: int = 2
 
 var _flow: ChipFlow = ChipFlow.new()
-## The linked worktrees' chips, which wrap.
+## The worktrees' chips, which wrap.
 var _chips: HFlowContainer = _flow.content()
-## The main worktree's chip and the line after it, left of the flow.
-var _main_box: HBoxContainer = HBoxContainer.new()
-## Between the main worktree's chip and the linked ones.
-var _separator: VSeparator = VSeparator.new()
 ## The worktree icon starting the row: lists every worktree.
 var _list_button: Button = Button.new()
 var _all_list: WorktreeListPopover = WorktreeListPopover.new()
@@ -46,22 +42,14 @@ func _ready() -> void:
 	_flow.resized.connect(_queue_reveal)
 	_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chips.sort_children.connect(_queue_reveal)
-	_separator.theme_type_variation = &"ChipSeparator"
-	_separator.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_separator.hide()
-	_main_box.theme_type_variation = &"ChipRow"
-	# On the first line when the linked chips wrap.
-	_main_box.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	_main_box.add_child(_separator)
-	_main_box.hide()
 	_list_button.icon = AppTheme.icon(&"GitWorktree")
 	_list_button.theme_type_variation = &"WorktreeRowIcon"
 	_list_button.focus_mode = Control.FOCUS_ALL
 	_list_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	# On the first line when the chips wrap.
 	_list_button.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_list_button.pressed.connect(_open_all_menu)
 	_row.add_child(_list_button)
-	_row.add_child(_main_box)
 	_row.add_child(_flow)
 	_update_tooltips()
 	add_child(_all_list)
@@ -85,13 +73,12 @@ func _update_tooltips() -> void:
 ## chip selected.
 func show_worktrees(worktrees: Array[Dictionary], selected_path: String) -> void:
 	var focused: WorktreeChip = get_viewport().gui_get_focus_owner() as WorktreeChip
-	var focused_path: String = focused.path() if focused != null and focused.get_parent() in [_chips, _main_box] else ""
+	var focused_path: String = focused.path() if focused != null and focused.get_parent() == _chips else ""
 	_worktrees = _ordered(worktrees)
 	_selected = selected_path
 	var existing: Array[WorktreeChip] = chips()
 	var restore: WorktreeChip = null
 	var selected_chip: WorktreeChip = null
-	var mains: int = 0
 	for i: int in _worktrees.size():
 		var chip: WorktreeChip = existing[i] if i < existing.size() else null
 		if chip == null:
@@ -100,15 +87,9 @@ func show_worktrees(worktrees: Array[Dictionary], selected_path: String) -> void
 			chip.menu_requested.connect(func(at: Vector2) -> void:
 				worktree_menu_requested.emit(chip.worktree, at))
 			chip.reveal_requested.connect(func() -> void: worktree_reveal_requested.emit(chip.worktree))
-		var main: bool = bool(_worktrees[i]["is_main"])
-		var box: Container = (_main_box as Container) if main else (_chips as Container)
-		if chip.get_parent() != box:
-			if chip.get_parent() != null:
-				chip.get_parent().remove_child(chip)
-			box.add_child(chip)
-		box.move_child(chip, mains if main else i - mains)
-		if main:
-			mains += 1
+		if chip.get_parent() == null:
+			_chips.add_child(chip)
+		_chips.move_child(chip, i)
 		chip.set_worktree(_worktrees[i])
 		chip.selected = Paths.same(chip.path(), selected_path)
 		if chip.selected:
@@ -118,9 +99,6 @@ func show_worktrees(worktrees: Array[Dictionary], selected_path: String) -> void
 	for i: int in range(_worktrees.size(), existing.size()):
 		existing[i].hide()
 		existing[i].queue_free()
-	_main_box.visible = mains > 0
-	_separator.visible = mains > 0 and _worktrees.size() > mains
-	_main_box.move_child(_separator, -1)
 	if not focused_path.is_empty():
 		if restore != null:
 			restore.grab_focus()
@@ -133,7 +111,7 @@ func show_worktrees(worktrees: Array[Dictionary], selected_path: String) -> void
 
 func chips() -> Array[WorktreeChip]:
 	var out: Array[WorktreeChip] = []
-	for node: Node in _main_box.get_children() + _chips.get_children():
+	for node: Node in _chips.get_children():
 		if node is WorktreeChip and not node.is_queued_for_deletion():
 			out.append(node as WorktreeChip)
 	return out
@@ -148,13 +126,13 @@ func list_button() -> Button:
 	return _list_button
 
 
-## Whether the linked chips take more than `MAX_LINES` lines (the strip
-## then scrolls).
+## Whether the chips take more than `MAX_LINES` lines (the strip then
+## scrolls).
 func overflows() -> bool:
 	return _flow.overflows()
 
 
-## The linked worktrees' wrapping chips (for tests).
+## The worktrees' wrapping chips (for tests).
 func flow() -> ChipFlow:
 	return _flow
 
@@ -191,8 +169,7 @@ func _queue_reveal() -> void:
 		return
 	_revealed_path = _selected
 	_revealed_layout = layout
-	# The main worktree's chip does not scroll.
-	if selected_chip == null or selected_chip.get_parent() != _chips:
+	if selected_chip == null:
 		return
 	_flow.reveal(selected_chip)
 

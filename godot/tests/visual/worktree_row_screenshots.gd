@@ -13,6 +13,7 @@ const WAIT_MS: int = 30_000
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var repo: String = ""
 	var out: String = ""
 	for arg: String in OS.get_cmdline_user_args():
@@ -24,6 +25,7 @@ func _ready() -> void:
 		printerr("worktree_row_screenshots: pass -- --repo=<path> --out=<dir>")
 		get_tree().quit(2)
 		return
+	DirAccess.make_dir_recursive_absolute(out)
 	get_tree().root.gui_embed_subwindows = true
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
@@ -77,6 +79,8 @@ func _ready() -> void:
 	step += 1
 	list.hide()
 	Actions.run_action(&"view.theme_light")
+	# Back to the first lines, which the hovers above scrolled away from.
+	strip.flow().scroll_vertical = 0
 	await _shot(out, "%02d-strip-light" % step)
 	step += 1
 	_open_list(strip)

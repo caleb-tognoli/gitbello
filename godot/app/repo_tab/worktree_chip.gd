@@ -1,9 +1,10 @@
 class_name WorktreeChip
 extends PanelContainer
 ## One worktree in a repository tab's strip (UX.md): its short folder name
-## (the repository's name left out), then one marker: a lock, conflict (in
-## the conflict colour) or missing-folder icon, else a dot when it has
-## changed files. The branch,
+## (the repository's name left out), or for the main worktree a home icon and
+## the branch checked out there (the folder is the tab's name); then one
+## marker: a lock, conflict (in the conflict colour) or missing-folder icon,
+## else a dot when it has changed files. The folder, branch,
 ## path and counts are in its tooltip card. Click or Enter/Space shows the
 ## worktree, middle-click its folder; right-click or the context-menu key
 ## opens its menu.
@@ -25,6 +26,8 @@ var selected: bool = false:
 
 var _hovered: bool = false
 var _row: HBoxContainer = HBoxContainer.new()
+## The main worktree's home icon, before its branch.
+var _home: TextureRect = TextureRect.new()
 var _name: Label = Label.new()
 var _marker: TextureRect = TextureRect.new()
 var _marker_name: StringName = &""
@@ -44,7 +47,13 @@ func _ready() -> void:
 	_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_marker.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_marker.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	for node: Control in [_name, _marker]:
+	# White, tinted like the name.
+	_home.texture = AppTheme.tintable_icon(&"Home")
+	_home.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_home.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_home.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_home.hide()
+	for node: Control in [_home, _name, _marker]:
 		node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_row.add_child(node)
 	mouse_entered.connect(func() -> void:
@@ -67,10 +76,11 @@ func path() -> String:
 	return String(worktree.get("path", ""))
 
 
-## What the chip shows, for tests: the `name` text and the `marker` (an icon
-## name, `dot` for changed files, or "").
+## What the chip shows, for tests: the `name` text, whether it has the `home`
+## icon (the main worktree) and the `marker` (an icon name, `dot` for changed
+## files, or "").
 func texts() -> Dictionary:
-	return {"name": _name.text, "marker": String(_marker_name)}
+	return {"name": _name.text, "home": _home.visible, "marker": String(_marker_name)}
 
 
 func _notification(what: int) -> void:
@@ -83,7 +93,8 @@ func _notification(what: int) -> void:
 func _show() -> void:
 	if worktree.is_empty():
 		return
-	_name.text = String(worktree.get("short_name", worktree["name"]))
+	_home.visible = _is_main()
+	_name.text = _main_label() if _home.visible else String(worktree.get("short_name", worktree["name"]))
 	_marker_name = &""
 	if bool(worktree["prunable"]):
 		_marker_name = &"StatusWarning"
@@ -102,6 +113,8 @@ func _show() -> void:
 		_marker.texture = AppTheme.icon(_marker_name) if _marker_name != &"" else null
 		_marker.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_marker.custom_minimum_size = Vector2(side, side)
+	var icon_side: float = float(get_theme_constant(&"icon_size", THEME_TYPE))
+	_home.custom_minimum_size = Vector2(icon_side, icon_side)
 	_marker.modulate = get_theme_color(&"conflict_color", THEME_TYPE) if _marker_name == &"GitConflict" else Color.WHITE
 	_marker.visible = _marker_name != &""
 	_update_name_style()
@@ -146,6 +159,18 @@ func _details() -> Array[Array]:
 		var reason: String = String(worktree["lock_reason"])
 		out.append([&"Lock", tr("Locked") + (": " + reason if not reason.is_empty() else "")])
 	return out
+
+
+func _is_main() -> bool:
+	return bool(worktree.get("is_main", false))
+
+
+## The main worktree's label: its branch, else the commit it is detached at.
+func _main_label() -> String:
+	if bool(worktree["detached"]):
+		var head: String = String(worktree["head"])
+		return ShortHash.of(head) if not head.is_empty() else tr("No branch yet")
+	return _branch_text()
 
 
 func _branch_text() -> String:
@@ -229,8 +254,9 @@ func _update_style() -> void:
 	_update_name_style()
 
 
-## The name in full text when shown or hovered, dimmed when its folder is
-## missing (unless shown: the missing panel), muted otherwise; at most the theme's `max_width` wide, then "…".
+## The name (and home icon) in full text when shown or hovered, dimmed when
+## its folder is missing (unless shown: the missing panel), muted otherwise;
+## at most the theme's `max_width` wide, then "…".
 func _update_name_style() -> void:
 	if not worktree.is_empty() and bool(worktree["prunable"]) and not selected:
 		_name.theme_type_variation = &"WorktreeChipNameMissing"
@@ -238,6 +264,7 @@ func _update_name_style() -> void:
 		_name.theme_type_variation = &"WorktreeChipNameSelected"
 	else:
 		_name.theme_type_variation = &"WorktreeChipName"
+	_home.modulate = _name.get_theme_color(&"font_color")
 	var widest: float = float(get_theme_constant(&"max_width", THEME_TYPE))
 	var natural: float = _name.get_theme_font(&"font").get_string_size(_name.text, HORIZONTAL_ALIGNMENT_LEFT, -1.0,
 			_name.get_theme_font_size(&"font_size")).x

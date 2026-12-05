@@ -506,23 +506,22 @@ func _overflow_selection() -> void:
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
 	var flow: ChipFlow = strip.flow()
-	expect(flow.line_count() > WorktreeStrip.MAX_LINES, "the linked chips wrap past two lines (%d)" % flow.line_count())
+	expect(flow.line_count() > WorktreeStrip.MAX_LINES, "the chips wrap past two lines (%d)" % flow.line_count())
 	expect(strip.overflows(), "the test strip overflows")
 	var line: float = strip.chips()[1].size.y
 	expect(flow.size.y < line * 2.0 + 8.0, "the strip shows two lines of chips (%.0f, a chip %.0f)" % [flow.size.y, line])
 	expect(_chip_in_view(strip, last), "an initially selected last chip scrolls into view")
 	var main_chip: WorktreeChip = strip.chips()[0]
-	expect(main_chip.get_parent() != flow.content(), "the main worktree's chip is outside the flow")
-	expect(absf(main_chip.global_position.y - strip.chips()[1].global_position.y) < 1.0 or flow.scroll_vertical > 0,
-			"on the first line")
-	var main_at: Vector2 = main_chip.global_position
+	expect(main_chip.get_parent() == flow.content() and main_chip.get_index() == 0,
+			"the main worktree's chip leads the flow")
+	expect_eq(main_chip.texts(), {"name": "feature-0", "home": true, "marker": ""}, "with the home icon and its branch")
+	expect(not _chip_in_view(strip, first), "and scrolls away with the others")
 	var scrolled: int = flow.scroll_vertical
-	expect(scrolled > 0, "revealing the last chip scrolled the linked ones")
+	expect(scrolled > 0, "revealing the last chip scrolled the strip")
 	strip.show_worktrees(rows, first)
 	await _settle_strip()
-	expect(_chip_in_view(strip, first), "the main worktree's chip stays in view")
-	expect_eq(main_chip.global_position, main_at, "and in place while the linked chips scroll")
-	expect_eq(flow.scroll_vertical, scrolled, "choosing it leaves the linked chips where they are")
+	expect(_chip_in_view(strip, first), "choosing the main worktree scrolls its chip back into view")
+	expect(flow.scroll_vertical < scrolled, "to the top (%d)" % flow.scroll_vertical)
 	# Filled, not opened: the actions its footer reads left with the test's Main.
 	strip.all_list().fill(rows, first)
 	strip.all_list().choose(13)
@@ -545,7 +544,7 @@ func _overflow_selection() -> void:
 	expect(_chip_in_view(strip, last), "narrowing the strip keeps its selection in view")
 	strip.size.x = 520.0
 	await _settle_strip()
-	rows[0]["name"] = "a-longer-main-worktree-folder"
+	rows[0]["branch"] = "a-longer-main-worktree-branch"
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
 	expect(_chip_in_view(strip, last), "a preceding chip growing keeps the selection in view")
@@ -557,7 +556,7 @@ func _overflow_selection() -> void:
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
 	expect(_chip_in_view(strip, last), "an oversized selected chip shows")
-	rows[0]["name"] = "worktree-00"
+	rows[0]["branch"] = "feature-0"
 	rows.remove_at(13)
 	strip.show_worktrees(rows, first)
 	await _settle_strip()
@@ -646,9 +645,7 @@ func _settle_strip() -> void:
 static func _chip_in_view(strip: WorktreeStrip, path: String) -> bool:
 	for chip: WorktreeChip in strip.chips():
 		if Paths.same(chip.path(), path):
-			var view: Rect2 = strip.get_global_rect()
-			if chip.get_parent() == strip.flow().content():
-				view = strip.flow().get_global_rect()
+			var view: Rect2 = strip.flow().get_global_rect()
 			var rect: Rect2 = chip.get_global_rect()
 			return rect.position.y >= view.position.y - 1.0 and rect.end.y <= view.end.y + 1.0 					and rect.position.x >= view.position.x - 1.0
 	return false
@@ -688,7 +685,8 @@ func _test_chip_tooltips() -> void:
 		"lock_reason": "", "changed": 1, "ahead": 1, "behind": 2, "conflicts": 1, "operation": "rebase"}
 	chip.set_worktree(wt)
 	add_child(chip)
-	expect_eq(chip.texts(), {"name": "login", "marker": "GitConflict"}, "the short name; a conflict outranks changes")
+	expect_eq(chip.texts(), {"name": "login", "home": false, "marker": "GitConflict"},
+			"the short name; a conflict outranks changes")
 	expect_eq(chip.tooltip_text, "repo-login\nmain\nC:/test/repo-login\n1 changed file\n1 conflicted file\n1 commit ahead\n2 commits behind\nRebase in progress",
 			"the tooltip names the folder, branch and path, then the state")
 	_expect_card(chip, [&"FileModified", &"GitConflict", &"GitAhead", &"GitBehind", &"GitConflict"])
@@ -704,7 +702,7 @@ func _test_chip_tooltips() -> void:
 	_expect_card(chip, [&"FileModified", &"GitAhead"], reused)
 	wt.merge({"changed": 0, "ahead": 0, "detached": true}, true)
 	chip.set_worktree(wt)
-	expect_eq(chip.texts(), {"name": "login", "marker": ""}, "a clean detached worktree shows only its name")
+	expect_eq(chip.texts(), {"name": "login", "home": false, "marker": ""}, "a clean detached worktree shows only its name")
 	expect_eq(chip.tooltip_text, "repo-login\nDetached at abcdef1\nC:/test/repo-login\nNo changed files",
 			"known zero does not claim synced; detached is in the tooltip")
 	wt.merge({"changed": -1, "ahead": 9}, true)
@@ -719,6 +717,14 @@ func _test_chip_tooltips() -> void:
 	wt.erase("short_name")
 	chip.set_worktree(wt)
 	expect_eq(chip.texts()["name"], "repo-login", "without a short name the folder is shown")
+	wt.merge({"is_main": true, "prunable": false}, true)
+	chip.set_worktree(wt)
+	expect_eq(chip.texts(), {"name": "abcdef1", "home": true, "marker": "dot"},
+			"the main worktree: a home icon and, detached, its commit")
+	wt.merge({"detached": false}, true)
+	chip.set_worktree(wt)
+	expect_eq(chip.texts()["name"], "main", "else its branch")
+	expect(chip.tooltip_text.begins_with("repo-login\nmain\n"), "its folder stays in the tooltip")
 	chip.queue_free()
 
 

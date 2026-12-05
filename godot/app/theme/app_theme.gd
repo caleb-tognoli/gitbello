@@ -1447,6 +1447,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"max_width", &"WorktreeChip", 200)
 	theme.set_constant(&"separation", &"WorktreeChip", 7)
 	theme.set_constant(&"marker_size", &"WorktreeChip", 12)
+	theme.set_constant(&"icon_size", &"WorktreeChip", 16)
 	theme.set_color(&"changes_color", &"WorktreeChip", p.modified)
 	theme.set_color(&"conflict_color", &"WorktreeChip", p.error)
 	for entry: Array in [[&"WorktreeChipName", p.text_muted], [&"WorktreeChipNameSelected", p.text],
@@ -1464,17 +1465,9 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_font(&"font", &"WorktreeTooltipTitle", bold_font())
 	_variation(theme, &"WorktreeTooltipDim", &"TooltipLabel")
 	theme.set_color(&"font_color", &"WorktreeTooltipDim", p.text_muted)
-	# The worktree icon that starts the strip, and the line after the main worktree
+	# The worktree icon that starts the strip
 	_variation(theme, &"WorktreeRowIcon", &"ToolbarButton")
 	theme.set_color(&"icon_normal_color", &"WorktreeRowIcon", Color(1, 1, 1, 0.7))
-	_variation(theme, &"ChipSeparator", &"VSeparator")
-	theme.set_constant(&"separation", &"ChipSeparator", 9)
-	var chip_line: StyleBoxLine = StyleBoxLine.new()
-	chip_line.color = p.border
-	chip_line.vertical = true
-	chip_line.grow_begin = -5.0
-	chip_line.grow_end = -5.0
-	theme.set_stylebox(&"separator", &"ChipSeparator", chip_line)
 	# Branch and Sync: big raised buttons with room for a ▾ part
 	_variation(theme, &"HeaderRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"HeaderRow", 8)
