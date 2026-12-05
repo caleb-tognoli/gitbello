@@ -93,6 +93,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"changes.save_file": &"Save",
 	&"changes.undo_save": &"Undo",
 	&"changes.restore_line_endings": &"LineEndings",
+	&"changes.restore_bom": &"Undo",
 	&"changes.ignore": &"GitIgnore",
 	&"changes.ignore_file": &"GitIgnore",
 	&"changes.ignore_extension": &"GitIgnore",

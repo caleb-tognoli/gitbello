@@ -1202,6 +1202,12 @@ func _register_change_actions() -> void:
 			_says("No line endings to restore"))
 	Actions.set_visible(&"changes.restore_line_endings", func() -> bool:
 		return in_changes.call() and current_page().changes().can_restore_line_endings())
+	Actions.register(&"changes.restore_bom", "Restore BOM", "Changes",
+			func() -> void: changes.call().restore_bom(), PackedStringArray(),
+			func() -> bool: return in_changes.call() and current_page().changes().can_restore_bom(),
+			_says("No byte order mark to restore"))
+	Actions.set_visible(&"changes.restore_bom", func() -> bool:
+		return in_changes.call() and current_page().changes().can_restore_bom())
 	Actions.register(&"changes.undo_discard", "Undo last discard", "Changes",
 			func() -> void: changes.call().undo_discard(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_undo_discard(),

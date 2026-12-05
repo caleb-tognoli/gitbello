@@ -521,7 +521,9 @@ pub(super) fn sync_draft(scheduler: &JobScheduler, state: &mut RepoState) {
         .draft
         .get_or_insert_with(|| DraftSlot::new(path.clone(), false));
     slot.saved_unseen = false;
-    let text = file.content == DiffContent::Text && !file.header.deleted_file;
+    // A decoded UTF-16 diff is read-only: its lines are not the file's bytes.
+    let text =
+        file.content == DiffContent::Text && !file.header.deleted_file && file.decoded.is_none();
     if !text && slot.draft.is_none() {
         slot.error = Some(DraftError::NotText);
         return;

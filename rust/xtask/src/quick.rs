@@ -41,6 +41,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/backend/amend.rs",
         &["selection", "moves", "shelf_lines"],
     ),
+    ("src/backend/decoded.rs", &["encoding"]),
     ("src/backend/grep.rs", &["search"]),
     ("src/backend/merged.rs", &["branch_delete", "worktrees"]),
     ("src/backend/path_log.rs", &["file_history"]),
@@ -49,7 +50,8 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/backend/shelf_parts.rs",
         &["shelf_files", "shelf_lines", "shelves"],
     ),
-    ("src/diff/eol.rs", &["line_endings"]),
+    ("src/diff/encoding.rs", &["encoding", "line_endings"]),
+    ("src/diff/eol.rs", &["line_endings", "encoding"]),
     ("src/diff/markdown/", &["markdown_diffs"]),
     (
         "src/diff/viewer.rs",
@@ -954,6 +956,7 @@ mod tests {
         assert_eq!(
             core_names(&s),
             [
+                "encoding",
                 "highlight",
                 "line_endings",
                 "line_states",

@@ -3616,6 +3616,24 @@ impl RepoSession {
             .unwrap_or(false)
     }
 
+    /// Puts back the UTF-8 byte order mark the unstaged changes of `paths`
+    /// added or removed, keeping the rest; backed up first for
+    /// `undo_discard`. Label `restore bom`.
+    #[func]
+    fn restore_bom(&self, paths: PackedStringArray) -> i64 {
+        let paths = path_list(&paths);
+        job_id(runtime_cell::with(|rt| rt.restore_bom(&self.key, paths)).flatten())
+    }
+
+    /// Whether `restore_bom(paths)` has something to restore: the Changes
+    /// diff's file is among `paths` and shows a byte order mark added or
+    /// removed.
+    #[func]
+    fn can_restore_bom(&self, paths: PackedStringArray) -> bool {
+        let paths = path_list(&paths);
+        self.read(|s| s.can_restore_bom(&paths)).unwrap_or(false)
+    }
+
     #[func]
     fn can_undo_discard(&self) -> bool {
         self.read(RepoState::can_undo_discard).unwrap_or(false)

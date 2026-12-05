@@ -44,6 +44,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   recreated or deleted and what a worktree keeps, and warns when a branch was pushed since.
   Local changes stay, and the toast offers Undo.
 
+### Encodings
+- A file whose only change is a UTF-8 byte order mark added or removed shows a card ("Byte
+  order mark added") with Show diff and, in Changes, **Restore BOM**, which puts the mark
+  back as the index had it (Edit → Undo takes it back). When other lines changed too, a row
+  above the diff says so.
+- UTF-16 files (with their byte order mark) diff as text instead of "Binary file changed",
+  everywhere a diff shows. They are read-only: tick the whole file in the list. A file saved
+  in another encoding gets an "Encoding: UTF-8 → UTF-16 LE" row, or the card when its text
+  is the same.
+
 ### Activity
 - The side panel stays readable with long names: events sit under one heading per branch
   and per repository, each row is its icon, its text and its time (always shown), and the

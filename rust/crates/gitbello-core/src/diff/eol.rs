@@ -6,6 +6,7 @@
 //! Endings are read as git compares them: a line's text keeps its `\r`, so
 //! a repository that normalizes endings shows no ending changes at all.
 
+use super::encoding::{BomChange, Encoding};
 use super::{FileDiff, LineKind};
 
 /// The endings of some lines.
@@ -55,6 +56,12 @@ pub enum Marker {
         to: Endings,
         lines: u32,
     },
+    /// A UTF-8 byte order mark was added or removed (shown above the first
+    /// line).
+    Bom(BomChange),
+    /// The file's encoding changed (a decoded UTF-16 diff; shown above the
+    /// first line).
+    Encoding { from: Encoding, to: Encoding },
 }
 
 /// How the final newline changed.

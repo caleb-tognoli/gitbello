@@ -419,6 +419,11 @@ impl DiffLayout {
             }
             return layout;
         }
+        // A byte order mark or encoding change: rows above everything.
+        for marker in diff.top_markers() {
+            layout.unified.push(Run::Marker(marker));
+            layout.split.push(Run::Marker(marker));
+        }
         // Side-by-side rows of the hunk headers.
         let mut header_rows = Vec::with_capacity(diff.hunks.len());
         for row in 0..diff.split_row_count() {

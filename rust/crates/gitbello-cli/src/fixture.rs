@@ -1,4 +1,4 @@
-//! `gitbello-cli fixture <dir> [--repos N] [--images] [--eol] [--whitespace] [--syntax] [--history] [--markdown]`: builds
+//! `gitbello-cli fixture <dir> [--repos N] [--images] [--eol] [--encoding] [--whitespace] [--syntax] [--history] [--markdown]`: builds
 //! throwaway repositories for the Godot smoke tests (GDScript never runs git itself).
 //!
 //! Each `repo-<n>` has: two commits on `main`, a `feature/login` branch, a
@@ -7,7 +7,7 @@
 //! remote also has a commit (`remote.txt`) that `repo-<n>` has not fetched,
 //! so a fetch leaves `main` one ahead and one behind. `--images` adds the
 //! image repositories of `image_fixture`, `--eol` the line-endings one of
-//! `eol_fixture`, `--whitespace` the whitespace one of `whitespace_fixture`, `--syntax` the syntax one of `syntax_fixture`, `--history` the file-history one
+//! `eol_fixture`, `--encoding` the encodings one of `encoding_fixture`, `--whitespace` the whitespace one of `whitespace_fixture`, `--syntax` the syntax one of `syntax_fixture`, `--history` the file-history one
 //! of `history_fixture`, `--markdown` the Markdown one of `markdown_fixture`.
 
 use std::fs;
@@ -21,6 +21,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut repos = 1usize;
     let mut images = false;
     let mut eol = false;
+    let mut encoding = false;
     let mut whitespace = false;
     let mut syntax = false;
     let mut history = false;
@@ -37,6 +38,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             "--images" => images = true,
             "--eol" => eol = true,
+            "--encoding" => encoding = true,
             "--whitespace" => whitespace = true,
             "--syntax" => syntax = true,
             "--history" => history = true,
@@ -55,7 +57,7 @@ pub fn run(args: &[String]) -> Result<()> {
     fs::write(&global_config, "")?;
     // The repositories are independent: build them all at once.
     type Build = fn(&Git<'_>, &Path) -> Result<()>;
-    let extras: [(bool, &str, Build, &str); 6] = [
+    let extras: [(bool, &str, Build, &str); 7] = [
         (
             images,
             "images",
@@ -67,6 +69,12 @@ pub fn run(args: &[String]) -> Result<()> {
             "eol",
             crate::eol_fixture::build,
             "the line-endings repository",
+        ),
+        (
+            encoding,
+            "encoding",
+            crate::encoding_fixture::build,
+            "the encodings repository",
         ),
         (
             whitespace,

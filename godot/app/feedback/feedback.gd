@@ -31,6 +31,7 @@ const VERBS: Dictionary[String, String] = {
 	"restore shelf file": "Restoring the shelved file",
 	"discard shelf file": "Discarding the shelved file",
 	"restore line endings": "Restoring line endings",
+	"restore bom": "Restoring BOM",
 	"cherry-pick": "Cherry-picking",
 	"revert": "Reverting",
 	"reset": "Resetting",

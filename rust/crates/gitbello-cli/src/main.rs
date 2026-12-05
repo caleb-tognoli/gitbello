@@ -1,6 +1,7 @@
 //! Dev-only headless harness for `gitbello-core`.
 
 mod busy_bench;
+mod encoding_fixture;
 mod eol_fixture;
 mod fast_forward_cmd;
 mod fixture;
@@ -71,7 +72,7 @@ commands:
   op-state <path>                  git dirs and in-progress operation
   watch <path>                     print refreshes file changes would trigger
   config                           print the config file path and contents
-  fixture <dir> [--repos N] [--images] [--eol] [--whitespace] [--syntax] [--history] [--markdown]
+  fixture <dir> [--repos N] [--images] [--eol] [--encoding] [--whitespace] [--syntax] [--history] [--markdown]
                                    create throwaway repos for UI smoke tests
   home-bench <dir> [--depth N] [--max N]
                                    time Home's scan and summaries (read-only)

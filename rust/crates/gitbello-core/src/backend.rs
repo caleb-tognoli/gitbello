@@ -42,6 +42,7 @@ mod activity;
 mod amend;
 mod blame;
 mod compare;
+mod decoded;
 mod grep;
 mod identity;
 mod ignore;
@@ -1750,7 +1751,10 @@ impl GitBackend for CliBackend {
         };
         let mut diff = parse_diff(&output).map_err(|e| unexpected(&[command.as_str()], e))?;
         if let DiffContent::Binary { .. } = diff.content {
-            diff.content = self.binary_sizes(toplevel, target, cancel);
+            match self.decoded_diff(toplevel, target, &diff, limit, ignore_whitespace, cancel)? {
+                Some(decoded) => diff = decoded,
+                None => diff.content = self.binary_sizes(toplevel, target, cancel),
+            }
         }
         if ignore_whitespace && diff.content == DiffContent::Text {
             diff.forget_endings();

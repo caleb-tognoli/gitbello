@@ -10,8 +10,9 @@ extends VirtualList
 ## `[start, end)` pairs, tinted, more strongly on a `current` line; `found` =
 ## the find bar's matches (`DiffFind`), tinted, `find_current` more strongly;
 ## `index` -1 for an unchanged line
-## outside the hunks; kind 5 = a marker row, `marker` `no_newline` or
-## `line_endings` with `from`, `to` and `lines`). Side-by-side rows come from
+## outside the hunks; kind 5 = a marker row, `marker` `no_newline`,
+## `line_endings` with `from`, `to` and `lines`, `bom` with `change` or
+## `encoding` with `from` and `to`). Side-by-side rows come from
 ## `split_source.call(start, count)` as `{left, right}` lines (or {}).
 ## Only a window around the visible rows is fetched.
 ##
@@ -59,6 +60,9 @@ const KIND_BASE: int = 4
 ## A note between lines: no newline at the end of the file, or (after the
 ## last line) line endings changed. Not text: never selected or copied.
 const KIND_MARKER: int = 5
+## Marker rows that span both sides side by side (a no-newline row shows on
+## its side only).
+const SPANNING_MARKERS: PackedStringArray = ["line_endings", "bom", "encoding"]
 ## A conflict header's buttons: what each keeps (`%s` is the side's name)
 ## and the action whose shortcut its tooltip names.
 const BLOCK_TIPS: Dictionary[String, String] = {
@@ -1280,7 +1284,7 @@ func _draw_line_row(data: Dictionary, index: int, rect: Rect2) -> void:
 		return
 	var left: Dictionary = data["left"]
 	var right: Dictionary = data["right"]
-	if int(left.get("kind", -1)) in [KIND_HUNK, KIND_BASE] or String(left.get("marker", "")) == "line_endings":
+	if int(left.get("kind", -1)) in [KIND_HUNK, KIND_BASE] or String(left.get("marker", "")) in SPANNING_MARKERS:
 		_draw_side(left, index, 0, rect, 1)
 		return
 	var half: float = floorf(rect.size.x / 2.0)
@@ -1391,12 +1395,29 @@ func _draw_marker(data: Dictionary, rect: Rect2, gutter: float) -> void:
 			maxf(0.0, rect.end.x - _padding - left), _font_size, _colors[&"hunk_color"])
 
 
-## What a marker row says: "No newline at end of file", or "Line endings:
-## CRLF → LF (6 lines)".
+## What a marker row says: "No newline at end of file", "Line endings:
+## CRLF → LF (6 lines)", "Byte order mark added" or "Encoding: UTF-8 →
+## UTF-16 LE".
 static func marker_label(data: Dictionary) -> String:
-	if String(data.get("marker", "")) == "line_endings":
-		return endings_label(data)
+	match String(data.get("marker", "")):
+		"line_endings":
+			return endings_label(data)
+		"bom":
+			return bom_label(String(data.get("change", "")))
+		"encoding":
+			return encoding_label(data)
 	return TranslationServer.translate("No newline at end of file")
+
+
+## "Byte order mark added" or "Byte order mark removed".
+static func bom_label(change: String) -> String:
+	return TranslationServer.translate("Byte order mark removed" if change == "removed" else "Byte order mark added")
+
+
+## "Encoding: UTF-8 → UTF-16 LE" from `encoding` (`from`, `to`).
+static func encoding_label(encoding: Dictionary) -> String:
+	return String(TranslationServer.translate("Encoding: %s → %s")) % [
+		String(encoding.get("from", "")), String(encoding.get("to", ""))]
 
 
 ## "Line endings: CRLF → LF (6 lines)" from `endings` (`from`, `to`, `lines`).

@@ -139,6 +139,9 @@ var _disk_text: Label = Label.new()
 var _disk_buttons: Array[Button] = []
 ## The path ends with the unsaved dot.
 var _unsaved: bool = false
+## The path's tooltip line on a diff decoded from UTF-16 in Changes, which
+## ticks only whole ("UTF-16 LE: tick the whole file in the list").
+var _decoded_tip: String = ""
 ## The image viewer's context menu (Open) and the side it was opened on.
 var _image_menu: ActionMenu = ActionMenu.new()
 var _image_menu_side: String = ""
@@ -833,6 +836,9 @@ func show_info(info: Dictionary) -> void:
 	var key: String = String(info["kind"]) + ":" + path
 	var code: String = String(info.get("code", ""))
 	_show_code(code)
+	var decoded: String = String(info.get("decoded", ""))
+	_decoded_tip = "" if decoded.is_empty() or String(info.get("kind", "")) not in ["head", "untracked", "amend"] \
+			else tr("%s: tick the whole file in the list") % decoded
 	_show_path(path, String(info.get("original_path", "")), int(info.get("similarity", -1)))
 	var notes: PackedStringArray = info.get("notes", PackedStringArray())
 	var translated_notes: PackedStringArray = PackedStringArray()
@@ -907,17 +913,9 @@ func show_info(info: Dictionary) -> void:
 	match content:
 		"conflict":
 			_show_conflict(info, keep)
+		"text", "combined", "empty" when bool(info.get("eol_only", false)) and not _eol_full.has(key):
+			_show_eol_card(info, content, code)
 		"text", "combined":
-			if bool(info.get("eol_only", false)) and not _eol_full.has(key):
-				_view.show_lines(0, 0, false)
-				_show_whole_button(false, false)
-				_set_offered("none", PackedStringArray())
-				var buttons: Array = [["eol_show_diff", tr("Show diff"), AppTheme.icon(&"TextFile")]]
-				# The working copy in Changes can get its endings back.
-				if String(info.get("kind", "")) == "head":
-					buttons.push_front(["eol_restore", tr("Restore line endings"), AppTheme.icon(&"Undo")])
-				show_card(eol_card_text(info), buttons, code)
-				return
 			if showing_preview() and content == "text":
 				_show_markdown(info.get("markdown", {}), keep)
 				return
@@ -1328,11 +1326,34 @@ func _side_dot(side: int) -> Texture2D:
 	return AppTheme.dot(get_theme_color(&"ours_mark" if side == 0 else &"theirs_mark", DiffView.DIFF_THEME_TYPE))
 
 
-## The card of a diff whose only changes are its endings and its final
-## newline: each change on a line of its own.
+## The card of a diff whose only changes are its endings, its final
+## newline, its byte order mark or its encoding, with Show diff (when there
+## are lines to show) and, on the working copy in Changes, Restore BOM and
+## Restore line endings.
+func _show_eol_card(info: Dictionary, content: String, code: String) -> void:
+	_view.show_lines(0, 0, false)
+	_show_whole_button(false, false)
+	_set_offered("none", PackedStringArray())
+	var buttons: Array = []
+	if content != "empty":
+		buttons.append(["eol_show_diff", tr("Show diff"), AppTheme.icon(&"TextFile")])
+	if String(info.get("kind", "")) == "head":
+		var endings: Dictionary = info.get("endings", {})
+		if not endings.is_empty() or not String(info.get("final_newline", "")).is_empty():
+			buttons.push_front(["eol_restore", tr("Restore line endings"), AppTheme.icon(&"Undo")])
+		if not String(info.get("bom", "")).is_empty():
+			buttons.push_front(["bom_restore", tr("Restore BOM"), AppTheme.icon(&"Undo")])
+	show_card(eol_card_text(info), buttons, code)
+
+
+## The card's text: each change on a line of its own.
 static func eol_card_text(info: Dictionary) -> String:
 	var endings: Dictionary = info.get("endings", {})
 	var parts: PackedStringArray = PackedStringArray()
+	if not String(info.get("bom", "")).is_empty():
+		parts.append(DiffView.bom_label(String(info["bom"])))
+	if info.has("encoding"):
+		parts.append(DiffView.encoding_label(info["encoding"]))
 	if not endings.is_empty():
 		parts.append(DiffView.endings_label(endings))
 	match String(info.get("final_newline", "")):
@@ -1526,6 +1547,11 @@ func path_text() -> String:
 	return _path.get_parsed_text()
 
 
+## The header path's tooltip (smoke tests).
+func path_tooltip() -> String:
+	return _path.tooltip_text
+
+
 ## `path` with everything before the file name muted; a rename or copy shows
 ## both full paths, `src/util.rs → lib/util.rs`, folders cut from the left
 ## when narrow (`FileRowPainter.header_path`). The tooltip says where a
@@ -1570,6 +1596,8 @@ func _show_path(path: String, original: String, similarity: int) -> void:
 		_path.tooltip_text = "%s\n%s" % [path, tip]
 	if _unsaved and not path.is_empty():
 		_path.tooltip_text += "\n" + tr("Unsaved edits")
+	if not _decoded_tip.is_empty():
+		_path.tooltip_text += "\n" + _decoded_tip
 
 
 func _apply_theme() -> void:

@@ -192,6 +192,8 @@ func _ready() -> void:
 	_diff_panel.card_action.connect(func(id: String) -> void:
 		if id == "eol_restore":
 			restore_line_endings(PackedStringArray([String(session.diff_info().get("path", ""))]))
+		elif id == "bom_restore":
+			restore_bom(PackedStringArray([String(session.diff_info().get("path", ""))]))
 		elif is_conflict_shown() and ops != null:
 			var path: String = conflict_path()
 			_unsaved.before_action(func() -> void: ops.resolve_file(path, id), PackedStringArray([path])))
@@ -818,6 +820,28 @@ func can_restore_line_endings() -> bool:
 	return session != null and session.can_restore_line_endings(_restore_paths())
 
 
+## Restore BOM: the files get back the UTF-8 byte order mark they had (an
+## added one goes, a removed one comes back), with Undo like a discard.
+## `paths` defaults to the highlighted files, or the diff's file from the
+## diff.
+func restore_bom(paths: PackedStringArray = PackedStringArray()) -> void:
+	if paths.is_empty():
+		paths = _restore_paths()
+	if session == null or not session.can_restore_bom(paths):
+		return
+	if _unsaved.blocks(paths):
+		_unsaved.before_action(restore_bom.bind(paths), paths)
+		return
+	var job: int = session.restore_bom(paths)
+	if feedback != null:
+		feedback.track(session, job, "Restoring BOM", tr("Restored the BOM in %s") % _describe(paths),
+				null, Callable(), undo_discard)
+
+
+func can_restore_bom() -> bool:
+	return session != null and session.can_restore_bom(_restore_paths())
+
+
 func _restore_paths() -> PackedStringArray:
 	var focus: Control = get_viewport().gui_get_focus_owner() if is_inside_tree() else null
 	if focus != null and (focus == _diff_view or _diff_panel.is_ancestor_of(focus)):
@@ -1117,7 +1141,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	# the checked files).
 	var ids: Array = Menus.changed_file(_ignore_menu())
 	if source == _diff_view:
-		ids = Menus.diff([&"changes.restore_line_endings", &"changes.shelve_lines", &"changes.discard",
+		ids = Menus.diff([&"changes.restore_line_endings", &"changes.restore_bom", &"changes.shelve_lines", &"changes.discard",
 				&"changes.undo_discard"])
 		if has_conflict_blocks():
 			ids = Menus.conflict_block()

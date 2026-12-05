@@ -212,6 +212,8 @@ pub const UNDO_DISCARD_JOB_LABEL: &str = "undo discard";
 /// Labels of the line-ending jobs.
 pub const RESTORE_ENDINGS_JOB_LABEL: &str = "restore line endings";
 pub const ENDINGS_SCAN_JOB_LABEL: &str = "scan line endings";
+/// Label of the job that puts back a UTF-8 byte order mark's state.
+pub const RESTORE_BOM_JOB_LABEL: &str = "restore bom";
 
 /// Files with as many lines added as removed that the line-endings scan
 /// reads the diffs of, at most, after a status refresh.
@@ -311,6 +313,7 @@ const REFRESH_ON_FAILURE: &[&str] = &[
     DISCARD_SHELF_FILE_JOB_LABEL,
     UNDO_SHELF_DISCARD_JOB_LABEL,
     RESTORE_ENDINGS_JOB_LABEL,
+    RESTORE_BOM_JOB_LABEL,
     IGNORE_JOB_LABEL,
     UNDO_IGNORE_JOB_LABEL,
     REMOVE_IGNORE_RULE_JOB_LABEL,
@@ -1591,6 +1594,27 @@ impl RepoState {
         })
     }
 
+    /// Whether Restore BOM has something to do in `paths`: the Changes
+    /// diff's file is among them, shows a UTF-8 byte order mark added or
+    /// removed, and has unstaged edits.
+    pub fn can_restore_bom(&self, paths: &[PathBuf]) -> bool {
+        let Some(path) = self
+            .diff
+            .as_ref()
+            .filter(|d| d.diff().is_some_and(|f| f.bom().change.is_some()))
+            .map(|d| d.target().path.clone())
+        else {
+            return false;
+        };
+        paths.contains(&path)
+            && self.status.as_ref().is_some_and(|status| {
+                status
+                    .changes
+                    .iter()
+                    .any(|c| c.path == path && has_unstaged_edit(c))
+            })
+    }
+
     /// The commit selection (ARCHITECTURE §3.10).
     pub fn selection(&self) -> &Selection {
         &self.selection
@@ -1617,6 +1641,7 @@ impl RepoState {
         ) && !self.commit_mode().locks_picks()
             && self.selection.pick(&state.target.path).is_some()
             && diff.content == DiffContent::Text
+            && diff.decoded.is_none()
             && !diff.hunks.is_empty()
             && diff.header.renamed_from.is_none()
             && diff.header.copied_from.is_none()
@@ -1677,6 +1702,7 @@ impl RepoState {
         };
         kind_ok
             && diff.content == DiffContent::Text
+            && diff.decoded.is_none()
             && !diff.hunks.is_empty()
             && diff.header.renamed_from.is_none()
             && diff.header.copied_from.is_none()
@@ -3356,6 +3382,43 @@ impl Runtime {
         )))
     }
 
+    /// Puts back the UTF-8 byte order mark the unstaged changes of `paths`
+    /// added or removed, keeping the rest (see
+    /// [`crate::diff::encoding::restore_bom`]), after backing the files up
+    /// for [`Runtime::undo_discard`]. Untracked files, staged changes and
+    /// UTF-16 files are left alone.
+    pub fn restore_bom(&self, key: &Path, paths: Vec<PathBuf>) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let status = self.repos.get(key)?.status()?;
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|p| {
+                status
+                    .changes
+                    .iter()
+                    .any(|c| c.path == *p && has_unstaged_edit(c))
+            })
+            .collect();
+        if paths.is_empty() {
+            return None;
+        }
+        Some(self.scheduler.submit(JobSpec::write(
+            key,
+            RESTORE_BOM_JOB_LABEL,
+            RefreshSet::EMPTY.with(RefreshKind::Status),
+            move |ctx| {
+                let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                let mut restored = Vec::new();
+                for path in &paths {
+                    if let Some(bytes) = restored_bom(backend, &toplevel, path, cancel)? {
+                        restored.push((path.clone(), bytes));
+                    }
+                }
+                write_restored(backend, &toplevel, restored, cancel)
+            },
+        )))
+    }
+
     /// Puts back the line endings (and final newline) the unstaged changes
     /// of `paths` changed, keeping their text (see
     /// [`crate::diff::eol::restore_endings`]), after backing the files up
@@ -3388,19 +3451,7 @@ impl Runtime {
                         restored.push((path.clone(), bytes));
                     }
                 }
-                let changed: Vec<PathBuf> = restored.iter().map(|(p, _)| p.clone()).collect();
-                let backups = backend.backup(&toplevel, &changed, cancel)?;
-                for (path, bytes) in restored {
-                    let target = toplevel.join(&path);
-                    fs::write(&target, bytes).map_err(|err| {
-                        GitError::new(
-                            format!("write {}", target.display()),
-                            GitErrorKind::Io,
-                            err.to_string(),
-                        )
-                    })?;
-                }
-                Ok(JobOutput::Discarded(backups))
+                write_restored(backend, &toplevel, restored, cancel)
             },
         )))
     }
@@ -6252,6 +6303,65 @@ fn has_unstaged_edit(change: &FileChange) -> bool {
         )
 }
 
+/// Backs up the files of `restored` (for Undo, like a discard), then
+/// writes each one's new bytes.
+fn write_restored(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    restored: Vec<(PathBuf, Vec<u8>)>,
+    cancel: &CancelToken,
+) -> Result<JobOutput, GitError> {
+    let changed: Vec<PathBuf> = restored.iter().map(|(p, _)| p.clone()).collect();
+    let backups = backend.backup(toplevel, &changed, cancel)?;
+    for (path, bytes) in restored {
+        let target = toplevel.join(&path);
+        fs::write(&target, bytes).map_err(|err| {
+            GitError::new(
+                format!("write {}", target.display()),
+                GitErrorKind::Io,
+                err.to_string(),
+            )
+        })?;
+    }
+    Ok(JobOutput::Discarded(backups))
+}
+
+/// The working copy of `path` with the UTF-8 byte order mark its unstaged
+/// changes added or removed put back, or `None` when they did neither.
+fn restored_bom(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    path: &Path,
+    cancel: &CancelToken,
+) -> Result<Option<Vec<u8>>, GitError> {
+    let diff = backend.diff(
+        toplevel,
+        &unstaged_target(path),
+        Some(OLD_FILE_LIMIT),
+        cancel,
+    )?;
+    let Some(change) = diff.bom().change.filter(|_| diff.decoded.is_none()) else {
+        return Ok(None);
+    };
+    let target = toplevel.join(path);
+    let working = fs::read(&target).map_err(|err| {
+        GitError::new(
+            format!("read {}", target.display()),
+            GitErrorKind::Io,
+            err.to_string(),
+        )
+    })?;
+    crate::diff::encoding::restore_bom(change, &working)
+        .map(Some)
+        .ok_or_else(|| {
+            GitError::new(
+                format!("restore bom {}", path.display()),
+                GitErrorKind::Stale,
+                "the file changed while its byte order mark was restored; try again",
+            )
+        })
+}
+
 /// The working copy of `path` with the line endings its unstaged changes
 /// changed put back, or `None` when there are none (or it is not text).
 fn restored_endings(
@@ -6274,7 +6384,7 @@ fn restored_endings(
         Some(OLD_FILE_LIMIT),
         cancel,
     )?;
-    if diff.content != DiffContent::Text {
+    if diff.content != DiffContent::Text || diff.decoded.is_some() {
         return Ok(None);
     }
     crate::diff::eol::restore_endings(&diff, &working).map_err(|_| {
@@ -6734,14 +6844,16 @@ fn read_side(
     source: &StatesSource,
     cancel: &CancelToken,
 ) -> Result<Option<Vec<u8>>, GitError> {
-    match source {
-        StatesSource::Blob(oid) => backend.blob(repo, oid, OLD_FILE_LIMIT, cancel),
+    let bytes = match source {
+        StatesSource::Blob(oid) => backend.blob(repo, oid, OLD_FILE_LIMIT, cancel)?,
         StatesSource::File(path) => {
             let fits = fs::metadata(path).is_ok_and(|m| m.len() <= OLD_FILE_LIMIT as u64);
-            Ok(fits.then(|| fs::read(path).ok()).flatten())
+            fits.then(|| fs::read(path).ok()).flatten()
         }
-        StatesSource::None | StatesSource::Old(_) | StatesSource::TooLarge => Ok(None),
-    }
+        StatesSource::None | StatesSource::Old(_) | StatesSource::TooLarge => None,
+    };
+    // A UTF-16 side is shown decoded, as its diff is.
+    Ok(bytes.map(crate::diff::encoding::text_for_diff))
 }
 
 /// A Markdown preview's pictures, as read.
@@ -7212,7 +7324,8 @@ fn submit_old_file(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSl
     scheduler.submit(JobSpec::read(&key, OLD_FILE_JOB_LABEL, move |ctx| {
         let text = ctx
             .backend()
-            .blob(ctx.repo(), &oid, OLD_FILE_LIMIT, ctx.cancel_token())?;
+            .blob(ctx.repo(), &oid, OLD_FILE_LIMIT, ctx.cancel_token())?
+            .map(crate::diff::encoding::text_for_diff);
         Ok(JobOutput::OldFile { oid, text })
     }));
     true

@@ -7,7 +7,8 @@ use gitbello_core::changes::{change_code, is_conflicted, FilePick};
 use gitbello_core::compare::{
     CompareCommit, CompareFile, CompareMode, CompareSide, OnlyOn, RecentComparison, ResolvedSide,
 };
-use gitbello_core::diff::eol::{EndingSummary, FinalNewline, Marker};
+use gitbello_core::diff::encoding::{BomChange, Encoding};
+use gitbello_core::diff::eol::{FinalNewline, Marker};
 use gitbello_core::diff::find::FindQuery;
 use gitbello_core::diff::image::{ImageSides, SideImage};
 use gitbello_core::diff::markdown::{
@@ -1371,7 +1372,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
             };
             set_offered(&mut info, &offered);
             if diff.content == DiffContent::Text {
-                set_endings(&mut info, diff.endings());
+                set_endings(&mut info, diff);
             }
             if let Some(images) = state.images() {
                 info.set("image", &images_info(images));
@@ -1605,8 +1606,29 @@ pub fn image_side_info(side: &SideImage) -> VarDictionary {
 
 /// `endings` (`{from, to, lines}`: `LF`, `CRLF` or `mixed`, and the lines
 /// whose ending changed; absent when none did), `final_newline` (`added`,
-/// `removed` or empty) and `eol_only` (nothing else changed) of a text diff.
-fn set_endings(info: &mut VarDictionary, summary: &EndingSummary) {
+/// `removed` or empty), `bom` (a UTF-8 byte order mark `added`, `removed`
+/// or empty), `encoding` (`{from, to}` names like `UTF-16 LE`, when a
+/// decoded diff's encoding changed), `decoded` (the new side's encoding, or
+/// the old side's for a deleted file, when the diff was decoded from UTF-16
+/// and is read-only; else empty) and `eol_only` (nothing else changed: the
+/// card shows) of a text diff.
+fn set_endings(info: &mut VarDictionary, diff: &FileDiff) {
+    let summary = diff.endings();
+    info.set("bom", diff.bom().change.map_or("", BomChange::id));
+    if let Some(decoded) = diff.decoded {
+        info.set(
+            "decoded",
+            decoded.new.or(decoded.old).map_or("", Encoding::label),
+        );
+        if let Some((from, to)) = decoded.change() {
+            info.set(
+                "encoding",
+                &vdict! { "from" => from.label(), "to" => to.label() },
+            );
+        }
+    } else {
+        info.set("decoded", "");
+    }
     if let Some((from, to)) = summary.changed {
         info.set(
             "endings",
@@ -1621,11 +1643,12 @@ fn set_endings(info: &mut VarDictionary, summary: &EndingSummary) {
         "final_newline",
         summary.final_newline.map_or("", FinalNewline::id),
     );
-    info.set("eol_only", summary.only);
+    info.set("eol_only", diff.marks_only());
 }
 
-/// A marker row (`index` -1, `kind` 5): `marker` is `no_newline` or
-/// `line_endings` (with `from`, `to` and `lines`).
+/// A marker row (`index` -1, `kind` 5): `marker` is `no_newline`,
+/// `line_endings` (with `from`, `to` and `lines`), `bom` (with `change`,
+/// `added` or `removed`) or `encoding` (with `from` and `to`).
 fn marker_line(marker: &Marker) -> VarDictionary {
     let mut line = plain_line(5, 0, 0, b"", &Syntax::plain(), LineState::default());
     match marker {
@@ -1635,6 +1658,15 @@ fn marker_line(marker: &Marker) -> VarDictionary {
             line.set("from", from.id());
             line.set("to", to.id());
             line.set("lines", i64::from(*lines));
+        }
+        Marker::Bom(change) => {
+            line.set("marker", "bom");
+            line.set("change", change.id());
+        }
+        Marker::Encoding { from, to } => {
+            line.set("marker", "encoding");
+            line.set("from", from.label());
+            line.set("to", to.label());
         }
     }
     line

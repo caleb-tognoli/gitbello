@@ -530,6 +530,7 @@ fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
         "24",
         "--images",
         "--eol",
+        "--encoding",
         "--whitespace",
         "--syntax",
         "--history",

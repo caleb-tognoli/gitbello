@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::repo::{Change, ParseError};
 
+pub mod encoding;
 pub mod eol;
 pub mod find;
 pub mod image;
@@ -101,6 +102,14 @@ impl DiffKind {
     /// typed in, so it always shows every change.
     pub fn ignores_whitespace(self) -> bool {
         matches!(self, Self::Commit | Self::Working)
+    }
+
+    /// Whether the new side is the file in the working tree.
+    pub fn reads_working_tree(self) -> bool {
+        matches!(
+            self,
+            Self::Unstaged | Self::Untracked | Self::Head | Self::Amend | Self::Working
+        )
     }
 }
 
@@ -281,6 +290,10 @@ pub struct FileDiff {
     markers: Vec<(usize, eol::Marker)>,
     split_markers: Vec<(usize, eol::Marker)>,
     endings: eol::EndingSummary,
+    bom: encoding::BomSummary,
+    /// Set when git found the file binary and its sides were decoded from
+    /// UTF-16 to be diffed as text: read-only (no picks, no typing).
+    pub decoded: Option<encoding::Decoded>,
     /// Read with `-w` and every change was whitespace: nothing is left to
     /// show.
     pub whitespace_only: bool,
@@ -342,12 +355,50 @@ impl FileDiff {
         &self.endings
     }
 
+    /// What the diff does to a UTF-8 byte order mark.
+    pub fn bom(&self) -> &encoding::BomSummary {
+        &self.bom
+    }
+
+    /// The rows shown above the diff's first line: a byte order mark added
+    /// or removed, the encoding changed.
+    pub fn top_markers(&self) -> Vec<eol::Marker> {
+        let mut markers = Vec::new();
+        if let Some(change) = self.bom.change {
+            markers.push(eol::Marker::Bom(change));
+        }
+        if let Some((from, to)) = self.decoded.and_then(|d| d.change()) {
+            markers.push(eol::Marker::Encoding { from, to });
+        }
+        markers
+    }
+
+    /// Only the encoding changed: decoded, both sides' text is the same.
+    pub fn encoding_only(&self) -> bool {
+        self.lines.is_empty() && self.decoded.is_some_and(|d| d.change().is_some())
+    }
+
+    /// Nothing changed but line endings, the final newline, the byte order
+    /// mark or the encoding: the diff shows a card instead of its lines.
+    pub fn marks_only(&self) -> bool {
+        self.endings.only || self.bom.only || self.encoding_only()
+    }
+
     /// Drops what the diff says about line endings (the row after its last
     /// line, the endings-only card): read with `-w`, it leaves out lines
     /// whose endings alone changed, so the rest would miscount. The
     /// no-newline rows stay.
     pub fn forget_endings(&mut self) {
         self.endings = eol::EndingSummary::default();
+    }
+
+    /// This diff of decoded texts under `header` (the real file's, so its
+    /// paths and blob ids are git's), with the encodings it was decoded from.
+    pub fn with_header(mut self, header: DiffHeader, decoded: encoding::Decoded) -> Self {
+        self.header = header;
+        self.decoded = Some(decoded);
+        self.bom = encoding::bom_summary(&self);
+        self
     }
 
     /// Fills the pairing tables and the markers once the lines are final.
@@ -389,12 +440,16 @@ impl FileDiff {
         }
         (self.markers, self.split_markers) = eol::markers(self);
         self.endings = eol::summary(self);
+        self.bom = encoding::bom_summary(self);
     }
 
     /// No lines and no notes: the file matches its base, or a rename or
     /// copy changed nothing in it.
     pub fn is_empty(&self) -> bool {
-        self.lines.is_empty() && self.content == DiffContent::Text && self.header.notes().is_empty()
+        self.lines.is_empty()
+            && self.content == DiffContent::Text
+            && self.header.notes().is_empty()
+            && !self.encoding_only()
     }
 
     pub fn line(&self, index: usize) -> Option<DiffLine<'_>> {
@@ -640,12 +695,23 @@ fn untracked_lines(content: &[u8]) -> FileDiff {
         },
         ..FileDiff::default()
     };
+    let decoded;
+    let mut content = content;
     if looks_binary(content) {
-        diff.content = DiffContent::Binary {
-            old_size: None,
-            new_size: Some(content.len() as u64),
-        };
-        return diff;
+        match encoding::decode_sides(None, Some(content)) {
+            Some((_, text, sides)) => {
+                decoded = text;
+                content = &decoded;
+                diff.decoded = Some(sides);
+            }
+            None => {
+                diff.content = DiffContent::Binary {
+                    old_size: None,
+                    new_size: Some(content.len() as u64),
+                };
+                return diff;
+            }
+        }
     }
     let count = split_lines(content).count() as u32;
     if count == 0 {

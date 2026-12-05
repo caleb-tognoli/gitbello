@@ -62,6 +62,10 @@ pub fn build_patch(
     selected: &[usize],
     mode: PatchMode,
 ) -> Option<Vec<u8>> {
+    // A decoded UTF-16 diff's lines are not the file's bytes.
+    if diff.decoded.is_some() {
+        return None;
+    }
     let mut chosen: HashSet<usize> = HashSet::new();
     for (h, hunk) in diff.hunks.iter().enumerate() {
         let end = hunk_end(diff, h);
