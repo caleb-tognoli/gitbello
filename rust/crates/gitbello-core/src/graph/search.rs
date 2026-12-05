@@ -30,9 +30,35 @@ pub const PASS_JOB_LABEL: &str = "search commit messages and paths";
 /// Rows scanned per read lock.
 pub const SEARCH_CHUNK_ROWS: usize = 4096;
 
-/// Shortest query that also matches hash prefixes (shorter hex runs are
-/// common words and numbers in subjects).
+/// Shortest query that matches hash prefixes like any other field (shorter
+/// hex runs are common words and numbers in subjects; see [`HashQuery`]).
 pub(crate) const MIN_HASH_DIGITS: usize = 4;
+
+/// How a query (trimmed, lowercased) matches commit hashes. History's
+/// search and File history's filter follow the same rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HashQuery {
+    /// Not all hex digits: hashes never match.
+    No,
+    /// [`MIN_HASH_DIGITS`] or more hex digits: a hash prefix matches like
+    /// a subject or an author.
+    Prefix,
+    /// Fewer hex digits: a hash prefix matches only when no commit matches
+    /// otherwise (`add`, `bad` or `1` find subjects, `a1f` its commit).
+    ShortPrefix,
+}
+
+impl HashQuery {
+    pub(crate) fn of(text: &str) -> Self {
+        if text.is_empty() || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Self::No
+        } else if text.len() >= MIN_HASH_DIGITS {
+            Self::Prefix
+        } else {
+            Self::ShortPrefix
+        }
+    }
+}
 
 /// Matches rows of a graph index against one query. Remembers which author
 /// identities match, so each is checked once.
@@ -42,6 +68,8 @@ pub struct CommitMatcher {
     text: String,
     /// The query's hex digit values, when it can be a hash prefix.
     hash_digits: Option<Vec<u8>>,
+    /// How the query matches hashes.
+    hash_query: HashQuery,
     /// Per identity: 0 not checked yet, 1 no match, 2 match.
     authors: Vec<u8>,
 }
@@ -53,7 +81,8 @@ impl CommitMatcher {
         if text.is_empty() {
             return None;
         }
-        let hash_digits = (text.len() >= MIN_HASH_DIGITS)
+        let hash_query = HashQuery::of(&text);
+        let hash_digits = (hash_query != HashQuery::No)
             .then(|| {
                 text.bytes()
                     .map(|c| (c as char).to_digit(16).map(|d| d as u8))
@@ -63,6 +92,7 @@ impl CommitMatcher {
         Some(Self {
             text,
             hash_digits,
+            hash_query,
             authors: Vec::new(),
         })
     }
@@ -72,12 +102,12 @@ impl CommitMatcher {
         &self.text
     }
 
+    /// Whether row `row` matches: its subject, author or a co-author, or
+    /// its hash for a query of [`MIN_HASH_DIGITS`] or more hex digits.
+    /// Shorter hex queries match hashes through
+    /// [`CommitMatcher::scan_short_hashes`].
     pub fn matches(&mut self, index: &GraphIndex, row: usize) -> bool {
-        if self
-            .hash_digits
-            .as_ref()
-            .is_some_and(|digits| hash_starts_with(index.hash(row), digits))
-        {
+        if self.hash_query == HashQuery::Prefix && self.hash_prefix_matches(index, row) {
             return true;
         }
         if contains_folded(index.subject(row), &self.text) {
@@ -106,11 +136,39 @@ impl CommitMatcher {
         self.authors[slot] == 2
     }
 
+    fn hash_prefix_matches(&self, index: &GraphIndex, row: usize) -> bool {
+        self.hash_digits
+            .as_ref()
+            .is_some_and(|digits| hash_starts_with(index.hash(row), digits))
+    }
+
+    /// Whether the query is a short hash ([`HashQuery::ShortPrefix`]), whose
+    /// hash matches count only when nothing else matches.
+    pub fn is_short_hash(&self) -> bool {
+        self.hash_query == HashQuery::ShortPrefix
+    }
+
     /// Appends the matching rows of `rows` (clamped to the loaded rows) to `out`.
     pub fn scan(&mut self, index: &GraphIndex, rows: Range<usize>, out: &mut Vec<u32>) {
         let end = rows.end.min(index.row_count());
         for row in rows.start..end {
             if self.matches(index, row) {
+                out.push(u32::try_from(row).unwrap_or(u32::MAX));
+            }
+        }
+    }
+
+    /// For a short hash query, appends the rows of `rows` (clamped to the
+    /// loaded rows) whose hash starts with it to `out`; nothing for other
+    /// queries. They are the matches only when [`CommitMatcher::scan`]
+    /// finds none.
+    pub fn scan_short_hashes(&self, index: &GraphIndex, rows: Range<usize>, out: &mut Vec<u32>) {
+        if !self.is_short_hash() {
+            return;
+        }
+        let end = rows.end.min(index.row_count());
+        for row in rows.start..end {
+            if self.hash_prefix_matches(index, row) {
                 out.push(u32::try_from(row).unwrap_or(u32::MAX));
             }
         }
@@ -234,6 +292,9 @@ struct Shared {
     has_text: bool,
     /// Rows the index matches (subject, author, hash), ascending.
     text_rows: Mutex<Vec<u32>>,
+    /// For a short hash query, the rows whose hash starts with it,
+    /// ascending: the text's matches while `text_rows` is empty.
+    short_hash_rows: Mutex<Vec<u32>>,
     /// Message pass (`git log --grep`) and path pass (`git log -- <paths>`).
     body: Mutex<Pass>,
     paths: Mutex<Pass>,
@@ -259,7 +320,14 @@ impl Shared {
         let has_text = self.has_text;
         let body = Self::lock(&self.body).clone();
         let paths = Self::lock(&self.paths).clone();
-        let text = has_text.then(|| union(&Self::lock(&self.text_rows), body.rows()));
+        let text = has_text.then(|| {
+            let text_rows = Self::lock(&self.text_rows);
+            if text_rows.is_empty() {
+                union(&Self::lock(&self.short_hash_rows), body.rows())
+            } else {
+                union(&text_rows, body.rows())
+            }
+        });
         let combined = match (text, paths) {
             (Some(text), Pass::Unused) => text,
             (Some(text), paths) => intersect(&text, paths.rows()),
@@ -338,6 +406,7 @@ impl CommitSearch {
                 matcher: Mutex::new(matcher),
                 has_text,
                 text_rows: Mutex::new(Vec::new()),
+                short_hash_rows: Mutex::new(Vec::new()),
                 body: Mutex::new(Pass::needed(has_text)),
                 paths: Mutex::new(Pass::needed(!query.paths.is_empty())),
                 matches: Mutex::new(Vec::new()),
@@ -509,7 +578,7 @@ impl CommitSearch {
 
     /// Searches the loaded rows not searched yet on this thread, and runs
     /// the git passes when `runner` is given and the graph has finished
-    /// loading (CLI, tests).
+    /// loading (CLI, tests). The passes run at once, as the app's jobs do.
     pub fn run_now(&self, runner: Option<(&GitRunner, &Path)>) {
         if !self.shared.running.swap(true, Ordering::AcqRel) {
             run(&self.shared, &self.graph);
@@ -517,16 +586,22 @@ impl CommitSearch {
         let Some((runner, repo)) = runner.filter(|_| self.graph.is_finished()) else {
             return;
         };
-        for (pass, kind) in [
-            (&self.shared.paths, PassKind::Paths),
-            (&self.shared.body, PassKind::Body),
-        ] {
-            let waiting = *Shared::lock(pass) == Pass::Waiting;
-            if waiting {
-                *Shared::lock(pass) = Pass::Running;
-                run_pass(&self.shared, &self.graph, runner, repo, &self.query, kind);
+        std::thread::scope(|scope| {
+            for (pass, kind) in [
+                (&self.shared.paths, PassKind::Paths),
+                (&self.shared.body, PassKind::Body),
+            ] {
+                let mut state = Shared::lock(pass);
+                if *state != Pass::Waiting {
+                    continue;
+                }
+                *state = Pass::Running;
+                drop(state);
+                scope.spawn(move || {
+                    run_pass(&self.shared, &self.graph, runner, repo, &self.query, kind);
+                });
             }
-        }
+        });
     }
 
     pub fn cancel(&self) {
@@ -552,7 +627,7 @@ fn run(shared: &Shared, graph: &GraphReader) {
         shared.running.store(false, Ordering::Release);
         return;
     };
-    let mut found = Vec::new();
+    let (mut found, mut short) = (Vec::new(), Vec::new());
     loop {
         if shared.cancel.is_cancelled() {
             break;
@@ -562,13 +637,16 @@ fn run(shared: &Shared, graph: &GraphReader) {
             let index = graph.index();
             let end = index.row_count().min(start + SEARCH_CHUNK_ROWS);
             found.clear();
+            short.clear();
             matcher.scan(&index, start..end, &mut found);
+            matcher.scan_short_hashes(&index, start..end, &mut short);
             end
         };
         if end <= start {
             break;
         }
         Shared::lock(&shared.text_rows).extend_from_slice(&found);
+        Shared::lock(&shared.short_hash_rows).extend_from_slice(&short);
         shared.searched.store(end, Ordering::Release);
         shared.combine();
     }
@@ -779,6 +857,35 @@ mod tests {
         assert_eq!(found(&index, "dead"), [3]);
         assert_eq!(found(&index, "ab990000"), [3]);
         assert!(CommitMatcher::new("   ").is_none());
+    }
+
+    #[test]
+    fn short_hex_queries_match_hashes_on_their_own() {
+        assert_eq!(HashQuery::of("a1f"), HashQuery::ShortPrefix);
+        assert_eq!(HashQuery::of("7"), HashQuery::ShortPrefix);
+        assert_eq!(HashQuery::of("cafe"), HashQuery::Prefix);
+        assert_eq!(HashQuery::of("fix"), HashQuery::No);
+        assert_eq!(HashQuery::of(""), HashQuery::No);
+
+        let index = index(&[
+            ("ab12", "Ada", "ada@example.com", "Fix the parser"),
+            ("cd34", "Grace", "grace@navy.mil", "Add cafe menu"),
+            ("ab99", "Linus", "linus@kernel.org", "Merge"),
+        ]);
+        let short = |query: &str| {
+            let mut out = Vec::new();
+            let matcher = CommitMatcher::new(query).expect("a query");
+            matcher.scan_short_hashes(&index, 0..usize::MAX, &mut out);
+            (matcher.is_short_hash(), out)
+        };
+        // `scan` leaves them out; `scan_short_hashes` finds them.
+        assert_eq!(found(&index, "ab"), Vec::<u32>::new());
+        assert_eq!(short("AB"), (true, vec![0, 2]));
+        assert_eq!(short("cd3"), (true, vec![1]));
+        assert_eq!(short("add"), (true, Vec::new()));
+        assert_eq!(found(&index, "add"), [1]);
+        assert_eq!(short("ab12"), (false, Vec::new()), "4+ digits: `scan`");
+        assert_eq!(short("parser"), (false, Vec::new()));
     }
 
     #[test]

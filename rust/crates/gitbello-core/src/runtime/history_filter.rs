@@ -79,14 +79,6 @@ impl RepoState {
         self.history_filter.shown.as_deref()
     }
 
-    /// Whether History is about to show only matches (or show new ones):
-    /// the list shown is older than the search.
-    pub fn history_filter_pending(&self) -> bool {
-        let filter = &self.history_filter;
-        let wanted = self.search.as_ref().map(CommitSearch::version);
-        filter.building.is_some() || (wanted.is_some() && filter.wants_build(wanted))
-    }
-
     /// The rows History lists: the filtered history when it shows only
     /// matches, else the graph.
     pub fn history_index(&self) -> Option<HistoryIndex<'_>> {
@@ -183,6 +175,22 @@ impl Runtime {
     /// Whether History's search shows only the matching commits.
     pub fn history_only_matches(&self) -> bool {
         self.config.history_only_matches
+    }
+
+    /// Whether History of repository `key` is about to show only matches
+    /// (or show new ones): it shows only matches and the list shown is
+    /// older than the search. Never while it shows every commit, which
+    /// builds no list.
+    pub fn history_filter_pending(&self, key: &Path) -> bool {
+        if !self.config.history_only_matches {
+            return false;
+        }
+        let Some(state) = self.repo(key) else {
+            return false;
+        };
+        let filter = &state.history_filter;
+        let wanted = state.search.as_ref().map(CommitSearch::version);
+        filter.building.is_some() || (wanted.is_some() && filter.wants_build(wanted))
     }
 
     /// Shows only the matching commits, or highlights them among the rest

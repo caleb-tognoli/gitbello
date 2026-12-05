@@ -798,10 +798,7 @@ func _update_loading() -> void:
 		return
 	var rows: int = session.graph_row_count()
 	var info: Dictionary = session.search_info()
-	# `pending` (the matches-only list being built) stays set while Show is
-	# All, which builds none: it counts only with Matches.
-	var filtering: bool = (bool(info.get("pending", false)) and Core.history_only_matches()) \
-			or not bool(info.get("done", true))
+	var filtering: bool = bool(info.get("pending", false)) or not bool(info.get("done", true))
 	if _graph_loading and rows == 0:
 		_loading.show_loading(true, tr("Loading history…"))
 	elif _graph_loading or session.graph_reloading() or filtering:

@@ -500,7 +500,7 @@ fn replace_ref(repo: &TestRepo) -> String {
 }
 
 #[test]
-fn all_branches_leaves_out_notes_prefetch_original_and_replace_refs() {
+fn all_branches_leaves_out_notes_prefetch_original_replace_and_gitbello_refs() {
     let repo = TestRepo::init();
     repo.commit("f.txt", "1\n", "one");
     let two = repo.commit("f.txt", "2\n", "two");
@@ -509,12 +509,17 @@ fn all_branches_leaves_out_notes_prefetch_original_and_replace_refs() {
     assert_eq!(first.index().row_count(), 2);
 
     // A note (its own root history), what `git maintenance` prefetches, a
-    // filter-branch backup and a replace ref: none of them is a branch.
+    // filter-branch backup, a replace ref and gitbello's own refs (the
+    // operation log's kept commits, shelf backups, renamed-shelf
+    // protection): none of them is a branch.
     repo.git(&["notes", "add", "-m", "a note", &two]);
     let hidden = [
         commit_only_under(&repo, "refs/prefetch/remotes/origin/main", "prefetched"),
         commit_only_under(&repo, "refs/original/refs/heads/main", "backup"),
         replace_ref(&repo),
+        commit_only_under(&repo, "refs/gitbello/oplog/1", "kept for the log"),
+        commit_only_under(&repo, "refs/gitbello/shelf-backup/abc", "shelf backup"),
+        commit_only_under(&repo, "refs/gitbello/rename-shelf/def", "renamed shelf"),
     ];
     // Fetched namespaces stay.
     let pull = commit_only_under(&repo, "refs/pull/1/head", "pull request");

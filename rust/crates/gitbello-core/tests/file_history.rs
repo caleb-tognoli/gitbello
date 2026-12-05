@@ -739,6 +739,33 @@ fn a_filter_narrows_the_history_and_hides_the_uncommitted_changes() {
     // By the start of a hash, and by author.
     rt.set_file_history_filter(&key, &rename[..7]);
     assert_eq!(listed(&rt, &key), ["Rename and edit"]);
+    // Fewer than 4 hex characters match a hash only when nothing else
+    // does: "add" finds "Add file", not a hash starting with it; the start
+    // of a hash no subject or person has finds its commits.
+    rt.set_file_history_filter(&key, "add");
+    assert_eq!(listed(&rt, &key), ["Add file"]);
+    rt.set_file_history_filter(&key, " ");
+    let versions = shown(&rt, &key).rows(0, usize::MAX);
+    let has_text = |text: &str| {
+        versions.iter().any(|v| {
+            [&v.subject, &v.author, &v.email]
+                .iter()
+                .any(|field| field.to_lowercase().contains(text))
+        })
+    };
+    let prefix = versions
+        .iter()
+        .flat_map(|v| [v.oid[..3].to_owned(), v.oid[..2].to_owned()])
+        .find(|prefix| !has_text(prefix))
+        .expect("a hash start no subject or person has");
+    let expected: Vec<String> = versions
+        .iter()
+        .filter(|v| v.oid.starts_with(&prefix))
+        .map(|v| v.subject.clone())
+        .collect();
+    rt.set_file_history_filter(&key, &prefix.to_uppercase());
+    assert!(!expected.is_empty());
+    assert_eq!(listed(&rt, &key), expected, "{prefix}");
     rt.set_file_history_filter(&key, "lövelace");
     assert_eq!(listed(&rt, &key).len(), 6);
     rt.set_file_history_filter(&key, "nothing like this");

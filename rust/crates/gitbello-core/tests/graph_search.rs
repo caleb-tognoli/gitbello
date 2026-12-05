@@ -191,6 +191,67 @@ fn search(repo: &TestRepo, loader: &GraphLoader, text: &str, paths: &[&str]) -> 
 }
 
 #[test]
+fn short_hashes_match_only_when_nothing_else_does() {
+    let repo = TestRepo::init();
+    // Several chunks, so the rule holds across the scan.
+    let commits = 2 * SEARCH_CHUNK_ROWS + 300;
+    repo.fast_import(&linear_history(commits));
+    let loader = loaded(&repo);
+    let (hashes, subjects): (Vec<String>, Vec<String>) = {
+        let index = loader.index();
+        (0..index.row_count())
+            .map(|row| {
+                let commit = index.commit(row).expect("a row");
+                let hex: String = commit.hash.iter().map(|b| format!("{b:02x}")).collect();
+                (hex, commit.subject.to_lowercase())
+            })
+            .unzip()
+    };
+    let with_prefix = |prefix: &str| -> Vec<usize> {
+        (0..hashes.len())
+            .filter(|&row| hashes[row].starts_with(prefix))
+            .collect()
+    };
+
+    // Three hex characters no subject, author or email has ("Change N" by
+    // Ada, Grace and Linus): the commits whose hash starts with them, from
+    // every chunk.
+    let row = (SEARCH_CHUNK_ROWS + 10..hashes.len())
+        .find(|&row| {
+            let prefix = &hashes[row][..3];
+            prefix.bytes().any(|b| b.is_ascii_alphabetic()) && !["ada", "ace"].contains(&prefix)
+        })
+        .expect("a hash starting with a letter");
+    let prefix = hashes[row][..3].to_owned();
+    let found = search(&repo, &loader, &prefix.to_uppercase(), &[]);
+    assert!(found.contains(&row), "{prefix}: {found:?}");
+    assert_eq!(found, with_prefix(&prefix), "{prefix}");
+    // Two characters too.
+    assert_eq!(
+        search(&repo, &loader, &prefix[..2], &[]),
+        with_prefix(&prefix[..2])
+    );
+
+    // A short hex text subjects have: only the subjects, though some
+    // hashes start with it.
+    let subject_rows: Vec<usize> = (0..subjects.len())
+        .filter(|&row| subjects[row].contains('1'))
+        .collect();
+    assert!(with_prefix("1")
+        .iter()
+        .any(|row| !subject_rows.contains(row)));
+    assert_eq!(search(&repo, &loader, "1", &[]), subject_rows);
+    assert_eq!(
+        search(&repo, &loader, "e", &[]),
+        (0..hashes.len()).collect::<Vec<_>>(),
+        "every subject has an e"
+    );
+
+    // Not hex: no hash matches.
+    assert!(search(&repo, &loader, "zz", &[]).is_empty());
+}
+
+#[test]
 fn the_text_matches_whole_messages() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "1\n", "Add parser\n\nIt reads the Widget format.");
@@ -295,8 +356,8 @@ fn only_matches_shows_the_matches_linked_over_the_rest() {
         only_matches_shown(&rt, &key),
         Some(vec!["Fix the app".into(), "Start the app".into()])
     );
+    assert!(!rt.history_filter_pending(&key));
     let state = rt.repo(&key).expect("repo");
-    assert!(!state.history_filter_pending());
     let (rows, progress) = state.history_progress().expect("rows");
     assert_eq!((rows, progress.is_finished()), (2, true));
     let index = state.history_index().expect("index");
@@ -337,13 +398,20 @@ fn only_matches_shows_the_matches_linked_over_the_rest() {
     assert!(events
         .iter()
         .any(|e| matches!(e, RuntimeEvent::GraphReset { .. })));
+    // Showing every commit builds no list, so nothing is pending, search
+    // or not.
+    assert!(!rt.history_filter_pending(&key));
     let state = rt.repo(&key).expect("repo");
+    assert!(state.search().is_some());
     assert_eq!(state.history_progress().map(|(rows, _)| rows), Some(3));
     assert!(state.history_is_match(1) && !state.history_is_match(2));
 
-    // On again, then the search ends: the whole history.
+    // On again: pending until the list is built; then the search ends: the
+    // whole history.
     rt.set_history_only_matches(true);
+    assert!(rt.history_filter_pending(&key));
     poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_some());
+    assert!(!rt.history_filter_pending(&key));
     rt.search_commits(&key, "");
     poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_none());
 }

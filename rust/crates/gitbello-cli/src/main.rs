@@ -396,7 +396,13 @@ fn graph_bench(args: &[String]) -> Result<()> {
     );
     drop(copy);
     drop(index);
-    for query in ["fix", "Junio", "zzzqqqxx", &hash[..hash.len().min(8)]] {
+    for query in [
+        "fix",
+        "Junio",
+        "zzzqqqxx",
+        &hash[..hash.len().min(8)],
+        &hash[..3],
+    ] {
         let (matches, took) = time_search(&loader, query);
         println!(
             "search {query:<9} {matches} matches in {:.1} ms",

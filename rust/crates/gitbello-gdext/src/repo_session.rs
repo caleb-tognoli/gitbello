@@ -4387,9 +4387,10 @@ impl RepoSession {
     /// them is on its way; `error`: a git pass failed); `{}` without a search.
     #[func]
     fn search_info(&self) -> VarDictionary {
-        self.read(|state| {
+        runtime_cell::with(|rt| {
+            let state = rt.repo(&self.key)?;
             let Some(search) = state.search() else {
-                return VarDictionary::new();
+                return Some(VarDictionary::new());
             };
             let paths: PackedStringArray = search
                 .history_query()
@@ -4397,17 +4398,18 @@ impl RepoSession {
                 .iter()
                 .map(|p| gstr(p))
                 .collect();
-            vdict! {
+            Some(vdict! {
                 "query" => &gstr(search.query()),
                 "paths" => &paths,
                 "matches" => to_i64(search.match_count()),
                 "searched" => to_i64(search.searched()),
                 "done" => search.is_done(),
                 "filtered" => state.history_filter().is_some(),
-                "pending" => state.history_filter_pending(),
+                "pending" => rt.history_filter_pending(&self.key),
                 "error" => &gstr(&search.pass_error().unwrap_or_default()),
-            }
+            })
         })
+        .flatten()
         .unwrap_or_default()
     }
 

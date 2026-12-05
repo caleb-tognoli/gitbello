@@ -24,7 +24,7 @@ use std::borrow::Cow;
 use super::*;
 use crate::changes;
 use crate::file_history::{FileHistoryLoader, FileVersion, LinesFrom};
-use crate::graph::{contains_folded, MIN_HASH_DIGITS};
+use crate::graph::{contains_folded, HashQuery, MIN_HASH_DIGITS};
 use crate::line_log::LineRange;
 
 pub use crate::file_history::FILE_HISTORY_JOB_LABEL;
@@ -91,7 +91,9 @@ struct VersionFilter {
 }
 
 impl VersionFilter {
-    fn matches(&self, version: &FileVersion) -> bool {
+    /// Whether `version` matches by its subject, people or (for a query of
+    /// `MIN_HASH_DIGITS` or more hex digits) its hash; see [`HashQuery`].
+    fn matches(&self, version: &FileVersion, hash_query: HashQuery) -> bool {
         let needle = self.needle.as_str();
         contains_folded(&version.subject, needle)
             || contains_folded(&version.author, needle)
@@ -99,15 +101,24 @@ impl VersionFilter {
             || version.coauthors.iter().any(|(name, email)| {
                 contains_folded(name, needle) || contains_folded(email, needle)
             })
-            || (needle.len() >= MIN_HASH_DIGITS
-                && needle.bytes().all(|b| b.is_ascii_hexdigit())
-                && version.oid.starts_with(needle))
+            || (hash_query == HashQuery::Prefix && version.oid.starts_with(needle))
     }
 
+    /// The matching rows; for a short hash with no other match, the rows
+    /// whose hash starts with it.
     fn positions(&self, rows: &[FileVersion]) -> Vec<u32> {
+        let hash_query = HashQuery::of(&self.needle);
+        let found = Self::rows_where(rows, |version| self.matches(version, hash_query));
+        if found.is_empty() && hash_query == HashQuery::ShortPrefix {
+            return Self::rows_where(rows, |version| version.oid.starts_with(&self.needle));
+        }
+        found
+    }
+
+    fn rows_where(rows: &[FileVersion], keep: impl Fn(&FileVersion) -> bool) -> Vec<u32> {
         rows.iter()
             .enumerate()
-            .filter(|(_, version)| self.matches(version))
+            .filter(|(_, version)| keep(version))
             .filter_map(|(i, _)| u32::try_from(i).ok())
             .collect()
     }

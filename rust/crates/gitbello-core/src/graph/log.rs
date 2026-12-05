@@ -16,15 +16,16 @@ const COAUTHOR_SEP: char = '\x1e';
 /// listed separately; notes are their own root history; `git maintenance` writes
 /// `refs/prefetch/*` ahead of the remote-tracking branches; `refs/original/*` holds
 /// filter-branch backups and `refs/replace/*` replacement objects;
-/// `refs/gitbello/oplog/*` keeps commits for the operation log. Fetched namespaces
-/// such as `refs/pull/*` stay: the user fetched them on purpose.
+/// `refs/gitbello/*` are gitbello's own (the operation log's kept commits, shelf
+/// backups, renamed-shelf protection). Fetched namespaces such as `refs/pull/*`
+/// stay: the user fetched them on purpose.
 pub const ALL_REFS_ARGS: &[&str] = &[
     "--exclude=refs/stash",
     "--exclude=refs/notes/*",
     "--exclude=refs/prefetch/*",
     "--exclude=refs/original/*",
     "--exclude=refs/replace/*",
-    "--exclude=refs/gitbello/oplog/*",
+    "--exclude=refs/gitbello/*",
     "--all",
 ];
 

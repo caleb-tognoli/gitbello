@@ -174,8 +174,26 @@ first 50 filtered rows            0.01-0.02 ms
 
 The passes run as background read jobs: subject, author and hash matches show
 first, and the filtered list keeps the old rows (under the loading line) until
-its build lands. With both text and paths the two passes run one after the
-other.
+its build lands. With both text and paths the two passes are separate jobs and
+run at once.
+
+Until 2026-12-05 `graph-bench` (`CommitSearch::run_now`) ran the two passes one
+after the other, so the "text + paths" row above is their sum; it now runs them
+at once, as the app always did. Same repository and machine, release build,
+two runs each, before → after (this machine was slower that day: compare the
+pairs, not with the rows above):
+
+```text
+text "fix" + paths builtin/        3636 matches  passes 3552-3570 ms → 2139-2182 ms
+text "fix"                        21028 matches  passes 1294-1304 ms → 1297-1324 ms
+paths builtin/                    14303 matches  passes 2087-4074 ms → 2018-2054 ms
+search ed4 (3 hex characters)         1 match    12.0-13.7 ms  (index scan plus the short-hash scan)
+search chunk                      max 0.47-0.55 ms → 0.44-0.47 ms per 4096 rows
+```
+
+`ed4` finds one commit, not the 23 whose hash starts with it: an email has
+"ed4" (`wired4ever.net`), and 1–3 hex characters match hashes only when
+nothing else matches.
 
 A whole search fits in a frame, and loading or the UI's slice reads wait at
 most one chunk for the read lock.

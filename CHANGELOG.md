@@ -108,6 +108,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   "Searching…" in the field.
 - The commit hash in the commit details, a shelf's details and the merge dialog is muted
   like the date beside it instead of link-coloured, and its tooltip shows the full hash.
+- History's search and File history's filter find a commit by the first 1–3 characters
+  of its hash when nothing else matches them (`a1f`), while `add` or `bad` still find
+  subjects.
+- All branches no longer shows commits gitbello keeps for itself (shelf backups and
+  renamed shelves), as it already left out the operation log's.
 
 ### Repositories
 - A repository git refuses because another account owns its folder says **Not trusted**
