@@ -421,6 +421,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.file_history_changed.disconnect(_on_history_changed)
 		session.blame_changed.disconnect(_on_blame_changed)
+		session.refs_changed.disconnect(_on_refs_changed)
 		session.blame_version_found.disconnect(_on_blame_version)
 		session.lines_diff_changed.disconnect(_on_lines_diff_changed)
 	session = value
@@ -436,6 +437,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.file_history_changed.connect(_on_history_changed)
 		session.blame_changed.connect(_on_blame_changed)
+		session.refs_changed.connect(_on_refs_changed)
 		session.blame_version_found.connect(_on_blame_version)
 		session.lines_diff_changed.connect(_on_lines_diff_changed)
 
@@ -640,6 +642,9 @@ func _on_filter() -> void:
 		return
 	_filter_pending = true
 	_list.set_search(_filter.text())
+	# The details mark it too: in the message and in the refs' names (a
+	# version the text names as a tag or a branch).
+	_details_header.highlight = _filter.text().strip_edges()
 	session.set_file_history_filter(_filter.text())
 
 
@@ -960,6 +965,12 @@ func _update_blame_status() -> void:
 	else:
 		_blame_status.text = "%s · %s" % [DiffView.lines_text(lines),
 				ListHeader.count_text(int(_blame_info.get("commits", 0)), "commit")]
+
+
+## A tag or a branch made or moved: the details' chips follow.
+func _on_refs_changed() -> void:
+	if has_history() and _details_header.visible:
+		_show_blame_details()
 
 
 ## The focused commit over the blame: what its line says until the commit

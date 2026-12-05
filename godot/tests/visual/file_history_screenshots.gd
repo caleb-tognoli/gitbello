@@ -1,8 +1,8 @@
 extends Node
 ## Captures File history in numbered shots, dark then light: the
 ## uncommitted changes' blame, a commit with its details, the rename (its
-## chip), a version's menu, the filter (its matches, then no
-## match), two versions selected, those versions in Compare (filtered to the
+## chip), a version's menu, the filter (its matches, a tag's name with its
+## chip marked, then no match), two versions selected, those versions in Compare (filtered to the
 ## file), the field's options popover, compact rows, a history read from
 ## another branch ("as of …"), a deleted file's history, the files' menu in
 ## Changes; then, dark only, the blame's menu, Open in History
@@ -21,6 +21,7 @@ var _step: int = 1
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var repo: String = ""
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--repo="):
@@ -87,6 +88,22 @@ func _ready() -> void:
 		view.filter_field().text_box().deselect()
 		view.filter_field().text_box().caret_column = 5
 		await _shot("filter-" + mode, null)
+		# A tag's name: the version at it, its chip marked in the details.
+		view.filter_field().set_text("")
+		if not await _wait(func() -> bool: return list.row_count() == 7):
+			return
+		var tagged: String = ""
+		for row: int in list.row_count():
+			if String(list.version_at(row).get("subject", "")) == "Check tokens":
+				tagged = String(list.version_at(row)["oid"])
+		OS.execute("git", PackedStringArray(["-C", repo, "tag", "-f", "release-1.0", tagged]))
+		view.filter_field().set_text("Release")
+		if not await _wait(func() -> bool: return list.row_count() == 1 and view.details_header().ref_chips().any(
+				func(chip: RefChip) -> bool: return chip.highlight == "Release")) or not await _blame_shown(view):
+			return
+		print("TAG FILTER rows=%d subject='%s'" % [list.row_count(), String(list.version_at(0).get("subject", ""))])
+		await _shot("filter-tag-" + mode, null)
+		OS.execute("git", PackedStringArray(["-C", repo, "tag", "-d", "release-1.0"]))
 		view.filter_field().set_text("no such words")
 		if not await _wait(func() -> bool: return not view.message_text().is_empty()):
 			return

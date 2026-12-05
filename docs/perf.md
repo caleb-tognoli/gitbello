@@ -195,6 +195,19 @@ search chunk                      max 0.47-0.55 ms → 0.44-0.47 ms per 4096 row
 "ed4" (`wired4ever.net`), and 1–3 hex characters match hashes only when
 nothing else matches.
 
+Revisions and ref names (2026-12-05, same repository and machine, 1,022
+branches, remote branches and tags, release build): the named pass runs beside
+the message pass, `rev-parse --verify` plus one `for-each-ref`, about 100 ms;
+when nothing in scope matches, the `for-each-ref --contains` that tells "On
+another branch" from "Not on any branch" adds about 175 ms. The whole search
+is no slower than a plain text's, which the message pass bounds:
+
+```text
+text "v2.4"                         195 matches  passes 726 ms   filtered build 1.6 ms
+text "HEAD~1000"                      2 matches  passes 717 ms   filtered build 1.0 ms
+text "fix"                        21028 matches  passes 768 ms   (same run)
+```
+
 A whole search fits in a frame, and loading or the UI's slice reads wait at
 most one chunk for the read lock.
 

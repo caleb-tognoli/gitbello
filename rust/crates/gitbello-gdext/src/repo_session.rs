@@ -4495,9 +4495,13 @@ impl RepoSession {
     }
 
     /// The history search: `{query, paths, matches, searched, done,
-    /// filtered, pending, error}` (match count, rows searched from the top;
-    /// `filtered`: History lists only the matches; `pending`: a new list of
-    /// them is on its way; `error`: a git pass failed); `{}` without a search.
+    /// filtered, pending, error, elsewhere, unreachable}` (match count, rows
+    /// searched from the top; `filtered`: History lists only the matches;
+    /// `pending`: a new list of them is on its way; `error`: a git pass
+    /// failed; `elsewhere`: hashes of the commits the text names as a
+    /// revision or a branch or tag name that the history doesn't list but a
+    /// ref reaches; `unreachable`: the text resolves to a commit no ref
+    /// reaches); `{}` without a search.
     #[func]
     fn search_info(&self) -> VarDictionary {
         runtime_cell::with(|rt| {
@@ -4520,6 +4524,8 @@ impl RepoSession {
                 "filtered" => state.history_filter().is_some(),
                 "pending" => rt.history_filter_pending(&self.key),
                 "error" => &gstr(&search.pass_error().unwrap_or_default()),
+                "elsewhere" => &search.elsewhere().iter().map(|oid| gstr(oid)).collect::<PackedStringArray>(),
+                "unreachable" => search.unreachable(),
             })
         })
         .flatten()

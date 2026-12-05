@@ -10,8 +10,11 @@ extends Node
 ## folders); a folder's history across a merged branch, highlighted (Show
 ## All) then listed alone (3x graph crop); a file's history listed alone;
 ## History of… from the palette (the empty field's placeholder, then a
-## folder typed and added); then the light theme
-## (with the options on Matches). Each shot prints the field's count, Show,
+## folder typed and added); a tag's name matching (marked in its chips),
+## `HEAD~2`, a branch only on another branch ("On another branch") and the
+## All branches Enter shows with its commit selected, a commit on no branch;
+## then the light theme (with the options on Matches, the tag's name and
+## "On another branch"). Each shot prints the field's count, Show,
 ## the badge, the paths and the rows (match, dotted edges). Builds its
 ## repository in `<work>` (throwaway); it saves the Show setting, so launch
 ## with `GITBELLO_CONFIG` set to a scratch file.
@@ -29,6 +32,8 @@ var _day: int = 0
 var _anchor: Vector2 = Vector2.ZERO
 ## A submenu drawn beside the next shot's menu (its title), or "".
 var _beside: String = ""
+## The commit made and reset away (on no branch).
+var _lost: String = ""
 
 
 func _ready() -> void:
@@ -180,6 +185,12 @@ func _ready() -> void:
 		return
 	await _shot(history, "palette-folder-history")
 
+	# Revisions and ref names: a tag's name, HEAD~2, another branch, no branch.
+	history.set_paths(PackedStringArray())
+	Actions.run_action(&"history.show_all")
+	if not await _refs_shots(history, "", true):
+		return
+
 	# Light.
 	Actions.run_action(&"view.theme_light")
 	history.set_paths(PackedStringArray())
@@ -206,11 +217,58 @@ func _ready() -> void:
 	chip.pressed.emit()
 	await _popup_shot(history.path_chips().popover(), "light-two-paths-popover")
 	history.path_chips().popover().hide()
+	history.set_paths(PackedStringArray())
+	Actions.run_action(&"history.show_all")
+	if not await _refs_shots(history, "light-", false):
+		return
 	Actions.run_action(&"view.theme_dark")
 	Core.set_history_only_matches(false)
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## A tag's name, (all) `HEAD~2`, a branch on another branch and (all) Enter
+## showing it, (all) a commit on no branch; shot names start with
+## `prefix`. False when a wait timed out.
+func _refs_shots(history: HistoryView, prefix: String, all: bool) -> bool:
+	var session: RepoSession = history.session
+	var list: CommitList = history.commit_list()
+	var field: FilterField = history.search_field()
+	field.set_text("v0.8")
+	if not await _wait(func() -> bool: return list.row_count() == 12 and history.status_text() == "1/1" \
+			and history.details().summary_text() == "Polish the app"):
+		return false
+	await _shot(history, prefix + "tag-name-match")
+	if all:
+		field.set_text("HEAD~2")
+		if not await _wait(func() -> bool: return history.status_text() == "1/1" \
+				and history.details().summary_text() == "Tweak the panel colours"):
+			return false
+		await _shot(history, prefix + "revision-match")
+	field.set_text("feature-log")
+	if not await _wait(func() -> bool: return history.status_text() == tr("On another branch")):
+		return false
+	print("TOOLTIP '%s'" % history.search_field().count_label().tooltip_text.replace("\n", " | "))
+	await _shot(history, prefix + "on-another-branch")
+	if not all:
+		field.set_text("")
+		return true
+	field.focus_text()
+	_key(KEY_ENTER)
+	if not await _wait(func() -> bool: return bool(session.history_info().get("all_branches", false)) \
+			and history.details().summary_text() == "Login form" and history.status_text() == "1/1"):
+		return false
+	await _shot(history, prefix + "another-branch-shown", true)
+	history.set_all_branches(false)
+	if not await _wait(func() -> bool: return list.row_count() == 12):
+		return false
+	field.set_text(_lost)
+	if not await _wait(func() -> bool: return history.status_text() == tr("Not on any branch")):
+		return false
+	await _shot(history, prefix + "not-on-any-branch")
+	field.set_text("")
+	return true
 
 
 ## Presses `keycode` in the focused control.
@@ -340,9 +398,10 @@ func _blit(image: Image, top: Image, where: Vector2i) -> Vector2i:
 
 ## Rows newest first: Fix startup crash, CI config, Tweak the panel colours,
 ## Docs for the panel (body: widget), Add the panel, Merge branch 'parser',
-## Polish the app, Readme, Parse nested widgets, Add the parser (body:
-## widget), Write the guide, Start the app; and an uncommitted change in
-## src/app/ui/panel.gd.
+## Polish the app (tag v0.8.2), Readme, Parse nested widgets, Add the
+## parser (body: widget), Write the guide, Start the app; branch
+## feature-login (Login form, on Readme) is not merged; "Lost work" was reset
+## away; and an uncommitted change in src/app/ui/panel.gd.
 func _build_repo(repo: String) -> void:
 	DirAccess.make_dir_recursive_absolute(repo)
 	_git(repo, ["init", "-q", "-b", "main"])
@@ -354,6 +413,11 @@ func _build_repo(repo: String) -> void:
 	_git(repo, ["checkout", "-q", "main"])
 	_commit(repo, "README.md", "# Filter\n", "Readme")
 	_commit(repo, "src/app/main.gd", "start\npolish\n", "Polish the app")
+	_git(repo, ["-c", "user.name=Ada Lovelace", "-c", "user.email=ada@example.com", "tag", "-a", "v0.8.2", "-m",
+			"Release 0.8.2"])
+	_git(repo, ["checkout", "-q", "-b", "feature-login", "HEAD~1"])
+	_commit(repo, "src/app/login.gd", "login\n", "Login form")
+	_git(repo, ["checkout", "-q", "main"])
 	_day += 1
 	_dated()
 	_git(repo, ["-c", "user.name=Ada Lovelace", "-c", "user.email=ada@example.com", "merge", "-q", "--no-ff",
@@ -363,6 +427,9 @@ func _build_repo(repo: String) -> void:
 	_commit(repo, "src/app/ui/panel.gd", "panel\ncolours\n", "Tweak the panel colours")
 	_commit(repo, ".github/ci.yml", "on: push\n", "CI config")
 	_commit(repo, "src/app/main.gd", "start\npolish\nfix\n", "Fix startup crash")
+	_commit(repo, "lost.txt", "lost\n", "Lost work")
+	_lost = _git(repo, ["rev-parse", "HEAD"])
+	_git(repo, ["reset", "-q", "--hard", "HEAD~1"])
 	_write(repo.path_join("src/app/ui/panel.gd"), "panel\ncolours\nwip\n")
 
 

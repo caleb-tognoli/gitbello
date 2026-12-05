@@ -92,6 +92,8 @@ var _popover: BranchPopover = BranchPopover.new()
 var _switch: HBoxContainer = HBoxContainer.new()
 ## The switch's buttons, in order, with the view action each runs.
 var _switch_actions: Dictionary[Button, StringName] = {}
+## A switch button's click is running its action (`show_history`).
+var _switch_clicked: bool = false
 var _history_button: Button = Button.new()
 var _changes_button: Button = Button.new()
 var _shelves_button: Button = Button.new()
@@ -173,7 +175,10 @@ func _ready() -> void:
 		button.button_group = group
 		button.theme_type_variation = &"ViewTab"
 		var action_id: StringName = entry[4]
-		button.pressed.connect(func() -> void: Actions.run_action(action_id, button))
+		button.pressed.connect(func() -> void:
+			_switch_clicked = true
+			Actions.run_action(action_id, button)
+			_switch_clicked = false)
 		_switch_actions[button] = action_id
 		# The shortcut in the tooltip is the button's place among the shown ones.
 		button.visibility_changed.connect(_update_switch_tooltips)
@@ -441,6 +446,11 @@ func selected_line_text() -> String:
 
 func file_view() -> FileView:
 	return _file_view
+
+
+## The switch's History button.
+func history_button() -> Button:
+	return _history_button
 
 
 func file_history_button() -> Button:
@@ -1110,7 +1120,22 @@ func cycle_view(step: int) -> void:
 		var next: View = order[posmod(at + step * i, order.size())]
 		if _can_show(next):
 			show_view(next)
+			_focus_history_search()
 			return
+
+
+## Shows History (its action: the palette, a shortcut, Alt+N or the
+## switch's button). From the keyboard its search field takes the focus,
+## ready for a hash, a branch or a tag; a click keeps the list focused.
+func show_history() -> void:
+	show_view(View.HISTORY)
+	if not _switch_clicked:
+		_focus_history_search()
+
+
+func _focus_history_search() -> void:
+	if view == View.HISTORY and is_visible_in_tree():
+		_history.focus_search()
 
 
 ## Whether the Changes diff has edits not saved yet.

@@ -122,10 +122,12 @@ pub use fast_forward::{
     FastForwardResult, FastForwardSkip, FastForwarded, SkipReason, FAST_FORWARD_JOB_LABEL,
     UNDO_FAST_FORWARD_JOB_LABEL,
 };
-use file_history::{apply_file_commit, apply_working_stats, file_history_after_status};
+use file_history::{
+    apply_file_commit, apply_named_versions, apply_working_stats, file_history_after_status,
+};
 pub use file_history::{
     FileHistoryRequest, FileHistoryState, FileSelection, WorkingVersion, FILE_COMMIT_JOB_LABEL,
-    FILE_HISTORY_JOB_LABEL, FILE_STATS_JOB_LABEL, LINES_DIFF_JOB_LABEL,
+    FILE_HISTORY_JOB_LABEL, FILE_NAMED_JOB_LABEL, FILE_STATS_JOB_LABEL, LINES_DIFF_JOB_LABEL,
 };
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
@@ -374,7 +376,9 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | FILE_STATS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
         ENDINGS_SCAN_JOB_LABEL => (Background, true),
-        PASS_JOB_LABEL | FILTER_JOB_LABEL | TRACKED_PATHS_JOB_LABEL => (Normal, false),
+        PASS_JOB_LABEL | FILTER_JOB_LABEL | TRACKED_PATHS_JOB_LABEL | FILE_NAMED_JOB_LABEL => {
+            (Normal, false)
+        }
         SUMMARY_JOB_LABEL
         | ACTIVITY_JOB_LABEL
         | AUTO_FETCH_JOB_LABEL
@@ -5125,6 +5129,10 @@ impl Runtime {
             apply_working_stats(state, kind, &repo, out);
             return;
         }
+        if label == FILE_NAMED_JOB_LABEL {
+            apply_named_versions(state, kind, &repo, out);
+            return;
+        }
         if label == BLAME_COMMIT_JOB_LABEL {
             apply_blame_commit(state, kind, &repo, out);
             return;
@@ -5939,6 +5947,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::ShelvedLines(_)
         | JobOutput::EndingsOnly(_)
         | JobOutput::WorkingStats { .. }
+        | JobOutput::FileVersionsNamed { .. }
         | JobOutput::BlamedVersion(_)
         | JobOutput::ShelfFiles(..)
         | JobOutput::ShelfDropped { .. }

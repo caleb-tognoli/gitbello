@@ -431,6 +431,9 @@ fn graph_bench(args: &[String]) -> Result<()> {
         ("", &["builtin/"][..]),
         ("fix", &["builtin/"][..]),
         ("", &["Documentation/RelNotes/"][..]),
+        // Revisions and ref names (the named pass).
+        ("v2.4", &[][..]),
+        ("HEAD~1000", &[][..]),
     ] {
         time_filter(&loader, &runner, &path, text, paths);
     }

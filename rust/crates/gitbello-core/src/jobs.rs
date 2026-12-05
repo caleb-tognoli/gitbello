@@ -246,6 +246,13 @@ pub enum JobOutput {
         path: PathBuf,
         stats: Option<(u32, u32)>,
     },
+    /// The versions of `path` that File history's filter `query` names
+    /// (a tag, `HEAD~3`, branch names containing it).
+    FileVersionsNamed {
+        path: PathBuf,
+        query: String,
+        oids: Vec<String>,
+    },
     /// The version of a file a blamed line came from (`Runtime::blame_before`).
     BlamedVersion(Option<String>),
     /// The files of shelf `oid`.

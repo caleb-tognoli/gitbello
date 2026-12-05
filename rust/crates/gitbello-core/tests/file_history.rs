@@ -784,3 +784,41 @@ fn a_filter_narrows_the_history_and_hides_the_uncommitted_changes() {
     assert_eq!(listed(&rt, &key).len(), 7);
     assert_eq!(shown(&rt, &key).filter(), "");
 }
+
+#[test]
+fn a_filter_finds_the_versions_refs_and_revisions_name() {
+    let repo = renamed_with_side_edit();
+    let unrelated = repo.git(&["rev-list", "-1", "--grep=Unrelated", "HEAD"]);
+    let edit = repo.git(&["rev-list", "-1", "--grep=^Edit$", "HEAD"]);
+    repo.git(&["tag", "v1", &unrelated]);
+    repo.git(&["tag", "-a", "release-old", "-m", "Old release", &edit]);
+    let (mut rt, key) = open(&repo);
+    open_history(&mut rt, &key, request(NEW, None));
+    let filtered = |rt: &mut Runtime, text: &str, expected: &[&str]| {
+        rt.set_file_history_filter(&key, text);
+        let expected: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+        poll_until(rt, |rt, _| listed(rt, &key) == expected);
+    };
+
+    // A tag on a commit that left the file alone: the version current there.
+    filtered(&mut rt, "v1", &["Add file"]);
+    // Its hash, and a commit link to it, the same.
+    filtered(&mut rt, &unrelated, &["Add file"]);
+    let link = format!("https://gitlab.com/g/r/-/commit/{unrelated}");
+    filtered(&mut rt, &link, &["Add file"]);
+    // An annotated tag's name containing the text, any case.
+    filtered(&mut rt, "RELEASE", &["Edit"]);
+    // A branch: its tip changed the file; the merge's subject matches.
+    filtered(&mut rt, "side", &["Merge side", "Side edit"]);
+    // A revision: HEAD~1 is the merge, whose version is the merge itself or
+    // the newest before it.
+    rt.set_file_history_filter(&key, "HEAD~1");
+    poll_until(&mut rt, |rt, _| listed(rt, &key).len() == 1);
+    assert!(
+        ["Merge side", "Rename and edit", "Side edit"].contains(&listed(&rt, &key)[0].as_str()),
+        "{:?}",
+        listed(&rt, &key)
+    );
+    // Text naming nothing.
+    filtered(&mut rt, "zzz", &[]);
+}

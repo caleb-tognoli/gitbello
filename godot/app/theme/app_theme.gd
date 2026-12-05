@@ -1087,6 +1087,9 @@ static func _add_ref_chips(theme: Theme, p: Palette) -> void:
 	theme.set_font_size(&"font_size", &"RefChip", 12)
 	theme.set_color(&"text_color", &"RefChip", DARK_TEXT)
 	theme.set_color(&"prefix_color", &"RefChip", Color(DARK_TEXT, 0.65))
+	# A search's text in a chip's name: the list's match colour vanishes on a
+	# tag's amber, so a band of the chip's own text colour.
+	theme.set_color(&"match_color", &"RefChip", Color(DARK_TEXT, 0.3))
 	theme.set_constant(&"icon_size", &"RefChip", 12)
 	theme.set_constant(&"icon_gap", &"RefChip", 3)
 	theme.set_constant(&"max_width", &"RefChip", 160)

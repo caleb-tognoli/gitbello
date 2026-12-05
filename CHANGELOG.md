@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### History search
+- History's search finds what git resolves: a branch, a tag, `HEAD~3`, `main@{1}`, a hash
+  or a commit link from GitHub, GitLab, Bitbucket, Azure DevOps or Gitea, and every commit
+  whose branch or tag name contains the text (marked in its chips). A commit only on
+  another branch reads "On another branch": Enter shows All branches with it selected.
+  File history's filter takes the same text and selects the file's version at it.
+- Switching to History from the keyboard (palette, shortcut, Alt+PageUp/PageDown) puts the
+  cursor in its search field.
+
 ### Shelves band
 - Shelves drops its sidebar for a band of branch rows: each branch's shelves are chips
   (name, a short age, a mark on automatic ones) and the selected shelf's files and diff

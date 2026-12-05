@@ -503,7 +503,7 @@ func _draw_two_line_text(row: int, data: Dictionary, text: RowText, band: Rect2,
 
 	var alpha: float = _dim_node_alpha if dimmed else 1.0
 	var right: float = meta_band.end.x - _padding
-	_draw_chips(row, text, right - maxf(0.0, text.labels_width - _label_gap), meta_band)
+	_draw_chips(row, text, right - maxf(0.0, text.labels_width - _label_gap), meta_band, dimmed)
 	if text.trailing_width > 0.0:
 		_draw_trailing(row, data, Rect2(right - text.trailing_width, meta_band.position.y,
 				text.trailing_width, meta_band.size.y), alpha)
@@ -543,7 +543,7 @@ func _draw_compact_text(row: int, data: Dictionary, text: RowText, rect: Rect2,
 			_dim_node_alpha if dimmed else 1.0, session)
 	_meta_rects[row] = Rect2(right - _compact_avatar_size, rect.position.y, _compact_avatar_size, rect.size.y)
 	var chips_x: float = right - _compact_avatar_size - _avatar_gap - maxf(0.0, text.labels_width - _label_gap)
-	_draw_chips(row, text, chips_x, rect)
+	_draw_chips(row, text, chips_x, rect, dimmed)
 	if text.trailing_width > 0.0:
 		_draw_trailing(row, data, Rect2(right - _compact_avatar_size - _avatar_gap - text.trailing_width,
 				rect.position.y, text.trailing_width, rect.size.y), _dim_node_alpha if dimmed else 1.0)
@@ -569,12 +569,15 @@ func _draw_match(line: TextLine, subject: String, origin: Vector2, width: float)
 			draw_rect(Rect2(origin.x + left, origin.y, right - left, height), _match_color)
 
 
-## Draws `row`'s chips from `x`, centred on `band`, and keeps where they are.
-func _draw_chips(row: int, text: RowText, x: float, band: Rect2) -> void:
+## Draws `row`'s chips from `x`, centred on `band`, and keeps where they are;
+## a row the search matches has the query marked in its ref names.
+func _draw_chips(row: int, text: RowText, x: float, band: Rect2, dimmed: bool) -> void:
 	var hits: Array = []
+	var highlight: String = _query if not dimmed else ""
 	for i: int in text.chips.size():
 		var chip: RefChip.Shaped = text.chips[i]
-		RefChip.paint(self, self, chip, Vector2(x, roundf(band.position.y + (band.size.y - chip.size.y) * 0.5)))
+		RefChip.paint(self, self, chip, Vector2(x, roundf(band.position.y + (band.size.y - chip.size.y) * 0.5)),
+				highlight)
 		hits.append([Rect2(x, band.position.y, chip.size.x, band.size.y), text.chip_items[i]])
 		x += chip.size.x + _label_gap
 	_label_rects[row] = hits

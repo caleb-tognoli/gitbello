@@ -1903,3 +1903,6 @@ keys,en,it
 "All %d branches","All %d branches","Tutti i %d rami"
 "Fast-forwarding %s","Fast-forwarding %s","Avanzamento di %s"
 "Up to %s","Up to %s","Fino a %s"
+"On another branch","On another branch","Su un altro ramo"
+"Not on any branch","Not on any branch","Su nessun ramo"
+"Show all branches","Show all branches","Mostra tutti i rami"

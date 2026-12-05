@@ -24,12 +24,17 @@ use std::borrow::Cow;
 use super::*;
 use crate::changes;
 use crate::file_history::{FileHistoryLoader, FileVersion, LinesFrom};
-use crate::graph::{contains_folded, HashQuery, MIN_HASH_DIGITS};
+use crate::graph::{contains_folded, named_commits, HashQuery, MIN_HASH_DIGITS};
 use crate::line_log::LineRange;
 
 pub use crate::file_history::FILE_HISTORY_JOB_LABEL;
 
 pub const FILE_COMMIT_JOB_LABEL: &str = "load file history commit";
+pub const FILE_NAMED_JOB_LABEL: &str = "find the file versions a filter names";
+
+/// Commits a filter names (a tag, a branch, `HEAD~3`, names containing the
+/// text) whose version of the file is looked up, at most.
+const NAMED_VERSIONS_CAP: usize = 20;
 pub const FILE_STATS_JOB_LABEL: &str = "count file history changes";
 pub const LINES_DIFF_JOB_LABEL: &str = "load line history diff";
 
@@ -88,14 +93,20 @@ struct VersionFilter {
     shown: Vec<u32>,
     /// `(swaps, loader version)` when `shown` was computed.
     stamp: (u64, u64),
+    /// The versions the text names (see [`named_versions`]), once looked up.
+    named: Vec<String>,
+    /// The `swaps` of the finished load the named versions were asked for.
+    named_asked: Option<u64>,
 }
 
 impl VersionFilter {
-    /// Whether `version` matches by its subject, people or (for a query of
-    /// `MIN_HASH_DIGITS` or more hex digits) its hash; see [`HashQuery`].
+    /// Whether `version` matches by its subject, people, (for a query of
+    /// `MIN_HASH_DIGITS` or more hex digits) its hash, or because the text
+    /// names it; see [`HashQuery`].
     fn matches(&self, version: &FileVersion, hash_query: HashQuery) -> bool {
         let needle = self.needle.as_str();
-        contains_folded(&version.subject, needle)
+        self.named.contains(&version.oid)
+            || contains_folded(&version.subject, needle)
             || contains_folded(&version.author, needle)
             || contains_folded(&version.email, needle)
             || version.coauthors.iter().any(|(name, email)| {
@@ -459,6 +470,8 @@ impl Runtime {
             shown: Vec::new(),
             // Never a loader's: the first refresh computes the rows.
             stamp: (u64::MAX, u64::MAX),
+            named: Vec::new(),
+            named_asked: None,
         });
         history.refresh_filter();
         self.pending.push(RuntimeEvent::FileHistoryChanged {
@@ -597,6 +610,47 @@ impl Runtime {
                 history.request.lines = history.loader.lines();
             }
             history.refresh_filter();
+            let swaps = history.swaps;
+            let listed = !history.loader.is_loading() && history.next.is_none();
+            let names = history.names();
+            let versions: HashSet<String> = if listed {
+                history
+                    .loader
+                    .rows()
+                    .iter()
+                    .map(|v| v.oid.clone())
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            let path = history.request.path.clone();
+            if let Some(filter) = history
+                .filter
+                .as_mut()
+                .filter(|f| listed && f.named_asked != Some(swaps))
+            {
+                // Once the versions are listed: those the text names.
+                filter.named_asked = Some(swaps);
+                if let Some(toplevel) = state.toplevel.clone() {
+                    let runner = self.runner.clone();
+                    let query = filter.query.clone();
+                    self.scheduler.submit(JobSpec::read(
+                        &state.key,
+                        FILE_NAMED_JOB_LABEL,
+                        move |ctx| {
+                            let oids = named_versions(
+                                &runner,
+                                &toplevel,
+                                &query,
+                                &names,
+                                &versions,
+                                ctx.cancel_token(),
+                            )?;
+                            Ok(JobOutput::FileVersionsNamed { path, query, oids })
+                        },
+                    ));
+                }
+            }
             let reported = (
                 history.swaps,
                 history.loader.version(),
@@ -681,6 +735,84 @@ pub(super) fn file_history_after_status(
         // The Uncommitted changes row may have come or gone.
         out.push(RuntimeEvent::FileHistoryChanged {
             repo: state.key.clone(),
+        });
+    }
+}
+
+/// The versions a filter's text names (as History's search,
+/// [`named_commits`]): for each commit it names (at most
+/// [`NAMED_VERSIONS_CAP`]), the newest of `versions` at or before it that
+/// changed the file under one of its `names`.
+fn named_versions(
+    runner: &GitRunner,
+    toplevel: &Path,
+    text: &str,
+    names: &[PathBuf],
+    versions: &HashSet<String>,
+    cancel: &CancelToken,
+) -> Result<Vec<String>, GitError> {
+    let named = named_commits(runner, toplevel, text, cancel)?;
+    let pathspecs: Vec<String> = names
+        .iter()
+        .map(|name| {
+            format!(
+                ":(top,literal){}",
+                name.to_string_lossy().replace('\\', "/")
+            )
+        })
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    for oid in named.oids().into_iter().take(NAMED_VERSIONS_CAP) {
+        let found = if versions.contains(&oid) {
+            Some(oid)
+        } else {
+            let listed = runner
+                .read(toplevel)
+                .args(["rev-list", oid.as_str(), "--"])
+                .args(&pathspecs)
+                .cancel_token(cancel)
+                .run()?;
+            listed
+                .stdout_text()
+                .lines()
+                .map(str::trim)
+                .find(|line| versions.contains(*line))
+                .map(str::to_owned)
+        };
+        if let Some(found) = found.filter(|f| !out.contains(f)) {
+            out.push(found);
+        }
+    }
+    Ok(out)
+}
+
+/// Keeps the versions a filter names when the filter and the file are
+/// still the same.
+pub(super) fn apply_named_versions(
+    state: &mut RepoState,
+    kind: EventKind,
+    repo: &Path,
+    out: &mut Vec<RuntimeEvent>,
+) {
+    let EventKind::Finished(Ok(JobOutput::FileVersionsNamed { path, query, oids })) = kind else {
+        return;
+    };
+    let Some(history) = state
+        .file_history
+        .as_mut()
+        .filter(|h| h.request.path == path)
+    else {
+        return;
+    };
+    let Some(filter) = history.filter.as_mut().filter(|f| f.query == query) else {
+        return;
+    };
+    if filter.named != oids {
+        filter.named = oids;
+        filter.stamp = (u64::MAX, u64::MAX);
+        history.refresh_filter();
+        out.push(RuntimeEvent::FileHistoryChanged {
+            repo: repo.to_path_buf(),
         });
     }
 }

@@ -223,8 +223,157 @@ pub(crate) fn contains_folded(haystack: &str, needle: &str) -> bool {
     }
 }
 
+/// The commits a search text names besides subjects: the one git resolves it
+/// to as a revision (a branch, a tag, `HEAD~3`, `main@{1}`, a hash) or that a
+/// commit link on a host names, and those of the branches and tags whose
+/// short names contain it (ignoring case).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NamedCommits {
+    /// The commit git resolved the text (or its link's hash) to.
+    pub resolved: Option<String>,
+    /// The commits of the matching branches and tags, without repeats.
+    pub ref_tips: Vec<String>,
+}
+
+impl NamedCommits {
+    /// Every commit named, the resolved one first, without repeats.
+    pub fn oids(&self) -> Vec<String> {
+        let mut out: Vec<String> = self.resolved.iter().cloned().collect();
+        for oid in &self.ref_tips {
+            if !out.contains(oid) {
+                out.push(oid.clone());
+            }
+        }
+        out
+    }
+
+    /// Whether the text names no commit.
+    pub fn is_empty(&self) -> bool {
+        self.resolved.is_none() && self.ref_tips.is_empty()
+    }
+}
+
+/// Branches and tags whose names are matched; remote `HEAD`s are left out.
+const NAMED_REF_PREFIXES: [&str; 3] = ["refs/heads/", "refs/remotes/", "refs/tags/"];
+
+/// The hash a commit link names (`…/commit/<hash>`, `…/commits/<hash>` as
+/// GitHub, GitLab, Bitbucket, Azure DevOps, Gitea and Codeberg write them),
+/// or `None` for text that is not such a link.
+pub(crate) fn commit_link_hash(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let rest = text
+        .strip_prefix("https://")
+        .or_else(|| text.strip_prefix("http://"))?;
+    let path = rest.split(['?', '#']).next()?;
+    let mut segments = path.split('/');
+    while let Some(segment) = segments.next() {
+        if segment == "commit" || segment == "commits" {
+            let hash = segments.next()?;
+            let hex =
+                hash.len() >= 7 && hash.len() <= 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+            if hex {
+                return Some(hash);
+            }
+        }
+    }
+    None
+}
+
+/// Whether `text` can be a revision git resolves: one word that is not an
+/// option.
+fn revision_like(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 256
+        && !text.starts_with('-')
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// The commits `text` names (see [`NamedCommits`]): `git rev-parse` on the
+/// text (or its commit link's hash) and the repository's branch and tag names.
+pub(crate) fn named_commits(
+    runner: &GitRunner,
+    repo: &Path,
+    text: &str,
+    cancel: &CancelToken,
+) -> Result<NamedCommits, GitError> {
+    let text = text.trim();
+    let mut named = NamedCommits::default();
+    if text.is_empty() {
+        return Ok(named);
+    }
+    let rev = commit_link_hash(text).unwrap_or(text);
+    if revision_like(rev) {
+        let spec = format!("{rev}^{{commit}}");
+        let found = runner
+            .read(repo)
+            .args([
+                "rev-parse",
+                "--quiet",
+                "--verify",
+                "--end-of-options",
+                &spec,
+            ])
+            .cancel_token(cancel)
+            .run();
+        match found {
+            Ok(out) => {
+                let oid = out.stdout_text().trim().to_owned();
+                named.resolved = (!oid.is_empty()).then_some(oid);
+            }
+            Err(error) if error.exit_code.is_some() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let needle = text.to_lowercase();
+    let refs = runner
+        .read(repo)
+        .args([
+            "for-each-ref",
+            "--format=%(objectname) %(*objectname) %(refname)",
+        ])
+        .args(NAMED_REF_PREFIXES)
+        .cancel_token(cancel)
+        .run()?;
+    for line in refs.stdout_text().lines() {
+        let mut fields = line.splitn(3, ' ');
+        let (Some(target), Some(peeled), Some(name)) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Some(short) = NAMED_REF_PREFIXES.iter().find_map(|p| name.strip_prefix(p)) else {
+            continue;
+        };
+        if short.ends_with("/HEAD") || !contains_folded(short, &needle) {
+            continue;
+        }
+        let oid = if peeled.is_empty() { target } else { peeled };
+        if !named.ref_tips.iter().any(|o| o == oid) {
+            named.ref_tips.push(oid.to_owned());
+        }
+    }
+    Ok(named)
+}
+
+/// Whether a branch or tag reaches commit `oid`.
+fn on_a_ref(
+    runner: &GitRunner,
+    repo: &Path,
+    oid: &str,
+    cancel: &CancelToken,
+) -> Result<bool, GitError> {
+    let out = runner
+        .read(repo)
+        .args(["for-each-ref", "--count=1", "--format=x", "--contains", oid])
+        .args(NAMED_REF_PREFIXES)
+        .cancel_token(cancel)
+        .run()?;
+    Ok(!out.stdout_text().trim().is_empty())
+}
+
 /// What History looks for: text (subject, author, hash prefix in the index;
-/// the whole message through git) and paths (commits that touched any of
+/// the whole message through git; the commits it names as a revision or a
+/// branch or tag name, [`NamedCommits`]) and paths (commits that touched any of
 /// them, as `git log -- <paths>` lists them). Both given: commits matching
 /// both.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -295,9 +444,13 @@ struct Shared {
     /// For a short hash query, the rows whose hash starts with it,
     /// ascending: the text's matches while `text_rows` is empty.
     short_hash_rows: Mutex<Vec<u32>>,
-    /// Message pass (`git log --grep`) and path pass (`git log -- <paths>`).
+    /// Message pass (`git log --grep`), path pass (`git log -- <paths>`)
+    /// and the pass of the commits the text names ([`NamedCommits`]).
     body: Mutex<Pass>,
     paths: Mutex<Pass>,
+    named: Mutex<Pass>,
+    /// What the named pass found that the history does not list.
+    outside: Mutex<Outside>,
     /// The matches: text rows and body rows, within the path rows.
     matches: Mutex<Vec<u32>>,
     /// Rows `0..searched` are searched.
@@ -320,12 +473,14 @@ impl Shared {
         let has_text = self.has_text;
         let body = Self::lock(&self.body).clone();
         let paths = Self::lock(&self.paths).clone();
+        let named = Self::lock(&self.named).clone();
         let text = has_text.then(|| {
+            let passes = union(body.rows(), named.rows());
             let text_rows = Self::lock(&self.text_rows);
             if text_rows.is_empty() {
-                union(&Self::lock(&self.short_hash_rows), body.rows())
+                union(&Self::lock(&self.short_hash_rows), &passes)
             } else {
-                union(&text_rows, body.rows())
+                union(&text_rows, &passes)
             }
         });
         let combined = match (text, paths) {
@@ -409,6 +564,8 @@ impl CommitSearch {
                 short_hash_rows: Mutex::new(Vec::new()),
                 body: Mutex::new(Pass::needed(has_text)),
                 paths: Mutex::new(Pass::needed(!query.paths.is_empty())),
+                named: Mutex::new(Pass::needed(has_text)),
+                outside: Mutex::new(Outside::default()),
                 matches: Mutex::new(Vec::new()),
                 searched: AtomicUsize::new(0),
                 running: AtomicBool::new(false),
@@ -454,6 +611,7 @@ impl CommitSearch {
         self.scan_done()
             && Shared::lock(&self.shared.body).is_settled()
             && Shared::lock(&self.shared.paths).is_settled()
+            && Shared::lock(&self.shared.named).is_settled()
     }
 
     /// Whether the matches are whole enough to show only them: the index
@@ -465,7 +623,7 @@ impl CommitSearch {
 
     /// A git pass that failed: its error.
     pub fn pass_error(&self) -> Option<String> {
-        [&self.shared.paths, &self.shared.body]
+        [&self.shared.paths, &self.shared.body, &self.shared.named]
             .iter()
             .find_map(|pass| match &*Shared::lock(pass) {
                 Pass::Failed(error) => Some(error.clone()),
@@ -481,6 +639,19 @@ impl CommitSearch {
 
     pub fn match_count(&self) -> usize {
         self.lock_matches().len()
+    }
+
+    /// Commits the text names (see [`NamedCommits`]) that the history does
+    /// not list but a branch or tag reaches (on another branch while History
+    /// shows the current one), in the order named; none with paths.
+    pub fn elsewhere(&self) -> Vec<String> {
+        Shared::lock(&self.shared.outside).elsewhere.clone()
+    }
+
+    /// Whether the text resolves to a commit that neither the history nor
+    /// any branch or tag has (`main@{1}` after a reset).
+    pub fn unreachable(&self) -> bool {
+        Shared::lock(&self.shared.outside).unreachable
     }
 
     /// Matching rows `start..start + count` of all matches, ascending.
@@ -540,10 +711,7 @@ impl CommitSearch {
             return;
         }
         if self.graph.is_finished() {
-            for (pass, kind) in [
-                (&self.shared.paths, PassKind::Paths),
-                (&self.shared.body, PassKind::Body),
-            ] {
+            for (pass, kind) in self.passes() {
                 let mut state = Shared::lock(pass);
                 if *state != Pass::Waiting {
                     continue;
@@ -587,10 +755,7 @@ impl CommitSearch {
             return;
         };
         std::thread::scope(|scope| {
-            for (pass, kind) in [
-                (&self.shared.paths, PassKind::Paths),
-                (&self.shared.body, PassKind::Body),
-            ] {
+            for (pass, kind) in self.passes() {
                 let mut state = Shared::lock(pass);
                 if *state != Pass::Waiting {
                     continue;
@@ -606,6 +771,14 @@ impl CommitSearch {
 
     pub fn cancel(&self) {
         self.shared.cancel.cancel();
+    }
+
+    fn passes(&self) -> [(&Mutex<Pass>, PassKind); 3] {
+        [
+            (&self.shared.paths, PassKind::Paths),
+            (&self.shared.body, PassKind::Body),
+            (&self.shared.named, PassKind::Named),
+        ]
     }
 
     fn lock_matches(&self) -> std::sync::MutexGuard<'_, Vec<u32>> {
@@ -657,6 +830,16 @@ fn run(shared: &Shared, graph: &GraphReader) {
 enum PassKind {
     Paths,
     Body,
+    Named,
+}
+
+/// The commits the text names that the history does not list.
+#[derive(Debug, Clone, Default)]
+struct Outside {
+    /// On a branch or tag (another branch than the one shown).
+    elsewhere: Vec<String>,
+    /// The resolved commit is on no branch or tag.
+    unreachable: bool,
 }
 
 /// Runs one git pass over the graph's tips and stores the rows it listed.
@@ -668,13 +851,19 @@ fn run_pass(
     query: &HistoryQuery,
     kind: PassKind,
 ) {
-    let result = pass_rows(graph, runner, repo, query, kind, &shared.cancel);
+    let result = match kind {
+        PassKind::Named => named_rows(shared, graph, runner, repo, query),
+        PassKind::Paths | PassKind::Body => {
+            pass_rows(graph, runner, repo, query, kind, &shared.cancel)
+        }
+    };
     if shared.cancel.is_cancelled() {
         return;
     }
     let pass = match kind {
         PassKind::Paths => &shared.paths,
         PassKind::Body => &shared.body,
+        PassKind::Named => &shared.named,
     };
     *Shared::lock(pass) = match result {
         Ok(rows) => Pass::Done(rows),
@@ -709,6 +898,7 @@ fn pass_rows(
             args.push("--".into());
             args.extend(query.paths.iter().map(|path| top_pathspec(path)));
         }
+        PassKind::Named => return Ok(Vec::new()),
     }
     let mut input = tips.join("\n");
     input.push('\n');
@@ -728,6 +918,51 @@ fn pass_rows(
         .filter(|&row| listed.contains(index.hash(row)))
         .filter_map(|row| u32::try_from(row).ok())
         .collect())
+}
+
+/// The rows of the commits the text names ([`NamedCommits`]); keeps those
+/// the history does not list in `shared.outside` (none with paths, whose
+/// pass decides the rows anyway).
+fn named_rows(
+    shared: &Shared,
+    graph: &GraphReader,
+    runner: &GitRunner,
+    repo: &Path,
+    query: &HistoryQuery,
+) -> Result<Vec<u32>, GitError> {
+    let cancel = &shared.cancel;
+    let named = named_commits(runner, repo, &query.text, cancel)?;
+    let oids = named.oids();
+    let wanted: HashSet<Vec<u8>> = oids.iter().filter_map(|oid| from_hex(oid)).collect();
+    let mut listed: HashSet<Vec<u8>> = HashSet::new();
+    let mut rows = Vec::new();
+    if !wanted.is_empty() {
+        let index = graph.index();
+        for row in 0..index.row_count() {
+            if wanted.contains(index.hash(row)) {
+                listed.insert(index.hash(row).to_vec());
+                rows.extend(u32::try_from(row).ok());
+            }
+        }
+    }
+    let mut outside = Outside::default();
+    if query.paths.is_empty() {
+        for oid in &oids {
+            if from_hex(oid).is_some_and(|hash| listed.contains(&hash)) {
+                continue;
+            }
+            // A matching branch or tag is on a ref; only the resolved
+            // commit may be on none.
+            let on_ref = named.ref_tips.contains(oid) || on_a_ref(runner, repo, oid, cancel)?;
+            if on_ref {
+                outside.elsewhere.push(oid.clone());
+            } else {
+                outside.unreachable = true;
+            }
+        }
+    }
+    *Shared::lock(&shared.outside) = outside;
+    Ok(rows)
 }
 
 /// A path typed in History as a pathspec from the top of the worktree; one
@@ -886,6 +1121,36 @@ mod tests {
         assert_eq!(found(&index, "add"), [1]);
         assert_eq!(short("ab12"), (false, Vec::new()), "4+ digits: `scan`");
         assert_eq!(short("parser"), (false, Vec::new()));
+    }
+
+    #[test]
+    fn commit_links_name_their_hash() {
+        let hash = "3f2a91c0d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9";
+        for link in [
+            format!("https://github.com/o/r/commit/{hash}"),
+            format!("https://github.com/o/r/pull/12/commits/{hash}?w=1"),
+            format!("https://gitlab.com/g/sub/r/-/commit/{hash}#note"),
+            format!("https://bitbucket.org/o/r/commits/{hash}"),
+            format!("https://dev.azure.com/o/p/_git/r/commit/{hash}?refName=main"),
+            format!("http://gitea.local/o/r/commit/{hash}"),
+        ] {
+            assert_eq!(commit_link_hash(&format!(" {link} ")), Some(hash), "{link}");
+        }
+        assert_eq!(
+            commit_link_hash("https://github.com/o/r/commit/3f2a91c"),
+            Some("3f2a91c")
+        );
+        for text in [
+            "3f2a91c",
+            "https://github.com/o/r/commit/3f2a",
+            "https://github.com/o/r/commits/main",
+            "https://github.com/o/r/blob/3f2a91c/a.txt",
+            "ftp://host/commit/3f2a91c0",
+        ] {
+            assert_eq!(commit_link_hash(text), None, "{text}");
+        }
+        assert!(revision_like("HEAD~3") && revision_like("main@{1}"));
+        assert!(!revision_like("--all") && !revision_like("two words") && !revision_like(""));
     }
 
     #[test]

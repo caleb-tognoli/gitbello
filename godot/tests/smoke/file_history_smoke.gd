@@ -5,7 +5,7 @@ extends SmokeTest
 ## version's details and blame, the rename's old name, the version menu,
 ## Open, Restore with Undo, two versions into Compare (filtered to the
 ## file), Open in History, the tab and its ×; the uncommitted row's counts,
-## the filter (text, hash, no match, Find), the Compact rows option and the
+## the filter (text, hash, a tag's name, no match, Find), the Compact rows option and the
 ## switch's Alt+number shortcuts. Then from History's
 ## file list (a fixed start: "as of …", a deleted file's history, no
 ## reload), from Compare's files, and a commit on another branch shown in
@@ -162,6 +162,14 @@ func run() -> void:
 	expect(await _filtered(session, view, 1), "a hash finds its commit")
 	expect_eq(String(list.version_at(0)["subject"]), "Add auth", "the first commit")
 	expect(await wait_until(func() -> bool: return list.cursor == 0), "which is selected")
+	# A tag's name, any case: the version at it, the details' chip marked.
+	OS.execute("git", PackedStringArray(["-C", repo, "tag", "smoke-tag", String(added["oid"])]))
+	filter.set_text("SMOKE-TAG")
+	expect(await _filtered(session, view, 1), "a tag's name finds its version")
+	expect_eq(String(list.version_at(0)["subject"]), "Add auth", "the tagged commit")
+	expect(await wait_until(func() -> bool: return view.details_header().ref_chips().any(
+			func(chip: RefChip) -> bool: return chip.highlight == "SMOKE-TAG")), "the details mark the tag's chip: %s" % _chips(view.details_header()))
+	OS.execute("git", PackedStringArray(["-C", repo, "tag", "-d", "smoke-tag"]))
 	filter.set_text("no such words")
 	expect(await _filtered(session, view, 0), "nothing matches")
 	expect_eq(view.message_text(), tr("No matches"), "it says so: %s" % view.message_text())
@@ -435,3 +443,11 @@ func _menu_disabled(menu: PopupMenu, label: String) -> bool:
 		if menu.get_item_text(i) == label:
 			return menu.is_item_disabled(i)
 	return false
+
+
+## The details' chips as "name~highlight", for failure messages.
+func _chips(header: CommitHeader) -> String:
+	var out: PackedStringArray = []
+	for chip: RefChip in header.ref_chips():
+		out.append("%s~%s" % [String(chip.label.get("name", "")), chip.highlight])
+	return "[%s] (header highlight %s)" % [", ".join(out), header.highlight]

@@ -523,9 +523,10 @@ func focus_search() -> void:
 	_search.focus_text()
 
 
-## Whether a search has matches to step through.
+## Whether a search has matches to step through, or names a commit on
+## another branch (stepping shows it).
 func has_matches() -> bool:
-	return session != null and int(session.search_info().get("matches", 0)) > 0
+	return session != null and (int(session.search_info().get("matches", 0)) > 0 or not elsewhere_commit().is_empty())
 
 
 ## Selects the next match after the selected commit (the previous one when
@@ -533,10 +534,35 @@ func has_matches() -> bool:
 func step_match(forward: bool) -> void:
 	if session == null:
 		return
+	if show_elsewhere():
+		return
 	var cursor: int = _commit_list.cursor
 	var row: int = session.next_match(cursor, forward) if cursor >= 0 or not forward else _first_match_from(0)
 	if row >= 0:
 		_select(row)
+
+
+## The commit the search names on another branch when nothing in the list
+## matches (a tag, `origin/x` or a hash the current branch doesn't reach), or
+## "".
+func elsewhere_commit() -> String:
+	if session == null:
+		return ""
+	var info: Dictionary = session.search_info()
+	if info.is_empty() or not bool(info["done"]) or int(info["matches"]) > 0:
+		return ""
+	var elsewhere: PackedStringArray = info.get("elsewhere", PackedStringArray())
+	return elsewhere[0] if not elsewhere.is_empty() else ""
+
+
+## Shows All branches and selects the commit the search names there
+## (`elsewhere_commit`); false when there is none.
+func show_elsewhere() -> bool:
+	var oid: String = elsewhere_commit()
+	if oid.is_empty():
+		return false
+	reveal_commit(oid, false)
+	return true
 
 
 ## The commit under the cursor: `{hash, subject, in_head}`, or empty.
@@ -697,7 +723,8 @@ func _on_search_changed() -> void:
 
 ## The search field's count: nothing until the search finishes (the list's
 ## loading line shows meanwhile), then "3/41" (the selected commit is the third match), "41" when the selection
-## is not a match, or "No matches"; nothing without a search.
+## is not a match, "On another branch" (Enter shows All branches with it
+## selected), "Not on any branch" or "No matches"; nothing without a search.
 func _update_header() -> void:
 	_update_scope()
 	var info: Dictionary = session.search_info() if session != null else {}
@@ -713,6 +740,11 @@ func _update_header() -> void:
 		_search.set_count("")
 	elif matches == 0 and _completion != null and _completion.visible:
 		_search.set_count("")  # A path being typed, not a failed search.
+	elif not elsewhere_commit().is_empty():
+		_search.set_count(tr("On another branch"))
+		_search.count_label().tooltip_text = TooltipCard.text_for(tr("Show all branches"), "Enter")
+	elif matches == 0 and bool(info.get("unreachable", false)):
+		_search.set_count(tr("Not on any branch"), true)
 	elif matches == 0:
 		_search.set_count(tr("No matches"), true)
 	elif bool(info.get("filtered", false)):

@@ -8,7 +8,8 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use gitbello_core::graph::{
-    CommitMatcher, CommitSearch, GraphLoader, HistoryQuery, SegmentKind, SEARCH_CHUNK_ROWS,
+    CommitMatcher, CommitSearch, GraphLoader, HistoryQuery, HistoryScope, SegmentKind,
+    SEARCH_CHUNK_ROWS,
 };
 use gitbello_core::runtime::{Runtime, RuntimeEvent};
 use support::rt::{open, poll_until};
@@ -414,4 +415,142 @@ fn only_matches_shows_the_matches_linked_over_the_rest() {
     assert!(!rt.history_filter_pending(&key));
     rt.search_commits(&key, "");
     poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_none());
+}
+
+/// A finished load of `repo`'s current branch only.
+fn loaded_current(repo: &TestRepo) -> GraphLoader {
+    let loader = GraphLoader::start_scoped(
+        repo.runner().clone(),
+        repo.path().to_path_buf(),
+        HistoryScope::CurrentBranch,
+    );
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !loader.progress().is_finished() {
+        assert!(Instant::now() < deadline, "load did not finish");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    loader
+}
+
+/// A finished search: its rows, the commits named elsewhere and whether
+/// the resolved commit is on no ref.
+fn named(
+    repo: &TestRepo,
+    loader: &GraphLoader,
+    text: &str,
+    paths: &[&str],
+) -> (Vec<usize>, Vec<String>, bool) {
+    let query = HistoryQuery {
+        text: text.to_owned(),
+        paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+    };
+    let search = CommitSearch::new(&query, loader.reader()).expect("a query");
+    finish(&search, repo);
+    assert!(search.pass_error().is_none(), "{:?}", search.pass_error());
+    (
+        search.matches(0, usize::MAX),
+        search.elsewhere(),
+        search.unreachable(),
+    )
+}
+
+#[test]
+fn the_text_matches_revisions_links_and_ref_names() {
+    let repo = TestRepo::init();
+    let parser = repo.commit("a.txt", "1\n", "Add parser");
+    repo.git(&["tag", "-a", "v0.8.2", "-m", "Release 0.8.2"]);
+    repo.git(&["checkout", "--quiet", "-b", "feature-login"]);
+    let login = repo.commit("login.txt", "1\n", "Login form");
+    repo.checkout("main");
+    let typo = repo.commit("a.txt", "2\n", "Fix typo");
+    repo.commit("docs.txt", "1\n", "Widget docs");
+    let lost = repo.commit("lost.txt", "1\n", "Lost work");
+    repo.git(&["reset", "--hard", "--quiet", "HEAD~1"]);
+    let current = loaded_current(&repo);
+    // Rows: 0 "Widget docs", 1 "Fix typo", 2 "Add parser".
+    let none: Vec<String> = Vec::new();
+
+    // What git resolves: a tag (annotated, peeled), HEAD~1, a hash.
+    assert_eq!(
+        named(&repo, &current, "v0.8.2", &[]),
+        (vec![2], none.clone(), false)
+    );
+    assert_eq!(
+        named(&repo, &current, "HEAD~1", &[]),
+        (vec![1], none.clone(), false)
+    );
+    assert_eq!(
+        named(&repo, &current, &typo, &[]),
+        (vec![1], none.clone(), false)
+    );
+    // A commit link on a host, with a query and a fragment.
+    let link = format!("https://github.com/owner/repo/commit/{typo}?diff=split#top");
+    assert_eq!(
+        named(&repo, &current, &link, &[]),
+        (vec![1], none.clone(), false)
+    );
+    let gitlab = format!("https://gitlab.com/g/r/-/commit/{}", &parser[..12]);
+    assert_eq!(
+        named(&repo, &current, &gitlab, &[]),
+        (vec![2], none.clone(), false)
+    );
+    // Branch and tag names containing the text, any case.
+    assert_eq!(
+        named(&repo, &current, "V0.8", &[]),
+        (vec![2], none.clone(), false)
+    );
+    assert_eq!(
+        named(&repo, &current, "mai", &[]),
+        (vec![0], none.clone(), false)
+    );
+    // Subjects still match beside names; text naming nothing only them.
+    assert_eq!(
+        named(&repo, &current, "fix", &[]),
+        (vec![1], none.clone(), false)
+    );
+    assert_eq!(
+        named(&repo, &current, "nothing", &[]),
+        (vec![], none.clone(), false)
+    );
+    assert_eq!(
+        named(&repo, &current, "--all", &[]),
+        (vec![], none.clone(), false)
+    );
+
+    // Only on another branch: named, not listed.
+    assert_eq!(
+        named(&repo, &current, "feature-login", &[]),
+        (vec![], vec![login.clone()], false)
+    );
+    assert_eq!(
+        named(&repo, &current, "LOGIN", &[]),
+        (vec![], vec![login.clone()], false)
+    );
+    assert_eq!(
+        named(&repo, &current, &login[..10], &[]),
+        (vec![], vec![login.clone()], false)
+    );
+    // On no branch or tag at all.
+    assert_eq!(
+        named(&repo, &current, "main@{1}", &[]),
+        (vec![], none.clone(), true)
+    );
+    assert_eq!(
+        named(&repo, &current, &lost, &[]),
+        (vec![], none.clone(), true)
+    );
+    // With paths the path pass decides; nothing is reported elsewhere.
+    assert_eq!(
+        named(&repo, &current, "v0.8.2", &["a.txt"]),
+        (vec![2], none.clone(), false)
+    );
+    assert_eq!(
+        named(&repo, &current, "feature-login", &["a.txt"]),
+        (vec![], none.clone(), false)
+    );
+
+    // Every branch: the other branch's commit is listed.
+    let all = loaded(&repo);
+    let (rows, elsewhere, unreachable) = named(&repo, &all, "feature-login", &[]);
+    assert_eq!((rows.len(), elsewhere, unreachable), (1, none, false));
 }

@@ -280,6 +280,7 @@ func _show_refs(refs: Array) -> void:
 					_refs_popover.open_at(item["labels"], under)
 				else:
 					label_menu_requested.emit(RefChip.ref_target(item["label"]), under, null))
+		chip.highlight = highlight
 		_refs.add_child(chip)
 	_refs.visible = not refs.is_empty()
 
@@ -341,6 +342,8 @@ func _show_texts() -> void:
 	var color: Color = get_theme_color(&"match_color", CommitList.LIST_THEME_TYPE)
 	CommitHeader._mark(_summary, _summary_text, highlight, color)
 	CommitHeader._mark(_body, _body_text, highlight, color)
+	for chip: RefChip in ref_chips():
+		chip.highlight = highlight
 
 
 ## Where `query` is in `text` (any case), as [start, end) spans.

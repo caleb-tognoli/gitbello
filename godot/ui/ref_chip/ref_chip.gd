@@ -37,6 +37,11 @@ var max_width: float = -1.0:
 	set(value):
 		max_width = value
 		_reshape()
+## Text marked in the name (a search's, any case), or "".
+var highlight: String = "":
+	set(value):
+		highlight = value
+		queue_redraw()
 
 var _shaped: Shaped = null
 
@@ -50,6 +55,9 @@ class Shaped:
 	var prefix: TextLine = null
 	var text: TextLine = null
 	var size: Vector2 = Vector2.ZERO
+	## The strings `prefix` and `text` show ("" for a count).
+	var prefix_string: String = ""
+	var text_string: String = ""
 
 
 func _ready() -> void:
@@ -80,7 +88,7 @@ func _get_minimum_size() -> Vector2:
 
 func _draw() -> void:
 	if _shaped != null:
-		RefChip.paint(self, self, _shaped, Vector2.ZERO)
+		RefChip.paint(self, self, _shaped, Vector2.ZERO, highlight)
 
 
 func _reshape() -> void:
@@ -106,7 +114,9 @@ static func shape(control: Control, ref_label: Dictionary, width: float = -1.0) 
 	if kind == "remote" and not remote.is_empty() and title.begins_with(remote + "/"):
 		chip.prefix = TextLine.new()
 		chip.prefix.add_string(remote + "/", font, font_size)
+		chip.prefix_string = remote + "/"
 		title = title.trim_prefix(remote + "/")
+	chip.text_string = title
 	var box: StyleBox = control.get_theme_stylebox(chip.style, THEME_TYPE)
 	var icon_size: float = float(control.get_theme_constant(&"icon_size", THEME_TYPE))
 	var icon_width: float = icon_size + float(control.get_theme_constant(&"icon_gap", THEME_TYPE))
@@ -150,8 +160,10 @@ static func shape_icons(control: Control, group: Array) -> Shaped:
 
 
 ## Draws `chip` on `canvas` (in its `_draw`) with its top-left at `at`,
-## using `control`'s theme.
-static func paint(canvas: CanvasItem, control: Control, chip: Shaped, at: Vector2) -> void:
+## using `control`'s theme; `marked` (a search's text) is marked in the
+## name wherever it appears first, ignoring case.
+static func paint(canvas: CanvasItem, control: Control, chip: Shaped, at: Vector2,
+		marked: String = "") -> void:
 	var box: StyleBox = control.get_theme_stylebox(chip.style, THEME_TYPE)
 	canvas.draw_style_box(box, Rect2(at, chip.size))
 	var color: Color = control.get_theme_color(&"text_color", THEME_TYPE)
@@ -163,12 +175,34 @@ static func paint(canvas: CanvasItem, control: Control, chip: Shaped, at: Vector
 		canvas.draw_texture_rect(AppTheme.tintable_icon(chip.icon),
 				Rect2(x, center_y - icon_size * 0.5, icon_size, icon_size), false, color)
 		x += icon_size + float(control.get_theme_constant(&"icon_gap", THEME_TYPE))
+	var mark_color: Color = control.get_theme_color(&"match_color", THEME_TYPE)
+	var at_match: int = (chip.prefix_string + chip.text_string).findn(marked) if not marked.is_empty() else -1
+	var match_end: int = at_match + marked.length()
+	var prefix_length: int = chip.prefix_string.length()
 	if chip.prefix != null:
-		chip.prefix.draw(rid, Vector2(x, center_y - chip.prefix.get_size().y * 0.5),
-				control.get_theme_color(&"prefix_color", THEME_TYPE))
+		var origin: Vector2 = Vector2(x, center_y - chip.prefix.get_size().y * 0.5)
+		if at_match >= 0 and at_match < prefix_length:
+			_mark(canvas, chip.prefix, origin, at_match, mini(match_end, prefix_length), mark_color)
+		chip.prefix.draw(rid, origin, control.get_theme_color(&"prefix_color", THEME_TYPE))
 		x += chip.prefix.get_size().x
 	if chip.text != null:
-		chip.text.draw(rid, Vector2(x, center_y - chip.text.get_size().y * 0.5), color)
+		var origin: Vector2 = Vector2(x, center_y - chip.text.get_size().y * 0.5)
+		if at_match >= 0 and match_end > prefix_length and not chip.text_string.is_empty():
+			_mark(canvas, chip.text, origin, maxi(0, at_match - prefix_length), match_end - prefix_length,
+					mark_color)
+		chip.text.draw(rid, origin, color)
+
+
+## Fills characters `from`..`to` of `line` drawn at `origin` with `color`,
+## within its width (an ellipsis cuts it).
+static func _mark(canvas: CanvasItem, line: TextLine, origin: Vector2, from: int, to: int, color: Color) -> void:
+	var server: TextServer = TextServerManager.get_primary_interface()
+	var width: float = line.get_size().x
+	for span: Vector2 in server.shaped_text_get_selection(line.get_rid(), from, to):
+		var left: float = clampf(span.x, 0.0, width)
+		var right: float = clampf(span.y, 0.0, width)
+		if right > left:
+			canvas.draw_rect(Rect2(origin.x + left, origin.y, right - left, line.get_size().y), color)
 
 
 ## The icon of `ref_label`: the tag, the cloud for a remote branch or a

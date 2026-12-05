@@ -881,7 +881,7 @@ func _register_actions() -> void:
 			func() -> void: _git_log.visible = not _git_log.visible,
 			PackedStringArray(["Ctrl+Shift+L"]))
 	Actions.register(&"view.history", "History", "View",
-			func() -> void: current_page().show_view(WorktreeView.View.HISTORY),
+			func() -> void: current_view().show_history(),
 			PackedStringArray(), has_repo, no_repo)
 	Actions.register(&"view.changes", "Changes", "View",
 			func() -> void: current_page().show_view(WorktreeView.View.CHANGES),

@@ -15,9 +15,10 @@ pub use loader::{
     GRAPH_JOB_LABEL,
 };
 pub use log::{LogParseError, LogRecord, RecordSplitter, ALL_REFS_ARGS, LOG_ARGS};
-pub(crate) use search::{contains_folded, HashQuery, MIN_HASH_DIGITS};
+pub(crate) use search::{contains_folded, named_commits, HashQuery, MIN_HASH_DIGITS};
 pub use search::{
-    CommitMatcher, CommitSearch, HistoryQuery, PASS_JOB_LABEL, SEARCH_CHUNK_ROWS, SEARCH_JOB_LABEL,
+    CommitMatcher, CommitSearch, HistoryQuery, NamedCommits, PASS_JOB_LABEL, SEARCH_CHUNK_ROWS,
+    SEARCH_JOB_LABEL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
