@@ -18,6 +18,9 @@ const FILE: String = "src/login/auth.rs"
 
 var _out: String = ""
 var _step: int = 1
+## Where the next popup opens, in window coordinates: the window sits off
+## screen, so the OS moves popups back on screen, away from it.
+var _anchor: Vector2 = Vector2.ZERO
 
 
 func _ready() -> void:
@@ -54,6 +57,7 @@ func _ready() -> void:
 		for row: int in changes.list().row_count():
 			if changes.list().path_at(row) == FILE:
 				changes.list().select_only(row)
+		_anchor = changes.list().get_global_rect().position + Vector2(140, 12)
 		changes.list().context_menu_requested.emit(changes.list().cursor, Vector2(140, 12))
 		await _shot("changes-menu-" + mode, changes.context_menu())
 		changes.context_menu().hide()
@@ -75,6 +79,7 @@ func _ready() -> void:
 		if not await _blame_shown(view):
 			return
 		await _shot("rename-" + mode, null)
+		_anchor = list.get_global_rect().position + Vector2(160, list.row_top(4) + list.row_extent(4) * 0.5)
 		list.context_menu_requested.emit(4, Vector2(160, list.row_top(4) + list.row_extent(4) * 0.5))
 		await _shot("version-menu-" + mode, view.version_menu())
 		view.version_menu().hide()
@@ -115,6 +120,7 @@ func _ready() -> void:
 		# Two versions selected, then compared.
 		list.select_only(1)
 		list._toggle(5)
+		_anchor = list.get_global_rect().position + Vector2(160, list.row_top(5) + list.row_extent(5) * 0.5)
 		list.context_menu_requested.emit(5, Vector2(160, list.row_top(5) + list.row_extent(5) * 0.5))
 		await _shot("two-versions-" + mode, view.version_menu())
 		view.version_menu().hide()
@@ -127,6 +133,7 @@ func _ready() -> void:
 		await _shot("compared-" + mode, null)
 		Actions.run_action(&"compare.close")
 		# The field's options, then compact rows.
+		_anchor = view.options_button().get_global_rect().position + Vector2(0, view.options_button().size.y)
 		view.options_button().pressed.emit()
 		await _shot("options-menu-" + mode, view.options_popover())
 		view.options_popover().hide()
@@ -155,6 +162,7 @@ func _ready() -> void:
 	list.select_only(4)
 	if not await _blame_shown(view):
 		return
+	_anchor = view.blame_view().get_global_rect().position + Vector2(420, 70)
 	view.blame_view().context_menu_requested.emit(0, Vector2(420, 70))
 	await _shot("blame-menu", view.blame_menu())
 	view.blame_menu().hide()
@@ -167,6 +175,7 @@ func _ready() -> void:
 		return String(history.selected_commit().get("hash", "")) == renamed_oid and history.details().file_list().row_count() > 0):
 		return
 	await _shot("shown-in-history", null)
+	_anchor = history.details().file_list().get_global_rect().position + Vector2(120, 12)
 	history.details().file_list().context_menu_requested.emit(0, Vector2(120, 12))
 	await _shot("history-file-menu", history.details().file_menu())
 	history.details().file_menu().hide()
@@ -236,7 +245,8 @@ func _wait(predicate: Callable) -> bool:
 	return true
 
 
-## The window, with `popup` (a separate window) drawn in where it shows.
+## The window, with `popup` (a separate window) drawn in at `_anchor`,
+## kept inside the image.
 func _shot(file_name: String, popup: Window) -> void:
 	for frame: int in 30:
 		await get_tree().process_frame
@@ -244,7 +254,9 @@ func _shot(file_name: String, popup: Window) -> void:
 	if popup != null and popup.visible:
 		var menu: Image = popup.get_texture().get_image()
 		menu.convert(image.get_format())
-		var at: Vector2i = popup.position - get_window().position
+		var at: Vector2i = Vector2i(_anchor)
+		at.x = clampi(at.x, 0, maxi(0, image.get_width() - menu.get_width()))
+		at.y = clampi(at.y, 0, maxi(0, image.get_height() - menu.get_height()))
 		image.blit_rect(menu, Rect2i(Vector2i.ZERO, menu.get_size()), at)
 	elif popup != null:
 		printerr("file_history_screenshots: %s: the popup did not open" % file_name)
