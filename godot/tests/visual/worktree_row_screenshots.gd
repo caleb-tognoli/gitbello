@@ -45,6 +45,8 @@ func _ready() -> void:
 	var step: int = 2
 	for chip: WorktreeChip in strip.chips():
 		if chip.selected or chip.texts()["marker"] != "" or chip == strip.chips()[strip.chips().size() - 1]:
+			# Past the strip's two lines a chip is scrolled into view first.
+			strip.flow().reveal(chip)
 			await _hover(chip)
 			await _shot(out, "%02d-hover-%s" % [step, String(chip.texts()["name"]).left(20)])
 			step += 1

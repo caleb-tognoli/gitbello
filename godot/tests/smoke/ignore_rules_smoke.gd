@@ -72,6 +72,9 @@ func run() -> void:
 	expect(sources[2].begins_with("My computer"), "info/exclude: %s" % sources[2])
 	if scratch_global:
 		expect_eq(sources[3], "Global setting  1", "the global file hides z.bak")
+	var chips: ChipFlow = dialog.chip_row()
+	expect(chips.max_lines == IgnoreRulesDialog.CHIP_LINES and not chips.overflows(),
+			"the source chips wrap onto %d lines at most; these fit" % IgnoreRulesDialog.CHIP_LINES)
 	var lines: PackedStringArray = dialog.lines()
 	expect_eq(lines[0], "1  *.log  Hides 1 file; 1 tracked file matches", "a rule with a tracked match")
 	expect_eq(lines[1], "2  # build output  ", "a comment does nothing")

@@ -4,13 +4,13 @@ extends VBoxContainer
 ## Discard and ⋯ for the selected shelf at its right end, over one row per
 ## branch that has shelves (the current branch first, then by newest shelf,
 ## "No branch" last), each a branch name in an aligned column and the
-## branch's shelves as chips, newest first, in a `ScrollRow`. The band
-## shows at most `MAX_ROWS` rows and scrolls past them: a plain wheel
-## scrolls the band (a row while the band fits), Shift+wheel and sideways
-## swipes a row. A branch with no local branch of its name is struck
-## through. The band holds the keyboard focus and the selection: Left and
-## Right move along a row, Up and Down between rows, Enter or Down from
-## the last row hand over to the files, F2 renames in place. A chip dragged
+## branch's shelves as chips, newest first, wrapping onto as many lines as
+## they need under its name (`ChipFlow`). The band shows `MAX_LINES` lines
+## of chips at most and scrolls past them. A branch with no local branch of
+## its name is struck through. The band holds the keyboard focus and the
+## selection: Left and Right move along a row, Up and Down to the nearest
+## chip on the line above or below, Enter or Down from the last line hand
+## over to the files, F2 renames in place. A chip dragged
 ## onto the row of another branch that exists asks to move there; the band
 ## scrolls while the drag is near its top or bottom edge.
 
@@ -31,8 +31,8 @@ signal files_requested()
 signal move_requested(shelf: Dictionary, branch: String)
 
 const THEME_TYPE: StringName = &"ShelfBand"
-## Rows shown before the band scrolls.
-const MAX_ROWS: int = 4
+## Lines of chips shown before the band scrolls.
+const MAX_LINES: int = 4
 ## Pixels per second the band scrolls at its edge while a chip is dragged.
 const AUTOSCROLL_SPEED: float = 600.0
 
@@ -70,7 +70,10 @@ var _replacement_oid: String = ""
 ## The rows shown: `{branch, shelves, gone}`, in order.
 var _shown_rows: Array[Dictionary] = []
 var _row_nodes: Array[HBoxContainer] = []
-var _row_scrolls: Array[ScrollRow] = []
+## Each row's chips, as `_row_nodes`.
+var _row_flows: Array[ChipFlow] = []
+## A height fit waits for the rows' layout.
+var _fit_pending: bool = false
 var _chips: Dictionary[String, ShelfChip] = {}
 ## What the shown rows were built from, to skip rebuilding the same.
 var _built: String = ""
@@ -211,7 +214,7 @@ func row_gone(branch: String) -> bool:
 	return index >= 0 and bool(_shown_rows[index]["gone"])
 
 
-## The row of `branch` (its name, then its `ScrollRow` of chips), or null.
+## The row of `branch` (its name, then its `ChipFlow` of chips), or null.
 func row_control(branch: String) -> HBoxContainer:
 	var index: int = row_branches().find(branch)
 	return _row_nodes[index] if index >= 0 else null
@@ -229,7 +232,7 @@ func chips(branch: String) -> Array[ShelfChip]:
 	var index: int = row_branches().find(branch)
 	if index < 0:
 		return out
-	for child: Node in _row_scrolls[index].content().get_children():
+	for child: Node in _row_flows[index].content().get_children():
 		out.append(child as ShelfChip)
 	return out
 
@@ -281,14 +284,14 @@ func focus_band() -> void:
 
 
 ## Scrolls the selected chip into view: its row in the band, then the chip
-## in its row (`list.reveal_selection`, K).
+## when the row is taller than the band (`list.reveal_selection`, K).
 func reveal_selection() -> bool:
 	var selected: ShelfChip = chip(_selected_oid)
 	if selected == null:
 		return false
 	var row: int = _row_of(_selected_oid)
 	_scroll.ensure_control_visible(_row_nodes[row])
-	_row_scrolls[row].reveal(selected)
+	_scroll.ensure_control_visible(selected)
 	return true
 
 
@@ -369,7 +372,7 @@ func _build(rows: Array[Dictionary]) -> void:
 		_rows.remove_child(node)
 		node.queue_free()
 	_row_nodes.clear()
-	_row_scrolls.clear()
+	_row_flows.clear()
 	_chips.clear()
 	_shown_rows = rows
 	var label_width: float = 0.0
@@ -383,6 +386,9 @@ func _build(rows: Array[Dictionary]) -> void:
 	for node: HBoxContainer in _row_nodes:
 		var label: HBoxContainer = node.get_child(0) as HBoxContainer
 		label.custom_minimum_size.x = label_width
+		# As tall as a line of chips, so the name lines up with the first.
+		var first: Control = (node.get_child(1) as ChipFlow).content().get_child(0) as Control
+		label.custom_minimum_size.y = first.get_combined_minimum_size().y
 		var text: StruckLabel = label.get_child(1) as StruckLabel
 		text.clip_text = true
 		text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -411,6 +417,8 @@ func _make_row(row: Dictionary) -> HBoxContainer:
 			node.draw_style_box(get_theme_stylebox(&"drop", THEME_TYPE), Rect2(Vector2.ZERO, node.size)))
 	var label: HBoxContainer = HBoxContainer.new()
 	label.theme_type_variation = &"ShelfRowLabel"
+	# Beside the first line of chips when they wrap.
+	label.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	label.mouse_filter = Control.MOUSE_FILTER_STOP
 	label.tooltip_text = _row_tooltip(branch, gone, (row["shelves"] as Array).size())
 	label.gui_input.connect(_on_label_input.bind(branch, label))
@@ -421,6 +429,7 @@ func _make_row(row: Dictionary) -> HBoxContainer:
 	var text: StruckLabel = StruckLabel.new()
 	text.text = branch if not branch.is_empty() else tr("No branch")
 	text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	text.struck = gone
 	var style: StringName = &"ShelfRowName"
@@ -433,10 +442,12 @@ func _make_row(row: Dictionary) -> HBoxContainer:
 	label.add_child(icon)
 	label.add_child(text)
 	node.add_child(label)
-	var chips_row: ScrollRow = ScrollRow.new()
+	var chips_row: ChipFlow = ChipFlow.new()
 	chips_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	chips_row.vertical_wheel_target = _scroll
-	chips_row.content().add_theme_constant_override(&"separation", get_theme_constant(&"chip_separation", THEME_TYPE))
+	var gap: int = get_theme_constant(&"chip_separation", THEME_TYPE)
+	chips_row.content().add_theme_constant_override(&"h_separation", gap)
+	chips_row.content().add_theme_constant_override(&"v_separation", gap)
+	chips_row.content().sort_children.connect(_queue_fit)
 	for shelf: Dictionary in row["shelves"]:
 		var item: ShelfChip = ShelfChip.new()
 		item.now = now
@@ -446,7 +457,7 @@ func _make_row(row: Dictionary) -> HBoxContainer:
 		chips_row.content().add_child(item)
 		_chips[String(shelf["oid"])] = item
 	node.add_child(chips_row)
-	_row_scrolls.append(chips_row)
+	_row_flows.append(chips_row)
 	return node
 
 
@@ -468,17 +479,38 @@ func _row_tooltip(branch: String, gone: bool, count: int) -> String:
 	return "\n".join(lines)
 
 
-## Shows `MAX_ROWS` rows at most; the band scrolls past them.
-func _fit_height() -> void:
-	var count: int = mini(_row_nodes.size(), MAX_ROWS)
-	if count == 0:
-		_scroll.custom_minimum_size.y = 0.0
+## Fits the band's height once the rows have wrapped.
+func _queue_fit() -> void:
+	if _fit_pending:
 		return
+	_fit_pending = true
+	_fit_height.call_deferred()
+
+
+## Shows `MAX_LINES` lines of chips at most, counted down the rows (the last
+## one cut after its lines that fit); the band scrolls past them.
+func _fit_height() -> void:
+	_fit_pending = false
+	var lines: int = 0
 	var height: float = 0.0
-	for index: int in count:
-		height += _row_nodes[index].get_combined_minimum_size().y
-	height += float(_rows.get_theme_constant(&"separation")) * float(count - 1)
-	_scroll.custom_minimum_size.y = ceilf(height)
+	var separation: float = float(_rows.get_theme_constant(&"separation"))
+	for index: int in _row_nodes.size():
+		if index > 0:
+			height += separation
+		var flow: ChipFlow = _row_flows[index]
+		var tops: Array[float] = flow.line_tops()
+		var count: int = maxi(1, tops.size())
+		if lines + count <= MAX_LINES:
+			height += _row_nodes[index].get_combined_minimum_size().y
+			lines += count
+		else:
+			var take: int = MAX_LINES - lines
+			height += tops[take] - float(flow.content().get_theme_constant(&"v_separation"))
+			lines = MAX_LINES
+		if lines >= MAX_LINES:
+			break
+	if _scroll.custom_minimum_size.y != ceilf(height):
+		_scroll.custom_minimum_size.y = ceilf(height)
 
 
 func _update_empty(query: String) -> void:
@@ -526,9 +558,9 @@ func _row_of(oid: String) -> int:
 	return -1
 
 
-## Moves the selection: `step.x` along the row, `step.y` across rows (to
-## the chip nearest the selected one's middle). Down from the last row asks
-## for the files.
+## Moves the selection: `step.x` along the row, `step.y` to the line of
+## chips above or below (in the same row or the next), to the chip nearest
+## the selected one's middle. Down from the last line asks for the files.
 func step(direction: Vector2i) -> void:
 	var row: int = _row_of(_selected_oid)
 	if row < 0:
@@ -540,20 +572,44 @@ func step(direction: Vector2i) -> void:
 		_select(row_chips[index].oid())
 		reveal_selection()
 		return
-	var target: int = row + direction.y
-	if target >= _shown_rows.size():
-		files_requested.emit()
+	var lines: Array[Array] = _chip_lines()
+	var at: int = -1
+	for index: int in lines.size():
+		if (lines[index] as Array).has(current):
+			at = index
+			break
+	var target: int = at + direction.y
+	if at < 0 or target < 0:
 		return
-	if target < 0:
+	if target >= lines.size():
+		files_requested.emit()
 		return
 	var middle: float = current.get_global_rect().get_center().x
 	var best: ShelfChip = null
-	for other: ShelfChip in chips(String(_shown_rows[target]["branch"])):
+	for other: ShelfChip in lines[target]:
 		if best == null or absf(other.get_global_rect().get_center().x - middle) \
 				< absf(best.get_global_rect().get_center().x - middle):
 			best = other
 	_select(best.oid())
 	reveal_selection()
+
+
+## The chips line by line down the band: each row's wrapped lines in order.
+func _chip_lines() -> Array[Array]:
+	var lines: Array[Array] = []
+	for row: Dictionary in _shown_rows:
+		var by_top: Dictionary[float, Array] = {}
+		var tops: Array[float] = []
+		for item: ShelfChip in chips(String(row["branch"])):
+			var top: float = roundf(item.position.y)
+			if not by_top.has(top):
+				by_top[top] = []
+				tops.append(top)
+			by_top[top].append(item)
+		tops.sort()
+		for top: float in tops:
+			lines.append(by_top[top])
+	return lines
 
 
 func _gui_input(event: InputEvent) -> void:

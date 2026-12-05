@@ -1,7 +1,7 @@
 extends SmokeTest
 ## Scrolling closes tooltips (`TooltipCard.dismiss`): a list under the mouse
-## scrolled by the wheel, by code or by middle-click autoscroll, and a chip
-## row scrolled sideways, each send the viewport the gesture that makes
+## scrolled by the wheel, by code or by middle-click autoscroll, and wrapping
+## chips scrolled past their lines (`ChipFlow`), each send the viewport the gesture that makes
 ## Godot drop its tooltip (and the one waiting to show), once a frame however
 ## much they scroll; the gesture reaches no control. A list scrolling away
 ## from the mouse sends none. Headless Godot shows no tooltips, so the
@@ -97,24 +97,25 @@ func run() -> void:
 		auto.stop()
 	list.queue_free()
 
-	# A chip row scrolled sideways.
-	var row: ScrollRow = ScrollRow.new()
-	add_child(row)
-	row.position = Vector2.ZERO
-	row.size = Vector2(200, 30)
+	# Wrapping chips scrolled past their lines.
+	var flow: ChipFlow = ChipFlow.new()
+	flow.max_lines = 2
+	add_child(flow)
+	flow.position = Vector2.ZERO
+	flow.size.x = 200.0
 	for i: int in 20:
 		var chip: Button = Button.new()
 		chip.text = "Chip %d" % i
 		chip.tooltip_text = "Chip %d" % i
-		row.content().add_child(chip)
+		flow.content().add_child(chip)
 	await _frames(3)
-	expect(row.overflows(), "the chips overflow the row")
-	await _hover_at(Vector2(100, 15))
+	expect(flow.overflows(), "the chips overflow two lines")
+	await _hover_at(Vector2(60, 10))
 	var count: int = spy.count
-	row.scroll_to(120, false)
+	flow.scroll_vertical = 30
 	await _frames(2)
-	expect_eq(spy.count, count + 1, "scrolling the chip row closes the tooltip")
-	row.queue_free()
+	expect_eq(spy.count, count + 1, "scrolling the chips closes the tooltip")
+	flow.queue_free()
 
 	expect_eq(_gestures_in_list, 0, "the gesture reaches no control")
 	spy.queue_free()

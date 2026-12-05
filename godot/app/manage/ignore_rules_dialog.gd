@@ -26,12 +26,14 @@ const BUTTONS: Array[Array] = [
 ]
 ## `_source` while the "Edits hidden" chip is chosen.
 const EDITS: int = -2
+## Lines of source chips shown before they scroll.
+const CHIP_LINES: int = 3
 
 var _ops: IgnoreOps = null
 var _session: RepoSession = null
-## The source chips, scrolling sideways when they do not fit.
-var _chip_row: ScrollRow = ScrollRow.new()
-var _chips: HBoxContainer = _chip_row.content()
+## The source chips, wrapping onto `CHIP_LINES` lines and scrolling past them.
+var _chip_row: ChipFlow = ChipFlow.new()
+var _chips: HFlowContainer = _chip_row.content()
 var _chip_menu: ActionMenu = ActionMenu.new()
 var _lines: Tree = Tree.new()
 var _recap: HBoxContainer = HBoxContainer.new()
@@ -59,7 +61,7 @@ func _ready() -> void:
 	ok_button_text = tr("Close")
 	var box: VBoxContainer = VBoxContainer.new()
 	add_child(box)
-	_chips.theme_type_variation = &"ChipRow"
+	_chip_row.max_lines = CHIP_LINES
 	box.add_child(_chip_row)
 	box.add_child(HSeparator.new())
 	var split: HSplitContainer = HSplitContainer.new()
@@ -219,7 +221,7 @@ func chip(index: int) -> IgnoreSourceChip:
 
 
 ## The row of source chips (for tests).
-func chip_row() -> ScrollRow:
+func chip_row() -> ChipFlow:
 	return _chip_row
 
 

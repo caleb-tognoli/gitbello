@@ -1424,18 +1424,19 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"panel", &"WorktreeStrip", _box(p.surface, 0, Vector4(8, 6, 8, 2)))
 	_variation(theme, &"ChipRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"ChipRow", 2)
-	# A chip row that scrolls: ‹ and › over its ends, on a fade in its background
-	_variation(theme, &"ScrollRow", &"Container")
-	theme.set_color(&"fade_color", &"ScrollRow", p.surface)
-	theme.set_constant(&"fade_width", &"ScrollRow", 16)
-	_variation(theme, &"ScrollRowArrow", &"ToolbarButton")
-	var arrow_box: Vector4 = Vector4(2, 4, 2, 4)
-	theme.set_stylebox(&"normal", &"ScrollRowArrow", _box(Color.TRANSPARENT, 4, arrow_box))
-	theme.set_stylebox(&"hover", &"ScrollRowArrow", _box(p.hover, 4, arrow_box))
-	theme.set_stylebox(&"pressed", &"ScrollRowArrow", _box(Color(p.accent, 0.25), 4, arrow_box))
-	theme.set_stylebox(&"hover_pressed", &"ScrollRowArrow", _box(Color(p.accent, 0.35), 4, arrow_box))
-	theme.set_stylebox(&"disabled", &"ScrollRowArrow", _box(Color.TRANSPARENT, 4, arrow_box))
-	theme.set_color(&"icon_normal_color", &"ScrollRowArrow", Color(1, 1, 1, 0.7))
+	# Chips that wrap (`ChipFlow`): the gaps between chips and between lines
+	_variation(theme, &"ChipFlow", &"HFlowContainer")
+	theme.set_constant(&"h_separation", &"ChipFlow", 2)
+	theme.set_constant(&"v_separation", &"ChipFlow", 2)
+	# The thin scroll bar of a `ChipFlow` past its lines: a grabber on no track
+	_variation(theme, &"ThinVScrollBar", &"VScrollBar")
+	var thin: Vector4 = Vector4(2, 0, 2, 0)
+	theme.set_stylebox(&"scroll", &"ThinVScrollBar", _box(Color.TRANSPARENT, 2, thin))
+	theme.set_stylebox(&"scroll_focus", &"ThinVScrollBar", _box(Color.TRANSPARENT, 2, thin))
+	var grab: Vector4 = Vector4(2, 8, 2, 8)
+	theme.set_stylebox(&"grabber", &"ThinVScrollBar", _box(Color(p.text, 0.3 * p.shade), 2, grab))
+	theme.set_stylebox(&"grabber_highlight", &"ThinVScrollBar", _box(Color(p.text, 0.55 * p.shade), 2, grab))
+	theme.set_stylebox(&"grabber_pressed", &"ThinVScrollBar", _box(Color(p.text_muted, 0.75), 2, grab))
 	# Worktree chips: plain text with a hover background, the shown one filled
 	var chip: Vector4 = Vector4(10, 4, 10, 4)
 	for entry: Array in [[&"WorktreeChip", Color.TRANSPARENT], [&"WorktreeChipHover", p.hover],

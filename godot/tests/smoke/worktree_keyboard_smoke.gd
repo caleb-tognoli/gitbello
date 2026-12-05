@@ -98,7 +98,7 @@ func _overflow(source: WorktreeStrip) -> void:
 	expect(strip.chips()[13].has_focus(), "Tab reaches worktrees beyond the nine numbered shortcuts")
 	await get_tree().process_frame
 	var scroll: ScrollContainer = strip.chips()[13].get_parent().get_parent() as ScrollContainer
-	expect(scroll.scroll_horizontal > 0, "focused offscreen chip scrolls into view")
+	expect(scroll.scroll_vertical > 0, "a focused chip past the shown lines scrolls into view")
 	strip.chips()[0].grab_focus()
 	press("Shift+Tab")
 	var all: Button = get_viewport().gui_get_focus_owner() as Button

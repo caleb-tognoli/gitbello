@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the repository `scrolling_screenshots.tscn` captures: 150 commits
 # (one with a long message), a long README.md changed in many places, 60
-# changed files and 10 worktrees with long folder names.
+# changed files and 20 worktrees with long folder names (more than the
+# worktree strip shows on two lines at the minimum window width).
 #
 #   tests/visual/scrolling_prep.sh <new directory>
 #
@@ -59,7 +60,9 @@ for i in $(seq 1 60); do
 done
 
 for name in checkout-redesign payment-retries invoice-export search-filters \
-		cart-performance mobile-layout tax-rules order-history gift-cards admin-audit; do
+		cart-performance mobile-layout tax-rules order-history gift-cards admin-audit \
+		shipping-zones loyalty-points coupon-stacking inventory-alerts returns-portal \
+		vendor-onboarding price-history wishlist-sharing bulk-import review-moderation; do
 	git worktree add -q -b "feature/$name" "../shop-$name"
 done
 echo "scrolling_prep: $repo"

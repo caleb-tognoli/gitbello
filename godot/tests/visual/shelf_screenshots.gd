@@ -2,8 +2,8 @@ extends Node
 ## The Shelves band in numbered shots, each with a 2x crop of the band:
 ## the band with the current branch's newest shelf selected over its files
 ## and diff, a hovered chip with its card and a gone branch's row with its
-## card (drawn in), the band scrolled to its last rows, main's row scrolled
-## sideways, a chip picked from the keyboard (focus ring), a filter matching
+## card (drawn in), the band scrolled to its last rows (main's chips wrap
+## under its name), a chip picked from the keyboard (focus ring), a filter matching
 ## a branch, no match with Clear filter, a chip renamed in place, the ⋯ menu
 ## and a chip's menu (drawn in, items printed), the minimum window width;
 ## then the actions: a chip's menu with Move to branch ▸ open, the move pick
@@ -80,14 +80,9 @@ func _run() -> void:
 			(band.row_control("spike/old-idea").get_child(0) as Control).tooltip_text)
 	_move_mouse(Vector2(4, 4))
 
-	# The band scrolled to its last rows, then main's row sideways.
+	# The band scrolled to its last rows.
 	await _wheel(band.chips("main")[0].get_global_rect().get_center(), MOUSE_BUTTON_WHEEL_DOWN, false, 6)
 	await _shot("band-scrolled", null)
-	band.rows_scroll().scroll_vertical = 0
-	await _frames(4)
-	await _wheel(band.chips("main")[1].get_global_rect().get_center(), MOUSE_BUTTON_WHEEL_DOWN, true, 4)
-	_move_mouse(Vector2(4, 4))
-	await _shot("row-sideways", null)
 
 	# The keyboard: Down twice from main's second chip.
 	band.select_shelf(String(band.chips("main")[1].oid()))

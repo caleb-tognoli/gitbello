@@ -496,37 +496,43 @@ func _overflow_selection() -> void:
 	strip.size.x = 480.0
 	add_child(strip)
 	var rows: Array[Dictionary] = []
-	for i: int in 6:
-		rows.append({"path": "C:/fixture/worktree-%d" % i, "name": "worktree-%d" % i,
+	for i: int in 14:
+		rows.append({"path": "C:/fixture/worktree-%02d" % i, "name": "worktree-%02d" % i,
 			"branch": "feature-%d" % i, "head": "", "detached": false, "bare": false,
 			"locked": false, "lock_reason": "", "prunable": false, "is_main": i == 0, "changed": 0})
 	var first: String = String(rows[0]["path"])
-	var last: String = String(rows[5]["path"])
+	var last: String = String(rows[13]["path"])
 	strip.worktree_chosen.connect(func(path: String) -> void: strip.show_worktrees(rows, path))
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
+	var flow: ChipFlow = strip.flow()
+	expect(flow.line_count() > WorktreeStrip.MAX_LINES, "the linked chips wrap past two lines (%d)" % flow.line_count())
 	expect(strip.overflows(), "the test strip overflows")
+	var line: float = strip.chips()[1].size.y
+	expect(flow.size.y < line * 2.0 + 8.0, "the strip shows two lines of chips (%.0f, a chip %.0f)" % [flow.size.y, line])
 	expect(_chip_in_view(strip, last), "an initially selected last chip scrolls into view")
 	var main_chip: WorktreeChip = strip.chips()[0]
-	expect(main_chip.get_parent() != strip.scroll_row().content(), "the main worktree's chip is outside the scroll")
-	var main_x: float = main_chip.global_position.x
-	var scrolled: int = strip._scroll.scroll_horizontal
+	expect(main_chip.get_parent() != flow.content(), "the main worktree's chip is outside the flow")
+	expect(absf(main_chip.global_position.y - strip.chips()[1].global_position.y) < 1.0 or flow.scroll_vertical > 0,
+			"on the first line")
+	var main_at: Vector2 = main_chip.global_position
+	var scrolled: int = flow.scroll_vertical
 	expect(scrolled > 0, "revealing the last chip scrolled the linked ones")
 	strip.show_worktrees(rows, first)
 	await _settle_strip()
 	expect(_chip_in_view(strip, first), "the main worktree's chip stays in view")
-	expect_eq(main_chip.global_position.x, main_x, "and in place while the linked chips scroll")
-	expect_eq(strip._scroll.scroll_horizontal, scrolled, "choosing it leaves the linked chips where they are")
+	expect_eq(main_chip.global_position, main_at, "and in place while the linked chips scroll")
+	expect_eq(flow.scroll_vertical, scrolled, "choosing it leaves the linked chips where they are")
 	# Filled, not opened: the actions its footer reads left with the test's Main.
 	strip.all_list().fill(rows, first)
-	strip.all_list().choose(5)
+	strip.all_list().choose(13)
 	await _settle_strip()
 	expect(_chip_in_view(strip, last), "the all-worktrees choice reveals its chip")
-	strip._scroll.scroll_horizontal = 0
+	flow.scroll_vertical = 0
 	await _settle_strip()
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
-	expect_eq(strip._scroll.scroll_horizontal, 0, "an unchanged refresh preserves manual scrolling")
+	expect_eq(flow.scroll_vertical, 0, "an unchanged refresh preserves manual scrolling")
 	strip.show_worktrees(rows, first)
 	strip.show_worktrees(rows, last)
 	strip.show_worktrees(rows, first)
@@ -537,33 +543,30 @@ func _overflow_selection() -> void:
 	strip.size.x = 340.0
 	await _settle_strip()
 	expect(_chip_in_view(strip, last), "narrowing the strip keeps its selection in view")
-	# The main worktree's chip does not scroll: leave the linked ones room.
 	strip.size.x = 520.0
 	await _settle_strip()
 	rows[0]["name"] = "a-longer-main-worktree-folder"
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
 	expect(_chip_in_view(strip, last), "a preceding chip growing keeps the selection in view")
-	rows[5]["name"] = "a-first"
+	rows[13]["name"] = "a-first"
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
 	expect(_chip_in_view(strip, last), "reordering resolves the selection by path")
-	rows[5]["name"] = "an-oversized-worktree-".repeat(8)
+	rows[13]["name"] = "an-oversized-worktree-".repeat(8)
 	strip.show_worktrees(rows, last)
 	await _settle_strip()
-	for chip: WorktreeChip in strip.chips():
-		if Paths.same(chip.path(), last):
-			expect(chip.global_position.x - strip._scroll.global_position.x <= strip.scroll_row().cover_width() + 1.0,
-					"an oversized selected chip exposes its leading edge")
-	rows[0]["name"] = "worktree-0"
-	rows.remove_at(5)
+	expect(_chip_in_view(strip, last), "an oversized selected chip shows")
+	rows[0]["name"] = "worktree-00"
+	rows.remove_at(13)
 	strip.show_worktrees(rows, first)
 	await _settle_strip()
 	expect(_chip_in_view(strip, first), "removing a chip does not leave a stale reveal target")
-	strip.show_worktrees([rows[0]], first)
+	strip.show_worktrees(rows.slice(0, 3), first)
 	strip.size.x = 800.0
 	await _settle_strip()
-	expect(not strip.overflows(), "the chips fit again")
+	expect(not strip.overflows() and flow.line_count() == 1, "the chips fit one line again")
+	expect(not flow.get_v_scroll_bar().visible, "with no scroll bar")
 	expect(_chip_in_view(strip, first), "a fitting selection remains visible")
 	strip.queue_free()
 	await get_tree().process_frame
@@ -643,15 +646,11 @@ func _settle_strip() -> void:
 static func _chip_in_view(strip: WorktreeStrip, path: String) -> bool:
 	for chip: WorktreeChip in strip.chips():
 		if Paths.same(chip.path(), path):
-			var row: ScrollRow = strip.scroll_row()
-			var viewport: Rect2 = strip.get_global_rect()
-			if chip.get_parent() == row.content():
-				# Clear of the arrows over the row's ends.
-				var span: Vector2 = row._visible_span(float(row.scroll_container().scroll_horizontal))
-				var origin: float = row.content().global_position.x
-				viewport = Rect2(origin + span.x, 0.0, span.y - span.x, 0.0)
+			var view: Rect2 = strip.get_global_rect()
+			if chip.get_parent() == strip.flow().content():
+				view = strip.flow().get_global_rect()
 			var rect: Rect2 = chip.get_global_rect()
-			return rect.position.x >= viewport.position.x - 1.0 and rect.end.x <= viewport.end.x + 1.0
+			return rect.position.y >= view.position.y - 1.0 and rect.end.y <= view.end.y + 1.0 					and rect.position.x >= view.position.x - 1.0
 	return false
 
 

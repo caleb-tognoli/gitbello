@@ -239,6 +239,47 @@ func _check_band() -> void:
 	split.menu_requested.emit()
 	expect_eq(restore_menus[0], 1, "its ▾ asks for the menu")
 	expect_eq(band.restore_items, [&"shelf.restore_new_worktree"] as Array[StringName], "holding Restore in new worktree")
+
+	# Many shelves on one branch wrap under its name; the band shows four
+	# lines of chips; Up and Down step between lines.
+	var many: Array[Dictionary] = []
+	for i: int in 24:
+		many.append(_fake("m%02d" % i, "work in progress %d" % i, "main", 60 * (i + 1)))
+	many.append(_fake("t1", "topic work", "topic", 30))
+	band.size.x = 700.0
+	band.show_shelves(many, "main", PackedStringArray())
+	await _settle()
+	await _settle()
+	var main_chips: Array[ShelfChip] = band.chips("main")
+	var first_top: float = main_chips[0].global_position.y
+	var second_line: ShelfChip = null
+	for item: ShelfChip in main_chips:
+		if item.global_position.y > first_top + 1.0:
+			second_line = item
+			break
+	expect(second_line != null, "main's chips wrap onto more lines")
+	expect(second_line != null and absf(second_line.global_position.x - main_chips[0].global_position.x) < 0.5,
+			"the next line starts in the chips' column, under the name's")
+	var chip_h: float = main_chips[0].size.y
+	var shown: float = band.rows_scroll().size.y
+	expect(shown > chip_h * 3.5 and shown < chip_h * 4.0 + 40.0,
+			"the band shows about four lines of chips (%.0f, a chip %.0f)" % [shown, chip_h])
+	var label_y: float = band.row_label("main").get_global_rect().get_center().y
+	expect(absf(label_y - main_chips[0].get_global_rect().get_center().y) < 1.5, "the name lines up with the first line")
+	band.rows_scroll().scroll_vertical = 0
+	band.focus_band()
+	press("Down")
+	var below: ShelfChip = band.chip(String(band.selected_shelf()["oid"]))
+	expect(below != null and below.global_position.y > first_top + 1.0 and band.chips("main").has(below),
+			"Down goes to the next line of the same branch")
+	press("Up")
+	expect_eq(String(band.selected_shelf()["oid"]), "m00", "Up comes back to the first line")
+	var downs: int = 0
+	while files_asked[0] == 2 and downs < 20:
+		press("Down")
+		downs += 1
+	expect_eq(String(band.selected_shelf()["oid"]), "t1", "Down walks the lines to the topic row")
+	expect_eq(files_asked[0], 3, "and past its line hands over to the files")
 	band.queue_free()
 	await get_tree().process_frame
 

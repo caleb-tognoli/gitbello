@@ -88,7 +88,7 @@ Quick entries write to the shared root `.gitignore`. If the rule matches tracked
 
 A dialog like Remotes… and Tags… (`godot/app/manage/`):
 
-- **Left:** the sources: root `.gitignore`, nested `.gitignore` files, `info/exclude` ("This computer"), and the global file ("All your repositories", read-only by default). Each shows how many paths it hides.
+- **Top:** a chip per source: root `.gitignore`, nested `.gitignore` files, `info/exclude` ("This computer"), and the global file ("All your repositories", read-only by default). Each shows how many paths it hides. The chips wrap onto three lines at most and scroll past them (`ChipFlow`); the chosen one scrolls into view.
 - **Middle:** the lines of the chosen source. Comments are dimmed, `!` negations are marked, each rule shows a count ("hides 2 folders, 31 files"), and rules that match nothing are flagged as unused. Tracked files that match a rule appear as a warning chip on that line ("4 tracked files match"), with **Stop tracking…**.
 - **Right:** what the selected line hides, as a virtual list fetched in slices (golden rule 6). Folders stay collapsed.
 - **Actions:** Remove rule (undoable), Open file in editor, Copy pattern. Lines are not edited in place.

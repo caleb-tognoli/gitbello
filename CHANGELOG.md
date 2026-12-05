@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Chip rows that wrap
+- The worktree strip's chips wrap onto a second line instead of scrolling sideways
+  behind ‹ › buttons; past two lines the strip scrolls vertically with a thin scroll
+  bar. The worktree icon and the main worktree stay at the start of the first line.
+- Ignore rules' file chips wrap onto up to three lines, and a branch's shelves in the
+  Shelves band wrap under its name (the band shows four lines of chips). Up and Down
+  in the band move between lines.
+
 ### Worktree folders
 - **Move…** on a worktree's menu moves its folder, named after its branch by default (or
   anywhere you type or pick), keeping its view, settings and commit draft. Undo in the

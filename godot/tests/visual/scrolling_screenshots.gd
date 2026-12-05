@@ -56,12 +56,17 @@ func _ready() -> void:
 
 	# #26: a tooltip closes when what is under it scrolls (Godot alone closes
 	# it only on a button press) and shows again once the mouse moves and rests.
+	# Narrow enough that the worktree chips wrap past the strip's two lines.
+	var window_size: Vector2i = get_window().size
+	get_window().size = Vector2i(760, window_size.y)
+	await _settle(30)
 	var strip: WorktreeStrip = page.strip()
-	var strip_row: ScrollRow = strip._scroll_row
+	var flow: ChipFlow = strip.flow()
+	print("strip: %d lines of chips, overflows %s" % [flow.line_count(), strip.overflows()])
 	var on_chip: Vector2 = strip.chips()[2].get_global_rect().get_center()
 	await _hover(on_chip)
 	_shot("chip-tooltip")
-	strip_row.step(1)
+	flow.scroll_vertical += roundi(strip.chips()[1].size.y)
 	await _settle(REST_FRAMES)
 	_shot("strip-scroll-closes-tooltip")
 	await _hover(on_chip + Vector2(12.0, 0.0))
@@ -75,7 +80,8 @@ func _ready() -> void:
 	_button(MOUSE_BUTTON_WHEEL_DOWN)
 	await _settle(REST_FRAMES)
 	_shot("wheel-closes-tooltip")
-	strip_row.scroll_to(0, false)
+	flow.scroll_vertical = 0
+	get_window().size = window_size
 	await _settle(10)
 
 	# #27: the long texts autoscroll.
@@ -154,10 +160,12 @@ func _ready() -> void:
 	_shot("changes-k-reveals-selection")
 
 	Actions.run_action(&"view.theme_light")
+	get_window().size = Vector2i(760, window_size.y)
 	await _settle(30)
+	on_chip = strip.chips()[2].get_global_rect().get_center()
 	await _hover(on_chip)
 	_shot("light-chip-tooltip")
-	strip_row.step(1)
+	flow.scroll_vertical += roundi(strip.chips()[1].size.y)
 	await _settle(REST_FRAMES)
 	_shot("light-strip-scroll-closes-tooltip")
 
