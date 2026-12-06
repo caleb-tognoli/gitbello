@@ -300,6 +300,24 @@ pub fn path_arg(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// A program started from inside `folder` (a copy of `findstr` in its `bin`,
+/// which runs until its stdin closes), like an app built and launched there.
+#[cfg(windows)]
+pub fn run_from(folder: &Path) -> std::process::Child {
+    let system =
+        PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
+    let bin = folder.join("bin");
+    fs::create_dir_all(&bin).expect("bin folder");
+    let exe = bin.join("held.exe");
+    fs::copy(system.join("findstr.exe"), &exe).expect("copy findstr");
+    std::process::Command::new(&exe)
+        .arg("x")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("start the copy")
+}
+
 impl TestRepo {
     /// Clones `remote` into a sibling `dir_name` (another user's checkout).
     pub fn clone_remote(&self, remote: &Path, dir_name: &str) -> PathBuf {

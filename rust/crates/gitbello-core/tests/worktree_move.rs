@@ -109,6 +109,37 @@ fn a_locked_worktree_is_not_moved() {
     assert_eq!(rt.newest_undo_id(&key), None, "nothing to undo");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_program_running_from_a_worktree_stops_its_move() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let old = repo.add_worktree("topic", "in üse");
+    let (mut rt, key) = open(&repo);
+    let mut child = support::run_from(&old);
+    let to = repo.sibling("moved");
+
+    let error = outcome(&mut rt, &key, |rt| rt.move_worktree(&key, &old, &to)).expect("in use");
+    assert_eq!(error.kind, GitErrorKind::InUse, "{error}");
+    assert!(
+        error
+            .stderr
+            .starts_with(&format!("error: held.exe (PID {})", child.id())),
+        "{error}"
+    );
+    assert!(error.command.contains("worktree move"), "{}", error.command);
+    assert!(has(&mut rt, &key, &old), "still a worktree at its folder");
+    assert!(old.join("a.txt").is_file() && !to.exists(), "nothing moved");
+    assert_eq!(rt.newest_undo_id(&key), None, "nothing to undo");
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let job = rt.move_worktree(&key, &old, &to);
+    assert!(finish(&mut rt, &key, job).is_none());
+    assert!(!old.exists() && to.join("a.txt").is_file());
+    assert!(has(&mut rt, &key, &to));
+}
+
 #[test]
 fn undo_is_refused_once_the_old_folder_is_taken_and_stays_undoable() {
     let repo = TestRepo::init();

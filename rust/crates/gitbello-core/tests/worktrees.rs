@@ -732,27 +732,11 @@ fn cleanup_finds_merged_and_gone_worktrees_and_removes_them() {
     assert!(state.branch("dirty").is_some() && state.branch("active").is_some());
 }
 
-/// A program started from inside the worktree (a copy of `findstr`, which
-/// runs until its stdin closes), like an app built and launched there.
-#[cfg(windows)]
-fn run_from(folder: &Path) -> std::process::Child {
-    let system =
-        PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
-    let bin = folder.join("bin");
-    fs::create_dir_all(&bin).expect("bin folder");
-    let exe = bin.join("held.exe");
-    fs::copy(system.join("findstr.exe"), &exe).expect("copy findstr");
-    std::process::Command::new(&exe)
-        .arg("x")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .expect("start the copy")
-}
-
 #[cfg(windows)]
 #[test]
 fn a_program_running_from_a_worktree_stops_its_removal() {
+    use support::run_from;
+
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     let linked = repo.add_worktree("linked", "in üse");
