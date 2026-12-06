@@ -245,6 +245,8 @@ pub const UNDO_DISCARD_JOB_LABEL: &str = "undo discard";
 /// Labels of the line-ending jobs.
 pub const RESTORE_ENDINGS_JOB_LABEL: &str = "restore line endings";
 pub const ENDINGS_SCAN_JOB_LABEL: &str = "scan line endings";
+/// Label of the job that reads the attributes for the Generated group.
+pub const GENERATED_SCAN_JOB_LABEL: &str = "read generated attributes";
 /// Label of the job that puts back a UTF-8 byte order mark's state.
 pub const RESTORE_BOM_JOB_LABEL: &str = "restore bom";
 
@@ -395,7 +397,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | CONFLICT_SCAN_JOB_LABEL
         | FILE_STATS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
-        ENDINGS_SCAN_JOB_LABEL => (Background, true),
+        ENDINGS_SCAN_JOB_LABEL | GENERATED_SCAN_JOB_LABEL => (Background, true),
         PASS_JOB_LABEL | FILTER_JOB_LABEL | TRACKED_PATHS_JOB_LABEL | FILE_NAMED_JOB_LABEL => {
             (Normal, false)
         }
@@ -910,6 +912,10 @@ pub struct RepoState {
     change_filter: ChangeFilter,
     /// The Folded files groups of this repository (see [`folded`]).
     fold: Arc<crate::folded::FoldRules>,
+    /// The files the working copy's attributes mark generated.
+    generated: Arc<crate::folded::Generated>,
+    /// What the last attributes read saw (see [`folded::generated_inputs`]).
+    generated_inputs: Option<u64>,
     /// The groups opened in each list, for this session.
     fold_open: crate::folded::OpenGroups,
     /// The loaded commit's files, with its folded groups.
@@ -1039,6 +1045,8 @@ impl RepoState {
             changes: ChangeList::default(),
             change_filter: ChangeFilter::default(),
             fold: Arc::default(),
+            generated: Arc::default(),
+            generated_inputs: None,
             fold_open: crate::folded::OpenGroups::default(),
             commit_rows: crate::folded::FoldedRows::default(),
             selection: Selection::default(),
@@ -5140,6 +5148,7 @@ impl Runtime {
                     state.paths = Some(paths);
                     state.fold = Arc::new(fold_rules(&self.config, &self.library, state));
                     self.scheduler.request_refresh(&repo, RefreshSet::all());
+                    folded::submit_generated_scan(&self.scheduler, state);
                     submit_head_info(&self.scheduler, &repo);
                     identity::submit_identity(&self.scheduler, &repo);
                     // After the refreshes, so the first status and refs never
@@ -5364,6 +5373,17 @@ impl Runtime {
             apply_conflict(&self.scheduler, state, kind, &repo, out);
             return;
         }
+        if label == GENERATED_SCAN_JOB_LABEL {
+            if let EventKind::Finished(Ok(JobOutput::Generated(generated))) = kind {
+                let rules_changed =
+                    folded::apply_generated(&self.config, &self.library, state, generated);
+                if rules_changed {
+                    out.push(RuntimeEvent::FoldedChanged { repo: repo.clone() });
+                    stream_rows_changed(state, out);
+                }
+            }
+            return;
+        }
         if label == ENDINGS_SCAN_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::EndingsOnly(paths))) = kind {
                 let found: HashSet<PathBuf> = paths.into_iter().collect();
@@ -5515,6 +5535,7 @@ impl Runtime {
                 {
                     if refresh == RefreshKind::Status {
                         submit_endings_scan(&self.scheduler, state);
+                        folded::submit_generated_scan(&self.scheduler, state);
                         // These read more than the status shows (ignored
                         // files, the amend's files); they run only while
                         // the rules viewer or an amend is open.
@@ -5553,6 +5574,7 @@ impl Runtime {
                     }
                     if refresh == RefreshKind::Status {
                         submit_endings_scan(&self.scheduler, state);
+                        folded::submit_generated_scan(&self.scheduler, state);
                         refresh_amend(&self.scheduler, state);
                         reload_ignore_rules(&self.scheduler, state);
                         out.push(RuntimeEvent::SelectionChanged { repo: repo.clone() });
@@ -6090,6 +6112,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::PatchApplied(_)
         | JobOutput::ShelvedLines(_)
         | JobOutput::EndingsOnly(_)
+        | JobOutput::Generated(_)
         | JobOutput::WorkingStats { .. }
         | JobOutput::FileVersionsNamed { .. }
         | JobOutput::BlamedVersion(_)

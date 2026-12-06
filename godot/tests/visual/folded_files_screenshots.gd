@@ -6,8 +6,11 @@ extends Node
 ## then Repository → Folded files… (this repository's group, every
 ## repository's with one off here and one stored off everywhere), New's ▾
 ## templates, a group New added with its name ready to type over, a pattern
-## being typed, a row's ⋯ menu, Fold file…'s form and the Ignore rules
-## window's Add with its ▾ menu; window shots get a 2x crop of the window.
+## being typed, a row's ⋯ menu, the Generated row's ⋯ menu (the repository's
+## `.gitattributes` marks `src/proto/*.pb.rs` and `bindings/**`
+## `linguist-generated`), Fold file…'s form and the Ignore rules window's Add
+## with its ▾ menu; window shots get a 2x crop of the window. On a build
+## without the Generated group the marked files just stay unfolded.
 ## Each shot prints the list's rows or the window's lines. Pass --work=<empty directory> --out=<dir> and launch
 ## windowed with GITBELLO_CONFIG set to a scratch file (it saves groups
 ## there and in the library): it builds a repository in <work>.
@@ -65,8 +68,9 @@ func _walk(main: Main, page: RepoTab) -> void:
 	var changes: ChangesView = page.changes()
 	var list: ChangeList = changes.list()
 	await _wait(func() -> bool: return list.group_row("Lockfiles") >= 0)
-	for group: String in ["Godot metadata", "Lockfiles", "Generated and minified"]:
-		list.set_group_open(list.group_row(group), false)
+	for group: String in ["Godot metadata", "Generated", "Lockfiles", "Generated and minified"]:
+		if list.group_row(group) >= 0:
+			list.set_group_open(list.group_row(group), false)
 	list.select_only(0)
 	await _shot_list("changes-folded", list)
 
@@ -132,6 +136,14 @@ func _walk(main: Main, page: RepoTab) -> void:
 	global_row.more_button().show_popup()
 	await _shot_window("window-row-menu", dialog)
 	_close_popups(dialog)
+	# Called by name: a build without the Generated group has no such method.
+	if dialog.has_method(&"generated_row"):
+		var generated: FoldedGroupRow = dialog.call(&"generated_row") as FoldedGroupRow
+		if generated != null:
+			generated.more_button().show_popup()
+			await _shot_window("window-generated-menu", dialog)
+			print("  menu: ", generated.menu_labels())
+			_close_popups(dialog)
 	dialog.hide()
 
 	# Fold file….
@@ -185,17 +197,19 @@ func _build_repo(repo: String) -> void:
 	_git(repo, ["init", "-q", "-b", "main"])
 	for file: String in ["src/main.rs", "Cargo.lock", "project.godot", "scenes/level.tscn", "docs/guide.md"]:
 		_write(repo, file, "base\n")
+	_write(repo, ".gitattributes", "src/proto/*.pb.rs linguist-generated\nbindings/** linguist-generated\n"
+			+ "bindings/README.md -linguist-generated\n*.png binary\n")
 	_git(repo, IDENTITY + PackedStringArray(["commit", "-q", "--allow-empty", "-m", "empty"]))
 	_git(repo, ["add", "-A"])
 	_git(repo, IDENTITY + PackedStringArray(["commit", "-q", "-m", "Start the game"]))
 	for file: String in ["src/player.rs", "Cargo.lock", "scenes/level.tscn.import", "scenes/player.gd.uid",
-			"web/app.min.js"]:
+			"web/app.min.js", "src/proto/save.pb.rs", "bindings/godot.rs"]:
 		_write(repo, file, "second\n")
 	_git(repo, ["add", "-A"])
 	_git(repo, IDENTITY + PackedStringArray(["commit", "-q", "-m", "Add the player"]))
 	for file: String in ["src/main.rs", "src/player.rs", "README.md", "Cargo.lock", "web/package-lock.json",
 			"web/app.min.js", "web/app.js.map", "scenes/level.tscn", "scenes/level.tscn.import",
-			"scenes/enemy.gd.uid", "docs/guide.md"]:
+			"scenes/enemy.gd.uid", "docs/guide.md", "src/proto/save.pb.rs", "bindings/godot.rs"]:
 		_write(repo, file, "changed\n")
 
 
@@ -271,6 +285,10 @@ func _shot_window(name_text: String, dialog: FoldedFilesDialog) -> void:
 	for section: String in FoldedFilesDialog.SECTIONS:
 		for row: FoldedGroupRow in dialog.group_rows(section):
 			print("  ", row.group_name(), ": ", ", ".join(row.badge_texts()))
+	if dialog.has_method(&"generated_row"):
+		var generated: FoldedGroupRow = dialog.call(&"generated_row") as FoldedGroupRow
+		if generated != null:
+			print("  ", generated.group_name(), " (fixed): ", ", ".join(generated.badge_texts()))
 
 
 ## Where `control` is in the root window's picture.

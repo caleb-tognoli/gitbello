@@ -4375,9 +4375,12 @@ impl RepoSession {
     }
 
     /// What Folded files shows for this repository: `{repo_name, repo,
-    /// global, global_off}`; `repo` and `global` are groups `{name,
-    /// patterns, on, count}` (count: changed files the group folds on its
-    /// own), `global_off` the global groups switched off here.
+    /// global, global_off, generated}`; `repo` and `global` are groups
+    /// `{name, patterns, on, count}` (count: changed files the group folds
+    /// on its own), `global_off` the global groups switched off here, and
+    /// `generated` the Generated group (files the attributes mark
+    /// `linguist-generated`) as `{name, patterns, on, count, sources}`
+    /// (`sources`: `{name, file}`), or empty when nothing is marked.
     #[func]
     fn folded_settings(&self) -> VarDictionary {
         let settings = runtime_cell::with(|rt| rt.folded_settings(&self.key)).unwrap_or_default();
@@ -4400,7 +4403,38 @@ impl RepoSession {
         out.set("global", &groups(&settings.global));
         let off: PackedStringArray = settings.global_off.iter().map(|n| gstr(n)).collect();
         out.set("global_off", &off);
+        let mut generated = VarDictionary::new();
+        if !settings.generated.is_empty() {
+            generated = convert::fold_group(&FoldGroup {
+                name: folded::GENERATED_GROUP.to_owned(),
+                patterns: settings.generated.patterns.clone(),
+                on: settings.generated_on,
+            });
+            generated.set(
+                "count",
+                self.read(|s| to_i64(s.generated_count())).unwrap_or(0),
+            );
+            let mut sources: Array<VarDictionary> = Array::new();
+            for source in &settings.generated.sources {
+                let mut dict = VarDictionary::new();
+                dict.set("name", &gstr(&source.name));
+                dict.set("file", &gstr(&source.file.to_string_lossy()));
+                sources.push(&dict);
+            }
+            generated.set("sources", &sources);
+        }
+        out.set("generated", &generated);
         out
+    }
+
+    /// Switches the Generated group on or off here. Returns an error text
+    /// ("" when saved).
+    #[func]
+    fn set_generated_folded(&self, on: bool) -> GString {
+        match runtime_cell::with(|rt| rt.set_generated_folded(&self.key, on)) {
+            Some(Err(err)) => gstr(&err.to_string()),
+            _ => GString::new(),
+        }
     }
 
     /// Saves this repository's groups and the global groups switched off

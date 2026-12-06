@@ -277,3 +277,144 @@ fn commit_files_and_compare_fold_too() {
     assert_eq!(commit_rows(&rt), ["Cargo.lock", "b.rs"]);
     assert_eq!(compare_rows(&rt), ["Cargo.lock", "b.rs"]);
 }
+
+/// A repository whose attributes mark generated files at the root and in
+/// `web/`, with one file taken back.
+fn marked_repo() -> TestRepo {
+    let repo = TestRepo::init();
+    repo.write(
+        ".gitattributes",
+        "*.g.cs linguist-generated\ngen/** linguist-generated=true\ngen/keep.cs -linguist-generated\n*.png binary\n",
+    );
+    repo.write("web/.gitattributes", "dist/*.js linguist-generated\n");
+    repo.write("a.rs", "a\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "base"]);
+    repo
+}
+
+/// Settles, then waits until the Generated group's read has been applied
+/// and `done` holds.
+fn wait_rows(rt: &mut Runtime, key: &Path, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+    support::rt::settle(rt, key);
+    poll_until(rt, |rt, _| done(&changes_rows(rt, key)));
+    changes_rows(rt, key)
+}
+
+#[test]
+fn files_marked_generated_fold_with_no_setup() {
+    let repo = marked_repo();
+    repo.write("a.rs", "b\n");
+    repo.write("api/x.g.cs", "x\n");
+    repo.write("gen/a.txt", "a\n");
+    repo.write("gen/keep.cs", "k\n");
+    repo.write("web/dist/app.js", "js\n");
+    repo.write("dist/app.js", "not marked here\n");
+    let (mut rt, key) = open(&repo);
+    let rows = wait_rows(&mut rt, &key, |rows| {
+        rows.iter().any(|r| r.starts_with("[Generated"))
+    });
+    assert_eq!(
+        rows,
+        ["a.rs", "dist/app.js", "gen/keep.cs", "[Generated 3 closed]"]
+    );
+    let settings = rt.folded_settings(&key);
+    assert!(settings.generated_on);
+    let sources: Vec<&str> = settings
+        .generated
+        .sources
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(sources, [".gitattributes", "web/.gitattributes"]);
+    assert_eq!(
+        settings.generated.patterns,
+        ["*.g.cs", "gen/**", "!gen/keep.cs", "web/dist/*.js"]
+    );
+    assert_eq!(rt.repo(&key).unwrap().generated_count(), 3);
+
+    // The commit's files fold the same way.
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "second"]);
+    let head = repo.head();
+    rt.load_commit(&key, &head);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.commit()).is_some()
+    });
+    let state = rt.repo(&key).unwrap();
+    let commit = state.commit().unwrap();
+    assert_eq!(
+        describe(state.commit_rows(), |i| commit.files[i].path.clone()),
+        ["a.rs", "dist/app.js", "gen/keep.cs", "[Generated 3 closed]"]
+    );
+}
+
+#[test]
+fn the_generated_group_switches_off_and_on_here() {
+    let repo = marked_repo();
+    repo.write("x.g.cs", "x\n");
+    repo.write("b.rs", "b\n");
+    let (mut rt, key) = open(&repo);
+    wait_rows(&mut rt, &key, |rows| {
+        rows == ["b.rs", "[Generated 1 closed]"]
+    });
+
+    assert!(rt.fold_off_here(&key, "Generated").unwrap());
+    assert_eq!(changes_rows(&rt, &key), ["b.rs", "x.g.cs"]);
+    assert!(!rt.folded_settings(&key).generated_on);
+    assert!(!rt.fold_off_here(&key, "Generated").unwrap(), "already off");
+
+    rt.set_generated_folded(&key, true).unwrap();
+    assert_eq!(changes_rows(&rt, &key), ["b.rs", "[Generated 1 closed]"]);
+
+    // A repository group of the same name wins, and is the one switched off.
+    rt.set_repo_folded(
+        &key,
+        vec![FoldGroup::new("Generated", &["b.rs"])],
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(changes_rows(&rt, &key), ["x.g.cs", "[Generated 1 closed]"]);
+    assert!(rt.fold_off_here(&key, "Generated").unwrap());
+    assert!(!rt.folded_settings(&key).repo[0].on);
+    assert!(rt.folded_settings(&key).generated_on);
+    assert_eq!(changes_rows(&rt, &key), ["b.rs", "[Generated 1 closed]"]);
+}
+
+#[test]
+fn editing_the_attributes_folds_again() {
+    let repo = TestRepo::init();
+    repo.commit("a.rs", "a\n", "base");
+    repo.write("a.rs", "b\n");
+    repo.write("schema.json", "{}\n");
+    let (mut rt, key) = open(&repo);
+    support::rt::settle(&mut rt, &key);
+    assert!(rt.folded_settings(&key).generated.is_empty());
+    assert_eq!(changes_rows(&rt, &key), ["a.rs", "schema.json"]);
+
+    // A new .gitattributes is read with the next status.
+    repo.write(".gitattributes", "*.json linguist-generated\n");
+    let rows = wait_rows(&mut rt, &key, |rows| {
+        rows.iter().any(|r| r.starts_with("[Generated"))
+    });
+    assert_eq!(rows, [".gitattributes", "a.rs", "[Generated 1 closed]"]);
+
+    // info/attributes weighs last.
+    let info = repo.path().join(".git").join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "a.rs linguist-generated\n").unwrap();
+    repo.write("a.rs", "c\n");
+    let rows = wait_rows(&mut rt, &key, |rows| {
+        rows.contains(&"[Generated 2 closed]".to_owned())
+    });
+    assert_eq!(rows, [".gitattributes", "[Generated 2 closed]"]);
+
+    // Taking the mark back unfolds.
+    repo.write(".gitattributes", "*.json -linguist-generated\n");
+    std::fs::remove_file(info.join("attributes")).unwrap();
+    let rows = wait_rows(&mut rt, &key, |rows| {
+        !rows.iter().any(|r| r.starts_with("[Generated"))
+    });
+    assert_eq!(rows, [".gitattributes", "a.rs", "schema.json"]);
+    assert!(rt.folded_settings(&key).generated.is_empty());
+}

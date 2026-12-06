@@ -6,7 +6,9 @@ extends AcceptDialog
 ## Each section's New adds an empty group with its name ready to type over,
 ## and New's ▾ adds a template; each group row (`FoldedGroupRow`) turns it on
 ## or off, renames, edits patterns and deletes. A global group's check box
-## folds it in this repository or not. Every edit saves at once.
+## folds it in this repository or not. Every edit saves at once. Last in the
+## repository's section, a fixed Generated row lists the patterns its
+## `.gitattributes` mark `linguist-generated`, switched like the others.
 
 const THEME_TYPE: StringName = &"FoldedFilesDialog"
 const SECTIONS: PackedStringArray = ["repo", "global"]
@@ -18,6 +20,8 @@ var _scroll: ScrollContainer = ScrollContainer.new()
 var _box: VBoxContainer = VBoxContainer.new()
 var _error: Label = Label.new()
 var _rows: Dictionary[String, Array] = {}
+## The Generated row (null when nothing is marked).
+var _generated_row: FoldedGroupRow = null
 var _adds: Dictionary[String, SplitButton] = {}
 ## New's ▾ menu (its templates).
 var _templates: ActionMenu = ActionMenu.new()
@@ -79,6 +83,11 @@ func lines() -> PackedStringArray:
 			var patterns: PackedStringArray = PackedStringArray(row.group.get("patterns", PackedStringArray()))
 			out.append("[%s] %s %d · %s" % ["on" if row.switch().button_pressed else "off", row.group_name(),
 					int(row.group.get("count", 0)), " ".join(patterns)])
+		if section == "repo" and _generated_row != null:
+			var row: FoldedGroupRow = _generated_row
+			var fixed: PackedStringArray = PackedStringArray(row.group.get("patterns", PackedStringArray()))
+			out.append("[%s] %s %d · %s (fixed)" % ["on" if row.switch().button_pressed else "off",
+					row.group_name(), int(row.group.get("count", 0)), " ".join(fixed)])
 	return out
 
 
@@ -88,6 +97,11 @@ func group_rows(section: String) -> Array[FoldedGroupRow]:
 	for row: Variant in _rows.get(section, []):
 		out.append(row as FoldedGroupRow)
 	return out
+
+
+## The Generated row, or null when the attributes mark nothing.
+func generated_row() -> FoldedGroupRow:
+	return _generated_row
 
 
 ## The templates New's ▾ offers in `section` that can be picked (for tests).
@@ -177,6 +191,7 @@ func _rebuild() -> void:
 	_busy = false
 	_rows.clear()
 	_adds.clear()
+	_generated_row = null
 	for section: String in SECTIONS:
 		_build_section(section)
 	if not _focus_after.is_empty():
@@ -232,7 +247,14 @@ func _build_section(section: String) -> void:
 		row.menu_chosen.connect(_on_menu.bind(section, i))
 		rows.append(row)
 	_rows[section] = rows
-	if groups.is_empty():
+	var generated: Dictionary = _settings.get("generated", {})
+	if section == "repo" and not generated.is_empty():
+		_generated_row = FoldedGroupRow.new()
+		_box.add_child(_generated_row)
+		_generated_row.setup(generated, false, bool(generated.get("on", true)), true)
+		_generated_row.switched.connect(_on_generated_switched)
+		_generated_row.menu_chosen.connect(_on_generated_menu)
+	elif groups.is_empty():
 		var empty: Label = Label.new()
 		empty.text = tr("No groups")
 		empty.theme_type_variation = &"FoldedFilesCount"
@@ -273,6 +295,22 @@ func _on_switched(on: bool, section: String, index: int) -> void:
 	var groups: Array[Dictionary] = _groups(section)
 	groups[index]["on"] = on
 	_save(section, groups)
+
+
+func _on_generated_switched(on: bool) -> void:
+	if _busy:
+		return
+	_show_error(_session.set_generated_folded(on))
+	_rebuild()
+
+
+## ⋯'s `open:<n>`: opens the Generated group's source file n.
+func _on_generated_menu(id: String) -> void:
+	var generated: Dictionary = _settings.get("generated", {})
+	var sources: Array = generated.get("sources", [])
+	var index: int = int(id.trim_prefix("open:"))
+	if id.begins_with("open:") and index < sources.size():
+		RepoOps.opener.call(String((sources[index] as Dictionary).get("file", "")))
 
 
 func _on_renamed(new_name: String, section: String, index: int) -> void:

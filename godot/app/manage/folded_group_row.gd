@@ -4,12 +4,16 @@ extends HBoxContainer
 ## or not), its name (click to type over it) with how many changed files it
 ## folds here in a badge under it, its patterns as chips with ×, a + that
 ## opens a field for the next pattern, and a ⋯ menu (Rename, Delete).
+## A fixed row (the Generated group, read from `.gitattributes`) can only
+## be switched: its name and chips can't be edited, a line under the chips
+## says where they come from, and ⋯ opens each file they come from.
 
 signal switched(on: bool)
 signal name_changed(new_name: String)
 signal pattern_added(pattern: String)
 signal pattern_removed(index: int)
-## The ⋯ menu's `id`: `rename` or `delete`.
+## The ⋯ menu's `id`: `rename` or `delete`, or on a fixed row `open:<n>`
+## (its `sources[n]`).
 signal menu_chosen(id: String)
 
 const THEME_TYPE: StringName = &"FoldedFilesDialog"
@@ -18,6 +22,8 @@ const MENU: Array[Array] = [["rename", "Rename", &"Rename"], ["delete", "Delete"
 var group: Dictionary = {}
 ## Whether it is one of every repository's groups.
 var is_global: bool = false
+## Whether it is read from the repository's files (no editing).
+var is_fixed: bool = false
 
 var _switch: CheckBox = CheckBox.new()
 var _name: LineEdit = LineEdit.new()
@@ -30,10 +36,12 @@ var _field: LineEdit = LineEdit.new()
 var _more: MenuButton = MenuButton.new()
 
 
-## Shows `data` (`{name, patterns, on, count}`); `on_here` is the check box.
-func setup(data: Dictionary, global: bool, on_here: bool) -> void:
+## Shows `data` (`{name, patterns, on, count}`, and `sources` `{name,
+## file}` on a fixed row); `on_here` is the check box.
+func setup(data: Dictionary, global: bool, on_here: bool, fixed: bool = false) -> void:
 	group = data
 	is_global = global
+	is_fixed = fixed
 	add_theme_constant_override(&"separation", get_theme_constant(&"row_separation", THEME_TYPE))
 	_switch.button_pressed = on_here
 	_switch.tooltip_text = tr("Fold these files here")
@@ -47,11 +55,21 @@ func setup(data: Dictionary, global: bool, on_here: bool) -> void:
 	_name.text = String(data.get("name", ""))
 	_name.theme_type_variation = &"FoldedGroupName"
 	_name.select_all_on_focus = true
-	_name.tooltip_text = tr("Rename")
-	_name.text_submitted.connect(func(_text: String) -> void: _commit_name())
-	_name.focus_exited.connect(_commit_name)
-	_name.gui_input.connect(_on_name_input)
+	if fixed:
+		_name.editable = false
+		_name.focus_mode = Control.FOCUS_NONE
+		_name.mouse_filter = Control.MOUSE_FILTER_PASS
+		_name.mouse_default_cursor_shape = Control.CURSOR_ARROW
+		_name.tooltip_text = tr("Files marked linguist-generated in .gitattributes")
+	else:
+		_name.tooltip_text = tr("Rename")
+		_name.text_submitted.connect(func(_text: String) -> void: _commit_name())
+		_name.focus_exited.connect(_commit_name)
+		_name.gui_input.connect(_on_name_input)
 	title.add_child(_name)
+	if fixed:
+		# Read-only, but not greyed: it folds like any other group.
+		_name.add_theme_color_override(&"font_uneditable_color", _name.get_theme_color(&"font_color"))
 	# The badges start under the name's first letter.
 	var badges_box: MarginContainer = MarginContainer.new()
 	badges_box.add_theme_constant_override(&"margin_left",
@@ -64,10 +82,36 @@ func setup(data: Dictionary, global: bool, on_here: bool) -> void:
 	add_child(_chips_box)
 	_chips.add_theme_constant_override(&"h_separation", 4)
 	_chips.add_theme_constant_override(&"v_separation", 4)
-	_chips_box.add_child(_chips)
 	var patterns: PackedStringArray = PackedStringArray(data.get("patterns", PackedStringArray()))
 	for i: int in patterns.size():
-		_chips.add_child(_chip(patterns[i], i))
+		_chips.add_child(_chip(patterns[i], i, not fixed))
+	if fixed:
+		var column: VBoxContainer = VBoxContainer.new()
+		column.add_theme_constant_override(&"separation", 4)
+		_chips_box.add_child(column)
+		column.add_child(_chips)
+		var note: Label = Label.new()
+		note.name = "Source"
+		note.text = tr("From .gitattributes (linguist-generated)")
+		note.theme_type_variation = &"FoldedFilesCount"
+		column.add_child(note)
+	else:
+		_chips_box.add_child(_chips)
+	_add_field()
+	# A fixed row keeps them, hidden, so the row is laid out the same.
+	_add.visible = not fixed
+	_more.icon = AppTheme.icon(&"More")
+	_more.flat = true
+	_more.tooltip_text = tr("More")
+	_more.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_more.about_to_popup.connect(_fill_menu)
+	_more.get_popup().id_pressed.connect(_on_menu)
+	add_child(_more)
+	_align()
+
+
+## The + after the chips and the field it opens.
+func _add_field() -> void:
 	_add.icon = AppTheme.icon(&"Add")
 	_add.theme_type_variation = &"FoldedPatternAdd"
 	_add.tooltip_text = tr("Add pattern")
@@ -81,14 +125,6 @@ func setup(data: Dictionary, global: bool, on_here: bool) -> void:
 	_field.focus_exited.connect(func() -> void: _commit_pattern(false))
 	_field.gui_input.connect(_on_field_input)
 	_chips.add_child(_field)
-	_more.icon = AppTheme.icon(&"More")
-	_more.flat = true
-	_more.tooltip_text = tr("More")
-	_more.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-	_more.about_to_popup.connect(_fill_menu)
-	_more.get_popup().id_pressed.connect(_on_menu)
-	add_child(_more)
-	_align()
 
 
 ## Puts the check box, the name, the first line of chips and ⋯ on one line:
@@ -187,7 +223,7 @@ func _badge(text: String, tip: String) -> void:
 	_badges.add_child(badge)
 
 
-func _chip(pattern: String, index: int) -> PanelContainer:
+func _chip(pattern: String, index: int, removable: bool) -> PanelContainer:
 	var chip: PanelContainer = PanelContainer.new()
 	chip.theme_type_variation = &"FoldedPatternChip"
 	var row: HBoxContainer = HBoxContainer.new()
@@ -197,6 +233,8 @@ func _chip(pattern: String, index: int) -> PanelContainer:
 	label.text = pattern
 	label.theme_type_variation = &"FoldedPatternText"
 	row.add_child(label)
+	if not removable:
+		return chip
 	var remove: Button = Button.new()
 	remove.name = "Remove"
 	remove.icon = AppTheme.icon(&"Close")
@@ -246,6 +284,12 @@ func _on_field_input(event: InputEvent) -> void:
 func _fill_menu() -> void:
 	var popup: PopupMenu = _more.get_popup()
 	popup.clear()
+	if is_fixed:
+		var sources: Array = group.get("sources", [])
+		for i: int in sources.size():
+			var source: Dictionary = sources[i]
+			popup.add_icon_item(AppTheme.icon(&"ExternalLink"), tr("Open %s") % String(source.get("name", "")), i)
+		return
 	for i: int in MENU.size():
 		if MENU[i][0] == "delete":
 			popup.add_separator()
@@ -253,4 +297,7 @@ func _fill_menu() -> void:
 
 
 func _on_menu(id: int) -> void:
+	if is_fixed:
+		menu_chosen.emit("open:%d" % id)
+		return
 	menu_chosen.emit(String(MENU[id][0]))

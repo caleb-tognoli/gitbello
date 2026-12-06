@@ -46,6 +46,9 @@ pub struct RepoEntry {
     pub folded: Vec<FoldGroup>,
     /// Global Folded files groups switched off in this repository.
     pub folded_global_off: Vec<String>,
+    /// The Generated group (files marked `linguist-generated`) switched
+    /// off in this repository.
+    pub folded_generated_off: bool,
     extra: Table,
 }
 
@@ -61,6 +64,7 @@ impl RepoEntry {
             setup: WorktreeSetup::default(),
             folded: Vec::new(),
             folded_global_off: Vec::new(),
+            folded_generated_off: false,
             extra: Table::new(),
         }
     }
@@ -115,6 +119,10 @@ impl RepoEntry {
                 .collect(),
             _ => Vec::new(),
         };
+        let folded_generated_off = matches!(
+            table.remove("folded_generated_off"),
+            Some(Value::Boolean(true))
+        );
         Some(Self {
             path,
             display_name,
@@ -125,6 +133,7 @@ impl RepoEntry {
             setup,
             folded,
             folded_global_off,
+            folded_generated_off,
             extra: table,
         })
     }
@@ -165,6 +174,9 @@ impl RepoEntry {
         if !self.folded_global_off.is_empty() {
             let off = self.folded_global_off.iter().cloned().map(Value::String);
             table.insert("folded_global_off".into(), Value::Array(off.collect()));
+        }
+        if self.folded_generated_off {
+            table.insert("folded_generated_off".into(), Value::Boolean(true));
         }
         for (key, value) in &self.extra {
             table.entry(key.clone()).or_insert_with(|| value.clone());
@@ -346,6 +358,19 @@ impl RepoLibrary {
         true
     }
 
+    /// Switches the Generated group off (or back on) in `path`. Returns
+    /// whether it changed.
+    pub fn set_folded_generated_off(&mut self, path: &Path, off: bool) -> bool {
+        let Some(i) = self.index(path) else {
+            return false;
+        };
+        if self.entries[i].folded_generated_off == off {
+            return false;
+        }
+        self.entries[i].folded_generated_off = off;
+        true
+    }
+
     /// Records the root commit read for `path`. Returns whether it changed.
     pub fn set_root_commit(&mut self, path: &Path, root: &str) -> bool {
         let Some(i) = self.index(path) else {
@@ -379,9 +404,13 @@ impl RepoLibrary {
             if entry.setup.is_empty() {
                 entry.setup = other.setup;
             }
-            if entry.folded.is_empty() && entry.folded_global_off.is_empty() {
+            if entry.folded.is_empty()
+                && entry.folded_global_off.is_empty()
+                && !entry.folded_generated_off
+            {
                 entry.folded = other.folded;
                 entry.folded_global_off = other.folded_global_off;
+                entry.folded_generated_off = other.folded_generated_off;
             }
         }
         entry.path = new;
@@ -673,11 +702,15 @@ mod tests {
         assert!(library.set_folded(Path::new("/r/a"), groups.clone(), off.clone()));
         assert!(!library.set_folded(Path::new("/r/a"), groups.clone(), off.clone()));
         assert!(!library.set_folded(Path::new("/r/x"), groups.clone(), off.clone()));
+        assert!(library.set_folded_generated_off(Path::new("/r/a"), true));
+        assert!(!library.set_folded_generated_off(Path::new("/r/a"), true));
         library.save().unwrap();
         let (loaded, _) = RepoLibrary::load(Some(file), &[]);
         let a = loaded.get(Path::new("/r/a")).unwrap();
         assert_eq!((&a.folded, &a.folded_global_off), (&groups, &off));
-        assert!(loaded.get(Path::new("/r/b")).unwrap().folded.is_empty());
+        assert!(a.folded_generated_off);
+        let b = loaded.get(Path::new("/r/b")).unwrap();
+        assert!(b.folded.is_empty() && !b.folded_generated_off);
         let _ = fs::remove_dir_all(&dir);
     }
 

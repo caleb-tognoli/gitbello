@@ -274,6 +274,30 @@ impl CliBackend {
         Ok(paths)
     }
 
+    pub(super) fn attribute_files_impl(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        let output = self
+            .runner
+            .read(toplevel)
+            .args([
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ])
+            .args(["--", ":(glob)**/.gitattributes"])
+            .cancel_token(cancel)
+            .run()?;
+        let mut paths = split_paths(&output.stdout);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
     pub(super) fn global_excludes_file_impl(
         &self,
         toplevel: &Path,

@@ -227,6 +227,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   like any other change; the header's checkbox checks them all. Add groups of patterns in
   **Repository → Folded files…**, for one repository or every one, from templates (lockfiles,
   Godot metadata, generated and minified, Unity meta files), or from a file's **Fold file…**.
+- Files a repository marks `linguist-generated` in its `.gitattributes` fold on their own
+  under **Generated**, with no setup. Folded files lists its patterns (they're edited in
+  `.gitattributes`, which its ⋯ menu opens); its check box or the header's **Stop folding
+  here** switches it off in that repository.
 
 ### History filter
 - History's funnel button is now the first row of the search field's options: Show All

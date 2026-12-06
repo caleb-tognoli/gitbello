@@ -1112,6 +1112,15 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<Option<PathBuf>, GitError> {
         Err(unsupported("ignore rules"))
     }
+    /// The `.gitattributes` files of the working copy (tracked, and new ones
+    /// not ignored), root one included, sorted.
+    fn attribute_files(
+        &self,
+        _toplevel: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        Ok(Vec::new())
+    }
     /// Tracked files whose local edits are hidden (`skip-worktree`), sorted;
     /// only those on disk, so a sparse checkout's left-out files are not
     /// listed. Status reads it with every refresh, so it skips git when the
@@ -3997,6 +4006,14 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Option<PathBuf>, GitError> {
         self.global_excludes_file_impl(toplevel, cancel)
+    }
+
+    fn attribute_files(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        self.attribute_files_impl(toplevel, cancel)
     }
 
     fn edits_hidden(

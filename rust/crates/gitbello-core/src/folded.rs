@@ -5,6 +5,10 @@
 //! before. Groups are the user's: global ones in the config, a repository's
 //! own in the library; nothing is written into the repository.
 
+mod attributes;
+
+pub use attributes::{Generated, GeneratedSource, GENERATED_GROUP};
+
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -81,15 +85,33 @@ pub struct FoldRules {
 
 impl FoldRules {
     pub fn new(repo: &[FoldGroup], global: &[FoldGroup], global_off_here: &[String]) -> Self {
-        let mut names: HashSet<&str> = HashSet::new();
+        Self::with_generated(repo, None, global, global_off_here)
+    }
+
+    /// [`Self::new`] with the Generated group (`None` when it is off here)
+    /// tried after the repository's own groups and before the global ones.
+    pub fn with_generated(
+        repo: &[FoldGroup],
+        generated: Option<&Generated>,
+        global: &[FoldGroup],
+        global_off_here: &[String],
+    ) -> Self {
+        let generated = generated.filter(|g| !g.is_empty()).map(Compiled::generated);
+        let mut names: HashSet<String> = HashSet::new();
         let groups = repo
             .iter()
-            .chain(global.iter().filter(|g| !global_off_here.contains(&g.name)))
             .filter(|g| g.on)
+            .map(Compiled::new)
+            .chain(generated)
+            .chain(
+                global
+                    .iter()
+                    .filter(|g| g.on && !global_off_here.contains(&g.name))
+                    .map(Compiled::new),
+            )
             // A name shared by a repository group and a global one stays one
             // group in the lists: the first (the repository's) wins.
-            .filter(|g| names.insert(g.name.as_str()))
-            .map(Compiled::new)
+            .filter(|g| names.insert(g.name.clone()))
             .filter(|g| !g.patterns.is_empty())
             .collect();
         Self { groups }
@@ -122,6 +144,21 @@ impl FoldRules {
 /// preview: the group on its own, whatever the other groups take).
 pub fn count_matches<'a>(group: &FoldGroup, paths: impl IntoIterator<Item = &'a Path>) -> usize {
     let compiled = Compiled::new(group);
+    if compiled.patterns.is_empty() {
+        return 0;
+    }
+    paths
+        .into_iter()
+        .filter(|p| compiled.matches(&slash_path(p)))
+        .count()
+}
+
+/// How many of `paths` the Generated group folds on its own.
+pub fn count_generated<'a>(
+    generated: &Generated,
+    paths: impl IntoIterator<Item = &'a Path>,
+) -> usize {
+    let compiled = Compiled::generated(generated);
     if compiled.patterns.is_empty() {
         return 0;
     }
@@ -377,6 +414,9 @@ fn slash_path(path: &Path) -> String {
 struct Compiled {
     name: String,
     patterns: Vec<Pattern>,
+    /// Matched as `.gitattributes` patterns: the file itself, never
+    /// through a folder it is in (the Generated group).
+    files_only: bool,
 }
 
 impl Compiled {
@@ -388,6 +428,19 @@ impl Compiled {
                 .iter()
                 .filter_map(|line| Pattern::parse(line))
                 .collect(),
+            files_only: false,
+        }
+    }
+
+    fn generated(generated: &Generated) -> Self {
+        Self {
+            name: GENERATED_GROUP.to_owned(),
+            patterns: generated
+                .patterns
+                .iter()
+                .filter_map(|line| Pattern::parse(line))
+                .collect(),
+            files_only: true,
         }
     }
 
@@ -395,7 +448,7 @@ impl Compiled {
     fn matches(&self, path: &str) -> bool {
         let mut folded = false;
         for pattern in &self.patterns {
-            if pattern.negated == folded && pattern.matches(path) {
+            if pattern.negated == folded && pattern.matches(path, self.files_only) {
                 folded = !pattern.negated;
             }
         }
@@ -459,11 +512,11 @@ impl Pattern {
     }
 
     /// Whether it matches the file `path`, or one of the folders it is in
-    /// (a folder rule folds everything under it).
-    fn matches(&self, path: &str) -> bool {
+    /// (a folder rule folds everything under it) unless `files_only`.
+    fn matches(&self, path: &str, files_only: bool) -> bool {
         let mut start = 0;
         for (end, _) in path.match_indices('/') {
-            if self.matches_entry(path, start, end) {
+            if !files_only && self.matches_entry(path, start, end) {
                 return true;
             }
             start = end + 1;

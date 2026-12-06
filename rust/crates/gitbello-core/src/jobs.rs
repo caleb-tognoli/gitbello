@@ -246,6 +246,8 @@ pub enum JobOutput {
     /// The modified files whose only unstaged changes are line endings or
     /// the final newline.
     EndingsOnly(Vec<PathBuf>),
+    /// The files the repository's attributes mark `linguist-generated`.
+    Generated(crate::folded::Generated),
     /// Lines the uncommitted changes add to and remove from `path` (a file
     /// history's Uncommitted changes row); `None` when they are not counted.
     WorkingStats {
