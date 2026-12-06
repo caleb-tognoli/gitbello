@@ -26,6 +26,8 @@ pub enum Mark {
     Base,
     /// A line a block choice wrote this session (the resolver).
     Resolved,
+    /// A removed or added line of moved code (see [`super::moved`]).
+    Moved,
 }
 
 impl Mark {
@@ -40,6 +42,7 @@ impl Mark {
             Self::Theirs => 5,
             Self::Base => 6,
             Self::Resolved => 7,
+            Self::Moved => 8,
         }
     }
 
@@ -48,11 +51,11 @@ impl Mark {
     }
 
     pub(crate) fn is_change(self) -> bool {
-        matches!(self, Self::Added | Self::Removed) || self.is_conflict()
+        matches!(self, Self::Added | Self::Removed | Self::Moved) || self.is_conflict()
     }
 }
 
-pub const MARK_COUNT: usize = 8;
+pub const MARK_COUNT: usize = 9;
 
 /// One side of a minimap row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,25 +144,30 @@ impl<'a> DiffMinimap<'a> {
 
     fn line(&self, index: usize) -> Option<MiniLine<'a>> {
         let line = self.diff.line(index)?;
+        let moved = self.diff.moved_run(index).is_some();
         let mark = match line.kind {
             LineKind::Hunk => Mark::Header,
             LineKind::Context => Mark::Context,
+            LineKind::Added | LineKind::Removed if moved => Mark::Moved,
             LineKind::Added => Mark::Added,
             LineKind::Removed => Mark::Removed,
         };
-        let changed = matches!(mark, Mark::Added | Mark::Removed);
+        let changed = mark.is_change();
+        let removed = line.kind == LineKind::Removed;
         Some(MiniLine {
             mark,
             text: if mark == Mark::Header { b"" } else { line.text },
             left_out: changed && self.picks.get(index) == Some(&PickState::None),
-            state: self
-                .states
-                .before(mark == Mark::Removed, line.old_line, line.new_line),
+            state: self.states.before(removed, line.old_line, line.new_line),
         })
     }
 
-    /// The changed characters of diff line `index` against its partner.
+    /// The changed characters of diff line `index` against its partner,
+    /// or a moved line's changed indentation.
     fn word(&self, index: usize) -> Option<(usize, usize)> {
+        if self.diff.moved_run(index).is_some() {
+            return self.diff.moved_indent(index);
+        }
         let line = self.diff.line(index)?;
         let other = self.diff.line(self.diff.partner(index)?)?;
         let (this, other) = (display_text(line.text), display_text(other.text));
@@ -372,18 +380,20 @@ pub struct MinimapPalette {
     pub divider: Rgba,
     /// Drawn over lines left out of the commit.
     pub veil: Rgba,
-    /// Drawn over the changed words of an added and a removed line.
+    /// Drawn over the changed words of an added and a removed line, and
+    /// over a moved line's changed indentation.
     pub added_word: Rgba,
     pub removed_word: Rgba,
+    pub moved_word: Rgba,
     /// Text by `TokenKind::id` (a kind drawn as plain text has `text`).
     pub syntax: [Rgba; TokenKind::COUNT],
 }
 
 /// Colours of [`MinimapPalette::from_colors`] before the syntax colours.
-const FIXED_COLORS: usize = MARK_COUNT + 5;
+const FIXED_COLORS: usize = MARK_COUNT + 6;
 
 /// Colours [`MinimapPalette::from_colors`] takes: the row backgrounds, the
-/// text, the divider, the veil, the added and removed words, then one per
+/// text, the divider, the veil, the added, removed and moved words, then one per
 /// token kind in id order.
 pub const PALETTE_LEN: usize = FIXED_COLORS + TokenKind::COUNT;
 
@@ -405,6 +415,7 @@ impl MinimapPalette {
             veil: colors[MARK_COUNT + 2],
             added_word: colors[MARK_COUNT + 3],
             removed_word: colors[MARK_COUNT + 4],
+            moved_word: colors[MARK_COUNT + 5],
             syntax,
         })
     }
@@ -513,10 +524,10 @@ fn draw_line(
     let bottom = top + row_px;
     canvas.fill(left, right, top, bottom, palette.rows[line.mark.index()]);
     if let Some((start, end)) = word {
-        let color = if line.mark == Mark::Removed {
-            palette.removed_word
-        } else {
-            palette.added_word
+        let color = match line.mark {
+            Mark::Removed => palette.removed_word,
+            Mark::Moved => palette.moved_word,
+            _ => palette.added_word,
         };
         let from = (left + start * char_px).min(right);
         let to = (left + end * char_px).min(right);
@@ -601,6 +612,7 @@ pub const OVERVIEW_REMOVED: u8 = 2;
 pub const OVERVIEW_CONFLICT: u8 = 4;
 pub const OVERVIEW_LEFT_OUT: u8 = 8;
 pub const OVERVIEW_RESOLVED: u8 = 16;
+pub const OVERVIEW_MOVED: u8 = 32;
 
 /// Where rows sit on the strip: in rows shown, or in the whole file, where
 /// the lines a collapsed gap hides take room just above the row that opens
@@ -699,6 +711,7 @@ pub fn overview(source: &dyn MinimapSource, buckets: usize, whole_file: bool) ->
                 Mark::Added => OVERVIEW_ADDED,
                 Mark::Removed => OVERVIEW_REMOVED,
                 Mark::Resolved => OVERVIEW_RESOLVED,
+                Mark::Moved => OVERVIEW_MOVED,
                 mark if mark.is_conflict() => OVERVIEW_CONFLICT,
                 _ => 0,
             };
@@ -800,6 +813,7 @@ three
         colors[MARK_COUNT + 2] = [0, 0, 0, 128];
         colors[MARK_COUNT + 3] = [0, 255, 0, 255]; // added words
         colors[MARK_COUNT + 4] = [255, 0, 0, 255]; // removed words
+        colors[MARK_COUNT + 5] = [128, 0, 255, 255]; // moved words
         colors[FIXED_COLORS] = [255, 255, 0, 255]; // keywords
         MinimapPalette::from_colors(&colors).unwrap()
     }

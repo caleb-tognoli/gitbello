@@ -1044,6 +1044,11 @@ func set_change_source(source: Callable) -> void:
 	_view.change_source = source
 
 
+## Where a moved line's other end is (see DiffView.moved_source).
+func set_moved_source(source: Callable) -> void:
+	_view.moved_source = source
+
+
 ## Shows the minimap's preview, or only its strip of change marks.
 func set_minimap_enabled(value: bool) -> void:
 	_view.set_minimap_enabled(value)

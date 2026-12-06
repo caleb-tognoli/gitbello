@@ -89,7 +89,7 @@ static func folded_group() -> Array:
 
 ## A diff's menu: copy, open, view, then `extra` (what changes the file).
 static func diff(extra: Array = [], file_history: bool = true) -> Array:
-	var out: Array = [&"diff.copy", &"diff.select_all", &"", &"diff.open_file"]
+	var out: Array = [&"diff.copy", &"diff.select_all", &"diff.go_to_moved", &"", &"diff.open_file"]
 	if file_history:
 		out.append_array([&"file_history.open", &"file_history.lines", FolderHistory.submenu()])
 	out.append_array([&"diff.open_web", &""])

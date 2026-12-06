@@ -104,6 +104,8 @@ func _ready() -> void:
 			return session.diff_strip_target("commit", split, fraction, true) if session != null else {})
 	_diff_panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
 		return session.diff_change_row("commit", split, from_row, forward) if session != null else -1)
+	_diff_panel.set_moved_source(func(split: bool, row: int, side: int) -> Dictionary:
+		return session.diff_moved_target("commit", split, row, side) if session != null else {})
 	_diff_panel.load_full_requested.connect(func() -> void:
 		session.select_commit_file(String(session.commit_diff_info().get("path", "")), true))
 	_diff_panel.expand_requested.connect(func(gap: int, how: String) -> void:

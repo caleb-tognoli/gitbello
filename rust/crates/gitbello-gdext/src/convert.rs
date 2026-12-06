@@ -1841,7 +1841,13 @@ pub fn diff_line(
         LineKind::Removed => 3,
     };
     let mut hl = PackedInt32Array::new();
-    if let Some(other) = diff.partner(index).and_then(|p| diff.line(p)) {
+    let moved = moved_of(diff, index);
+    if moved.is_some() {
+        if let Some((start, end)) = diff.moved_indent(index) {
+            hl.push(i32::try_from(start).unwrap_or(i32::MAX));
+            hl.push(i32::try_from(end).unwrap_or(i32::MAX));
+        }
+    } else if let Some(other) = diff.partner(index).and_then(|p| diff.line(p)) {
         let other = display_text(other.text);
         let removed = line.kind == LineKind::Removed;
         let (old, new) = if removed {
@@ -1862,7 +1868,7 @@ pub fn diff_line(
         let before = states.before(removed, line.old_line, line.new_line);
         syntax_of(syntax, line.text, before)
     };
-    vdict! {
+    let mut out = vdict! {
         "index" => to_i64(index),
         "kind" => kind,
         "old" => i64::from(line.old_line.unwrap_or(0)),
@@ -1871,7 +1877,36 @@ pub fn diff_line(
         "no_newline" => line.no_newline,
         "hl" => &hl,
         "syntax" => &syntax,
+    };
+    if let Some(moved) = moved {
+        out.set("moved", moved.direction);
+        out.set("moved_first", moved.first);
+        out.set("moved_line", i64::from(moved.other_line));
     }
+    out
+}
+
+/// Where a moved line's other end is (see `FileDiff::moved_runs`).
+struct MovedEnd {
+    /// 1 when the other end is further down the diff, -1 when above.
+    direction: i64,
+    /// The line starts its run (the gutter's arrow shows there).
+    first: bool,
+    /// The other end's first line number: in the new file for a removed
+    /// end, in the old file for an added one.
+    other_line: u32,
+}
+
+fn moved_of(diff: &FileDiff, index: usize) -> Option<MovedEnd> {
+    let runs = diff.moved_runs();
+    let run = runs.get(diff.moved_run(index)?)?;
+    let other = runs.get(run.other)?;
+    let first = diff.line(other.first)?;
+    Some(MovedEnd {
+        direction: if other.first > run.first { 1 } else { -1 },
+        first: index == run.first,
+        other_line: first.new_line.or(first.old_line).unwrap_or(0),
+    })
 }
 
 /// `start, end, token kind` triples of the syntax tokens of a raw line, in

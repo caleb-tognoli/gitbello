@@ -177,6 +177,8 @@ func _ready() -> void:
 			return session.diff_strip_target("changes", split, fraction, true) if session != null else {})
 	_diff_panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
 		return session.diff_change_row("changes", split, from_row, forward) if session != null else -1)
+	_diff_panel.set_moved_source(func(split: bool, row: int, side: int) -> Dictionary:
+		return session.diff_moved_target("changes", split, row, side) if session != null else {})
 	_diff_view.row_activated.connect(func(_row: int) -> void: toggle_diff_lines())
 	_diff_view.pick_clicked.connect(func(lines: PackedInt32Array, include: bool) -> void:
 		_unsaved.before_action(func() -> void: session.pick_lines(lines, include)))

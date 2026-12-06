@@ -29,7 +29,8 @@ const MAX_TILES: int = 12
 ## order; one colour per syntax token kind follows (`AppTheme.syntax_colors`).
 const PALETTE_COLORS: Array[StringName] = [
 	&"context_bg", &"header_bg", &"added_bg", &"removed_bg", &"ours_bg", &"theirs_bg", &"base_bg",
-	&"resolved_bg", &"text_color", &"divider_color", &"veil_color", &"added_word", &"removed_word",
+	&"resolved_bg", &"moved_bg", &"text_color", &"divider_color", &"veil_color", &"added_word",
+	&"removed_word", &"moved_word",
 ]
 ## Overview flags (`RepoSession.diff_overview`).
 const ADDED: int = 1
@@ -37,6 +38,7 @@ const REMOVED: int = 2
 const CONFLICT: int = 4
 const LEFT_OUT: int = 8
 const RESOLVED: int = 16
+const MOVED: int = 32
 
 enum Drag { NONE, BOX, STRIP }
 
@@ -383,8 +385,6 @@ func _draw_found(strip: Rect2) -> void:
 
 func _draw_marks(strip: Rect2, top: float, height: float, flags: int) -> void:
 	var alpha: float = get_theme_constant(&"left_out_percent", THEME_TYPE) / 100.0 if flags & LEFT_OUT else 1.0
-	var added: Color = get_theme_color(&"added_mark", THEME_TYPE)
-	var removed: Color = get_theme_color(&"removed_mark", THEME_TYPE)
 	var height_px: float = maxf(1.0, height)
 	if flags & CONFLICT:
 		draw_rect(Rect2(strip.position.x, top, strip.size.x, height_px),
@@ -392,13 +392,22 @@ func _draw_marks(strip: Rect2, top: float, height: float, flags: int) -> void:
 	elif flags & RESOLVED:
 		draw_rect(Rect2(strip.position.x, top, strip.size.x, height_px),
 				_color(&"resolved_mark"))
-	elif flags & ADDED and flags & REMOVED:
-		var half: float = strip.size.x / 2.0
-		draw_rect(Rect2(strip.position.x, top, half, height_px), Color(removed, alpha))
-		draw_rect(Rect2(strip.position.x + half, top, strip.size.x - half, height_px), Color(added, alpha))
-	elif flags & (ADDED | REMOVED):
-		draw_rect(Rect2(strip.position.x, top, strip.size.x, height_px),
-				Color(added if flags & ADDED else removed, alpha))
+	else:
+		draw_change_marks(self, Rect2(strip.position.x, top, strip.size.x, height_px), flags, alpha)
+
+
+## Draws a strip bucket's change marks on `canvas` across `rect`, side by
+## side: removed, moved, then added, as `flags` holds them.
+static func draw_change_marks(canvas: Control, rect: Rect2, flags: int, alpha: float) -> void:
+	var colors: Array[Color] = []
+	for entry: Array in [[REMOVED, &"removed_mark"], [MOVED, &"moved_mark"], [ADDED, &"added_mark"]]:
+		if flags & int(entry[0]):
+			colors.append(Color(canvas.get_theme_color(entry[1], THEME_TYPE), alpha))
+	var width: float = rect.size.x / maxf(1.0, float(colors.size()))
+	for i: int in colors.size():
+		var left: float = rect.position.x + roundf(width * i)
+		var right: float = rect.end.x if i == colors.size() - 1 else rect.position.x + roundf(width * (i + 1))
+		canvas.draw_rect(Rect2(left, rect.position.y, right - left, rect.size.y), colors[i])
 
 
 ## The overview flags, one bucket per pixel of height, fetched once per

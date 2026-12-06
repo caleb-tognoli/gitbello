@@ -13,6 +13,7 @@ pub mod image;
 mod layout;
 pub mod markdown;
 pub mod minimap;
+pub mod moved;
 mod patch;
 pub mod version;
 pub mod viewer;
@@ -288,6 +289,10 @@ pub struct FileDiff {
     text: Vec<u8>,
     /// Per line: the removed/added line it pairs with, or [`NONE`].
     partners: Vec<u32>,
+    /// Moved code ([`moved`]): the runs, and per line its run or [`NONE`]
+    /// (empty when nothing moved).
+    moved_runs: Vec<moved::MovedRun>,
+    moved: Vec<u32>,
     /// Side-by-side rows as (left, right) line indices; a hunk header fills
     /// both sides.
     split: Vec<[u32; 2]>,
@@ -315,6 +320,8 @@ impl FileDiff {
         self.text.len()
             + self.lines.len() * size_of::<LineEntry>()
             + self.partners.len() * size_of::<u32>()
+            + self.moved.len() * size_of::<u32>()
+            + self.moved_runs.len() * size_of::<moved::MovedRun>()
             + self.split.len() * size_of::<[u32; 2]>()
             + self.hunks.len() * size_of::<Hunk>()
     }
@@ -333,8 +340,44 @@ impl FileDiff {
         self.lines.len()
     }
 
+    /// The runs of moved lines, in pairs: `2k` a removed end, `2k + 1` its
+    /// added end (see [`moved`]).
+    pub fn moved_runs(&self) -> &[moved::MovedRun] {
+        &self.moved_runs
+    }
+
+    /// The moved run a line belongs to, by index in [`Self::moved_runs`].
+    pub fn moved_run(&self, line: usize) -> Option<usize> {
+        self.moved
+            .get(line)
+            .filter(|&&r| r != NONE)
+            .map(|&r| r as usize)
+    }
+
+    /// The line at the other end of a move: the k-th line of the run a
+    /// moved line is k-th in.
+    pub fn moved_counterpart(&self, line: usize) -> Option<usize> {
+        let run = self.moved_runs.get(self.moved_run(line)?)?;
+        let other = self.moved_runs.get(run.other)?;
+        Some(other.first + (line - run.first))
+    }
+
+    /// The characters `[0, end)` of a moved line's displayed text that are
+    /// its indentation, when its indentation differs from the line at the
+    /// other end (a block moved into or out of a nesting level).
+    pub fn moved_indent(&self, line: usize) -> Option<(usize, usize)> {
+        let other = self.moved_counterpart(line)?;
+        let (this, other) = (self.line(line)?.text, self.line(other)?.text);
+        let own = moved::indent(strip_bom(this));
+        if own == moved::indent(strip_bom(other)) || own.is_empty() {
+            return None;
+        }
+        Some((0, display_text(own).chars().count()))
+    }
+
     /// The line a removed or added line is paired with: the n-th removed
-    /// line of a change block pairs with its n-th added line.
+    /// line of a change block pairs with its n-th added line, moved lines
+    /// left out.
     pub fn partner(&self, line: usize) -> Option<usize> {
         self.partners
             .get(line)
@@ -353,6 +396,12 @@ impl FileDiff {
         let [left, right] = *self.split.get(row)?;
         let side = |l: u32| (l != NONE).then_some(l as usize);
         Some((side(left), side(right)))
+    }
+
+    /// The side-by-side row that shows line `line`.
+    pub fn split_row_of(&self, line: usize) -> Option<usize> {
+        let line = u32::try_from(line).ok()?;
+        self.split.iter().position(|row| row.contains(&line))
     }
 
     /// The marker rows shown after diff lines (no newline at the end, line
@@ -421,6 +470,17 @@ impl FileDiff {
     fn pair_lines(&mut self) {
         let n = self.lines.len();
         self.partners = vec![NONE; n];
+        self.moved_runs = moved::find(&self.lines, &self.text);
+        self.moved = if self.moved_runs.is_empty() {
+            Vec::new()
+        } else {
+            let mut moved = vec![NONE; n];
+            for (index, run) in self.moved_runs.iter().enumerate() {
+                let index = u32::try_from(index).unwrap_or(NONE);
+                moved[run.first..run.first + run.count].fill(index);
+            }
+            moved
+        };
         self.split = Vec::with_capacity(n);
         let to = |i: usize| u32::try_from(i).unwrap_or(NONE);
         let mut i = 0;
@@ -444,12 +504,20 @@ impl FileDiff {
                     for k in 0..removed.max(added) {
                         let left = (k < removed).then(|| removed_start + k);
                         let right = (k < added).then(|| added_start + k);
-                        if let (Some(l), Some(r)) = (left, right) {
-                            self.partners[l] = to(r);
-                            self.partners[r] = to(l);
-                        }
                         self.split
                             .push([left.map_or(NONE, to), right.map_or(NONE, to)]);
+                    }
+                    // Changed words: the n-th removed line pairs with the
+                    // n-th added one, moved lines left out.
+                    let unmoved = |range: std::ops::Range<usize>| {
+                        range.filter(|&l| self.moved.get(l).is_none_or(|&r| r == NONE))
+                    };
+                    let pairs: Vec<(usize, usize)> = unmoved(removed_start..added_start)
+                        .zip(unmoved(added_start..i))
+                        .collect();
+                    for (l, r) in pairs {
+                        self.partners[l] = to(r);
+                        self.partners[r] = to(l);
                     }
                 }
             }

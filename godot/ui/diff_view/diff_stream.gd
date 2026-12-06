@@ -823,6 +823,8 @@ func _bind(panel: DiffPanel) -> void:
 				session.expand_markdown(slot_of(panel), gap, how))
 	panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
 		return session.diff_change_row(slot_of(panel), split, from_row, forward) if _live(panel) else -1)
+	panel.set_moved_source(func(split: bool, row: int, side: int) -> Dictionary:
+		return session.diff_moved_target(slot_of(panel), split, row, side) if _live(panel) else {})
 	panel.load_full_requested.connect(func() -> void:
 		if _live(panel):
 			session.stream_load_full(int(_card_of[panel]["generation"]), file_of(panel)))

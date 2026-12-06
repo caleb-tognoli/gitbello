@@ -84,6 +84,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Diffs use git's **histogram** algorithm unless the repository sets `diff.algorithm`, so a
   function added between two others shows as one added block instead of a jumble of matched
   braces and blank lines. A set `diff.algorithm` now applies to History's diffs too.
+- Moved code reads as moved: a block of three or more lines removed in one place and added
+  unchanged elsewhere in the file (indentation aside) shows at both ends in a violet tint
+  instead of red and green, with a changed indentation tinted stronger. An arrow on its first
+  line says where the other end is and jumps there on a click; Ctrl+F7 (Go to moved lines)
+  does the same from the caret. The minimap and its strip mark moves too.
 
 ### History
 - **All files:** a toggle at the end of a commit's files header shows every changed file as

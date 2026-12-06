@@ -2595,6 +2595,48 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
+    /// Where to jump from a moved line (`side` 0 left, 1 right; unified
+    /// rows have one side): `{row, first, last}`, the rows of the line at
+    /// the other end of the move and of that end's first and last lines, in
+    /// the rows of `slot`'s diff (unified or side by side). Empty when the
+    /// row's line was not moved.
+    #[func]
+    fn diff_moved_target(&self, slot: GString, split: bool, row: i64, side: i64) -> VarDictionary {
+        let slot = self.slot(&slot);
+        let Ok(row) = usize::try_from(row) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| {
+            let state = slot_diff(s, slot)?;
+            let (diff, layout) = (state.diff()?, state.layout());
+            let line = match layout.row(split, row)? {
+                gitbello_core::diff::LayoutRow::Diff(n) if split => {
+                    let (left, right) = diff.split_row(n)?;
+                    if side == 0 { left } else { right }?
+                }
+                gitbello_core::diff::LayoutRow::Diff(n) => n,
+                _ => return None,
+            };
+            let runs = diff.moved_runs();
+            let other = runs.get(runs.get(diff.moved_run(line)?)?.other)?;
+            let row_of = |line: usize| {
+                let index = if split {
+                    diff.split_row_of(line)?
+                } else {
+                    line
+                };
+                layout.line_row(split, index).map(to_i64)
+            };
+            Some(vdict! {
+                "row" => row_of(diff.moved_counterpart(line)?)?,
+                "first" => row_of(other.first)?,
+                "last" => row_of(other.first + other.count - 1)?,
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
     /// The syntax token kinds in id order, `{name, parent}`: the `syntax`
     /// triples of diff rows and the minimap palette's syntax colours use
     /// these ids.

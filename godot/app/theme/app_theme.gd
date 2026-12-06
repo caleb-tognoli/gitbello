@@ -112,6 +112,8 @@ class Palette:
 	var removed: Color
 	var modified: Color
 	var renamed: Color
+	## Moved code in a diff: both ends of a block moved within a file.
+	var moved: Color
 	## The two sides of a conflict: ours (the checked-out branch) and theirs.
 	var ours: Color
 	var theirs: Color
@@ -178,6 +180,7 @@ static func palette(light: bool, accent: Color = DEFAULT_ACCENT,
 		p.removed = Color(0.78, 0.16, 0.16)
 		p.modified = Color(0.7, 0.45, 0.0)
 		p.renamed = Color(0.13, 0.4, 0.85)
+		p.moved = Color(0.47, 0.32, 0.85)
 		p.ours = Color(0.13, 0.42, 0.85)
 		p.theirs = Color(0.85, 0.45, 0.05)
 		_syntax_palette(p, {
@@ -230,6 +233,7 @@ static func palette(light: bool, accent: Color = DEFAULT_ACCENT,
 		p.removed = Color(0.95, 0.45, 0.45)
 		p.modified = Color(0.9, 0.72, 0.35)
 		p.renamed = Color(0.45, 0.7, 1.0)
+		p.moved = Color(0.67, 0.55, 1.0)
 		p.ours = Color(0.35, 0.62, 1.0)
 		p.theirs = Color(1.0, 0.62, 0.25)
 		_syntax_palette(p, {
@@ -363,6 +367,7 @@ static func diff_backgrounds(control: Control) -> Dictionary[StringName, Color]:
 	var out: Dictionary[StringName, Color] = {&"unchanged": under}
 	for entry: Array in [[&"added", &"added_bg"], [&"removed", &"removed_bg"],
 			[&"added_word", &"added_hl_bg"], [&"removed_word", &"removed_hl_bg"],
+			[&"moved", &"moved_bg"], [&"moved_word", &"moved_hl_bg"],
 			[&"ours", &"ours_bg"], [&"theirs", &"theirs_bg"], [&"base", &"base_bg"]]:
 		out[entry[0]] = under.blend(control.get_theme_color(entry[1], t))
 	var selection: Color = control.get_theme_color(&"selection_bg", t)
@@ -1307,6 +1312,8 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	var word_tint: float = word_tint_percent / 100.0
 	theme.set_color(&"added_hl_bg", &"DiffView", p.background.blend(Color(p.added, word_tint)))
 	theme.set_color(&"removed_hl_bg", &"DiffView", p.background.blend(Color(p.removed, word_tint)))
+	theme.set_color(&"moved_bg", &"DiffView", p.background.blend(Color(p.moved, 0.16)))
+	theme.set_color(&"moved_hl_bg", &"DiffView", p.background.blend(Color(p.moved, word_tint)))
 	# Search matches (Search's preview), opaque so the text is made readable on
 	# them; the selected match's line stronger.
 	theme.set_color(&"match_bg", &"DiffView", p.background.blend(Color(p.modified, 0.3)))
@@ -1316,6 +1323,7 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"find_current_bg", &"DiffView", p.background.blend(Color(p.modified, 0.7)))
 	theme.set_color(&"added_mark", &"DiffView", p.added)
 	theme.set_color(&"removed_mark", &"DiffView", p.removed)
+	theme.set_color(&"moved_mark", &"DiffView", p.moved)
 	theme.set_color(&"gutter_bg", &"DiffView", p.surface)
 	theme.set_color(&"empty_bg", &"DiffView", p.surface)
 	for kind_name: String in p.syntax:
@@ -1401,8 +1409,10 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"theirs_bg", &"DiffMinimap", Color(p.theirs, 0.4))
 	theme.set_color(&"base_bg", &"DiffMinimap", Color(p.text_muted, 0.25))
 	theme.set_color(&"resolved_bg", &"DiffMinimap", Color(p.added, 0.3))
+	theme.set_color(&"moved_bg", &"DiffMinimap", Color(p.moved, 0.38))
 	theme.set_color(&"added_word", &"DiffMinimap", Color(p.added, word_tint))
 	theme.set_color(&"removed_word", &"DiffMinimap", Color(p.removed, word_tint))
+	theme.set_color(&"moved_word", &"DiffMinimap", Color(p.moved, word_tint))
 	theme.set_color(&"text_color", &"DiffMinimap", Color(p.text, 0.45))
 	for kind_name: String in p.syntax:
 		var alpha: float = 0.6 if kind_name.begins_with("comment") else 0.75
@@ -1422,6 +1432,7 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"selection_color", &"DiffMinimap", Color(p.accent, 0.5))
 	theme.set_color(&"added_mark", &"DiffMinimap", p.added)
 	theme.set_color(&"removed_mark", &"DiffMinimap", p.removed)
+	theme.set_color(&"moved_mark", &"DiffMinimap", p.moved)
 	theme.set_color(&"conflict_mark", &"DiffMinimap", p.error)
 	theme.set_color(&"resolved_mark", &"DiffMinimap", p.added)
 	# Sizes: the whole column, its strip, the strip alone (minimap off or a

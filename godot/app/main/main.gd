@@ -1016,6 +1016,14 @@ func _register_actions() -> void:
 			func() -> void: _jump_to_change(true), PackedStringArray(["F7"]), can_jump, no_jump)
 	Actions.register(&"diff.previous_change", "Previous change", "View",
 			func() -> void: _jump_to_change(false), PackedStringArray(["Shift+F7"]), can_jump, no_jump)
+	var on_moved: Callable = func() -> bool: return _moved_diff() != null
+	Actions.register(&"diff.go_to_moved", "Go to moved lines", "View",
+			func() -> void:
+				var diff: DiffView = _moved_diff()
+				if diff != null:
+					diff.jump_to_moved_from_selection(),
+			PackedStringArray(["Ctrl+F7"]), on_moved, _says("Put the caret on moved lines"))
+	Actions.set_visible(&"diff.go_to_moved", on_moved)
 	Actions.register(&"diff.retry", "Retry diff", "View",
 			func() -> void:
 				var page: RepoTab = current_page()
@@ -2392,6 +2400,18 @@ func _navigable_diff() -> DiffView:
 				diff = panel.view()
 				break
 	return diff if diff != null and diff.row_count() > 0 and diff.change_source.is_valid() else null
+
+
+## The diff whose caret or selection is on a moved line (the other end
+## of a move is a Ctrl+F7 away), or null.
+func _moved_diff() -> DiffView:
+	var diff: DiffView = _focused_diff()
+	var stream: DiffStream = _all_files_stream()
+	if diff == null and stream != null and stream.focused_panel() != null:
+		diff = stream.focused_panel().view()
+	if diff == null:
+		diff = _navigable_diff()
+	return diff if diff != null and diff.moved_at_selection().x >= 0 else null
 
 
 ## Moves to the next or previous change of the Markdown preview on screen,

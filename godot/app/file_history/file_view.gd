@@ -388,6 +388,8 @@ func _build_lines() -> void:
 			return session.diff_strip_target(LINES_SLOT, split, fraction, true) if session != null else {})
 	_lines_panel.set_change_source(func(split: bool, from_row: int, forward: bool) -> int:
 		return session.diff_change_row(LINES_SLOT, split, from_row, forward) if session != null else -1)
+	_lines_panel.set_moved_source(func(split: bool, row: int, side: int) -> Dictionary:
+		return session.diff_moved_target(LINES_SLOT, split, row, side) if session != null else {})
 	_lines_panel.view().enable_find(func() -> RepoSession: return session, LINES_SLOT)
 	_lines_panel.expand_requested.connect(func(gap: int, how: String) -> void:
 		if session != null:

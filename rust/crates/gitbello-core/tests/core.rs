@@ -52,6 +52,7 @@ mod line_states;
 mod markdown_diffs;
 mod merge;
 mod minimap;
+mod moved_code;
 mod moves;
 mod open_version;
 mod oplog;

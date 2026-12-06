@@ -142,7 +142,9 @@ func _draw() -> void:
 		draw_rect(Rect2(area.position.x + split, estimate.x, area.size.x - split, height), Color(added, dim))
 	var step: float = size.y / maxf(1.0, float(_flags.size()))
 	for run: Vector3i in MarkStrip.runs(_flags):
-		_draw_marks(area, run.x * step, run.y * step, run.z, added, removed, dim)
+		var alpha: float = dim if run.z & DiffMinimap.LEFT_OUT else 1.0
+		DiffMinimap.draw_change_marks(self, Rect2(area.position.x, run.x * step, area.size.x,
+				maxf(1.0, run.y * step)), run.z, alpha)
 	_draw_found(area)
 	var thumb: Rect2 = thumb_rect()
 	if thumb.size.y > 0.0:
@@ -154,18 +156,6 @@ func _draw() -> void:
 	for y: float in _notches:
 		draw_rect(Rect2(Vector2(0.0, roundf(y)), mark_size), mark)
 	_draw_usec.append(Time.get_ticks_usec() - started)
-
-
-func _draw_marks(strip: Rect2, top: float, height: float, flags: int, added: Color, removed: Color, dim: float) -> void:
-	var alpha: float = dim if flags & DiffMinimap.LEFT_OUT else 1.0
-	var height_px: float = maxf(1.0, height)
-	if flags & DiffMinimap.ADDED and flags & DiffMinimap.REMOVED:
-		var half: float = strip.size.x / 2.0
-		draw_rect(Rect2(strip.position.x, top, half, height_px), Color(removed, alpha))
-		draw_rect(Rect2(strip.position.x + half, top, strip.size.x - half, height_px), Color(added, alpha))
-	elif flags & (DiffMinimap.ADDED | DiffMinimap.REMOVED):
-		draw_rect(Rect2(strip.position.x, top, strip.size.x, height_px),
-				Color(added if flags & DiffMinimap.ADDED else removed, alpha))
 
 
 func _draw_found(strip: Rect2) -> void:

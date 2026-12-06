@@ -524,10 +524,10 @@ fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
     // repo-17 for history editing, repo-18 for revert and reset, repo-19 for
     // typing in the diff, repo-20 for its unsaved edits, repo-21 for Search,
     // repo-22 for Find in file, repo-23 for Absorb, repo-24 for
-    // fast-forwarding branches.
+    // fast-forwarding branches, repo-25 for moved lines.
     fixture.arg("fixture").arg(dir).args([
         "--repos",
-        "24",
+        "25",
         "--images",
         "--eol",
         "--encoding",

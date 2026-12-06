@@ -120,6 +120,9 @@ var split_source: Callable = Callable()
 ## block after `from_row`, or before it, wrapping; -1 without changes
 ## (`RepoSession.diff_change_row`).
 var change_source: Callable = Callable()
+## `(split, row, side) -> Dictionary`: where a moved line's other end is,
+## `{row, first, last}`, or empty (`RepoSession.diff_moved_target`).
+var moved_source: Callable = Callable()
 ## Show the old and new sides next to each other.
 var side_by_side: bool = false:
 	set = set_side_by_side
@@ -208,6 +211,8 @@ var _choice_rows: Vector2i = Vector2i(-1, 0)
 var _choice_text: String = ""
 var _choice_until: int = 0
 var _choice_hover: bool = false
+## The moved run's arrow under the mouse: `(row, side)`, or row -1.
+var _moved_hover: Vector2i = Vector2i(-1, 0)
 var flash_strength: float = 0.0:
 	set(value):
 		flash_strength = value
@@ -514,6 +519,65 @@ func jump_to_change(forward: bool) -> bool:
 	_change_row = row
 	_change_offset = target_scroll_offset()
 	return true
+
+
+## The line of `row` on `side` when it was moved (has a `moved` key), else
+## an empty dictionary.
+func moved_line(row: int, side: int) -> Dictionary:
+	var data: Dictionary = _side_line(row, side)
+	return data if data.has("moved") else {}
+
+
+## The moved line the caret or selection is on: `(row, side)`, the
+## selection's side first; row -1 when it is on none.
+func moved_at_selection() -> Vector2i:
+	var row: int = selection_caret().x if _sel_to.x >= 0 else cursor
+	if row < 0 or row >= row_count():
+		return Vector2i(-1, 0)
+	for side: int in ([_sel_side, 1 - _sel_side] if side_by_side else [0]):
+		if not moved_line(row, side).is_empty():
+			return Vector2i(row, side)
+	return Vector2i(-1, 0)
+
+
+## Jumps from the moved line of `row` on `side` to the other end of its
+## move: that end's line keeps the place on screen `row` had, and the end's
+## lines are selected. False when the line was not moved.
+func jump_to_moved(row: int, side: int) -> bool:
+	if not moved_source.is_valid() or moved_line(row, side).is_empty():
+		return false
+	var target: Dictionary = moved_source.call(side_by_side, row, side)
+	if target.is_empty():
+		return false
+	var to_row: int = int(target["row"])
+	var on_screen: float = row * row_height() - target_scroll_offset()
+	if on_screen < 0.0 or on_screen > size.y - row_height():
+		on_screen = (size.y - row_height()) / 2.0
+	ease_to_offset(to_row * row_height() - on_screen)
+	# The other end is on the other side side by side (removed left, added
+	# right).
+	_sel_side = 1 - side if side_by_side else 0
+	_select_lines(int(target["first"]), int(target["last"]))
+	_anchor = int(target["first"])
+	if editor != null:
+		editor.pointer_selected()
+	return true
+
+
+## The moved line under the caret or selection jumps to its other end.
+func jump_to_moved_from_selection() -> bool:
+	var at: Vector2i = moved_at_selection()
+	return at.x >= 0 and jump_to_moved(at.x, at.y)
+
+
+## "Moved to line N" (a removed end) or "Moved from line N" (an added one)
+## for the moved line of `row` on `side`; empty when it was not moved.
+func moved_tip(row: int, side: int) -> String:
+	var data: Dictionary = moved_line(row, side)
+	if data.is_empty():
+		return ""
+	var text: String = "Moved to line %d" if int(data.get("kind", 0)) == KIND_REMOVED else "Moved from line %d"
+	return tr(text) % int(data.get("moved_line", 0))
 
 
 func row_height() -> float:
@@ -1074,6 +1138,48 @@ func _gutter_width(columns: int) -> float:
 	return (_number_digits * columns + columns + 2) * _char_width + _padding * 2.0
 
 
+## Where the +/- mark of `side`'s lines is drawn.
+func _mark_x(side: int) -> float:
+	var columns: int = 1 if side_by_side else number_columns
+	return _side_span(side).x + _padding + (_number_digits * _char_width + _char_width) * columns
+
+
+## The arrow of a moved run's first line under `at`: `(row, side)`, row -1
+## for none.
+func _moved_arrow_at(at: Vector2) -> Vector2i:
+	var row: int = row_at(at)
+	if row < 0 or not moved_source.is_valid():
+		return Vector2i(-1, 0)
+	var side: int = _side_at(at.x)
+	var data: Dictionary = moved_line(row, side)
+	if data.is_empty() or not bool(data.get("moved_first", false)):
+		return Vector2i(-1, 0)
+	var left: float = _mark_x(side) - _char_width * 0.5
+	if at.x < left or at.x > left + _char_width * 2.0:
+		return Vector2i(-1, 0)
+	return Vector2i(row, side)
+
+
+## The arrow on a moved run's first line, in the mark's cell `cell`: down
+## (`direction` 1) when the other end is further down, else up.
+func _draw_moved_arrow(cell: Rect2, direction: int, hovered: bool) -> void:
+	var color: Color = _colors[&"moved_mark"]
+	if hovered:
+		draw_rect(Rect2(cell.position.x - _char_width * 0.35, cell.position.y + 1.0,
+				_char_width * 1.7, cell.size.y - 2.0), Color(color, 0.22))
+	var center: float = cell.position.x + cell.size.x / 2.0
+	var half: float = minf(cell.size.y * 0.3, _char_width * 1.1)
+	var top: float = cell.get_center().y - half
+	var bottom: float = cell.get_center().y + half
+	var tip: float = bottom if direction > 0 else top
+	var wing: float = minf(_char_width * 0.45, half * 0.8)
+	var back: float = tip - wing if direction > 0 else tip + wing
+	var width: float = 1.5
+	draw_line(Vector2(center, top), Vector2(center, bottom), color, width, true)
+	draw_polyline(PackedVector2Array([Vector2(center - wing, back), Vector2(center, tip),
+			Vector2(center + wing, back)]), color, width, true)
+
+
 ## Left edge and width of `side` (0 for the unified layout or the left side).
 func _side_span(side: int) -> Vector2:
 	var left: float = _lead_width()
@@ -1348,7 +1454,8 @@ func _draw_side(data: Dictionary, row: int, side: int, rect: Rect2, columns: int
 		return
 	var kind: int = int(data["kind"])
 	var conflict_side: String = String(data.get("side", "")) if int(data.get("block", -1)) >= 0 else ""
-	var bg: Color = _row_bg(kind, conflict_side)
+	var moved: bool = data.has("moved")
+	var bg: Color = _colors[&"moved_bg"] if moved else _row_bg(kind, conflict_side)
 	if bg.a > 0.0:
 		draw_rect(rect, bg)
 	var tint: Color = _line_tint(data)
@@ -1392,13 +1499,20 @@ func _draw_side(data: Dictionary, row: int, side: int, rect: Rect2, columns: int
 			_draw_side_tag(conflict_side, rect, bg)
 		return
 	var mark: String = String({KIND_ADDED: "+", KIND_REMOVED: "-", KIND_BASE: "|"}.get(kind, ""))
-	if not mark.is_empty():
+	var mark_x: float = x + (column + _char_width) * columns
+	if moved and bool(data.get("moved_first", false)):
+		_draw_moved_arrow(Rect2(mark_x, rect.position.y, _char_width, rect.size.y), int(data["moved"]),
+				_moved_hover == Vector2i(row, side))
+	elif moved:
+		draw_string(_font, Vector2(mark_x, baseline), mark, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size,
+				_colors[&"moved_mark"])
+	elif not mark.is_empty():
 		var mark_color: Color = _colors[&"base_mark"]
 		if kind == KIND_ADDED:
 			mark_color = _colors[&"added_mark"]
 		elif kind == KIND_REMOVED:
 			mark_color = _colors[&"removed_mark"]
-		draw_string(_font, Vector2(x + (column + _char_width) * columns, baseline), mark,
+		draw_string(_font, Vector2(mark_x, baseline), mark,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size, mark_color)
 	_draw_text(data, kind, row, side, rect.position.x + gutter, rect, baseline, bg)
 
@@ -1549,7 +1663,8 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 	var tints: Array[Array] = []
 	var hl: PackedInt32Array = data.get("hl", PackedInt32Array())
 	if hl.size() == 2 and hl[1] > hl[0]:
-		tints.append([hl[0], hl[1], _colors[&"added_hl_bg"] if kind == KIND_ADDED else _colors[&"removed_hl_bg"]])
+		var hl_bg: StringName = &"added_hl_bg" if kind == KIND_ADDED else &"removed_hl_bg"
+		tints.append([hl[0], hl[1], _colors[&"moved_hl_bg" if data.has("moved") else hl_bg]])
 	var marks: PackedInt32Array = data.get("marks", PackedInt32Array())
 	var mark_bg: Color = _colors[&"match_current_bg"] if bool(data.get("current", false)) else _colors[&"match_bg"]
 	for i: int in range(0, marks.size() - 1, 2):
@@ -1751,6 +1866,10 @@ func _on_left_press(mouse: InputEventMouseButton) -> void:
 		select_only(int(block_button[0]))
 		press_block(int(block_button[0]), String(block_button[1]))
 		return
+	var arrow: Vector2i = _moved_arrow_at(at)
+	if arrow.x >= 0:
+		jump_to_moved(arrow.x, arrow.y)
+		return
 	if choice_undo_rect().has_point(at):
 		clear_choice()
 		undo_choice_requested.emit()
@@ -1827,6 +1946,15 @@ func _on_mouse_motion(motion: InputEventMouseMotion) -> void:
 			tooltip_text = _block_tip(String(block_button[1])) if not block_button.is_empty() else ""
 		queue_redraw()
 	if not block_button.is_empty():
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		return
+	var arrow: Vector2i = _moved_arrow_at(motion.position)
+	if arrow != _moved_hover:
+		_moved_hover = arrow
+		if expander.is_empty() and block_button.is_empty():
+			tooltip_text = moved_tip(arrow.x, arrow.y) if arrow.x >= 0 else ""
+		queue_redraw()
+	if arrow.x >= 0:
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		return
 	var over_undo: bool = choice_undo_rect().has_point(motion.position)
@@ -1979,7 +2107,7 @@ func _update_theme() -> void:
 	_padding = float(get_theme_constant(&"padding", DIFF_THEME_TYPE))
 	for color_name: StringName in [&"text_color", &"background", &"line_number_color", &"hunk_color", &"hunk_bg",
 			&"added_bg", &"removed_bg", &"added_mark", &"removed_mark", &"gutter_bg", &"empty_bg",
-			&"added_hl_bg", &"removed_hl_bg", &"selection_bg", &"caret_color", &"expander_color",
+			&"added_hl_bg", &"removed_hl_bg", &"moved_bg", &"moved_hl_bg", &"moved_mark", &"selection_bg", &"caret_color", &"expander_color",
 			&"expander_hover_color", &"expander_hover_bg", &"base_bg", &"base_mark", &"ours_bg", &"ours_mark", &"theirs_bg", &"theirs_mark", &"block_button_bg",
 			&"block_button_hover_bg", &"block_button_color", &"block_header_bg", &"block_header_color",
 			&"block_icon_color", &"choice_flash", &"match_bg", &"match_current_bg", &"find_bg", &"find_current_bg"]:
