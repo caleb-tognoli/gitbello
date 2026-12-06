@@ -4,7 +4,9 @@ extends Node
 ## its Undo toast, Undo, an offline one click (the toast says which fetch it
 ## is based on), History's commit menu with New worktree here… and the dialog
 ## it opens, the worktree list's filter with no match and Enter, Worktree
-## setup…, a failed setup's toast, and the Undo toast in the light theme.
+## setup…, a failed setup's toast, then the dialog and the Undo toast in the
+## light theme. The dialog prints From as shown (a branch at the commit, or
+## its subject and short hash).
 ## Adds refs and worktrees to `--repo` and moves its remote away for a
 ## moment: a throwaway CLI fixture repo-10 only, with `GITBELLO_CONFIG` set
 ## to a scratch file.
@@ -94,10 +96,10 @@ func _run() -> void:
 	view = _page.active_view()
 	view.history().commit_menu_requested.emit(Vector2(300, 260))
 	await _shot_popup(view.context_menu(), "commit-menu", "%s" % [view.menu_labels()])
-	view.press_menu("New worktree here…")
+	view.press_menu("New worktree…")
 	var form: FormDialog = view.ops().form()
 	await _until(func() -> bool: return form.visible)
-	await _shot_popup(form, "commit-dialog", "From %s" % view.ops().base_button().text)
+	await _shot_popup(form, "commit-dialog", "From %s" % view.ops().base_text())
 	form.hide()
 
 	# The worktree list: a filter matching nothing, then Enter.
@@ -134,6 +136,12 @@ func _run() -> void:
 
 	Actions.run_action(&"view.theme_light")
 	await _frames(10)
+	view = _page.active_view()
+	view.history().commit_menu_requested.emit(Vector2(300, 260))
+	view.press_menu("New worktree…")
+	await _until(func() -> bool: return form.visible)
+	await _shot_popup(form, "light-commit-dialog", "From %s" % view.ops().base_text())
+	form.hide()
 	_page.active_view().ops().open_in_new_worktree(one_ref)
 	await _until(func() -> bool: return _page.session.current_branch() == "one-click")
 	await _frames(120)

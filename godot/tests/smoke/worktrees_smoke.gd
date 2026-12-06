@@ -313,12 +313,22 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return not DirAccess.dir_exists_absolute(remote_path)), "and the worktree")
 	DirAccess.remove_absolute(repo.path_join(".git/refs/heads/one-click"))
 
-	# History's commit menu: New worktree here… fills in From with the commit.
+	# History's commit menu: New worktree here… fills in From with the commit,
+	# shown by name: the current branch at it before free-branch (A–Z first).
 	ops = page.ops()
-	ops.new_worktree("", main_commit)
+	expect_eq(page.session.current_branch(), "main", "on main")
+	ops.new_worktree_at(main_commit, "a subject")
 	expect(await wait_until(func() -> bool: return form.visible), "New worktree here… opens the dialog")
 	expect_eq(ops.new_worktree_base(), main_commit, "From is the commit")
-	expect_eq(ops.base_button().text, ShortHash.of(main_commit), "shown short")
+	expect_eq(ops.base_text(), "main", "shown as the current branch at it")
+	form.hide()
+	# A commit no branch or tag is at (the label reads refs only): its subject
+	# with the short hash muted.
+	var loose: String = "0123456789abcdef0123456789abcdef01234567"
+	ops.new_worktree_at(loose, "Older work")
+	expect(await wait_until(func() -> bool: return form.visible), "it opens again")
+	expect_eq(ops.new_worktree_base(), loose, "From is that commit")
+	expect_eq(ops.base_text(), "Older work %s" % ShortHash.of(loose), "shown by its subject and short hash")
 	form.hide()
 	# Enter on a worktree filter that matches nothing: the dialog, with the
 	# text as the branch name.

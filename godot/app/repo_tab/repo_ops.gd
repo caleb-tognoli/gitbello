@@ -2335,6 +2335,13 @@ func new_worktree_spec(ref: Dictionary) -> Dictionary:
 ## `-2`… when taken) and From the commit it was made on; once the worktree
 ## is made, the shelf is restored there, then the setup runs. From shows
 ## that commit by name (`_show_base_name`).
+## New worktree here… (History): New worktree from commit `oid`, its From
+## shown by name like Restore in new worktree…'s (the current branch first).
+func new_worktree_at(oid: String, subject: String) -> void:
+	new_worktree("", oid)
+	_show_base_name(oid, subject, session.current_branch())
+
+
 func restore_shelf_in_new_worktree(shelf: Dictionary) -> void:
 	var base: String = String(shelf.get("base", ""))
 	new_worktree(shelf_branch_name(String(shelf["name"])), base, String(shelf["oid"]))

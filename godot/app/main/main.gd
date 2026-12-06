@@ -1675,7 +1675,9 @@ func _register_branch_actions() -> void:
 			PackedStringArray(), not_head,
 			func() -> String: return "Select a commit in History" if target_commit.call().is_empty() else "Already checked out")
 	Actions.register(&"commit.new_worktree", "New worktree here…", "History",
-			func() -> void: ops.call().new_worktree("", String(target_commit.call()["hash"])),
+			func() -> void:
+				var target: Dictionary = target_commit.call()
+				ops.call().new_worktree_at(String(target["hash"]), String(target["subject"])),
 			PackedStringArray(),
 			func() -> bool:
 				return not target_commit.call().is_empty() and not current_page().session.main_worktree().is_empty(),
