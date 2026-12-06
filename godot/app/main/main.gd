@@ -39,6 +39,9 @@ var _current: int = -1
 var _quiet_tabs: bool = false
 var _feedback: Feedback = Feedback.new()
 var _settings_window: SettingsWindow = SettingsWindow.new()
+## The window's place and size across launches; null when another scene
+## holds this Main (tests, screenshot scripts).
+var _window_memory: WindowMemory = null
 var _library: LibraryOps = LibraryOps.new()
 ## The app's own pages a tab can hold, by kind (`add_page_kind`).
 var _kinds: Dictionary[StringName, TabPage] = {}
@@ -76,6 +79,9 @@ func _ready() -> void:
 	# Closing the window asks about unsaved edits first (`request_quit`).
 	get_tree().auto_accept_quit = false
 	window.min_size = MIN_WINDOW_SIZE
+	if get_tree().current_scene == self:
+		_window_memory = WindowMemory.new()
+		_window_memory.restore(window)
 	window.content_scale_factor = ThemeManager.ui_scale(window)
 	ThemeManager.apply(self)
 	TooltipCard.install(get_tree())
@@ -685,6 +691,8 @@ func request_quit() -> void:
 			page.show_worktree(unsaved.worktree_path())
 		unsaved.leave_edits(request_quit)
 		return
+	if _window_memory != null:
+		_window_memory.save()
 	get_tree().quit()
 
 
