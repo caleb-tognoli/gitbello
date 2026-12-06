@@ -2218,6 +2218,25 @@ impl RepoSession {
         .unwrap_or(-1)
     }
 
+    /// The Folded files group that holds `path` in Changes, open or not, or
+    /// "" (no group folds it, or the filter hides it).
+    #[func]
+    fn change_group_of(&self, path: GString) -> GString {
+        let path = PathBuf::from(path.to_string());
+        self.read(|s| {
+            let status = s.changes_status()?;
+            let i = s
+                .changes()
+                .indices()
+                .iter()
+                .copied()
+                .find(|&i| status.changes[i].path == path)?;
+            s.changes().rows().group_of_item(i).map(|g| gstr(&g.name))
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
     /// Paths of the checked files the filter shows (all or part picked),
     /// conflicted ones left out.
     #[func]
@@ -4703,6 +4722,48 @@ impl RepoSession {
         self.read(|state| {
             state
                 .history_path_completions(&typed.to_string(), limit)
+                .iter()
+                .map(|p| gstr(p))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The command palette's best `limit` files for `query` as `{path,
+    /// score, code}`: the tracked files (once `load_history_paths` listed
+    /// them) and the changed ones, whose change code `code` gives ("" for an
+    /// unchanged file). `score` compares with `Core.fuzzy_scores`.
+    #[func]
+    fn palette_files(&self, query: GString, limit: i64) -> Array<VarDictionary> {
+        let limit = usize::try_from(limit).unwrap_or(0).min(64);
+        self.read(|state| {
+            let files = state.palette_files(&query.to_string(), limit);
+            let status = state.changes_status();
+            files
+                .iter()
+                .map(|file| {
+                    let wanted = PathBuf::from(&file.path);
+                    let change = status.and_then(|st| st.changes.iter().find(|c| c.path == wanted));
+                    vdict! {
+                        "path" => &gstr(&file.path),
+                        "score" => i64::from(file.score),
+                        "code" => change.map_or("", change_code),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Those of `paths` that are tracked or changed now (tracked ones once
+    /// `load_history_paths` listed them): which recent file picks the
+    /// palette still shows.
+    #[func]
+    fn palette_paths_present(&self, paths: PackedStringArray) -> PackedStringArray {
+        let asked: Vec<String> = paths.as_slice().iter().map(GString::to_string).collect();
+        self.read(|state| {
+            state
+                .palette_paths_present(&asked)
                 .iter()
                 .map(|p| gstr(p))
                 .collect()

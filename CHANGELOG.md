@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Command palette
+- The palette finds files: type part of a name or path and the best matches are listed
+  with everything else. A changed file opens in Changes with its row selected (clearing a
+  filter or opening a Folded files group that hides it); any other file opens its File
+  history.
+- With nothing typed, your last picks (commands, branches, worktrees, repositories, files)
+  come first, above a line; while you type they rank a little higher. A branch, worktree
+  or file shows only in its repository, and only while it still exists.
+- "discard" and "shelve" list the counted Discard and Shelve ("Discard 3 files…") first
+  again.
+
 ### Window
 - The app opens at the size and place it had when you last closed it, maximized if it
   was. A window left on a screen that is gone opens centred on the main screen at its

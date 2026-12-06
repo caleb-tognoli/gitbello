@@ -120,6 +120,8 @@ func _ready() -> void:
 	add_child(_spinner)
 	_apply_theme()
 	_palette.dynamic_entries = _palette_entries
+	_palette.file_entries = _palette_file_entries
+	_palette.recent_file_entries = _palette_recent_files
 	add_child(_settings_window)
 	_toasts.fix_provider = _error_fixes
 	_toasts.message_provider = _error_message
@@ -2546,6 +2548,7 @@ func _recent_entries() -> Array[Dictionary]:
 func _palette_entries() -> Array[Dictionary]:
 	var entries: Array[Dictionary] = []
 	var page: RepoTab = current_page()
+	_palette_load_files()
 	if page != null and page.session != null and page.session.is_ready():
 		for ref: Dictionary in page.session.branch_refs():
 			if bool(ref["is_head"]):
@@ -2556,6 +2559,7 @@ func _palette_entries() -> Array[Dictionary]:
 			var ops: RepoOps = page.ops()
 			entries.append({
 				"label": tr("Check out: %s") % branch_name,
+				"key": "branch:%s:%s" % [page.key(), full],
 				"detail": tr("branch") if local else tr("remote branch"),
 				"run": (func() -> void: ops.checkout_branch(branch_name)) if local
 						else (func() -> void: ops.checkout_remote(full)),
@@ -2563,6 +2567,7 @@ func _palette_entries() -> Array[Dictionary]:
 	for tab: RepoTab in _pages:
 		entries.append({
 			"label": tr("Go to: %s") % tab.title(),
+			"key": "repo:%s" % tab.key(),
 			"detail": tr("repository"),
 			"run": func() -> void: _tabs.current_tab = _tab_of(tab),
 		})
@@ -2572,6 +2577,7 @@ func _palette_entries() -> Array[Dictionary]:
 			var path: String = String(wt["path"])
 			entries.append({
 				"label": tr("Go to: %s · %s") % [tab.title(), String(wt["name"])],
+				"key": "worktree:%s" % path,
 				"detail": tr("worktree") + " · " + String(wt["branch"]),
 				"run": func() -> void:
 					_tabs.current_tab = _tab_of(tab)
@@ -2579,8 +2585,100 @@ func _palette_entries() -> Array[Dictionary]:
 			})
 	for entry: Dictionary in _recent_entries():
 		entries.append({"label": tr("Open recent: %s") % String(entry["label"]), "detail": String(entry["tooltip"]),
-			"run": entry["run"]})
+			"key": "recent:%s" % String(entry["tooltip"]), "run": entry["run"]})
 	return entries
+
+
+## The selected worktree's view when its session can answer the palette's
+## file queries, else null.
+func _palette_view() -> WorktreeView:
+	var view: WorktreeView = current_view()
+	if view == null or view.session == null or not view.session.is_ready():
+		return null
+	return view
+
+
+## The palette's files matching `query` in the selected worktree, best
+## first, each with its score (`RepoSession.palette_files`).
+func _palette_file_entries(query: String, limit: int) -> Array[Dictionary]:
+	var entries: Array[Dictionary] = []
+	var view: WorktreeView = _palette_view()
+	if view == null:
+		return entries
+	var repo: String = current_page().key()
+	for file: Dictionary in view.session.palette_files(query, limit):
+		var entry: Dictionary = _palette_file_entry(view, repo, String(file["path"]), String(file["code"]))
+		entry["score"] = int(file["score"])
+		entries.append(entry)
+	return entries
+
+
+## The entries of the recent file picks `keys` (`file:<repo>:<path>`) that
+## belong to the current repository and still exist in the selected worktree.
+func _palette_recent_files(keys: PackedStringArray) -> Array[Dictionary]:
+	var entries: Array[Dictionary] = []
+	var view: WorktreeView = _palette_view()
+	if view == null:
+		return entries
+	var repo: String = current_page().key()
+	var prefix: String = "file:%s:" % repo
+	var wanted: PackedStringArray = PackedStringArray()
+	for key: String in keys:
+		if key.begins_with(prefix):
+			wanted.append(key.substr(prefix.length()))
+	if wanted.is_empty():
+		return entries
+	var codes: Dictionary[String, String] = {}
+	for file: Dictionary in view.session.change_codes(wanted):
+		codes[String(file["path"])] = String(file["code"])
+	for path: String in view.session.palette_paths_present(wanted):
+		entries.append(_palette_file_entry(view, repo, path, codes.get(path, "")))
+	return entries
+
+
+## A palette entry for file `path` of `view`'s worktree (change code `code`,
+## "" when unchanged): its name, its folder as the detail and, for a changed
+## file, the status icon. Running it shows a changed file in Changes and any
+## other file's File history.
+func _palette_file_entry(view: WorktreeView, repo: String, path: String, code: String) -> Dictionary:
+	var entry: Dictionary = {
+		"label": path.get_file(),
+		"detail": path.get_base_dir(),
+		"key": "file:%s:%s" % [repo, path],
+		"icon": AppTheme.icon(&"TextFile"),
+		"run": func() -> void: _palette_open_file(view, path),
+	}
+	if not code.is_empty():
+		entry["icon"] = FileRowPainter.code_icon(code)
+		entry["icon_color"] = FileRowPainter.code_color(self, code)
+	return entry
+
+
+func _palette_open_file(view: WorktreeView, path: String) -> void:
+	if not is_instance_valid(view) or view.session == null:
+		return
+	var changed: Array[Dictionary] = view.session.change_codes(PackedStringArray([path]))
+	if not changed.is_empty() and not String(changed[0]["code"]).is_empty():
+		view.show_view(WorktreeView.View.CHANGES)
+		if view.changes().reveal_path(path):
+			return
+	view.open_file_history(path)
+
+
+## Lists the selected worktree's tracked files for the palette (again when
+## the last list is old) and refreshes the palette when they land.
+func _palette_load_files() -> void:
+	var view: WorktreeView = _palette_view()
+	if view == null:
+		return
+	if not view.session.search_changed.is_connected(_on_palette_files_landed):
+		view.session.search_changed.connect(_on_palette_files_landed)
+	view.session.load_history_paths()
+
+
+func _on_palette_files_landed() -> void:
+	if _palette.visible and not _palette.search_text().is_empty():
+		_palette.refresh()
 
 
 ## Compare: the view, its bar, and the ways in: ref menus,

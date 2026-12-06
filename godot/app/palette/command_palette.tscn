@@ -16,7 +16,7 @@ layout_mode = 2
 [node name="Query" type="LineEdit" parent="Layout"]
 unique_name_in_owner = true
 layout_mode = 2
-placeholder_text = "Type a command, repository or tab…"
+placeholder_text = "Type a command, file or branch…"
 clear_button_enabled = true
 
 [node name="Results" type="Tree" parent="Layout"]

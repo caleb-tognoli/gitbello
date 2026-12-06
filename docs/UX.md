@@ -321,7 +321,11 @@ Shelves replace the classic stash workflow (D11).
 
 ## Command palette
 
-`Ctrl/Cmd+K` (and `Ctrl/Cmd+Shift+P`) opens a fuzzy search over all actions, branches (to check out), repos and their worktrees (to switch), and files (to open their diff). With no search text, it lists only available commands. A search also reveals unavailable commands, dimmed with a compact hint and the full disabled reason in a tooltip. Hints wrap rather than being truncated. Unavailable rows cannot be selected or executed, and keyboard navigation skips them.
+`Ctrl/Cmd+K` (and `Ctrl/Cmd+Shift+P`) opens a fuzzy search over all actions, branches (to check out), repos and their worktrees (to switch), recent repositories and the selected worktree's files. With no search text, it lists only available commands. A search also reveals unavailable commands, dimmed with a compact hint and the full disabled reason in a tooltip. Hints wrap rather than being truncated. Unavailable rows cannot be selected or executed, and keyboard navigation skips them.
+
+- **Files.** A search lists up to 8 files among the other matches, ranked on one score: the tracked files (`git ls-files`, listed when the palette opens and kept for a while, the list History's path field uses) and the changed ones, untracked included. Core ranks them (`RepoSession.palette_files`: a match in the file name beats one across the path, and shallower files come first on a tie), so the palette never holds the file list. A row shows the file's name, its folder as the detail and, for a changed file, its status icon. Picking a changed file opens Changes with its row selected, clearing the filter when it hides the file and opening the Folded files group that folds it; any other file opens its File history.
+- **Recent picks.** Running an entry remembers it (an app-wide list in UI state, newest first, 50 kept). With no search text up to 6 of them lead the list, newest first, above a thin line, then the commands without them: only those available now, and a branch, worktree or file only in the repository it was picked in while it still exists. While searching, the newest picks get a few points more (6 for the newest, one less for each older one), enough to settle near ties.
+- **Counted labels.** An entry whose label counts what it takes ("Changes: Discard 3 files…", "Shelves: Shelve all…") also ranks as its plain label alone ("Discard…"), so a search for the word lists it first.
 
 ## Forms and dialogs
 

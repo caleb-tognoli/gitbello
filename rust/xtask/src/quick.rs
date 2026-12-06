@@ -95,7 +95,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/runtime/amend.rs", &["selection", "moves", "changes"]),
     (
         "src/runtime/history_filter.rs",
-        &["graph_search", "history"],
+        &["graph_search", "history", "palette"],
     ),
     ("src/runtime/new_worktree.rs", &["worktrees"]),
     ("src/runtime/shelf_ops.rs", &["shelf_ops", "shelves"]),

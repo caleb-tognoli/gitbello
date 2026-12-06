@@ -18,6 +18,7 @@ use gitbello_core::new_repo::{
     init_folder_error, CloneOptions, CreateOptions, GITIGNORE_TEMPLATES,
 };
 use gitbello_core::ops::{branch_prefix_error, ref_name_error, PullMode};
+use gitbello_core::palette;
 use gitbello_core::patch;
 use gitbello_core::paths;
 use gitbello_core::runtime::{
@@ -1854,6 +1855,41 @@ impl AppCore {
             .into_iter()
             .map(|i| i32::try_from(i).unwrap_or(i32::MAX))
             .collect()
+    }
+
+    /// Each candidate's fuzzy score for `query`, in their order: higher is
+    /// better, `NO_MATCH` (the lowest 32-bit integer) when it does not match.
+    #[func]
+    fn fuzzy_scores(&self, query: GString, candidates: PackedStringArray) -> PackedInt32Array {
+        let query = query.to_string();
+        candidates
+            .as_slice()
+            .iter()
+            .map(|c| gitbello_core::fuzzy::score(&query, &c.to_string()).unwrap_or(i32::MIN))
+            .collect()
+    }
+
+    /// The command palette's recent picks, newest first, as entry keys
+    /// (`action:<id>`, `file:<repo>:<path>`, …).
+    #[func]
+    fn palette_recent(&self) -> PackedStringArray {
+        self.ui_state
+            .app_list(palette::RECENT_KEY)
+            .iter()
+            .map(|k| gstr(k))
+            .collect()
+    }
+
+    /// Puts `key` first among the palette's recent picks and saves them.
+    /// Returns an error message, or an empty string.
+    #[func]
+    fn record_palette_pick(&mut self, key: GString) -> GString {
+        let mut recent = self.ui_state.app_list(palette::RECENT_KEY);
+        palette::push_recent(&mut recent, &key.to_string());
+        self.ui_state
+            .set_app_list(palette::RECENT_KEY, recent)
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
     }
 }
 

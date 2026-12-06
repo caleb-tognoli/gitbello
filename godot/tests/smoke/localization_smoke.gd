@@ -130,7 +130,7 @@ No shelves
 	expect_eq((options.control("modified") as ToggleChip).text, "Modified files", "the options' chips update live")
 	expect(overflow.text.contains("notifications"), "visible notification overflow updates live")
 	expect_eq(palette._query.text, "…", "language changes preserve the palette query")
-	expect_eq(palette._query.placeholder_text, "Type a command, repository or tab…",
+	expect_eq(palette._query.placeholder_text, "Type a command, file or branch…",
 			"palette placeholder updates live")
 	expect_eq(_palette_hint(palette, &"commit.amend"), "Select HEAD in History",
 			"visible unavailable-command hints update live")

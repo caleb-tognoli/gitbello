@@ -241,6 +241,15 @@ func run() -> void:
 	palette.set_query("shelves: shelve 1")
 	expect_eq(palette.visible_labels().slice(0, 1), PackedStringArray(["Shelves: Shelve 1 file…"]),
 			"Shelve… counts too: %s" % palette.visible_labels())
+	# A counted entry ranks as its plain label, so its length does not push
+	# it below shorter labels with the same word.
+	for typed: String in ["discard", "disc"]:
+		palette.set_query(typed)
+		expect_eq(palette.visible_labels().slice(0, 1), PackedStringArray(["Changes: Discard 1 file…"]),
+				"\"%s\" lists the counted Discard first: %s" % [typed, palette.visible_labels()])
+	palette.set_query("shelve")
+	expect_eq(palette.visible_labels().slice(0, 1), PackedStringArray(["Shelves: Shelve 1 file…"]),
+			"\"shelve\" lists the counted Shelve first: %s" % palette.visible_labels())
 	palette.close()
 	expect("Shelve 1 file…" in _main.menu_bar().labels("Repository"),
 			"so does Repository → Shelve…: %s" % _main.menu_bar().labels("Repository"))

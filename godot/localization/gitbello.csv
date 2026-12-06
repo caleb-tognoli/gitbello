@@ -152,7 +152,7 @@ keys,en,it
 "Amend","Amend","Correggi"
 "Description","Description","Descrizione"
 "Left when switching branch","Left when switching branch","Lasciato durante il cambio ramo"
-"Type a command, repository or tab…","Type a command, repository or tab…","Digita un comando, repository o scheda…"
+"Type a command, file or branch…","Type a command, file or branch…","Digita un comando, file o ramo…"
 "Open repository (%s) or drop a folder here","Open repository (%s) or drop a folder here","Apri un repository (%s) o trascina qui una cartella"
 "Open a repository or drop a folder here","Open a repository or drop a folder here","Apri un repository o trascina qui una cartella"
 "Cannot open repository","Cannot open repository","Impossibile aprire il repository"

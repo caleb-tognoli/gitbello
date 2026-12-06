@@ -1426,3 +1426,68 @@ fn civil(local: i64) -> String {
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02}")
 }
+
+/// `palette-files <root> <query> [--limit N] [--time]`: the files the command
+/// palette lists for `query` (tracked and changed, best first) with their
+/// scores, and with `--time` how long the tracked list and the ranking took.
+pub fn palette_files(args: &[String]) -> Result<()> {
+    use gitbello_core::runtime::Runtime;
+    use std::time::{Duration, Instant};
+    let mut positional = Vec::new();
+    let (mut limit, mut time) = (8usize, false);
+    let mut rest = args;
+    while let [arg, tail @ ..] = rest {
+        match arg.as_str() {
+            "--time" => time = true,
+            "--limit" => {
+                let [value, tail @ ..] = tail else {
+                    bail!("--limit needs a number");
+                };
+                limit = value.parse().context("--limit")?;
+                rest = tail;
+                continue;
+            }
+            other => positional.push(other),
+        }
+        rest = tail;
+    }
+    let [root, query] = positional[..] else {
+        bail!("palette-files needs a worktree root and a query");
+    };
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let mut rt = Runtime::with_runner(config, None, runner()?);
+    let started = Instant::now();
+    let key = rt.open(Path::new(root));
+    let deadline = started + Duration::from_secs(120);
+    let ready = |rt: &Runtime| rt.repo(&key).is_some_and(|s| s.status().is_some());
+    while !ready(&rt) && Instant::now() < deadline {
+        rt.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let opened = started.elapsed();
+    let listing = Instant::now();
+    rt.load_history_paths(&key);
+    while rt.pending_jobs() > 0 && Instant::now() < deadline {
+        rt.poll();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rt.poll();
+    let listed = listing.elapsed();
+    let state = rt.repo(&key).context("the repository did not open")?;
+    let ranking = Instant::now();
+    let files = state.palette_files(query, limit);
+    let ranked = ranking.elapsed();
+    for file in &files {
+        println!("{:>4}  {}", file.score, file.path);
+    }
+    if time {
+        println!(
+            "open {:.0} ms · list tracked files {:.0} ms · rank {:.2} ms",
+            opened.as_secs_f64() * 1e3,
+            listed.as_secs_f64() * 1e3,
+            ranked.as_secs_f64() * 1e3
+        );
+    }
+    Ok(())
+}

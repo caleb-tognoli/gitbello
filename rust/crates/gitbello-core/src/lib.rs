@@ -37,6 +37,7 @@ pub mod new_repo;
 
 pub mod oplog;
 pub mod ops;
+pub mod palette;
 pub mod patch;
 pub mod path_log;
 pub mod paths;

@@ -768,6 +768,31 @@ func current_path() -> String:
 	return _list.path_at(_list.cursor)
 
 
+## Selects changed file `path` alone and scrolls to it, clearing the filter
+## when it hides the file and opening the Folded files group that folds it
+## (the palette's file entries). False when `path` is not changed.
+func reveal_path(path: String) -> bool:
+	if session == null or path.is_empty():
+		return false
+	var index: int = session.change_index(path)
+	if index < 0 and session.change_group_of(path).is_empty():
+		_filter.clear_filters()
+		index = session.change_index(path)
+	if index < 0:
+		var group: String = session.change_group_of(path)
+		if group.is_empty():
+			return false
+		if not session.set_folded_open("changes", group, true):
+			return false
+		_list.reload()
+		index = session.change_index(path)
+	if index < 0:
+		return false
+	_list.select_only(index)
+	_list.scroll_to_row(index)
+	return true
+
+
 func show_file() -> void:
 	var path: String = current_path()
 	if not path.is_empty():

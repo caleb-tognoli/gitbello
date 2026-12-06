@@ -87,6 +87,9 @@ commands:
   search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--context N] [--paths <filter>] [--lines a..b] [--time]
                                    who last changed each line (the working
                                    copy without --rev; default lines 0..50)
+  palette-files <root> <query> [--limit N] [--time]
+                                   the files the command palette lists for
+                                   a query, with their scores (read-only)
   op-state <path>                  git dirs and in-progress operation
   watch <path>                     print refreshes file changes would trigger
   config                           print the config file path and contents
@@ -146,6 +149,7 @@ fn main() -> Result<()> {
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
         Some("search") => repo_cmds::search(rest),
+        Some("palette-files") => repo_cmds::palette_files(rest),
         Some("op-state") => repo_cmds::op_state(rest),
         Some("watch") => repo_cmds::watch(rest),
         Some("config") => repo_cmds::config(rest),

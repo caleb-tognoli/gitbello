@@ -1,8 +1,10 @@
 class_name CommandPalette
 extends PanelContainer
-## Fuzzy search over actions plus dynamic entries (tabs, recent repositories)
-## (UX.md). Opened with Ctrl+K / Ctrl+Shift+P. Enter runs the selection,
-## Escape or clicking elsewhere closes it.
+## Fuzzy search over actions plus dynamic entries (branches, tabs, recent
+## repositories) and the repository's files (UX.md). Opened with Ctrl+K /
+## Ctrl+Shift+P. Enter runs the selection, Escape or clicking elsewhere closes
+## it. With no search text the recent picks come first, above a line; while
+## searching they rank a little higher.
 
 signal closed()
 
@@ -17,12 +19,39 @@ const DISABLED_HINTS: Dictionary[String, String] = {
 	"Reading the changes": "Reading changes",
 }
 
-## Extra entries from the shell: `{label, detail, run: Callable}`.
-var dynamic_entries: Callable = Callable()
+## How many recent picks lead the list when there is no search text.
+const RECENT_SHOWN: int = 6
+## How many files a search lists at most.
+const FILE_LIMIT: int = 8
+## Score added to the newest recent pick while searching, one less for each
+## older one: about half a word-start match, so it settles near ties.
+const RECENT_BONUS: int = 6
+## `Core.fuzzy_scores` for a candidate that does not match.
+const NO_MATCH: int = -2147483648
 
-## Shown entries, parallel to the tree items: `{label, detail, run: Callable}`.
+## Extra entries from the shell: `{label, detail, run: Callable, key}`.
+## `key` names the entry among the recent picks (`branch:<repo>:<name>`, …).
+var dynamic_entries: Callable = Callable()
+## The files matching a search: `func(query: String, limit: int) ->
+## Array[Dictionary]`, entries with their `score` (comparable with
+## `Core.fuzzy_scores`) and `key`.
+var file_entries: Callable = Callable()
+## The entries of recent file picks that still exist where the palette opens:
+## `func(keys: PackedStringArray) -> Array[Dictionary]`, given the `file:` keys.
+var recent_file_entries: Callable = Callable()
+
+## Every entry: `{label, detail, run: Callable, key, rank}`, `rank` (when
+## present) the text it is ranked on instead of its label.
 var _entries: Array[Dictionary] = []
+## Shown entries, parallel to the tree items.
 var _visible: Array[Dictionary] = []
+## The recent picks' keys, newest first (`Core.palette_recent`).
+var _recent: PackedStringArray = PackedStringArray()
+## How many rows at the top are recent picks (the line goes under them).
+var _recent_rows: int = 0
+## Whether Up or Down moved the selection since the search text changed: a
+## refresh keeps it then, else it selects the best match again.
+var _moved: bool = false
 
 @onready var _query: LineEdit = %Query
 @onready var _results: Tree = %Results
@@ -30,11 +59,14 @@ var _visible: Array[Dictionary] = []
 
 func _ready() -> void:
 	hide()
-	_query.placeholder_text = tr("Type a command, repository or tab…")
+	_query.placeholder_text = tr("Type a command, file or branch…")
 	_results.set_column_expand(1, false)
-	_query.text_changed.connect(func(_text: String) -> void: _filter())
+	_query.text_changed.connect(func(_text: String) -> void:
+		_moved = false
+		_filter())
 	_query.gui_input.connect(_on_query_input)
 	_results.item_activated.connect(_on_result_activated)
+	_results.draw.connect(_draw_recent_line)
 	_results.gui_input.connect(func(event: InputEvent) -> void:
 		var mouse: InputEventMouseButton = event as InputEventMouseButton
 		if mouse != null and mouse.pressed:
@@ -42,6 +74,7 @@ func _ready() -> void:
 
 
 func open() -> void:
+	_moved = false
 	_layout()
 	_collect()
 	_query.text = ""
@@ -52,7 +85,7 @@ func open() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
-		_query.placeholder_text = tr("Type a command, repository or tab…")
+		_query.placeholder_text = tr("Type a command, file or branch…")
 		if visible:
 			_collect()
 			_filter()
@@ -96,7 +129,39 @@ func visible_details() -> PackedStringArray:
 
 func set_query(text: String) -> void:
 	_query.text = text
+	_moved = false
 	_filter()
+
+
+## Lists the entries again for the same search text (the shell calls it when
+## the files land), keeping the selected entry when Up or Down picked it and
+## it is still listed, else selecting the best match.
+func refresh() -> void:
+	if not visible:
+		return
+	var selected: TreeItem = _results.get_selected()
+	var key: String = ""
+	if selected != null and _moved:
+		key = String(_visible[selected.get_index()].get("key", ""))
+	_filter()
+	if key.is_empty():
+		return
+	for i: int in _visible.size():
+		if String(_visible[i].get("key", "")) == key:
+			var item: TreeItem = _results.get_root().get_child(i)
+			if item.is_selectable(0):
+				item.select(0)
+			return
+
+
+## The search text, without surrounding spaces.
+func search_text() -> String:
+	return _query.text.strip_edges()
+
+
+## How many of the listed rows are recent picks (for tests).
+func recent_rows() -> int:
+	return _recent_rows
 
 
 func run_selected() -> void:
@@ -105,45 +170,123 @@ func run_selected() -> void:
 
 func _collect() -> void:
 	_entries.clear()
+	_recent = Core.palette_recent()
 	for action: ActionRegistry.Action in Actions.listed():
 		var id: StringName = action.id
 		var label: String = action.label
 		var detail: String = Actions.shortcut_label(id)
+		var entry: Dictionary = {}
 		if action.palette_dynamic and action.dynamic_label.is_valid():
 			var now: String = String(action.dynamic_label.call())
 			if not now.is_empty():
+				# A counted label ("Discard 3 files…") also ranks as the plain
+				# one alone ("Discard…"), so neither its length nor a category
+				# every entry shares pushes it below shorter matches.
+				entry["rank"] = tr(label)
 				label = tr(now)
 				detail = ""
-		_entries.append({
+		entry.merge({
 			"action": id,
+			"key": "action:%s" % id,
 			"label": "%s: %s" % [action.category, label],
 			"detail": detail,
 			"icon": Actions.icon(id),
 			"run": func() -> void: Actions.run_action(id),
 		})
+		_entries.append(entry)
 	if dynamic_entries.is_valid():
 		for entry: Dictionary in dynamic_entries.call():
 			_entries.append(entry)
 
 
+## Where `key` is among the recent picks (0 for the newest), or -1.
+func _recent_index(key: String) -> int:
+	return -1 if key.is_empty() else _recent.find(key)
+
+
+## With no search text: the recent picks that are available here, newest
+## first, then every other available entry in order.
+func _listed_without_search() -> Array[Dictionary]:
+	var by_key: Dictionary[String, Dictionary] = {}
+	for entry: Dictionary in _entries:
+		var key: String = String(entry.get("key", ""))
+		if not key.is_empty() and not by_key.has(key):
+			by_key[key] = entry
+	var files: Dictionary[String, Dictionary] = {}
+	if recent_file_entries.is_valid():
+		var file_keys: PackedStringArray = PackedStringArray()
+		for key: String in _recent:
+			if key.begins_with("file:"):
+				file_keys.append(key)
+		if not file_keys.is_empty():
+			for entry: Dictionary in recent_file_entries.call(file_keys):
+				files[String(entry["key"])] = entry
+	var out: Array[Dictionary] = []
+	var taken: Dictionary[String, bool] = {}
+	for key: String in _recent:
+		if out.size() >= RECENT_SHOWN:
+			break
+		var entry: Dictionary = by_key.get(key, files.get(key, {}))
+		if entry.is_empty() or not _entry_enabled(entry):
+			continue
+		out.append(entry)
+		taken[key] = true
+	_recent_rows = out.size()
+	for entry: Dictionary in _entries:
+		if _entry_enabled(entry) and not taken.has(String(entry.get("key", ""))):
+			out.append(entry)
+	return out
+
+
+## While searching: every matching entry and file, best score first (recent
+## picks a little higher), ties in their listed order. An entry with a rank
+## text scores the better of it and its label.
+func _listed_for(query: String) -> Array[Dictionary]:
+	var labels: PackedStringArray = PackedStringArray()
+	var ranks: PackedStringArray = PackedStringArray()
+	for entry: Dictionary in _entries:
+		labels.append(String(entry["label"]))
+		ranks.append(String(entry.get("rank", entry["label"])))
+	var by_label: PackedInt32Array = Core.fuzzy_scores(query, labels)
+	var by_rank: PackedInt32Array = Core.fuzzy_scores(query, ranks)
+	var matches: Array[Dictionary] = []
+	var points: Array[int] = []
+	for i: int in _entries.size():
+		var score: int = maxi(by_label[i], by_rank[i])
+		if score != NO_MATCH:
+			matches.append(_entries[i])
+			points.append(score)
+	if file_entries.is_valid():
+		for entry: Dictionary in file_entries.call(query, FILE_LIMIT):
+			matches.append(entry)
+			points.append(int(entry["score"]))
+	for i: int in matches.size():
+		var at: int = _recent_index(String(matches[i].get("key", "")))
+		if at >= 0 and at < RECENT_BONUS:
+			points[i] += RECENT_BONUS - at
+	var order: Array[int] = []
+	for i: int in matches.size():
+		order.append(i)
+	order.sort_custom(func(a: int, b: int) -> bool:
+		return points[a] > points[b] or (points[a] == points[b] and a < b))
+	var out: Array[Dictionary] = []
+	for i: int in order:
+		out.append(matches[i])
+	return out
+
+
 func _filter() -> void:
 	var query: String = _query.text.strip_edges()
 	var searching: bool = not query.is_empty()
-	var candidates: Array[Dictionary] = []
-	var labels: PackedStringArray = PackedStringArray()
-	for entry: Dictionary in _entries:
-		if searching or _entry_enabled(entry):
-			candidates.append(entry)
-			labels.append(String(entry["label"]))
-	var order: PackedInt32Array = Core.fuzzy_rank(query, labels)
+	_recent_rows = 0
+	var listed: Array[Dictionary] = _listed_for(query) if searching else _listed_without_search()
 	_visible.clear()
 	_results.clear()
 	_results.set_column_expand(1, searching)
 	_results.set_column_clip_content(0, searching)
 	_results.set_column_clip_content(1, searching)
 	var root: TreeItem = _results.create_item()
-	for i: int in order:
-		var entry: Dictionary = candidates[i]
+	for entry: Dictionary in listed:
 		var enabled: bool = _entry_enabled(entry)
 		var detail: String = String(entry.get("detail", ""))
 		var full_detail: String = detail
@@ -160,6 +303,8 @@ func _filter() -> void:
 		var item: TreeItem = root.create_child()
 		item.set_text(0, String(entry["label"]))
 		item.set_icon(0, entry.get("icon") as Texture2D)
+		if entry.has("icon_color"):
+			item.set_icon_modulate(0, entry["icon_color"] as Color)
 		item.set_text(1, detail)
 		for column: int in 2:
 			item.set_selectable(column, enabled)
@@ -176,6 +321,21 @@ func _filter() -> void:
 		first = first.get_next()
 	if first != null:
 		first.select(0)
+	_results.queue_redraw()
+
+
+## The line under the recent picks, when other entries follow them.
+func _draw_recent_line() -> void:
+	var root: TreeItem = _results.get_root()
+	if _recent_rows <= 0 or root == null or root.get_child_count() <= _recent_rows:
+		return
+	var rect: Rect2 = _results.get_item_area_rect(root.get_child(_recent_rows - 1))
+	if rect.size.y <= 0.0:
+		return
+	var line: StyleBoxLine = get_theme_stylebox(&"separator", &"HSeparator") as StyleBoxLine
+	var color: Color = line.color if line != null else get_theme_color(&"font_color", &"DimLabel")
+	var y: float = rect.end.y
+	_results.draw_line(Vector2(rect.position.x, y), Vector2(rect.end.x, y), color, 1.0)
 
 
 func _entry_enabled(entry: Dictionary) -> bool:
@@ -197,6 +357,9 @@ func _run_selected() -> void:
 		_filter()
 		return
 	close()
+	var key: String = String(entry.get("key", ""))
+	if not key.is_empty():
+		Core.record_palette_pick(key)
 	(entry["run"] as Callable).call()
 
 
@@ -210,6 +373,7 @@ func _move_selection(step: int) -> void:
 	if next != null:
 		next.select(0)
 		_results.scroll_to_item(next)
+		_moved = true
 
 
 func _on_query_input(event: InputEvent) -> void:

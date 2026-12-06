@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::graph::{FilteredGraph, GraphIndex, GraphReader, LoadProgress};
+use crate::palette;
 
 /// Label of the job that builds a filtered history.
 pub const FILTER_JOB_LABEL: &str = "filter history";
@@ -270,6 +271,54 @@ impl RepoState {
     /// starting with it; at most `limit`, shortest first in each group.
     pub fn history_path_completions(&self, typed: &str, limit: usize) -> Vec<String> {
         complete(&self.history_filter.tracked, typed, limit)
+    }
+
+    /// The best `limit` files for the command palette's `query`, among the
+    /// tracked files (once listed: [`Runtime::load_history_paths`]) and the
+    /// changed ones, untracked included.
+    pub fn palette_files(&self, query: &str, limit: usize) -> Vec<palette::PaletteFile> {
+        let changed = self.palette_changed_paths();
+        let tracked = self.tracked_files();
+        palette::rank_files(
+            query,
+            changed.iter().map(String::as_str).chain(tracked),
+            limit,
+        )
+    }
+
+    /// Those of `paths` that are tracked or changed now (a tracked path
+    /// counts only once the tracked files are listed).
+    pub fn palette_paths_present(&self, paths: &[String]) -> Vec<String> {
+        let changed = self.palette_changed_paths();
+        let tracked = &self.history_filter.tracked;
+        paths
+            .iter()
+            .filter(|p| !p.ends_with('/'))
+            .filter(|p| changed.contains(*p) || tracked.binary_search(*p).is_ok())
+            .cloned()
+            .collect()
+    }
+
+    fn tracked_files(&self) -> impl Iterator<Item = &str> {
+        self.history_filter
+            .tracked
+            .iter()
+            .filter(|p| !p.ends_with('/'))
+            .map(String::as_str)
+    }
+
+    /// Changed files as `/`-separated paths (ignored ones left out).
+    fn palette_changed_paths(&self) -> BTreeSet<String> {
+        self.changes_status()
+            .map(|status| {
+                status
+                    .changes
+                    .iter()
+                    .filter(|c| c.state != crate::repo::FileState::Ignored)
+                    .map(|c| c.path.to_string_lossy().replace('\\', "/"))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 

@@ -54,6 +54,7 @@ mod minimap;
 mod moves;
 mod open_version;
 mod oplog;
+mod palette;
 mod patch;
 mod range_diff;
 mod remotes;
