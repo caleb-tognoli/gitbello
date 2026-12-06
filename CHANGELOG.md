@@ -32,9 +32,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   as commits (with their authors and messages) or as changes only. The form lists the
   files and commits and says what doesn't fit; a patch made against older lines can be
   applied with a 3-way merge, leaving conflicts to resolve.
-- Applied changes undo from the toast or Edit → Undo (the staged state too); several
-  commits undo from the strip ("Applied 3 patches"). A `git am` stopped on a conflict
-  shows in the banner with its step, subject, Skip, Continue and Abort.
+- Applied changes undo from the toast, Edit → Undo or the palette's "Undo apply patch"
+  (the staged state too); several commits undo from the strip ("Applied 3 patches"). A
+  `git am` stopped on a conflict shows in the banner with its step, subject, Skip,
+  Continue and Abort.
 - The files in Apply patch's form and in the Discard forms show their status icons in
   the file lists' colours.
 

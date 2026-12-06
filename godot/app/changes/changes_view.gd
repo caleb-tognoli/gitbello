@@ -888,6 +888,11 @@ func can_undo_discard() -> bool:
 	return session != null and session.can_undo_discard()
 
 
+## Whether Undo discard would take back an applied patch.
+func undo_discard_is_patch() -> bool:
+	return session != null and session.newest_discard_is_patch()
+
+
 func undo_discard() -> void:
 	if can_undo_discard():
 		session.undo_discard()

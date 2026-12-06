@@ -1237,6 +1237,11 @@ func _register_change_actions() -> void:
 			func() -> void: changes.call().undo_discard(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_undo_discard(),
 			_says("No discard to undo"))
+	# An applied patch's backup sits on the discard stack: its undo says so,
+	# as Edit → Undo does.
+	Actions.get_action(&"changes.undo_discard").dynamic_label = func() -> String:
+		return "Undo apply patch" if in_changes.call() and current_page().changes().undo_discard_is_patch() else ""
+	Actions.get_action(&"changes.undo_discard").palette_dynamic = true
 	# Typing in the diff (DIFF_VIEW.md): Ctrl+S saves; Edit → Undo takes a
 	# save back (the file as before it; the edits stay, unsaved again).
 	var save_file: ActionRegistry.Action = Actions.register(&"changes.save_file", "Save file", "Changes",

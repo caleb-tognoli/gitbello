@@ -3926,6 +3926,14 @@ impl RepoSession {
         self.read(RepoState::can_undo_discard).unwrap_or(false)
     }
 
+    /// Whether the most recent discard's undo takes back an applied patch
+    /// (Apply patch's Changes only), so Undo can say "Undo apply patch".
+    #[func]
+    fn newest_discard_is_patch(&self) -> bool {
+        self.read(RepoState::newest_discard_is_patch)
+            .unwrap_or(false)
+    }
+
     /// Writes back the most recent discard. Label `undo discard`.
     #[func]
     fn undo_discard(&self) -> i64 {

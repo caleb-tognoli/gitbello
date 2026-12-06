@@ -56,6 +56,13 @@ func run() -> void:
 	expect_eq(_git(["rev-parse", "HEAD"]), base, "nothing is committed")
 	expect(await wait_until(func() -> bool: return Actions.get_action(&"edit.undo").menu_label == "Undo apply patch"),
 			"Edit → Undo names the patch: %s" % Actions.get_action(&"edit.undo").menu_label)
+	var palette: CommandPalette = main.palette()
+	palette.open()
+	palette.set_query("changes: undo")
+	expect(palette.visible_labels().has("Changes: Undo apply patch"),
+			"the palette names the patch too: %s" % palette.visible_labels())
+	expect_eq(Actions.get_action(&"changes.undo_discard").menu_label, "Undo apply patch", "and so do menus")
+	palette.close()
 	expect(Actions.run_action(&"edit.undo"), "Undo runs")
 	expect(await wait_until(func() -> bool: return _git(["status", "--porcelain"]).is_empty()),
 			"Undo puts the working copy back: %s" % _git(["status", "--porcelain"]))

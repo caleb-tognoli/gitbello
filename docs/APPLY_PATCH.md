@@ -63,7 +63,8 @@ A write job (`apply patch`), refreshing everything after:
   first (a missing one as "did not exist"), and for a 3-way apply the index entries of
   those paths too, then `git apply` (`git apply --3way`, which leaves conflicts staged as
   a merge would). The toast "Applied patch" offers **Undo**, and so does Edit → Undo
-  ("Undo apply patch", `changes.undo_discard`): the files go back as they were (new ones
+  ("Undo apply patch", `changes.undo_discard`, which the command palette and the Changes
+  list's menu name so too while it would take back a patch): the files go back as they were (new ones
   deleted), then the backed-up index entries (one `update-index --index-info` run, then a
   stat refresh, so the files match their entries again). A 3-way apply shows Changes at
   the first conflicted file.

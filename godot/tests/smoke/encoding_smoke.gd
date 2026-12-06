@@ -85,6 +85,8 @@ func run() -> void:
 	changes.restore_bom()
 	expect(await wait_until(func() -> bool: return session.change_count() == 3), "Program.cs has no changes left")
 	expect(changes.can_undo_discard(), "it can be undone")
+	expect_eq(Actions.get_action(&"changes.undo_discard").menu_label, "Undo discard",
+			"a restore's undo is not named after a patch")
 	changes.undo_discard()
 	expect(await wait_until(func() -> bool: return session.change_count() == 4), "Undo brings the BOM back")
 
