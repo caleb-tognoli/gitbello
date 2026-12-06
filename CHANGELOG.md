@@ -35,7 +35,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Worktree folders
 - **Move…** on a worktree's menu moves its folder, named after its branch by default (or
   anywhere you type or pick), keeping its view, settings and commit draft. Undo in the
-  toast or Edit → Undo moves it back.
+  toast or Edit → Undo moves it back. On its own folder the form says "Already here".
 - A worktree whose folder was moved by hand gets **Locate…**: pick where it went and
   gitbello links it again (`git worktree repair`). Choosing its chip shows Locate… and
   Delete…; Delete… on a missing worktree forgets it and can still delete its branch.

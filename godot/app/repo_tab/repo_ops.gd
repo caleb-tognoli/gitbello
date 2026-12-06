@@ -2094,18 +2094,24 @@ func _asked_folder() -> String:
 
 ## The preview line: the folder the worktree goes in, and why it has a
 ## number when the asked one is taken. While the folder is typed, it shows
-## only then.
+## only then, or (Move…) that the folder is the worktree's own.
 func _show_task_folder() -> void:
 	var asked: String = _asked_folder()
 	var free: String = Core.free_worktree_path(asked) if not asked.is_empty() else ""
 	# Move…'s worktree does not take its own folder.
-	if _form_kind == "move_worktree" and Paths.same(asked, _move_from):
+	var here: bool = _form_kind == "move_worktree" and not asked.is_empty() and Paths.same(asked, _move_from)
+	if here:
 		free = asked
 	var taken: bool = not asked.is_empty() and not Paths.same(free, asked)
 	_folder_buttons.visible = not _folder_edited
-	# While typed, the field above has the label; this line only says it is taken.
+	# While typed, the field above has the label; this line only says it is
+	# taken, or already here.
 	_form.set_field_label("folder_preview", "" if _folder_edited else "Folder")
-	_form.set_field_visible("folder_preview", not _folder_edited or taken)
+	_form.set_field_visible("folder_preview", not _folder_edited or taken or here)
+	if here and _folder_edited:
+		_folder_label.text = tr("Already here")
+		_folder_label.tooltip_text = asked
+		return
 	if asked.is_empty():
 		_folder_label.text = tr("a folder named after the branch")
 	elif taken:

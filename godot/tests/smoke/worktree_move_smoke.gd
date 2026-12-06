@@ -1,6 +1,7 @@
 extends SmokeTest
 ## Move… and Locate… on worktree chips (UX.md Worktrees), on a repository
-## built in `--fixtures`: Move… prefilled with the branch's folder, moved and
+## built in `--fixtures`: Move… prefilled with the branch's folder ("Already
+## here" under its own folder), moved and
 ## taken back with Edit → Undo; the shown worktree moved and reopened at its
 ## new folder; Move… greyed on a locked worktree; a folder moved by hand
 ## chosen (the missing panel), a wrong folder refused and the right one
@@ -51,6 +52,16 @@ func _move_and_undo(page: RepoTab, session: RepoSession) -> void:
 	expect(page.ops().folder_preview_text().ends_with(named.get_file()),
 			"the folder is named after the branch: %s" % page.ops().folder_preview_text())
 	expect_eq(form.error_text(), "", "Move is ready")
+	# The worktree's own folder typed: Move waits, and the line under the field says why.
+	var line: LineEdit = form.field("folder") as LineEdit
+	line.text = old
+	line.text_changed.emit(old)
+	expect_eq(form.error_text(), "Already here", "Move waits on its own folder")
+	expect_eq(page.ops().folder_preview_text(), "Already here", "and the line under the field says so")
+	line.text = named
+	line.text_changed.emit(named)
+	expect_eq(form.error_text(), "", "another folder: Move is ready again")
+	expect(page.ops().folder_preview_text() != "Already here", "and the line no longer says it")
 	expect(form.submit(), "Move submits")
 	expect(await wait_until(func() -> bool: return _listed(session, named) and not _listed(session, old)),
 			"the worktree moved to %s" % named)
