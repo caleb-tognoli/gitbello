@@ -1,8 +1,8 @@
 //! One commit's details: `git show -s --format=...` for the header,
 //! `git diff-tree -r -z -M --name-status` for its files and
-//! `git diff-tree -M --shortstat` for its line totals.
+//! `git diff-tree -r -z -M --numstat` for its line counts.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Change;
 use super::{git_path, text, ParseError};
@@ -62,6 +62,8 @@ pub struct CommitFile {
     pub path: PathBuf,
     /// Source of a rename or copy.
     pub original_path: Option<PathBuf>,
+    /// Lines added and removed (`None` for a binary file, or when unknown).
+    pub stat: Option<(u32, u32)>,
 }
 
 /// Parses `git show -s` output in [`COMMIT_SHOW_FORMAT`] (files left empty).
@@ -122,6 +124,62 @@ pub fn parse_shortstat(output: &[u8]) -> (u32, u32) {
     totals
 }
 
+/// A file's path with its lines added and removed (`None` for a binary file).
+pub type FileStat = (PathBuf, Option<(u32, u32)>);
+
+/// Parses `git diff-tree -r -z --numstat` output: each file's path (the new
+/// one of a rename or copy) with its lines added and removed, `None` for a
+/// binary file.
+pub fn parse_commit_numstat(output: &[u8]) -> Result<Vec<FileStat>, ParseError> {
+    let mut stats = Vec::new();
+    let mut fields = output.split(|&b| b == 0);
+    while let Some(field) = fields.next() {
+        if field.is_empty() {
+            continue;
+        }
+        // `<added>\t<removed>\t<path>`, or `<added>\t<removed>\t` then the
+        // source and the new path as fields of their own.
+        let mut parts = field.splitn(3, |&b| b == b'\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            return Err(ParseError::new(
+                WHAT,
+                format!("bad numstat entry `{}`", text(field)),
+            ));
+        };
+        let path = if path.is_empty() {
+            let _source = fields.next();
+            fields
+                .next()
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| ParseError::new(WHAT, "numstat rename without its paths"))?
+        } else {
+            path
+        };
+        let count = |n: &[u8]| text(n).parse::<u32>().ok();
+        let stat = match (count(added), count(removed)) {
+            (Some(a), Some(r)) => Some((a, r)),
+            _ => None,
+        };
+        stats.push((git_path(path), stat));
+    }
+    Ok(stats)
+}
+
+/// Sets each file's [`CommitFile::stat`] from [`parse_commit_numstat`]'s output and
+/// returns the lines added and removed in all (binary files count none).
+pub fn apply_numstat(files: &mut [CommitFile], stats: &[FileStat]) -> (u32, u32) {
+    let by_path: std::collections::HashMap<&Path, Option<(u32, u32)>> =
+        stats.iter().map(|(p, s)| (p.as_path(), *s)).collect();
+    for file in files.iter_mut() {
+        file.stat = by_path.get(file.path.as_path()).copied().flatten();
+    }
+    stats.iter().fold((0, 0), |(a, r), (_, s)| {
+        let (sa, sr) = s.unwrap_or((0, 0));
+        (a.saturating_add(sa), r.saturating_add(sr))
+    })
+}
+
 /// Parses `git diff-tree -r -z --name-status` output.
 pub fn parse_name_status(output: &[u8]) -> Result<Vec<CommitFile>, ParseError> {
     let mut files = Vec::new();
@@ -158,6 +216,7 @@ pub fn parse_name_status(output: &[u8]) -> Result<Vec<CommitFile>, ParseError> {
             change,
             path,
             original_path,
+            stat: None,
         });
     }
     Ok(files)
@@ -166,6 +225,37 @@ pub fn parse_name_status(output: &[u8]) -> Result<Vec<CommitFile>, ParseError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `git diff-tree -r -z -C -C --numstat` of a commit that changes a
+    /// binary file, copies one file, edits it and renames another with an
+    /// added line (captured).
+    const NUMSTAT: &[u8] = b"-\t-\tbin.dat\x000\t0\t\x00keep.txt\x00copy.txt\x001\t1\tkeep.txt\x001\t0\t\x00old.txt\x00new.txt\x00";
+
+    #[test]
+    fn numstat_reads_renames_copies_and_binary_files() {
+        let stats = parse_commit_numstat(NUMSTAT).unwrap();
+        assert_eq!(
+            stats,
+            [
+                (PathBuf::from("bin.dat"), None),
+                (PathBuf::from("copy.txt"), Some((0, 0))),
+                (PathBuf::from("keep.txt"), Some((1, 1))),
+                (PathBuf::from("new.txt"), Some((1, 0))),
+            ]
+        );
+        let file = |path: &str| CommitFile {
+            change: Change::Modified,
+            path: path.into(),
+            original_path: None,
+            stat: Some((9, 9)),
+        };
+        let mut files = vec![file("new.txt"), file("bin.dat"), file("gone.txt")];
+        assert_eq!(apply_numstat(&mut files, &stats), (2, 1));
+        let got: Vec<_> = files.iter().map(|f| f.stat).collect();
+        assert_eq!(got, [Some((1, 0)), None, None]);
+        assert!(parse_commit_numstat(b"3\t").is_err());
+        assert_eq!(parse_commit_numstat(b"").unwrap(), []);
+    }
 
     /// Joins fields with NUL, as `%x00` in the format does.
     fn fields(parts: &[&str]) -> Vec<u8> {

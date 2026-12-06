@@ -308,6 +308,17 @@ pub struct FileDiff {
 const NONE: u32 = u32::MAX;
 
 impl FileDiff {
+    /// About how many bytes the diff holds on the heap (its text and line
+    /// tables), for caches that keep many diffs under a budget.
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.text.len()
+            + self.lines.len() * size_of::<LineEntry>()
+            + self.partners.len() * size_of::<u32>()
+            + self.split.len() * size_of::<[u32; 2]>()
+            + self.hunks.len() * size_of::<Hunk>()
+    }
+
     /// A diff that was not loaded because it is larger than the limit.
     pub fn too_large(bytes: usize) -> Self {
         Self {

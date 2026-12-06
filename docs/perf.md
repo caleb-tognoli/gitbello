@@ -247,6 +247,35 @@ paging, frame time             p50 43.4 ms with the minimap, 43.3 ms without
 Word ranges cost about 0.2 to 0.3 ms a tile. They are computed only for
 tiles: computing them for every row of the overview took it to 66 ms.
 
+## History: All files mode across files
+
+`res://tests/perf/stream_bench.tscn -- --repo=<dir>/repo` on the repository
+`tests/perf/stream_bench_prep.sh` builds: a commit editing 1,000 files (999
+twenty-function scripts, two lines each, and a 1.9 MB, 34,000-line file in the
+middle edited every 400 lines; 2,032 lines changed each way). Windowed at
+1500×900 off screen, debug gdext, Windows 11, RTX 4070, two runs
+(2026-12-06):
+
+```text
+entries (1,000)                342, 434 ms
+first card ready               392, 505 ms
+content height                 ~259,000 px
+wheel (60 px a frame, 300)     p50 6.1 ms, p99 13.7-17.4 ms, max 16.8-19.4 ms
+page a frame to the end (385)  p50 6.9-7.0 ms, p99 17.4-17.6 ms, max 41.0, 32.8 ms
+strip refetch (both runs)      p50 3.4-3.8 ms, max 4.7-5.6 ms (87-95 while scrolling)
+strip redraw                   p50 0.30 ms, max 0.58-0.66 ms
+kept after scrolling           63-70 cards, 0.2 MB; 6 panels made, 4 at most
+process memory (working set)   436 MB before, 459-461 MB after scrolling, 461-462 MB after Find
+Find "tuned" (2,032 matches)   793 ms, 1,008 ms (80 git processes, every file searched)
+strip refetch while counting   p50 3.7-3.8 ms, max 4.6-4.8 ms (31 times)
+```
+
+The strip reads its marks again when a card arrives (`stream_changed`) or a
+height changes, at most once a frame; a page a frame outruns the loads (the
+top card was not loaded yet on 380 of 385 frames), so every frame of that
+phase had one. `gitbello-cli stream <repo> HEAD~1 --find tuned --time`
+(debug) counts the same 2,032 matches in 745 ms with 80 git processes.
+
 The syntax highlighting runs below were taken in stages, called P1 … P7 in their text: P1 the framework, P2 more languages, P3 web and data languages, P4 more scripting languages, P5a line states, P5b mixed-language files, P6 readable colours, P7 quieter colours.
 
 ## Syntax highlighting: quieter colours

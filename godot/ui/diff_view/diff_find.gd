@@ -99,8 +99,13 @@ func _ready() -> void:
 	_field.changed.connect(_on_changed)
 	_field.submitted.connect(func(backwards: bool) -> void: step(not backwards))
 	_field.cancelled.connect(close)
-	_field.done.connect(func() -> void: _view.grab_focus())
+	_field.done.connect(_on_done)
 	_update_tooltips()
+
+
+## The field is done (Enter's focus move): back to the view.
+func _on_done() -> void:
+	_view.grab_focus()
 
 
 func _notification(what: int) -> void:

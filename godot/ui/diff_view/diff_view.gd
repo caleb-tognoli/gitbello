@@ -48,6 +48,11 @@ signal expand_requested(gap: int, how: String)
 signal block_action(block: int, action: String)
 ## The Undo beside lines that a block choice just wrote was clicked.
 signal undo_choice_requested()
+## With `crosses_edges`, Up on the first row (`forward` false) or Down on
+## the last one asked to go on into the neighbouring card.
+signal edge_crossed(forward: bool)
+## The sideways bar showed or hid (the lines got wider or narrower than the view).
+signal sideways_bar_toggled(shown: bool)
 
 const DIFF_THEME_TYPE: StringName = &"DiffView"
 const FETCH_MARGIN: int = 128
@@ -145,6 +150,9 @@ var editor: DiffEditing = null
 ## The find bar (`enable_find`), or null.
 var find: DiffFind = null
 ## The find bar's current match: `(row, side, start, end)`; row -1 for none.
+## Up and Down past the first and last rows emit `edge_crossed` (cards of
+## `DiffStream`).
+var crosses_edges: bool = false
 var find_current: Vector4i = Vector4i(-1, 0, 0, 0):
 	set(value):
 		if value != find_current:
@@ -417,6 +425,11 @@ func set_side_by_side(value: bool) -> void:
 		find.rows_changed(false)
 
 
+## The sideways bar's height.
+func sideways_bar_height() -> float:
+	return _h_scroll.get_combined_minimum_size().y
+
+
 ## Horizontal scroll offset in pixels.
 func h_scroll() -> float:
 	return _h_scroll.value
@@ -442,6 +455,9 @@ func set_scroll_offset(offset: float) -> void:
 ## where the diff is now (a running ease stops there).
 func ease_to_offset(offset: float) -> void:
 	_cancel_ease()
+	if is_driven():
+		reveal_host.call(offset, offset + size.y)
+		return
 	var target: float = clampf(offset, 0.0, max_scroll_offset())
 	var seconds: float = get_theme_constant(&"ease_msec", DIFF_THEME_TYPE) / 1000.0
 	if seconds <= 0.0 or not is_inside_tree() or is_equal_approx(target, scroll_offset()):
@@ -1903,9 +1919,27 @@ func _process(delta: float) -> void:
 	if dy == 0.0 and dx == 0.0:
 		set_process(false)
 		return
-	set_scroll_offset(scroll_offset() + dy * DRAG_SCROLL_RATE * delta)
+	if dy != 0.0 and is_driven():
+		scroll_by_host.call(dy * DRAG_SCROLL_RATE * delta)
+	else:
+		set_scroll_offset(scroll_offset() + dy * DRAG_SCROLL_RATE * delta)
 	_h_scroll.value += dx * DRAG_SCROLL_RATE * delta
 	_drag_to(_drag_mouse)
+
+
+## Up on the first row and Down on the last go on into the neighbouring
+## card (`crosses_edges`); other keys as VirtualList has them.
+func _handle_key(key: InputEventKey) -> void:
+	if crosses_edges and not key.shift_pressed and row_count() > 0:
+		if key.is_action("ui_down") and cursor >= row_count() - 1:
+			edge_crossed.emit(true)
+			accept_event()
+			return
+		if key.is_action("ui_up") and cursor <= 0:
+			edge_crossed.emit(false)
+			accept_event()
+			return
+	super(key)
 
 
 ## Arrow keys, Page Up/Down, Home and End: whole lines (Shift extends from
@@ -1931,8 +1965,11 @@ func _update_h_range() -> void:
 	var total: float = _widest + _char_width * 4.0
 	_h_scroll.max_value = total
 	_h_scroll.page = maxf(0.0, text_width)
-	_h_scroll.visible = total > text_width and row_count() > 0
+	var shown: bool = total > text_width and row_count() > 0
 	_h_scroll.offset_right = -_scroll_column_width()
+	if shown != _h_scroll.visible:
+		_h_scroll.visible = shown
+		sideways_bar_toggled.emit(shown)
 
 
 func _update_theme() -> void:

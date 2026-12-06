@@ -31,6 +31,9 @@ extends VBoxContainer
 ## pixels chip after its sizes.
 
 const GROUP: StringName = &"diff_panels"
+## Nodes told `diff_mode_changed(viewer)` after a mode is chosen (a
+## `DiffStream`, whose cards' heights follow the modes).
+const MODE_LISTENERS: StringName = &"diff_mode_listeners"
 ## Icon, title and description of each mode, by `viewer:mode`.
 const MODES: Dictionary[String, Array] = {
 	"text:unified": [&"Panels1", "Unified", "Old and new lines in one column"],
@@ -98,6 +101,14 @@ signal open_side_requested(side: String)
 signal file_link_requested(path: String)
 ## A button of the changed-on-disk strip: `reload` or `overwrite`.
 signal disk_action(id: String)
+## A card (`make_card`): its chevron, or a click on its header's empty
+## part, asked to collapse or open it.
+signal collapse_toggled()
+## A card's header was right-clicked at `at` (screen coordinates).
+signal header_menu_requested(at: Vector2)
+## A card's sideways bar showed or hid, so the room under its last line
+## changed (`card_bar_room`).
+signal card_bar_toggled()
 
 @onready var _status_icon: TextureRect = %StatusIcon
 @onready var _path: RichTextLabel = %DiffPath
@@ -115,6 +126,21 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 @onready var _retry: Button = %RetryButton
 @onready var _switch: HBoxContainer = %LayoutSwitch
 @onready var _whole_button: Button = %WholeFileButton
+@onready var _header_panel: PanelContainer = $DiffHeaderPanel
+
+## A card of `DiffStream` (`make_card`): a chevron leads the header, an
+## outer scroll drives the lines, and there is no scroll column or minimap.
+var is_card: bool = false
+var _chevron: Button = null
+var _collapsed: bool = false
+## A card's diff controls (Whole file, the modes, options), hidden while it
+## is collapsed.
+var _card_tools: HBoxContainer = null
+## Whether a card's header draws the line between files on its top edge
+## (not at the stream's top edge, which has its own).
+var _card_top_line: bool = true
+## A card's header pushed up to its card's end: no line under it.
+var _card_pushed: bool = false
 
 ## `kind:path` of the diff shown, to keep the scroll position on reloads.
 var _shown: String = ""
@@ -277,6 +303,175 @@ func _ready() -> void:
 ## the file list's and File history's options buttons are), and its popover.
 ## The chips run the actions, so menus, the palette and every panel stay in
 ## step.
+## Makes this panel a card of `DiffStream` (once, when ready).
+func make_card() -> void:
+	if is_card:
+		return
+	is_card = true
+	_chevron = Button.new()
+	_chevron.theme_type_variation = &"CardChevron"
+	_chevron.focus_mode = Control.FOCUS_NONE
+	_chevron.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_chevron.pressed.connect(func() -> void: collapse_toggled.emit())
+	var row: HBoxContainer = _status_icon.get_parent() as HBoxContainer
+	row.add_child(_chevron)
+	row.move_child(_chevron, 0)
+	row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_card_tools = HBoxContainer.new()
+	_card_tools.theme_type_variation = &"DiffHeaderRow"
+	_card_tools.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_card_tools)
+	row.move_child(_card_tools, _whole_button.get_index())
+	for control: Control in [_whole_button, _base_button, _switch, _options_button]:
+		control.reparent(_card_tools, false)
+	_header_panel.draw.connect(_draw_card_top_line)
+	_header_panel.gui_input.connect(_on_card_header_input.bind(_header_panel))
+	_path.gui_input.connect(_on_card_header_input.bind(_path))
+	_view.shows_scroll_bar = false
+	_view.crosses_edges = true
+	_view.get_parent().clip_contents = true
+	_header_panel.theme_type_variation = &"CardHeader"
+	# A card ends flush on its last line; only one wider than the view keeps
+	# room under it for its sideways bar.
+	_view.sideways_bar_toggled.connect(func(_bar_shown: bool) -> void:
+		_view.bottom_padding = card_bar_room()
+		card_bar_toggled.emit())
+	show_collapsed(false)
+	_apply_theme()
+
+
+## Shows or hides the line between files on the card header's top edge.
+func set_card_top_line(shown: bool) -> void:
+	if shown != _card_top_line:
+		_card_top_line = shown
+		_header_panel.queue_redraw()
+
+
+func card_top_line() -> bool:
+	return _card_top_line
+
+
+## Whether the header sits at its card's end (pushed up by the next card's
+## header, or a collapsed card): it then draws no line under it.
+func set_card_pushed(pushed: bool) -> void:
+	if pushed != _card_pushed:
+		_card_pushed = pushed
+		_show_card_header_style()
+
+
+func card_bottom_line() -> bool:
+	return _header_panel.theme_type_variation == &"CardHeader"
+
+
+func _show_card_header_style() -> void:
+	_header_panel.theme_type_variation = &"CardHeaderCollapsed" if _collapsed or _card_pushed else &"CardHeader"
+
+
+## The diff controls of a card's header (hidden while it is collapsed).
+func card_tools() -> Control:
+	return _card_tools
+
+
+func _draw_card_top_line() -> void:
+	if _card_top_line:
+		_header_panel.draw_rect(Rect2(0.0, 0.0, _header_panel.size.x, 1.0),
+				get_theme_color(&"separator_color", DiffStream.THEME_TYPE))
+
+
+## Room a card keeps under its last line: its sideways bar's height while
+## the bar shows, else none.
+func card_bar_room() -> float:
+	return _view.sideways_bar_height() if _view.scroll_axes().x == 1 else 0.0
+
+
+## The card's chevron: pointing right while it is collapsed; collapsed, its
+## header shows the file without the diff controls.
+func show_collapsed(collapsed: bool) -> void:
+	_collapsed = collapsed
+	if _chevron == null:
+		return
+	_card_tools.visible = not collapsed
+	_show_card_header_style()
+	_chevron.icon = AppTheme.icon(&"GuiTreeArrowRight" if collapsed else &"GuiTreeArrowDown")
+	_chevron.tooltip_text = tr("Expand") if collapsed else tr("Collapse")
+
+
+## A card's body shows `inner` pixels down a body `full` pixels tall: the
+## image viewer, the Markdown preview and the messages are laid out whole
+## and moved up by `inner` (the lines' view is driven instead, see
+## `VirtualList.drive_scroll_offset`).
+func set_card_slice(inner: float, full: float) -> void:
+	for child: Node in _view.get_parent().get_children():
+		var control: Control = child as Control
+		if control == null or control == _view:
+			continue
+		control.anchor_top = 0.0
+		control.anchor_bottom = 0.0
+		control.offset_top = -inner
+		control.offset_bottom = full - inner
+
+
+## The card's chevron (for tests).
+func chevron() -> Button:
+	return _chevron
+
+
+## The header's height (a card's height while it is collapsed).
+func header_height() -> float:
+	return _header_panel.get_combined_minimum_size().y
+
+
+## The header (a card's header shows its file, pinned while the card scrolls).
+func header_panel() -> PanelContainer:
+	return _header_panel
+
+
+func _on_card_header_input(event: InputEvent, source: Control) -> void:
+	var mouse: InputEventMouseButton = event as InputEventMouseButton
+	if mouse == null or not mouse.pressed:
+		return
+	if mouse.button_index == MOUSE_BUTTON_RIGHT:
+		header_menu_requested.emit(source.get_screen_position() + mouse.position)
+		source.accept_event()
+	elif mouse.button_index == MOUSE_BUTTON_LEFT and source == _header_panel and not mouse.double_click:
+		collapse_toggled.emit()
+		source.accept_event()
+
+
+## The mode a diff described by `info` shows: the saved mode of its viewer
+## when offered, else its first one ("" for none).
+static func shown_mode(info: Dictionary) -> String:
+	var viewer_id: String = String(info.get("viewer", "none"))
+	var offered: PackedStringArray = info.get("modes", PackedStringArray())
+	var saved: String = Core.diff_mode(viewer_id) if viewer_id != "none" else ""
+	return saved if saved in offered else (offered[0] if not offered.is_empty() else "")
+
+
+## What a card's body shows for `info` (`show_info`'s choice): `lines`,
+## `image`, `preview` (a Markdown file in Preview) or `message` (a card,
+## a message or the loading state).
+static func body_kind(info: Dictionary) -> String:
+	var state: String = String(info.get("state", "none"))
+	if state != "ready":
+		return "message"
+	var viewer_id: String = String(info.get("viewer", "none"))
+	var content: String = String(info.get("content", "text"))
+	var key: String = String(info.get("kind", "")) + ":" + String(info.get("path", ""))
+	if viewer_id == "image" and info.has("image") and content != "conflict":
+		return "message" if _too_large(info.get("image", {})) else "image"
+	if bool(info.get("whitespace_only", false)):
+		return "message"
+	if content in ["text", "combined", "empty"] and bool(info.get("eol_only", false)) and not _eol_full.has(key):
+		return "message"
+	match content:
+		"text", "combined":
+			var preview: bool = viewer_id == "markdown" and shown_mode(info) == "preview" and content == "text"
+			return "preview" if preview else "lines"
+		"empty":
+			return "lines" if bool(info.get("whole", false)) and int(info.get("line_count", 0)) > 0 else "message"
+	return "message"
+
+
 func _build_options() -> void:
 	_options = OptionsPopover.new()
 	_options.add_section("Diff", &"", &"TextFile")
@@ -610,6 +805,7 @@ func _notification(what: int) -> void:
 			_show_placeholder()
 		_show_code(_code)
 		_show_path(_path_shown[0], _path_shown[1], _path_shown[2])
+		show_collapsed(_collapsed)
 
 
 func _update_layout_tooltips() -> void:
@@ -680,6 +876,7 @@ func choose_mode(mode_id: String) -> void:
 		return
 	Core.set_diff_mode(_viewer, mode_id)
 	get_tree().call_group(GROUP, &"apply_saved_mode", _viewer)
+	get_tree().call_group(MODE_LISTENERS, &"diff_mode_changed", _viewer)
 
 
 ## Shows `viewer_id`'s saved mode again (after it changed) if it is the viewer shown.
@@ -1766,6 +1963,11 @@ func _apply_theme() -> void:
 	var font: Font = get_theme_font(&"normal_font", &"RichTextLabel")
 	_path.custom_minimum_size.y = font.get_height(get_theme_font_size(&"normal_font_size", &"RichTextLabel"))
 	_show_path(_path_shown[0], _path_shown[1], _path_shown[2])
+	if is_card:
+		# Level with the file list's header, the row centred in it.
+		_header_panel.custom_minimum_size.y = float(get_theme_constant(&"height", ListHeader.THEME_TYPE))
+		_view.bottom_padding = card_bar_room()
+		show_collapsed(_collapsed)
 
 
 static func _size_text(bytes: int) -> String:

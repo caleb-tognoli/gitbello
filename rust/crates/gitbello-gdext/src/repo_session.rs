@@ -27,8 +27,8 @@ use gitbello_core::ops::{
 use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::{
-    BranchDelete, DiffSlot, DiffState, DraftOp, FileHistoryRequest, FileSelection, FindSlot,
-    RepoState,
+    BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
+    FileSelection, FindSlot, RepoState, StreamEntry, StreamFrom,
 };
 use gitbello_core::search::{ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
@@ -129,6 +129,15 @@ impl RepoSession {
     /// The commit file diff loaded or failed (`commit_diff_info`).
     #[signal]
     fn commit_diff_changed();
+    /// All files mode: card `file`'s diff loaded, changed, failed or was
+    /// dropped; -1 when the rows changed (the mode switched, a commit
+    /// loaded, a group opened or closed, cards collapsed or opened).
+    #[signal]
+    fn stream_changed(file: i64);
+    /// All files mode's Find count progressed, finished or restarted
+    /// (`stream_find_info`).
+    #[signal]
+    fn stream_find_changed();
     /// The comparison loaded or failed (`compare_info`).
     #[signal]
     fn compare_changed();
@@ -2561,7 +2570,7 @@ impl RepoSession {
     fn diff_split_rows(&self, slot: GString, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         self.read(|s| {
             if let (DiffSlot::Changes, Some(conflict)) = (slot, s.conflict()) {
                 return Some(convert::conflict_rows(conflict, true, start, count));
@@ -2704,7 +2713,7 @@ impl RepoSession {
                 .unwrap_or(false)
         };
         let query = FindQuery::new(&text.to_string(), flag("match_case"), flag("whole_word"));
-        let slot = parse_find_slot(&slot);
+        let slot = self.find_slot(&slot);
         runtime_cell::with(|rt| rt.set_find(&self.key, slot, query));
     }
 
@@ -2716,9 +2725,11 @@ impl RepoSession {
     fn find_info(&self, slot: GString, split: bool) -> VarDictionary {
         let found = self
             .read(|s| {
-                s.with_found(parse_find_slot(&slot), split, |found, _| {
-                    (found.len(), found.is_partial(), found.is_capped())
-                })
+                s.with_found(
+                    parse_find_slot(&slot, s.stream_generation()),
+                    split,
+                    |found, _| (found.len(), found.is_partial(), found.is_capped()),
+                )
             })
             .flatten();
         let (count, partial, capped) = match found {
@@ -2738,21 +2749,25 @@ impl RepoSession {
             return VarDictionary::new();
         };
         self.read(|s| {
-            s.with_found(parse_find_slot(&slot), split, |found, rows| {
-                let m = found.get(index)?;
-                let placed = found.locate(rows, index)?;
-                let (gap, offset) = placed
-                    .gap
-                    .map_or((-1, 0), |(g, o)| (to_i64(g), i64::from(o)));
-                Some(vdict! {
-                    "row" => to_i64(placed.row),
-                    "side" => i64::from(m.side),
-                    "start" => i64::from(m.start),
-                    "end" => i64::from(m.end),
-                    "gap" => gap,
-                    "offset" => offset,
-                })
-            })
+            s.with_found(
+                parse_find_slot(&slot, s.stream_generation()),
+                split,
+                |found, rows| {
+                    let m = found.get(index)?;
+                    let placed = found.locate(rows, index)?;
+                    let (gap, offset) = placed
+                        .gap
+                        .map_or((-1, 0), |(g, o)| (to_i64(g), i64::from(o)));
+                    Some(vdict! {
+                        "row" => to_i64(placed.row),
+                        "side" => i64::from(m.side),
+                        "start" => i64::from(m.start),
+                        "end" => i64::from(m.end),
+                        "gap" => gap,
+                        "offset" => offset,
+                    })
+                },
+            )
             .flatten()
         })
         .flatten()
@@ -2777,9 +2792,11 @@ impl RepoSession {
         let side = u8::try_from(side.clamp(0, 1)).unwrap_or(0);
         let column = u32::try_from(column).ok();
         self.read(|s| {
-            s.with_found(parse_find_slot(&slot), split, |found, rows| {
-                found.nearest(rows, row, side, column, forward)
-            })
+            s.with_found(
+                parse_find_slot(&slot, s.stream_generation()),
+                split,
+                |found, rows| found.nearest(rows, row, side, column, forward),
+            )
             .flatten()
         })
         .flatten()
@@ -2793,7 +2810,7 @@ impl RepoSession {
         let (Ok(gap), Ok(offset)) = (usize::try_from(gap), u32::try_from(offset)) else {
             return;
         };
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         runtime_cell::with(|rt| rt.reveal_found_line(&self.key, slot, gap, offset));
     }
 
@@ -2808,9 +2825,13 @@ impl RepoSession {
             return PackedByteArray::new();
         };
         self.read(|s| {
-            s.with_found(parse_find_slot(&slot), split, |found, rows| {
-                PackedByteArray::from(found.overview(rows, &strip, buckets).as_slice())
-            })
+            s.with_found(
+                parse_find_slot(&slot, s.stream_generation()),
+                split,
+                |found, rows| {
+                    PackedByteArray::from(found.overview(rows, &strip, buckets).as_slice())
+                },
+            )
         })
         .flatten()
         .unwrap_or_default()
@@ -2828,9 +2849,11 @@ impl RepoSession {
             return -1.0;
         };
         self.read(|s| {
-            s.with_found(parse_find_slot(&slot), split, |found, rows| {
-                found.strip_position(rows, &strip, index)
-            })
+            s.with_found(
+                parse_find_slot(&slot, s.stream_generation()),
+                split,
+                |found, rows| found.strip_position(rows, &strip, index),
+            )
             .flatten()
         })
         .flatten()
@@ -3549,7 +3572,7 @@ impl RepoSession {
     /// `compare`).
     #[func]
     fn slot_diff_info(&self, slot: GString) -> VarDictionary {
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         self.read(|s| convert::diff_info(slot_diff(s, slot)))
             .unwrap_or_default()
     }
@@ -3557,7 +3580,7 @@ impl RepoSession {
     /// Like `diff_lines`, for the diff in `slot`, without commit picks.
     #[func]
     fn slot_diff_lines(&self, slot: GString, start: i64, count: i64) -> Array<VarDictionary> {
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
@@ -3670,7 +3693,7 @@ impl RepoSession {
             return runtime_cell::with(|rt| rt.open_file_version(&self.key, side).is_some())
                 .unwrap_or(false);
         }
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         runtime_cell::with(|rt| rt.open_version(&self.key, slot, side).is_some()).unwrap_or(false)
     }
 
@@ -3711,7 +3734,7 @@ impl RepoSession {
     /// `convert::markdown_blocks`. Empty without a preview.
     #[func]
     fn markdown_blocks(&self, slot: GString, start: i64, count: i64) -> Array<VarDictionary> {
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
@@ -3736,7 +3759,7 @@ impl RepoSession {
     /// it could not be.
     #[func]
     fn markdown_image(&self, slot: GString, index: i64) -> VarDictionary {
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         let Ok(index) = usize::try_from(index) else {
             return VarDictionary::new();
         };
@@ -3769,6 +3792,335 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
+    // --- All files mode -----------------------------------------------------
+
+    /// Switches History's All files mode: on, every file of the loaded
+    /// commit is a card (`stream_entries`), each addressed as a diff slot
+    /// `"commit#<generation>:<file>"`; off, their diffs go. `stream_changed(-1)`
+    /// follows.
+    #[func]
+    fn set_stream(&self, on: bool) {
+        runtime_cell::with(|rt| rt.set_stream(&self.key, on));
+    }
+
+    /// Bumped whenever the stream's cards are dropped (a commit loaded, the
+    /// mode switched): a card address with an older generation names
+    /// nothing, so its reads are empty and its changes ignored.
+    #[func]
+    fn stream_generation(&self) -> i64 {
+        self.read(|s| generation_out(s.stream_generation()))
+            .unwrap_or(0)
+    }
+
+    /// Rows of the stream (the commit file list's; 0 while the commit loads).
+    #[func]
+    fn stream_entry_count(&self) -> i64 {
+        self.read(|s| to_i64(s.stream_entry_count())).unwrap_or(0)
+    }
+
+    /// Rows `start..start + count` of the stream. A file is `{kind: "file",
+    /// file, slot, path, original_path, code, folded, collapsed, state,
+    /// rows, split_rows, estimate, estimate_split, additions, deletions}`:
+    /// `slot` is its diff slot for every per-slot call, `state` is `none`
+    /// (not loaded), `loading`, `ready` or `error`, `rows` and `split_rows`
+    /// its loaded diff's row counts (-1 until loaded), `estimate` and
+    /// `estimate_split` a guess from its line counts until then, and
+    /// `additions` and `deletions` its line counts (-1 for a binary file).
+    /// A group's header is `convert::folded_group_row`.
+    #[func]
+    fn stream_entries(&self, start: i64, count: i64) -> Array<VarDictionary> {
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| {
+            let mut rows = Array::new();
+            let Some(commit) = s.commit() else {
+                return rows;
+            };
+            let end = start.saturating_add(count).min(s.stream_entry_count());
+            for row in start..end {
+                match s.stream_entry(row) {
+                    Some(StreamEntry::File {
+                        file,
+                        collapsed,
+                        folded,
+                    }) => {
+                        let Some(info) = commit.files.get(file) else {
+                            continue;
+                        };
+                        rows.push(&stream_file_row(s, info, file, collapsed, folded));
+                    }
+                    Some(StreamEntry::Group(g)) => {
+                        if let Some(group) = s.commit_rows().group(g) {
+                            rows.push(&convert::folded_group_row(group));
+                        }
+                    }
+                    None => {}
+                }
+            }
+            rows
+        })
+        .unwrap_or_default()
+    }
+
+    /// The row of file `file` in the stream, or -1 (also while its group is
+    /// closed).
+    #[func]
+    fn stream_entry_of_file(&self, file: i64) -> i64 {
+        let Ok(file) = usize::try_from(file) else {
+            return -1;
+        };
+        self.read(|s| s.stream_entry_of_file(file))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// The stream rows `first..first + count` show (with what is read
+    /// ahead): their open files load; loads started for files out of them
+    /// stop.
+    #[func]
+    fn set_stream_window(&self, first: i64, count: i64) {
+        let first = usize::try_from(first).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        runtime_cell::with(|rt| {
+            rt.set_stream_window(&self.key, first..first.saturating_add(count))
+        });
+    }
+
+    /// Load anyway on a card (`generation` and `file` as its slot has
+    /// them); Find counts it whole too.
+    #[func]
+    fn stream_load_full(&self, generation: i64, file: i64) {
+        let Some(file) = self.stream_file(generation, file) else {
+            return;
+        };
+        let Ok(file) = u32::try_from(file) else {
+            return;
+        };
+        runtime_cell::with(|rt| rt.stream_load_full(&self.key, file));
+    }
+
+    /// Collapses or opens a card, remembered for its commit and path.
+    #[func]
+    fn set_stream_collapsed(&self, generation: i64, file: i64, collapsed: bool) {
+        if let Some(file) = self.stream_file(generation, file) {
+            runtime_cell::with(|rt| rt.set_stream_collapsed(&self.key, file, collapsed));
+        }
+    }
+
+    /// Collapse all: every card.
+    #[func]
+    fn stream_collapse_all(&self) {
+        runtime_cell::with(|rt| rt.set_stream_all_collapsed(&self.key, true));
+    }
+
+    /// Expand all: every card but the files in a Folded files group.
+    #[func]
+    fn stream_expand_all(&self) {
+        runtime_cell::with(|rt| rt.set_stream_all_collapsed(&self.key, false));
+    }
+
+    /// Shows a card for Find or F7: opens its Folded files group when
+    /// closed (in the file list too) and the card.
+    #[func]
+    fn stream_reveal(&self, generation: i64, file: i64) {
+        if let Some(file) = self.stream_file(generation, file) {
+            runtime_cell::with(|rt| rt.stream_reveal(&self.key, file));
+        }
+    }
+
+    /// Sets what every card finds (`text` with `options` as `set_find`
+    /// takes them; "" stops). The count over the commit's files runs in the
+    /// background (`stream_find_changed` as it goes); the cards' rows carry
+    /// `found` as with `set_find`.
+    #[func]
+    fn set_stream_find(&self, text: GString, options: VarDictionary) {
+        let flag = |key: &str| {
+            options
+                .get(key)
+                .and_then(|v| v.try_to::<bool>().ok())
+                .unwrap_or(false)
+        };
+        let query = FindQuery::new(&text.to_string(), flag("match_case"), flag("whole_word"));
+        runtime_cell::with(|rt| rt.set_stream_find(&self.key, query));
+    }
+
+    /// The stream's Find count: `{total, files, counted, done, capped,
+    /// too_large, processes, took_ms, fallbacks}` (`took_ms` -1 until done,
+    /// `fallbacks` the files read alone as `{file, why}`); empty without a
+    /// query.
+    #[func]
+    fn stream_find_info(&self) -> VarDictionary {
+        self.read(|s| {
+            let info = s.stream_find_info()?;
+            let mut fallbacks = Array::<VarDictionary>::new();
+            for (file, why) in &info.fallbacks {
+                fallbacks.push(&vdict! { "file" => i64::from(*file), "why" => *why });
+            }
+            Some(vdict! {
+                "total" => to_i64(info.total),
+                "files" => to_i64(info.files),
+                "counted" => to_i64(info.counted),
+                "done" => info.done,
+                "capped" => info.capped,
+                "too_large" => to_i64(info.too_large),
+                "processes" => to_i64(info.processes),
+                "took_ms" => info.took.map_or(-1, |t| i64::try_from(t.as_millis()).unwrap_or(i64::MAX)),
+                "fallbacks" => &fallbacks,
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The next Find match from a card (`from_row` the current match's row,
+    /// -1 the card's top, -2 just arrived in it; `side` and `column` as
+    /// `find_nearest` takes them), across the commit and wrapping:
+    /// `{file, slot, index}`, `index` -1 when the file is not loaded yet
+    /// (`stream_reveal` it, let it load, then step again with -2). Empty
+    /// without matches.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn stream_find_step(
+        &self,
+        generation: i64,
+        file: i64,
+        from_row: i64,
+        side: i64,
+        column: i64,
+        split: bool,
+        forward: bool,
+    ) -> VarDictionary {
+        let Some(file) = self.stream_file(generation, file) else {
+            return VarDictionary::new();
+        };
+        let side = u8::try_from(side.clamp(0, 1)).unwrap_or(0);
+        let column = u32::try_from(column).ok();
+        self.read(|s| {
+            let step =
+                s.stream_find_step(file, stream_from(from_row), side, column, split, forward)?;
+            Some(vdict! {
+                "file" => to_i64(step.file),
+                "slot" => &stream_slot(s.stream_generation(), step.file),
+                "index" => step.index.map_or(-1, to_i64),
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Match `index` of a card counted across the commit, from 0 (the "3"
+    /// of "3/120"); -1 without a query.
+    #[func]
+    fn stream_find_ordinal(&self, generation: i64, file: i64, index: i64, split: bool) -> i64 {
+        let (Some(file), Ok(index)) = (self.stream_file(generation, file), usize::try_from(index))
+        else {
+            return -1;
+        };
+        self.read(|s| s.stream_find_ordinal(file, index, split))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// The next F7 stop from a card (`from_row` a row of it, -1 its top, -2
+    /// just arrived in it): its next change block, else the next file's
+    /// first (its top when it has none; every file is a stop), wrapping:
+    /// `{file, slot, row}`, `row` -1 for the card's top and -2 when the file
+    /// is not loaded (`stream_reveal` it, let it load, then step again with
+    /// -2). Empty when the card names nothing.
+    #[func]
+    fn stream_change_step(
+        &self,
+        generation: i64,
+        file: i64,
+        from_row: i64,
+        split: bool,
+        forward: bool,
+    ) -> VarDictionary {
+        let Some(file) = self.stream_file(generation, file) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| {
+            let step = s.stream_change_step(file, stream_from(from_row), split, forward)?;
+            let row = match step.to {
+                ChangeStop::Row(row) => to_i64(row),
+                ChangeStop::Top => -1,
+                ChangeStop::Load => -2,
+            };
+            Some(vdict! {
+                "file" => to_i64(step.file),
+                "slot" => &stream_slot(s.stream_generation(), step.file),
+                "row" => row,
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The marks of the stream's loaded open cards in `buckets` slices of
+    /// one strip over the whole stream, each row taking `heights[row]` of it
+    /// (the cards' heights as laid out); flags as `diff_overview`.
+    #[func]
+    fn stream_overview(
+        &self,
+        heights: PackedFloat64Array,
+        split: bool,
+        buckets: i64,
+        whole_file: bool,
+    ) -> PackedByteArray {
+        let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
+        self.read(|s| {
+            PackedByteArray::from(
+                s.stream_overview(heights.as_slice(), split, buckets, whole_file)
+                    .as_slice(),
+            )
+        })
+        .unwrap_or_default()
+    }
+
+    /// The Find matches counted in the stream's cards on the strip
+    /// `stream_overview` draws: 1 where a slice holds one. A loaded open
+    /// card places them by its rows (`header` and `row_height` px as laid
+    /// out, `split` side by side; a `row_height` of 0 places every card by
+    /// the whole file); a collapsed card with matches marks its header.
+    #[func]
+    fn stream_find_overview(
+        &self,
+        heights: PackedFloat64Array,
+        buckets: i64,
+        header: f64,
+        row_height: f64,
+        split: bool,
+    ) -> PackedByteArray {
+        let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
+        let cards = (row_height > 0.0).then_some(CardRows {
+            header: header.max(0.0),
+            row: row_height,
+            split,
+        });
+        self.read(|s| {
+            PackedByteArray::from(
+                s.stream_find_overview(heights.as_slice(), buckets, cards)
+                    .as_slice(),
+            )
+        })
+        .unwrap_or_default()
+    }
+
+    /// What the stream keeps: `{files, bytes, loading}` (diffs kept, about
+    /// how many bytes they hold, loads running).
+    #[func]
+    fn stream_kept(&self) -> VarDictionary {
+        self.read(|s| {
+            let (files, bytes) = s.stream_kept();
+            vdict! {
+                "files" => to_i64(files),
+                "bytes" => to_i64(bytes),
+                "loading" => to_i64(s.stream_loading()),
+            }
+        })
+        .unwrap_or_default()
+    }
+
     /// Opens part of gap `gap` of a diff (`slot` is `changes` or `commit`;
     /// `how` is `up`, `down` or `all`, from a row's `expand`). The diff's
     /// changed signal follows, once the old file is read if needed.
@@ -3777,7 +4129,7 @@ impl RepoSession {
         let (Some(how), Ok(gap)) = (Expand::from_id(&how.to_string()), usize::try_from(gap)) else {
             return;
         };
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         runtime_cell::with(|rt| rt.expand_diff(&self.key, slot, gap, how));
     }
 
@@ -3789,7 +4141,7 @@ impl RepoSession {
         let (Some(how), Ok(gap)) = (Expand::from_id(&how.to_string()), usize::try_from(gap)) else {
             return;
         };
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         runtime_cell::with(|rt| rt.expand_markdown(&self.key, slot, gap, how));
     }
 
@@ -3797,7 +4149,7 @@ impl RepoSession {
     /// (every block of a Markdown preview, or the changed ones).
     #[func]
     fn show_whole_diff(&self, slot: GString, whole: bool) {
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         runtime_cell::with(|rt| rt.show_whole_diff(&self.key, slot, whole));
     }
 
@@ -3806,7 +4158,7 @@ impl RepoSession {
     /// session; `diff_changed` follows.
     #[func]
     fn show_whitespace(&self, slot: GString) {
-        let slot = parse_slot(&slot);
+        let slot = self.slot(&slot);
         runtime_cell::with(|rt| rt.show_whitespace(&self.key, slot));
     }
 
@@ -4834,34 +5186,107 @@ impl RepoSession {
 const BLAME_SLOT: &str = "blame";
 
 /// The find slot `id` names: `blame`, else a diff's (see `parse_slot`).
-fn parse_find_slot(id: &GString) -> FindSlot {
+fn parse_find_slot(id: &GString, stream_generation: u64) -> FindSlot {
     if *id == BLAME_SLOT {
         FindSlot::Blame
     } else {
-        FindSlot::Diff(parse_slot(id))
+        FindSlot::Diff(parse_slot(id, stream_generation))
     }
 }
 
-fn parse_slot(id: &GString) -> DiffSlot {
+/// Prefix of an All files card's slot: `commit#<generation>:<file>`.
+const STREAM_SLOT: &str = "commit#";
+
+/// A stream file no card names: what a stale or malformed card address
+/// reads as (nothing).
+const NO_STREAM_FILE: u32 = u32::MAX;
+
+/// The diff slot `id` names: `changes`, `commit`, `compare`, `lines`, or
+/// an All files card's `commit#<generation>:<file>`, which names its file
+/// only while the stream is at `stream_generation`.
+fn parse_slot(id: &GString, stream_generation: u64) -> DiffSlot {
     if *id == "commit" {
         DiffSlot::Commit
     } else if *id == "compare" {
         DiffSlot::Compare
     } else if *id == "lines" {
         DiffSlot::Lines
+    } else if let Some(card) = id.to_string().strip_prefix(STREAM_SLOT) {
+        let file = card
+            .split_once(':')
+            .filter(|(generation, _)| generation.parse::<u64>().ok() == Some(stream_generation))
+            .and_then(|(_, file)| file.parse::<u32>().ok());
+        DiffSlot::Stream(file.unwrap_or(NO_STREAM_FILE))
     } else {
         DiffSlot::Changes
     }
 }
 
+/// The slot id of stream file `file` at `generation`.
+fn stream_slot(generation: u64, file: usize) -> GString {
+    gstr(&format!("{STREAM_SLOT}{generation}:{file}"))
+}
+
+/// A stream generation for GDScript.
+fn generation_out(generation: u64) -> i64 {
+    i64::try_from(generation).unwrap_or(i64::MAX)
+}
+
+/// Where a stream step starts: a row, -1 the card's top, -2 just arrived.
+fn stream_from(row: i64) -> StreamFrom {
+    match usize::try_from(row) {
+        Ok(row) => StreamFrom::Row(row),
+        Err(_) if row == -2 => StreamFrom::Arrive,
+        Err(_) => StreamFrom::Top,
+    }
+}
+
+/// A stream row of file `file` (see `stream_entries`).
+fn stream_file_row(
+    s: &RepoState,
+    info: &gitbello_core::repo::CommitFile,
+    file: usize,
+    collapsed: bool,
+    folded: bool,
+) -> VarDictionary {
+    let mut row = convert::commit_file_row(info);
+    let diff = u32::try_from(file)
+        .ok()
+        .and_then(|f| s.diff_in(DiffSlot::Stream(f)));
+    let state = match diff {
+        None => "none",
+        Some(d) if d.error().is_some() && !d.is_loading() => "error",
+        Some(d) if d.diff().is_none() || d.is_loading() => "loading",
+        Some(_) => "ready",
+    };
+    let rows = |split: bool| {
+        diff.filter(|d| d.diff().is_some())
+            .map_or(-1, |d| to_i64(d.layout().row_count(split)))
+    };
+    // A hunk's header and context before the stats are read.
+    let (estimate, estimate_split) = match info.stat {
+        Some((added, removed)) => (
+            i64::from(added) + i64::from(removed) + 7,
+            i64::from(added.max(removed)) + 7,
+        ),
+        None => (-1, -1),
+    };
+    row.set("kind", "file");
+    row.set("file", to_i64(file));
+    row.set("slot", &stream_slot(s.stream_generation(), file));
+    row.set("folded", folded);
+    row.set("collapsed", collapsed);
+    row.set("state", state);
+    row.set("rows", rows(false));
+    row.set("split_rows", rows(true));
+    row.set("estimate", estimate);
+    row.set("estimate_split", estimate_split);
+    row
+}
+
 /// The diff shown in `slot`.
 fn slot_diff(s: &RepoState, slot: DiffSlot) -> Option<&DiffState> {
-    match slot {
-        DiffSlot::Changes => s.diff(),
-        DiffSlot::Commit => s.commit_diff(),
-        DiffSlot::Compare => s.compare_diff(),
-        DiffSlot::Lines => s.lines_diff(),
-    }
+    s.diff_in(slot)
 }
 
 fn parse_mode(id: &GString) -> Option<PatchMode> {
@@ -4926,6 +5351,25 @@ impl RepoSession {
         &self.key
     }
 
+    /// The diff slot `id` names now (see `parse_slot`).
+    fn slot(&self, id: &GString) -> DiffSlot {
+        let generation = self.read(|s| s.stream_generation()).unwrap_or(0);
+        parse_slot(id, generation)
+    }
+
+    /// The find slot `id` names now (see `parse_find_slot`).
+    fn find_slot(&self, id: &GString) -> FindSlot {
+        let generation = self.read(|s| s.stream_generation()).unwrap_or(0);
+        parse_find_slot(id, generation)
+    }
+
+    /// Stream file `file` when `generation` is the stream's.
+    fn stream_file(&self, generation: i64, file: i64) -> Option<usize> {
+        let current = self.read(|s| s.stream_generation())?;
+        u64::try_from(generation).ok().filter(|g| *g == current)?;
+        usize::try_from(file).ok()
+    }
+
     fn read<R>(&self, f: impl FnOnce(&RepoState) -> R) -> Option<R> {
         runtime_cell::with(|rt| rt.repo(&self.key).map(f)).flatten()
     }
@@ -4933,7 +5377,7 @@ impl RepoSession {
     /// Calls `f` with the minimap rows of `slot`'s diff, or of the
     /// resolver's file in `changes`.
     fn with_images<R>(&self, slot: &GString, f: impl FnOnce(&ImageSides) -> R) -> Option<R> {
-        let slot = parse_slot(slot);
+        let slot = self.slot(slot);
         self.read(|s| {
             if let (DiffSlot::Changes, Some(conflict)) = (slot, s.conflict()) {
                 return conflict.images().map(f);
@@ -4958,7 +5402,7 @@ impl RepoSession {
                 })
                 .flatten();
         }
-        let slot = parse_slot(slot);
+        let slot = self.slot(slot);
         self.read(|s| {
             if let (DiffSlot::Changes, Some(conflict)) = (slot, s.conflict()) {
                 let file = conflict.file()?;

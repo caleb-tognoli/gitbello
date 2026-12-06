@@ -239,8 +239,22 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     DiffSlot::Commit => "commit_diff_changed",
                     DiffSlot::Compare => "compare_diff_changed",
                     DiffSlot::Lines => "lines_diff_changed",
+                    DiffSlot::Stream(file) => {
+                        session.emit_signal("stream_changed", &[i64::from(file).to_variant()]);
+                        return;
+                    }
                 };
                 session.emit_signal(signal, &[]);
+            }
+        }
+        RuntimeEvent::StreamChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("stream_changed", &[(-1i64).to_variant()]);
+            }
+        }
+        RuntimeEvent::StreamFindChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("stream_find_changed", &[]);
             }
         }
         RuntimeEvent::CompareChanged { repo } => {
@@ -1341,6 +1355,22 @@ impl AppCore {
     fn set_history_compact(&mut self, value: bool) -> bool {
         runtime_cell::with(|rt| {
             rt.config_mut().history_compact = value;
+            rt.save_config().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
+    /// Whether History's commit diff shows every file in one scroll (All
+    /// files mode, saved in the config); else the selected file.
+    #[func]
+    fn history_all_files(&self) -> bool {
+        runtime_cell::with(|rt| rt.config().history_all_files).unwrap_or(false)
+    }
+
+    #[func]
+    fn set_history_all_files(&mut self, value: bool) -> bool {
+        runtime_cell::with(|rt| {
+            rt.config_mut().history_all_files = value;
             rt.save_config().is_ok()
         })
         .unwrap_or(false)

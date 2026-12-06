@@ -17,6 +17,7 @@ mod busy;
 mod changes;
 mod commit_details;
 mod commit_message;
+mod commit_stream;
 mod compare;
 mod content_merge;
 mod diff_algorithm;

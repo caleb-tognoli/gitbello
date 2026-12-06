@@ -78,18 +78,27 @@ impl FoundCache {
 #[derive(Debug, Default)]
 pub struct Finds {
     queries: HashMap<FindSlot, FindQuery>,
+    /// The query on every file of History's All files mode.
+    pub(super) stream: Option<FindQuery>,
 }
 
 impl Finds {
     fn wants_old_file(&self, slot: DiffSlot) -> bool {
-        self.queries.contains_key(&FindSlot::Diff(slot))
+        match slot {
+            DiffSlot::Stream(_) => self.stream.is_some(),
+            _ => self.queries.contains_key(&FindSlot::Diff(slot)),
+        }
     }
 }
 
 impl RepoState {
     /// The query set on `slot`, if any.
     pub fn find_query(&self, slot: FindSlot) -> Option<&FindQuery> {
-        self.finds.queries.get(&slot)
+        match slot {
+            // Every file of All files mode finds the stream's query.
+            FindSlot::Diff(DiffSlot::Stream(_)) => self.finds.stream.as_ref(),
+            _ => self.finds.queries.get(&slot),
+        }
     }
 
     /// The diff shown in `slot`.
@@ -99,6 +108,7 @@ impl RepoState {
             DiffSlot::Commit => self.commit_diff.as_ref(),
             DiffSlot::Compare => self.compare_diff.as_ref(),
             DiffSlot::Lines => self.lines_diff.as_ref(),
+            DiffSlot::Stream(file) => self.stream.as_ref()?.file(file),
         }
     }
 
@@ -162,6 +172,10 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
+        if let FindSlot::Diff(DiffSlot::Stream(_)) = slot {
+            // The stream's query is set with `set_stream_find`.
+            return;
+        }
         match query {
             Some(query) => {
                 state.finds.queries.insert(slot, query);

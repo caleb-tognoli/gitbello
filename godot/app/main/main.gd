@@ -165,6 +165,7 @@ func _ready() -> void:
 	Actions.set_checked(&"history.toggle_graph", func() -> bool: return Core.history_graph())
 	Actions.set_checked(&"history.show_all", func() -> bool: return not Core.history_only_matches(), true)
 	Actions.set_checked(&"history.show_matches", func() -> bool: return Core.history_only_matches(), true)
+	Actions.set_checked(&"history.all_files", func() -> bool: return Core.history_all_files())
 	var all_branches: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.session != null and page.session.is_ready() \
@@ -1005,14 +1006,16 @@ func _register_actions() -> void:
 				return field != null and field.options_popover() != null,
 			_says("Focus a filter or search field"))
 	Actions.register(&"history.toggle_graph", "Show history graph", "View", _toggle_history_graph)
+	var can_jump: Callable = func() -> bool:
+		var stream: DiffStream = _all_files_stream()
+		if stream != null:
+			return stream.entry_count() > 0
+		return _preview_panel() != null or _navigable_diff() != null
+	var no_jump: Callable = _says("Select a file with changes")
 	Actions.register(&"diff.next_change", "Next change", "View",
-			func() -> void: _jump_to_change(true), PackedStringArray(["F7"]),
-			func() -> bool: return _preview_panel() != null or _navigable_diff() != null,
-			_says("Select a file with changes"))
+			func() -> void: _jump_to_change(true), PackedStringArray(["F7"]), can_jump, no_jump)
 	Actions.register(&"diff.previous_change", "Previous change", "View",
-			func() -> void: _jump_to_change(false), PackedStringArray(["Shift+F7"]),
-			func() -> bool: return _preview_panel() != null or _navigable_diff() != null,
-			_says("Select a file with changes"))
+			func() -> void: _jump_to_change(false), PackedStringArray(["Shift+F7"]), can_jump, no_jump)
 	Actions.register(&"diff.retry", "Retry diff", "View",
 			func() -> void:
 				var page: RepoTab = current_page()
@@ -1027,7 +1030,8 @@ func _register_actions() -> void:
 				if page == null or page.session == null or not page.session.is_ready() \
 						or page.view == WorktreeView.View.FILE:
 					return false
-				return _view_diff_panel(page).can_retry(), _says("No failed diff"))
+				var panel: DiffPanel = _view_diff_panel(page)
+				return panel != null and panel.can_retry(), _says("No failed diff"))
 	for choice: String in ["system", "light", "dark"]:
 		Actions.register(StringName("view.theme_" + choice), "Theme: %s" % choice.capitalize(), "View",
 				_set_theme.bind(choice))
@@ -1100,7 +1104,8 @@ func _register_change_actions() -> void:
 	# F3 and Shift+F3 step while one is open, before History's and Search's.
 	Actions.register(&"diff.find", "Find in file", "Edit", func() -> void: _shown_find().open(),
 			PackedStringArray(), func() -> bool: return _shown_find() != null, _says("Select a file"))
-	var finding: Callable = func() -> bool: return _open_find() != null and _open_find().match_count() > 0
+	var finding: Callable = func() -> bool:
+		return _open_find() != null and _open_find().match_count() > 0
 	var find_open: Callable = func() -> bool: return _open_find() != null
 	for entry: Array in [[&"diff.find_next", "Next match in file", true, "F3"],
 			[&"diff.find_previous", "Previous match in file", false, "Shift+F3"]]:
@@ -1168,6 +1173,19 @@ func _register_change_actions() -> void:
 	Actions.register(&"history.show_all", "Show all commits", "History", _set_history_only_matches.bind(false))
 	Actions.register(&"history.show_matches", "Show only matching commits", "History",
 			_set_history_only_matches.bind(true))
+	# All files mode: every file of the commit in one scroll of cards.
+	Actions.register(&"history.all_files", "Show all files of the commit", "History",
+			func() -> void: _set_history_all_files(not Core.history_all_files()))
+	var streaming: Callable = func() -> bool:
+		return bool(history_ready.call()) and current_page().history().details().all_files()
+	var not_streaming: Callable = func() -> String:
+		return _or(_view_block(WorktreeView.View.HISTORY), "Turn on All files")
+	Actions.register(&"history.collapse_all", "Collapse all files", "History",
+			func() -> void: current_page().session.stream_collapse_all(), PackedStringArray(), streaming,
+			not_streaming)
+	Actions.register(&"history.expand_all", "Expand all files", "History",
+			func() -> void: current_page().session.stream_expand_all(), PackedStringArray(), streaming,
+			not_streaming)
 	var view_ready: Callable = func() -> bool:
 		return current_view() != null and current_view().session != null and current_view().session.is_ready()
 	Actions.register(&"history.folder_history", "History of…", "History",
@@ -2281,10 +2299,44 @@ func _focused_diff() -> DiffView:
 	return get_viewport().gui_get_focus_owner() as DiffView
 
 
-## The find bar Ctrl+F opens: the focused diff's (or blame's), or the one
-## whose field has the focus; null when the focus is elsewhere.
+## History's stream of cards when it shows in All files mode, else null:
+## find and the change jumps go across its files.
+func _all_files_stream() -> DiffStream:
+	var page: RepoTab = current_page()
+	if page != null and page.session != null and page.view == WorktreeView.View.HISTORY \
+			and page.history().details().all_files():
+		return page.history().details().stream()
+	return null
+
+
+## Whether the diff actions may act on `panel`: any panel but a card of All
+## files mode other than its stream's focused card.
+static func _acts_on(panel: DiffPanel) -> bool:
+	if panel == null or not panel.is_card:
+		return panel != null
+	var stream: DiffStream = panel.get_parent() as DiffStream
+	return stream != null and stream.focused_panel() == panel
+
+
+## Whether `node` is inside a card of All files mode.
+static func _in_card(node: Node) -> bool:
+	while node != null:
+		if node is DiffPanel:
+			return (node as DiffPanel).is_card
+		node = node.get_parent()
+	return false
+
+
+## The find bar Ctrl+F opens: the focused diff's (or blame's; a card's is
+## its stream's, across files), or the one whose field has the focus; null
+## when the focus is elsewhere.
 func _focused_find() -> DiffFind:
 	var focus: Control = get_viewport().gui_get_focus_owner()
+	if _in_card(focus):
+		var up: Node = focus
+		while up != null and not up is DiffStream:
+			up = up.get_parent()
+		return (up as DiffStream).find_bar() if up != null else null
 	var diff: DiffView = focus as DiffView
 	if diff != null:
 		return diff.find
@@ -2303,7 +2355,7 @@ func _open_find() -> DiffFind:
 		return focused
 	for node: Node in get_tree().get_nodes_in_group(DiffFind.GROUP):
 		var find: DiffFind = node as DiffFind
-		if find.is_open() and find.is_visible_in_tree():
+		if find.is_open() and find.is_visible_in_tree() and not _in_card(find):
 			return find
 	return null
 
@@ -2319,7 +2371,7 @@ func _shown_find() -> DiffFind:
 		return open
 	for node: Node in get_tree().get_nodes_in_group(DiffFind.GROUP):
 		var find: DiffFind = node as DiffFind
-		if find.can_open():
+		if find.can_open() and not _in_card(find):
 			return find
 	return null
 
@@ -2334,7 +2386,7 @@ func _navigable_diff() -> DiffView:
 	if diff == null:
 		for node: Node in get_tree().get_nodes_in_group(DiffPanel.GROUP):
 			var panel: DiffPanel = node as DiffPanel
-			if panel != null and panel.is_visible_in_tree() and panel.view().row_count() > 0:
+			if _acts_on(panel) and panel.is_visible_in_tree() and panel.view().row_count() > 0:
 				diff = panel.view()
 				break
 	return diff if diff != null and diff.row_count() > 0 and diff.change_source.is_valid() else null
@@ -2343,6 +2395,10 @@ func _navigable_diff() -> DiffView:
 ## Moves to the next or previous change of the Markdown preview on screen,
 ## else of the navigable diff.
 func _jump_to_change(forward: bool) -> void:
+	var stream: DiffStream = _all_files_stream()
+	if stream != null:
+		stream.step_change(forward)
+		return
 	var panel: DiffPanel = _preview_panel()
 	if panel != null:
 		panel.markdown_view().jump_to_change(forward)
@@ -2357,7 +2413,7 @@ func _preview_panel() -> DiffPanel:
 		return null
 	for node: Node in get_tree().get_nodes_in_group(DiffPanel.GROUP):
 		var panel: DiffPanel = node as DiffPanel
-		if panel != null and panel.can_jump_in_preview():
+		if _acts_on(panel) and panel.can_jump_in_preview():
 			return panel
 	return null
 
@@ -2366,7 +2422,7 @@ func _preview_panel() -> DiffPanel:
 func _shown_diff_panel() -> DiffPanel:
 	for node: Node in get_tree().get_nodes_in_group(DiffPanel.GROUP):
 		var panel: DiffPanel = node as DiffPanel
-		if panel != null and panel.can_toggle_whole_file():
+		if _acts_on(panel) and panel.can_toggle_whole_file():
 			return panel
 	return null
 
@@ -2383,7 +2439,7 @@ func _mode_diff_panel() -> DiffPanel:
 				return panel if panel.can_cycle_mode() else null
 	for node: Node in panels:
 		var panel: DiffPanel = node as DiffPanel
-		if panel != null and panel.can_cycle_mode():
+		if _acts_on(panel) and panel.can_cycle_mode():
 			return panel
 	return null
 
@@ -2398,7 +2454,8 @@ func _open_path() -> String:
 		return ""
 	if page.view == WorktreeView.View.FILE:
 		return page.active_view().file_view().version_path()
-	return _view_diff_panel(page).shown_path()
+	var panel: DiffPanel = _view_diff_panel(page)
+	return panel.shown_path() if panel != null else ""
 
 
 ## The files Fold file… adds a pattern for: the highlighted files of the
@@ -2449,11 +2506,12 @@ func folded_header() -> String:
 
 
 ## The diff panel of `page`'s current view (Changes' for File history and
-## Search, which have none).
+## Search, which have none; in History's All files mode the focused card,
+## null on a group row).
 func _view_diff_panel(page: RepoTab) -> DiffPanel:
 	match page.view:
 		WorktreeView.View.HISTORY:
-			return page.history().details().diff_panel()
+			return page.history().details().shown_diff_panel()
 		WorktreeView.View.COMPARE:
 			return page.active_view().compare().diff_panel()
 	return page.changes().diff_panel()
@@ -2463,7 +2521,7 @@ func _view_diff_panel(page: RepoTab) -> DiffPanel:
 static func _diff_slot(page: RepoTab) -> String:
 	match page.view:
 		WorktreeView.View.HISTORY:
-			return "commit"
+			return page.history().details().shown_slot()
 		WorktreeView.View.COMPARE:
 			return "compare"
 		WorktreeView.View.FILE:
@@ -2475,7 +2533,7 @@ static func _diff_slot(page: RepoTab) -> String:
 func _zoomable_images() -> ImageDiffView:
 	for node: Node in get_tree().get_nodes_in_group(DiffPanel.GROUP):
 		var panel: DiffPanel = node as DiffPanel
-		var images: ImageDiffView = panel.zoomable_images() if panel != null else null
+		var images: ImageDiffView = panel.zoomable_images() if _acts_on(panel) else null
 		if images != null:
 			return images
 	return null
@@ -2485,6 +2543,13 @@ func _toggle_minimap() -> void:
 	var value: bool = not Core.diff_minimap()
 	Core.set_diff_minimap(value)
 	get_tree().call_group(DiffPanel.GROUP, &"set_minimap_enabled", value)
+
+
+## All files mode in History (every file of the commit in one scroll),
+## saved.
+func _set_history_all_files(value: bool) -> void:
+	Core.set_history_all_files(value)
+	get_tree().call_group(CommitDetails.GROUP, &"set_all_files", value)
 
 
 func _toggle_history_compact() -> void:

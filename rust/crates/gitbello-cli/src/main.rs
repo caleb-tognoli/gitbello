@@ -14,6 +14,7 @@ mod oplog_cmd;
 mod range_diff_cmd;
 mod repo_cmds;
 mod shelf_cmds;
+mod stream_cmd;
 mod syntax_fixture;
 mod whitespace_fixture;
 
@@ -84,6 +85,11 @@ commands:
                                    Find in file over a file's diff, its
                                    collapsed gaps included: the count and
                                    the first matches
+  stream <root> <rev> [--rows a..b] [--find <text>] [--case] [--word] [--steps N] [--time]
+                                   History's All files mode over a commit:
+                                   each card's rows, F7's stops and, with
+                                   --find, the count over every file (git
+                                   processes, files read alone and why)
   search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--context N] [--paths <filter>] [--lines a..b] [--time]
                                    who last changed each line (the working
                                    copy without --rev; default lines 0..50)
@@ -139,6 +145,7 @@ fn main() -> Result<()> {
         Some("diff") => repo_cmds::diff(rest),
         Some("preview") => repo_cmds::preview(rest),
         Some("find") => repo_cmds::find(rest),
+        Some("stream") => stream_cmd::run(rest),
         Some("compare") => repo_cmds::compare(rest),
         Some("patch") => repo_cmds::patch(rest),
         Some("apply-patch") => apply_patch_cmd::run(rest),

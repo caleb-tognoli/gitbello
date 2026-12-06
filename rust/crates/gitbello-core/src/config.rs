@@ -121,6 +121,9 @@ pub struct Config {
     pub diff_minimap: bool,
     /// History rows on one line (no author line).
     pub history_compact: bool,
+    /// History's commit diff shows every file in one scroll (All files
+    /// mode) instead of the selected file.
+    pub history_all_files: bool,
     /// Draw the commit graph beside History's rows.
     pub history_graph: bool,
     /// History's search shows only the matching commits (else highlights
@@ -241,6 +244,7 @@ impl Default for Config {
             diff_markdown_mode: Viewer::Markdown.default_mode(),
             diff_minimap: true,
             history_compact: false,
+            history_all_files: false,
             history_graph: true,
             history_only_matches: false,
             blame_ignore_whitespace: false,
@@ -369,6 +373,7 @@ const KEYS: &[&str] = &[
     "diff_markdown_mode",
     "diff_minimap",
     "history_compact",
+    "history_all_files",
     "history_graph",
     "history_only_matches",
     "blame_ignore_whitespace",
@@ -487,6 +492,7 @@ impl Config {
                 .unwrap_or(Viewer::Markdown.default_mode()),
             diff_minimap: take_bool(&mut table, "diff_minimap")?.unwrap_or(true),
             history_compact: take_bool(&mut table, "history_compact")?.unwrap_or(false),
+            history_all_files: take_bool(&mut table, "history_all_files")?.unwrap_or(false),
             history_graph: take_bool(&mut table, "history_graph")?.unwrap_or(true),
             history_only_matches: take_bool(&mut table, "history_only_matches")?.unwrap_or(false),
             blame_ignore_whitespace: take_bool(&mut table, "blame_ignore_whitespace")?
@@ -585,6 +591,10 @@ impl Config {
         table.insert(
             "history_compact".into(),
             Value::Boolean(self.history_compact),
+        );
+        table.insert(
+            "history_all_files".into(),
+            Value::Boolean(self.history_all_files),
         );
         table.insert("history_graph".into(), Value::Boolean(self.history_graph));
         table.insert(
@@ -883,6 +893,7 @@ mod tests {
             diff_markdown_mode: DiffMode::Preview,
             diff_minimap: false,
             history_compact: true,
+            history_all_files: true,
             history_graph: false,
             history_only_matches: true,
             blame_ignore_whitespace: true,

@@ -41,7 +41,11 @@ layout_mode = 2
 size_flags_vertical = 3
 script = ExtResource("2_files")
 
-[node name="CommitDiffPanel" parent="Split" instance=ExtResource("3_panel")]
+[node name="DiffArea" type="Control" parent="Split"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
+
+[node name="CommitDiffPanel" parent="Split/DiffArea" instance=ExtResource("3_panel")]
+unique_name_in_owner = true
+layout_mode = 1

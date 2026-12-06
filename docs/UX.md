@@ -134,7 +134,7 @@ One big button whose action follows the active branch's state:
 
 The panes switch between **Changes**, **History**, **Shelves**, **Compare**, **File history** and **Search** with a segmented switch that shows counts, in the header row after the Branch and Sync buttons (which cut long captions short so the switch stays visible). Shelves appears only when at least one shelf exists anywhere in the repository; Compare, File history and Search only while one is open, each with a close × on its tab (`ClosableViewTab`). Alt+1 … Alt+6 pick the switch's buttons by place; Alt+PageDown / Alt+PageUp go round them.
 - **Changes:** the file list and commit box on the left, the selected file's diff on the right.
-- **History:** the graph list on the left; on the right, the selected commit's details above its file list, which sits beside the diff of the selected file. See [HISTORY.md](HISTORY.md).
+- **History:** the graph list on the left; on the right, the selected commit's details above its file list, which sits beside the diff of the selected file. See [HISTORY.md](HISTORY.md). The toggle at the end of the files header shows every file of the commit as cards in one scroll instead (All files), with Find, F7 and a strip of every file's changes across them.
 - **Shelves:** see **Shelves** below.
 - **Compare:** see [COMPARE.md](COMPARE.md). **File history:** see [HISTORY.md](HISTORY.md#file-history). **Search:** see [SEARCH.md](SEARCH.md).
 - All views share one saved sidebar width, so switching views does not move the divider. It is app-wide, so switching tabs or worktrees does not move it either. History also remembers the details' height and the file list's width, app-wide as well (Compare and File history follow them).

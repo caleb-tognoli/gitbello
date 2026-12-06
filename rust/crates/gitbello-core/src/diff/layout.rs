@@ -72,6 +72,11 @@ pub struct OldFile {
 }
 
 impl OldFile {
+    /// About how many bytes the file holds on the heap.
+    pub fn heap_bytes(&self) -> usize {
+        self.text.len() + self.starts.len() * std::mem::size_of::<usize>()
+    }
+
     pub fn new(oid: impl Into<String>, text: Vec<u8>) -> Self {
         let mut starts = Vec::new();
         if !text.is_empty() {

@@ -4,8 +4,14 @@ extends VSplitContainer
 ## (summary, people, date, hash, refs and message) on top, then its files
 ## beside the diff of the selected file. The top part's height (this split)
 ## and the files' width (`files_split()`) are dragged by the user.
+## In All files mode (the files header's toggle, saved) a `DiffStream`
+## shows every file of the commit in one scroll instead: selecting a file
+## (or a group row) scrolls its card to the top, opening it, and scrolling
+## moves the selection to the card under the sticky header.
 
 const THEME_TYPE: StringName = &"CommitDetails"
+## Every commit details panel, so switching All files mode reaches them all.
+const GROUP: StringName = &"commit_details"
 var session: RepoSession = null:
 	set = set_session
 ## Formats unix times (the commit list's local-time format).
@@ -36,6 +42,18 @@ var _preferred_file: String = ""
 @onready var _files_header: ListHeader = %FilesHeader
 @onready var _files: CommitFileList = %Files
 @onready var _diff_panel: DiffPanel = %CommitDiffPanel
+@onready var _diff_area: Control = %DiffArea
+## All files mode: the stream of cards, the files header's toggle and its
+## menu.
+var _stream: DiffStream = DiffStream.new()
+var _all_button: Button = Button.new()
+var _header_menu: ActionMenu = ActionMenu.new()
+var _all_files: bool = false
+## The list's selection follows the scroll (or a card's menu): it opens and
+## scrolls nothing.
+var _syncing: bool = false
+## The stream scrolls to the list's selection: the selection stays.
+var _from_list: bool = false
 ## Over the file list while the selected commit loads.
 var _loading: LoadingIndicator = LoadingIndicator.new()
 ## Over the file list of a commit without changed files (a merge, an empty
@@ -103,7 +121,44 @@ func _ready() -> void:
 	add_child(_menu)
 	_files.context_menu_requested.connect(_show_file_menu)
 	add_child(_file_menu)
+	_build_stream()
 	show_placeholder()
+
+
+func _build_stream() -> void:
+	add_to_group(GROUP)
+	_stream.name = "DiffStream"
+	_stream.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_stream.hide()
+	_diff_area.add_child(_stream)
+	_diff_area.custom_minimum_size.x = _diff_panel.get_combined_minimum_size().x
+	_stream.top_changed.connect(_on_stream_top)
+	_stream.entries_read.connect(func(fresh: bool) -> void:
+		if fresh:
+			_show_selection_in_stream()
+		elif session != null and session.commit_row_count() != _files.row_count():
+			# Find or F7 opened a Folded files group: the list opens it too.
+			_syncing = true
+			_files.reload()
+			_syncing = false)
+	_stream.group_toggle_requested.connect(_on_stream_group)
+	_stream.header_menu_requested.connect(_on_card_menu)
+	_stream.diff_menu_requested.connect(func(_panel: DiffPanel, at: Vector2) -> void: _menu.open(Menus.diff(), at))
+	_stream.left_requested.connect(func() -> void: _files.grab_focus())
+	_stream.file_link_requested.connect(func(path: String) -> void:
+		if session != null:
+			DiffPanel.show_linked_file(_files, session.toplevel(), path))
+	_all_button.toggle_mode = true
+	_all_button.focus_mode = Control.FOCUS_NONE
+	_all_button.theme_type_variation = &"IconToggle"
+	_all_button.toggled.connect(func(on: bool) -> void:
+		_all_button.set_pressed_no_signal(not on)
+		Actions.run_action(&"history.all_files", _all_button))
+	_files_header.add_tool(_all_button)
+	_files_header.context_menu_requested.connect(func(at: Vector2) -> void:
+		_header_menu.open(Menus.commit_files_header(), at))
+	add_child(_header_menu)
+	set_all_files(Core.history_all_files())
 
 
 func _notification(what: int) -> void:
@@ -115,6 +170,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_THEME_CHANGED:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
+		_update_all_button()
 		if session != null:
 			_on_commit_loaded()
 			_on_diff_changed()
@@ -129,10 +185,149 @@ func set_session(value: RepoSession) -> void:
 	_header.session = session
 	show_placeholder()
 	_files.session = session
+	_stream.session = session
 	if session != null:
 		session.commit_loaded.connect(_on_commit_loaded)
 		session.commit_diff_changed.connect(_on_diff_changed)
 		session.folded_changed.connect(_on_folded_changed)
+		if _all_files:
+			session.set_stream(true)
+			_stream.reload()
+
+
+## Shows every file of the commit in one scroll (`on`), or the selected
+## file's diff; the toggle shows which. Saving is the action's.
+func set_all_files(on: bool) -> void:
+	_all_files = on
+	_update_all_button()
+	_diff_panel.visible = not on
+	_stream.visible = on
+	if session == null:
+		return
+	session.set_stream(on)
+	if on:
+		_stream.reload()
+		return
+	var path: String = _files.path_at(_files.cursor)
+	if not path.is_empty() and not _shown_oid.is_empty():
+		session.select_commit_file(path, false)
+		_on_diff_changed()
+
+
+func all_files() -> bool:
+	return _all_files
+
+
+## The files header's All files toggle.
+func all_files_button() -> Button:
+	return _all_button
+
+
+## The stream of cards (All files mode).
+func stream() -> DiffStream:
+	return _stream
+
+
+## The diff the diff actions act on: in All files mode the focused card
+## (`DiffStream.focused_panel`, null on a group row), else the panel.
+func shown_diff_panel() -> DiffPanel:
+	return _stream.focused_panel() if _all_files else _diff_panel
+
+
+## The session slot of `shown_diff_panel()`: a card's, or `commit`.
+func shown_slot() -> String:
+	if not _all_files:
+		return "commit"
+	var panel: DiffPanel = _stream.focused_panel()
+	return _stream.slot_of(panel) if panel != null else ""
+
+
+## The view of `shown_diff_panel()`, or null.
+func shown_view() -> DiffView:
+	var panel: DiffPanel = shown_diff_panel()
+	return panel.view() if panel != null else null
+
+
+## The file the diff actions act on: the focused card's in All files mode,
+## else the list's selected file.
+func shown_file() -> String:
+	return shown_path() if _all_files else _files.path_at(_files.cursor)
+
+
+## The path `shown_diff_panel()` shows, or "".
+func shown_path() -> String:
+	var panel: DiffPanel = shown_diff_panel()
+	return panel.shown_path() if panel != null else ""
+
+
+func _update_all_button() -> void:
+	_all_button.icon = AppTheme.icon(&"AllFiles")
+	_all_button.set_pressed_no_signal(_all_files)
+	var title: String = tr("All files") if _all_files else tr("One file")
+	var line: String = tr("Every file of the commit in one scroll") if _all_files else tr("The selected file's diff")
+	_all_button.tooltip_text = TooltipCard.text_for(title, Actions.shortcut_text(&"history.all_files"),
+			PackedStringArray([line]))
+
+
+## The list's selection in the stream: its card (opened) or group row at
+## the top.
+func _show_selection_in_stream() -> void:
+	var cursor: int = _files.cursor
+	if cursor < 0 or session == null:
+		return
+	_from_list = true
+	if _files.is_group_row(cursor):
+		_stream.selected_file = -1
+		_stream.scroll_to_entry(_stream.group_entry(_files.group_name(cursor)))
+	else:
+		var file: int = _stream.file_of_path(_files.path_at(cursor))
+		_stream.selected_file = file
+		var index: int = _stream.entry_of_file(file)
+		if index >= 0 and bool(_stream.entry(index).get("collapsed", false)):
+			session.set_stream_collapsed(session.stream_generation(), file, false)
+		_stream.scroll_to_entry(index)
+	_from_list = false
+
+
+## Scrolling moved another card (or group row) under the sticky header:
+## the list selects it.
+func _on_stream_top(index: int) -> void:
+	if not _all_files or _from_list or session == null:
+		return
+	var data: Dictionary = _stream.entry(index)
+	var row: int = -1
+	_stream.selected_file = int(data.get("file", -1))
+	if String(data.get("kind", "")) == "file":
+		row = session.commit_file_index(String(data["path"]))
+	elif not data.is_empty():
+		row = _files.group_row(String(data["name"]))
+	if row < 0 or row == _files.cursor:
+		return
+	_syncing = true
+	_files.select_only(row)
+	_files.scroll_to_row(row)
+	_syncing = false
+
+
+## A group row in the stream was clicked: the list opens or closes it.
+func _on_stream_group(group: String, open: bool) -> void:
+	var row: int = _files.group_row(group)
+	if row < 0:
+		return
+	_syncing = true
+	_files.set_group_open(row, open)
+	_syncing = false
+
+
+## A card's header menu: the file's menu, its row selected in the list.
+func _on_card_menu(_file: int, path: String, at: Vector2) -> void:
+	var row: int = session.commit_file_index(path) if session != null else -1
+	_stream.selected_file = _stream.file_of_path(path)
+	if row >= 0 and row != _files.cursor:
+		_syncing = true
+		_files.select_only(row)
+		_syncing = false
+	_file_menu.open(Menus.file_at_commit([&"folded.fold_file"]), at)
 
 
 func file_list() -> CommitFileList:
@@ -299,6 +494,10 @@ func commit_oid() -> String:
 
 
 func _on_file_changed(path: String) -> void:
+	if _all_files:
+		if not _syncing:
+			_show_selection_in_stream()
+		return
 	if path.is_empty():
 		return
 	session.select_commit_file(path, false)
@@ -306,6 +505,11 @@ func _on_file_changed(path: String) -> void:
 
 
 func retry_diff() -> void:
+	if session != null and _all_files:
+		var card: DiffPanel = _stream.focused_panel()
+		if card != null and card.can_retry():
+			session.stream_load_full(session.stream_generation(), _stream.file_of(card))
+		return
 	if session == null or not _diff_panel.can_retry():
 		return
 	var info: Dictionary = session.commit_diff_info()
@@ -341,13 +545,24 @@ func file_menu() -> ActionMenu:
 	return _file_menu
 
 
+## The files header's menu (All files mode).
+func files_header_menu() -> ActionMenu:
+	return _header_menu
+
+
 ## The file list (for tests).
 func files() -> CommitFileList:
 	return _files
 
 
-## Right in the file list moves into the diff.
+## Right in the file list moves into the diff (in All files mode, the
+## selected file's card).
 func _on_files_key(event: InputEvent) -> void:
+	if _all_files:
+		if event.is_action_pressed("ui_right", false, true) and not _files.is_group_row(_files.cursor) \
+				and _stream.focus_file(_stream.file_of_path(_files.path_at(_files.cursor))):
+			_files.accept_event()
+		return
 	var view: DiffView = _diff_panel.view()
 	if event.is_action_pressed("ui_right", false, true) and view.row_count() > 0:
 		view.grab_focus()

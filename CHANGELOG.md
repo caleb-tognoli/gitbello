@@ -78,6 +78,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   function added between two others shows as one added block instead of a jumble of matched
   braces and blank lines. A set `diff.algorithm` now applies to History's diffs too.
 
+### History
+- **All files:** a toggle at the end of a commit's files header shows every changed file as
+  a card in one scroll: sticky file headers, collapsible cards (Collapse all, Expand all),
+  Folded files groups, images and Markdown previews, the list following the scroll and the
+  scroll following the list. Find (Ctrl+F, F3) and F7 go across every file, and a strip
+  beside the cards marks where each file starts, its changes and the matches. It is
+  remembered; one file stays the default.
+
 ### History search
 - History's search finds what git resolves: a branch, a tag, `HEAD~3`, `main@{1}`, a hash
   or a commit link from GitHub, GitLab, Bitbucket, Azure DevOps or Gitea, and every commit

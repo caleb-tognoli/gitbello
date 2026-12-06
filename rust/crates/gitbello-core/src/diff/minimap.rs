@@ -47,7 +47,7 @@ impl Mark {
         matches!(self, Self::Ours | Self::Theirs | Self::Base)
     }
 
-    fn is_change(self) -> bool {
+    pub(crate) fn is_change(self) -> bool {
         matches!(self, Self::Added | Self::Removed) || self.is_conflict()
     }
 }

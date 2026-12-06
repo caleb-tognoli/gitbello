@@ -77,6 +77,11 @@ static func file_at_commit(extra: Array = []) -> Array:
 	return out
 
 
+## The commit files header's menu: All files mode and its cards.
+static func commit_files_header() -> Array:
+	return [&"history.all_files", &"", &"history.collapse_all", &"history.expand_all"]
+
+
 ## A Folded files group header's menu (docs/FOLDED_FILES.md).
 static func folded_group() -> Array:
 	return [&"folded.off_here", &"", &"repo.folded_files"]

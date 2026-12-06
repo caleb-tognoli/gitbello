@@ -1349,6 +1349,36 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"v_separation", &"ConflictCardTable", 2)
 	theme.set_constant(&"row_height", &"DiffView", 20)
 	theme.set_constant(&"padding", &"DiffView", 8)
+	# All files mode (DiffStream): each card's header a tinted band with a
+	# divider, level with the file list's header; its chevron flat; group
+	# rows banded like the list's; bodies without lines at a fixed height.
+	_variation(theme, &"CardHeader", &"PanelContainer")
+	# No margin above or below: the card sets the band's height (ListHeader's)
+	# and centres its row in it.
+	var card_header: StyleBoxFlat = _box(p.surface, 0, Vector4(8, 0, 8, 0))
+	card_header.border_color = p.border
+	card_header.border_width_bottom = 1
+	theme.set_stylebox(&"panel", &"CardHeader", card_header)
+	# Collapsed: the same box without the line under it (the next header's
+	# top line separates them), so its row stays where it was.
+	_variation(theme, &"CardHeaderCollapsed", &"PanelContainer")
+	var collapsed_header: StyleBoxFlat = card_header.duplicate() as StyleBoxFlat
+	collapsed_header.border_color = p.surface
+	theme.set_stylebox(&"panel", &"CardHeaderCollapsed", collapsed_header)
+	_variation(theme, &"CardChevron", &"Button")
+	var chevron: Vector4 = Vector4(2, 2, 2, 2)
+	theme.set_stylebox(&"normal", &"CardChevron", _box(Color.TRANSPARENT, 4, chevron))
+	theme.set_stylebox(&"hover", &"CardChevron", _box(p.hover, 4, chevron))
+	theme.set_stylebox(&"pressed", &"CardChevron", _box(p.hover, 4, chevron))
+	theme.set_stylebox(&"hover_pressed", &"CardChevron", _box(p.hover, 4, chevron))
+	theme.set_color(&"icon_normal_color", &"CardChevron", p.text_muted)
+	theme.set_color(&"icon_hover_color", &"CardChevron", p.text)
+	theme.set_color(&"icon_pressed_color", &"CardChevron", p.text)
+	theme.set_constant(&"message_height", &"DiffStream", 120)
+	theme.set_constant(&"image_min_height", &"DiffStream", 200)
+	theme.set_color(&"group_bg", &"DiffStream", p.surface)
+	# The line between files, on each header's and group row's top edge.
+	theme.set_color(&"separator_color", &"DiffStream", p.border)
 	# Marks over a whole list beside its scroll bar (History's search hits):
 	# the selected one stronger and taller
 	theme.set_color(&"background", &"MarkStrip", Color(p.text, 0.04))
@@ -1407,6 +1437,14 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"min_thumb", &"DiffMinimap", 20)
 	theme.set_constant(&"min_shade", &"DiffMinimap", 4)
 	theme.set_constant(&"left_out_percent", &"DiffMinimap", 40)
+	# All files mode's strip (`StreamStrip`): the notch at each file's start,
+	# its width, the room the notches keep left of the marks, and the least
+	# gap between two notches
+	theme.set_color(&"file_mark_color", &"DiffMinimap", p.text_muted)
+	theme.set_constant(&"file_mark_width", &"DiffMinimap", 3)
+	theme.set_constant(&"file_mark_height", &"DiffMinimap", 2)
+	theme.set_constant(&"file_mark_room", &"DiffMinimap", 4)
+	theme.set_constant(&"file_mark_gap", &"DiffMinimap", 4)
 
 
 ## The shell: menu strip, header buttons, worktree chips, the

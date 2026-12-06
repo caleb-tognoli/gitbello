@@ -30,11 +30,11 @@ use crate::new_repo::{init_folder_error, CloneOptions};
 use crate::ops::{CheckoutTarget, PullMode, RefOp, SyncOp, WorktreeOp};
 use crate::path_log::PathCommit;
 use crate::repo::{
-    apply_checkouts, detect_operation, parse_checkouts, parse_commit_header, parse_name_status,
-    parse_refs, parse_remote_urls, parse_repo_paths, parse_shortstat, parse_stash_list,
-    parse_status, parse_worktrees, CommitDetails, Operation, ParseError, Ref, Remote, RepoPaths,
-    RepoStatus, ShelfFile, StashEntry, Worktree, COMMIT_SHOW_FORMAT, REFS_ARGS, REPO_PATHS_ARGS,
-    STASH_LIST_ARGS, STATUS_ARGS, WORKTREES_ARGS,
+    apply_checkouts, apply_numstat, detect_operation, parse_checkouts, parse_commit_header,
+    parse_commit_numstat, parse_name_status, parse_refs, parse_remote_urls, parse_repo_paths,
+    parse_stash_list, parse_status, parse_worktrees, CommitDetails, Operation, ParseError, Ref,
+    Remote, RepoPaths, RepoStatus, ShelfFile, StashEntry, Worktree, COMMIT_SHOW_FORMAT, REFS_ARGS,
+    REPO_PATHS_ARGS, STASH_LIST_ARGS, STATUS_ARGS, WORKTREES_ARGS,
 };
 use crate::worktrees::new_worktree_path_error;
 
@@ -43,6 +43,7 @@ mod activity;
 mod amend;
 mod apply;
 mod blame;
+mod commit_chunk;
 mod compare;
 mod decoded;
 mod grep;
@@ -67,6 +68,9 @@ pub use absorb::AbsorbInput;
 pub use activity::{parse_ident_email, ActivityLog, LoggedCommit, ReflogEntry};
 pub use amend::AmendSnapshot;
 pub use apply::IndexBackup;
+pub use commit_chunk::{
+    ChunkDiff, ALONE_BINARY, ALONE_CHUNK_TOO_LARGE, ALONE_NOT_COMMIT, ALONE_UNMATCHED,
+};
 pub use merged::{ContentMerge, CONTENT_MERGE_LIMIT};
 
 /// A shelf replacement, retained to undo a per-file discard.
@@ -188,6 +192,23 @@ pub trait GitBackend: Send + Sync {
         limit: Option<usize>,
         cancel: &CancelToken,
     ) -> Result<FileDiff, GitError>;
+    /// The diffs of several files of one commit (`targets`: commit diffs of
+    /// one commit, all with the same whitespace setting), read with one
+    /// `git diff-tree` and split per file, in `targets`' order. A file whose
+    /// diff passes `limit` bytes is [`FileDiff::too_large`], as [`Self::diff`]
+    /// makes it; past `cap` bytes in all, every file is read alone. A file
+    /// read alone ([`ChunkDiff::Alone`]) is left to [`Self::diff`].
+    fn commit_file_diffs(
+        &self,
+        toplevel: &Path,
+        targets: &[DiffTarget],
+        limit: usize,
+        cap: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<ChunkDiff>, GitError> {
+        let _ = (toplevel, limit, cap, cancel);
+        Ok(vec![ChunkDiff::Alone(ALONE_UNMATCHED); targets.len()])
+    }
     /// The content of blob `oid`, or `None` when it is larger than `limit`
     /// bytes (the old side of a diff, for showing the lines between hunks).
     fn blob(
@@ -197,6 +218,19 @@ pub trait GitBackend: Send + Sync {
         limit: usize,
         cancel: &CancelToken,
     ) -> Result<Option<Vec<u8>>, GitError>;
+    /// [`Self::blob`] for each of `oids`, with one `git cat-file --batch`;
+    /// `None` for one missing, not a blob or over `limit` bytes.
+    fn blobs(
+        &self,
+        repo: &Path,
+        oids: &[String],
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+        oids.iter()
+            .map(|oid| self.blob(repo, oid, limit, cancel))
+            .collect()
+    }
     /// The first `bytes` bytes of blob `oid` (all of it when shorter), for
     /// a file's first line; `None` when the read was cancelled.
     fn blob_head(
@@ -2043,6 +2077,27 @@ impl GitBackend for CliBackend {
         Ok(diff)
     }
 
+    fn commit_file_diffs(
+        &self,
+        toplevel: &Path,
+        targets: &[DiffTarget],
+        limit: usize,
+        cap: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<ChunkDiff>, GitError> {
+        self.read_commit_file_diffs(toplevel, targets, limit, cap, cancel)
+    }
+
+    fn blobs(
+        &self,
+        repo: &Path,
+        oids: &[String],
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+        self.read_blobs(repo, oids, limit, cancel)
+    }
+
     fn blob(
         &self,
         repo: &Path,
@@ -2256,10 +2311,14 @@ impl GitBackend for CliBackend {
         args.extend(&range);
         let out = self.read(repo, &args, cancel)?;
         let files = parse_name_status(&out.stdout).map_err(|e| unexpected(&args, e))?;
-        let mut stat_args = vec!["diff-tree", "-r", "-M", "--shortstat", "--no-commit-id"];
+        // The same range and rename detection as the files: each count
+        // pairs with its file by path.
+        let mut stat_args = vec!["diff-tree", "-r", "-z", "-M", "--numstat", "--no-commit-id"];
         stat_args.extend(&range);
         let stat = self.read_diff(repo, &stat_args, cancel)?;
-        (details.additions, details.deletions) = parse_shortstat(&stat.stdout);
+        let stats = parse_commit_numstat(&stat.stdout).map_err(|e| unexpected(&stat_args, e))?;
+        let mut files = files;
+        (details.additions, details.deletions) = apply_numstat(&mut files, &stats);
         details.files = files;
         Ok(details)
     }

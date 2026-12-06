@@ -40,7 +40,23 @@ var shows_scroll_bar: bool = true:
 		if is_node_ready():
 			_update_scroll_range()
 
+## Set by an outer scroll that drives this list (`DiffStream`'s cards):
+## the list then never scrolls itself. It asks `reveal_host.call(top,
+## bottom)` to bring its pixels `top..bottom` (from its first row) into
+## view and `scroll_by_host.call(dy)` to scroll by the wheel; the outer
+## scroll sets the offset with `drive_scroll_offset`.
+var reveal_host: Callable = Callable()
+var scroll_by_host: Callable = Callable()
+## Room after the last row (an outer-driven list's sideways bar).
+var bottom_padding: float = 0.0:
+	set(value):
+		if not is_equal_approx(value, bottom_padding):
+			bottom_padding = value
+			if is_node_ready():
+				_update_scroll_range()
+
 var _row_count: int = 0
+var _driving: bool = false
 var _selected: Dictionary[int, bool] = {}
 var _anchor: int = -1
 var _scroll_bar: VScrollBar = VScrollBar.new()
@@ -113,8 +129,24 @@ func scroll_offset() -> float:
 	return _scroll_bar.value
 
 
+## Scrolls to `offset`; ignored while an outer scroll drives the list
+## (`reveal_host`), which sets it with `drive_scroll_offset`.
 func set_scroll_offset(offset: float) -> void:
+	if reveal_host.is_valid() and not _driving:
+		return
 	_scroll_bar.value = clampf(offset, 0.0, maxf(0.0, _scroll_bar.max_value - _scroll_bar.page))
+
+
+## The outer scroll's offset for this list (see `reveal_host`).
+func drive_scroll_offset(offset: float) -> void:
+	_driving = true
+	set_scroll_offset(offset)
+	_driving = false
+
+
+## Whether an outer scroll drives this list.
+func is_driven() -> bool:
+	return reveal_host.is_valid()
 
 
 ## Axes the list can scroll now (0 or 1 each); a subclass that scrolls
@@ -125,6 +157,9 @@ func scroll_axes() -> Vector2i:
 
 ## Scrolls by `delta` pixels; a subclass that scrolls sideways uses x.
 func scroll_by(delta: Vector2) -> void:
+	if scroll_by_host.is_valid():
+		scroll_by_host.call(delta.y)
+		return
 	set_scroll_offset(scroll_offset() + delta.y)
 
 
@@ -160,6 +195,9 @@ func row_at(at_position: Vector2) -> int:
 func scroll_to_row(row: int) -> void:
 	var top: float = row_top(row)
 	var bottom: float = top + row_extent(row)
+	if reveal_host.is_valid():
+		reveal_host.call(top, bottom)
+		return
 	if top < scroll_offset():
 		set_scroll_offset(top)
 	elif bottom > scroll_offset() + size.y:
@@ -182,6 +220,9 @@ func reveal_selection() -> bool:
 	var row: int = selection_row()
 	if row < 0:
 		return false
+	if reveal_host.is_valid():
+		reveal_host.call(row_top(row), row_top(row) + row_extent(row))
+		return true
 	set_scroll_offset(row_top(row) + row_extent(row) / 2.0 - size.y / 2.0)
 	return true
 
@@ -276,7 +317,10 @@ func _handle_mouse(mouse: InputEventMouseButton) -> void:
 		MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN:
 			var direction: float = -1.0 if mouse.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0
 			var factor: float = mouse.factor if mouse.factor > 0.0 else 1.0
-			set_scroll_offset(scroll_offset() + direction * factor * WHEEL_ROWS * row_height())
+			if scroll_by_host.is_valid():
+				scroll_by_host.call(direction * factor * WHEEL_ROWS * row_height())
+			else:
+				set_scroll_offset(scroll_offset() + direction * factor * WHEEL_ROWS * row_height())
 			accept_event()
 		MOUSE_BUTTON_LEFT:
 			var row: int = row_at(mouse.position)
@@ -366,7 +410,7 @@ func _toggle(row: int) -> void:
 
 
 func _update_scroll_range() -> void:
-	var content: float = row_top(_row_count)
+	var content: float = row_top(_row_count) + bottom_padding
 	_scroll_bar.max_value = content
 	_scroll_bar.page = size.y
 	_scroll_bar.visible = shows_scroll_bar and content > size.y

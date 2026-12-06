@@ -89,6 +89,7 @@ mod repo_search;
 mod reset;
 mod shelf_ops;
 mod shelve_lines;
+mod stream;
 mod trust;
 mod web_pages;
 mod worktree_move;
@@ -165,6 +166,15 @@ pub use shelf_ops::{
     UNDO_RENAME_BRANCH_JOB_LABEL, UNDO_SHELF_MOVE_JOB_LABEL,
 };
 use shelf_ops::{ShelfOpsState, ShelfUndo};
+use stream::{
+    apply_stream_diff, apply_stream_find, stream_commit_loaded, stream_commit_requested,
+    stream_rows_changed, CommitStream,
+};
+pub use stream::{
+    CardRows, ChangeStop, FileFound, StreamChange, StreamEntry, StreamFindInfo, StreamFindOutput,
+    StreamFindStep, StreamFrom, FIND_CHUNK_FILES, STREAM_DIFF_JOB_LABEL, STREAM_FIND_JOB_LABEL,
+    STREAM_MAX_BYTES, STREAM_MAX_FILES, STREAM_MAX_LOADING,
+};
 pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
 pub use web_pages::{TagOnRemote, LOCAL_ONLY_JOB_LABEL};
@@ -455,6 +465,16 @@ pub enum RuntimeEvent {
     },
     /// The commit selection changed (picks, or reseeding after a status).
     SelectionChanged {
+        repo: PathBuf,
+    },
+    /// History's All files mode was switched, its commit changed, or its
+    /// rows or collapsed cards changed (a stream file's own diff changing
+    /// is [`RuntimeEvent::DiffChanged`] with [`DiffSlot::Stream`]).
+    StreamChanged {
+        repo: PathBuf,
+    },
+    /// The All files mode's Find count progressed, finished or restarted.
+    StreamFindChanged {
         repo: PathBuf,
     },
     /// A selected diff loaded or failed.
@@ -907,6 +927,15 @@ pub struct RepoState {
     commit: Option<CommitDetails>,
     commit_requested: Option<String>,
     commit_diff: Option<DiffState>,
+    /// History's All files mode: every file of the loaded commit (see
+    /// [`stream`]); `None` while it is off.
+    stream: Option<CommitStream>,
+    /// Cards collapsed or opened by hand in All files mode, by commit and
+    /// path, for the session (the rest follow [`stream::starts_collapsed`]).
+    stream_collapsed: HashMap<(String, PathBuf), bool>,
+    /// Bumped whenever the stream's files are dropped (a commit loaded, the
+    /// mode switched): addresses of older cards no longer apply.
+    stream_generation: u64,
     compare: Option<CompareState>,
     compare_diff: Option<DiffState>,
     /// The diff of the selected version of a line history.
@@ -1022,6 +1051,9 @@ impl RepoState {
             commit: None,
             commit_requested: None,
             commit_diff: None,
+            stream: None,
+            stream_collapsed: HashMap::new(),
+            stream_generation: 0,
             compare: None,
             compare_diff: None,
             lines_diff: None,
@@ -1734,13 +1766,30 @@ impl RepoState {
         self.commit_diff.as_ref()
     }
 
-    fn slot_mut(&mut self, slot: DiffSlot) -> &mut Option<DiffState> {
+    /// Where `slot`'s diff is kept; `None` for a stream file the stream
+    /// does not have.
+    fn slot_mut(&mut self, slot: DiffSlot) -> Option<&mut Option<DiffState>> {
         match slot {
-            DiffSlot::Changes => &mut self.diff,
-            DiffSlot::Commit => &mut self.commit_diff,
-            DiffSlot::Compare => &mut self.compare_diff,
-            DiffSlot::Lines => &mut self.lines_diff,
+            DiffSlot::Changes => Some(&mut self.diff),
+            DiffSlot::Commit => Some(&mut self.commit_diff),
+            DiffSlot::Compare => Some(&mut self.compare_diff),
+            DiffSlot::Lines => Some(&mut self.lines_diff),
+            DiffSlot::Stream(file) => self.stream.as_mut()?.file_slot(file),
         }
+    }
+
+    /// The diff shown in `slot`, to change.
+    fn diff_mut(&mut self, slot: DiffSlot) -> Option<&mut DiffState> {
+        self.slot_mut(slot)?.as_mut()
+    }
+
+    /// Every slot with a diff kept: the fixed ones, then the stream's files.
+    fn diff_slots(&self) -> Vec<DiffSlot> {
+        let mut slots = DIFF_SLOTS.to_vec();
+        if let Some(stream) = &self.stream {
+            slots.extend(stream.loaded_files().map(DiffSlot::Stream));
+        }
+        slots
     }
 
     /// Whether the selected diff's lines can be used with `mode`: a loaded
@@ -2010,6 +2059,9 @@ pub enum DiffSlot {
     Compare,
     /// The selected version of a line history (File history's range mode).
     Lines,
+    /// A file of the loaded commit in History's All files mode, by its
+    /// index in [`CommitDetails::files`].
+    Stream(u32),
 }
 
 impl DiffSlot {
@@ -2019,6 +2071,7 @@ impl DiffSlot {
             Self::Commit => COMMIT_DIFF_JOB_LABEL,
             Self::Compare => COMPARE_DIFF_JOB_LABEL,
             Self::Lines => LINES_DIFF_JOB_LABEL,
+            Self::Stream(_) => STREAM_DIFF_JOB_LABEL,
         }
     }
 }
@@ -2045,7 +2098,9 @@ pub struct DiffState {
     /// The old side, read once a gap is opened or to learn what follows
     /// the last hunk.
     old: Option<Arc<OldFile>>,
-    old_loading: bool,
+    /// The old file's read, while it runs (each diff takes only its own:
+    /// several diffs can read theirs at once).
+    old_job: Option<JobId>,
     /// Blob whose read failed (or was too large): not read again.
     old_failed: Option<String>,
     /// Rows to show: the diff and the open gaps.
@@ -2099,7 +2154,7 @@ impl DiffState {
             error: None,
             expansion: Expansion::default(),
             old: None,
-            old_loading: false,
+            old_job: None,
             old_failed: None,
             layout: DiffLayout::default(),
             images: None,
@@ -2239,7 +2294,7 @@ impl DiffState {
         let between_hunks = for_find && self.diff.as_ref().is_some_and(|d| !d.hunks.is_empty());
         (!self.expansion.is_empty() || unplaced || between_hunks)
             && self.old.is_none()
-            && !self.old_loading
+            && self.old_job.is_none()
             && !self.states_read_old
             && self.old_failed.as_deref() != Some(oid)
     }
@@ -2281,6 +2336,29 @@ impl DiffState {
 
     pub fn error(&self) -> Option<&GitError> {
         self.error.as_ref()
+    }
+
+    /// About how many bytes the diff keeps (its text, old file, image sides
+    /// and pictures), for the stream's cache budget.
+    fn approx_bytes(&self) -> usize {
+        let side = |side: &image::SideImage| match side {
+            image::SideImage::Loaded { bytes, .. } => bytes.len(),
+            _ => 0,
+        };
+        let images = self
+            .images
+            .as_ref()
+            .map_or(0, |i| side(&i.old) + side(&i.new));
+        let pictures = self.markdown_images.as_ref().map_or(0, |m| {
+            m.images.iter().flatten().map(|p| p.bytes.len()).sum()
+        });
+        let preview = self.markdown.as_ref().map_or(0, |m| m.blocks.len() * 256);
+        self.diff.as_ref().map_or(0, FileDiff::heap_bytes)
+            + self.old.as_ref().map_or(0, |o| o.heap_bytes())
+            + images
+            + pictures
+            + preview
+            + self.layout.row_count(false) * 16
     }
 }
 
@@ -2466,10 +2544,7 @@ impl Runtime {
                 commit: None,
                 ignore_whitespace: false,
             },
-            (DiffSlot::Changes, None) => state.diff()?.target().clone(),
-            (DiffSlot::Commit, _) => state.commit_diff()?.target().clone(),
-            (DiffSlot::Compare, _) => state.compare_diff()?.target().clone(),
-            (DiffSlot::Lines, _) => state.lines_diff()?.target().clone(),
+            _ => state.diff_in(slot)?.target().clone(),
         };
         self.submit_open_version(key, target, side)
     }
@@ -2939,6 +3014,7 @@ impl Runtime {
         }
         state.commit_requested = Some(oid.to_owned());
         state.commit_diff = None;
+        stream_commit_requested(&self.scheduler, state, &mut self.pending);
         let oid = oid.to_owned();
         self.scheduler
             .submit(JobSpec::read(key, COMMIT_DETAILS_JOB_LABEL, move |ctx| {
@@ -2953,16 +3029,7 @@ impl Runtime {
         let target = path.and_then(|path| {
             let commit = self.repos.get(key)?.commit.as_ref()?;
             let file = commit.files.iter().find(|f| f.path == path)?;
-            Some(DiffTarget {
-                kind: DiffKind::Commit,
-                path: file.path.clone(),
-                original_path: file.original_path.clone(),
-                commit: Some(CommitSide {
-                    oid: commit.oid.clone(),
-                    parent: commit.parents.first().cloned(),
-                }),
-                ignore_whitespace: false,
-            })
+            Some(commit_file_target(commit, file))
         });
         self.select_slot(key, DiffSlot::Commit, target, full);
     }
@@ -2971,19 +3038,20 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
-        let Some(mut target) = target else {
-            *state.slot_mut(slot) = None;
+        let Some(target) = target else {
+            if let Some(current) = state.slot_mut(slot) {
+                *current = None;
+            }
             return;
         };
-        target.ignore_whitespace = false;
-        target.ignore_whitespace = self.config.diff_ignore_whitespace
-            && target.kind.ignores_whitespace()
-            && !state.whitespace_shown.contains(&target);
+        let target = shown_target(&self.config, state, target);
         if slot == DiffSlot::Changes && state.draft.as_ref().is_some_and(|d| d.path != target.path)
         {
             state.draft = None;
         }
-        let current = state.slot_mut(slot);
+        let Some(current) = state.slot_mut(slot) else {
+            return;
+        };
         let same = current.as_ref().is_some_and(|d| d.target == target);
         let retry = same
             && current
@@ -3020,9 +3088,14 @@ impl Runtime {
             self.config.diff_ignore_whitespace = on;
             let keys: Vec<PathBuf> = self.repos.keys().cloned().collect();
             for key in keys {
-                for slot in [DiffSlot::Changes, DiffSlot::Commit, DiffSlot::Compare] {
+                let mut slots = vec![DiffSlot::Changes, DiffSlot::Commit, DiffSlot::Compare];
+                if let Some(stream) = self.repos.get(&key).and_then(|s| s.stream.as_ref()) {
+                    slots.extend(stream.loaded_files().map(DiffSlot::Stream));
+                }
+                for slot in slots {
                     self.reselect_whitespace(&key, slot);
                 }
+                self.stream_whitespace_changed(&key, None);
             }
         }
         self.save_config()
@@ -3035,7 +3108,7 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
-        let Some(diff) = state.slot_mut(slot).as_ref() else {
+        let Some(diff) = state.diff_in(slot) else {
             return;
         };
         if !diff.target.ignore_whitespace {
@@ -3047,6 +3120,9 @@ impl Runtime {
         };
         state.whitespace_shown.insert(shown);
         self.reselect_whitespace(key, slot);
+        if let DiffSlot::Stream(file) = slot {
+            self.stream_whitespace_changed(key, Some(file));
+        }
     }
 
     /// Selects the diff in `slot` again for the current whitespace setting
@@ -3055,7 +3131,7 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
-        let Some(diff) = state.slot_mut(slot).as_ref() else {
+        let Some(diff) = state.diff_in(slot) else {
             return;
         };
         if !diff.target.kind.ignores_whitespace() {
@@ -3068,7 +3144,7 @@ impl Runtime {
         let Some(diff) = self
             .repos
             .get_mut(key)
-            .and_then(|s| s.slot_mut(slot).as_mut())
+            .and_then(|s| s.diff_mut(slot))
             .filter(|d| d.target != target)
         else {
             return;
@@ -3098,7 +3174,7 @@ impl Runtime {
         if let Some(diff) = self
             .repos
             .get_mut(key)
-            .and_then(|state| state.slot_mut(slot).as_mut())
+            .and_then(|state| state.diff_mut(slot))
         {
             diff.folds.clear();
         }
@@ -3112,7 +3188,7 @@ impl Runtime {
         let Some(diff) = self
             .repos
             .get_mut(key)
-            .and_then(|state| state.slot_mut(slot).as_mut())
+            .and_then(|state| state.diff_mut(slot))
         else {
             return;
         };
@@ -3136,14 +3212,14 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
-        let Some(diff) = state.slot_mut(slot).as_mut() else {
+        let Some(diff) = state.diff_mut(slot) else {
             return;
         };
         change(&mut diff.expansion);
         if submit_old_file(&self.scheduler, state, slot) {
             return;
         }
-        if let Some(diff) = state.slot_mut(slot).as_mut() {
+        if let Some(diff) = state.diff_mut(slot) {
             diff.relayout();
         }
         self.pending.push(RuntimeEvent::DiffChanged {
@@ -5151,6 +5227,23 @@ impl Runtime {
             submit_old_file(&self.scheduler, state, DiffSlot::Compare);
             return;
         }
+        if label == STREAM_DIFF_JOB_LABEL {
+            apply_stream_diff(
+                &self.scheduler,
+                &self.config,
+                state,
+                &mut self.diff_generation,
+                job,
+                kind,
+                &repo,
+                out,
+            );
+            return;
+        }
+        if label == STREAM_FIND_JOB_LABEL {
+            apply_stream_find(state, job, kind, &repo, out);
+            return;
+        }
         if label == LINES_DIFF_JOB_LABEL {
             apply_diff(state, DiffSlot::Lines, kind, &repo, out);
             submit_diff_states(&self.scheduler, state, DiffSlot::Lines);
@@ -5183,14 +5276,18 @@ impl Runtime {
         }
         if label == LINE_STATES_JOB_LABEL {
             apply_line_states(state, job, kind, &repo, out);
-            for slot in [DiffSlot::Changes, DiffSlot::Commit, DiffSlot::Compare] {
+            for slot in state
+                .diff_slots()
+                .into_iter()
+                .filter(|s| *s != DiffSlot::Lines)
+            {
                 submit_old_file(&self.scheduler, state, slot);
             }
             return;
         }
         if label == OLD_FILE_JOB_LABEL {
             if let EventKind::Finished(result) = kind {
-                apply_old_file(state, result.ok(), &repo, out);
+                apply_old_file(state, job, result.ok(), &repo, out);
             }
             return;
         }
@@ -5200,7 +5297,7 @@ impl Runtime {
         }
         if label == IMAGE_SIDES_JOB_LABEL {
             apply_image_sides(state, job, kind, &repo, out);
-            for slot in DIFF_SLOTS {
+            for slot in state.diff_slots() {
                 submit_image_reread(&self.scheduler, state, slot);
             }
             return;
@@ -5234,6 +5331,7 @@ impl Runtime {
                 {
                     state.commit = Some(*details);
                     state.rebuild_commit_rows();
+                    stream_commit_loaded(&self.scheduler, &self.config, state, out);
                     out.push(RuntimeEvent::CommitLoaded { repo });
                 }
                 EventKind::Finished(Err(error)) if error.kind != GitErrorKind::Cancelled => {
@@ -5985,6 +6083,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Amend(_)
         | JobOutput::AmendChanges { .. }
         | JobOutput::Commit(_)
+        | JobOutput::StreamFind(_)
         | JobOutput::Compare { .. }
         | JobOutput::Discarded(_)
         | JobOutput::PatchCheck(_)
@@ -6689,18 +6788,42 @@ fn pop_stash(
     }
 }
 
+/// The diff of `file` in `commit` (against its first parent).
+fn commit_file_target(commit: &CommitDetails, file: &crate::repo::CommitFile) -> DiffTarget {
+    DiffTarget {
+        kind: DiffKind::Commit,
+        path: file.path.clone(),
+        original_path: file.original_path.clone(),
+        commit: Some(CommitSide {
+            oid: commit.oid.clone(),
+            parent: commit.parents.first().cloned(),
+        }),
+        ignore_whitespace: false,
+    }
+}
+
+/// `target` as a diff shows it: without whitespace changes when the
+/// setting leaves them out of its kind, unless Show changes asked for them.
+fn shown_target(config: &Config, state: &RepoState, mut target: DiffTarget) -> DiffTarget {
+    target.ignore_whitespace = false;
+    target.ignore_whitespace = config.diff_ignore_whitespace
+        && target.kind.ignores_whitespace()
+        && !state.whitespace_shown.contains(&target);
+    target
+}
+
 /// Starts loading `state`'s selected diff in `slot` as `generation`. A file
 /// committed as staged also loads its staged diff, to try picking its lines.
 fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, generation: u64) {
     let key = state.key.clone();
     let toplevel = state.toplevel.clone();
     let as_staged = slot == DiffSlot::Changes && state.diff_as_staged();
-    let shown = state.slot_mut(slot).as_ref().map(|d| d.target.clone());
+    let shown = state.diff_in(slot).map(|d| d.target.clone());
     let inputs = match (slot, shown) {
         (DiffSlot::Changes, Some(target)) => diff_inputs(state, &target),
         _ => None,
     };
-    let (Some(diff), Some(toplevel)) = (state.slot_mut(slot).as_mut(), toplevel) else {
+    let (Some(diff), Some(toplevel)) = (state.diff_mut(slot), toplevel) else {
         return;
     };
     diff.generation = generation;
@@ -6917,11 +7040,11 @@ fn reload_slot_diff(
     slot: DiffSlot,
     generation: &mut u64,
 ) {
-    let Some(target) = state.slot_mut(slot).as_ref().map(|d| d.target.clone()) else {
+    let Some(target) = state.diff_in(slot).map(|d| d.target.clone()) else {
         return;
     };
     let inputs = diff_inputs(state, &target);
-    let Some(diff) = state.slot_mut(slot).as_mut() else {
+    let Some(diff) = state.diff_mut(slot) else {
         return;
     };
     let failed = diff.error.is_some() && !diff.loading;
@@ -7060,8 +7183,8 @@ fn apply_image_sides(
         EventKind::Finished(_) | EventKind::Cancelled => None,
         EventKind::Started | EventKind::Progress(_) => return,
     };
-    for slot in DIFF_SLOTS {
-        let Some(diff) = state.slot_mut(slot).as_mut() else {
+    for slot in state.diff_slots() {
+        let Some(diff) = state.diff_mut(slot) else {
             continue;
         };
         let Some((_, generation, early)) = diff.sides_job.filter(|(j, _, _)| *j == job) else {
@@ -7103,7 +7226,7 @@ fn submit_image_reread(scheduler: &JobScheduler, state: &mut RepoState, slot: Di
     let Some(toplevel) = state.toplevel.clone() else {
         return;
     };
-    let Some(diff) = state.slot_mut(slot).as_mut() else {
+    let Some(diff) = state.diff_mut(slot) else {
         return;
     };
     let generation = diff.generation;
@@ -7146,7 +7269,7 @@ fn submit_markdown_images(scheduler: &JobScheduler, state: &mut RepoState, slot:
     let Some(toplevel) = state.toplevel.clone() else {
         return;
     };
-    let Some(diff) = state.slot_mut(slot).as_mut() else {
+    let Some(diff) = state.diff_mut(slot) else {
         return;
     };
     let generation = diff.generation;
@@ -7197,8 +7320,8 @@ fn apply_markdown_images(
         EventKind::Finished(_) | EventKind::Cancelled => None,
         EventKind::Started | EventKind::Progress(_) => return,
     };
-    for slot in DIFF_SLOTS {
-        let Some(diff) = state.slot_mut(slot).as_mut() else {
+    for slot in state.diff_slots() {
+        let Some(diff) = state.diff_mut(slot) else {
             continue;
         };
         if !diff.images_job.is_some_and(|(j, _)| j == job) {
@@ -7226,7 +7349,7 @@ fn submit_diff_states(scheduler: &JobScheduler, state: &mut RepoState, slot: Dif
     let Some(toplevel) = state.toplevel.clone() else {
         return;
     };
-    let Some(diff) = state.slot_mut(slot).as_mut() else {
+    let Some(diff) = state.diff_mut(slot) else {
         return;
     };
     let generation = diff.generation;
@@ -7259,7 +7382,7 @@ fn submit_diff_states(scheduler: &JobScheduler, state: &mut RepoState, slot: Dif
             .filter(|o| !o.is_empty() && !o.bytes().all(|b| b == b'0'))
             .map_or(StatesSource::None, |oid| StatesSource::Blob(oid.to_owned()))
     };
-    let read_old = matches!(old, StatesSource::Blob(_)) && !diff.old_loading;
+    let read_old = matches!(old, StatesSource::Blob(_)) && diff.old_job.is_none();
     diff.states_read_old = read_old;
     let syntax = diff.syntax;
     let job = scheduler.submit(JobSpec::read(&key, LINE_STATES_JOB_LABEL, move |ctx| {
@@ -7373,8 +7496,12 @@ fn apply_line_states(
         EventKind::Started | EventKind::Progress(_) => return,
     };
     let mut changed = None;
-    for slot in [DiffSlot::Changes, DiffSlot::Commit, DiffSlot::Compare] {
-        let Some(diff) = state.slot_mut(slot).as_mut() else {
+    for slot in state
+        .diff_slots()
+        .into_iter()
+        .filter(|s| *s != DiffSlot::Lines)
+    {
+        let Some(diff) = state.diff_mut(slot) else {
             continue;
         };
         let Some((_, generation)) = diff.states_job.filter(|(j, _)| *j == job) else {
@@ -7455,28 +7582,30 @@ fn fits_new_side(diff: &DiffState, new: &LineStates) -> bool {
 fn submit_old_file(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot) -> bool {
     let key = state.key.clone();
     let for_find = state.find_wants_old_file(slot);
-    let Some(diff) = state.slot_mut(slot).as_mut() else {
+    let Some(diff) = state.diff_mut(slot) else {
         return false;
     };
     let oid = match diff.old_oid() {
         Some(oid) if diff.needs_old_file(for_find) => oid.to_owned(),
         _ => return false,
     };
-    diff.old_loading = true;
-    scheduler.submit(JobSpec::read(&key, OLD_FILE_JOB_LABEL, move |ctx| {
-        let text = ctx
-            .backend()
-            .blob(ctx.repo(), &oid, OLD_FILE_LIMIT, ctx.cancel_token())?
-            .map(crate::diff::encoding::text_for_diff);
-        Ok(JobOutput::OldFile { oid, text })
-    }));
+    diff.old_job = Some(
+        scheduler.submit(JobSpec::read(&key, OLD_FILE_JOB_LABEL, move |ctx| {
+            let text = ctx
+                .backend()
+                .blob(ctx.repo(), &oid, OLD_FILE_LIMIT, ctx.cancel_token())?
+                .map(crate::diff::encoding::text_for_diff);
+            Ok(JobOutput::OldFile { oid, text })
+        })),
+    );
     true
 }
 
-/// Stores a read old file in the diffs waiting for it. When the read failed
-/// or the file was too large, their gaps close again.
+/// Stores a read old file in the diff that asked for it (by `job`). When
+/// the read failed or the file was too large, its gaps close again.
 fn apply_old_file(
     state: &mut RepoState,
+    job: JobId,
     result: Option<JobOutput>,
     repo: &Path,
     out: &mut Vec<RuntimeEvent>,
@@ -7489,11 +7618,11 @@ fn apply_old_file(
         Some(JobOutput::OldFile { oid, text: None }) => (None, Some(oid)),
         _ => (None, None),
     };
-    for slot in DIFF_SLOTS {
-        let Some(diff) = state.slot_mut(slot).as_mut().filter(|d| d.old_loading) else {
+    for slot in state.diff_slots() {
+        let Some(diff) = state.diff_mut(slot).filter(|d| d.old_job == Some(job)) else {
             continue;
         };
-        diff.old_loading = false;
+        diff.old_job = None;
         match &old {
             Some(old) if diff.old_oid() == Some(old.oid()) => diff.old = Some(Arc::clone(old)),
             _ => {
@@ -7546,7 +7675,7 @@ fn apply_diff(
     out: &mut Vec<RuntimeEvent>,
 ) {
     let mut resolve: Option<Box<FileDiff>> = None;
-    let Some(current) = state.slot_mut(slot).as_mut() else {
+    let Some(current) = state.diff_mut(slot) else {
         return;
     };
     match kind {

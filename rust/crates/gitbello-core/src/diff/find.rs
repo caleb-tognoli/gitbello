@@ -357,6 +357,34 @@ impl FindResults {
         }
     }
 
+    /// Like [`Self::nearest`] without wrapping: `None` when no match comes
+    /// after (`forward`) or before the point. Without a row, from before
+    /// the first row (forward) or past the last (backward).
+    pub fn nearest_within(
+        &self,
+        rows: FindRows<'_>,
+        row: Option<usize>,
+        side: u8,
+        column: Option<u32>,
+        forward: bool,
+    ) -> Option<usize> {
+        let Some(row) = row else {
+            return match forward {
+                true => (!self.matches.is_empty()).then_some(0),
+                false => self.matches.len().checked_sub(1),
+            };
+        };
+        let target = column.map_or((row, 0, 0, 0, 0), |column| (row, 1, 0, side, column));
+        let key = |m: &FindMatch| rows.place(m.anchor).map(|p| p.key(m.side, m.start));
+        let before = |m: &FindMatch| key(m).is_some_and(|k| k.cmp(&target) == Ordering::Less);
+        let at = self.matches.partition_point(before);
+        if forward {
+            (at < self.matches.len()).then_some(at)
+        } else {
+            at.checked_sub(1)
+        }
+    }
+
     /// The matches in `buckets` equal slices of `strip` (the rows' strip),
     /// top down: 1 where a slice holds one. A match in a collapsed gap sits
     /// among the lines the gap takes on the strip.

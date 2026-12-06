@@ -554,10 +554,16 @@ pub fn identities(list: &[(&str, &str)]) -> Array<VarDictionary> {
 
 /// A commit file row: `{path, original_path, code}`.
 pub fn commit_file_row(file: &CommitFile) -> VarDictionary {
+    let (additions, deletions) = file
+        .stat
+        .map_or((-1, -1), |(a, r)| (i64::from(a), i64::from(r)));
     vdict! {
         "path" => &path_str(&file.path),
         "original_path" => &file.original_path.as_deref().map_or_else(GString::new, path_str),
         "code" => change_letter(file.change),
+        // Lines added and removed; -1 for a binary file.
+        "additions" => additions,
+        "deletions" => deletions,
     }
 }
 

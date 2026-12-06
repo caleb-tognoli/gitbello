@@ -60,6 +60,17 @@ fn details_of_root_normal_rename_and_merge_commits() {
         (1, 0),
         "a pure rename adds no lines, a.txt one"
     );
+    assert_eq!(
+        rename.stat,
+        Some((0, 0)),
+        "each file carries its line counts"
+    );
+    let edited = details
+        .files
+        .iter()
+        .find(|f| f.path == Path::new("a.txt"))
+        .expect("a.txt listed");
+    assert_eq!(edited.stat, Some((1, 0)));
 
     // A file diff in that commit, and the root commit's diff.
     let target = DiffTarget {
@@ -131,6 +142,13 @@ fn binary_files_in_commits_report_sizes() {
     repo.git(&["commit", "-q", "-am", "bigger"]);
     let head = repo.head();
     let parent = repo.git(&["rev-parse", "HEAD^"]);
+    let details = backend(&repo)
+        .commit_details(repo.path(), &head, &CancelToken::new())
+        .unwrap();
+    assert_eq!(
+        details.files[0].stat, None,
+        "a binary file has no line counts"
+    );
     let target = DiffTarget {
         kind: DiffKind::Commit,
         path: PathBuf::from("i.bin"),

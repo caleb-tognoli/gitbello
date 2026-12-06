@@ -431,7 +431,7 @@ func selected_line_text() -> String:
 		View.CHANGES:
 			diff = _changes.diff_panel().view()
 		View.HISTORY:
-			diff = _history.details().diff_panel().view()
+			diff = _history.details().shown_view()
 		View.COMPARE:
 			diff = _compare.diff_panel().view()
 		View.FILE:
@@ -509,8 +509,8 @@ func file_history_target() -> Dictionary:
 			diff = _file_view.blame_view()
 		View.HISTORY:
 			var details: CommitDetails = _history.details()
-			diff = details.diff_panel().view()
-			path = details.file_list().path_at(details.file_list().cursor)
+			diff = details.shown_view()
+			path = details.shown_file()
 			if details.commit_oid() != String(session.status().get("oid", "")):
 				start = details.commit_oid()
 				start_name = details.summary_text()
@@ -559,11 +559,11 @@ func line_history_target() -> Dictionary:
 			old_side = ["", "", false, _original_path(&"changes", path)]
 		View.HISTORY:
 			var details: CommitDetails = _history.details()
-			diff = details.diff_panel().view()
-			path = details.file_list().path_at(details.file_list().cursor)
+			diff = details.shown_view()
+			path = details.shown_file()
 			var oid: String = details.commit_oid()
 			new_side = _commit_side(oid, details.summary_text(), head, path)
-			old_side = _parent_side(oid, details.summary_text(), _original_path(&"commit", path))
+			old_side = _parent_side(oid, details.summary_text(), _original_path(StringName(details.shown_slot()), path))
 		View.COMPARE:
 			path = _compare.current_file()
 			diff = _compare.diff_panel().view()

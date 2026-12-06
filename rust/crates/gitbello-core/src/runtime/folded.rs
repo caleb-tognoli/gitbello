@@ -194,6 +194,7 @@ impl Runtime {
             state.apply_fold();
             self.pending
                 .push(RuntimeEvent::FoldedChanged { repo: key.clone() });
+            stream_rows_changed(state, &mut self.pending);
         }
     }
 
@@ -208,7 +209,10 @@ impl Runtime {
         }
         match list {
             FoldList::Changes => state.rebuild_changes(),
-            FoldList::Commit => state.rebuild_commit_rows(),
+            FoldList::Commit => {
+                state.rebuild_commit_rows();
+                stream_rows_changed(state, &mut self.pending);
+            }
             FoldList::Compare => {
                 let open = state.fold_open.compare.clone();
                 let fold = state.fold.clone();

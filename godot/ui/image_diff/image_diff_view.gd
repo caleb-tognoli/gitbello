@@ -57,6 +57,9 @@ var captions: PackedStringArray = PackedStringArray(["Old", "New"]):
 		captions = value
 		queue_redraw()
 
+## Set by an outer scroll (`DiffStream`'s cards): the plain wheel scrolls
+## it by `notches` (positive down) and Ctrl+wheel zooms instead.
+var wheel_host: Callable = Callable()
 var _textures: Array[Texture2D] = [null, null]
 ## The id of the bytes each side shows (set by the caller, to skip decoding
 ## the same image again).
@@ -390,6 +393,21 @@ func _area(side: int) -> Rect2:
 	return full
 
 
+## How tall the view must be to show images `image_height` pixels tall at
+## 100% in the current mode: the margins, the captions (split), the onion
+## slider and room for the zoom bar over them (above and below the images,
+## which are centred).
+func height_for(image_height: float) -> float:
+	var margin: float = float(get_theme_constant(&"margin", THEME_TYPE))
+	var bar: float = _bar.get_combined_minimum_size().y + margin
+	var height: float = image_height * actual_scale() + margin * 2.0 + bar * 2.0
+	if mode == "split":
+		height += _caption_height()
+	elif mode == "onion" and interactive:
+		height += _slider.get_combined_minimum_size().y + margin
+	return ceilf(height)
+
+
 func _caption_height() -> float:
 	var font: Font = get_theme_font(&"font", &"Label")
 	return font.get_height(get_theme_font_size(&"font_size", &"Label")) + 6.0
@@ -652,7 +670,9 @@ func _on_button(button: InputEventMouseButton) -> void:
 			var notches: float = button.factor if button.factor > 0.0 else 1.0
 			var vertical: bool = button.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]
 			var towards: float = 1.0 if button.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_LEFT] else -1.0
-			if vertical and not button.shift_pressed:
+			if vertical and not button.shift_pressed and wheel_host.is_valid() and not button.ctrl_pressed:
+				wheel_host.call(-towards * notches)
+			elif vertical and not button.shift_pressed:
 				_wheel_zoom(towards * notches, button.position)
 			else:
 				pan_by(Vector2(towards * WHEEL_PAN * notches, 0.0))

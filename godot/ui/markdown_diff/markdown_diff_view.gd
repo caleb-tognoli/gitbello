@@ -31,6 +31,8 @@ extends ScrollContainer
 ## A link to a repository file was clicked: its path and the heading after
 ## `#` (empty for none).
 signal file_link_clicked(path: String, anchor: String)
+## The document's height changed (`content_height`), as its blocks build.
+signal content_resized()
 
 const THEME_TYPE: StringName = &"MarkdownDiff"
 const TEXT_TYPE: StringName = &"MarkdownText"
@@ -80,6 +82,13 @@ var expander: Callable = Callable()
 ## `func(index: int) -> Dictionary`: picture `index` as `{format, bytes, id}`
 ## (`RepoSession.markdown_image`), empty while it is read.
 var image_source: Callable = Callable()
+## Set by an outer scroll (`DiffStream`'s cards): the wheel scrolls it by
+## pixels (`func(dy: float)`) and the scroll strip stays hidden.
+var wheel_host: Callable = Callable():
+	set(value):
+		wheel_host = value
+		place_strip()
+		_show_strip()
 
 var _margin: MarginContainer = MarginContainer.new()
 var _column: VBoxContainer = VBoxContainer.new()
@@ -126,6 +135,7 @@ func _init() -> void:
 	get_v_scroll_bar().value_changed.connect(func(_value: float) -> void: _strip.queue_redraw())
 	_column.sort_children.connect(_strip.queue_redraw)
 	_margin.resized.connect(_strip.queue_redraw)
+	_margin.resized.connect(func() -> void: content_resized.emit())
 	set_process(false)
 
 
@@ -393,6 +403,23 @@ func _follow() -> void:
 		scroll_vertical = maxi(0, int(_block_top(_follow_block) - gap * 2.0))
 
 
+## Where to scroll to show each changed block as `jump_to_change` does, in
+## pixels from the document's top (an All files card steps through them);
+## the blocks are built up to the last change first, so call it again a
+## frame later for laid-out positions.
+func change_stops() -> PackedFloat64Array:
+	var out: PackedFloat64Array = PackedFloat64Array()
+	if _changes.is_empty():
+		return out
+	_build_until(int(_changes[_changes.size() - 1]))
+	var gap: float = float(get_theme_constant(&"gap", THEME_TYPE))
+	for index: int in _changes:
+		var top: float = _block_top(index)
+		if top != INF:
+			out.append(maxf(0.0, top - gap * 2.0))
+	return out
+
+
 ## Where block `index` starts, in pixels from the document's top.
 func _block_top(index: int) -> float:
 	var control: Control = block_control(index)
@@ -411,14 +438,25 @@ func attach_strip() -> void:
 func place_strip() -> void:
 	if _strip.get_parent() == null:
 		return
-	var width: float = _strip.strip_width()
+	var width: float = _strip.strip_width() if not wheel_host.is_valid() else 0.0
 	_strip.offset_left = -width
 	_strip.offset_right = 0.0
 	offset_right = -width
 
 
 func _show_strip() -> void:
-	_strip.visible = visible and not _blocks.is_empty()
+	_strip.visible = visible and not _blocks.is_empty() and not wheel_host.is_valid()
+
+
+## With a `wheel_host`, the wheel scrolls the outer view (before the
+## container would scroll itself).
+func _gui_input(event: InputEvent) -> void:
+	var mouse: InputEventMouseButton = event as InputEventMouseButton
+	if wheel_host.is_valid() and mouse != null and mouse.pressed and not mouse.shift_pressed 			and mouse.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		var direction: float = -1.0 if mouse.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0
+		var factor: float = mouse.factor if mouse.factor > 0.0 else 1.0
+		wheel_host.call(direction * factor * VirtualList.WHEEL_ROWS * _line_height())
+		accept_event()
 
 
 ## Centres the column at its widest, with the margin on each side.

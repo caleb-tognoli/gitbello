@@ -223,6 +223,8 @@ pub enum JobOutput {
     },
     /// One commit's details.
     Commit(Box<CommitDetails>),
+    /// A chunk of History's All files Find count.
+    StreamFind(Box<crate::runtime::StreamFindOutput>),
     /// A comparison (`Runtime::open_compare`); `generation` as for diffs.
     Compare {
         generation: u64,
