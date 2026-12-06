@@ -800,6 +800,23 @@ commits naming the conflicted files took 136–219 ms (the first run cold).
 The job also builds the selection's tree in a temporary index first, as the
 absorb check does.
 
+## Restack check
+
+Debug build, Windows (20 cores), a stack whose branches (one commit each) are
+each checked out in their own worktree, the base moved by one commit. The
+check replays every moving branch on throwaway commits and reads the status
+of every stack worktree; the check dialog opens after 0.2 s with a spinner
+until it arrives ([STACKS.md](STACKS.md)).
+
+```text
+case                                          time to the dialog's rows
+3 branches (restack_flow_smoke)               1.5–2.1 s
+6 branches (restack_flow_smoke)               2.5–7.3 s (7.3 s beside other smoke runs)
+6 branches, gitbello-cli restack --dry-run    check 2.7–3.0 s (3 runs)
+merge dialog, rebase with Move branches above 1.7–2.1 s to the rows (3 branches)
+merge dialog, a plain rebase's check          0.17 s
+```
+
 ## Smoke suite: shards and a compile-only pass
 
 `cargo xtask smoke` wall time, warm build, on the machine above (20 threads,

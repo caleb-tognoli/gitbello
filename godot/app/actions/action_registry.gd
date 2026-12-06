@@ -251,6 +251,10 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"worktree.unlock": &"Unlock",
 	&"changes.include_all": &"CommitIncluded",
 	&"changes.exclude_all": &"CommitExcluded",
+	&"stack.restack": &"GitRebase",
+	&"stack.push": &"GitPush",
+	&"stack.set_parent": &"GitStack",
+	&"stack.remove": &"Remove",
 }
 
 ## Short labels for menus and tooltip cards (`Action.menu_label`), where the
@@ -355,6 +359,8 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"search.open": "Search in files…",
 	&"search.collapse_all": "Collapse all",
 	&"search.expand_all": "Expand all",
+	&"stack.restack": "Restack…",
+	&"stack.set_parent": "Stack on…",
 }
 
 ## Where an action's shortcut works: `GLOBAL` anywhere, the others in one part

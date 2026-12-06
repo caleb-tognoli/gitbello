@@ -196,12 +196,13 @@ func close_worktree(path: String) -> void:
 	if v == null:
 		return
 	var was_active: bool = v == _active
+	# Read before the view goes: it may be the only one that knows.
+	var main: String = main_worktree()
 	_views.erase(v)
 	Core.close_session(v.session)
 	v.queue_free()
 	if was_active:
 		_active = null
-		var main: String = main_worktree()
 		if not main.is_empty() and not Paths.same(main, path) and show_worktree(main):
 			return
 		if not _views.is_empty():
@@ -417,6 +418,7 @@ func _connect(v: WorktreeView) -> void:
 	v.state_changed.connect(_on_view_state.bind(v))
 	v.notice.connect(_forward_notice)
 	v.worktree_open_requested.connect(_on_open_requested)
+	v.worktree_conflicts_requested.connect(_on_conflicts_requested)
 	v.worktree_close_requested.connect(close_worktree)
 	v.worktree_delete_requested.connect(_delete_worktree)
 	v.worktree_move_requested.connect(_move_worktree)
@@ -425,8 +427,9 @@ func _connect(v: WorktreeView) -> void:
 
 
 func _disconnect(v: WorktreeView) -> void:
-	for sig: Signal in [v.state_changed, v.notice, v.worktree_open_requested, v.worktree_close_requested,
-			v.worktree_delete_requested, v.worktree_move_requested, v.worktree_located, v.worktree_missing]:
+	for sig: Signal in [v.state_changed, v.notice, v.worktree_open_requested, v.worktree_conflicts_requested,
+			v.worktree_close_requested, v.worktree_delete_requested, v.worktree_move_requested, v.worktree_located,
+			v.worktree_missing]:
 		for connection: Dictionary in sig.get_connections():
 			var callable: Callable = connection["callable"]
 			if callable.get_object() == self:
@@ -439,6 +442,12 @@ func _forward_notice(title_text: String, message: String) -> void:
 
 func _on_open_requested(path: String) -> void:
 	show_worktree(path)
+
+
+## A Restack stopped on conflicts in worktree `path`: show it on its resolver.
+func _on_conflicts_requested(path: String) -> void:
+	if show_worktree(path) and view_for(path) != null:
+		view_for(path).show_conflicts()
 
 
 func _activate(v: WorktreeView) -> void:

@@ -16,7 +16,7 @@ static func ref(type: String) -> Array:
 	match type:
 		"branch":
 			return [&"branch.checkout", &"branch.new_worktree", &"branch.merge", &"", &"branch.new", &"tag.new", &"", compare_ref(),
-				&"branch.copy_name", &"branch.open_web", &"", &"branch.rename", &"branch.set_upstream", &"",
+				stack(), &"branch.copy_name", &"branch.open_web", &"", &"branch.rename", &"branch.set_upstream", &"",
 				&"branch.delete"]
 		"remote":
 			return [&"branch.checkout", &"branch.new_worktree", &"branch.merge", &"", &"branch.new", &"tag.new", &"", compare_ref(),
@@ -113,6 +113,19 @@ static func home_row() -> Array:
 static func compare_ref() -> Dictionary:
 	return ActionMenu.family(_t("Compare"), [&"compare.with_current", &"compare.with"], {
 		&"compare.with_current": _t("With current branch"), &"compare.with": _t("With…")}, &"GitCompare")
+
+
+## Stack ▸ for a local branch (docs/STACKS.md):
+## a branch outside a stack only shows Stack on…, listed flat.
+static func stack() -> Dictionary:
+	return ActionMenu.family(_t("Stack"), stack_items(), {&"stack.restack": _t("Restack…"),
+		&"stack.push": _t("Push stack"), &"stack.set_parent": _t("Stack on…"),
+		&"stack.remove": _t("Remove from stack")}, &"GitStack")
+
+
+## The Stack actions, for Stack ▸ and the stack bar's ⋯.
+static func stack_items() -> Array:
+	return [&"stack.restack", &"stack.push", &"", &"stack.set_parent", &"stack.remove"]
 
 
 ## Compare ▸ for a commit.

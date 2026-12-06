@@ -35,7 +35,10 @@ const MENUS: Array[Array] = [
 		&"worktree.prune", &"repo.refresh"]],
 	["Worktree", [&"task.new", &"worktree.setup", &"",
 		["Sync", [&"sync.pull", &"sync.pull_merge", &"sync.pull_rebase", &"sync.pull_ff_only", &"", &"sync.push",
-			&"sync.force_push"]], &"",
+			&"sync.force_push"]],
+		["Stack", [&"stack.restack", &"stack.push", &"", &"stack.set_parent", &"stack.remove"], {
+			&"stack.restack": "Restack…", &"stack.push": "Push stack", &"stack.set_parent": "Stack on…",
+			&"stack.remove": "Remove from stack"}], &"",
 		["Open in", [&"worktree.open_terminal", &"worktree.show_in_file_manager"], {
 			&"worktree.open_terminal": "Terminal", &"worktree.show_in_file_manager": "File manager"}],
 		&"worktree.copy_path", &"", &"worktree.move", &"worktree.locate", &"worktree.lock", &"worktree.unlock", &"",

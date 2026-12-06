@@ -1644,6 +1644,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	ready_banner.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"OperationBannerReady", ready_banner)
 	theme.set_color(&"icon_color", &"OperationBannerReady", p.added)
+	_add_stack_bar(theme, p)
 	# The busy overlay dims one worktree's panes
 	_variation(theme, &"BusyOverlay", &"Panel")
 	theme.set_stylebox(&"panel", &"BusyOverlay", _box(Color(p.background, 0.7)))
@@ -2624,6 +2625,57 @@ static func swatch(color: Color) -> Texture2D:
 
 static func _variation(theme: Theme, variation: StringName, base: StringName) -> void:
 	theme.set_type_variation(variation, base)
+
+
+## The stack bar over History and Changes (`StackBar`): compact chips, the
+## current one outlined, an amber mark when out of date, a merged badge; the
+## merged strip under it in amber, the paused note in grey.
+static func _add_stack_bar(theme: Theme, p: Palette) -> void:
+	_variation(theme, &"StackBar", &"PanelContainer")
+	var bar: StyleBoxFlat = _box(p.surface, 0, Vector4(10, 3, 6, 3))
+	bar.border_color = p.border
+	bar.border_width_bottom = 1
+	theme.set_stylebox(&"panel", &"StackBar", bar)
+	theme.set_constant(&"separation", &"StackBar", 6)
+	theme.set_constant(&"icon_size", &"StackBar", 16)
+	theme.set_color(&"icon_color", &"StackBar", p.text_muted)
+	_variation(theme, &"StackBarRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"StackBarRow", 6)
+	var chip: Vector4 = Vector4(7, 2, 7, 2)
+	for entry: Array in [[&"StackChip", Color.TRANSPARENT, Color.TRANSPARENT],
+			[&"StackChipHover", p.hover, Color.TRANSPARENT],
+			[&"StackChipCurrent", Color(p.accent, 0.12), p.accent],
+			[&"StackChipCurrentHover", Color(p.accent, 0.22), p.accent]]:
+		_variation(theme, entry[0], &"PanelContainer")
+		theme.set_stylebox(&"panel", entry[0], _box(entry[1], 5, chip, entry[2], 1))
+		theme.set_stylebox(&"focus", entry[0], _box(Color.TRANSPARENT, 5, Vector4.ZERO, p.accent, 2))
+	theme.set_constant(&"separation", &"StackChip", 5)
+	theme.set_constant(&"max_width", &"StackChip", 220)
+	theme.set_constant(&"mark_size", &"StackChip", 8)
+	theme.set_color(&"out_of_date_color", &"StackChip", p.modified)
+	for entry: Array in [[&"StackChipName", p.text_muted], [&"StackChipNameCurrent", p.text],
+			[&"StackChipNameMerged", Color(p.text_muted, 0.7)], [&"StackSeparator", Color(p.text_muted, 0.6)]]:
+		_variation(theme, entry[0], &"Label")
+		theme.set_color(&"font_color", entry[0], entry[1])
+	_variation(theme, &"StackMergedBadge", &"Label")
+	theme.set_stylebox(&"normal", &"StackMergedBadge", _box(Color(p.added, 0.2), 8, Vector4(6, 0, 6, 1)))
+	theme.set_color(&"font_color", &"StackMergedBadge", p.added)
+	theme.set_font_size(&"font_size", &"StackMergedBadge", 11)
+	theme.set_font(&"font", &"StackMergedBadge", bold_font())
+	# The merged strip: amber like a pull, one row under the bar
+	_variation(theme, &"StackStrip", &"PanelContainer")
+	var strip: StyleBoxFlat = _box(p.background.blend(Color(p.modified, 0.14)), 0, Vector4(12, 3, 6, 3))
+	strip.border_color = Color(p.modified, 0.5)
+	strip.border_width_bottom = 1
+	theme.set_stylebox(&"panel", &"StackStrip", strip)
+	theme.set_color(&"icon_color", &"StackStrip", p.modified)
+	# The paused note: quiet grey, it only tells where the Restack waits
+	_variation(theme, &"StackNote", &"PanelContainer")
+	var note: StyleBoxFlat = _box(p.background.blend(Color(p.text, 0.06)), 0, Vector4(12, 3, 6, 3))
+	note.border_color = p.border
+	note.border_width_bottom = 1
+	theme.set_stylebox(&"panel", &"StackNote", note)
+	theme.set_color(&"icon_color", &"StackNote", p.text_muted)
 
 
 static func _box(color: Color, radius: int = 0, margins: Vector4 = Vector4.ZERO,

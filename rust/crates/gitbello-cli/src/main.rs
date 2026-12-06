@@ -13,7 +13,9 @@ mod markdown_fixture;
 mod oplog_cmd;
 mod range_diff_cmd;
 mod repo_cmds;
+mod restack_cmd;
 mod shelf_cmds;
+mod stack_cmd;
 mod stream_cmd;
 mod syntax_fixture;
 mod whitespace_fixture;
@@ -77,6 +79,22 @@ commands:
                                    upstream, fast-forwarded as Repository
                                    → Fast-forward ▸ All does (moves refs and pulls
                                    worktrees: throwaway repos only)
+  stack <root> [--squash] [--record] [--time]
+                                   the stacked branches with each one's state
+                                   (--squash: also look for squash merges);
+                                   --record writes the links it inferred
+  stack-push <root> <branch> [--dry-run] [--time]
+                                   what Push stack does for the stack the
+                                   branch is in, then pushes it (all or none
+                                   per remote: throwaway repos only)
+  restack <root> <branch> [--only] [--dry-run] [--time]
+                                   what Restack does for the branch's stack
+                                   (--only: that branch alone), then does it
+                                   (moves refs, resets worktrees, may stop on a
+                                   conflict: throwaway repos only)
+  restack <root> --continue|--abort [--time]
+                                   finishes the rebase a paused Restack waits
+                                   for in that worktree and carries it on
   file-history <root> <file> [--from <rev>] [--rows a..b] [--lines a..b] [--patch] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
@@ -153,6 +171,9 @@ fn main() -> Result<()> {
         Some("oplog") => oplog_cmd::run(rest),
         Some("range-diff") => range_diff_cmd::run(rest),
         Some("fast-forward") => fast_forward_cmd::run(rest),
+        Some("stack") => stack_cmd::run(rest),
+        Some("stack-push") => stack_cmd::push(rest),
+        Some("restack") => restack_cmd::run(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
         Some("search") => repo_cmds::search(rest),

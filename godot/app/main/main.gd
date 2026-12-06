@@ -918,7 +918,7 @@ func _register_actions() -> void:
 			func() -> void: current_view().cycle_view(-1), PackedStringArray(["Alt+PageUp"]), has_repo, no_repo)
 	Actions.register(&"view.shelves", "Shelves", "View",
 			func() -> void: current_page().show_view(WorktreeView.View.SHELVES), PackedStringArray(),
-			func() -> bool: return current_page() != null and not current_page().session.shelves().is_empty(),
+			func() -> bool: return current_page() != null and current_page().session != null 				and not current_page().session.shelves().is_empty(),
 			_says("No shelves"))
 	# Alt+number follows the switch as it shows: Shelves, Compare and File
 	# history come and go, so the third button is not always the same view.
@@ -947,6 +947,7 @@ func _register_actions() -> void:
 	_register_change_actions()
 	_register_sync_actions()
 	_register_branch_actions()
+	StackActions.register(self)
 	_register_merge_actions()
 	_register_worktree_actions()
 	_register_compare_actions()

@@ -12,7 +12,9 @@ extends PopupPanel
 ## each branch's last commit is and emits `merge_chosen` instead. It fits its
 ## rows, up to the theme's `height`. Opened to move a shelf
 ## (`open_to_move`), it lists the local branches but the shelf's own, current
-## first, under a header naming the shelf, and emits `move_chosen`.
+## first, under a header naming the shelf, and emits `move_chosen`. Opened
+## to stack a branch (`open_to_stack_on`), it lists the local branches but
+## that one and those stacked above it, and emits `stack_on_chosen`.
 
 ## A branch was chosen: a ref like `{type, name, short, commit, is_head,
 ## upstream, worktree}` (`type` is `branch` or `remote`).
@@ -28,6 +30,8 @@ signal new_worktree_requested(ref: Dictionary)
 signal merge_chosen(ref: Dictionary)
 ## A branch to move a shelf to was chosen (see `open_to_move`).
 signal move_chosen(ref: Dictionary)
+## The branch to stack a branch on was chosen (see `open_to_stack_on`).
+signal stack_on_chosen(branch: String, ref: Dictionary)
 
 const THEME_TYPE: StringName = &"BranchPopover"
 const RECENT_COUNT: int = 5
@@ -47,6 +51,11 @@ var _merging: bool = false
 var _moving: bool = false
 var _move_from: String = ""
 var _move_name: String = ""
+## Picking the branch to stack `_stack_branch` on: it and the branches above
+## it (`_stack_above`) are left out.
+var _stacking: bool = false
+var _stack_branch: String = ""
+var _stack_above: PackedStringArray = PackedStringArray()
 var _header_icon: TextureRect = null
 ## Rows with commits to push or pull: their pills are drawn on a layer over
 ## the tree.
@@ -122,6 +131,7 @@ func _ready() -> void:
 ## branch to merge into the current one.
 func open_below(anchor: Control, merging: bool = false) -> void:
 	_moving = false
+	_stacking = false
 	_merging = merging
 	_header.visible = merging
 	_header_icon.texture = AppTheme.icon(&"GitMerge")
@@ -134,12 +144,28 @@ func open_below(anchor: Control, merging: bool = false) -> void:
 ## from `from_branch` ("" for none), which is left out.
 func open_to_move(anchor: Control, shelf_name: String, from_branch: String) -> void:
 	_merging = false
+	_stacking = false
 	_moving = true
 	_move_from = from_branch
 	_move_name = shelf_name
 	_header.visible = true
 	_header_icon.texture = AppTheme.icon(&"GitShelf")
 	_header_label.text = tr("Move “%s” to") % shelf_name
+	_new_button.visible = false
+	_popup_below(anchor)
+
+
+## Opens under `anchor` to pick the local branch `branch` goes on (Stack
+## on…); `above` are the branches stacked on it, which can't be its parent.
+func open_to_stack_on(anchor: Control, branch: String, above: PackedStringArray) -> void:
+	_merging = false
+	_moving = false
+	_stacking = true
+	_stack_branch = branch
+	_stack_above = above
+	_header.visible = true
+	_header_icon.texture = AppTheme.icon(&"GitStack")
+	_header_label.text = tr("Stack %s on") % branch
 	_new_button.visible = false
 	_popup_below(anchor)
 
@@ -214,11 +240,13 @@ func _rebuild() -> void:
 		return
 	var query: String = _filter.text().strip_edges().to_lower()
 	for section: Array in sections(session.branch_refs(), _merging):
-		if _moving and String(section[0]) == "Remote":
+		if (_moving or _stacking) and String(section[0]) == "Remote":
 			continue
 		var refs: Array[Dictionary] = []
 		refs.assign((section[1] as Array).filter(func(ref: Dictionary) -> bool:
 			if _moving and String(ref["short_name"]) == _move_from:
+				return false
+			if _stacking and (String(ref["short_name"]) == _stack_branch or String(ref["short_name"]) in _stack_above):
 				return false
 			return query.is_empty() or String(ref["short_name"]).to_lower().contains(query)))
 		if refs.is_empty():
@@ -306,7 +334,7 @@ func _fit() -> void:
 	_tree.visible = last != null
 	_empty.visible = last == null
 	_empty.text = tr("No matching branches") if not _filter.text().strip_edges().is_empty() \
-			else tr("No other branches") if _merging or _moving else tr("No branches")
+			else tr("No other branches") if _merging or _moving or _stacking else tr("No branches")
 	_tree.custom_minimum_size.y = 0.0
 	var rows: float = 0.0
 	if last != null:
@@ -342,6 +370,8 @@ func _notification(what: int) -> void:
 			_header_label.text = tr("Merge into %s") % session.current_branch()
 		elif _moving:
 			_header_label.text = tr("Move “%s” to") % _move_name
+		elif _stacking:
+			_header_label.text = tr("Stack %s on") % _stack_branch
 		_rebuild()
 
 
@@ -386,7 +416,7 @@ func _add_ref(parent: TreeItem, ref: Dictionary) -> void:
 		tooltip += "\n" + tr("tracks %s") % String(ref["upstream"])
 	if elsewhere:
 		tooltip += "\n" + tr("Checked out in %s") % worktree
-	elif not _merging and not _moving and not bool(ref["is_head"]):
+	elif not _merging and not _moving and not _stacking and not bool(ref["is_head"]):
 		tooltip += "\n" + tr("Open in new worktree") + TooltipCard.SHORTCUT_SEPARATOR + "Alt+Enter"
 	item.set_tooltip_text(0, tooltip)
 	item.set_icon(0, AppTheme.icon(&"StatusSuccess" if bool(ref["is_head"])
@@ -444,6 +474,8 @@ func _choose(item: TreeItem) -> void:
 		merge_chosen.emit(item.get_metadata(0) as Dictionary)
 	elif _moving:
 		move_chosen.emit(item.get_metadata(0) as Dictionary)
+	elif _stacking:
+		stack_on_chosen.emit(_stack_branch, item.get_metadata(0) as Dictionary)
 	else:
 		branch_chosen.emit(item.get_metadata(0) as Dictionary)
 
@@ -457,7 +489,7 @@ static func _is_alt_enter(event: InputEvent) -> bool:
 
 ## Alt+Enter on `item`: its branch in a new worktree (not while merging).
 func _open_in_worktree(item: TreeItem) -> void:
-	if _merging or _moving or item == null or not item.get_metadata(0) is Dictionary:
+	if _merging or _moving or _stacking or item == null or not item.get_metadata(0) is Dictionary:
 		return
 	hide()
 	new_worktree_requested.emit(item.get_metadata(0) as Dictionary)

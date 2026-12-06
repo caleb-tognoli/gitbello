@@ -226,6 +226,18 @@ func toast_count() -> int:
 	return count
 
 
+## Every toast's message, oldest first ("" for a toast without one) (for
+## tests).
+func toast_messages() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for child: Node in _stack.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		var message: Label = child.find_child("Message", true, false) as Label
+		out.append(message.text if message != null else "")
+	return out
+
+
 ## Every toast's title text, oldest first (for tests).
 func toast_texts() -> PackedStringArray:
 	var out: PackedStringArray = PackedStringArray()

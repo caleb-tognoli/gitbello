@@ -33,6 +33,8 @@ signal changes_requested(conflicts: bool)
 signal compare_requested(target: String)
 ## A commit message to offer in the commit box (after a squash merge).
 signal message_suggested(summary: String, body: String)
+## A Restack stopped on conflicts in worktree `path`: show its resolver.
+signal conflicts_requested(path: String)
 
 const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
 const MERGE_DIALOG: PackedScene = preload("res://app/merge/merge_dialog.tscn")
@@ -77,6 +79,8 @@ var feedback: Feedback = null
 var _form: FormDialog = null
 var _confirm: ConfirmationDialog = ConfirmationDialog.new()
 var _on_confirm: Callable = Callable()
+## Restack's and Push stack's dialogs and what follows them.
+var _stack: StackFlows = StackFlows.new()
 ## Checkouts started here: job id -> `{name, start, origin}`; `start` is
 ## `func(changes: String) -> int` (`keep`, `bring` or `leave`).
 var _checkouts: Dictionary[int, Dictionary] = {}
@@ -208,6 +212,7 @@ func _ready() -> void:
 	_merge_dialog = MERGE_DIALOG.instantiate() as MergeDialog
 	_merge_dialog.start_requested.connect(_start_merge)
 	_merge_dialog.compare_requested.connect(compare_requested.emit)
+	_merge_dialog.restack_requested.connect(func() -> void: _stack.apply_check(session.current_branch()))
 	_merge_dialog.session = session
 	add_child(_merge_dialog)
 	_absorb_dialog = AbsorbDialog.new()
@@ -218,6 +223,8 @@ func _ready() -> void:
 	_apply_patch.changes_requested.connect(changes_requested.emit)
 	_apply_patch.session = session
 	add_child(_apply_patch)
+	_stack.ops = self
+	add_child(_stack)
 
 
 func _notification(what: int) -> void:
@@ -235,6 +242,7 @@ func set_session(value: RepoSession) -> void:
 		session.refs_changed.disconnect(_on_refs_for_delete)
 		session.reset_check_ready.disconnect(_on_reset_check)
 	session = value
+	_stack.session = value
 	_base_popover.session = value
 	if _merge_dialog != null:
 		_merge_dialog.session = value
@@ -3011,3 +3019,83 @@ func _on_confirmed() -> void:
 	_on_confirm = Callable()
 	if run.is_valid():
 		run.call()
+
+
+# --- Stacks -------------------------------------------------------------------
+
+## Why Restack can't run on `branch`'s stack (translated), or "": a Restack
+## paused somewhere, the stack up to date, or a worktree holding one of its
+## branches with local changes or an operation in progress. Other worktrees
+## (the base's, unrelated branches') don't count.
+func restack_block(branch: String) -> String:
+	var info: Dictionary = session.stack_info(branch)
+	if info.is_empty():
+		return tr("Not in a stack")
+	var paused: Dictionary = session.restack_paused()
+	if not paused.is_empty():
+		return tr("Restack paused at %s") % String(paused["branch"])
+	if bool(info["up_to_date"]):
+		return tr("Stack is up to date")
+	var held: PackedStringArray = info["worktrees"]
+	for worktree: Dictionary in session.worktrees():
+		var path: String = String(worktree["path"])
+		if not held.has(path) and not Array(held).any(func(p: String) -> bool: return Paths.same(p, path)):
+			continue
+		var where: String = String(worktree["short_name"])
+		var operation: String = String(worktree["operation"])
+		if not operation.is_empty():
+			return tr("%s: %s") % [where, tr(String(OPERATION_FACTS.get(operation, operation)))]
+		if int(worktree["tracked_changed"]) > 0:
+			return tr("%s has local changes") % where
+	return ""
+
+
+## Restack… for `branch`'s stack: the check dialog first, then the Restack.
+func restack(branch: String) -> void:
+	_stack.restack(branch)
+
+
+## Restack's and Push stack's flows (for tests and screenshots).
+func stack_flows() -> StackFlows:
+	return _stack
+
+
+## Puts back what Restack job `job` moved, all or nothing (the stack bar's
+## undo strip).
+func undo_restack(job: int) -> void:
+	var count: int = (session.restacked(job).get("moves", []) as Array).size()
+	var names: String = tr("1 branch") if count == 1 else tr("%d branches") % count
+	_track(session.undo_restack(job), tr("Putting back %s") % names, tr("Put back %s") % names)
+
+
+## Deletes `branch`, which a Restack took out of its stack as merged, with
+## the existing flows: the Delete worktree form when a linked worktree has
+## it checked out (its branch row ticked once found merged; deleting the
+## worktree shown here shows another first), else the branch delete (the
+## main worktree is never deleted: on its branch, the delete switches first).
+func delete_merged(branch: String) -> void:
+	for wt: Dictionary in session.worktrees():
+		if String(wt["branch"]) == branch and not bool(wt["detached"]) and not bool(wt["is_main"]):
+			remove_worktree(RepoTab.worktree_ref(wt))
+			return
+	delete_branch(branch)
+
+
+## Shows worktree `path` on its resolver (a Restack stopped there).
+func show_conflicts_in(path: String) -> void:
+	conflicts_requested.emit(path)
+
+
+## Stacks `branch` on `parent` (Stack on…'s choice).
+func stack_on(branch: String, parent: String) -> int:
+	return _track(session.set_stack_parent(branch, parent), tr("Stacking %s on %s") % [branch, parent])
+
+
+func remove_from_stack(branch: String) -> int:
+	return _track(session.remove_from_stack(branch), tr("Removing %s from its stack") % branch)
+
+
+## Push stack: plans what each branch of `branch`'s stack needs, then pushes,
+## confirming first when a force push is among them.
+func push_stack(branch: String) -> void:
+	_stack.push_stack(branch)

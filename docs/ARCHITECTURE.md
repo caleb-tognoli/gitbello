@@ -263,5 +263,6 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - [SHELF_OPERATIONS.md](SHELF_OPERATIONS.md): shelves following a renamed branch, moving a shelf, cleaning up shelves.
 - [FOLDED_FILES.md](FOLDED_FILES.md): pattern groups that fold files under a header in Changes, a commit's files and Compare.
 - [OPERATION_LOG.md](OPERATION_LOG.md): the log of ref changes per repository and Restore.
+- [STACKS.md](STACKS.md): stacked branches: links, the stack bar, Restack, Push stack and the merge dialog's Move branches above.
 - [APPLY_PATCH.md](APPLY_PATCH.md): applying patch and mailbox files, as changes or commits.
 - [perf.md](perf.md): measured timings.

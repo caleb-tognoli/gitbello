@@ -6,6 +6,19 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Stacked branches
+- Restack… checks the whole stack first: a row per branch with the commits it moves,
+  where it stops on a conflict, the pushed commits it rewrites and the worktree that moves
+  with it, and what blocks it. A conflict selects the worktree its rebase runs in, the
+  banner naming the Restack and what follows after Continue; Continue carries on with the
+  branches above.
+- After a Restack the stack bar offers Undo, and Delete for a merged branch that left the
+  stack.
+- Push stack asks first when it would force-push, listing every push, with a ▾ to push
+  without the force pushes.
+- Rebasing the bottom branch of a stack onto its base offers Move branches above (N), on by
+  default.
+
 ### Command palette
 - The palette finds files: type part of a name or path and the best matches are listed
   with everything else. A changed file opens in Changes with its row selected (clearing a

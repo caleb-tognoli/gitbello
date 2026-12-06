@@ -453,6 +453,7 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
             label,
             state,
         } => {
+            let finished = matches!(state, JobState::Finished(_)).then(|| label.clone());
             let job = i64::try_from(job).unwrap_or(i64::MAX).to_variant();
             if REPOSITORY_JOB_LABELS.contains(&label.as_str()) {
                 let path = path_str(&repo).to_variant();
@@ -524,6 +525,9 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 JobState::Cancelled => {
                     session.emit_signal("job_cancelled", &[job, label]);
                 }
+            }
+            if let Some(label) = finished {
+                crate::stack::after_job(sessions, &repo, &label);
             }
         }
     }

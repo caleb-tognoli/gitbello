@@ -348,6 +348,23 @@ pub enum JobOutput {
     FastForwarded(Box<crate::runtime::FastForwardResult>),
     /// The fast-forward of this job was undone.
     FastForwardUndone(JobId),
+    /// Every stack (`Runtime::load_stacks`).
+    Stacks(Box<crate::stack::Stacks>),
+    /// The squash check's answers by commit (true: merged by content).
+    StacksMerged(Box<std::collections::HashMap<String, bool>>),
+    /// What Push stack would do (`Runtime::load_stack_push_plan`).
+    StackPushPlan(Box<crate::stack::StackPushPlan>),
+    /// What Push stack did (`Runtime::push_stack`).
+    StackPushed(Box<crate::stack::StackPushResult>),
+    /// What Restack would do (`Runtime::load_restack_check`).
+    RestackCheck(Box<crate::restack::RestackCheck>),
+    /// What a Restack did, or a carry-on after its rebase
+    /// (`Runtime::restack`).
+    Restacked(Box<crate::restack::Restacked>),
+    /// The Restack of this job was undone.
+    RestackUndone(JobId),
+    /// The paused Restack of the repository, if any.
+    RestackPaused(Option<Box<crate::restack::RestackPaused>>),
     /// What an ignore rule would do (see `Runtime::load_ignore_preview`).
     IgnorePreview(Box<crate::ignore::IgnorePreview>),
     /// The rules viewer's model (`Runtime::load_ignore_rules`).

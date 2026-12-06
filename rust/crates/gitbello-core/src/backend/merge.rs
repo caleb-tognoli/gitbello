@@ -860,7 +860,7 @@ impl CliBackend {
     }
 
     /// See [`HeadInfo::rewritten`]. `branch` is the full ref name.
-    fn rewrote_upstream(
+    pub(super) fn rewrote_upstream(
         &self,
         repo: &Path,
         branch: &str,

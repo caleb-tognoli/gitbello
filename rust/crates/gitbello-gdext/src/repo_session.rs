@@ -209,6 +209,26 @@ impl RepoSession {
     /// (`rebase_check`).
     #[signal]
     fn rebase_check_ready(target: GString);
+
+    /// The stacks were read again or the squash check answered
+    /// (`stack()`, `stack_info(branch)`).
+    #[signal]
+    fn stacks_changed();
+
+    /// The check requested with `load_restack_check` arrived
+    /// (`restack_check()`).
+    #[signal]
+    fn restack_check_ready();
+
+    /// The plan requested with `load_stack_push_plan` arrived
+    /// (`stack_push_plan()`).
+    #[signal]
+    fn stack_push_plan_ready();
+
+    /// A Restack of this repository may have paused, carried on or ended,
+    /// in any of its worktrees (`restack_paused()`).
+    #[signal]
+    fn restack_paused_changed();
     /// The check requested with `load_reset_check(target)` arrived
     /// (`reset_check`, empty when it failed).
     #[signal]

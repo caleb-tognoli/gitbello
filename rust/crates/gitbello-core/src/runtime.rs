@@ -87,8 +87,10 @@ mod oplog;
 mod patch;
 mod repo_search;
 mod reset;
+mod restack;
 mod shelf_ops;
 mod shelve_lines;
+mod stack;
 mod stream;
 mod trust;
 mod web_pages;
@@ -159,6 +161,12 @@ pub use repo_search::{
 };
 use reset::ResetState;
 pub use reset::{RESET_CHECK_JOB_LABEL, RESET_JOB_LABEL};
+use restack::RestackRepoState;
+pub use restack::{
+    check_restack, continue_restack, read_restack_state, restack_job, undo_restack_job,
+    CONTINUE_RESTACK_JOB_LABEL, READ_RESTACK_JOB_LABEL, RESTACK_CHECK_JOB_LABEL, RESTACK_JOB_LABEL,
+    UNDO_RESTACK_JOB_LABEL,
+};
 pub use shelf_ops::{
     cleanup_scan, drop_shelves, move_branch_shelves, move_one_shelf, moved_message, BranchRename,
     DroppedShelf, MovedShelf, ShelfCandidate, DISCARD_SHELVES_JOB_LABEL, MAX_SHELF_OPS_UNDO,
@@ -166,6 +174,14 @@ pub use shelf_ops::{
     UNDO_RENAME_BRANCH_JOB_LABEL, UNDO_SHELF_MOVE_JOB_LABEL,
 };
 use shelf_ops::{ShelfOpsState, ShelfUndo};
+use stack::StackState;
+pub use stack::{
+    check_stacks_merged, link_created_branch, plan_stack_push, push_stack_job, read_stacks,
+    read_stacks_from, record_stack_links, remove_from_stack_job, set_stack_parent_job,
+    CHECK_STACKS_MERGED_JOB_LABEL, PUSH_STACK_JOB_LABEL, READ_STACKS_JOB_LABEL,
+    RECORD_STACK_LINKS_JOB_LABEL, REMOVE_FROM_STACK_JOB_LABEL, SET_STACK_PARENT_JOB_LABEL,
+    STACK_PUSH_PLAN_JOB_LABEL,
+};
 use stream::{
     apply_stream_diff, apply_stream_find, stream_commit_loaded, stream_commit_requested,
     stream_rows_changed, CommitStream,
@@ -1007,6 +1023,8 @@ pub struct RepoState {
     new_worktree: NewWorktreeState,
     shelf_ops: ShelfOpsState,
     fast_forward: FastForwardState,
+    stack: StackState,
+    restack: RestackRepoState,
     /// The status plus the ignored paths, while "Show ignored files" is on.
     listed: Option<RepoStatus>,
     /// The default remote's tags and the commits it lacks.
@@ -1101,6 +1119,8 @@ impl RepoState {
             new_worktree: NewWorktreeState::default(),
             shelf_ops: ShelfOpsState::default(),
             fast_forward: FastForwardState::default(),
+            stack: StackState::default(),
+            restack: RestackRepoState::default(),
             listed: None,
             remote: RemoteKnowledge::default(),
         }
@@ -4116,6 +4136,13 @@ impl Runtime {
             .get(key)
             .and_then(RepoState::current_branch)
             .map(str::to_owned);
+        // A new branch from a local branch sits on it (stacked branches).
+        let created = match (&op, self.repos.get(key)) {
+            (RefOp::CreateBranch { name, start, .. }, Some(state)) => state
+                .created_parent(start)
+                .map(|parent| (name.clone(), parent)),
+            _ => None,
+        };
         // A rename's shelves follow it (`apply_shelf_ops_event`).
         let renamed = match &op {
             RefOp::RenameBranch { old, new } => Some(BranchRename {
@@ -4130,6 +4157,9 @@ impl Runtime {
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                     let (Some(operation), Some(branch)) = (run, branch) else {
                         backend.ref_op(&toplevel, &op, cancel)?;
+                        if let Some((name, parent)) = &created {
+                            link_created_branch(backend, &toplevel, name, parent, cancel);
+                        }
                         return Ok(match renamed {
                             Some(rename) => JobOutput::BranchRenamed(Box::new(rename)),
                             None => JobOutput::Done,
@@ -4970,6 +5000,7 @@ impl Runtime {
         self.advance_repo_searches(&mut out);
         self.share_with_siblings();
         self.run_auto_fetch(&mut out);
+        self.advance_stacks();
         let latest = self.runner.log().latest_seq();
         if latest != self.log_seq {
             self.log_seq = latest;
@@ -5432,6 +5463,9 @@ impl Runtime {
         if Self::apply_reset_event(state, job, &label, &kind, &repo, out) {
             return;
         }
+        if let EventKind::Finished(Ok(JobOutput::Fetched { .. })) = kind {
+            state.stack.fetched();
+        }
         if matches!(
             kind,
             EventKind::Finished(Ok(JobOutput::Fetched { .. }
@@ -5452,6 +5486,11 @@ impl Runtime {
         if Self::apply_branch_delete_event(state, job, &label, &kind, &repo, out) {
             return;
         }
+        self.apply_stack_event(job, &label, &kind, &repo);
+        self.apply_restack_event(job, &label, &kind, &repo);
+        let Some(state) = self.repos.get_mut(&repo) else {
+            return;
+        };
         Self::apply_new_worktree_event(state, job, &label, &kind);
         Self::apply_fast_forward_event(state, job, &kind);
         if label == MERGE_PREVIEW_JOB_LABEL {
@@ -6055,6 +6094,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
                 state.head_info_stale = true;
             }
             state.labels = labels_by_commit(&refs);
+            state.stack.refs_changed();
             state.refs = Some(refs);
             state.remotes = Some(remotes.iter().map(|r| r.name.clone()).collect());
             state.remote_list = Some(remotes);
@@ -6159,6 +6199,14 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::WorktreeMoved(_)
         | JobOutput::FastForwarded(_)
         | JobOutput::FastForwardUndone(_)
+        | JobOutput::Stacks(_)
+        | JobOutput::StacksMerged(_)
+        | JobOutput::StackPushPlan(_)
+        | JobOutput::StackPushed(_)
+        | JobOutput::RestackCheck(_)
+        | JobOutput::Restacked(_)
+        | JobOutput::RestackUndone(_)
+        | JobOutput::RestackPaused(_)
         | JobOutput::DefaultBranch(_) => {}
         JobOutput::ShelfChanged { .. } | JobOutput::ShelfUndone(_) => {}
     }

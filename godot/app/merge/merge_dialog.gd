@@ -18,6 +18,9 @@ extends ConfirmationDialog
 signal start_requested(target: String, shown: String, strategy: String, message: String, shelve: bool)
 ## Compare was pressed: show the current branch beside `target` in Compare.
 signal compare_requested(target: String)
+## Rebase with Move branches above on: Restack the current branch's stack as
+## the box's check found (docs/STACKS.md).
+signal restack_requested()
 
 const THEME_TYPE: StringName = &"MergeDialog"
 const BADGE: StringName = &"SummaryBadge"
@@ -41,12 +44,14 @@ var session: RepoSession = null:
 		if session != null:
 			session.merge_preview_ready.disconnect(_on_preview)
 			session.rebase_check_ready.disconnect(_on_rebase_check)
+			session.restack_check_ready.disconnect(_on_stack_check)
 			session.job_finished.disconnect(_on_job_finished)
 		session = value
 		_popover.session = value
 		if session != null:
 			session.merge_preview_ready.connect(_on_preview)
 			session.rebase_check_ready.connect(_on_rebase_check)
+			session.restack_check_ready.connect(_on_stack_check)
 			session.job_finished.connect(_on_job_finished)
 
 ## What is merged: a full ref name or a commit, and how it is shown.
@@ -100,6 +105,13 @@ var _conflicts: MergeSection = MergeSection.new()
 var _commits: MergeSection = MergeSection.new()
 ## A rebase's incoming commits (`_commits` lists what it replays).
 var _incoming: MergeSection = MergeSection.new()
+## Rebasing the bottom branch of a stack onto its base: Move branches above
+## (N), on by default, with the branches it also moves as rows (the Restack
+## check's), and that check once it arrived (its job, -1 until asked).
+var _stack_box: CheckBox = CheckBox.new()
+var _stack_rows: VBoxContainer = VBoxContainer.new()
+var _stack_check: Dictionary = {}
+var _stack_job: int = -1
 
 
 func _ready() -> void:
@@ -180,6 +192,10 @@ func _ready() -> void:
 		_segments[id] = button
 	_picker.add_child(switch)
 	_box.add_child(_picker)
+	_stack_box.button_pressed = true
+	_stack_box.toggled.connect(func(_on: bool) -> void: _render())
+	_box.add_child(_stack_box)
+	_box.add_child(_stack_rows)
 	# One line until the message has more: the box grows with its text.
 	_message.placeholder_text = tr("Merge commit message")
 	_message.scroll_fit_content_height = true
@@ -230,6 +246,9 @@ func _load(target: String, shown: String) -> void:
 	_rebase = {}
 	_rebase_job = -1
 	_rebase_failure = ""
+	_stack_check = {}
+	_stack_job = -1
+	_stack_box.set_pressed_no_signal(true)
 	_preview_job = session.load_merge_preview(target) if session != null else -1
 	if _preview_job < 0:
 		_failure = tr("This cannot be merged")
@@ -250,6 +269,8 @@ func set_strategy(id: String) -> bool:
 		_rebase_job = session.load_rebase_check(_target)
 		if _rebase_job < 0:
 			_rebase_failure = tr("This cannot be rebased")
+	if id == "rebase" and _stack_job < 0 and _stack_above() > 0:
+		_stack_job = session.load_restack_check(session.current_branch(), "stack")
 	_render()
 	return true
 
@@ -385,6 +406,8 @@ func _render() -> void:
 		_clear_badges()
 	_note.visible = false
 	_incoming.visible = false
+	_stack_box.visible = false
+	_stack_rows.visible = false
 	_picker.visible = not final
 	for id: String in _segments:
 		_segments[id].disabled = checking
@@ -507,7 +530,7 @@ func _render_rebase(p: Dictionary, into: String) -> void:
 		else:
 			_add_badge(&"GitConflict", tr("Conflicts"), &"error")
 		_add_badge(&"FileList", _files(int(p["file_count"])), &"neutral")
-		if changes > 0:
+		if changes > 0 and not stack_moving():
 			_add_badge(&"StatusWarning", tr("%d shelved") % changes, &"warning",
 					tr("A rebase needs the local changes out of the way. They go on a shelf first and come back after a clean rebase; if it stops on conflicts, they stay on the shelf until it is finished."))
 		var pushed: int = int(p.get("own_pushed", 0))
@@ -554,6 +577,7 @@ func _render_rebase(p: Dictionary, into: String) -> void:
 	ok.icon = AppTheme.icon(&"GitRebase")
 	ok.disabled = waiting or not _rebase_failure.is_empty()
 	ok.tooltip_text = tr("Checking for conflicts…") if waiting else _rebase_failure
+	_render_stack(ok)
 	_fit_later()
 
 
@@ -569,6 +593,9 @@ func _start() -> void:
 	var overlap: PackedStringArray = _preview.get("overlap", PackedStringArray())
 	var message: String = _message.text if _strategy == "merge" else ""
 	var shelve: bool = session.change_count() > 0 if _strategy == "rebase" else not overlap.is_empty()
+	if stack_moving():
+		restack_requested.emit()
+		return
 	start_requested.emit(_target, _shown, _strategy, message, shelve)
 
 
@@ -580,6 +607,113 @@ func _compare() -> void:
 	_compared = {"target": _target, "strategy": _strategy}
 	hide()
 	compare_requested.emit(_target)
+
+
+# --- Move branches above ---------------------------------------------------------
+
+## How many other branches of the current branch's stack Restack would move
+## with it, when it sits directly on the stack's base and is rebased onto
+## that base (or what Restack goes onto); 0 otherwise (no box).
+func _stack_above() -> int:
+	if session == null:
+		return 0
+	var stack: Dictionary = session.stack()
+	if stack.is_empty():
+		return 0
+	var on_base: bool = false
+	for member: Dictionary in stack["chain"]:
+		if bool(member["current"]):
+			on_base = String(member["parent"]) == String(stack["base"]) and not bool(member["parent_gone"]) \
+					and String(member["merged"]).is_empty()
+	var shown: String = _target.trim_prefix("refs/heads/").trim_prefix("refs/remotes/")
+	if not on_base or not (shown == String(stack["base"]) or shown == String(stack["onto"])):
+		return 0
+	if not _stack_check.is_empty():
+		return maxi(0, StackFlows.moving_count(_stack_check) - 1)
+	return (stack["members"] as PackedStringArray).size() - 1
+
+
+## Whether the rebase moves the branches above too (Rebase picked, the box
+## shown and on).
+func stack_moving() -> bool:
+	return _strategy == "rebase" and _stack_box.button_pressed and _stack_above() > 0
+
+
+func _on_stack_check() -> void:
+	if not visible or _stack_job < 0 or not _stack_check.is_empty():
+		return
+	var found: Dictionary = session.restack_check()
+	if String(found.get("branch", "")) != session.current_branch() or String(found.get("scope", "")) != "stack":
+		return
+	_stack_check = found
+	_render()
+
+
+## The box and, while it is on, the branches it also moves, what blocks it
+## and the button ("Restack 3 branches").
+func _render_stack(ok: Button) -> void:
+	var above: int = _stack_above()
+	_stack_box.visible = above > 0
+	_stack_box.text = tr("Move branches above (%d)") % above
+	_stack_rows.visible = stack_moving()
+	for child: Node in _stack_rows.get_children():
+		_stack_rows.remove_child(child)
+		child.queue_free()
+	if not stack_moving():
+		return
+	ok.icon = AppTheme.icon(&"GitStack")
+	if _stack_check.is_empty():
+		var waiting: StackRow = StackRow.new(&"GitBranch", "", [{"text": tr("Checking…"), "busy": true}], true)
+		_stack_rows.add_child(waiting)
+		ok.text = tr("Restack")
+		ok.disabled = true
+		ok.tooltip_text = tr("Checking for conflicts…")
+		return
+	for row: StackRow in StackFlows.rows_of(_stack_check, session.current_branch()):
+		_stack_rows.add_child(row)
+	var conflict: Dictionary = _stack_check["conflict"]
+	if bool(conflict.get("switches", false)):
+		_stack_rows.add_child(_stack_line(tr("Runs here: switches this worktree to %s") % String(conflict["branch"]),
+				&"DimLabel"))
+	var blockers: Array = _stack_check["blockers"]
+	for blocker: Dictionary in blockers:
+		_stack_rows.add_child(_stack_line(StackFlows.blocker_text(blocker, session), &"WarningLabel"))
+	var moving: int = StackFlows.moving_count(_stack_check)
+	ok.text = tr("Restack and resolve…") if not conflict.is_empty() \
+			else tr("Restack 1 branch") if moving == 1 else tr("Restack %d branches") % moving
+	var reason: String = StackFlows.blocker_text(blockers[0] as Dictionary, session) if not blockers.is_empty() \
+			else tr("Stack is up to date") if moving == 0 else ""
+	ok.disabled = not reason.is_empty()
+	ok.tooltip_text = reason
+
+
+func _stack_line(text: String, variation: StringName) -> Label:
+	var label: Label = Label.new()
+	label.text = text
+	label.theme_type_variation = variation
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	return label
+
+
+## The box and the lines under it: each row's branch with its facts, then
+## the Runs here and blocker lines (for tests and screenshots).
+func stack_box() -> CheckBox:
+	return _stack_box
+
+
+func stack_lines() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if not _stack_rows.visible:
+		return out
+	for child: Node in _stack_rows.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		if child is StackRow:
+			var row: StackRow = child as StackRow
+			out.append("%s: %s" % [row.branch_name(), ", ".join(row.fact_texts())])
+		elif child is Label:
+			out.append((child as Label).text)
+	return out
 
 
 ## The footer's Compare button (for tests and screenshots).

@@ -25,6 +25,7 @@ const VERBS: Dictionary[String, String] = {
 	"new task": "Worktree", "add worktree": "Worktree", "remove worktree": "Remove",
 	"clean up worktrees": "Clean up", "undo new worktree": "Undo worktree",
 	"restore operation": "Restore", "undo restore": "Undo restore", "outside": "Outside",
+	"restack": "Restack", "continue restack": "Restack", "undo restack": "Undo restack", "push stack": "Push",
 }
 ## The confirmation's sections, in order: plan action → heading.
 const SECTIONS: Array[Array] = [["move", "Moves"], ["recreate", "Recreates"], ["delete", "Deletes"],

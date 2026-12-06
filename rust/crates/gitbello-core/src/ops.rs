@@ -59,6 +59,22 @@ pub enum SyncOp {
         upstream: Option<(String, String)>,
     },
     Push(PushSpec),
+    /// `git push --atomic` of several branches to one remote: all or none.
+    PushAtomic(AtomicPush),
+}
+
+/// One `git push --atomic` invocation ([`SyncOp::PushAtomic`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicPush {
+    pub remote: String,
+    /// Full refspecs, such as `refs/heads/a:refs/heads/a`.
+    pub refspecs: Vec<String>,
+    /// Destination refs force pushed, each refused unless the remote branch
+    /// is still at the commit given (pinned to the last fetch, as
+    /// [`PushSpec::force_with_lease`]).
+    pub leases: Vec<(String, String)>,
+    /// `-u`: the pushed branches track their remote counterparts.
+    pub set_upstream: bool,
 }
 
 /// One `git push` invocation.

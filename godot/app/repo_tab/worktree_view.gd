@@ -13,6 +13,8 @@ signal state_changed()
 signal notice(title: String, message: String)
 ## A worktree should show (a branch checked out there, a new task).
 signal worktree_open_requested(path: String)
+## A Restack stopped on conflicts in worktree `path`: show it on its resolver.
+signal worktree_conflicts_requested(path: String)
 ## A worktree is about to be removed: its view should close.
 signal worktree_close_requested(path: String)
 ## The worktree's folder was deleted outside gitbello: the tab closes the
@@ -126,6 +128,8 @@ var _overlay_doing: String = ""
 var _overlay_detail: String = ""
 ## One left-column width shared by Changes, History and Shelves.
 var _sidebar_width: int = 0
+## The stack bar over History and Changes, while the branch is in a stack.
+var _stack_bar: StackBar = StackBar.new()
 
 @onready var _layout: Control = %Layout
 @onready var _history: HistoryView = %History
@@ -164,6 +168,18 @@ func _ready() -> void:
 	_trust_button.icon = Actions.icon(&"repo.trust_folder")
 	_trust_button.pressed.connect(func() -> void: Actions.run_action(&"repo.trust_folder", _trust_button))
 	_build_banner_text()
+	# Under the header, over the operation banner.
+	_banner.add_sibling(_stack_bar)
+	_banner.get_parent().move_child(_stack_bar, _banner.get_index())
+	_stack_bar.branch_menu_requested.connect(_on_stack_branch_menu)
+	_stack_bar.fork_menu_requested.connect(_on_stack_fork_menu)
+	_stack_bar.stack_menu_requested.connect(func(at: Vector2) -> void:
+		_menu_ref = {}
+		_menu_commit = {}
+		show_menu(Menus.stack_items(), at))
+	_stack_bar.worktree_requested.connect(func(path: String) -> void: worktree_open_requested.emit(path))
+	_stack_bar.undo_requested.connect(func(job: int) -> void: _ops.undo_restack(job))
+	_stack_bar.delete_requested.connect(func(branch: String) -> void: _ops.delete_merged(branch))
 	_switch.theme_type_variation = &"ViewSwitch"
 	var group: ButtonGroup = ButtonGroup.new()
 	for entry: Array in [[_changes_button, "Changes", &"FileList", View.CHANGES, &"view.changes"],
@@ -212,6 +228,11 @@ func _ready() -> void:
 	add_child(_ops)
 	_ops.notice.connect(func(title_text: String, message: String) -> void: notice.emit(title_text, message))
 	_ops.open_requested.connect(func(path: String) -> void: worktree_open_requested.emit(path))
+	_ops.conflicts_requested.connect(func(path: String) -> void:
+		if Paths.same(path, worktree_path()):
+			show_conflicts()
+		else:
+			worktree_conflicts_requested.emit(path))
 	_ops.close_requested.connect(func(path: String) -> void: worktree_close_requested.emit(path))
 	_ops.delete_requested.connect(func(path: String, force: bool, branch: String, remote: String,
 			keep: Dictionary) -> void:
@@ -268,6 +289,8 @@ func _ready() -> void:
 	_continue_button.theme_type_variation = &"PrimaryButton"
 	_popover.merge_chosen.connect(func(ref: Dictionary) -> void:
 		_ops.merge_into_current(String(ref["name"]), String(ref["short"])))
+	_popover.stack_on_chosen.connect(func(branch: String, ref: Dictionary) -> void:
+		_ops.stack_on(branch, String(ref["short"])))
 	_ops.changes_requested.connect(func(conflicts: bool) -> void:
 		show_view(View.CHANGES)
 		if conflicts:
@@ -309,12 +332,15 @@ func setup(value: RepoSession) -> void:
 	_ops.session = session
 	_ops.feedback = feedback
 	_popover.session = session
+	_stack_bar.session = session
 	for sig: Signal in [session.opened, session.badge_changed, session.status_changed, session.refs_changed,
 			session.worktrees_changed, session.operation_changed, session.stashes_changed]:
 		sig.connect(_on_state)
 	# Resolved files are counted after the status that staged them; Open
 	# resolver hides while a conflict is shown.
 	session.selection_changed.connect(_update_banner)
+	# The banner names a Restack waiting on this worktree's rebase.
+	session.restack_paused_changed.connect(_update_banner)
 	session.diff_changed.connect(_update_banner)
 	# Whether a diverged branch was rewritten (Force push) arrives with HEAD's info.
 	session.head_changed.connect(_update_header)
@@ -772,6 +798,21 @@ func open_branches() -> void:
 		_popover.open_below(_branch_button)
 
 
+## Opens the branch list to pick the branch `branch` goes on (Stack on…):
+## neither it nor the branches stacked on it.
+func open_stack_picker(branch: String) -> void:
+	if session == null or not session.is_ready():
+		return
+	var above: PackedStringArray = PackedStringArray()
+	var info: Dictionary = session.stack_info(branch)
+	for member: String in info.get("members", PackedStringArray()) as PackedStringArray:
+		var chain: Array = session.stack_info(member).get("chain", [])
+		var names: Array = chain.map(func(m: Dictionary) -> String: return String(m["branch"]))
+		if names.find(branch) >= 0 and names.find(branch) < names.find(member):
+			above.append(member)
+	_popover.open_to_stack_on(_branch_button, branch, above)
+
+
 ## Opens the branch list to pick a branch to merge into the current one.
 func open_merge_picker() -> void:
 	if session != null and session.is_ready():
@@ -868,6 +909,29 @@ func _place_banner_text() -> void:
 			x += widths[i] + gap
 
 
+## The banner while a Restack waits on this worktree's rebase:
+## `["Restacking: rebasing feat-b onto feat-a", "feat-c follows after
+## Continue"]` (the second "" when nothing follows), else empty.
+func _restack_banner() -> PackedStringArray:
+	var paused: Dictionary = session.restack_paused()
+	if paused.is_empty() or not Paths.same(String(paused["worktree"]), worktree_path()):
+		return PackedStringArray()
+	var text: String = tr("Restacking: rebasing %s onto %s") % [String(paused["branch"]), String(paused["onto"])]
+	var remaining: PackedStringArray = paused.get("remaining", PackedStringArray())
+	var follows: String = ""
+	if remaining.size() == 1:
+		follows = tr("%s follows after Continue") % remaining[0]
+	elif remaining.size() > 1:
+		follows = tr("%s follow after Continue") % ", ".join(remaining)
+	return PackedStringArray([text, follows])
+
+
+## Changes, at the first conflicted file (a Restack stopped here).
+func show_conflicts() -> void:
+	show_view(View.CHANGES)
+	_changes.open_first_conflict()
+
+
 # --- Context menus --------------------------------------------------------------
 
 ## The ref the user is acting on: the open context menu's, or empty.
@@ -927,6 +991,30 @@ func _ref_of(candidate: Dictionary, type: String) -> Dictionary:
 	return {"type": type, "name": String(candidate["name"]), "short": String(candidate["short_name"]),
 		"commit": String(candidate["commit"]), "is_head": bool(candidate["is_head"]),
 		"upstream": String(candidate["upstream"]), "worktree": String(candidate["worktree"])}
+
+
+## The stack bar.
+func stack_bar() -> StackBar:
+	return _stack_bar
+
+
+## A stack bar chip: its branch's menu (the base's too).
+func _on_stack_branch_menu(branch: String, at_position: Vector2) -> void:
+	var ref: Dictionary = branch_ref(branch)
+	if not ref.is_empty():
+		show_ref_menu(ref, at_position)
+
+
+## The `+N` chip: one submenu per other branch at the fork, with its menu.
+func _on_stack_fork_menu(branches: PackedStringArray, at_position: Vector2) -> void:
+	_menu_ref = {}
+	_menu_commit = {}
+	var entries: Array = []
+	for branch: String in branches:
+		var scope: Callable = _branch_scope(branch)
+		if scope.is_valid():
+			entries.append(ActionMenu.scoped(branch, Menus.ref("branch"), scope, &"GitBranch"))
+	show_menu(entries, at_position)
 
 
 ## Shows `ref`'s menu over `host`, a popup list (such as the worktree list)
@@ -1224,6 +1312,7 @@ func _apply_view(which: View) -> void:
 	_compare_button.set_pressed_no_signal(which == View.COMPARE)
 	_file_button.set_pressed_no_signal(which == View.FILE)
 	_search_button.set_pressed_no_signal(which == View.SEARCH)
+	_stack_bar.allowed = which == View.HISTORY or which == View.CHANGES
 	if _sidebar_width > 0:
 		_set_sidebar_width(_sidebar_width)
 	if session != null:
@@ -1446,6 +1535,9 @@ func _update_banner() -> void:
 				text = tr("Editing history of %s") % (head if not head.is_empty() else "HEAD")
 			else:
 				text = tr("Rebasing %s onto %s") % [head if not head.is_empty() else "HEAD", _onto_name(oid)]
+	var restacking: PackedStringArray = _restack_banner() if operation == "rebase" else PackedStringArray()
+	if not restacking.is_empty():
+		text = restacking[0]
 	var steps: int = int(info.get("steps", 0)) if operation in ["rebase", "am"] else 0
 	_banner_step.visible = steps > 0
 	_banner_step.text = "%d / %d" % [int(info.get("step", 0)), steps] if steps > 0 else ""
@@ -1454,6 +1546,8 @@ func _update_banner() -> void:
 		subject = other
 	elif operation == "rebase":
 		subject = String(info.get("message", "")).strip_edges().get_slice("\n", 0)
+	if not restacking.is_empty() and not restacking[1].is_empty():
+		subject = restacking[1]
 	_banner_subject.text = subject
 	_banner_subject.tooltip_text = subject
 	var left: int = int(info.get("conflicts", 0))

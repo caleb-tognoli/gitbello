@@ -58,9 +58,11 @@ mod patch;
 mod path_log;
 mod people;
 mod range_diff;
+mod restack;
 mod shelf_files;
 mod shelf_parts;
 mod shelf_worktree;
+mod stack;
 mod stash_counts;
 mod trust;
 
@@ -1362,6 +1364,128 @@ pub trait GitBackend: Send + Sync {
         _cancel: &CancelToken,
     ) -> Result<Option<String>, GitError> {
         Err(unsupported("commit lookups by person"))
+    }
+    /// The stacked-branch links in the local config ([`crate::stack`]).
+    /// Read-only.
+    fn stack_links(
+        &self,
+        _repo: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<crate::stack::StoredLink>, GitError> {
+        Err(unsupported("stack links"))
+    }
+    /// The first reflog entry of each of `branches`, the HEAD reflogs'
+    /// checkouts and (with `renames`) the branch renames. Read-only.
+    fn stack_reflogs(
+        &self,
+        _repo: &Path,
+        _common_dir: &Path,
+        _branches: &[String],
+        _renames: bool,
+        _cancel: &CancelToken,
+    ) -> Result<crate::stack::StackReflogs, GitError> {
+        Err(unsupported("stack reflogs"))
+    }
+    /// The commits `tips` reach that none of `exclude` does, with their
+    /// parents, at most `limit`. Read-only.
+    fn stack_walk(
+        &self,
+        _repo: &Path,
+        _tips: &[String],
+        _exclude: &[String],
+        _limit: usize,
+        _cancel: &CancelToken,
+    ) -> Result<crate::stack::Walk, GitError> {
+        Err(unsupported("stack walks"))
+    }
+    /// The best common ancestor of `a` and `b`. Read-only.
+    fn stack_merge_base(
+        &self,
+        _repo: &Path,
+        _a: &str,
+        _b: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        Err(unsupported("merge bases"))
+    }
+    /// Writes stacked-branch link changes to the local config.
+    fn write_stack_links(
+        &self,
+        _repo: &Path,
+        _edits: &[crate::stack::LinkEdit],
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("stack link writes"))
+    }
+    /// Whether branch `branch` (full name, at `head`) diverged from its
+    /// upstream at `upstream` only because you rewrote commits you had
+    /// pushed (Sync's Rewritten check). Read-only.
+    fn rewrote_upstream(
+        &self,
+        _repo: &Path,
+        _branch: &str,
+        _upstream: &str,
+        _head: &str,
+        _cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        Err(unsupported("rewrite checks"))
+    }
+    /// The commits Restack replays for a branch at `tip`, oldest first:
+    /// those above `old_base` that `new_base` lacks, or (no `old_base`, a
+    /// bottom on the base) what `git rebase new_base` would pick. Read-only.
+    fn restack_picks(
+        &self,
+        _repo: &Path,
+        _tip: &str,
+        _old_base: Option<&str>,
+        _new_base: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        Err(unsupported("restack picks"))
+    }
+    /// Replays `picks` onto `base` until one conflicts; `real` makes the
+    /// commits for keeps (author and message kept), else throwaway ones.
+    /// Moves no ref.
+    fn restack_replay(
+        &self,
+        _repo: &Path,
+        _base: &str,
+        _picks: &[String],
+        _real: bool,
+        _cancel: &CancelToken,
+    ) -> Result<crate::restack::Replay, GitError> {
+        Err(unsupported("restack replays"))
+    }
+    /// Whether `worktree` has staged or modified tracked files (untracked
+    /// ones don't count). Read-only.
+    fn has_tracked_changes(
+        &self,
+        _worktree: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        Err(unsupported("change checks"))
+    }
+    /// `git rebase --onto new_base old_base branch` in `worktree` (without
+    /// `old_base`: `git rebase new_base branch`), never moving other refs.
+    fn restack_rebase(
+        &self,
+        _worktree: &Path,
+        _new_base: &str,
+        _old_base: Option<&str>,
+        _branch: &str,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("restack rebases"))
+    }
+    /// Switches `worktree` to `branch`, or detaches it at `oid`.
+    fn restack_switch(
+        &self,
+        _worktree: &Path,
+        _branch: Option<&str>,
+        _oid: &str,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("switches"))
     }
 }
 
@@ -2768,6 +2892,16 @@ impl GitBackend for CliBackend {
                 }
                 cmd.arg(&spec.remote).args(&spec.refspecs)
             }
+            SyncOp::PushAtomic(spec) => {
+                let mut cmd = cmd.args(["push", "--progress", "--atomic"]);
+                if spec.set_upstream {
+                    cmd = cmd.arg("--set-upstream");
+                }
+                for (destination, expected) in &spec.leases {
+                    cmd = cmd.arg(format!("--force-with-lease={destination}:{expected}"));
+                }
+                cmd.arg(&spec.remote).args(&spec.refspecs)
+            }
         };
         cmd.on_progress(progress)
             .cancel_token(cancel)
@@ -3821,6 +3955,113 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Option<String>, GitError> {
         self.find_published_commit(repo, remote, email, cancel)
+    }
+
+    fn stack_links(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<crate::stack::StoredLink>, GitError> {
+        self.stack_links_impl(repo, cancel)
+    }
+
+    fn stack_reflogs(
+        &self,
+        repo: &Path,
+        common_dir: &Path,
+        branches: &[String],
+        renames: bool,
+        cancel: &CancelToken,
+    ) -> Result<crate::stack::StackReflogs, GitError> {
+        self.stack_reflogs_impl(repo, common_dir, branches, renames, cancel)
+    }
+
+    fn stack_walk(
+        &self,
+        repo: &Path,
+        tips: &[String],
+        exclude: &[String],
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<crate::stack::Walk, GitError> {
+        self.stack_walk_impl(repo, tips, exclude, limit, cancel)
+    }
+
+    fn stack_merge_base(
+        &self,
+        repo: &Path,
+        a: &str,
+        b: &str,
+        cancel: &CancelToken,
+    ) -> Result<Option<String>, GitError> {
+        self.stack_merge_base_impl(repo, a, b, cancel)
+    }
+
+    fn write_stack_links(
+        &self,
+        repo: &Path,
+        edits: &[crate::stack::LinkEdit],
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.write_stack_links_impl(repo, edits, cancel)
+    }
+
+    fn rewrote_upstream(
+        &self,
+        repo: &Path,
+        branch: &str,
+        upstream: &str,
+        head: &str,
+        cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        CliBackend::rewrote_upstream(self, repo, branch, upstream, head, cancel)
+    }
+
+    fn restack_picks(
+        &self,
+        repo: &Path,
+        tip: &str,
+        old_base: Option<&str>,
+        new_base: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        self.restack_picks_impl(repo, tip, old_base, new_base, cancel)
+    }
+
+    fn restack_replay(
+        &self,
+        repo: &Path,
+        base: &str,
+        picks: &[String],
+        real: bool,
+        cancel: &CancelToken,
+    ) -> Result<crate::restack::Replay, GitError> {
+        self.restack_replay_impl(repo, base, picks, real, cancel)
+    }
+
+    fn has_tracked_changes(&self, worktree: &Path, cancel: &CancelToken) -> Result<bool, GitError> {
+        self.has_tracked_changes_impl(worktree, cancel)
+    }
+
+    fn restack_rebase(
+        &self,
+        worktree: &Path,
+        new_base: &str,
+        old_base: Option<&str>,
+        branch: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.restack_rebase_impl(worktree, new_base, old_base, branch, cancel)
+    }
+
+    fn restack_switch(
+        &self,
+        worktree: &Path,
+        branch: Option<&str>,
+        oid: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.restack_switch_impl(worktree, branch, oid, cancel)
     }
 
     fn grep(

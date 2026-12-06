@@ -10,6 +10,9 @@ use crate::repo::{FileState, Head, Operation, Ref, RefKind, RepoStatus};
 pub struct Badge {
     /// Changed, staged, untracked and conflicted files (ignored excluded).
     pub changed: usize,
+    /// Of `changed`, the staged, modified and conflicted ones: what keeps a
+    /// worktree from moving its branch (untracked files alone don't).
+    pub tracked: usize,
     pub conflicts: usize,
     pub ahead: u32,
     pub behind: u32,
@@ -34,6 +37,10 @@ impl Badge {
             .filter(|c| c.state != FileState::Ignored);
         Self {
             changed: changes.clone().count(),
+            tracked: changes
+                .clone()
+                .filter(|c| c.state != FileState::Untracked)
+                .count(),
             conflicts: changes
                 .filter(|c| matches!(c.state, FileState::Unmerged(_)))
                 .count(),
@@ -465,8 +472,13 @@ mod tests {
         };
         let badge = Badge::new(Some(&status), Some(Operation::Merge));
         assert_eq!(
-            (badge.changed, badge.conflicts, badge.head.as_str()),
-            (3, 1, "main")
+            (
+                badge.changed,
+                badge.tracked,
+                badge.conflicts,
+                badge.head.as_str()
+            ),
+            (3, 2, 1, "main")
         );
         assert_eq!(badge.summary(), "merging ⚠1 3 ↑2 ↓1");
         assert_eq!(Badge::new(None, None).summary(), "");

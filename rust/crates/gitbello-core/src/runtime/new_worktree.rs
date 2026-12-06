@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::{
-    normalize, remove_worktree, shelf_refresh, worktree_refresh, RemoteBranch, RepoState, Runtime,
+    link_created_branch, normalize, remove_worktree, shelf_refresh, worktree_refresh, RemoteBranch,
+    RepoState, Runtime,
 };
 use crate::backend::{GitBackend, ProgressSink};
 use crate::git::{CancelToken, GitError, GitErrorKind};
@@ -152,6 +153,11 @@ impl Runtime {
             WorktreeStart::Remote { upstream } => state.remote_branch(upstream),
             WorktreeStart::Existing => None,
         };
+        // A new branch from a local branch sits on it (stacked branches).
+        let parent = match &request.start {
+            WorktreeStart::NewBranch { base } => state.created_parent(base),
+            _ => None,
+        };
         let timeout = self.fetch_timeout;
         Some(self.scheduler.submit(JobSpec::write(
             key,
@@ -168,7 +174,13 @@ impl Runtime {
                     progress,
                     ctx.cancel_token(),
                 )
-                .map(|created| JobOutput::WorktreeCreated(Box::new(created)))
+                .map(|created| {
+                    if let Some(parent) = parent.filter(|_| created.created_branch) {
+                        let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                        link_created_branch(backend, ctx.repo(), &created.branch, &parent, cancel);
+                    }
+                    JobOutput::WorktreeCreated(Box::new(created))
+                })
             },
         )))
     }

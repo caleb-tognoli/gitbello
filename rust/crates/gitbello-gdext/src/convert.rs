@@ -498,6 +498,7 @@ pub fn worktrees(
         out.push(&vdict! {
             "badge" => &gstr(&badge.as_ref().map(Badge::summary).unwrap_or_default()),
             "changed" => badge.as_ref().map_or(-1, |b| to_i64(b.changed)),
+            "tracked_changed" => badge.as_ref().map_or(-1, |b| to_i64(b.tracked)),
             "conflicts" => badge.as_ref().map_or(0, |b| to_i64(b.conflicts)),
             "ahead" => badge.as_ref().map_or(0, |b| i64::from(b.ahead)),
             "behind" => badge.as_ref().map_or(0, |b| i64::from(b.behind)),

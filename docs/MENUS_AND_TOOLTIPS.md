@@ -26,7 +26,7 @@ File       Home, Open…, Open recent ▸, Clone…, Scan…, New ▸ | Close ta
 Edit       Copy, Select all | Undo | Find, Next / Previous match
 View       Changes, History, Shelves, Compare, File history | Diff ▸ | History ▸ | Palette, Git log
 Repository Fetch, Fast-forward ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Prune missing worktrees, Refresh
-Worktree   New…, Setup… | Sync ▸ | Terminal, File manager, Copy path | Move… / Locate…, Lock / Unlock | Clean up…, Delete…
+Worktree   New…, Setup… | Sync ▸, Stack ▸ | Terminal, File manager, Copy path | Move… / Locate…, Lock / Unlock | Clean up…, Delete…
 Branch     Switch…, New… | Merge / Rebase…, Compare… | Rename…, Upstream…
 Commit     Commit, Amend…, Undo last | Cherry-pick…, Revert…, Reset to here…, Check out… | New tag… | Copy hash
 Help       Shortcuts…, What's new, Report an issue, Open config folder | About
@@ -34,6 +34,7 @@ Help       Shortcuts…, What's new, Report an issue, Open config folder | About
 
 - Branch has no Delete…: the bar's target is the current branch, which cannot be deleted. The Worktree items act on the selected worktree when no chip was right-clicked (`RepoTab.current_worktree_ref`). View → History ▸ has Current / All branches as radio items. Help → What's new and Report an issue open the project's GitHub pages; Open config folder uses `Core.config_folder()`.
 - Definitions: `godot/app/main/app_menu_bar.gd` (`&""` is a separator).
+- **Stack ▸** (Restack…, Push stack | Stack on…, Remove from stack; `StackActions`) sits in the Worktree menu, every local branch's menu (the branch list, History's labels, the stack bar's chips) and the bar's ⋯, and its items are in the palette. It acts on the menu's branch, else the checked-out one. A branch outside any stack shows Stack on… alone, flat; the base, remote branches and tags show none. Greyed reasons: "Not in a stack", "Stack is up to date", "Restack paused at feat-b", "wt-b has local changes", "wt-b: rebasing", "Nothing to push", "No remote (Repository → Remotes…)", "main is a base for stacks" ([STACKS.md](STACKS.md)).
 
 ## Undo
 

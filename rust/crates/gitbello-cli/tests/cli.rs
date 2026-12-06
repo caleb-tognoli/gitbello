@@ -68,3 +68,81 @@ fn repo_commands_fail_outside_a_repository() {
         .unwrap();
     assert!(!out.status.success());
 }
+
+#[test]
+fn stack_and_stack_push_dry_run_show_a_stack_without_changing_it() {
+    let repo = temp_repo("stack");
+    let remote = repo.with_file_name(format!(
+        "{} remote.git",
+        repo.file_name().unwrap().to_string_lossy()
+    ));
+    let _ = std::fs::remove_dir_all(&remote);
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let out = gitbello_core::git::GitRunner::discover()
+            .expect("git on PATH")
+            .write(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .run()
+            .unwrap_or_else(|err| panic!("git {args:?}: {err}"));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let commit = |file: &str, message: &str| {
+        std::fs::write(repo.join(file), message).unwrap();
+        git(&repo, &["add", "--", file]);
+        git(&repo, &["commit", "--quiet", "-m", message]);
+    };
+    commit("base.txt", "base");
+    let remote_arg = remote.to_string_lossy().replace('\\', "/");
+    git(
+        &repo,
+        &[
+            "init",
+            "--quiet",
+            "--bare",
+            "--initial-branch=main",
+            &remote_arg,
+        ],
+    );
+    git(&repo, &["remote", "add", "origin", &remote_arg]);
+    git(&repo, &["push", "--quiet", "-u", "origin", "main"]);
+    git(&repo, &["switch", "--quiet", "-c", "feat-a"]);
+    commit("a.txt", "a1");
+    git(&repo, &["switch", "--quiet", "-c", "feat-b"]);
+    commit("b.txt", "b1");
+
+    let run = |args: &[&str]| {
+        let out = cli().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let root = repo.to_string_lossy().into_owned();
+    let stack = run(&["stack", &root, "--time"]);
+    assert!(stack.contains("feat-b +1"), "{stack}");
+    assert!(stack.contains("to record: feat-b on feat-a"), "{stack}");
+    assert!(stack.contains("2 git processes"), "{stack}");
+    // Read-only without --record.
+    let config = std::fs::read_to_string(repo.join(".git").join("config")).unwrap();
+    assert!(!config.contains("gitbelloParent"), "{config}");
+
+    let plan = run(&["stack-push", &root, "feat-b", "--dry-run"]);
+    assert!(
+        plan.contains("publish feat-a → origin/feat-a (1 commits)"),
+        "{plan}"
+    );
+    assert!(
+        plan.contains("publish feat-b → origin/feat-b (1 commits)"),
+        "{plan}"
+    );
+    assert!(!plan.contains("pushed"), "{plan}");
+    let remote_branches = git(&remote, &["branch", "--list", "--format=%(refname:short)"]);
+    assert_eq!(remote_branches, "main");
+    let _ = std::fs::remove_dir_all(&repo);
+    let _ = std::fs::remove_dir_all(&remote);
+}
