@@ -148,6 +148,9 @@ func run() -> void:
 
 	# Scrolling the whole stream keeps the pool at the cards on screen plus one.
 	var most_shown: int = 0
+	# Earlier steps may have shown more cards at once (the open group's small
+	# ones): only scrolling's own peak is checked here.
+	var peak_before: int = stream.peak_pool_size()
 	var offset: float = 0.0
 	while offset <= stream.max_scroll_offset():
 		stream.set_scroll_offset(offset)
@@ -156,8 +159,8 @@ func run() -> void:
 		expect(stream.pool_size() <= stream.shown_panels().size() + DiffStream.SPARE_PANELS,
 				"pool %d for %d cards at %.0f" % [stream.pool_size(), stream.shown_panels().size(), offset])
 		offset += stream.size.y * 0.7
-	expect(stream.peak_pool_size() <= most_shown + DiffStream.SPARE_PANELS,
-			"peak pool %d, at most %d cards on screen" % [stream.peak_pool_size(), most_shown])
+	expect(stream.peak_pool_size() <= maxi(peak_before, most_shown + DiffStream.SPARE_PANELS),
+			"peak pool %d, at most %d cards on screen (%d before scrolling)" % [stream.peak_pool_size(), most_shown, peak_before])
 	_check_shown(stream, "at the end")
 
 	# Images: a small one gets the least height, a tall one the view's.

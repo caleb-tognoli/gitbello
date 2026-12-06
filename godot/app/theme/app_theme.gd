@@ -1520,6 +1520,15 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 		theme.set_stylebox(&"hover_pressed", entry[0], _box(Color(p.accent, 0.35), 6, margins, p.accent, 1))
 		theme.set_stylebox(&"disabled", entry[0], _box(Color(p.raised, 0.5), 6, margins, p.border, 1))
 		theme.set_stylebox(&"focus", entry[0], _box(Color.TRANSPARENT, 6, Vector4.ZERO, p.accent, 1))
+	# New worktree… beside Branch while the worktree strip is hidden: a big
+	# button's box around an icon alone
+	_variation(theme, &"BigIconButton", &"BigButton")
+	var icon_only: Vector4 = Vector4(9, 7, 9, 7)
+	theme.set_stylebox(&"normal", &"BigIconButton", _box(p.raised, 6, icon_only, p.border, 1))
+	theme.set_stylebox(&"hover", &"BigIconButton", _box(p.hover, 6, icon_only, p.border, 1))
+	theme.set_stylebox(&"pressed", &"BigIconButton", _box(Color(p.accent, 0.35), 6, icon_only, p.accent, 1))
+	theme.set_stylebox(&"hover_pressed", &"BigIconButton", _box(Color(p.accent, 0.35), 6, icon_only, p.accent, 1))
+	theme.set_stylebox(&"disabled", &"BigIconButton", _box(Color(p.raised, 0.5), 6, icon_only, p.border, 1))
 	theme.set_font_size(&"font_size", &"BigButton", 15)
 	# Leaves room for the view switch beside them in a narrow window
 	theme.set_constant(&"max_width", &"BigButton", 320)

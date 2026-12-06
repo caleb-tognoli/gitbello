@@ -22,6 +22,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   was. A window left on a screen that is gone opens centred on the main screen at its
   saved size (shrunk to fit).
 
+### Worktree strip
+- A repository with no linked worktrees no longer spends a row on the worktree strip: it
+  shows once the first worktree exists. Until then a worktree icon before the branch
+  button opens New worktree… (Ctrl+T).
+
 ### Chip rows that wrap
 - The worktree strip's chips wrap onto a second line instead of scrolling sideways
   behind ‹ › buttons; past two lines the strip scrolls vertically with a thin scroll

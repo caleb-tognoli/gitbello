@@ -152,7 +152,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   screen opens centred on the primary screen. Only a `Main` that is the tree's current
   scene uses it, so smoke tests and screenshot scripts keep their windows where they
   put them.
-- **Shell:** `Main` holds the tab strip (repo tabs plus at most one Home tab, always last) and the menu bar. A `RepoTab` holds the worktree strip and one `WorktreeView` per opened worktree (its Changes, History, Shelves, Compare and File history views). Two tabs found to be one repository merge. Jobs report to `Feedback` through `RepoOps`, with the control that started the flow (see UX.md, Feedback).
+- **Shell:** `Main` holds the tab strip (repo tabs plus at most one Home tab, always last) and the menu bar. A `RepoTab` holds the worktree strip (hidden without linked worktrees) and one `WorktreeView` per opened worktree (its Changes, History, Shelves, Compare and File history views). Two tabs found to be one repository merge. Jobs report to `Feedback` through `RepoOps`, with the control that started the flow (see UX.md, Feedback).
 - **Custom controls** (in `godot/ui/`):
   - **`VirtualList`:** draws only visible rows with `_draw()`, handles selection, keyboard navigation, multi-select and context menus, and rows of other heights (`row_top`, `row_extent`, `row_at_offset`). It is the base for the commit list, file lists, the diff and the blame.
   - **`GraphView`:** draws lanes and nodes for visible rows from the lane data supplied by core, inside the commit list.

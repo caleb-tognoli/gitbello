@@ -137,6 +137,19 @@ func flow() -> ChipFlow:
 	return _flow
 
 
+## Whether a repository tab shows the strip for `worktrees` (rows of
+## `RepoSession.worktrees()`): with more than one chip, or a worktree whose
+## folder is missing. The main worktree alone hides it.
+static func needed(worktrees: Array[Dictionary]) -> bool:
+	var shown: Array[Dictionary] = _ordered(worktrees)
+	if shown.size() > 1:
+		return true
+	for wt: Dictionary in shown:
+		if bool(wt["prunable"]):
+			return true
+	return false
+
+
 ## The main worktree first, then the linked ones by folder name.
 static func _ordered(worktrees: Array[Dictionary]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []

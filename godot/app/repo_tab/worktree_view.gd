@@ -131,6 +131,9 @@ var _sidebar_width: int = 0
 @onready var _history: HistoryView = %History
 @onready var _changes: ChangesView = %Changes
 @onready var _view_tabs: Container = %ViewTabs
+## New worktree…, before the branch button: shown while the tab's worktree
+## strip is hidden (`set_new_worktree_shown`).
+var _new_worktree_button: Button = Button.new()
 @onready var _branch_button: BigButton = %BranchButton
 @onready var _sync_button: BigButton = %SyncButton
 @onready var _banner: Control = %Banner
@@ -241,6 +244,13 @@ func _ready() -> void:
 	_branch_button.icon = AppTheme.icon(&"GitBranch")
 	_branch_button.pressed.connect(open_branches)
 	_branch_button.menu_requested.connect(open_branches)
+	_new_worktree_button.icon = Actions.icon(&"task.new")
+	_new_worktree_button.theme_type_variation = &"BigIconButton"
+	_new_worktree_button.focus_mode = Control.FOCUS_NONE
+	_new_worktree_button.pressed.connect(func() -> void: Actions.run_by_pointer(&"task.new", _new_worktree_button))
+	_new_worktree_button.hide()
+	_branch_button.add_sibling(_new_worktree_button)
+	_branch_button.get_parent().move_child(_new_worktree_button, _branch_button.get_index())
 	_sync_button.pressed.connect(func() -> void: Actions.run_action(&"sync.sync", _sync_button))
 	_sync_button.menu_requested.connect(_open_sync_menu)
 	_abort_button.icon = Actions.icon(&"operation.abort")
@@ -711,6 +721,26 @@ func sync_button() -> BigButton:
 	return _sync_button
 
 
+## Shows the New worktree icon before the branch button (the repository tab
+## does while its worktree strip is hidden).
+func set_new_worktree_shown(shown: bool) -> void:
+	_new_worktree_button.visible = shown
+	_update_new_worktree_tooltip()
+
+
+## The icon names its action in full ("New worktree…"; menus say "New…"
+## under Worktree) with its shortcut.
+func _update_new_worktree_tooltip() -> void:
+	var action: ActionRegistry.Action = Actions.get_action(&"task.new")
+	if action != null:
+		_new_worktree_button.tooltip_text = TooltipCard.text_for(action.label, Actions.shortcut_text(&"task.new"),
+				PackedStringArray())
+
+
+func new_worktree_button() -> Button:
+	return _new_worktree_button
+
+
 ## The number of changes on the Changes button.
 func changes_badge() -> CountBadge:
 	return _changes_badge
@@ -1111,6 +1141,7 @@ func view_position(action: StringName) -> int:
 func _update_switch_tooltips() -> void:
 	for button: Button in _switch_actions:
 		button.tooltip_text = Actions.tooltip(_switch_actions[button])
+	_update_new_worktree_tooltip()
 
 
 ## Shows the next (`step` 1) or previous (-1) view in the switch's order,

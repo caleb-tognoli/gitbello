@@ -23,6 +23,7 @@ theme_type_variation = &"ShellLayout"
 
 [node name="Strip" type="PanelContainer" parent="Layout"]
 unique_name_in_owner = true
+visible = false
 layout_mode = 2
 script = ExtResource("2_strip")
 

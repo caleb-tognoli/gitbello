@@ -1,7 +1,7 @@
 class_name RepoTab
 extends Control
-## One repository tab (UX.md): the strip of worktree chips and the view of
-## the selected worktree. A worktree's view (and session) is made the first
+## One repository tab (UX.md): the strip of worktree chips (only once the
+## repository has linked worktrees) and the view of the selected worktree. A worktree's view (and session) is made the first
 ## time its chip is chosen. What the shell asks of "the current tab" (its
 ## session, operations, views and menus) is the selected worktree's.
 
@@ -547,7 +547,15 @@ func _refresh_strip() -> void:
 	if not _missing.is_empty() and not list.is_empty() \
 			and not bool(_listed(String(_missing["path"])).get("prunable", false)):
 		_hide_missing()
-	if list.is_empty():
+	var unread: bool = list.is_empty()
+	# The strip shows only with linked worktrees (missing ones too); until
+	# they are read it stays hidden, so most tabs never flash it. While it is
+	# hidden the header's New worktree icon stands in for it.
+	var shown: bool = not unread and WorktreeStrip.needed(list)
+	_strip.visible = shown
+	for v: WorktreeView in _views:
+		v.set_new_worktree_shown(not unread and not shown)
+	if unread:
 		# Not read yet: show the selected worktree alone.
 		list.append({"path": _active.worktree_path(), "name": _active.worktree_path().replace("\\", "/").get_file(),
 			"branch": session.current_branch(), "head": "", "detached": false, "bare": false, "locked": false,

@@ -134,12 +134,17 @@ func run() -> void:
 	expect(b_panel != null and b_panel.view().cursor == 0, "on its first line")
 
 	# Actions on the focused card: Whole file, the mode, History of these lines.
-	var b_height: float = stream.entry_height(b_entry)
+	# The card's height still settles a little after it loads: compare
+	# settled heights, and wait for the rows Whole file adds.
+	var b_height: float = await _settled_height(stream, b_entry)
+	var b_rows: int = b_panel.view().row_count()
 	expect(Actions.is_enabled(&"diff.toggle_whole_file"), "Whole file runs on the card")
 	Actions.run_action(&"diff.toggle_whole_file")
-	expect(await wait_until(func() -> bool: return stream.entry_height(b_entry) > b_height), "the focused card grows")
+	expect(await wait_until(func() -> bool:
+		return b_panel.view().row_count() > b_rows and _ready_entry(stream, b_entry)), "the whole file is read")
+	var grown: float = await _settled_height(stream, b_entry)
+	expect(grown > b_height, "the focused card grows: %s → %s" % [b_height, grown])
 	expect(b_panel.whole_file_button().button_pressed, "its Whole file button is on")
-	var grown: float = stream.entry_height(b_entry)
 	Actions.run_action(&"diff.toggle_whole_file")
 	expect(await wait_until(func() -> bool:
 		return stream.entry_height(b_entry) < grown and not b_panel.whole_file_button().button_pressed), "and back")
@@ -247,6 +252,20 @@ static func _first_line_row(view: DiffView) -> int:
 
 static func _top_ready(stream: DiffStream) -> bool:
 	return _ready_entry(stream, stream.top_entry())
+
+
+## Entry `index`'s height once it has stayed the same for five frames.
+func _settled_height(stream: DiffStream, index: int) -> float:
+	var height: float = stream.entry_height(index)
+	var same: int = 0
+	for frame: int in 300:
+		await get_tree().process_frame
+		var now: float = stream.entry_height(index)
+		same = same + 1 if is_equal_approx(now, height) else 0
+		height = now
+		if same >= 5:
+			break
+	return height
 
 
 static func _ready_entry(stream: DiffStream, index: int) -> bool:

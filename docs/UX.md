@@ -7,7 +7,7 @@ How the main workflows look and behave. Architecture is in [ARCHITECTURE.md](ARC
 ```
 File  Edit  View  Repository  Branch  Commit  Worktree  Help
 [• gitbello  x] [spritesheetbelli  x] [⌂ Home]               <- repo tabs
-[⎇] ( main  2 ↑1 ) | ( login  1 ) ( docs-pass )            <- worktree strip
+[⎇] ( main  2 ↑1 ) | ( login  1 ) ( docs-pass )            <- worktree strip (with linked worktrees)
 [ Branch: main          v ]  [ Push ↑1        v ]  ( Changes 3 | History | Shelves )
 [ Merging feature/login into main · 2 conflicts   Continue  Abort ]  <- only during an operation
 +---------------------------+---------------------------------------+
@@ -89,6 +89,7 @@ Dialogs of these flows put Cancel then OK on the right, like forms (`FormDialog.
 ## Worktree strip
 
 One row: a worktree icon (it opens the worktree list), then the chips: the main worktree's first, then the linked ones by folder name.
+- The strip shows only once the repository has a linked worktree (one whose folder is missing counts); with the main checkout alone it is hidden, and so is it while a tab's worktrees are still being read, so most tabs never show it. While it is hidden, a worktree icon before the branch button runs **New worktree…** (Ctrl+T); the strip appears with the first linked worktree and goes again when the last one is deleted or pruned. Ctrl+1 still shows the main worktree.
 - A chip is borderless text (the shown one filled): the folder name without the repository's name in front (`shop-login` → `login`; core's `worktrees::short_name`), or for the main worktree a home icon and the branch checked out there (its short hash when detached; the folder is the tab's name), capped in width with "…", then one marker: a missing-folder, conflict/operation (in the conflict colour) or lock icon, else a dot when it has changed files. Its tooltip card has the folder, branch (or detached commit), path, changed and conflicted files, ↑ahead ↓behind, the operation and the lock reason. Middle-click shows its folder in the file manager.
 - Selecting a chip switches the whole tab content. Each worktree keeps its own view, selection and scroll positions. Ctrl+1…9 select chips 1–9.
 - Chip menu: Open in ▸ (terminal, file manager), Copy path | Branch ▸ (the branch menu of the branch checked out there, acting on that branch; none for a detached worktree) | Move… (Locate… while its folder is missing), Lock… / Unlock, Delete…. Delete is also offered for the shown worktree, which moves to the main one; it offers to delete its branch too, on by default, saying what it would lose, and its remote branch (see **Deleting branches**). Move…, Lock and Delete are not offered on the main worktree.
