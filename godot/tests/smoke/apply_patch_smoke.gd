@@ -45,6 +45,10 @@ func run() -> void:
 	expect_eq(form.get_ok_button().text, "Apply", "Apply")
 	expect_eq(_flow.file_facts("a.txt"), PackedStringArray(["+1 −1"]), "a.txt's lines")
 	expect_eq(_flow.file_facts("c.txt"), PackedStringArray(["+1 −0"]), "c.txt's lines")
+	var tints: Array[Color] = [form.get_theme_color(FileRowPainter.CODE_COLORS["M"], FileRowPainter.THEME_TYPE),
+			form.get_theme_color(FileRowPainter.CODE_COLORS["A"], FileRowPainter.THEME_TYPE)]
+	expect_eq(form.item_icon_colors(), tints, "the status icons take the file lists' colours")
+	expect(tints[0] != Color.WHITE and tints[0] != tints[1], "modified and added differ: %s" % [tints])
 	expect(form.field("how") == null, "a plain diff has no As commits")
 	expect(form.submit(), "Apply runs")
 	expect(await wait_until(func() -> bool: return read_file(_repo.path_join("c.txt")) == "c\n"), "c.txt is added")

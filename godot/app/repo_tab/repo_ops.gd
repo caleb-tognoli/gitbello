@@ -749,7 +749,8 @@ func discard_shelf_file(shelf: Dictionary, path: String) -> void:
 	for file: Dictionary in session.shelf_files(String(shelf["oid"])):
 		if String(file["path"]) == path:
 			code = String(file["code"])
-	_form.add_item("file", _file_icon(code), path, true, true, [_fact(String(shelf["name"]), &"", "", &"GitShelf")])
+	_form.add_item("file", _file_icon(code), path, true, true, [_fact(String(shelf["name"]), &"", "", &"GitShelf")],
+			false, "", "", "", code)
 	_form.make_destructive()
 	_form.open()
 
@@ -818,9 +819,10 @@ func confirm_discard(files: Array[Dictionary], run: Callable, amending: bool = f
 			facts.append(_fact(tr("deleted")))
 		elif code == "R":
 			facts.append(_fact(tr("renamed"), &"", tr("From %s") % String(file.get("original_path", ""))))
-		items.append({"icon": _file_icon(code), "text": String(file["path"]), "facts": facts})
+		items.append({"icon": _file_icon(code), "text": String(file["path"]), "facts": facts, "code": code})
 	if items.size() == 1:
-		_form.add_item("file", items[0]["icon"], items[0]["text"], true, true, items[0]["facts"])
+		_form.add_item("file", items[0]["icon"], items[0]["text"], true, true, items[0]["facts"], false, "", "", "",
+				items[0]["code"])
 	else:
 		_form.add_items(items)
 	if files.size() > max_rows:

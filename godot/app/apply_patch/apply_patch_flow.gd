@@ -215,10 +215,11 @@ func _build() -> void:
 		_facts[String(file["path"])] = texts
 		files.append({"icon": FileRowPainter.CODE_ICONS.get(String(file["code"]), &"FileModified"),
 				"text": String(file["path"]), "facts": facts,
-				"tooltip": tr("From %s") % String(file["old_path"]) if not String(file["old_path"]).is_empty() else ""})
+				"tooltip": tr("From %s") % String(file["old_path"]) if not String(file["old_path"]).is_empty() else "",
+				"code": String(file["code"])})
 	if files.size() == 1 and not as_commits:
 		_form.add_item("file", files[0]["icon"], files[0]["text"], true, true, files[0]["facts"], false,
-				files[0]["tooltip"])
+				files[0]["tooltip"], "", "", files[0]["code"])
 	else:
 		_form.add_items(files, MAX_ROWS)
 	var block: String = _commits_block() if as_commits else ""

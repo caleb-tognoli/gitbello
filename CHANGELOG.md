@@ -35,6 +35,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Applied changes undo from the toast or Edit → Undo (the staged state too); several
   commits undo from the strip ("Applied 3 patches"). A `git am` stopped on a conflict
   shows in the banner with its step, subject, Skip, Continue and Abort.
+- The files in Apply patch's form and in the Discard forms show their status icons in
+  the file lists' colours.
 
 ### Commit and push
 - **Commit and push** (Ctrl+Shift+Enter, the commit button's ▾, the Commit menu and the

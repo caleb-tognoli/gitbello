@@ -368,17 +368,19 @@ func browse_folder(key: String) -> void:
 ## `rename_key` (unless "") makes the chip a name the user can change:
 ## clicking it turns it into a line, field `rename_key`. `lead` (unless "")
 ## comes before the icon: what the row does when it is not a delete ("Keep
-## as").
+## as"). `code` (unless "") is a file's status code (`M`, `A`, `D`, `R`, …):
+## the icon takes that status's colour, as in the file lists.
 func add_item(key: String, icon: StringName, text: String, value: bool = true, fixed: bool = false,
 		facts: Array = [], indent: bool = false, tooltip: String = "", rename_key: String = "",
-		lead: String = "") -> CheckBox:
-	var row: HBoxContainer = _item_row(key, icon, text, value, fixed, facts, indent, tooltip, rename_key, lead)
+		lead: String = "", code: String = "") -> CheckBox:
+	var row: HBoxContainer = _item_row(key, icon, text, value, fixed, facts, indent, tooltip, rename_key, lead,
+			code)
 	_add_label("")
 	_box.add_child(row)
 	return row.get_meta(&"check") as CheckBox
 
 
-## Item rows (`{icon, text, facts, tooltip}`, see `add_item`) in a list that
+## Item rows (`{icon, text, facts, tooltip, code}`, see `add_item`) in a list that
 ## scrolls past `max_rows` rows, or sooner when the window is short:
 ## everything a delete form acts on when that can be many things. A row with
 ## a `key` can be ticked (field `key`, ticked when its `value` is true);
@@ -389,7 +391,7 @@ func add_items(items: Array, max_rows: int = 10) -> ScrollContainer:
 		var key: String = String(item.get("key", ""))
 		rows.add_child(_item_row(key, StringName(item.get("icon", &"")), String(item["text"]),
 				bool(item.get("value", true)), key.is_empty(), item.get("facts", []), false,
-				String(item.get("tooltip", ""))))
+				String(item.get("tooltip", "")), "", "", String(item.get("code", ""))))
 	var scroll: ScrollContainer = add_list("items", "", rows)
 	scroll.set_meta(&"max_rows", max_rows)
 	return scroll
@@ -411,8 +413,25 @@ func _collect_item_texts(node: Node, out: PackedStringArray) -> void:
 			_collect_item_texts(child, out)
 
 
+## The tint of each item row's icon (`add_item`, `add_items`), in order, for
+## tests and screenshots: white when the row has no status code.
+func item_icon_colors() -> Array[Color]:
+	var out: Array[Color] = []
+	_collect_item_icon_colors(_box, out)
+	return out
+
+
+func _collect_item_icon_colors(node: Node, out: Array[Color]) -> void:
+	for child: Node in node.get_children():
+		if child.has_meta(&"icon"):
+			out.append((child.get_meta(&"icon") as TextureRect).modulate)
+		else:
+			_collect_item_icon_colors(child, out)
+
+
 func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: bool,
-		facts: Array, indent: bool, tooltip: String, rename_key: String = "", lead: String = "") -> HBoxContainer:
+		facts: Array, indent: bool, tooltip: String, rename_key: String = "", lead: String = "",
+		code: String = "") -> HBoxContainer:
 	var row: HBoxContainer = HBoxContainer.new()
 	row.tooltip_text = tooltip
 	var check: CheckBox = CheckBox.new()
@@ -430,7 +449,11 @@ func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: 
 		var lead_label: Label = Label.new()
 		lead_label.text = lead
 		row.add_child(lead_label)
-	row.add_child(_icon(icon))
+	var icon_rect: TextureRect = _icon(icon)
+	if FileRowPainter.CODE_COLORS.has(code):
+		icon_rect.modulate = get_theme_color(FileRowPainter.CODE_COLORS[code], FileRowPainter.THEME_TYPE)
+	row.add_child(icon_rect)
+	row.set_meta(&"icon", icon_rect)
 	var chip: PanelContainer = PanelContainer.new()
 	chip.theme_type_variation = &"RefChip"
 	chip.mouse_filter = Control.MOUSE_FILTER_PASS
