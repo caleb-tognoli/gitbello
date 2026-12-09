@@ -612,6 +612,8 @@ fn several_commits_cherry_pick_and_continue_after_a_conflict() {
             &key,
             RefOp::CherryPick {
                 commits: vec![first, second, third],
+                no_commit: false,
+                record_origin: false,
             },
         )
     })

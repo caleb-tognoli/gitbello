@@ -99,7 +99,7 @@ fn finish(
     if abort {
         backend.ref_op(root, &RefOp::Abort(rebase), cancel)?;
     } else {
-        backend.continue_operation(root, rebase, None, cancel)?;
+        backend.continue_operation(root, rebase, None, false, cancel)?;
     }
     match continue_restack(backend, root, abort, cancel)? {
         Some(done) => print_done(&done),

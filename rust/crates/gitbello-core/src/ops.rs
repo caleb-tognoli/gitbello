@@ -248,9 +248,13 @@ pub enum RefOp {
     },
     /// Merge commits are picked against their first parent.
     /// Several commits are applied oldest first, as listed (git's
-    /// sequencer); a merge commit only alone.
+    /// sequencer); a merge commit only alone. `no_commit` leaves the result
+    /// uncommitted (`--no-commit`); `record_origin` adds git's "(cherry
+    /// picked from commit …)" line to each message (`-x`).
     CherryPick {
         commits: Vec<String>,
+        no_commit: bool,
+        record_origin: bool,
     },
     /// Reverts `commits` with git's message; conflicts leave the revert in
     /// progress. One commit may be a merge (reverted against its first

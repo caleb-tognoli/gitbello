@@ -9,7 +9,7 @@ extends SmokeTest
 ## the commit list: All changes, main's commit (History's row with its
 ## details over its files), Restore from a side with Undo, the
 ## working-copy side following an edit, a fetch moving a ref side and
-## offering its commit to cherry-pick (the confirmation is cancelled), the
+## offering its commit to cherry-pick (the dialog is closed), the
 ## Include pill on the left side's commits when both sides moved (from a
 ## focused commit, it selects All changes), and the tab's ×. On fixture
 ## `repo-16`: `main` is one commit ahead of `feature/login`, `app.txt` is
@@ -288,9 +288,10 @@ func run() -> void:
 	expect(not Actions.is_enabled(&"compare.revert") and compare.revert_reason().contains("is not in"),
 			"a commit HEAD lacks cannot be reverted: %s" % compare.revert_reason())
 	Actions.run_action(&"compare.cherry_pick")
-	var confirm: ConfirmationDialog = worktree.ops().confirm_dialog()
-	expect(await wait_until(func() -> bool: return confirm.visible), "cherry-picking asks first")
-	confirm.hide()
+	var pick_dialog: MergeDialog = worktree.ops().merge_dialog()
+	expect(await wait_until(func() -> bool: return pick_dialog.visible and pick_dialog.is_picking()),
+			"cherry-picking opens the merge dialog's cherry-pick mode")
+	pick_dialog.hide()
 
 	# Both sides moved: main's own commit is left out (and dimmed) until
 	# the Include pill is on. From the focused commit, it selects All changes.

@@ -293,6 +293,8 @@ pub enum JobOutput {
     MergePreview(Box<MergePreview>),
     /// What rebasing onto a branch would do (`Runtime::load_rebase_check`).
     RebaseCheck(Box<RebaseCheck>),
+    /// What cherry-picking commits would do (`Runtime::load_pick_check`).
+    PickCheck(Box<crate::merge::PickCheck>),
     /// What resetting HEAD to a commit would do (`Runtime::load_reset_check`).
     ResetCheck(Box<crate::reset::ResetCheck>),
     /// Where the changes of a source would go (`Runtime::load_absorb_check`).

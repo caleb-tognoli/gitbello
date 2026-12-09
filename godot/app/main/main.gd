@@ -1703,7 +1703,8 @@ func _register_branch_actions() -> void:
 					return "Select a commit in History"
 				if not current_page().session.operation().is_empty():
 					return "Finish the operation in progress first"
-				return "Already checked out")
+				var head: String = current_page().session.current_branch()
+				return tr("Already in %s") % (head if not head.is_empty() else "HEAD"))
 	# Revert takes a commit HEAD has; Reset to here any commit but HEAD.
 	var revert_block: Callable = func() -> String:
 		var target: Dictionary = target_commit.call()

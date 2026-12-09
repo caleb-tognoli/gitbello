@@ -237,7 +237,14 @@ fn a_cherry_pick_run_continued_past_a_conflict_is_undone_whole() {
         .collect();
 
     let err = outcome(&mut rt, &key, |rt| {
-        rt.ref_op(&key, RefOp::CherryPick { commits })
+        rt.ref_op(
+            &key,
+            RefOp::CherryPick {
+                commits,
+                no_commit: false,
+                record_origin: false,
+            },
+        )
     })
     .expect("conflict");
     assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
@@ -282,7 +289,14 @@ fn skip_the_conflict_in_a_cherry_pick_run(revs: [&str; 3], subjects_after: [&str
     let commits: Vec<String> = revs.iter().map(|rev| oid(&repo, rev)).collect();
 
     let err = outcome(&mut rt, &key, |rt| {
-        rt.ref_op(&key, RefOp::CherryPick { commits })
+        rt.ref_op(
+            &key,
+            RefOp::CherryPick {
+                commits,
+                no_commit: false,
+                record_origin: false,
+            },
+        )
     })
     .expect("conflict");
     assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");

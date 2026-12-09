@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Cherry-pick
+- Cherry-pick opens the merge dialog: it checks the commits first, listing the conflicts
+  and where the pick stops, dims the commits the branch already has and leaves them out.
+- Leave in Changes brings a commit's changes into Changes without committing, with its
+  message ready in the commit box.
+- Overlapping local changes go on a shelf first ("Shelve changes and cherry-pick").
+- Settings → General → Note the original commit in cherry-picks adds git's
+  "cherry picked from commit" line (off by default).
+- Commit anyway also finishes a merge, cherry-pick or revert whose commit a hook rejected.
+- Commits in the merge dialog are listed by subject, without hashes.
+
 ### Stacked branches
 - Restack… checks the whole stack first: a row per branch with the commits it moves,
   where it stops on a conflict, the pushed commits it rewrites and the worktree that moves

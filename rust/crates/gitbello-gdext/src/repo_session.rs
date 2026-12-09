@@ -209,6 +209,10 @@ impl RepoSession {
     /// (`rebase_check`).
     #[signal]
     fn rebase_check_ready(target: GString);
+    /// The check requested with `load_pick_check(oids)` arrived
+    /// (`pick_check`).
+    #[signal]
+    fn pick_check_ready();
 
     /// The stacks were read again or the squash check answered
     /// (`stack()`, `stack_info(branch)`).
@@ -1121,12 +1125,33 @@ impl RepoSession {
         )
     }
 
-    /// Applies commit `oid` on top of HEAD. Label `cherry-pick`.
+    /// Works out what cherry-picking `oids` (oldest first) onto HEAD would
+    /// do, commit by commit; `pick_check_ready` follows.
     #[func]
-    fn cherry_pick(&self, oid: GString) -> i64 {
-        self.ref_op(RefOp::CherryPick {
-            commits: vec![oid.to_string()],
-        })
+    fn load_pick_check(&self, oids: PackedStringArray) -> i64 {
+        let oids = oids.as_slice().iter().map(|o| o.to_string()).collect();
+        job_id(runtime_cell::with(|rt| rt.load_pick_check(&self.key, oids)).flatten())
+    }
+
+    /// See `convert::pick_check`; empty until it arrived.
+    #[func]
+    fn pick_check(&self) -> VarDictionary {
+        self.read(|s| s.pick_check().map(convert::pick_check))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// Applies `oids` on top of HEAD in that order (oldest first); with
+    /// `no_commit` the result stays in Changes. With `shelve`, local changes
+    /// go on an automatic shelf first (restored after a clean pick of
+    /// commits). Label `cherry-pick`; conflicts fail with the `conflict`
+    /// kind (a pick of commits stays in progress).
+    #[func]
+    fn cherry_pick(&self, oids: PackedStringArray, no_commit: bool, shelve: bool) -> i64 {
+        let oids = oids.as_slice().iter().map(|o| o.to_string()).collect();
+        job_id(
+            runtime_cell::with(|rt| rt.cherry_pick(&self.key, oids, no_commit, shelve)).flatten(),
+        )
     }
 
     /// Reverts commit `oid` with git's message (a merge against its first
@@ -3155,15 +3180,6 @@ impl RepoSession {
         let source = PatchSource::Commits(oids.as_slice().iter().map(|o| o.to_string()).collect());
         let out = PathBuf::from(out.to_string());
         job_id(runtime_cell::with(|rt| rt.save_patch(&self.key, source, out)).flatten())
-    }
-
-    /// Applies `oids` on top of HEAD in that order (oldest first). Label
-    /// `cherry-pick`.
-    #[func]
-    fn cherry_pick_commits(&self, oids: PackedStringArray) -> i64 {
-        self.ref_op(RefOp::CherryPick {
-            commits: oids.as_slice().iter().map(|o| o.to_string()).collect(),
-        })
     }
 
     #[func]

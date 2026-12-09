@@ -5,7 +5,8 @@
 # fast-forward), `long` (dozens of commits ahead, for the scrolling list),
 # `feature` (its own commits, one pushed to `origin`, and a merge: a clean
 # rebase) and `rework` (a commit that conflicts with main when rebased), plus
-# topic under a long name, by a few people. `origin` is a bare repository inside `.git`.
+# topic under a long name, by a few people. `origin` is a bare repository inside `.git`;
+# `.git/picks.txt` names the commits the cherry-pick shots pick.
 #
 #   tests/visual/merge_prep.sh <new directory>
 #
@@ -98,3 +99,6 @@ commit "Linus Pauling" linus@example.com "Note the rework"
 git branch "defaults/rework-the-service-defaults-so-new-people-can-run-it" topic
 
 git checkout -q main
+for rev in topic topic~1 rework rework~1 clean ahead ahead~1 ahead~2; do
+	printf '%s %s\n' "$rev" "$(git rev-parse "$rev")"
+done > .git/picks.txt

@@ -62,7 +62,7 @@ func _ready() -> void:
 	await _wait(func() -> bool: return session.operation().is_empty())
 
 	# A cherry-pick that conflicts: the resolver names the commit by subject.
-	session.cherry_pick(_branch_commit(session, "hotfix"))
+	session.cherry_pick(PackedStringArray([_branch_commit(session, "hotfix")]), false, false)
 	await _wait(func() -> bool: return session.operation() == "cherry_pick" and int(session.operation_info().get("conflicts", 0)) > 0)
 	await _wait(func() -> bool: return not page.changes().diff_panel().conflict_bar_text().is_empty())
 	await _shot("cherry-pick-banner")

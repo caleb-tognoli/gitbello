@@ -15,7 +15,7 @@ use gitbello_core::jobs::{
 };
 use gitbello_core::merge::{
     ConflictFile, ConflictKind, ConflictOp, HeadInfo, MergeMode, MergePreview, OperationDetails,
-    RebaseCheck, UndoMode,
+    PickCheck, RebaseCheck, UndoMode,
 };
 use gitbello_core::new_repo::CloneOptions;
 use gitbello_core::ops::{RefOp, SyncOp, WorktreeOp};
@@ -322,6 +322,9 @@ impl GitBackend for FakeBackend {
     fn rebase_check(&self, _: &Path, _: &str, _: &CancelToken) -> Result<RebaseCheck, GitError> {
         Ok(RebaseCheck::default())
     }
+    fn pick_check(&self, _: &Path, _: &[String], _: &CancelToken) -> Result<PickCheck, GitError> {
+        Ok(PickCheck::default())
+    }
     fn rebase(&self, _: &Path, _: &str, _: &CancelToken) -> Result<(), GitError> {
         Ok(())
     }
@@ -355,6 +358,7 @@ impl GitBackend for FakeBackend {
         _: &Path,
         _: Operation,
         _: Option<&str>,
+        _: bool,
         _: &CancelToken,
     ) -> Result<(), GitError> {
         Ok(())

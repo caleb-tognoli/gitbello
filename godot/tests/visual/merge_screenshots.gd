@@ -5,11 +5,13 @@ extends Node
 ## (unified, base, side by side, keyboard and buttons), the commit that
 ## finishes the merge, the undo strip and Remove merge, then Rebase (a check
 ## that stops on a conflict, a clean one with pushed commits and a merge, the
-## undo strip and Undo), and the dialog's Compare with Compare's Merge… that
-## opens it again. Keys go through the viewport like a user's. Pass
+## undo strip and Undo), the dialog's Compare with Compare's Merge… that
+## opens it again, and Cherry-pick (one commit, two stopping on a conflict,
+## commits main has, local edits, Leave in Changes and Commit). Keys go
+## through the viewport like a user's. Pass
 ## --repo=<repo built by tests/visual/merge_prep.sh> --out=<directory>, set
 ## GITBELLO_CONFIG to a scratch config and launch windowed; --long also shoots
-## the scrolling commit list of `long`. It merges and rebases there: never
+## the scrolling commit list of `long`. It merges, rebases and cherry-picks there: never
 ## point it at a real repository.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -286,6 +288,89 @@ func _ready() -> void:
 	page.show_view(WorktreeView.View.HISTORY)
 	await _wait(feature_graph)
 	await _shot("rebase-undone", 90)
+
+	# Cherry-pick: the merge dialog's other mode, on main.
+	if not await _switch(ops, session, "main"):
+		get_tree().quit(4)
+		return
+	var picks: Dictionary = _picks(repo)
+	var ok: Button = dialog.get_ok_button()
+	var checked: Callable = func() -> bool:
+		return dialog.visible and dialog.is_picking() and not dialog.summary_texts().has("Checking…")
+	ops.cherry_pick(picks["topic"], "Add the topic notes")
+	await _wait(checked)
+	await _shot("pick-one")
+	dialog.set_strategy("changes")
+	await _shot("pick-one-leave-in-changes")
+	dialog.hide()
+	# Two commits stopping on main's change: Leave in Changes is greyed.
+	ops.cherry_pick_commits(PackedStringArray([picks["rework~1"], picks["rework"]]))
+	await _wait(checked)
+	print("PICK REASON ", dialog.strategy_reason("changes"))
+	await _shot("pick-two-conflicts")
+	dialog.commits_section().set_folded(false)
+	await _shot("pick-two-conflicts-commits-open")
+	dialog.hide()
+	# One commit main has (it merged `clean`), one it lacks; then only the first.
+	ops.cherry_pick_commits(PackedStringArray([picks["clean"], picks["ahead~2"]]))
+	await _wait(checked)
+	print("PICK APPLIED ", dialog.applied_rows().size())
+	await _shot("pick-one-already-in-main")
+	dialog.hide()
+	ops.cherry_pick(picks["clean"], "Name the service in the README")
+	await _wait(checked)
+	await _shot("pick-all-already-in-main")
+	dialog.hide()
+	# Local edits to app.txt: Commit shelves them; Leave in Changes asks.
+	var app: String = FileAccess.get_file_as_string(repo.path_join("app.txt"))
+	FileAccess.open(repo.path_join("app.txt"), FileAccess.WRITE).store_string(app + "local line\n")
+	await _wait(func() -> bool: return session.change_index("app.txt") >= 0)
+	ops.cherry_pick(picks["topic~1"], "Rework the defaults")
+	await _wait(checked)
+	await _shot("pick-local-changes")
+	dialog.set_strategy("changes")
+	await _shot("pick-local-changes-into-changes")
+	ok.pressed.emit()
+	await _wait(func() -> bool: return ops.confirm_dialog().visible)
+	await _shot("pick-shelve-question")
+	ops.confirm_dialog().hide()
+	session.discard_paths(PackedStringArray(["app.txt"]))
+	await _wait(func() -> bool: return session.change_count() == 0)
+	# Three commits brought into Changes: their subjects fill the commit box.
+	ops.cherry_pick_commits(PackedStringArray([picks["ahead~2"], picks["ahead~1"], picks["ahead"]]))
+	await _wait(checked)
+	dialog.set_strategy("changes")
+	await _shot("pick-three-into-changes")
+	ok.pressed.emit()
+	await _wait(func() -> bool: return session.change_index("steps.txt") >= 0 and not box.summary().is_empty())
+	print("PICK MESSAGE ", box.summary(), " | ", box.body().replace("\n", " / "))
+	await _shot("pick-brought-into-changes")
+	box.set_message("", "")
+	session.discard_paths(PackedStringArray(["steps.txt"]))
+	await _wait(func() -> bool: return session.change_count() == 0)
+	# The same three as commits: one undo for the run.
+	ops.cherry_pick_commits(PackedStringArray([picks["ahead~2"], picks["ahead~1"], picks["ahead"]]))
+	await _wait(checked)
+	ok.pressed.emit()
+	await _wait(func() -> bool: return box.undo_text().begins_with("Cherry-picked"))
+	await _shot("pick-committed")
+	# The light theme.
+	Actions.run_action(&"view.theme_light")
+	ops.cherry_pick(picks["topic"], "Add the topic notes")
+	await _wait(checked)
+	dialog.set_strategy("changes")
+	await _shot("pick-one-leave-in-changes-light")
+	dialog.hide()
+	ops.cherry_pick_commits(PackedStringArray([picks["rework~1"], picks["rework"]]))
+	await _wait(checked)
+	dialog.commits_section().set_folded(false)
+	await _shot("pick-two-conflicts-light")
+	dialog.hide()
+	ops.cherry_pick(picks["clean"], "Name the service in the README")
+	await _wait(checked)
+	await _shot("pick-all-already-in-main-light")
+	dialog.hide()
+	Actions.run_action(&"view.theme_dark")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit()
@@ -298,6 +383,16 @@ func _switch(ops: RepoOps, session: RepoSession, branch: String) -> bool:
 	if ops.switch_dialog().visible:
 		ops.switch_dialog().get_ok_button().pressed.emit()
 	return await _wait(func() -> bool: return session.current_branch() == branch)
+
+
+## The commits merge_prep.sh noted in `.git/picks.txt`, by name.
+static func _picks(repo: String) -> Dictionary:
+	var found: Dictionary = {}
+	for line: String in FileAccess.get_file_as_string(repo.path_join(".git/picks.txt")).split("\n", false):
+		var parts: PackedStringArray = line.split(" ")
+		if parts.size() == 2:
+			found[parts[0]] = parts[1]
+	return found
 
 
 ## Conflict blocks left in the file the resolver shows.

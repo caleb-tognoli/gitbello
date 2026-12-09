@@ -333,6 +333,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("rebase_check_ready", &[gstr(&target).to_variant()]);
             }
         }
+        RuntimeEvent::PickCheckLoaded { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("pick_check_ready", &[]);
+            }
+        }
         RuntimeEvent::AbsorbCheckLoaded { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("absorb_check_ready", &[]);
@@ -1600,7 +1605,7 @@ impl AppCore {
     /// auto_fetch_minutes, auto_fetch_on_metered, terminal_command,
     /// worktree_template, branch_prefix, language, accent, added_color,
     /// removed_color, clone_folder, diff_minimap, ignore_hint,
-    /// save_without_asking, search_context, avatars,
+    /// save_without_asking, cherry_pick_record_origin, search_context, avatars,
     /// avatar_providers}` (search_context: the lines Search shows around
     /// each match, 0 to `search::MAX_CONTEXT`) (provider names: github, gitlab, gravatar,
     /// libravatar); an empty terminal command
@@ -1625,6 +1630,7 @@ impl AppCore {
                 "diff_minimap" => c.diff_minimap,
                 "ignore_hint" => c.ignore_hint,
                 "save_without_asking" => c.save_without_asking,
+                "cherry_pick_record_origin" => c.cherry_pick_record_origin,
                 "search_context" => i64::from(c.search_context),
                 "avatars" => c.avatars,
                 "avatar_providers" => &c
@@ -1720,6 +1726,13 @@ impl AppCore {
                 Err(_) => return gstr("Save without asking must be true or false."),
             },
         };
+        let record_origin = match settings.get("cherry_pick_record_origin") {
+            None => None,
+            Some(value) => match value.try_to::<bool>() {
+                Ok(on) => Some(on),
+                Err(_) => return gstr("Note the original commit must be true or false."),
+            },
+        };
         let search_context = match settings.get("search_context") {
             None => None,
             Some(value) => match value
@@ -1769,6 +1782,9 @@ impl AppCore {
             }
             if let Some(on) = save_without_asking {
                 config.save_without_asking = on;
+            }
+            if let Some(on) = record_origin {
+                config.cherry_pick_record_origin = on;
             }
             if let Some(lines) = search_context {
                 config.search_context = lines;

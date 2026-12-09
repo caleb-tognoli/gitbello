@@ -21,6 +21,7 @@ const CATEGORIES: Array = [
 			[&"clone_folder", "Clone folder", &"line", "Folder of the last clone"],
 			[&"ignore_hint", "Suggest folders to ignore", &"check"],
 			[&"save_without_asking", "Save edits without asking", &"check"],
+			[&"cherry_pick_record_origin", "Note the original commit in cherry-picks", &"check"],
 		],
 	],
 	[
@@ -61,6 +62,7 @@ const DETAILS: Dictionary = {
 	&"removed_color": "Removed lines in diffs, the minimap and change counts, in both themes",
 	&"ignore_hint": "Offers to ignore a folder such as node_modules/ when it fills Changes",
 	&"save_without_asking": "Ticking lines, Commit, Stage, Shelve or Discard on a file you are editing saves it first instead of asking",
+	&"cherry_pick_record_origin": "Every cherry-pick made here adds a line naming the commit it came from: (cherry picked from commit …)",
 	&"diff_minimap": "A small picture of the whole diff beside it. Off, only the strip of change marks shows.",
 	&"search_context": "Lines Search shows above and below each match",
 	&"avatars": "Looks up authors' pictures by email on GitHub, GitLab, Gravatar and Libravatar. Off, avatars show initials.",
@@ -82,6 +84,7 @@ const DEFAULTS: Dictionary = {
 	&"diff_minimap": true,
 	&"ignore_hint": true,
 	&"save_without_asking": false,
+	&"cherry_pick_record_origin": false,
 	&"search_context": 0,
 	&"avatars": true,
 	&"avatar_providers": AvatarPictures.PROVIDERS,

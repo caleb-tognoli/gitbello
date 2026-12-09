@@ -27,8 +27,8 @@ use gitbello_core::ignore::{
     IgnoreLine, IgnorePreview, IgnoreRule, IgnoreRules, IgnoreTarget, Suggestion,
 };
 use gitbello_core::merge::{
-    ConflictFile, ConflictKind, ConflictRow, ConflictRowKind, MergePreview, PreviewCommit,
-    PreviewConflict, RebaseCheck,
+    ConflictFile, ConflictKind, ConflictRow, ConflictRowKind, MergePreview, PickCheck,
+    PreviewCommit, PreviewConflict, RebaseCheck,
 };
 use gitbello_core::range_diff::{PairKind, VersionPair};
 use gitbello_core::repo::{
@@ -1188,6 +1188,48 @@ pub fn rebase_check(check: &RebaseCheck) -> VarDictionary {
         "checked" => to_i64(check.checked),
         "partial" => check.is_partial(),
         "stop" => &stop,
+    }
+}
+
+/// `{commits, rows, to_pick, checked, partial, stop, file_count, overlap,
+/// merge, body}`: `rows` are `{oid, subject, author, email, time, applied}` in the
+/// order asked (`applied`: HEAD already has its change, left out of the
+/// pick), `to_pick` the oids to pick, `stop` as in [`rebase_check`],
+/// `overlap` the local changes the picks touch, `merge` whether the only
+/// commit is a merge, `body` its message after the subject.
+pub fn pick_check(check: &PickCheck) -> VarDictionary {
+    let stop = check.stop.as_ref().map_or_else(VarDictionary::new, |stop| {
+        vdict! {
+            "oid" => &gstr(&stop.oid),
+            "subject" => &gstr(&stop.subject),
+            "conflicts" => &preview_conflicts(&stop.conflicts),
+        }
+    });
+    let mut rows = Array::<VarDictionary>::new();
+    for row in &check.rows {
+        rows.push(&vdict! {
+            "oid" => &gstr(&row.commit.oid),
+            "subject" => &gstr(&row.commit.subject),
+            "author" => &gstr(&row.commit.author),
+            "email" => &gstr(&row.commit.email),
+            "time" => row.commit.time,
+            "applied" => row.applied,
+        });
+    }
+    let commits: PackedStringArray = check.commits.iter().map(|c| gstr(c)).collect();
+    let to_pick: PackedStringArray = check.to_pick().iter().map(|c| gstr(c)).collect();
+    let overlap: PackedStringArray = check.overlap.iter().map(|p| path_str(p)).collect();
+    vdict! {
+        "commits" => &commits,
+        "rows" => &rows,
+        "to_pick" => &to_pick,
+        "checked" => to_i64(check.checked),
+        "partial" => check.is_partial(),
+        "stop" => &stop,
+        "file_count" => to_i64(check.files.len()),
+        "overlap" => &overlap,
+        "merge" => check.merge,
+        "body" => &gstr(&check.body),
     }
 }
 

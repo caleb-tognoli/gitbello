@@ -47,8 +47,8 @@ use crate::library::{
 };
 use crate::merge::{
     self as merge, BlockChoice, ConflictFile, ConflictKind, ConflictLayout, ConflictOp, FileChoice,
-    HeadInfo, MergeMode, MergePreview, OperationDetails, RebaseCheck, RebaseUndo, RunDone,
-    UndoMode, UndoableCommit,
+    HeadInfo, MergeMode, MergePreview, OperationDetails, PickCheck, RebaseCheck, RebaseUndo,
+    RunDone, UndoMode, UndoableCommit,
 };
 use crate::metered::Metered;
 use crate::new_repo::{self, CloneOptions, CreateOptions, FIRST_COMMIT_MESSAGE};
@@ -284,6 +284,10 @@ pub const SHELF_FILES_JOB_LABEL: &str = "read shelf";
 pub const MERGE_PREVIEW_JOB_LABEL: &str = "preview merge";
 pub const MERGE_JOB_LABEL: &str = "merge";
 pub const REBASE_CHECK_JOB_LABEL: &str = "check rebase";
+/// Label of [`Runtime::load_pick_check`].
+pub const PICK_CHECK_JOB_LABEL: &str = "check cherry-pick";
+/// Label of [`Runtime::cherry_pick`].
+pub const CHERRY_PICK_JOB_LABEL: &str = "cherry-pick";
 pub const REBASE_JOB_LABEL: &str = "rebase";
 pub const UNDO_REBASE_JOB_LABEL: &str = "undo rebase";
 /// Label of history edits (reword, squash, fixup, move, drop).
@@ -392,6 +396,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | COMMIT_DETAILS_JOB_LABEL
         | MERGE_PREVIEW_JOB_LABEL
         | REBASE_CHECK_JOB_LABEL
+        | PICK_CHECK_JOB_LABEL
         | IGNORE_PREVIEW_JOB_LABEL => (Interactive, true),
         OPEN_JOB_LABEL
         | OLD_FILE_JOB_LABEL
@@ -585,6 +590,10 @@ pub enum RuntimeEvent {
     RebaseCheckLoaded {
         repo: PathBuf,
         target: String,
+    },
+    /// The cherry-pick check requested with [`Runtime::load_pick_check`].
+    PickCheckLoaded {
+        repo: PathBuf,
     },
     /// The check requested with [`Runtime::load_absorb_check`] (see
     /// `RepoState::absorb_check_error` when it failed).
@@ -917,6 +926,8 @@ pub struct RepoState {
     merge_preview_requested: Option<String>,
     rebase_check: Option<RebaseCheck>,
     rebase_check_requested: Option<String>,
+    pick_check: Option<PickCheck>,
+    pick_check_requested: Option<Vec<String>>,
     /// The last rebase made here, for the undo strip.
     last_rebase: Option<RebaseUndo>,
     head_info: HeadInfo,
@@ -1056,6 +1067,8 @@ impl RepoState {
             merge_preview_requested: None,
             rebase_check: None,
             rebase_check_requested: None,
+            pick_check: None,
+            pick_check_requested: None,
             last_rebase: None,
             head_info: HeadInfo::default(),
             identity: None,
@@ -1348,6 +1361,11 @@ impl RepoState {
     /// The rebase check last loaded, once it arrived.
     pub fn rebase_check(&self) -> Option<&RebaseCheck> {
         self.rebase_check.as_ref()
+    }
+
+    /// The cherry-pick check last loaded, once it arrived.
+    pub fn pick_check(&self) -> Option<&PickCheck> {
+        self.pick_check.as_ref()
     }
 
     /// The rebase the undo strip offers: the last one made here, while HEAD
@@ -3667,8 +3685,8 @@ impl Runtime {
         self.commit_with(key, message, options)
     }
 
-    /// [`Self::commit`] with every option; `skip_hooks` applies to a plain
-    /// commit or amend, not to finishing a merge or cherry-pick.
+    /// [`Self::commit`] with every option; `skip_hooks` also applies to
+    /// the commit that finishes a merge, cherry-pick or revert.
     pub fn commit_with(
         &self,
         key: &Path,
@@ -3683,6 +3701,7 @@ impl Runtime {
             // run of several picks or reverts offers it as one undo.
             let operation = state.operation?;
             let branch = state.current_branch().map(str::to_owned);
+            let skip_hooks = options.skip_hooks;
             return Some(self.scheduler.submit(JobSpec::write(
                 key,
                 COMMIT_JOB_LABEL,
@@ -3690,7 +3709,13 @@ impl Runtime {
                 move |ctx| {
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                     let start = sequence_start(backend, &toplevel, operation, cancel)?;
-                    backend.continue_operation(&toplevel, operation, Some(&message), cancel)?;
+                    backend.continue_operation(
+                        &toplevel,
+                        operation,
+                        Some(&message),
+                        skip_hooks,
+                        cancel,
+                    )?;
                     finish_run(backend, &toplevel, branch, operation, start)
                 },
             )));
@@ -4127,7 +4152,11 @@ impl Runtime {
         let label = op.label();
         // Several commits picked or reverted on a branch undo as one run.
         let run = match &op {
-            RefOp::CherryPick { commits } if commits.len() > 1 => Some(Operation::CherryPick),
+            RefOp::CherryPick {
+                commits,
+                no_commit: false,
+                ..
+            } if commits.len() > 1 => Some(Operation::CherryPick),
             RefOp::Revert { commits } if commits.len() > 1 => Some(Operation::Revert),
             _ => None,
         };
@@ -4269,6 +4298,93 @@ impl Runtime {
                     Ok(JobOutput::RebaseCheck(Box::new(check)))
                 })),
         )
+    }
+
+    /// Works out what cherry-picking `commits` (oldest first) onto HEAD
+    /// would do, commit by commit; it arrives as
+    /// [`RuntimeEvent::PickCheckLoaded`] with the overlap with local changes
+    /// filled in.
+    pub fn load_pick_check(&mut self, key: &Path, commits: Vec<String>) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let state = self.repos.get_mut(key)?;
+        state.pick_check = None;
+        state.pick_check_requested = Some(commits.clone());
+        Some(
+            self.scheduler
+                .submit(JobSpec::read(key, PICK_CHECK_JOB_LABEL, move |ctx| {
+                    let check =
+                        ctx.backend()
+                            .pick_check(&toplevel, &commits, ctx.cancel_token())?;
+                    Ok(JobOutput::PickCheck(Box::new(check)))
+                })),
+        )
+    }
+
+    /// Cherry-picks `commits` (oldest first) onto HEAD; with `no_commit`
+    /// the result is left in the working tree and index (Leave in Changes).
+    /// The setting `cherry_pick_record_origin` adds git's "(cherry picked
+    /// from commit …)" line. With `shelve`, local changes go on an automatic
+    /// shelf first: restored after a clean pick of commits, kept after a
+    /// conflict and after `no_commit` (the picked changes sit where they
+    /// were). Several commits picked as commits undo as one run. Label
+    /// [`CHERRY_PICK_JOB_LABEL`]; conflicts fail with
+    /// [`GitErrorKind::Conflict`].
+    pub fn cherry_pick(
+        &self,
+        key: &Path,
+        commits: Vec<String>,
+        no_commit: bool,
+        shelve: bool,
+    ) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let state = self.repos.get(key).filter(|s| s.operation.is_none())?;
+        if commits.is_empty() {
+            return None;
+        }
+        let branch = state.current_branch().map(str::to_owned);
+        let shelf = shelf_message(
+            branch.as_deref().unwrap_or("HEAD"),
+            "Left when cherry-picking",
+            true,
+        );
+        let run = commits.len() > 1 && !no_commit;
+        let op = RefOp::CherryPick {
+            commits,
+            no_commit,
+            record_origin: self.config.cherry_pick_record_origin,
+        };
+        Some(self.scheduler.submit(JobSpec::write(
+            key,
+            CHERRY_PICK_JOB_LABEL,
+            RefreshSet::all(),
+            move |ctx| {
+                let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                let stashed = if shelve {
+                    backend.stash_push(&toplevel, &shelf, cancel)?
+                } else {
+                    None
+                };
+                let before = backend.resolve(&toplevel, "HEAD", cancel)?;
+                let picked = backend.ref_op(&toplevel, &op, cancel);
+                // Putting the changes back must not be cut short by a cancel.
+                let restore = CancelToken::new();
+                match (&picked, &stashed) {
+                    // A conflict, or changes left uncommitted on the same
+                    // files: the shelf waits.
+                    (Err(err), Some(_)) if err.kind == GitErrorKind::Conflict => {}
+                    (Ok(()), Some(_)) if no_commit => {}
+                    (_, Some(oid)) => backend.restore_shelf(&toplevel, oid, &restore)?,
+                    (_, None) => {}
+                }
+                picked?;
+                match branch {
+                    Some(branch) if run => {
+                        run_done(backend, &toplevel, branch, Operation::CherryPick, before)
+                    }
+                    _ => Ok(JobOutput::Done),
+                }
+            },
+        )))
     }
 
     /// Rebases the current branch onto `target`. With `shelve`, local
@@ -4446,7 +4562,13 @@ impl Runtime {
             move |ctx| {
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let start = sequence_start(backend, &toplevel, operation, cancel)?;
-                backend.continue_operation(&toplevel, operation, message.as_deref(), cancel)?;
+                backend.continue_operation(
+                    &toplevel,
+                    operation,
+                    message.as_deref(),
+                    false,
+                    cancel,
+                )?;
                 finish_run(backend, &toplevel, branch, operation, start)
             },
         )))
@@ -5525,6 +5647,24 @@ impl Runtime {
                 return;
             }
         }
+        if label == PICK_CHECK_JOB_LABEL {
+            if let EventKind::Finished(Ok(JobOutput::PickCheck(mut check))) = kind {
+                if state.pick_check_requested.as_ref() != Some(&check.commits) {
+                    return;
+                }
+                if let Some(status) = &state.status {
+                    check.overlap = status
+                        .changes
+                        .iter()
+                        .filter(|c| c.state != FileState::Ignored && check.files.contains(&c.path))
+                        .map(|c| c.path.clone())
+                        .collect();
+                }
+                state.pick_check = Some(*check);
+                out.push(RuntimeEvent::PickCheckLoaded { repo });
+                return;
+            }
+        }
         if let EventKind::Finished(Ok(JobOutput::Rebased(undo))) = &kind {
             state.last_rebase = Some(undo.as_ref().clone());
         }
@@ -6167,6 +6307,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::BranchRenameUndone(_)
         | JobOutput::MergePreview(_)
         | JobOutput::RebaseCheck(_)
+        | JobOutput::PickCheck(_)
         | JobOutput::ResetCheck(_)
         | JobOutput::AbsorbCheck(_)
         | JobOutput::FoldInCheck(_)

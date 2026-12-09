@@ -24,7 +24,7 @@ use crate::ignore::IgnoreMatch;
 use crate::line_log::{LineCommit, LineRange};
 use crate::merge::{
     ConflictFile, ConflictKind, ConflictOp, HeadInfo, MergeMode, MergePreview, OperationDetails,
-    RebaseCheck, UndoMode,
+    PickCheck, RebaseCheck, UndoMode,
 };
 use crate::new_repo::{init_folder_error, CloneOptions};
 use crate::ops::{CheckoutTarget, PullMode, RefOp, SyncOp, WorktreeOp};
@@ -813,6 +813,14 @@ pub trait GitBackend: Send + Sync {
         target: &str,
         cancel: &CancelToken,
     ) -> Result<RebaseCheck, GitError>;
+    /// What cherry-picking `commits` (oldest first) onto HEAD would do,
+    /// commit by commit, without touching the working tree.
+    fn pick_check(
+        &self,
+        toplevel: &Path,
+        commits: &[String],
+        cancel: &CancelToken,
+    ) -> Result<PickCheck, GitError>;
     /// Rebases HEAD onto `target`, the base in the conflict markers
     /// (zdiff3). Conflicts fail with [`GitErrorKind::Conflict`] and leave
     /// the rebase in progress.
@@ -964,12 +972,15 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<(), GitError>;
     /// Finishes `operation` after its conflicts were resolved: restages the
     /// resolved files, then commits with `message` (git's when `None`) for a
-    /// merge or cherry-pick, or continues a rebase.
+    /// merge, cherry-pick or revert, or continues a rebase. That commit
+    /// skips the pre-commit and commit-msg hooks with `skip_hooks`, and fails
+    /// with [`GitErrorKind::HookRejected`] when one of them refused it.
     fn continue_operation(
         &self,
         toplevel: &Path,
         operation: Operation,
         message: Option<&str>,
+        skip_hooks: bool,
         cancel: &CancelToken,
     ) -> Result<(), GitError>;
     /// Skips the commit a rebase (or cherry-pick) stopped at.
@@ -3038,24 +3049,32 @@ impl GitBackend for CliBackend {
             RefOp::RenameRemote { old, new } => git(&["remote", "rename", "--", old, new]),
             RefOp::RemoveRemote { name } => git(&["remote", "remove", "--", name]),
             RefOp::SetRemoteUrl { name, url } => git(&["remote", "set-url", "--", name, url]),
-            RefOp::CherryPick { commits } => match commits.as_slice() {
-                [] => Ok(()),
-                [commit] => {
+            RefOp::CherryPick {
+                commits,
+                no_commit,
+                record_origin,
+            } => {
+                if commits.is_empty() {
+                    return Ok(());
+                }
+                let mut args = vec!["-c", "merge.conflictStyle=zdiff3", "cherry-pick"];
+                if *record_origin {
+                    args.push("-x");
+                }
+                if *no_commit {
+                    args.push("--no-commit");
+                }
+                if let [commit] = commits.as_slice() {
                     let parents = ["rev-list", "--parents", "-n", "1", commit, "--"];
                     let out = self.read(toplevel, &parents, cancel)?;
                     // The commit itself plus more than one parent: a merge.
                     if out.stdout_text().split_whitespace().count() > 2 {
-                        git(&["cherry-pick", "--mainline", "1", commit])
-                    } else {
-                        git(&["cherry-pick", commit])
+                        args.extend(["--mainline", "1"]);
                     }
                 }
-                many => {
-                    let mut args = vec!["cherry-pick"];
-                    args.extend(many.iter().map(String::as_str));
-                    git(&args)
-                }
-            },
+                args.extend(commits.iter().map(String::as_str));
+                git(&args)
+            }
             RefOp::Revert { commits } => match commits.as_slice() {
                 [] => Ok(()),
                 [commit] => {
@@ -3648,6 +3667,15 @@ impl GitBackend for CliBackend {
         self.rebase_check_impl(toplevel, target, cancel)
     }
 
+    fn pick_check(
+        &self,
+        toplevel: &Path,
+        commits: &[String],
+        cancel: &CancelToken,
+    ) -> Result<PickCheck, GitError> {
+        self.pick_check_impl(toplevel, commits, cancel)
+    }
+
     fn rebase(&self, toplevel: &Path, target: &str, cancel: &CancelToken) -> Result<(), GitError> {
         self.rebase_impl(toplevel, target, cancel)
     }
@@ -3813,9 +3841,10 @@ impl GitBackend for CliBackend {
         toplevel: &Path,
         operation: Operation,
         message: Option<&str>,
+        skip_hooks: bool,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
-        self.continue_operation_impl(toplevel, operation, message, cancel)
+        self.continue_operation_impl(toplevel, operation, message, skip_hooks, cancel)
     }
 
     fn skip_operation(

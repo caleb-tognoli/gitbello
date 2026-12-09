@@ -332,6 +332,8 @@ fn cherry_picks_commits_merges_and_aborts_conflicts() {
             &key,
             RefOp::CherryPick {
                 commits: vec![pick],
+                no_commit: false,
+                record_origin: false,
             },
         )
     });
@@ -344,6 +346,8 @@ fn cherry_picks_commits_merges_and_aborts_conflicts() {
             &key,
             RefOp::CherryPick {
                 commits: vec![merge],
+                no_commit: false,
+                record_origin: false,
             },
         )
     });
@@ -354,6 +358,8 @@ fn cherry_picks_commits_merges_and_aborts_conflicts() {
             &key,
             RefOp::CherryPick {
                 commits: vec![clash],
+                no_commit: false,
+                record_origin: false,
             },
         )
     })

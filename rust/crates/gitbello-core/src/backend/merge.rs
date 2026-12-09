@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use super::{run_with_paths, unexpected, CliBackend};
+use super::{run_with_paths, unexpected, CliBackend, CommitOptions};
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::history_edit::{
     parse_rewritable, sh_quote, Rewritable, RewritePlan, REWRITABLE_LIMIT, REWRITABLE_LOG_FORMAT,
@@ -14,8 +14,8 @@ use crate::history_edit::{
 use crate::merge::{
     default_merge_message, parse_merge_tree, parse_preview_commits, parse_undoable,
     read_operation_details, ConflictFile, ConflictKind, ConflictOp, HeadInfo, MergeMode,
-    MergePreview, OperationDetails, RebaseCheck, RebaseStop, UndoMode, PREVIEW_COMMITS,
-    PREVIEW_LOG_FORMAT, REBASE_CHECK_LIMIT, UNDOABLE_LOG_FORMAT,
+    MergePreview, OperationDetails, PickCheck, PickRow, PreviewCommit, RebaseCheck, RebaseStop,
+    Replay, UndoMode, PREVIEW_COMMITS, PREVIEW_LOG_FORMAT, REBASE_CHECK_LIMIT, UNDOABLE_LOG_FORMAT,
 };
 use crate::repo::{detect_operation, git_path, Operation, Ref};
 use crate::worktrees::default_base;
@@ -259,17 +259,45 @@ impl CliBackend {
             .map(|l| l.trim().to_owned())
             .filter(|l| !l.is_empty())
             .collect();
-        let mut check = RebaseCheck {
+        let replay = self.replay(toplevel, &oid, &picks, cancel)?;
+        Ok(RebaseCheck {
             target: target.to_owned(),
             total: picks.len(),
-            ..RebaseCheck::default()
+            checked: replay.checked,
+            stop: replay.stop,
+        })
+    }
+
+    /// Replays `picks` in order on `onto` and the result so far, each with
+    /// `merge-tree --write-tree --merge-base=<pick>^` (a merge against its
+    /// first parent), up to [`REBASE_CHECK_LIMIT`]; stops at the first that
+    /// conflicts. The commits made for it are unreachable and git prunes
+    /// them later.
+    fn replay(
+        &self,
+        toplevel: &Path,
+        onto: &str,
+        picks: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Replay, GitError> {
+        let tree_of = |rev: &str| -> Result<String, GitError> {
+            let spec = format!("{rev}^{{tree}}");
+            Ok(self
+                .read(
+                    toplevel,
+                    &["rev-parse", "--verify", "--quiet", &spec],
+                    cancel,
+                )?
+                .stdout_text()
+                .trim()
+                .to_owned())
         };
-        // Replays each commit on the result so far; the commits made for it
-        // are unreachable and git prunes them later.
-        let mut onto = oid;
+        let mut replay = Replay::default();
+        let mut onto = onto.to_owned();
+        let mut onto_tree = tree_of(&onto)?;
         for pick in picks.iter().take(REBASE_CHECK_LIMIT) {
             if cancel.is_cancelled() {
-                return Err(GitError::new("rebase check", GitErrorKind::Cancelled, ""));
+                return Err(GitError::new("replay check", GitErrorKind::Cancelled, ""));
             }
             let parent = format!("{pick}^");
             let tree = self.merge_tree(toplevel, &onto, pick, Some(&parent), cancel)?;
@@ -279,13 +307,20 @@ impl CliBackend {
                     .stdout_text()
                     .trim()
                     .to_owned();
-                check.stop = Some(RebaseStop {
+                replay.stop = Some(RebaseStop {
                     oid: pick.clone(),
                     subject,
                     conflicts: tree.conflicts,
                 });
                 break;
             }
+            replay.checked += 1;
+            // Its change is there already: nothing to commit on top.
+            if tree.tree == onto_tree {
+                replay.empty.push(true);
+                continue;
+            }
+            replay.empty.push(false);
             onto = self
                 .runner
                 .read(toplevel)
@@ -293,13 +328,112 @@ impl CliBackend {
                 .env("GIT_AUTHOR_EMAIL", "gitbello@localhost")
                 .env("GIT_COMMITTER_NAME", "gitbello")
                 .env("GIT_COMMITTER_EMAIL", "gitbello@localhost")
-                .args(["commit-tree", &tree.tree, "-p", &onto, "-m", "rebase check"])
+                .args(["commit-tree", &tree.tree, "-p", &onto, "-m", "replay check"])
                 .cancel_token(cancel)
                 .run()?
                 .stdout_text()
                 .trim()
                 .to_owned();
-            check.checked += 1;
+            onto_tree = tree.tree;
+        }
+        Ok(replay)
+    }
+
+    pub(super) fn pick_check_impl(
+        &self,
+        toplevel: &Path,
+        commits: &[String],
+        cancel: &CancelToken,
+    ) -> Result<PickCheck, GitError> {
+        use super::GitBackend;
+        let missing = |what: &str| GitError::new("cherry-pick", GitErrorKind::Other, what);
+        let head = self
+            .resolve(toplevel, "HEAD", cancel)?
+            .ok_or_else(|| missing("there is no commit to cherry-pick onto yet"))?;
+        let mut oids = Vec::with_capacity(commits.len());
+        for commit in commits {
+            oids.push(
+                self.resolve(toplevel, commit, cancel)?
+                    .ok_or_else(|| missing(&format!("{commit} does not name a commit")))?,
+            );
+        }
+        let mut check = PickCheck {
+            commits: commits.to_vec(),
+            ..PickCheck::default()
+        };
+        if oids.is_empty() {
+            return Ok(check);
+        }
+        // The commits in the order asked, with what each changes against its
+        // first parent (a merge as picked, `--mainline 1`).
+        let mut args = vec!["log", "--no-walk=unsorted", PREVIEW_LOG_FORMAT];
+        args.extend(oids.iter().map(String::as_str));
+        args.push("--");
+        let log = self.read(toplevel, &args, cancel)?;
+        let found = parse_preview_commits(&log.stdout);
+        check.rows = oids
+            .iter()
+            .map(|oid| PickRow {
+                commit: found
+                    .iter()
+                    .find(|c| &c.oid == oid)
+                    .cloned()
+                    .unwrap_or_else(|| PreviewCommit {
+                        oid: oid.clone(),
+                        ..PreviewCommit::default()
+                    }),
+                applied: false,
+            })
+            .collect();
+        if let [only] = oids.as_slice() {
+            let parents = self.read(
+                toplevel,
+                &["rev-list", "--parents", "-n", "1", only, "--"],
+                cancel,
+            )?;
+            check.merge = parents.stdout_text().split_whitespace().count() > 2;
+            let body = self.read(toplevel, &["log", "-1", "--format=%b", only, "--"], cancel)?;
+            check.body = body.stdout_text().trim_end().to_owned();
+        }
+        let mut args = vec![
+            "log",
+            "--no-walk=unsorted",
+            "-z",
+            "--format=",
+            "--name-only",
+            "--diff-merges=first-parent",
+            "--no-renames",
+        ];
+        args.extend(oids.iter().map(String::as_str));
+        args.push("--");
+        let names = self.read(toplevel, &args, cancel)?;
+        let mut seen = HashSet::new();
+        for name in names.stdout.split(|b| *b == 0) {
+            let name = String::from_utf8_lossy(name);
+            let name = name.trim_matches(['\n', '\r']);
+            if !name.is_empty() && seen.insert(name.to_owned()) {
+                check.files.push(PathBuf::from(name));
+            }
+        }
+        // Commits HEAD has are there already (a replay could even
+        // conflict with later changes to their files); the rest replay.
+        let mut replayed = Vec::new();
+        for (row, oid) in check.rows.iter_mut().zip(&oids) {
+            if self.is_ancestor_impl(toplevel, oid, &head, cancel)? {
+                row.applied = true;
+            } else {
+                replayed.push(oid.clone());
+            }
+        }
+        let replay = self.replay(toplevel, &head, &replayed, cancel)?;
+        check.checked = check.rows.len() - replayed.len() + replay.checked;
+        check.stop = replay.stop;
+        let mut empty = replay.empty.into_iter();
+        for row in check.rows.iter_mut().filter(|r| !r.applied) {
+            match empty.next() {
+                Some(e) => row.applied = e,
+                None => break,
+            }
         }
         Ok(check)
     }
@@ -592,6 +726,7 @@ impl CliBackend {
         toplevel: &Path,
         operation: Operation,
         message: Option<&str>,
+        skip_hooks: bool,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         // Resolved files may have been edited after they were staged.
@@ -609,14 +744,25 @@ impl CliBackend {
             Operation::Rebase { .. } => git().args(["rebase", "--continue"]).run().map(drop),
             Operation::ApplyMailbox => git().args(["am", "--continue"]).run().map(drop),
             _ => {
-                match message.filter(|m| !m.trim().is_empty()) {
-                    Some(message) => git()
-                        .args(["commit", "-F", "-"])
-                        .stdin(message.as_bytes().to_vec())
-                        .run()
-                        .map(drop)?,
-                    None => git().args(["commit", "--no-edit"]).run().map(drop)?,
+                let mut args = vec!["commit"];
+                if skip_hooks {
+                    args.push("--no-verify");
                 }
+                let committed = match message.filter(|m| !m.trim().is_empty()) {
+                    Some(message) => {
+                        args.extend(["-F", "-"]);
+                        git().args(&args).stdin(message.as_bytes().to_vec()).run()
+                    }
+                    None => {
+                        args.push("--no-edit");
+                        git().args(&args).run()
+                    }
+                };
+                let options = CommitOptions {
+                    amend: false,
+                    skip_hooks,
+                };
+                committed.map_err(|err| self.hook_rejection(toplevel, err, options))?;
                 // Several commits picked at once: git's sequencer has the
                 // rest, applied once this one is committed.
                 let command = match operation {

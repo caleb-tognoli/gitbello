@@ -379,7 +379,7 @@ fn resolve(repo: &TestRepo, dir: &Path, file: &str, content: &str) {
 
 fn continue_rebase(repo: &TestRepo, dir: &Path) -> Option<Restacked> {
     backend(repo)
-        .continue_operation(dir, REBASE, None, &cancel())
+        .continue_operation(dir, REBASE, None, false, &cancel())
         .expect("continue");
     continue_restack(&backend(repo), dir, false, &cancel()).expect("carry on")
 }

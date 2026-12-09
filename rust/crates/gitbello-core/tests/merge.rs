@@ -418,6 +418,8 @@ fn commits_a_cherry_pick_with_its_author() {
             &key,
             RefOp::CherryPick {
                 commits: vec![picked.clone()],
+                no_commit: false,
+                record_origin: false,
             },
         )
     });
@@ -799,4 +801,183 @@ fn a_conflict_without_blocks_shows_the_changed_side_on_request() {
     let state = rt.repo(&key).unwrap();
     assert!(state.conflict_bar().is_none());
     assert_eq!(read(&repo, "ours.txt"), "a\nb\n");
+}
+
+fn pick_check(rt: &mut Runtime, key: &Path, commits: &[&str]) -> gitbello_core::merge::PickCheck {
+    let commits = commits.iter().map(|c| (*c).to_owned()).collect();
+    rt.load_pick_check(key, commits).expect("check starts");
+    poll_until(rt, |rt, _| {
+        rt.repo(key).is_some_and(|s| s.pick_check().is_some())
+    });
+    rt.repo(key)
+        .and_then(|s| s.pick_check())
+        .cloned()
+        .expect("check arrived")
+}
+
+#[test]
+fn checks_a_cherry_pick_commit_by_commit() {
+    let repo = diverged();
+    let change = repo.git(&["rev-parse", "feat~1"]);
+    let adds = repo.git(&["rev-parse", "feat"]);
+    let (mut rt, key) = open(&repo);
+
+    // A clean pick: its file and author, nothing in the way.
+    let check = pick_check(&mut rt, &key, &[&adds]);
+    assert_eq!(check.stop, None);
+    assert_eq!(check.checked, 1);
+    assert_eq!(check.rows.len(), 1);
+    assert_eq!(check.rows[0].commit.subject, "feat adds a file");
+    assert!(!check.rows[0].applied);
+    assert_eq!(check.files, [PathBuf::from("new.txt")]);
+    assert!(!check.merge);
+    assert_eq!(check.to_pick(), std::slice::from_ref(&adds));
+
+    // Oldest first: feat's change to line 2 stops the pick on f.txt.
+    let check = pick_check(&mut rt, &key, &[&change, &adds]);
+    assert_eq!(check.checked, 0);
+    let subjects: Vec<&str> = check
+        .rows
+        .iter()
+        .map(|r| r.commit.subject.as_str())
+        .collect();
+    assert_eq!(subjects, ["feat change", "feat adds a file"]);
+    assert_eq!(check.rows[1].commit.oid, adds);
+    let stop = check.stop.clone().expect("stops");
+    assert_eq!(stop.oid, change);
+    assert_eq!(stop.subject, "feat change");
+    assert_eq!(stop.conflicts[0].path, PathBuf::from("f.txt"));
+    assert_eq!(
+        check.files,
+        [PathBuf::from("f.txt"), PathBuf::from("new.txt")]
+    );
+
+    // A commit whose change main has (picked before) is left out.
+    repo.git(&["cherry-pick", &adds]);
+    settle(&mut rt, &key);
+    let check = pick_check(&mut rt, &key, &[&adds]);
+    assert_eq!(check.stop, None);
+    assert!(check.rows[0].applied);
+    assert!(check.to_pick().is_empty());
+
+    // A commit HEAD has is there already, even though a later commit
+    // changed its file (replaying it would conflict).
+    let base = repo.git(&["rev-parse", "main~2"]);
+    let check = pick_check(&mut rt, &key, &[&base, &adds]);
+    assert!(check.rows[0].applied && check.rows[1].applied);
+    assert_eq!(check.stop, None);
+    assert!(check.to_pick().is_empty());
+
+    // Local edits to a picked file overlap; the check touches nothing.
+    repo.write("f.txt", "local\n");
+    settle(&mut rt, &key);
+    let check = pick_check(&mut rt, &key, &[&change]);
+    assert_eq!(check.overlap, [PathBuf::from("f.txt")]);
+    assert_eq!(read(&repo, "f.txt"), "local\n");
+
+    // A merge commit alone, against its first parent, with its body.
+    repo.git(&["checkout", "--quiet", "--", "f.txt"]);
+    repo.checkout("feat");
+    repo.branch("part");
+    repo.checkout("part");
+    repo.commit("part.txt", "part\n", "part of feat");
+    repo.checkout("feat");
+    let merge = repo.merge("part", "Merge part into feat\n\nWhy it was merged.");
+    repo.checkout("main");
+    settle(&mut rt, &key);
+    let check = pick_check(&mut rt, &key, &[&merge]);
+    assert!(check.merge);
+    assert_eq!(check.stop, None);
+    assert_eq!(check.files, [PathBuf::from("part.txt")]);
+    assert_eq!(check.body, "Why it was merged.");
+}
+
+/// `main` with `f.txt` and a `tweak` branch whose commit adds a line at its
+/// end; leaves `main` checked out with line 1 edited locally.
+fn tweaked() -> (TestRepo, String) {
+    let repo = TestRepo::init();
+    repo.commit("f.txt", "a\nb\nc\n", "base");
+    repo.branch("tweak");
+    repo.checkout("tweak");
+    let tweak = repo.commit("f.txt", "a\nb\nc\nd\n", "tweak adds d");
+    repo.checkout("main");
+    repo.write("f.txt", "A\nb\nc\n");
+    (repo, tweak)
+}
+
+#[test]
+fn cherry_picks_as_commits_or_into_changes() {
+    // As a commit, with the origin noted: the local edit is shelved and put
+    // back after the clean pick.
+    let (repo, tweak) = tweaked();
+    let (mut rt, key) = open(&repo);
+    rt.config_mut().cherry_pick_record_origin = true;
+    ok(&mut rt, &key, |rt| {
+        rt.cherry_pick(&key, vec![tweak.clone()], false, true)
+    });
+    assert_eq!(subject(&repo, "HEAD"), "tweak adds d");
+    let message = repo.git(&["log", "-1", "--format=%B"]);
+    assert!(
+        message.contains(&format!("(cherry picked from commit {tweak})")),
+        "{message}"
+    );
+    assert_eq!(read(&repo, "f.txt"), "A\nb\nc\nd\n");
+    assert_eq!(repo.git(&["stash", "list"]), "");
+
+    // Leave in Changes: HEAD stays, the change is staged, and the shelf
+    // with the local edit waits.
+    let (repo, tweak) = tweaked();
+    let (mut rt, key) = open(&repo);
+    let head = repo.head();
+    ok(&mut rt, &key, |rt| {
+        rt.cherry_pick(&key, vec![tweak.clone()], true, true)
+    });
+    assert_eq!(repo.head(), head);
+    assert_eq!(read(&repo, "f.txt"), "a\nb\nc\nd\n");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "M  f.txt");
+    assert!(repo
+        .git(&["stash", "list"])
+        .contains("Left when cherry-picking"));
+    assert_eq!(rt.repo(&key).unwrap().operation(), None);
+
+    // Several commits as commits undo as one run.
+    let repo = TestRepo::init();
+    repo.commit("f.txt", "a\n", "base");
+    repo.branch("topic");
+    repo.checkout("topic");
+    let one = repo.commit("one.txt", "1\n", "topic one");
+    let two = repo.commit("two.txt", "2\n", "topic two");
+    repo.checkout("main");
+    let (mut rt, key) = open(&repo);
+    ok(&mut rt, &key, |rt| {
+        rt.cherry_pick(&key, vec![one.clone(), two.clone()], false, false)
+    });
+    assert_eq!(subject(&repo, "HEAD"), "topic two");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
+    });
+    let run = rt
+        .repo(&key)
+        .and_then(|s| s.rebase_undo())
+        .and_then(|u| u.run);
+    assert_eq!(
+        run.map(|r| (r.operation, r.count)),
+        Some((Operation::CherryPick, 2))
+    );
+}
+
+#[test]
+fn a_conflicting_pick_into_changes_leaves_no_operation() {
+    let repo = diverged();
+    let change = repo.git(&["rev-parse", "feat~1"]);
+    let (mut rt, key) = open(&repo);
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.cherry_pick(&key, vec![change.clone()], true, false)
+    })
+    .expect("conflict");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).unwrap();
+    assert_eq!(state.operation(), None);
+    assert!(state.status().is_some_and(|s| s.has_conflicts()));
 }

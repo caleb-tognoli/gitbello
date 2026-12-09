@@ -211,6 +211,7 @@ func _ready() -> void:
 	_build_reset_dialog()
 	_merge_dialog = MERGE_DIALOG.instantiate() as MergeDialog
 	_merge_dialog.start_requested.connect(_start_merge)
+	_merge_dialog.pick_requested.connect(_start_pick)
 	_merge_dialog.compare_requested.connect(compare_requested.emit)
 	_merge_dialog.restack_requested.connect(func() -> void: _stack.apply_check(session.current_branch()))
 	_merge_dialog.session = session
@@ -1713,24 +1714,66 @@ func _run_undo(commit: Dictionary, mode: String, origin: Control) -> void:
 # --- Commits and operations -------------------------------------------------
 
 func cherry_pick(oid: String, subject: String) -> void:
-	var onto: String = session.current_branch()
-	var origin: Control = Actions.origin()
-	_ask("Cherry-pick", tr("Apply “%s” on top of %s?") % [subject, onto if not onto.is_empty() else "HEAD"],
-			"Cherry-pick", func() -> void:
-				_track(session.cherry_pick(oid), tr("Cherry-picking %s") % ShortHash.subject(subject, oid), "",
-						Callable(), origin))
+	_merge_origin = Actions.origin()
+	_merge_dialog.open_pick(PackedStringArray([oid]), subject if not subject.is_empty() else ShortHash.of(oid))
 
 
 ## Several commits at once (Compare's Commits tab), applied in the order
 ## given (oldest first); a conflict stops on that commit, and Continue
-## applies the rest.
+## applies the rest. Both open the merge dialog's cherry-pick mode.
 func cherry_pick_commits(oids: PackedStringArray) -> void:
-	var onto: String = session.current_branch()
-	var origin: Control = Actions.origin()
-	_ask("Cherry-pick", tr("Apply %d commits on top of %s, oldest first?") % [oids.size(),
-			onto if not onto.is_empty() else "HEAD"], "Cherry-pick", func() -> void:
-				_track(session.cherry_pick_commits(oids), tr("Cherry-picking %d commits") % oids.size(), "",
-						Callable(), origin))
+	_merge_origin = Actions.origin()
+	_merge_dialog.open_pick(oids, tr("%d commits") % oids.size())
+
+
+## Runs what the cherry-pick dialog chose. Leave in Changes with local
+## changes on the same files asks first: they go on a shelf that stays.
+func _start_pick(oids: PackedStringArray, shown: String, no_commit: bool, shelve_first: bool) -> void:
+	var message: PackedStringArray = _picked_message(_merge_dialog.pick_check())
+	var origin: Control = _merge_origin
+	var run: Callable = func() -> void:
+		var job: int = session.cherry_pick(oids, no_commit, shelve_first)
+		if job >= 0:
+			_merges[job] = {"mode": "pick", "no_commit": no_commit, "message": message}
+		_track(job, tr("Cherry-picking %s") % shown, "", Callable(), origin)
+	if no_commit and shelve_first:
+		var overlap: PackedStringArray = _merge_dialog.pick_check().get("overlap", PackedStringArray())
+		_ask(tr("Bring into Changes"),
+				tr("Your changes to %s go on a shelf first. It stays there until you restore it from Changes.")
+				% (overlap[0] if overlap.size() == 1 else tr("%d files") % overlap.size()),
+				tr("Shelve and continue"), run)
+	else:
+		run.call()
+
+
+## The message offered after Leave in Changes, `[summary, body]`: one
+## commit's own message, or the first subject with every subject listed;
+## with Settings' Note the original commit, git's "(cherry picked from
+## commit …)" lines after it.
+func _picked_message(check: Dictionary) -> PackedStringArray:
+	var picked: Array[Dictionary] = []
+	var to_pick: PackedStringArray = check.get("to_pick", PackedStringArray())
+	for row: Dictionary in check.get("rows", []):
+		if to_pick.has(String(row["oid"])):
+			picked.append(row)
+	if picked.is_empty():
+		return PackedStringArray(["", ""])
+	var lines: PackedStringArray = PackedStringArray()
+	if picked.size() == 1:
+		var body: String = String(check.get("body", ""))
+		if not body.is_empty():
+			lines.append(body)
+	else:
+		var listed: PackedStringArray = PackedStringArray()
+		for row: Dictionary in picked:
+			listed.append("* " + String(row["subject"]))
+		lines.append("\n".join(listed))
+	if bool(Core.settings().get("cherry_pick_record_origin", false)):
+		var notes: PackedStringArray = PackedStringArray()
+		for row: Dictionary in picked:
+			notes.append("(cherry picked from commit %s)" % String(row["oid"]))
+		lines.append("\n".join(notes))
+	return PackedStringArray([String(picked[0]["subject"]), "\n\n".join(lines)])
 
 
 ## Reverts `oid` on HEAD after asking: a new commit undoes its changes
@@ -2972,7 +3015,12 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 	elif _merges.has(job):
 		var merge: Dictionary = _merges[job]
 		_merges.erase(job)
-		if ok and String(merge["mode"]) == "squash":
+		if ok and String(merge["mode"]) == "pick":
+			if bool(merge["no_commit"]):
+				var picked: PackedStringArray = merge["message"]
+				message_suggested.emit(picked[0], picked[1])
+				changes_requested.emit(false)
+		elif ok and String(merge["mode"]) == "squash":
 			var subjects: PackedStringArray = merge["commits"]
 			var summary: String = subjects[0] if subjects.size() == 1 else "Squash %s into %s" % [merge["shown"], _here()]
 			var body: String = "" if subjects.size() == 1 else "\n".join(Array(subjects).map(func(s: String) -> String: return "* " + s))

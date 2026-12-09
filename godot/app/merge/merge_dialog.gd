@@ -1,7 +1,11 @@
 class_name MergeDialog
 extends ConfirmationDialog
 ## Merging a branch, remote branch, tag or commit into the current branch,
-## or rebasing the current branch onto it (UX.md Merge with preview).
+## or rebasing the current branch onto it (UX.md Merge with preview); or,
+## opened with `open_pick`, cherry-picking commits onto it, in the same rows:
+## `commits → here` (a plain chip), the badges, Commit | Leave in Changes in
+## the strategy's place, Conflicts and Commits (those the branch already has
+## dimmed and left out).
 ## Rows: `source ▾ → here` (the source chip picks another branch and checks
 ## again), badges with what the preview found, the strategy (Merge | Squash
 ## | Fast-forward | Rebase), the merge commit's message, then Conflicts and
@@ -12,6 +16,10 @@ extends ConfirmationDialog
 ## closes the dialog to read the merge's two sides in Compare, whose
 ## Merge… opens it again with the strategy that was picked.
 
+## Cherry-pick `oids` (oldest first) onto the current branch, shown as
+## `shown`; `no_commit` leaves the result in Changes, `shelve` puts the local
+## changes the picks touch on a shelf first.
+signal pick_requested(oids: PackedStringArray, shown: String, no_commit: bool, shelve: bool)
 ## Run `strategy` (`merge`, `squash`, `ff`, `rebase`) on `target` (shown as
 ## `shown`) with `message` (merge only); `shelve` puts local changes on a
 ## shelf first (those the merge touches; a rebase needs all of them away).
@@ -31,12 +39,18 @@ const STRATEGIES: Array[Array] = [
 	["ff", "Fast-forward", &"GitFastForward"],
 	["rebase", "Rebase", &"GitRebase"],
 ]
+## The picker's segments when cherry-picking: `[id, label, icon]`.
+const PICK_STRATEGIES: Array[Array] = [
+	["pick", "Commit", &"GitCommit"],
+	["changes", "Leave in Changes", &"FileList"],
+]
 ## The primary button when local changes go on a shelf first.
 const SHELVE_FIRST: Dictionary[String, String] = {
 	"merge": "Shelve changes and merge",
 	"squash": "Shelve changes and squash",
 	"ff": "Shelve changes and fast-forward",
 	"rebase": "Shelve changes and rebase",
+	"pick": "Shelve changes and cherry-pick",
 }
 
 var session: RepoSession = null:
@@ -45,6 +59,7 @@ var session: RepoSession = null:
 			session.merge_preview_ready.disconnect(_on_preview)
 			session.rebase_check_ready.disconnect(_on_rebase_check)
 			session.restack_check_ready.disconnect(_on_stack_check)
+			session.pick_check_ready.disconnect(_on_pick_check)
 			session.job_finished.disconnect(_on_job_finished)
 		session = value
 		_popover.session = value
@@ -52,6 +67,7 @@ var session: RepoSession = null:
 			session.merge_preview_ready.connect(_on_preview)
 			session.rebase_check_ready.connect(_on_rebase_check)
 			session.restack_check_ready.connect(_on_stack_check)
+			session.pick_check_ready.connect(_on_pick_check)
 			session.job_finished.connect(_on_job_finished)
 
 ## What is merged: a full ref name or a commit, and how it is shown.
@@ -112,6 +128,17 @@ var _stack_box: CheckBox = CheckBox.new()
 var _stack_rows: VBoxContainer = VBoxContainer.new()
 var _stack_check: Dictionary = {}
 var _stack_job: int = -1
+## Cherry-picking: the commits asked for (empty when merging), the check
+## (`RepoSession.pick_check`) once it arrived, its job and why it failed.
+var _picks: PackedStringArray = PackedStringArray()
+var _pick: Dictionary = {}
+var _pick_job: int = -1
+var _pick_failure: String = ""
+## The commits' chip, in the source chip's place while cherry-picking.
+var _pick_chip: PanelContainer = PanelContainer.new()
+var _pick_label: Label = Label.new()
+## The commits listed as already on the branch, as short hashes.
+var _applied: PackedStringArray = PackedStringArray()
 
 
 func _ready() -> void:
@@ -142,6 +169,14 @@ func _ready() -> void:
 	_source_button.add_child(_source_row)
 	_source_row.minimum_size_changed.connect(_size_source)
 	chips.add_child(_source_button)
+	_pick_chip.theme_type_variation = &"RefChip"
+	_pick_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var pick_row: HBoxContainer = HBoxContainer.new()
+	pick_row.add_child(_icon_rect(&"GitCommit"))
+	pick_row.add_child(_pick_label)
+	_pick_chip.add_child(pick_row)
+	_pick_chip.hide()
+	chips.add_child(_pick_chip)
 	var arrow: Label = Label.new()
 	arrow.text = "→"
 	arrow.theme_type_variation = &"DimLabel"
@@ -179,7 +214,7 @@ func _ready() -> void:
 	var switch: HBoxContainer = HBoxContainer.new()
 	switch.theme_type_variation = &"ViewSwitch"
 	var group: ButtonGroup = ButtonGroup.new()
-	for entry: Array in STRATEGIES:
+	for entry: Array in STRATEGIES + PICK_STRATEGIES:
 		var id: String = entry[0]
 		var button: Button = Button.new()
 		button.theme_type_variation = &"ViewTab"
@@ -217,7 +252,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_THEME_CHANGED and is_node_ready():
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
-		for entry: Array in STRATEGIES:
+		for entry: Array in STRATEGIES + PICK_STRATEGIES:
 			_segments[String(entry[0])].text = tr(String(entry[1]))
 		_compare_button.text = tr("Compare")
 		if visible:
@@ -227,11 +262,54 @@ func _notification(what: int) -> void:
 ## Opens the dialog for `target` (a branch, remote branch or tag by full
 ## name, or a commit), shown as `shown`; it fills in once the preview arrives.
 func open(target: String, shown: String = "") -> void:
+	_picks = PackedStringArray()
+	_strategy = "merge"
 	_wanted = String(_compared.get("strategy", "")) if String(_compared.get("target", "")) == target else ""
 	_compared = {}
 	_load(target, shown)
 	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), 0))
 	_fit_later()
+
+
+## Opens the dialog to cherry-pick `oids` (oldest first) onto the current
+## branch, shown as `shown` (one commit's subject, or "3 commits"); it fills
+## in once the check arrives.
+func open_pick(oids: PackedStringArray, shown: String) -> void:
+	_picks = oids
+	_target = ""
+	_shown = shown
+	_compared = {}
+	_wanted = ""
+	_strategy = "pick"
+	_pick = {}
+	_pick_failure = ""
+	_commits.touched = false
+	_conflicts.touched = false
+	_pick_job = session.load_pick_check(oids) if session != null else -1
+	if _pick_job < 0:
+		_pick_failure = tr("These commits cannot be cherry-picked")
+	_render()
+	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), 0))
+	_fit_later()
+
+
+## Whether the dialog cherry-picks (opened with `open_pick`).
+func is_picking() -> bool:
+	return not _picks.is_empty()
+
+
+## The cherry-pick check as it arrived (for RepoOps: the commits' messages).
+func pick_check() -> Dictionary:
+	return _pick
+
+
+## The commits listed as already on the branch, as short hashes (for tests).
+func applied_rows() -> PackedStringArray:
+	return _applied.duplicate() if _commits.visible else PackedStringArray()
+
+
+func pick_chip() -> PanelContainer:
+	return _pick_chip
 
 
 ## Checks `target` again from the start (opening, or the source chip).
@@ -358,6 +436,17 @@ func _on_preview(target: String) -> void:
 	get_ok_button().grab_focus()
 
 
+func _on_pick_check() -> void:
+	if not visible or _picks.is_empty() or not _pick.is_empty():
+		return
+	var found: Dictionary = session.pick_check()
+	if found.get("commits", PackedStringArray()) != _picks:
+		return
+	_pick = found
+	_render()
+	get_ok_button().grab_focus()
+
+
 func _on_rebase_check(target: String) -> void:
 	if not visible or target != _target or not _rebase.is_empty():
 		return
@@ -373,6 +462,11 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 		if _failure.is_empty():
 			_failure = tr("This cannot be merged")
 		_render()
+	elif job == _pick_job and not _picks.is_empty():
+		_pick_failure = String(error.get("message", ""))
+		if _pick_failure.is_empty():
+			_pick_failure = tr("These commits cannot be cherry-picked")
+		_render()
 	elif job == _rebase_job:
 		_rebase_failure = String(error.get("message", ""))
 		if _rebase_failure.is_empty():
@@ -382,6 +476,16 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 
 ## Lays the dialog out for the preview and the strategy.
 func _render() -> void:
+	var picking: bool = not _picks.is_empty()
+	_source_button.visible = not picking
+	_pick_chip.visible = picking
+	for entry: Array in STRATEGIES:
+		_segments[String(entry[0])].visible = not picking
+	for entry: Array in PICK_STRATEGIES:
+		_segments[String(entry[0])].visible = picking
+	if picking:
+		_render_pick()
+		return
 	var into: String = _here()
 	var rebasing: bool = _strategy == "rebase"
 	title = tr("Rebase %s") % into if rebasing else tr("Merge into %s") % into
@@ -551,8 +655,8 @@ func _render_rebase(p: Dictionary, into: String) -> void:
 		_conflicts.set_title(tr("Conflicts"), conflicts.size())
 		_fill_conflicts(conflicts)
 		var at: Label = Label.new()
-		at.text = tr("Stops at %s %s") % [ShortHash.of(String(stop["oid"])), String(stop["subject"])]
-		at.tooltip_text = at.text
+		at.text = tr("Stops at “%s”") % String(stop["subject"])
+		at.tooltip_text = "%s\n%s" % [at.text, String(stop["oid"])]
 		at.mouse_filter = Control.MOUSE_FILTER_PASS
 		at.theme_type_variation = &"DimLabel"
 		at.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -581,6 +685,123 @@ func _render_rebase(p: Dictionary, into: String) -> void:
 	_fit_later()
 
 
+## Cherry-pick: the commits' chip, what the check found, the two ways to
+## apply them, where it stops and the commits.
+func _render_pick() -> void:
+	var into: String = _here()
+	var ok: Button = get_ok_button()
+	title = tr("Cherry-pick onto %s") % into
+	_set_route_tooltip("")
+	_pick_label.text = _shown
+	_here_label.text = into
+	ok.visible = true
+	cancel_button_text = tr("Cancel")
+	_compare_button.visible = false
+	_message.visible = false
+	_incoming.visible = false
+	_stack_box.visible = false
+	_stack_rows.visible = false
+	_note.visible = false
+	var checking: bool = _pick.is_empty() and _pick_failure.is_empty()
+	var to_pick: PackedStringArray = _pick.get("to_pick", PackedStringArray())
+	var rows: Array = _pick.get("rows", [])
+	var final: bool = not _pick_failure.is_empty() or (not checking and to_pick.is_empty())
+	_checking.visible = checking
+	_set_spinning(checking)
+	_final.visible = final
+	_clear_badges()
+	_picker.visible = not final
+	for entry: Array in PICK_STRATEGIES:
+		var id: String = entry[0]
+		_segments[id].disabled = checking
+		_segments[id].tooltip_text = ""
+	_show_strategy()
+	var subjects: PackedStringArray = PackedStringArray()
+	for row: Dictionary in rows:
+		subjects.append(String(row["subject"]))
+	_pick_chip.tooltip_text = "\n".join(subjects)
+	if checking:
+		_conflicts.visible = false
+		_commits.visible = false
+		ok.text = tr("Cherry-pick")
+		ok.icon = AppTheme.icon(&"GitCherryPick")
+		ok.disabled = true
+		ok.tooltip_text = tr("Checking for conflicts…")
+		_fit_later()
+		return
+	if final:
+		var failed: bool = not _pick_failure.is_empty()
+		_final_icon.texture = AppTheme.tintable_icon(&"StatusWarning" if failed else &"StatusSuccess")
+		_final_icon.modulate = get_theme_color(&"error_color" if failed else &"success_color", BADGE)
+		_final_label.text = _pick_failure if failed else tr("%s already has these changes") % into
+		_conflicts.visible = false
+		_commits.visible = not failed and not rows.is_empty()
+		if _commits.visible:
+			_commits.set_title(tr("Commits"), rows.size())
+			_fill_commits(_commits, rows, rows.size())
+		ok.visible = false
+		cancel_button_text = tr("Close")
+		_fit_later()
+		return
+	var stop: Dictionary = _pick.get("stop", {})
+	var conflicts: Array = stop.get("conflicts", [])
+	var overlap: PackedStringArray = _pick.get("overlap", PackedStringArray())
+	# Several commits stopping on a conflict can't be left in Changes: git
+	# would stop half way with nothing in progress to carry on from.
+	var leave_reason: String = ""
+	if to_pick.size() > 1 and not conflicts.is_empty():
+		leave_reason = tr("Stops at “%s”: pick as commits") % String(stop["subject"])
+	_segments["changes"].disabled = not leave_reason.is_empty()
+	_segments["changes"].tooltip_text = leave_reason
+	if _segments[_strategy].disabled:
+		_strategy = "pick"
+	_show_strategy()
+	var leaving: bool = _strategy == "changes"
+	if conflicts.is_empty():
+		_add_badge(&"StatusSuccess", tr("No conflicts"), &"success")
+	else:
+		_add_badge(&"GitConflict", tr("Conflicts"), &"error")
+	_add_badge(&"FileList", _files(int(_pick.get("file_count", 0))), &"neutral")
+	if not overlap.is_empty() and not leaving:
+		_add_badge(&"StatusWarning", tr("%d shelved") % overlap.size(), &"warning",
+				tr("The cherry-pick would overwrite these local changes. They go on a shelf first and come back after a clean pick; if it conflicts, they stay on the shelf until it is finished.")
+				+ "\n" + "\n".join(overlap))
+	if bool(_pick.get("partial", false)):
+		_note.text = tr("Checked the first %d") % int(_pick.get("checked", 0))
+		_note.visible = true
+	_conflicts.visible = not conflicts.is_empty()
+	if not conflicts.is_empty():
+		_conflicts.set_title(tr("Conflicts"), conflicts.size())
+		_fill_conflicts(conflicts)
+		if rows.size() > 1:
+			var at: Label = Label.new()
+			at.text = tr("Stops at “%s”") % String(stop["subject"])
+			at.tooltip_text = "%s\n%s" % [at.text, String(stop["oid"])]
+			at.mouse_filter = Control.MOUSE_FILTER_PASS
+			at.theme_type_variation = &"DimLabel"
+			at.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			_conflicts.add_row(at, "")
+	var n: int = to_pick.size()
+	_commits.visible = true
+	_commits.set_title(tr("Commits"), rows.size())
+	_fill_commits(_commits, rows, rows.size())
+	if not _commits.touched:
+		_commits.set_folded(not conflicts.is_empty() and rows.size() > 1)
+	if leaving:
+		ok.text = tr("Bring into Changes and resolve…") if not conflicts.is_empty() \
+				else tr("Bring into Changes") if n == 1 else tr("Bring %d commits into Changes") % n
+		ok.icon = AppTheme.icon(&"FileList")
+	else:
+		ok.text = tr("Cherry-pick and resolve…") if not conflicts.is_empty() \
+				else tr("Cherry-pick") if n == 1 else tr("Cherry-pick %d commits") % n
+		if not overlap.is_empty():
+			ok.text = tr(String(SHELVE_FIRST["pick"]))
+		ok.icon = AppTheme.icon(&"GitCherryPick")
+	ok.disabled = false
+	ok.tooltip_text = ""
+	_fit_later()
+
+
 ## Presses the segment of the strategy, and only it.
 func _show_strategy() -> void:
 	for id: String in _segments:
@@ -588,6 +809,13 @@ func _show_strategy() -> void:
 
 
 func _start() -> void:
+	if not _picks.is_empty():
+		var to_pick: PackedStringArray = _pick.get("to_pick", PackedStringArray())
+		if to_pick.is_empty():
+			return
+		var touched: PackedStringArray = _pick.get("overlap", PackedStringArray())
+		pick_requested.emit(to_pick, _shown, _strategy == "changes", not touched.is_empty())
+		return
 	if _preview.is_empty() or bool(_preview.get("up_to_date", false)):
 		return
 	var overlap: PackedStringArray = _preview.get("overlap", PackedStringArray())
@@ -746,9 +974,11 @@ func _fill_conflicts(conflicts: Array) -> void:
 
 
 ## A row per commit as History's compact rows have it: avatar, subject,
-## author and age (dim), then the short hash.
+## then author and age (dim); the hash is in the subject's tooltip.
 func _fill_commits(section: MergeSection, commits: Array, count: int) -> void:
 	section.clear_rows()
+	if section == _commits:
+		_applied.clear()
 	var now: int = int(Time.get_unix_time_from_system())
 	var side: float = float(get_theme_constant(&"avatar_size", THEME_TYPE))
 	for commit: Dictionary in commits:
@@ -759,7 +989,7 @@ func _fill_commits(section: MergeSection, commits: Array, count: int) -> void:
 		row.add_child(avatar)
 		var subject: Label = Label.new()
 		subject.text = String(commit["subject"])
-		subject.tooltip_text = subject.text
+		subject.tooltip_text = "%s\n%s" % [subject.text, String(commit["oid"])]
 		subject.mouse_filter = Control.MOUSE_FILTER_PASS
 		subject.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		subject.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -768,12 +998,12 @@ func _fill_commits(section: MergeSection, commits: Array, count: int) -> void:
 		who.text = "%s · %s" % [String(commit["author"]), RepoOps.ago(now - int(commit["time"]))]
 		who.theme_type_variation = &"DimLabel"
 		row.add_child(who)
-		var oid: Label = Label.new()
-		oid.text = ShortHash.of(String(commit["oid"]))
-		oid.tooltip_text = String(commit["oid"])
-		oid.mouse_filter = Control.MOUSE_FILTER_PASS
-		oid.theme_type_variation = &"DetailsHash"
-		row.add_child(oid)
+		# A cherry-pick's commit the branch already has: dimmed, left out.
+		if bool(commit.get("applied", false)):
+			who.text = tr("Already in %s") % _here()
+			row.modulate.a = 0.5
+			row.tooltip_text = tr("%s already has this change; it is left out") % _here()
+			_applied.append(ShortHash.of(String(commit["oid"])))
 		section.add_row(row, ShortHash.of(String(commit["oid"])))
 	if count > commits.size():
 		var more: Label = Label.new()
@@ -864,7 +1094,7 @@ func _apply_theme() -> void:
 	_head.add_theme_constant_override(&"h_separation", gap)
 	_head.add_theme_constant_override(&"v_separation", gap)
 	var chip_size: int = get_theme_font_size(&"chip_font_size", THEME_TYPE)
-	for label: Label in [_source_label, _here_label]:
+	for label: Label in [_source_label, _here_label, _pick_label]:
 		label.add_theme_font_size_override(&"font_size", chip_size)
 	var rows: int = get_theme_constant(&"list_rows", THEME_TYPE)
 	var row_height: int = get_theme_constant(&"row_height", THEME_TYPE)
@@ -888,7 +1118,7 @@ func _icon_rect(icon: StringName) -> TextureRect:
 
 
 static func _icon_of(id: String) -> StringName:
-	for entry: Array in STRATEGIES:
+	for entry: Array in STRATEGIES + PICK_STRATEGIES:
 		if String(entry[0]) == id:
 			return entry[2]
 	return &"GitMerge"

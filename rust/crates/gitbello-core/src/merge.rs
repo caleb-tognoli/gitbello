@@ -145,6 +145,67 @@ impl RebaseCheck {
     }
 }
 
+/// What cherry-picking `commits` onto HEAD would do, worked out without
+/// touching the working tree: each replayed in order on the result so far
+/// (`git merge-tree --merge-base=<commit>^`), up to [`REBASE_CHECK_LIMIT`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PickCheck {
+    /// The commits as asked for, oldest first.
+    pub commits: Vec<String>,
+    /// Each asked commit in that order, with whether HEAD already has its
+    /// change (replaying it changes nothing); those are left out of the
+    /// pick.
+    pub rows: Vec<PickRow>,
+    /// Commits replayed before `stop`, or all checked (applied ones
+    /// included).
+    pub checked: usize,
+    /// The first commit that would stop on conflicts.
+    pub stop: Option<RebaseStop>,
+    /// Files the picked commits change (each against its first parent).
+    pub files: Vec<PathBuf>,
+    /// Local changes to those files (filled by the runtime).
+    pub overlap: Vec<PathBuf>,
+    /// The only commit is a merge (picked against its first parent).
+    pub merge: bool,
+    /// The only commit's message after its subject (for Leave in Changes'
+    /// commit message), else empty.
+    pub body: String,
+}
+
+impl PickCheck {
+    /// Whether commits past [`REBASE_CHECK_LIMIT`] were left unchecked.
+    pub fn is_partial(&self) -> bool {
+        self.stop.is_none() && self.checked < self.rows.len()
+    }
+
+    /// The commits to pick: those whose change HEAD lacks, in order.
+    pub fn to_pick(&self) -> Vec<String> {
+        self.rows
+            .iter()
+            .filter(|r| !r.applied)
+            .map(|r| r.commit.oid.clone())
+            .collect()
+    }
+}
+
+/// A commit of a [`PickCheck`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PickRow {
+    pub commit: PreviewCommit,
+    /// HEAD (with the commits before it picked) already has its change.
+    pub applied: bool,
+}
+
+/// What [`PickCheck`] and [`RebaseCheck`] learn replaying commits in order.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Replay {
+    /// Commits replayed before `stop`, or all checked.
+    pub checked: usize,
+    /// For each of those, whether it changed nothing.
+    pub empty: Vec<bool>,
+    pub stop: Option<RebaseStop>,
+}
+
 /// The commit a rebase would stop at, with its conflicts.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct RebaseStop {

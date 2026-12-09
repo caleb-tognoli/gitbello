@@ -150,7 +150,6 @@ func run() -> void:
 	expect(switch.get_ok_button().text == "Bring them to topic-one", "it offers to bring them: %s" % switch.get_ok_button().text)
 	expect(ops.leave_button().text == "Leave them on main", "or to leave them: %s" % ops.leave_button().text)
 	switch.get_ok_button().pressed.emit()
-	var confirm: ConfirmationDialog = ops.confirm_dialog()
 	expect(await wait_until(func() -> bool: return session.current_branch() == "topic-one"),
 			"stashed and switched: %s" % session.current_branch())
 	expect(await wait_until(func() -> bool: return read_file(lines_path) == lines.replace("line 1\n", "topic 1\n").replace("line 10\n", "local 10\n")),
@@ -183,8 +182,12 @@ func run() -> void:
 	list.grab_focus()
 	list.select_only(row)
 	expect(Actions.run_action(&"commit.cherry_pick"), "cherry-pick is available for the selected commit")
-	expect(await wait_until(func() -> bool: return confirm.visible), "cherry-pick asks first")
-	press("Enter")
+	var picker: MergeDialog = page.ops().merge_dialog()
+	expect(await wait_until(func() -> bool: return picker.visible and not picker.get_ok_button().disabled),
+			"cherry-pick opens its dialog and checks the commit")
+	expect(picker.is_picking() and picker.get_ok_button().text == "Cherry-pick",
+			"the dialog picks the commit: %s" % picker.get_ok_button().text)
+	picker.get_ok_button().pressed.emit()
 	expect(await wait_until(func() -> bool: return read_file(lines_path).begins_with("topic 1\n")),
 			"the commit was picked onto main")
 

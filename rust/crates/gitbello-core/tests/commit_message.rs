@@ -149,3 +149,60 @@ fn the_template_without_comments() {
     repo.git(&["config", "commit.template", "missing.txt"]);
     assert_eq!(template(&mut rt, &key), None, "missing file");
 }
+
+/// A merge stopped on a conflict, then a cherry-pick: once resolved, a
+/// rejecting hook is named as one on the commit that finishes each, and
+/// skipping hooks commits it.
+#[test]
+fn skipping_hooks_finishes_a_merge_and_a_cherry_pick() {
+    use gitbello_core::merge::{FileChoice, MergeMode};
+    use gitbello_core::repo::Operation;
+    use support::rt::{ok, outcome, settle};
+
+    let repo = TestRepo::init();
+    repo.commit("f.txt", "base\n", "base");
+    repo.branch("other");
+    repo.commit("f.txt", "ours\n", "ours");
+    repo.checkout("other");
+    let theirs = repo.commit("f.txt", "theirs\n", "theirs");
+    repo.checkout("main");
+    hook(
+        &repo.path().join(".git/hooks"),
+        "pre-commit",
+        "echo 'lint failed' >&2\nexit 1",
+    );
+    let (mut rt, key) = open(&repo);
+    let skip = CommitOptions {
+        amend: false,
+        skip_hooks: true,
+    };
+    for operation in [Operation::Merge, Operation::CherryPick] {
+        outcome(&mut rt, &key, |rt| match operation {
+            Operation::Merge => rt.merge(&key, "other", MergeMode::NoFastForward, None, false),
+            _ => rt.cherry_pick(&key, vec![theirs.clone()], false, false),
+        })
+        .expect("conflict");
+        ok(&mut rt, &key, |rt| {
+            rt.resolve_file(&key, Path::new("f.txt"), FileChoice::Theirs)
+        });
+        settle(&mut rt, &key);
+        assert_eq!(rt.repo(&key).unwrap().operation(), Some(operation));
+        let job = rt.commit(&key, "Finish\n".into(), false);
+        let err = finish(&mut rt, &key, job).expect("the hook rejects it");
+        assert_eq!(
+            err.kind,
+            GitErrorKind::HookRejected,
+            "{operation:?}: {err:?}"
+        );
+        assert!(err.stderr.contains("lint failed"), "{err:?}");
+        let job = rt.commit_with(&key, "Finish\n".into(), skip);
+        assert!(
+            finish(&mut rt, &key, job).is_none(),
+            "{operation:?} commits"
+        );
+        assert_eq!(subject(&repo), "Finish");
+        assert_eq!(rt.repo(&key).unwrap().operation(), None);
+        repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+        settle(&mut rt, &key);
+    }
+}
