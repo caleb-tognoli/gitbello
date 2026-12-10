@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Menus
+- Every file and diff menu groups its open items under Open in ▸: Default app, File
+  manager and the file's web host ("GitHub"), as the folder menus already did.
+- Open in ▸ names the file's default app with its icon ("Notepad"; tooltip "Default for
+  .txt files"), then up to five other apps the system lists for the file's type and Other
+  app… (Windows' "How do you want to open this file?"; "Open with other app…" in the
+  palette), then File manager and the web host. Working-copy files and commit versions alike.
+- A branch's, tag's or worktree's menu no longer starts with its name.
+
 ### View tabs
 - Any view can be pinned to the switch or opened on demand; by default Changes and
   History are pinned and Shelves, Compare, File history and Search open when needed,

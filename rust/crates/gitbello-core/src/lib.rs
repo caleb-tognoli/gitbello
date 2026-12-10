@@ -35,12 +35,14 @@ pub mod metered;
 pub mod moves;
 pub mod new_repo;
 
+pub mod open_with;
 pub mod oplog;
 pub mod ops;
 pub mod palette;
 pub mod patch;
 pub mod path_log;
 pub mod paths;
+pub mod png;
 pub mod range_diff;
 pub mod repo;
 pub mod reset;

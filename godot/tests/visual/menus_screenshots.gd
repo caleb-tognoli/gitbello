@@ -2,9 +2,10 @@ extends Node
 ## Menus on `ActionMenu`, in numbered shots with the menus drawn in:
 ## each menu bar menu, History's commit menu on HEAD and on an older commit,
 ## a branch's (with Compare ▸ beside it), the current branch's and a tag's
-## menus, a graph label's menu (titled), a worktree chip's (with Open in ▸, then Branch ▸), the
-## Changes list's menu on one file and on two (titled), the Sync menu,
-## Home's row and Add menus, then the commit menu in the light theme. Every
+## menus, a graph label's menu (no title row), a worktree chip's (with Open in ▸, then Branch ▸),
+## the Changes list's menu on one file (with Open in ▸) and on two (titled "2 files"), the Sync menu,
+## Home's row and Add menus, then the commit menu and the Changes list's menu (with
+## Open in ▸) in the light theme. Every
 ## menu's items are printed, submenus indented, greyed ones with why.
 ## Nothing runs. Pass --repo=<CLI fixture repo-1> --out=<directory> and set
 ## GITBELLO_CONFIG to a scratch config before launching windowed (read-only
@@ -101,7 +102,7 @@ func _ready() -> void:
 			"commit": String(tag["commit"]), "is_head": false, "upstream": ""}, at)
 		await _shot("tag-menu", view.context_menu())
 		view.close_menu()
-	# A graph label: the same menu, titled with the branch.
+	# A graph label: the same menu, without a title row.
 	if not other.is_empty():
 		view._on_label_menu({"kind": "branch", "name": String(other["name"]), "short": String(other["short"])}, at,
 			null)
@@ -126,7 +127,9 @@ func _ready() -> void:
 	changes.list().select_only(0)
 	await get_tree().process_frame
 	var list: VirtualList = changes.list()
+	await _apps(list.path_at(0))
 	_anchor = list.get_global_rect().position + Vector2(120, list.row_height() * 0.5)
+	_beside = tr("Open in")
 	list.context_menu_requested.emit(0, Vector2(120, list.row_height() * 0.5))
 	await _shot("changes-list-menu", changes.context_menu())
 	changes.context_menu().hide()
@@ -172,6 +175,17 @@ func _ready() -> void:
 	view._on_commit_menu(at)
 	await _shot("commit-menu-light", view.context_menu())
 	view.close_menu()
+	# And the Changes list's menu with Open in ▸ beside it.
+	page.show_view(WorktreeView.View.CHANGES)
+	var light_list: VirtualList = page.changes().list()
+	light_list.select_only(0)
+	await get_tree().process_frame
+	await _apps(light_list.path_at(0))
+	_anchor = light_list.get_global_rect().position + Vector2(120, light_list.row_height() * 0.5)
+	_beside = tr("Open in")
+	light_list.context_menu_requested.emit(0, Vector2(120, light_list.row_height() * 0.5))
+	await _shot("changes-list-menu-light", page.changes().context_menu())
+	page.changes().context_menu().hide()
 
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
@@ -184,6 +198,12 @@ func _head_row(commits: CommitList, session: RepoSession) -> int:
 		if commits.hash_at(row) == head:
 			return row
 	return 0
+
+
+## Waits for the apps of `path`'s type (Open in ▸) to be looked up.
+func _apps(path: String) -> bool:
+	Core.request_apps(path)
+	return await _wait(func() -> bool: return bool(Core.apps(path).get("loaded", false)))
 
 
 func _wait(predicate: Callable) -> bool:

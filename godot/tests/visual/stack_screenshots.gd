@@ -122,7 +122,7 @@ func _walk(dir: String, light: bool) -> void:
 		worktree_menu.popup(Rect2i(Vector2i(menu_bar.get_screen_position()) + Vector2i(_anchor), Vector2i.ZERO))
 		await _with_submenu("worktree-menu", worktree_menu, "Stack")
 		_anchor = _below(bar.chips()[0]) + Vector2(0, 40)
-		view.show_ref_menu(view.branch_ref("other"), view.get_screen_position() + _anchor, true)
+		view.show_ref_menu(view.branch_ref("other"), view.get_screen_position() + _anchor)
 		await _shot("other-menu", view.context_menu())
 		view.context_menu().hide()
 		_anchor = view.branch_button().get_global_rect().position + Vector2(0, view.branch_button().size.y)

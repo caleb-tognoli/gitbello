@@ -168,6 +168,12 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::AvatarChanged { email } => {
             core.emit_signal("avatar_changed", &[gstr(&email).to_variant()]);
         }
+        RuntimeEvent::AppsLoaded { extension } => {
+            core.emit_signal("apps_ready", &[gstr(&extension).to_variant()]);
+        }
+        RuntimeEvent::OpenWithFailed { error } => {
+            core.emit_signal("open_with_failed", &[gstr(&error).to_variant()]);
+        }
         RuntimeEvent::Opened { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("opened", &[]);
@@ -598,6 +604,14 @@ impl AppCore {
     /// arrived or went away; see `avatar`.
     #[signal]
     fn avatar_changed(email: GString);
+
+    /// The apps of a file type (`extension`, lower case) arrived; see
+    /// `apps` (open_with.rs).
+    #[signal]
+    fn apps_ready(extension: GString);
+    /// Opening a file with an app (or Other app…) failed: why.
+    #[signal]
+    fn open_with_failed(error: GString);
 
     /// Emitted in response to `ping` (boundary check).
     #[signal]

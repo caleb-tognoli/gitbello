@@ -37,14 +37,16 @@ func run() -> void:
 	# The working copy, from the list's menu.
 	expect(await _select(changes, session, "logo.png"), "logo.png's diff loads")
 	changes.list().context_menu_requested.emit(changes.list().cursor, Vector2(10, 10))
-	expect("Open" in changes.menu_labels(), "the list's menu has Open: %s" % changes.menu_labels())
+	expect("Open in" in changes.context_menu().labels() and "Default app" in changes.context_menu().labels()
+			and "File manager" in changes.context_menu().labels(), "the list's menu has Open in ▸: %s" % changes.context_menu().labels())
 	expect(await _open(&"diff.open_file"), "Open opens a file")
 	expect(_same(_last(), repo.path_join("logo.png")), "Changes opens the working copy: %s" % _last())
 	_close_popups(changes)
 
-	# The diff's menu has Open too.
+	# The diff's menu has Open in ▸ too.
 	changes.diff_panel().view().context_menu_requested.emit(0, Vector2(10, 10))
-	expect("Open" in changes.menu_labels(), "the diff's menu has Open: %s" % changes.menu_labels())
+	expect("Open in" in changes.context_menu().labels() and "Default app" in changes.context_menu().labels()
+			and "File manager" in changes.context_menu().labels(), "the diff's menu has Open in ▸: %s" % changes.context_menu().labels())
 	_close_popups(changes)
 
 	# An image side opens its own version: the old logo from HEAD.
@@ -85,14 +87,15 @@ func run() -> void:
 	expect(await wait_until(func() -> bool:
 		return String(session.commit_diff_info().get("path", "")) == details.files().path_at(0)), "its diff loads")
 	details.files().context_menu_requested.emit(0, Vector2(10, 10))
-	expect(details.file_menu().visible and details.file_menu().get_item_text(0) == "Open"
-			and not details.file_menu().is_item_disabled(0), "the commit's file list offers Open")
+	var open_in: ActionMenu = details.file_menu().submenu("Open in")
+	expect(details.file_menu().visible and open_in != null and open_in.get_item_text(0) == "Default app"
+			and not open_in.is_item_disabled(0), "the commit's file list offers Open in ▸ Default app")
 	details.file_menu().hide()
 	expect(await _open(&"diff.open_file"), "Open opens the commit's file")
 	expect(_last().get_file() == details.files().path_at(0).get_file() and _last().replace("\\", "/").contains("/cache/versions/"),
 			"as the commit's version: %s" % _last())
 	_open_diff_menu(details)
-	expect(_menu_has(details.diff_menu(), "Open"), "the commit diff's menu has Open")
+	expect(_menu_has(details.diff_menu(), "Open in"), "the commit diff's menu has Open in ▸")
 	details.diff_menu().hide()
 
 	RepoOps.opener = opener

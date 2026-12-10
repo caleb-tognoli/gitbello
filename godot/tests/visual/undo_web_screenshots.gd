@@ -72,6 +72,7 @@ func _ready() -> void:
 		return
 	list.select_only(session.change_index("notes.log"))
 	await get_tree().process_frame
+	await _apps("notes.log")
 	_anchor = list.get_global_rect().position + Vector2(120, list.row_height() * 0.5)
 	list.context_menu_requested.emit(list.cursor, Vector2(120, list.row_height() * 0.5))
 	await _shot("changes-menu-undo-discard", changes.context_menu())
@@ -136,8 +137,10 @@ func _ready() -> void:
 	var files: CommitFileList = details.file_list()
 	if await _wait(func() -> bool: return files.row_count() > 0):
 		files.select_only(0)
-		if await _wait(func() -> bool: return not details.diff_panel().shown_path().is_empty()):
+		var shown: bool = await _wait(func() -> bool: return not details.diff_panel().shown_path().is_empty())
+		if shown and await _apps(files.path_at(0)):
 			_anchor = files.get_global_rect().position + Vector2(80, files.row_height() * 0.5)
+			_beside = tr("Open in")
 			files.context_menu_requested.emit(0, Vector2(80, files.row_height() * 0.5))
 			await _shot("commit-file-menu", details.file_menu())
 			details.file_menu().hide()

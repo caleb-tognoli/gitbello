@@ -101,6 +101,8 @@ func _run_tests(paths: PackedStringArray, failures: PackedStringArray) -> void:
 			Core.library_remove(str(row.path))
 		var no_tabs: Array[Dictionary] = []
 		Core.save_tabs(no_tabs, -1)
+		# Never the OS's apps (Open in ▸): every type's default is "Default app".
+		Core.use_fake_apps(SmokeTest.FAKE_APPS)
 		var started: int = Time.get_ticks_msec()
 		await test.run()
 		for failure: String in test.failures:

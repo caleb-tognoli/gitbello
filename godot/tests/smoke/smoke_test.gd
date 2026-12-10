@@ -3,6 +3,11 @@ extends Node
 ## Base class for headless smoke tests run by `smoke_runner.gd`.
 ## Override `run()` and record problems with the `expect*` helpers.
 
+## The apps Open in ▸ lists while a test runs (`Core.use_fake_apps`, set by
+## the runner before each test): every type's default is "Default app", so
+## its row keeps that label and no test reaches the OS's apps.
+const FAKE_APPS: Dictionary = {"apps": {"*": {"default": {"id": "default-app", "name": "Default app"}}}}
+
 var failures: PackedStringArray = PackedStringArray()
 
 

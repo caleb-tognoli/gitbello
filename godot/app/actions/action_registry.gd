@@ -86,6 +86,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"image.zoom_out": &"ZoomOut",
 	&"image.zoom_fit": &"ZoomFit",
 	&"diff.open_file": &"ExternalLink",
+	&"file.open_with_other": &"OtherApp",
 	&"changes.show_file": &"Folder",
 	&"changes.copy_path": &"ActionCopy",
 	&"changes.clear_filters": &"Clear",
@@ -456,6 +457,9 @@ class Action:
 	## Returns the menu label right now ("Undo discard" for Edit → Undo), or ""
 	## for `menu_label`'s usual one. An invalid Callable means it never changes.
 	var dynamic_label: Callable = Callable()
+	## Returns its label inside a family submenu that already says the verb
+	## ("GitHub" under Open in ▸), or "" for the family's or its menu label.
+	var family_label: Callable = Callable()
 	## Whether the palette shows `dynamic_label` (when it says something) in
 	## place of `label`, without the shortcut: from the palette the action
 	## takes what its dynamic label counts, the shortcut something else

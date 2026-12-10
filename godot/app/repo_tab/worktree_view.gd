@@ -993,17 +993,14 @@ func commit_target() -> Dictionary:
 
 
 ## Shows the menu of `ref` (a branch, remote branch, tag or worktree) at a
-## screen position.
-## With `titled`, the menu starts with the ref's name, for menus whose
-## target is not obvious (graph labels, the worktree list).
-func show_ref_menu(ref: Dictionary, at_position: Vector2, titled: bool = false) -> void:
+## screen position. It has no title: it opens on the label, chip or row that
+## names the ref.
+func show_ref_menu(ref: Dictionary, at_position: Vector2) -> void:
 	_menu_ref = ref
 	_menu_commit = {}
 	var entries: Array = Menus.ref(String(ref["type"]))
 	if String(ref["type"]) == "worktree":
 		entries = Menus.worktree(_branch_scope(String(ref.get("branch", ""))))
-	if titled:
-		entries.push_front(ActionMenu.title(String(ref["short"])))
 	show_menu(entries, at_position)
 
 
@@ -1064,10 +1061,10 @@ func _on_stack_fork_menu(branches: PackedStringArray, at_position: Vector2) -> v
 
 ## Shows `ref`'s menu over `host`, a popup list (such as the worktree list)
 ## that closes when one of its entries runs.
-func show_ref_menu_over(host: Window, ref: Dictionary, at_position: Vector2, titled: bool = true) -> void:
+func show_ref_menu_over(host: Window, ref: Dictionary, at_position: Vector2) -> void:
 	_menu.reparent(host)
 	_menu_host = host
-	show_ref_menu.call_deferred(ref, at_position, titled)
+	show_ref_menu.call_deferred(ref, at_position)
 
 
 ## Shows a context menu of `ids` at a screen position (see `ActionMenu`).
@@ -1148,7 +1145,7 @@ func _on_label_menu(label: Dictionary, at_position: Vector2, over: Window) -> vo
 	if over != null:
 		show_ref_menu_over(over, ref, at_position)
 	else:
-		show_ref_menu(ref, at_position, true)
+		show_ref_menu(ref, at_position)
 
 
 ## A branch from the list: switch to it, or show the worktree that has it.

@@ -10,6 +10,7 @@ mod highlight_cmds;
 mod history_fixture;
 mod image_fixture;
 mod markdown_fixture;
+mod open_with_cmd;
 mod oplog_cmd;
 mod range_diff_cmd;
 mod repo_cmds;
@@ -134,6 +135,12 @@ commands:
                                    samples (default: core's tests/highlight)
   in-use <dir>                     programs running files from a folder
                                    (Windows; what blocks deleting it)
+  open-with <file> [--icons <dir>] [--open <n> | --other]
+                                   the apps Open in > lists for a file, with
+                                   ids and icon files, and two lookups' times
+                                   (icons written, then reused); --open opens
+                                   with app n (0 is the default), --other
+                                   shows Other app...
   avatar <email> [--repo <path>] [--github <owner/repo> --commit <oid>] [--gitlab <url>] [--out <file>]
                                    looks up a profile picture (network; no
                                    cache) and prints where it came from;
@@ -186,6 +193,7 @@ fn main() -> Result<()> {
         Some("activity") => repo_cmds::activity(rest),
         Some("busy-bench") => busy_bench::run(rest),
         Some("in-use") => in_use(rest),
+        Some("open-with") => open_with_cmd::run(rest),
         Some("highlight") => highlight_cmds::highlight(rest),
         Some("highlight-bench") => highlight_cmds::bench(rest),
         Some("avatar") => avatar(rest),

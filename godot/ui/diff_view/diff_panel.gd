@@ -1894,6 +1894,8 @@ func path_tooltip() -> String:
 ## when narrow (`FileRowPainter.header_path`). The tooltip says where a
 ## renamed or copied file came from and how similar it is.
 func _show_path(path: String, original: String, similarity: int) -> void:
+	if path != String(_path_shown[0]):
+		OpenWith.prefetch(OpenWith.absolute(self, path))
 	_path_shown = [path, original, similarity]
 	_path.clear()
 	if bool(_info.get("message", false)):

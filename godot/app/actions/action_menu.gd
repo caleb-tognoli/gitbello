@@ -16,7 +16,9 @@ extends PopupMenu
 ## - `ActionMenu.sub(title, entries, icon)`: a submenu of entries, left out
 ##   when nothing in it shows;
 ## - `ActionMenu.family(title, entries, labels, icon)`: a submenu of related
-##   actions with shorter labels, flat when only one of them shows;
+##   actions with shorter labels, flat when only one of them shows (its
+##   dictionary may add `icons` and `tooltips`, action id -> a texture or a
+##   tooltip: Open in ▸'s default app);
 ## - `ActionMenu.scoped(title, entries, scope, icon)`: a submenu whose actions
 ##   act on another target (a worktree's Branch ▸);
 ## - `ActionMenu.dynamic(title, fill, icon, empty_tooltip)`: a submenu of plain
@@ -24,7 +26,9 @@ extends PopupMenu
 ##   run: Callable, tooltip?, icon?, disabled?}` (`{}` is a separator); shown
 ##   greyed when empty, with `empty_tooltip`;
 ## - `ActionMenu.item(label, run, icon, disabled, tooltip)`: a plain item that
-##   is not an action (a choice: a template, a side, a folder hint).
+##   is not an action (a choice: a template, a side, a folder hint, an app);
+##   `icon` is a theme icon's name or a texture (an app's own icon, drawn
+##   `OpenWith.ICON_SIDE` wide).
 
 ## An entry was chosen: an action id, or &"" for a plain item.
 signal chosen(id: StringName)
@@ -51,6 +55,11 @@ var label_overrides: Dictionary[StringName, String] = {}
 ## something else than the key does (the list header's Discard… takes the
 ## checked files, Delete the highlighted one).
 var hidden_shortcuts: Array[StringName] = []
+## Action id -> the icon shown instead of its own (an app's, drawn
+## `OpenWith.ICON_SIDE` wide), set before `fill`.
+var icon_overrides: Dictionary[StringName, Texture2D] = {}
+## Action id -> the tooltip of the enabled item, set before `fill`.
+var tooltip_overrides: Dictionary[StringName, String] = {}
 ## `func(id: StringName) -> String`: the tooltip of an enabled item (a
 ## disabled one shows why it is disabled), or an invalid Callable for none.
 var tooltip_for: Callable = Callable()
@@ -118,8 +127,9 @@ static func sub(text: String, entries: Array, icon: StringName = &"") -> Diction
 
 ## A family of actions (Compare ▸, Copy ▸, Open ▸): a submenu whose items show
 ## `item_labels` (action id -> text, already translated) instead of their menu
-## labels, since the submenu names what they do. When only one item shows, it
-## is listed flat with its own menu label.
+## labels, since the submenu names what they do (an action's own
+## `family_label`, when it gives one, wins: the host of Open in ▸ GitHub).
+## When only one item shows, it is listed flat with its own menu label.
 static func family(text: String, entries: Array, item_labels: Dictionary = {}, icon: StringName = &"") -> Dictionary:
 	return {"kind": "sub", "text": text, "entries": entries, "icon": icon, "labels": item_labels, "flat_single": true}
 
@@ -136,7 +146,7 @@ static func dynamic(text: String, fill_entries: Callable, icon: StringName = &""
 	return {"kind": "dynamic", "text": text, "fill": fill_entries, "icon": icon, "empty_tooltip": empty_tooltip}
 
 
-static func item(text: String, run: Callable, icon: StringName = &"", disabled: bool = false,
+static func item(text: String, run: Callable, icon: Variant = &"", disabled: bool = false,
 		tooltip: String = "") -> Dictionary:
 	return {"kind": "item", "text": text, "run": run, "icon": icon, "disabled": disabled, "tooltip": tooltip}
 
@@ -308,7 +318,9 @@ func _add_action(id: StringName) -> void:
 	else:
 		add_item(text, item_id)
 	var index: int = item_count - 1
-	if icon != null:
+	if icon_overrides.has(id):
+		_set_icon(index, icon_overrides[id])
+	elif icon != null:
 		set_item_icon(index, icon)
 	if action.is_checkable():
 		set_item_checked(index, action.is_checked())
@@ -323,7 +335,9 @@ func _add_action(id: StringName) -> void:
 			set_item_shortcut_disabled(index, true)
 	set_item_disabled(index, not action.is_enabled())
 	var tip: String = action.disabled_reason()
-	if action.is_enabled() and tooltip_for.is_valid():
+	if action.is_enabled() and tooltip_overrides.has(id):
+		tip = tooltip_overrides[id]
+	elif action.is_enabled() and tooltip_for.is_valid():
 		tip = String(tooltip_for.call(id))
 	set_item_tooltip(index, tip)
 
@@ -335,7 +349,7 @@ func _add_entry(entry: Dictionary) -> void:
 		"item":
 			var item_id: int = _next_id(&"", entry["run"] as Callable)
 			add_item(String(entry["text"]), item_id)
-			_set_icon(item_count - 1, StringName(entry.get("icon", &"")))
+			_set_icon(item_count - 1, entry.get("icon", &""))
 			set_item_disabled(item_count - 1, bool(entry.get("disabled", false)))
 			set_item_tooltip(item_count - 1, String(entry.get("tooltip", "")))
 		"sub":
@@ -345,6 +359,16 @@ func _add_entry(entry: Dictionary) -> void:
 				child.label_overrides = label_overrides.duplicate()
 				for id: Variant in item_labels:
 					child.label_overrides[StringName(id)] = String(item_labels[id])
+				for each: Variant in entry["entries"] as Array:
+					var named: String = _family_label(each)
+					if not named.is_empty():
+						child.label_overrides[StringName(each)] = named
+			var icons: Dictionary = entry.get("icons", {})
+			for id: Variant in icons:
+				child.icon_overrides[StringName(id)] = icons[id] as Texture2D
+			var tips: Dictionary = entry.get("tooltips", {})
+			for id: Variant in tips:
+				child.tooltip_overrides[StringName(id)] = String(tips[id])
 			var entries: Array = entry["entries"] as Array
 			var shown: int = 0
 			if entry.has("scope"):
@@ -382,6 +406,16 @@ func _add_entry(entry: Dictionary) -> void:
 				set_item_tooltip(item_count - 1, String(entry.get("empty_tooltip", "")))
 
 
+## The label `entry` gives itself inside a family (`Action.family_label`), or "".
+static func _family_label(entry: Variant) -> String:
+	if not (entry is StringName or entry is String):
+		return ""
+	var action: ActionRegistry.Action = Actions.get_action(StringName(entry))
+	if action == null or not action.family_label.is_valid():
+		return ""
+	return String(action.family_label.call())
+
+
 func _new_sub() -> ActionMenu:
 	var child: ActionMenu = ActionMenu.new()
 	child.auto_run = auto_run
@@ -400,9 +434,12 @@ func _add_sub(child: ActionMenu, text: String, icon: StringName) -> void:
 	_set_icon(item_count - 1, icon)
 
 
-func _set_icon(index: int, icon_name: StringName) -> void:
-	if icon_name != &"":
-		set_item_icon(index, AppTheme.icon(icon_name))
+func _set_icon(index: int, icon: Variant) -> void:
+	if icon is Texture2D:
+		set_item_icon(index, icon as Texture2D)
+		set_item_icon_max_width(index, OpenWith.ICON_SIDE)
+	elif (icon is StringName or icon is String) and StringName(icon) != &"":
+		set_item_icon(index, AppTheme.icon(StringName(icon)))
 
 
 func _on_id(item_id: int) -> void:

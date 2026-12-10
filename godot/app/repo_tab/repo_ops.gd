@@ -135,6 +135,8 @@ var _folder_label: Label = null
 ## ✎ and the folder button of the preview line (hidden while the folder is typed).
 var _folder_buttons: HBoxContainer = null
 var _cleanup_requested: bool = false
+## How the next file `version_ready` brings opens (`open_version_with`).
+var _open_how: Dictionary = {}
 var _cleanup_list: Array[Dictionary] = []
 ## Clean up shelves…: the branch it lists ("" for all) and its rows.
 var _shelf_cleanup_branch: String = ""
@@ -2004,9 +2006,21 @@ func _write_patch(out: String, write: Callable, origin: Control) -> void:
 					"Show in folder"))
 
 
+## Open (or Open in ▸'s app, `how`: see `OpenWith.open_path`) on the file
+## `slot` shows: the working copy, or a version written to the cache.
+func open_version_with(slot: String, how: Dictionary) -> void:
+	_open_how = how
+	session.open_version(slot, "shown")
+
+
 func _on_version_ready(path: String, error: Dictionary) -> void:
+	var how: Dictionary = _open_how
+	_open_how = {}
 	if path.is_empty():
 		notice.emit("Cannot open the file", String(error.get("stderr", "")).strip_edges())
+		return
+	if not how.is_empty():
+		OpenWith.open_path(path, how)
 		return
 	var result: Error = opener.call(path)
 	if result != OK:

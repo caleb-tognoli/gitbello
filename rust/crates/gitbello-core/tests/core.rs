@@ -55,6 +55,8 @@ mod minimap;
 mod moved_code;
 mod moves;
 mod open_version;
+mod open_with;
+mod open_with_runtime;
 mod oplog;
 mod palette;
 mod patch;

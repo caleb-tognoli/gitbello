@@ -185,8 +185,8 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "app.txt's line is selected")
 	list.context_menu_requested.emit(1, Vector2(10, 10))
 	var labels: PackedStringArray = search.menu().labels()
-	for wanted: String in ["Blame at this line", "File history", "Copy path", "Show in file manager", "Copy results",
-			"Copy file paths"]:
+	for wanted: String in ["Blame at this line", "File history", "Open in", "Default app", "File manager", "Copy path",
+			"Copy results", "Copy file paths"]:
 		expect(labels.has(tr(wanted)), "the menu has %s: %s" % [wanted, labels])
 	search.menu().hide()
 	expect(Actions.run_action(&"search.blame_line"), "Blame at this line runs")
@@ -207,6 +207,12 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return search.where_text() == ShortHash.of(head)),
 			"the preview reads the commit's file")
 	expect(not Actions.is_enabled(&"search.open_file"), "a commit's file is not on disk to open")
+	var greyed: Dictionary = Menus.open_file(&"search.show_file", &"search.open_file", &"")
+	expect_eq(greyed["entries"], [&"search.open_file", &"search.show_file"],
+			"Open in ▸ lists no apps and no Other app… where Open is greyed")
+	expect(not Actions.is_enabled(OpenWith.OTHER_APP), "Open with other app… is greyed too")
+	expect_eq(Actions.get_action(OpenWith.OTHER_APP).disabled_reason(),
+			Actions.get_action(&"search.open_file").disabled_reason(), "saying why Open is")
 	search.scope_chip().pressed.emit()
 	await _settle(search)
 	expect(not search.scope_chip().visible, "the chip's click goes back to the working copy")

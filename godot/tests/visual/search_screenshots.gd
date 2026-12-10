@@ -113,6 +113,7 @@ func _ready() -> void:
 		return _session.repo_search_preview_info().get("path", "") == "web/vendor.min.js")
 	await _shot("long-line")
 	var menu_row: int = list.cursor
+	await _apps(_search.target_path())
 	var menu_at: Vector2 = Vector2(160.0, list.row_top(menu_row) - list.scroll_offset() + 10.0)
 	list.context_menu_requested.emit(menu_row, menu_at)
 	await _shot("menu", _search.menu(), list.get_global_rect().position + menu_at)
@@ -209,6 +210,12 @@ func _press(keycode: Key, target: Control) -> void:
 	key.keycode = keycode
 	key.pressed = true
 	target._gui_input(key)
+
+
+## Waits for the apps of `path`'s type (Open in ▸) to be looked up.
+func _apps(path: String) -> bool:
+	Core.request_apps(path)
+	return await _wait(func() -> bool: return bool(Core.apps(path).get("loaded", false)))
 
 
 func _wait(predicate: Callable) -> bool:

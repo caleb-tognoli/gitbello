@@ -35,13 +35,6 @@ const OPTION_CHIPS: Array[Dictionary] = [
 const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "ignored"]
 ## The options that only apply to the working copy (greyed for a commit).
 const WORKING_COPY_OPTIONS: Array[String] = ["ignored"]
-## A match's context menu.
-const MENU_ACTIONS: Array[StringName] = [&"search.blame_line", &"file_history.open", &"", &"search.open_file",
-	&"search.show_file", &"search.copy_path", &"", &"search.copy_results", &"search.copy_paths", &"",
-	&"search.collapse_all", &"search.expand_all"]
-## The preview's menu.
-const PREVIEW_MENU_ACTIONS: Array[StringName] = [&"diff.copy", &"diff.select_all", &"", &"search.blame_line",
-	&"search.open_file"]
 
 var session: RepoSession = null:
 	set = set_session
@@ -150,7 +143,7 @@ func _ready() -> void:
 	_preview.source = func(start: int, count: int) -> Array:
 		return session.repo_search_preview_lines(start, count) if session != null else []
 	_preview.context_menu_requested.connect(func(_row: int, at_position: Vector2) -> void:
-		_popup_menu(PREVIEW_MENU_ACTIONS, _preview.get_screen_position() + at_position))
+		_popup_menu(Menus.search_preview(), _preview.get_screen_position() + at_position))
 	_preview.hide()
 	_preview_area.add_child(_preview)
 	_preview_area.add_child(_preview_loading)
@@ -366,6 +359,7 @@ func _on_search_changed() -> void:
 		_header = {}
 		_list.put_cursor(int(_info.get("selected_row", -1)))
 	_show_results()
+	OpenWith.prefetch(target_absolute())
 	if int(_info.get("lines", 0)) == 0 and _bar.visible and String(_info.get("state", "")) != "loading":
 		_show_preview()
 	# Another match of the file shown: its marks and the line it scrolls to.
@@ -598,7 +592,7 @@ func _show_menu(row: int, at_position: Vector2) -> void:
 	var line: int = _list.line_at(row)
 	if line >= 0 and session != null:
 		session.repo_search_select(line)
-	_popup_menu(MENU_ACTIONS, _list.get_screen_position() + at_position)
+	_popup_menu(Menus.search_match(), _list.get_screen_position() + at_position)
 
 
 ## Copies the results to the clipboard through `copy` (`kind` "lines":
@@ -622,9 +616,7 @@ func copy_results(kind: String, copy: Callable) -> void:
 		feedback.toasts.show_success(text)
 
 
-func _popup_menu(ids: Array[StringName], at: Vector2) -> void:
-	var entries: Array = []
-	entries.assign(ids)
+func _popup_menu(entries: Array, at: Vector2) -> void:
 	_menu.open(entries, at)
 
 

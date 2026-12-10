@@ -229,6 +229,7 @@ func _check_chips(list: CommitList, history: HistoryView, page: RepoTab) -> void
 	expect(ref_menu.visible and ref_menu.get_parent() == popover, "the menu opens over the popover")
 	expect(popover.visible, "which stays open under the menu")
 	expect(&"tag.push" in page.menu_ids(), "the fixture's tag gets its menu: %s" % [page.menu_ids()])
+	expect(not ref_menu.is_item_separator(0), "with no title row naming the ref: %s" % [ref_menu.get_item_text(0)])
 	page.close_menu()
 	await get_tree().process_frame
 	expect(popover.visible, "closing the menu leaves the popover")

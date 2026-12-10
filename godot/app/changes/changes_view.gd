@@ -1208,7 +1208,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	var ids: Array = Menus.changed_file(_ignore_menu())
 	if source == _diff_view:
 		ids = Menus.diff([&"changes.restore_line_endings", &"changes.restore_bom", &"changes.shelve_lines", &"changes.discard",
-				&"changes.undo_discard"])
+				&"changes.undo_discard"], true, &"changes.show_file")
 		if has_conflict_blocks():
 			ids = Menus.conflict_block()
 	elif _list.is_group_row(_list.cursor):

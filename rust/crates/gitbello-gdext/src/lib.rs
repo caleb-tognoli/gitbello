@@ -4,6 +4,7 @@
 mod app_core;
 mod convert;
 mod live_resize;
+mod open_with;
 mod repo_session;
 mod runtime_cell;
 mod stack;

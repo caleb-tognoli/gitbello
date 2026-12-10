@@ -197,6 +197,7 @@ func _ready() -> void:
 	Core.library_changed.connect(func(error: String) -> void:
 		if not error.is_empty():
 			_toasts.show_toast("Cannot save the repository list", L10n.config_error(error)))
+	Core.open_with_failed.connect(func(error: String) -> void: _toasts.show_toast("Cannot open the file", error))
 	_restore_tabs()
 	var repo: String = repo_from_args(OS.get_cmdline_user_args())
 	if not repo.is_empty():
@@ -212,12 +213,16 @@ func _exit_tree() -> void:
 		FolderHistory.opener = Callable()
 	if FolderHistory.file_source.get_object() == self:
 		FolderHistory.file_source = Callable()
+	if OpenWith.target.get_object() == self:
+		OpenWith.target = Callable()
+		OpenWith.launcher = Callable()
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		request_quit()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		Core.mark_apps_stale()
 		var active: RepoTab = current_page()
 		if active != null and active.session != null:
 			Core.focus_in(active.session)
@@ -993,9 +998,14 @@ func _register_actions() -> void:
 	Actions.register(&"diff.open_file", "Open", "View",
 			func() -> void:
 				var page: RepoTab = current_page()
-				page.session.open_version(_diff_slot(page), "shown"),
+				page.ops().open_version_with(_diff_slot(page), {}),
 			PackedStringArray(), func() -> bool: return not _open_path().is_empty(),
 			_says("Select a file"))
+	# Open in ▸'s Other app… (OpenWith): the file the current view's Open opens.
+	Actions.register(OpenWith.OTHER_APP, "Open with other app…", "View",
+			func() -> void: OpenWith.launch(_open_action(), {"other": true}), PackedStringArray(),
+			func() -> bool: return Actions.is_enabled(_open_action()),
+			func() -> String: return Actions.get_action(_open_action()).disabled_reason())
 	Actions.register(&"diff.copy", "Copy", "Edit",
 			func() -> void: _focused_diff().copy_selection(), PackedStringArray(["Ctrl+C"]),
 			func() -> bool: return _focused_diff() != null and _focused_diff().has_selection())
@@ -1218,6 +1228,10 @@ func _register_change_actions() -> void:
 			current_view().show_folder_history(path)
 	FolderHistory.file_source = func() -> String:
 		return String(current_view().file_history_target().get("path", "")) if view_ready.call() else ""
+	OpenWith.target = func() -> String:
+		var path: String = String(FolderHistory.file_source.call())
+		return current_view().session.toplevel().path_join(path) if not path.is_empty() else ""
+	OpenWith.launcher = _open_with
 	var current_commit: ActionRegistry.Action = Actions.register(&"history.go_to_current_commit", "Go to current commit", "History",
 			func() -> void: current_page().history().go_to_current_commit(), PackedStringArray(["F"]),
 			func() -> bool:
@@ -1905,6 +1919,7 @@ func _register_web(id: StringName, label: String, category: String, page: Callab
 	action.dynamic_label = func() -> String:
 		var found: Dictionary = page.call()
 		return tr("Open on %s") % String(found["host"]) if found.has("host") else ""
+	action.family_label = func() -> String: return String(page.call().get("host", ""))
 
 
 ## The full name (`refs/heads/x`) of a ref menu's target, "" for a worktree.
@@ -2479,6 +2494,24 @@ func _mode_diff_panel() -> DiffPanel:
 		if _acts_on(panel) and panel.can_cycle_mode():
 			return panel
 	return null
+
+
+## The open action of the current view: Search's, or the diff's.
+func _open_action() -> StringName:
+	var page: RepoTab = current_page()
+	return &"search.open_file" if page != null and page.view == WorktreeView.View.SEARCH else &"diff.open_file"
+
+
+## Opens the file the open action `open` opens with `how` (`OpenWith.launcher`):
+## Search's file as it is on disk, else the version the diff shows.
+func _open_with(open: StringName, how: Dictionary) -> void:
+	var page: RepoTab = current_page()
+	if page == null or page.session == null:
+		return
+	if open == &"search.open_file":
+		OpenWith.open_path(current_view().search().target_absolute(), how)
+	else:
+		page.ops().open_version_with(_diff_slot(page), how)
 
 
 ## The file the current view shows (worktree-relative): its diff's, or

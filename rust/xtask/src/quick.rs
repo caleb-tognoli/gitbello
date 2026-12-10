@@ -81,8 +81,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/launch.rs", &["git_runner", "worktrees"]),
     ("src/metered.rs", &["sync"]),
     ("src/new_repo.rs", &["add_repository", "library"]),
+    ("src/open_with/", &["open_with"]),
     ("src/path_log.rs", &["file_history"]),
     ("src/paths.rs", &[]),
+    ("src/png.rs", &["image_diffs"]),
     ("src/repo/commit.rs", &["commit_details", "graph_load"]),
     (
         "src/repo/operation.rs",
@@ -102,6 +104,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         &["graph_search", "history", "palette"],
     ),
     ("src/runtime/new_worktree.rs", &["worktrees", "stack"]),
+    ("src/runtime/open_with.rs", &["open_with_runtime"]),
     ("src/runtime/shelf_ops.rs", &["shelf_ops", "shelves"]),
     ("src/runtime/shelve_lines.rs", &["shelf_lines"]),
     ("src/runtime/stack.rs", &["stack", "stack_push", "restack"]),

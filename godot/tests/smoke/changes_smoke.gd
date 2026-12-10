@@ -214,7 +214,10 @@ func run() -> void:
 	_click(list, 0, false, false, false, MOUSE_BUTTON_RIGHT)
 	var labels: PackedStringArray = view.menu_labels()
 	expect(not "Include or leave out the selection" in labels, "the files' menu has no selection toggle: %s" % labels)
-	expect(labels.find("Show in file manager") >= 0 and labels.find("Show in file manager") < labels.find("Copy path")
+	var open_in: ActionMenu = view.context_menu().submenu("Open in")
+	expect(open_in != null and open_in.labels() == PackedStringArray(["Default app", "Other app…", "File manager"]),
+			"Open in ▸ has the default app, Other app… and the file manager: %s" % view.context_menu().labels())
+	expect(labels.find("Open in") == 0 and labels.find("Open in") < labels.find("Copy path")
 			and labels.find("Copy path") < labels.find("Ignore") and labels.find("Ignore") < labels.find("Shelve…")
 			and labels.find("Shelve…") < labels.find("Discard…"),
 			"the files' menu goes open, ignore, then shelve and discard: %s" % labels)

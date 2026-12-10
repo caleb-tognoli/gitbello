@@ -83,6 +83,7 @@ mod history_filter;
 mod identity;
 mod ignore;
 mod new_worktree;
+mod open_with;
 mod oplog;
 mod patch;
 mod repo_search;
@@ -150,6 +151,8 @@ pub use ignore::{
 };
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, RestoredShelf, StaleBase, FETCH_TIMEOUT};
+use open_with::AppBook;
+pub use open_with::{app_type_key, AppSource, FakeApps, Launch, SystemApps};
 use oplog::OpLogState;
 pub use oplog::{
     OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
@@ -699,6 +702,15 @@ pub enum RuntimeEvent {
     VersionReady {
         repo: PathBuf,
         result: Result<PathBuf, GitError>,
+    },
+    /// The apps of a file type asked for with [`Runtime::request_apps`]
+    /// arrived ([`Runtime::apps`]); `extension` is its [`app_type_key`].
+    AppsLoaded {
+        extension: String,
+    },
+    /// Opening a file with an app (or Other app…) failed.
+    OpenWithFailed {
+        error: String,
     },
 }
 
@@ -2479,6 +2491,8 @@ pub struct Runtime {
     /// Where the remotes' tags are kept between runs (`None`: not kept).
     remote_tags_dir: Option<PathBuf>,
     avatars: AvatarBook,
+    /// Open in ▸'s apps, by file type.
+    apps: AppBook,
 }
 
 impl Runtime {
@@ -2562,6 +2576,7 @@ impl Runtime {
             versions_dir: crate::paths::versions_dir(),
             remote_tags_dir: crate::paths::cache_dir().map(|dir| dir.join("remote-tags")),
             avatars: AvatarBook::from_env(),
+            apps: AppBook::system(),
         }
     }
 
@@ -5123,6 +5138,7 @@ impl Runtime {
         self.share_with_siblings();
         self.run_auto_fetch(&mut out);
         self.advance_stacks();
+        self.advance_apps(&mut out);
         let latest = self.runner.log().latest_seq();
         if latest != self.log_seq {
             self.log_seq = latest;

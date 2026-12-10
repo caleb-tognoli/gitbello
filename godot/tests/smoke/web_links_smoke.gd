@@ -62,6 +62,18 @@ func run() -> void:
 	expect(page.press_menu_id(&"commit.copy_short_hash"), "Copy ▸ Short hash runs")
 	expect_eq(copied[0], ShortHash.of(oid), "the short hash is copied")
 
+	# A file of the commit: Open in ▸ names the host beside the default app.
+	var details: CommitDetails = history.details()
+	expect(await wait_until(func() -> bool: return details.files().row_count() > 0), "the commit's files load")
+	details.files().select_only(0)
+	expect(await wait_until(func() -> bool:
+		return String(session.commit_diff_info().get("path", "")) == details.files().path_at(0)), "its diff loads")
+	details.files().context_menu_requested.emit(0, Vector2(10, 10))
+	var open_in: ActionMenu = details.file_menu().submenu(tr("Open in"))
+	expect(open_in != null and open_in.labels() == PackedStringArray([tr("Default app"), tr("Other app…"), "GitHub"]),
+			"the file's Open in ▸ has the default app, Other app… and GitHub: %s" % [details.file_menu().labels()])
+	details.file_menu().hide()
+
 	# Ref menus: a pushed branch and a tag open on GitHub, a local one does not.
 	var main_ref: Dictionary = {"type": "branch", "name": "refs/heads/main", "short": "main", "commit": oid,
 		"is_head": true, "upstream": "refs/remotes/origin/main", "worktree": ""}
