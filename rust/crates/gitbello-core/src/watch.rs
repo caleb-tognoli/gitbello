@@ -25,6 +25,14 @@ use crate::repo::RepoPaths;
 /// Quiet time before a burst of changes is reported.
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(250);
 
+/// The longest a burst waits for quiet while tracked working-tree files keep
+/// changing. Reading a file another program is still writing gets a half
+/// written state, and on Windows git maps the files it hashes or diffs, so
+/// the writer's next truncate or resize of that file fails ("a user-mapped
+/// section open", error 1224). Bursts of ignored files and git-dir changes
+/// alone are reported after at most four quiet times, as before.
+pub const BUSY_HOLD: Duration = Duration::from_secs(30);
+
 /// Worktree paths remembered per burst for the ignore check; beyond this the
 /// burst simply counts as a status change.
 const MAX_PATHS_PER_BURST: usize = 512;
@@ -152,6 +160,32 @@ struct Burst {
     overflow: bool,
     first: Instant,
     last: Instant,
+    /// Tracked files are still being written: wait for quiet, up to
+    /// [`BUSY_HOLD`].
+    held: bool,
+}
+
+/// What to do with a burst now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Wait,
+    Report,
+    /// Past the usual limit while working-tree files keep changing: hold it if
+    /// any of them is tracked, else report it.
+    CheckHold,
+}
+
+fn due(burst: &Burst, now: Instant, debounce: Duration) -> Due {
+    let (quiet, age) = (now - burst.last, now - burst.first);
+    if quiet >= debounce || (burst.held && age >= BUSY_HOLD) {
+        Due::Report
+    } else if burst.held || age < debounce * 4 {
+        Due::Wait
+    } else if burst.files.is_empty() {
+        Due::Report
+    } else {
+        Due::CheckHold
+    }
 }
 
 enum Message {
@@ -256,7 +290,6 @@ fn debounce_loop(
     debounce: Duration,
     on_change: &OnChange,
 ) {
-    let max_delay = debounce * 4;
     let mut bursts: HashMap<PathBuf, Burst> = HashMap::new();
     loop {
         match rx.recv_timeout(debounce / 4) {
@@ -281,18 +314,27 @@ fn debounce_loop(
             Err(RecvTimeoutError::Timeout) => {}
         }
         let now = Instant::now();
-        let due: Vec<PathBuf> = bursts
-            .iter()
-            .filter(|(_, b)| now - b.last >= debounce || now - b.first >= max_delay)
-            .map(|(repo, _)| repo.clone())
-            .collect();
-        for repo in due {
+        let mut ready = Vec::new();
+        for (repo, burst) in bursts.iter_mut() {
+            match due(burst, now, debounce) {
+                Due::Wait => {}
+                Due::Report => ready.push(repo.clone()),
+                Due::CheckHold => {
+                    if has_unignored(backend, repo, &burst.files) {
+                        burst.held = true;
+                    } else {
+                        ready.push(repo.clone());
+                    }
+                }
+            }
+        }
+        for repo in ready {
             let Some(burst) = bursts.remove(&repo) else {
                 continue;
             };
             let mut refresh = burst.refresh;
             if !refresh.contains(RefreshKind::Status)
-                && (burst.overflow || has_unignored(backend, &repo, &burst.files))
+                && (burst.held || burst.overflow || has_unignored(backend, &repo, &burst.files))
             {
                 refresh = refresh.with(RefreshKind::Status);
             }
@@ -356,6 +398,7 @@ fn record(bursts: &mut HashMap<PathBuf, Burst>, target: &WatchTarget, change: Ch
         overflow: false,
         first: now,
         last: now,
+        held: false,
     });
     burst.last = now;
     match change {
@@ -444,6 +487,40 @@ mod tests {
         // A rescan of a folder above a root covers it.
         assert_eq!(missed(&["/o"]), [Path::new("/o")]);
         assert!(missed(&["/elsewhere"]).is_empty());
+    }
+
+    fn burst(files: &[&str], age_ms: u64, quiet_ms: u64, held: bool) -> (Burst, Instant) {
+        let first = Instant::now();
+        let now = first + Duration::from_millis(age_ms);
+        let burst = Burst {
+            refresh: RefreshSet::EMPTY,
+            files: files.iter().map(PathBuf::from).collect(),
+            overflow: false,
+            first,
+            last: now - Duration::from_millis(quiet_ms),
+            held,
+        };
+        (burst, now)
+    }
+
+    #[test]
+    fn busy_working_trees_are_held_until_quiet() {
+        let debounce = Duration::from_millis(250);
+        let at = |files: &[&str], age, quiet, held| {
+            let (b, now) = burst(files, age, quiet, held);
+            due(&b, now, debounce)
+        };
+        // Quiet: reported, held or not.
+        assert_eq!(at(&["a"], 300, 250, false), Due::Report);
+        assert_eq!(at(&["a"], 20_000, 250, true), Due::Report);
+        // Still changing, under four quiet times: wait.
+        assert_eq!(at(&["a"], 900, 10, false), Due::Wait);
+        // Past them: git-dir changes alone are reported, files are checked.
+        assert_eq!(at(&[], 1_000, 10, false), Due::Report);
+        assert_eq!(at(&["a"], 1_000, 10, false), Due::CheckHold);
+        // Held: wait while files keep changing, up to the hold.
+        assert_eq!(at(&["a"], 29_000, 10, true), Due::Wait);
+        assert_eq!(at(&["a"], 30_000, 10, true), Due::Report);
     }
 
     #[test]

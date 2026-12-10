@@ -6868,9 +6868,6 @@ fn unstaged_target(path: &Path) -> DiffTarget {
     }
 }
 
-/// After a status refresh: finds the modified files whose only unstaged
-/// changes are line endings or the final newline. Such a file adds as many
-/// lines as it removes, so `--numstat` picks the files whose diffs are read.
 /// Files the line-endings scan stats to tell whether it must run again.
 const ENDINGS_STAT_MAX_FILES: usize = 400;
 
@@ -6892,18 +6889,34 @@ fn endings_inputs(toplevel: &Path, modified: &HashSet<PathBuf>) -> u64 {
     hasher.finish()
 }
 
+/// After a status refresh: finds the modified files whose only unstaged
+/// changes are line endings or the final newline. It reads each working file
+/// itself and its index version from git's object store, never letting git
+/// open the working files: git maps the files it diffs, and on Windows a
+/// mapped file cannot be truncated or resized, so a program writing it
+/// meanwhile fails ("a user-mapped section open").
 fn submit_endings_scan(scheduler: &JobScheduler, state: &mut RepoState) {
-    let modified: HashSet<PathBuf> = state
+    // A regular file's path, index blob and whether the index marks it
+    // executable.
+    let files: Vec<(PathBuf, String, bool)> = state
         .status
         .as_ref()
         .map(|s| {
             s.changes
                 .iter()
                 .filter(|c| has_unstaged_edit(c))
-                .map(|c| c.path.clone())
+                .filter_map(|c| {
+                    let exec = match c.index_mode.as_deref()? {
+                        "100644" => false,
+                        "100755" => true,
+                        _ => return None,
+                    };
+                    Some((c.path.clone(), c.index_oid.clone()?, exec))
+                })
                 .collect()
         })
         .unwrap_or_default();
+    let modified: HashSet<PathBuf> = files.iter().map(|(path, ..)| path.clone()).collect();
     if modified.is_empty() {
         state.endings_inputs = None;
         if !state.endings_only.is_empty() {
@@ -6920,31 +6933,53 @@ fn submit_endings_scan(scheduler: &JobScheduler, state: &mut RepoState) {
         return;
     }
     state.endings_inputs = Some(inputs);
+    let mut files = files;
+    files.sort();
+    files.truncate(ENDINGS_SCAN_MAX_FILES);
     scheduler.submit(JobSpec::read(&key, ENDINGS_SCAN_JOB_LABEL, move |ctx| {
         let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
-        let candidates: Vec<PathBuf> = backend
-            .unstaged_numstat(&toplevel, cancel)?
-            .into_iter()
-            .filter(|(path, added, removed)| {
-                added == removed && *added > 0 && modified.contains(path)
-            })
-            .map(|(path, ..)| path)
-            .take(ENDINGS_SCAN_MAX_FILES)
-            .collect();
-        let mut found = Vec::new();
-        for path in candidates {
-            let diff = backend.diff(
-                &toplevel,
-                &unstaged_target(&path),
-                Some(LARGE_DIFF_BYTES),
-                cancel,
-            )?;
-            if diff.content == DiffContent::Text && diff.endings().only {
-                found.push(path);
+        // Read the working files first, each opened and closed at once.
+        let mut read = Vec::new();
+        for (path, oid, exec) in files {
+            let full = toplevel.join(&path);
+            let small = fs::metadata(&full).is_ok_and(|m| m.len() <= LARGE_DIFF_BYTES as u64);
+            if !small || executable(&full).is_some_and(|x| x != exec) {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&full) {
+                read.push((path, oid, bytes));
             }
         }
+        let oids: Vec<String> = read.iter().map(|(_, oid, _)| oid.clone()).collect();
+        let blobs = backend.blobs(&toplevel, &oids, LARGE_DIFF_BYTES, cancel)?;
+        let found = read
+            .into_iter()
+            .zip(blobs)
+            .filter(|((_, _, new), old)| {
+                old.as_deref()
+                    .is_some_and(|old| crate::diff::eol::endings_only(old, new))
+            })
+            .map(|((path, ..), _)| path)
+            .collect();
         Ok(JobOutput::EndingsOnly(found))
     }));
+}
+
+/// Whether the file at `path` is executable, where the file system says
+/// (`None` on Windows, where git does not track it).
+fn executable(path: &Path) -> Option<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 /// What the shelve and restore jobs refresh: the files and the stash list.

@@ -306,6 +306,31 @@ pub fn summary(diff: &FileDiff) -> EndingSummary {
     summary
 }
 
+/// Whether a file's working copy differs from its index version only in line
+/// endings or the final newline, read from the bytes alone. The line-endings
+/// scan asks this of every modified file instead of diffing it: git maps the
+/// working file it diffs, and on Windows that blocks other programs from
+/// truncating or resizing the file meanwhile. `old` is the index blob, `new`
+/// the working file as it is on disk. Equal bytes count when `new` has a
+/// `\r`: git then reads the file through a conversion (`text`, `eol`) that
+/// drops it, so only the endings differ.
+pub fn endings_only(old: &[u8], new: &[u8]) -> bool {
+    // As git tells binary files: a NUL in the first 8000 bytes.
+    let binary = |b: &[u8]| b[..b.len().min(8000)].contains(&0);
+    if old.is_empty() || new.is_empty() || binary(old) || binary(new) {
+        return false;
+    }
+    if old == new {
+        return new.contains(&b'\r');
+    }
+    fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+        let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        body.split(|&b| b == b'\n')
+            .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+    }
+    lines(old).eq(lines(new))
+}
+
 /// The working file no longer matches the diff's new side: it changed since
 /// the diff was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,6 +544,23 @@ mod tests {
         assert_eq!(restore_endings(&d, b"a\nz\n"), Err(Mismatch));
         assert_eq!(restore_endings(&d, b"a\n"), Err(Mismatch));
         assert_eq!(restore_endings(&d, b"a\nb"), Err(Mismatch));
+    }
+
+    #[test]
+    fn endings_only_from_the_bytes() {
+        // Endings, the final newline or both.
+        assert!(endings_only(b"a\nb\n", b"a\r\nb\r\n"));
+        assert!(endings_only(b"a\r\nb\r\n", b"a\nb\r\n"));
+        assert!(endings_only(b"a\nb\n", b"a\nb"));
+        assert!(endings_only(b"a\nb", b"a\r\nb\r\n"));
+        // The same bytes seen through a conversion that drops the `\r`.
+        assert!(endings_only(b"a\r\n", b"a\r\n"));
+        assert!(!endings_only(b"a\n", b"a\n"));
+        // Text changed, a line added, empty or binary files.
+        assert!(!endings_only(b"a\nb\n", b"a\r\nB\r\n"));
+        assert!(!endings_only(b"a\n", b"a\n\n"));
+        assert!(!endings_only(b"", b"\n"));
+        assert!(!endings_only(b"a\0\n", b"a\0\r\n"));
     }
 
     #[test]

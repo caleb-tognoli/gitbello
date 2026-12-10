@@ -133,6 +133,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 ### 3.6 Watching and refresh
 
 - `notify` with gitbello's own per-repository debouncer (250 ms quiet, 1 s at most) on each open worktree directory and its git dir. The common dir is watched for refs.
+- **Files still being written:** when a burst reaches 1 s while working-tree files keep changing and one of them is not ignored (one `git check-ignore` then), it waits for 250 ms of quiet instead, up to 30 s (`BUSY_HOLD`). A tool regenerating many tracked files gets one refresh when it is done, not one a second: a refresh mid-write reads half-written files, and on Windows git maps the files it hashes or diffs, so the tool's next truncate or resize of such a file fails ("a user-mapped section open", error 1224). Ignored output (builds) and git-dir changes keep the 1 s limit. `gitbello-cli write-race` measures it.
 - Ignore `objects/` churn and any path git would ignore. Status does the real work; the watcher only decides whether a status refresh is needed.
 - **Dropped events:** when the OS drops events (an inotify queue overflow, an FSEvents rescan) or the watcher reports an error, every worktree whose watched folders hold the reported paths (all of them when there are none) gets a full refresh. notify reports no overflow on Windows; focus in covers it there.
 - **Window focus in** (`NOTIFICATION_APPLICATION_FOCUS_IN`) triggers a cheap refresh of the active tab as a reliable fallback.

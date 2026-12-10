@@ -4,6 +4,7 @@
 use crate::support;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -147,4 +148,49 @@ fn unwatch_stops_reporting() {
     h.watcher.unwatch(repo.path());
     repo.write("a.txt", "changed\n");
     h.assert_nothing("after unwatch");
+}
+
+/// Rewrites `path` every 20 ms until `stop` is set.
+fn keep_writing(path: PathBuf, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut n = 0u32;
+        while !stop.load(Ordering::Relaxed) {
+            let _ = std::fs::write(&path, format!("write {n}\n"));
+            n += 1;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    })
+}
+
+#[test]
+fn tracked_files_still_being_written_wait_for_quiet() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let h = watch(&repo, &[repo.path()]);
+    h.expect_quiet();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = keep_writing(repo.path().join("a.txt"), stop.clone());
+    // Four quiet times (400 ms) used to force a refresh mid-write.
+    h.assert_nothing("while a tracked file is being written");
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    h.expect(repo.path(), RefreshKind::Status);
+}
+
+#[test]
+fn ignored_output_being_written_does_not_hold_git_changes() {
+    let repo = TestRepo::init();
+    repo.commit(".gitignore", "target/\n", "ignore target");
+    std::fs::create_dir_all(repo.path().join("target")).unwrap();
+    let h = watch(&repo, &[repo.path()]);
+    h.expect_quiet();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = keep_writing(repo.path().join("target/out.o"), stop.clone());
+    let started = Instant::now();
+    repo.branch("feature/new");
+    h.expect(repo.path(), RefreshKind::Refs);
+    let waited = started.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(waited < Duration::from_secs(2), "held for {waited:?}");
 }

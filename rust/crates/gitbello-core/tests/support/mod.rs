@@ -48,6 +48,26 @@ impl Drop for TempDir {
 }
 
 /// `remove_dir_all` that also handles git's read-only object files on Windows.
+/// Writes a test's file as an editor would. A runtime under test may be
+/// diffing that file right then (a refresh of an earlier write), and on
+/// Windows git maps the files it diffs: truncating a mapped file fails with
+/// error 1224 ("a user-mapped section open") until git is done, so retry
+/// for a while.
+pub fn write_retrying(path: &Path, content: &[u8]) {
+    const USER_MAPPED: i32 = 1224;
+    let mut tries = 0;
+    loop {
+        match fs::write(path, content) {
+            Ok(()) => return,
+            Err(err) if err.raw_os_error() == Some(USER_MAPPED) && tries < 100 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => panic!("write {}: {err}", path.display()),
+        }
+    }
+}
+
 fn remove_tree(path: &Path) {
     if fs::remove_dir_all(path).is_ok() {
         return;
@@ -188,7 +208,7 @@ impl TestRepo {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).expect("create parent dirs");
         }
-        fs::write(&target, content).expect("write file");
+        write_retrying(&target, content.as_bytes());
         self.git(&["add", "--", file]);
         self.command()
             .args(["commit", "--quiet", "-F", "-"])
@@ -236,7 +256,7 @@ impl TestRepo {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).expect("create parent dirs");
         }
-        fs::write(&target, content).expect("write file");
+        write_retrying(&target, content.as_bytes());
     }
 
     /// Creates a bare repository next to this one, adds it as `origin` and

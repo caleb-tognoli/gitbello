@@ -20,6 +20,7 @@ mod stack_cmd;
 mod stream_cmd;
 mod syntax_fixture;
 mod whitespace_fixture;
+mod write_race;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -128,6 +129,10 @@ commands:
   busy-bench <source> --work <empty dir> [--worktrees N] [--rounds N]
                                    time changes, diffs and history while files
                                    keep changing (clones <source> into <work>)
+  write-race --work <empty dir> [--files N] [--size KiB] [--rounds N] [--pause ms] [--reader none|status|runtime]
+                                   rewrite many tracked files in turn while
+                                   git reads them and count the writes that
+                                   fail on a mapped file (Windows error 1224)
   highlight <file> [--language <id>]
                                    a file's syntax tokens, under each line
   highlight-bench [<dir>] [--rounds N]
@@ -192,6 +197,7 @@ fn main() -> Result<()> {
         Some("home-bench") => repo_cmds::home_bench(rest),
         Some("activity") => repo_cmds::activity(rest),
         Some("busy-bench") => busy_bench::run(rest),
+        Some("write-race") => write_race::run(rest),
         Some("in-use") => in_use(rest),
         Some("open-with") => open_with_cmd::run(rest),
         Some("highlight") => highlight_cmds::highlight(rest),

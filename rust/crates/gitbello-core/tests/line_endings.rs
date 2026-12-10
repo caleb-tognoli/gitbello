@@ -202,3 +202,41 @@ fn the_scan_finds_the_files_whose_only_changes_are_endings() {
     succeed(&mut rt, &key, job);
     assert_eq!(repo.git(&["status", "--porcelain"]), "M real.txt");
 }
+
+#[test]
+fn the_scan_finds_endings_a_conversion_changes_without_an_edit() {
+    let repo = TestRepo::init();
+    repo.commit("crlf.txt", "a\r\nb\r\n", "base");
+    repo.commit("plain.txt", "p\r\n", "plain");
+    // `text` now converts crlf.txt's endings as git reads it: the same bytes
+    // differ from the index once git looks at the file again.
+    repo.commit(".gitattributes", "crlf.txt text\n", "normalize");
+    repo.write("crlf.txt", "a\r\nb\r\n");
+    repo.write("plain.txt", "P\r\n");
+    let (mut rt, key) = open(&repo);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .is_some_and(|s| s.is_endings_only(Path::new("crlf.txt")))
+    });
+    let state = rt.repo(&key).expect("state");
+    assert!(!state.is_endings_only(Path::new("plain.txt")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mode_change_alone_is_not_an_endings_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = TestRepo::init();
+    repo.commit("run.sh", "echo\r\n", "base");
+    repo.commit("crlf.txt", "a\r\n", "crlf");
+    let script = repo.path().join("run.sh");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod");
+    repo.write("crlf.txt", "a\n");
+    let (mut rt, key) = open(&repo);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .is_some_and(|s| s.is_endings_only(Path::new("crlf.txt")))
+    });
+    let state = rt.repo(&key).expect("state");
+    assert!(!state.is_endings_only(Path::new("run.sh")));
+}

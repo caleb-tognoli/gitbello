@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Watching
+- Tools that rewrite many tracked files no longer fail partway with "a user-mapped
+  section open" (Windows) while gitbello is open: Changes waits until the files stop
+  changing (up to 30 s) instead of refreshing every second meanwhile, and the scan for
+  files whose only changes are line endings no longer has git open the working files.
+
 ### Menus
 - Every file and diff menu groups its open items under Open in ▸: Default app, File
   manager and the file's web host ("GitHub"), as the folder menus already did.

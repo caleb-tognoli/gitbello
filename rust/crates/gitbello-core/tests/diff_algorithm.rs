@@ -132,12 +132,7 @@ fn an_inserted_function_is_one_added_block_in_changes_and_history() {
     assert_eq!(changes_blocks.len(), 2, "{changes_blocks:?}");
     assert_eq!(changes_blocks[0], added_middle());
     assert!(changes_blocks[1].iter().all(|l| l.starts_with('-')));
-    // The Changes list's counts are the shown hunks'.
-    let numstat = backend(&repo)
-        .unstaged_numstat(repo.path(), &CancelToken::new())
-        .expect("numstat");
     let (added, removed) = counts(&changes);
-    assert_eq!(numstat, vec![(PathBuf::from(FILE), added, removed)]);
 
     let (oid, history) = committed(&repo);
     assert_eq!(blocks(&history), changes_blocks);
