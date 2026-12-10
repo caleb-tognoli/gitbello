@@ -164,6 +164,9 @@ var _lines_chip: Button = Button.new()
 ## A line history's diff, in place of the blame.
 var _lines_panel: DiffPanel = DIFF_PANEL.instantiate() as DiffPanel
 var _lines_menu: ActionMenu = ActionMenu.new()
+## Shown with no history open (File history pinned, or opened from the ⋯
+## popover): Choose file… picks one in the palette.
+var _blank: EmptyState = EmptyState.create_compact()
 
 
 func _ready() -> void:
@@ -210,6 +213,8 @@ func _ready() -> void:
 	set_compact(Core.history_compact())
 	set_minimap_enabled(Core.diff_minimap())
 	_update_blame_options()
+	_blank.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_blank)
 	_apply_theme()
 	_update_bar()
 
@@ -496,6 +501,7 @@ func open_lines(path: String, start: String, start_name: String, from: int, to: 
 ## Shows `request`'s history from its first rows, no version selected yet.
 func _start_history(request: Dictionary) -> void:
 	_request = request
+	_update_blank()
 	_info = {}
 	_selected = ""
 	_list.show_history({}, "")
@@ -575,6 +581,7 @@ func close() -> void:
 	_lines_panel.clear("No version selected", &"FileHistory")
 	_list.show_history({}, "")
 	_list.marked = ""
+	_update_blank()
 	closed.emit()
 
 
@@ -1219,9 +1226,28 @@ func _on_blame_key(event: InputEvent) -> void:
 
 # --- The bar --------------------------------------------------------------------
 
+## The empty state instead of the bar and panes while no history is open.
+func _update_blank() -> void:
+	if not is_node_ready():
+		return
+	var none: bool = _request.is_empty()
+	_bar.visible = not none
+	_split.visible = not none
+	if none:
+		_blank.show_compact(&"FileHistory", "File history", "Choose file…",
+				func() -> void: Actions.run_action(&"file_history.choose", _blank), &"TextFile")
+	_blank.visible = none
+
+
+## The empty state (for tests).
+func blank_state() -> EmptyState:
+	return _blank
+
+
 func _update_bar() -> void:
 	if not is_node_ready():
 		return
+	_update_blank()
 	_icon.texture = AppTheme.icon(&"TextFile")
 	_path.path = shown_path()
 	var names: PackedStringArray = _info.get("names", PackedStringArray())

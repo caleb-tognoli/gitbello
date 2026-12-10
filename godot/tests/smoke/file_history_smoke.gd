@@ -46,7 +46,7 @@ func run() -> void:
 	var view: FileView = worktree.file_view()
 	var list: FileHistoryList = view.version_list()
 	expect(not worktree.file_history_button().visible, "no File history tab without a history")
-	expect(not Actions.is_enabled(&"view.file_history"), "View → File history is disabled without one")
+	expect(Actions.is_enabled(&"view.file_history"), "View → File history opens its empty state")
 	expect_eq(ActionRegistry.context_for(&"file_history.restore"), &"File history", "version actions work in the view")
 	expect_eq(ActionRegistry.context_for(&"file_history.open"), ActionRegistry.GLOBAL, "opening a history works anywhere")
 	expect(ActionRegistry.contexts_overlap(&"Diff", &"File history"), "the diff shows inside File history")

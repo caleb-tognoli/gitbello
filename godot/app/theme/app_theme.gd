@@ -1942,6 +1942,7 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	band.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"ShelfBand", band)
 	theme.set_constant(&"label_width", &"ShelfBand", 180)
+	theme.set_constant(&"empty_margin_top", &"ShelfBand", 8)
 	theme.set_constant(&"row_separation", &"ShelfBand", 2)
 	theme.set_constant(&"chip_separation", &"ShelfBand", 4)
 	# A row a dragged chip would move to, and how near the band's top or
@@ -2359,6 +2360,22 @@ static func _add_options(theme: Theme, p: Palette) -> void:
 	focus.expand_margin_bottom = 1
 	_variation(theme, &"OptionsPopover", &"PopupPanel")
 	theme.set_stylebox(&"panel", &"OptionsPopover", _box(p.surface, 6, Vector4(12, 10, 12, 12), p.border, 1))
+	# The view switch's ⋯ popover: rows of views, a line under the pinned ones.
+	_variation(theme, &"ViewsPopover", &"PopupPanel")
+	theme.set_stylebox(&"panel", &"ViewsPopover", _box(p.surface, 6, Vector4(4, 4, 4, 4), p.border, 1))
+	theme.set_stylebox(&"hover", &"ViewsPopover", _box(p.hovered, 4))
+	theme.set_stylebox(&"selected", &"ViewsPopover", _box(p.selected_focus, 4))
+	theme.set_constant(&"width", &"ViewsPopover", 230)
+	theme.set_constant(&"row_height", &"ViewsPopover", 28)
+	theme.set_constant(&"line_gap", &"ViewsPopover", 9)
+	theme.set_constant(&"padding", &"ViewsPopover", 8)
+	theme.set_constant(&"h_separation", &"ViewsPopover", 8)
+	theme.set_constant(&"icon_size", &"ViewsPopover", 16)
+	theme.set_color(&"font_color", &"ViewsPopover", p.text)
+	theme.set_color(&"grip_color", &"ViewsPopover", Color(1, 1, 1, 0.5))
+	theme.set_color(&"eye_off_color", &"ViewsPopover", Color(1, 1, 1, 0.45))
+	theme.set_color(&"line_color", &"ViewsPopover", p.border)
+	theme.set_color(&"drop_color", &"ViewsPopover", p.accent)
 	_variation(theme, &"OptionsSections", &"VBoxContainer")
 	theme.set_constant(&"separation", &"OptionsSections", 10)
 	# Sections are split by a full-width line, not boxed: no cards in the card.

@@ -465,18 +465,24 @@ func _check_app(repo: String) -> void:
 	expect(form.item_facts("shelf").size() >= 1, "with its facts: %s" % form.item_facts("shelf"))
 	expect(form.submit(), "Discard submits")
 	expect(await wait_until(func() -> bool: return session.shelves().is_empty()), "the stash is dropped")
-	expect(await wait_until(func() -> bool: return page.view == WorktreeView.View.CHANGES),
-			"discarding the last shelf returns to Changes")
-	expect(not page.active_view().shelves_button().visible, "the last shelf disappearing hides the button")
-	expect(not Actions.is_enabled(&"view.shelves"), "the empty view is disabled in the registry")
+	# Shelves opened on demand stays open with no shelves left; Close takes it out.
+	expect_eq(page.view, WorktreeView.View.SHELVES, "discarding the last shelf keeps Shelves shown")
+	expect(page.active_view().shelves_button().visible, "its tab stays with no shelves left")
+	expect(Actions.is_enabled(&"view.shelves"), "View → Shelves still runs without shelves")
+	expect(Actions.run_action(&"view.close"), "Close view closes Shelves")
+	expect(not page.active_view().shelves_button().visible, "closing takes Shelves out of the switch")
+	expect(page.view != WorktreeView.View.SHELVES, "and shows another view")
+	page.show_view(WorktreeView.View.CHANGES)
 	expect(await wait_until(func() -> bool: return Actions.run_action(&"shelf.undo_discard")), "Undo shelf discard runs")
 	expect(await wait_until(func() -> bool: return _shelf(session, "work in progress").get("oid", "") == wip["oid"]),
 			"the same stash is back")
 	expect(await wait_until(func() -> bool: return page.active_view().shelves_button().visible),
-			"Undo makes the Shelves button reappear")
+			"a shelf back opens Shelves again")
 	expect_eq(page.view, WorktreeView.View.CHANGES, "Undo does not steal the active view")
 	expect(await _job_ok(session, session.discard_shelf(String(wip["oid"]))), "remove the remaining fixture shelf")
-	expect(await wait_until(func() -> bool: return not page.active_view().shelves_button().visible), "empty again")
+	expect(await wait_until(func() -> bool: return session.shelves().is_empty()), "empty again")
+	page.active_view().close_view(WorktreeView.View.SHELVES)
+	expect(not page.active_view().shelves_button().visible, "its × takes Shelves out")
 	list.select_only(0)
 	for frame: int in 3:
 		await get_tree().process_frame
@@ -539,9 +545,12 @@ func _check_app(repo: String) -> void:
 	expect_eq(shelves.restore_button().get_parent(), shelves.discard_button().get_parent(),
 			"Restore and Discard share the filter's row")
 	expect(Actions.run_action(&"shelf.restore"), "restore the last shelf")
-	expect(await wait_until(func() -> bool: return session.shelves().is_empty() and page.view == WorktreeView.View.CHANGES),
-			"restoring the last shelf returns to Changes")
-	expect(not page.active_view().shelves_button().visible, "restore hides the empty Shelves button")
+	expect(await wait_until(func() -> bool: return session.shelves().is_empty()), "the last shelf is restored")
+	expect_eq(page.view, WorktreeView.View.SHELVES, "Shelves stays shown with its last shelf restored")
+	page.active_view().close_view(WorktreeView.View.SHELVES)
+	expect(await wait_until(func() -> bool: return page.view == WorktreeView.View.CHANGES),
+			"closing Shelves returns to Changes")
+	expect(not page.active_view().shelves_button().visible, "closing hides the Shelves button")
 	var pickable: bool = await wait_until(func() -> bool: return view.diff_view().pickable)
 	expect(pickable, "Changes restores its selectable diff: cursor %d, files %d, info %s" % [
 			view.list().cursor, view.list().row_count(), session.diff_info()])
@@ -599,14 +608,18 @@ func _check_app(repo: String) -> void:
 	expect_eq(view.selected_shelf_file(), "app.txt", "next remaining file is selected")
 	expect(Actions.run_action(&"shelf.discard_file"), "discard the last shelved file")
 	expect(form.submit(), "Discard submits")
-	expect(await wait_until(func() -> bool: return session.shelves().is_empty() and page.view == WorktreeView.View.CHANGES), "last-file discard uses the normal empty-shelf fallback")
+	expect(await wait_until(func() -> bool: return session.shelves().is_empty()), "last-file discard empties the shelves")
+	expect_eq(page.view, WorktreeView.View.SHELVES, "Shelves stays shown when it empties")
+	page.show_view(WorktreeView.View.CHANGES)
 	expect(Actions.run_action(&"shelf.undo_discard"), "undo last-file discard")
 	expect(await wait_until(func() -> bool: return session.shelves().size() == 1), "the shelf reappears")
 	expect_eq(page.view, WorktreeView.View.CHANGES, "Undo keeps the current view")
 	Actions.run_action(&"view.shelves")
 	expect(await wait_until(func() -> bool: return view.shelf_files().row_count() == 1), "last file loads again")
 	expect(Actions.run_action(&"shelf.restore_file"), "restore the last file")
-	expect(await wait_until(func() -> bool: return session.shelves().is_empty() and session.change_count() == 2 and page.view == WorktreeView.View.CHANGES), "last-file restore returns to Changes with both restored files")
+	expect(await wait_until(func() -> bool: return session.shelves().is_empty() and session.change_count() == 2),
+			"last-file restore brings both files back")
+	expect_eq(page.view, WorktreeView.View.SHELVES, "Shelves stays shown after its last file is restored")
 
 	while main.tab_count() > 0:
 		main.close_tab(0)

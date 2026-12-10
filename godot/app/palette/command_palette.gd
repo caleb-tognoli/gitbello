@@ -52,6 +52,9 @@ var _recent_rows: int = 0
 ## Whether Up or Down moved the selection since the search text changed: a
 ## refresh keeps it then, else it selects the best match again.
 var _moved: bool = false
+## Called with the picked file's path while the palette lists files only
+## (`open_files`); invalid otherwise.
+var _pick_file: Callable = Callable()
 
 @onready var _query: LineEdit = %Query
 @onready var _results: Tree = %Results
@@ -74,6 +77,25 @@ func _ready() -> void:
 
 
 func open() -> void:
+	_pick_file = Callable()
+	_query.placeholder_text = tr("Type a command, file or branch…")
+	_open()
+
+
+## Opens listing the repository's files only (no commands); picking one
+## calls `pick` with its path (File history's Choose file…).
+func open_files(pick: Callable) -> void:
+	_pick_file = pick
+	_query.placeholder_text = tr("Type a file name…")
+	_open()
+
+
+## Whether the palette lists files only (`open_files`).
+func is_picking_file() -> bool:
+	return _pick_file.is_valid()
+
+
+func _open() -> void:
 	_moved = false
 	_layout()
 	_collect()
@@ -85,7 +107,7 @@ func open() -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
-		_query.placeholder_text = tr("Type a command, file or branch…")
+		_query.placeholder_text = tr("Type a file name…" if is_picking_file() else "Type a command, file or branch…")
 		if visible:
 			_collect()
 			_filter()
@@ -171,6 +193,8 @@ func run_selected() -> void:
 func _collect() -> void:
 	_entries.clear()
 	_recent = Core.palette_recent()
+	if is_picking_file():
+		return
 	for action: ActionRegistry.Action in Actions.listed():
 		var id: StringName = action.id
 		var label: String = action.label
@@ -280,6 +304,15 @@ func _filter() -> void:
 	var searching: bool = not query.is_empty()
 	_recent_rows = 0
 	var listed: Array[Dictionary] = _listed_for(query) if searching else _listed_without_search()
+	if is_picking_file():
+		# Every file runs the pick, changed or not.
+		var picks: Array[Dictionary] = []
+		for entry: Dictionary in listed:
+			if entry.has("path"):
+				var pick: Dictionary = entry.duplicate()
+				pick["run"] = _pick_file.bind(String(entry["path"]))
+				picks.append(pick)
+		listed = picks
 	_visible.clear()
 	_results.clear()
 	_results.set_column_expand(1, searching)

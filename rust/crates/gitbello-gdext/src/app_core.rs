@@ -7,7 +7,7 @@ use gitbello_core::avatars::{Provider, Providers};
 use gitbello_core::blame::BlameFollow;
 use gitbello_core::changes::split_message;
 use gitbello_core::compare::{push_recent, CompareMode, CompareSide, RecentComparison};
-use gitbello_core::config::{parse_accent, LanguageChoice, OpenTab, ThemeChoice};
+use gitbello_core::config::{parse_accent, LanguageChoice, OpenTab, ThemeChoice, ViewLayout};
 use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::git::{CommandOutcome, GitErrorKind};
@@ -34,6 +34,8 @@ const PATCH_FOLDER_KEY: &str = "patch_folder";
 const COMMIT_DRAFT_KEY: &str = "commit_draft";
 /// UI state list holding a repository's last search in files (one entry).
 const SEARCH_QUERY_KEY: &str = "search_query";
+/// The app-wide UI list holding the view shown last (one id).
+const LAST_VIEW_KEY: &str = "last_view";
 use gitbello_core::worktrees::{free_worktree_path, new_worktree_path_error};
 use godot::prelude::*;
 
@@ -1351,6 +1353,70 @@ impl AppCore {
         })
         .flatten()
         .unwrap_or_default()
+    }
+
+    /// The view switch's layout (saved in the config): `order`, every view
+    /// id once, and `pinned`, the always-shown ones in that order.
+    #[func]
+    fn view_layout(&self) -> VarDictionary {
+        let layout = runtime_cell::with(|rt| rt.config().views.clone()).unwrap_or_default();
+        let ids = |list: &[String]| {
+            list.iter()
+                .map(|id| gstr(id))
+                .collect::<PackedStringArray>()
+        };
+        vdict! {
+            "order" => &ids(&layout.order),
+            "pinned" => &ids(&layout.pinned),
+        }
+    }
+
+    /// Saves the view switch's layout (normalised: unknown ids left out,
+    /// missing views appended, the defaults pinned when none is) and returns
+    /// it as [`Self::view_layout`] does.
+    #[func]
+    fn set_view_layout(
+        &mut self,
+        order: PackedStringArray,
+        pinned: PackedStringArray,
+    ) -> VarDictionary {
+        let strings = |list: &PackedStringArray| {
+            list.as_slice()
+                .iter()
+                .map(|id| id.to_string())
+                .collect::<Vec<String>>()
+        };
+        let layout = ViewLayout::new(strings(&order), strings(&pinned));
+        runtime_cell::with(|rt| {
+            rt.config_mut().views = layout;
+            // A failed save keeps the layout for this run.
+            let _ = rt.save_config();
+        });
+        self.view_layout()
+    }
+
+    /// The view shown last (a view id), or empty: where the next launch
+    /// starts when that view is pinned.
+    #[func]
+    fn last_view(&self) -> GString {
+        self.ui_state
+            .app_list(LAST_VIEW_KEY)
+            .first()
+            .map_or_else(GString::new, |id| gstr(id))
+    }
+
+    /// Saves the view shown last. Returns an error message, or an empty
+    /// string.
+    #[func]
+    fn set_last_view(&mut self, id: GString) -> GString {
+        let id = id.to_string();
+        if self.ui_state.app_list(LAST_VIEW_KEY).first() == Some(&id) {
+            return GString::new();
+        }
+        self.ui_state
+            .set_app_list(LAST_VIEW_KEY, vec![id])
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
     }
 
     /// Whether History shows one-line rows (saved in the config); else two

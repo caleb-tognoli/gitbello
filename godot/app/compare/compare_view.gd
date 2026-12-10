@@ -94,6 +94,9 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 var _menu: ActionMenu = ActionMenu.new()
 var _file_menu: ActionMenu = ActionMenu.new()
 var _commit_menu: ActionMenu = ActionMenu.new()
+## Shown with nothing compared (Compare pinned, or opened from the ⋯
+## popover): Compare with… picks the other side of the current branch.
+var _blank: EmptyState = EmptyState.create_compact()
 
 
 func _ready() -> void:
@@ -134,6 +137,8 @@ func _ready() -> void:
 		open(String(recent["left"]), String(recent["right"]), bool(recent["working"]), String(recent["mode"])))
 	for menu: ActionMenu in [_menu, _file_menu, _commit_menu]:
 		add_child(menu)
+	_blank.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	add_child(_blank)
 	_apply_theme()
 	_update_bar()
 
@@ -326,6 +331,7 @@ func open(left: String, right: String, working: bool, mode: String = "", filter:
 	_details_header.hide()
 	_diff_panel.clear("No file selected")
 	session.open_compare(left, right, working, mode)
+	_update_blank()
 	if not filter.is_empty():
 		_filter.set_text(filter)
 	_on_compare_changed()
@@ -347,6 +353,7 @@ func close() -> void:
 	_info = {}
 	_files.show_files(0)
 	_commits.show_commits({}, "", "", "")
+	_update_blank()
 	closed.emit()
 
 
@@ -907,9 +914,28 @@ func _show_actions(menu: ActionMenu, ids: Array, at: Vector2, labels: Dictionary
 
 # --- The bar --------------------------------------------------------------------
 
+## The empty state instead of the bar and panes while nothing is compared.
+func _update_blank() -> void:
+	if not is_node_ready():
+		return
+	var none: bool = _request.is_empty()
+	_bar.visible = not none
+	_split.visible = not none
+	if none:
+		_blank.show_compact(&"GitCompare", "Compare", "Compare with…",
+				func() -> void: Actions.run_action(&"branch.compare", _blank), &"GitCompare")
+	_blank.visible = none
+
+
+## The empty state's button (for tests), or null while it is hidden.
+func blank_state() -> EmptyState:
+	return _blank
+
+
 func _update_bar() -> void:
 	if not is_node_ready():
 		return
+	_update_blank()
 	_swap_button.icon = Actions.icon(&"compare.swap")
 	_swap_button.disabled = not can_swap()
 	_swap_button.tooltip_text = Actions.tooltip(&"compare.swap") if can_swap() \

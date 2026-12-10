@@ -22,6 +22,80 @@ pub const DEFAULT_WORKTREE_TEMPLATE: &str = ".worktrees/{branch_slug}";
 const LEGACY_DEFAULT_WORKTREE_TEMPLATE: &str = "{repo_parent}/{repo_name}.worktrees/{branch_slug}";
 pub const DEFAULT_AUTO_FETCH_MINUTES: u32 = 10;
 
+/// The views of a repository tab's switch (UX.md View switch), in their
+/// default order.
+pub const VIEWS: [&str; 6] = [
+    "changes",
+    "history",
+    "shelves",
+    "compare",
+    "file_history",
+    "search",
+];
+/// The views pinned until the user changes them.
+pub const DEFAULT_PINNED_VIEWS: [&str; 2] = ["changes", "history"];
+
+/// The order of the view switch's views and which of them are pinned
+/// (always shown); the others show only while open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewLayout {
+    /// Every id of [`VIEWS`] once.
+    pub order: Vec<String>,
+    /// Ids of `order`, in its order; never empty.
+    pub pinned: Vec<String>,
+}
+
+impl Default for ViewLayout {
+    fn default() -> Self {
+        Self::new(Vec::<String>::new(), Vec::<String>::new())
+    }
+}
+
+impl ViewLayout {
+    /// A layout from saved lists: unknown and repeated ids are left out (a
+    /// newer version's), missing views go at the end in their default
+    /// order, and no pinned view pins the defaults.
+    pub fn new<S: AsRef<str>>(
+        order: impl IntoIterator<Item = S>,
+        pinned: impl IntoIterator<Item = S>,
+    ) -> Self {
+        let mut ids: Vec<String> = Vec::new();
+        for id in order
+            .into_iter()
+            .map(|id| id.as_ref().to_owned())
+            .chain(VIEWS.iter().map(|id| (*id).to_owned()))
+        {
+            if VIEWS.contains(&id.as_str()) && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        let wanted: Vec<String> = pinned
+            .into_iter()
+            .map(|id| id.as_ref().to_owned())
+            .collect();
+        let mut pins: Vec<String> = ids
+            .iter()
+            .filter(|id| wanted.contains(id))
+            .cloned()
+            .collect();
+        if pins.is_empty() {
+            pins = ids
+                .iter()
+                .filter(|id| DEFAULT_PINNED_VIEWS.contains(&id.as_str()))
+                .cloned()
+                .collect();
+        }
+        Self {
+            order: ids,
+            pinned: pins,
+        }
+    }
+
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pinned.iter().any(|p| p == id)
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
@@ -163,6 +237,8 @@ pub struct Config {
     pub keybindings: BTreeMap<String, String>,
     /// Folded files groups for every repository (docs/FOLDED_FILES.md).
     pub folded_files: Vec<FoldGroup>,
+    /// The view switch's order and pinned views.
+    pub views: ViewLayout,
     /// Keys this version does not model, kept as read.
     extra: Table,
 }
@@ -265,6 +341,7 @@ impl Default for Config {
             avatar_providers: Providers::ALL,
             keybindings: BTreeMap::new(),
             folded_files: Vec::new(),
+            views: ViewLayout::default(),
             extra: Table::new(),
         }
     }
@@ -399,6 +476,8 @@ const KEYS: &[&str] = &[
     "avatar_providers",
     "keybindings",
     "folded_files",
+    "view_order",
+    "pinned_views",
 ];
 
 impl Config {
@@ -520,6 +599,10 @@ impl Config {
             avatar_providers: take_providers(&mut table, "avatar_providers")?,
             keybindings: migrate_keybindings(take_string_map(&mut table, "keybindings")?),
             folded_files: crate::folded::parse_groups(table.remove("folded_files")),
+            views: ViewLayout::new(
+                take_strings(&mut table, "view_order")?,
+                take_strings(&mut table, "pinned_views")?,
+            ),
             extra: table,
         };
         Ok(config)
@@ -665,6 +748,15 @@ impl Config {
                 crate::folded::groups_value(&self.folded_files),
             );
         }
+        for (key, ids) in [
+            ("view_order", &self.views.order),
+            ("pinned_views", &self.views.pinned),
+        ] {
+            table.insert(
+                key.into(),
+                Value::Array(ids.iter().map(|id| Value::String(id.clone())).collect()),
+            );
+        }
         for (key, value) in &self.extra {
             if !KEYS.contains(&key.as_str()) {
                 table.insert(key.clone(), value.clone());
@@ -712,6 +804,13 @@ fn take_string(table: &mut Table, key: &'static str) -> Result<Option<String>, C
             expected: "a string",
         }),
     }
+}
+
+fn take_strings(table: &mut Table, key: &'static str) -> Result<Vec<String>, ConfigError> {
+    Ok(take_paths(table, key)?
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
 }
 
 fn take_paths(table: &mut Table, key: &'static str) -> Result<Vec<PathBuf>, ConfigError> {
@@ -825,6 +924,47 @@ mod tests {
     }
 
     #[test]
+    fn view_layout_defaults_and_normalises() {
+        let config = Config::parse("").unwrap();
+        assert_eq!(config.views.order, VIEWS.to_vec());
+        assert_eq!(config.views.pinned, vec!["changes", "history"]);
+        let saved = Config::parse(
+            "view_order = [\"search\", \"activity\", \"history\", \"search\"]
+             pinned_views = [\"history\", \"search\", \"nope\"]
+",
+        )
+        .unwrap();
+        assert_eq!(
+            saved.views.order,
+            vec![
+                "search",
+                "history",
+                "changes",
+                "shelves",
+                "compare",
+                "file_history"
+            ]
+        );
+        // Pinned views follow the order, whatever order they were saved in.
+        assert_eq!(saved.views.pinned, vec!["search", "history"]);
+        assert!(saved.views.is_pinned("search"));
+        assert!(!saved.views.is_pinned("changes"));
+        let back = Config::parse(&saved.to_toml()).unwrap();
+        assert_eq!(back.views, saved.views);
+        let none = Config::parse(
+            "pinned_views = []
+",
+        )
+        .unwrap();
+        assert_eq!(none.views.pinned, vec!["changes", "history"]);
+        assert!(Config::parse(
+            "view_order = \"history\"
+"
+        )
+        .is_err());
+    }
+
+    #[test]
     fn drops_the_old_editor_command() {
         let old = Config::parse("editor_command = \"subl -n {path}\"").unwrap();
         assert!(!old.to_toml().contains("editor_command"));
@@ -922,6 +1062,7 @@ mod tests {
             avatar_providers: Providers::ALL.with(crate::avatars::Provider::Gravatar, false),
             keybindings: [("palette".to_owned(), "Ctrl+Shift+K".to_owned())].into(),
             folded_files: vec![crate::folded::FoldGroup::new("Lockfiles", &["*.lock"])],
+            views: ViewLayout::new(["file_history", "changes"], ["file_history"]),
             extra: Table::new(),
         };
         assert_eq!(Config::parse(&config.to_toml()).unwrap(), config);

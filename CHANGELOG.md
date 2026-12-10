@@ -6,6 +6,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### View tabs
+- Any view can be pinned to the switch or opened on demand; by default Changes and
+  History are pinned and Shelves, Compare, File history and Search open when needed,
+  each with a ×. The layout is the same in every repository tab.
+- ⋯ at the end of the switch manages the views: drag a row to reorder it or across the
+  line to pin it, and the eye shows or hides an on-demand tab. Tabs drag within their
+  group in the switch too.
+- Shelves stays open when it has no shelves; after its × it comes back with the next shelf.
+- Pinned Compare and File history show Compare with… and Choose file… when empty.
+- The app opens on the last view when it is pinned; a narrow header shows the tabs as icons,
+  with a × only on the current one.
+
 ### Cherry-pick
 - Cherry-pick opens the merge dialog: it checks the commits first, listing the conflicts
   and where the pick stops, dims the commits the branch already has and leaves them out.

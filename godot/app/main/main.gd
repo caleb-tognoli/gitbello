@@ -917,9 +917,22 @@ func _register_actions() -> void:
 	Actions.register(&"view.previous", "Previous view", "View",
 			func() -> void: current_view().cycle_view(-1), PackedStringArray(["Alt+PageUp"]), has_repo, no_repo)
 	Actions.register(&"view.shelves", "Shelves", "View",
-			func() -> void: current_page().show_view(WorktreeView.View.SHELVES), PackedStringArray(),
-			func() -> bool: return current_page() != null and current_page().session != null 				and not current_page().session.shelves().is_empty(),
-			_says("No shelves"))
+			func() -> void: current_page().show_view(WorktreeView.View.SHELVES), PackedStringArray(), has_repo, no_repo)
+	# The switch's ⋯: open, order and pin the views.
+	Actions.register(&"view.manage", "Manage views…", "View",
+			func() -> void: current_view().open_views_popover(), PackedStringArray(), has_repo, no_repo)
+	var pin_action: ActionRegistry.Action = Actions.register(&"view.toggle_pin", "Pin view", "View",
+			func() -> void: current_view().toggle_pin(), PackedStringArray(),
+			func() -> bool:
+				return current_view() != null and not (WorktreeView.is_pinned(current_view().view)
+						and WorktreeView.pinned_views().size() < 2),
+			func() -> String: return "No repository" if current_view() == null else "The last pinned view")
+	pin_action.dynamic_label = func() -> String:
+		return "Unpin view" if current_view() != null and WorktreeView.is_pinned(current_view().view) else ""
+	Actions.register(&"view.close", "Close view", "View",
+			func() -> void: current_view().close_view(current_view().view), PackedStringArray(),
+			func() -> bool: return current_view() != null and current_view().can_close_view(),
+			func() -> String: return "No repository" if current_view() == null else "Pinned view")
 	# Alt+number follows the switch as it shows: Shelves, Compare and File
 	# history come and go, so the third button is not always the same view.
 	for i: int in VIEW_SHORTCUTS:
@@ -2734,6 +2747,7 @@ func _palette_file_entry(view: WorktreeView, repo: String, path: String, code: S
 		"label": path.get_file(),
 		"detail": path.get_base_dir(),
 		"key": "file:%s:%s" % [repo, path],
+		"path": path,
 		"icon": AppTheme.icon(&"TextFile"),
 		"run": func() -> void: _palette_open_file(view, path),
 	}
@@ -2785,6 +2799,15 @@ func _register_file_history_actions() -> void:
 	var target: Callable = func() -> Dictionary:
 		return page.call().file_history_target() if is_ready.call() else {}
 	var no_history: Callable = _says("No file history open")
+	# File history's empty state: the palette lists files, a pick opens one.
+	Actions.register(&"file_history.choose", "Choose file…", "File history",
+			func() -> void:
+				var view: WorktreeView = page.call()
+				_palette_load_files()
+				_palette.open_files(func(path: String) -> void:
+					if is_instance_valid(view):
+						view.open_file_history(path)),
+			PackedStringArray(), is_ready, _repo_block)
 	Actions.register(&"file_history.open", "File history", "File history",
 			func() -> void:
 				var file: Dictionary = target.call()
@@ -2847,7 +2870,7 @@ func _register_file_history_actions() -> void:
 			_says("No commits skipped by you"))
 	Actions.register(&"view.file_history", "File history", "View",
 			func() -> void: page.call().show_view(WorktreeView.View.FILE), PackedStringArray(),
-			has_open, no_history)
+			is_ready, _repo_block)
 	Actions.register(&"file_history.close", "Close file history", "File history",
 			func() -> void: page.call().close_file_history(), PackedStringArray(), has_open, no_history)
 	Actions.register(&"file_history.compare_versions", "Compare versions", "File history",
@@ -2897,7 +2920,7 @@ func _register_search_actions() -> void:
 			func() -> void: page.call().open_search(page.call().selected_line_text()),
 			PackedStringArray(["Ctrl+Shift+F"]), is_ready, _repo_block)
 	Actions.register(&"view.search", "Search", "View",
-			func() -> void: page.call().show_view(WorktreeView.View.SEARCH), PackedStringArray(), is_open, no_search)
+			func() -> void: page.call().show_view(WorktreeView.View.SEARCH), PackedStringArray(), is_ready, _repo_block)
 	Actions.register(&"search.close", "Close search", "Search",
 			func() -> void: page.call().close_search(), PackedStringArray(), is_open, no_search)
 	var has_matches: Callable = func() -> bool: return shown.call() and search.call().has_matches()
@@ -2981,7 +3004,7 @@ func _register_compare_actions() -> void:
 		return page.call().commit_target() if is_ready.call() else {}
 	Actions.register(&"view.compare", "Compare", "View",
 			func() -> void: page.call().show_view(WorktreeView.View.COMPARE), PackedStringArray(),
-			comparing, no_comparison)
+			is_ready, _repo_block)
 	Actions.register(&"compare.close", "Close comparison", "Compare",
 			func() -> void: page.call().close_compare(), PackedStringArray(), comparing, no_comparison)
 	Actions.register(&"compare.recent", "Recent comparisons…", "Compare",

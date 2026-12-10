@@ -40,7 +40,7 @@ File, hunk and line selection for commits · commit and amend · fetch, pull and
 | D8 | Testing | Rust core tests on temp repos, parser unit tests, headless Godot smoke tests, screenshot scripts |
 | D9 | Distribution | Open source on GitHub, MIT license |
 | D10 | Staging model | The Changes checkboxes and diff line picks are gitbello's own selection, seeded from the index and written to it at commit time (§3.10) |
-| D11 | Stash model | Shelves: stashes tied to a branch, identified by commit; a Shelves view whose button appears only when the repository has shelves |
+| D11 | Stash model | Shelves: stashes tied to a branch, identified by commit; a Shelves view that opens on demand when the repository has shelves (or is pinned) |
 | D12 | Visual style | Same family as Caleb's spritesheetbelli (surface/raised/border tokens, recoloured Godot editor icons, segmented toggles, section headers, labels-left forms), tuned for long lists, the graph and diffs |
 | D13 | Repository list | A repository library (every repo ever added, no cap, `library.toml` in the data dir) shown on Home, which is both the no-tab state and what the tab-strip **+** opens |
 | D14 | Network | Only git talks to remotes, except avatar lookups: on by default, a Settings toggle and per-provider switches, cached on disk, no bundled token; offline or failing lookups fall back to initials |

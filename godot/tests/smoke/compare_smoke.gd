@@ -35,7 +35,7 @@ func run() -> void:
 	var worktree: WorktreeView = page.active_view()
 	var compare: CompareView = worktree.compare()
 	expect(not worktree.compare_button().visible, "no Compare tab without a comparison")
-	expect(not Actions.is_enabled(&"view.compare"), "View → Compare is disabled without a comparison")
+	expect(Actions.is_enabled(&"view.compare"), "View → Compare opens its empty state without a comparison")
 
 	# Branch against branch: Since fork by default, main's one commit.
 	worktree.open_compare("feature/login", "main", false)

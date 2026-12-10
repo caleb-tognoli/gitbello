@@ -66,8 +66,19 @@ const SYNC_ICONS: Dictionary[String, StringName] = {
 }
 
 ## The view last chosen in the shown worktree: every worktree and tab shows it
-## when it is selected.
+## when it is selected. At launch, the view saved last if it is pinned, else
+## the first pinned one (`start_view`).
 static var shared_view: View = View.HISTORY
+## Each view's id in the saved layout (`Core.view_layout()`).
+const VIEW_IDS: Dictionary[View, String] = {
+	View.CHANGES: "changes", View.HISTORY: "history", View.SHELVES: "shelves", View.COMPARE: "compare",
+	View.FILE: "file_history", View.SEARCH: "search",
+}
+## The switch's layout, read once from the config: every view in its order,
+## and the pinned ones (always shown; the others show while open).
+static var _order: Array[View] = []
+static var _pinned: Array[View] = []
+static var _started: bool = false
 ## Where the pane sizes are saved: one set for every tab and worktree.
 const PANES_KEY: String = "gitbello:panes"
 ## Every worktree view, so a resized pane resizes them all.
@@ -96,8 +107,25 @@ var _menu_host: Window = null
 var _sync_menu: ActionMenu = ActionMenu.new()
 var _popover: BranchPopover = BranchPopover.new()
 var _switch: HBoxContainer = HBoxContainer.new()
-## The switch's buttons, in order, with the view action each runs.
+## The switch's buttons with the view action each runs.
 var _switch_actions: Dictionary[Button, StringName] = {}
+## Each view's button and its tab (the × of a view opened on demand).
+var _buttons: Dictionary[View, Button] = {}
+var _tabs: Dictionary[View, ClosableViewTab] = {}
+## The views opened on demand in this worktree (shown while open).
+var _opened: Dictionary[View, bool] = {}
+## ⋯ at the switch's end: the views' popover.
+var _manage_button: Button = Button.new()
+var _views_popover: ViewsPopover = null
+## The shelves counted last, or -1 before the worktree's are read: a new
+## shelf opens Shelves.
+var _shelf_count: int = -1
+## Each view's name (the English key its button shows), and whether its
+## button shows it now: when the header row does not fit, the tabs show
+## icons only (the current one keeps its name if that fits).
+var _labels: Dictionary[View, String] = {}
+var _named: Dictionary[View, bool] = {}
+var _fit_queued: bool = false
 var _history_button: Button = Button.new()
 var _changes_button: Button = Button.new()
 var _shelves_button: Button = Button.new()
@@ -182,34 +210,55 @@ func _ready() -> void:
 	_stack_bar.delete_requested.connect(func(branch: String) -> void: _ops.delete_merged(branch))
 	_switch.theme_type_variation = &"ViewSwitch"
 	var group: ButtonGroup = ButtonGroup.new()
-	for entry: Array in [[_changes_button, "Changes", &"FileList", View.CHANGES, &"view.changes"],
-			[_history_button, "History", &"History", View.HISTORY, &"view.history"],
-			[_shelves_button, "Shelves", &"GitShelf", View.SHELVES, &"view.shelves"],
-			[_compare_button, "Compare", &"GitCompare", View.COMPARE, &"view.compare"],
-			[_file_button, "File history", &"FileHistory", View.FILE, &"view.file_history"],
-			[_search_button, "Search", &"Search", View.SEARCH, &"view.search"]]:
+	_changes_button.add_child(_changes_badge)
+	_shelves_button.add_child(_shelves_badge)
+	for entry: Array in [[_changes_button, "Changes", View.CHANGES, &"view.changes", &""],
+			[_history_button, "History", View.HISTORY, &"view.history", &""],
+			[_shelves_button, "Shelves", View.SHELVES, &"view.shelves", &""],
+			[_compare_button, "Compare", View.COMPARE, &"view.compare", &"compare.close"],
+			[_file_button, "File history", View.FILE, &"view.file_history", &"file_history.close"],
+			[_search_button, "Search", View.SEARCH, &"view.search", &"search.close"]]:
 		var button: Button = entry[0]
+		var which: View = entry[2]
+		var action_id: StringName = entry[3]
 		button.text = entry[1]
-		button.icon = AppTheme.icon(entry[2])
+		_labels[which] = entry[1]
+		_named[which] = true
+		button.icon = Actions.icon(action_id)
 		button.toggle_mode = true
 		button.focus_mode = Control.FOCUS_NONE
 		button.button_group = group
 		button.theme_type_variation = &"ViewTab"
-		var action_id: StringName = entry[4]
 		button.pressed.connect(func() -> void: Actions.run_by_pointer(action_id, button))
 		_switch_actions[button] = action_id
+		_buttons[which] = button
+		var badge: CountBadge = null
+		if which == View.CHANGES:
+			badge = _changes_badge
+		elif which == View.SHELVES:
+			badge = _shelves_badge
+		_tabs[which] = ClosableViewTab.new(button, entry[4], close_view.bind(which), badge)
+		# Dragged along the switch, it moves among the pinned or the open views.
+		button.set_drag_forwarding(_switch_drag_data.bind(which), _can_drop_on_tab.bind(which),
+				_drop_on_tab.bind(which))
 		# The shortcut in the tooltip is the button's place among the shown ones.
 		button.visibility_changed.connect(_update_switch_tooltips)
 		_switch.add_child(button)
+	_compare_tab = _tabs[View.COMPARE]
+	_file_tab = _tabs[View.FILE]
+	_search_tab = _tabs[View.SEARCH]
+	_manage_button.icon = AppTheme.icon(&"More")
+	_manage_button.theme_type_variation = &"ViewTab"
+	_manage_button.focus_mode = Control.FOCUS_NONE
+	_manage_button.pressed.connect(func() -> void: Actions.run_by_pointer(&"view.manage", _manage_button))
+	_switch.add_child(_manage_button)
 	Actions.actions_changed.connect(_update_switch_tooltips)
-	_update_switch_tooltips()
-	_changes_button.add_child(_changes_badge)
-	_shelves_button.add_child(_shelves_badge)
-	_shelves_button.hide()
-	_compare_tab = ClosableViewTab.new(_compare_button, &"compare.close")
-	_file_tab = ClosableViewTab.new(_file_button, &"file_history.close")
-	_search_tab = ClosableViewTab.new(_search_button, &"search.close")
+	_arrange_switch()
 	_view_tabs.add_child(_switch)
+	var row: Control = _view_tabs.get_parent() as Control
+	row.resized.connect(_queue_fit_switch)
+	row.minimum_size_changed.connect(_queue_fit_switch)
+	resized.connect(_queue_fit_switch)
 	for pane: Control in [_file_view, _compare, _search]:
 		pane.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pane.hide()
@@ -307,7 +356,10 @@ func _ready() -> void:
 			_compare.files_diff_split(), _file_view.files_split(), _file_view.details_split(), _search.files_split()]
 	for pane: SplitContainer in panes:
 		pane.drag_ended.connect(_on_split_dragged.bind(pane))
-	_apply_view(View.HISTORY)
+	if not _started:
+		_started = true
+		shared_view = start_view()
+	_apply_view(shared_view)
 
 
 ## Takes ownership of `value` (adds it as a child) and shows its worktree.
@@ -396,10 +448,8 @@ func open_compare(left: String, right: String, working: bool, mode: String = "",
 		filter: String = "") -> void:
 	if session == null:
 		return
-	if view != View.COMPARE:
-		_compare_tab.opened_from = view
+	_open_tab(View.COMPARE)
 	_compare.open(left, right, working, mode, filter)
-	_compare_button.show()
 	show_view(View.COMPARE)
 	if not pick.is_empty():
 		_compare.pick_side.call_deferred(pick)
@@ -419,12 +469,13 @@ func compare_close_button() -> Button:
 	return _compare_tab.close
 
 
-## A view with a × closed: its button goes and the view it was opened from
-## shows again.
-func _on_closable_closed(tab: ClosableViewTab, which: View) -> void:
-	tab.button.hide()
-	if view == which:
-		show_view(tab.opened_from as View)
+## Compare, File history or Search closed: pinned, it stays and shows its
+## empty state; opened on demand, its button goes and the view it was opened
+## from shows again.
+func _on_closable_closed(_tab: ClosableViewTab, which: View) -> void:
+	if is_pinned(which):
+		return
+	_close_tab(which)
 
 
 # --- Search -------------------------------------------------------------
@@ -447,10 +498,8 @@ func search_close_button() -> Button:
 func open_search(text: String = "", scope: Variant = null) -> void:
 	if session == null:
 		return
-	if view != View.SEARCH:
-		_search_tab.opened_from = view
+	_open_tab(View.SEARCH)
 	_search.open(text, scope)
-	_search_button.show()
 	show_view(View.SEARCH)
 	_search.focus_field()
 
@@ -506,10 +555,8 @@ func file_history_close_button() -> Button:
 func open_file_history(path: String, start: String = "", start_name: String = "", line: int = -1) -> void:
 	if session == null or path.is_empty():
 		return
-	if view != View.FILE:
-		_file_tab.opened_from = view
+	_open_tab(View.FILE)
 	_file_view.open(path, start, start_name, line)
-	_file_button.show()
 	show_view(View.FILE)
 
 
@@ -695,11 +742,9 @@ func open_line_history() -> void:
 	var target: Dictionary = line_history_target()
 	if target.has("reason"):
 		return
-	if view != View.FILE:
-		_file_tab.opened_from = view
+	_open_tab(View.FILE)
 	_file_view.open_lines(String(target["path"]), String(target["start"]), String(target["start_name"]),
 			int(target["from"]), int(target["to"]), bool(target["working"]))
-	_file_button.show()
 	show_view(View.FILE)
 
 
@@ -1196,53 +1241,52 @@ func show_view(which: View) -> void:
 		leave_edits(show_view.bind(which), func() -> void: _apply_view(view))
 		return
 	_has_wanted = false
+	if not is_shown(which):
+		_open_tab(which)
 	_apply_view(which)
 	if is_visible_in_tree():
 		shared_view = view
+		Core.set_last_view(VIEW_IDS[view])
 	focus_view()
 
 
 ## The action of the switch's button at `index` among the shown ones
 ## (0 first), or &"": what Alt+1 … Alt+5 run.
 func view_action_at(index: int) -> StringName:
-	var shown: int = 0
-	for button: Button in _switch_actions:
-		if button.visible:
-			if shown == index:
-				return _switch_actions[button]
-			shown += 1
-	return &""
+	var shown: Array[View] = shown_views()
+	return _buttons_action(shown[index]) if index >= 0 and index < shown.size() else &""
 
 
 ## Where the button of view action `action` is among the shown ones (0
 ## first), or -1 while it is hidden.
 func view_position(action: StringName) -> int:
-	var shown: int = 0
-	for button: Button in _switch_actions:
-		if button.visible:
-			if _switch_actions[button] == action:
-				return shown
-			shown += 1
+	var shown: Array[View] = shown_views()
+	for i: int in shown.size():
+		if _buttons_action(shown[i]) == action:
+			return i
 	return -1
+
+
+func _buttons_action(which: View) -> StringName:
+	return _switch_actions[_buttons[which]]
 
 
 func _update_switch_tooltips() -> void:
 	for button: Button in _switch_actions:
 		button.tooltip_text = Actions.tooltip(_switch_actions[button])
+	_manage_button.tooltip_text = Actions.tooltip(&"view.manage")
 	_update_new_worktree_tooltip()
 
 
 ## Shows the next (`step` 1) or previous (-1) view in the switch's order,
 ## skipping the views whose buttons are hidden.
 func cycle_view(step: int) -> void:
-	var order: Array[View] = [View.CHANGES, View.HISTORY, View.SHELVES, View.COMPARE, View.FILE, View.SEARCH]
+	var order: Array[View] = shown_views()
 	var at: int = order.find(view)
-	for i: int in range(1, order.size()):
-		var next: View = order[posmod(at + step * i, order.size())]
-		if _can_show(next):
-			show_view(next)
-			_focus_history_search()
-			return
+	if order.size() < 2 or at < 0:
+		return
+	show_view(order[posmod(at + step, order.size())])
+	_focus_history_search()
 
 
 ## Shows History (its action: the palette, a shortcut, Alt+N, View → History
@@ -1274,17 +1318,343 @@ func leave_edits(proceed: Callable, cancelled: Callable = Callable()) -> void:
 	_changes.unsaved().leave(proceed, cancelled)
 
 
-func _can_show(which: View) -> bool:
+# --- View switch layout ----------------------------------------------------------
+
+## Every view in the switch's order (pinned or not).
+static func view_order() -> Array[View]:
+	_read_layout()
+	return _order.duplicate()
+
+
+## The pinned views, in the switch's order: never empty.
+static func pinned_views() -> Array[View]:
+	_read_layout()
+	return _pinned.duplicate()
+
+
+static func is_pinned(which: View) -> bool:
+	_read_layout()
+	return which in _pinned
+
+
+## Saves a new layout (`order` every view, `pinned` among them; normalised
+## by the core) and applies it to every worktree view.
+static func set_layout(order: Array[View], pinned: Array[View]) -> void:
+	var ids: PackedStringArray = PackedStringArray()
+	for each: View in order:
+		ids.append(VIEW_IDS[each])
+	var pins: PackedStringArray = PackedStringArray()
+	for each: View in pinned:
+		pins.append(VIEW_IDS[each])
+	_take_layout(Core.set_view_layout(ids, pins))
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	if tree != null:
+		tree.call_group(GROUP, &"_apply_layout")
+
+
+## Reads the saved layout again (smoke tests start each test from the config).
+static func reload_layout() -> void:
+	_order.clear()
+	_pinned.clear()
+	_started = false
+
+
+## The view the app starts on: the one saved last if it is pinned, else the
+## first pinned view.
+static func start_view() -> View:
+	var last: String = Core.last_view()
+	for each: View in VIEW_IDS:
+		if VIEW_IDS[each] == last and is_pinned(each):
+			return each
+	return pinned_views()[0]
+
+
+static func _read_layout() -> void:
+	if _order.is_empty():
+		_take_layout(Core.view_layout())
+
+
+static func _take_layout(layout: Dictionary) -> void:
+	_order.clear()
+	_pinned.clear()
+	var by_id: Dictionary[String, View] = {}
+	for each: View in VIEW_IDS:
+		by_id[VIEW_IDS[each]] = each
+	for id: String in layout.get("order", PackedStringArray()):
+		if by_id.has(id):
+			_order.append(by_id[id])
+	for each: View in VIEW_IDS:
+		if each not in _order:
+			_order.append(each)
+	for id: String in layout.get("pinned", PackedStringArray()):
+		if by_id.has(id):
+			_pinned.append(by_id[id])
+	if _pinned.is_empty():
+		_pinned.append(View.CHANGES)
+		_pinned.append(View.HISTORY)
+
+
+## Whether view `which` is in the switch here: pinned, or open on demand.
+func is_shown(which: View) -> bool:
+	return is_pinned(which) or _opened.get(which, false)
+
+
+## The views in the switch now, in its order: the pinned ones, then those
+## open on demand.
+func shown_views() -> Array[View]:
+	var shown: Array[View] = pinned_views()
+	for each: View in view_order():
+		if each not in shown and _opened.get(each, false):
+			shown.append(each)
+	return shown
+
+
+## Puts on-demand view `which` in the switch (if it is not there) without
+## showing it; it remembers the view shown now, to return to on close.
+func _open_tab(which: View) -> void:
+	if view != which:
+		_tabs[which].opened_from = view
+	if is_shown(which):
+		return
+	_opened[which] = true
+	_arrange_switch()
+
+
+## Closes view `which` (its × or Close): Compare, File history and Search
+## end what they show (pinned, they stay with their empty state); another
+## view opened on demand leaves the switch.
+func close_view(which: View) -> void:
 	match which:
-		View.SHELVES:
-			return session != null and not session.shelves().is_empty()
+		View.COMPARE:
+			_compare.close()
+		View.FILE:
+			_file_view.close()
+		View.SEARCH:
+			_search.close()
+		_:
+			if not is_pinned(which):
+				_close_tab(which)
+
+
+## Takes on-demand view `which` out of the switch; shown, the view it was
+## opened from shows (else the first pinned one).
+func _close_tab(which: View) -> void:
+	if not _opened.get(which, false):
+		return
+	_opened[which] = false
+	_arrange_switch()
+	if view == which:
+		var back: View = _tabs[which].opened_from as View
+		show_view(back if back != which and is_shown(back) else pinned_views()[0])
+
+
+## Whether the current view can close: one opened on demand, or a pinned
+## Compare, File history or Search with something open.
+func can_close_view() -> bool:
+	if not is_pinned(view):
+		return true
+	match view:
 		View.COMPARE:
 			return _compare.has_comparison()
 		View.FILE:
 			return _file_view.has_history()
 		View.SEARCH:
 			return _search.is_open()
-	return true
+	return false
+
+
+## Pins the current view, or unpins it (unless it is the last pinned one).
+func toggle_pin() -> void:
+	var pinned: Array[View] = pinned_views()
+	if view in pinned:
+		if pinned.size() < 2:
+			return
+		pinned.erase(view)
+		_opened[view] = true
+	else:
+		pinned.append(view)
+	set_layout(view_order(), pinned)
+
+
+## Orders the switch's buttons (the pinned views, then those open on demand),
+## shows the shown ones and gives the on-demand ones their ×.
+func _arrange_switch() -> void:
+	var at: int = 0
+	for each: View in shown_views():
+		_switch.move_child(_buttons[each], at)
+		at += 1
+	for each: View in view_order():
+		if not is_shown(each):
+			_switch.move_child(_buttons[each], at)
+			at += 1
+	for each: View in _buttons:
+		_buttons[each].visible = is_shown(each)
+		_tabs[each].set_closable(not is_pinned(each))
+	_switch.move_child(_manage_button, -1)
+	_update_switch_tooltips()
+	_queue_fit_switch()
+	if _views_popover != null and _views_popover.visible:
+		_fill_views_popover()
+
+
+## The layout changed (`set_layout`): a view unpinned while shown stays open.
+func _apply_layout() -> void:
+	for each: View in _buttons:
+		if each == view and not is_pinned(each):
+			_opened[each] = true
+	_arrange_switch()
+	if not is_shown(view):
+		_apply_view(view)
+
+
+## A tab dragged along the switch: its view.
+func _switch_drag_data(_at: Vector2, which: View) -> Variant:
+	var preview: Button = _buttons[which].duplicate(0) as Button
+	preview.modulate.a = 0.8
+	_buttons[which].set_drag_preview(preview)
+	return {"view_tab": which, "from": get_instance_id()}
+
+
+## A tab may drop on another of its group (pinned, or on demand).
+func _can_drop_on_tab(_at: Vector2, data: Variant, target: View) -> bool:
+	if not (data is Dictionary) or not (data as Dictionary).has("view_tab"):
+		return false
+	var dragged: View = (data as Dictionary)["view_tab"] as View
+	return dragged != target and is_pinned(dragged) == is_pinned(target)
+
+
+## Moves the dragged tab's view before `target` (after it, past its middle).
+func _drop_on_tab(at: Vector2, data: Variant, target: View) -> void:
+	var dragged: View = (data as Dictionary)["view_tab"] as View
+	var order: Array[View] = view_order()
+	order.erase(dragged)
+	var index: int = order.find(target)
+	if at.x > _buttons[target].size.x / 2.0:
+		index += 1
+	order.insert(index, dragged)
+	set_layout(order, pinned_views())
+
+
+## Whether view `which`'s tab shows its name now (else its icon only).
+func shows_view_name(which: View) -> bool:
+	return _named.get(which, true)
+
+
+func _queue_fit_switch() -> void:
+	if not _fit_queued:
+		_fit_queued = true
+		_fit_switch.call_deferred()
+
+
+## Names the tabs when the header row fits with them, else shows icons only
+## (the current tab keeps its name if that still fits, and alone its ×).
+func _fit_switch() -> void:
+	_fit_queued = false
+	if not is_inside_tree() or not is_node_ready():
+		return
+	var row: Control = _view_tabs.get_parent() as Control
+	var bar: Control = row.get_parent() as Control
+	var right: float = minf(get_global_rect().end.x, get_viewport_rect().size.x)
+	var margin: float = 0.0
+	var panel: StyleBox = bar.get_theme_stylebox(&"panel") if bar is PanelContainer else null
+	if panel != null:
+		margin = panel.get_margin(SIDE_RIGHT)
+	var available: float = right - margin - row.global_position.x
+	if available <= 0.0:
+		return
+	var widths: Dictionary[View, float] = {}
+	var named: float = 0.0
+	var all: float = 0.0
+	# The ×s' widths: those shown now (in the row's width) and every one.
+	var closes_shown: float = 0.0
+	var closes: float = 0.0
+	for each: View in shown_views():
+		var room: float = _tabs[each].close_room()
+		closes += room
+		if not _tabs[each].compact:
+			closes_shown += room
+		var button: Button = _buttons[each]
+		var font: Font = button.get_theme_font(&"font")
+		var font_size: int = button.get_theme_font_size(&"font_size")
+		widths[each] = font.get_string_size(tr(_labels[each]), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x \
+				+ float(button.get_theme_constant(&"h_separation"))
+		all += widths[each]
+		if _named.get(each, true):
+			named += widths[each]
+	# The row without names or ×s.
+	var bare: float = row.get_combined_minimum_size().x - named - closes_shown
+	var wanted: Dictionary[View, bool] = {}
+	var fits: bool = bare + all + closes <= available
+	for each: View in _buttons:
+		wanted[each] = fits
+	if not fits and widths.has(view) and bare + widths[view] + _tabs[view].close_room() <= available:
+		wanted[view] = true
+	for each: View in _buttons:
+		if wanted[each] != _named.get(each, true):
+			_named[each] = wanted[each]
+			_buttons[each].text = _labels[each] if wanted[each] else ""
+		# Narrow, only the current tab keeps its ×.
+		_tabs[each].set_compact(not fits and each != view)
+
+
+# --- Views popover (⋯) ---------------------------------------------------------
+
+func manage_button() -> Button:
+	return _manage_button
+
+
+## View `which`'s tab (its button and ×).
+func view_tab(which: View) -> ClosableViewTab:
+	return _tabs[which]
+
+
+func views_popover() -> ViewsPopover:
+	return _views_popover
+
+
+## Opens the ⋯ popover under its button: every view to open, order and pin.
+func open_views_popover() -> void:
+	if _views_popover == null:
+		_views_popover = ViewsPopover.new()
+		add_child(_views_popover)
+		_views_popover.open_requested.connect(func(which: int) -> void:
+			_views_popover.hide()
+			show_view(which as View))
+		_views_popover.eye_toggled.connect(func(which: int, on: bool) -> void:
+			if on:
+				_open_tab(which as View)
+			else:
+				close_view(which as View))
+		_views_popover.layout_changed.connect(func(order: Array[int], pinned_count: int) -> void:
+			var views: Array[View] = []
+			for each: int in order:
+				views.append(each as View)
+			set_layout(views, views.slice(0, pinned_count)))
+	_fill_views_popover()
+	_views_popover.select(int(view))
+	_views_popover.popup_under(_manage_button)
+
+
+func _fill_views_popover() -> void:
+	var rows: Array[Dictionary] = []
+	var pinned: Array[View] = pinned_views()
+	var order: Array[View] = pinned.duplicate()
+	for each: View in view_order():
+		if each not in order:
+			order.append(each)
+	for each: View in order:
+		var count: int = 0
+		if each == View.CHANGES:
+			count = _changes_badge.count
+		elif each == View.SHELVES:
+			count = _shelves_badge.count
+		rows.append({"view": int(each), "label": tr(_labels[each]), "icon": Actions.icon(_buttons_action(each)),
+				"count": count, "open": is_shown(each)})
+	_views_popover.set_rows(rows, pinned.size())
+
+
+func _can_show(which: View) -> bool:
+	return is_shown(which)
 
 
 ## Shows the shared view (the worktree or tab was just selected), or, until
@@ -1298,7 +1668,7 @@ func show_shared_view() -> void:
 
 func _apply_view(which: View) -> void:
 	if not _can_show(which):
-		which = View.CHANGES if which == View.SHELVES else View.HISTORY
+		which = pinned_views()[0]
 	view = which
 	_history.visible = which == View.HISTORY
 	_changes.visible = which == View.CHANGES or which == View.SHELVES
@@ -1306,12 +1676,9 @@ func _apply_view(which: View) -> void:
 	_file_view.visible = which == View.FILE
 	_search.visible = which == View.SEARCH
 	_changes.show_shelves_view(which == View.SHELVES)
-	_history_button.set_pressed_no_signal(which == View.HISTORY)
-	_changes_button.set_pressed_no_signal(which == View.CHANGES)
-	_shelves_button.set_pressed_no_signal(which == View.SHELVES)
-	_compare_button.set_pressed_no_signal(which == View.COMPARE)
-	_file_button.set_pressed_no_signal(which == View.FILE)
-	_search_button.set_pressed_no_signal(which == View.SEARCH)
+	for each: View in _buttons:
+		_buttons[each].set_pressed_no_signal(each == which)
+	_queue_fit_switch()
 	_stack_bar.allowed = which == View.HISTORY or which == View.CHANGES
 	if _sidebar_width > 0:
 		_set_sidebar_width(_sidebar_width)
@@ -1424,18 +1791,24 @@ func _on_state() -> void:
 	_update_header()
 	_update_banner()
 	_changes_badge.count = int(session.badge().get("changed", 0))
-	_shelves_badge.count = session.shelves().size()
-	_shelves_button.visible = _shelves_badge.count > 0
-	if view == View.SHELVES and _shelves_badge.count == 0:
-		show_view(View.CHANGES)
-	elif _has_wanted and is_visible_in_tree():
+	var shelves: int = session.shelves().size()
+	_shelves_badge.count = shelves
+	# Shelves opens on its own when the worktree has shelves once read, and
+	# on a new shelf; it stays open when the last one goes.
+	if session.is_ready():
+		if shelves > maxi(_shelf_count, 0):
+			_open_tab(View.SHELVES)
+		_shelf_count = shelves
+	if _views_popover != null and _views_popover.visible:
+		_fill_views_popover()
+	if _has_wanted and is_visible_in_tree():
 		_apply_view(_wanted)
 		_has_wanted = view != _wanted
 	state_changed.emit()
 
 
 func _place_closable_tabs() -> void:
-	for tab: ClosableViewTab in [_compare_tab, _file_tab, _search_tab]:
+	for tab: ClosableViewTab in _tabs.values():
 		tab.place()
 
 
@@ -1445,6 +1818,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
 		_place_closable_tabs.call_deferred()
 		_update_switch_tooltips()
+		_queue_fit_switch()
 		_on_state()
 		if _overlay_job >= 0:
 			_update_overlay()

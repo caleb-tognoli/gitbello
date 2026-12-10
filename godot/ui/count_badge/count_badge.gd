@@ -10,6 +10,13 @@ const THEME_TYPE: StringName = &"CountBadge"
 var count: int = 0:
 	set = set_count
 
+## Extra width the button keeps after the badge (a × placed there).
+var trailing: float = 0.0:
+	set(value):
+		trailing = value
+		if is_node_ready():
+			_place()
+
 var _button: Button = null
 
 
@@ -21,6 +28,8 @@ func _ready() -> void:
 	_button = get_parent() as Button
 	_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_button.resized.connect(_place)
+	# Its text changing (a name hidden for its icon) moves the badge.
+	_button.minimum_size_changed.connect(_place, CONNECT_DEFERRED)
 	minimum_size_changed.connect(_place)
 	set_count(count)
 
@@ -41,13 +50,13 @@ func set_count(value: int) -> void:
 ## Widens the button by the badge and sets the badge after its text.
 func _place() -> void:
 	if not visible:
-		_button.custom_minimum_size.x = 0.0
+		_button.custom_minimum_size.x = 0.0 if trailing <= 0.0 else _button.get_minimum_size().x + trailing
 		return
 	# The button's own size, without the room made for the badge.
 	var natural: float = _button.get_minimum_size().x
 	var gap: float = float(get_theme_constant(&"gap", THEME_TYPE))
 	var badge: Vector2 = get_combined_minimum_size()
-	_button.custom_minimum_size.x = natural + gap + badge.x
+	_button.custom_minimum_size.x = natural + gap + badge.x + trailing
 	var right: float = _button.get_theme_stylebox(&"normal").get_margin(SIDE_RIGHT)
 	position = Vector2(natural - right + gap, roundf((_button.size.y - badge.y) / 2.0))
 	size = badge

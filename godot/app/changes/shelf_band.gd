@@ -80,6 +80,8 @@ var _built: String = ""
 ## A rebuild waits while a chip's name is edited.
 var _rebuild_after_edit: bool = false
 var _empty: EmptyState = null
+## Holds `_empty` with room above it.
+var _empty_margin: MarginContainer = null
 ## The row a dragged chip is over and would move to, or null.
 var _drop_row: HBoxContainer = null
 ## Where the pointer is during a chip's drag (viewport coordinates), from
@@ -100,8 +102,14 @@ func _ready() -> void:
 	focus_entered.connect(_update_focus)
 	focus_exited.connect(_update_focus)
 	_empty = EmptyState.create_compact()
-	_empty.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	(_band.get_child(0) as Control).add_child(_empty)
+	# Room above the icon, to match the room under the title.
+	_empty_margin = MarginContainer.new()
+	_empty_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_empty_margin.add_theme_constant_override(&"margin_top",
+			_band.get_theme_constant(&"empty_margin_top", &"ShelfBand"))
+	_empty_margin.add_child(_empty)
+	_empty_margin.hide()
+	(_band.get_child(0) as Control).add_child(_empty_margin)
 	_filter.changed.connect(_rebuild)
 	_filter.done.connect(focus_band)
 	_filter.submitted.connect(func(_backwards: bool) -> void: focus_band())
@@ -517,6 +525,7 @@ func _update_empty(query: String) -> void:
 	var nothing: bool = _shown_rows.is_empty()
 	_scroll.visible = not nothing
 	_empty.visible = nothing
+	_empty_margin.visible = nothing
 	if not nothing:
 		return
 	if not query.is_empty():

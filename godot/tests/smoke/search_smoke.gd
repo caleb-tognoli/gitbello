@@ -47,7 +47,7 @@ func run() -> void:
 			for text: String in action.default_shortcuts:
 				expect(Actions.conflicts(action.id, text).is_empty(), "default %s of %s clashes" % [text, action.id])
 	expect(not worktree.search_button().visible, "no Search tab before a search")
-	expect(not Actions.is_enabled(&"view.search"), "View → Search is greyed without one")
+	expect(Actions.is_enabled(&"view.search"), "View → Search opens it without a search")
 
 	# Ctrl+Shift+F: the tab, the field focused, nothing searched yet.
 	page.show_view(WorktreeView.View.CHANGES)

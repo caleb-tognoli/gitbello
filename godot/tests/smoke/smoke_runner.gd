@@ -91,6 +91,10 @@ func _run_tests(paths: PackedStringArray, failures: PackedStringArray) -> void:
 		# Every test starts like a fresh launch, with an empty library (Home
 		# would load a summary of every repository the tests before added)
 		# and no tabs to restore (they would come before the test's own).
+		# The default view layout, starting on History.
+		Core.set_view_layout(PackedStringArray(), PackedStringArray())
+		Core.set_last_view("history")
+		WorktreeView.reload_layout()
 		WorktreeView.shared_view = WorktreeView.View.HISTORY
 		Engine.time_scale = 1.0
 		for row: Dictionary in Core.library_rows():

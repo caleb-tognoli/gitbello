@@ -341,8 +341,10 @@ func _run() -> void:
 	if options != _saved_options:
 		_saved_options = options
 		Core.set_search_options(options)
-	if session == null or not _open:
+	# Shown with nothing open (a pinned Search after Close), typing opens it.
+	if session == null or not (_open or is_visible_in_tree() and not _field.text().is_empty()):
 		return
+	_open = true
 	var asked: Array = query()
 	_header = {}
 	session.search_repo(String(asked[0]), asked[1] as Dictionary)
