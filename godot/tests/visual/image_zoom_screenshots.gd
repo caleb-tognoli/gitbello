@@ -66,9 +66,9 @@ func _ready() -> void:
 	if not await _wait(func() -> bool: return images.is_visible_in_tree() and images.texture(ImageDiffView.NEW) != null):
 		return
 	await _shot("large-fitted", images, true)
-	Actions.run_action(&"image.zoom_out")
+	Actions.run_action(&"view.zoom_out")
 	await _shot("zoom-out-stays-fitted", images, true)
-	Actions.run_action(&"image.zoom_actual")
+	Actions.run_action(&"view.zoom_reset")
 	await _shot("actual-size", images, true)
 	_drag(images, Vector2(-100000, -100000))
 	await _shot("actual-size-dragged-to-corner", images)

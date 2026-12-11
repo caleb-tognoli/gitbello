@@ -1627,6 +1627,14 @@ func shown_path() -> String:
 
 ## The image viewer on screen with images to zoom, or null (the zoom actions
 ## act on it).
+## Whether code is on screen: a text diff or the Markdown preview (the zoom
+## actions size it).
+func shows_code() -> bool:
+	if not is_visible_in_tree():
+		return false
+	return (_view.is_visible_in_tree() and _view.row_count() > 0) or (showing_preview() and _markdown.is_visible_in_tree())
+
+
 func zoomable_images() -> ImageDiffView:
 	if not _image_view.is_visible_in_tree() or not _image_view.zoom_bar().visible:
 		return null

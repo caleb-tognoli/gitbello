@@ -239,6 +239,7 @@ var _picks: PickPainter = PickPainter.new()
 
 
 func _init() -> void:
+	add_to_group(ThemeManager.CODE_GROUP)
 	super()
 	draws_selection = false
 	reveals_selection = false
@@ -1834,6 +1835,9 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_RIGHT:
 		_on_right_press(mouse)
+		accept_event()
+		return
+	if ThemeManager.code_wheel(self, event):
 		accept_event()
 		return
 	if mouse != null and mouse.pressed and mouse.shift_pressed \

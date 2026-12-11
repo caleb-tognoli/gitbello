@@ -147,6 +147,18 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   - native file dialogs on
   - the untyped-declaration GDScript warning set to **error**
   - a sensible minimum window size
+- **UI scale:** `ThemeManager.ui_scale` is the screen's scale (the OS scale on macOS,
+  else DPI / 96, rounded to quarters, clamped to 1..3) times the chosen **Interface size**
+  (Settings → Interface: 90, 100, 110, 125 or 150%, `interface_size`; a saved size not
+  offered snaps to the nearest). It is the root window's `content_scale_factor`, set at
+  launch and again by `ThemeManager.apply_scale` when the size is chosen or the window
+  lands on a screen of another DPI (`Main`'s `NOTIFICATION_WM_POSITION_CHANGED` and the
+  window's `dpi_changed`): popups open at the old scale close, and every control gets a
+  theme change (the minimap's tiles are drawn again at the new scale). The window's
+  minimum size (`Main.MIN_WINDOW_SIZE`, 960 × 600) is in scaled units: Godot's
+  `min_size` is in screen pixels, so `ThemeManager.fit_min_size` sets it to the minimum
+  times the scale, capped to the screen's usable area, at launch and on each change,
+  growing a smaller window.
 - **Window memory:** `WindowMemory` saves the window's last windowed rect (followed on
   resizes and, through `Main`'s `NOTIFICATION_WM_POSITION_CHANGED`, on moves) and whether it
   was maximized when the app quits (app-wide UI state `gitbello:window`) and restores

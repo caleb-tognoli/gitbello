@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Sizes
+- Settings → Interface → Interface size scales the whole app (90% to 150%) on top of the
+  screen's own scale, applied at once. The scale also follows the window to a screen of
+  another DPI.
+- Code size (Settings → Interface, 9 to 24 px) sets the text of every diff and the code
+  in the Markdown preview. Ctrl+wheel over a diff changes it; Ctrl+= / Ctrl+- / Ctrl+0
+  zoom an image or size the code, whichever the diff shows.
+
 ### History search
 - History's search takes filters: `author:` (authors and co-authors), `since:` and
   `until:` (today, this week, `2w`, `2026-03-01`, …), `on:` a branch or tag (the commits

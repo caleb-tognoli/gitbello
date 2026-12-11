@@ -83,12 +83,15 @@ func _ready() -> void:
 		_window_memory = WindowMemory.new()
 		_window_memory.restore(window)
 	window.content_scale_factor = ThemeManager.ui_scale(window)
+	ThemeManager.min_window = MIN_WINDOW_SIZE
+	ThemeManager.fit_min_size(window)
 	ThemeManager.apply(self)
 	TooltipCard.install(get_tree())
 	AutoScroll.install(get_tree())
 	if DisplayServer.has_method(&"set_system_theme_change_callback"):
 		DisplayServer.set_system_theme_change_callback(_on_system_theme_changed)
 	window.files_dropped.connect(_on_files_dropped)
+	window.dpi_changed.connect(func() -> void: ThemeManager.apply_scale(window))
 
 	_feedback.name = "Feedback"
 	_feedback.toasts = _toasts
@@ -224,6 +227,8 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_WM_POSITION_CHANGED:
 		if _window_memory != null:
 			_window_memory.follow()
+		# Moved to a screen of another DPI: scale to it.
+		ThemeManager.apply_scale(get_window())
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		Core.mark_apps_stale()
 		var active: RepoTab = current_page()
@@ -993,15 +998,14 @@ func _register_actions() -> void:
 			func() -> void: _mode_diff_panel().cycle_mode(), PackedStringArray(["Ctrl+Shift+D"]),
 			func() -> bool: return _mode_diff_panel() != null, _says("Select a file with diff modes"))
 	var no_image: Callable = _says("Select an image")
-	Actions.register(&"image.zoom_in", "Zoom in", "View",
-			func() -> void: _zoomable_images().zoom_in(), PackedStringArray(["Ctrl+Equal", "Ctrl+Plus", "Ctrl+Kp Add"]),
-			func() -> bool: return _zoomable_images() != null, no_image)
-	Actions.register(&"image.zoom_out", "Zoom out", "View",
-			func() -> void: _zoomable_images().zoom_out(), PackedStringArray(["Ctrl+Minus", "Ctrl+Kp Subtract"]),
-			func() -> bool: return _zoomable_images() != null, no_image)
-	Actions.register(&"image.zoom_actual", "Actual size", "View",
-			func() -> void: _zoomable_images().actual_size(), PackedStringArray(["Ctrl+0", "Ctrl+Kp 0"]),
-			func() -> bool: return _zoomable_images() != null, no_image)
+	# Zoom acts on the diff shown: an image zooms, code changes size.
+	var no_zoom: Callable = _says("Select a file")
+	Actions.register(&"view.zoom_in", "Zoom in", "View", func() -> void: _zoom(1),
+			PackedStringArray(["Ctrl+Equal", "Ctrl+Plus", "Ctrl+Kp Add"]), _can_zoom, no_zoom)
+	Actions.register(&"view.zoom_out", "Zoom out", "View", func() -> void: _zoom(-1),
+			PackedStringArray(["Ctrl+Minus", "Ctrl+Kp Subtract"]), _can_zoom, no_zoom)
+	Actions.register(&"view.zoom_reset", "Reset zoom", "View", func() -> void: _zoom(0),
+			PackedStringArray(["Ctrl+0", "Ctrl+Kp 0"]), _can_zoom, no_zoom)
 	Actions.register(&"image.zoom_fit", "Fit to the view", "View",
 			func() -> void: _zoomable_images().fit(), PackedStringArray(),
 			func() -> bool: return _zoomable_images() != null, no_image)
@@ -2627,6 +2631,48 @@ func _zoomable_images() -> ImageDiffView:
 		if images != null:
 			return images
 	return null
+
+
+## Whether a zoom action has something to act on: an image or code.
+func _can_zoom() -> bool:
+	return _zoomable_images() != null or _shows_code()
+
+
+## Zooms the image shown in (`step` 1) or out (-1), or to 100% (0); else
+## steps or resets the code size.
+func _zoom(step: int) -> void:
+	var images: ImageDiffView = _zoomable_images()
+	if images != null:
+		match step:
+			1:
+				images.zoom_in()
+			-1:
+				images.zoom_out()
+			_:
+				images.actual_size()
+		return
+	if step == 0:
+		ThemeManager.set_code_size(self, int(Core.size_limits()["code_default"]))
+	else:
+		ThemeManager.step_code_size(self, step)
+
+
+## Whether code is shown for the zoom actions: a text diff or the Markdown
+## preview the diff actions act on, or the focus in a diff (blame, Search's
+## preview).
+func _shows_code() -> bool:
+	for node: Node in get_tree().get_nodes_in_group(DiffPanel.GROUP):
+		var panel: DiffPanel = node as DiffPanel
+		if _acts_on(panel) and panel.shows_code():
+			return true
+	var focus: Node = get_viewport().gui_get_focus_owner()
+	while focus != null:
+		if focus is DiffView:
+			return (focus as DiffView).is_visible_in_tree() and (focus as DiffView).row_count() > 0
+		if focus is MarkdownDiffView:
+			return (focus as MarkdownDiffView).is_visible_in_tree()
+		focus = focus.get_parent()
+	return false
 
 
 func _toggle_minimap() -> void:

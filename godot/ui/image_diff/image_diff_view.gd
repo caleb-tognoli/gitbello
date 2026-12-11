@@ -770,8 +770,8 @@ func _update_bar() -> void:
 	_bar_buttons[&"fit"].disabled = is_fit()
 	_bar_buttons[&"zoom_out"].disabled = shown <= floor_scale + ZoomLevels.EPSILON
 	_bar_buttons[&"zoom_in"].disabled = shown >= MAX_ZOOM - ZoomLevels.EPSILON
-	for entry: Array in [[&"fit", "Fit to the view", &"image.zoom_fit"], [&"zoom_out", "Zoom out", &"image.zoom_out"],
-			[&"actual", "Actual size", &"image.zoom_actual"], [&"zoom_in", "Zoom in", &"image.zoom_in"]]:
+	for entry: Array in [[&"fit", "Fit to the view", &"image.zoom_fit"], [&"zoom_out", "Zoom out", &"view.zoom_out"],
+			[&"actual", "Actual size", &"view.zoom_reset"], [&"zoom_in", "Zoom in", &"view.zoom_in"]]:
 		_bar_buttons[entry[0]].tooltip_text = TooltipCard.text_for(tr(String(entry[1])), Actions.shortcut_text(entry[2]))
 
 

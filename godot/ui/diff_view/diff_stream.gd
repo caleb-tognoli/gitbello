@@ -106,6 +106,7 @@ var _make_usec: int = 0
 
 
 func _init() -> void:
+	add_to_group(ThemeManager.CODE_GROUP)
 	clip_contents = true
 	focus_mode = Control.FOCUS_NONE
 
@@ -879,6 +880,9 @@ func _bind(panel: DiffPanel) -> void:
 
 
 func _on_header_wheel(event: InputEvent, _panel: DiffPanel) -> void:
+	if ThemeManager.code_wheel(self, event):
+		accept_event()
+		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse != null and mouse.pressed and mouse.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		var direction: float = -1.0 if mouse.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0
@@ -1158,6 +1162,9 @@ func _preview_stops(file: int) -> PackedFloat64Array:
 
 
 func _gui_input(event: InputEvent) -> void:
+	if ThemeManager.code_wheel(self, event):
+		accept_event()
+		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed:
 		return

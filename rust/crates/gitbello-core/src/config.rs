@@ -22,6 +22,30 @@ pub const DEFAULT_WORKTREE_TEMPLATE: &str = ".worktrees/{branch_slug}";
 const LEGACY_DEFAULT_WORKTREE_TEMPLATE: &str = "{repo_parent}/{repo_name}.worktrees/{branch_slug}";
 pub const DEFAULT_AUTO_FETCH_MINUTES: u32 = 10;
 
+/// Size of the code in diffs, in pixels at 100% interface size: the
+/// default and the range Settings and Ctrl+wheel step through.
+pub const DEFAULT_CODE_SIZE: u32 = 13;
+pub const MIN_CODE_SIZE: u32 = 9;
+pub const MAX_CODE_SIZE: u32 = 24;
+
+/// The interface sizes offered, in percent of the automatic (DPI) scale.
+pub const INTERFACE_SIZES: [u32; 5] = [90, 100, 110, 125, 150];
+pub const DEFAULT_INTERFACE_SIZE: u32 = 100;
+
+/// `size` within [`MIN_CODE_SIZE`]..=[`MAX_CODE_SIZE`].
+pub fn clamp_code_size(size: u32) -> u32 {
+    size.clamp(MIN_CODE_SIZE, MAX_CODE_SIZE)
+}
+
+/// The offered interface size nearest `percent` (the smaller on a tie).
+pub fn snap_interface_size(percent: u32) -> u32 {
+    INTERFACE_SIZES
+        .iter()
+        .copied()
+        .min_by_key(|size| size.abs_diff(percent))
+        .unwrap_or(DEFAULT_INTERFACE_SIZE)
+}
+
 /// The views of a repository tab's switch (UX.md View switch), in their
 /// default order.
 pub const VIEWS: [&str; 6] = [
@@ -184,6 +208,12 @@ pub struct Config {
     /// [`parse_accent`]), the same in both themes; `None` uses each theme's.
     pub added_color: Option<String>,
     pub removed_color: Option<String>,
+    /// Size of the code in diffs and the Markdown preview's code, in pixels
+    /// at 100% interface size (see [`clamp_code_size`]).
+    pub code_size: u32,
+    /// The whole interface's size in percent of the automatic (DPI) scale,
+    /// one of [`INTERFACE_SIZES`].
+    pub interface_size: u32,
     /// How text diffs show (`unified` or `split`); `diff_side_by_side = true`
     /// from older versions reads as `split`.
     pub diff_text_mode: DiffMode,
@@ -318,6 +348,8 @@ impl Default for Config {
             accent: None,
             added_color: None,
             removed_color: None,
+            code_size: DEFAULT_CODE_SIZE,
+            interface_size: DEFAULT_INTERFACE_SIZE,
             diff_text_mode: Viewer::Text.default_mode(),
             diff_image_mode: Viewer::Image.default_mode(),
             diff_markdown_mode: Viewer::Markdown.default_mode(),
@@ -371,6 +403,9 @@ pub fn parse_accent(text: &str) -> Option<String> {
 const RENAMED_ACTIONS: &[(&str, &str)] = &[
     ("diff.toggle_side_by_side", "diff.cycle_mode"),
     ("changes.open_file", "diff.open_file"),
+    ("image.zoom_in", "view.zoom_in"),
+    ("image.zoom_out", "view.zoom_out"),
+    ("image.zoom_actual", "view.zoom_reset"),
 ];
 
 /// Moves shortcuts saved for renamed actions to their new ids (an existing
@@ -448,6 +483,8 @@ const KEYS: &[&str] = &[
     "accent",
     "added_color",
     "removed_color",
+    "code_size",
+    "interface_size",
     "diff_side_by_side",
     "diff_text_mode",
     "diff_image_mode",
@@ -563,6 +600,12 @@ impl Config {
             accent: take_color(&mut table, "accent")?,
             added_color: take_color(&mut table, "added_color")?,
             removed_color: take_color(&mut table, "removed_color")?,
+            code_size: clamp_code_size(
+                take_u32(&mut table, "code_size")?.unwrap_or(DEFAULT_CODE_SIZE),
+            ),
+            interface_size: snap_interface_size(
+                take_u32(&mut table, "interface_size")?.unwrap_or(DEFAULT_INTERFACE_SIZE),
+            ),
             diff_text_mode: match take_mode(&mut table, "diff_text_mode", Viewer::Text)? {
                 Some(mode) => mode,
                 None if take_bool(&mut table, "diff_side_by_side")? == Some(true) => {
@@ -669,6 +712,12 @@ impl Config {
             if let Some(color) = color {
                 table.insert(key.into(), Value::String(color.clone()));
             }
+        }
+        for (key, size) in [
+            ("code_size", self.code_size),
+            ("interface_size", self.interface_size),
+        ] {
+            table.insert(key.into(), Value::Integer(i64::from(size)));
         }
         for (key, mode) in [
             ("diff_text_mode", self.diff_text_mode),
@@ -924,6 +973,22 @@ mod tests {
     }
 
     #[test]
+    fn code_and_interface_sizes_default_clamp_and_snap() {
+        let config = Config::parse("").unwrap();
+        assert_eq!(config.code_size, DEFAULT_CODE_SIZE);
+        assert_eq!(config.interface_size, DEFAULT_INTERFACE_SIZE);
+        let far = Config::parse("code_size = 40\ninterface_size = 300\n").unwrap();
+        assert_eq!(far.code_size, MAX_CODE_SIZE);
+        assert_eq!(far.interface_size, 150);
+        let near = Config::parse("code_size = 2\ninterface_size = 118\n").unwrap();
+        assert_eq!(near.code_size, MIN_CODE_SIZE);
+        assert_eq!(near.interface_size, 125);
+        assert_eq!(snap_interface_size(105), 100);
+        assert_eq!(snap_interface_size(0), 90);
+        assert!(Config::parse("code_size = \"big\"\n").is_err());
+    }
+
+    #[test]
     fn view_layout_defaults_and_normalises() {
         let config = Config::parse("").unwrap();
         assert_eq!(config.views.order, VIEWS.to_vec());
@@ -1039,6 +1104,8 @@ mod tests {
             accent: Some("#e0569a".into()),
             added_color: Some("#2bb5a0".into()),
             removed_color: Some("#d2691e".into()),
+            code_size: 16,
+            interface_size: 125,
             diff_text_mode: DiffMode::Split,
             diff_image_mode: DiffMode::Swipe,
             diff_markdown_mode: DiffMode::Preview,

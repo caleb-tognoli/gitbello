@@ -119,6 +119,7 @@ var _syntax: PackedColorArray = PackedColorArray()
 
 
 func _init() -> void:
+	add_to_group(ThemeManager.CODE_GROUP)
 	horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	# The strip below scrolls instead of the bar.
 	vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
@@ -449,8 +450,11 @@ func _show_strip() -> void:
 
 
 ## With a `wheel_host`, the wheel scrolls the outer view (before the
-## container would scroll itself).
+## container would scroll itself). Ctrl+wheel sizes the code.
 func _gui_input(event: InputEvent) -> void:
+	if ThemeManager.code_wheel(self, event):
+		accept_event()
+		return
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if wheel_host.is_valid() and mouse != null and mouse.pressed and not mouse.shift_pressed 			and mouse.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
 		var direction: float = -1.0 if mouse.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0

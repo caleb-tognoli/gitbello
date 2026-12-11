@@ -7,6 +7,11 @@ extends RefCounted
 ## theme swaps their greys for darker ones (see `LIGHT_ICON_COLORS`).
 
 const DEFAULT_ACCENT: Color = Color("4c9cff")
+## The code size `build` uses when given none (`Core.size_limits()`'s
+## `code_default`).
+const DEFAULT_CODE_SIZE: int = 13
+## The lowest diff row height: the 14 px line check box and a gap.
+const MIN_CODE_ROW: int = 17
 ## The swatches offered in Settings, the default first.
 const ACCENT_PRESETS: Array[Color] = [
 	Color("4c9cff"), Color("2bb3a8"), Color("5cb85c"), Color("f0a030"),
@@ -478,7 +483,8 @@ static func _readable_under(text: Color, background: Color, hovered: Color) -> C
 
 
 static func build(light: bool, accent: Color = DEFAULT_ACCENT,
-		added: Color = Color.TRANSPARENT, removed: Color = Color.TRANSPARENT) -> Theme:
+		added: Color = Color.TRANSPARENT, removed: Color = Color.TRANSPARENT,
+		code_size: int = DEFAULT_CODE_SIZE) -> Theme:
 	var p: Palette = palette(light, accent, added, removed)
 	recolor_icons(light)
 	var theme: Theme = Theme.new()
@@ -500,7 +506,23 @@ static func build(light: bool, accent: Color = DEFAULT_ACCENT,
 	_add_shortcuts(theme, p)
 	_add_checks(theme, p)
 	_add_options(theme, p)
+	set_code_size(theme, code_size)
 	return theme
+
+
+## Sets the code's size in `theme`: the diffs' text and row height and the
+## Markdown preview's code. Pixels at 100% interface size (`ThemeManager`
+## clamps it to the configured range).
+static func set_code_size(theme: Theme, size: int) -> void:
+	theme.set_font_size(&"font_size", &"DiffView", size)
+	theme.set_constant(&"row_height", &"DiffView", code_row_height(size))
+	theme.set_font_size(&"code_font_size", &"MarkdownDiff", size)
+
+
+## A diff row's height for code of `size` pixels: 20 at the default 13, and
+## never below `MIN_CODE_ROW` so the line check boxes keep a gap between them.
+static func code_row_height(size: int) -> int:
+	return maxi(MIN_CODE_ROW, roundi(float(size) * 20.0 / float(DEFAULT_CODE_SIZE)))
 
 
 static func _add_panels(theme: Theme, p: Palette) -> void:

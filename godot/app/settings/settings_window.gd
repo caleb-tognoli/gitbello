@@ -40,6 +40,9 @@ const CATEGORIES: Array = [
 			[&"accent", "Accent colour", &"color"],
 			[&"added_color", "Added colour", &"change_color"],
 			[&"removed_color", "Removed colour", &"change_color"],
+			[&"interface_size", "Interface size", &"option", ["90%", "100%", "110%", "125%", "150%"],
+				[90, 100, 110, 125, 150]],
+			[&"code_size", "Code size", &"spin", [9, 24, 1, " px"]],
 			[&"diff_minimap", "Show minimap", &"check"],
 			[&"search_context", "Search context lines", &"spin", [0, 10, 1, ""]],
 			[&"avatars", "Show profile pictures", &"check"],
@@ -60,6 +63,8 @@ const DETAILS: Dictionary = {
 	&"accent": "Used for selections, focused fields and active controls",
 	&"added_color": "Added lines in diffs, the minimap and change counts, in both themes",
 	&"removed_color": "Removed lines in diffs, the minimap and change counts, in both themes",
+	&"interface_size": "The size of everything, on top of the screen's own scale",
+	&"code_size": "Text in diffs and code in the Markdown preview. Ctrl+wheel over a diff changes it too.",
 	&"ignore_hint": "Offers to ignore a folder such as node_modules/ when it fills Changes",
 	&"save_without_asking": "Ticking lines, Commit, Stage, Shelve or Discard on a file you are editing saves it first instead of asking",
 	&"cherry_pick_record_origin": "Every cherry-pick made here adds a line naming the commit it came from: (cherry picked from commit …)",
@@ -81,6 +86,8 @@ const DEFAULTS: Dictionary = {
 	&"accent": "",
 	&"added_color": "",
 	&"removed_color": "",
+	&"interface_size": 100,
+	&"code_size": 13,
 	&"diff_minimap": true,
 	&"ignore_hint": true,
 	&"save_without_asking": false,
@@ -109,6 +116,7 @@ var _shortcut_hits: Button = Button.new()
 
 
 func _init() -> void:
+	add_to_group(ThemeManager.CODE_GROUP)
 	title = "Settings"
 	ok_button_text = "Close"
 	min_size = Vector2i(820, 520)
@@ -163,6 +171,9 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
 		_translate()
 		_filter()
+	elif what in [NOTIFICATION_THEME_CHANGED, Control.NOTIFICATION_THEME_CHANGED] and is_node_ready() and visible:
+		# Ctrl+wheel over a diff may have changed the code size.
+		_refresh(&"code_size")
 
 
 func _ready() -> void:
@@ -450,6 +461,10 @@ func _set_value(key: StringName, value: Variant) -> bool:
 			error = Core.set_settings({key: value})
 			if error.is_empty() and key in [&"accent", &"added_color", &"removed_color"]:
 				ThemeManager.apply(self)
+			elif error.is_empty() and key == &"code_size":
+				ThemeManager.set_code_size(self, int(value))
+			elif error.is_empty() and key == &"interface_size":
+				ThemeManager.apply_scale(get_tree().root)
 			elif error.is_empty() and key == &"diff_minimap":
 				get_tree().call_group(DiffPanel.GROUP, &"set_minimap_enabled", bool(value))
 			elif error.is_empty() and key == &"search_context":

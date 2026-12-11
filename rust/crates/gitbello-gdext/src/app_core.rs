@@ -7,7 +7,7 @@ use gitbello_core::avatars::{Provider, Providers};
 use gitbello_core::blame::BlameFollow;
 use gitbello_core::changes::split_message;
 use gitbello_core::compare::{push_recent, CompareMode, CompareSide, RecentComparison};
-use gitbello_core::config::{parse_accent, LanguageChoice, OpenTab, ThemeChoice, ViewLayout};
+use gitbello_core::config::{self, parse_accent, LanguageChoice, OpenTab, ThemeChoice, ViewLayout};
 use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::git::{CommandOutcome, GitErrorKind};
@@ -1785,13 +1785,14 @@ impl AppCore {
     /// The settings the Settings dialog edits: `{pull_mode,
     /// auto_fetch_minutes, auto_fetch_on_metered, terminal_command,
     /// worktree_template, branch_prefix, language, accent, added_color,
-    /// removed_color, clone_folder, diff_minimap, ignore_hint,
+    /// removed_color, code_size, interface_size, clone_folder, diff_minimap, ignore_hint,
     /// save_without_asking, cherry_pick_record_origin, search_context, avatars,
     /// avatar_providers}` (search_context: the lines Search shows around
     /// each match, 0 to `search::MAX_CONTEXT`) (provider names: github, gitlab, gravatar,
     /// libravatar); an empty terminal command
     /// means the platform's, an empty colour the theme's (else `#rrggbb`), an
-    /// empty clone folder the last one used.
+    /// empty clone folder the last one used; code_size in pixels at 100%
+    /// and interface_size in percent, within `size_limits`.
     #[func]
     fn settings(&self) -> VarDictionary {
         runtime_cell::with(|rt| {
@@ -1807,6 +1808,8 @@ impl AppCore {
                 "accent" => &gstr(c.accent.as_deref().unwrap_or_default()),
                 "added_color" => &gstr(c.added_color.as_deref().unwrap_or_default()),
                 "removed_color" => &gstr(c.removed_color.as_deref().unwrap_or_default()),
+                "code_size" => i64::from(c.code_size),
+                "interface_size" => i64::from(c.interface_size),
                 "clone_folder" => &c.clone_folder.as_deref().map_or_else(GString::new, path_str),
                 "diff_minimap" => c.diff_minimap,
                 "ignore_hint" => c.ignore_hint,
@@ -1885,6 +1888,31 @@ impl AppCore {
         };
         let Ok(removed_color) = color("removed_color") else {
             return gstr("The removed colour must look like #4c9cff.");
+        };
+        let whole = |key: &str| -> Result<Option<u32>, ()> {
+            match settings.get(key) {
+                None => Ok(None),
+                Some(value) => value
+                    .try_to::<i64>()
+                    .ok()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .map(Some)
+                    .ok_or(()),
+            }
+        };
+        let code_size = match whole("code_size") {
+            Ok(size) if size.is_none_or(|n| n == config::clamp_code_size(n)) => size,
+            _ => {
+                return gstr(&format!(
+                    "Code size must be a whole number from {} to {}.",
+                    config::MIN_CODE_SIZE,
+                    config::MAX_CODE_SIZE
+                ))
+            }
+        };
+        let interface_size = match whole("interface_size") {
+            Ok(size) if size.is_none_or(|n| config::INTERFACE_SIZES.contains(&n)) => size,
+            _ => return gstr("Interface size must be 90, 100, 110, 125 or 150."),
         };
         let minimap = match settings.get("diff_minimap") {
             None => None,
@@ -2001,6 +2029,12 @@ impl AppCore {
             if let Some(removed) = removed_color {
                 config.removed_color = removed;
             }
+            if let Some(size) = code_size {
+                config.code_size = size;
+            }
+            if let Some(size) = interface_size {
+                config.interface_size = size;
+            }
             if let Some(folder) = text("clone_folder") {
                 let folder = folder.trim();
                 config.clone_folder = (!folder.is_empty()).then(|| PathBuf::from(folder));
@@ -2010,6 +2044,22 @@ impl AppCore {
                 .map_or_else(GString::new, |e| gstr(&e.to_string()))
         })
         .unwrap_or_else(|| gstr(&self.start_error))
+    }
+
+    /// The code size's range and default and the interface sizes offered:
+    /// `{code_min, code_max, code_default, interface_sizes, interface_default}`.
+    #[func]
+    fn size_limits(&self) -> VarDictionary {
+        vdict! {
+            "code_min" => i64::from(config::MIN_CODE_SIZE),
+            "code_max" => i64::from(config::MAX_CODE_SIZE),
+            "code_default" => i64::from(config::DEFAULT_CODE_SIZE),
+            "interface_sizes" => &config::INTERFACE_SIZES
+                .iter()
+                .map(|n| i32::try_from(*n).unwrap_or(100))
+                .collect::<PackedInt32Array>(),
+            "interface_default" => i64::from(config::DEFAULT_INTERFACE_SIZE),
+        }
     }
 
     /// User shortcut overrides: action id to shortcut text.

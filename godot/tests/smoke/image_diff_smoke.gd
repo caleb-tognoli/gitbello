@@ -175,17 +175,17 @@ func _zooming(images: ImageDiffView) -> void:
 	expect_eq(images.pan(), Vector2.ZERO, "a fitted image does not move")
 	expect(not images.can_pan(), "nor can it be dragged")
 
-	Actions.run_action(&"image.zoom_actual")
+	Actions.run_action(&"view.zoom_reset")
 	expect(not images.is_fit() and is_equal_approx(images.scale_shown(), 1.0), "Actual size shows 100%")
 	expect_eq(images.zoom_bar_button(&"actual").text, "100%", "and the bar says so")
 	images.zoom_out()
 	expect(is_equal_approx(images.scale_shown(), 1.0), "a small image zooms out no further than 100%")
 	expect(images.zoom_bar_button(&"zoom_out").disabled, "Zoom out is off there")
-	Actions.run_action(&"image.zoom_in")
+	Actions.run_action(&"view.zoom_in")
 	expect(is_equal_approx(images.scale_shown(), 2.0), "Zoom in goes to the next whole level")
 	press("Ctrl+Minus")
 	expect(is_equal_approx(images.scale_shown(), 1.0), "Ctrl+- zooms out a level")
-	expect_eq(Actions.shortcut_label(&"image.zoom_in"), Shortcuts.display("Ctrl+Equal"), "zoom in shows as Ctrl+=")
+	expect_eq(Actions.shortcut_label(&"view.zoom_in"), Shortcuts.display("Ctrl+Equal"), "zoom in shows as Ctrl+=")
 
 	# The wheel zooms by whole levels at the cursor.
 	var centre: Vector2 = images.side_rect(ImageDiffView.NEW).get_center()

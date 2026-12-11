@@ -130,7 +130,8 @@ func _apply_theme() -> void:
 	# Line numbers and lines in the diff font. A column that does not expand
 	# needs a width for its numbers.
 	_mono = get_theme_font(&"font", &"DiffView")
-	_mono_size = get_theme_font_size(&"font_size", &"DiffView")
+	# The diffs' font at its default size: the code size is for diffs only.
+	_mono_size = AppTheme.DEFAULT_CODE_SIZE
 	var digits: float = _mono.get_string_size("0000", HORIZONTAL_ALIGNMENT_LEFT, -1, _mono_size).x
 	_lines.set_column_custom_minimum_width(0, ceili(digits) + get_theme_constant(&"inner_item_margin_left", &"Tree")
 			+ get_theme_constant(&"inner_item_margin_right", &"Tree") + get_theme_constant(&"h_separation", &"Tree"))

@@ -209,7 +209,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return _ready_entry(stream, image_entry)), "the image loads")
 	await get_tree().process_frame
 	expect(stream.top_entry() != image_entry, "the image card is below the top")
-	expect(Actions.is_enabled(&"image.zoom_in"), "Zoom in runs on the selected image card")
+	expect(Actions.is_enabled(&"view.zoom_in"), "Zoom in runs on the selected image card")
 
 	# Collapse all and Expand all.
 	Actions.run_action(&"history.collapse_all")
