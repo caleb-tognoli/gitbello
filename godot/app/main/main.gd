@@ -1830,6 +1830,17 @@ func _register_rewrite(is_ready: Callable, ops: Callable, commit: Callable) -> v
 				func() -> void: ops.call().rewrite_commit(commit.call(), action), entry[3],
 				func() -> bool: return bool(check.call().get("ok", false)))
 		Actions.get_action(entry[0]).reason = func() -> String: return String(check.call().get("why", ""))
+	# Rewording in place: History's details, unpushed commits only (a click on
+	# the summary or message runs it too).
+	var inline_check: Callable = func() -> Dictionary:
+		var check: Dictionary = _rewrite_check(is_ready, commit, "reword")
+		if bool(check.get("ok", false)) and int(check.get("pushed", 0)) > 0:
+			return {"why": "Pushed: use Reword commit…"}
+		return check
+	Actions.register(&"commit.reword_inline", "Reword in place", "History",
+			func() -> void: current_view().history().details().header().begin_edit(), PackedStringArray(),
+			func() -> bool: return bool(inline_check.call().get("ok", false)),
+			func() -> String: return String(inline_check.call().get("why", "")))
 	var absorb_check: Callable = func() -> Dictionary: return _rewrite_check(is_ready, commit, "fixup")
 	Actions.register(&"commit.absorb", "Absorb commit…", "History",
 			func() -> void: ops.call().absorb(commit.call()), PackedStringArray(),

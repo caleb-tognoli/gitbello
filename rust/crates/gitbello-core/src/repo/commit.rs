@@ -50,6 +50,15 @@ impl CommitDetails {
             .trim_end()
     }
 
+    /// The body as the details show it: its text without the trailer
+    /// block, and that block's trailers without the `Co-authored-by` ones
+    /// (the details show co-authors as people).
+    pub fn description(&self) -> (&str, Vec<super::Trailer>) {
+        let (text, mut trailers) = super::split_trailers(self.body());
+        trailers.retain(|t| !t.key.eq_ignore_ascii_case(super::COAUTHOR_KEY));
+        (text, trailers)
+    }
+
     /// The `Co-authored-by` identities (name, email), without the author.
     pub fn coauthors(&self) -> Vec<(&str, &str)> {
         super::distinct_coauthors(super::coauthor_values(&self.message), &self.author_email)

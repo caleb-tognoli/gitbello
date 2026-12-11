@@ -5,11 +5,21 @@ extends PanelContainer
 ## email for the author, every co-author and a different committer), date,
 ## hash, a merge's parents, the commit's refs as chips and the full message.
 ## Fill it with `show_info` from a `commit_info`-shaped dictionary.
+## The message's text shows its paragraphs and bullets, then its trailers
+## (bar the co-authors, shown as people) in a muted block. When the split
+## above the files leaves the message less than a line, a row shows its first
+## line and how many follow; a click on it grows the split to fit.
+## Where `edit_check` allows (History, unpushed commits), a click on the
+## summary or the message edits them in place: Enter (Ctrl+Enter in the
+## message) asks to reword (`reword_requested`), Escape cancels.
 
 ## The theme type its sizes and tints come from.
 const THEME_TYPE: StringName = &"CommitDetails"
 ## Refs shown by name; more fold into counted chips (`_show_refs`).
 const MAX_REF_CHIPS: int = 6
+## Lines of message the hint row's click (and an edit) fits the split to,
+## at most.
+const FIT_LINES: int = 12
 
 ## A merge's parent link was clicked: show commit `oid` (from `source`).
 signal parent_requested(source: String, oid: String, origin: LinkButton)
@@ -18,6 +28,11 @@ signal parent_requested(source: String, oid: String, origin: LinkButton)
 signal label_menu_requested(label: Dictionary, at_position: Vector2, over: Window)
 ## The message body appeared or went (the owner can collapse its split).
 signal body_shown(shown: bool)
+## An inline edit asks to reword commit `oid` with this message; `then`
+## (`func(ok: bool)`, maybe invalid) runs once the reword finishes.
+signal reword_requested(oid: String, summary: String, body: String, then: Callable)
+## An inline edit started or ended.
+signal editing_changed(editing: bool)
 
 ## Formats unix times (the commit list's local-time format).
 var date_format: Callable = Callable()
@@ -27,6 +42,9 @@ var copy_action: StringName = &"commit.copy_hash"
 var links_parents: bool = true
 ## Asks for the people's profile pictures (set by the owner).
 var session: RepoSession = null
+## Returns whether the commit shown can be reworded in place (a click on
+## its summary or message starts an edit); invalid: never.
+var edit_check: Callable = Callable()
 
 ## Text marked in the summary and the message (History's search; any
 ## case), or "".
@@ -41,7 +59,37 @@ var highlight: String = "":
 var _parent_links: Array[LinkButton] = []
 var _shown_oid: String = ""
 var _summary_text: String = ""
+## The message after the summary, as written.
 var _body_text: String = ""
+## The message as drawn: its text (bullets as "•") and its trailers, one
+## `key value` line each.
+var _shown_body: String = ""
+## What each line of `_shown_body` is (`_LINE_*`), its indent (bullets) and,
+## for trailers, the key's length.
+var _line_kinds: PackedInt32Array = PackedInt32Array()
+var _line_indents: PackedInt32Array = PackedInt32Array()
+var _line_keys: PackedInt32Array = PackedInt32Array()
+## The hint row: the message's first line and "+N lines" (made in `_ready`,
+## like the fields, so a header never in the tree leaks none of them).
+var _hint: HBoxContainer = null
+var _hint_text: Label = null
+var _hint_count: Label = null
+## The inline edit's fields, the commit it edits, and the split's offset
+## before an edit grew it (-1: it did not).
+var _summary_edit: TextEdit = null
+var _body_edit: TextEdit = null
+var _editing: bool = false
+var _edit_oid: String = ""
+var _grown_from: int = -1
+## The summary or message under the mouse while it can be edited.
+var _hovered: Control = null
+var _hint_hovered: bool = false
+
+const _LINE_TEXT: int = 0
+const _LINE_BULLET: int = 1
+const _LINE_BLANK: int = 2
+const _LINE_TRAILER: int = 3
+static var _bullet: RegEx = RegEx.create_from_string("^(\\s*)[-*] ")
 
 @onready var _summary: RichTextLabel = %Summary
 @onready var _who: Control = %Who
@@ -78,6 +126,13 @@ func _ready() -> void:
 	(_parents as Container).sort_children.connect(func() -> void:
 		for link: LinkButton in _parent_links:
 			_align_baseline(link))
+	_build_hint()
+	_build_edits()
+	for label: RichTextLabel in [_summary, _body]:
+		label.gui_input.connect(_on_text_input.bind(label))
+		label.mouse_entered.connect(_on_text_hover.bind(label, true))
+		label.mouse_exited.connect(_on_text_hover.bind(label, false))
+	_body.resized.connect(_update_hint.call_deferred)
 	_apply_theme()
 	show_text("")
 
@@ -89,10 +144,24 @@ func _notification(what: int) -> void:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_copy_hash.tooltip_text = tr("Copy hash")
+		_hint.tooltip_text = tr("Show message")
+		_update_hint()
+
+
+func _draw() -> void:
+	# The outline that says a click edits (under the text, around it).
+	if _hovered != null and _hovered.visible and not _editing:
+		var box: StyleBox = get_theme_stylebox(&"edit_hover", THEME_TYPE)
+		draw_style_box(box, Rect2(_hovered.global_position - global_position, _hovered.size))
+	# The hint row under the mouse: shaded like a hovered list row.
+	if _hint_hovered and _hint.visible:
+		var shade: StyleBox = get_theme_stylebox(&"hint_hover", THEME_TYPE)
+		draw_style_box(shade, Rect2(_hint.global_position - global_position, _hint.size))
 
 
 ## Shows `text` in place of a commit (or nothing).
 func show_text(text: String) -> void:
+	end_edit()
 	_shown_oid = ""
 	_clear_parents()
 	_summary_text = text
@@ -108,6 +177,8 @@ func show_info(info: Dictionary) -> void:
 	_date.text = date_format.call(int(info["time"])) if date_format.is_valid() else str(info["time"])
 	_date.tooltip_text = tr("Author date")
 	var oid: String = String(info["oid"])
+	if _editing and oid != _edit_oid:
+		end_edit()
 	_shown_oid = oid
 	_hash.text = ShortHash.of(oid)
 	_hash.tooltip_text = oid
@@ -115,7 +186,8 @@ func show_info(info: Dictionary) -> void:
 	_show_refs(info.get("refs", []))
 	_who.show()
 	_ids.show()
-	_show_body(String(info["body"]).strip_edges())
+	_show_body(String(info["body"]).strip_edges(), String(info.get("body_text", info["body"])).strip_edges(),
+			info.get("trailers", []))
 
 
 ## The commit shown, or "".
@@ -127,14 +199,373 @@ func summary_text() -> String:
 	return _summary_text
 
 
+## The message after the summary, as written.
 func body_text() -> String:
 	return _body_text
 
 
+## The message as drawn: its text, then its trailers (`key value` lines).
+func shown_body() -> String:
+	return _shown_body
+
+
 ## The `highlight` spans of the message as drawn ([start, end) in
-## `body_text()`), for tests.
+## `shown_body()`), for tests.
 func body_marks() -> Array[Vector2i]:
-	return CommitHeader.spans(_body_text, highlight)
+	return CommitHeader.spans(_shown_body, highlight)
+
+
+## Whether the hint row stands in for a message the split hides.
+func hint_shown() -> bool:
+	return _hint != null and _hint.visible
+
+
+## The hint row's texts, `[first line, "+N lines"]`, for tests.
+func hint_texts() -> PackedStringArray:
+	return PackedStringArray([_hint_text.text, _hint_count.text if _hint_count.visible else ""])
+
+
+## The hint row itself (its tooltip and hover), for tests.
+func hint_row() -> Control:
+	return _hint
+
+
+## Whether the hint row is shaded as under the mouse.
+func hint_hovered() -> bool:
+	return _hint_hovered
+
+
+## Grows the split above the files (the header's parent) until the message
+## fits, up to `FIT_LINES` lines, and saves that height (as a drag does).
+func fit_body() -> void:
+	var split: SplitContainer = get_parent() as SplitContainer
+	if split == null or _shown_body.is_empty():
+		return
+	var line: float = _body_line_height()
+	var want: float = minf(_body.get_content_height(), FIT_LINES * line)
+	split.split_offset = int(ceilf(size.y + want - _body_room()))
+	split.clamp_split_offset()
+	split.drag_ended.emit()
+
+
+# --- Inline reword ------------------------------------------------------------
+
+## Whether the summary and message are being edited in place.
+func is_editing() -> bool:
+	return _editing
+
+
+## Whether an inline edit changed the summary or message.
+func is_dirty() -> bool:
+	return _editing and (_summary_edit.text != _summary_text or _body_edit.text != _body_text)
+
+
+## The commit an inline edit rewords, or "".
+func edit_oid() -> String:
+	return _edit_oid if _editing else ""
+
+
+## The summary and message as shown (tests and screenshots).
+func summary_label() -> RichTextLabel:
+	return _summary
+
+
+func body_label() -> RichTextLabel:
+	return _body
+
+
+## The inline edit's summary and message fields (tests and screenshots).
+func summary_edit() -> TextEdit:
+	return _summary_edit
+
+
+func body_edit() -> TextEdit:
+	return _body_edit
+
+
+## Whether a click on the summary or message edits them now.
+func can_edit() -> bool:
+	return not _shown_oid.is_empty() and edit_check.is_valid() and bool(edit_check.call())
+
+
+## Edits the summary and message in place, the caret in `target` (the
+## summary or message label, or their field) at `at` (local to it; the end
+## when negative).
+func begin_edit(target: Control = null, at: Vector2 = Vector2(-1, -1)) -> void:
+	if not _editing:
+		if not can_edit():
+			return
+		_editing = true
+		_edit_oid = _shown_oid
+		_summary_edit.text = _summary_text
+		_body_edit.text = _body_text
+		_summary_edit.placeholder_text = ""
+		_hovered = null
+		queue_redraw()
+		_summary.hide()
+		_summary_edit.show()
+		_show_body_edit(not _body_text.is_empty())
+		editing_changed.emit(true)
+	var field: TextEdit = _body_edit if target in [_body, _body_edit] and _body_edit.visible else _summary_edit
+	field.grab_focus()
+	_place_caret.call_deferred(field, at)
+
+
+## Leaves the inline edit without rewording.
+func end_edit() -> void:
+	if not _editing:
+		return
+	_editing = false
+	_edit_oid = ""
+	_summary_edit.hide()
+	_body_edit.hide()
+	_summary.show()
+	_show_texts()
+	_body.visible = not _shown_body.is_empty()
+	_body_separator.visible = _body.visible
+	var split: SplitContainer = get_parent() as SplitContainer
+	if _grown_from >= 0 and split != null:
+		split.split_offset = _grown_from
+		split.clamp_split_offset()
+	_grown_from = -1
+	body_shown.emit(_body.visible)
+	_update_hint.call_deferred()
+	editing_changed.emit(false)
+
+
+## Asks to reword with the edited summary and message: an empty summary is
+## refused (the edit stays), an unchanged message just ends the edit.
+## `then(ok)` runs once the reword finishes (at once without one).
+func submit_edit(then: Callable = Callable()) -> void:
+	if not _editing:
+		if then.is_valid():
+			then.call(true)
+		return
+	var summary: String = _summary_edit.text.strip_edges()
+	if summary.is_empty():
+		_summary_edit.text = ""
+		_summary_edit.placeholder_text = tr("Enter a summary.")
+		_summary_edit.grab_focus()
+		if then.is_valid():
+			then.call(false)
+		return
+	var body: String = _body_edit.text.strip_edges(false, true)
+	var oid: String = _edit_oid
+	var changed: bool = summary != _summary_text or body != _body_text
+	end_edit()
+	if changed:
+		reword_requested.emit(oid, summary, body, then)
+	elif then.is_valid():
+		then.call(true)
+
+
+func _build_edits() -> void:
+	_summary_edit = TextEdit.new()
+	_body_edit = TextEdit.new()
+	var info: Control = _summary.get_parent()
+	for field: TextEdit in [_summary_edit, _body_edit]:
+		field.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+		field.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		field.context_menu_enabled = true
+		field.hide()
+		field.gui_input.connect(_on_edit_key.bind(field))
+		info.add_child(field)
+	_summary_edit.theme_type_variation = &"DetailsSummaryEdit"
+	_summary_edit.scroll_fit_content_height = true
+	_summary_edit.text_changed.connect(_on_summary_typed)
+	info.move_child(_summary_edit, _summary.get_index() + 1)
+	_body_edit.theme_type_variation = &"DetailsBodyEdit"
+	_body_edit.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	info.move_child(_body_edit, _body.get_index() + 1)
+
+
+## Shows the message's field (`shown`) in place of the message and its hint,
+## growing the split while it is too short to type in.
+func _show_body_edit(shown: bool) -> void:
+	_body_edit.visible = shown
+	_body.hide()
+	_set_hint(false)
+	_body_separator.visible = shown
+	if shown:
+		body_shown.emit(true)
+		_grow_for_edit.call_deferred()
+
+
+func _grow_for_edit() -> void:
+	var split: SplitContainer = get_parent() as SplitContainer
+	if not _editing or not _body_edit.visible or split == null:
+		return
+	var line: float = _body_line_height()
+	var lines: int = clampi(_body_edit.get_line_count() + 1, 4, FIT_LINES)
+	var short: float = lines * line - _body_edit.size.y
+	if short > 0.0:
+		if _grown_from < 0:
+			_grown_from = split.split_offset
+		split.split_offset = int(ceilf(size.y + short))
+		split.clamp_split_offset()
+
+
+func _place_caret(field: TextEdit, at: Vector2) -> void:
+	if not field.visible:
+		return
+	if at.x < 0.0:
+		field.set_caret_line(field.get_line_count() - 1)
+		field.set_caret_column(field.get_line(field.get_line_count() - 1).length())
+		return
+	var spot: Vector2i = field.get_line_column_at_pos(Vector2i(at), false)
+	if spot.y >= 0:
+		field.set_caret_line(spot.y)
+		field.set_caret_column(maxi(spot.x, 0))
+
+
+## A summary is one line: pasted line breaks become spaces.
+func _on_summary_typed() -> void:
+	if not _summary_edit.text.contains("\n"):
+		return
+	var column: int = _summary_edit.get_caret_column()
+	_summary_edit.text = _summary_edit.text.replace("\r", "").replace("\n", " ")
+	_summary_edit.set_caret_column(column)
+
+
+func _on_edit_key(event: InputEvent, field: TextEdit) -> void:
+	var key: InputEventKey = event as InputEventKey
+	if key == null or not key.pressed:
+		return
+	var enter: bool = key.keycode in [KEY_ENTER, KEY_KP_ENTER]
+	var command: bool = key.is_command_or_control_pressed()
+	if key.keycode == KEY_ESCAPE:
+		end_edit()
+	elif enter and (command or (field == _summary_edit and not key.shift_pressed)):
+		submit_edit()
+	elif field == _summary_edit and ((enter and key.shift_pressed) or (key.keycode == KEY_DOWN and _at_end(field))):
+		if not _body_edit.visible:
+			_show_body_edit(true)
+		_body_edit.grab_focus()
+		_place_caret.call_deferred(_body_edit, Vector2(0, 0))
+	elif field == _body_edit and key.keycode == KEY_UP and _at_start(field):
+		_summary_edit.grab_focus()
+		_place_caret.call_deferred(_summary_edit, Vector2(-1, -1))
+	else:
+		return
+	field.accept_event()
+
+
+static func _at_end(field: TextEdit) -> bool:
+	var line: int = field.get_caret_line()
+	return line == field.get_line_count() - 1 and field.get_caret_wrap_index() == field.get_line_wrap_count(line)
+
+
+static func _at_start(field: TextEdit) -> bool:
+	return field.get_caret_line() == 0 and field.get_caret_wrap_index() == 0
+
+
+func _on_text_input(event: InputEvent, label: RichTextLabel) -> void:
+	var click: InputEventMouseButton = event as InputEventMouseButton
+	if click == null or not click.pressed or click.button_index != MOUSE_BUTTON_LEFT or _editing:
+		return
+	if not can_edit():
+		return
+	label.accept_event()
+	begin_edit(label, click.position)
+
+
+func _on_text_hover(label: RichTextLabel, inside: bool) -> void:
+	var hovered: Control = label if inside and not _editing and can_edit() else null
+	if inside or _hovered == label:
+		_hovered = hovered
+		queue_redraw()
+
+
+# --- The message and its hint row ------------------------------------------------
+
+func _build_hint() -> void:
+	_hint = HBoxContainer.new()
+	_hint_text = Label.new()
+	_hint_count = Label.new()
+	_hint.theme_type_variation = &"DetailsHint"
+	_hint.mouse_filter = Control.MOUSE_FILTER_STOP
+	_hint.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_hint.tooltip_text = tr("Show message")
+	_hint.mouse_entered.connect(_set_hint_hover.bind(true))
+	_hint.mouse_exited.connect(_set_hint_hover.bind(false))
+	_hint.hide()
+	_hint_text.theme_type_variation = &"DetailsHintText"
+	_hint_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_hint_text.clip_text = true
+	_hint_text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_hint_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hint_count.theme_type_variation = &"CountBadge"
+	_hint_count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hint.add_child(_hint_text)
+	_hint.add_child(_hint_count)
+	_hint.gui_input.connect(func(event: InputEvent) -> void:
+		var click: InputEventMouseButton = event as InputEventMouseButton
+		if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
+			_hint.accept_event()
+			fit_body())
+	var info: Control = _body.get_parent()
+	info.add_child(_hint)
+	info.move_child(_hint, _body.get_index())
+
+
+## The hint row under the mouse: the row shaded and its text brighter.
+func _set_hint_hover(on: bool) -> void:
+	_hint_hovered = on and _hint.visible
+	if _hint_hovered:
+		_hint_text.add_theme_color_override(&"font_color", get_theme_color(&"hint_hover_color", THEME_TYPE))
+	else:
+		_hint_text.remove_theme_color_override(&"font_color")
+	queue_redraw()
+
+
+func _body_line_height() -> float:
+	var font: Font = _body.get_theme_font(&"normal_font")
+	return font.get_height(_body.get_theme_font_size(&"normal_font_size")) \
+			+ _body.get_theme_constant(&"line_separation")
+
+
+## The height the message gets (with the hint row's when it shows).
+func _body_room() -> float:
+	var room: float = _body.size.y
+	if hint_shown():
+		room += _hint.size.y + float((_body.get_parent() as BoxContainer).get_theme_constant(&"separation"))
+	return room
+
+
+## Shows the hint row while the message has less than a line, and hides it
+## once it has a line and a half (so the row's own height does not flip it).
+func _update_hint() -> void:
+	if _hint == null:
+		return
+	if _editing or _shown_body.is_empty() or not _body.is_visible_in_tree():
+		_set_hint(false)
+		return
+	var room: float = _body_room()
+	var line: float = _body_line_height()
+	if _hint.visible:
+		_set_hint(room < line * 1.5)
+	else:
+		_set_hint(room < line)
+
+
+func _set_hint(shown: bool) -> void:
+	if _hint == null:
+		return
+	if shown:
+		var lines: PackedStringArray = PackedStringArray()
+		for line: String in _shown_body.split("\n"):
+			if not line.strip_edges().is_empty():
+				lines.append(line.strip_edges())
+		_hint_text.text = lines[0] if not lines.is_empty() else ""
+		_hint_count.text = tr("+%d lines") % (lines.size() - 1) if lines.size() > 2 \
+				else tr("+1 line")
+		_hint_count.visible = lines.size() > 1
+	_hint.visible = shown
+	if not shown and _hint_hovered:
+		_set_hint_hover(false)
+	# The message keeps its (too small) place, so the row knows when to go.
+	_body.modulate.a = 0.0 if shown else 1.0
+	_body.mouse_filter = Control.MOUSE_FILTER_IGNORE if shown else Control.MOUSE_FILTER_STOP
 
 
 func has_body() -> bool:
@@ -329,21 +760,131 @@ func _request_parent(source: String, oid: String, origin: LinkButton) -> void:
 		parent_requested.emit(source, oid, origin)
 
 
-func _show_body(text: String) -> void:
-	_body_text = text
+## Shows the message: `raw` as written, `text` without its trailer block
+## and `trailers` (`[{key, value}]`, co-authors left out).
+func _show_body(raw: String, text: String = raw, trailers: Array = []) -> void:
+	_body_text = raw
+	_build_shown(text, trailers)
 	_show_texts()
 	_body.scroll_to_line(0)
-	_body.visible = not text.is_empty()
+	if _editing:
+		return
+	_body.visible = not _shown_body.is_empty()
 	_body_separator.visible = _body.visible
 	body_shown.emit(_body.visible)
+	_update_hint.call_deferred()
+
+
+## `_shown_body` and its line kinds from the message's text and trailers.
+func _build_shown(text: String, trailers: Array) -> void:
+	var lines: PackedStringArray = PackedStringArray()
+	_line_kinds = PackedInt32Array()
+	_line_indents = PackedInt32Array()
+	_line_keys = PackedInt32Array()
+	if not text.is_empty():
+		var under: int = 0  # The indent of the bullet the lines above continue.
+		for raw: String in text.replace("\r", "").split("\n"):
+			var bullet: RegExMatch = _bullet.search(raw)
+			var kind: int = _LINE_TEXT
+			var indent: int = 0
+			var line: String = raw
+			if bullet == null and under > 0 and not raw.strip_edges().is_empty() \
+					and (raw.begins_with(" ") or raw.begins_with("\t")):
+				# An indented line under a bullet continues it, after its "• ".
+				kind = _LINE_BULLET
+				indent = under
+				line = "  " + raw.strip_edges(true, false)
+			elif bullet != null:
+				kind = _LINE_BULLET
+				var lead: String = bullet.get_string(1)
+				indent = 1 + floori(lead.replace("\t", "  ").length() / 2.0)
+				line = lead + "•" + raw.substr(lead.length() + 1)
+			elif raw.strip_edges().is_empty():
+				kind = _LINE_BLANK
+				line = ""
+			under = indent if kind == _LINE_BULLET else 0
+			lines.append(line)
+			_line_kinds.append(kind)
+			_line_indents.append(indent)
+			_line_keys.append(0)
+	if not trailers.is_empty() and not lines.is_empty():
+		lines.append("")
+		_line_kinds.append(_LINE_BLANK)
+		_line_indents.append(0)
+		_line_keys.append(0)
+	for trailer: Variant in trailers:
+		var key: String = String((trailer as Dictionary).get("key", ""))
+		lines.append(key + " " + String((trailer as Dictionary).get("value", "")))
+		_line_kinds.append(_LINE_TRAILER)
+		_line_indents.append(0)
+		_line_keys.append(key.length())
+	_shown_body = "\n".join(lines)
 
 
 func _show_texts() -> void:
 	var color: Color = get_theme_color(&"match_color", CommitList.LIST_THEME_TYPE)
 	CommitHeader._mark(_summary, _summary_text, highlight, color)
-	CommitHeader._mark(_body, _body_text, highlight, color)
+	_draw_body(color)
 	for chip: RefChip in ref_chips():
 		chip.highlight = highlight
+
+
+## Draws `_shown_body` line by line: blank lines half height, bullets
+## indented, trailers muted (the key dimmer), `highlight` marked throughout.
+func _draw_body(color: Color) -> void:
+	_body.clear()
+	var marks: Array[Vector2i] = CommitHeader.spans(_shown_body, highlight)
+	var muted: Color = get_theme_color(&"trailer_color", THEME_TYPE)
+	var key_color: Color = get_theme_color(&"trailer_key_color", THEME_TYPE)
+	var size_now: int = _body.get_theme_font_size(&"normal_font_size")
+	var at: int = 0
+	var lines: PackedStringArray = _shown_body.split("\n")
+	for i: int in lines.size():
+		var line: String = lines[i]
+		var kind: int = _line_kinds[i] if i < _line_kinds.size() else _LINE_TEXT
+		if i > 0:
+			_body.add_text("\n")
+		match kind:
+			_LINE_BLANK:
+				_body.push_font_size(maxi(floori(size_now / 2.0), 1))
+				_body.add_text("\u200b")
+				_body.pop()
+			_LINE_BULLET:
+				_body.push_indent(_line_indents[i])
+				CommitHeader._add_marked(_body, _shown_body, at, at + line.length(), marks, color)
+				_body.pop()
+			_LINE_TRAILER:
+				var key: int = _line_keys[i]
+				_body.push_font_size(maxi(size_now - 1, 1))
+				_body.push_color(key_color)
+				CommitHeader._add_marked(_body, _shown_body, at, at + key, marks, color)
+				_body.pop()
+				_body.push_color(muted)
+				CommitHeader._add_marked(_body, _shown_body, at + key, at + line.length(), marks, color)
+				_body.pop()
+				_body.pop()
+			_:
+				CommitHeader._add_marked(_body, _shown_body, at, at + line.length(), marks, color)
+		at += line.length() + 1
+
+
+## Adds `text[from, to)` to `label` with the parts inside `spans` on
+## `color`.
+static func _add_marked(label: RichTextLabel, text: String, from: int, to: int, marks: Array[Vector2i],
+		color: Color) -> void:
+	var at: int = from
+	for span: Vector2i in marks:
+		var start: int = maxi(span.x, at)
+		var end: int = mini(span.y, to)
+		if end <= start:
+			continue
+		label.add_text(text.substr(at, start - at))
+		label.push_bgcolor(color)
+		label.add_text(text.substr(start, end - start))
+		label.pop()
+		at = end
+	if to > at:
+		label.add_text(text.substr(at, to - at))
 
 
 ## Where `query` is in `text` (any case), as [start, end) spans.

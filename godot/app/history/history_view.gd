@@ -96,6 +96,13 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 var _empty_label: Label = null
 ## Over the list of a repository without commits: "No commits yet".
 var _empty: EmptyState = null
+## Asks Reword / Discard / Cancel before an inline reword's edits would be
+## left (`leave_reword`); `_reselecting` while the list goes back to the
+## edited commit.
+var _leave: ConfirmationDialog = null
+var _leave_proceed: Callable = Callable()
+var _leave_cancelled: Callable = Callable()
+var _reselecting: bool = false
 @onready var _commit_list: CommitList = %CommitList
 @onready var _search: FilterField = %SearchField
 @onready var _details: CommitDetails = %Details
@@ -118,6 +125,7 @@ func _ready() -> void:
 	_empty_label.hide()
 	_commit_list.add_child(_empty_label)
 	_commit_list.selection_changed.connect(_on_commit_selected)
+	_build_leave()
 	_commit_list.gui_input.connect(_on_list_key)
 	_commit_list.context_menu_requested.connect(func(row: int, at: Vector2) -> void:
 		var label: Dictionary = _commit_list.label_at(row, at)
@@ -858,8 +866,24 @@ func _try_parent_navigation() -> void:
 
 
 func _on_commit_selected() -> void:
+	var header: CommitHeader = _details.header()
+	var picked: String = _commit_list.hash_at(_commit_list.cursor)
+	if not _reselecting and header.is_dirty() and picked != header.edit_oid():
+		if picked.is_empty():
+			return  # A reload clears the list for a moment: the edit stays.
+		var back: String = header.edit_oid()
+		leave_reword(_on_commit_selected, func() -> void:
+			var row: int = session.graph_find_commit(back) if session != null else -1
+			if row >= 0:
+				_reselecting = true
+				_select(row)
+				_reselecting = false
+			header.begin_edit())
+		return
+	if _reselecting:
+		return
 	_cancel_parent_navigation()
-	_selected_oid = _commit_list.hash_at(_commit_list.cursor)
+	_selected_oid = picked
 	if not _selected_oid.is_empty():
 		_restore_oid = ""
 		_head_pending = false
@@ -1072,3 +1096,71 @@ func _select_newest_if_none() -> void:
 	elif _commit_list.row_count() > 0:
 		_select(0)
 
+
+# --- Inline reword (UX.md History editing) ---------------------------------------
+
+## Whether the details hold an inline reword's edits.
+func reword_dirty() -> bool:
+	return is_node_ready() and _details.header().is_dirty()
+
+
+## Runs `proceed` now without inline reword edits, else after Reword (the
+## edits reworded) or Discard; Cancel runs `cancelled` and goes back to the
+## edit.
+func leave_reword(proceed: Callable, cancelled: Callable = Callable()) -> void:
+	if not reword_dirty():
+		proceed.call()
+		return
+	_leave_proceed = proceed
+	_leave_cancelled = cancelled
+	_leave.dialog_text = tr("Reword “%s” with your edits?") % _details.header().summary_text()
+	_leave.reset_size()
+	_leave.popup_centered(Vector2i(420, 0))
+	_leave.get_ok_button().grab_focus()
+
+
+## The open Reword / Discard / Cancel question, or null (tests).
+func leave_dialog() -> ConfirmationDialog:
+	return _leave if _leave != null and _leave.visible else null
+
+
+## Answers the open question as its button `answer` would (`ok`,
+## `discard` or `cancel`), for tests.
+func answer_leave(answer: String) -> void:
+	if leave_dialog() == null:
+		return
+	_leave.hide()
+	match answer:
+		"ok":
+			_leave.confirmed.emit()
+		"discard":
+			_leave.custom_action.emit(&"discard")
+		_:
+			_leave.canceled.emit()
+
+
+func _build_leave() -> void:
+	_leave = ConfirmationDialog.new()
+	_leave.title = "Unsaved message"
+	_leave.dialog_autowrap = true
+	_leave.ok_button_text = "Reword"
+	_leave.get_ok_button().theme_type_variation = &"PrimaryButton"
+	_leave.add_button("Discard", false, &"discard")
+	# Reword runs the edit, then goes on once it is done (a quit waits for it).
+	_leave.confirmed.connect(func() -> void:
+		_details.header().submit_edit(func(ok: bool) -> void: _take_leave(ok)))
+	_leave.custom_action.connect(func(action: StringName) -> void:
+		if action == &"discard":
+			_leave.hide()
+			_details.header().end_edit()
+			_take_leave(true))
+	_leave.canceled.connect(func() -> void: _take_leave(false))
+	add_child(_leave)
+
+
+func _take_leave(go: bool) -> void:
+	var next: Callable = _leave_proceed if go else _leave_cancelled
+	_leave_proceed = Callable()
+	_leave_cancelled = Callable()
+	if next.is_valid():
+		next.call()

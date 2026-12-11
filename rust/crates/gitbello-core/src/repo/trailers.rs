@@ -1,5 +1,6 @@
-//! `Co-authored-by:` trailers: the co-authors shown beside a commit's
-//! author in the history rows and the commit details.
+//! Commit message trailers: the `Co-authored-by:` co-authors shown beside a
+//! commit's author in the history rows and the commit details, and the
+//! trailer block the details show apart from the description's text.
 
 /// The trailer key, matched without case as git does.
 pub const COAUTHOR_KEY: &str = "Co-authored-by";
@@ -65,6 +66,66 @@ pub fn coauthor_values(message: &str) -> Vec<&str> {
         .collect()
 }
 
+/// A trailer of a commit message: `key: value`, the value's continuation
+/// lines joined with single spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trailer {
+    pub key: String,
+    pub value: String,
+}
+
+/// A trailer key as git reads one: letters, digits and dashes.
+fn trailer_key(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(':')?;
+    let key = key.trim_end();
+    let ok = !key.is_empty()
+        && !line.starts_with(char::is_whitespace)
+        && key.chars().all(|c| c.is_alphanumeric() || c == '-')
+        // A bare URL is not a trailer.
+        && !value.starts_with("//");
+    ok.then_some((key, value.trim()))
+}
+
+/// A description (the message after its subject) split into its text and
+/// its trailer block: the last paragraph, when every line in it is a
+/// `Key: value` trailer or an indented continuation of one. Without such a
+/// block the text is the whole description and the list is empty.
+pub fn split_trailers(description: &str) -> (&str, Vec<Trailer>) {
+    let description = description.trim_end();
+    let lines: Vec<&str> = description.lines().collect();
+    let start = lines
+        .iter()
+        .rposition(|line| line.trim().is_empty())
+        .map_or(0, |blank| blank + 1);
+    let mut trailers: Vec<Trailer> = Vec::new();
+    for line in &lines[start..] {
+        if let Some((key, value)) = trailer_key(line) {
+            trailers.push(Trailer {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            });
+        } else if let (true, Some(last)) =
+            (line.starts_with(char::is_whitespace), trailers.last_mut())
+        {
+            last.value = format!("{} {}", last.value, line.trim()).trim().to_owned();
+        } else {
+            return (description, Vec::new());
+        }
+    }
+    if trailers.is_empty() {
+        return (description, Vec::new());
+    }
+    // The text ends at the newline before the block's first line.
+    let cut = match start {
+        0 => 0,
+        _ => description
+            .match_indices('\n')
+            .nth(start - 1)
+            .map_or(description.len(), |(at, _)| at),
+    };
+    (description[..cut].trim_end(), trailers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +176,44 @@ mod tests {
         );
         assert!(coauthor_values("Subject only").is_empty());
         assert!(coauthor_values("Subject\n\nCo-authored-by is mentioned here").is_empty());
+    }
+
+    #[test]
+    fn splits_the_trailer_block_from_the_text() {
+        let (text, trailers) = split_trailers(
+            "Why it changed.\n\n- one\n- two\n\nSigned-off-by: Me <me@x>\nFixes: #12\nReviewed-by: Ada\n  Lovelace <ada@x>\n",
+        );
+        assert_eq!(text, "Why it changed.\n\n- one\n- two");
+        let pairs: Vec<(&str, &str)> = trailers
+            .iter()
+            .map(|t| (t.key.as_str(), t.value.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("Signed-off-by", "Me <me@x>"),
+                ("Fixes", "#12"),
+                ("Reviewed-by", "Ada Lovelace <ada@x>")
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_prose_and_lone_trailers() {
+        let prose = "Text.\n\nThis line: is prose\nand this one is not a trailer";
+        assert_eq!(split_trailers(prose), (prose, Vec::new()));
+        let (text, trailers) = split_trailers("Signed-off-by: Me <me@x>");
+        assert_eq!(text, "");
+        assert_eq!(trailers.len(), 1);
+        let (text, trailers) = split_trailers("Body\r\n\r\nLink: https://x.test/a\r\n");
+        assert_eq!(
+            (text, trailers[0].value.as_str()),
+            ("Body", "https://x.test/a")
+        );
+        assert_eq!(split_trailers(""), ("", Vec::new()));
+        let spaced = "Body\n\nKey with space: no";
+        assert_eq!(split_trailers(spaced), (spaced, Vec::new()));
+        let url = "Body\n\nhttps://x.test/a";
+        assert_eq!(split_trailers(url), (url, Vec::new()));
     }
 }

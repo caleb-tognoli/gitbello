@@ -1163,9 +1163,11 @@ static func _add_avatars(theme: Theme, p: Palette) -> void:
 static func _add_commit_details(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"DetailsInfo", &"VBoxContainer")
 	theme.set_constant(&"separation", &"DetailsInfo", 8)
-	_variation(theme, &"CommitSummary", &"RichTextLabel")
-	theme.set_font(&"normal_font", &"CommitSummary", bold_font())
-	theme.set_font_size(&"normal_font_size", &"CommitSummary", 17)
+	# Not `CommitSummary`: that is the commit box's field, whose boxes would
+	# draw around this label too.
+	_variation(theme, &"DetailsSummary", &"RichTextLabel")
+	theme.set_font(&"normal_font", &"DetailsSummary", bold_font())
+	theme.set_font_size(&"normal_font_size", &"DetailsSummary", 17)
 	_variation(theme, &"DetailsRow", &"HFlowContainer")
 	theme.set_constant(&"h_separation", &"DetailsRow", 18)
 	theme.set_constant(&"v_separation", &"DetailsRow", 4)
@@ -1209,6 +1211,46 @@ static func _add_commit_details(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"CommitBody", &"RichTextLabel")
 	theme.set_font_size(&"normal_font_size", &"CommitBody", 14)
 	theme.set_constant(&"line_separation", &"CommitBody", 2)
+	# The message's trailers, muted under its text (the keys dimmer).
+	theme.set_color(&"trailer_color", &"CommitDetails", p.text_muted)
+	theme.set_color(&"trailer_key_color", &"CommitDetails", Color(p.text_muted, 0.7))
+	# The row standing in for a message the split hides: its first line, muted,
+	# then "+N lines".
+	_variation(theme, &"DetailsHint", &"HBoxContainer")
+	theme.set_constant(&"separation", &"DetailsHint", 8)
+	_variation(theme, &"DetailsHintText", &"Label")
+	theme.set_color(&"font_color", &"DetailsHintText", p.text_muted)
+	theme.set_font_size(&"font_size", &"DetailsHintText", 14)
+	# Rewording in place: an outline around the summary or message under the
+	# mouse, then fields drawn around the same text (no margins inside, so
+	# the text stays where it was).
+	var hover: StyleBoxFlat = _box(Color.TRANSPARENT, 4, Vector4.ZERO, p.border, 1)
+	hover.expand_margin_left = 6
+	hover.expand_margin_right = 6
+	hover.expand_margin_top = 3
+	hover.expand_margin_bottom = 3
+	theme.set_stylebox(&"edit_hover", &"CommitDetails", hover)
+	# The hint row under the mouse: shaded like a hovered list row, text brighter.
+	var hint_hover: StyleBoxFlat = _box(p.hovered, 4)
+	hint_hover.expand_margin_left = 6
+	hint_hover.expand_margin_right = 6
+	hint_hover.expand_margin_top = 2
+	hint_hover.expand_margin_bottom = 2
+	theme.set_stylebox(&"hint_hover", &"CommitDetails", hint_hover)
+	theme.set_color(&"hint_hover_color", &"CommitDetails", p.text)
+	var edit: StyleBoxFlat = _box(p.raised, 4, Vector4.ZERO, p.accent, 1)
+	edit.expand_margin_left = 6
+	edit.expand_margin_right = 6
+	edit.expand_margin_top = 3
+	edit.expand_margin_bottom = 3
+	for type: StringName in [&"DetailsSummaryEdit", &"DetailsBodyEdit"]:
+		_variation(theme, type, &"TextEdit")
+		theme.set_stylebox(&"normal", type, edit)
+		theme.set_stylebox(&"focus", type, edit)
+	theme.set_font(&"font", &"DetailsSummaryEdit", bold_font())
+	theme.set_font_size(&"font_size", &"DetailsSummaryEdit", 17)
+	theme.set_font_size(&"font_size", &"DetailsBodyEdit", 14)
+	theme.set_constant(&"line_spacing", &"DetailsBodyEdit", 2)
 	# Icons beside the details are dimmed with their text.
 	theme.set_color(&"icon_tint", &"CommitDetails", Color(1, 1, 1, 0.65))
 	theme.set_constant(&"icon_size", &"CommitDetails", 14)

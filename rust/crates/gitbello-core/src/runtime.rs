@@ -4488,6 +4488,10 @@ impl Runtime {
         let list = state.rewritable()?;
         let branch = state.current_branch()?.to_owned();
         let plan = list.plan(oid, &action).ok()?;
+        // How far below HEAD the commit is: a reword keeps it there.
+        let depth = matches!(action, RewriteAction::Reword(_))
+            .then(|| list.index(oid))
+            .flatten();
         let subject = match &action {
             RewriteAction::Reword(message) | RewriteAction::Squash(message) => {
                 crate::changes::split_message(message).0
@@ -4501,6 +4505,7 @@ impl Runtime {
             changes: 0,
             commits: 0,
             keep_files: false,
+            oid: None,
         };
         let onto = plan
             .base
@@ -4523,6 +4528,14 @@ impl Runtime {
                 }
                 backend.rewrite_history(&toplevel, &plan, cancel)?;
                 let after = backend.resolve(&toplevel, "HEAD", &CancelToken::new())?;
+                let mut done = done;
+                if let (Some(depth), Some(head)) = (depth, after.as_deref()) {
+                    let rev = format!("{head}~{depth}");
+                    done.oid = backend
+                        .resolve(&toplevel, &rev, &CancelToken::new())
+                        .ok()
+                        .flatten();
+                }
                 Ok(match (before, after) {
                     (Some(before), Some(after)) if before != after => {
                         JobOutput::Rebased(Box::new(RebaseUndo {

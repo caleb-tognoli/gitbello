@@ -35,6 +35,8 @@ signal compare_requested(target: String)
 signal message_suggested(summary: String, body: String)
 ## A Restack stopped on conflicts in worktree `path`: show its resolver.
 signal conflicts_requested(path: String)
+## A reword made in place finished: commit `oid` is the reworded one.
+signal reworded(oid: String)
 
 ## Delete toasts' titles by what goes, with the names on rows under them.
 const DELETING: Dictionary[String, String] = {"branch": "Deleting branch", "remote branch": "Deleting remote branch",
@@ -1586,22 +1588,40 @@ func _ask_rewrite_message(oid: String, action: String, check: Dictionary, origin
 	_form.open()
 
 
-## Asks first when the edit rewrites pushed commits or many; then runs it.
+## Asks first when the edit rewrites pushed commits or many; then runs it
+## (`then(ok)` once it finishes).
 func _confirm_rewrite(oid: String, action: String, check: Dictionary, subject: String, summary: String,
-		body: String, origin: Control) -> void:
+		body: String, origin: Control, then: Callable = Callable()) -> void:
 	_confirm_rewrite_then(check, action,
-			func() -> void: _run_rewrite(oid, action, subject, summary, body, origin))
+			func() -> void: _run_rewrite(oid, action, subject, summary, body, origin, then))
 
 
 func _run_rewrite(oid: String, action: String, subject: String, summary: String, body: String,
-		origin: Control) -> void:
+		origin: Control, then: Callable = Callable()) -> void:
 	var job: int = session.rewrite_history(oid, action, summary, body)
 	if job >= 0:
 		_rewrites[job] = action
 	var shown: String = summary if not summary.is_empty() else subject
 	var doing: String = tr(REWRITE_DOING.get(action, "Editing history")) % shown if not shown.is_empty() \
 			else tr("Editing history")
-	_track(job, doing, "", Callable(), origin)
+	_track(job, doing, "", then, origin)
+
+
+## Rewords `oid` with `summary` and `body`, typed in History's details: no
+## dialog (a reword of many commits still asks first). Once done, `reworded`
+## names the new commit and `then(ok)` runs.
+func reword_inline(oid: String, summary: String, body: String, then: Callable = Callable()) -> void:
+	var check: Dictionary = session.rewrite_check(oid, "reword")
+	if not bool(check.get("ok", false)) or summary.strip_edges().is_empty():
+		if then.is_valid():
+			then.call(false)
+		return
+	_confirm_rewrite(oid, "reword", check, summary, summary, body, Actions.origin(), func(ok: bool) -> void:
+		var reworded_oid: String = String(session.undoable_commit().get("rewrite_oid", "")) if ok else ""
+		if not reworded_oid.is_empty():
+			reworded.emit(reworded_oid)
+		if then.is_valid():
+			then.call(ok))
 
 
 ## Absorb's preview of the ticked changes, or of `commit` (`{hash,

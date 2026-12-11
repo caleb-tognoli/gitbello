@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Commit details
+- Reword an unpushed commit in place: in History's details, a click on the summary or
+  message edits it, Enter (Ctrl+Enter in the message) rewords and Escape cancels. Leaving
+  with unsaved edits asks Reword, Discard or Cancel. Pushed commits keep Reword….
+- The message shows its trailers (Signed-off-by, Fixes…) in a muted block after the
+  text, without the co-authors shown above, with bullets indented.
+- When the details are dragged too short for the message, a row shows its first line and
+  "+N lines"; a click makes room for it.
+- The details' summary is plain bold text again, no longer drawn in a field's box.
+
 ### Check boxes
 - A partly checked box is drawn as the empty box with a filled square inside, instead of
   a filled box with a dash.

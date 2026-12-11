@@ -354,6 +354,16 @@ func _ready() -> void:
 			_changes.open_first_conflict())
 	_ops.compare_requested.connect(func(target: String) -> void:
 		open_compare(current_side(), target, false))
+	# Rewording in place in History's details (UX.md History editing).
+	var header: CommitHeader = _history.details().header()
+	header.edit_check = func() -> bool:
+		return view == View.HISTORY and is_visible_in_tree() and Actions.is_enabled(&"commit.reword_inline") \
+				and String(commit_target().get("hash", "")) == header.commit_oid()
+	header.reword_requested.connect(func(oid: String, summary: String, body: String, then: Callable) -> void:
+		_ops.reword_inline(oid, summary, body, then))
+	_ops.reworded.connect(func(oid: String) -> void:
+		if view == View.HISTORY:
+			_history.reveal_commit(oid, true))
 	_ops.message_suggested.connect(func(summary: String, body: String) -> void:
 		_changes.commit_box().suggest_message(summary, body))
 	_overlay_cancel.pressed.connect(func() -> void:
@@ -1259,6 +1269,9 @@ func show_view(which: View) -> void:
 	if view == View.CHANGES and which != View.CHANGES and has_unsaved_edits():
 		leave_edits(show_view.bind(which), func() -> void: _apply_view(view))
 		return
+	if view == View.HISTORY and which != View.HISTORY and _history.reword_dirty():
+		_history.leave_reword(show_view.bind(which), func() -> void: _apply_view(view))
+		return
 	_has_wanted = false
 	if not is_shown(which):
 		_open_tab(which)
@@ -1324,18 +1337,23 @@ func _focus_history_search() -> void:
 		_history.focus_search()
 
 
-## Whether the Changes diff has edits not saved yet.
+## Whether the Changes diff has edits not saved yet, or History's details
+## an inline reword's.
 func has_unsaved_edits() -> bool:
-	return _changes != null and _changes.unsaved().is_dirty()
+	return (_changes != null and _changes.unsaved().is_dirty()) or (_history != null and _history.reword_dirty())
 
 
 ## Runs `proceed` now without unsaved edits, else once they are saved or
-## dropped (Save / Discard / Cancel); Cancel runs `cancelled`.
+## dropped (Save / Discard / Cancel; History's inline reword: Reword /
+## Discard / Cancel); Cancel runs `cancelled`.
 func leave_edits(proceed: Callable, cancelled: Callable = Callable()) -> void:
-	if not has_unsaved_edits():
-		proceed.call()
+	if _changes != null and _changes.unsaved().is_dirty():
+		_changes.unsaved().leave(leave_edits.bind(proceed, cancelled), cancelled)
 		return
-	_changes.unsaved().leave(proceed, cancelled)
+	if _history != null and _history.reword_dirty():
+		_history.leave_reword(proceed, cancelled)
+		return
+	proceed.call()
 
 
 # --- View switch layout ----------------------------------------------------------

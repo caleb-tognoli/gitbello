@@ -119,6 +119,8 @@ fn rewords_and_undoes() {
     let done = undo.rewrite.expect("a history edit");
     assert_eq!(done.kind, RewriteKind::Reword);
     assert_eq!(done.subject, "Add b, reworded");
+    // The reworded commit, still one below HEAD, for History to select.
+    assert_eq!(done.oid, Some(oid(&repo, "HEAD~1")));
     ok(&mut rt, &key, |rt| rt.undo_rebase(&key));
     assert_eq!(repo.head(), before);
     assert!(!repo.path().join(".git/gitbello-rewrite").exists());

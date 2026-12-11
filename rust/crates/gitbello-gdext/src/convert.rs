@@ -531,10 +531,15 @@ pub fn worktrees(
 }
 
 /// `{oid, parents, author, email, time, committer, committer_email,
-/// commit_time, summary, body, file_count, additions, deletions, coauthors}`
+/// commit_time, summary, body, body_text, trailers, file_count, additions, deletions, coauthors}`
 /// (coauthors as `[{name, email}]`, from the `Co-authored-by` trailers).
 pub fn commit_info(commit: &CommitDetails) -> VarDictionary {
     let parents: PackedStringArray = commit.parents.iter().map(|p| gstr(p)).collect();
+    let (text, trailers) = commit.description();
+    let mut shown: Array<VarDictionary> = Array::new();
+    for trailer in &trailers {
+        shown.push(&vdict! { "key" => &gstr(&trailer.key), "value" => &gstr(&trailer.value) });
+    }
     vdict! {
         "oid" => &gstr(&commit.oid),
         "parents" => &parents,
@@ -546,6 +551,10 @@ pub fn commit_info(commit: &CommitDetails) -> VarDictionary {
         "commit_time" => commit.committer_time,
         "summary" => &gstr(commit.summary()),
         "body" => &gstr(commit.body()),
+        // The body without its trailer block, and the block's trailers
+        // (`[{key, value}]`, co-authors left out).
+        "body_text" => &gstr(text),
+        "trailers" => &shown,
         "file_count" => to_i64(commit.files.len()),
         "additions" => i64::from(commit.additions),
         "deletions" => i64::from(commit.deletions),
@@ -1279,7 +1288,8 @@ pub fn operation_info(state: &RepoState) -> VarDictionary {
 ///
 /// After a history edit made here, `rewrite` is what it did (`reword`,
 /// `squash`, `fixup`, `drop`, `move_up`, `move_down`; else empty) and
-/// `rewrite_subject` the edited commit's subject; Undo undoes the edit.
+/// `rewrite_subject` the edited commit's subject, `rewrite_oid` the edited
+/// commit after it (a reword's, else empty); Undo undoes the edit.
 /// After a reset made here, `reset` is its mode (`keep_staged`,
 /// `keep_changes`, `discard`; else empty) and `rebase_onto` the commit HEAD
 /// was reset to; Undo undoes the reset.
@@ -1317,6 +1327,8 @@ pub fn undoable_commit(state: &RepoState) -> VarDictionary {
         "rebase_onto" => &gstr(undo.map_or("", |u| u.onto.as_str())),
         "rewrite" => rewrite.map_or("", |r| r.kind.id()),
         "rewrite_subject" => &gstr(rewrite.map_or("", |r| r.subject.as_str())),
+        // The edited commit after the edit (a reword's), or "".
+        "rewrite_oid" => &gstr(rewrite.and_then(|r| r.oid.as_deref()).unwrap_or_default()),
         "reset" => undo.and_then(|u| u.reset.as_ref()).map_or("", |r| r.mode.id()),
         "run" => operation_id(undo.and_then(|u| u.run).map(|r| r.operation)),
         "run_count" => undo.and_then(|u| u.run).map_or(0, |r| i64::from(r.count)),

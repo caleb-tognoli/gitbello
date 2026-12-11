@@ -417,6 +417,9 @@ pub struct RewriteDone {
     /// The edit took changes from the working copy: its undo keeps every
     /// file as it is, so they show as changes again.
     pub keep_files: bool,
+    /// The edited commit as it is after the edit, when the edit keeps it (a
+    /// reword's new commit), so the history can keep it selected.
+    pub oid: Option<String>,
 }
 
 #[cfg(test)]
