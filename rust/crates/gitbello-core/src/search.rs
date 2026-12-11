@@ -9,12 +9,19 @@
 //! every other colour off, so each match's place in the line is read from
 //! the output itself, whatever the pattern ([`GrepParser`]).
 //!
+//! Before the lines, a name pass lists the files searched (`git ls-files`,
+//! or a diff of a commit's tree from the empty tree) and ranks the best
+//! [`MAX_NAME_MATCHES`] whose path matches the text as the command palette
+//! ranks files ([`crate::palette::match_names`]); those files come first.
+//!
 //! A [`SearchLoader`] reads that stream on a job into a [`SearchResults`]
-//! table, files in git's order and their lines in order (the context lines
-//! apart from the matches), while readers take short read locks. It stops
+//! table, the files matching by name first, then the others in git's order,
+//! each with its lines in order (the context lines apart from the matches),
+//! while readers take short read locks. It stops
 //! at [`MAX_MATCHES`]. A [`PreviewLoader`] reads
 //! one file's text, coloured, for the preview beside the results.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,6 +35,7 @@ use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::highlight::hints::HINT_LINES;
 use crate::highlight::{detect, line_text, LineState, LineStates, Syntax};
 use crate::jobs::{JobId, JobOutput, JobScheduler, JobSpec};
+use crate::palette::{match_names, NameMatch, NameOptions};
 use crate::repo::{git_path, ParseError};
 
 /// Label of search jobs on the scheduler.
@@ -37,6 +45,8 @@ pub const SEARCH_PREVIEW_JOB_LABEL: &str = "load search preview";
 
 /// A search stops reading once it found this many matches.
 pub const MAX_MATCHES: usize = 10_000;
+/// The most files a search lists for matching by name.
+pub const MAX_NAME_MATCHES: usize = 20;
 /// A matching line longer than this many characters is kept as a window of
 /// this many around its first match.
 pub const LINE_CHARS: usize = 500;
@@ -88,12 +98,27 @@ pub struct SearchQuery {
     pub paths: String,
     /// The commit whose tree is searched; `None` for the working copy.
     pub rev: Option<String>,
+    /// Also the files whose path matches the text (not with `regex`).
+    pub names: bool,
 }
 
 impl SearchQuery {
     /// A query without text searches nothing.
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
+    }
+
+    /// Whether files are matched by name too.
+    pub fn matches_names(&self) -> bool {
+        self.names && !self.regex && !self.text.trim().is_empty()
+    }
+
+    /// How names are compared: Match case and Whole word.
+    pub fn name_options(&self) -> NameOptions {
+        NameOptions {
+            match_case: self.match_case,
+            whole_word: self.whole_word,
+        }
     }
 
     /// The path filter as pathspecs: each word as git reads it, `!word` as
@@ -300,13 +325,17 @@ impl GrepParser {
     }
 }
 
-/// A file with matches.
+/// A file with matches: by name, in its lines, or both.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchFile {
     pub path: PathBuf,
+    /// Where its path matches the text by name, as `[start, end)`
+    /// character offsets in the `/`-separated path; empty when only its
+    /// lines match.
+    pub name_ranges: Vec<(u32, u32)>,
     /// Its lines among [`SearchResults::line`].
     pub lines: Range<usize>,
-    /// Matches in those lines.
+    /// Matches in those lines, and one for its name when it matches.
     pub matches: usize,
     /// Its context lines among [`SearchResults::context_line`].
     pub context: Range<usize>,
@@ -418,6 +447,15 @@ pub enum ResultsText {
     Paths,
 }
 
+/// A place F3 stops at: a file's name or a matching line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchStop {
+    /// The header of file `index`, whose name matches.
+    Name(usize),
+    /// Matching line `index`.
+    Line(usize),
+}
+
 /// What a search found so far.
 #[derive(Debug, Default)]
 pub struct SearchResults {
@@ -426,43 +464,112 @@ pub struct SearchResults {
     context: Vec<ContextLine>,
     matches: usize,
     capped: bool,
+    /// Files matching by name, by path: their lines join them as they come.
+    named: HashMap<PathBuf, usize>,
+    /// The file the last line went to.
+    current: Option<usize>,
+    /// Files listed for the name pass, for the CLI.
+    names_listed: usize,
 }
 
 impl SearchResults {
-    /// Adds a line; files come in order, so a new path is a new file. Past
-    /// the cap nothing is added (the context after the last match).
+    /// Lists the files matching by name, best first, before any line; each
+    /// counts as a match.
+    pub fn set_names(&mut self, names: Vec<NameMatch>, listed: usize) {
+        self.names_listed = listed;
+        for name in names {
+            let path = PathBuf::from(&name.path);
+            self.named.insert(path.clone(), self.files.len());
+            self.files.push(SearchFile {
+                path,
+                name_ranges: name.ranges,
+                lines: 0..0,
+                matches: 1,
+                context: 0..0,
+            });
+            self.matches += 1;
+        }
+    }
+
+    /// Files listed for matching by name.
+    pub fn names_listed(&self) -> usize {
+        self.names_listed
+    }
+
+    /// Adds a line; a file's lines come together, so a new path is a new
+    /// file (or one already listed by name). Past the cap nothing is added
+    /// (the context after the last match).
     pub fn push(&mut self, record: GrepRecord) {
         if self.capped {
             return;
         }
-        let same = self.files.last().is_some_and(|f| f.path == record.path);
+        let same = self
+            .current
+            .is_some_and(|at| self.files[at].path == record.path);
         if !same {
             let (at, context) = (self.lines.len(), self.context.len());
-            self.files.push(SearchFile {
-                path: record.path.clone(),
-                lines: at..at,
-                matches: 0,
-                context: context..context,
-            });
+            let file = match self.named.get(&record.path) {
+                Some(&file) => file,
+                None => {
+                    self.files.push(SearchFile {
+                        path: record.path.clone(),
+                        name_ranges: Vec::new(),
+                        lines: 0..0,
+                        matches: 0,
+                        context: 0..0,
+                    });
+                    self.files.len() - 1
+                }
+            };
+            let entry = &mut self.files[file];
+            entry.lines = at..at;
+            entry.context = context..context;
+            self.current = Some(file);
         }
-        let file = self.files.len() - 1;
+        let Some(file) = self.current else {
+            return;
+        };
         if record.context {
             self.context.push(ContextLine::new(file, record));
-            if let Some(entry) = self.files.last_mut() {
-                entry.context.end = self.context.len();
-            }
+            self.files[file].context.end = self.context.len();
             return;
         }
         let count = record.ranges.len().max(1);
         self.lines.push(SearchLine::new(file, record));
-        if let Some(entry) = self.files.last_mut() {
-            entry.lines.end = self.lines.len();
-            entry.matches += count;
-        }
+        let entry = &mut self.files[file];
+        entry.lines.end = self.lines.len();
+        entry.matches += count;
         self.matches += count;
         if self.matches >= MAX_MATCHES {
             self.capped = true;
         }
+    }
+
+    /// The first of [`Self::stops`].
+    pub fn first_stop(&self) -> Option<SearchStop> {
+        let file = self
+            .files
+            .iter()
+            .position(|f| !f.name_ranges.is_empty() || !f.lines.is_empty())?;
+        let entry = &self.files[file];
+        Some(if entry.name_ranges.is_empty() {
+            SearchStop::Line(entry.lines.start)
+        } else {
+            SearchStop::Name(file)
+        })
+    }
+
+    /// Where F3 stops, in list order: each file's name when it matches,
+    /// then its matching lines.
+    pub fn stops(&self) -> Vec<SearchStop> {
+        let mut out = Vec::with_capacity(self.files.len() + self.lines.len());
+        for (index, file) in self.files.iter().enumerate() {
+            if !file.name_ranges.is_empty() {
+                out.push(SearchStop::Name(index));
+            }
+            out.extend(file.lines.clone().map(SearchStop::Line));
+        }
+        out
     }
 
     pub fn files(&self) -> &[SearchFile] {
@@ -578,8 +685,14 @@ impl SearchResults {
                 self.files.len()
             }
             ResultsText::Lines => {
+                let mut names = 0;
                 for (index, file) in self.files.iter().enumerate() {
                     let path = slashed(file);
+                    if file.lines.is_empty() && !file.name_ranges.is_empty() {
+                        out.push_str(&path);
+                        out.push('\n');
+                        names += 1;
+                    }
                     for entry in self.file_lines(index) {
                         match entry {
                             ResultLine::Match(at) => {
@@ -602,7 +715,7 @@ impl SearchResults {
                         }
                     }
                 }
-                self.lines.len() + self.context.len()
+                names + self.lines.len() + self.context.len()
             }
         };
         (out, count)
@@ -631,6 +744,11 @@ pub struct SearchProgress {
     pub first_line: Option<Duration>,
     /// Time from the start until the search ended.
     pub total: Option<Duration>,
+    /// Files matching by name, and how many were listed for it.
+    pub names: usize,
+    pub names_listed: usize,
+    /// Time the name pass took, when it ran.
+    pub names_time: Option<Duration>,
 }
 
 #[derive(Debug)]
@@ -638,6 +756,7 @@ struct Status {
     state: SearchLoad,
     first_line: Option<Duration>,
     total: Option<Duration>,
+    names_time: Option<Duration>,
 }
 
 #[derive(Debug)]
@@ -702,6 +821,7 @@ impl SearchLoader {
                     state: SearchLoad::Loading,
                     first_line: None,
                     total: None,
+                    names_time: None,
                 }),
                 cancel: CancelToken::new(),
                 started: Instant::now(),
@@ -737,13 +857,19 @@ impl SearchLoader {
     }
 
     pub fn progress(&self) -> SearchProgress {
-        let (files, lines, matches, capped) = {
+        let (files, lines, matches, capped, names, names_listed) = {
             let results = self.results();
             (
                 results.files().len(),
                 results.line_count(),
                 results.match_count(),
                 results.is_capped(),
+                results
+                    .files()
+                    .iter()
+                    .filter(|f| !f.name_ranges.is_empty())
+                    .count(),
+                results.names_listed(),
             )
         };
         let status = self.shared.status();
@@ -755,6 +881,9 @@ impl SearchLoader {
             state: status.state.clone(),
             first_line: status.first_line,
             total: status.total,
+            names,
+            names_listed,
+            names_time: status.names_time,
         }
     }
 
@@ -769,7 +898,67 @@ impl Drop for SearchLoader {
     }
 }
 
+/// The best files matching `query` by name, and how many were listed:
+/// those whose path matches among the files searched (a working copy's
+/// listed files that are not there, deleted ones and submodules, left out).
+fn name_pass(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    query: &SearchQuery,
+    cancel: &CancelToken,
+) -> Result<(Vec<NameMatch>, usize), GitError> {
+    let paths = backend.list_search_paths(toplevel, query, cancel)?;
+    let options = query.name_options();
+    if query.rev.is_some() {
+        let found = match_names(
+            &query.text,
+            paths.iter().map(String::as_str),
+            options,
+            MAX_NAME_MATCHES,
+        );
+        return Ok((found, paths.len()));
+    }
+    // A few spare for the paths that turn out not to be files.
+    let mut found = match_names(
+        &query.text,
+        paths.iter().map(String::as_str),
+        options,
+        MAX_NAME_MATCHES * 2,
+    );
+    found.retain(|name| toplevel.join(&name.path).is_file());
+    found.truncate(MAX_NAME_MATCHES);
+    Ok((found, paths.len()))
+}
+
 fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &Shared) {
+    if query.matches_names() {
+        let named = name_pass(backend, toplevel, query, &shared.cancel);
+        let mut status = shared.status();
+        status.names_time = Some(shared.started.elapsed());
+        drop(status);
+        match named {
+            Ok((found, listed)) => {
+                shared
+                    .results
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .set_names(found, listed);
+                shared.bump();
+            }
+            Err(err) => {
+                let mut status = shared.status();
+                status.state = if err.kind == GitErrorKind::Cancelled {
+                    SearchLoad::Cancelled
+                } else {
+                    SearchLoad::Failed(err)
+                };
+                status.total = Some(shared.started.elapsed());
+                drop(status);
+                shared.bump();
+                return;
+            }
+        }
+    }
     let capped = || {
         shared
             .results

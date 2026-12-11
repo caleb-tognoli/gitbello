@@ -4,17 +4,21 @@ extends VirtualList
 ## around the visible rows): a header row per file (a fold arrow, then the
 ## file drawn as the file lists draw it by `FileRowPainter`: its status icon
 ## when it has local changes (an unchanged file's folder starts in the icon's
-## place), the folder muted, the name; the number of matches at
-## the right edge), then, unless the file is folded, its matching lines (the
+## place), the folder muted, the name, the letters matching by name tinted;
+## the number of matches at the right edge; a file that matches only by
+## name has neither arrow nor count), then, unless the file is folded, its
+## matching lines (the
 ## line number, the text with its leading blanks dropped and every match
 ## tinted, "…" where the core clipped the line) and the context lines around
 ## them, muted, a dashed line between groups that do not follow each other.
 ##
-## Up and Down walk the matching lines and stop on a folded file's header
-## only; Left folds the file of the line the cursor is on, Right opens a
-## folded one. Clicking a header folds or opens its file; clicking a context
-## line selects its match. Enter or a double-click on a line emits
-## `line_activated` with that line's number. Colours and sizes come from the
+## Up and Down walk the matching lines and stop on the header of a file
+## whose name matches or that is folded; Left folds the file of the line the
+## cursor is on, Right opens a folded one. Clicking a header folds or opens
+## its file (one matching only by name has nothing to fold); clicking a
+## context line selects its match. Enter or a double-click on a line emits
+## `line_activated` with that line's number, on a header matching by name
+## `name_activated`. Colours and sizes come from the
 ## `SearchResults` theme type, the file rows' from `ChangeList`.
 
 ## The cursor moved onto matching line `line` (its index among the results).
@@ -26,6 +30,10 @@ signal fold_requested(path: String, folded: bool)
 signal line_activated(line: int, number: int)
 ## The cursor moved onto the header of file `file` (at `path`).
 signal header_selected(file: int, path: String)
+## The cursor moved onto the header of file `file`, whose name matches.
+signal name_selected(file: int)
+## Enter or a double-click on the header of file `file`, whose name matches.
+signal name_activated(file: int)
 
 const RESULTS_THEME_TYPE: StringName = &"SearchResults"
 const FETCH_MARGIN: int = 64
@@ -94,6 +102,13 @@ func is_file_row(row: int) -> bool:
 	return String(row_data(row).get("kind", "")) == "file"
 
 
+## Whether `row` is the header of a file whose name matches.
+func is_name_row(row: int) -> bool:
+	var data: Dictionary = row_data(row)
+	return String(data.get("kind", "")) == "file" \
+			and not (data.get("name_ranges", PackedInt32Array()) as PackedInt32Array).is_empty()
+
+
 ## The matching line of `row` (its index among the results; a context
 ## line's is the match it goes with), -1 for a header.
 func line_at(row: int) -> int:
@@ -157,17 +172,20 @@ func _draw_row(row: int, rect: Rect2, _selected_row: bool) -> void:
 func _draw_file(data: Dictionary, rect: Rect2) -> void:
 	var x: float = rect.position.x + _padding
 	var center: float = rect.get_center().y
-	var arrow: Texture2D = AppTheme.icon(&"GuiTreeArrowRight" if bool(data.get("folded", false)) else &"GuiTreeArrowDown")
-	draw_texture_rect(arrow, Rect2(x, center - _icon_size / 2.0, _icon_size, _icon_size), false,
-			_colors[&"arrow_color"])
-	x += _icon_size + _gap
-	var count_text: String = SearchView.thousands(int(data.get("matches", 0)))
-	var count_width: float = _font.get_string_size(count_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x
 	var right: float = rect.end.x - _padding
-	var baseline: float = _baseline(rect, _font, _font_size)
-	draw_string(_font, Vector2(right - count_width, baseline), count_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size,
-			_colors[&"count_color"])
-	right -= count_width + _gap * 2.0
+	# A file matching only by name has no lines to fold or count; it keeps the
+	# arrow's column so the names line up.
+	if not bool(data.get("name_only", false)):
+		var arrow: Texture2D = AppTheme.icon(&"GuiTreeArrowRight" if bool(data.get("folded", false)) else &"GuiTreeArrowDown")
+		draw_texture_rect(arrow, Rect2(x, center - _icon_size / 2.0, _icon_size, _icon_size), false,
+				_colors[&"arrow_color"])
+		var count_text: String = SearchView.thousands(int(data.get("matches", 0)))
+		var count_width: float = _font.get_string_size(count_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x
+		var baseline: float = _baseline(rect, _font, _font_size)
+		draw_string(_font, Vector2(right - count_width, baseline), count_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size,
+				_colors[&"count_color"])
+		right -= count_width + _gap * 2.0
+	x += _icon_size + _gap
 	if right <= x:
 		return
 	# The status icon, the muted folder and the name, as the file lists draw them.
@@ -176,7 +194,8 @@ func _draw_file(data: Dictionary, rect: Rect2) -> void:
 	var start: float = x - _file_padding - (_code_width if code.is_empty() else 0.0)
 	var file_rect: Rect2 = Rect2(start, rect.position.y, right - start + _file_padding, rect.size.y)
 	_painter.draw(self, file_rect, {"path": data.get("path", ""), "original_path": data.get("original_path", ""),
-			"code": data.get("code", "")})
+			"code": data.get("code", ""), "marks": data.get("name_ranges", PackedInt32Array()),
+			"mark_color": _colors[&"match_bg"]})
 
 
 ## The dashed line above a group of lines that does not follow the one
@@ -306,9 +325,12 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if is_file_row(row):
-			if not mouse.double_click:
+			if mouse.double_click and is_name_row(row):
+				name_activated.emit(int(row_data(row).get("file", -1)))
+			elif not mouse.double_click:
 				_move_to(row)
-				_toggle_fold(row)
+				if not bool(row_data(row).get("name_only", false)):
+					_toggle_fold(row)
 		elif mouse.double_click:
 			line_activated.emit(line_at(row), number_at(row))
 		else:
@@ -343,7 +365,9 @@ func _on_key(key: InputEventKey) -> bool:
 			fold_requested.emit(path_at(cursor), false)
 		return true
 	if key.is_action("ui_accept", true) and cursor >= 0:
-		if is_file_row(cursor):
+		if is_name_row(cursor):
+			name_activated.emit(int(row_data(cursor).get("file", -1)))
+		elif is_file_row(cursor):
 			_toggle_fold(cursor)
 		else:
 			line_activated.emit(line_at(cursor), number_at(cursor))
@@ -351,13 +375,13 @@ func _on_key(key: InputEventKey) -> bool:
 	return false
 
 
-## The next row the cursor stops on from `from` going `step` (a line, or a
-## folded file's header), -1 at the end.
+## The next row the cursor stops on from `from` going `step` (a line, or
+## the header of a file folded or matching by name), -1 at the end.
 func _next_stop(from: int, step: int) -> int:
 	var row: int = from + step
 	while row >= 0 and row < _count:
 		var data: Dictionary = row_data(row)
-		if String(data.get("kind", "")) == "line" or bool(data.get("folded", false)):
+		if String(data.get("kind", "")) == "line" or bool(data.get("folded", false)) or is_name_row(row):
 			return row
 		row += step
 	return -1
@@ -381,6 +405,8 @@ func _move_to(row: int) -> void:
 	var line: int = line_at(row)
 	if line >= 0:
 		line_selected.emit(line)
+	elif is_name_row(row):
+		name_selected.emit(int(row_data(row).get("file", -1)))
 	elif is_file_row(row):
 		var data: Dictionary = row_data(row)
 		header_selected.emit(int(data.get("file", -1)), String(data.get("path", "")))

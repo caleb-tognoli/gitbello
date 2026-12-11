@@ -39,16 +39,35 @@ pub struct PaletteFile {
 /// (with a bonus) and matching the whole path, less a little per folder;
 /// `None` if neither matches.
 pub fn file_score(query: &str, path: &str) -> Option<i32> {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let by_name = fuzzy::score(query, name).map(|s| s + NAME_BONUS);
-    let by_path = fuzzy::score(query, path);
+    file_match(query, path, false).map(|(score, _)| score)
+}
+
+/// [`file_score`], matching letters in case when `case_sensitive`, with the
+/// character indices of `path` the match took.
+pub fn file_match(query: &str, path: &str, case_sensitive: bool) -> Option<(i32, Vec<usize>)> {
+    let name_start = path.rfind('/').map_or(0, |i| i + 1);
+    let name = &path[name_start..];
+    let name_offset = path[..name_start].chars().count();
+    let by_name = fuzzy::matched(query, name, case_sensitive).map(|(s, positions)| {
+        let positions = positions.into_iter().map(|p| p + name_offset).collect();
+        (s + NAME_BONUS, positions)
+    });
+    let by_path = fuzzy::matched(query, path, case_sensitive);
     let depth = i32::try_from(path.matches('/').count().min(3)).unwrap_or(3);
     let stem = name.split('.').next().unwrap_or(name);
-    let whole_stem = !stem.is_empty() && stem.eq_ignore_ascii_case(query.trim());
+    let typed = query.trim();
+    let whole_stem = !stem.is_empty()
+        && if case_sensitive {
+            stem == typed
+        } else {
+            stem.eq_ignore_ascii_case(typed)
+        };
     let bonus = if whole_stem { STEM_BONUS } else { 0 };
-    by_name
-        .max(by_path)
-        .map(|s| s + bonus - depth * DEPTH_PENALTY)
+    let best = match (by_name, by_path) {
+        (Some(name), Some(path)) => Some(if path.0 > name.0 { path } else { name }),
+        (name, path) => name.or(path),
+    };
+    best.map(|(s, positions)| (s + bonus - depth * DEPTH_PENALTY, positions))
 }
 
 /// Whether every character of `query` (lowercase, no whitespace) appears in
@@ -109,6 +128,179 @@ fn keep_best(best: &mut Vec<(i32, &str)>, limit: usize) {
     });
     best.dedup_by(|a, b| a.1 == b.1);
     best.truncate(limit);
+}
+
+/// How [`match_names`] compares: Search's Match case and Whole word.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NameOptions {
+    /// Letters must match in case.
+    pub match_case: bool,
+    /// The text must equal whole sections of the path (a folder, or the
+    /// file's name with or without its extension), not a fuzzy subsequence.
+    pub whole_word: bool,
+}
+
+/// A path matching Search's text by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameMatch {
+    /// Repository-relative, with `/` separators.
+    pub path: String,
+    pub score: i32,
+    /// The matched characters, as `[start, end)` character offsets in `path`.
+    pub ranges: Vec<(u32, u32)>,
+}
+
+/// The best `limit` of `paths` whose path matches `query` (fuzzily, as the
+/// palette ranks files, or by whole sections with `whole_word`), best first;
+/// ties go to the shorter path, then in path order. Nothing for an empty
+/// query.
+pub fn match_names<'a>(
+    query: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+    options: NameOptions,
+    limit: usize,
+) -> Vec<NameMatch> {
+    if query.trim().is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let ranked: Vec<(i32, &str)> = if options.whole_word {
+        let mut best: Vec<(i32, &str)> = Vec::new();
+        for path in paths {
+            if let Some((score, _)) = section_match(query, path, options.match_case) {
+                best.push((score, path));
+                if best.len() >= limit * 64 {
+                    keep_best(&mut best, limit);
+                }
+            }
+        }
+        keep_best(&mut best, limit);
+        best
+    } else {
+        let wanted: Vec<char> = query
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .flat_map(char::to_lowercase)
+            .collect();
+        let mut best: Vec<(i32, &str)> = Vec::new();
+        for path in paths {
+            if !may_match(&wanted, path) {
+                continue;
+            }
+            if let Some((score, _)) = file_match(query, path, options.match_case) {
+                best.push((score, path));
+                if best.len() >= limit * 64 {
+                    keep_best(&mut best, limit);
+                }
+            }
+        }
+        keep_best(&mut best, limit);
+        best
+    };
+    // Positions only for the few kept: cheaper than for every candidate.
+    ranked
+        .into_iter()
+        .map(|(score, path)| {
+            let ranges = if options.whole_word {
+                section_match(query, path, options.match_case)
+                    .map(|(_, range)| vec![range])
+                    .unwrap_or_default()
+            } else {
+                file_match(query, path, options.match_case)
+                    .map(|(_, positions)| ranges_of(&positions))
+                    .unwrap_or_default()
+            };
+            NameMatch {
+                path: path.to_owned(),
+                score,
+                ranges,
+            }
+        })
+        .collect()
+}
+
+/// Added when a whole-section match ends at the file's name, so `player`
+/// puts `src/player.gd` above `src/player/state.gd`.
+const SECTION_NAME_BONUS: i32 = 10;
+
+/// Whether `query` equals a run of whole sections of `path` (its last one
+/// compared with and without the extension): the score and the run's
+/// character range in `path`.
+fn section_match(query: &str, path: &str, case_sensitive: bool) -> Option<(i32, (u32, u32))> {
+    let wanted: Vec<&str> = query.trim().trim_matches('/').split('/').collect();
+    if wanted.iter().any(|w| w.is_empty()) {
+        return None;
+    }
+    let sections: Vec<&str> = path.split('/').collect();
+    let equal = |a: &str, b: &str| {
+        if case_sensitive {
+            a == b
+        } else {
+            a.chars()
+                .flat_map(char::to_lowercase)
+                .eq(b.chars().flat_map(char::to_lowercase))
+        }
+    };
+    let last = sections.len() - 1;
+    let depth = i32::try_from(last.min(3)).unwrap_or(3);
+    // Character offset of each section's start.
+    let mut starts: Vec<usize> = Vec::with_capacity(sections.len());
+    let mut offset = 0;
+    for section in &sections {
+        starts.push(offset);
+        offset += section.chars().count() + 1;
+    }
+    let mut best: Option<(i32, (u32, u32))> = None;
+    for start in 0..sections.len().saturating_sub(wanted.len() - 1) {
+        let end = start + wanted.len() - 1;
+        let mut matched_len: Option<usize> = None;
+        let fits = wanted.iter().enumerate().all(|(k, w)| {
+            let section = sections[start + k];
+            if start + k < last {
+                return equal(section, w);
+            }
+            // The file's name, or it without one or all of its extensions.
+            let candidates = [
+                Some(section),
+                section.rfind('.').filter(|&i| i > 0).map(|i| &section[..i]),
+                section.find('.').filter(|&i| i > 0).map(|i| &section[..i]),
+            ];
+            let hit = candidates.into_iter().flatten().find(|c| equal(c, w));
+            matched_len = hit.map(|c| c.chars().count());
+            hit.is_some()
+        });
+        if !fits {
+            continue;
+        }
+        let from = starts[start];
+        let to = if end == last {
+            starts[end] + matched_len.unwrap_or(0)
+        } else {
+            starts[end] + sections[end].chars().count()
+        };
+        let bonus = if end == last { SECTION_NAME_BONUS } else { 0 };
+        let score = 20 + bonus - depth * DEPTH_PENALTY;
+        let range = (
+            u32::try_from(from).unwrap_or(u32::MAX),
+            u32::try_from(to).unwrap_or(u32::MAX),
+        );
+        if best.is_none_or(|b| score > b.0) {
+            best = Some((score, range));
+        }
+    }
+    best
+}
+
+/// Sorted character indices as `[start, end)` runs.
+fn ranges_of(positions: &[usize]) -> Vec<(u32, u32)> {
+    let mut ranges: Vec<(u32, u32)> = Vec::new();
+    for &p in positions {
+        let p = u32::try_from(p).unwrap_or(u32::MAX);
+        match ranges.last_mut() {
+            Some(last) if last.1 == p => last.1 = p + 1,
+            _ => ranges.push((p, p.saturating_add(1))),
+        }
+    }
+    ranges
 }
 
 /// Puts `key` first in `recent` (moving it if it is there already) and
@@ -179,6 +371,104 @@ mod tests {
         assert!(rank_files("  ", ["a.rs"], 8).is_empty());
         assert!(rank_files("zz", ["a.rs"], 8).is_empty());
         assert!(rank_files("a", ["a.rs"], 0).is_empty());
+    }
+
+    fn names(found: &[NameMatch]) -> Vec<&str> {
+        found.iter().map(|f| f.path.as_str()).collect()
+    }
+
+    #[test]
+    fn name_matches_carry_their_ranges() {
+        let found = match_names(
+            "player",
+            ["src/player.gd", "src/game.gd", "tests/player_test.gd"],
+            NameOptions::default(),
+            20,
+        );
+        assert_eq!(names(&found), ["src/player.gd", "tests/player_test.gd"]);
+        assert_eq!(found[0].ranges, [(4, 10)]);
+        let found = match_names("plgd", ["src/player.gd"], NameOptions::default(), 20);
+        assert_eq!(found[0].ranges, [(4, 6), (11, 13)]);
+        // Non-ASCII paths count characters, not bytes.
+        let found = match_names("guide", ["docs/è/guide.md"], NameOptions::default(), 20);
+        assert_eq!(found[0].ranges, [(7, 12)]);
+    }
+
+    #[test]
+    fn match_case_compares_letters_in_case() {
+        let case = NameOptions {
+            match_case: true,
+            whole_word: false,
+        };
+        let found = match_names("Player", ["src/player.gd", "src/Player.gd"], case, 20);
+        assert_eq!(names(&found), ["src/Player.gd"]);
+        let any = match_names("Player", ["src/player.gd"], NameOptions::default(), 20);
+        assert_eq!(any.len(), 1);
+    }
+
+    #[test]
+    fn whole_word_takes_whole_sections() {
+        let word = NameOptions {
+            match_case: false,
+            whole_word: true,
+        };
+        let paths = [
+            "src/player.gd",
+            "src/player/state.gd",
+            "src/players.gd",
+            "src/player.test.ts",
+            "lib/my_player.rs",
+            "Player",
+        ];
+        let found = match_names("player", paths, word, 20);
+        assert_eq!(
+            names(&found),
+            [
+                "Player",
+                "src/player.gd",
+                "src/player.test.ts",
+                "src/player/state.gd"
+            ],
+            "names before folders, shallow first"
+        );
+        assert_eq!(found[1].ranges, [(4, 10)]);
+        assert_eq!(found[3].ranges, [(4, 10)], "the folder");
+        // With or without the extension, and runs of sections.
+        assert_eq!(
+            names(&match_names("player.test", paths, word, 20)),
+            ["src/player.test.ts"]
+        );
+        assert_eq!(
+            names(&match_names("player.gd", paths, word, 20)),
+            ["src/player.gd"]
+        );
+        let run = match_names("src/player", paths, word, 20);
+        assert_eq!(run[0].path, "src/player.gd");
+        assert_eq!(run[0].ranges, [(0, 10)]);
+        let case = NameOptions {
+            match_case: true,
+            whole_word: true,
+        };
+        assert_eq!(names(&match_names("Player", paths, case, 20)), ["Player"]);
+    }
+
+    #[test]
+    fn name_matches_are_capped() {
+        let paths: Vec<String> = (0..100).map(|i| format!("a/player_{i}.gd")).collect();
+        let found = match_names(
+            "player",
+            paths.iter().map(String::as_str),
+            NameOptions::default(),
+            20,
+        );
+        assert_eq!(found.len(), 20);
+        assert!(match_names(
+            " ",
+            paths.iter().map(String::as_str),
+            NameOptions::default(),
+            20
+        )
+        .is_empty());
     }
 
     #[test]

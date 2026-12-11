@@ -243,13 +243,14 @@ pub struct Config {
     /// changes that only touch whitespace (`git diff -w`).
     pub diff_ignore_whitespace: bool,
     /// Search in repo's options (docs/SEARCH.md), kept across restarts:
-    /// Match case, Regex, Whole word, Include ignored, and how many
-    /// context lines show around each match. The old `search_untracked`
+    /// Match case, Regex, Whole word, Include ignored, File names (on by
+    /// default), and how many context lines show around each match. The old `search_untracked`
     /// (untracked files are always searched now) is read and dropped.
     pub search_match_case: bool,
     pub search_regex: bool,
     pub search_whole_word: bool,
     pub search_ignored: bool,
+    pub search_names: bool,
     pub search_context: u32,
     /// Offer to ignore a folder such as `node_modules/` that fills Changes.
     pub ignore_hint: bool,
@@ -365,6 +366,7 @@ impl Default for Config {
             search_regex: false,
             search_whole_word: false,
             search_ignored: false,
+            search_names: true,
             search_context: 0,
             ignore_hint: true,
             save_without_asking: false,
@@ -505,6 +507,7 @@ const KEYS: &[&str] = &[
     // Include untracked, now always on: read and dropped.
     "search_untracked",
     "search_ignored",
+    "search_names",
     "search_context",
     "ignore_hint",
     "save_without_asking",
@@ -631,6 +634,7 @@ impl Config {
             search_regex: take_bool(&mut table, "search_regex")?.unwrap_or(false),
             search_whole_word: take_bool(&mut table, "search_whole_word")?.unwrap_or(false),
             search_ignored: take_bool(&mut table, "search_ignored")?.unwrap_or(false),
+            search_names: take_bool(&mut table, "search_names")?.unwrap_or(true),
             search_context: take_u32(&mut table, "search_context")?
                 .unwrap_or(0)
                 .min(crate::search::MAX_CONTEXT),
@@ -757,6 +761,7 @@ impl Config {
             ("search_regex", self.search_regex),
             ("search_whole_word", self.search_whole_word),
             ("search_ignored", self.search_ignored),
+            ("search_names", self.search_names),
         ] {
             table.insert(key.into(), Value::Boolean(on));
         }
@@ -1121,6 +1126,7 @@ mod tests {
             search_regex: true,
             search_whole_word: true,
             search_ignored: true,
+            search_names: false,
             search_context: 3,
             ignore_hint: false,
             save_without_asking: true,

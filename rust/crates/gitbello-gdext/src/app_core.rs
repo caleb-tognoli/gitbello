@@ -1567,7 +1567,7 @@ impl AppCore {
     }
 
     /// Search in repo's saved options: `{match_case, regex, whole_word,
-    /// ignored}` (bools). Context lines is a setting (`settings`).
+    /// ignored, names}` (bools; names is on by default). Context lines is a setting (`settings`).
     #[func]
     fn search_options(&self) -> VarDictionary {
         runtime_cell::with(|rt| {
@@ -1577,17 +1577,23 @@ impl AppCore {
                 "regex" => c.search_regex,
                 "whole_word" => c.search_whole_word,
                 "ignored" => c.search_ignored,
+                "names" => c.search_names,
             }
         })
         .unwrap_or_default()
     }
 
     /// Saves Search's options; `options` as `search_options` gives them
-    /// (a missing key is off). Returns whether the config was saved.
+    /// (a missing key is off, names on). Returns whether the config was
+    /// saved.
     #[func]
     fn set_search_options(&mut self, options: VarDictionary) -> bool {
         let flag =
             |name: &str| options.get(name).and_then(|v| v.try_to::<bool>().ok()) == Some(true);
+        let names = options
+            .get("names")
+            .and_then(|v| v.try_to::<bool>().ok())
+            .unwrap_or(true);
         runtime_cell::with(|rt| {
             let c = rt.config_mut();
             let next = (
@@ -1595,12 +1601,14 @@ impl AppCore {
                 flag("regex"),
                 flag("whole_word"),
                 flag("ignored"),
+                names,
             );
             let now = (
                 c.search_match_case,
                 c.search_regex,
                 c.search_whole_word,
                 c.search_ignored,
+                c.search_names,
             );
             if next == now {
                 return true;
@@ -1610,6 +1618,7 @@ impl AppCore {
                 c.search_regex,
                 c.search_whole_word,
                 c.search_ignored,
+                c.search_names,
             ) = next;
             rt.save_config().is_ok()
         })

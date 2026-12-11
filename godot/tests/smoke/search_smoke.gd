@@ -10,7 +10,10 @@ extends SmokeTest
 ## line opening File history, a commit's search from History's menu with
 ## its chip (no status icons), the quiet rerun after an edit, Context lines
 ## (muted rows around the matches, a gap between groups, Up/Down skipping
-## them, a click selecting the match, Copy results), the tab's ×, and the
+## them, a click selecting the match, Copy results), files matching by name
+## (a name-only row with its marks, selected first and previewed from the
+## top, Enter opening Blame, Whole word, File names off and Clear options,
+## greyed under Regex, F3 from a name to a line), the tab's ×, and the
 ## options and last query a new view starts with. On CLI fixture `repo-21`
 ## (README.md `# repo 21`, app.txt `local edit` over `v2`, untracked
 ## notes.txt); it edits app.txt, adds an ignored hidden.log and an untracked
@@ -106,6 +109,49 @@ func run() -> void:
 	expect_eq(int(search.info()["matches"]), 1, "and any character with it")
 	search.field().set_option("regex", false)
 
+	# Files matching by name: README.md for "rdm", no line says it.
+	await _search(search, "rdm")
+	info = search.info()
+	expect_eq([int(info["names"]), int(info["lines"]), int(info["matches"])], [1, 0, 1], "one name: %s" % info)
+	expect_eq(list.row_count(), 1, "its header alone")
+	expect(bool(list.row_data(0).get("name_only", false)), "a name-only row")
+	expect_eq(Array(list.row_data(0).get("name_ranges", PackedInt32Array()) as PackedInt32Array), [0, 1, 3, 5],
+			"R and DM marked")
+	expect_eq(search.field().count_text(), "1", "the name counts as a match")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected_name"]) == 0), "the name is selected")
+	expect_eq(int(search.info()["selected"]), -1, "no line is")
+	expect(await wait_until(func() -> bool: return search.preview().visible and search.preview().row_count() > 0),
+			"the file is previewed")
+	expect(Actions.is_enabled(&"search.next_match"), "F3 steps over names too")
+	list.grab_focus()
+	list.put_cursor(0)
+	press("Enter")
+	expect_eq(page.view, WorktreeView.View.FILE, "Enter on the name opens File history")
+	expect(await wait_until(func() -> bool: return worktree.file_view().shown_path() == "README.md"), "on README.md")
+	page.show_view(WorktreeView.View.SEARCH)
+	search.field().set_option("whole_word", true)
+	await _search(search, "readme")
+	expect_eq(int(search.info()["names"]), 1, "Whole word takes the name without its extension")
+	await _search(search, "read")
+	expect_eq(int(search.info()["names"]), 0, "but not part of it")
+	search.field().set_option("whole_word", false)
+	await _settle(search)
+	search.field().set_option("names", false)
+	await _search(search, "rdm")
+	expect_eq(int(search.info()["matches"]), 0, "File names off: contents only")
+	expect(not bool(Core.search_options()["names"]), "File names is saved off")
+	expect_eq(search.field().options_badge().count, 1, "the badge counts it off")
+	expect(search.empty_state().button_labels().has(tr("Clear options")), "the empty state clears it")
+	expect(Actions.run_action(&"search.clear_options"), "Clear search options turns it back on")
+	await _settle(search)
+	expect_eq(int(search.info()["names"]), 1, "README.md again")
+	search.field().set_option("regex", true)
+	expect_eq(search.field().options_popover().disabled_reason("names"), "Not with Regex", "File names greys under Regex")
+	await _settle(search)
+	expect_eq(int(search.info()["names"]), 0, "and matches no name")
+	search.field().set_option("regex", false)
+	expect_eq(search.field().options_popover().disabled_reason("names"), "", "back without Regex")
+
 	# Untracked files are always searched: notes.txt, marked new, which
 	# Blame cannot open. No Include untracked option any more.
 	expect(search.field().options_popover().control("untracked") == null, "no Include untracked option")
@@ -161,24 +207,32 @@ func run() -> void:
 	expect_eq(copied_lines[0], "%s:%d: %s" % [list.path_at(0), int(list.row_data(1)["number"]),
 			String(list.row_data(1)["text"])], "as path:line: text")
 	Main.clipboard = clipboard
+	var first_lines: int = 0
+	while first_lines + 1 < list.row_count() and not list.is_file_row(first_lines + 1):
+		first_lines += 1
 	list.grab_focus()
 	list.put_cursor(1)
 	press("Left")
-	expect(await wait_until(func() -> bool: return list.row_count() == all_rows - int(list.row_data(0)["matches"])),
+	expect(await wait_until(func() -> bool: return list.row_count() == all_rows - first_lines),
 			"Left folds the cursor's file")
 	expect_eq(list.cursor, 0, "the cursor goes to its header")
 	press("Right")
 	expect(await wait_until(func() -> bool: return list.row_count() == all_rows), "Right opens it again")
 
-	# F3 and Shift+F3 step through the matches, wrapping.
-	var first: int = int(search.info()["selected"])
+	# F3 and Shift+F3 step through the matches, wrapping: README.md's name
+	# (its name has an e) comes first, then its line.
+	search.step(true)
+	search.step(false)
+	expect(await wait_until(func() -> bool: return int(search.info()["selected_name"]) == 0), "on README.md's name")
 	press("F3")
-	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == first + 1), "F3 steps on")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "F3 steps on to its line")
+	expect_eq(int(search.info()["selected_name"]), -1, "off the name")
 	press("Shift+F3")
-	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == first), "Shift+F3 steps back")
+	expect(await wait_until(func() -> bool: return int(search.info()["selected_name"]) == 0), "Shift+F3 steps back")
 	press("Shift+F3")
-	expect(await wait_until(func() -> bool:
-		return int(search.info()["selected"]) == int(search.info()["lines"]) - 1), "and wraps to the last")
+	var last_line: int = list.line_at(list.row_count() - 1)
+	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == last_line),
+			"and wraps to the last line listed")
 
 	# The menu on a match, and Blame at this line.
 	await _search(search, "local")

@@ -11,7 +11,7 @@ use gitbello_core::git::GitErrorKind;
 use gitbello_core::runtime::{Runtime, RuntimeEvent, SearchRow};
 use gitbello_core::search::{
     PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader, SearchQuery,
-    MAX_MATCHES,
+    SearchStop, MAX_MATCHES, MAX_NAME_MATCHES,
 };
 use support::rt::{open, poll_until, settle};
 use support::TestRepo;
@@ -315,13 +315,13 @@ fn the_runtime_selects_folds_and_steps() {
     rt.fold_all_search_files(&key, true);
     let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
     assert_eq!(search.row_count(), 3);
-    assert_eq!(rt.step_search(&key, true), Some(1));
+    assert_eq!(rt.step_search(&key, true), Some(SearchStop::Line(1)));
     let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
     assert_eq!(search.row_count(), 5);
     assert_eq!(search.row_of_line(1), Some(2));
     // Stepping back past the first line wraps to the last.
     rt.select_search_line(&key, Some(0));
-    assert_eq!(rt.step_search(&key, false), Some(3));
+    assert_eq!(rt.step_search(&key, false), Some(SearchStop::Line(3)));
     assert_eq!(selected(&rt, &key), Some((PathBuf::from("tests/t.rs"), 1)));
     // The same query does not run again; an empty one clears the results.
     rt.poll();
@@ -390,8 +390,8 @@ fn the_runtime_shows_context_rows_with_gaps() {
     let gaps: Vec<bool> = (0..7).map(|row| search.gap_before(row)).collect();
     assert_eq!(gaps, [false, false, false, false, true, false, false]);
     // Stepping walks the matches only.
-    assert_eq!(rt.step_search(&key, true), Some(1));
-    assert_eq!(rt.step_search(&key, true), Some(0));
+    assert_eq!(rt.step_search(&key, true), Some(SearchStop::Line(1)));
+    assert_eq!(rt.step_search(&key, true), Some(SearchStop::Line(0)));
     // Without context lines, no gaps between the matches.
     rt.search_repo(&key, query("needle"));
     wait_search(&mut rt, &key);
@@ -483,4 +483,258 @@ fn a_working_copy_search_runs_again_after_an_edit() {
     let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
     assert!(!search.is_reloading());
     assert_eq!(search.results().expect("results").line_count(), 4);
+}
+
+// --- Matching files by name ----------------------------------------------
+
+fn names_query(text: &str) -> SearchQuery {
+    SearchQuery {
+        names: true,
+        ..query(text)
+    }
+}
+
+/// Each file of the results in order, `path` and `*` when its name matches.
+fn listed(loader: &SearchLoader) -> Vec<String> {
+    let results = loader.results();
+    results
+        .files()
+        .iter()
+        .map(|f| {
+            let path = f.path.to_string_lossy().replace('\\', "/");
+            if f.name_ranges.is_empty() {
+                path
+            } else {
+                format!("{path}*")
+            }
+        })
+        .collect()
+}
+
+fn named() -> TestRepo {
+    let repo = sample();
+    repo.commit("src/needle_tools.rs", "// tools\n", "Add tools");
+    repo.commit(
+        "src/needle.rs",
+        "pub const NEEDLE: u8 = 1; // needle\n",
+        "Add needle",
+    );
+    repo
+}
+
+#[test]
+fn files_matching_by_name_come_first_and_count() {
+    let repo = named();
+    let loader = search(&repo, &names_query("needle"));
+    assert_eq!(
+        listed(&loader),
+        [
+            "src/needle.rs*",
+            "src/needle_tools.rs*",
+            SPACED,
+            "src/main.rs",
+            "tests/t.rs"
+        ],
+        "the whole stem first, then the content files in git's order"
+    );
+    let results = loader.results();
+    let first = results.file(0).expect("needle.rs");
+    assert_eq!(first.name_ranges, [(4, 10)]);
+    assert_eq!(first.lines.len(), 1, "its lines join it");
+    assert_eq!(first.matches, 1 + 2, "its name and its two matches");
+    let tools = results.file(1).expect("tools");
+    assert!(tools.lines.is_empty());
+    assert_eq!(tools.matches, 1);
+    // 2 names; needle.rs 2, the doc 2, main 1, the test 1.
+    assert_eq!(results.match_count(), 2 + 2 + 2 + 1 + 1);
+    assert_eq!(
+        &results.stops()[..3],
+        [
+            SearchStop::Name(0),
+            SearchStop::Line(first.lines.start),
+            SearchStop::Name(1)
+        ]
+    );
+    assert_eq!(results.first_stop(), Some(SearchStop::Name(0)));
+    let (paths, count) = results.to_text(ResultsText::Paths);
+    assert_eq!(count, 5);
+    assert!(paths.starts_with("src/needle.rs\nsrc/needle_tools.rs\n"));
+    let (lines, _) = results.to_text(ResultsText::Lines);
+    assert!(lines.contains("\nsrc/needle_tools.rs\n"), "{lines}");
+    drop(results);
+    let progress = loader.progress();
+    assert_eq!(progress.names, 2);
+    assert_eq!(progress.names_listed, 5);
+}
+
+#[test]
+fn names_follow_the_options() {
+    let repo = named();
+    // Off, or with a regex: contents only.
+    let off = search(&repo, &query("needle"));
+    assert!(listed(&off).iter().all(|p| !p.ends_with('*')));
+    let regex = SearchQuery {
+        regex: true,
+        ..names_query("needle")
+    };
+    assert!(listed(&search(&repo, &regex))
+        .iter()
+        .all(|p| !p.ends_with('*')));
+    // Fuzzy: letters in order.
+    let fuzzy = search(&repo, &names_query("ndltl"));
+    assert_eq!(listed(&fuzzy), ["src/needle_tools.rs*"]);
+    // Whole word: whole sections only, the folder or the name.
+    let word = SearchQuery {
+        whole_word: true,
+        ..names_query("needle")
+    };
+    let found = listed(&search(&repo, &word));
+    assert_eq!(found[0], "src/needle.rs*");
+    assert!(
+        !found.contains(&"src/needle_tools.rs*".to_owned()),
+        "needle_tools is not a whole section"
+    );
+    let folder = SearchQuery {
+        whole_word: true,
+        ..names_query("src")
+    };
+    assert_eq!(
+        listed(&search(&repo, &folder)),
+        ["src/main.rs*", "src/needle.rs*", "src/needle_tools.rs*"],
+    );
+    // Match case.
+    let case = SearchQuery {
+        match_case: true,
+        ..names_query("Needle")
+    };
+    assert!(listed(&search(&repo, &case))
+        .iter()
+        .all(|p| !p.ends_with('*')));
+    // The Files filter narrows names as it narrows lines.
+    let filtered = SearchQuery {
+        paths: "*.rs, !src/needle.rs".to_owned(),
+        ..names_query("needle")
+    };
+    let found = listed(&search(&repo, &filtered));
+    assert_eq!(found[0], "src/needle_tools.rs*");
+    assert!(!found.iter().any(|p| p.starts_with("src/needle.rs")));
+}
+
+#[test]
+fn names_of_untracked_ignored_and_deleted_files() {
+    let repo = named();
+    repo.write(".gitignore", "build/\n");
+    repo.write("notes/needle list.txt", "nothing here\n");
+    repo.write("build/needle.o", "object\n");
+    std::fs::remove_file(repo.path().join("src/needle_tools.rs")).expect("delete");
+    let found = listed(&search(&repo, &names_query("needle")));
+    assert!(
+        found.contains(&"notes/needle list.txt*".to_owned()),
+        "{found:?}"
+    );
+    assert!(!found.iter().any(|p| p.starts_with("build/")), "{found:?}");
+    assert!(
+        !found.iter().any(|p| p.starts_with("src/needle_tools")),
+        "{found:?}"
+    );
+    let ignored = SearchQuery {
+        ignored: true,
+        ..names_query("needle")
+    };
+    let found = listed(&search(&repo, &ignored));
+    assert!(found.contains(&"build/needle.o*".to_owned()), "{found:?}");
+}
+
+#[test]
+fn a_commit_s_names_come_from_its_tree() {
+    let repo = named();
+    let before = repo.git(&["rev-parse", "HEAD~1"]).trim().to_owned();
+    repo.write("src/needle_new.rs", "x\n");
+    let old = SearchQuery {
+        rev: Some(before.clone()),
+        ..names_query("needle")
+    };
+    assert_eq!(
+        listed(&search(&repo, &old)),
+        ["src/needle_tools.rs*", SPACED, "src/main.rs", "tests/t.rs"],
+        "needle.rs came later, the untracked file is not in the tree"
+    );
+    let filtered = SearchQuery {
+        rev: Some(before),
+        paths: "!src/".to_owned(),
+        ..names_query("needle")
+    };
+    assert!(listed(&search(&repo, &filtered))
+        .iter()
+        .all(|p| !p.ends_with('*')));
+}
+
+#[test]
+fn names_are_capped() {
+    let repo = TestRepo::init();
+    for i in 0..MAX_NAME_MATCHES + 5 {
+        repo.write(&format!("parts/needle_{i:02}.txt"), "x\n");
+    }
+    let loader = search(&repo, &names_query("needle"));
+    assert_eq!(loader.progress().names, MAX_NAME_MATCHES);
+    assert_eq!(loader.progress().names_listed, MAX_NAME_MATCHES + 5);
+}
+
+fn selected_name(rt: &Runtime, key: &Path) -> Option<PathBuf> {
+    let search = rt.repo(key)?.repo_search()?;
+    let file = search.selected_name()?;
+    Some(search.results()?.file(file)?.path.clone())
+}
+
+#[test]
+fn the_runtime_selects_and_steps_through_names() {
+    let repo = named();
+    let (mut rt, key) = open(&repo);
+    rt.search_repo(&key, names_query("needle"));
+    wait_search(&mut rt, &key);
+    // The best name is selected first and its file previewed.
+    assert_eq!(
+        selected_name(&rt, &key),
+        Some(PathBuf::from("src/needle.rs"))
+    );
+    assert_eq!(selected(&rt, &key), None);
+    let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    assert_eq!(search.selected_row(), Some(0));
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.repo_search())
+            .and_then(|s| s.preview())
+            .is_some_and(|p| {
+                p.load() == PreviewLoad::Text && p.path() == Path::new("src/needle.rs")
+            })
+    });
+    // F3: its line, then the next name (no line under it), then lines.
+    assert!(matches!(
+        rt.step_search(&key, true),
+        Some(SearchStop::Line(_))
+    ));
+    assert_eq!(
+        selected(&rt, &key),
+        Some((PathBuf::from("src/needle.rs"), 1))
+    );
+    assert_eq!(rt.step_search(&key, true), Some(SearchStop::Name(1)));
+    assert_eq!(
+        selected_name(&rt, &key),
+        Some(PathBuf::from("src/needle_tools.rs"))
+    );
+    let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    assert_eq!(search.selected_row(), search.row_of_file(1));
+    // Back wraps from the first stop to the last line.
+    rt.select_search_name(&key, Some(0));
+    assert!(matches!(
+        rt.step_search(&key, false),
+        Some(SearchStop::Line(_))
+    ));
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from("tests/t.rs"), 1)));
+    // A restored selection of a name (line 0).
+    rt.select_search_match(&key, PathBuf::from("src/needle_tools.rs"), 0);
+    assert_eq!(
+        selected_name(&rt, &key),
+        Some(PathBuf::from("src/needle_tools.rs"))
+    );
 }

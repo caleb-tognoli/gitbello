@@ -29,10 +29,12 @@ const OPTION_CHIPS: Array[Dictionary] = [
 	{"id": "whole_word", "icon": "SelectAll", "label": "Whole word"},
 	{"id": "ignored", "icon": "GitIgnore", "label": "Include ignored",
 		"tooltip": "Also search the files .gitignore hides (build output, dependencies); can be slow"},
+	{"id": "names", "icon": "TextFile", "label": "File names", "default": true, "value": true,
+		"tooltip": "Also list the files whose name matches, first"},
 ]
 ## The options kept across restarts (`Core.search_options`): the chips, not
 ## the Files filter.
-const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "ignored"]
+const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "ignored", "names"]
 ## The options that only apply to the working copy (greyed for a commit).
 const WORKING_COPY_OPTIONS: Array[String] = ["ignored"]
 
@@ -112,6 +114,15 @@ func _ready() -> void:
 		if session != null:
 			session.repo_search_select(line))
 	_list.header_selected.connect(func(file: int, path: String) -> void: _header = {"file": file, "path": path})
+	_list.name_selected.connect(func(file: int) -> void:
+		_header = {}
+		if session != null:
+			session.repo_search_select_name(file))
+	_list.name_activated.connect(func(_file: int) -> void:
+		# A file matching only by name: Blame opens on its first line.
+		_activated_number = 1
+		Actions.run_action(&"search.blame_line", _list)
+		_activated_number = 0)
 	_list.fold_requested.connect(func(path: String, folded: bool) -> void:
 		if session != null:
 			session.repo_search_fold(PackedStringArray([path]), folded))
@@ -160,8 +171,9 @@ func _ready() -> void:
 	add_child(_debounce)
 	var saved: Dictionary = Core.search_options()
 	for id: String in SAVED_OPTIONS:
-		_saved_options[id] = bool(saved.get(id, false))
+		_saved_options[id] = bool(saved.get(id, id == "names"))
 		_field.set_option(id, bool(_saved_options[id]))
+	_update_names_chip()
 	_update_scope()
 	_show_results()
 	_show_preview()
@@ -184,7 +196,9 @@ func _build_field() -> void:
 	_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_field.placeholder = tr("Search files")
 	row.add_child(_field)
-	_field.changed.connect(func() -> void: _debounce.start())
+	_field.changed.connect(func() -> void:
+		_update_names_chip()
+		_debounce.start())
 	_field.submitted.connect(func(backwards: bool) -> void: step(not backwards))
 	_field.done.connect(func() -> void: _list.grab_focus())
 	_options = _field.add_options()
@@ -349,6 +363,17 @@ func _update_scope() -> void:
 		(_options.control(id) as ToggleChip).disabled = not oid.is_empty()
 
 
+## File names is greyed while Regex is on: a pattern never matches names.
+func _update_names_chip() -> void:
+	if _options != null:
+		_options.set_disabled("names", "Not with Regex" if bool(_options.value("regex")) else "")
+
+
+## Whether an option differs from its default (Clear options has work).
+func has_options() -> bool:
+	return _options != null and _options.count() > 0
+
+
 ## The search the field and options ask for: `[text, options]`.
 func query() -> Array:
 	var options: Dictionary = {"rev": String(_scope.get("oid", "")), "paths": String(_options.value("paths"))}
@@ -396,6 +421,7 @@ func _on_search_changed() -> void:
 	if session == null:
 		return
 	var previous_line: int = int(_info.get("selected", -1))
+	var previous_name: int = int(_info.get("selected_name", -1))
 	_info = session.repo_search_info()
 	if _restoring:
 		match String(_info.get("state", "")):
@@ -414,10 +440,12 @@ func _on_search_changed() -> void:
 		_list.put_cursor(int(_info.get("selected_row", -1)))
 	_show_results()
 	OpenWith.prefetch(target_absolute())
-	if int(_info.get("lines", 0)) == 0 and _bar.visible and String(_info.get("state", "")) != "loading":
+	# The preview goes without matches, and comes back with them (the file
+	# previewed may be the same, which sends no preview change).
+	if has_matches() != _bar.visible and String(_info.get("state", "")) != "loading":
 		_show_preview()
 	# Another match of the file shown: its marks and the line it scrolls to.
-	if int(_info.get("selected", -1)) != previous_line:
+	if int(_info.get("selected", -1)) != previous_line or int(_info.get("selected_name", -1)) != previous_name:
 		_preview.invalidate()
 		_scroll_preview(false)
 
@@ -433,9 +461,10 @@ func step(forward: bool) -> void:
 		_list.scroll_to_row(row)
 
 
-## Whether the search has matching lines to step through.
+## Whether the search has matches to step through: lines, or files
+## matching by name.
 func has_matches() -> bool:
-	return int(_info.get("lines", 0)) > 0
+	return int(_info.get("lines", 0)) > 0 or int(_info.get("names", 0)) > 0
 
 
 func fold_all(folded: bool) -> void:
@@ -474,7 +503,7 @@ func _show_results() -> void:
 		_empty.show_compact(&"Search", "Search the files")
 		_empty.show()
 	elif state == "done" and rows == 0:
-		if _field.options().is_empty():
+		if not has_options():
 			_empty.show_compact(&"Search", "No matches")
 		else:
 			_empty.show_compact(&"Search", "No matches", "Clear options",
@@ -510,7 +539,7 @@ static func thousands(value: int) -> String:
 func _show_preview() -> void:
 	var shown: Dictionary = session.repo_search_preview_info() if session != null else {}
 	# A file stays previewed while a new search runs; without matches it goes.
-	var has_preview: bool = bool(shown.get("open", false)) 			and (int(_info.get("lines", 0)) > 0 or String(_info.get("state", "")) == "loading")
+	var has_preview: bool = bool(shown.get("open", false)) 			and (has_matches() or String(_info.get("state", "")) == "loading")
 	var state: String = String(shown.get("state", ""))
 	_preview_message.hide()
 	_preview_empty.hide()
@@ -558,6 +587,9 @@ func _scroll_preview(force: bool) -> void:
 	if session == null or not _preview.visible or _preview_key.is_empty():
 		return
 	var line: int = int(session.repo_search_preview_info().get("line", 0))
+	# A file selected by its name shows from the top.
+	if line <= 0 and int(_info.get("selected_name", -1)) >= 0:
+		line = 1
 	if line <= 0:
 		return
 	if force or line != _preview_line or not _preview.shows_line(line - 1):

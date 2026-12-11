@@ -21,6 +21,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - The selected tab is square, with a straight line along its top.
 - Repository → Fast-forward ▸ rows show the behind icon beside the count.
 
+### Search by file name
+- Search lists the files whose name matches first (`player` finds `src/player.gd`, `plgd`
+  too), up to 20, ranked as the command palette ranks files, with the matched letters
+  tinted. Each name counts as a match and F3 stops on it; a file that matches only by
+  name previews from the top and Enter opens its Blame. Whole word matches a folder or
+  the file's name with or without its extension. **File names** in Search's options
+  turns it off; it is greyed under Regex.
+
 ### Sizes
 - Settings → Interface → Interface size scales the whole app (90% to 150%) on top of the
   screen's own scale, applied at once. The scale also follows the window to a screen of

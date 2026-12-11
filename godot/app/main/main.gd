@@ -3051,7 +3051,7 @@ func _register_search_actions() -> void:
 			func() -> String: return _or(not_shown.call(), "Every file is expanded"))
 	Actions.register(&"search.clear_options", "Clear search options", "Search",
 			func() -> void: search.call().field().clear_options(), PackedStringArray(),
-			func() -> bool: return shown.call() and not search.call().field().options().is_empty(),
+			func() -> bool: return shown.call() and search.call().has_options(),
 			func() -> String: return _or(not_shown.call(), "No options on"))
 	var has_target: Callable = func() -> bool: return shown.call() and not search.call().target_path().is_empty()
 	var no_target: Callable = func() -> String: return _or(not_shown.call(), "Select a match")

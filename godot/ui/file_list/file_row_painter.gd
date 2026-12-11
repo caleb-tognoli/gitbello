@@ -10,7 +10,9 @@ extends RefCounted
 ## During amend, files already in the original commit also have a commit icon.
 ## A file whose only changes are line endings (`endings_only`) ends with an
 ## `EOL` chip. The file typed in the diff while it has unsaved edits
-## (`unsaved`) ends with a dot.
+## (`unsaved`) ends with a dot. `marks` (`[start, end)` pairs of characters
+## in `path`) are tinted behind the text in `mark_color`, as Search marks the
+## letters of a file's name that match.
 ## An `ignored` row ("Show ignored files") is drawn muted, with no checkbox.
 ## A Folded files group's header (`kind: "group"`, docs/FOLDED_FILES.md) has
 ## an arrow in the status icon's column, its name and its file count at the
@@ -148,7 +150,12 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var lead_width: float = _text_width(lead[0] + lead[1])
 	var text_top: float = rect.position.y + (rect.size.y - _font.get_height(_font_size)) / 2.0
 	var canvas_item: RID = canvas.get_canvas_item()
+	var marks: PackedInt32Array = data.get("marks", PackedInt32Array())
+	# Marks only where the text drawn is the path (not a rename's lead).
+	var marked: bool = not marks.is_empty() and lead[0] + lead[1] + name == path
 	if lead_width + name_width <= room:
+		if marked:
+			_draw_marks(canvas, rect, marks, path, 0, x, data.get("mark_color", Color.TRANSPARENT))
 		canvas.draw_string(_font, Vector2(x, baseline), lead[0] + lead[1], HORIZONTAL_ALIGNMENT_LEFT, -1,
 				_font_size, _dir_color)
 		canvas.draw_string(_font, Vector2(x + lead_width, baseline), name, HORIZONTAL_ALIGNMENT_LEFT, -1,
@@ -163,6 +170,10 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var folder: TextLine = _trimmed(lead[0], folder_room)
 	folder.draw(canvas_item, Vector2(x, text_top), _dir_color)
 	x += minf(folder.get_line_width(), folder_room)
+	if marked:
+		# The folder is cut: only the name's marks.
+		_draw_marks(canvas, rect, marks, name, path.length() - name.length(), x + separator_width,
+				data.get("mark_color", Color.TRANSPARENT))
 	canvas.draw_string(_font, Vector2(x, baseline), lead[1], HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size, _dir_color)
 	canvas.draw_string(_font, Vector2(x + separator_width, baseline), name, HORIZONTAL_ALIGNMENT_LEFT, -1,
 			_font_size, name_color)
@@ -190,6 +201,20 @@ func _draw_group(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 		_trimmed(group_text, room).draw(canvas.get_canvas_item(), Vector2(x, text_top), _path_color)
 		name_width = minf(_text_width(group_text), room)
 	_draw_chip(canvas, count_text, x + name_width + gap + chip_width, rect)
+
+
+## Tints the marks of `text` (which starts at character `offset` of the
+## marked path) drawn from `x`, behind it.
+func _draw_marks(canvas: CanvasItem, rect: Rect2, marks: PackedInt32Array, text: String, offset: int, x: float,
+		color: Color) -> void:
+	for i: int in range(0, marks.size() - 1, 2):
+		var from: int = clampi(marks[i] - offset, 0, text.length())
+		var to: int = clampi(marks[i + 1] - offset, 0, text.length())
+		if to <= from:
+			continue
+		var left: float = x + _text_width(text.substr(0, from))
+		var width: float = _text_width(text.substr(from, to - from))
+		canvas.draw_rect(Rect2(left, rect.position.y + 2.0, width, rect.size.y - 4.0), color)
 
 
 ## Draws the line above a group's header drawn in `rect` (not on the first

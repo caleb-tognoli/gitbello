@@ -1,7 +1,8 @@
 //! Search in repo: a worktree's search ([`Runtime::search_repo`]), its
 //! results as rows (a row per file, then its matching lines and the context
-//! lines around them unless the file is folded), the selected line and the
-//! preview of its file.
+//! lines around them unless the file is folded), the selection (a matching
+//! line, or the header of a file whose name matches) and the preview of its
+//! file.
 //!
 //! A search of the working copy runs again after every status refresh (an
 //! edit, a checkout): the new results load behind the ones shown and
@@ -15,7 +16,7 @@ use super::*;
 use crate::changes::change_code;
 use crate::search::{
     PreviewLoad, PreviewLoader, PreviewText, ResultLine, SearchLoad, SearchLoader, SearchQuery,
-    SearchResults,
+    SearchResults, SearchStop,
 };
 
 pub use crate::search::{SEARCH_JOB_LABEL as REPO_SEARCH_JOB_LABEL, SEARCH_PREVIEW_JOB_LABEL};
@@ -94,7 +95,7 @@ pub struct RepoSearch {
     gaps: Vec<bool>,
     /// `(swaps, loader version, folds)` when `rows` was built.
     rows_stamp: Option<(u64, u64, u64)>,
-    /// The selected line: its file and number.
+    /// The selection: its file and line number, 0 for the file's name.
     selected: Option<(PathBuf, u32)>,
     /// The line to select once the results list it (a search restored at
     /// launch): its file and number. The nearest line of that file is taken;
@@ -153,6 +154,26 @@ impl RepoSearch {
         range
             .into_iter()
             .find(|&at| results.lines()[at].number == *number)
+    }
+
+    /// The file whose name is selected (its header), by index.
+    pub fn selected_name(&self) -> Option<usize> {
+        let (path, number) = self.selected.as_ref()?;
+        if *number != 0 {
+            return None;
+        }
+        let results = self.results()?;
+        let file = results.file_index(path)?;
+        (!results.file(file)?.name_ranges.is_empty()).then_some(file)
+    }
+
+    /// The row selected: a matching line's, or a file's header when its name
+    /// is; `None` when hidden or none.
+    pub fn selected_row(&self) -> Option<usize> {
+        match self.selected_name() {
+            Some(file) => self.row_of_file(file),
+            None => self.row_of_line(self.selected_line()?),
+        }
     }
 
     /// The row of line `line`, unless its file is folded.
@@ -218,22 +239,50 @@ impl RepoSearch {
         Some((path, entry.number))
     }
 
+    /// The selection of file `file`'s name: its path and 0.
+    fn name_key(&self, file: usize) -> Option<(PathBuf, u32)> {
+        let results = self.results()?;
+        let entry = results.file(file).filter(|f| !f.name_ranges.is_empty())?;
+        Some((entry.path.clone(), 0))
+    }
+
+    fn stop_key(&self, stop: SearchStop) -> Option<(PathBuf, u32)> {
+        match stop {
+            SearchStop::Name(file) => self.name_key(file),
+            SearchStop::Line(line) => self.line_key(line),
+        }
+    }
+
+    /// The selection nearest to line `number` of `path` (0 for its name):
+    /// its name, or the nearest matching line.
+    fn nearest_key(&self, path: &Path, number: u32) -> Option<(PathBuf, u32)> {
+        let results = self.results()?;
+        let file = results.file_index(path)?;
+        let entry = results.file(file)?;
+        if number == 0 && !entry.name_ranges.is_empty() {
+            return Some((path.to_path_buf(), 0));
+        }
+        match results.nearest_line(file, number) {
+            Some(line) => Some((path.to_path_buf(), results.lines()[line].number)),
+            None if !entry.name_ranges.is_empty() => Some((path.to_path_buf(), 0)),
+            None => None,
+        }
+    }
+
     /// The line [`Self::wanted`] asks for, once the results can say: the
     /// nearest line of its file, else (all read without it) none and the
     /// wish dropped; `None` while still waiting.
     fn take_wanted(&mut self) -> Option<Option<(PathBuf, u32)>> {
         let (path, number) = self.wanted.clone()?;
         let loading = self.loader.as_ref().is_some_and(SearchLoader::is_loading);
-        let found = self.results().and_then(|results| {
-            let file = results.file_index(&path)?;
-            let line = results.nearest_line(file, number)?;
-            Some(results.lines()[line].number)
-        });
-        if found.is_none() && loading {
+        let found = self.nearest_key(&path, number);
+        // A line asked for may come after its file's name: wait for it.
+        let early_name = number != 0 && found.as_ref().is_some_and(|(_, n)| *n == 0);
+        if (found.is_none() || early_name) && loading {
             return None;
         }
         self.wanted = None;
-        Some(found.map(|number| (path, number)))
+        Some(found)
     }
 
     /// After a run replaced the results: the nearest line of the selected
@@ -242,12 +291,7 @@ impl RepoSearch {
         let Some((path, number)) = self.selected.clone() else {
             return;
         };
-        let found = self.results().and_then(|results| {
-            let file = results.file_index(&path)?;
-            let line = results.nearest_line(file, number)?;
-            Some(results.lines()[line].number)
-        });
-        self.selected = found.map(|number| (path, number));
+        self.selected = self.nearest_key(&path, number);
     }
 }
 
@@ -349,6 +393,26 @@ impl Runtime {
         });
     }
 
+    /// Selects the name of file `file` (an index among the results; `None`
+    /// for none) and previews the file.
+    pub fn select_search_name(&mut self, key: &Path, file: Option<usize>) {
+        let Some(state) = self.repos.get_mut(key) else {
+            return;
+        };
+        let Some(search) = state.repo_search.as_mut() else {
+            return;
+        };
+        let selected = file.and_then(|file| search.name_key(file));
+        if search.selected == selected {
+            return;
+        }
+        search.selected = selected;
+        update_preview(&self.scheduler, state);
+        self.pending.push(RuntimeEvent::RepoSearchChanged {
+            repo: key.to_path_buf(),
+        });
+    }
+
     /// Selects the matching line of `path` nearest to line `number` (1-based)
     /// once the results list that file (a search restored at launch); the
     /// first line when they never do.
@@ -371,26 +435,39 @@ impl Runtime {
         }
     }
 
-    /// Selects the next matching line after the selected one (or the one
-    /// before it), wrapping, and opens its file when folded. Returns it.
-    pub fn step_search(&mut self, key: &Path, forward: bool) -> Option<usize> {
+    /// Selects the next stop after the selection (or the one before it):
+    /// a matching line, or the name of a file whose name matches, in list
+    /// order, wrapping; opens a line's file when folded. Returns it.
+    pub fn step_search(&mut self, key: &Path, forward: bool) -> Option<SearchStop> {
         let search = self.repos.get(key)?.repo_search.as_ref()?;
-        let count = search.results()?.line_count();
+        let stops = search.results()?.stops();
+        let count = stops.len();
         if count == 0 {
             return None;
         }
-        let line = match search.selected_line() {
+        let current = match (search.selected_name(), search.selected_line()) {
+            (Some(file), _) => stops.iter().position(|s| *s == SearchStop::Name(file)),
+            (None, Some(line)) => stops.iter().position(|s| *s == SearchStop::Line(line)),
+            (None, None) => None,
+        };
+        let at = match current {
             Some(at) if forward => (at + 1) % count,
             Some(at) => (at + count - 1) % count,
             None if forward => 0,
             None => count - 1,
         };
-        let (path, _) = search.line_key(line)?;
-        if search.is_folded(&path) {
-            self.fold_search_files(key, &[path], false);
+        let stop = stops[at];
+        match stop {
+            SearchStop::Name(file) => self.select_search_name(key, Some(file)),
+            SearchStop::Line(line) => {
+                let (path, _) = search.line_key(line)?;
+                if search.is_folded(&path) {
+                    self.fold_search_files(key, &[path], false);
+                }
+                self.select_search_line(key, Some(line));
+            }
         }
-        self.select_search_line(key, Some(line));
-        Some(line)
+        Some(stop)
     }
 
     /// Folds or opens the files at `paths`.
@@ -453,7 +530,8 @@ impl Runtime {
                 continue;
             };
             search.refresh_rows();
-            let has_lines = search.results().is_some_and(|r| r.line_count() > 0);
+            let first = search.results().and_then(|r| r.first_stop());
+            let has_lines = first.is_some();
             if search.wanted.is_some() && has_lines {
                 if let Some(found) = search.take_wanted() {
                     if let Some(found) = found.filter(|f| search.selected.as_ref() != Some(f)) {
@@ -466,7 +544,7 @@ impl Runtime {
                 continue;
             };
             if search.selected.is_none() && search.wanted.is_none() && has_lines {
-                search.selected = search.line_key(0);
+                search.selected = first.and_then(|stop| search.stop_key(stop));
                 update_preview(&self.scheduler, state);
             }
             let Some(search) = state.repo_search.as_mut() else {

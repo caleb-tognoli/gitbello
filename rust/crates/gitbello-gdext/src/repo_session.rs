@@ -3430,6 +3430,7 @@ impl RepoSession {
                 .unwrap_or(0),
             paths: string("paths"),
             rev: (!rev.is_empty()).then_some(rev),
+            names: flag("names"),
         };
         runtime_cell::with(|rt| rt.search_repo(&self.key, query));
     }
@@ -3465,8 +3466,18 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.select_search_line(&self.key, line));
     }
 
+    /// Selects the name of file `file` (its index among the results, -1
+    /// for none), a file whose name matches, and previews it.
+    /// `repo_search_changed` follows.
+    #[func]
+    fn repo_search_select_name(&self, file: i64) {
+        let file = usize::try_from(file).ok();
+        runtime_cell::with(|rt| rt.select_search_name(&self.key, file));
+    }
+
     /// Selects the matching line of `path` nearest to line `number`
-    /// (1-based) once the results list that file (a search restored at
+    /// (1-based; 0 for the file's name when it matches) once the results
+    /// list that file (a search restored at
     /// launch), else the first line. `repo_search_changed` follows.
     #[func]
     fn repo_search_select_match(&self, path: GString, number: i64) {
@@ -3477,13 +3488,14 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.select_search_match(&self.key, path, number));
     }
 
-    /// Selects the next matching line (or the one before), wrapping, and
-    /// opens its file when folded; returns its row, -1 without lines.
+    /// Selects the next match (or the one before): a matching line, or a
+    /// file's header when its name matches, wrapping, and opens a line's
+    /// file when folded; returns its row, -1 without matches.
     #[func]
     fn repo_search_step(&self, forward: bool) -> i64 {
         runtime_cell::with(|rt| {
-            let line = rt.step_search(&self.key, forward)?;
-            rt.repo(&self.key)?.repo_search()?.row_of_line(line)
+            rt.step_search(&self.key, forward)?;
+            rt.repo(&self.key)?.repo_search()?.selected_row()
         })
         .flatten()
         .map_or(-1, to_i64)

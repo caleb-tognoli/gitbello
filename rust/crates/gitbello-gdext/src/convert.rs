@@ -2475,8 +2475,10 @@ fn ranges_array(ranges: &[(u32, u32)]) -> PackedInt32Array {
 
 /// The worktree's search: `{open}` without one, else `{open, state
 /// (idle, loading, done, error), error (error_dict), text, rev, files, lines,
-/// context_lines, matches, capped, rows, reloading, selected (the selected line's index
-/// among the results, -1 for none), selected_row (-1 when hidden or none)}`.
+/// context_lines, matches (a matching name counts one), names (files whose
+/// name matches), capped, rows, reloading, selected (the selected line's index
+/// among the results, -1 for none), selected_name (the file whose name is
+/// selected, -1 for none), selected_row (-1 when hidden or none)}`.
 pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
     let Some(search) = search else {
         return vdict! { "open" => false };
@@ -2492,18 +2494,24 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
         Some(SearchLoad::Failed(error)) => error_dict(error),
         _ => VarDictionary::new(),
     };
-    let (files, lines, context_lines, matches, capped) = match search.results() {
+    let (files, lines, context_lines, matches, capped, names) = match search.results() {
         Some(results) => (
             results.files().len(),
             results.line_count(),
             results.context_line_count(),
             results.match_count(),
             results.is_capped(),
+            results
+                .files()
+                .iter()
+                .filter(|f| !f.name_ranges.is_empty())
+                .count(),
         ),
-        None => (0, 0, 0, 0, false),
+        None => (0, 0, 0, 0, false, 0),
     };
     let selected = search.selected_line();
-    let selected_row = selected.and_then(|line| search.row_of_line(line));
+    let selected_name = search.selected_name();
+    let selected_row = search.selected_row();
     let query = search.query();
     vdict! {
         "open" => true,
@@ -2515,16 +2523,21 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
         "lines" => to_i64(lines),
         "context_lines" => to_i64(context_lines),
         "matches" => to_i64(matches),
+        "names" => to_i64(names),
         "capped" => capped,
         "rows" => to_i64(search.row_count()),
         "reloading" => search.is_reloading(),
         "selected" => selected.map_or(-1, to_i64),
+        "selected_name" => selected_name.map_or(-1, to_i64),
         "selected_row" => selected_row.map_or(-1, to_i64),
     }
 }
 
 /// Rows `start..start + count` of the results: a file's header `{kind
-/// "file", file, path, matches, folded, code, original_path}` (`code` and
+/// "file", file, path, matches, folded, code, original_path, name_ranges
+/// (where its path matches the text by name, as `[start, end)` pairs of
+/// characters in `path`; empty when only its lines match), name_only (no
+/// line matches), selected (its name is selected)}` (`code` and
 /// `original_path` as the Changes list has them, "" for a file without
 /// local changes and in a commit's search), a matching line `{kind "line",
 /// line, file, path, number, text, ranges (the matches in `text`, as
@@ -2542,6 +2555,7 @@ pub fn search_rows(
     let mut out = Array::new();
     // Before the results' guard: it reads them too.
     let selected = search.selected_line();
+    let selected_name = search.selected_name();
     let Some(results) = search.results() else {
         return out;
     };
@@ -2580,6 +2594,9 @@ pub fn search_rows(
                     "folded" => search.is_folded(&file.path),
                     "code" => change.as_ref().map_or("", |c| c.code),
                     "original_path" => &original,
+                    "name_ranges" => &ranges_array(&file.name_ranges),
+                    "name_only" => file.lines.is_empty(),
+                    "selected" => selected_name == Some(index),
                 }
             }
             SearchRow::Context(index) => {

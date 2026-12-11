@@ -908,14 +908,19 @@ pub fn blame(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `search <root> <text> …`: Search in repo, as the app runs it: a line per
-/// match `path:line: text`, matches as `[…]`, and with `--context N` the
-/// lines around them, `path-line- text`.
+/// `search <root> <text> …`: Search in repo, as the app runs it: first a
+/// line per file whose name matches, `name: path` with the matched letters
+/// as `[…]` (not with `--no-names`), then a line per match
+/// `path:line: text`, matches as `[…]`, and with `--context N` the lines
+/// around them, `path-line- text`.
 pub fn search(args: &[String]) -> Result<()> {
     use gitbello_core::search::{ResultLine, SearchLoad, SearchLoader, SearchQuery};
 
     let mut positional = Vec::new();
-    let mut query = SearchQuery::default();
+    let mut query = SearchQuery {
+        names: true,
+        ..SearchQuery::default()
+    };
     let mut lines = 0..50;
     let mut time = false;
     let mut iter = args.iter();
@@ -926,6 +931,7 @@ pub fn search(args: &[String]) -> Result<()> {
             "--regex" => query.regex = true,
             "--word" => query.whole_word = true,
             "--ignored" => query.ignored = true,
+            "--no-names" => query.names = false,
             "--context" => {
                 let n = iter.next().context("--context needs a number of lines")?;
                 query.context = n.parse().context("--context needs a number of lines")?;
@@ -952,6 +958,29 @@ pub fn search(args: &[String]) -> Result<()> {
         SearchLoad::Loading | SearchLoad::Cancelled => bail!("the search did not finish"),
     }
     let results = loader.results();
+    for file in results.files().iter().filter(|f| !f.name_ranges.is_empty()) {
+        let chars: Vec<char> = file
+            .path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .chars()
+            .collect();
+        let mut shown = String::new();
+        let mut at = 0usize;
+        for &(from, to) in &file.name_ranges {
+            let (from, to) = (
+                (from as usize).min(chars.len()),
+                (to as usize).min(chars.len()),
+            );
+            shown.extend(&chars[at..from]);
+            shown.push('[');
+            shown.extend(&chars[from..to]);
+            shown.push(']');
+            at = to;
+        }
+        shown.extend(&chars[at..]);
+        println!("name: {shown}");
+    }
     let entries = (0..results.files().len()).flat_map(|file| {
         results
             .file_lines(file)
@@ -991,8 +1020,10 @@ pub fn search(args: &[String]) -> Result<()> {
     }
     drop(results);
     eprintln!(
-        "{} files · {} lines · {} matches{}",
+        "{} files · {} names (of {} listed) · {} lines · {} matches{}",
         progress.files,
+        progress.names,
+        progress.names_listed,
         progress.lines,
         progress.matches,
         if progress.capped { " (capped)" } else { "" }
@@ -1000,7 +1031,8 @@ pub fn search(args: &[String]) -> Result<()> {
     if time {
         let ms = |d: Option<std::time::Duration>| d.map_or(0.0, |d| d.as_secs_f64() * 1e3);
         eprintln!(
-            "first line {:.0} ms · search {:.0} ms",
+            "names {:.0} ms · first line {:.0} ms · search {:.0} ms",
+            ms(progress.names_time),
             ms(progress.first_line),
             ms(progress.total)
         );

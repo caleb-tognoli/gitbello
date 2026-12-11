@@ -1302,6 +1302,17 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<(), GitError> {
         Err(unsupported("search in repo"))
     }
+    /// Search in repo's name pass: the paths of the files `query` names
+    /// (the working copy's tracked and untracked files, or `query.rev`'s),
+    /// `/`-separated, in no set order.
+    fn list_search_paths(
+        &self,
+        _toplevel: &Path,
+        _query: &crate::search::SearchQuery,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        Err(unsupported("search in repo"))
+    }
     /// The text blame reads: the file `path` of commit `rev`,
     /// or of the working tree without one. Larger than `limit` bytes and a
     /// working tree without the file are answers, not errors.
@@ -4076,6 +4087,15 @@ impl GitBackend for CliBackend {
         sink: &mut dyn FnMut(crate::search::GrepRecord) -> bool,
     ) -> Result<(), GitError> {
         self.stream_grep(toplevel, query, cancel, sink)
+    }
+
+    fn list_search_paths(
+        &self,
+        toplevel: &Path,
+        query: &crate::search::SearchQuery,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        CliBackend::list_search_paths(self, toplevel, query, cancel)
     }
 
     fn blame_source(

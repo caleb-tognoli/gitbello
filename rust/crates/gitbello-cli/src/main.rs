@@ -110,7 +110,7 @@ commands:
                                    each card's rows, F7's stops and, with
                                    --find, the count over every file (git
                                    processes, files read alone and why)
-  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--context N] [--paths <filter>] [--lines a..b] [--time]
+  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--no-names] [--context N] [--paths <filter>] [--lines a..b] [--time]
                                    who last changed each line (the working
                                    copy without --rev; default lines 0..50)
   palette-files <root> <query> [--limit N] [--time]

@@ -2,15 +2,18 @@ extends Node
 ## Search in numbered shots, dark then light: the empty tab after
 ## Ctrl+Shift+F, a search's results with the selected match's file (the file
 ## rows' status icons: modified, renamed in its folder, untracked notes), the
-## results narrow, the options popover with the Files filter, Include
+## results narrow, files matching by name (`session`'s name on top of its
+## lines, `lgn` matching login.rs by name only with its file previewed from
+## the top, Whole word `auth` taking a folder, each with a 2x crop of the
+## list), the options popover with File names and the Files filter, Include
 ## ignored finding the build log, a filtered search, Settings → Interface
 ## with Search context lines at 2 and the results with them (with a 2x crop
 ## of the list), a folded file, F3 into another
 ## file, a long minified line, a match's menu, Copy results' toast, a regex,
 ## a failed regex, no match with an option on, the 10,000-match cap,
 ## History's commit menu with Search in this commit… and that commit's search
-## with its chip; then the results, Context lines, the options, the cap and
-## the commit's search in the light theme. Each shot prints what the field
+## with its chip; then the results, a name-only match (2x crop), Context
+## lines, the options, the cap and the commit's search in the light theme. Each shot prints what the field
 ## counts and the selected match, and the file rows with their status codes.
 ## Pass --repo=<repository built by tests/visual/search_prep.sh>
 ## --out=<directory> and set GITBELLO_CONFIG to a scratch config before
@@ -67,6 +70,7 @@ func _ready() -> void:
 	split.split_offset = wide - 200
 	await _shot("results-narrow")
 	split.split_offset = wide
+	await _name_shots("", list)
 	_search.field().open_options()
 	await _shot("options", _search.field().options_popover())
 	_search.field().options_popover().hide()
@@ -168,6 +172,13 @@ func _ready() -> void:
 	if not await _query("token"):
 		return
 	await _shot("results-light")
+	if not await _query("lgn"):
+		return
+	await _shot("name-only-light")
+	await _crop("name-only-crop-light", Rect2(list.get_global_rect().position,
+			Vector2(list.size.x, minf(list.size.y, 160.0))), 2)
+	if not await _query("token"):
+		return
 	await _context_shots("-light", list)
 	_search.field().open_options()
 	await _shot("options-light", _search.field().options_popover())
@@ -199,7 +210,7 @@ func _settled() -> bool:
 	_search.run_now()
 	if not await _wait(func() -> bool: return String(_search.info().get("state", "")) in ["done", "error"]):
 		return false
-	if int(_search.info().get("lines", 0)) > 0:
+	if int(_search.info().get("lines", 0)) > 0 or int(_search.info().get("names", 0)) > 0:
 		return await _wait(func() -> bool:
 			return String(_session.repo_search_preview_info().get("state", "")) not in ["", "loading"])
 	return true
@@ -250,18 +261,42 @@ func _shot(file_name: String, popup: Window = null, anchor: Vector2 = Vector2(-1
 	_step += 1
 	image.save_png(path)
 	var found: Dictionary = _search.selected_match()
-	print("SHOT %s | count %s | selected %s:%s" % [path, _search.field().count_text(),
-			found.get("path", "-"), found.get("number", "-")])
+	var info: Dictionary = _search.info()
+	print("SHOT %s | count %s | selected %s:%s | name %d of %d" % [path, _search.field().count_text(),
+			found.get("path", "-"), found.get("number", "-"), int(info.get("selected_name", -1)), int(info.get("names", 0))])
 	var rows: PackedStringArray = PackedStringArray()
 	var list: SearchResultsList = _search.results()
 	for row: int in mini(list.row_count(), 40):
 		var data: Dictionary = list.row_data(row)
 		if String(data.get("kind", "")) == "file":
 			var moved_from: String = String(data.get("original_path", ""))
-			rows.append("[%s] %s%s" % [data.get("code", ""), (moved_from + " -> ") if not moved_from.is_empty() else "",
-					data.get("path", "")])
+			var marks: PackedInt32Array = data.get("name_ranges", PackedInt32Array())
+			rows.append("[%s] %s%s%s%s" % [data.get("code", ""), (moved_from + " -> ") if not moved_from.is_empty() else "",
+					data.get("path", ""), (" *" + str(Array(marks))) if not marks.is_empty() else "",
+					" (name only)" if bool(data.get("name_only", false)) else ""])
 	if not rows.is_empty():
 		print("  FILES " + " | ".join(rows))
+
+
+## Files matching by name: `session` (its name above its lines), `lgn`
+## (login.rs by name only, previewed from the top), Whole word `auth` (a
+## folder), each with a 2x crop of the list's top; then `token` again.
+func _name_shots(suffix: String, list: SearchResultsList) -> void:
+	for entry: Array in [["session", "names"], ["lgn", "name-only"]]:
+		if not await _query(String(entry[0])):
+			return
+		await _wait(func() -> bool: return String(_session.repo_search_preview_info().get("state", "")) == "text")
+		await _shot(String(entry[1]) + suffix)
+		await _crop(String(entry[1]) + "-crop" + suffix, Rect2(list.get_global_rect().position,
+				Vector2(list.size.x, minf(list.size.y, 200.0))), 2)
+	_search.field().set_option("whole_word", true)
+	if not await _query("auth"):
+		return
+	await _shot("names-whole-word" + suffix)
+	await _crop("names-whole-word-crop" + suffix, Rect2(list.get_global_rect().position,
+			Vector2(list.size.x, minf(list.size.y, 200.0))), 2)
+	_search.field().set_option("whole_word", false)
+	await _query("token")
 
 
 ## Search context lines at 2 (Settings → Interface, shot the first time),
