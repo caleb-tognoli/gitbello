@@ -48,7 +48,7 @@ func show_for(typed: String) -> void:
 	var font: Font = get_theme_font(&"font")
 	var font_size: int = get_theme_font_size(&"font_size")
 	var badge_width: float = 0.0
-	for row: Dictionary in rows(session.branch_refs(), session.remotes(), typed):
+	for row: Dictionary in rows(session.branch_refs(), session.remotes(), typed, BranchPopover.default_names(session)):
 		var item: TreeItem = create_item(root)
 		var start: String = String(row["start"])
 		item.set_text(0, tr("Create %s") % row["branch"] if start == "new" else String(row["label"]))
@@ -91,8 +91,10 @@ func show_for(typed: String) -> void:
 ## else a remote branch whose local name is `typed`, then Create; then the
 ## other local and remote branches whose names contain it, A–Z. Remote
 ## branches a local branch tracks are left out. With nothing typed there is
-## no Create row and every branch is listed.
-static func rows(refs: Array[Dictionary], remotes: PackedStringArray, typed: String) -> Array[Dictionary]:
+## no Create row and every branch is listed. The default branch (`main`,
+## its names local and remote) leads its section.
+static func rows(refs: Array[Dictionary], remotes: PackedStringArray, typed: String,
+		main: PackedStringArray = PackedStringArray()) -> Array[Dictionary]:
 	var tracked: Dictionary[String, bool] = {}
 	var local: Array[Dictionary] = []
 	var remote: Array[Dictionary] = []
@@ -115,6 +117,9 @@ static func rows(refs: Array[Dictionary], remotes: PackedStringArray, typed: Str
 			continue
 		remote.append({"start": "remote", "branch": branch, "upstream": short, "label": short, "worktree": ""})
 	var by_label: Callable = func(a: Dictionary, b: Dictionary) -> bool:
+		var a_main: bool = String(a["label"]) in main
+		if a_main != (String(b["label"]) in main):
+			return a_main
 		return String(a["label"]).naturalnocasecmp_to(String(b["label"])) < 0
 	local.sort_custom(by_label)
 	remote.sort_custom(by_label)

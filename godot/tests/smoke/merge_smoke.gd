@@ -1,7 +1,8 @@
 extends SmokeTest
 ## A conflicting merge from the branch list to the merge commit with the
 ## keyboard only (Ctrl+Shift+B, the preview dialog, the banner, the resolver,
-## Ctrl+Enter), the undo strip removing the merge again, and the resolver
+## Ctrl+Enter), the undo strip offering to delete the merged branch and
+## removing the merge again, and the resolver
 ## side by side with Abort. GDScript only writes files; the app runs git.
 ## Uses fixture `repo-13`. Skipped without `--fixtures`.
 
@@ -140,6 +141,16 @@ func run() -> void:
 	# The undo strip offers the merge commit; Remove merge undoes it.
 	expect(await wait_until(func() -> bool: return box.undo_text().begins_with("Merge branch 'topic'")),
 			"the undo strip offers the merge: %s" % box.undo_text())
+	# And offers to delete the branch it merged: its delete form opens.
+	var delete_merged: Button = box.delete_merged_button()
+	expect(await wait_until(func() -> bool: return delete_merged.is_visible_in_tree()),
+			"the strip offers to delete the merged branch")
+	expect_eq(delete_merged.text, "Delete topic", "naming it")
+	delete_merged.pressed.emit()
+	var delete_form: FormDialog = ops.form()
+	expect(await wait_until(func() -> bool: return delete_form.visible), "Delete opens the branch's delete form")
+	expect_eq(delete_form.title, "Delete branch", "the branch delete form")
+	delete_form.hide()
 	expect(Actions.run_action(&"commit.undo"), "Undo last commit runs")
 	var undo: ConfirmationDialog = ops.undo_merge_dialog()
 	expect(await wait_until(func() -> bool: return undo.visible), "undoing a merge asks how")

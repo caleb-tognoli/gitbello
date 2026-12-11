@@ -13,6 +13,9 @@ extends VBoxContainer
 ##   turned into its result by `finish_progress`. One that ran longer than
 ##   `attention_msec` and ends (done or failed) while the app is in the
 ##   background flashes its taskbar button (`request_attention`).
+## Successes and progress can name what they are about under the title, a
+## row per name with its icon (`names`: `[{icon, text}]`): "Deleting
+## worktree and branch", then the folder and the branch.
 
 const THEME_TYPE: StringName = &"Toasts"
 ## The same error for the same repository is shown at most once in this window.
@@ -144,8 +147,9 @@ func show_toast(title: String, message: String, details: String = "", fixes: Arr
 ## Shows a short success message, pausing its remaining lifetime while
 ## hovered or focused. `undo` adds an Undo button (or a `label` one, such as
 ## Open) and a longer lifetime.
-func show_success(text: String, undo: Callable = Callable(), label: String = "Undo") -> PanelContainer:
-	var panel: PanelContainer = _panel(&"SuccessToastPanel", text, "")
+func show_success(text: String, undo: Callable = Callable(), label: String = "Undo",
+		names: Array[Dictionary] = []) -> PanelContainer:
+	var panel: PanelContainer = _panel(&"SuccessToastPanel", text, "", true, names)
 	var actions: Array[Dictionary] = []
 	if undo.is_valid():
 		actions.append({"label": label, "run": undo})
@@ -157,8 +161,8 @@ func show_success(text: String, undo: Callable = Callable(), label: String = "Un
 
 ## Shows a job's progress; update it with `update_progress` and end it with
 ## `finish_progress`. `cancel` adds a Cancel button.
-func show_progress(text: String, cancel: Callable = Callable()) -> PanelContainer:
-	var panel: PanelContainer = _panel(&"ProgressToastPanel", text, "", false)
+func show_progress(text: String, cancel: Callable = Callable(), names: Array[Dictionary] = []) -> PanelContainer:
+	var panel: PanelContainer = _panel(&"ProgressToastPanel", text, "", false, names)
 	var bar: ProgressBar = ProgressBar.new()
 	bar.name = "Progress"
 	bar.theme_type_variation = &"ToastProgress"
@@ -186,7 +190,8 @@ func update_progress(panel: PanelContainer, text: String, percent: int) -> void:
 
 ## Ends a progress toast: with `text`, it becomes a success toast (and goes
 ## after a few seconds), with `undo` as in `show_success`; without, it closes
-## (errors get their own toast). Returns the success toast, or null.
+## (errors get their own toast), keeping its names. Returns the success
+## toast, or null.
 func finish_progress(panel: PanelContainer, text: String = "", undo: Callable = Callable()) -> PanelContainer:
 	if not is_instance_valid(panel):
 		return null
@@ -198,8 +203,10 @@ func finish_progress(panel: PanelContainer, text: String = "", undo: Callable = 
 		panel.queue_free()
 		return null
 	var at: int = panel.get_index()
+	var names: Array[Dictionary] = []
+	names.assign(panel.get_meta(&"names", []))
 	panel.queue_free()
-	var done: PanelContainer = show_success(text, undo)
+	var done: PanelContainer = show_success(text, undo, "Undo", names)
 	# The progress card was already showing: no second fade in.
 	done.modulate.a = 1.0
 	_stack.move_child(done, at)
@@ -235,6 +242,20 @@ func toast_messages() -> PackedStringArray:
 			continue
 		var message: Label = child.find_child("Message", true, false) as Label
 		out.append(message.text if message != null else "")
+	return out
+
+
+## Every toast's names (see `show_progress`), one string per toast with the
+## names joined by ", ", oldest first (for tests).
+func toast_names() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for child: Node in _stack.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		var texts: PackedStringArray = PackedStringArray()
+		for row: Dictionary in child.get_meta(&"names", []):
+			texts.append(String(row["text"]))
+		out.append(", ".join(texts))
 	return out
 
 
@@ -284,9 +305,10 @@ func _action_buttons() -> Array[Button]:
 	return out
 
 
-## A toast panel: a row with the kind's icon, the title (and message) and a
-## close button.
-func _panel(variation: StringName, title: String, message: String, closable: bool = true) -> PanelContainer:
+## A toast panel: a row with the kind's icon, the title (and message, then
+## `names`, a row each) and a close button.
+func _panel(variation: StringName, title: String, message: String, closable: bool = true,
+		names: Array[Dictionary] = []) -> PanelContainer:
 	var panel: PanelContainer = PanelContainer.new()
 	panel.theme_type_variation = variation
 	panel.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -319,6 +341,25 @@ func _panel(variation: StringName, title: String, message: String, closable: boo
 		message_label.theme_type_variation = &"DimLabel"
 		message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		texts.add_child(message_label)
+	panel.set_meta(&"names", names)
+	for entry: Dictionary in names:
+		var name_row: HBoxContainer = HBoxContainer.new()
+		name_row.name = "Name"
+		name_row.theme_type_variation = &"ToastName"
+		var name_icon: TextureRect = TextureRect.new()
+		name_icon.texture = AppTheme.icon(StringName(entry["icon"]))
+		name_icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+		name_icon.self_modulate = get_theme_color(&"name_icon_color", THEME_TYPE)
+		name_row.add_child(name_icon)
+		var name_label: Label = Label.new()
+		name_label.text = String(entry["text"])
+		name_label.theme_type_variation = &"DimLabel"
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_label.tooltip_text = name_label.text
+		name_label.mouse_filter = Control.MOUSE_FILTER_PASS
+		name_row.add_child(name_label)
+		texts.add_child(name_row)
 	if closable:
 		var close: Button = Button.new()
 		close.name = "Close"

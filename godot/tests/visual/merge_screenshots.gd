@@ -1,18 +1,19 @@
 extends Node
-## Merge workflow, end to end, one numbered screenshot per step: the
-## branch list in merge mode, the preview dialog (conflicts, clean,
+## Merge workflow, end to end, one numbered screenshot per step: a fast-forward
+## to a pushed branch with the undo strip's Delete (dark, light) and its form,
+## the branch list in merge mode, the preview dialog (conflicts, clean,
 ## fast-forward, local changes in the way), the banner and the resolver
-## (unified, base, side by side, keyboard and buttons), the commit that
-## finishes the merge, the undo strip and Remove merge, then Rebase (a check
-## that stops on a conflict, a clean one with pushed commits and a merge, the
-## undo strip and Undo), the dialog's Compare with Compare's Merge… that
-## opens it again, and Cherry-pick (one commit, two stopping on a conflict,
-## commits main has, local edits, Leave in Changes and Commit). Keys go
-## through the viewport like a user's. Pass
-## --repo=<repo built by tests/visual/merge_prep.sh> --out=<directory>, set
-## GITBELLO_CONFIG to a scratch config and launch windowed; --long also shoots
-## the scrolling commit list of `long`. It merges, rebases and cherry-picks there: never
-## point it at a real repository.
+## (unified, base, side by side, keyboard and buttons), the commit that finishes
+## the merge, the undo strip with Delete (dark, light) and Remove merge, then
+## Rebase (a check that stops on a conflict, a clean one with pushed commits and
+## a merge, the undo strip and Undo), the dialog's Compare with Compare's
+## Merge… that opens it again, and Cherry-pick (one commit, two stopping on a
+## conflict, commits main has, local edits, Leave in Changes and Commit). Keys
+## go through the viewport like a user's. Pass --repo=<repo built by
+## tests/visual/merge_prep.sh> --out=<directory>, set GITBELLO_CONFIG to a
+## scratch config and launch windowed; --long also shoots the scrolling commit
+## list of `long`. It merges, rebases and cherry-picks there: never point it at
+## a real repository.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -41,6 +42,8 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var page: RepoTab = main.open_repo(repo)
 	var session: RepoSession = page.session
+	# History reads the graph once it shows.
+	page.show_view(WorktreeView.View.HISTORY)
 	if not await _wait(func() -> bool: return session.is_ready() and session.graph_row_count() > 0):
 		get_tree().quit(3)
 		return
@@ -51,6 +54,23 @@ func _ready() -> void:
 	var changes: ChangesView = page.changes()
 	var diff: DiffView = changes.diff_view()
 	var box: CommitBox = changes.commit_box()
+
+	# A fast-forward to the pushed `shipped`: the undo strip has no Undo but
+	# offers to delete the branch, until main is pushed or moves.
+	page.show_view(WorktreeView.View.CHANGES)
+	ops.merge_into_current("shipped", "shipped")
+	await _wait(shown)
+	dialog.get_ok_button().pressed.emit()
+	await _wait(func() -> bool: return box.delete_merged_button().visible)
+	_print_strip(box)
+	await _shot("fast-forwarded")
+	Actions.run_action(&"view.theme_light")
+	await _shot("fast-forwarded-light")
+	Actions.run_action(&"view.theme_dark")
+	box.delete_merged_button().pressed.emit()
+	await _wait(func() -> bool: return ops.form().visible)
+	await _shot("delete-merged-form")
+	ops.form().hide()
 
 	page.show_view(WorktreeView.View.HISTORY)
 	await _shot("history-before")
@@ -132,7 +152,11 @@ func _ready() -> void:
 	await _press("Ctrl+Enter")
 	await _wait(func() -> bool:
 		return session.operation().is_empty() and String(session.undoable_commit().get("subject", "")).begins_with("Merge"))
+	_print_strip(box)
 	await _shot("merge-committed")
+	Actions.run_action(&"view.theme_light")
+	await _shot("merge-committed-light")
+	Actions.run_action(&"view.theme_dark")
 	page.show_view(WorktreeView.View.HISTORY)
 	await _shot("history-after-merge")
 	page.show_view(WorktreeView.View.CHANGES)
@@ -374,6 +398,12 @@ func _ready() -> void:
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit()
+
+
+## Prints the undo strip's text and its Delete button.
+static func _print_strip(box: CommitBox) -> void:
+	var delete: Button = box.delete_merged_button()
+	print("STRIP ", box.undo_text(), " | ", delete.text if delete.visible else "(no Delete)")
 
 
 ## Switches to `branch`, answering the switch dialog if it asks.

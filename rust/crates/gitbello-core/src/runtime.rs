@@ -82,6 +82,7 @@ mod folded;
 mod history_filter;
 mod identity;
 mod ignore;
+mod merged_branch;
 mod new_worktree;
 mod open_with;
 mod oplog;
@@ -149,6 +150,7 @@ pub use ignore::{
     IGNORE_WRITE_LABELS, MAX_IGNORE_UNDO, REMOVE_IGNORE_RULE_JOB_LABEL, SHOW_EDITS_JOB_LABEL,
     STOP_IGNORING_JOB_LABEL, UNDO_IGNORE_JOB_LABEL, UNTRACK_IGNORED_JOB_LABEL,
 };
+pub use merged_branch::MergedBranch;
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, RestoredShelf, StaleBase, FETCH_TIMEOUT};
 use open_with::AppBook;
@@ -942,6 +944,8 @@ pub struct RepoState {
     pick_check_requested: Option<Vec<String>>,
     /// The last rebase made here, for the undo strip.
     last_rebase: Option<RebaseUndo>,
+    /// The last merge started here, for [`Runtime::merged_branch`].
+    merge_run: Option<merged_branch::MergeRun>,
     head_info: HeadInfo,
     /// Who this worktree commits as: `None` until read, `Some(None)` when
     /// git has no name and email.
@@ -1082,6 +1086,7 @@ impl RepoState {
             pick_check: None,
             pick_check_requested: None,
             last_rebase: None,
+            merge_run: None,
             head_info: HeadInfo::default(),
             identity: None,
             labels: HashMap::new(),
@@ -4248,7 +4253,7 @@ impl Runtime {
     /// automatic shelf first and restored after a clean merge (a
     /// conflicting merge keeps the shelf). Label [`MERGE_JOB_LABEL`].
     pub fn merge(
-        &self,
+        &mut self,
         key: &Path,
         target: &str,
         mode: MergeMode,
@@ -4256,8 +4261,10 @@ impl Runtime {
         shelve: bool,
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
-        let state = self.repos.get(key).filter(|s| s.operation.is_none())?;
+        let state = self.repos.get_mut(key).filter(|s| s.operation.is_none())?;
         let full = state.full_ref_name(target);
+        state.note_merge(&full, mode);
+        let state = &*state;
         let branch = state.current_branch().unwrap_or("HEAD");
         let shelf = shelf_message(branch, &format!("Left when merging {target}"), true);
         // git labels the conflict markers with the name it is given.

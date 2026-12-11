@@ -36,6 +36,15 @@ signal message_suggested(summary: String, body: String)
 ## A Restack stopped on conflicts in worktree `path`: show its resolver.
 signal conflicts_requested(path: String)
 
+## Delete toasts' titles by what goes, with the names on rows under them.
+const DELETING: Dictionary[String, String] = {"branch": "Deleting branch", "remote branch": "Deleting remote branch",
+	"worktree and branch": "Deleting worktree and branch"}
+const DELETED: Dictionary[String, String] = {"branch": "Deleted branch", "remote branch": "Deleted remote branch",
+	"worktree and branch": "Deleted worktree and branch"}
+const RESTORING: Dictionary[String, String] = {"branch": "Restoring branch",
+	"remote branch": "Restoring remote branch", "worktree and branch": "Restoring worktree and branch"}
+const RESTORED: Dictionary[String, String] = {"branch": "Restored branch",
+	"remote branch": "Restored remote branch", "worktree and branch": "Restored worktree and branch"}
 const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
 const MERGE_DIALOG: PackedScene = preload("res://app/merge/merge_dialog.tscn")
 ## The merge dialog's git modes by strategy.
@@ -752,14 +761,16 @@ func restore_shelf_file(shelf: Dictionary, path: String) -> void:
 ## Discards `path` from `shelf` after the delete form: the file and the
 ## shelf it leaves. The toast offers Undo.
 func discard_shelf_file(shelf: Dictionary, path: String) -> void:
-	_begin_form("discard_shelf_file", "Discard shelved file", "Discard", func(_values: Dictionary) -> void:
-		_track(session.discard_shelf_file(String(shelf["oid"]), path), "Discarding shelved file",
-				tr("Discarded %s from the shelf") % path.get_file(), Callable(), null, undo_shelf_discard))
-	_form.narrow()
 	var code: String = ""
 	for file: Dictionary in session.shelf_files(String(shelf["oid"])):
 		if String(file["path"]) == path:
 			code = String(file["code"])
+	_begin_form("discard_shelf_file", "Discard shelved file", "Discard", func(_values: Dictionary) -> void:
+		var names: Array[Dictionary] = [{"icon": _file_icon(code), "text": path},
+			{"icon": &"GitShelf", "text": String(shelf["name"])}]
+		_track(session.discard_shelf_file(String(shelf["oid"]), path), "Discarding shelved file",
+				"Discarded shelved file", Callable(), null, undo_shelf_discard, "", names))
+	_form.narrow()
 	_form.add_item("file", _file_icon(code), path, true, true, [_fact(String(shelf["name"]), &"", "", &"GitShelf")],
 			false, "", "", "", code)
 	_form.make_destructive()
@@ -772,8 +783,9 @@ func discard_shelf(shelf: Dictionary) -> void:
 	var oid: String = String(shelf["oid"])
 	var shelf_name: String = String(shelf["name"])
 	_begin_form("discard_shelf", "Discard shelf", "Discard", func(_values: Dictionary) -> void:
-		_track(session.discard_shelf(oid), "Discarding the shelf",
-				tr("Discarded the shelf “%s”") % shelf_name, Callable(), null, undo_shelf_discard))
+		var names: Array[Dictionary] = [{"icon": &"GitShelf", "text": shelf_name}]
+		_track(session.discard_shelf(oid), "Discarding shelf", "Discarded shelf", Callable(), null,
+				undo_shelf_discard, "", names))
 	_form.narrow()
 	_form.add_item("shelf", &"GitShelf", shelf_name, true, true, _shelf_facts(shelf))
 	_form.make_destructive()
@@ -1192,18 +1204,32 @@ func _submit_branch_delete(values: Dictionary, info: Dictionary, wt: Dictionary)
 
 
 ## Deletes `branch` (unless "") with remote branch `remote` (unless "") and
-## worktree `worktree` (unless ""), offering Undo.
+## worktree `worktree` (unless ""), offering Undo. The toast says what kind
+## of thing goes ("Deleting worktree and branch") and names each.
 func _run_branch_delete(branch: String, remote: String, worktree: String, force: bool) -> int:
-	var shown: String = branch if remote.is_empty() else remote if branch.is_empty() \
-			else tr("%s here and on %s") % [branch, _remote_of(remote)]
+	var kind: String = "worktree and branch" if not worktree.is_empty() and not branch.is_empty() \
+			else "remote branch" if branch.is_empty() else "branch"
+	var names: Array[Dictionary] = []
+	if not worktree.is_empty() and not branch.is_empty():
+		names.append({"icon": &"GitWorktree", "text": _folder_name(worktree)})
+	if not branch.is_empty():
+		names.append({"icon": &"GitBranch", "text": branch})
+	if not remote.is_empty():
+		names.append(remote_name_row(remote))
 	var id: String = branch if not branch.is_empty() else remote
 	var job: int = session.delete_branch_with(branch, remote, worktree, force)
-	return _track(job, tr("Deleting %s") % shown, tr("Deleted %s") % shown, Callable(), null,
-			_undo_branch_delete.bind(id, shown))
+	return _track(job, DELETING[kind], DELETED[kind], Callable(), null,
+			_undo_branch_delete.bind(id, kind, names), "", names)
 
 
-func _undo_branch_delete(id: String, shown: String) -> void:
-	_track(session.undo_branch_delete(id), tr("Restoring %s") % shown, tr("Restored %s") % shown)
+func _undo_branch_delete(id: String, kind: String, names: Array[Dictionary]) -> void:
+	_track(session.undo_branch_delete(id), RESTORING[kind], RESTORED[kind], Callable(), null, Callable(), "", names)
+
+
+## A toast's row for remote branch `remote_ref`: "feature on origin".
+func remote_name_row(remote_ref: String) -> Dictionary:
+	var remote: String = _remote_of(remote_ref)
+	return {"icon": &"GitRemote", "text": tr("%s on %s") % [remote_ref.trim_prefix(remote + "/"), remote]}
 
 
 ## Asks before deleting remote branch `remote_ref` (`origin/x`), offering
@@ -1334,7 +1360,10 @@ func delete_tag(tag_name: String) -> void:
 	var remote: String = session.default_remote()
 	_begin_form("delete_tag", "Delete tag", "Delete", func(values: Dictionary) -> void:
 		var there: String = remote if bool(values.get("remote", false)) else ""
-		_track(session.delete_tag(tag_name, there), tr("Deleting tag %s") % tag_name))
+		var names: Array[Dictionary] = [{"icon": &"GitTag", "text": tag_name}]
+		if not there.is_empty():
+			names.append({"icon": &"GitRemote", "text": tr("%s on %s") % [tag_name, there]})
+		_track(session.delete_tag(tag_name, there), "Deleting tag", "", Callable(), null, Callable(), "", names))
 	_form.narrow()
 	_form.add_item("", &"GitTag", tag_name, true, true)
 	if not remote.is_empty():
@@ -2873,11 +2902,12 @@ func _submit_worktree_delete(values: Dictionary) -> void:
 func delete_worktree(path: String, force: bool, branch: String, remote: String = "",
 		keep: Dictionary = {}) -> void:
 	_worktree_deletes[path.replace("\\", "/")] = {"force": force, "branch": branch, "remote": remote, "keep": keep}
+	var names: Array[Dictionary] = [{"icon": &"GitWorktree", "text": _folder_name(path)}]
 	if not keep.is_empty():
 		_track(session.remove_worktree_keeping(path, force, String(keep["name"]), String(keep["oid"])),
-				tr("Deleting %s") % path.get_file())
+				"Deleting worktree", "", Callable(), null, Callable(), "", names)
 	elif branch.is_empty():
-		_track(session.remove_worktree(path, force), tr("Deleting %s") % path.get_file())
+		_track(session.remove_worktree(path, force), "Deleting worktree", "", Callable(), null, Callable(), "", names)
 	else:
 		_run_branch_delete(branch, remote, path, force)
 
@@ -3051,9 +3081,10 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 
 ## Reports `job` to `feedback` (see `Feedback.track`) and returns it.
 func _track(job: int, doing: String, done: String = "", then: Callable = Callable(),
-		origin: Control = null, undo: Callable = Callable(), short: String = "") -> int:
+		origin: Control = null, undo: Callable = Callable(), short: String = "",
+		names: Array[Dictionary] = []) -> int:
 	if feedback != null:
-		feedback.track(session, job, doing, done, origin, then, undo, short)
+		feedback.track(session, job, doing, done, origin, then, undo, short, names)
 	elif then.is_valid():
 		then.call(job >= 0)
 	return job

@@ -76,6 +76,8 @@ var _undo_label: Label = Label.new()
 var _undo_button: Button = Button.new()
 ## After a rebase or history edit: the branch before and after, in Compare.
 var _compare_button: Button = Button.new()
+## After a merge into the default branch: deletes the branch it brought in.
+var _delete_button: Button = Button.new()
 var _summary_count: Label = Label.new()
 var _commit_anyway: Button = Button.new()
 ## The commit message template, `[summary, body]` (both empty: none).
@@ -161,8 +163,13 @@ func _ready() -> void:
 	_compare_button.text = tr("Compare")
 	_compare_button.pressed.connect(func() -> void:
 		Actions.run_action(&"commit.compare_versions", _compare_button))
+	_delete_button.icon = Actions.icon(&"branch.delete_merged")
+	_delete_button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_delete_button.pressed.connect(func() -> void:
+		Actions.run_action(&"branch.delete_merged", _delete_button))
 	_undo_strip.add_child(_undo_label)
 	_undo_strip.add_child(_compare_button)
+	_undo_strip.add_child(_delete_button)
 	_undo_strip.add_child(_undo_button)
 	_commit_button.add_sibling(_undo_strip)
 	_reason.theme_type_variation = &"DimLabel"
@@ -184,6 +191,9 @@ func _notification(what: int) -> void:
 		return
 	if what == NOTIFICATION_THEME_CHANGED:
 		_apply_theme()
+		_fit_delete_button()
+	elif what == NOTIFICATION_RESIZED:
+		_fit_delete_button()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_undo_button.text = tr("Undo")
 		_compare_button.text = tr("Compare")
@@ -333,6 +343,11 @@ func summary_count() -> Label:
 ## The undo strip (for tests): shown, with what it says.
 func undo_strip() -> HBoxContainer:
 	return _undo_strip
+
+
+## The undo strip's Delete button (for tests).
+func delete_merged_button() -> Button:
+	return _delete_button
 
 
 func undo_text() -> String:
@@ -875,11 +890,26 @@ func _update_summary_count() -> void:
 
 ## The last unpushed commit: a commit or merge icon, its subject and Undo;
 ## after a rebase made here, the rebase ("Rebased topic onto main"). After a
-## rebase or history edit, Compare shows the branch before and after.
+## rebase or history edit, Compare shows the branch before and after. After
+## a merge into the default branch, Delete offers to delete the branch it
+## brought in; a fast-forward to a pushed branch has no commit to undo, so
+## the strip says "Fast-forwarded main to topic" with Delete alone.
 func _update_undo_strip() -> void:
 	var commit_info: Dictionary = session.undoable_commit() if session != null else {}
-	_undo_strip.visible = not commit_info.is_empty() and _job < 0
+	var merged: Dictionary = session.merged_branch() if session != null else {}
+	_undo_strip.visible = (not commit_info.is_empty() or not merged.is_empty()) and _job < 0
+	_delete_button.visible = not merged.is_empty()
+	if not merged.is_empty():
+		_delete_button.text = tr("Delete %s") % String(merged["branch"])
+		_delete_button.tooltip_text = Actions.tooltip(&"branch.delete_merged")
+		_fit_delete_button()
+	_undo_button.visible = not commit_info.is_empty()
 	if commit_info.is_empty():
+		if not merged.is_empty():
+			_undo_icon.texture = AppTheme.icon(&"GitMerge")
+			_undo_label.text = tr("Fast-forwarded %s to %s") % [String(merged["into"]), String(merged["branch"])]
+			_undo_label.tooltip_text = _undo_label.text
+			_compare_button.visible = false
 		return
 	var merge: bool = bool(commit_info.get("merge", false))
 	var onto: String = String(commit_info.get("rebase_onto", ""))
@@ -908,6 +938,23 @@ func _update_undo_strip() -> void:
 	_undo_button.tooltip_text = Actions.tooltip(&"commit.undo")
 	_compare_button.visible = not String(commit_info.get("versions_before", "")).is_empty()
 	_compare_button.tooltip_text = Actions.tooltip(&"commit.compare_versions")
+
+
+## Delete names the branch in full when it fits in half the box, and
+## shortens it with an ellipsis past that (the summary takes the rest). It
+## follows the box's width, which the strip's buttons never set.
+func _fit_delete_button() -> void:
+	if not _delete_button.visible:
+		return
+	var font: Font = _delete_button.get_theme_font(&"font")
+	var text: float = font.get_string_size(_delete_button.text, HORIZONTAL_ALIGNMENT_LEFT, -1.0,
+			_delete_button.get_theme_font_size(&"font_size")).x
+	var icon: float = float(_delete_button.icon.get_width()) if _delete_button.icon != null else 0.0
+	var frame: float = _delete_button.get_theme_stylebox(&"normal").get_minimum_size().x
+	var full: float = ceilf(text + icon + _delete_button.get_theme_constant(&"h_separation") + frame)
+	var width: float = minf(full, floorf(size.x * 0.5))
+	if absf(_delete_button.custom_minimum_size.x - width) >= 1.0:
+		_delete_button.custom_minimum_size.x = width
 
 
 func _on_head_message_loaded(summary_text: String, body_text: String) -> void:

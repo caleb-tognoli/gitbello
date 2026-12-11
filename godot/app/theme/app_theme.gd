@@ -908,6 +908,10 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"separation", &"ToastRow", 8)
 	_variation(theme, &"ToastTexts", &"VBoxContainer")
 	theme.set_constant(&"separation", &"ToastTexts", 2)
+	# The rows naming what a toast is about (a branch, a worktree folder).
+	_variation(theme, &"ToastName", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ToastName", 4)
+	theme.set_color(&"name_icon_color", &"Toasts", Color(1, 1, 1, 0.6))
 	# Undo, Open, Cancel and fixes: text buttons in the accent colour.
 	_variation(theme, &"ToastActionButton", &"Button")
 	var action_margins: Vector4 = Vector4(8, 2, 8, 2)

@@ -51,6 +51,7 @@ mod line_staging;
 mod line_states;
 mod markdown_diffs;
 mod merge;
+mod merged_branch;
 mod minimap;
 mod moved_code;
 mod moves;

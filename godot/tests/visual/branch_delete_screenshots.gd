@@ -3,8 +3,8 @@ extends Node
 ## merged, published branch (its dialog, the toast, Undo), an unmerged one,
 ## the current branch, a branch checked out in another worktree, a remote
 ## branch, the Delete key in the branch list, a worktree, the cleanup, a tag,
-## the palette's reason for a delete it cannot run, and the dialog in the
-## light theme. Each shot's line in the log says what the repository holds
+## the palette's reason for a delete it cannot run, and the dialog and its
+## toast in the light theme. Each shot's line in the log says what the repository holds
 ## then (local and remote branches). Steps the build cannot do are shot as
 ## they are (a menu without Delete) and the run goes on.
 ## Deletes branches, worktrees and tags in `--repo` and on its remote: a
@@ -52,7 +52,7 @@ func _run() -> void:
 	await _shot_window(view.branch_popover(), "branch-list")
 	view.branch_popover().hide()
 	await _ref_menu("done", "branch", "merged-branch-menu")
-	await _press_delete("Delete branch…", "merged-branch-dialog")
+	await _press_delete("Delete…", "merged-branch-dialog")
 	await _submit_and_wait(func() -> bool: return not _has(_session(), "branch", "done"))
 	await _shot("merged-branch-deleted", "")
 	if _press_toast("Undo"):
@@ -61,7 +61,7 @@ func _run() -> void:
 
 	# A branch with commits merged nowhere else.
 	await _ref_menu("wip", "branch", "unmerged-branch-menu")
-	await _press_delete("Delete branch…", "unmerged-branch-dialog")
+	await _press_delete("Delete…", "unmerged-branch-dialog")
 	await _submit_and_wait(func() -> bool:
 		return not _has(_session(), "branch", "wip") or _page.ops().confirm_dialog().visible)
 	_log("  after submit: confirm %s" % _page.ops().confirm_dialog().visible)
@@ -73,7 +73,7 @@ func _run() -> void:
 
 	# The checked-out branch.
 	await _ref_menu("cur", "branch", "current-branch-menu")
-	if await _press_delete("Delete branch…", "current-branch-dialog"):
+	if await _press_delete("Delete…", "current-branch-dialog"):
 		var switch: ConfirmationDialog = _page.ops().switch_dialog()
 		await _submit_and_wait(func() -> bool: return not _has(_session(), "branch", "cur") or switch.visible)
 		if switch.visible:
@@ -85,13 +85,13 @@ func _run() -> void:
 
 	# A branch checked out in another worktree.
 	await _ref_menu("feature/login", "branch", "worktree-branch-menu")
-	if await _press_delete("Delete branch…", "worktree-branch-dialog"):
+	if await _press_delete("Delete…", "worktree-branch-dialog"):
 		await _submit_and_wait(func() -> bool: return not _has(_session(), "branch", "feature/login"))
 		await _shot("worktree-branch-deleted", "")
 
 	# A remote branch.
 	await _ref_menu("origin/old", "remote", "remote-branch-menu")
-	if await _press_delete("Delete remote branch…", "remote-branch-dialog"):
+	if await _press_delete("Delete…", "remote-branch-dialog"):
 		await _submit_and_wait(func() -> bool: return not _has(_session(), "remote", "origin/old"))
 		await _shot("remote-branch-deleted", "")
 
@@ -144,8 +144,9 @@ func _run() -> void:
 	# The dialog in the light theme.
 	Actions.run_action(&"view.theme_light")
 	await _ref_menu("light", "branch", "")
-	await _press_delete("Delete branch…", "light-theme-dialog")
-	_dialog().hide()
+	if await _press_delete("Delete…", "light-theme-dialog"):
+		await _submit_and_wait(func() -> bool: return not _has(_session(), "branch", "light"))
+		await _shot("light-theme-deleted", "")
 	Actions.run_action(&"view.theme_dark")
 	get_tree().quit()
 

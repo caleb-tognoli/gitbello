@@ -2085,6 +2085,13 @@ func _register_merge_actions() -> void:
 				current_view().open_compare(String(undo["versions_before"]),
 						branch if not branch.is_empty() else String(undo["versions_after"]), false, "versions"),
 			PackedStringArray(), rewritten, _says("Nothing rebased or edited here"))
+	# The undo strip's Delete: the branch the unpushed merge into the default
+	# branch brought in, with its worktree (see `RepoOps.delete_merged`).
+	Actions.register(&"branch.delete_merged", "Delete merged branch…", "Branches",
+			func() -> void: ops.call().delete_merged(String(session.call().merged_branch()["branch"])),
+			PackedStringArray(),
+			func() -> bool: return is_ready.call() and not session.call().merged_branch().is_empty(),
+			_says("Nothing merged into the default branch here"))
 	_register_edit_undo(is_ready, session)
 
 

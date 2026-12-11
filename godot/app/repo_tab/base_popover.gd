@@ -103,10 +103,12 @@ func choose_selected() -> void:
 
 
 ## The sections, as `[title, [{name, icon}]]`: Local and Remote branches,
-## A–Z, then Tags as listed (newest name first), filtered by
+## A–Z after the default branch (`main`, its names local and remote, see
+## `BranchPopover.default_names`), then Tags as listed (newest name first), filtered by
 ## `query`; a `query` that names none of them is offered as typed: alone
 ## when nothing matches, else last, under Revision.
-static func sections(branches: Array[Dictionary], tags: Array[Dictionary], query: String) -> Array:
+static func sections(branches: Array[Dictionary], tags: Array[Dictionary], query: String,
+		main: PackedStringArray = PackedStringArray()) -> Array:
 	var local: Array[Dictionary] = []
 	var remote: Array[Dictionary] = []
 	var tag_rows: Array[Dictionary] = []
@@ -126,6 +128,9 @@ static func sections(branches: Array[Dictionary], tags: Array[Dictionary], query
 		if needle.is_empty() or tag_name.to_lower().contains(needle):
 			tag_rows.append({"name": tag_name, "icon": &"GitTag"})
 	var by_name: Callable = func(a: Dictionary, b: Dictionary) -> bool:
+		var a_main: bool = String(a["name"]) in main
+		if a_main != (String(b["name"]) in main):
+			return a_main
 		return String(a["name"]).naturalnocasecmp_to(String(b["name"])) < 0
 	local.sort_custom(by_name)
 	remote.sort_custom(by_name)
@@ -148,7 +153,7 @@ func _rebuild() -> void:
 	if session == null:
 		return
 	var query: String = _filter.text()
-	for section: Array in sections(session.branch_refs(), session.tags(), query):
+	for section: Array in sections(session.branch_refs(), session.tags(), query, BranchPopover.default_names(session)):
 		if not String(section[0]).is_empty():
 			var header: TreeItem = _tree.create_item(root)
 			header.set_text(0, tr(String(section[0])))

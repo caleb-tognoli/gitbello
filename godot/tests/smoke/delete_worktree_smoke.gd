@@ -3,7 +3,8 @@ extends SmokeTest
 ## right on a row's check box toggles it once (the row and the box used to
 ## toggle it twice), as does a click on its name, and Space. With
 ## `--fixtures`, on a repository built for it: a squash-merged branch's row
-## fills in as "squash-merged" and ticks itself; a detached worktree offers
+## fills in as "squash-merged" and ticks itself, and its toast says
+## "Deleted worktree and branch" with both names; a detached worktree offers
 ## to keep its commits on no branch as a branch (renamed here) and keeps
 ## them; a rebasing worktree offers its branch, unticked, and says the
 ## rebase goes.
@@ -29,7 +30,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.worktrees().size() == 4 and session.is_ready()),
 			"the three linked worktrees are listed")
 	var form: FormDialog = page.ops().form()
-	await _squashed(page, session, form)
+	await _squashed(page, session, form, main.toasts())
 	await _detached(page, session, form, repo)
 	await _rebasing(page, session, form)
 	while main.tab_count() > 0:
@@ -77,7 +78,7 @@ func _click(window: Window, at: Vector2) -> void:
 		window.push_input(event)
 
 
-func _squashed(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
+func _squashed(page: RepoTab, session: RepoSession, form: FormDialog, toasts: Toasts) -> void:
 	# The dialog offers the branch the listed worktree has; wait for it to be
 	# read (slow runners list the worktree first).
 	expect(await wait_until(func() -> bool: return String(_worktree(session, "wt-squashed").get("branch", "")) == "squashed"),
@@ -92,7 +93,13 @@ func _squashed(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
 	expect(await wait_until(func() -> bool: return branch.button_pressed), "a squash-merged branch ticks itself")
 	expect_eq(form.item_facts("delete_branch"), PackedStringArray(["squash-merged"]),
 			"its row says it is squash-merged")
-	form.hide()
+	# The toast names what kind of thing went, then each name on its row.
+	expect(form.submit(), "delete submitted")
+	expect(await wait_until(func() -> bool: return session.worktrees().size() == 3), "the worktree was deleted")
+	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("Deleted worktree and branch")),
+			"the toast says a worktree and a branch went: %s" % [toasts.toast_texts()])
+	expect(toasts.toast_names().has("wt-squashed, squashed"),
+			"and names the folder, then the branch: %s" % [toasts.toast_names()])
 
 
 func _detached(page: RepoTab, session: RepoSession, form: FormDialog, repo: String) -> void:
@@ -125,7 +132,7 @@ func _detached(page: RepoTab, session: RepoSession, form: FormDialog, repo: Stri
 	expect(not form.get_ok_button().disabled, "a free name is fine")
 	var head: String = _git(repo.path_join("../wt-detached").simplify_path(), ["rev-parse", "HEAD"])
 	expect(form.submit(), "delete submitted")
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == 3), "the worktree was deleted")
+	expect(await wait_until(func() -> bool: return session.worktrees().size() == 2), "the worktree was deleted")
 	expect_eq(_git(repo, ["rev-parse", "refs/heads/kept"]), head, "its commit is on the new branch")
 
 
@@ -142,7 +149,7 @@ func _rebasing(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
 	expect_eq(form.item_facts("delete_branch"), PackedStringArray(["1 not in main"]), "and says what is not in main")
 	expect("rebasing" in form.item_facts("folder"), "the folder says the rebase goes")
 	expect(form.submit(), "delete submitted")
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == 2), "the worktree was deleted")
+	expect(await wait_until(func() -> bool: return session.worktrees().size() == 1), "the worktree was deleted")
 	expect(_has_branch(session, "rebasing"), "its branch stays")
 
 

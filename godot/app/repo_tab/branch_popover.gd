@@ -6,7 +6,7 @@ extends PopupPanel
 ## with the commits to push and pull. Names show their prefix (`feature/`)
 ## muted; sections are plain headers. It opens on the current branch. Enter or a single click chooses a branch; one checked
 ## out in another worktree has a worktree icon and choosing it shows that
-## worktree. Alt+Enter opens the highlighted branch in a new worktree
+## worktree. Alt+Enter or Alt+click opens the branch in a new worktree
 ## instead. Right-click opens the branch's menu. Opened to pick a branch to
 ## merge, it says so in a header, leaves out the current branch, shows how old
 ## each branch's last commit is and emits `merge_chosen` instead. It fits its
@@ -239,7 +239,8 @@ func _rebuild() -> void:
 	if session == null or not session.is_ready():
 		return
 	var query: String = _filter.text().strip_edges().to_lower()
-	for section: Array in sections(session.branch_refs(), _merging):
+	var main: PackedStringArray = default_names(session)
+	for section: Array in sections(session.branch_refs(), _merging, main[0], main[1]):
 		if (_moving or _stacking) and String(section[0]) == "Remote":
 			continue
 		var refs: Array[Dictionary] = []
@@ -264,18 +265,22 @@ func _rebuild() -> void:
 
 ## The list's sections in order, as `[title, refs]` (an empty title has no
 ## header row): Recent, the other local branches A–Z and the remote branches
-## no local branch tracks, A–Z. Recent holds the current branch, then the
-## branches last checked out (in any worktree), up to `RECENT_COUNT` rows.
-## With `RECENT_COUNT` local branches or fewer, or none checked out but the
-## current one, there is no Recent: the local list has no header and starts
-## with the current branch. `merging` leaves the current branch out and lists
-## its upstream first in Remote (the usual branch to merge after a fetch).
-static func sections(all: Array[Dictionary], merging: bool) -> Array:
+## no local branch tracks, A–Z. Recent holds the default branch (`default`,
+## its local name), the current branch, then the branches last checked out
+## (in any worktree), up to `RECENT_COUNT` rows. With `RECENT_COUNT` local
+## branches or fewer, or none checked out but the current one, there is no
+## Recent: the local list has no header and starts with the default branch,
+## then the current one. `merging` leaves the current branch out and lists
+## its upstream first in Remote (the usual branch to merge after a fetch);
+## the default branch's remote branch (`default_remote`) comes next.
+static func sections(all: Array[Dictionary], merging: bool, default: String = "",
+		default_remote: String = "") -> Array:
 	var local: Array[Dictionary] = []
 	var remote: Array[Dictionary] = []
 	var tracked: Dictionary[String, bool] = {}
 	var head_upstream: String = ""
 	var head: Dictionary = {}
+	var main: Dictionary = {}
 	for ref: Dictionary in all:
 		if String(ref["kind"]) != "branch":
 			remote.append(ref)
@@ -287,42 +292,66 @@ static func sections(all: Array[Dictionary], merging: bool) -> Array:
 			head = ref
 			if merging:
 				continue
+		if not default.is_empty() and String(ref["short_name"]) == default:
+			main = ref
 		local.append(ref)
 	var by_name: Callable = func(a: Dictionary, b: Dictionary) -> bool:
 		return String(a["short_name"]).naturalnocasecmp_to(String(b["short_name"])) < 0
 	local.sort_custom(by_name)
 	var remotes: Array[Dictionary] = []
-	var upstream: Array[Dictionary] = []
+	var pinned: Array[Dictionary] = []
+	var main_remote: Array[Dictionary] = []
 	for ref: Dictionary in remote:
 		var short: String = String(ref["short_name"])
 		if merging and short == head_upstream:
-			upstream.append(ref)
-		elif not tracked.has(short):
+			pinned.append(ref)
+		elif tracked.has(short):
+			continue
+		elif not default_remote.is_empty() and short == default_remote:
+			main_remote.append(ref)
+		else:
 			remotes.append(ref)
 	remotes.sort_custom(by_name)
-	upstream.append_array(remotes)
+	pinned.append_array(main_remote)
+	pinned.append_array(remotes)
+	# The rows that always lead: the default branch, then the current one.
+	var first: Array[Dictionary] = []
+	if not main.is_empty():
+		first.append(main)
+	if not merging and not head.is_empty() and head != main:
+		first.append(head)
 	var recent: Array[Dictionary] = []
 	recent.assign(local.filter(func(ref: Dictionary) -> bool:
-		return not bool(ref["is_head"]) and int(ref.get("checked_out_at", 0)) > 0))
+		return not first.has(ref) and int(ref.get("checked_out_at", 0)) > 0))
 	recent.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		return int(a["checked_out_at"]) > int(b["checked_out_at"]))
 	var out: Array = []
-	var has_head: bool = not merging and not head.is_empty()
 	if local.size() > RECENT_COUNT and not recent.is_empty():
-		recent.resize(mini(recent.size(), RECENT_COUNT - (1 if has_head else 0)))
-		if has_head:
-			recent.push_front(head)
+		recent.resize(maxi(0, mini(recent.size(), RECENT_COUNT - first.size())))
+		var leading: Array[Dictionary] = first.duplicate()
+		leading.append_array(recent)
 		var rest: Array[Dictionary] = []
-		rest.assign(local.filter(func(ref: Dictionary) -> bool: return not recent.has(ref)))
-		out.append(["Recent", recent])
+		rest.assign(local.filter(func(ref: Dictionary) -> bool: return not leading.has(ref)))
+		out.append(["Recent", leading])
 		out.append(["Local", rest])
 	else:
-		if has_head:
-			local.erase(head)
-			local.push_front(head)
-		out.append(["", local])
-	out.append(["Remote", upstream])
+		for ref: Dictionary in first:
+			local.erase(ref)
+		var listed: Array[Dictionary] = first.duplicate()
+		listed.append_array(local)
+		out.append(["", listed])
+	out.append(["Remote", pinned])
 	return out
+
+
+## The default branch's local name and its remote branch (`["main",
+## "origin/main"]`; the remote one empty without a remote), or empty names.
+static func default_names(repo: RepoSession) -> PackedStringArray:
+	var base: String = repo.default_base() if repo != null else ""
+	for remote_name: String in (repo.remotes() if repo != null else PackedStringArray()):
+		if base.begins_with(remote_name + "/"):
+			return PackedStringArray([base.trim_prefix(remote_name + "/"), base])
+	return PackedStringArray([base, ""])
 
 
 ## Sizes the list to its rows, up to the theme's `height`; with no rows it
@@ -495,11 +524,6 @@ func _open_in_worktree(item: TreeItem) -> void:
 	new_worktree_requested.emit(item.get_metadata(0) as Dictionary)
 
 
-## Presses Alt+Enter on the selected row (for tests).
-func open_selected_in_worktree() -> void:
-	_open_in_worktree(_tree.get_selected())
-
-
 func _collect(item: TreeItem, out: PackedStringArray) -> void:
 	for child: TreeItem in item.get_children():
 		if child.get_metadata(0) is Dictionary:
@@ -533,7 +557,10 @@ func _on_tree_input(event: InputEvent) -> void:
 		if at != null and not at.get_metadata(0) is Dictionary:
 			_tree.accept_event()
 		elif at != null and not button.pressed and at == _tree.get_selected():
-			_choose(at)
+			if button.alt_pressed and not (_merging or _moving or _stacking):
+				_open_in_worktree(at)
+			else:
+				_choose(at)
 		return
 	var item: TreeItem = _tree.get_selected()
 	if _is_alt_enter(event):

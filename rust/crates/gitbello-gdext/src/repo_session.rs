@@ -1692,6 +1692,25 @@ impl RepoSession {
         self.read(convert::undoable_commit).unwrap_or_default()
     }
 
+    /// The branch the unpushed merge into the default branch at HEAD brought
+    /// in, which the undo strip offers to delete: `{branch, into,
+    /// fast_forward}` (`fast_forward`: HEAD is that branch's tip, with no
+    /// commit of its own), or empty.
+    #[func]
+    fn merged_branch(&self) -> VarDictionary {
+        runtime_cell::with(|rt| {
+            rt.merged_branch(&self.key).map(|m| {
+                vdict! {
+                    "branch" => &gstr(&m.branch),
+                    "into" => &gstr(&m.into),
+                    "fast_forward" => m.fast_forward,
+                }
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
     /// Undoes HEAD commit `oid` (`mode`: `keep_changes`, or `remove_merge`
     /// for a merge commit). Label `undo commit`; `commit_undone` follows.
     #[func]

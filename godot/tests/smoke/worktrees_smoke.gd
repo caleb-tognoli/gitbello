@@ -294,16 +294,16 @@ func run() -> void:
 		"commit": main_commit, "is_head": false, "upstream": "", "worktree": ""}
 	expect(ops.new_worktree_spec(login_ref).is_empty(), "a branch in a worktree has nothing to open")
 
-	# Alt+Enter in the branch list: a remote branch becomes a local branch
-	# tracking it, in a new worktree; Undo deletes that branch too.
+	# Alt+click in the branch list (as Alt+Enter): a remote branch becomes a
+	# local branch tracking it, in a new worktree; Undo deletes that branch too.
 	press("Ctrl+B")
 	expect(await wait_until(func() -> bool: return popover.visible), "the branch list opens")
 	popover.set_filter("origin/remote-only")
 	expect_eq(String(popover.first_ref().get("short", "")), "origin/remote-only", "the remote branch is listed")
-	popover.open_selected_in_worktree()
+	await _alt_click_first(popover)
 	var remote_path: String = repo.path_join(".worktrees/remote-only")
 	expect(await wait_until(func() -> bool: return page.session.current_branch() == "remote-only"),
-			"Alt+Enter opens it in a new worktree, as a local branch")
+			"Alt+click opens it in a new worktree, as a local branch")
 	expect(session.branch_refs().any(func(r: Dictionary) -> bool:
 		return String(r["short_name"]) == "remote-only" and String(r["upstream"]) == "origin/remote-only"),
 			"tracking the remote branch")
@@ -417,6 +417,27 @@ func run() -> void:
 
 ## The shown worktree's folder deleted outside gitbello: its view closes
 ## and the main worktree shows, with no error panel or toast.
+## An Alt+click (press and release) in the middle of the branch list's
+## first branch row.
+func _alt_click_first(popover: BranchPopover) -> void:
+	var tree: Tree = popover._tree
+	await get_tree().process_frame
+	var item: TreeItem = tree.get_root().get_child(0)
+	while item != null and not item.get_metadata(0) is Dictionary:
+		item = item.get_next()
+	var at: Vector2 = tree.get_global_rect().position + tree.get_item_area_rect(item).get_center()
+	for pressed: bool in [true, false]:
+		var event: InputEventMouseButton = InputEventMouseButton.new()
+		event.button_index = MOUSE_BUTTON_LEFT
+		event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+		event.pressed = pressed
+		event.alt_pressed = true
+		event.position = at
+		event.global_position = at
+		popover.push_input(event, true)
+		await get_tree().process_frame
+
+
 func _deleted_outside(main: Main, page: RepoTab, session: RepoSession, repo: String, gone: String) -> void:
 	var count: int = session.worktrees().size()
 	session.add_worktree(gone, "gone", "main")

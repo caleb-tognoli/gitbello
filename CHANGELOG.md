@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Branches
+- After a merge, squash or fast-forward into the default branch, the undo strip offers
+  Delete <branch>, which opens the branch's delete form (with its worktree and remote
+  branch). A fast-forward to a pushed branch shows the strip with Delete alone.
+- The default branch comes first in the branch list (above the current branch in
+  Recent, its remote branch first in Remote) and in New worktree's lists.
+- Alt+click in the branch list opens the branch in a new worktree, like Alt+Enter.
+- Delete toasts say what goes ("Deleting worktree and branch") and name each thing on a
+  row of its own, since a worktree and its branch often share a name.
+
 ### Watching
 - Tools that rewrite many tracked files no longer fail partway with "a user-mapped
   section open" (Windows) while gitbello is open: Changes waits until the files stop

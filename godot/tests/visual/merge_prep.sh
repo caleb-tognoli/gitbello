@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the repository `merge_screenshots.tscn` captures: `main` with
 # branches `topic` (two conflicting blocks in app.txt, plus a new file),
-# `clean` (changes README.md's first line), `ahead` (main plus commits: a
+# `clean` (changes README.md's first line), `shipped` (main plus a commit,
+# pushed, with `main` tracking `origin/main`), `ahead` (shipped plus commits: a
 # fast-forward), `long` (dozens of commits ahead, for the scrolling list),
 # `feature` (its own commits, one pushed to `origin`, and a merge: a clean
 # rebase) and `rework` (a commit that conflicts with main when rebased), plus
@@ -49,7 +50,13 @@ git branch rework
 
 printf 'one\nours two\nthree\nfour\nfive\nours six\nseven\n' > app.txt
 commit "Ada Lovelace" ada@example.com "Tune the defaults on main"
+# `shipped`: one commit on main, pushed (a fast-forward the undo strip
+# offers to delete); `ahead` grows from it.
+git checkout -q -b shipped
+printf 'port = 8080\n' > config.txt
+commit "Grace Hopper" grace@example.com "Ship the default config"
 git branch ahead
+git checkout -q main
 
 git checkout -q topic
 printf 'one\ntheir two\nthree\nfour\nfive\ntheir six\nseven\n' > app.txt
@@ -79,6 +86,8 @@ commit "Ada Lovelace" ada@example.com "Start the feature notes"
 git init -q --bare .git/origin.git
 git remote add origin .git/origin.git
 git push -q origin feature
+git push -q origin shipped
+git push -q -u origin main
 git branch -q --set-upstream-to=origin/feature
 git checkout -q -b feature-part
 printf 'part\n' > part.md

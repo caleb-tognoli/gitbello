@@ -66,6 +66,8 @@ class Tracked:
 	var then: Callable = Callable()
 	## Undo for the success toast.
 	var undo: Callable = Callable()
+	## What the job is about, a row each under the toast's title (`[{icon, text}]`).
+	var names: Array[Dictionary] = []
 
 
 var toasts: Toasts = null
@@ -97,10 +99,13 @@ func watch(session: RepoSession) -> void:
 ## ("Pushed tag v1 to origin"; empty for no success toast, when the result
 ## shows elsewhere). The progress goes to `origin`, else to
 ## `Actions.origin()`, else to a toast. A busy button says only `short`
-## ("Pushing…") when given, with the rest in its tooltip.
+## ("Pushing…") when given, with the rest in its tooltip. `names`
+## (`[{icon, text}]`) say what the job is about ("Deleting branch" names the
+## branch), a row each under the toast's title, or in the busy button's
+## tooltip.
 func track(session: RepoSession, job: int, doing: String, done: String = "",
 		origin: Control = null, then: Callable = Callable(), undo: Callable = Callable(),
-		short: String = "") -> void:
+		short: String = "", names: Array[Dictionary] = []) -> void:
 	if job < 0 or session == null:
 		if then.is_valid():
 			then.call(false)
@@ -113,12 +118,13 @@ func track(session: RepoSession, job: int, doing: String, done: String = "",
 	item.done = tr(done)
 	item.then = then
 	item.undo = undo
+	item.names = names
 	item.origin = origin if origin != null else Actions.origin()
 	_tracked.append(item)
 	if item.origin != null:
-		_set_busy(item.origin, true, item.short + "…", -1, item.doing + "…")
+		_set_busy(item.origin, true, item.short + "…", -1, item.doing + "…" + _named(item))
 	elif toasts != null:
-		item.toast = toasts.show_progress(item.doing + "…", func() -> void: session.cancel_job(job))
+		item.toast = toasts.show_progress(item.doing + "…", func() -> void: session.cancel_job(job), names)
 
 
 ## Whether `session` runs a job in `VERBS`.
@@ -168,7 +174,7 @@ func _on_progress(id: int, _label: String, percent: int, text: String, session: 
 	var shown: String = item.doing + "…" + ("  " + text if not text.is_empty() else "")
 	if item.origin != null:
 		_set_busy(item.origin, true, item.short + "…", percent,
-				item.doing + "…" + ("
+				item.doing + "…" + _named(item) + ("
 " + text if not text.is_empty() else ""))
 	elif item.toast != null:
 		toasts.update_progress(item.toast, shown, percent)
@@ -202,11 +208,19 @@ func _end(session: RepoSession, id: int, ok: bool) -> void:
 	if item.toast != null:
 		shown = toasts.finish_progress(item.toast, text, item.undo)
 	elif not text.is_empty() and toasts != null:
-		shown = toasts.show_success(text, item.undo)
+		shown = toasts.show_success(text, item.undo, "Undo", item.names)
 	if shown != null and item.undo.is_valid() and session.undo_live(id):
 		_undo_toasts.append({"panel": shown, "session": session, "job": id})
 	if item.then.is_valid():
 		item.then.call(ok)
+
+
+## `item`'s names for a busy button's tooltip: a line each, or "".
+static func _named(item: Tracked) -> String:
+	var out: String = ""
+	for entry: Dictionary in item.names:
+		out += "\n" + String(entry["text"])
+	return out
 
 
 func _forget(session: RepoSession) -> void:
