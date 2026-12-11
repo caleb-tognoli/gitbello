@@ -7,8 +7,11 @@
 //! scheduler; while the graph is still loading, the owner submits another
 //! job whenever rows arrived that are not searched yet. Once the graph has
 //! finished loading, git passes add what the index does not hold: commits
-//! whose whole message contains the text (`git log --grep`) and, for paths,
-//! the commits that touched them (`git log -- <paths>`).
+//! whose whole message contains the text (`git log --grep`), for paths the
+//! commits that touched them (`git log -- <paths>`) and for `on:` refs the
+//! commits they reach (`git rev-list`). The qualifiers the index holds
+//! (author, dates, merges; [`super::qualifiers`]) are matched in the same
+//! scan as the text, by a [`FilterMatcher`].
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -175,6 +178,79 @@ impl CommitMatcher {
     }
 }
 
+/// Matches rows against a query's qualifiers that the index holds: authors
+/// (or co-authors; any of them), the author date range and merges.
+#[derive(Debug, Clone)]
+pub struct FilterMatcher {
+    /// Lowercase; a row matches when any is in a name or email.
+    authors: Vec<String>,
+    since: Option<i64>,
+    until: Option<i64>,
+    merges: Option<bool>,
+    /// Per identity: 0 not checked yet, 1 no match, 2 match.
+    identities: Vec<u8>,
+}
+
+impl FilterMatcher {
+    /// `None` when the query has none of these qualifiers.
+    pub fn new(query: &HistoryQuery) -> Option<Self> {
+        query.has_index_filters().then(|| Self {
+            authors: query.authors.iter().map(|a| a.to_lowercase()).collect(),
+            since: query.since,
+            until: query.until,
+            merges: query.merges,
+            identities: Vec::new(),
+        })
+    }
+
+    pub fn matches(&mut self, index: &GraphIndex, row: usize) -> bool {
+        let time = index.author_time(row);
+        if self.since.is_some_and(|since| time < since)
+            || self.until.is_some_and(|until| time >= until)
+        {
+            return false;
+        }
+        if self
+            .merges
+            .is_some_and(|only| (index.parent_count(row) >= 2) != only)
+        {
+            return false;
+        }
+        self.authors.is_empty()
+            || self.identity_matches(index, index.author_id(row))
+            || index
+                .coauthor_ids(row)
+                .iter()
+                .any(|&id| self.identity_matches(index, id))
+    }
+
+    fn identity_matches(&mut self, index: &GraphIndex, id: u32) -> bool {
+        let slot = id as usize;
+        if slot >= self.identities.len() {
+            self.identities.resize(slot + 1, 0);
+        }
+        if self.identities[slot] == 0 {
+            let (name, email) = index.identity(id);
+            let hit = self
+                .authors
+                .iter()
+                .any(|a| contains_folded(name, a) || contains_folded(email, a));
+            self.identities[slot] = if hit { 2 } else { 1 };
+        }
+        self.identities[slot] == 2
+    }
+
+    /// Appends the matching rows of `rows` (clamped to the loaded rows) to `out`.
+    pub fn scan(&mut self, index: &GraphIndex, rows: Range<usize>, out: &mut Vec<u32>) {
+        let end = rows.end.min(index.row_count());
+        for row in rows.start..end {
+            if self.matches(index, row) {
+                out.push(u32::try_from(row).unwrap_or(u32::MAX));
+            }
+        }
+    }
+}
+
 /// One byte per bucket of `buckets` equal slices of `rows` rows from the
 /// top: 1 where a row of `matches` (ascending) falls, else 0. Matches past
 /// `rows` are left out. Fewer rows than buckets spread each row over the
@@ -208,9 +284,12 @@ fn hash_starts_with(hash: &[u8], digits: &[u8]) -> bool {
         })
 }
 
-/// Whether `haystack` contains `needle` (already lowercase), ignoring case.
+/// Whether `haystack` contains `needle` (already lowercase), ignoring case;
+/// an empty needle is in every haystack.
 pub(crate) fn contains_folded(haystack: &str, needle: &str) -> bool {
-    if needle.is_ascii() {
+    if needle.is_empty() {
+        true
+    } else if needle.is_ascii() {
         // No allocation: non-ASCII bytes never equal an ASCII needle's.
         let needle = needle.as_bytes();
         haystack.len() >= needle.len()
@@ -373,27 +452,62 @@ fn on_a_ref(
 
 /// What History looks for: text (subject, author, hash prefix in the index;
 /// the whole message through git; the commits it names as a revision or a
-/// branch or tag name, [`NamedCommits`]) and paths (commits that touched any of
-/// them, as `git log -- <paths>` lists them). Both given: commits matching
-/// both.
+/// branch or tag name, [`NamedCommits`]), paths (commits that touched any of
+/// them, as `git log -- <paths>` lists them) and the qualifiers
+/// ([`super::qualifiers`]). Each part given narrows the matches: commits
+/// matching all of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HistoryQuery {
     pub text: String,
     /// Pathspecs relative to the top of the worktree (globs allowed).
     pub paths: Vec<String>,
+    /// Author or co-author name or email contains any of these (any case).
+    pub authors: Vec<String>,
+    /// Authored at or after (Unix seconds).
+    pub since: Option<i64>,
+    /// Authored before (Unix seconds).
+    pub until: Option<i64>,
+    /// Reachable from any of these branches or tags.
+    pub refs: Vec<String>,
+    /// Only merges (`Some(true)`) or no merges (`Some(false)`).
+    pub merges: Option<bool>,
 }
 
 impl HistoryQuery {
     pub fn text(text: &str) -> Self {
         Self {
             text: text.to_owned(),
-            paths: Vec::new(),
+            ..Self::default()
         }
     }
 
-    /// No text (blank) and no paths: nothing to look for.
+    /// Text and paths alone.
+    pub fn text_and_paths(text: &str, paths: Vec<String>) -> Self {
+        Self {
+            paths,
+            ..Self::text(text)
+        }
+    }
+
+    /// No text (blank), no paths and no qualifiers: nothing to look for.
     pub fn is_empty(&self) -> bool {
-        self.text.trim().is_empty() && self.paths.is_empty()
+        self.text.trim().is_empty()
+            && self.paths.is_empty()
+            && self.refs.is_empty()
+            && !self.has_index_filters()
+    }
+
+    /// Qualifiers the index matches ([`FilterMatcher`]).
+    pub fn has_index_filters(&self) -> bool {
+        !self.authors.is_empty()
+            || self.since.is_some()
+            || self.until.is_some()
+            || self.merges.is_some()
+    }
+
+    /// Anything besides the text that narrows the matches.
+    pub fn narrows(&self) -> bool {
+        !self.paths.is_empty() || !self.refs.is_empty() || self.has_index_filters()
     }
 }
 
@@ -439,6 +553,12 @@ struct Shared {
     matcher: Mutex<Option<CommitMatcher>>,
     /// There is text (`matcher` is set).
     has_text: bool,
+    /// `None` without index qualifiers (author, dates, merges).
+    filters: Mutex<Option<FilterMatcher>>,
+    /// There are index qualifiers (`filters` is set).
+    has_filters: bool,
+    /// Rows the index qualifiers match, ascending.
+    filter_rows: Mutex<Vec<u32>>,
     /// Rows the index matches (subject, author, hash), ascending.
     text_rows: Mutex<Vec<u32>>,
     /// For a short hash query, the rows whose hash starts with it,
@@ -449,9 +569,12 @@ struct Shared {
     body: Mutex<Pass>,
     paths: Mutex<Pass>,
     named: Mutex<Pass>,
+    /// The commits the `on:` refs reach (`git rev-list`).
+    refs: Mutex<Pass>,
     /// What the named pass found that the history does not list.
     outside: Mutex<Outside>,
-    /// The matches: text rows and body rows, within the path rows.
+    /// The matches: text rows and body rows, within the rows of each part
+    /// that narrows (paths, refs, index qualifiers).
     matches: Mutex<Vec<u32>>,
     /// Rows `0..searched` are searched.
     searched: AtomicUsize,
@@ -474,6 +597,7 @@ impl Shared {
         let body = Self::lock(&self.body).clone();
         let paths = Self::lock(&self.paths).clone();
         let named = Self::lock(&self.named).clone();
+        let refs = Self::lock(&self.refs).clone();
         let text = has_text.then(|| {
             let passes = union(body.rows(), named.rows());
             let text_rows = Self::lock(&self.text_rows);
@@ -483,11 +607,22 @@ impl Shared {
                 union(&text_rows, &passes)
             }
         });
-        let combined = match (text, paths) {
-            (Some(text), Pass::Unused) => text,
-            (Some(text), paths) => intersect(&text, paths.rows()),
-            (None, paths) => paths.rows().to_vec(),
-        };
+        let filters = self
+            .has_filters
+            .then(|| Self::lock(&self.filter_rows).clone());
+        let mut combined = text;
+        let narrowing = [
+            (paths != Pass::Unused).then(|| paths.rows()),
+            (refs != Pass::Unused).then(|| refs.rows()),
+            filters.as_deref(),
+        ];
+        for rows in narrowing.into_iter().flatten() {
+            combined = Some(match combined {
+                Some(sofar) => intersect(&sofar, rows),
+                None => rows.to_vec(),
+            });
+        }
+        let combined = combined.unwrap_or_default();
         *Self::lock(&self.matches) = combined;
         self.version.fetch_add(1, Ordering::AcqRel);
     }
@@ -554,17 +689,23 @@ impl CommitSearch {
         }
         let matcher = CommitMatcher::new(&query.text);
         let has_text = matcher.is_some();
+        let filters = FilterMatcher::new(query);
+        let has_filters = filters.is_some();
         let search = Self {
             query: query.clone(),
             graph,
             shared: Arc::new(Shared {
                 matcher: Mutex::new(matcher),
                 has_text,
+                filters: Mutex::new(filters),
+                has_filters,
+                filter_rows: Mutex::new(Vec::new()),
                 text_rows: Mutex::new(Vec::new()),
                 short_hash_rows: Mutex::new(Vec::new()),
                 body: Mutex::new(Pass::needed(has_text)),
                 paths: Mutex::new(Pass::needed(!query.paths.is_empty())),
                 named: Mutex::new(Pass::needed(has_text)),
+                refs: Mutex::new(Pass::needed(!query.refs.is_empty())),
                 outside: Mutex::new(Outside::default()),
                 matches: Mutex::new(Vec::new()),
                 searched: AtomicUsize::new(0),
@@ -573,8 +714,8 @@ impl CommitSearch {
                 cancel: CancelToken::new(),
             }),
         };
-        if !has_text {
-            // Nothing to scan in the index: only the path pass decides.
+        if !has_text && !has_filters {
+            // Nothing to scan in the index: only the git passes decide.
             search.shared.searched.store(usize::MAX, Ordering::Release);
         }
         Some(search)
@@ -612,23 +753,31 @@ impl CommitSearch {
             && Shared::lock(&self.shared.body).is_settled()
             && Shared::lock(&self.shared.paths).is_settled()
             && Shared::lock(&self.shared.named).is_settled()
+            && Shared::lock(&self.shared.refs).is_settled()
     }
 
     /// Whether the matches are whole enough to show only them: the index
-    /// scan is done and so is the path pass (which decides every row). The
-    /// message pass may still add rows.
+    /// scan is done and so are the path and ref passes (which decide every
+    /// row). The message pass may still add rows.
     pub fn is_filterable(&self) -> bool {
-        self.scan_done() && Shared::lock(&self.shared.paths).is_settled()
+        self.scan_done()
+            && Shared::lock(&self.shared.paths).is_settled()
+            && Shared::lock(&self.shared.refs).is_settled()
     }
 
     /// A git pass that failed: its error.
     pub fn pass_error(&self) -> Option<String> {
-        [&self.shared.paths, &self.shared.body, &self.shared.named]
-            .iter()
-            .find_map(|pass| match &*Shared::lock(pass) {
-                Pass::Failed(error) => Some(error.clone()),
-                _ => None,
-            })
+        [
+            &self.shared.paths,
+            &self.shared.refs,
+            &self.shared.body,
+            &self.shared.named,
+        ]
+        .iter()
+        .find_map(|pass| match &*Shared::lock(pass) {
+            Pass::Failed(error) => Some(error.clone()),
+            _ => None,
+        })
     }
 
     /// Changes whenever matches or progress change; never the same for
@@ -643,7 +792,8 @@ impl CommitSearch {
 
     /// Commits the text names (see [`NamedCommits`]) that the history does
     /// not list but a branch or tag reaches (on another branch while History
-    /// shows the current one), in the order named; none with paths.
+    /// shows the current one), in the order named; none with paths or
+    /// qualifiers.
     pub fn elsewhere(&self) -> Vec<String> {
         Shared::lock(&self.shared.outside).elsewhere.clone()
     }
@@ -773,9 +923,10 @@ impl CommitSearch {
         self.shared.cancel.cancel();
     }
 
-    fn passes(&self) -> [(&Mutex<Pass>, PassKind); 3] {
+    fn passes(&self) -> [(&Mutex<Pass>, PassKind); 4] {
         [
             (&self.shared.paths, PassKind::Paths),
+            (&self.shared.refs, PassKind::Refs),
             (&self.shared.body, PassKind::Body),
             (&self.shared.named, PassKind::Named),
         ]
@@ -796,11 +947,12 @@ impl Drop for CommitSearch {
 /// then clears `running`.
 fn run(shared: &Shared, graph: &GraphReader) {
     let mut matcher = Shared::lock(&shared.matcher);
-    let Some(matcher) = matcher.as_mut() else {
+    let mut filters = Shared::lock(&shared.filters);
+    if matcher.is_none() && filters.is_none() {
         shared.running.store(false, Ordering::Release);
         return;
-    };
-    let (mut found, mut short) = (Vec::new(), Vec::new());
+    }
+    let (mut found, mut short, mut kept) = (Vec::new(), Vec::new(), Vec::new());
     loop {
         if shared.cancel.is_cancelled() {
             break;
@@ -811,8 +963,14 @@ fn run(shared: &Shared, graph: &GraphReader) {
             let end = index.row_count().min(start + SEARCH_CHUNK_ROWS);
             found.clear();
             short.clear();
-            matcher.scan(&index, start..end, &mut found);
-            matcher.scan_short_hashes(&index, start..end, &mut short);
+            kept.clear();
+            if let Some(matcher) = matcher.as_mut() {
+                matcher.scan(&index, start..end, &mut found);
+                matcher.scan_short_hashes(&index, start..end, &mut short);
+            }
+            if let Some(filters) = filters.as_mut() {
+                filters.scan(&index, start..end, &mut kept);
+            }
             end
         };
         if end <= start {
@@ -820,6 +978,7 @@ fn run(shared: &Shared, graph: &GraphReader) {
         }
         Shared::lock(&shared.text_rows).extend_from_slice(&found);
         Shared::lock(&shared.short_hash_rows).extend_from_slice(&short);
+        Shared::lock(&shared.filter_rows).extend_from_slice(&kept);
         shared.searched.store(end, Ordering::Release);
         shared.combine();
     }
@@ -829,6 +988,7 @@ fn run(shared: &Shared, graph: &GraphReader) {
 #[derive(Debug, Clone, Copy)]
 enum PassKind {
     Paths,
+    Refs,
     Body,
     Named,
 }
@@ -853,6 +1013,7 @@ fn run_pass(
 ) {
     let result = match kind {
         PassKind::Named => named_rows(shared, graph, runner, repo, query),
+        PassKind::Refs => ref_rows(graph, runner, repo, query, &shared.cancel),
         PassKind::Paths | PassKind::Body => {
             pass_rows(graph, runner, repo, query, kind, &shared.cancel)
         }
@@ -862,6 +1023,7 @@ fn run_pass(
     }
     let pass = match kind {
         PassKind::Paths => &shared.paths,
+        PassKind::Refs => &shared.refs,
         PassKind::Body => &shared.body,
         PassKind::Named => &shared.named,
     };
@@ -898,7 +1060,7 @@ fn pass_rows(
             args.push("--".into());
             args.extend(query.paths.iter().map(|path| top_pathspec(path)));
         }
-        PassKind::Named => return Ok(Vec::new()),
+        PassKind::Named | PassKind::Refs => return Ok(Vec::new()),
     }
     let mut input = tips.join("\n");
     input.push('\n');
@@ -908,21 +1070,69 @@ fn pass_rows(
         .stdin(input)
         .cancel_token(cancel)
         .run()?;
-    let listed: HashSet<Vec<u8>> = output
-        .stdout_text()
+    Ok(listed_rows(graph, &output.stdout_text()))
+}
+
+/// The rows of the commits the `on:` refs reach (`git rev-list`); a name
+/// that is no branch, tag or commit reaches nothing.
+fn ref_rows(
+    graph: &GraphReader,
+    runner: &GitRunner,
+    repo: &Path,
+    query: &HistoryQuery,
+    cancel: &CancelToken,
+) -> Result<Vec<u32>, GitError> {
+    let mut revs = Vec::new();
+    for name in &query.refs {
+        let spec = format!("{name}^{{commit}}");
+        let found = runner
+            .read(repo)
+            .args([
+                "rev-parse",
+                "--quiet",
+                "--verify",
+                "--end-of-options",
+                &spec,
+            ])
+            .cancel_token(cancel)
+            .run();
+        match found {
+            Ok(out) => revs.push(out.stdout_text().trim().to_owned()),
+            Err(error) if error.exit_code.is_some() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    revs.retain(|rev| !rev.is_empty());
+    if revs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut input = revs.join("\n");
+    input.push('\n');
+    let output = runner
+        .read(repo)
+        .args(["rev-list", "--stdin"])
+        .stdin(input)
+        .cancel_token(cancel)
+        .run()?;
+    Ok(listed_rows(graph, &output.stdout_text()))
+}
+
+/// The rows, ascending, of the commits `listed` names (a hash per line).
+fn listed_rows(graph: &GraphReader, listed: &str) -> Vec<u32> {
+    let listed: HashSet<Vec<u8>> = listed
         .lines()
         .filter_map(|line| from_hex(line.trim()))
         .collect();
     let index = graph.index();
-    Ok((0..index.row_count())
+    (0..index.row_count())
         .filter(|&row| listed.contains(index.hash(row)))
         .filter_map(|row| u32::try_from(row).ok())
-        .collect())
+        .collect()
 }
 
 /// The rows of the commits the text names ([`NamedCommits`]); keeps those
-/// the history does not list in `shared.outside` (none with paths, whose
-/// pass decides the rows anyway).
+/// the history does not list in `shared.outside` (none with paths or
+/// qualifiers, which narrow the rows anyway).
 fn named_rows(
     shared: &Shared,
     graph: &GraphReader,
@@ -946,7 +1156,7 @@ fn named_rows(
         }
     }
     let mut outside = Outside::default();
-    if query.paths.is_empty() {
+    if !query.narrows() {
         for oid in &oids {
             if from_hex(oid).is_some_and(|hash| listed.contains(&hash)) {
                 continue;
@@ -1161,5 +1371,6 @@ mod tests {
         assert!(!hash_starts_with(&hash, &[0xa, 0xb, 0xc, 0x0, 0x0]));
         assert!(contains_folded("Hello World", "lo w"));
         assert!(!contains_folded("Hi", "hello"));
+        assert!(contains_folded("Hi", ""));
     }
 }

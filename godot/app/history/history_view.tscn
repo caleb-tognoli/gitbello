@@ -22,7 +22,11 @@ theme_type_variation = &"PaneColumn"
 layout_mode = 2
 theme_type_variation = &"FilterBar"
 
-[node name="SearchField" parent="Left/SearchBar" instance=ExtResource("5_search")]
+[node name="SearchColumn" type="VBoxContainer" parent="Left/SearchBar"]
+layout_mode = 2
+theme_type_variation = &"FilterColumn"
+
+[node name="SearchField" parent="Left/SearchBar/SearchColumn" instance=ExtResource("5_search")]
 unique_name_in_owner = true
 layout_mode = 2
 placeholder = "Search commits"

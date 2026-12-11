@@ -1233,6 +1233,9 @@ func _register_change_actions() -> void:
 	Actions.register(&"history.folder_history", "History of…", "History",
 			func() -> void: current_view().ask_folder_history(), PackedStringArray(), view_ready,
 			_says("Open a repository"))
+	Actions.register(&"history.add_filter", "Add search filter…", "History",
+			func() -> void: current_view().ask_history_filter(), PackedStringArray(), view_ready,
+			_says("Open a repository"))
 	FolderHistory.opener = func(path: String) -> void:
 		if view_ready.call():
 			current_view().show_folder_history(path)

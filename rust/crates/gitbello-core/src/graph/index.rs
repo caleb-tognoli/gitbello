@@ -363,6 +363,28 @@ impl GraphIndex {
         self.identities.get(id)
     }
 
+    /// Author time of `row` (which must be loaded), Unix seconds.
+    pub fn author_time(&self, row: usize) -> i64 {
+        self.author_time[row]
+    }
+
+    /// Per identity: the loaded commits it authored or co-authored.
+    pub fn identity_commit_counts(&self) -> Vec<u32> {
+        let mut counts = vec![0u32; self.identities.entries.len()];
+        let mut bump = |id: u32| {
+            if let Some(count) = counts.get_mut(id as usize) {
+                *count += 1;
+            }
+        };
+        for &id in &self.author {
+            bump(id);
+        }
+        for &id in &self.coauthor_ids {
+            bump(id);
+        }
+        counts
+    }
+
     /// Lane layouts for `start..start + count`, clamped to the loaded rows.
     pub fn layouts(&self, start: usize, count: usize) -> Vec<RowLayout> {
         let end = start.saturating_add(count).min(self.row_count());

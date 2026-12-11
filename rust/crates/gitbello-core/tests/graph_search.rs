@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use gitbello_core::graph::{
-    CommitMatcher, CommitSearch, GraphLoader, HistoryQuery, HistoryScope, SegmentKind,
-    SEARCH_CHUNK_ROWS,
+    CommitMatcher, CommitSearch, GraphLoader, HistoryFilter, HistoryQuery, HistoryScope,
+    SegmentKind, SEARCH_CHUNK_ROWS,
 };
 use gitbello_core::runtime::{Runtime, RuntimeEvent};
 use support::rt::{open, poll_until};
@@ -184,6 +184,7 @@ fn search(repo: &TestRepo, loader: &GraphLoader, text: &str, paths: &[&str]) -> 
     let query = HistoryQuery {
         text: text.to_owned(),
         paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+        ..Default::default()
     };
     let search = CommitSearch::new(&query, loader.reader()).expect("a query");
     finish(&search, repo);
@@ -347,6 +348,7 @@ fn only_matches_shows_the_matches_linked_over_the_rest() {
         HistoryQuery {
             text: String::new(),
             paths: vec!["src".into()],
+            ..Default::default()
         },
     );
     let events = poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_some());
@@ -381,6 +383,7 @@ fn only_matches_shows_the_matches_linked_over_the_rest() {
         HistoryQuery {
             text: String::new(),
             paths: vec!["src".into(), "README.md".into()],
+            ..Default::default()
         },
     );
     poll_until(&mut rt, |rt, _| {
@@ -443,6 +446,7 @@ fn named(
     let query = HistoryQuery {
         text: text.to_owned(),
         paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+        ..Default::default()
     };
     let search = CommitSearch::new(&query, loader.reader()).expect("a query");
     finish(&search, repo);
@@ -553,4 +557,180 @@ fn the_text_matches_revisions_links_and_ref_names() {
     let all = loaded(&repo);
     let (rows, elsewhere, unreachable) = named(&repo, &all, "feature-login", &[]);
     assert_eq!((rows.len(), elsewhere, unreachable), (1, none, false));
+}
+
+/// Five commits a day apart from `QUALIFIED_START`: "Add parser" (Ada),
+/// "Add docs" (Grace, co-authored by Linus; tagged `v1`), "Login form"
+/// (Linus, on `feature`), "Fix typo" (Ada) and "Merge feature" (Grace).
+fn qualified_history() -> String {
+    let commits = [
+        (1, "Ada <ada@example.com>", "Add parser", "", None, None),
+        (
+            2,
+            "Grace <grace@navy.mil>",
+            "Add docs",
+            "\n\nCo-authored-by: Linus <linus@kernel.org>",
+            Some(1),
+            None,
+        ),
+        (
+            3,
+            "Linus <linus@kernel.org>",
+            "Login form",
+            "",
+            Some(2),
+            None,
+        ),
+        (4, "Ada <ada@example.com>", "Fix typo", "", Some(2), None),
+        (
+            5,
+            "Grace <grace@navy.mil>",
+            "Merge feature",
+            "",
+            Some(4),
+            Some(3),
+        ),
+    ];
+    let mut out = String::new();
+    for (mark, author, subject, trailer, from, merge) in commits {
+        let branch = if mark == 3 { "feature" } else { "main" };
+        let time = QUALIFIED_START + (mark - 1) * 86_400;
+        let msg = format!("{subject}{trailer}");
+        _ = writeln!(out, "commit refs/heads/{branch}\nmark :{mark}");
+        _ = writeln!(out, "author {author} {time} +0000");
+        _ = writeln!(out, "committer {author} {time} +0000");
+        _ = writeln!(out, "data {}\n{msg}", msg.len());
+        if let Some(from) = from {
+            _ = writeln!(out, "from :{from}");
+        }
+        if let Some(merge) = merge {
+            _ = writeln!(out, "merge :{merge}");
+        }
+        _ = writeln!(out, "M 644 inline f{mark}.txt\ndata 2\n{mark}\n");
+    }
+    out.push_str("reset refs/tags/v1\nfrom :2\n\n");
+    out
+}
+
+const QUALIFIED_START: i64 = 1_700_000_000;
+
+/// The subjects a finished search of `filters` (tokens) and `text` matches.
+fn qualified(repo: &TestRepo, loader: &GraphLoader, text: &str, filters: &[&str]) -> Vec<String> {
+    let filters: Vec<HistoryFilter> = filters
+        .iter()
+        .map(|t| HistoryFilter::parse(t).unwrap_or_else(|| panic!("{t}")))
+        .collect();
+    let now = QUALIFIED_START + 10 * 86_400;
+    let query = HistoryQuery::with_filters(text, &filters, now, 0);
+    let search = CommitSearch::new(&query, loader.reader()).expect("a query");
+    finish(&search, repo);
+    assert!(search.pass_error().is_none(), "{:?}", search.pass_error());
+    assert!(
+        search.elsewhere().is_empty(),
+        "qualifiers name nothing elsewhere"
+    );
+    let index = loader.index();
+    let mut subjects: Vec<String> = search
+        .matches(0, usize::MAX)
+        .into_iter()
+        .map(|row| index.subject(row).to_owned())
+        .collect();
+    subjects.sort();
+    subjects
+}
+
+#[test]
+fn qualifiers_narrow_the_search() {
+    let repo = TestRepo::init();
+    repo.fast_import(&qualified_history());
+    repo.git(&["checkout", "--quiet", "main"]);
+    let loader = loaded(&repo);
+    let found = |text: &str, filters: &[&str]| qualified(&repo, &loader, text, filters);
+
+    // Authors match co-authors too; two authors widen.
+    assert_eq!(found("", &["author:linus"]), ["Add docs", "Login form"]);
+    assert_eq!(found("", &["author:NAVY"]), ["Add docs", "Merge feature"]);
+    assert_eq!(
+        found("", &["author:ada", "author:linus"]),
+        ["Add docs", "Add parser", "Fix typo", "Login form"]
+    );
+    // Dates: a civil day, a range, a span back from now (day 11:
+    // before day 3).
+    assert_eq!(
+        found("", &["since:2023-11-16"]),
+        ["Fix typo", "Login form", "Merge feature"]
+    );
+    assert_eq!(
+        found("", &["since:2023-11-15", "until:2023-11-16"]),
+        ["Add docs", "Login form"]
+    );
+    assert_eq!(found("", &["until:8d"]), ["Add docs", "Add parser"]);
+    // Merges.
+    assert_eq!(found("", &["merges:only"]), ["Merge feature"]);
+    assert_eq!(found("", &["merges:none"]).len(), 4);
+    assert_eq!(found("ad", &["merges:only", "merges:none"]).len(), 3);
+    // On a ref: what it reaches; two refs widen; an unknown one reaches nothing.
+    assert_eq!(
+        found("", &["on:feature"]),
+        ["Add docs", "Add parser", "Login form"]
+    );
+    assert_eq!(found("", &["on:v1"]), ["Add docs", "Add parser"]);
+    assert_eq!(
+        found("", &["on:v1", "on:feature"]),
+        ["Add docs", "Add parser", "Login form"]
+    );
+    assert!(found("", &["on:nope"]).is_empty());
+    // Kinds narrow each other and the text; the text still reads messages.
+    assert_eq!(found("", &["author:ada", "since:2023-11-16"]), ["Fix typo"]);
+    assert_eq!(found("add", &["on:feature", "author:grace"]), ["Add docs"]);
+    assert_eq!(found("co-authored", &["merges:none"]), ["Add docs"]);
+    assert_eq!(found("typo", &["on:feature"]), Vec::<String>::new());
+    assert_eq!(found("", &["path:f3.txt", "author:linus"]), ["Login form"]);
+}
+
+#[test]
+fn completions_offer_keys_people_refs_and_paths() {
+    let repo = TestRepo::init();
+    repo.fast_import(&qualified_history());
+    repo.git(&["checkout", "--quiet", "main"]);
+    let (mut rt, key) = open(&repo);
+    rt.load_history_paths(&key);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| {
+            s.graph().is_some_and(|g| g.progress().is_finished())
+                && !s.history_path_completions("f1", 1).is_empty()
+        })
+    });
+    let state = rt.repo(&key).expect("a repository");
+    let tokens = |typed: &str| -> Vec<(String, String)> {
+        state
+            .history_filter_completions(typed, 8)
+            .into_iter()
+            .map(|c| (c.token, c.detail))
+            .collect()
+    };
+    let plain = |typed: &str| -> Vec<String> { tokens(typed).into_iter().map(|t| t.0).collect() };
+    // People by commits (co-authored ones count), each with an email.
+    assert_eq!(
+        tokens("author:"),
+        [
+            ("author:Ada".to_owned(), "ada@example.com".to_owned()),
+            ("author:Grace".to_owned(), "grace@navy.mil".to_owned()),
+            ("author:Linus".to_owned(), "linus@kernel.org".to_owned()),
+        ]
+    );
+    assert_eq!(plain("author:KERNEL"), ["author:Linus"]);
+    // The current branch, the other branches, the tags.
+    assert_eq!(plain("on:"), ["on:main", "on:feature", "on:v1"]);
+    assert_eq!(plain("on:fea"), ["on:feature"]);
+    let kinds: Vec<&str> = state
+        .history_filter_completions("on:", 8)
+        .iter()
+        .map(|c| c.kind)
+        .collect();
+    assert_eq!(kinds, ["branch", "branch", "tag"]);
+    // A key's start, then paths.
+    assert_eq!(plain("on"), ["on:"]);
+    assert_eq!(plain("f1"), ["path:f1.txt"]);
+    assert_eq!(plain("m"), ["merges:"]);
 }

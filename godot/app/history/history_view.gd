@@ -13,12 +13,16 @@ extends HSplitContainer
 ## matches ("3/41"). When a search finishes, the first match from the
 ## selected commit down is selected; Enter and Shift+Enter (or F3, Shift+F3
 ## and the field's arrows, shown while highlighting) step through them.
-## Paths are chips before the text (`PathChips`): Tab turns the text, or the
-## current tracked path the list under the field offers (`PathCompletion`),
-## into one; Backspace in the empty field removes the last, Escape clears
-## the text, then the paths. The field's options (`OptionsPopover`) pick
-## Show, the branches (Current | All), the rows (Compact | Detailed) and the graph;
-## there is no row between the field and the list.
+## Filters are chips in a row under the field (`FilterChips`): qualifiers
+## (`author:`, `since:`, `until:`, `on:`, `merges:`) and paths. The list under
+## the field (`FilterCompletionList`) completes the word typed: keys, their
+## values, tracked paths; Tab or a click picks a row, Enter (or a paste)
+## turns typed `key:value` words into chips, Tab without the list turns the
+## text into a path. Backspace in the empty field removes the last chip,
+## Escape clears the text, then the chips. The row's + and the options' Add
+## filter (`history.add_filter`) open the kinds menu. The field's options
+## (`OptionsPopover`) pick Show, the branches (Current | All), the rows
+## (Compact | Detailed) and the graph.
 
 signal repo_loaded(row_count: int, error: String)
 
@@ -70,11 +74,15 @@ var _follow_head: bool = false
 
 ## The search field's options: branches, rows and graph.
 var _options: OptionsPopover = null
-## The paths searched, before the text (made in `_ready`, so a view never
+## The filters searched, under the field (made in `_ready`, so a view never
 ## in the tree leaks nothing).
-var _paths: PathChips = null
-## The tracked paths completing the text (made in `_ready`).
-var _completion: PathCompletion = null
+var _filters: FilterChips = null
+## What completes the word typed (made in `_ready`).
+var _completion: FilterCompletionList = null
+## The kinds of filter, from the + and `history.add_filter`.
+var _kinds_menu: PopupMenu = null
+## The field's text when it last changed, to tell a paste.
+var _last_text: String = ""
 ## The completion list found nothing for the text: asks again when the
 ## tracked paths arrive (they are listed when the field takes the focus).
 var _completion_waiting: bool = false
@@ -131,12 +139,18 @@ func _ready() -> void:
 		button.pressed.connect(step_match.bind(entry[1]))
 		button.hide()
 		_match_buttons.append(button)
-	_paths = PathChips.new()
-	_completion = PathCompletion.new()
-	_search.add_leading(_paths)
-	_paths.paths_changed.connect(func(_paths_now: PackedStringArray) -> void: _on_search_text())
+	_filters = FilterChips.new()
+	_search.get_parent().add_child(_filters)
+	_filters.filters_changed.connect(func(_now: PackedStringArray) -> void: _on_search_text())
+	_filters.edit_requested.connect(_edit_filter)
+	_filters.add_requested.connect(open_filter_menu)
+	_filters.ref_kind = _ref_kind
+	_completion = FilterCompletionList.new()
 	add_child(_completion)
-	_completion.picked.connect(add_path)
+	_completion.picked.connect(_pick)
+	_kinds_menu = PopupMenu.new()
+	add_child(_kinds_menu)
+	_kinds_menu.id_pressed.connect(func(id: int) -> void: start_filter(KINDS[id]["key"]))
 	_search.key_handler = _on_search_key
 	_search.text_box().focus_entered.connect(func() -> void:
 		if session != null:
@@ -148,7 +162,7 @@ func _ready() -> void:
 			if not _search.text_box().has_focus():
 				_set_path_entry(false)
 			_update_header()).call_deferred())
-	_search.changed.connect(_on_search_text)
+	_search.changed.connect(_on_field_changed)
 	_search.submitted.connect(func(backwards: bool) -> void: step_match(not backwards))
 	_search.done.connect(func() -> void: _commit_list.grab_focus())
 	_options = _search.add_options()
@@ -184,12 +198,23 @@ func set_only_matches(value: bool) -> void:
 
 ## The paths searched (from the top of the worktree; folders end in `/`).
 func paths() -> PackedStringArray:
-	return _paths.paths() if _paths != null else PackedStringArray()
+	return _filters.paths() if _filters != null else PackedStringArray()
 
 
-## Searches `paths` with the field's text, as chips.
+## The filters searched as tokens (`author:Max`, `path:src/`).
+func filters() -> PackedStringArray:
+	return _filters.filters() if _filters != null else PackedStringArray()
+
+
+## Searches `paths` with the field's text and the other filters, as chips.
 func set_paths(value: PackedStringArray) -> void:
-	_paths.set_paths(value)
+	var tokens: PackedStringArray = PackedStringArray()
+	for token: String in _filters.filters():
+		if not token.begins_with("path:"):
+			tokens.append(token)
+	for path: String in value:
+		tokens.append("path:" + path)
+	_filters.set_filters(tokens)
 	_on_search_text()
 
 
@@ -199,22 +224,80 @@ func add_path(path: String) -> void:
 	var value: String = path.strip_edges().replace("\\", "/")
 	if value.is_empty():
 		return
-	var now: PackedStringArray = _paths.paths()
-	if not now.has(value):
-		now.append(value)
-	_paths.set_paths(now)
+	_filters.add("path:" + value)
 	_set_path_entry(false)
 	_search.text_box().text = ""
 	_on_search_text()
 
 
+## Adds the filter `token` (`author:max`; as `Core.history_filter` writes
+## it back) to the chips; false when it is no filter.
+func add_filter(token: String) -> bool:
+	var filter: Dictionary = Core.history_filter(token)
+	if filter.is_empty():
+		return false
+	_filters.add(String(filter["token"]))
+	_set_path_entry(false)
+	_on_search_text()
+	return true
+
+
+## Searches the filters `tokens` alone, with no text.
+func set_filters(tokens: PackedStringArray) -> void:
+	_filters.set_filters(tokens)
+	_search.text_box().text = ""
+	_on_search_text()
+
+
 ## History of a file or folder: searches the commits that touched `path`,
-## with no text (listed alone or highlighted, as Show says).
+## with no text or other filter (listed alone or highlighted, as Show says).
 func show_folder(path: String) -> void:
-	_paths.set_paths(PackedStringArray([path]))
+	_filters.set_filters(PackedStringArray(["path:" + path]))
 	_search.text_box().text = ""
 	_on_search_text()
 	_commit_list.grab_focus()
+
+
+## The kinds of filter, in the kinds menu's order.
+const KINDS: Array[Dictionary] = [
+	{"key": "author", "label": "Author"},
+	{"key": "since", "label": "Since"},
+	{"key": "until", "label": "Until"},
+	{"key": "on", "label": "Branch or tag"},
+	{"key": "merges", "label": "Merges (filter)"},
+	{"key": "path", "label": "File or folder"},
+]
+
+
+## Opens the kinds of filter at `at_position` (on the screen), or under
+## the field's end.
+func open_filter_menu(at_position: Vector2 = Vector2.INF) -> void:
+	_kinds_menu.clear()
+	for i: int in KINDS.size():
+		var kind: Dictionary = KINDS[i]
+		_kinds_menu.add_icon_item(AppTheme.icon(FilterChips.icon_for(String(kind["key"]), "")),
+				tr(String(kind["label"])), i)
+	var at: Vector2 = at_position
+	if at == Vector2.INF:
+		at = _search.get_screen_transform() * Vector2(0.0, _search.size.y)
+	_kinds_menu.reset_size()
+	_kinds_menu.popup(Rect2i(Vector2i(at), Vector2i.ZERO))
+
+
+## The kinds menu, for tests.
+func filter_menu() -> PopupMenu:
+	return _kinds_menu
+
+
+## Starts typing a filter of `key` in the field (`author:`) and lists its
+## values.
+func start_filter(key: String) -> void:
+	var text: String = _text_before_word()
+	_set_field(text + key + ":")
+	_search.focus_text()
+	_search.text_box().deselect()
+	_search.text_box().caret_column = _search.text().length()
+	_on_search_text()
 
 
 ## Focuses the empty field for a file or folder (History of…).
@@ -237,19 +320,20 @@ func _set_path_entry(on: bool) -> void:
 	_search.placeholder = "File or folder…" if on else "Search commits"
 
 
-## The list of tracked paths under the field, for tests.
-func path_completion() -> PathCompletion:
+## The completion list under the field, for tests.
+func filter_completion() -> FilterCompletionList:
 	return _completion
 
 
-## The paths' chips, for tests.
-func path_chips() -> PathChips:
-	return _paths
+## The filters' chips, for tests.
+func filter_chips() -> FilterChips:
+	return _filters
 
 
 ## Keys in the search text before the field's own: the completion list's,
-## Tab (a path), Backspace in an empty field (the last path) and Escape in
-## an empty field (the paths).
+## Tab (the typed filters, else the text as a path), Enter on typed
+## filters, Backspace in an empty field (the last chip) and Escape in an
+## empty field (the chips).
 func _on_search_key(key: InputEventKey) -> bool:
 	if _completion.handle_key(key):
 		_update_header()  # Escape may have closed the list.
@@ -259,31 +343,147 @@ func _on_search_key(key: InputEventKey) -> bool:
 		KEY_TAB:
 			if empty or key.shift_pressed:
 				return false
-			add_path(_search.text())
+			if not _convert_typed():
+				add_path(_search.text())
 			return true
+		KEY_ENTER, KEY_KP_ENTER:
+			return not key.shift_pressed and _convert_typed()
 		KEY_BACKSPACE:
-			return empty and _paths.remove_last()
+			return empty and _filters.remove_last()
 		KEY_ESCAPE:
-			if empty and not _paths.paths().is_empty():
-				set_paths(PackedStringArray())
+			if empty and not _filters.filters().is_empty():
+				set_filters(PackedStringArray())
 				return true
 	return false
 
 
-## Offers the tracked paths starting with the text, or with a folder or
-## name starting with it once the text has a `/`.
+## Turns the known `key:value` words of the text into chips, keeping the
+## rest as text; false when there are none.
+func _convert_typed() -> bool:
+	var split: Dictionary = Core.history_split_text(_search.text())
+	var tokens: PackedStringArray = split["filters"]
+	if tokens.is_empty():
+		return false
+	for token: String in tokens:
+		_filters.add(token)
+	_completion.hide()
+	_set_path_entry(false)
+	_set_field(String(split["text"]))
+	_on_search_text()
+	return true
+
+
+## Sets the field's text, as no paste.
+func _set_field(text: String) -> void:
+	_last_text = text
+	_search.set_text(text)
+
+
+## The field changed: a paste with filters turns them into chips.
+func _on_field_changed() -> void:
+	var text: String = _search.text()
+	var pasted: bool = text.length() - _last_text.length() > 1 and text.contains(":")
+	_last_text = text
+	if pasted and _convert_typed():
+		return
+	_on_search_text()
+
+
+## A completion was picked: a key waits for its value in the field, a
+## value or path becomes a chip in place of the word typed.
+func _pick(entry: Dictionary) -> void:
+	if entry.is_empty():
+		return
+	if String(entry["value"]).is_empty():
+		start_filter(String(entry["key"]))
+		return
+	_completion.hide()
+	_set_field(_text_before_word().strip_edges())
+	_filters.add(String(entry["token"]))
+	_set_path_entry(false)
+	_on_search_text()
+
+
+## What ref `ref_name` is for an `on:` chip's icon: `tag`, `remote` or "" (a
+## branch, or not a ref).
+func _ref_kind(ref_name: String) -> String:
+	if session == null:
+		return ""
+	for tag: Dictionary in session.tags():
+		if String(tag["name"]) == ref_name:
+			return "tag"
+	for branch: Dictionary in session.branch_refs():
+		if String(branch["short_name"]) == ref_name and String(branch["kind"]) == "remote":
+			return "remote"
+	return ""
+
+
+## A chip's body was clicked: its token goes back into the field.
+func _edit_filter(token: String) -> void:
+	var text: String = _search.text().strip_edges()
+	_set_field((text + " " if not text.is_empty() else "") + token)
+	_search.focus_text()
+	_search.text_box().deselect()
+	_search.text_box().caret_column = _search.text().length()
+	_on_search_text()
+
+
+## The word being typed: the text after its last space.
+func _typed_word() -> String:
+	var text: String = _search.text()
+	return text.substr(text.rfind(" ") + 1)
+
+
+## The text before the word being typed.
+func _text_before_word() -> String:
+	var text: String = _search.text()
+	return text.left(text.rfind(" ") + 1)
+
+
+## Whether `word` is a filter being typed (`author:`, `since:2`).
+static func _is_filter_word(word: String) -> bool:
+	var colon: int = word.find(":")
+	if colon <= 0:
+		return false
+	var key: String = word.left(colon).to_lower()
+	for kind: Dictionary in KINDS:
+		if String(kind["key"]) == key:
+			return true
+	return false
+
+
+## The free text searched: the field's, less a filter being typed.
+func _searched_text() -> String:
+	var text: String = _search.text()
+	if _is_filter_word(_typed_word()):
+		text = _text_before_word()
+	return text.strip_edges()
+
+
+## Offers what completes the word typed: keys, values and tracked paths.
+## A path is offered once it starts with the word, or its folder or name
+## does when the word has a `/`. A text with spaces that is no filter
+## completes as one path.
 func _update_completion() -> void:
-	var typed: String = _search.text().strip_edges()
+	var typed: String = _typed_word().strip_edges()
 	_completion_waiting = false
 	if session == null or typed.is_empty() or not _search.text_box().has_focus():
 		_completion.hide()
 		return
-	var found: PackedStringArray = session.history_path_completions(typed, 8)
-	_completion_waiting = found.is_empty()
-	var starts: bool = found.size() > 0 and found[0].to_lower().begins_with(typed.to_lower())
-	if not starts and not typed.contains("/"):
-		found = PackedStringArray()
-	_completion.show_for(_search, found)
+	var found: Array[Dictionary] = session.history_filter_completions(typed, 8)
+	var whole: String = _search.text().strip_edges()
+	if found.is_empty() and whole != typed and not _is_filter_word(typed):
+		found = session.history_filter_completions(whole, 8)
+		typed = whole
+	var keep: Array[Dictionary] = []
+	for entry: Dictionary in found:
+		if String(entry["key"]) == "path" and not typed.contains(":"):
+			var path: String = String(entry["value"])
+			if not path.to_lower().begins_with(typed.to_lower()) and not typed.contains("/"):
+				continue
+		keep.append(entry)
+	_completion_waiting = keep.is_empty()
+	_completion.show_for(_search, keep)
 	_update_header()
 
 
@@ -383,7 +583,7 @@ func set_session(value: RepoSession) -> void:
 		var saved: Dictionary = Core.repo_ui_state(session.repo_path())
 		session.set_history_all_branches(int(saved.get("history_all_branches", 0)) == 1)
 		if is_node_ready():
-			session.search_history(_search.text(), _paths.paths())
+			_search_now()
 	_commit_list.session = session
 	_details.session = session
 	_load_error = ""
@@ -682,20 +882,25 @@ func _first_match_from(row: int) -> int:
 
 
 func _on_search_text() -> void:
+	_last_text = _search.text()
 	_cancel_parent_navigation()
 	_jump_pending = true
 	_update_match_buttons()
-	_commit_list.set_search(_search.text(), _searching())
-	_details.header().highlight = _search.text().strip_edges()
+	_commit_list.set_search(_searched_text(), _searching())
+	_details.header().highlight = _searched_text()
 	_update_completion()
 	if session != null:
-		session.search_history(_search.text(), _paths.paths())
+		_search_now()
 		_update_loading()
 
 
-## Whether there is text or a path to search.
+func _search_now() -> void:
+	session.search_history_filters(_searched_text(), _filters.filters(), RelativeDate.local_offset())
+
+
+## Whether there is text or a filter to search.
 func _searching() -> bool:
-	return not _search.text().strip_edges().is_empty() or not _paths.paths().is_empty()
+	return not _searched_text().is_empty() or not _filters.filters().is_empty()
 
 
 ## The arrows step through matches while they are highlighted, not while

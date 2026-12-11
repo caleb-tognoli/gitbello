@@ -1763,6 +1763,39 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	# focused. Its own vertical padding sets the bar's height.
 	_variation(theme, &"FilterBar", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"FilterBar", _box(p.background))
+	# History's filters in a row under the field: chips with an icon, the key
+	# muted, the value and a ×, then a +; at most two lines, then a scroll.
+	_variation(theme, &"FilterColumn", &"VBoxContainer")
+	theme.set_constant(&"separation", &"FilterColumn", 0)
+	_variation(theme, &"FilterChipMargins", &"MarginContainer")
+	for side: String in ["left", "right"]:
+		theme.set_constant(StringName("margin_" + side), &"FilterChipMargins", 8)
+	theme.set_constant(&"margin_top", &"FilterChipMargins", 4)
+	theme.set_constant(&"margin_bottom", &"FilterChipMargins", 6)
+	_variation(theme, &"FilterChipFlow", &"HFlowContainer")
+	theme.set_constant(&"h_separation", &"FilterChipFlow", 4)
+	theme.set_constant(&"v_separation", &"FilterChipFlow", 4)
+	_variation(theme, &"FilterChip", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"FilterChip", _box(p.hover, 4, Vector4(6, 1, 1, 1)))
+	theme.set_constant(&"icon_size", &"FilterChip", 12)
+	_variation(theme, &"FilterChipRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"FilterChipRow", 4)
+	_variation(theme, &"FilterChipKey", &"Label")
+	theme.set_color(&"font_color", &"FilterChipKey", p.text_muted)
+	theme.set_font_size(&"font_size", &"FilterChipKey", 12)
+	_variation(theme, &"FilterChipValue", &"Label")
+	theme.set_font_size(&"font_size", &"FilterChipValue", 12)
+	var chip_x: Vector4 = Vector4(2, 2, 2, 2)
+	for variation: StringName in [&"FilterChipRemove", &"FilterChipAdd"]:
+		_variation(theme, variation, &"ToolbarButton")
+		theme.set_stylebox(&"hover", variation, _box(p.border, 4, chip_x))
+		theme.set_stylebox(&"pressed", variation, _box(Color(p.accent, 0.25), 4, chip_x))
+		theme.set_constant(&"icon_max_width", variation, 12)
+		theme.set_color(&"icon_normal_color", variation, p.text_muted)
+		theme.set_color(&"icon_hover_color", variation, p.text)
+	theme.set_stylebox(&"normal", &"FilterChipRemove", _box(Color.TRANSPARENT, 4, chip_x))
+	theme.set_stylebox(&"normal", &"FilterChipAdd", _box(Color.TRANSPARENT, 4, Vector4(4, 3, 4, 3), p.border, 1))
+	theme.set_stylebox(&"hover", &"FilterChipAdd", _box(p.hover, 4, Vector4(4, 3, 4, 3), p.border, 1))
 	# Compare's bar: the sides and counts at the left, the mode and actions at
 	# the right, a line under it.
 	_variation(theme, &"CompareBar", &"PanelContainer")

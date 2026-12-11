@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### History search
+- History's search takes filters: `author:` (authors and co-authors), `since:` and
+  `until:` (today, this week, `2w`, `2026-03-01`, …), `on:` a branch or tag (the commits
+  it reaches) and `merges:only` / `merges:none`, beside paths and the free text. Filters
+  of one kind widen, kinds narrow.
+- The list under the field completes keys and their values: people by commits, branches
+  and tags, dates, paths. Enter or a paste turns typed `key:value` words into chips.
+- Filters and paths are chips in a row under the field, one per filter (the counted
+  "3 paths" chip is gone); a click on a chip edits it, its × removes it, and the row's +
+  (or Add search filter… in the palette) lists the kinds.
+
 ### Branches
 - After a merge, squash or fast-forward into the default branch, the undo strip offers
   Delete <branch>, which opens the branch's delete form (with its worktree and remote

@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use gitbello_core::git::GitRunner;
 use gitbello_core::graph::{
-    CommitMatcher, CommitSearch, FilteredGraph, GraphIndex, GraphLoader, LoadState, RowLayout,
-    SegmentKind, SEARCH_CHUNK_ROWS,
+    CommitMatcher, CommitSearch, FilteredGraph, GraphIndex, GraphLoader, HistoryFilter, LoadState,
+    RowLayout, SegmentKind, SEARCH_CHUNK_ROWS,
 };
 
 const USAGE: &str = "usage: gitbello-cli <command>
@@ -479,27 +479,49 @@ fn graph_bench(args: &[String]) -> Result<()> {
         max_chunk
     );
     let runner = repo_cmds::runner()?;
-    for (text, paths) in [
+    let author = loader
+        .index()
+        .commit(0)
+        .map(|c| format!("author:{}", c.author_email))
+        .unwrap_or_default();
+    for (text, filters) in [
         ("fix", &[][..]),
-        ("", &["builtin/"][..]),
-        ("fix", &["builtin/"][..]),
-        ("", &["Documentation/RelNotes/"][..]),
+        ("", &["path:builtin/"][..]),
+        ("fix", &["path:builtin/"][..]),
+        ("", &["path:Documentation/RelNotes/"][..]),
         // Revisions and ref names (the named pass).
         ("v2.4", &[][..]),
         ("HEAD~1000", &[][..]),
+        // Qualifiers: the index's (author, dates, merges) and `on:` refs.
+        ("", &[author.as_str()][..]),
+        ("", &["since:1y"][..]),
+        ("", &["merges:only"][..]),
+        ("", &["on:HEAD~1000"][..]),
+        ("fix", &[author.as_str(), "since:5y", "merges:none"][..]),
     ] {
-        time_filter(&loader, &runner, &path, text, paths);
+        time_filter(&loader, &runner, &path, text, filters);
     }
     Ok(())
 }
 
-/// A search with its git passes (message, paths), then the filtered history
-/// of its matches ("only matches").
-fn time_filter(loader: &GraphLoader, runner: &GitRunner, repo: &Path, text: &str, paths: &[&str]) {
-    let query = gitbello_core::graph::HistoryQuery {
-        text: text.to_owned(),
-        paths: paths.iter().map(|&p| p.to_owned()).collect(),
-    };
+/// A search with its git passes (message, paths, refs), then the filtered
+/// history of its matches ("only matches"). `filters` are qualifier tokens.
+fn time_filter(
+    loader: &GraphLoader,
+    runner: &GitRunner,
+    repo: &Path,
+    text: &str,
+    filters: &[&str],
+) {
+    let parsed: Vec<HistoryFilter> = filters
+        .iter()
+        .filter_map(|t| HistoryFilter::parse(t))
+        .collect();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let query = gitbello_core::graph::HistoryQuery::with_filters(text, &parsed, now, 0);
+    let paths = filters;
     let Some(search) = CommitSearch::new(&query, loader.reader()) else {
         return;
     };
@@ -516,8 +538,8 @@ fn time_filter(loader: &GraphLoader, runner: &GitRunner, repo: &Path, text: &str
     std::hint::black_box(slice);
     let label = match (text.is_empty(), paths.is_empty()) {
         (false, true) => format!("text {text:?}"),
-        (true, false) => format!("paths {paths:?}"),
-        _ => format!("text {text:?} paths {paths:?}"),
+        (true, false) => format!("{paths:?}"),
+        _ => format!("text {text:?} {paths:?}"),
     };
     println!(
         "filter {label}: {} matches, search with passes {:.1} ms, filtered build {:.1} ms, first 50 rows {:.2} ms",

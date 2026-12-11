@@ -11,6 +11,7 @@ use gitbello_core::config::{parse_accent, LanguageChoice, OpenTab, ThemeChoice, 
 use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::git::{CommandOutcome, GitErrorKind};
+use gitbello_core::graph::{split_text, HistoryFilter};
 use gitbello_core::jobs::RefreshKind;
 use gitbello_core::launch;
 use gitbello_core::library::{self, RepoSummary};
@@ -907,6 +908,31 @@ impl AppCore {
         runtime_cell::with(|rt| rt.summary(Path::new(&path.to_string())).map(summary_dict))
             .flatten()
             .unwrap_or_default()
+    }
+
+    /// History's search qualifier `token` (`author:max`, docs/HISTORY.md)
+    /// as `{key, value, token}` (the token written back), or `{}` when it is
+    /// no qualifier (unknown key, empty or invalid value).
+    #[func]
+    fn history_filter(&self, token: GString) -> VarDictionary {
+        HistoryFilter::parse(&token.to_string())
+            .map(|filter| {
+                vdict! {
+                    "key" => filter.key(),
+                    "value" => &gstr(&filter.value()),
+                    "token" => &gstr(&filter.token()),
+                }
+            })
+            .unwrap_or_default()
+    }
+
+    /// The known qualifiers in `text` (pasted into History's field) as
+    /// `{filters, text}`: their tokens and the text left.
+    #[func]
+    fn history_split_text(&self, text: GString) -> VarDictionary {
+        let (filters, rest) = split_text(&text.to_string());
+        let tokens: PackedStringArray = filters.iter().map(|f| gstr(&f.token())).collect();
+        vdict! { "filters" => &tokens, "text" => &gstr(&rest) }
     }
 
     /// Monday 00:00 of the week holding `time` (Unix seconds), in a local

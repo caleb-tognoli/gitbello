@@ -4,18 +4,21 @@ extends Node
 ## matching a commit's body (highlighted, the details mark it); the options
 ## with Show on All, then Matches picked; only matches (the badge on the
 ## options button); a path being typed with the completion list; the path's chip
-## and its commits linked by dotted edges (with a 3x crop of the graph); two
-## paths on a counted chip and its popover; paths with text; Show All
-## with paths; History of ▸ in the Changes list's menu (the file, then its
+## under the field and its commits linked by dotted edges (with a 3x crop of
+## the graph); two paths, a chip each; paths with text; Show All with paths;
+## qualifiers: `au` offering the author key, the people after `author:`, the
+## chips (author, since, no merges) listing their commits, the branches
+## after `on:`, the + kinds menu, chips wrapping onto two lines; History of ▸ in the Changes list's menu (the file, then its
 ## folders); a folder's history across a merged branch, highlighted (Show
 ## All) then listed alone (3x graph crop); a file's history listed alone;
 ## History of… from the palette (the empty field's placeholder, then a
 ## folder typed and added); a tag's name matching (marked in its chips),
 ## `HEAD~2`, a branch only on another branch ("On another branch") and the
 ## All branches Enter shows with its commit selected, a commit on no branch;
-## then the light theme (with the options on Matches, the tag's name and
-## "On another branch"). Each shot prints the field's count, Show,
-## the badge, the paths and the rows (match, dotted edges). Builds its
+## then the light theme (with the options on Matches, the people after
+## `author:`, the chips, the tag's name and "On another branch"). Each shot
+## prints the field's count, Show, the badge, the filters and the rows
+## (match, dotted edges). Builds its
 ## repository in `<work>` (throwaway); it saves the Show setting, so launch
 ## with `GITBELLO_CONFIG` set to a scratch file.
 ##
@@ -94,9 +97,9 @@ func _ready() -> void:
 	field.set_text("")
 	field.focus_text()
 	field.set_text("src/a")
-	if not await _wait(func() -> bool: return history.path_completion().visible):
+	if not await _wait(func() -> bool: return history.filter_completion().visible):
 		return
-	print("COMPLETION: ", history.path_completion().paths())
+	print("COMPLETION: ", history.filter_completion().tokens())
 	await _shot(history, "path-completion")
 	_key(KEY_DOWN)
 	await _shot(history, "path-completion-down")
@@ -106,17 +109,12 @@ func _ready() -> void:
 		return
 	await _shot(history, "path-chip-dotted-edges", true)
 
-	# Two paths share a counted chip.
+	# Two paths, a chip each.
 	field.set_text("docs/")
 	_key(KEY_TAB)
 	if not await _wait(func() -> bool: return history.paths().size() == 2 and list.row_count() == 7):
 		return
 	await _shot(history, "two-paths")
-	var chip: Button = history.path_chips().chip()
-	_anchor = chip.get_global_rect().position + Vector2(0.0, chip.size.y)
-	chip.pressed.emit()
-	await _popup_shot(history.path_chips().popover(), "two-paths-popover")
-	history.path_chips().popover().hide()
 
 	# Paths and text.
 	field.set_text("panel")
@@ -131,6 +129,28 @@ func _ready() -> void:
 	await _shot(history, "show-all-with-paths")
 	field.set_text("")
 	history.set_paths(PackedStringArray())
+
+	# Qualifiers: a key offered, then its values; chips; a kinds menu.
+	Actions.run_action(&"history.show_matches")
+	if not await _filter_shots(history, ""):
+		return
+	history.set_filters(PackedStringArray(["author:Grace Hopper", "on:v0.8.2"]))
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var add: Button = history.filter_chips().add_button()
+	_anchor = add.get_global_rect().position + Vector2(0.0, add.size.y)
+	add.pressed.emit()
+	await _popup_shot(history.filter_menu(), "filter-kinds-menu")
+	history.filter_menu().hide()
+	history.set_filters(PackedStringArray(["author:Grace Hopper", "since:2026-03-05", "until:week", "merges:none",
+			"on:main", "path:src/app/ui/", "path:docs/panel.md", "path:.github/"]))
+	if not await _wait(func() -> bool: return history.filter_chips().flow().line_count() >= 2 \
+			and not bool(session.search_info().get("pending", true))):
+		return
+	print("LINES %d overflows=%s" % [history.filter_chips().flow().line_count(), history.filter_chips().flow().overflows()])
+	await _shot(history, "filter-chips-wrapped")
+	history.set_filters(PackedStringArray())
+	Actions.run_action(&"history.show_all")
 
 	# History of ▸ in the Changes list's menu.
 	page.show_view(WorktreeView.View.CHANGES)
@@ -176,7 +196,7 @@ func _ready() -> void:
 	print("PLACEHOLDER '%s'" % field.text_box().placeholder_text)
 	await _shot(history, "palette-path-entry")
 	field.set_text("src/")
-	if not await _wait(func() -> bool: return history.path_completion().visible):
+	if not await _wait(func() -> bool: return history.filter_completion().visible):
 		return
 	await _shot(history, "palette-folder-entry")
 	_key(KEY_TAB)
@@ -213,11 +233,9 @@ func _ready() -> void:
 	if not await _wait(func() -> bool: return list.row_count() == 7):
 		return
 	await _shot(history, "light-two-paths")
-	_anchor = chip.get_global_rect().position + Vector2(0.0, chip.size.y)
-	chip.pressed.emit()
-	await _popup_shot(history.path_chips().popover(), "light-two-paths-popover")
-	history.path_chips().popover().hide()
 	history.set_paths(PackedStringArray())
+	if not await _filter_shots(history, "light-"):
+		return
 	Actions.run_action(&"history.show_all")
 	if not await _refs_shots(history, "light-", false):
 		return
@@ -226,6 +244,49 @@ func _ready() -> void:
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## `au` offering the author key, Tab, the people, the chips of an author,
+## a date and No merges listing Grace's commits, `on:` offering the
+## branches; shot names start with `prefix`. False when a wait timed out.
+func _filter_shots(history: HistoryView, prefix: String) -> bool:
+	var session: RepoSession = history.session
+	var list: CommitList = history.commit_list()
+	var field: FilterField = history.search_field()
+	var completion: FilterCompletionList = history.filter_completion()
+	field.set_text("")
+	field.focus_text()
+	field.set_text("a")
+	field.set_text("au")
+	field.text_box().caret_column = field.text().length()
+	if not await _wait(func() -> bool: return completion.visible and completion.tokens().has("author:")):
+		return false
+	print("COMPLETION: ", completion.tokens())
+	await _shot(history, prefix + "filter-key-completion")
+	_key(KEY_TAB)
+	if not await _wait(func() -> bool: return completion.tokens().has("author:Grace Hopper")):
+		return false
+	print("COMPLETION: ", completion.tokens())
+	await _shot(history, prefix + "filter-author-values")
+	_key(KEY_DOWN)
+	_key(KEY_TAB)
+	history.add_filter("since:2026-03-05")
+	history.add_filter("merges:none")
+	if not await _wait(func() -> bool: return history.filters().size() == 3 and list.row_count() == 2 \
+			and not bool(session.search_info().get("pending", true))):
+		return false
+	await _shot(history, prefix + "filter-chips")
+	field.focus_text()
+	field.set_text("o")
+	field.set_text("on:")
+	field.text_box().caret_column = field.text().length()
+	if not await _wait(func() -> bool: return completion.tokens().has("on:feature-login")):
+		return false
+	print("COMPLETION: ", completion.tokens())
+	await _shot(history, prefix + "filter-ref-values")
+	field.set_text("")
+	history.set_filters(PackedStringArray())
+	return true
 
 
 ## A tag's name, (all) `HEAD~2`, a branch on another branch and (all) Enter
@@ -333,8 +394,8 @@ func _crop(image: Image, area: Rect2, scale: int, file_name: String) -> void:
 
 func _print_state(history: HistoryView, path: String) -> void:
 	var session: RepoSession = history.session
-	print("SHOT %s count='%s' paths=%s show=%s badge=%d details='%s' marks=%s" % [path, history.status_text(),
-			history.paths(), history.options_popover().value("show"), history.search_field().options_badge().count,
+	print("SHOT %s count='%s' filters=%s show=%s badge=%d details='%s' marks=%s" % [path, history.status_text(),
+			history.filters(), history.options_popover().value("show"), history.search_field().options_badge().count,
 			history.details().summary_text(), history.details().header().body_marks()])
 	for row: Dictionary in session.graph_rows(0, mini(history.commit_list().row_count(), 12)):
 		var dotted: int = 0
@@ -399,14 +460,16 @@ func _blit(image: Image, top: Image, where: Vector2i) -> Vector2i:
 ## Rows newest first: Fix startup crash, CI config, Tweak the panel colours,
 ## Docs for the panel (body: widget), Add the panel, Merge branch 'parser',
 ## Polish the app (tag v0.8.2), Readme, Parse nested widgets, Add the
-## parser (body: widget), Write the guide, Start the app; branch
+## parser (body: widget), Write the guide, Start the app, a day apart from
+## 2026-03-01; Write the guide, Docs for the panel and CI config by Grace
+## Hopper, the rest by Ada Lovelace; branch
 ## feature-login (Login form, on Readme) is not merged; "Lost work" was reset
 ## away; and an uncommitted change in src/app/ui/panel.gd.
 func _build_repo(repo: String) -> void:
 	DirAccess.make_dir_recursive_absolute(repo)
 	_git(repo, ["init", "-q", "-b", "main"])
 	_commit(repo, "src/app/main.gd", "start\n", "Start the app")
-	_commit(repo, "docs/guide.md", "# Guide\n", "Write the guide")
+	_commit(repo, "docs/guide.md", "# Guide\n", "Write the guide", "Grace Hopper")
 	_git(repo, ["checkout", "-q", "-b", "parser"])
 	_commit(repo, "src/parser/read.rs", "fn read() {}\n", "Add the parser\n\nReads the widget format.")
 	_commit(repo, "src/parser/read.rs", "fn read() { nested() }\n", "Parse nested widgets")
@@ -423,9 +486,9 @@ func _build_repo(repo: String) -> void:
 	_git(repo, ["-c", "user.name=Ada Lovelace", "-c", "user.email=ada@example.com", "merge", "-q", "--no-ff",
 			"-m", "Merge branch 'parser'", "parser"])
 	_commit(repo, "src/app/ui/panel.gd", "panel\n", "Add the panel")
-	_commit(repo, "docs/panel.md", "# Panel\n", "Docs for the panel\n\nExplains the widget list.")
+	_commit(repo, "docs/panel.md", "# Panel\n", "Docs for the panel\n\nExplains the widget list.", "Grace Hopper")
 	_commit(repo, "src/app/ui/panel.gd", "panel\ncolours\n", "Tweak the panel colours")
-	_commit(repo, ".github/ci.yml", "on: push\n", "CI config")
+	_commit(repo, ".github/ci.yml", "on: push\n", "CI config", "Grace Hopper")
 	_commit(repo, "src/app/main.gd", "start\npolish\nfix\n", "Fix startup crash")
 	_commit(repo, "lost.txt", "lost\n", "Lost work")
 	_lost = _git(repo, ["rev-parse", "HEAD"])
@@ -433,12 +496,13 @@ func _build_repo(repo: String) -> void:
 	_write(repo.path_join("src/app/ui/panel.gd"), "panel\ncolours\nwip\n")
 
 
-func _commit(repo: String, file: String, text: String, message: String) -> void:
+func _commit(repo: String, file: String, text: String, message: String, author: String = "Ada Lovelace") -> void:
 	_write(repo.path_join(file), text)
 	_git(repo, ["add", "."])
 	_day += 1
 	_dated()
-	_git(repo, ["-c", "user.name=Ada Lovelace", "-c", "user.email=ada@example.com", "commit", "-q", "-m", message])
+	var email: String = author.split(" ")[0].to_lower() + "@example.com"
+	_git(repo, ["-c", "user.name=" + author, "-c", "user.email=" + email, "commit", "-q", "-m", message])
 
 
 ## Dates the next commit `_day` days after a fixed start.

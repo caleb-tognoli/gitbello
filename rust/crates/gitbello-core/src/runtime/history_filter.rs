@@ -273,6 +273,25 @@ impl RepoState {
         complete(&self.history_filter.tracked, typed, limit)
     }
 
+    /// At most `limit` completions for the word typed in History's field:
+    /// qualifier keys and values (authors of the loaded commits, branches
+    /// and tags, dates) and tracked paths ([`crate::graph::filter_completions`]).
+    pub fn history_filter_completions(
+        &self,
+        typed: &str,
+        limit: usize,
+    ) -> Vec<crate::graph::FilterCompletion> {
+        let index = self.graph().map(|graph| graph.index());
+        let paths =
+            |typed: &str, limit: usize| complete(&self.history_filter.tracked, typed, limit);
+        let source = crate::graph::CompletionSource {
+            index: index.as_deref(),
+            refs: self.refs().unwrap_or_default(),
+            paths: &paths,
+        };
+        crate::graph::filter_completions(typed, &source, limit)
+    }
+
     /// The best `limit` files for the command palette's `query`, among the
     /// tracked files (once listed: [`Runtime::load_history_paths`]) and the
     /// changed ones, untracked included.

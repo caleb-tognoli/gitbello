@@ -14,7 +14,7 @@ use gitbello_core::diff::version::VersionSide;
 use gitbello_core::diff::{Expand, PatchMode};
 use gitbello_core::draft::{Caret, EditKind};
 use gitbello_core::folded::{self, FoldGroup, FoldList, FoldedRows, ListRow};
-use gitbello_core::graph::{to_hex, HistoryQuery, LoadState};
+use gitbello_core::graph::{to_hex, HistoryFilter, HistoryQuery, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
 use gitbello_core::identity::{IdentityScope, IdentitySource};
 use gitbello_core::ignore::{self, Untrack};
@@ -5164,10 +5164,29 @@ impl RepoSession {
     /// top of the worktree; globs allowed). Both empty end the search.
     #[func]
     fn search_history(&self, text: GString, paths: PackedStringArray) {
-        let query = HistoryQuery {
-            text: text.to_string(),
-            paths: paths.as_slice().iter().map(GString::to_string).collect(),
-        };
+        let query = HistoryQuery::text_and_paths(
+            &text.to_string(),
+            paths.as_slice().iter().map(GString::to_string).collect(),
+        );
+        runtime_cell::with(|rt| rt.search_history(&self.key, query));
+    }
+
+    /// Searches History for `text` among the commits that match every kind
+    /// of `filters` (qualifier tokens, `Core.history_filter`: `author:`,
+    /// `since:`, `until:`, `on:`, `merges:`, `path:`; one kind's chips widen,
+    /// kinds narrow). Dates are read now, in a local time `offset` seconds
+    /// east of UTC. Invalid tokens are left out; nothing left ends the search.
+    #[func]
+    fn search_history_filters(&self, text: GString, filters: PackedStringArray, offset: i64) {
+        let filters: Vec<HistoryFilter> = filters
+            .as_slice()
+            .iter()
+            .filter_map(|token| HistoryFilter::parse(&token.to_string()))
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        let query = HistoryQuery::with_filters(&text.to_string(), &filters, now, offset);
         runtime_cell::with(|rt| rt.search_history(&self.key, query));
     }
 
@@ -5227,6 +5246,33 @@ impl RepoSession {
                 .history_path_completions(&typed.to_string(), limit)
                 .iter()
                 .map(|p| gstr(p))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Up to `limit` completions for the word typed in History's field as
+    /// `{token, key, value, detail, kind}`: qualifier keys (`token` is
+    /// `author:`, `value` empty), their values (authors by commits, with an
+    /// email as `detail`; branches and tags, `kind` `branch`, `tag` or
+    /// `remote`; dates; `only`/`none`) and tracked paths
+    /// (`path:` tokens; once `load_history_paths` listed them).
+    #[func]
+    fn history_filter_completions(&self, typed: GString, limit: i64) -> Array<VarDictionary> {
+        let limit = usize::try_from(limit).unwrap_or(0);
+        self.read(|state| {
+            state
+                .history_filter_completions(&typed.to_string(), limit)
+                .iter()
+                .map(|c| {
+                    vdict! {
+                        "token" => &gstr(&c.token),
+                        "key" => c.key,
+                        "value" => &gstr(&c.value),
+                        "detail" => &gstr(&c.detail),
+                        "kind" => c.kind,
+                    }
+                })
                 .collect()
         })
         .unwrap_or_default()

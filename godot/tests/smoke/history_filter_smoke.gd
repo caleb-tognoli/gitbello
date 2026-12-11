@@ -2,8 +2,11 @@ extends SmokeTest
 ## History's filter: the text matches whole messages (the details mark a
 ## match in the body), the options' Show Matches (`history.show_matches`)
 ## lists only the matches linked by dotted edges with the options badge on
-## while searching, paths are chips added with Tab (from the completion list
-## or as typed), Backspace and Escape remove them, History of ▸ lists the
+## while searching, paths are chips under the field added with Tab (from
+## the completion list or as typed), qualifiers (`author:`, `merges:`,
+## `since:`) are completed, picked, typed with Enter or pasted, a chip's body
+## goes back into the field, the + and Add search filter… open the kinds menu,
+## Backspace and Escape remove chips, History of ▸ lists the
 ## file then its folders and searches either without changing Show, and
 ## History of… shows the path placeholder until a path is added or the field
 ## is left. While a search runs the list shows its loading line, the field no
@@ -69,18 +72,23 @@ func run() -> void:
 	# A path from the completion list, with Tab.
 	field.focus_text()
 	field.set_text("src/a")
-	var completion: PathCompletion = history.path_completion()
-	expect(await wait_until(func() -> bool: return completion.visible and completion.paths().has("src/app/")),
-			"the list offers the tracked folder: %s" % completion.paths())
-	expect_eq(completion.current(), "src/app/", "the closest path is current")
+	var completion: FilterCompletionList = history.filter_completion()
+	var chips: FilterChips = history.filter_chips()
+	expect(not chips.visible, "no chip row without filters")
+	expect(await wait_until(func() -> bool: return completion.visible and completion.tokens().has("path:src/app/")),
+			"the list offers the tracked folder: %s" % completion.tokens())
+	expect_eq(String(completion.current().get("token", "")), "path:src/app/", "the closest path is current")
 	field.set_text("")
 	field.set_text("src/a")
-	expect(await wait_until(func() -> bool: return completion.current() == "src/app/"), "offered again")
+	expect(await wait_until(func() -> bool: return String(completion.current().get("token", "")) == "path:src/app/"),
+			"offered again")
 	press("Tab")
 	expect_eq(history.paths(), PackedStringArray(["src/app/"]), "Tab adds the path")
 	expect_eq(field.text(), "", "and clears the text")
 	expect(not completion.visible, "the list closes")
-	expect_eq(history.path_chips().chip().text, "src/app/", "one path shows on its chip")
+	expect(chips.visible, "the chip row shows")
+	expect_eq(chips.chips().size(), 1, "one chip")
+	expect_eq(FilterChips.chip_text(chips.chips()[0]), "src/app/", "a path shows alone on its chip")
 	expect(await wait_until(func() -> bool: return list.row_count() == 2), "the two commits in src/app/ are listed: %d" % list.row_count())
 	expect(_has_gap(session, 0, 2), "the edge over the hidden commits is dotted")
 
@@ -88,12 +96,80 @@ func run() -> void:
 	field.set_text("README.md")
 	press("Tab")
 	expect_eq(history.paths().size(), 2, "the typed path is added")
-	expect_eq(history.path_chips().chip().text, "2 paths", "two paths share a counted chip")
+	expect_eq(chips.chips().size(), 2, "each path has its chip")
+	expect_eq(FilterChips.chip_text(chips.chips()[1]), "README.md", "the typed path")
 	expect(await wait_until(func() -> bool: return list.row_count() == 3), "either path's commits are listed: %d" % list.row_count())
 	press("Backspace")
 	expect_eq(history.paths(), PackedStringArray(["src/app/"]), "Backspace in the empty field removes the last path")
 	press("Escape")
 	expect(history.paths().is_empty(), "Escape in the empty field clears the paths")
+	expect(not chips.visible, "the chip row hides")
+
+	# Qualifiers: a key from the list, then its value (people by commits).
+	field.focus_text()
+	field.set_text("au")
+	var offers_key: Callable = func() -> bool:
+		return completion.visible and completion.tokens().size() > 0 and completion.tokens()[0] == "author:"
+	expect(await wait_until(offers_key), "the list offers the author key: %s" % completion.tokens())
+	press("Tab")
+	expect_eq(field.text(), "author:", "Tab on a key types it")
+	expect(not field.text_box().has_selection(), "with the caret after it, nothing selected")
+	expect(await wait_until(func() -> bool: return completion.tokens() == PackedStringArray(["author:Smoke", "author:Ada"])),
+			"then the people, most commits first: %s" % completion.tokens())
+	expect_eq(FilterCompletionList.row_text(completion.rows()[1]), "Ada", "a person's row shows the name")
+	press("Down")
+	press("Tab")
+	expect_eq(history.filters(), PackedStringArray(["author:Ada"]), "Tab picks the person")
+	expect_eq(field.text(), "", "the word typed goes")
+	expect_eq(FilterChips.chip_text(chips.chips()[0]), "author Ada", "the chip shows the key and the value")
+	expect(await wait_until(func() -> bool: return list.row_count() == 1), "only Ada's commit: %d" % list.row_count())
+	expect_eq(list.hash_at(0), _git(repo, ["rev-parse", "HEAD~3"]), "Write the guide")
+	# Pasted alone; a known key at a word start only.
+	field.set_text("merges:none")
+	expect_eq(history.filters(), PackedStringArray(["author:Ada", "merges:none"]), "a pasted filter becomes a chip")
+	expect_eq(FilterChips.chip_text(chips.chips()[1]), "No merges", "merges show as words")
+	field.set_text("fix: x")
+	press("Enter")
+	expect_eq(history.filters().size(), 2, "an unknown key stays text")
+	expect_eq(field.text(), "fix: x", "the text is kept")
+	field.set_text("")
+	# Pasted: the filters become chips, the rest stays text.
+	field.set_text("since:2000-01-01 guide")
+	expect_eq(history.filters(), PackedStringArray(["author:Ada", "merges:none", "since:2000-01-01"]),
+			"a paste's filters become chips")
+	expect_eq(field.text(), "guide", "the rest stays text")
+	expect(await wait_until(func() -> bool: return list.row_count() == 1 and history.status_text() == "1"),
+			"the text and the filters narrow together: %s" % history.status_text())
+	field.set_text("")
+	# A chip's body goes back into the field to be edited.
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = true
+	chips.chips()[0].gui_input.emit(click)
+	expect_eq(field.text(), "author:Ada", "the chip's token is in the field")
+	expect(not field.text_box().has_selection(), "ready to edit, nothing selected")
+	expect_eq(history.filters(), PackedStringArray(["merges:none", "since:2000-01-01"]), "and out of the chips")
+	press("Enter")
+	expect_eq(history.filters().size(), 3, "Enter on a typed filter puts it back as a chip")
+	expect_eq(field.text(), "", "and empties the field")
+	# The + and Add search filter… open the kinds menu; a kind types its key.
+	chips.add_button().pressed.emit()
+	expect(history.filter_menu().visible, "the + opens the kinds menu")
+	expect_eq(history.filter_menu().item_count, 6, "six kinds")
+	history.filter_menu().hide()
+	expect(Actions.get_action(&"history.add_filter") != null, "Add search filter… is an action")
+	expect(Actions.run_action(&"history.add_filter"), "it runs")
+	expect(history.filter_menu().visible, "and opens the kinds menu")
+	history.filter_menu().id_pressed.emit(3)
+	history.filter_menu().hide()
+	expect_eq(field.text(), "on:", "a kind types its key")
+	expect(await wait_until(func() -> bool: return completion.tokens().has("on:main")), "the branches are offered: %s" % completion.tokens())
+	expect_eq(FilterChips.icon_for("on", "v1", "tag"), &"GitTag", "a tag shows a tag icon")
+	expect(chips.ref_kind.is_valid(), "and the chips ask History what a ref is")
+	expect_eq(String(chips.ref_kind.call("main")), "", "a branch is no tag")
+	field.set_text("")
+	press("Escape")
+	expect(history.filters().is_empty(), "Escape clears every chip")
 	expect(await wait_until(func() -> bool: return list.row_count() == 5), "without a search every commit is listed")
 	expect_eq(field.options_badge().count, 0, "no badge without a search")
 	expect(not field.options_button().button_pressed, "nor a pressed options button")
@@ -179,22 +255,24 @@ func _has_gap(session: RepoSession, start: int, rows: int) -> bool:
 
 ## Rows newest first: 0 "Polish the app" (src/app/), 1 "Readme",
 ## 2 "Fix the parser" (src/lib.rs, "widget" in its body), 3 "Write the
-## guide" (docs/), 4 "Start the app" (src/app/).
+## guide" (docs/, by Ada), 4 "Start the app" (src/app/); the rest by Smoke.
 func _build_repo(repo: String) -> void:
 	DirAccess.make_dir_recursive_absolute(repo)
 	_git(repo, ["init", "-q", "-b", "main"])
 	_commit(repo, "src/app/main.gd", "1\n", "Start the app")
-	_commit(repo, "docs/guide.md", "1\n", "Write the guide")
+	_commit(repo, "docs/guide.md", "1\n", "Write the guide", "Ada")
 	_commit(repo, "src/lib.rs", "1\n", "Fix the parser\n\nThe widget no longer trips it.")
 	_commit(repo, "README.md", "1\n", "Readme")
 	_commit(repo, "src/app/main.gd", "2\n", "Polish the app")
 
 
-func _commit(repo: String, file: String, text: String, message: String) -> void:
+func _commit(repo: String, file: String, text: String, message: String, author: String = "Smoke") -> void:
 	DirAccess.make_dir_recursive_absolute(repo.path_join(file).get_base_dir())
 	write_file(repo.path_join(file), text)
 	_git(repo, ["add", "."])
-	_git(repo, ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com", "commit", "-q", "-m", message])
+	# --author: the smoke run's environment names its own author.
+	_git(repo, ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com", "commit", "-q",
+			"--author=%s <%s@example.com>" % [author, author.to_lower()], "-m", message])
 
 
 static func _git(repo: String, args: PackedStringArray) -> String:

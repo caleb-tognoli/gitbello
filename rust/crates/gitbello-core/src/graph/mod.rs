@@ -5,6 +5,7 @@ mod index;
 mod lanes;
 mod loader;
 mod log;
+mod qualifiers;
 mod search;
 
 pub use filter::{FilteredGraph, FRONTIER_CAP};
@@ -15,10 +16,14 @@ pub use loader::{
     GRAPH_JOB_LABEL,
 };
 pub use log::{LogParseError, LogRecord, RecordSplitter, ALL_REFS_ARGS, LOG_ARGS};
+pub use qualifiers::{
+    filter_completions, split_text, CompletionSource, DateSpec, FilterCompletion, HistoryFilter,
+    DATE_PRESETS, FILTER_KEYS, MERGES_VALUES,
+};
 pub(crate) use search::{contains_folded, named_commits, HashQuery, MIN_HASH_DIGITS};
 pub use search::{
-    CommitMatcher, CommitSearch, HistoryQuery, NamedCommits, PASS_JOB_LABEL, SEARCH_CHUNK_ROWS,
-    SEARCH_JOB_LABEL,
+    CommitMatcher, CommitSearch, FilterMatcher, HistoryQuery, NamedCommits, PASS_JOB_LABEL,
+    SEARCH_CHUNK_ROWS, SEARCH_JOB_LABEL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -790,6 +790,14 @@ func ask_folder_history() -> void:
 	_history.focus_path_entry()
 
 
+## Shows History with the kinds of search filter open under its field.
+func ask_history_filter() -> void:
+	if session == null:
+		return
+	show_view(View.HISTORY)
+	_history.open_filter_menu()
+
+
 func changes() -> ChangesView:
 	return _changes
 
