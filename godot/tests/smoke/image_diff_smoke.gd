@@ -156,6 +156,10 @@ func run() -> void:
 	expect(not preview.interactive, "the previews do not zoom")
 
 	Core.set_diff_mode("image", "split")
+	# Close the sessions too: a later test opening `images` would get this
+	# one back with History's commit and file already selected.
+	while main.tab_count() > 0:
+		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
 
