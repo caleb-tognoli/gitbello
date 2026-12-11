@@ -366,6 +366,19 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - SQL knows PostgreSQL and PL/pgSQL: `ON CONFLICT`, `LATERAL`, `RAISE`, `PERFORM`, trigger
   `NEW`/`OLD`, range and network types, and common functions such as `coalesce` even with a
   space before `(`; a table alias with columns (`AS u(a, b)`) is no longer a function.
+- C# generic attributes (`[Validator<int>]`, `[Range<decimal>(1, 10), Obsolete]`) are
+  coloured as attributes.
+- C# raw-string interpolations and attributes whose arguments wrap go on across lines.
+- In PHP files, HTML goes on inside its tag or attribute value after a PHP island that
+  spans lines.
+- Razor: `@( … )` and `@onclick="…"`-style values go on across lines, `@Render<Item>(x)`
+  is read as a generic call, and a text line starting with "while" after a block stays
+  text.
+- Fixed: highlighting a Razor file crashed on a tag in a code block whose `>` starts
+  the next line.
+- LaTeX (`.tex`, `.sty`, `.cls`, `.ltx`, `.dtx`) and BibTeX (`.bib`) are highlighted, also in
+  Markdown fences (`latex`, `tex`, `bibtex`, `bib`). Math is tinted as code across lines, and
+  `minted` and `lstlisting` blocks are coloured in their language.
 
 ## 1.3.0
 

@@ -209,8 +209,14 @@ fn php_words(_spec: &'static Spec, cx: &mut Cx<'_>, i: usize) -> Option<usize> {
 
 static LEXER: SpecLexer = SpecLexer::new(&SPEC);
 
-/// [`Cx::state`] values of [`PhpFile`]: where the line above ended.
+/// [`Cx::state`] values of [`PhpFile`]: where the line above ended. In an
+/// island, HTML's own state where it began is kept above them, at
+/// [`mode::HTML_SHIFT`] of the wide state (a tag's attributes, a quoted
+/// value, a script or style element), so HTML goes on from it after the
+/// `?>` on a later line; code nested in HTML (a script body's JavaScript)
+/// starts again there.
 mod mode {
+    pub const HTML_SHIFT: u32 = 16;
     /// Not known (a line lexed alone, or the file's start): PHP, unless
     /// the line starts with an HTML tag.
     pub const UNKNOWN: u16 = 0;
@@ -265,6 +271,15 @@ impl Lexer for PhpFile {
             mode::UNKNOWN => mode::PHP,
             known => known,
         };
+        // HTML's own state where the island the line starts in began (kept
+        // above the mode while PHP runs over lines).
+        let mut html_kept = if mode == mode::PHP {
+            cx.wide_state() >> mode::HTML_SHIFT
+        } else {
+            0
+        };
+        // The line started in an island: HTML goes on from `html_kept`.
+        let mut from_kept = mode == mode::PHP;
         let mut pos = cx.pos;
         // HTML's state where an island started on this line.
         let mut html_before: Option<Option<super::super::LineState>> = None;
@@ -272,19 +287,21 @@ impl Lexer for PhpFile {
             if mode == mode::HTML {
                 let open = (pos..len).find_map(|j| opener_end(cx, j).map(|end| (j, end)));
                 let html_end = open.map_or(len, |(j, _)| j);
+                let lexer = markup::MarkupLexer { html: true };
                 if let Some(saved) = html_before.take() {
                     cx.set_nested(saved);
+                    cx.embed_open(html_tag, &lexer, pos, html_end, true);
+                } else if from_kept {
+                    from_kept = false;
+                    cx.set_nested(None);
+                    cx.embed_open_from(html_tag, &lexer, pos, html_end, html_kept);
+                } else {
+                    cx.embed_open(html_tag, &lexer, pos, html_end, true);
                 }
-                cx.embed_open(
-                    html_tag,
-                    &markup::MarkupLexer { html: true },
-                    pos,
-                    html_end,
-                    true,
-                );
                 let Some((at, end)) = open else {
                     break;
                 };
+                html_kept = cx.nested_state_of(html_tag).unwrap_or_default();
                 html_before = Some(cx.nested());
                 cx.push(at, end, TokenKind::Tag);
                 pos = end;
@@ -319,13 +336,11 @@ impl Lexer for PhpFile {
                 cx.push(close, close + 2, TokenKind::Tag);
                 pos = close + 2;
                 mode = mode::HTML;
-                if html_before.is_none() {
-                    html_before = Some(None);
-                }
             }
         }
         cx.pos = len;
-        cx.set_state(mode);
+        let kept = if mode == mode::PHP { html_kept } else { 0 };
+        cx.set_wide_state(u32::from(mode) | (kept & 0xFFFF) << mode::HTML_SHIFT);
     }
 }
 

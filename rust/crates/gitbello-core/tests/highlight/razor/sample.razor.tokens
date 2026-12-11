@@ -129,6 +129,99 @@
                                                                              ^ operator
                                                                               ^^^^^^ string
                                                                                      ^^ punctuation
+| <p>Total @(items
+  ^ punctuation
+   ^ tag
+    ^ punctuation
+           ^ macro
+            ^ punctuation
+|     .Where(i => i.Done)
+       ^^^^^ function
+|     .Sum(i => i.Price)) due</p>
+       ^^^ function
+                        ^ punctuation
+                             ^^ punctuation
+                               ^ tag
+                                ^ punctuation
+| <a href="@(Url.Page("/Item",
+  ^ punctuation
+   ^ tag
+     ^^^^ attribute
+         ^ operator
+          ^ string
+           ^ macro
+            ^ punctuation
+             ^^^ type
+                 ^^^^ function
+                      ^^^^^^^ string
+|     new { id }))" title="item">Open</a>
+      ^^^ keyword
+                 ^ punctuation
+                  ^ string
+                    ^^^^^ attribute
+                         ^ operator
+                          ^^^^^^ string
+                                ^ punctuation
+                                     ^^ punctuation
+                                       ^ tag
+                                        ^ punctuation
+| <button @onclick="() => {
+  ^ punctuation
+   ^^^^^^ tag
+          ^^^^^^^^ attribute
+                  ^ operator
+                   ^ string
+|     Count++;
+| }" class="btn">Add</button>
+   ^ string
+     ^^^^^ attribute
+          ^ operator
+           ^^^^^ string
+                ^ punctuation
+                    ^^ punctuation
+                      ^^^^^^ tag
+                            ^ punctuation
+| <p>@Render<TodoItem>(todo) and @todo<b>bold</b></p>
+  ^ punctuation
+   ^ tag
+    ^ punctuation
+     ^ macro
+      ^^^^^^ function
+             ^^^^^^^^ type
+                                 ^ macro
+                                      ^ punctuation
+                                       ^ tag
+                                        ^ punctuation
+                                             ^^ punctuation
+                                               ^ tag
+                                                ^ punctuation
+                                                 ^^ punctuation
+                                                   ^ tag
+                                                    ^ punctuation
+| @do
+  ^ macro
+   ^^ keyword.control
+| {
+  ^ punctuation
+|     i++;
+| }
+  ^ punctuation
+| while (i < 3);
+  ^^^^^ keyword.control
+             ^ number
+               ^ punctuation
+| @if (done) { <p>done</p> }
+  ^ macro
+   ^^ keyword.control
+             ^ punctuation
+               ^ punctuation
+                ^ tag
+                 ^ punctuation
+                      ^^ punctuation
+                        ^ tag
+                         ^ punctuation
+                           ^ punctuation
+| while we wait, more text.
 | @if (grid != null)
   ^ macro
    ^^ keyword.control

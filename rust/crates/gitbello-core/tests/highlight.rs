@@ -266,6 +266,37 @@ const MULTI_LINE_PIECES: &[&str] = &[
     "</li>",
     "@:",
     "script/source = \"",
+    "$\"\"\"{",
+    "$$\"\"\"{{",
+    "[Route(",
+    "@(",
+    "@onclick=\"",
+    "while (",
+    "$",
+    "\\(",
+    "\\)",
+    "\\[",
+    "\\]",
+    "\\verb|",
+    "\\begin{verbatim}",
+    "\\end{verbatim}",
+    "\\begin{minted}{python}",
+    "\\begin{minted}{rust}",
+    "\\end{minted}",
+    "\\begin{lstlisting}[language=C]",
+    "\\end{lstlisting}",
+    "\\begin{comment}",
+    "\\end{comment}",
+    "\\begin{align*}",
+    "\\end{align*}",
+    "\\text{",
+    "\\emph{",
+    "\\section{",
+    "@article{k,",
+    "@string(m = ",
+    "@comment{",
+    "a = {",
+    "b = \"",
 ];
 
 impl Lines {
@@ -393,4 +424,111 @@ fn csharp_using_directives_and_namespaces_are_plain_names() {
     assert_eq!(got[3][..2], ["using:Keyword", "System:Type"]);
     // Qualified code keeps its type head.
     assert_eq!(got[4][..2], ["var:Type", "System:Type"]);
+}
+
+#[test]
+fn csharp_wrapped_attributes_go_on_to_their_bracket() {
+    let got = coloured(
+        "csharp",
+        "[Route(\"api\",\n    Name = \"x\"), Obsolete,\n    Authorize]\npublic void M() { }\n\
+         [Foo(a,\n    b)\nvar x = 1;\n\
+         [Compute(a,\n    b)]",
+    );
+    assert_eq!(got[0][0], "[Route:Annotation");
+    // A named argument's name stays plain on the line it goes on.
+    assert_eq!(got[1], ["\"x\":String", "Obsolete:Annotation"]);
+    assert_eq!(got[2], ["Authorize]:Annotation"]);
+    assert_eq!(got[3][0], "public:Keyword");
+    // Between attributes, a line that is not one ends the section: code.
+    assert_eq!(got[6][0], "var:Type");
+    // A collection expression starting a line the same way reads as an
+    // attribute (a known limit: its `]` is not on the line).
+    assert_eq!(got[7][0], "[Compute:Annotation");
+}
+
+#[test]
+fn html_goes_on_in_its_tag_after_a_php_island_over_lines() {
+    let got = coloured(
+        "php",
+        "<a href=\"/\" <?php if ($on) {\n  echo 'class=\"on\"';\n} ?>>home</a>\n\
+         <img src=\"<?php\n  echo $src;\n?>\" alt=\"logo\">",
+    );
+    // Still among the tag's attributes: `>` closes it.
+    assert_eq!(got[2][..2], ["?>:Tag", ">:Punctuation"]);
+    // Still in the quoted value: `"` closes it.
+    assert_eq!(
+        got[5],
+        [
+            "?>:Tag",
+            "\":String",
+            "alt:Attribute",
+            "=:Operator",
+            "\"logo\":String",
+            ">:Punctuation"
+        ]
+    );
+}
+
+#[test]
+fn razor_carries_explicit_expressions_and_attribute_values() {
+    let got = coloured(
+        "razor",
+        "<a href=\"@(Url.Page(\"/x\",\n    new { id }))\" title=\"t\">Open</a>\n\
+         <button @onclick='() => {\n    Count++;\n}' class=\"b\">Add</button>\n\
+         <p>@(F(G(H(I(J(1,\n    2)))) + 1)) tail</p>",
+    );
+    // The `)` that closes `@(`, then HTML's value goes on and closes.
+    assert_eq!(
+        got[1][..4],
+        [
+            "new:Keyword",
+            "):Punctuation",
+            "\":String",
+            "title:Attribute"
+        ]
+    );
+    assert_eq!(got[4][..2], ["':String", "class:Attribute"]);
+    // Past four parentheses open at a line's end, the count stays at four:
+    // the expression ends at a `)` too early and the rest is markup.
+    assert_eq!(got[6][..3], ["2:Number", "):Punctuation", "</:Punctuation"]);
+}
+
+#[test]
+fn razor_tag_that_goes_on_to_a_line_starting_with_its_end() {
+    // A tag in a code block's markup left open, closed by a `>` that starts
+    // the next line (this panicked).
+    let got = coloured("razor", "@{\n    <p class='a'\n>x</p>\n}");
+    assert_eq!(got[2][0], ">:Punctuation");
+}
+
+#[test]
+fn razor_generic_calls_and_do_while() {
+    let got = coloured(
+        "razor",
+        "<p>@Render<Item>(x) and @x<b>b</b></p>\n\
+         @do\n{\n    i++;\n}\nwhile (i < 3);\n\
+         @if (a) { <p>a</p> }\nwhile we wait, text.",
+    );
+    assert_eq!(got[0][3..6], ["@:Macro", "Render:Function", "Item:Type"]);
+    // `@x<b>`: the expression is `x`, then a tag.
+    assert!(got[0].contains(&"b:Tag".to_owned()), "{:?}", got[0]);
+    assert_eq!(got[5][0], "while:KeywordControl");
+    // A text line starting with "while" after a block stays text.
+    assert!(got[7].is_empty(), "{:?}", got[7]);
+}
+
+#[test]
+fn csharp_raw_string_interpolations_go_on_across_lines() {
+    let got = coloured(
+        "csharp",
+        "var s = $\"\"\"\n    {Sum(items,\n        x => x.Price)} done\n    \"\"\";\n\
+         var t = $\"\"\"\n    {Make(new { A = new { B = new { C = new { D = 1,\n    } } } } )} tail\n    \"\"\";",
+    );
+    assert_eq!(got[2], ["}:StringInterpolation", " done:String"]);
+    assert_eq!(got[3], ["    \"\"\":String"]);
+    // Past three braces opened inside it at a line's end, the count stays
+    // at three: the interpolation ends at a `}` too early and the rest of
+    // its line is string text.
+    assert_eq!(got[6], ["}:StringInterpolation", " )} tail:String"]);
+    assert_eq!(got[7], ["    \"\"\":String"]);
 }

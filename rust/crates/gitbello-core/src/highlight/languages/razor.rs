@@ -3,7 +3,7 @@
 use super::super::generic::{matching, outside_code};
 use super::super::kind::TokenKind;
 use super::super::lexer::{language_tag, Cx, Lexer};
-use super::super::scan::{ident_end, is_ident, scan_while};
+use super::super::scan::{ident_end, is_ident, scan_while, string_end};
 use super::super::LineState;
 use super::{markup, no_hints, Language, LanguageDef};
 
@@ -26,7 +26,7 @@ const DIRECTIVES: &[&str] = &[
     "tagHelperPrefix",
 ];
 
-/// C# statements after `@` whose header is C# and whose `{ … }` body is a
+/// C# statements after `@` whose header is C# and whose `{ â€¦ }` body is a
 /// code block (`@using` only before `(`).
 const CONTROL: &[&str] = &[
     "if", "foreach", "for", "while", "switch", "try", "lock", "do",
@@ -38,11 +38,11 @@ const VOID: &[&str] = &[
     "track", "wbr",
 ];
 
-/// HTML is the host; after `@` come `@* … *@` comments, directives,
-/// `@{ … }`, `@code { … }`, `@functions { … }` and `@section` blocks,
-/// statements (`@if (x) { … }`, with `else`, `catch` and `finally` going
-/// on), explicit `@( … )` and implicit `@a.b(c)` expressions, component
-/// attributes (`@onclick="…"`) with C# values and the `@@` escape;
+/// HTML is the host; after `@` come `@* â€¦ *@` comments, directives,
+/// `@{ â€¦ }`, `@code { â€¦ }`, `@functions { â€¦ }` and `@section` blocks,
+/// statements (`@if (x) { â€¦ }`, with `else`, `catch` and `finally` going
+/// on), explicit `@( â€¦ )` and implicit `@a.b(c)` expressions, component
+/// attributes (`@onclick="â€¦"`) with C# values and the `@@` escape;
 /// `name@host` stays text. In a code block, C# goes on to the brace that
 /// closes it (counted outside strings and comments); a `<tag` where a
 /// statement starts is markup until its element closes, and `@:` starts a
@@ -54,7 +54,7 @@ struct RazorLexer;
 /// [`Cx::wide_state`] flags, above the stack of [`Level`]s ([`LEVELS`] of
 /// four bits).
 mod flag {
-    /// Inside a `@* … *@` comment.
+    /// Inside a `@* â€¦ *@` comment.
     pub const COMMENT: u32 = 1 << 24;
     /// A statement's block just closed: `else`, `catch` or `finally` may
     /// go on with another.
@@ -66,8 +66,22 @@ mod flag {
     pub const OPEN_TAG: u32 = 1 << 27;
 }
 
-/// Code blocks and elements nested above the host (`@if` → `<ul>` →
-/// `@foreach` → `<li>` → `@if` → `<span>`).
+/// C# the line above left open in markup, in three bits above the
+/// [`flag`]s (bit 31 is still free): an explicit `@( â€¦ )` with its open
+/// parentheses (1 to [`MAX_PARENS`]; past that the count stays there, so
+/// the expression ends at a `)` too early), or a C# @-attribute value
+/// quoted with `"` or `'`. Its code starts from C#'s start state on each
+/// line; HTML keeps its own state meanwhile.
+mod carry {
+    pub const SHIFT: u32 = 28;
+    pub const MASK: u32 = 7 << SHIFT;
+    pub const MAX_PARENS: usize = 4;
+    pub const DOUBLE: u32 = 5;
+    pub const SINGLE: u32 = 6;
+}
+
+/// Code blocks and elements nested above the host (`@if` â†’ `<ul>` â†’
+/// `@foreach` â†’ `<li>` â†’ `@if` â†’ `<span>`).
 const LEVELS: usize = 6;
 const MAX_COUNT: u8 = 7;
 
@@ -152,6 +166,21 @@ impl State {
             self.0 &= !flag;
         }
     }
+
+    /// The [`carry`] value (0: none).
+    fn carry(self) -> u32 {
+        (self.0 & carry::MASK) >> carry::SHIFT
+    }
+
+    fn set_carry(&mut self, value: u32) {
+        self.0 = self.0 & !carry::MASK | (value << carry::SHIFT) & carry::MASK;
+    }
+
+    /// Carries an explicit expression with `parens` open.
+    fn carry_parens(&mut self, parens: usize) {
+        let parens = parens.clamp(1, carry::MAX_PARENS);
+        self.set_carry(u32::try_from(parens).unwrap_or(1));
+    }
 }
 
 /// How markup is read.
@@ -197,7 +226,10 @@ impl Lexer for RazorLexer {
         if run.st.has(flag::COMMENT) {
             pos = run.comment(cx, pos, pos);
         }
-        if !run.st.has(flag::COMMENT) {
+        if run.st.carry() != 0 {
+            pos = run.carried(cx, pos);
+        }
+        if !run.st.has(flag::COMMENT) && pos < len {
             pos = run.line_start(cx, pos);
             // Each pass moves on or changes the stack; the guard is a
             // backstop.
@@ -290,6 +322,45 @@ impl Run {
         }
     }
 
+    /// The C# the line above left open in markup ([`carry`]), from `pos`:
+    /// to its `)` or closing quote, else to the line's end.
+    fn carried(&mut self, cx: &mut Cx<'_>, pos: usize) -> usize {
+        let chars = cx.chars();
+        let len = chars.len();
+        let value = self.st.carry();
+        if value == carry::DOUBLE || value == carry::SINGLE {
+            let quote = if value == carry::DOUBLE { '"' } else { '\'' };
+            let close = (pos..len).find(|&k| chars[k] == quote);
+            cx.embed(self.csharp, pos, close.unwrap_or(len));
+            return close.map_or(len, |c| {
+                self.st.set_carry(0);
+                cx.push(c, c + 1, TokenKind::String);
+                c + 1
+            });
+        }
+        let parens = usize::try_from(value).unwrap_or(1);
+        self.explicit(cx, pos, parens)
+    }
+
+    /// An explicit expression's code from `from`, with `parens` open: up to
+    /// the `)` that closes it, or to the line's end, carried to the next.
+    fn explicit(&mut self, cx: &mut Cx<'_>, from: usize, parens: usize) -> usize {
+        let len = cx.len();
+        match close_paren(cx.chars(), from, parens) {
+            Ok(close) => {
+                self.st.set_carry(0);
+                cx.embed(self.csharp, from, close);
+                cx.push(close, close + 1, TokenKind::Punctuation);
+                close + 1
+            }
+            Err(parens) => {
+                self.st.carry_parens(parens);
+                cx.embed(self.csharp, from, len);
+                len
+            }
+        }
+    }
+
     /// The flags the line above left: a block's `{`, or `else` after one.
     fn line_start(&mut self, cx: &mut Cx<'_>, pos: usize) -> usize {
         let chars = cx.chars();
@@ -333,7 +404,8 @@ impl Run {
         let word: String = chars[at..end].iter().collect();
         match word.as_str() {
             "else" | "catch" | "finally" => Some(self.header(cx, at)),
-            "while" => {
+            // A do's `while (x);`; text that starts with the word is text.
+            "while" if chars.get(scan_while(chars, end, char::is_whitespace)) == Some(&'(') => {
                 let semi = self.csharp_until(cx, at, |j, code| code && chars[j] == ';');
                 Some(semi.map_or(cx.len(), |s| {
                     cx.push(s, s + 1, TokenKind::Punctuation);
@@ -344,7 +416,7 @@ impl Run {
         }
     }
 
-    /// A `@* … *@` comment from `from`, its end searched from `search`;
+    /// A `@* â€¦ *@` comment from `from`, its end searched from `search`;
     /// returns where it ends (the line's end when it goes on).
     fn comment(&mut self, cx: &mut Cx<'_>, from: usize, search: usize) -> usize {
         let len = cx.len();
@@ -448,7 +520,8 @@ impl Run {
             match tag_close(chars, pos) {
                 Some(end) => {
                     self.st.put(flag::OPEN_TAG, false);
-                    if chars[end - 2] == '/' {
+                    // `end` is past the `>`, which may start the line.
+                    if end >= 2 && chars[end - 2] == '/' {
                         count = count.saturating_sub(1);
                     }
                     check = Some(end);
@@ -542,7 +615,6 @@ impl Run {
     /// whether the line goes on in another level (a code block, a comment).
     fn transition(&mut self, cx: &mut Cx<'_>, j: usize) -> (usize, bool) {
         let chars = cx.chars();
-        let len = chars.len();
         match chars[j + 1] {
             '@' => {
                 cx.push(j, j + 2, TokenKind::StringEscape);
@@ -555,10 +627,7 @@ impl Run {
             '(' => {
                 cx.push(j, j + 1, TokenKind::Macro);
                 cx.push(j + 1, j + 2, TokenKind::Punctuation);
-                let close = matching(chars, j + 2, ')').unwrap_or(len);
-                cx.embed(self.csharp, j + 2, close);
-                cx.push(close, close + 1, TokenKind::Punctuation);
-                ((close + 1).min(len), false)
+                (self.explicit(cx, j + 2, 1), false)
             }
             '{' => {
                 cx.push(j, j + 1, TokenKind::Macro);
@@ -619,7 +688,7 @@ impl Run {
         }
     }
 
-    /// A component attribute at `j` (`@onclick="…"`, `@bind-Value:event`,
+    /// A component attribute at `j` (`@onclick="â€¦"`, `@bind-Value:event`,
     /// `@ref`); returns where it ends. Its quoted value is a string when it
     /// is text (`:event`, `:format`) or only a name (`"counter"`,
     /// `"Model.Name"`, after an `@`), else C#.
@@ -678,7 +747,15 @@ impl Run {
                 cx.push(c, c + 1, TokenKind::String);
                 c + 1
             }
-            None => len,
+            None => {
+                // The value goes on below (`@onclick="() => {`).
+                self.st.set_carry(if quote == '"' {
+                    carry::DOUBLE
+                } else {
+                    carry::SINGLE
+                });
+                len
+            }
         }
     }
 
@@ -735,9 +812,64 @@ fn tag_close(chars: &[char], from: usize) -> Option<usize> {
     None
 }
 
+/// From `from` with `parens` parentheses open, the `)` that closes the last
+/// of them, or how many are still open at the line's end (quoted strings
+/// skipped).
+fn close_paren(chars: &[char], from: usize, parens: usize) -> Result<usize, usize> {
+    let mut depth = parens;
+    let mut j = from;
+    while j < chars.len() {
+        match chars[j] {
+            quote @ ('"' | '\'') => {
+                j = string_end(chars, j, quote);
+                continue;
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(j);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    Err(depth)
+}
+
+/// The `>` closing type arguments opened at `open` (`<TodoItem>`,
+/// `<Dictionary<string, int[]>>`), when only names, `,`, `.`, `?` and `[]`
+/// sit between.
+fn type_args_end(chars: &[char], open: usize) -> Option<usize> {
+    if !chars
+        .get(open + 1)
+        .is_some_and(|&c| c.is_alphabetic() || c == '_')
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (j, &c) in chars.iter().enumerate().skip(open).take(256) {
+        match c {
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(j);
+                }
+            }
+            c if is_ident(c) || matches!(c, ',' | '.' | '?' | '[' | ']' | ' ') => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// The end of an implicit expression whose name starts at `start`:
 /// members (`.Name`, `?.Name`), calls and indexers (`@user.Name`,
-/// `@Format(x)[0]`, `@await Load()`); a trailing `.` is text.
+/// `@Format(x)[0]`, `@await Load()`), generic calls when `(` follows the
+/// type arguments at once (`@Render<Item>(x)`; `@x<b>` is `x`, then
+/// markup); a trailing `.` is text.
 fn implicit_end(chars: &[char], start: usize) -> usize {
     let ident_start = |k: usize| {
         chars
@@ -757,6 +889,10 @@ fn implicit_end(chars: &[char], start: usize) -> usize {
             Some('?') if chars.get(j + 1) == Some(&'.') && ident_start(j + 2) => {
                 j = ident_end(chars, j + 2);
             }
+            Some('<') => match type_args_end(chars, j) {
+                Some(gt) if chars.get(gt + 1) == Some(&'(') => j = gt + 1,
+                _ => break,
+            },
             Some('(') => match matching(chars, j + 1, ')') {
                 Some(c) => j = c + 1,
                 None => break,

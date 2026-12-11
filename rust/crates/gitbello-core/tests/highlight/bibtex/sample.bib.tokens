@@ -1,0 +1,133 @@
+| % A BibTeX sample.
+  ^^^^^^^^^^^^^^^^^^ comment
+| @string{jacs = "Journal of the American Chemical Society"}
+  ^^^^^^^ keyword
+         ^ punctuation
+          ^^^^ variable
+               ^ operator
+                 ^ punctuation
+                                                          ^ punctuation
+                                                           ^ punctuation
+| @STRING(tugboat = {TUGboat})
+  ^^^^^^^ keyword
+         ^ punctuation
+          ^^^^^^^ variable
+                  ^ operator
+                    ^ punctuation
+                            ^ punctuation
+                             ^ punctuation
+|
+| @preamble{"\newcommand{\noopsort}[1]{}"}
+  ^^^^^^^^^ keyword
+           ^ punctuation
+            ^ punctuation
+                                        ^ punctuation
+                                         ^ punctuation
+|
+| @comment{This entry is ignored,
+  ^^^^^^^^ comment
+          ^ comment
+           ^^^^^^^^^^^^^^^^^^^^^^ comment
+|   even across {nested} lines.}
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment
+|
+| Loose text between entries is ignored by BibTeX.
+|
+| @article{knuth:84,
+  ^^^^^^^^ keyword
+          ^ punctuation
+           ^^^^^^^^ constant
+                   ^ punctuation
+|   author    = {Donald E. Knuth},
+    ^^^^^^ key
+              ^ operator
+                ^ punctuation
+                                ^ punctuation
+                                 ^ punctuation
+|   title     = {Literate Programming},
+    ^^^^^ key
+              ^ operator
+                ^ punctuation
+                                     ^ punctuation
+                                      ^ punctuation
+|   journal   = jacs # " (reprint)",
+    ^^^^^^^ key
+              ^ operator
+                ^^^^ variable
+                     ^ operator
+                       ^ punctuation
+                                  ^ punctuation
+                                   ^ punctuation
+|   year      = 1984,
+    ^^^^ key
+              ^ operator
+                ^^^^ number
+                    ^ punctuation
+|   month     = jan,
+    ^^^^^ key
+              ^ operator
+                ^^^ variable
+                   ^ punctuation
+|   volume    = {27},
+    ^^^^^^ key
+              ^ operator
+                ^ punctuation
+                   ^ punctuation
+                    ^ punctuation
+|   pages     = "97--111",
+    ^^^^^ key
+              ^ operator
+                ^ punctuation
+                        ^ punctuation
+                         ^ punctuation
+|   abstract  = {A long abstract with {Nested Braces}
+    ^^^^^^^^ key
+              ^ operator
+                ^ punctuation
+|                that goes on across
+|                several lines.},
+                               ^ punctuation
+                                ^ punctuation
+| }
+  ^ punctuation
+|
+| @Book(lamport94,
+  ^^^^^ keyword
+       ^ punctuation
+        ^^^^^^^^^ constant
+                 ^ punctuation
+|   title = "{\LaTeX}: A Document Preparation System",
+    ^^^^^ key
+          ^ operator
+            ^ punctuation
+                                                    ^ punctuation
+                                                     ^ punctuation
+|   publisher = {Addison-Wesley}, year = 1994
+    ^^^^^^^^^ key
+              ^ operator
+                ^ punctuation
+                               ^ punctuation
+                                ^ punctuation
+                                  ^^^^ key
+                                       ^ operator
+                                         ^^^^ number
+| )
+  ^ punctuation
+|
+| @misc{web-page,
+  ^^^^^ keyword
+       ^ punctuation
+        ^^^^^^^^ constant
+                ^ punctuation
+|   howpublished = {\url{https://example.org/}},
+    ^^^^^^^^^^^^ key
+                 ^ operator
+                   ^ punctuation
+                                              ^ punctuation
+                                               ^ punctuation
+|   note = tugboat
+    ^^^^ key
+         ^ operator
+           ^^^^^^^ variable
+| }
+  ^ punctuation

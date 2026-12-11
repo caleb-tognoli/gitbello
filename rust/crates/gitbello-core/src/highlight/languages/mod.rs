@@ -8,6 +8,7 @@ use super::hints::FileHints;
 use super::lexer::Lexer;
 
 mod batch;
+mod bibtex;
 mod c;
 mod cpp;
 mod csharp;
@@ -26,6 +27,7 @@ mod java;
 mod javascript;
 mod json;
 mod kotlin;
+mod latex;
 mod lua;
 mod makefile;
 mod markdown;
@@ -109,6 +111,8 @@ pub static ALL: &[&LanguageDef] = &[
     &razor::RAZOR,
     &dart::DART,
     &zig::ZIG,
+    &latex::LATEX,
+    &bibtex::BIBTEX,
 ];
 
 /// No hints.

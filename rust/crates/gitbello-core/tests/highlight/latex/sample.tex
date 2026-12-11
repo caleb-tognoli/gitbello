@@ -1,0 +1,73 @@
+% A LaTeX sample: commands, environments, math, listings.
+\documentclass[11pt, a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath, minted, listings}
+
+\makeatletter
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\def\@title@prefix{Draft: }
+\newif\ifdraft
+\ifdraft \else \fi
+\makeatother
+
+\begin{document}
+\section{Introduction}\label{sec:intro}
+\subsection*[Short]{A \emph{long} title
+  that wraps}
+Costs 50\% less \& ships with \#3; see \cite[p.~4]{knuth:84, lamport94} and
+\ref{sec:intro}, at \url{https://example.org/a%20b} or
+\href{https://example.org}{the site}.
+
+\textbf{Bold \textit{and italic}} text, \emph{a phrase that
+goes on} past the line, and \textbf{an open one
+
+stops at the blank line}.
+
+\begin{itemize}
+  \item Inline math $a^2 + b^2 = c^2$ and \(x \in \mathbb{R}\).
+  \item Math across a line $\sum_{i=1}^{n} i =
+    \frac{n(n+1)}{2}$ then text.
+  \item A stray $ dollar
+
+  \item ends at the blank line.
+\end{itemize}
+
+$$
+E = mc^2
+$$
+
+\[
+  f(x) = \begin{cases} 1 & \text{if } x > 0 \\ 0 & \text{otherwise} \end{cases}
+\]
+
+\begin{align*}
+  a &= b + c \label{eq:sum} \\
+  d &= \norm{v} \quad \text{for all } v
+\end{align*}
+
+Inline code: \verb|50% off|, \verb*+a b+ and \lstinline[language=C]{int x;}.
+
+\begin{verbatim}
+$ not math % not a comment \textbf{not bold}
+\end{verbatim}
+
+\begin{minted}[linenos]{python}
+def area(r):
+    """Area of a circle,
+    in square units."""
+    return 3.14159 * r ** 2  # pi r squared
+\end{minted}
+
+\begin{lstlisting}[language=C, caption={Hello}]
+int main(void) { return 0; /* done */ }
+\end{lstlisting}
+
+\begin{lstlisting}[language=Unknown]
+plain listing text
+\end{lstlisting}
+
+\begin{comment}
+This whole block is ignored.
+\end{comment}
+
+\end{document}

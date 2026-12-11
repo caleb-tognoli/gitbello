@@ -1,0 +1,244 @@
+| % A LaTeX sample: commands, environments, math, listings.
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment
+| \documentclass[11pt, a4paper]{article}
+  ^^^^^^^^^^^^^^ keyword
+                                ^^^^^^^ type
+| \usepackage[utf8]{inputenc}
+  ^^^^^^^^^^^ keyword
+                    ^^^^^^^^ type
+| \usepackage{amsmath, minted, listings}
+  ^^^^^^^^^^^ keyword
+              ^^^^^^^ type
+                       ^^^^^^ type
+                               ^^^^^^^^ type
+|
+| \makeatletter
+  ^^^^^^^^^^^^^ keyword
+| \newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+  ^^^^^^^^^^^ keyword
+              ^^^^^ macro
+                        ^^^^^ macro
+                             ^^^^^^ macro
+                                    ^^ variable
+                                       ^^^^^^ macro
+                                             ^^^^^^ macro
+| \def\@title@prefix{Draft: }
+  ^^^^ keyword
+      ^^^^^^^^^^^^^^ macro
+| \newif\ifdraft
+  ^^^^^^ keyword
+        ^^^^^^^^ keyword
+| \ifdraft \else \fi
+  ^^^^^^^^ keyword
+           ^^^^^ keyword
+                 ^^^ keyword
+| \makeatother
+  ^^^^^^^^^^^^ keyword
+|
+| \begin{document}
+  ^^^^^^ keyword
+         ^^^^^^^^ type
+| \section{Introduction}\label{sec:intro}
+  ^^^^^^^^ keyword
+          ^^^^^^^^^^^^^^ markup.heading
+                        ^^^^^^ macro
+                               ^^^^^^^^^ constant
+| \subsection*[Short]{A \emph{long} title
+  ^^^^^^^^^^^^ keyword
+                     ^^^ markup.heading
+                        ^^^^^ macro
+                             ^^^^^^^^^^^^ markup.heading
+|   that wraps}
+  ^^^^^^^^^^^^^ markup.heading
+| Costs 50\% less \& ships with \#3; see \cite[p.~4]{knuth:84, lamport94} and
+          ^^ string.escape
+                  ^^ string.escape
+                                ^^ string.escape
+                                         ^^^^^ macro
+                                                     ^^^^^^^^ constant
+                                                               ^^^^^^^^^ constant
+| \ref{sec:intro}, at \url{https://example.org/a%20b} or
+  ^^^^ macro
+       ^^^^^^^^^ constant
+                      ^^^^ macro
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^ markup.link
+| \href{https://example.org}{the site}.
+  ^^^^^ macro
+        ^^^^^^^^^^^^^^^^^^^ markup.link
+|
+| \textbf{Bold \textit{and italic}} text, \emph{a phrase that
+  ^^^^^^^ macro
+         ^^^^^^ markup.emphasis
+               ^^^^^^^ macro
+                      ^^^^^^^^^^^^^ markup.emphasis
+                                          ^^^^^ macro
+                                               ^^^^^^^^^^^^^^ markup.emphasis
+| goes on} past the line, and \textbf{an open one
+  ^^^^^^^^ markup.emphasis
+                              ^^^^^^^ macro
+                                     ^^^^^^^^^^^^ markup.emphasis
+|
+| stops at the blank line}.
+|
+| \begin{itemize}
+  ^^^^^^ keyword
+         ^^^^^^^ type
+|   \item Inline math $a^2 + b^2 = c^2$ and \(x \in \mathbb{R}\).
+    ^^^^^ keyword
+                      ^ markup.code
+                       ^^^^^^^^^^^^^^^^ markup.code
+                                            ^^ markup.code
+                                              ^^ markup.code
+                                                ^^^ macro
+                                                   ^ markup.code
+                                                    ^^^^^^^ macro
+                                                           ^^^ markup.code
+                                                              ^^ markup.code
+|   \item Math across a line $\sum_{i=1}^{n} i =
+    ^^^^^ keyword
+                             ^ markup.code
+                              ^^^^ macro
+                                  ^^^^^^^^^^^^^^ markup.code
+|     \frac{n(n+1)}{2}$ then text.
+  ^^^^ markup.code
+      ^^^^^ macro
+           ^^^^^^^^^^^^ markup.code
+|   \item A stray $ dollar
+    ^^^^^ keyword
+                  ^ markup.code
+                   ^^^^^^^ markup.code
+|
+|   \item ends at the blank line.
+    ^^^^^ keyword
+| \end{itemize}
+  ^^^^ keyword
+       ^^^^^^^ type
+|
+| $$
+  ^^ markup.code
+| E = mc^2
+  ^^^^^^^^ markup.code
+| $$
+  ^^ markup.code
+|
+| \[
+  ^^ markup.code
+|   f(x) = \begin{cases} 1 & \text{if } x > 0 \\ 0 & \text{otherwise} \end{cases}
+  ^^^^^^^^^ markup.code
+           ^^^^^^ keyword
+                  ^^^^^ type
+                        ^^^ markup.code
+                           ^ punctuation
+                            ^ markup.code
+                             ^^^^^ macro
+                                       ^^^^^^^ markup.code
+                                              ^^ punctuation
+                                                ^^^ markup.code
+                                                   ^ punctuation
+                                                    ^ markup.code
+                                                     ^^^^^ macro
+                                                                     ^ markup.code
+                                                                      ^^^^ keyword
+                                                                           ^^^^^ type
+| \]
+  ^^ markup.code
+|
+| \begin{align*}
+  ^^^^^^ keyword
+         ^^^^^^ type
+|   a &= b + c \label{eq:sum} \\
+  ^^^^ markup.code
+      ^ punctuation
+       ^^^^^^^^ markup.code
+               ^^^^^^ macro
+                      ^^^^^^ constant
+                             ^ markup.code
+                              ^^ punctuation
+|   d &= \norm{v} \quad \text{for all } v
+  ^^^^ markup.code
+      ^ punctuation
+       ^^ markup.code
+         ^^^^^ macro
+              ^^^^ markup.code
+                  ^^^^^ macro
+                       ^ markup.code
+                        ^^^^^ macro
+                                       ^^ markup.code
+| \end{align*}
+  ^^^^ keyword
+       ^^^^^^ type
+|
+| Inline code: \verb|50% off|, \verb*+a b+ and \lstinline[language=C]{int x;}.
+               ^^^^^ macro
+                    ^^^^^^^^^ markup.code
+                               ^^^^^^ macro
+                                     ^^^^^ markup.code
+                                               ^^^^^^^^^^ macro
+                                                                     ^^^^^^^^ markup.code
+|
+| \begin{verbatim}
+  ^^^^^^ keyword
+         ^^^^^^^^ type
+| $ not math % not a comment \textbf{not bold}
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ markup.code
+| \end{verbatim}
+  ^^^^ keyword
+       ^^^^^^^^ type
+|
+| \begin{minted}[linenos]{python}
+  ^^^^^^ keyword
+         ^^^^^^ type
+                          ^^^^^^ type
+| def area(r):
+  ^^^ keyword
+      ^^^^ function
+|     """Area of a circle,
+      ^^^^^^^^^^^^^^^^^^^^ string
+|     in square units."""
+  ^^^^^^^^^^^^^^^^^^^^^^^ string
+|     return 3.14159 * r ** 2  # pi r squared
+      ^^^^^^ keyword.control
+             ^^^^^^^ number
+                            ^ number
+                               ^^^^^^^^^^^^^^ comment
+| \end{minted}
+  ^^^^ keyword
+       ^^^^^^ type
+|
+| \begin{lstlisting}[language=C, caption={Hello}]
+  ^^^^^^ keyword
+         ^^^^^^^^^^ type
+                              ^ type
+| int main(void) { return 0; /* done */ }
+  ^^^ type
+      ^^^^ function
+           ^^^^ type
+                   ^^^^^^ keyword.control
+                          ^ number
+                             ^^^^^^^^^^ comment
+| \end{lstlisting}
+  ^^^^ keyword
+       ^^^^^^^^^^ type
+|
+| \begin{lstlisting}[language=Unknown]
+  ^^^^^^ keyword
+         ^^^^^^^^^^ type
+                              ^^^^^^^ type
+| plain listing text
+  ^^^^^^^^^^^^^^^^^^ markup.code
+| \end{lstlisting}
+  ^^^^ keyword
+       ^^^^^^^^^^ type
+|
+| \begin{comment}
+  ^^^^^^ keyword
+         ^^^^^^^ type
+| This whole block is ignored.
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment
+| \end{comment}
+  ^^^^ keyword
+       ^^^^^^^ type
+|
+| \end{document}
+  ^^^^ keyword
+       ^^^^^^^^ type

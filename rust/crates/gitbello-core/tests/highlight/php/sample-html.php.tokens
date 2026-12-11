@@ -99,6 +99,41 @@
   ^^^^^ tag
         ^^^^^^^^^^ keyword.control
                     ^^ tag
+| <a href="/" <?php if ($active) {
+  ^ punctuation
+   ^ tag
+     ^^^^ attribute
+         ^ operator
+          ^^^ string
+              ^^^^^ tag
+                    ^^ keyword.control
+                        ^^^^^^^ variable
+|   echo 'class="on"';
+    ^^^^ keyword
+         ^^^^^^^^^^^^ string
+| } ?>>home</a>
+    ^^ tag
+      ^ punctuation
+           ^^ punctuation
+             ^ tag
+              ^ punctuation
+| <img src="<?php
+  ^ punctuation
+   ^^^ tag
+       ^^^ attribute
+          ^ operator
+           ^ string
+            ^^^^^ tag
+|   echo $src;
+    ^^^^ keyword
+         ^^^^ variable
+| ?>" alt="logo">
+  ^^ tag
+    ^ string
+      ^^^ attribute
+         ^ operator
+          ^^^^^^ string
+                ^ punctuation
 | <script>
   ^ punctuation
    ^^^^^^ tag

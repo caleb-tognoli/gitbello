@@ -15,6 +15,12 @@
 foreach ($items as $item): // done ?>
   <a class="item <?= $item->cls ?>" href="<?= url($item) ?>"><?= $item->name ?></a>
 <?php endforeach; ?>
+<a href="/" <?php if ($active) {
+  echo 'class="on"';
+} ?>>home</a>
+<img src="<?php
+  echo $src;
+?>" alt="logo">
 <script>
   const total = <?= count($items) ?>;
   const label = `a ${total}

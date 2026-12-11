@@ -119,7 +119,7 @@ static SPEC: Spec = Spec {
     ],
     hash_words: true,
     hook: Some(hook),
-    resume: Some(resume_raw),
+    resume: Some(resume),
     ..Spec::EMPTY
 };
 
@@ -192,13 +192,31 @@ fn directive(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
     Some(end)
 }
 
-/// Where a raw string's `$` count sits in its line state (its quote count
-/// is the low byte).
+/// A raw string's line state (with [`HOOK_STATE`]): its quote count in the
+/// low byte, its `$` count at [`RAW_DOLLARS`] and, when the line ends in one
+/// of its interpolations, [`RAW_INTERP`] and the braces opened inside it
+/// beyond the interpolation's own at [`RAW_BRACES`] (two bits: past three,
+/// the count stays at three, so the interpolation ends at a `}` too early).
 const RAW_DOLLARS: u16 = 8;
+const RAW_INTERP: u16 = 1 << 11;
+const RAW_BRACES: u16 = 12;
+const RAW_MAX_BRACES: usize = 3;
+
+/// Where a raw string's line ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RawEnd {
+    Closed,
+    /// In its text.
+    Open,
+    /// In an interpolation, with this many braces open in it (1: only its
+    /// own).
+    Interpolation(usize),
+}
 
 /// A raw string (`"""…"""`): three or more quotes, closed by as many, without
 /// escapes. After `$`s it is interpolated: as many `{` as there are `$`s open
-/// an interpolation, fewer are text (`$$"""{x} {{y}}"""`).
+/// an interpolation, fewer are text (`$$"""{x} {{y}}"""`). An interpolation
+/// goes on across lines as code, to the braces that close it.
 fn raw_string(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
     let chars = cx.chars();
     let dollars = scan_while(chars, i, |c| c == '$') - i;
@@ -207,36 +225,57 @@ fn raw_string(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
     if quotes < 3 {
         return None;
     }
-    let (end, closed) = lex_raw(cx, i, open + quotes, dollars, quotes);
-    if !closed {
-        let dollars = u16::try_from(dollars.min(7)).unwrap_or_default();
-        let quotes = u16::try_from(quotes.min(0xFF)).unwrap_or_default();
-        cx.set_state(HOOK_STATE | dollars << RAW_DOLLARS | quotes);
-    }
+    let (end, how) = lex_raw(cx, i, open + quotes, dollars, quotes);
+    keep_raw(cx, how, dollars, quotes);
     Some(end)
 }
 
-/// A raw string that goes on from the line above (`state`: see
-/// [`raw_string`]).
-fn resume_raw(_spec: &'static Spec, cx: &mut Cx<'_>, state: u16) -> usize {
+/// Leaves the state of a raw string that ended its line as `how` says.
+fn keep_raw(cx: &mut Cx<'_>, how: RawEnd, dollars: usize, quotes: usize) {
+    let dollars = u16::try_from(dollars.min(7)).unwrap_or_default();
+    let quotes = u16::try_from(quotes.min(0xFF)).unwrap_or_default();
+    let state = HOOK_STATE | dollars << RAW_DOLLARS | quotes;
+    match how {
+        RawEnd::Closed => {}
+        RawEnd::Open => cx.set_state(state),
+        RawEnd::Interpolation(depth) => {
+            let extra = depth.saturating_sub(1).min(RAW_MAX_BRACES);
+            let extra = u16::try_from(extra).unwrap_or_default();
+            cx.set_state(state | RAW_INTERP | extra << RAW_BRACES);
+        }
+    }
+}
+
+/// What a C# hook left open on the line above: a raw string (see
+/// [`raw_string`]) or an attribute section (see [`attributes`]).
+fn resume(_spec: &'static Spec, cx: &mut Cx<'_>, state: u16) -> usize {
+    if state & ATTR_STATE != 0 {
+        return resume_section(cx, state);
+    }
     let quotes = usize::from(state & 0xFF);
     let dollars = usize::from((state >> RAW_DOLLARS) & 7);
-    let (end, closed) = lex_raw(cx, 0, 0, dollars, quotes);
-    if !closed {
-        cx.set_state(state);
-    }
+    let (end, how) = if state & RAW_INTERP != 0 {
+        let depth = 1 + usize::from((state >> RAW_BRACES) & 3);
+        match interpolation(cx, 0, dollars, depth) {
+            Ok(after) => lex_raw(cx, after, after, dollars, quotes),
+            Err(depth) => (cx.len(), RawEnd::Interpolation(depth)),
+        }
+    } else {
+        lex_raw(cx, 0, 0, dollars, quotes)
+    };
+    keep_raw(cx, how, dollars, quotes);
     end
 }
 
 /// Lexes a raw string opened at `start` from `body` to its closing `quotes`
-/// or the line end, embedding its interpolations; tells whether it closed.
+/// or the line end, embedding its interpolations; tells where it ended.
 fn lex_raw(
     cx: &mut Cx<'_>,
     start: usize,
     body: usize,
     dollars: usize,
     quotes: usize,
-) -> (usize, bool) {
+) -> (usize, RawEnd) {
     let chars = cx.chars();
     let len = chars.len();
     let mut seg = start;
@@ -247,7 +286,7 @@ fn lex_raw(
                 let run = scan_while(chars, j, |c| c == '"') - j;
                 if run >= quotes {
                     cx.push(seg, j + run, TokenKind::String);
-                    return (j + run, true);
+                    return (j + run, RawEnd::Closed);
                 }
                 j += run;
             }
@@ -261,21 +300,58 @@ fn lex_raw(
                 let open = inner - dollars;
                 cx.push(seg, open, TokenKind::String);
                 cx.push(open, inner, TokenKind::StringInterpolation);
-                let close = matching(chars, inner, '}');
-                cx.embed_with(&LEXER, inner, close.unwrap_or(len));
-                let Some(close) = close else {
-                    return (len, false);
-                };
-                let after = scan_while(chars, close, |c| c == '}').min(close + dollars);
-                cx.push(close, after, TokenKind::StringInterpolation);
-                j = after;
-                seg = after;
+                match interpolation(cx, inner, dollars, 1) {
+                    Ok(after) => {
+                        j = after;
+                        seg = after;
+                    }
+                    Err(depth) => return (len, RawEnd::Interpolation(depth)),
+                }
             }
             _ => j += 1,
         }
     }
     cx.push(seg, len, TokenKind::String);
-    (len, false)
+    (len, RawEnd::Open)
+}
+
+/// Lexes an interpolation's code from `from`, with `depth` braces open (1:
+/// only its own), to the brace that closes it and its run of up to `dollars`
+/// closing braces: where the string goes on after them, or the braces still
+/// open at the line's end. The code starts from C#'s start state on each
+/// line.
+fn interpolation(
+    cx: &mut Cx<'_>,
+    from: usize,
+    dollars: usize,
+    depth: usize,
+) -> Result<usize, usize> {
+    let chars = cx.chars();
+    let len = chars.len();
+    let mut depth = depth;
+    let mut j = from;
+    while j < len {
+        match chars[j] {
+            quote @ ('"' | '\'') => {
+                j = string_end(chars, j, quote);
+                continue;
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    cx.embed_with(&LEXER, from, j);
+                    let after = scan_while(chars, j, |c| c == '}').min(j + dollars.max(1));
+                    cx.push(j, after, TokenKind::StringInterpolation);
+                    return Ok(after);
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    }
+    cx.embed_with(&LEXER, from, len);
+    Err(depth)
 }
 
 /// What an attribute may apply to (`[return: NotNull]`).
@@ -296,7 +372,10 @@ fn attributes(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
     if !line_start && !before.is_some_and(|b| matches!(chars[b], '(' | ',')) {
         return None;
     }
-    let mut sections = vec![(i, section_end(chars, i)?)];
+    let Some(first) = section_end(chars, i) else {
+        return line_start.then(|| wrapped(cx, i)).flatten();
+    };
+    let mut sections = vec![(i, first)];
     let mut next = skip_space(chars, sections[0].1 + 1);
     while chars.get(next) == Some(&'[') {
         let Some(close) = section_end(chars, next) else {
@@ -314,48 +393,191 @@ fn attributes(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
         return None;
     }
     for &(open, close) in &sections {
-        section(cx, open, close);
+        entries(cx, Some(open), open + 1, Some(close));
     }
     sections.last().map(|&(_, close)| close + 1)
 }
 
+/// Set in the line state of an attribute section that goes on (with
+/// [`HOOK_STATE`]), over the brackets open in its arguments in the low
+/// three bits (0: between attributes). A raw string's state has a quote
+/// count there, never this bit.
+const ATTR_STATE: u16 = 1 << 14;
+const ATTR_MAX_DEPTH: usize = 7;
+
+/// An attribute section at the line start whose arguments go on past the
+/// line (`[Route("api",` ⏎ `Name = "x")]`): lexed as one to the line's end,
+/// which leaves the section open. Its `]` is not on the line, so what it
+/// applies to is not checked; a capitalised name is still required.
+fn wrapped(cx: &mut Cx<'_>, i: usize) -> Option<usize> {
+    let chars = cx.chars();
+    let at = target_end(chars, skip_space(chars, i + 1));
+    if matching(chars, i + 1, ']').is_some() || !chars.get(at).is_some_and(|c| c.is_uppercase()) {
+        return None;
+    }
+    let mark = cx.token_count();
+    match entries(cx, Some(i), i + 1, None) {
+        (end, Some(state)) if state & 7 != 0 => {
+            cx.set_state(state);
+            Some(end)
+        }
+        _ => {
+            cx.truncate(mark);
+            None
+        }
+    }
+}
+
+/// An attribute section going on from the line above (`state`: see
+/// [`ATTR_STATE`]): the rest of the arguments, then more attributes or the
+/// `]`. Between attributes, a line that starts with anything else than
+/// `,`, `]` or a capitalised name ends the section and is code.
+fn resume_section(cx: &mut Cx<'_>, state: u16) -> usize {
+    let chars = cx.chars();
+    let len = chars.len();
+    let depth = usize::from(state & 7);
+    let mut j = 0;
+    if depth > 0 {
+        match close_paren(chars, 0, depth) {
+            Ok(paren) => {
+                arguments(cx, 0, paren, depth - 1);
+                j = paren + 1;
+            }
+            Err(depth) => {
+                arguments(cx, 0, len, depth - 1);
+                cx.set_state(attr_state(depth));
+                return len;
+            }
+        }
+    }
+    let entry = skip_space(chars, j);
+    let (end, state) = match chars.get(entry) {
+        None => (len, Some(attr_state(0))),
+        Some(']') => {
+            cx.push(entry, entry + 1, TokenKind::Annotation);
+            (entry + 1, None)
+        }
+        Some(',') => entries(cx, None, entry + 1, matching(chars, entry, ']')),
+        Some(c) if c.is_uppercase() && j == 0 => {
+            entries(cx, None, entry, matching(chars, entry, ']'))
+        }
+        Some(_) => (entry, None),
+    };
+    if let Some(state) = state {
+        cx.set_state(state);
+    }
+    end
+}
+
+fn attr_state(depth: usize) -> u16 {
+    HOOK_STATE | ATTR_STATE | u16::try_from(depth.min(ATTR_MAX_DEPTH)).unwrap_or_default()
+}
+
+/// From `from` with `depth` brackets open, the `)` that closes the last of
+/// them, or the brackets still open at the line's end (strings skipped).
+fn close_paren(chars: &[char], from: usize, depth: usize) -> Result<usize, usize> {
+    let mut depth = depth;
+    let mut j = from;
+    while j < chars.len() {
+        match chars[j] {
+            quote @ ('"' | '\'') => {
+                j = string_end(chars, j, quote);
+                continue;
+            }
+            '(' | '[' | '{' => depth += 1,
+            ')' if depth == 1 => return Ok(j),
+            ')' | ']' | '}' => depth = depth.saturating_sub(1).max(1),
+            _ => {}
+        }
+        j += 1;
+    }
+    Err(depth)
+}
+
 /// The `]` of the attribute section opening at `open`, when it starts with
-/// a target or a capitalised name followed by `(`, `,` or `]`.
+/// a target or a capitalised name (with its type arguments, C# 11's
+/// `[Validator<int>]`) followed by `(`, `,` or `]`.
 fn section_end(chars: &[char], open: usize) -> Option<usize> {
     let close = matching(chars, open + 1, ']')?;
     let at = target_end(chars, skip_space(chars, open + 1));
     if !chars.get(at).is_some_and(|c| c.is_uppercase()) {
         return None;
     }
-    let after = skip_space(chars, name_end(chars, at));
+    let after = skip_space(chars, type_args_end(chars, name_end(chars, at)));
     matches!(chars.get(after), Some('(' | ',' | ']')).then_some(close)
 }
 
-/// Lexes the attribute section `[open, close]`.
-fn section(cx: &mut Cx<'_>, open: usize, close: usize) {
+/// Past the type arguments of a generic attribute's name ending at `end`
+/// (`<List<string>>`), or `end` when none follow.
+fn type_args_end(chars: &[char], end: usize) -> usize {
+    let at = skip_space(chars, end);
+    match chars.get(at) {
+        Some('<') => generic_end(chars, at).map_or(end, |close| close + 1),
+        _ => end,
+    }
+}
+
+/// Lexes an attribute section's entries from `j` (after its `[`, or where a
+/// line goes on in it) to its `]` at `close`, or to the line's end when the
+/// `]` is not on the line; `run` is where an annotation not pushed yet
+/// starts (the `[`). Returns where the section ends on the line and, when
+/// it goes on past it, the state the next line starts in.
+fn entries(
+    cx: &mut Cx<'_>,
+    mut run: Option<usize>,
+    mut j: usize,
+    close: Option<usize>,
+) -> (usize, Option<u16>) {
     let chars = cx.chars();
-    // Where the annotation not pushed yet starts; after arguments, at the
-    // next name (the comma stays plain).
-    let mut run = Some(open);
-    let mut j = open + 1;
-    while j < close {
+    let len = chars.len();
+    let limit = close.unwrap_or(len);
+    while j < limit {
         let entry = skip_space(chars, j);
+        if close.is_none() && entry >= len {
+            // The line ends after a `,`: the next attribute is below.
+            cx.push(run.unwrap_or(entry), entry, TokenKind::Annotation);
+            return (len, Some(attr_state(0)));
+        }
         let at = target_end(chars, entry);
         let end = name_end(chars, at);
         if end == at {
+            if close.is_none() {
+                return (entry, None);
+            }
             cx.push(run.unwrap_or(entry), at, TokenKind::Annotation);
-            cx.embed_with(&LEXER, at, close);
+            cx.embed_with(&LEXER, at, limit);
             run = None;
             break;
         }
-        j = skip_space(chars, end);
-        if chars.get(j) == Some(&'(') {
-            let paren = matching(chars, j + 1, ')').map_or(close, |p| p.min(close));
+        if close.is_none() {
+            // Without its `]` on the line, each name is pushed at once.
             cx.push(run.unwrap_or(entry), end, TokenKind::Annotation);
-            arguments(cx, j + 1, paren);
             run = None;
+        }
+        j = skip_space(chars, end);
+        let args = type_args_end(chars, end);
+        if args > end {
+            // The name now, so the type arguments lexed as code after it
+            // are not taken into the annotation.
+            cx.push(run.unwrap_or(entry), end, TokenKind::Annotation);
+            cx.embed_with(&LEXER, j, args);
+            run = None;
+            j = skip_space(chars, args);
+        }
+        if chars.get(j) == Some(&'(') {
+            cx.push(run.unwrap_or(entry), end, TokenKind::Annotation);
+            run = None;
+            let paren = match (close, close_paren(chars, j + 1, 1)) {
+                (Some(close), paren) => paren.map_or(close, |p| p.min(close)),
+                (None, Ok(paren)) => paren,
+                (None, Err(depth)) => {
+                    arguments(cx, j + 1, len, depth - 1);
+                    return (len, Some(attr_state(depth)));
+                }
+            };
+            arguments(cx, j + 1, paren, 0);
             j = skip_space(chars, paren + 1);
-        } else {
+        } else if args == end {
             run = run.or(Some(entry));
         }
         if chars.get(j) != Some(&',') {
@@ -363,15 +585,24 @@ fn section(cx: &mut Cx<'_>, open: usize, close: usize) {
         }
         j += 1;
     }
-    cx.push(run.unwrap_or(close), close + 1, TokenKind::Annotation);
+    match close {
+        Some(close) => {
+            cx.push(run.unwrap_or(close), close + 1, TokenKind::Annotation);
+            (close + 1, None)
+        }
+        // After a `,` or an attribute that ends the line.
+        None if skip_space(chars, j) >= len => (len, Some(attr_state(0))),
+        None => (j, None),
+    }
 }
 
 /// Lexes an attribute's arguments `[from, to)` as code; the names of named
-/// arguments (`Name = …`, `name: …`) stay plain.
-fn arguments(cx: &mut Cx<'_>, from: usize, to: usize) {
+/// arguments (`Name = …`, `name: …`) stay plain. `depth` brackets are open
+/// at `from` (on a line that goes on inside a nested call).
+fn arguments(cx: &mut Cx<'_>, from: usize, to: usize, depth: usize) {
     let chars = cx.chars();
     let mut start = from;
-    let mut depth = 0usize;
+    let mut depth = depth;
     let mut j = from;
     while j <= to {
         match chars.get(j).copied().filter(|_| j < to) {

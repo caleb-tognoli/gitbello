@@ -22,6 +22,22 @@ else
     <p>None</p>
 }
 <input @bind="Model.Due" @bind:format="yyyy-MM-dd" @key="@item.Id" @onclick="Save" />
+<p>Total @(items
+    .Where(i => i.Done)
+    .Sum(i => i.Price)) due</p>
+<a href="@(Url.Page("/Item",
+    new { id }))" title="item">Open</a>
+<button @onclick="() => {
+    Count++;
+}" class="btn">Add</button>
+<p>@Render<TodoItem>(todo) and @todo<b>bold</b></p>
+@do
+{
+    i++;
+}
+while (i < 3);
+@if (done) { <p>done</p> }
+while we wait, more text.
 @if (grid != null)
 {
     <table>

@@ -46,6 +46,19 @@ public class Bag<T> : IEnumerable<T> where T : notnull
     [Range(1, 100), Column(TypeName = "decimal(18,2)")] // comment
     [JsonConverter(typeof(Converter))]
     public string Name { get; init; }
+
+    [Validator<int>]
+    [Range<decimal>(1, 10), Obsolete]
+    [Foo<List<string>>(Name = "a")] public void M() { }
+
+    [Route("api/items/{id}",
+        Name = "items", Order = 2), Authorize(Roles =
+        "Admin")
+    ]
+    public string Report(Item[] items) => $"""
+        total: {Sum(items,
+            x => x.Price)} of {items.Length}
+        """;
 }
 
 class Box<T> : Base, IBox<T> where T : IItem

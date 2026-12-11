@@ -270,6 +270,45 @@ impl<'a> Cx<'a> {
             return;
         }
         let incoming = self.open_frame(tag, resume);
+        self.lex_open(tag, lexer, start, end, incoming);
+    }
+
+    /// [`Cx::embed_open`] starting from `state` rather than from what the
+    /// line above left: for a host that kept the embedded code's own state
+    /// itself while other code ran over lines (PHP keeps HTML's across an
+    /// island). Code nested in it starts from its start state.
+    pub(crate) fn embed_open_from(
+        &mut self,
+        tag: u16,
+        lexer: &dyn Lexer,
+        start: usize,
+        end: usize,
+        state: u32,
+    ) {
+        let end = end.min(self.chars.len());
+        let level = self.depth + 1;
+        if start > end || level >= MAX_DEPTH {
+            return;
+        }
+        let mut incoming = self.nested.unwrap_or(self.incoming).cut(level);
+        incoming.frames[level] = Frame {
+            language: tag,
+            state,
+        };
+        self.lex_open(tag, lexer, start, end, incoming);
+    }
+
+    /// Lexes `[start, end)` with `lexer` one level up from `incoming` and
+    /// keeps the state it leaves (see [`Cx::embed_open`]).
+    fn lex_open(
+        &mut self,
+        tag: u16,
+        lexer: &dyn Lexer,
+        start: usize,
+        end: usize,
+        incoming: LineState,
+    ) {
+        let level = self.depth + 1;
         let mut inner = Cx {
             chars: &self.chars[..end],
             pos: start,

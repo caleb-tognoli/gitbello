@@ -1,0 +1,33 @@
+% A BibTeX sample.
+@string{jacs = "Journal of the American Chemical Society"}
+@STRING(tugboat = {TUGboat})
+
+@preamble{"\newcommand{\noopsort}[1]{}"}
+
+@comment{This entry is ignored,
+  even across {nested} lines.}
+
+Loose text between entries is ignored by BibTeX.
+
+@article{knuth:84,
+  author    = {Donald E. Knuth},
+  title     = {Literate Programming},
+  journal   = jacs # " (reprint)",
+  year      = 1984,
+  month     = jan,
+  volume    = {27},
+  pages     = "97--111",
+  abstract  = {A long abstract with {Nested Braces}
+               that goes on across
+               several lines.},
+}
+
+@Book(lamport94,
+  title = "{\LaTeX}: A Document Preparation System",
+  publisher = {Addison-Wesley}, year = 1994
+)
+
+@misc{web-page,
+  howpublished = {\url{https://example.org/}},
+  note = tugboat
+}

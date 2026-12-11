@@ -200,6 +200,55 @@
              ^^^^^^ type
                            ^^^ keyword
                                 ^^^^ keyword
+|
+|     [Validator<int>]
+      ^^^^^^^^^^ annotation
+                 ^^^ type
+                     ^ annotation
+|     [Range<decimal>(1, 10), Obsolete]
+      ^^^^^^ annotation
+             ^^^^^^^ type
+                      ^ number
+                         ^^ number
+                              ^^^^^^^^^ annotation
+|     [Foo<List<string>>(Name = "a")] public void M() { }
+      ^^^^ annotation
+           ^^^^ type
+                ^^^^^^ type
+                                ^^^ string
+                                    ^ annotation
+                                      ^^^^^^ keyword
+                                             ^^^^ type
+                                                  ^ function
+|
+|     [Route("api/items/{id}",
+      ^^^^^^ annotation
+             ^^^^^^^^^^^^^^^^ string
+|         Name = "items", Order = 2), Authorize(Roles =
+                 ^^^^^^^ string
+                                  ^ number
+                                      ^^^^^^^^^ annotation
+|         "Admin")
+          ^^^^^^^ string
+|     ]
+      ^ annotation
+|     public string Report(Item[] items) => $"""
+      ^^^^^^ keyword
+             ^^^^^^ type
+                    ^^^^^^ function
+                           ^^^^ type
+                                            ^^^^ string
+|         total: {Sum(items,
+  ^^^^^^^^^^^^^^^ string
+                 ^ string.interpolation
+                  ^^^ function
+|             x => x.Price)} of {items.Length}
+                           ^ string.interpolation
+                            ^^^^ string
+                                ^ string.interpolation
+                                             ^ string.interpolation
+|         """;
+  ^^^^^^^^^^^ string
 | }
 |
 | class Box<T> : Base, IBox<T> where T : IItem
