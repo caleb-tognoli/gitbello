@@ -612,6 +612,16 @@ pub trait GitBackend: Send + Sync {
         base: &str,
         cancel: &CancelToken,
     ) -> Result<Vec<String>, GitError>;
+    /// The newest `limit` commits on `base`'s first-parent line (`base`
+    /// itself first): where a branch made from it, or fast-forwarded into it,
+    /// sits.
+    fn first_parent_line(
+        &self,
+        repo: &Path,
+        base: &str,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError>;
     /// The commit `rev` names, or `None` when it names nothing.
     fn resolve(
         &self,
@@ -3408,6 +3418,24 @@ impl GitBackend for CliBackend {
             &merged,
             "refs/heads/",
         ];
+        let out = self.read(repo, &args, cancel)?;
+        Ok(out
+            .stdout_text()
+            .lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn first_parent_line(
+        &self,
+        repo: &Path,
+        base: &str,
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        let count = format!("--max-count={limit}");
+        let args = ["rev-list", "--first-parent", &count, base, "--"];
         let out = self.read(repo, &args, cancel)?;
         Ok(out
             .stdout_text()

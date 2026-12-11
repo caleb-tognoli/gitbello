@@ -64,7 +64,7 @@ var _fit_queued: bool = false
 @onready var _menu_bar: AppMenuBar = %MenuBar
 @onready var _tab_strip: Control = %TabStrip
 @onready var _tab_row: HBoxContainer = %TabRow
-@onready var _tabs: TabBar = %Tabs
+@onready var _tabs: RepoTabBar = %Tabs
 @onready var _add_button: Button = %AddButton
 @onready var _tab_spacer: Control = %TabSpacer
 @onready var _content: Control = %Content
@@ -142,6 +142,7 @@ func _ready() -> void:
 	activity_page.tile = true
 	add_page_kind(activity_page)
 	_home.view_chosen.connect(open_page)
+	_tabs.card_for = _tab_card
 	_tabs.tab_changed.connect(_on_tab_changed)
 	_tabs.tab_close_pressed.connect(close_tab)
 	_tabs.active_tab_rearranged.connect(_on_tab_rearranged)
@@ -542,7 +543,7 @@ func current_view() -> WorktreeView:
 	return page.active_view() if page != null else null
 
 
-func tab_bar() -> TabBar:
+func tab_bar() -> RepoTabBar:
 	return _tabs
 
 
@@ -795,8 +796,9 @@ func _merge_duplicates(page: RepoTab) -> bool:
 	return false
 
 
-## Each tab's icon: the spinner while its repository runs a job, else the
-## attention dot (UX.md Repo tabs); the app's own pages show their icon.
+## Each repo tab's leading icon is its status marker, or the spinner while
+## its repository runs a job (UX.md Repo tabs). The app's own pages show
+## their icon.
 func _update_tab_icons() -> void:
 	var spinning: bool = false
 	for page: RepoTab in _pages:
@@ -804,21 +806,24 @@ func _update_tab_icons() -> void:
 		var sessions: Array[RepoSession] = []
 		for v: WorktreeView in page.views():
 			sessions.append(v.session)
-		if _feedback.any_busy(sessions):
-			spinning = true
-			_tabs.set_tab_icon(i, AppTheme.spinner(_spin_frame, ThemeManager.light))
-			continue
-		var color_name: StringName = {
-			RepoTab.Attention.CONFLICT: &"conflict_color",
-			RepoTab.Attention.CHANGES: &"changes_color",
-			RepoTab.Attention.SYNC: &"sync_color",
-		}.get(page.attention(), &"")
-		_tabs.set_tab_icon(i, AppTheme.dot(get_theme_color(color_name, &"RepoTabs")) if color_name != &"" else null)
+		var busy: bool = _feedback.any_busy(sessions)
+		spinning = spinning or busy
+		_tabs.set_marker(i, page.marker())
+		_tabs.set_spinner(i, AppTheme.spinner(_spin_frame, ThemeManager.light) if busy else null)
 	if spinning and _spinner.is_stopped():
 		_spinner.start()
 	elif not spinning and not _spinner.is_stopped():
 		_spinner.stop()
 	_queue_fit_tabs()
+
+
+## Tab `index`'s tooltip card: a repository's worktrees, null for a page.
+func _tab_card(index: int) -> Control:
+	var page: RepoTab = _tabs.get_tab_metadata(index) as RepoTab
+	if page == null:
+		return null
+	var path: String = page.main_worktree()
+	return RepoTabCard.build(page.title(), path if not path.is_empty() else page.repo_path(), page.worktrees())
 
 
 ## The app's own pages' tab titles and icons, after a language or theme change.
@@ -1531,7 +1536,9 @@ func _register_sync_actions() -> void:
 			rows.append({})
 		for i: int in mini(list.size(), FAST_FORWARD_ROWS):
 			var branch: String = String(list[i]["branch"])
-			rows.append({"label": "%s ↓%d" % [branch, int(list[i]["behind"])], "icon": &"GitBranch",
+			# The pull arrow in the behind pills' amber, then the count.
+			rows.append({"label": "%s  %d" % [branch, int(list[i]["behind"])],
+					"icon": AppTheme.tinted_icon(&"GitBehind", get_theme_color(&"behind_color", SyncCounts.THEME_TYPE)),
 					"tooltip": tr("Up to %s") % String(list[i]["upstream"]),
 					"run": func() -> void: ops.call().fast_forward_branches(PackedStringArray([branch]))})
 		if list.size() > FAST_FORWARD_ROWS:

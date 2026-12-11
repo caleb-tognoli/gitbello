@@ -539,23 +539,13 @@ func _apply_summary(control: Control, summary: Dictionary) -> void:
 	if not error.is_empty():
 		status.add_child(_label(tr("Not a repository"), &"ErrorLabel"))
 		return
-	var dot: StringName = &""
-	if bool(summary["conflicts"]):
-		dot = &"conflict_color"
-	elif int(summary["changes"]) > 0:
-		dot = &"changes_color"
-	elif int(summary["ahead"]) > 0 or int(summary["behind"]) > 0:
-		dot = &"sync_color"
 	var branch: String = String(summary["branch"])
 	var branch_label: Label = _label(branch if not branch.is_empty() else tr("detached"), &"HomeBranch")
 	branch_label.name = "Branch"
 	status.add_child(branch_label)
-	if dot != &"":
-		var picture: TextureRect = TextureRect.new()
-		picture.texture = AppTheme.dot(get_theme_color(dot, &"RepoTabs"))
-		picture.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
-		picture.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		status.add_child(picture)
+	var marker: StringName = StatusMarker.of_summary(bool(summary["conflicts"]), int(summary["changes"]))
+	if marker != &"":
+		StatusMarker.make(marker, status).name = "Marker"
 	if int(summary["ahead"]) > 0 or int(summary["behind"]) > 0:
 		var counts: SyncCounts = SyncCounts.new()
 		counts.name = "Counts"

@@ -41,6 +41,7 @@ use gitbello_core::runtime::{
 };
 use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
 use gitbello_core::sidebar::{operation_label, Badge, BranchNode, LabelKind, RefLabel};
+use gitbello_core::worktrees::{CleanupReason, FinishedWorktree};
 use godot::prelude::*;
 
 pub fn gstr(text: &str) -> GString {
@@ -481,11 +482,13 @@ pub fn shelf_files(files: &[ShelfFile]) -> Array<VarDictionary> {
 }
 
 /// Worktree rows. `badge` gives the live badge of a worktree path (the
-/// current one from its own status, linked ones from their badge refresh).
+/// current one from its own status, linked ones from their badge refresh),
+/// `finished` why its work is finished, if it is.
 pub fn worktrees(
     list: &[Worktree],
     current: Option<&Path>,
     badge: impl Fn(&Worktree, bool) -> Option<Badge>,
+    finished: impl Fn(&Worktree) -> Option<FinishedWorktree>,
 ) -> Array<VarDictionary> {
     let mut out = Array::new();
     let main = list
@@ -495,8 +498,14 @@ pub fn worktrees(
     for wt in list {
         let is_current = current.is_some_and(|c| same_path(c, &wt.path));
         let badge = badge(wt, is_current);
+        let finished = finished(wt);
         out.push(&vdict! {
-            "badge" => &gstr(&badge.as_ref().map(Badge::summary).unwrap_or_default()),
+            "finished" => &gstr(finished.as_ref().map_or("", |f| match f.reason {
+                CleanupReason::Merged => "merged",
+                CleanupReason::Squashed => "squashed",
+                CleanupReason::UpstreamGone => "gone",
+            })),
+            "finished_into" => &gstr(finished.as_ref().map_or("", |f| f.into.as_str())),
             "changed" => badge.as_ref().map_or(-1, |b| to_i64(b.changed)),
             "tracked_changed" => badge.as_ref().map_or(-1, |b| to_i64(b.tracked)),
             "conflicts" => badge.as_ref().map_or(0, |b| to_i64(b.conflicts)),

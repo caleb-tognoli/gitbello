@@ -389,7 +389,17 @@ func run() -> void:
 	if OS.get_name() == "Windows":
 		await _delete_while_in_use(main, page, session, repo, fixtures.path_join("repo-10-busy"))
 
-	# Cleanup: feature/login and task-one are both merged into origin/main.
+	# Cleanup: feature/login and task-one each get a commit of their own,
+	# merged into origin/main (a branch with nothing of its own is not done).
+	for wt: Dictionary in session.worktrees():
+		var branch: String = String(wt["branch"])
+		if branch in ["feature/login", "task-one"]:
+			_git(String(wt["path"]), ["commit", "--quiet", "--allow-empty", "-m", "own work"])
+			_git(repo, ["merge", "--quiet", "--no-ff", "-m", "Merge " + branch, branch])
+	_git(repo, ["push", "--quiet", "origin", "main"])
+	expect(await wait_until(func() -> bool:
+		return session.worktrees().filter(func(wt: Dictionary) -> bool:
+			return StatusMarker.is_finished(wt)).size() == 2), "both show as finished once merged")
 	expect(Actions.run_action(&"worktree.cleanup"), "cleanup runs")
 	expect(await wait_until(func() -> bool: return form.visible and form.field("delete_branches") != null),
 			"cleanup lists merged worktrees")
@@ -620,18 +630,39 @@ func _overflow_presentation() -> void:
 	locked.merge({"path": "/fixture/locked", "name": "locked", "is_main": false, "locked": true}, true)
 	var detached: Dictionary = base.duplicate()
 	detached.merge({"path": "/fixture/detached", "name": "detached", "is_main": false, "detached": true, "branch": ""}, true)
-	var rows: Array[Dictionary] = [missing, dirty, locked, detached, conflict, base]
+	var done: Dictionary = base.duplicate()
+	done.merge({"path": "/fixture/a-done", "name": "a-done", "is_main": false, "branch": "a-done",
+		"finished": "merged", "finished_into": "origin/main"}, true)
+	var rows: Array[Dictionary] = [missing, done, dirty, locked, detached, conflict, base]
 	strip.show_worktrees(rows, "/fixture/dirty")
 	await get_tree().process_frame
 	await get_tree().process_frame
 	expect(strip.overflows(), "a narrow strip overflows")
+	var chips: Array[WorktreeChip] = strip.chips()
+	expect_eq(chips[chips.size() - 1].texts(), {"name": "a-done", "home": false, "marker": "GitMerge"},
+			"a finished worktree's chip comes last, with the quiet merge marker")
+	expect(chips[chips.size() - 1].tooltip_text.contains("Merged into origin/main"), "its card says where it went")
+	var dirty_marker: String = ""
+	for chip: WorktreeChip in chips:
+		if chip.texts()["name"] == "dirty":
+			dirty_marker = String(chip.texts()["marker"])
+	expect_eq(dirty_marker, "dot", "changed files: the dot")
+	var finished_menu: Array = Menus.worktree(Callable(), true)
+	expect(finished_menu[0] == &"worktree.remove" and not finished_menu.slice(1).has(&"worktree.remove"),
+			"a finished worktree's menu has Delete… first")
+	expect_eq(Menus.worktree()[Menus.worktree().size() - 1], &"worktree.remove", "a live one's has it last")
 	strip.list_button().pressed.emit()
 	var list: WorktreeListPopover = strip.all_list()
 	var listed: Array[Dictionary] = list.rows()
-	expect_eq(listed.size(), 6, "all worktrees listed")
-	if listed.size() == 6:
+	expect_eq(listed.size(), 7, "all worktrees listed")
+	if listed.size() == 7:
 		expect_eq([listed[0]["name"], listed[0]["branch"], listed[0]["changes"], listed[0]["marker"]],
-				["main", "main", "", "GitWorktree"], "main remains first with no changes")
+				["main", "main", "", ""], "main remains first with no changes and no marker")
+		expect_eq(listed[3]["marker"], "dot", "changed files: the changes dot after the name")
+		expect_eq([listed[6]["name"], listed[6]["marker"]], ["a-done", "GitMerge"],
+				"a finished worktree comes last, with the merge marker")
+		expect(String(listed[6]["tooltip"]).contains("Merged into origin/main"), "and says what it is merged into")
+		expect_eq(list.footer_button(&"worktree.cleanup").text, "1 merged · Clean up…", "Clean up counts the finished ones")
 		expect_eq([listed[3]["name"], listed[3]["changes"], listed[3]["ahead"], listed[3]["behind"]],
 				["dirty", "3", 1, 2], "the dirty row has its changes and both counts, in pills")
 		expect(listed[3]["selected"] and not listed[0]["selected"], "the shown worktree's row is marked")
@@ -655,14 +686,14 @@ func _overflow_presentation() -> void:
 		expect(list.rows().is_empty() and list.target_index() == -1, "nothing matches")
 		expect_eq(list.empty_text(), "No match · Enter: new worktree", "and the list offers a new one")
 		list.set_filter("")
-		expect_eq(list.rows().size(), 6, "clearing the filter shows every worktree")
+		expect_eq(list.rows().size(), 7, "clearing the filter shows every worktree")
 	list.hide()
 	dirty["changed"] = 4
 	strip.show_worktrees(rows, "/fixture/main")
 	strip.list_button().pressed.emit()
 	listed = list.rows()
-	expect(listed.size() == 6 and listed[3]["changes"] == "4", "reopening gets current status")
-	expect(listed.size() == 6 and listed[0]["selected"] and not listed[3]["selected"], "selection refreshes")
+	expect(listed.size() == 7 and listed[3]["changes"] == "4", "reopening gets current status")
+	expect(listed.size() == 7 and listed[0]["selected"] and not listed[3]["selected"], "selection refreshes")
 	list.hide()
 	strip.queue_free()
 	await get_tree().process_frame
@@ -697,7 +728,7 @@ func _test_worktree_list() -> void:
 	expect_eq(rows.size(), 2, "one row per worktree")
 	if rows.size() == 2:
 		expect_eq(rows[0], {"name": "repo", "branch": "main", "changes": "2", "ahead": 1, "behind": 0,
-				"marker": "GitWorktree", "tooltip": "C:/test/repo\n2 changed files\n1 commit ahead", "selected": false},
+				"marker": "dot", "tooltip": "C:/test/repo\n2 changed files\n1 commit ahead", "selected": false},
 				"the main row has its changes and the commit to push, with no arrows in its text")
 		expect_eq(rows[1], {"name": "repo-login", "branch": "feature/login", "changes": "", "ahead": 0, "behind": 3,
 				"marker": "Lock", "tooltip": "C:/test/repo-login\n3 commits behind\nLocked", "selected": true},
@@ -804,3 +835,11 @@ static func _has_branch(session: RepoSession, branch: String) -> bool:
 		if String(ref["kind"]) == "branch" and String(ref["short_name"]) == branch:
 			return true
 	return false
+
+
+## Runs git in `dir` with a throwaway identity; its output, trimmed.
+static func _git(dir: String, args: PackedStringArray) -> String:
+	var output: Array = []
+	var identity: PackedStringArray = ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com"]
+	OS.execute("git", PackedStringArray(["-C", dir]) + identity + args, output, true)
+	return String(output[0]).strip_edges() if not output.is_empty() else ""

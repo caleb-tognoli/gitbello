@@ -6,6 +6,21 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Status markers
+- Worktree chips, the worktree list and Home show one status marker after the name: the
+  conflict icon, a dot for changed files, or a muted merge icon for a finished worktree.
+  Repository tabs show the same marker, small, before the name (the spinner in its place
+  while a job runs) and drop the ahead/behind dot.
+- Hovering a repository tab shows a card with its folder and a row per worktree: name and
+  marker, branch, then the operation in progress or ↑ahead ↓behind. A linked worktree's
+  merge, rebase or cherry-pick in progress now shows on its chip and in the card.
+- A worktree whose own commits are merged or squash-merged into the base branch, or whose
+  upstream is gone, is marked finished: its chip moves to the end, its menu starts with
+  Delete…, and the worktree list's footer reads "2 merged · Clean up…". A branch just
+  created from main is no longer offered by Clean up merged worktrees.
+- The selected tab is square, with a straight line along its top.
+- Repository → Fast-forward ▸ rows show the behind icon beside the count.
+
 ### Sizes
 - Settings → Interface → Interface size scales the whole app (90% to 150%) on top of the
   screen's own scale, applied at once. The scale also follows the window to a screen of

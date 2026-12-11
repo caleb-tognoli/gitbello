@@ -78,6 +78,7 @@ mod draft;
 mod fast_forward;
 mod file_history;
 mod find;
+mod finished;
 mod folded;
 mod history_filter;
 mod identity;
@@ -140,6 +141,8 @@ pub use file_history::{
 };
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
+use finished::submit_finished_scan;
+pub use finished::FINISHED_SCAN_JOB_LABEL;
 use folded::fold_rules;
 pub use folded::FoldedSettings;
 pub use history_filter::{HistoryIndex, FILTER_JOB_LABEL, TRACKED_PATHS_JOB_LABEL};
@@ -423,7 +426,9 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | CONFLICT_SCAN_JOB_LABEL
         | FILE_STATS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
-        ENDINGS_SCAN_JOB_LABEL | GENERATED_SCAN_JOB_LABEL => (Background, true),
+        ENDINGS_SCAN_JOB_LABEL | GENERATED_SCAN_JOB_LABEL | FINISHED_SCAN_JOB_LABEL => {
+            (Background, true)
+        }
         PASS_JOB_LABEL | FILTER_JOB_LABEL | TRACKED_PATHS_JOB_LABEL | FILE_NAMED_JOB_LABEL => {
             (Normal, false)
         }
@@ -1042,6 +1047,8 @@ pub struct RepoState {
     /// The worktree folder disappeared.
     missing: bool,
     cleanup: Option<Vec<CleanupCandidate>>,
+    /// Linked worktrees whose work is finished ([`finished`]).
+    finished: Vec<crate::worktrees::FinishedWorktree>,
     ignore: IgnoreState,
     reset: ResetState,
     oplog: OpLogState,
@@ -1141,6 +1148,7 @@ impl RepoState {
             auto_fetch_failed: false,
             missing: false,
             cleanup: None,
+            finished: Vec::new(),
             ignore: IgnoreState::default(),
             reset: ResetState::default(),
             oplog: OpLogState::default(),
@@ -4885,8 +4893,20 @@ impl Runtime {
                         .filter(|(_, c)| c.missing == 0)
                         .map(|(tip, _)| tip)
                         .collect();
+                    let line = backend.first_parent_line(
+                        repo,
+                        &base,
+                        finished::FIRST_PARENT_LIMIT,
+                        cancel,
+                    )?;
+                    let into = crate::worktrees::MergedInto {
+                        base: &base,
+                        merged: &merged,
+                        squashed: &squashed,
+                        line: &line,
+                    };
                     Ok(JobOutput::Cleanup(cleanup_candidates(
-                        &worktrees, &refs, &merged, &squashed, &base, &badges, &current,
+                        &worktrees, &refs, &into, &badges, &current,
                     )))
                 })),
         )
@@ -5531,6 +5551,17 @@ impl Runtime {
             }
             return;
         }
+        if label == FINISHED_SCAN_JOB_LABEL {
+            if let EventKind::Finished(Ok(JobOutput::Finished(list))) = kind {
+                if state.set_finished(list) {
+                    out.push(RuntimeEvent::Updated {
+                        repo,
+                        kind: RefreshKind::Worktrees,
+                    });
+                }
+            }
+            return;
+        }
         if label == CLEANUP_SCAN_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::Cleanup(list))) = kind {
                 state.cleanup = Some(list);
@@ -5774,6 +5805,9 @@ impl Runtime {
                     if refresh == RefreshKind::Refs || head_moved {
                         submit_local_only(&self.scheduler, state);
                     }
+                    if matches!(refresh, RefreshKind::Refs | RefreshKind::Worktrees) {
+                        submit_finished_scan(&self.scheduler, state);
+                    }
                     if refresh == RefreshKind::Status {
                         submit_endings_scan(&self.scheduler, state);
                         folded::submit_generated_scan(&self.scheduler, state);
@@ -5806,7 +5840,10 @@ impl Runtime {
                     }
                     let common = state.paths.as_ref().map(|p| p.common_dir.clone());
                     let toplevel = state.toplevel.clone();
-                    let badge = state.status.as_ref().map(|s| Badge::new(Some(s), None));
+                    let badge = state
+                        .status
+                        .as_ref()
+                        .map(|s| Badge::new(Some(s), state.operation));
                     // Other open worktrees of this repository show this one's
                     // badge: set it from this status rather than reading the
                     // status of every worktree again.
@@ -6288,6 +6325,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         }
         JobOutput::Opened { .. }
         | JobOutput::Cleanup(_)
+        | JobOutput::Finished(_)
         | JobOutput::Done
         | JobOutput::Summary(_)
         | JobOutput::Avatar(_)

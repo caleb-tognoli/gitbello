@@ -11,9 +11,6 @@ signal state_changed()
 signal notice(title: String, message: String)
 
 const WORKTREE_VIEW: PackedScene = preload("res://app/repo_tab/worktree_view.tscn")
-## The tab's attention dot, most important first (UX.md Repo tabs).
-enum Attention { NONE, SYNC, CHANGES, CONFLICT }
-
 ## The selected worktree's session.
 var session: RepoSession:
 	get:
@@ -315,28 +312,18 @@ func title() -> String:
 	return session.display_name() if session != null else ""
 
 
-## The most important state across the worktrees (UX.md): a conflict or an
-## operation in progress, then changed files, then commits to pull or push.
-func attention() -> Attention:
-	var level: Attention = Attention.NONE
-	for wt: Dictionary in worktrees():
-		if int(wt.get("conflicts", 0)) > 0 or not String(wt.get("operation", "")).is_empty():
-			return Attention.CONFLICT
-		if int(wt["changed"]) > 0:
-			level = Attention.CHANGES
-		elif level == Attention.NONE and (int(wt.get("ahead", 0)) > 0 or int(wt.get("behind", 0)) > 0):
-			level = Attention.SYNC
-	return level
+## The tab's status marker (`StatusMarker`): a conflict or an operation in
+## any worktree, else changed files in any.
+func marker() -> StringName:
+	return StatusMarker.of_worktrees(worktrees())
 
 
-## One line per worktree: `name · branch  state`, for the tab's tooltip.
+## One line per worktree, `name · branch`: the tab's plain tooltip (its card
+## is a `RepoTabCard`).
 func summary() -> String:
 	var lines: PackedStringArray = PackedStringArray()
 	for wt: Dictionary in WorktreeStrip._ordered(worktrees()):
-		var state: String = String(wt["badge"])
-		for word: String in ["merging", "rebasing", "cherry-picking", "reverting", "bisecting"]:
-			state = state.replace(word, tr(word))
-		lines.append("%s · %s%s" % [String(wt["name"]), String(wt["branch"]), "  " + state if not state.is_empty() else ""])
+		lines.append("%s · %s" % [String(wt["name"]), String(wt["branch"])])
 	return "\n".join(lines) if not lines.is_empty() else repo_path()
 
 
@@ -587,7 +574,7 @@ func _refresh_strip() -> void:
 		# Not read yet: show the selected worktree alone.
 		list.append({"path": _active.worktree_path(), "name": _active.worktree_path().replace("\\", "/").get_file(),
 			"branch": session.current_branch(), "head": "", "detached": false, "bare": false, "locked": false,
-			"lock_reason": "", "prunable": false, "is_main": true, "is_current": true, "badge": "", "changed": -1})
+			"lock_reason": "", "prunable": false, "is_main": true, "is_current": true, "changed": -1})
 	_strip.show_worktrees(list, String(_missing["path"]) if not _missing.is_empty() else _active.worktree_path())
 
 
@@ -632,4 +619,5 @@ static func worktree_ref(wt: Dictionary) -> Dictionary:
 		"detached": bool(wt["detached"]),
 		"changed": maxi(0, int(wt["changed"])),
 		"upstream": "",
+		"finished": StatusMarker.is_finished(wt),
 	}

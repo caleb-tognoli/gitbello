@@ -375,22 +375,29 @@ impl RepoSession {
     }
 
     /// `{path, name, short_name, branch, head, detached, bare, locked,
-    /// prunable, is_main, is_current, badge, changed, conflicts, ahead, behind,
-    /// operation}`; `short_name` is the folder name without the repository's
-    /// (see `worktrees::short_name`), `badge` the summary text (`3 ↑1`),
+    /// prunable, is_main, is_current, changed, conflicts, ahead, behind,
+    /// operation, finished, finished_into}`; `finished` is `merged`,
+    /// `squashed`, `gone` or empty, `finished_into` the base it is merged
+    /// into or the remote its upstream is gone from; `short_name` is the
+    /// folder name without the repository's (see `worktrees::short_name`),
     /// `changed` is -1 until the worktree's status is known and `operation`
     /// an id as in `operation()`.
     #[func]
     fn worktrees(&self) -> Array<VarDictionary> {
         self.read(|s| {
             s.worktrees().map(|list| {
-                convert::worktrees(list, s.toplevel(), |wt, current| {
-                    if current {
-                        s.status().map(|_| s.badge())
-                    } else {
-                        s.worktree_badge(&wt.path).cloned()
-                    }
-                })
+                convert::worktrees(
+                    list,
+                    s.toplevel(),
+                    |wt, current| {
+                        if current {
+                            s.status().map(|_| s.badge())
+                        } else {
+                            s.worktree_badge(&wt.path).cloned()
+                        }
+                    },
+                    |wt| s.finished_worktree(&wt.path).cloned(),
+                )
             })
         })
         .flatten()

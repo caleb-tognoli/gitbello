@@ -12,6 +12,7 @@ use std::time::Duration;
 use gitbello_core::config::{Config, DEFAULT_WORKTREE_TEMPLATE};
 use gitbello_core::git::{GitError, GitErrorKind};
 use gitbello_core::ops::{NewWorktree, WorktreeOp, WorktreeStart};
+use gitbello_core::repo::Operation;
 use gitbello_core::runtime::{normalize, CreatedWorktree, JobState, Runtime, RuntimeEvent};
 use gitbello_core::worktree_setup::WorktreeSetup;
 use gitbello_core::worktrees::{worktree_path, CleanupReason};
@@ -661,14 +662,27 @@ fn undo_stops_a_running_setup() {
     assert!(rt.repo(&key).unwrap().branch("slow").is_none());
 }
 
+/// Commits in the worktree at `path` (branch `branch`), merges that into
+/// main with a merge commit and pushes main.
+fn merge_own_commit(repo: &TestRepo, path: &Path, branch: &str) {
+    repo.command_in(path)
+        .args(["commit", "--quiet", "--allow-empty", "-m", "own work"])
+        .run()
+        .expect("own commit");
+    repo.git(&["merge", "--quiet", "--no-ff", "-m", "Merge", branch]);
+    repo.git(&["push", "--quiet", "origin", "main"]);
+}
+
 #[test]
 fn cleanup_finds_merged_and_gone_worktrees_and_removes_them() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     repo.add_remote();
-    // merged: at main. gone: pushed, then deleted on the remote. active:
-    // its own commit. dirty: merged but with a local change.
+    // merged: a commit of its own, merged into main. gone: pushed, then
+    // deleted on the remote. active: its own commit. dirty: merged but with a
+    // local change. fresh: made from main, nothing of its own yet.
     let merged = repo.add_worktree("merged", "wt merged");
+    merge_own_commit(&repo, &merged, "merged");
     let gone = repo.add_worktree("gone", "wt gone");
     repo.command_in(&gone)
         .args([
@@ -689,7 +703,9 @@ fn cleanup_finds_merged_and_gone_worktrees_and_removes_them() {
         .run()
         .unwrap();
     let dirty = repo.add_worktree("dirty", "wt dirty");
+    merge_own_commit(&repo, &dirty, "dirty");
     fs::write(dirty.join("a.txt"), "changed\n").unwrap();
+    repo.add_worktree("fresh", "wt fresh");
     let (mut rt, key) = open(&repo);
     settle_worktrees(&mut rt, &key);
 
@@ -730,6 +746,82 @@ fn cleanup_finds_merged_and_gone_worktrees_and_removes_them() {
     assert!(!merged.exists() && !gone.exists() && dirty.exists());
     assert!(state.branch("merged").is_none() && state.branch("gone").is_none());
     assert!(state.branch("dirty").is_some() && state.branch("active").is_some());
+}
+
+/// The finished worktrees (the chips' quiet marker) are read in the
+/// background after the refs or the worktree list change, never after a
+/// status refresh alone.
+#[test]
+fn finished_worktrees_follow_the_refs_not_the_status() {
+    use gitbello_core::runtime::FINISHED_SCAN_JOB_LABEL;
+
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.add_remote();
+    let merged = repo.add_worktree("merged", "wt merged");
+    merge_own_commit(&repo, &merged, "merged");
+    let fresh = repo.add_worktree("fresh", "wt fresh");
+    let gone = repo.add_worktree("gone", "wt gone");
+    repo.command_in(&gone)
+        .args(["commit", "--quiet", "--allow-empty", "-m", "elsewhere"])
+        .run()
+        .unwrap();
+    repo.git(&["push", "--quiet", "-u", "origin", "gone"]);
+    repo.git(&["push", "--quiet", "origin", "--delete", "gone"]);
+    repo.git(&["fetch", "--quiet", "--prune", "origin"]);
+    let active = repo.add_worktree("active", "wt active");
+    repo.command_in(&active)
+        .args(["commit", "--quiet", "--allow-empty", "-m", "work"])
+        .run()
+        .unwrap();
+    let (mut rt, key) = open(&repo);
+    settle_worktrees(&mut rt, &key);
+    let reason = |rt: &Runtime, path: &Path| {
+        rt.repo(&key)
+            .unwrap()
+            .finished_worktree(&normalize(path))
+            .or_else(|| rt.repo(&key).unwrap().finished_worktree(path))
+            .map(|f| (f.reason, f.into.clone()))
+    };
+    poll_until(&mut rt, |rt, _| reason(rt, &merged).is_some());
+    settle(&mut rt, &key);
+    let base = rt.repo(&key).unwrap().default_base().expect("a base");
+    assert_eq!(
+        reason(&rt, &merged),
+        Some((CleanupReason::Merged, base.clone()))
+    );
+    assert_eq!(
+        reason(&rt, &gone),
+        Some((CleanupReason::UpstreamGone, "origin".to_owned()))
+    );
+    assert_eq!(reason(&rt, &active), None);
+    assert_eq!(reason(&rt, &fresh), None, "nothing of its own yet");
+    assert_eq!(reason(&rt, repo.path()), None, "never the main worktree");
+
+    // An edit refreshes the status only: no scan.
+    fs::write(repo.path().join("a.txt"), "edited\n").unwrap();
+    use gitbello_core::jobs::{RefreshKind, RefreshSet};
+    rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Status));
+    let mut scans = 0;
+    poll_until(&mut rt, |rt, events| {
+        scans += events
+            .iter()
+            .filter(|e| matches!(e, RuntimeEvent::Job { label, .. } if label == FINISHED_SCAN_JOB_LABEL))
+            .count();
+        rt.repo(&key)
+            .unwrap()
+            .status()
+            .is_some_and(|s| !s.is_clean())
+    });
+    settle(&mut rt, &key);
+    assert_eq!(scans, 0, "a status refresh reads no finished worktrees");
+
+    // Merging the active branch makes it finished once the refs move.
+    repo.git(&["merge", "--quiet", "--no-ff", "-m", "Merge", "active"]);
+    repo.git(&["push", "--quiet", "origin", "main"]);
+    rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Refs));
+    poll_until(&mut rt, |rt, _| reason(rt, &active).is_some());
+    assert_eq!(reason(&rt, &active), Some((CleanupReason::Merged, base)));
 }
 
 #[cfg(windows)]
@@ -910,4 +1002,38 @@ fn badges_follow_changes_made_in_another_open_worktree() {
         let path = main.worktrees().unwrap()[1].path.clone();
         main.worktree_badge(&path).is_some_and(|b| b.changed == 1)
     });
+}
+
+#[test]
+fn a_linked_worktrees_badge_names_its_operation() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "one\n", "first");
+    let linked = repo.add_worktree("linked", "linked");
+    fs::write(linked.join("a.txt"), "linked\n").unwrap();
+    repo.command_in(&linked)
+        .args(["commit", "--quiet", "-am", "linked change"])
+        .run()
+        .expect("commit");
+    repo.commit("a.txt", "main\n", "main change");
+    // A conflict: the merge stops in the linked worktree.
+    let _ = repo
+        .command_in(&linked)
+        .args(["merge", "--quiet", "main"])
+        .run();
+    let (mut rt, main_key) = open(&repo);
+    poll_until(&mut rt, |rt, _| {
+        let main = rt.repo(&main_key).unwrap();
+        let Some(path) = main
+            .worktrees()
+            .and_then(|w| w.get(1))
+            .map(|w| w.path.clone())
+        else {
+            return false;
+        };
+        main.worktree_badge(&path)
+            .is_some_and(|b| b.operation == Some(Operation::Merge))
+    });
+    let main = rt.repo(&main_key).unwrap();
+    let own = main.worktrees().unwrap()[0].path.clone();
+    assert_eq!(main.worktree_badge(&own).and_then(|b| b.operation), None);
 }

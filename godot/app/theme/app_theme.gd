@@ -73,6 +73,7 @@ static var _dots: Dictionary[Color, DPITexture] = {}
 static var _checks: Dictionary[String, DPITexture] = {}
 ## White copies of icons, by name (see `tintable_icon`).
 static var _tintable: Dictionary[StringName, DPITexture] = {}
+static var _tinted: Dictionary[String, Texture2D] = {}
 ## Icons drawn large, by `name:side:colours` (see `large_icon`).
 static var _large: Dictionary[String, DPITexture] = {}
 ## How strongly the changed words of paired lines are tinted, in percent of
@@ -563,6 +564,22 @@ static func _add_panels(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"TooltipCardTitle", &"TooltipLabel")
 	_variation(theme, &"TooltipCardFact", &"TooltipLabel")
 	theme.set_color(&"font_color", &"TooltipCardFact", p.text_muted)
+	# A repo tab's card (RepoTabCard): name and path, then a row per worktree
+	_variation(theme, &"RepoTabCard", &"VBoxContainer")
+	theme.set_constant(&"separation", &"RepoTabCard", 2)
+	theme.set_constant(&"path_width", &"RepoTabCard", 280)
+	_variation(theme, &"RepoTabCardTitle", &"TooltipLabel")
+	theme.set_font(&"font", &"RepoTabCardTitle", bold_font())
+	_variation(theme, &"RepoTabCardDim", &"TooltipLabel")
+	theme.set_color(&"font_color", &"RepoTabCardDim", p.text_muted)
+	_variation(theme, &"RepoTabCardRowName", &"TooltipLabel")
+	_variation(theme, &"RepoTabCardOperation", &"TooltipLabel")
+	theme.set_color(&"font_color", &"RepoTabCardOperation", p.error)
+	_variation(theme, &"RepoTabCardGrid", &"GridContainer")
+	theme.set_constant(&"h_separation", &"RepoTabCardGrid", 12)
+	theme.set_constant(&"v_separation", &"RepoTabCardGrid", 3)
+	_variation(theme, &"RepoTabCardName", &"HBoxContainer")
+	theme.set_constant(&"separation", &"RepoTabCardName", 6)
 	_variation(theme, &"TooltipCardKeys", &"HBoxContainer")
 	theme.set_constant(&"separation", &"TooltipCardKeys", 2)
 	_variation(theme, &"TooltipKeyCap", &"PanelContainer")
@@ -796,7 +813,6 @@ static func _add_menus(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"separation", &"WorktreeListBox", 4)
 	_variation(theme, &"WorktreeListFooter", &"HBoxContainer")
 	theme.set_constant(&"separation", &"WorktreeListFooter", 2)
-	theme.set_color(&"icon_color", &"WorktreeList", Color(1, 1, 1, 0.6))
 	theme.set_constant(&"width", &"WorktreeList", 380)
 	theme.set_constant(&"max_height", &"WorktreeList", 400)
 	theme.set_constant(&"empty_height", &"WorktreeList", 48)
@@ -862,15 +878,13 @@ static func _add_lists(theme: Theme, p: Palette, _focus: StyleBox) -> void:
 
 
 ## The repo tabs on a strip of the window's background. The active one is the
-## colour of the toolbar under it, which it joins, with the accent along its
-## top (like the Godot editor's scene tabs).
+## colour of the toolbar under it, which it joins, with a straight accent line
+## along its square top (like the Godot editor's scene tabs).
 static func _add_tabs(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"TabStrip", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"TabStrip", _box(p.background, 0, Vector4(4, 4, 4, 0)))
 	var tab: Callable = func(color: Color, top: Color) -> StyleBoxFlat:
 		var box: StyleBoxFlat = _box(color, 0, Vector4(12, 6, 8, 6))
-		box.corner_radius_top_left = 4
-		box.corner_radius_top_right = 4
 		box.border_color = top
 		box.border_width_top = 2
 		return box
@@ -1489,10 +1503,12 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"MenuStrip", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"MenuStrip", _box(p.background, 0, Vector4(4, 2, 4, 0)))
-	# The repo tabs' attention dots (UX.md Repo tabs)
-	theme.set_color(&"conflict_color", &"RepoTabs", p.error)
-	theme.set_color(&"changes_color", &"RepoTabs", p.modified)
-	theme.set_color(&"sync_color", &"RepoTabs", p.accent)
+	# The status markers after a repo tab's, chip's or Home row's name
+	# (StatusMarker, UX.md Status markers)
+	theme.set_color(&"conflict_color", &"StatusMarker", p.error)
+	theme.set_color(&"changes_color", &"StatusMarker", p.modified)
+	theme.set_color(&"finished_color", &"StatusMarker", p.text_muted)
+	theme.set_constant(&"size", &"StatusMarker", 12)
 	# The worktree strip under the tabs, joined to the active tab like a toolbar
 	_variation(theme, &"WorktreeStrip", &"PanelContainer")
 	# Close to the view bar under it, which keeps the room below
@@ -1521,10 +1537,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 		theme.set_stylebox(&"focus", entry[0], _box(Color.TRANSPARENT, 6, Vector4.ZERO, p.accent, 2))
 	theme.set_constant(&"max_width", &"WorktreeChip", 200)
 	theme.set_constant(&"separation", &"WorktreeChip", 7)
-	theme.set_constant(&"marker_size", &"WorktreeChip", 12)
 	theme.set_constant(&"icon_size", &"WorktreeChip", 16)
-	theme.set_color(&"changes_color", &"WorktreeChip", p.modified)
-	theme.set_color(&"conflict_color", &"WorktreeChip", p.error)
 	for entry: Array in [[&"WorktreeChipName", p.text_muted], [&"WorktreeChipNameSelected", p.text],
 			[&"WorktreeChipNameMissing", Color(p.text_muted, 0.55)]]:
 		_variation(theme, entry[0], &"Label")
@@ -2686,6 +2699,20 @@ static func tintable_icon(name: StringName) -> Texture2D:
 		copy.color_map = {DARK_ICON_GREY: Color.WHITE}
 		_tintable[name] = copy
 	return _tintable[name]
+
+
+## Icon `name` drawn in `color`, for places that cannot tint a texture (a tab's
+## icon, a menu row), `side` pixels wide when given (0: its own size).
+static func tinted_icon(name: StringName, color: Color, side: int = 0) -> Texture2D:
+	var key: String = "%s:%s:%d" % [name, color.to_html(), side]
+	if not _tinted.has(key):
+		var source: DPITexture = icon(name) as DPITexture
+		var copy: DPITexture = source.duplicate() as DPITexture
+		copy.color_map = {DARK_ICON_GREY: color}
+		if side > 0 and source.get_width() > 0:
+			copy.base_scale = source.base_scale * float(side) / float(source.get_width())
+		_tinted[key] = copy
+	return _tinted[key]
 
 
 ## A dot of `color` the size of an icon, such as an accent colour to pick.

@@ -39,9 +39,22 @@ func run() -> void:
 		return true)
 	expect(opened, "every tab knows its two worktrees and 2 changed files")
 	expect_eq(main.tab_bar().get_tab_title(0), "repo-1", "a tab is titled by its repository")
-	expect(main.tab_bar().get_tab_icon(0) != null, "a tab with changes has an attention dot")
-	expect_eq(main.page_at(0).attention(), RepoTab.Attention.CHANGES, "changed files come first after conflicts")
+	expect(await _wait(func() -> bool: return main.tab_bar().marker_at(0) == StatusMarker.CHANGES),
+			"a tab with changes leads with the changes dot once its jobs are done (the spinner's place)")
+	expect(main.tab_bar().get_tab_icon(0) != null, "drawn in the tab's leading icon")
+	expect(main.tab_bar().get_tab_button_icon(0) == null, "nothing in the trailing slot, beside the ×")
+	expect_eq(main.page_at(0).marker(), StatusMarker.CHANGES, "changed files, no conflict")
 	expect(main.tab_bar().get_tab_tooltip(0).contains("repo-1-feature"), "the tab's tooltip lists its worktrees")
+	var card: RepoTabCard = main._tab_card(0) as RepoTabCard
+	expect(card != null, "a repository tab's tooltip is its card")
+	if card != null:
+		var lines: PackedStringArray = card.texts()
+		expect_eq(lines[0], "repo-1", "the card's title is the repository")
+		expect_eq(lines.size(), 4, "title, path and a row per worktree: %s" % [lines])
+		if lines.size() == 4:
+			expect_eq(lines[2], "main [dot] ·  · ↑1", "the main worktree's row: branch, marker, the push pill")
+			expect(lines[3].begins_with("feature"), "the linked worktree's row: %s" % lines[3])
+		card.free()
 
 	var strip: WorktreeStrip = main.page_at(0).strip()
 	var chips: Array[WorktreeChip] = strip.chips()

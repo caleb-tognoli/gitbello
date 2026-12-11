@@ -396,7 +396,7 @@ func _add_entry(entry: Dictionary) -> void:
 					continue
 				var item_id: int = child._next_id(&"", row["run"] as Callable)
 				child.add_item(String(row["label"]), item_id)
-				child._set_icon(child.item_count - 1, StringName(row.get("icon", &"")))
+				child._set_icon(child.item_count - 1, row.get("icon", &""))
 				child.set_item_tooltip(child.item_count - 1, String(row.get("tooltip", "")))
 				child.set_item_disabled(child.item_count - 1, bool(row.get("disabled", false)))
 			child._trim_separators()

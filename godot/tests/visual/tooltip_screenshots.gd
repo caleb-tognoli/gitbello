@@ -2,7 +2,8 @@ extends Node
 ## Tooltip cards, in numbered shots with the tooltip drawn in: real
 ## hovers (pushed mouse moves) over the view switch, the branch and Sync
 ## buttons, the commit button (greyed, with why), a diff's mode and whole-file
-## buttons, History's next-match button and a worktree chip; the palette's
+## buttons, History's next-match button and a worktree chip, the repository
+## tab's card of worktrees (drawn in); the palette's
 ## disabled reasons; then the light theme. Each shot prints the card's lines
 ## (a palette shot its rows and hints). Pass --repo=<CLI fixture repo-1>
 ## --out=<directory>, with GITBELLO_CONFIG set to a scratch config, windowed
@@ -64,6 +65,7 @@ func _ready() -> void:
 	var chips: Array[WorktreeChip] = page.strip().chips()
 	if not chips.is_empty():
 		await _hover_shot("worktree-chip", chips[0])
+	await _hover_tab_shot("repo-tab")
 
 	page.show_view(WorktreeView.View.HISTORY)
 	await _settle(30)
@@ -84,11 +86,34 @@ func _ready() -> void:
 	await _hover_shot("branch-button-light", view._branch_button)
 	await _hover_shot("sync-button-light", view._sync_button)
 	await _hover_shot("commit-button-light", changes.commit_box()._commit_button)
+	await _hover_tab_shot("repo-tab-light")
 	await _palette_shot("shelf", "palette-shelf-light")
 
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
 	get_tree().quit(0)
+
+
+## The shown repository tab's card, drawn in under the tab: a tab's tooltip
+## depends on the pointer's position, which Godot reads from the OS cursor
+## (far from the off-screen window), so a pushed hover never shows it.
+func _hover_tab_shot(file_name: String) -> void:
+	var tabs: RepoTabBar = _main.tab_bar()
+	var card: RepoTabCard = tabs.card_for.call(tabs.current_tab) as RepoTabCard
+	if card == null:
+		printerr("tooltip_screenshots: %s: no card" % file_name)
+		return
+	var panel: PanelContainer = PanelContainer.new()
+	panel.theme_type_variation = &"TooltipPanel"
+	panel.add_child(card)
+	add_child(panel)
+	var rect: Rect2 = tabs.get_tab_rect(tabs.current_tab)
+	panel.position = tabs.get_global_rect().position + rect.position + Vector2(16, rect.size.y + 4)
+	await _settle(6)
+	print("%s %s" % [file_name, str(card.texts())])
+	_shot(file_name)
+	panel.queue_free()
+	await _settle(2)
 
 
 ## Moves the mouse over `control`, waits for its tooltip and shoots it.

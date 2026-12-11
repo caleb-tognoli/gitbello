@@ -54,8 +54,9 @@ func run() -> void:
 	var toasts: Toasts = main.toasts()
 	bar.labels("Repository")
 	var rows: PackedStringArray = bar.menu("Repository").submenu("Fast-forward").labels()
-	expect_eq(rows, PackedStringArray(["All 2 branches", "feature/login ↓1", "release ↓1"]),
+	expect_eq(rows, PackedStringArray(["All 2 branches", "feature/login  1", "release  1"]),
 			"All first, then a row per branch with how far behind")
+	expect(bar.menu("Repository").submenu("Fast-forward").get_item_icon(2) != null, "behind the pull icon")
 	expect(bar.press("Repository", "All 2 branches"), "Repository → Fast-forward ▸ All 2 branches runs")
 	var done: String = "Fast-forwarded feature/login, release"
 	expect(await wait_until(func() -> bool: return toasts.toast_texts().has(done)),
@@ -77,7 +78,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.fast_forward_candidates().size() == 2),
 			"both are behind again")
 
-	expect(bar.press("Repository", "release ↓1"), "a branch's row runs")
+	expect(bar.press("Repository", "release  1"), "a branch's row runs")
 	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("Fast-forwarded release")),
 			"the toast names only that branch: %s" % [toasts.toast_texts()])
 	expect_eq(_git(repo, ["rev-parse", "release"]), upstream, "release moved")
@@ -85,7 +86,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.fast_forward_candidates().size() == 1),
 			"one is left behind")
 	bar.labels("Repository")
-	expect_eq(bar.menu("Repository").submenu("Fast-forward").labels(), PackedStringArray(["feature/login ↓1"]),
+	expect_eq(bar.menu("Repository").submenu("Fast-forward").labels(), PackedStringArray(["feature/login  1"]),
 			"with one left, no All row")
 	while main.tab_count() > 0:
 		main.close_tab(0)

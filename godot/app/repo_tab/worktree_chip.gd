@@ -2,10 +2,9 @@ class_name WorktreeChip
 extends PanelContainer
 ## One worktree in a repository tab's strip (UX.md): its short folder name
 ## (the repository's name left out), or for the main worktree a home icon and
-## the branch checked out there (the folder is the tab's name); then one
-## marker: a lock, conflict (in the conflict colour) or missing-folder icon,
-## else a dot when it has changed files. The folder, branch,
-## path and counts are in its tooltip card. Click or Enter/Space shows the
+## the branch checked out there (the folder is the tab's name); then its
+## `StatusMarker` (missing, conflict, lock, changed files, finished). The
+## folder, branch, path and counts are in its tooltip card. Click or Enter/Space shows the
 ## worktree, middle-click its folder; right-click or the context-menu key
 ## opens its menu.
 
@@ -45,8 +44,6 @@ func _ready() -> void:
 	_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_row)
 	_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_marker.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_marker.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	# White, tinted like the name.
 	_home.texture = AppTheme.tintable_icon(&"Home")
 	_home.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -95,28 +92,10 @@ func _show() -> void:
 		return
 	_home.visible = _is_main()
 	_name.text = _main_label() if _home.visible else String(worktree.get("short_name", worktree["name"]))
-	_marker_name = &""
-	if bool(worktree["prunable"]):
-		_marker_name = &"StatusWarning"
-	elif not String(worktree.get("operation", "")).is_empty() or int(worktree.get("conflicts", 0)) > 0:
-		_marker_name = &"GitConflict"
-	elif bool(worktree["locked"]):
-		_marker_name = &"Lock"
-	elif int(worktree["changed"]) > 0:
-		_marker_name = &"dot"
-	# Icons scale down to `marker_size`; the dot keeps its own small size.
-	var side: float = float(get_theme_constant(&"marker_size", THEME_TYPE))
-	if _marker_name == &"dot":
-		_marker.texture = AppTheme.dot(get_theme_color(&"changes_color", THEME_TYPE))
-		_marker.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
-	else:
-		_marker.texture = AppTheme.icon(_marker_name) if _marker_name != &"" else null
-		_marker.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_marker.custom_minimum_size = Vector2(side, side)
+	_marker_name = StatusMarker.of_worktree(worktree)
+	StatusMarker.show_in(_marker, _marker_name)
 	var icon_side: float = float(get_theme_constant(&"icon_size", THEME_TYPE))
 	_home.custom_minimum_size = Vector2(icon_side, icon_side)
-	_marker.modulate = get_theme_color(&"conflict_color", THEME_TYPE) if _marker_name == &"GitConflict" else Color.WHITE
-	_marker.visible = _marker_name != &""
 	_update_name_style()
 	var lines: PackedStringArray = PackedStringArray()
 	for entry: Array in _details():
@@ -158,6 +137,8 @@ func _details() -> Array[Array]:
 	if bool(worktree["locked"]):
 		var reason: String = String(worktree["lock_reason"])
 		out.append([&"Lock", tr("Locked") + (": " + reason if not reason.is_empty() else "")])
+	if StatusMarker.is_finished(worktree):
+		out.append([StatusMarker.FINISHED, StatusMarker.finished_text(worktree)])
 	return out
 
 

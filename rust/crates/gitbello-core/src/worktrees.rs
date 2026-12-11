@@ -167,46 +167,126 @@ pub struct CleanupCandidate {
     pub locked: bool,
 }
 
-/// Linked worktrees whose branch is merged into `base` (`merged` lists the
-/// full names of local branches merged into it, `squashed` those whose
-/// changes it has squashed or rebased) or whose upstream is gone.
-/// The main worktree, `current`, detached or missing worktrees and the
-/// base's own branch are never offered.
+/// What tells finished work: the base (`origin/main`), the full names of the
+/// local branches merged into it (`merged`) and of those whose changes it has
+/// squashed or rebased (`squashed`), and the commits on its first-parent line
+/// (`line`, see [`MergedInto::on_line`]).
+#[derive(Debug, Clone, Copy)]
+pub struct MergedInto<'a> {
+    pub base: &'a str,
+    pub merged: &'a [String],
+    pub squashed: &'a [String],
+    pub line: &'a [String],
+}
+
+impl MergedInto<'_> {
+    /// A branch whose tip is on the base's own line has no commits of its
+    /// own there: made from it and not worked on yet, or fast-forwarded into
+    /// it. git counts it as merged; it is not finished.
+    fn on_line(&self, tip: &str) -> bool {
+        !tip.is_empty() && self.line.iter().any(|c| c == tip)
+    }
+}
+
+/// Why a linked worktree's work is finished: its branch, with commits of its
+/// own, is merged into the base (by a merge, or squashed or rebased), or its
+/// upstream is gone. `None` for the main worktree, bare, detached or missing
+/// worktrees and the base's own branch.
+fn finish_reason(wt: &Worktree, refs: &[Ref], into: &MergedInto) -> Option<CleanupReason> {
+    let (merged, squashed, base) = (into.merged, into.squashed, into.base);
+    if wt.is_main || wt.bare || wt.prunable.is_some() {
+        return None;
+    }
+    let full = wt.branch.as_deref()?;
+    let branch = wt.branch_name()?;
+    let base_branch = base.rsplit('/').next().unwrap_or(base);
+    if branch == base || branch == base_branch {
+        return None;
+    }
+    let r = branch_ref(refs, full);
+    let tip = r.map_or_else(
+        || wt.head.as_deref().unwrap_or_default(),
+        |r| r.target.as_str(),
+    );
+    let own = !into.on_line(tip);
+    if own && merged.iter().any(|m| m == full) {
+        Some(CleanupReason::Merged)
+    } else if own && squashed.iter().any(|m| m == full) {
+        Some(CleanupReason::Squashed)
+    } else if r.is_some_and(|r| r.tracking.gone) {
+        Some(CleanupReason::UpstreamGone)
+    } else {
+        None
+    }
+}
+
+fn branch_ref<'a>(refs: &'a [Ref], full: &str) -> Option<&'a Ref> {
+    refs.iter()
+        .find(|r| r.kind == RefKind::Branch && r.name == full)
+}
+
+/// A linked worktree whose work is finished (its chip's quiet marker).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinishedWorktree {
+    pub path: PathBuf,
+    pub reason: CleanupReason,
+    /// What it is finished against: the base (`origin/main`) when merged
+    /// or squashed, the upstream's remote (`origin`) when gone.
+    pub into: String,
+}
+
+/// The linked worktrees whose work is finished (see [`finish_reason`]),
+/// the current one included.
+pub fn finished_worktrees(
+    worktrees: &[Worktree],
+    refs: &[Ref],
+    into: &MergedInto,
+) -> Vec<FinishedWorktree> {
+    worktrees
+        .iter()
+        .filter_map(|wt| {
+            let reason = finish_reason(wt, refs, into)?;
+            let into = match reason {
+                CleanupReason::UpstreamGone => wt
+                    .branch
+                    .as_deref()
+                    .and_then(|full| branch_ref(refs, full))
+                    .and_then(|r| r.upstream.as_deref())
+                    .and_then(|u| u.strip_prefix("refs/remotes/"))
+                    .and_then(|u| u.split('/').next())
+                    .unwrap_or_default()
+                    .to_owned(),
+                _ => into.base.to_owned(),
+            };
+            Some(FinishedWorktree {
+                path: wt.path.clone(),
+                reason,
+                into,
+            })
+        })
+        .collect()
+}
+
+/// Linked worktrees whose work is finished (see [`finish_reason`]), except
+/// `current`, with what removing them would discard.
 pub fn cleanup_candidates(
     worktrees: &[Worktree],
     refs: &[Ref],
-    merged: &[String],
-    squashed: &[String],
-    base: &str,
+    into: &MergedInto,
     badges: &HashMap<PathBuf, Badge>,
     current: &Path,
 ) -> Vec<CleanupCandidate> {
-    let base_branch = base.rsplit('/').next().unwrap_or(base);
     let same = |a: &Path, b: &Path| a.components().eq(b.components());
     worktrees
         .iter()
-        .filter(|wt| !wt.is_main && !wt.bare && wt.prunable.is_none() && !same(&wt.path, current))
+        .filter(|wt| !same(&wt.path, current))
         .filter_map(|wt| {
+            let reason = finish_reason(wt, refs, into)?;
             let full = wt.branch.as_deref()?;
-            let branch = wt.branch_name()?;
-            if branch == base || branch == base_branch {
-                return None;
-            }
-            let r = refs
-                .iter()
-                .find(|r| r.kind == RefKind::Branch && r.name == full);
-            let reason = if merged.iter().any(|m| m == full) {
-                CleanupReason::Merged
-            } else if squashed.iter().any(|m| m == full) {
-                CleanupReason::Squashed
-            } else if r.is_some_and(|r| r.tracking.gone) {
-                CleanupReason::UpstreamGone
-            } else {
-                return None;
-            };
+            let r = branch_ref(refs, full);
             Some(CleanupCandidate {
                 path: wt.path.clone(),
-                branch: branch.to_owned(),
+                branch: wt.branch_name()?.to_owned(),
                 reason,
                 changed: badges.get(&wt.path).map(|b| b.changed),
                 ahead: r.map_or(0, |r| r.tracking.ahead),
@@ -376,18 +456,24 @@ mod tests {
             locked,
             missing,
             wt("/w/current", Some("current-merged")),
+            wt("/w/fresh", Some("fresh")),
         ];
-        let refs = vec![
+        let mut refs = vec![
             reference("refs/heads/done", RefKind::Branch, None, false, 0),
             reference("refs/heads/squashed", RefKind::Branch, None, true, 2),
             reference("refs/heads/active", RefKind::Branch, None, false, 1),
         ];
+        refs[1].upstream = Some("refs/remotes/origin/squashed".into());
+        let mut fresh = reference("refs/heads/fresh", RefKind::Branch, None, false, 0);
+        fresh.target = "fresh-tip".into();
+        refs.push(fresh);
         let merged: Vec<String> = [
             "done",
             "done-too",
             "main",
             "merged-missing",
             "current-merged",
+            "fresh",
         ]
         .iter()
         .map(|b| format!("refs/heads/{b}"))
@@ -401,15 +487,15 @@ mod tests {
         )]
         .into();
         let squashed = ["refs/heads/squash-merged".to_owned()];
-        let found = cleanup_candidates(
-            &worktrees,
-            &refs,
-            &merged,
-            &squashed,
-            "origin/main",
-            &badges,
-            Path::new("/w/current"),
-        );
+        // `fresh` was made from the base and has no commit yet.
+        let line = ["fresh-tip".to_owned()];
+        let into = MergedInto {
+            base: "origin/main",
+            merged: &merged,
+            squashed: &squashed,
+            line: &line,
+        };
+        let found = cleanup_candidates(&worktrees, &refs, &into, &badges, Path::new("/w/current"));
         let summary: Vec<(&str, CleanupReason, Option<usize>, u32, bool)> = found
             .iter()
             .map(|c| (c.branch.as_str(), c.reason, c.changed, c.ahead, c.locked))
@@ -421,6 +507,25 @@ mod tests {
                 ("squashed", CleanupReason::UpstreamGone, None, 2, false),
                 ("squash-merged", CleanupReason::Squashed, None, 0, false),
                 ("done-too", CleanupReason::Merged, None, 0, true),
+            ]
+        );
+        // The marker's list: the same worktrees, the current one too.
+        let finished: Vec<(String, CleanupReason, String)> =
+            finished_worktrees(&worktrees, &refs, &into)
+                .into_iter()
+                .map(|f| (f.path.to_string_lossy().into_owned(), f.reason, f.into))
+                .collect();
+        let row = |path: &str, reason: CleanupReason, into: &str| {
+            (path.to_owned(), reason, into.to_owned())
+        };
+        assert_eq!(
+            finished,
+            [
+                row("/w/done", CleanupReason::Merged, "origin/main"),
+                row("/w/squashed", CleanupReason::UpstreamGone, "origin"),
+                row("/w/squash-merged", CleanupReason::Squashed, "origin/main"),
+                row("/w/locked", CleanupReason::Merged, "origin/main"),
+                row("/w/current", CleanupReason::Merged, "origin/main"),
             ]
         );
     }

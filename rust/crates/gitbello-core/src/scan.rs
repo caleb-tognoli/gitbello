@@ -129,6 +129,17 @@ fn classify(dir: &Path) -> Option<Found> {
     is_bare.then_some(Found::Repo { bare: true })
 }
 
+/// A worktree's own git dir: its `.git` folder, or where its `.git` file
+/// points (a linked worktree's `<common>/worktrees/<name>`).
+pub(crate) fn worktree_git_dir(worktree: &Path) -> Option<PathBuf> {
+    let dot_git = worktree.join(".git");
+    if dot_git.is_dir() {
+        Some(dot_git)
+    } else {
+        read_git_file(&dot_git)
+    }
+}
+
 /// The git dir a `.git` file points at (`gitdir: <path>`, relative to the
 /// file's folder when not absolute).
 fn read_git_file(file: &Path) -> Option<PathBuf> {

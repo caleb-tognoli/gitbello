@@ -41,7 +41,7 @@ use crate::repo::{
 };
 use crate::scan::ScanHit;
 use crate::sidebar::Badge;
-use crate::worktrees::CleanupCandidate;
+use crate::worktrees::{CleanupCandidate, FinishedWorktree};
 
 pub type JobId = u64;
 
@@ -235,6 +235,8 @@ pub enum JobOutput {
     },
     /// Worktrees the cleanup flow can offer.
     Cleanup(Vec<CleanupCandidate>),
+    /// The linked worktrees whose work is finished.
+    Finished(Vec<FinishedWorktree>),
     /// A discard finished; these `(path, blob id)` backups can undo it.
     Discarded(Vec<(PathBuf, String)>),
     /// A patch was read and checked (`Runtime::load_patch_check`).
@@ -723,7 +725,8 @@ impl Inner {
     }
 }
 
-/// Status of each worktree of `repo` that is present on disk.
+/// Status of each worktree of `repo` that is present on disk, with the
+/// operation in progress there (read from its git dir's marker files).
 fn worktree_badges(
     backend: &dyn GitBackend,
     repo: &Path,
@@ -736,7 +739,9 @@ fn worktree_badges(
         }
         // A worktree that cannot be read just has no badge.
         if let Ok(status) = backend.status(&worktree.path, cancel) {
-            badges.push((worktree.path, Badge::new(Some(&status), None)));
+            let operation = crate::scan::worktree_git_dir(&worktree.path)
+                .and_then(|dir| crate::repo::detect_operation(&dir));
+            badges.push((worktree.path, Badge::new(Some(&status), operation)));
         }
     }
     Ok(badges)

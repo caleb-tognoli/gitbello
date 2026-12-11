@@ -1,11 +1,13 @@
 class_name WorktreeListPopover
 extends PopupPanel
 ## The strip's list of every worktree (its worktree icon), like the branch
-## list: a filter, then one row each with its marker, folder and branch, the
-## changed files and the commits to push and pull in pills (`SyncCounts`),
-## the shown worktree's row highlighted, then the worktree actions: New
-## worktree and Clean up (a missing folder's row offers Locate… and Delete…
-## in its menu; Prune is in the Repository menu).
+## list: a filter, then one row each with its folder and `StatusMarker`, its
+## branch, the changed files and the commits to push and pull in pills
+## (`SyncCounts`), finished worktrees last, the shown worktree's row
+## highlighted, then the worktree actions: New worktree and Clean up, which
+## counts the finished worktrees ("2 merged · Clean up…") when there are any
+## (a missing folder's row offers Locate… and Delete… in its menu; Prune is in
+## the Repository menu).
 ## Typing filters by folder or branch; Enter chooses the first match (the
 ## shown worktree when there is no filter; with no match, New worktree with
 ## the text as the branch name), Down moves into the rows and Up on
@@ -44,6 +46,8 @@ var _anchor: Control = null
 var _chose: bool = false
 ## The anchor window's UI scale, for the popup's size.
 var _scale: float = 1.0
+## How many of the listed worktrees are finished (Clean up's label).
+var _finished: int = 0
 
 
 func _ready() -> void:
@@ -138,8 +142,11 @@ func fill(worktrees: Array[Dictionary], selected_path: String) -> Button:
 		_rows.remove_child(child)
 		child.queue_free()
 	_selected_row = null
+	_finished = 0
 	var first: Button = null
 	for wt: Dictionary in worktrees:
+		if StatusMarker.is_finished(wt):
+			_finished += 1
 		var row: Button = _row(wt, Paths.same(String(wt["path"]), selected_path))
 		_rows.add_child(row)
 		if first == null:
@@ -266,11 +273,15 @@ func _update_texts() -> void:
 	for id: StringName in _footer_buttons:
 		var button: Button = _footer_buttons[id]
 		var action: ActionRegistry.Action = Actions.get_action(id)
+		# Clean up counts the finished worktrees, when there are any.
+		var counted: bool = id == &"worktree.cleanup" and _finished > 0
+		button.text = tr("%d merged · Clean up…") % _finished if counted else ""
 		if action == null:
 			button.hide()
 			continue
 		var enabled: bool = action.is_enabled()
-		button.text = action.label if bool(button.get_meta(&"labelled")) else ""
+		if not counted:
+			button.text = action.label if bool(button.get_meta(&"labelled")) else ""
 		button.tooltip_text = Actions.tooltip(id)
 		button.disabled = not enabled
 
@@ -300,15 +311,11 @@ func _row(wt: Dictionary, selected: bool) -> Button:
 	line.theme_type_variation = &"WorktreeListLine"
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(line)
-	var marker: TextureRect = TextureRect.new()
-	row.set_meta(&"marker", _marker(wt))
-	marker.texture = AppTheme.icon(_marker(wt))
-	marker.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
-	marker.modulate = get_theme_color(&"conflict_color", &"WorktreeChip") if _marker(wt) == &"GitConflict" \
-			else get_theme_color(&"icon_color", THEME_TYPE)
-	line.add_child(marker)
 	var name_label: Label = _label("Name", String(wt["name"]), &"")
 	line.add_child(name_label)
+	var marker: StringName = StatusMarker.of_worktree(wt)
+	row.set_meta(&"marker", String(marker))
+	StatusMarker.make(marker, line)
 	var branch: Label = _label("Branch", _branch_text(wt), &"DimLabel")
 	branch.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	# A long branch name is cut short; the tooltip has the folder's path.
@@ -367,16 +374,6 @@ func _label(node_name: String, text: String, variation: StringName) -> Label:
 	return label
 
 
-## A missing folder, an operation or conflicts, a lock, else the worktree icon.
-static func _marker(wt: Dictionary) -> StringName:
-	if bool(wt["prunable"]):
-		return &"StatusWarning"
-	if int(wt.get("conflicts", 0)) > 0 or not String(wt.get("operation", "")).is_empty():
-		return &"GitConflict"
-	if bool(wt["locked"]):
-		return &"Lock"
-	return &"GitWorktree"
-
 
 func _branch_text(wt: Dictionary) -> String:
 	if bool(wt["detached"]):
@@ -406,4 +403,6 @@ func _tooltip(wt: Dictionary) -> String:
 		lines.append(tr("Locked") + (": " + reason if not reason.is_empty() else ""))
 	if bool(wt["prunable"]):
 		lines.append(tr("Folder missing"))
+	if StatusMarker.is_finished(wt):
+		lines.append(StatusMarker.finished_text(wt))
 	return "\n".join(lines)

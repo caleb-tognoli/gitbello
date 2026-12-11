@@ -150,7 +150,8 @@ static func needed(worktrees: Array[Dictionary]) -> bool:
 	return false
 
 
-## The main worktree first, then the linked ones by folder name.
+## The main worktree first, then the linked ones by folder name, finished
+## ones last.
 static func _ordered(worktrees: Array[Dictionary]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for wt: Dictionary in worktrees:
@@ -159,6 +160,9 @@ static func _ordered(worktrees: Array[Dictionary]) -> Array[Dictionary]:
 	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
 		if bool(a["is_main"]) != bool(b["is_main"]):
 			return bool(a["is_main"])
+		# Finished work goes last, so live worktrees come first.
+		if StatusMarker.is_finished(a) != StatusMarker.is_finished(b):
+			return StatusMarker.is_finished(b)
 		return String(a["name"]).naturalnocasecmp_to(String(b["name"])) < 0)
 	return out
 

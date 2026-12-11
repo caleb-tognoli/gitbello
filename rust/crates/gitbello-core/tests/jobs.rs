@@ -265,6 +265,15 @@ impl GitBackend for FakeBackend {
     fn worktree_op(&self, _: &Path, _: &WorktreeOp, _: &CancelToken) -> Result<(), GitError> {
         Ok(())
     }
+    fn first_parent_line(
+        &self,
+        _: &Path,
+        _: &str,
+        _: usize,
+        _: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        Ok(Vec::new())
+    }
     fn merged_branches(&self, _: &Path, _: &str, _: &CancelToken) -> Result<Vec<String>, GitError> {
         Ok(Vec::new())
     }

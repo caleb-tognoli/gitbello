@@ -1022,7 +1022,7 @@ func show_ref_menu(ref: Dictionary, at_position: Vector2) -> void:
 	_menu_commit = {}
 	var entries: Array = Menus.ref(String(ref["type"]))
 	if String(ref["type"]) == "worktree":
-		entries = Menus.worktree(_branch_scope(String(ref.get("branch", ""))))
+		entries = Menus.worktree(_branch_scope(String(ref.get("branch", ""))), bool(ref.get("finished", false)))
 	show_menu(entries, at_position)
 
 
