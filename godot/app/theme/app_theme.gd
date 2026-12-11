@@ -2379,7 +2379,7 @@ static func _add_checks(theme: Theme, p: Palette) -> void:
 			theme.set_icon(StringName("radio_unchecked" + suffix), type, radio_unchecked)
 		theme.set_icon(StringName("checked" + suffix), &"Tree", checked)
 		theme.set_icon(StringName("unchecked" + suffix), &"Tree", unchecked)
-		theme.set_icon(StringName("indeterminate" + suffix), &"Tree", _check_icon("dash", on, mark, alpha))
+		theme.set_icon(StringName("indeterminate" + suffix), &"Tree", _check_icon("partial", on, off, alpha))
 		var switch_on: DPITexture = _check_icon("switch_on", on, mark, alpha)
 		var switch_off: DPITexture = _check_icon("switch_off", off, mark, alpha)
 		for mirrored: String in ["", "_mirrored"]:
@@ -2391,9 +2391,10 @@ static func _add_checks(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"button_unchecked_color", &"CheckButton", Color.WHITE)
 
 
-## One check icon: `kind` is `check`, `box`, `dash`, `radio`, `circle`,
+## One check icon: `kind` is `check`, `box`, `partial`, `radio`, `circle`,
 ## `switch_on` or `switch_off`; `color` fills (on) or outlines (off), `mark`
-## is the tick, dash, dot or knob on a filled one. Cached by its SVG.
+## is the tick, dot or knob on a filled one and the outline around
+## `partial`'s filled square. Cached by its SVG.
 static func _check_icon(kind: String, color: String, mark: String, alpha: float) -> DPITexture:
 	var width: int = 28 if kind.begins_with("switch") else 16
 	var svg: String = '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="16" opacity="%.2f">' % [width, alpha]
@@ -2401,9 +2402,9 @@ static func _check_icon(kind: String, color: String, mark: String, alpha: float)
 		"check":
 			svg += '<rect x="1" y="1" width="14" height="14" rx="3" fill="#%s"/>' % color
 			svg += '<path d="M4.5 8.25l2.5 2.5 4.5-5" fill="none" stroke="#%s" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' % mark
-		"dash":
-			svg += '<rect x="1" y="1" width="14" height="14" rx="3" fill="#%s"/>' % color
-			svg += '<path d="M4.5 8h7" stroke="#%s" stroke-width="2" stroke-linecap="round"/>' % mark
+		"partial":
+			svg += '<rect x="1.5" y="1.5" width="13" height="13" rx="2.5" fill="none" stroke="#%s"/>' % mark
+			svg += '<rect x="4.5" y="4.5" width="7" height="7" rx="1.5" fill="#%s"/>' % color
 		"box":
 			svg += '<rect x="1.5" y="1.5" width="13" height="13" rx="2.5" fill="none" stroke="#%s"/>' % color
 		"radio":

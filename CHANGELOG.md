@@ -6,6 +6,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Check boxes
+- A partly checked box is drawn as the empty box with a filled square inside, instead of
+  a filled box with a dash.
+
 ### Status markers
 - Worktree chips, the worktree list and Home show one status marker after the name: the
   conflict icon, a dot for changed files, or a muted merge icon for a finished worktree.
