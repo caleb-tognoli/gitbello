@@ -103,6 +103,10 @@ var _blame_lines: int = 0
 var _pending_line: int = -1
 ## The version to select once the versions list it (Blame before).
 var _pending_version: String = ""
+## A history brought back at launch (`restore_state`) until it reads: as
+## saved, so it saves the same until then.
+var _restoring: bool = false
+var _restored: Dictionary = {}
 ## The line Blame before was asked on, kept until its version is found (the
 ## blame still showing must not use it up); -1 for none.
 var _before_line: int = -1
@@ -572,17 +576,64 @@ func shown_path() -> String:
 
 
 func close() -> void:
+	reset()
+	closed.emit()
+
+
+## Ends the history and shows the empty state; the view stays open.
+func reset() -> void:
 	if session != null:
 		session.close_file_history()
 	_request = {}
 	_info = {}
 	_selected = ""
+	_restoring = false
 	_reset_blame()
 	_lines_panel.clear("No version selected", &"FileHistory")
 	_list.show_history({}, "")
 	_list.marked = ""
 	_update_blank()
-	closed.emit()
+
+
+## What a restart brings back (text values): the file, where its history is
+## read from, the lines of a line history and the version selected; empty
+## without a history.
+func saved_state() -> Dictionary:
+	if _request.is_empty():
+		return {}
+	if _restoring:
+		return _restored.duplicate()
+	var state: Dictionary = {"path": String(_request["path"]), "start": String(_request["start"]),
+		"start_name": String(_request["start_name"]), "version": _selected}
+	if is_line_history():
+		var lines: Vector2i = _request["lines"]
+		state["from"] = str(lines.x)
+		state["to"] = str(lines.y)
+		state["working"] = str(bool(_request.get("working", false)))
+	return state
+
+
+## Opens the history `state` describes (`saved_state`) and, once listed,
+## selects its version (else the newest). A history that no longer reads (its
+## start gone) leaves the empty state.
+func restore_state(state: Dictionary) -> void:
+	var path: String = String(state.get("path", ""))
+	if session == null or path.is_empty():
+		return
+	var start: String = String(state.get("start", ""))
+	var start_name: String = String(state.get("start_name", ""))
+	var from: int = String(state.get("from", "0")).to_int()
+	if from > 0:
+		open_lines(path, start, start_name, from, maxi(String(state.get("to", "0")).to_int(), from),
+				String(state.get("working", "")) == "true")
+	else:
+		open(path, start, start_name)
+	if _request.is_empty():
+		return
+	_restored = state.duplicate()
+	_restoring = true
+	_pending_version = String(state.get("version", ""))
+	_on_history_changed()
 
 
 # --- State ----------------------------------------------------------------------
@@ -600,6 +651,13 @@ func _on_history_changed() -> void:
 	var rows: int = _list.row_count()
 	_message.hide()
 	_empty.hide()
+	if _restoring and (not error.is_empty() or not loading and rows == 0 and not String(_request["start"]).is_empty()):
+		# Restored at launch, but it no longer reads (a start git no longer
+		# knows lists nothing): the empty state.
+		reset()
+		return
+	if not loading:
+		_restoring = false
 	if not error.is_empty():
 		_loading.hide_loading()
 		_message.text = tr("Could not read the history: %s") % String(error.get("stderr", error.get("message", "")))

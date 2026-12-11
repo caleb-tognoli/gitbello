@@ -4,8 +4,12 @@ extends Node
 ## on Changes, History and Shelves (opened by the repository's shelves), the
 ## popover (drawn in) with Compare dragged over the line, Compare and File
 ## history pinned and empty, Search opened on demand with its ×, Shelves at
-## zero in --clean, then the minimum window width (icons only). Each shot
-## prints the tabs as the switch shows them and the popover's rows.
+## zero in --clean; a restart (Compare, File history and Search open with a
+## selection, Shelves closed, left on File history; the tab closed and its
+## saved views put back as a quit keeps them, then reopened: File history,
+## Compare and Search as they were); then the minimum window width (icons
+## only). Each shot prints the tabs as the switch shows them, the popover's
+## rows and, after the restart, what each view shows.
 ## Pass --repo=<fixture with changes and a stash, e.g. CLI fixture repo-11>
 ## --clean=<a repository without stashes> --out=<directory>. Read-only on the
 ## repositories; it saves the view layout: set GITBELLO_CONFIG to a scratch
@@ -53,6 +57,8 @@ func _ready() -> void:
 		Actions.run_action(StringName("view.theme_" + mode))
 		WorktreeView.set_layout(ALL, [CHANGES, HISTORY] as Array[WorktreeView.View])
 		if not await _walk(repo, clean):
+			return
+		if not await _restart(repo):
 			return
 	Actions.run_action(&"view.theme_dark")
 	WorktreeView.set_layout(ALL, [CHANGES, HISTORY] as Array[WorktreeView.View])
@@ -118,6 +124,54 @@ func _walk(repo: String, clean: String) -> bool:
 	WorktreeView.set_layout(ALL, [CHANGES, HISTORY, SHELVES] as Array[WorktreeView.View])
 	await _shot(view, "shelves-none-pinned")
 	WorktreeView.set_layout(ALL, [CHANGES, HISTORY] as Array[WorktreeView.View])
+	_main.close_tab(_main.tab_count() - 1)
+	return true
+
+
+## Views left open with a selection come back after a restart.
+func _restart(repo: String) -> bool:
+	var page: RepoTab = _main.open_repo(repo)
+	var session: RepoSession = page.session
+	if not await _wait(func() -> bool: return session.is_ready() and not session.shelves().is_empty()):
+		return false
+	var view: WorktreeView = page.active_view()
+	view.open_compare("HEAD~2", "HEAD", false)
+	if not await _wait(func() -> bool: return view.compare().current_file() == "app.txt"):
+		return false
+	view.open_search("repo")
+	if not await _wait(func() -> bool: return view.search().has_matches()):
+		return false
+	view.open_file_history("app.txt")
+	var versions: FileHistoryList = view.file_view().version_list()
+	if not await _wait(func() -> bool: return versions.row_count() >= 3):
+		return false
+	versions.select_only(versions.row_count() - 1)
+	view.close_view(SHELVES)
+	view.show_view(FILE)
+	await _shot(view, "before-restart")
+	_main.save_open_views()
+	var saved: Dictionary = Core.saved_views(session.repo_path())
+	print("  saved: %s" % [saved])
+	_main.close_tab(_main.tab_count() - 1)
+	# What a quit keeps (closing the tab forgot it).
+	Core.set_saved_views(repo, saved)
+	WorktreeView.shared_view = WorktreeView.start_view()
+	page = _main.open_repo(repo)
+	session = page.session
+	view = page.active_view()
+	if not await _wait(func() -> bool:
+		return session.is_ready() and view.file_view().version_list().cursor == view.file_view().version_list().row_count() - 1 \
+				and view.file_view().version_list().row_count() >= 3):
+		return false
+	await _shot(view, "after-restart-file-history")
+	view.show_view(COMPARE)
+	if not await _wait(func() -> bool: return view.compare().current_file() == "app.txt"):
+		return false
+	await _shot(view, "after-restart-compare")
+	view.show_view(SEARCH)
+	if not await _wait(func() -> bool: return view.search().has_matches()):
+		return false
+	await _shot(view, "after-restart-search")
 	_main.close_tab(_main.tab_count() - 1)
 	return true
 
@@ -217,6 +271,14 @@ func _shot(view: WorktreeView, what: String) -> void:
 		print("  compare empty state: %s" % view.compare().blank_state().visible)
 	elif view.view == FILE:
 		print("  file history empty state: %s" % view.file_view().blank_state().visible)
+	if view.view == COMPARE and view.compare().has_comparison():
+		print("  compare: %s, focus %s, file %s" % [view.compare().shown_request(),
+				view.compare().focused_commit().left(7), view.compare().current_file()])
+	elif view.view == FILE and view.file_view().has_history():
+		print("  file history: %s, version %s" % [view.file_view().shown_path(),
+				String(view.file_view().current_version().get("subject", "uncommitted"))])
+	elif view.view == SEARCH and view.search().is_open():
+		print("  search: %s, match %s" % [view.search().field().text(), view.search().selected_match()])
 	if popover != null and popover.visible:
 		var rows: Array[Dictionary] = popover.shown_rows()
 		for i: int in rows.size():

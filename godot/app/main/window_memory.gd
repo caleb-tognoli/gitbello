@@ -33,14 +33,14 @@ func restore(window: Window) -> void:
 		if int(saved.get("maximized", 0)) != 0:
 			window.mode = Window.MODE_MAXIMIZED
 	_windowed = Rect2i(window.position, window.size)
-	window.size_changed.connect(_follow)
+	window.size_changed.connect(follow)
 
 
 ## Saves the window's state (on quit).
 func save() -> void:
 	if _window == null:
 		return
-	_follow()
+	follow()
 	var mode: Window.Mode = _window.mode
 	var maximized: bool = mode in [Window.MODE_MAXIMIZED, Window.MODE_FULLSCREEN, Window.MODE_EXCLUSIVE_FULLSCREEN]
 	var values: Dictionary[String, int] = {"x": _windowed.position.x, "y": _windowed.position.y,
@@ -49,7 +49,10 @@ func save() -> void:
 		Core.set_repo_ui_state(KEY, name, values[name])
 
 
-func _follow() -> void:
+## Remembers the window's rect while it is windowed: on a resize, and on a
+## move (`Main` forwards `NOTIFICATION_WM_POSITION_CHANGED`), so maximizing
+## after a move comes back where it was moved to.
+func follow() -> void:
 	if _window != null and _window.mode == Window.MODE_WINDOWED:
 		_windowed = Rect2i(_window.position, _window.size)
 

@@ -147,7 +147,8 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   - native file dialogs on
   - the untyped-declaration GDScript warning set to **error**
   - a sensible minimum window size
-- **Window memory:** `WindowMemory` saves the window's last windowed rect and whether it
+- **Window memory:** `WindowMemory` saves the window's last windowed rect (followed on
+  resizes and, through `Main`'s `NOTIFICATION_WM_POSITION_CHANGED`, on moves) and whether it
   was maximized when the app quits (app-wide UI state `gitbello:window`) and restores
   them at launch, before the UI scale is worked out; a rect whose top edge is on no
   screen opens centred on the primary screen. Only a `Main` that is the tree's current
@@ -184,7 +185,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   - keybindings
   - theme override, interface language, accent colour, added/removed colours
   - diff settings (`diff_text_mode`, `diff_image_mode`, `diff_markdown_mode`, `diff_minimap`), history rows and graph, blame options, avatar settings and providers, the ignore-folder hint
-- Per-repo user state (last selected branch, History's scope, Compare's recent comparisons, the Ignore dialog's target, dismissed hints, each worktree's unsent commit message) is stored in the app's data dir in `repos.toml`, keyed by the repo's canonical path. Panel sizes (the shared sidebar width, the shelf files' width, the commit details' height and files width) are app-wide, in the same file under `gitbello:panes`: every tab and worktree uses them and follows a resize at once.
+- Per-repo user state (last selected branch, History's scope, Compare's recent comparisons, the Ignore dialog's target, dismissed hints, each worktree's unsent commit message, each worktree's open views with what Compare, File history and Search show in them, `ui_state::SavedViews`) is stored in the app's data dir in `repos.toml`, keyed by the repo's canonical path. Panel sizes (the shared sidebar width, the shelf files' width, the commit details' height and files width) are app-wide, in the same file under `gitbello:panes`: every tab and worktree uses them and follows a resize at once.
 - The repository library is `library.toml` in the same dir: one `[[repo]]` per repository (`path`, optional `name`, `pinned`, `added`, `opened`, `root_commit`, and `[repo.setup]` with the worktree setup's `copy` and `command`), unknown keys kept; a broken file is set aside as `library.toml.broken` and the list starts empty, with a toast.
 - The cache dir (`paths::cache_dir`, `GITBELLO_CACHE_DIR` in tests) holds opened file versions (`versions/`, cleared at startup), profile pictures (`avatars/`), the icons of Open in ▸'s apps (`app-icons/`, §3.11) and the remotes' tags from the last fetch (`remote-tags/`, one file per repository).
 - **Never write to the user's repo** beyond what the user asks for (ignore rules, commits, …).

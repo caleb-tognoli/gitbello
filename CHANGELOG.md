@@ -30,8 +30,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   group in the switch too.
 - Shelves stays open when it has no shelves; after its × it comes back with the next shelf.
 - Pinned Compare and File history show Compare with… and Choose file… when empty.
-- The app opens on the last view when it is pinned; a narrow header shows the tabs as icons,
-  with a × only on the current one.
+- A narrow header shows the tabs as icons, with a × only on the current one.
+- After a restart each worktree comes back with its open views and what Compare, File
+  history and Search showed, selection included, and on the view you left. A comparison or
+  history whose branch or commit is gone comes back empty; Shelves closed by hand stays
+  closed. Closing the repository tab or the worktree's chip forgets them.
+- The window comes back where it was moved to before it was maximized.
 
 ### Cherry-pick
 - Cherry-pick opens the merge dialog: it checks the commits first, listing the conflicts

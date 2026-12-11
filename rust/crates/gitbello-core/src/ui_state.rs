@@ -17,6 +17,67 @@ pub const FILE_NAME: &str = "repos.toml";
 /// The table of app-wide lists (no repository path looks like it).
 const APP_TABLE: &str = "*";
 
+/// The key of a worktree's saved views inside its table.
+const VIEWS_KEY: &str = "views";
+/// The key of the open views' ids inside [`VIEWS_KEY`].
+const OPEN_KEY: &str = "open";
+
+/// A worktree's views as they were left: which views opened on demand are
+/// open, and what each view that keeps content showed (its request and the
+/// selection in it), as text values by name. The app reads the values; the
+/// core only keeps them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedViews {
+    /// Ids of the views open on demand, in no particular order.
+    pub open: Vec<String>,
+    /// Per view id, its values (empty views are left out).
+    pub views: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+impl SavedViews {
+    fn from_table(table: &Table) -> Self {
+        let mut saved = Self::default();
+        for (name, value) in table {
+            match value {
+                Value::Array(items) if name == OPEN_KEY => {
+                    saved.open = items
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect();
+                }
+                Value::Table(values) => {
+                    let values: BTreeMap<String, String> = values
+                        .iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                        .collect();
+                    if !values.is_empty() {
+                        saved.views.insert(name.clone(), values);
+                    }
+                }
+                _ => {}
+            }
+        }
+        saved
+    }
+
+    fn to_table(&self) -> Table {
+        let mut table = Table::new();
+        let open = self.open.iter().cloned().map(Value::String).collect();
+        table.insert(OPEN_KEY.to_owned(), Value::Array(open));
+        for (id, values) in &self.views {
+            if id == OPEN_KEY || values.is_empty() {
+                continue;
+            }
+            let values: Table = values
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect();
+            table.insert(id.clone(), Value::Table(values));
+        }
+        table
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct UiState {
     /// `None` keeps the state in memory only.
@@ -24,6 +85,8 @@ pub struct UiState {
     repos: BTreeMap<String, BTreeMap<String, i64>>,
     /// Lists of strings per repository (Compare's recent comparisons).
     lists: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    /// The views each worktree was left with.
+    views: BTreeMap<String, SavedViews>,
 }
 
 impl UiState {
@@ -37,6 +100,7 @@ impl UiState {
             .unwrap_or_default();
         let mut repos = BTreeMap::new();
         let mut lists = BTreeMap::new();
+        let mut views = BTreeMap::new();
         for (repo, values) in table {
             let Value::Table(values) = values else {
                 continue;
@@ -55,6 +119,9 @@ impl UiState {
                             .collect();
                         strings.insert(name, items);
                     }
+                    Value::Table(table) if name == VIEWS_KEY => {
+                        views.insert(repo.clone(), SavedViews::from_table(&table));
+                    }
                     _ => {}
                 }
             }
@@ -65,7 +132,47 @@ impl UiState {
                 lists.insert(repo, strings);
             }
         }
-        Self { path, repos, lists }
+        Self {
+            path,
+            repos,
+            lists,
+            views,
+        }
+    }
+
+    /// The views `worktree` was left with, or `None` when nothing is saved
+    /// for it (a worktree never opened, or one whose tab was closed).
+    pub fn views(&self, worktree: &Path) -> Option<SavedViews> {
+        self.views.get(&key(worktree)).cloned()
+    }
+
+    /// Saves the views `worktree` is left with; nothing is written when they
+    /// did not change.
+    pub fn set_views(&mut self, worktree: &Path, views: SavedViews) -> Result<(), ConfigError> {
+        let key = key(worktree);
+        if self.views.get(&key) == Some(&views) {
+            return Ok(());
+        }
+        self.views.insert(key, views);
+        self.save()
+    }
+
+    /// Forgets the views saved for every worktree (tests start like a
+    /// first launch).
+    pub fn forget_all_views(&mut self) -> Result<(), ConfigError> {
+        if self.views.is_empty() {
+            return Ok(());
+        }
+        self.views.clear();
+        self.save()
+    }
+
+    /// Forgets the views saved for `worktree` (its tab or chip closed).
+    pub fn forget_views(&mut self, worktree: &Path) -> Result<(), ConfigError> {
+        if self.views.remove(&key(worktree)).is_none() {
+            return Ok(());
+        }
+        self.save()
     }
 
     /// The list `name` saved for `repo` (empty when none).
@@ -145,8 +252,12 @@ impl UiState {
     pub fn rename(&mut self, old: &Path, new: &Path) -> Result<(), ConfigError> {
         let values = self.repos.remove(&key(old));
         let lists = self.lists.remove(&key(old));
-        if values.is_none() && lists.is_none() {
+        let views = self.views.remove(&key(old));
+        if values.is_none() && lists.is_none() && views.is_none() {
             return Ok(());
+        }
+        if let Some(views) = views {
+            self.views.entry(key(new)).or_insert(views);
         }
         let target = self.repos.entry(key(new)).or_default();
         for (name, value) in values.unwrap_or_default() {
@@ -187,6 +298,14 @@ impl UiState {
                     let items = items.iter().cloned().map(Value::String).collect();
                     values.insert(name.clone(), Value::Array(items));
                 }
+            }
+        }
+        for (repo, views) in &self.views {
+            let entry = table
+                .entry(repo.clone())
+                .or_insert_with(|| Value::Table(Table::new()));
+            if let Value::Table(values) = entry {
+                values.insert(VIEWS_KEY.to_owned(), Value::Table(views.to_table()));
             }
         }
         let tmp = path.with_extension("toml.tmp");
@@ -313,6 +432,71 @@ mod tests {
         let mut moved = loaded;
         moved.rename(repo, Path::new("/new/place")).unwrap();
         assert_eq!(moved.list(Path::new("/new/place"), "compare_recent"), items);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saves_views_per_worktree_and_forgets_them() {
+        let dir = std::env::temp_dir().join(format!("gitbello ui views {}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join(FILE_NAME);
+        let worktree = Path::new("/repos/my repö-wt");
+        let mut state = UiState::load(Some(file.clone()));
+        assert_eq!(state.views(worktree), None);
+        state.set(worktree, "history_width", 300).unwrap();
+        let mut views = SavedViews {
+            open: vec!["compare".to_owned(), "file".to_owned()],
+            ..SavedViews::default()
+        };
+        let compare: BTreeMap<String, String> = [
+            ("left", "main"),
+            ("right", "feature/ä \"x\""),
+            ("working", "false"),
+            ("file", "src/a b.rs"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect();
+        views.views.insert("compare".to_owned(), compare);
+        views.views.insert("search".to_owned(), BTreeMap::new());
+        state.set_views(worktree, views.clone()).unwrap();
+
+        let loaded = UiState::load(Some(file.clone()));
+        let mut expected = views.clone();
+        expected.views.remove("search");
+        assert_eq!(loaded.views(worktree), Some(expected.clone()));
+        assert_eq!(loaded.get(worktree).get("history_width"), Some(&300));
+        assert_eq!(
+            loaded.views(Path::new("/repos/my repö-wt/")),
+            Some(expected.clone()),
+            "the same folder written differently"
+        );
+
+        // Nothing open is still something saved (Shelves closed by hand).
+        let empty = SavedViews::default();
+        let mut state = loaded;
+        state.set_views(worktree, empty.clone()).unwrap();
+        assert_eq!(
+            UiState::load(Some(file.clone())).views(worktree),
+            Some(empty)
+        );
+
+        state.set_views(worktree, expected.clone()).unwrap();
+        state.rename(worktree, Path::new("/repos/moved")).unwrap();
+        assert_eq!(state.views(worktree), None);
+        assert_eq!(state.views(Path::new("/repos/moved")), Some(expected));
+
+        state.forget_views(Path::new("/repos/moved")).unwrap();
+        state.forget_views(Path::new("/repos/moved")).unwrap();
+        state.set_views(worktree, SavedViews::default()).unwrap();
+        state.forget_all_views().unwrap();
+        assert_eq!(state.views(worktree), None);
+        let loaded = UiState::load(Some(file));
+        assert_eq!(loaded.views(Path::new("/repos/moved")), None);
+        assert_eq!(
+            loaded.get(Path::new("/repos/moved")).get("history_width"),
+            Some(&300)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

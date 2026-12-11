@@ -57,6 +57,12 @@ var date_format: Callable = Callable():
 ## The request shown (`{left, right, working, mode}`), or empty.
 var _request: Dictionary = {}
 var _info: Dictionary = {}
+## A comparison brought back at launch (`restore_state`) until it shows:
+## what was selected in it, the commit the files narrowed to and the file.
+var _restoring: bool = false
+var _restored: Dictionary = {}
+var _restore_focus: String = ""
+var _restore_file: String = ""
 ## The request last saved among the recent comparisons.
 var _recorded: Dictionary = {}
 
@@ -347,14 +353,50 @@ func shown_request() -> Dictionary:
 
 
 func close() -> void:
+	reset()
+	closed.emit()
+
+
+## Ends the comparison and shows the empty state; the view stays open.
+func reset() -> void:
 	if session != null:
 		session.close_compare()
 	_request = {}
 	_info = {}
+	_restoring = false
 	_files.show_files(0)
 	_commits.show_commits({}, "", "", "")
 	_update_blank()
-	closed.emit()
+
+
+## What a restart brings back (text values): the comparison, its file filter,
+## the commit the files are narrowed to and the file selected; empty without
+## a comparison.
+func saved_state() -> Dictionary:
+	if _request.is_empty():
+		return {}
+	if _restoring:
+		# Not shown yet: what it was asked to bring back.
+		return _restored.duplicate()
+	return {"left": String(_request["left"]), "right": String(_request["right"]),
+		"working": str(bool(_request["working"])), "mode": String(_request["mode"]), "filter": _filter.text(),
+		"focus": focused_commit(), "file": current_file()}
+
+
+## Opens the comparison `state` describes (`saved_state`) and, once it
+## loads, selects its commit and file (else the first file). A side git no
+## longer knows leaves the empty state.
+func restore_state(state: Dictionary) -> void:
+	var left: String = String(state.get("left", ""))
+	var working: bool = String(state.get("working", "")) == "true"
+	if session == null or left.is_empty():
+		return
+	_restored = state.duplicate()
+	_restoring = true
+	_restore_focus = String(state.get("focus", ""))
+	_restore_file = String(state.get("file", ""))
+	open(left, String(state.get("right", "")), working, String(state.get("mode", "")),
+			String(state.get("filter", "")))
 
 
 ## Whether the sides can swap: not while the working copy is a side (it is
@@ -515,6 +557,10 @@ func _on_compare_changed() -> void:
 			_header.set_text("")
 			_header.show_counts(0, 0)
 		"error":
+			if _restoring:
+				# Restored at launch, but a side is gone: the empty state.
+				reset()
+				return
 			_loading.hide_loading()
 			_files.show_files(0)
 			_commits.show_commits({}, "", "", "")
@@ -525,6 +571,12 @@ func _on_compare_changed() -> void:
 			_message.show()
 			_diff_panel.clear("")
 		"ready":
+			if _restoring and not _restore_focus.is_empty():
+				var focus: String = _restore_focus
+				_restore_focus = ""
+				if focus != focused_commit() and session.compare_commit_index(focus) >= 0:
+					focus_commit(focus)
+					return
 			_remember()
 			_commits.show_commits(_info, _side_name("left"), _side_name("right"), focused_commit())
 			_show_details()
@@ -536,6 +588,11 @@ func _on_compare_changed() -> void:
 					_header.show_counts(0, 0)
 					return
 				"error":
+					if _restoring:
+						# The restored commit no longer reads: All changes.
+						_restoring = false
+						focus_commit("")
+						return
 					_loading.hide_loading()
 					_files.show_files(0)
 					_message.text = tr("Could not compare: %s") % String(
@@ -580,6 +637,10 @@ func _show_files() -> void:
 	_header.set_text(text)
 	_header.show_counts(int(_info.get("additions", 0)), int(_info.get("deletions", 0)))
 	var keep: String = _files.path_at(_files.cursor)
+	if _restoring:
+		keep = _restore_file
+		_restore_file = ""
+		_restoring = false
 	if keep.is_empty():
 		keep = String(session.compare_diff_info().get("path", ""))
 	_files.show_files(shown, keep)

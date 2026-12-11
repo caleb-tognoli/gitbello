@@ -221,6 +221,9 @@ func _exit_tree() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
 		request_quit()
+	elif what == NOTIFICATION_WM_POSITION_CHANGED:
+		if _window_memory != null:
+			_window_memory.follow()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		Core.mark_apps_stale()
 		var active: RepoTab = current_page()
@@ -699,9 +702,16 @@ func request_quit() -> void:
 			page.show_worktree(unsaved.worktree_path())
 		unsaved.leave_edits(request_quit)
 		return
+	save_open_views()
 	if _window_memory != null:
 		_window_memory.save()
 	get_tree().quit()
+
+
+## Saves every worktree's views for the next launch (the app quits).
+func save_open_views() -> void:
+	for page: RepoTab in _pages:
+		page.save_views()
 
 
 func _on_tab_changed(index: int) -> void:

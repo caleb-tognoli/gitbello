@@ -66,9 +66,11 @@ const SYNC_ICONS: Dictionary[String, StringName] = {
 }
 
 ## The view last chosen in the shown worktree: every worktree and tab shows it
-## when it is selected. At launch, the view saved last if it is pinned, else
-## the first pinned one (`start_view`).
+## when it is selected. At launch, the view saved last (`start_view`); a
+## worktree that does not show it shows its first pinned view.
 static var shared_view: View = View.HISTORY
+## The views whose content a restart brings back (`save_views`).
+const RESTORED_VIEWS: Array[View] = [View.COMPARE, View.FILE, View.SEARCH]
 ## Each view's id in the saved layout (`Core.view_layout()`).
 const VIEW_IDS: Dictionary[View, String] = {
 	View.CHANGES: "changes", View.HISTORY: "history", View.SHELVES: "shelves", View.COMPARE: "compare",
@@ -120,6 +122,12 @@ var _views_popover: ViewsPopover = null
 ## The shelves counted last, or -1 before the worktree's are read: a new
 ## shelf opens Shelves.
 var _shelf_count: int = -1
+## Whether the worktree was left with saved views (`_restore_views`): then
+## Shelves is open or closed as it was, rather than opening on its shelves.
+var _has_saved_views: bool = false
+## What Compare, File history and Search showed when the worktree was left,
+## brought back the first time each shows (`_restore_shown`).
+var _pending_restore: Dictionary[View, Dictionary] = {}
 ## Each view's name (the English key its button shows), and whether its
 ## button shows it now: when the header row does not fit, the tabs show
 ## icons only (the current one keeps its name if that fits).
@@ -410,6 +418,7 @@ func setup(value: RepoSession) -> void:
 	session.job_cancelled.connect(func(job: int, _label: String) -> void: _on_job_ended(job))
 	session.opened.connect(_restore_widths)
 	_restore_widths()
+	_restore_views()
 	_on_state()
 	var error: Dictionary = session.open_error()
 	if not error.is_empty():
@@ -449,6 +458,7 @@ func open_compare(left: String, right: String, working: bool, mode: String = "",
 	if session == null:
 		return
 	_open_tab(View.COMPARE)
+	_pending_restore.erase(View.COMPARE)
 	_compare.open(left, right, working, mode, filter)
 	show_view(View.COMPARE)
 	if not pick.is_empty():
@@ -473,7 +483,9 @@ func compare_close_button() -> Button:
 ## empty state; opened on demand, its button goes and the view it was opened
 ## from shows again.
 func _on_closable_closed(_tab: ClosableViewTab, which: View) -> void:
+	_pending_restore.erase(which)
 	if is_pinned(which):
+		save_views()
 		return
 	_close_tab(which)
 
@@ -499,6 +511,7 @@ func open_search(text: String = "", scope: Variant = null) -> void:
 	if session == null:
 		return
 	_open_tab(View.SEARCH)
+	_pending_restore.erase(View.SEARCH)
 	_search.open(text, scope)
 	show_view(View.SEARCH)
 	_search.focus_field()
@@ -556,6 +569,7 @@ func open_file_history(path: String, start: String = "", start_name: String = ""
 	if session == null or path.is_empty():
 		return
 	_open_tab(View.FILE)
+	_pending_restore.erase(View.FILE)
 	_file_view.open(path, start, start_name, line)
 	show_view(View.FILE)
 
@@ -1244,6 +1258,7 @@ func show_view(which: View) -> void:
 	if is_visible_in_tree():
 		shared_view = view
 		Core.set_last_view(VIEW_IDS[view])
+	save_views()
 	focus_view()
 
 
@@ -1356,12 +1371,13 @@ static func reload_layout() -> void:
 	_started = false
 
 
-## The view the app starts on: the one saved last if it is pinned, else the
-## first pinned view.
+## The view the app starts on: the one saved last (a worktree that does not
+## show it, its views restored, shows its first pinned view), else the first
+## pinned view.
 static func start_view() -> View:
 	var last: String = Core.last_view()
 	for each: View in VIEW_IDS:
-		if VIEW_IDS[each] == last and is_pinned(each):
+		if VIEW_IDS[each] == last:
 			return each
 	return pinned_views()[0]
 
@@ -1415,6 +1431,7 @@ func _open_tab(which: View) -> void:
 		return
 	_opened[which] = true
 	_arrange_switch()
+	save_views()
 
 
 ## Closes view `which` (its × or Close): Compare, File history and Search
@@ -1440,6 +1457,7 @@ func _close_tab(which: View) -> void:
 		return
 	_opened[which] = false
 	_arrange_switch()
+	save_views()
 	if view == which:
 		var back: View = _tabs[which].opened_from as View
 		show_view(back if back != which and is_shown(back) else pinned_views()[0])
@@ -1681,6 +1699,7 @@ func _apply_view(which: View) -> void:
 		_set_sidebar_width(_sidebar_width)
 	if session != null:
 		_update_banner()
+	_restore_shown()
 
 
 func focus_view() -> void:
@@ -1780,6 +1799,84 @@ func _repo_key() -> String:
 	return main if not main.is_empty() else worktree_path()
 
 
+# --- Saved views ----------------------------------------------------------------
+
+## Brings back the views this worktree was left with (`Core.saved_views`):
+## the views open on demand, and what Compare, File history and Search
+## showed, each loaded the first time it shows.
+func _restore_views() -> void:
+	var saved: Dictionary = Core.saved_views(session.repo_path())
+	if saved.is_empty():
+		return
+	_has_saved_views = true
+	var open: PackedStringArray = saved.get("open", PackedStringArray())
+	var contents: Dictionary = saved.get("views", {})
+	for each: View in VIEW_IDS:
+		var id: String = VIEW_IDS[each]
+		_opened[each] = id in open
+		if each in RESTORED_VIEWS and contents.get(id, {}) is Dictionary \
+				and not (contents.get(id, {}) as Dictionary).is_empty():
+			_pending_restore[each] = contents[id]
+	_arrange_switch()
+	_apply_view(shared_view)
+
+
+## Loads what the shown view showed when the worktree was left, once the
+## worktree is read.
+func _restore_shown() -> void:
+	if not _pending_restore.has(view) or session == null or not session.is_ready():
+		return
+	var state: Dictionary = _pending_restore[view]
+	_pending_restore.erase(view)
+	match view:
+		View.COMPARE:
+			_compare.restore_state(state)
+		View.FILE:
+			_file_view.restore_state(state)
+		View.SEARCH:
+			_search.restore_state(state)
+
+
+## Saves the views this worktree is left with (`Core.set_saved_views`): the
+## views open on demand and what Compare, File history and Search show,
+## with what is selected in them.
+func save_views() -> void:
+	if session == null:
+		return
+	var open: PackedStringArray = PackedStringArray()
+	for each: View in VIEW_IDS:
+		if not is_pinned(each) and _opened.get(each, false):
+			open.append(VIEW_IDS[each])
+	var contents: Dictionary = {}
+	for each: View in RESTORED_VIEWS:
+		var state: Dictionary = _pending_restore[each] if _pending_restore.has(each) else _saved_state(each)
+		if not state.is_empty():
+			contents[VIEW_IDS[each]] = state
+	var error: String = Core.set_saved_views(session.repo_path(), {"open": open, "views": contents})
+	if not error.is_empty():
+		push_warning("Could not save the open views: %s" % error)
+
+
+## Forgets the views saved for this worktree (its tab or chip closed).
+func forget_views() -> void:
+	if session == null:
+		return
+	var error: String = Core.forget_saved_views(session.repo_path())
+	if not error.is_empty():
+		push_warning("Could not forget the open views: %s" % error)
+
+
+func _saved_state(which: View) -> Dictionary:
+	match which:
+		View.COMPARE:
+			return _compare.saved_state()
+		View.FILE:
+			return _file_view.saved_state()
+		View.SEARCH:
+			return _search.saved_state()
+	return {}
+
+
 # --- State ----------------------------------------------------------------------
 
 func _on_state() -> void:
@@ -1792,10 +1889,15 @@ func _on_state() -> void:
 	_shelves_badge.count = shelves
 	# Shelves opens on its own when the worktree has shelves once read, and
 	# on a new shelf; it stays open when the last one goes.
-	if session.is_ready():
+	if session.is_ready() and session.shelves_read():
+		if _has_saved_views and _shelf_count < 0:
+			# Left open or closed: as it was, until a new shelf.
+			_shelf_count = shelves
 		if shelves > maxi(_shelf_count, 0):
 			_open_tab(View.SHELVES)
 		_shelf_count = shelves
+	if session.is_ready():
+		_restore_shown()
 	if _views_popover != null and _views_popover.visible:
 		_fill_views_popover()
 	if _has_wanted and is_visible_in_tree():

@@ -43,6 +43,10 @@ var feedback: Feedback = null
 
 ## Whether the view is open (its button shows).
 var _open: bool = false
+## A search brought back at launch (`restore_state`) until it is read: as
+## saved, so it saves the same until then.
+var _restoring: bool = false
+var _restored: Dictionary = {}
 ## The commit searched (`{oid, subject}`), or empty for the working copy.
 var _scope: Dictionary = {}
 ## `RepoSession.repo_search_info()` as last shown.
@@ -260,7 +264,21 @@ func is_open() -> bool:
 ## Ends the search and closes the view.
 func close() -> void:
 	save_query()
+	_end()
+	closed.emit()
+
+
+## Ends the search and shows the empty state; the view stays open.
+func reset() -> void:
+	_scope = {}
+	_update_scope()
+	_field.text_box().text = ""
+	_end()
+
+
+func _end() -> void:
 	_open = false
+	_restoring = false
 	_debounce.stop()
 	if session != null:
 		session.close_repo_search()
@@ -269,7 +287,35 @@ func close() -> void:
 	_list.reload(0)
 	_show_results()
 	_show_preview()
-	closed.emit()
+
+
+## What a restart brings back (text values): the text, the commit searched
+## and the match selected; empty without a search.
+func saved_state() -> Dictionary:
+	if not _open or _field.text().is_empty():
+		return {}
+	if _restoring:
+		return _restored.duplicate()
+	var found: Dictionary = selected_match()
+	return {"text": _field.text(), "rev": searched_rev(), "subject": searched_subject(),
+		"path": String(found.get("path", "")), "line": str(int(found.get("number", 0)))}
+
+
+## Searches what `state` describes (`saved_state`), with today's options,
+## and selects its match once listed (else the first one). A commit that is
+## gone leaves the empty state.
+func restore_state(state: Dictionary) -> void:
+	var text: String = String(state.get("text", ""))
+	if session == null or text.is_empty():
+		return
+	_restored = state.duplicate()
+	_restoring = true
+	var rev: String = String(state.get("rev", ""))
+	open(text, {"oid": rev, "subject": String(state.get("subject", ""))} if not rev.is_empty() else {})
+	var path: String = String(state.get("path", ""))
+	var line: int = String(state.get("line", "0")).to_int()
+	if not path.is_empty() and line > 0:
+		session.repo_search_select_match(path, line)
 
 
 ## Focuses the field, its text selected.
@@ -351,6 +397,14 @@ func _on_search_changed() -> void:
 		return
 	var previous_line: int = int(_info.get("selected", -1))
 	_info = session.repo_search_info()
+	if _restoring:
+		match String(_info.get("state", "")):
+			"error":
+				# Restored at launch, but the commit searched is gone.
+				reset()
+				return
+			"done":
+				_restoring = false
 	_list.reload(int(_info.get("rows", 0)))
 	var header_row: int = session.repo_search_row_of_file(int(_header["file"])) if not _header.is_empty() else -1
 	if header_row >= 0 and _list.path_at(header_row) == String(_header["path"]):

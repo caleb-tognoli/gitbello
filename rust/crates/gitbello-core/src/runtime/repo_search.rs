@@ -96,6 +96,10 @@ pub struct RepoSearch {
     rows_stamp: Option<(u64, u64, u64)>,
     /// The selected line: its file and number.
     selected: Option<(PathBuf, u32)>,
+    /// The line to select once the results list it (a search restored at
+    /// launch): its file and number. The nearest line of that file is taken;
+    /// without the file, the first line once the results are read.
+    wanted: Option<(PathBuf, u32)>,
     preview: Option<SearchPreview>,
 }
 
@@ -214,6 +218,24 @@ impl RepoSearch {
         Some((path, entry.number))
     }
 
+    /// The line [`Self::wanted`] asks for, once the results can say: the
+    /// nearest line of its file, else (all read without it) none and the
+    /// wish dropped; `None` while still waiting.
+    fn take_wanted(&mut self) -> Option<Option<(PathBuf, u32)>> {
+        let (path, number) = self.wanted.clone()?;
+        let loading = self.loader.as_ref().is_some_and(SearchLoader::is_loading);
+        let found = self.results().and_then(|results| {
+            let file = results.file_index(&path)?;
+            let line = results.nearest_line(file, number)?;
+            Some(results.lines()[line].number)
+        });
+        if found.is_none() && loading {
+            return None;
+        }
+        self.wanted = None;
+        Some(found.map(|number| (path, number)))
+    }
+
     /// After a run replaced the results: the nearest line of the selected
     /// file, or none.
     fn reselect(&mut self) {
@@ -290,6 +312,7 @@ impl Runtime {
         search.query = query;
         search.swaps += 1;
         search.selected = None;
+        search.wanted = None;
         if !same_files {
             search.preview = None;
         }
@@ -324,6 +347,28 @@ impl Runtime {
         self.pending.push(RuntimeEvent::RepoSearchChanged {
             repo: key.to_path_buf(),
         });
+    }
+
+    /// Selects the matching line of `path` nearest to line `number` (1-based)
+    /// once the results list that file (a search restored at launch); the
+    /// first line when they never do.
+    pub fn select_search_match(&mut self, key: &Path, path: PathBuf, number: u32) {
+        let Some(state) = self.repos.get_mut(key) else {
+            return;
+        };
+        let Some(search) = state.repo_search.as_mut() else {
+            return;
+        };
+        search.wanted = Some((path, number));
+        if let Some(found) = search.take_wanted() {
+            if found.is_some() && search.selected != found {
+                search.selected = found;
+                update_preview(&self.scheduler, state);
+                self.pending.push(RuntimeEvent::RepoSearchChanged {
+                    repo: key.to_path_buf(),
+                });
+            }
+        }
     }
 
     /// Selects the next matching line after the selected one (or the one
@@ -409,7 +454,18 @@ impl Runtime {
             };
             search.refresh_rows();
             let has_lines = search.results().is_some_and(|r| r.line_count() > 0);
-            if search.selected.is_none() && has_lines {
+            if search.wanted.is_some() && has_lines {
+                if let Some(found) = search.take_wanted() {
+                    if let Some(found) = found.filter(|f| search.selected.as_ref() != Some(f)) {
+                        search.selected = Some(found);
+                        update_preview(&self.scheduler, state);
+                    }
+                }
+            }
+            let Some(search) = state.repo_search.as_mut() else {
+                continue;
+            };
+            if search.selected.is_none() && search.wanted.is_none() && has_lines {
                 search.selected = search.line_key(0);
                 update_preview(&self.scheduler, state);
             }

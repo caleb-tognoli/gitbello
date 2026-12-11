@@ -145,9 +145,13 @@ func run() -> void:
 		expect_eq(view.view, FILE, "in File history")
 		expect(not view.file_view().blank_state().visible, "without the empty state")
 
-	# The start view: the one saved last if it is pinned, else the first pinned.
+	# The start view: the one saved last, pinned or not (a worktree that does
+	# not show it shows its first pinned view: view_restore_smoke).
 	Core.set_last_view("search")
-	expect_eq(WorktreeView.start_view(), CHANGES, "an unpinned last view starts on the first pinned one")
+	expect_eq(WorktreeView.start_view(), SEARCH, "an unpinned last view is where the app starts")
+	Core.set_last_view("nothing")
+	expect_eq(WorktreeView.start_view(), CHANGES, "an unknown one starts on the first pinned view")
+	Core.set_last_view("search")
 	WorktreeView.set_layout(WorktreeView.view_order(), [CHANGES, SEARCH] as Array[WorktreeView.View])
 	expect_eq(WorktreeView.start_view(), SEARCH, "a pinned last view is where the app starts")
 	expect(view.search_button().visible and not view.view_tab(SEARCH).close.visible, "pinned Search shows, without ×")

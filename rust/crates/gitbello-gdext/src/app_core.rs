@@ -1176,6 +1176,81 @@ impl AppCore {
             .map_or_else(GString::new, |e| gstr(&e.to_string()))
     }
 
+    /// The views worktree `worktree` was left with: `{open: PackedStringArray
+    /// (ids of the views open on demand), views: {id: {name: text}}}` (each
+    /// view's request and selection), or empty when nothing is saved.
+    #[func]
+    fn saved_views(&self, worktree: GString) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        let Some(saved) = self.ui_state.views(Path::new(&worktree.to_string())) else {
+            return out;
+        };
+        let open: PackedStringArray = saved.open.iter().map(|id| gstr(id)).collect();
+        let mut views = VarDictionary::new();
+        for (id, values) in &saved.views {
+            let mut view = VarDictionary::new();
+            for (name, value) in values {
+                view.set(&gstr(name), &gstr(value));
+            }
+            views.set(&gstr(id), &view);
+        }
+        out.set("open", &open);
+        out.set("views", &views);
+        out
+    }
+
+    /// Saves the views worktree `worktree` is left with, shaped as
+    /// `saved_views` returns them (values are kept as text). Returns an
+    /// error message, or an empty string.
+    #[func]
+    fn set_saved_views(&mut self, worktree: GString, saved: VarDictionary) -> GString {
+        let open = saved
+            .get("open")
+            .and_then(|v| v.try_to::<PackedStringArray>().ok())
+            .map(|ids| ids.as_slice().iter().map(GString::to_string).collect())
+            .unwrap_or_default();
+        let mut views = std::collections::BTreeMap::new();
+        if let Some(by_id) = saved
+            .get("views")
+            .and_then(|v| v.try_to::<VarDictionary>().ok())
+        {
+            for (id, values) in by_id.iter_shared() {
+                let Ok(values) = values.try_to::<VarDictionary>() else {
+                    continue;
+                };
+                let values: std::collections::BTreeMap<String, String> = values
+                    .iter_shared()
+                    .map(|(name, value)| (name.to_string(), value.to_string()))
+                    .collect();
+                views.insert(id.to_string(), values);
+            }
+        }
+        self.ui_state
+            .set_views(
+                Path::new(&worktree.to_string()),
+                ui_state::SavedViews { open, views },
+            )
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// Forgets the views saved for worktree `worktree` (its tab or chip
+    /// closed). Returns an error message, or an empty string.
+    #[func]
+    fn forget_saved_views(&mut self, worktree: GString) -> GString {
+        self.ui_state
+            .forget_views(Path::new(&worktree.to_string()))
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// Forgets the views saved for every worktree (smoke tests start like a
+    /// first launch).
+    #[func]
+    fn forget_all_saved_views(&mut self) {
+        let _ = self.ui_state.forget_all_views();
+    }
+
     /// The unsent commit message saved for worktree `worktree`:
     /// `[summary, body]`, or empty when there is none.
     #[func]

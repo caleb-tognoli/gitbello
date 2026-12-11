@@ -96,6 +96,8 @@ func _run_tests(paths: PackedStringArray, failures: PackedStringArray) -> void:
 		Core.set_last_view("history")
 		WorktreeView.reload_layout()
 		WorktreeView.shared_view = WorktreeView.View.HISTORY
+		# No worktree left with views open by the tests before.
+		Core.forget_all_saved_views()
 		Engine.time_scale = 1.0
 		for row: Dictionary in Core.library_rows():
 			Core.library_remove(str(row.path))

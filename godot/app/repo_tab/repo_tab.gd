@@ -190,11 +190,13 @@ func has_worktree(path: String) -> bool:
 
 
 ## Closes the view (and session) of worktree `path`, if open; a closed
-## selected worktree hands over to the main one.
+## selected worktree hands over to the main one. Its views stay saved (a
+## moved worktree takes them along); `forget_worktree` drops them.
 func close_worktree(path: String) -> void:
 	var v: WorktreeView = view_for(path)
 	if v == null:
 		return
+	v.save_views()
 	var was_active: bool = v == _active
 	# Read before the view goes: it may be the only one that knows.
 	var main: String = main_worktree()
@@ -220,11 +222,28 @@ func unsaved_view() -> WorktreeView:
 
 
 ## Closes every session (the tab is going away).
+## Closes every worktree (the tab closes); their saved views are forgotten.
 func close_all() -> void:
 	for v: WorktreeView in _views:
+		v.forget_views()
 		Core.close_session(v.session)
 	_views.clear()
 	_active = null
+
+
+## Closes worktree `path` (its chip's Close, or it was deleted) and forgets
+## the views saved for it.
+func forget_worktree(path: String) -> void:
+	var v: WorktreeView = view_for(path)
+	close_worktree(path)
+	if v != null:
+		v.forget_views()
+
+
+## Saves every worktree's views (the app quits).
+func save_views() -> void:
+	for v: WorktreeView in _views:
+		v.save_views()
 
 
 ## Moves the views out (to another tab of the same repository).
@@ -419,7 +438,7 @@ func _connect(v: WorktreeView) -> void:
 	v.notice.connect(_forward_notice)
 	v.worktree_open_requested.connect(_on_open_requested)
 	v.worktree_conflicts_requested.connect(_on_conflicts_requested)
-	v.worktree_close_requested.connect(close_worktree)
+	v.worktree_close_requested.connect(forget_worktree)
 	v.worktree_delete_requested.connect(_delete_worktree)
 	v.worktree_move_requested.connect(_move_worktree)
 	v.worktree_located.connect(_on_worktree_located)
@@ -473,7 +492,7 @@ func _on_worktree_missing(path: String, v: WorktreeView) -> void:
 	if main.is_empty() or Paths.same(main, path):
 		v.show_missing()
 		return
-	close_worktree.call_deferred(path)
+	forget_worktree.call_deferred(path)
 
 
 func _on_view_state(v: WorktreeView) -> void:
@@ -488,7 +507,7 @@ func _on_view_state(v: WorktreeView) -> void:
 ## empty) from another worktree: its own view closes first, showing the main
 ## worktree if it was the one shown.
 func _delete_worktree(path: String, force: bool, branch: String, remote: String, keep: Dictionary) -> void:
-	close_worktree(path)
+	forget_worktree(path)
 	_pending_delete = {"path": path, "force": force, "branch": branch, "remote": remote, "keep": keep}
 	_run_pending_delete()
 

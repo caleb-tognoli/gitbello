@@ -337,6 +337,26 @@ fn the_runtime_selects_folds_and_steps() {
 }
 
 #[test]
+fn a_restored_search_selects_the_saved_line_once_listed() {
+    let repo = sample();
+    let (mut rt, key) = open(&repo);
+    // Asked before any result is read: the nearest line of that file.
+    rt.search_repo(&key, query("needle"));
+    rt.select_search_match(&key, PathBuf::from(SPACED), 4);
+    wait_search(&mut rt, &key);
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from(SPACED), 3)));
+    // Asked once read: selected at once.
+    rt.select_search_match(&key, PathBuf::from("src/main.rs"), 2);
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from("src/main.rs"), 2)));
+    // A file no longer listed: the first line, as a new search has.
+    rt.search_repo(&key, query("needles"));
+    rt.select_search_match(&key, PathBuf::from("gone.rs"), 9);
+    wait_search(&mut rt, &key);
+    rt.poll();
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from(SPACED), 3)));
+}
+
+#[test]
 fn the_runtime_shows_context_rows_with_gaps() {
     let repo = TestRepo::init();
     repo.commit(

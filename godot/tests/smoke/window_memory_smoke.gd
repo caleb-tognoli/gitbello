@@ -1,6 +1,7 @@
 extends SmokeTest
 ## `WindowMemory.fit`: where a saved window opens on the screens there are
-## now. Pure rect arithmetic, no window is moved.
+## now (pure rect arithmetic, no window is moved); and what it remembers of a
+## hidden window moved, then maximized.
 
 const MIN: Vector2i = Vector2i(960, 600)
 
@@ -39,3 +40,28 @@ func run() -> void:
 	expect_eq(WindowMemory.fit(Rect2i(600, 50, 1000, 900), laptop, laptop[0], MIN), Rect2i(366, 0, 1000, 728),
 			"too tall: only the height shrinks, and it moves fully onto the screen")
 	await get_tree().process_frame
+	await _follows_moves()
+
+
+## A move then a maximize saves the moved place: what un-maximizing at the
+## next launch goes back to. A hidden window that is never shown.
+func _follows_moves() -> void:
+	var window: Window = Window.new()
+	window.visible = false
+	window.size = Vector2i(1000, 700)
+	window.position = Vector2i(100, 80)
+	add_child(window)
+	await get_tree().process_frame
+	var memory: WindowMemory = WindowMemory.new()
+	memory.restore(window)
+	window.position = Vector2i(300, 200)
+	# What `Main` does on NOTIFICATION_WM_POSITION_CHANGED.
+	memory.follow()
+	window.mode = Window.MODE_MAXIMIZED
+	memory.save()
+	var saved: Dictionary = Core.repo_ui_state(WindowMemory.KEY)
+	expect_eq(Vector2i(int(saved.get("x", -1)), int(saved.get("y", -1))), Vector2i(300, 200),
+			"a move before maximizing is remembered")
+	expect_eq(int(saved.get("w", 0)), 1000, "with its windowed size")
+	expect_eq(int(saved.get("maximized", 0)), 1, "and maximized")
+	window.queue_free()

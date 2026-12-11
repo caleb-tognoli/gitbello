@@ -690,6 +690,14 @@ impl RepoSession {
             .unwrap_or_default()
     }
 
+    /// Whether the shelves have been read once (`shelves` is empty before).
+    #[func]
+    fn shelves_read(&self) -> bool {
+        self.read(|s| Some(s.stashes().is_some()))
+            .flatten()
+            .unwrap_or(false)
+    }
+
     /// Reads the files of shelf `oid`; `shelf_files_loaded` follows.
     #[func]
     fn load_shelf_files(&self, oid: GString) -> i64 {
@@ -3429,6 +3437,18 @@ impl RepoSession {
     fn repo_search_select(&self, line: i64) {
         let line = usize::try_from(line).ok();
         runtime_cell::with(|rt| rt.select_search_line(&self.key, line));
+    }
+
+    /// Selects the matching line of `path` nearest to line `number`
+    /// (1-based) once the results list that file (a search restored at
+    /// launch), else the first line. `repo_search_changed` follows.
+    #[func]
+    fn repo_search_select_match(&self, path: GString, number: i64) {
+        let Ok(number) = u32::try_from(number) else {
+            return;
+        };
+        let path = PathBuf::from(path.to_string());
+        runtime_cell::with(|rt| rt.select_search_match(&self.key, path, number));
     }
 
     /// Selects the next matching line (or the one before), wrapping, and
