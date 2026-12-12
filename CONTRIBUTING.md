@@ -92,6 +92,17 @@ cargo xtask bless-highlight  # rewrite the syntax samples' expected tokens (revi
   names and can miss a test that a change breaks from afar.
 - **CI** runs `check` and `smoke` on Linux, Windows and macOS.
 
+The tests of `check`, `smoke` and `quick` share the machine's test slots (4, or
+`TESTQ_SLOTS`), first come first served: two full suites side by side starve each
+other's processes into timeouts, while small runs fit beside each other. `check`'s
+tests and a full `smoke` take every slot, `smoke --only`/`--tests` one per shard and
+`quick`'s core tests two. A run that has to wait says what runs and how many are
+ahead, again when that changes and every 5 minutes; builds, clippy, unit tests and
+the compile pass don't wait. `cargo xtask queue` prints the slots, the runs and the
+queue. The queue is the machine's, not this repository's: it is a folder
+(`$TESTQ_DIR`, else `testq` in the temp folder) that other tools can join, as
+`rust/xtask/src/suite_lock.rs` describes; a run that is killed leaves it.
+
 A smoke shard that fails prints the `--tests` line that replays it alone; replay it
 before blaming your change on a timing-sensitive check.
 
@@ -117,9 +128,9 @@ folder; a gdext function picks the smoke tests of the scripts that call it;
   `gitbello-cli fixture <dir>` builds throwaway fixture repositories.
 - **Smoke tests:** `godot/tests/smoke/*_smoke.gd` instantiate scenes, drive them with a
   fixture repository and assert on node state. `cargo xtask smoke` builds the library,
-  imports the project headless, creates throwaway fixtures and a scratch config
-  (`GITBELLO_CONFIG`) per shard, and runs them in a few Godot processes beside a compile
-  pass that loads every script. Add one for each UI feature.
+  imports the project headless, builds throwaway fixtures once and copies them with a
+  scratch config (`GITBELLO_CONFIG`) into each shard, and runs them in a few Godot
+  processes beside a compile pass that loads every script. Add one for each UI feature.
 - **Visual and performance scripts:** `godot/tests/visual/` captures screenshots of a
   feature in both themes and `godot/tests/perf/` times hot paths. Each script's header
   says what it expects; [AGENTS.md](AGENTS.md) lists them all with their arguments.

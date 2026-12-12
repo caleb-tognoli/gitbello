@@ -903,3 +903,44 @@ remote branch" (backlog #86) in 3 of 4 runs and 0 of 4 one after the other, with
 |---|---|---|
 | Side by side | 83.8, 87.0, 107.8, 87.8 s | 3 of 4 (`worktrees_smoke` each time) |
 | One after the other | 119.3, 92.8, 108.6, 97.4 s | 0 of 4 |
+
+## Test slots and shared smoke fixtures
+
+Measured 2026-12-12 and 13 on the machine above while other sessions ran their
+own `check`, `smoke` and `quick` in other worktrees, on an xtask without the
+queue. Side by side, suites time out rather than slow down:
+
+| Run | Wall | Result |
+|---|---|---|
+| `cargo xtask check` | 1354 s | 81 core tests failed, all 20 s waits |
+| `cargo xtask check` | 3642 s | core binary killed at its 3600 s limit |
+| `cargo xtask check` | 1222 s | 96 core tests failed (core binary 1092 s) |
+| `cargo xtask smoke`, 6 runs | 335-638 s | every shard at its 300 s limit |
+| `smoke --only home_smoke` | 70.8 s in Godot | passed (6 s alone) |
+
+`code_size_smoke`'s theme rebuild took 9 s. The recorded smoke times
+(`target/smoke-times.tsv`) summed 1506 s for 70 tests, against 448 s for 96
+tests on 2026-12-11. 4 and 8 shards could not be compared under that load
+(592 s and 534 s, both timed out), so the default stays at 4.
+
+Since then the tests of `check`, `smoke` and `quick` take test slots
+(`rust/xtask/src/suite_lock.rs`): 4 per machine, every one for a full suite.
+Waits seen: 299 s for a `smoke --only` behind another, 147 s and 277 s for two
+runs queued behind a held lock (they started in arrival order), 52 s behind a
+`testq` run. A 1-slot `smoke --only` ran beside another 1-slot run without
+waiting.
+
+Smoke fixtures are built once and copied into each shard instead of built by
+every shard (four `gitbello-cli fixture` runs at once), all beside the Godot
+import:
+
+| Load | Import | Build once | Copy into 4 shards |
+|---|---|---|---|
+| light | 22.6 s | 11.3 s | 7.5 s |
+| light | 51.0 s | 10.3 s | 14.1 s |
+| heavy | | 34.7-46.1 s | 39.5-44.0 s |
+
+The copy hard-links `.git/objects`, skips the hook samples (840 of 2686 files)
+and rewrites the three kinds of git files that hold the fixture folder's path.
+It stays inside the import's time when the machine is lightly loaded; under heavy
+load it costs about as much as a second build.

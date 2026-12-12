@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+mod fixture_copy;
 mod quick;
 mod quick_run;
+mod suite_lock;
 
 use quick_run::quick;
 
@@ -41,6 +43,11 @@ commands:
                           run exactly these tests in this order in one process
                           (replays a shard: each run prints its shards' lists)
   smoke --compile-only    build, import and check that every script compiles
+  queue                   print the test run in progress and the runs waiting
+
+  The tests of check, smoke (not --compile-only) and quick share the machine's
+  test slots in arrival order: check takes them all, smoke one per shard, quick's
+  core tests two; a run waits its turn and says who it waits for
   bench-graph <path> [--ui] [--record]
                           time a graph load of <path> (read-only); --ui adds the
                           windowed scroll benchmark; --record appends to docs/perf.md
@@ -75,6 +82,7 @@ fn main() -> Result<()> {
         "check" => check(),
         "quick" => quick(rest),
         "smoke" => smoke(rest),
+        "queue" => suite_lock::print_queue(),
         "bench-graph" => bench_graph(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -267,6 +275,11 @@ fn check() -> Result<()> {
     ]);
     run_cargo_checked(clippy, "cargo clippy failed")?;
 
+    // Build outside the queue; running the tests takes every test slot.
+    let mut build = cargo();
+    build.args(["test", "--workspace", "--no-run"]);
+    run_cargo_checked(build, "cargo test failed to build")?;
+    let _slots = suite_lock::acquire(suite_lock::ALL)?;
     cargo_test(&[])
 }
 
@@ -333,15 +346,21 @@ impl SmokeArgs {
 const SMOKE_USAGE: &str = "usage: cargo xtask smoke [--only <text> | --tests <a_smoke.gd,...>] \
                            [--shards <n>]\n       cargo xtask smoke --compile-only";
 
-/// Most shards a run starts by default (more mostly adds fixture builds).
+/// Most shards a run starts by default.
 const MAX_DEFAULT_SHARDS: usize = 4;
 
 type Times = BTreeMap<String, u64>;
 
 fn smoke(args: &[String]) -> Result<()> {
-    let args = SmokeArgs::parse(args)?;
-    build(Profile::Debug)?;
-    run_smoke(&args, &find_godot()?)
+    let mut args = SmokeArgs::parse(args)?;
+    if args.compile_only {
+        build(Profile::Debug)?;
+        return run_smoke(&args, &find_godot()?);
+    }
+    build_with(Profile::Debug, &["gitbello-cli"])?;
+    args.prebuilt = true;
+    let godot = find_godot()?;
+    run_smoke(&args, &godot)
 }
 
 /// Runs the smoke tests (the library is built) in a throwaway folder.
@@ -424,9 +443,15 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
         .join("debug")
         .join(format!("gitbello-cli{}", env::consts::EXE_SUFFIX));
 
-    // Every shard gets its own fixtures, built while Godot imports.
+    // Fixtures, import and tests take a test slot per shard (the compile
+    // pass rides along), every slot when they are the whole suite; the build
+    // does not wait.
+    let _slots = suite_lock::acquire(if selected.len() == all.len() {
+        suite_lock::ALL
+    } else {
+        shards.len()
+    })?;
     let mut jobs = Vec::new();
-    let mut builders = Vec::new();
     for (i, tests) in shards.iter().enumerate() {
         let name = format!("s{}", i + 1);
         eprintln!(
@@ -438,24 +463,40 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
         if separate_compile {
             extra.push("--no-compile".to_owned());
         }
-        let job = SmokeJob::new(root, &name, extra)?;
-        let (cli, dir) = (cli.clone(), job.dir.clone());
-        builders.push(thread::spawn(move || build_fixtures(&cli, &dir)));
-        jobs.push(job);
+        jobs.push(SmokeJob::new(root, &name, extra)?);
     }
+    // The fixtures are built once and copied into every shard (tests change
+    // them, so each shard needs its own), all while Godot imports.
+    let shard_dirs: Vec<PathBuf> = jobs.iter().map(|job| job.dir.clone()).collect();
+    let builder = {
+        let template = match shard_dirs.as_slice() {
+            [only] => only.clone(),
+            _ => root.join("fixtures"),
+        };
+        let shard_dirs = shard_dirs.clone();
+        thread::spawn(move || prepare_fixtures(&cli, &template, &shard_dirs))
+    };
     if separate_compile {
         jobs.insert(
             0,
             SmokeJob::new(root, "compile", vec!["--compile-only".to_owned()])?,
         );
     }
+    let import_started = Instant::now();
     let imported = import(godot);
-    for builder in builders {
-        builder
-            .join()
-            .map_err(|_| anyhow::anyhow!("fixture builder panicked"))??;
-    }
+    let import_time = import_started.elapsed();
+    let (built, copied) = builder
+        .join()
+        .map_err(|_| anyhow::anyhow!("fixture builder panicked"))??;
     imported?;
+    eprintln!(
+        "smoke: import {:.1} s; beside it, fixtures built in {:.1} s and copied into {} \
+         shard(s) in {:.1} s",
+        import_time.as_secs_f64(),
+        built.as_secs_f64(),
+        shard_dirs.len(),
+        copied.as_secs_f64()
+    );
 
     let started = Instant::now();
     let handles: Vec<_> = jobs
@@ -516,7 +557,32 @@ fn smoke_test_files() -> Result<Vec<String>> {
     Ok(names)
 }
 
-/// Builds one shard's fixture repositories in `dir`.
+/// Builds the fixtures in `template` and copies them into every shard's
+/// folder (none when `template` is the only shard's); returns the time of each.
+fn prepare_fixtures(
+    cli: &Path,
+    template: &Path,
+    shard_dirs: &[PathBuf],
+) -> Result<(Duration, Duration)> {
+    let started = Instant::now();
+    build_fixtures(cli, template)?;
+    let built = started.elapsed();
+    let started = Instant::now();
+    thread::scope(|scope| {
+        let copies: Vec<_> = shard_dirs
+            .iter()
+            .filter(|dir| dir.as_path() != template)
+            .map(|dir| scope.spawn(move || fixture_copy::copy_fixtures(template, dir)))
+            .collect();
+        copies.into_iter().try_for_each(|copy| {
+            copy.join()
+                .map_err(|_| anyhow::anyhow!("fixture copy panicked"))?
+        })
+    })?;
+    Ok((built, started.elapsed()))
+}
+
+/// Builds the fixture repositories in `dir`.
 fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
     let mut fixture = Command::new(cli);
     // repo-1..5 for the shell test, repo-6 for the commit cycle, repo-7 for

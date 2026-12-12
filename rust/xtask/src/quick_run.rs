@@ -98,7 +98,9 @@ pub fn quick(args: &[String]) -> Result<()> {
     // Godot needs only the library and the cli, built above. clippy and the
     // tests run beside the compile pass, but not beside smoke tests: that
     // load failed worktrees_smoke's timing-sensitive check in 3 of 4 runs
-    // (0 of 4 one after the other; docs/perf.md).
+    // (0 of 4 one after the other; docs/perf.md). The core tests and the
+    // smoke tests take test slots (suite_lock): another checkout's suite
+    // beside them timed out every core test binary and smoke shard.
     let (rust, (smoke, smoke_time)) = if !smoke_args.compile_only {
         let rust = Ok(rust_checks(&selection));
         let at = Instant::now();
@@ -318,6 +320,12 @@ fn run_core_tests(core: &TestBinary, selection: &Selection) -> Result<()> {
         eprintln!("[core] no core test module picked");
         return Ok(());
     }
+    // The whole binary is a full suite; a few modules share the machine.
+    let _slots = suite_lock::acquire(if modules.is_empty() {
+        suite_lock::ALL
+    } else {
+        2
+    })?;
     let mut cmd = Command::new(&core.exe);
     cmd.current_dir(&core.dir)
         .env("GITBELLO_CACHE_DIR", target_dir().join("test-cache"))
