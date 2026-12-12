@@ -1318,6 +1318,10 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"padding", &"ChangeList", 8)
 	theme.set_constant(&"code_width", &"ChangeList", 22)
 	theme.set_constant(&"icon_size", &"ChangeList", 14)
+	# File lists as a tree: each level's indent and the guide line under the
+	# arrow of the folder above.
+	theme.set_constant(&"indent", &"ChangeList", 16)
+	theme.set_color(&"guide_color", &"ChangeList", Color(p.border, 0.7))
 	# The `EOL` chip of a file whose only changes are line endings.
 	theme.set_color(&"chip_color", &"ChangeList", p.text_muted)
 	theme.set_color(&"chip_bg", &"ChangeList", Color(p.text_muted, 0.16))

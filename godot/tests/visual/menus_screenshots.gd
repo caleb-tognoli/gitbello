@@ -7,6 +7,10 @@ extends Node
 ## Home's row and Add menus, then the commit menu and the Changes list's menu (with
 ## Open in ▸) in the light theme. Every
 ## menu's items are printed, submenus indented, greyed ones with why.
+## With --tree-repo=<dir> (a repository with files in folders, a `topic`
+## branch and a shelf, such as the one file_tree_screenshots builds), a
+## folder row's menu in each list shown as a tree too: Changes, a commit's
+## files, Compare (main ⇄ topic) and the first shelf's files.
 ## Nothing runs. Pass --repo=<CLI fixture repo-1> --out=<directory> and set
 ## GITBELLO_CONFIG to a scratch config before launching windowed (read-only
 ## on the repository).
@@ -15,6 +19,7 @@ const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 60_000
 
 var _out: String = ""
+var _tree_repo: String = ""
 var _step: int = 1
 var _main: Main = null
 ## Where the next menu was asked to open, in window coordinates: popups of an
@@ -32,6 +37,8 @@ func _ready() -> void:
 			repo = arg.trim_prefix("--repo=")
 		elif arg.begins_with("--out="):
 			_out = arg.trim_prefix("--out=")
+		elif arg.begins_with("--tree-repo="):
+			_tree_repo = arg.trim_prefix("--tree-repo=")
 	if repo.is_empty() or _out.is_empty():
 		printerr("menus_screenshots: pass --repo=<repo> --out=<directory>")
 		get_tree().quit(2)
@@ -165,6 +172,10 @@ func _ready() -> void:
 		await _shot("home-row-menu", home.row_menu())
 		home.row_menu().hide()
 
+	# A folder row's menu in each list shown as a tree.
+	if not _tree_repo.is_empty():
+		await _folder_menus(_tree_repo)
+
 	# Light theme: the older commit's menu.
 	Actions.run_action(&"view.theme_light")
 	_main.open_repo(repo)
@@ -190,6 +201,55 @@ func _ready() -> void:
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
 	get_tree().quit(0)
+
+
+## The folder menus of Changes, a commit's files, Compare and a shelf on
+## `repo`, with every list shown as a tree for the while.
+func _folder_menus(repo: String) -> void:
+	for list: String in ["changes", "commit", "compare", "shelf"]:
+		Core.set_list_tree(list, true)
+	var page: RepoTab = _main.open_repo(repo)
+	var session: RepoSession = page.session
+	if await _wait(func() -> bool: return session.is_ready() and session.change_count() > 0 \
+			and not session.shelves().is_empty()):
+		page.show_view(WorktreeView.View.CHANGES)
+		var changes: ChangesView = page.changes()
+		await _folder_menu("changes-folder-menu", changes.list(), changes.context_menu())
+		page.show_view(WorktreeView.View.HISTORY)
+		var details: CommitDetails = page.history().details()
+		var output: Array = []
+		OS.execute("git", PackedStringArray(["-C", repo, "rev-parse", "HEAD"]), output)
+		details.show_commit(String(output[0]).strip_edges() if not output.is_empty() else "")
+		await _folder_menu("commit-folder-menu", details.file_list(), details.file_menu())
+		var worktree: WorktreeView = page.active_view()
+		worktree.open_compare("main", "topic", false)
+		var compare: CompareView = worktree.compare()
+		await _folder_menu("compare-folder-menu", compare.file_list(), compare.file_menu())
+		Actions.run_action(&"compare.close")
+		Actions.run_action(&"view.shelves")
+		changes.shelf_band().select_shelf(String(session.shelves()[0]["oid"]))
+		await _folder_menu("shelf-folder-menu", changes.shelf_files(), changes.context_menu())
+		page.show_view(WorktreeView.View.CHANGES)
+	for list: String in ["changes", "commit", "compare", "shelf"]:
+		Core.set_list_tree(list, false)
+
+
+## `menu` on `list`'s folder `src` (else its first folder row).
+func _folder_menu(file_name: String, list: FoldingFileList, menu: ActionMenu) -> void:
+	if not await _wait(func() -> bool: return list.row_count() > 0 and list.is_folder_row(0)):
+		return
+	var row: int = 0
+	for index: int in list.row_count():
+		var data: Dictionary = list.row(index)
+		if FoldingFileList.is_folder(data) and String(data["path"]) == "src":
+			row = index
+	list.select_only(row)
+	await get_tree().process_frame
+	var at: Vector2 = Vector2(120, list.row_top(row) - list.scroll_offset() + list.row_height() * 0.5)
+	_anchor = list.get_global_rect().position + at
+	list.context_menu_requested.emit(row, at)
+	await _shot(file_name, menu)
+	menu.hide()
 
 
 func _head_row(commits: CommitList, session: RepoSession) -> int:

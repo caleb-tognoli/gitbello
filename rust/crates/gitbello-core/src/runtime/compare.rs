@@ -45,6 +45,11 @@ pub struct CompareState {
     fold_open: HashSet<String>,
     /// The list's rows: items are indices into `shown`.
     rows: crate::folded::FoldedRows,
+    /// The rows as shown, and the tree mode and closed folders they were
+    /// built with (see [`super::file_tree`]).
+    pub(super) tree: crate::file_tree::FileTree,
+    pub(super) tree_on: bool,
+    pub(super) tree_closed: crate::file_tree::ClosedFolders,
 }
 
 impl CompareState {
@@ -61,6 +66,9 @@ impl CompareState {
             fold: Arc::default(),
             fold_open: HashSet::new(),
             rows: crate::folded::FoldedRows::default(),
+            tree: crate::file_tree::FileTree::default(),
+            tree_on: false,
+            tree_closed: crate::file_tree::ClosedFolders::default(),
         }
     }
 
@@ -70,9 +78,9 @@ impl CompareState {
         &self.rows
     }
 
-    /// The row showing `path` (none while its group is closed).
+    /// The row showing `path` (none while its group or folder is closed).
     pub fn row_of(&self, path: &Path) -> Option<usize> {
-        self.rows.row_of_item(self.shown_index(path)?)
+        self.tree.row_of_item(self.shown_index(path)?)
     }
 
     pub(super) fn set_fold(&mut self, fold: Arc<crate::folded::FoldRules>, open: HashSet<String>) {
@@ -100,6 +108,7 @@ impl CompareState {
             !self.filter.trim().is_empty(),
         );
         self.rows = rows;
+        self.build_tree();
     }
 
     pub fn request(&self) -> &CompareRequest {
@@ -148,6 +157,12 @@ impl CompareState {
             Some(focus) => focus.result.as_ref(),
             None => self.result.as_ref(),
         }
+    }
+
+    /// The shown comparison's files the filter shows (the list's items
+    /// index into it).
+    pub(super) fn shown_indices(&self) -> &[usize] {
+        &self.shown
     }
 
     /// The files the filter shows.
@@ -215,9 +230,17 @@ impl Runtime {
         let mut compare = CompareState::new(request);
         compare.set_fold(state.fold.clone(), state.fold_open.compare.clone());
         state.compare = Some(compare);
+        state.compare_filter_text("");
         state.compare_diff = None;
         self.diff_generation += 1;
         submit_compare(&self.scheduler, state, self.diff_generation);
+        refresh_streams(
+            &self.scheduler,
+            &self.config,
+            state,
+            &mut self.diff_generation,
+            &mut self.pending,
+        );
     }
 
     /// Changes the mode of the open comparison (`None`: its default),
@@ -250,17 +273,35 @@ impl Runtime {
         if let Some(state) = self.repos.get_mut(key) {
             state.compare = None;
             state.compare_diff = None;
+            refresh_streams(
+                &self.scheduler,
+                &self.config,
+                state,
+                &mut self.diff_generation,
+                &mut self.pending,
+            );
         }
     }
 
     /// Shows the files whose path contains `text` (any case).
     pub fn set_compare_filter(&mut self, key: &Path, text: &str) {
-        let Some(compare) = self.repos.get_mut(key).and_then(|s| s.compare.as_mut()) else {
+        let Some(state) = self.repos.get_mut(key) else {
+            return;
+        };
+        let Some(compare) = state.compare.as_mut() else {
             return;
         };
         if compare.filter != text {
             compare.filter = text.to_owned();
             compare.refilter();
+            state.compare_filter_text(text);
+            refresh_streams(
+                &self.scheduler,
+                &self.config,
+                state,
+                &mut self.diff_generation,
+                &mut self.pending,
+            );
         }
     }
 
@@ -281,6 +322,13 @@ impl Runtime {
             compare.focus = None;
             compare.refilter();
             drop_stale_diff(state);
+            refresh_streams(
+                &self.scheduler,
+                &self.config,
+                state,
+                &mut self.diff_generation,
+                &mut self.pending,
+            );
             return;
         };
         self.diff_generation += 1;
@@ -301,6 +349,13 @@ impl Runtime {
             .and_then(|r| r.pair(oid))
             .filter(|p| p.kind == crate::range_diff::PairKind::Edited)
             .and_then(|p| p.old.clone());
+        refresh_streams(
+            &self.scheduler,
+            &self.config,
+            state,
+            &mut self.diff_generation,
+            &mut self.pending,
+        );
         let (key, oid) = (state.key.clone(), oid.to_owned());
         let Some(toplevel) = state.toplevel.clone() else {
             return;
@@ -404,6 +459,7 @@ pub(super) fn compare_after_status(
     if working_diff {
         reload_slot_diff(scheduler, state, DiffSlot::Compare, generation);
     }
+    streams_after_status(scheduler, state, generation);
 }
 
 /// After the refs changed: ref sides may point elsewhere now.

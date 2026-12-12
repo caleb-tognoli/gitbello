@@ -256,7 +256,7 @@ fn untracked_files_and_lines_share_a_shelf() {
 
     // The list shows both files; Restore file puts the line back onto the
     // line still in the working copy and leaves the other file shelved.
-    let job = rt.restore_shelf_file(&key, &shelf.oid, Path::new("f.txt"));
+    let job = rt.restore_shelf_files(&key, &shelf.oid, &[PathBuf::from("f.txt")]);
     succeed(&mut rt, &key, job);
     assert_eq!(read(&repo, "f.txt").as_deref(), Some(EDITED));
     assert_eq!(read(&repo, "new file.txt"), None);
@@ -297,7 +297,7 @@ fn a_restore_that_clashes_with_local_edits_touches_nothing() {
 
     // Restore file refuses the same way.
     let err = outcome(&mut rt, &key, |rt| {
-        rt.restore_shelf_file(&key, &shelf.oid, Path::new("f.txt"))
+        rt.restore_shelf_files(&key, &shelf.oid, &[PathBuf::from("f.txt")])
     })
     .expect("refused");
     assert_eq!(err.kind, GitErrorKind::LocalChanges, "{err:?}");

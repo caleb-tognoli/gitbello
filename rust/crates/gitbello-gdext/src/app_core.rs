@@ -10,6 +10,7 @@ use gitbello_core::compare::{push_recent, CompareMode, CompareSide, RecentCompar
 use gitbello_core::config::{self, parse_accent, LanguageChoice, OpenTab, ThemeChoice, ViewLayout};
 use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
+use gitbello_core::file_tree::TreeList;
 use gitbello_core::git::{CommandOutcome, GitErrorKind};
 use gitbello_core::graph::{split_text, HistoryFilter};
 use gitbello_core::jobs::RefreshKind;
@@ -248,22 +249,28 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     DiffSlot::Commit => "commit_diff_changed",
                     DiffSlot::Compare => "compare_diff_changed",
                     DiffSlot::Lines => "lines_diff_changed",
-                    DiffSlot::Stream(file) => {
-                        session.emit_signal("stream_changed", &[i64::from(file).to_variant()]);
+                    DiffSlot::Stream(host, file) => {
+                        session.emit_signal(
+                            "stream_changed",
+                            &[host.id().to_variant(), i64::from(file).to_variant()],
+                        );
                         return;
                     }
                 };
                 session.emit_signal(signal, &[]);
             }
         }
-        RuntimeEvent::StreamChanged { repo } => {
+        RuntimeEvent::StreamChanged { repo, host } => {
             if let Some(mut session) = find(sessions, &repo) {
-                session.emit_signal("stream_changed", &[(-1i64).to_variant()]);
+                session.emit_signal(
+                    "stream_changed",
+                    &[host.id().to_variant(), (-1i64).to_variant()],
+                );
             }
         }
-        RuntimeEvent::StreamFindChanged { repo } => {
+        RuntimeEvent::StreamFindChanged { repo, host } => {
             if let Some(mut session) = find(sessions, &repo) {
-                session.emit_signal("stream_find_changed", &[]);
+                session.emit_signal("stream_find_changed", &[host.id().to_variant()]);
             }
         }
         RuntimeEvent::CompareChanged { repo } => {
@@ -436,6 +443,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::FoldedChanged { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("folded_changed", &[]);
+            }
+        }
+        RuntimeEvent::FileTreeChanged { repo, list } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("file_tree_changed", &[list.id().to_variant()]);
             }
         }
         RuntimeEvent::CommitLoaded { repo } => {
@@ -1550,6 +1562,27 @@ impl AppCore {
         .unwrap_or(false)
     }
 
+    /// Whether file list `list` (`changes`, `commit`, `compare` or `shelf`)
+    /// shows as a folder tree (saved in the config); else a flat list.
+    #[func]
+    fn list_tree(&self, list: GString) -> bool {
+        let Some(list) = TreeList::parse(&list.to_string()) else {
+            return false;
+        };
+        runtime_cell::with(|rt| rt.list_tree(list)).unwrap_or(false)
+    }
+
+    /// Shows `list` as a folder tree or a flat list in every repository and
+    /// saves it; each open repository's session emits `file_tree_changed`.
+    /// False when the list is unknown or saving failed.
+    #[func]
+    fn set_list_tree(&mut self, list: GString, on: bool) -> bool {
+        let Some(list) = TreeList::parse(&list.to_string()) else {
+            return false;
+        };
+        runtime_cell::with(|rt| rt.set_list_tree(list, on).is_ok()).unwrap_or(false)
+    }
+
     /// Whether History's commit diff shows every file in one scroll (All
     /// files mode, saved in the config); else the selected file.
     #[func]
@@ -1561,6 +1594,36 @@ impl AppCore {
     fn set_history_all_files(&mut self, value: bool) -> bool {
         runtime_cell::with(|rt| {
             rt.config_mut().history_all_files = value;
+            rt.save_config().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
+    /// Whether Compare's diff shows every file in one scroll (saved).
+    #[func]
+    fn compare_all_files(&self) -> bool {
+        runtime_cell::with(|rt| rt.config().compare_all_files).unwrap_or(false)
+    }
+
+    #[func]
+    fn set_compare_all_files(&mut self, value: bool) -> bool {
+        runtime_cell::with(|rt| {
+            rt.config_mut().compare_all_files = value;
+            rt.save_config().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
+    /// Whether a shelf's preview shows every file in one scroll (saved).
+    #[func]
+    fn shelf_all_files(&self) -> bool {
+        runtime_cell::with(|rt| rt.config().shelf_all_files).unwrap_or(false)
+    }
+
+    #[func]
+    fn set_shelf_all_files(&mut self, value: bool) -> bool {
+        runtime_cell::with(|rt| {
+            rt.config_mut().shelf_all_files = value;
             rt.save_config().is_ok()
         })
         .unwrap_or(false)

@@ -77,11 +77,13 @@ impl CliBackend {
         Ok(ShelfLock(file))
     }
 
-    pub(super) fn edit_shelf_file(
+    /// Restores (`restore`) or discards `wanted` files of shelf `oid` in
+    /// one rewrite: the shelf keeps the rest, or goes when nothing is left.
+    pub(super) fn edit_shelf_files(
         &self,
         repo: &Path,
         oid: &str,
-        path: &Path,
+        wanted: &[PathBuf],
         restore: bool,
         cancel: &CancelToken,
     ) -> Result<ShelfChange, GitError> {
@@ -91,15 +93,29 @@ impl CliBackend {
             .find(|s| s.oid == oid)
             .ok_or_else(|| stale_shelf(oid))?;
         let files = self.shelf_files(repo, oid, cancel)?;
-        let file = files
-            .iter()
-            .find(|f| f.path == path)
-            .ok_or_else(|| error("The file is no longer present in this shelf."))?;
-        let mut paths = vec![file.path.clone()];
-        if let Some(old) = &file.original_path {
-            paths.push(old.clone());
+        // Tracked files (with their renames' sources) and untracked ones go
+        // to different trees of the stash.
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut untracked_paths: Vec<PathBuf> = Vec::new();
+        for path in wanted {
+            let file = files
+                .iter()
+                .find(|f| f.path == *path)
+                .ok_or_else(|| error("The file is no longer present in this shelf."))?;
+            if file.untracked {
+                if !untracked_paths.contains(&file.path) {
+                    untracked_paths.push(file.path.clone());
+                }
+                continue;
+            }
+            for p in std::iter::once(&file.path).chain(file.original_path.iter()) {
+                if !paths.contains(p) {
+                    paths.push(p.clone());
+                }
+            }
         }
-        if !file.untracked {
+        let tracked_any = !paths.is_empty();
+        if tracked_any {
             // An index rename and a worktree rename may have different
             // destinations. Treat their shared source and both destinations
             // as one file operation rather than losing half a rename.
@@ -141,6 +157,8 @@ impl CliBackend {
                 }
             }
         }
+        let tracked_paths = paths.clone();
+        paths.extend(untracked_paths.iter().cloned());
         // Local edits on the file: its shelved changes go on as a patch.
         let mut onto_local = false;
         if restore {
@@ -199,19 +217,19 @@ impl CliBackend {
             .stdout_text()
             .trim()
             .to_owned();
-        let remainder_work = if file.untracked {
+        let remainder_work = if tracked_any {
+            self.overlay_paths(repo, &index, oid, &base, &tracked_paths, cancel)?
+        } else {
             self.tree_id(repo, oid, cancel)?
-        } else {
-            self.overlay_paths(repo, &index, oid, &base, &paths, cancel)?
         };
-        let remainder_index = if file.untracked {
-            self.tree_id(repo, &staged, cancel)?
+        let remainder_index = if tracked_any {
+            self.overlay_paths(repo, &index, &staged, &base, &tracked_paths, cancel)?
         } else {
-            self.overlay_paths(repo, &index, &staged, &base, &paths, cancel)?
+            self.tree_id(repo, &staged, cancel)?
         };
         let remainder_untracked = match untracked.as_deref() {
-            Some(tree) if file.untracked => {
-                self.overlay_paths(repo, &index, tree, &empty, &paths, cancel)?
+            Some(tree) if !untracked_paths.is_empty() => {
+                self.overlay_paths(repo, &index, tree, &empty, &untracked_paths, cancel)?
             }
             Some(tree) => self.tree_id(repo, tree, cancel)?,
             None => empty.clone(),
@@ -238,17 +256,19 @@ impl CliBackend {
             None
         };
         let selected = if restore {
-            let work = if file.untracked {
+            let work = if tracked_any {
+                self.overlay_paths(repo, &index, &base, oid, &tracked_paths, cancel)?
+            } else {
                 base_tree.clone()
-            } else {
-                self.overlay_paths(repo, &index, &base, oid, &paths, cancel)?
             };
-            let staged_tree = if file.untracked {
+            let staged_tree = if tracked_any {
+                self.overlay_paths(repo, &index, &base, &staged, &tracked_paths, cancel)?
+            } else {
                 base_tree
-            } else {
-                self.overlay_paths(repo, &index, &base, &staged, &paths, cancel)?
             };
-            let untracked_tree = if file.untracked {
+            let untracked_tree = if untracked_paths.is_empty() {
+                empty.clone()
+            } else {
                 self.overlay_paths(
                     repo,
                     &index,
@@ -256,11 +276,9 @@ impl CliBackend {
                     untracked
                         .as_deref()
                         .ok_or_else(|| error("Missing untracked tree."))?,
-                    &paths,
+                    &untracked_paths,
                     cancel,
                 )?
-            } else {
-                empty.clone()
             };
             Some(self.make_stash(
                 repo,

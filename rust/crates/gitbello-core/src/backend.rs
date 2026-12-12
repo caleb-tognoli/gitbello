@@ -546,18 +546,22 @@ pub trait GitBackend: Send + Sync {
         oid: &str,
         cancel: &CancelToken,
     ) -> Result<(), GitError>;
-    fn restore_shelf_file(
+    /// Restores `paths` of shelf `oid` (with their renames' other sides)
+    /// and keeps the rest shelved, in one rewrite.
+    fn restore_shelf_files(
         &self,
         repo: &Path,
         oid: &str,
-        path: &Path,
+        paths: &[PathBuf],
         cancel: &CancelToken,
     ) -> Result<ShelfChange, GitError>;
-    fn discard_shelf_file(
+    /// Drops `paths` from shelf `oid` in one rewrite (the shelf goes when
+    /// nothing is left).
+    fn discard_shelf_files(
         &self,
         repo: &Path,
         oid: &str,
-        path: &Path,
+        paths: &[PathBuf],
         cancel: &CancelToken,
     ) -> Result<ShelfChange, GitError>;
     /// Restores the original shelf, refusing a stale or renamed remainder.
@@ -3180,24 +3184,24 @@ impl GitBackend for CliBackend {
         self.drop_shelf_unlocked(repo, oid, cancel)
     }
 
-    fn restore_shelf_file(
+    fn restore_shelf_files(
         &self,
         repo: &Path,
         oid: &str,
-        path: &Path,
+        paths: &[PathBuf],
         cancel: &CancelToken,
     ) -> Result<ShelfChange, GitError> {
-        self.edit_shelf_file(repo, oid, path, true, cancel)
+        self.edit_shelf_files(repo, oid, paths, true, cancel)
     }
 
-    fn discard_shelf_file(
+    fn discard_shelf_files(
         &self,
         repo: &Path,
         oid: &str,
-        path: &Path,
+        paths: &[PathBuf],
         cancel: &CancelToken,
     ) -> Result<ShelfChange, GitError> {
-        self.edit_shelf_file(repo, oid, path, false, cancel)
+        self.edit_shelf_files(repo, oid, paths, false, cancel)
     }
 
     fn undo_shelf_change(

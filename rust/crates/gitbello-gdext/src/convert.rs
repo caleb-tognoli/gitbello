@@ -20,6 +20,7 @@ use gitbello_core::diff::{
     DiffContent, DiffKind, FileDiff, LayoutRow, LineKind,
 };
 use gitbello_core::file_history::FileVersion;
+use gitbello_core::file_tree::{FileTree, TreeFolder};
 use gitbello_core::folded::{FoldGroup, FoldedGroup};
 use gitbello_core::git::{GitError, GitErrorKind};
 use gitbello_core::highlight::{DiffStates, LineState, Syntax, TokenKind};
@@ -466,19 +467,53 @@ pub fn shelves(list: &[Shelf]) -> Array<VarDictionary> {
 pub fn shelf_files(files: &[ShelfFile]) -> Array<VarDictionary> {
     let mut out = Array::new();
     for f in files {
-        let code = match f.change {
-            _ if f.untracked => "?",
-            Change::Unmodified => "M",
-            change => change_letter(change),
-        };
-        out.push(&vdict! {
-            "path" => &path_str(&f.path),
-            "original_path" => &f.original_path.as_deref().map_or_else(GString::new, path_str),
-            "code" => code,
-            "untracked" => f.untracked,
-        });
+        out.push(&shelf_file(f));
     }
     out
+}
+
+/// A shelf's file: `{path, original_path, code, untracked}`.
+pub fn shelf_file(f: &ShelfFile) -> VarDictionary {
+    let code = match f.change {
+        _ if f.untracked => "?",
+        Change::Unmodified => "M",
+        change => change_letter(change),
+    };
+    vdict! {
+        "path" => &path_str(&f.path),
+        "original_path" => &f.original_path.as_deref().map_or_else(GString::new, path_str),
+        "code" => code,
+        "untracked" => f.untracked,
+    }
+}
+
+/// A folder row of a file list in tree mode: `{kind: "folder", block,
+/// path, name, depth, open, count}` (`block`: `conflicts`, `files`,
+/// `group:<name>` or `ignored`; `path` the deepest folder's, `/`-separated;
+/// `name` the folders the row shows, `a/b` for a compacted chain; `count`
+/// the files under it).
+pub fn tree_folder_row(folder: &TreeFolder) -> VarDictionary {
+    vdict! {
+        "kind" => "folder",
+        "block" => &gstr(&folder.block.id()),
+        "path" => &gstr(&folder.path),
+        "name" => &gstr(&folder.name),
+        "depth" => to_i64(folder.depth),
+        "open" => folder.open,
+        "count" => to_i64(folder.items.len()),
+    }
+}
+
+/// Adds a file row's tree keys: `depth` (0 in a flat list), and in tree
+/// mode `name` (the file's name, the full path being in `path`).
+pub fn add_tree_keys(dict: &mut VarDictionary, tree: &FileTree, row: usize, path: &Path) {
+    dict.set("depth", to_i64(tree.depth(row)));
+    if tree.is_tree() {
+        let name = path
+            .file_name()
+            .map_or_else(GString::new, |n| gstr(&n.to_string_lossy()));
+        dict.set("name", &name);
+    }
 }
 
 /// Worktree rows. `badge` gives the live badge of a worktree path (the

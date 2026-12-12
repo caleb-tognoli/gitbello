@@ -216,6 +216,7 @@ impl RepoState {
             ),
             None => FoldedRows::default(),
         };
+        self.rebuild_commit_tree();
     }
 
     /// Rebuilds every list's rows after the rules or the open groups changed.
@@ -388,7 +389,13 @@ impl Runtime {
             state.apply_fold();
             self.pending
                 .push(RuntimeEvent::FoldedChanged { repo: key.clone() });
-            stream_rows_changed(state, &mut self.pending);
+            refresh_streams(
+                &self.scheduler,
+                &self.config,
+                state,
+                &mut self.diff_generation,
+                &mut self.pending,
+            );
         }
     }
 
@@ -405,7 +412,13 @@ impl Runtime {
             FoldList::Changes => state.rebuild_changes(),
             FoldList::Commit => {
                 state.rebuild_commit_rows();
-                stream_rows_changed(state, &mut self.pending);
+                refresh_streams(
+                    &self.scheduler,
+                    &self.config,
+                    state,
+                    &mut self.diff_generation,
+                    &mut self.pending,
+                );
             }
             FoldList::Compare => {
                 let open = state.fold_open.compare.clone();
@@ -413,6 +426,13 @@ impl Runtime {
                 if let Some(compare) = state.compare.as_mut() {
                     compare.set_fold(fold, open);
                 }
+                refresh_streams(
+                    &self.scheduler,
+                    &self.config,
+                    state,
+                    &mut self.diff_generation,
+                    &mut self.pending,
+                );
             }
         }
         true

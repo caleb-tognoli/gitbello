@@ -1082,6 +1082,13 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	_show_placeholder()
 
 
+## Clears the diff for a folder row of a file list shown as a tree: its
+## path and file count under a folder icon (`src/ui · 5 files`).
+func show_folder(path: String, count: int) -> void:
+	clear()
+	show_empty(&"Folder", "%s · %s" % [path, tr("%d file" if count == 1 else "%d files") % count])
+
+
 ## Clears the diff and shows nothing at all (no empty state).
 func blank() -> void:
 	clear()

@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::diff::{build_patch, DiffKind, DiffTarget, FileDiff, LineKind, PatchMode};
+use crate::file_tree::FileTree;
 use crate::folded::{FoldRules, FoldedRows};
 use crate::repo::{Change, FileChange, FileState, RepoStatus};
 
@@ -26,6 +27,8 @@ pub struct ChangeList {
     /// The rows the list shows: `indices` with the files Folded files
     /// groups take moved under their headers ([`Self::fold`]).
     rows: FoldedRows,
+    /// The rows as shown: `rows` as a folder tree in tree mode.
+    tree: FileTree,
 }
 
 impl ChangeList {
@@ -82,19 +85,22 @@ impl ChangeList {
             })
             .count();
         let rows = FoldedRows::plain(indices.iter().copied());
+        let tree = FileTree::flat(&rows);
         Self {
             indices,
             total,
             ignored,
             conflicts,
             rows,
+            tree,
         }
     }
 
     /// Moves the files `rules` fold under their groups' headers, after the
     /// other files and before ignored ones; conflicted and resolved files
     /// never fold. A group is open when `open` names it, or while `filter`
-    /// is active (every group left then holds matches).
+    /// is active (every group left then holds matches). The rows remember
+    /// where the conflicts and the ignored files are, for the folder tree.
     pub fn fold(
         &mut self,
         status: &RepoStatus,
@@ -102,10 +108,6 @@ impl ChangeList {
         open: &HashSet<String>,
         filter: &ChangeFilter,
     ) {
-        if rules.is_empty() {
-            self.rows = FoldedRows::plain(self.indices.iter().copied());
-            return;
-        }
         let tail_start = self.indices.len() - self.ignored;
         let head = &self.indices[..self.conflicts.min(tail_start)];
         let body = self.indices[head.len()..tail_start]
@@ -113,6 +115,17 @@ impl ChangeList {
             .map(|&i| (i, status.changes[i].path.as_path()));
         let tail = &self.indices[tail_start..];
         self.rows = FoldedRows::build(head, body, tail, rules, open, filter.is_active());
+        self.tree = FileTree::flat(&self.rows);
+    }
+
+    /// The rows as shown: files, group headers and, in tree mode, folders.
+    pub fn tree(&self) -> &FileTree {
+        &self.tree
+    }
+
+    /// Shows the rows as `tree` (built on [`Self::rows`]).
+    pub fn set_tree(&mut self, tree: FileTree) {
+        self.tree = tree;
     }
 
     /// The rows shown: files (indices into [`RepoStatus::changes`]) and

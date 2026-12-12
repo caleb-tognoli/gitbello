@@ -5,7 +5,11 @@ extends Node
 ## working-copy side, both sides moved (the Include pill off with the left
 ## side's commits dimmed, hovered, then on from a selected commit, each
 ## with a 3x crop of the pill's row), a folded section, History's details with two commits selected, those commits
-## compared and the Recent popover listing them by subject. Pass
+## compared and the Recent popover listing them by subject; then All files
+## mode, dark then light: the files header's menu (drawn in),
+## `shots/before` ⇄ `shots/all-files` (branches it makes with plumbing, the
+## working copy untouched: four files changed) as cards, Find across them and a card
+## lower down under its sticky header. Pass
 ## --repo=<CLI fixture repo> --out=<directory> and launch windowed with
 ## GITBELLO_CONFIG set to a scratch file (recent comparisons are saved
 ## there). It fetches the fixture's origin: throwaway fixtures only.
@@ -130,10 +134,119 @@ func _ready() -> void:
 		compare.recent_popover().hide()
 		Actions.run_action(&"compare.close")
 		list.select_only(0)
+	await _all_files(worktree, compare, session, repo, main.toasts())
 	Actions.run_action(&"view.theme_dark")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## All files mode on shots/before ⇄ shots/all-files, dark then light; off
+## again.
+func _all_files(worktree: WorktreeView, compare: CompareView, session: RepoSession, repo: String,
+		toasts: Toasts) -> void:
+	_make_branch(repo)
+	toasts.close_all()
+	for mode: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + mode))
+		worktree.open_compare("shots/before", "shots/all-files", false)
+		if not await _compared(session):
+			return
+		Actions.run_action(&"compare.all_files")
+		var stream: DiffStream = compare.stream()
+		if not await _wait(func() -> bool: return stream.entry_count() == 4 and _card_ready(stream, 0) and _card_ready(stream, 1)):
+			return
+		var header: ListHeader = compare.list_header()
+		header.context_menu_requested.emit(header.get_screen_position() + header.size * 0.5)
+		print("  files header menu: %s" % [compare.files_header_menu().labels()])
+		await _shot("all-files-menu-" + mode, compare.files_header_menu(), header.get_global_rect().get_center())
+		compare.files_header_menu().hide()
+		await _shot("all-files-" + mode, null)
+		var first: DiffPanel = stream.panel_of_entry(0)
+		first.view().grab_focus()
+		var bar: StreamFind = stream.find_bar()
+		bar.open()
+		bar.field().set_text("token")
+		if not await _wait(func() -> bool: return bar.count_text().begins_with("1/") and not bar.count_text().ends_with("+")):
+			return
+		print("  find: %s" % bar.count_text())
+		await _shot("all-files-find-" + mode, null)
+		bar.close()
+		compare.file_list().select_only(session.compare_file_index("src/parser.gd"))
+		if not await _wait(func() -> bool: return _card_ready(stream, stream.entry_of_file(stream.file_of_path("src/parser.gd")))):
+			return
+		stream.set_scroll_offset(stream.scroll_offset() + 260.0)
+		await _shot("all-files-sticky-" + mode, null)
+		Actions.run_action(&"compare.all_files")
+		Actions.run_action(&"compare.close")
+
+
+static func _card_ready(stream: DiffStream, index: int) -> bool:
+	return String(stream.entry(index).get("state", "")) == "ready"
+
+
+## Branches `shots/before` (main with two scripts) and `shots/all-files`
+## (on it: two scripts edited, one added, the README edited), written with
+## a scratch index so the working copy and the real index stay as they are.
+func _make_branch(repo: String) -> void:
+	var scratch: String = OS.get_temp_dir().path_join("gitbello-compare-shots")
+	DirAccess.make_dir_recursive_absolute(scratch)
+	OS.set_environment("GIT_INDEX_FILE", scratch.path_join("index"))
+	for key: String in ["AUTHOR", "COMMITTER"]:
+		OS.set_environment("GIT_%s_NAME" % key, "Ada")
+		OS.set_environment("GIT_%s_EMAIL" % key, "ada@example.com")
+	_git(repo, ["read-tree", "main"])
+	var before: Dictionary[String, String] = {
+		"src/parser.gd": _script("Parser", 70, []),
+		"src/lexer.gd": _script("Lexer", 40, []),
+	}
+	var base: String = _commit_files(repo, scratch, before, "main", "Add the parser")
+	var after: Dictionary[String, String] = {
+		"src/parser.gd": _script("Parser", 70, [12, 48]),
+		"src/lexer.gd": _script("Lexer", 40, [20]),
+		"src/tokens.gd": _script("Tokens", 18, []),
+		"README.md": "# App\n\nParses token streams.\n",
+	}
+	var tip: String = _commit_files(repo, scratch, after, base, "Tokenize in one pass")
+	_git(repo, ["branch", "-f", "shots/before", base])
+	_git(repo, ["branch", "-f", "shots/all-files", tip])
+	for key: String in ["GIT_INDEX_FILE", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+			"GIT_COMMITTER_EMAIL"]:
+		OS.unset_environment(key)
+
+
+## Writes `files` into the scratch index and commits its tree on `parent`.
+func _commit_files(repo: String, scratch: String, files: Dictionary[String, String], parent: String,
+		message: String) -> String:
+	for path: String in files:
+		var file: String = scratch.path_join(path.get_file())
+		var out: FileAccess = FileAccess.open(file, FileAccess.WRITE)
+		out.store_string(files[path])
+		out.close()
+		var blob: String = _git(repo, ["hash-object", "-w", "--no-filters", file])
+		_git(repo, ["update-index", "--add", "--cacheinfo", "100644,%s,%s" % [blob, path]])
+	var tree: String = _git(repo, ["write-tree"])
+	return _git(repo, ["commit-tree", tree, "-p", parent, "-m", message])
+
+
+## A script of `lines` lines whose lines at `edits` (and the two after)
+## mention tokens.
+static func _script(name_text: String, lines: int, edits: Array[int]) -> String:
+	var out: PackedStringArray = PackedStringArray(["class_name %s" % name_text, "extends RefCounted", ""])
+	for line: int in lines:
+		var edited: bool = false
+		for at: int in edits:
+			edited = edited or (line >= at and line < at + 3)
+		out.append("func step_%d() -> int:  # read the next token" % line if edited else "func step_%d() -> int:" % line)
+		out.append("\treturn %d" % line)
+	return "\n".join(out) + "\n"
+
+
+## git's output (stdout only: a warning must not end up in an oid).
+static func _git(repo: String, args: PackedStringArray) -> String:
+	var output: Array = []
+	OS.execute("git", PackedStringArray(["-C", repo]) + args, output)
+	return String(output[0]).strip_edges() if not output.is_empty() else ""
 
 
 func _compared(session: RepoSession) -> bool:
@@ -178,15 +291,16 @@ func _crop(file_name: String, commits: CompareCommitList) -> void:
 	print("SHOT ", path)
 
 
-## The window, with `popup` (a separate window) drawn in where it shows.
-func _shot(file_name: String, popup: Window) -> void:
+## The window, with `popup` (a separate window) drawn in where it shows, or
+## at `at` (window coordinates) when given.
+func _shot(file_name: String, popup: Window, at_point: Vector2 = Vector2(-1.0, -1.0)) -> void:
 	for frame: int in 30:
 		await get_tree().process_frame
 	var image: Image = get_viewport().get_texture().get_image()
 	if popup != null and popup.visible:
 		var menu: Image = popup.get_texture().get_image()
 		menu.convert(image.get_format())
-		var at: Vector2i = popup.position - get_window().position
+		var at: Vector2i = popup.position - get_window().position if at_point.x < 0.0 else Vector2i(at_point)
 		image.blit_rect(menu, Rect2i(Vector2i.ZERO, menu.get_size()), at)
 	elif popup != null:
 		printerr("compare_screenshots: %s: the popup did not open" % file_name)

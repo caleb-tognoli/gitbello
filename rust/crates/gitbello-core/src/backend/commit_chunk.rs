@@ -1,8 +1,9 @@
-//! Reads for History's All files mode that cover many files of a commit
-//! with one git process each: the diffs of a chunk of files (one
-//! `git diff-tree`, split per file) and a list of blobs (one
-//! `git cat-file --batch`). Both read git's output as it streams, so a
-//! large chunk is never held twice.
+//! Reads for All files mode that cover many files with one git process
+//! each: the diffs of a chunk of files that share their two sides (one
+//! `git diff-tree` between two commits or trees, split per file; for
+//! Compare's Versions pairs one interdiff read, split per path) and a list
+//! of blobs (one `git cat-file --batch`). They read git's output as it
+//! streams, so a large chunk is never held twice.
 
 use std::io::Read;
 use std::path::Path;
@@ -43,6 +44,9 @@ impl CliBackend {
         let Some(first) = targets.first() else {
             return Ok(Vec::new());
         };
+        if first.kind == DiffKind::Interdiff {
+            return self.read_interdiff_chunk(toplevel, targets, limit, cancel);
+        }
         let Some(side) = first.commit.as_ref() else {
             return Ok(alone(targets.len(), ALONE_NOT_COMMIT));
         };
@@ -109,6 +113,40 @@ impl CliBackend {
         Ok(found
             .into_iter()
             .map(|f| f.unwrap_or(ChunkDiff::Alone(ALONE_UNMATCHED)))
+            .collect())
+    }
+
+    /// The interdiffs of a Versions pair's files: one `git range-diff` of
+    /// the pair, split per file (an empty diff where the patches agree).
+    fn read_interdiff_chunk(
+        &self,
+        toplevel: &Path,
+        targets: &[DiffTarget],
+        limit: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<ChunkDiff>, GitError> {
+        let side = targets.first().and_then(|t| t.commit.as_ref());
+        let same = |t: &DiffTarget| t.kind == DiffKind::Interdiff && t.commit.as_ref() == side;
+        let Some(side) = side.filter(|_| targets.iter().all(same)) else {
+            return Ok(alone(targets.len(), ALONE_NOT_COMMIT));
+        };
+        let old = side.parent.as_deref().unwrap_or_default();
+        let sections = self.interdiff_sections(toplevel, old, &side.oid, cancel)?;
+        Ok(targets
+            .iter()
+            .map(|target| {
+                let Some(section) = sections.iter().find(|s| s.path == target.path) else {
+                    return ChunkDiff::Read(Box::default());
+                };
+                let bytes: usize = section.lines.iter().map(|l| l.text.len() + 2).sum();
+                if bytes > limit {
+                    return ChunkDiff::Read(Box::new(FileDiff::too_large(bytes)));
+                }
+                match section.file_diff() {
+                    Ok(diff) => ChunkDiff::Read(Box::new(diff)),
+                    Err(_) => ChunkDiff::Alone(ALONE_UNMATCHED),
+                }
+            })
             .collect())
     }
 

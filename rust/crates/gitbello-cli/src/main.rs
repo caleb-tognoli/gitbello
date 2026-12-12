@@ -19,6 +19,7 @@ mod shelf_cmds;
 mod stack_cmd;
 mod stream_cmd;
 mod syntax_fixture;
+mod tree_cmd;
 mod whitespace_fixture;
 mod write_race;
 
@@ -105,11 +106,19 @@ commands:
                                    Find in file over a file's diff, its
                                    collapsed gaps included: the count and
                                    the first matches
-  stream <root> <rev> [--rows a..b] [--find <text>] [--case] [--word] [--steps N] [--time]
-                                   History's All files mode over a commit:
+  stream <root> <rev> [--compare <left> | --shelf] [--rows a..b] [--find <text>] [--case]
+         [--word] [--steps N] [--time]
+                                   All files mode over a commit, a comparison
+                                   or a shelf:
                                    each card's rows, F7's stops and, with
                                    --find, the count over every file (git
                                    processes, files read alone and why)
+  file-tree <root> (--changes [--ignored] | --commit <rev> | --compare <left> <right|--working> | --shelf <n>) [--filter <text>] [--fold <pattern>]... [--close <folder>]... [--list] [--time]
+                                   a file list's rows as a folder tree
+                                   (--list: flat), indented by depth;
+                                   --fold adds a Folded files group,
+                                   --close closes a folder, --time times
+                                   the tree's build
   search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--no-names] [--context N] [--paths <filter>] [--lines a..b] [--time]
                                    who last changed each line (the working
                                    copy without --rev; default lines 0..50)
@@ -176,6 +185,7 @@ fn main() -> Result<()> {
         Some("preview") => repo_cmds::preview(rest),
         Some("find") => repo_cmds::find(rest),
         Some("stream") => stream_cmd::run(rest),
+        Some("file-tree") => tree_cmd::run(rest),
         Some("compare") => repo_cmds::compare(rest),
         Some("patch") => repo_cmds::patch(rest),
         Some("apply-patch") => apply_patch_cmd::run(rest),

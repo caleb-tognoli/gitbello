@@ -80,9 +80,72 @@ static func file_at_commit(extra: Array = []) -> Array:
 	return out
 
 
-## The commit files header's menu: All files mode and its cards.
+## The commit files header's menu: the cards' Collapse all / Expand all in
+## All files mode, then the folders' while the list shows as a tree; empty
+## (no menu) in one-file mode as a list. The view toggles live in the
+## header's options popover and the palette.
 static func commit_files_header() -> Array:
-	return [&"history.all_files", &"", &"history.collapse_all", &"history.expand_all"]
+	return files_header(Core.history_all_files(), &"history", "commit")
+
+
+## Compare's files header menu (as `commit_files_header`).
+static func compare_files_header() -> Array:
+	return files_header(Core.compare_all_files(), &"compare", "compare")
+
+
+## A shelf's files header menu (as `commit_files_header`).
+static func shelf_files_header() -> Array:
+	return files_header(Core.shelf_all_files(), &"shelf", "shelf")
+
+
+## A files header's menu: `prefix`.collapse_all / expand_all when `all_files`,
+## then `list`'s folder items; a separator only between parts that hold items.
+static func files_header(all_files: bool, prefix: StringName, list: String) -> Array:
+	var cards: Array = [StringName(prefix + ".collapse_all"), StringName(prefix + ".expand_all")] \
+			if all_files else []
+	return joined([cards, tree_items(list)])
+
+
+## Collapse all folders and Expand all folders while `list` shows as a tree,
+## else nothing.
+static func tree_items(list: String) -> Array:
+	return [&"tree.collapse_folders", &"tree.expand_folders"] if Core.list_tree(list) else []
+
+
+## `parts` one after the other, with a separator between parts that hold
+## items (none first, last or doubled).
+static func joined(parts: Array) -> Array:
+	var out: Array = []
+	for part: Variant in parts:
+		var items: Array = part as Array
+		if items.is_empty():
+			continue
+		if not out.is_empty():
+			out.append(&"")
+		out.append_array(items)
+	return out
+
+
+## A menu title counting `count` files ("1 file", "3 files").
+static func files_title(count: int) -> Dictionary:
+	return ActionMenu.title((TranslationServer.translate("%d file") if count == 1
+			else TranslationServer.translate("%d files")) % count)
+
+
+## A folder row's menu in a file list shown as a tree (`folder` its path
+## from the top of the worktree): open the folder, its history, copy its
+## path, then `extra` (what acts on its files), Fold folder… (with `fold`),
+## and the list's Collapse all folders / Expand all folders.
+static func folder(folder_path: String, extra: Array = [], fold: bool = true) -> Array:
+	var out: Array = [_open(&"tree.open_terminal", &"tree.show_folder"), FolderHistory.folder_submenu(folder_path),
+		&"tree.copy_folder_path", &""]
+	if not extra.is_empty():
+		out.append_array(extra)
+		out.append(&"")
+	if fold:
+		out.append_array([&"folded.fold_file", &""])
+	out.append_array([&"tree.collapse_folders", &"tree.expand_folders"])
+	return out
 
 
 ## A Folded files group header's menu (docs/FOLDED_FILES.md).

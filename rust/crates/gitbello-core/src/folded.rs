@@ -193,6 +193,10 @@ pub struct FoldedGroup {
 pub struct FoldedRows {
     rows: Vec<ListRow>,
     groups: Vec<FoldedGroup>,
+    /// How many of the first rows are the head's items (they never fold).
+    head: usize,
+    /// How many of the last rows are the tail's items (they never fold).
+    tail: usize,
 }
 
 impl FoldedRows {
@@ -201,6 +205,8 @@ impl FoldedRows {
         Self {
             rows: items.into_iter().map(ListRow::Item).collect(),
             groups: Vec::new(),
+            head: 0,
+            tail: 0,
         }
     }
 
@@ -242,7 +248,18 @@ impl FoldedRows {
             });
         }
         rows.extend(tail.iter().copied().map(ListRow::Item));
-        Self { rows, groups }
+        Self {
+            rows,
+            groups,
+            head: head.len(),
+            tail: tail.len(),
+        }
+    }
+
+    /// How many of the first rows are the head's items (conflicts in
+    /// Changes), and how many of the last the tail's (ignored files).
+    pub fn bounds(&self) -> (usize, usize) {
+        (self.head, self.tail)
     }
 
     pub fn rows(&self) -> &[ListRow] {

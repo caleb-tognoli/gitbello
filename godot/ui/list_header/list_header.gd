@@ -6,7 +6,8 @@ extends PanelContainer
 ## hidden while both are zero). Every
 ## header has the same height, with or without the box. Clicking the text
 ## beside the box clicks the box. Sizes and colours come from the
-## `ListHeader` theme type.
+## `ListHeader` theme type. `add_options` puts an options button at the
+## right end (a list's view settings).
 
 ## The check-all box (or its text) was clicked: `include` unless it showed `all`.
 signal check_toggled(include: bool)
@@ -22,6 +23,9 @@ const THEME_TYPE: StringName = &"ListHeader"
 @onready var _status: HBoxContainer = %Status
 @onready var _status_icon: TextureRect = %StatusIcon
 @onready var _status_label: Label = %StatusLabel
+
+var _popover: OptionsPopover = null
+var _options_button: Button = null
 
 
 func _ready() -> void:
@@ -87,6 +91,40 @@ func hide_status() -> void:
 func add_tool(control: Control) -> void:
 	control.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	$Row.add_child(control)
+
+
+## Adds the options button (the sliders icon) at the right end and returns
+## its popover, to fill with sections and rows (`OptionsPopover`). A
+## header's options are view settings: the button has no badge.
+func add_options() -> OptionsPopover:
+	if _popover != null:
+		return _popover
+	_popover = OptionsPopover.new()
+	add_child(_popover)
+	_options_button = Button.new()
+	_options_button.icon = AppTheme.icon(&"Sliders")
+	_options_button.focus_mode = Control.FOCUS_NONE
+	_options_button.theme_type_variation = &"FilterFieldButton"
+	_options_button.tooltip_text = tr("Options")
+	_options_button.pressed.connect(open_options)
+	add_tool(_options_button)
+	return _popover
+
+
+## The options popover, or null without options.
+func options_popover() -> OptionsPopover:
+	return _popover
+
+
+## The options button, or null without options.
+func options_button() -> Button:
+	return _options_button
+
+
+## Opens the options popover under its button.
+func open_options() -> void:
+	if _popover != null:
+		_popover.open_below(_options_button)
 
 
 ## The status shown, or "".

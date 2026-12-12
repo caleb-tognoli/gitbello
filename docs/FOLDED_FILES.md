@@ -35,7 +35,7 @@ The repository's section ends with the **Generated** row when its attributes mar
 
 ## 3. Fold file…
 
-In the files' menus of Changes, a commit's files and Compare, beside Ignore ▸: **Fold file…** (**Fold N files…** for several highlighted files of a commit). A form asks for:
+In the files' menus of Changes, a commit's files and Compare, beside Ignore ▸: **Fold file…** (**Fold N files…** for several highlighted files of a commit; **Fold folder…** on a folder row when the list shows as a tree, taking the folder's files). A form asks for:
 
 - **Fold:** the patterns Ignore offers for the files (this file, files with that name in any folder, the extension, a folder) or Custom pattern, with the pattern itself editable; under it, how many changed files it folds now.
 - **Where:** This repository or Every repository.

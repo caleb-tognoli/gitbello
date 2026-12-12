@@ -2,7 +2,8 @@ class_name CommitFileList
 extends FoldingFileList
 ## Files changed by the loaded commit, from `RepoSession.commit_files()`,
 ## fetched for a window around the visible rows; Folded files groups
-## (docs/FOLDED_FILES.md) come after the other files.
+## (docs/FOLDED_FILES.md) come after the other files. Shown as a tree, its
+## folders stay closed across commits.
 
 ## The row under the cursor changed (empty `path` when none).
 signal current_changed(path: String)
@@ -31,16 +32,14 @@ func show_files(count: int) -> void:
 	refresh()
 
 
-## Reads the rows again after Folded files changed, keeping the cursor's
-## file (or group).
+## Reads the rows again after Folded files or the tree changed, keeping
+## the cursor's file, group or folder.
 func reload() -> void:
-	var path: String = path_at(cursor)
-	var group: String = group_name(cursor)
+	var key: Dictionary = row_key(cursor)
 	_count = _read_row_count()
 	_cache.clear()
 	refresh()
-	var kept: int = group_row(group) if not group.is_empty() else (
-			session.commit_file_index(path) if session != null and not path.is_empty() else -1)
+	var kept: int = row_of_key(key)
 	select_only(kept)
 	if kept >= 0:
 		scroll_to_row(kept)
@@ -66,6 +65,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return ""
 	if is_group(data):
 		return tr("Folded files: %s") % String(data["name"])
+	if is_folder(data):
+		return FileRowPainter.folder_tip(data)
 	var lines: PackedStringArray = PackedStringArray([String(data["path"])])
 	var rename: String = FileRowPainter.rename_tip(data)
 	if not rename.is_empty():

@@ -26,8 +26,9 @@ pub enum PatchSource {
 pub enum ComparePatch {
     /// Everything the comparison shows (All changes).
     All,
-    /// One file as the shown comparison (or the commit narrowed to) has it.
-    File(PathBuf),
+    /// Files (one, or a folder's) as the shown comparison (or the commit
+    /// narrowed to) has them.
+    Files(Vec<PathBuf>),
 }
 
 /// Job label of a save.

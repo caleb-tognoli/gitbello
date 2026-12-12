@@ -31,9 +31,22 @@ func show_files(count: int, keep_path: String = "") -> void:
 	_count = _read_row_count() if count > 0 else 0
 	_cache.clear()
 	refresh()
-	var kept: int = session.compare_file_index(keep_path) if session != null and not keep_path.is_empty() else -1
+	var kept: int = shown_row_of(keep_path)
 	if kept < 0:
 		set_scroll_offset(0.0)
+	select_only(kept)
+	if kept >= 0:
+		scroll_to_row(kept)
+
+
+## Reads the rows again (a group opened or closed elsewhere, the tree
+## changed), the cursor kept on its file, group or folder.
+func reload() -> void:
+	var key: Dictionary = row_key(cursor)
+	_count = _read_row_count()
+	_cache.clear()
+	refresh()
+	var kept: int = row_of_key(key)
 	select_only(kept)
 	if kept >= 0:
 		scroll_to_row(kept)
@@ -65,6 +78,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return ""
 	if is_group(data):
 		return tr("Folded files: %s") % String(data["name"])
+	if is_folder(data):
+		return FileRowPainter.folder_tip(data)
 	if bool(data.get("message", false)):
 		return tr("The commit message changed")
 	var status: String = tr("Untracked") if bool(data.get("untracked", false)) \

@@ -18,6 +18,13 @@ extends VBoxContainer
 ## The bar's Changes | Versions switch compares two versions of a branch
 ## instead (Versions mode, docs/COMPARE.md): the commits paired one by one,
 ## an edited commit's files showing how its patch changed.
+## In All files mode (the files header's menu or the palette, saved) a
+## `DiffStream` shows every file of what is selected (All changes, a commit,
+## a Versions pair) in one scroll instead of the selected file's diff; the
+## list and the scroll follow each other as in History.
+
+## Every Compare view, so switching All files mode reaches them all.
+const GROUP: StringName = &"compare_view"
 
 ## The user closed the comparison.
 signal closed()
@@ -93,6 +100,16 @@ var _message: Label = Label.new()
 ## Instead of files: no differences, or the filter hides them all.
 var _empty: EmptyState = EmptyState.create_compact()
 var _diff_panel: DiffPanel = DIFF_PANEL.instantiate() as DiffPanel
+## Holds the diff panel or, in All files mode, the stream of cards.
+var _diff_area: Control = Control.new()
+var _stream: DiffStream = DiffStream.new()
+var _header_menu: ActionMenu = ActionMenu.new()
+var _all_files: bool = false
+## The list's selection follows the scroll (or a card's menu): it opens and
+## scrolls nothing.
+var _syncing: bool = false
+## The stream scrolls to the list's selection: the selection stays.
+var _from_list: bool = false
 var _picker: ComparePicker = ComparePicker.new()
 ## Which side the picker is choosing: `left` or `right`.
 var _picking: String = ""
@@ -133,15 +150,19 @@ func _ready() -> void:
 	_files_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_details.add_child(_files_split)
 	_build_files()
-	_diff_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_files_split.add_child(_diff_panel)
+	_diff_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_files_split.add_child(_diff_area)
+	_diff_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_diff_area.add_child(_diff_panel)
+	_diff_area.custom_minimum_size.x = _diff_panel.get_combined_minimum_size().x
 	_wire_diff()
+	_build_stream()
 	add_child(_picker)
 	_picker.side_chosen.connect(_on_side_chosen)
 	add_child(_recent)
 	_recent.chosen.connect(func(recent: Dictionary) -> void:
 		open(String(recent["left"]), String(recent["right"]), bool(recent["working"]), String(recent["mode"])))
-	for menu: ActionMenu in [_menu, _file_menu, _commit_menu]:
+	for menu: ActionMenu in [_menu, _file_menu, _commit_menu, _header_menu]:
 		add_child(menu)
 	_blank.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_child(_blank)
@@ -217,6 +238,7 @@ func _build_files() -> void:
 	_files_box.add_child(filter_bar)
 	_filter.changed.connect(_on_filter)
 	_filter.done.connect(func() -> void: _files.grab_focus())
+	ViewOptions.add(_filter.add_options(), &"compare.tree", &"compare.all_files")
 	_files_box.add_child(_header)
 	_files.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_files_box.add_child(_files)
@@ -285,6 +307,36 @@ func _wire_diff() -> void:
 	_diff_panel.clear("No file selected")
 
 
+## All files mode's stream, in the diff's place, and the files header's menu.
+func _build_stream() -> void:
+	add_to_group(GROUP)
+	_stream.name = "DiffStream"
+	_stream.host = "compare"
+	_stream.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_stream.hide()
+	_diff_area.add_child(_stream)
+	_stream.top_changed.connect(_on_stream_top)
+	_stream.entries_read.connect(func(fresh: bool) -> void:
+		if fresh:
+			_show_selection_in_stream()
+		elif session != null and session.compare_row_count() != _files.row_count():
+			# Find or F7 opened a Folded files group: the list opens it too.
+			_syncing = true
+			_files.reload()
+			_syncing = false)
+	_stream.group_toggle_requested.connect(_on_stream_group)
+	_stream.header_menu_requested.connect(_on_card_menu)
+	_stream.diff_menu_requested.connect(func(_panel: DiffPanel, at: Vector2) -> void: _menu.open(Menus.diff(), at))
+	_stream.left_requested.connect(func() -> void: _files.grab_focus())
+	_stream.file_link_requested.connect(func(path: String) -> void:
+		if session != null and not DiffPanel.show_linked_file(_files, session.toplevel(), path):
+			if feedback != null and feedback.toasts != null:
+				feedback.toasts.show_toast("Cannot open the file", path))
+	_header.context_menu_requested.connect(func(at: Vector2) -> void:
+		_header_menu.open(Menus.compare_files_header(), at))
+	set_all_files(Core.compare_all_files())
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _loading.get_parent() == null:
 		_loading.free()
@@ -305,16 +357,152 @@ func set_session(value: RepoSession) -> void:
 		session.compare_changed.disconnect(_on_compare_changed)
 		session.compare_diff_changed.disconnect(_on_diff_changed)
 		session.folded_changed.disconnect(_on_folded_changed)
+		session.file_tree_changed.disconnect(_on_tree_changed)
 	session = value
 	_files.session = session
 	_commits.session = session
 	_details_header.session = session
 	_picker.session = session
+	_stream.session = session
 	_request = {}
 	if session != null:
 		session.compare_changed.connect(_on_compare_changed)
 		session.compare_diff_changed.connect(_on_diff_changed)
 		session.folded_changed.connect(_on_folded_changed)
+		session.file_tree_changed.connect(_on_tree_changed)
+		if _all_files:
+			session.set_stream("compare", true)
+			_stream.reload()
+
+
+# --- All files mode -------------------------------------------------------------
+
+## Shows every file of the selection in one scroll (`on`), or the selected
+## file's diff. Saving is the action's.
+func set_all_files(on: bool) -> void:
+	_all_files = on
+	_diff_panel.visible = not on
+	_stream.visible = on
+	if session == null:
+		return
+	session.set_stream("compare", on)
+	if on:
+		_stream.reload()
+		return
+	var path: String = current_file()
+	if not path.is_empty() and has_comparison():
+		session.select_compare_file(path, false)
+		_on_diff_changed()
+
+
+func all_files() -> bool:
+	return _all_files
+
+
+## The stream of cards (All files mode).
+func stream() -> DiffStream:
+	return _stream
+
+
+## The diff the diff actions act on: in All files mode the focused card
+## (null on a group row), else the panel.
+func shown_diff_panel() -> DiffPanel:
+	return _stream.focused_panel() if _all_files else _diff_panel
+
+
+## The session slot of `shown_diff_panel()`: a card's, or `compare`.
+func shown_slot() -> String:
+	if not _all_files:
+		return "compare"
+	var panel: DiffPanel = _stream.focused_panel()
+	return _stream.slot_of(panel) if panel != null else ""
+
+
+## The view of `shown_diff_panel()`, or null.
+func shown_view() -> DiffView:
+	var panel: DiffPanel = shown_diff_panel()
+	return panel.view() if panel != null else null
+
+
+## The file the diff actions act on: the focused card's in All files mode,
+## else the list's selected file.
+func shown_file() -> String:
+	if not _all_files:
+		return current_file()
+	var panel: DiffPanel = _stream.focused_panel()
+	return panel.shown_path() if panel != null else ""
+
+
+## The files header's menu.
+func files_header_menu() -> ActionMenu:
+	return _header_menu
+
+
+## The list's selection in the stream: its card (opened) or group row at
+## the top.
+func _show_selection_in_stream() -> void:
+	var cursor: int = _files.cursor
+	if cursor < 0 or session == null:
+		return
+	_from_list = true
+	if _files.is_group_row(cursor):
+		_stream.selected_file = -1
+		_stream.scroll_to_entry(_stream.group_entry(_files.group_name(cursor)))
+	elif _files.is_folder_row(cursor):
+		# A folder: its first file's card, as the tree orders the cards.
+		var first: int = _stream.file_of_path(_files.first_path_of(cursor))
+		_stream.selected_file = first
+		_stream.scroll_to_entry(_stream.entry_of_file(first))
+	else:
+		var file: int = _stream.file_of_path(_files.path_at(cursor))
+		_stream.selected_file = file
+		var index: int = _stream.entry_of_file(file)
+		if index >= 0 and bool(_stream.entry(index).get("collapsed", false)):
+			session.set_stream_collapsed("compare", session.stream_generation("compare"), file, false)
+		_stream.scroll_to_entry(index)
+	_from_list = false
+
+
+## Scrolling moved another card (or group row) under the sticky header:
+## the list selects it.
+func _on_stream_top(index: int) -> void:
+	if not _all_files or _from_list or session == null:
+		return
+	var data: Dictionary = _stream.entry(index)
+	var row: int = -1
+	_stream.selected_file = int(data.get("file", -1))
+	if String(data.get("kind", "")) == "file":
+		row = _files.shown_row_of(String(data["path"]))
+	elif not data.is_empty():
+		row = _files.group_row(String(data["name"]))
+	if row < 0 or row == _files.cursor:
+		return
+	_syncing = true
+	_files.select_only(row)
+	_files.scroll_to_row(row)
+	_syncing = false
+
+
+## A group row in the stream was clicked: the list opens or closes it.
+func _on_stream_group(group: String, opened: bool) -> void:
+	var row: int = _files.group_row(group)
+	if row < 0:
+		return
+	_syncing = true
+	_files.set_group_open(row, opened)
+	_syncing = false
+
+
+## A card's header menu: the file's menu, its row selected in the list.
+func _on_card_menu(_file: int, path: String, at: Vector2) -> void:
+	var row: int = session.compare_file_index(path) if session != null else -1
+	_stream.selected_file = _stream.file_of_path(path)
+	if row >= 0 and row != _files.cursor:
+		_syncing = true
+		_files.select_only(row)
+		_syncing = false
+	if row >= 0 and not bool(_files.row(row).get("message", false)):
+		_open_file_menu(at)
 
 
 # --- Opening and closing --------------------------------------------------------
@@ -628,6 +816,12 @@ func _on_folded_changed() -> void:
 		_show_files()
 
 
+## The files turned into a tree or a list.
+func _on_tree_changed(list: String) -> void:
+	if list == "compare" and not _info.is_empty():
+		_files.reload()
+
+
 func _show_files() -> void:
 	var total: int = int(_info.get("file_count", 0))
 	var shown: int = int(_info.get("shown_count", 0))
@@ -645,7 +839,7 @@ func _show_files() -> void:
 		keep = String(session.compare_diff_info().get("path", ""))
 	_files.show_files(shown, keep)
 	if _files.cursor < 0 and shown > 0:
-		_files.select_only(0)
+		_files.select_only(maxi(_files.first_file_row(), 0))
 	if total == 0:
 		if focused_commit().is_empty():
 			_empty.show_compact(&"GitCompare", "No differences")
@@ -708,8 +902,15 @@ func _on_filter() -> void:
 func _on_file_changed(path: String) -> void:
 	if session == null:
 		return
+	if _all_files:
+		if not _syncing:
+			_show_selection_in_stream()
+		return
 	if path.is_empty():
 		session.clear_compare_diff()
+		var data: Dictionary = _files.row(_files.cursor)
+		if FoldingFileList.is_folder(data):
+			_diff_panel.show_folder(String(data["path"]), int(data.get("count", 0)))
 		return
 	session.select_compare_file(path, false)
 	_on_diff_changed()
@@ -730,6 +931,10 @@ func retry() -> void:
 	if String(_info.get("state", "")) == "error":
 		session.reload_compare()
 		_on_compare_changed()
+	elif _all_files:
+		var card: DiffPanel = _stream.focused_panel()
+		if card != null and card.can_retry():
+			session.stream_load_full("compare", session.stream_generation("compare"), _stream.file_of(card))
 	elif _diff_panel.can_retry():
 		session.select_compare_file(String(session.compare_diff_info().get("path", "")), false)
 		_on_diff_changed()
@@ -857,6 +1062,15 @@ func current_file() -> String:
 	return _files.path_at(_files.cursor)
 
 
+## What the file actions act on: the file under the cursor, or a folder's
+## files.
+func current_files() -> PackedStringArray:
+	if _files.is_folder_row(_files.cursor):
+		return _files.folder_paths(_files.cursor)
+	var path: String = current_file()
+	return PackedStringArray([path]) if not path.is_empty() else PackedStringArray()
+
+
 ## Where the current file's history is read from: `{start, start_name}`,
 ## the commit the files are narrowed to, else the right side ("" for the
 ## working copy: HEAD).
@@ -872,7 +1086,7 @@ func file_history_start() -> Dictionary:
 ## Whether the current file can be restored from `which` side (`left` or
 ## `right`): not from the working copy.
 func can_restore(which: String) -> bool:
-	if session == null or not has_comparison() or current_file().is_empty():
+	if session == null or not has_comparison() or current_files().is_empty():
 		return false
 	if String(_info.get("state", "")) != "ready" or shows_interdiff():
 		return false
@@ -884,10 +1098,12 @@ func can_restore(which: String) -> bool:
 func restore(which: String) -> void:
 	if not can_restore(which):
 		return
-	var path: String = current_file()
-	var job: int = session.restore_compare_files(PackedStringArray([path]), which)
+	var paths: PackedStringArray = current_files()
+	var job: int = session.restore_compare_files(paths, which)
+	var done: String = tr("Restored %s from %s") % [paths[0].get_file(), restore_side_name(which)] if paths.size() == 1 \
+			else tr("Restored %d files from %s") % [paths.size(), restore_side_name(which)]
 	if feedback != null:
-		feedback.track(session, job, "Restoring", tr("Restored %s from %s") % [path.get_file(), restore_side_name(which)],
+		feedback.track(session, job, "Restoring", done,
 				null, Callable(), func() -> void:
 					if session.can_undo_discard():
 						session.undo_discard())
@@ -902,17 +1118,34 @@ func restore_side_name(which: String) -> String:
 
 
 func _show_file_menu(row: int, at_position: Vector2) -> void:
-	if bool(_files.row(row).get("message", false)):
+	var data: Dictionary = _files.row(row)
+	if bool(data.get("message", false)):
 		return
-	if _files.is_group_row(row):
+	if FoldingFileList.is_group(data):
 		_show_actions(_file_menu, Menus.folded_group(), _files.get_screen_position() + at_position, {})
 		return
+	if FoldingFileList.is_folder(data):
+		var ids: Array = Menus.folder(String(data["path"]), [&"compare.save_file_patch", &"",
+				&"compare.restore_left", &"compare.restore_right"])
+		ids.push_front(Menus.files_title(int(data.get("count", 0))))
+		_show_actions(_file_menu, ids, _files.get_screen_position() + at_position, _file_labels())
+		return
+	_open_file_menu(_files.get_screen_position() + at_position)
+
+
+## The current file's menu at `at` (screen).
+func _open_file_menu(at: Vector2) -> void:
 	_show_actions(_file_menu, Menus.file_at_commit([&"folded.fold_file", &"", &"compare.save_file_patch", &"",
-			&"compare.restore_left", &"compare.restore_right"]), _files.get_screen_position() + at_position, {
+			&"compare.restore_left", &"compare.restore_right"]), at, _file_labels())
+
+
+## The file menu's labels of the Compare actions.
+func _file_labels() -> Dictionary:
+	return {
 		&"compare.save_file_patch": tr("Save as patch…"),
 		&"compare.restore_left": tr("Restore from %s") % restore_side_name("left"),
 		&"compare.restore_right": tr("Restore from %s") % restore_side_name("right"),
-	})
+	}
 
 
 # --- Save as patch --------------------------------------------------------------
@@ -939,7 +1172,7 @@ func save_patch() -> void:
 	var commits: Array[Dictionary] = selected_commits()
 	var file_name: String = Core.patch_file_name("comparison", _side_name("left"), _side_name("right"))
 	if commits.is_empty():
-		ops.save_patch(file_name, func(out: String) -> int: return session.save_compare_patch("all", "", out))
+		ops.save_patch(file_name, func(out: String) -> int: return session.save_compare_patch("all", PackedStringArray(), out))
 		return
 	if commits.size() == 1:
 		file_name = Core.patch_file_name("commit", String(commits[0]["subject"]), "")
@@ -955,16 +1188,18 @@ func file_patch_reason() -> String:
 		return tr("No comparison open")
 	if shows_interdiff():
 		return tr("Shows how a patch changed")
-	return tr("Select a file") if current_file().is_empty() else ""
+	return tr("Select a file") if current_files().is_empty() else ""
 
 
-## Saves the current file's diff, as the list shows it, as a patch.
+## Saves the current file's diff (a folder's files' diffs), as the list
+## shows it, as a patch.
 func save_file_patch() -> void:
 	if not file_patch_reason().is_empty() or ops == null:
 		return
-	var path: String = current_file()
-	ops.save_patch(Core.patch_file_name("file", path, ""),
-			func(out: String) -> int: return session.save_compare_patch("file", path, out))
+	var paths: PackedStringArray = current_files()
+	var named: String = current_file() if not current_file().is_empty() else String(_files.row(_files.cursor).get("path", ""))
+	ops.save_patch(Core.patch_file_name("file", named, ""),
+			func(out: String) -> int: return session.save_compare_patch("file", paths, out))
 
 
 ## Fills `menu` with `ids` (labels from `labels` where given) and opens it.
@@ -1118,9 +1353,17 @@ func _apply_theme() -> void:
 
 # --- Keys and menus -------------------------------------------------------------
 
-## Right in the file list moves into the diff.
+## Right in the file list moves into the diff (in All files mode, the
+## selected file's card).
 func _on_files_key(event: InputEvent) -> void:
+	if _all_files:
+		if event.is_action_pressed("ui_right", false, true) and not FoldingFileList.is_header(_files.row(_files.cursor)) \
+				and _stream.focus_file(_stream.file_of_path(_files.path_at(_files.cursor))):
+			_files.accept_event()
+		return
 	var view: DiffView = _diff_panel.view()
+	if FoldingFileList.is_header(_files.row(_files.cursor)):
+		return
 	if event.is_action_pressed("ui_right", false, true) and view.row_count() > 0:
 		view.grab_focus()
 		if view.cursor < 0:

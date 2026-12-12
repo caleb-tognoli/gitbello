@@ -240,7 +240,7 @@ impl CliBackend {
         Ok(comparison)
     }
 
-    fn interdiff_sections(
+    pub(super) fn interdiff_sections(
         &self,
         toplevel: &Path,
         old: &str,

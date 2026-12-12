@@ -228,6 +228,10 @@ pub struct Config {
     /// History's commit diff shows every file in one scroll (All files
     /// mode) instead of the selected file.
     pub history_all_files: bool,
+    /// Compare's diff shows every file in one scroll (All files mode).
+    pub compare_all_files: bool,
+    /// A shelf's preview shows every file in one scroll (All files mode).
+    pub shelf_all_files: bool,
     /// Draw the commit graph beside History's rows.
     pub history_graph: bool,
     /// History's search shows only the matching commits (else highlights
@@ -268,6 +272,9 @@ pub struct Config {
     pub keybindings: BTreeMap<String, String>,
     /// Folded files groups for every repository (docs/FOLDED_FILES.md).
     pub folded_files: Vec<FoldGroup>,
+    /// Which file lists show as a folder tree (`changes_tree`,
+    /// `commit_tree`, `compare_tree`, `shelf_tree`; off: a flat list).
+    pub file_tree: crate::file_tree::TreeModes,
     /// The view switch's order and pinned views.
     pub views: ViewLayout,
     /// Keys this version does not model, kept as read.
@@ -357,6 +364,8 @@ impl Default for Config {
             diff_minimap: true,
             history_compact: false,
             history_all_files: false,
+            compare_all_files: false,
+            shelf_all_files: false,
             history_graph: true,
             history_only_matches: false,
             blame_ignore_whitespace: false,
@@ -375,6 +384,7 @@ impl Default for Config {
             avatar_providers: Providers::ALL,
             keybindings: BTreeMap::new(),
             folded_files: Vec::new(),
+            file_tree: crate::file_tree::TreeModes::default(),
             views: ViewLayout::default(),
             extra: Table::new(),
         }
@@ -494,6 +504,8 @@ const KEYS: &[&str] = &[
     "diff_minimap",
     "history_compact",
     "history_all_files",
+    "compare_all_files",
+    "shelf_all_files",
     "history_graph",
     "history_only_matches",
     "blame_ignore_whitespace",
@@ -516,6 +528,10 @@ const KEYS: &[&str] = &[
     "avatar_providers",
     "keybindings",
     "folded_files",
+    "changes_tree",
+    "commit_tree",
+    "compare_tree",
+    "shelf_tree",
     "view_order",
     "pinned_views",
 ];
@@ -623,6 +639,8 @@ impl Config {
             diff_minimap: take_bool(&mut table, "diff_minimap")?.unwrap_or(true),
             history_compact: take_bool(&mut table, "history_compact")?.unwrap_or(false),
             history_all_files: take_bool(&mut table, "history_all_files")?.unwrap_or(false),
+            compare_all_files: take_bool(&mut table, "compare_all_files")?.unwrap_or(false),
+            shelf_all_files: take_bool(&mut table, "shelf_all_files")?.unwrap_or(false),
             history_graph: take_bool(&mut table, "history_graph")?.unwrap_or(true),
             history_only_matches: take_bool(&mut table, "history_only_matches")?.unwrap_or(false),
             blame_ignore_whitespace: take_bool(&mut table, "blame_ignore_whitespace")?
@@ -646,6 +664,12 @@ impl Config {
             avatar_providers: take_providers(&mut table, "avatar_providers")?,
             keybindings: migrate_keybindings(take_string_map(&mut table, "keybindings")?),
             folded_files: crate::folded::parse_groups(table.remove("folded_files")),
+            file_tree: crate::file_tree::TreeModes {
+                changes: take_bool(&mut table, "changes_tree")?.unwrap_or(false),
+                commit: take_bool(&mut table, "commit_tree")?.unwrap_or(false),
+                compare: take_bool(&mut table, "compare_tree")?.unwrap_or(false),
+                shelf: take_bool(&mut table, "shelf_tree")?.unwrap_or(false),
+            },
             views: ViewLayout::new(
                 take_strings(&mut table, "view_order")?,
                 take_strings(&mut table, "pinned_views")?,
@@ -739,6 +763,14 @@ impl Config {
             "history_all_files".into(),
             Value::Boolean(self.history_all_files),
         );
+        table.insert(
+            "compare_all_files".into(),
+            Value::Boolean(self.compare_all_files),
+        );
+        table.insert(
+            "shelf_all_files".into(),
+            Value::Boolean(self.shelf_all_files),
+        );
         table.insert("history_graph".into(), Value::Boolean(self.history_graph));
         table.insert(
             "history_only_matches".into(),
@@ -801,6 +833,14 @@ impl Config {
                 "folded_files".into(),
                 crate::folded::groups_value(&self.folded_files),
             );
+        }
+        for (key, on) in [
+            ("changes_tree", self.file_tree.changes),
+            ("commit_tree", self.file_tree.commit),
+            ("compare_tree", self.file_tree.compare),
+            ("shelf_tree", self.file_tree.shelf),
+        ] {
+            table.insert(key.into(), Value::Boolean(on));
         }
         for (key, ids) in [
             ("view_order", &self.views.order),
@@ -1117,6 +1157,8 @@ mod tests {
             diff_minimap: false,
             history_compact: true,
             history_all_files: true,
+            compare_all_files: true,
+            shelf_all_files: true,
             history_graph: false,
             history_only_matches: true,
             blame_ignore_whitespace: true,
@@ -1135,6 +1177,12 @@ mod tests {
             avatar_providers: Providers::ALL.with(crate::avatars::Provider::Gravatar, false),
             keybindings: [("palette".to_owned(), "Ctrl+Shift+K".to_owned())].into(),
             folded_files: vec![crate::folded::FoldGroup::new("Lockfiles", &["*.lock"])],
+            file_tree: crate::file_tree::TreeModes {
+                changes: true,
+                commit: false,
+                compare: true,
+                shelf: true,
+            },
             views: ViewLayout::new(["file_history", "changes"], ["file_history"]),
             extra: Table::new(),
         };

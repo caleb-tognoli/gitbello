@@ -109,7 +109,7 @@ func close() -> void:
 		_stream.strip().find_position = -1.0
 	var target: RepoSession = session()
 	if target != null:
-		target.set_stream_find("", {})
+		target.set_stream_find(_stream.host, "", {})
 	if _stream != null:
 		_stream.reload_found()
 		var panel: DiffPanel = _stream.panel_of_file(file) if file >= 0 else null
@@ -130,10 +130,10 @@ func step(forward: bool) -> void:
 	var found: Dictionary
 	if _preview_stop:
 		# Past the card's other matches: its end going forward, its start back.
-		found = session().stream_find_step(_stream.stream_generation(), _file, 1 << 30 if forward else 0, 0,
+		found = session().stream_find_step(_stream.host, _stream.stream_generation(), _file, 1 << 30 if forward else 0, 0,
 				-1 if forward else 0, split, forward)
 	else:
-		found = session().stream_find_step(_stream.stream_generation(), _file, _current.x, _current.y,
+		found = session().stream_find_step(_stream.host, _stream.stream_generation(), _file, _current.x, _current.y,
 				_current.z + 1 if forward else _current.z, split, forward)
 	_go(found, forward, 0)
 
@@ -168,7 +168,7 @@ func _apply(reload: bool) -> void:
 	var options: Dictionary = {}
 	for id: String in _field.options():
 		options[id] = true
-	target.set_stream_find(_field.text(), options)
+	target.set_stream_find(_stream.host, _field.text(), options)
 	_stream.cancel_pending()
 	_clear_current()
 	_stream.strip().finding = not _field.text().is_empty()
@@ -193,7 +193,7 @@ func _land_from(from: Vector4i, forward: bool) -> void:
 		_show_count()
 		return
 	_landed = true
-	var found: Dictionary = target.stream_find_step(_stream.stream_generation(), from.x, from.y, from.z, from.w,
+	var found: Dictionary = target.stream_find_step(_stream.host, _stream.stream_generation(), from.x, from.y, from.z, from.w,
 			_split(), forward)
 	_go(found, forward, 0)
 
@@ -212,7 +212,7 @@ func _go(found: Dictionary, forward: bool, depth: int) -> void:
 	_stream.when_card_ready(file, func() -> void:
 		if not visible or generation != _stream.stream_generation() or session() == null:
 			return
-		var again: Dictionary = session().stream_find_step(generation, file, -2, 0, -1, _split(), forward)
+		var again: Dictionary = session().stream_find_step(_stream.host, generation, file, -2, 0, -1, _split(), forward)
 		if again.is_empty():
 			_show_count()
 		elif int(again["file"]) == file and int(again["index"]) >= 0:
@@ -233,7 +233,7 @@ func _show_match(file: int, index: int) -> void:
 		_current = Vector4i(-1, 0, 0, 0)
 		_stream.set_find_current(-1, _current)
 		_stream.scroll_to_file(file)
-		_ordinal = target.stream_find_ordinal(_stream.stream_generation(), file, 0, _split())
+		_ordinal = target.stream_find_ordinal(_stream.host, _stream.stream_generation(), file, 0, _split())
 		_stream.strip().find_position = _stream.strip().y_of(_stream.entry_top(_stream.entry_of_file(file))) \
 				/ maxf(1.0, _stream.strip().size.y)
 		_show_count()
@@ -261,7 +261,7 @@ func _show_match(file: int, index: int) -> void:
 	if panel != null:
 		# Sideways, now that the row is on screen.
 		panel.view().reveal_text(row, _current.y, _current.z, _current.w)
-	_ordinal = target.stream_find_ordinal(_stream.stream_generation(), file, index, _split())
+	_ordinal = target.stream_find_ordinal(_stream.host, _stream.stream_generation(), file, index, _split())
 	_stream.strip().find_position = _stream.strip().y_of(_stream.card_row_y(file, row) + _stream.row_height() / 2.0) \
 			/ maxf(1.0, _stream.strip().size.y)
 	_show_count()
@@ -280,7 +280,7 @@ func _clear_current() -> void:
 
 func _recount() -> void:
 	var target: RepoSession = session()
-	var info: Dictionary = target.stream_find_info() if target != null else {}
+	var info: Dictionary = target.stream_find_info(_stream.host) if target != null else {}
 	if info.is_empty():
 		_count = -1
 		_partial = false
@@ -292,7 +292,7 @@ func _recount() -> void:
 		_capped = bool(info.get("capped", false))
 		_too_large = int(info.get("too_large", 0))
 	if _file >= 0 and _index >= 0 and target != null and not _preview_stop:
-		_ordinal = target.stream_find_ordinal(_stream.stream_generation(), _file, _index, _split())
+		_ordinal = target.stream_find_ordinal(_stream.host, _stream.stream_generation(), _file, _index, _split())
 	_stream.strip().invalidate()
 
 

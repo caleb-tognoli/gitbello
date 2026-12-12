@@ -170,6 +170,8 @@ func _ready() -> void:
 	Actions.set_checked(&"history.show_all", func() -> bool: return not Core.history_only_matches(), true)
 	Actions.set_checked(&"history.show_matches", func() -> bool: return Core.history_only_matches(), true)
 	Actions.set_checked(&"history.all_files", func() -> bool: return Core.history_all_files())
+	Actions.set_checked(&"compare.all_files", func() -> bool: return Core.compare_all_files())
+	Actions.set_checked(&"shelf.all_files", func() -> bool: return Core.shelf_all_files())
 	var all_branches: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.session != null and page.session.is_ready() \
@@ -991,6 +993,7 @@ func _register_actions() -> void:
 	_register_compare_actions()
 	_register_file_history_actions()
 	_register_search_actions()
+	_register_tree_actions()
 	# The views' own actions show the number of their place in the switch.
 	for id: StringName in [&"view.changes", &"view.history", &"view.shelves", &"view.compare", &"view.file_history",
 			&"view.search"]:
@@ -1124,6 +1127,77 @@ func _view_block(view: WorktreeView.View) -> String:
 	return "Not in this view"
 
 
+## The file list of the current view (Changes', a shelf's, the commit's
+## files or Compare's), or null.
+func _tree_list() -> FoldingFileList:
+	var page: RepoTab = current_page()
+	if page == null or page.session == null or not page.session.is_ready():
+		return null
+	match page.view:
+		WorktreeView.View.CHANGES:
+			return page.changes().list()
+		WorktreeView.View.SHELVES:
+			return page.changes().shelf_files()
+		WorktreeView.View.HISTORY:
+			return page.history().details().files()
+		WorktreeView.View.COMPARE:
+			return page.active_view().compare().file_list()
+	return null
+
+
+## The folder under the cursor of `_tree_list()`, from the top of the
+## worktree, or "".
+func _tree_folder() -> String:
+	var list: FoldingFileList = _tree_list()
+	if list == null:
+		return ""
+	var data: Dictionary = list.row(list.cursor)
+	return String(data["path"]) if FoldingFileList.is_folder(data) else ""
+
+
+## File lists as a tree (docs/UX.md): a folder row's own actions and the
+## list's Collapse all folders / Expand all folders.
+func _register_tree_actions() -> void:
+	# Each list's Show: List / Tree, saved app-wide (no default shortcut).
+	for toggle: Array in [[&"changes.tree", "Show changes as a tree", "Changes", "changes"],
+			[&"history.files_tree", "Show commit files as a tree", "History", "commit"],
+			[&"compare.tree", "Show compared files as a tree", "Compare", "compare"],
+			[&"shelf.tree", "Show shelved files as a tree", "Shelves", "shelf"]]:
+		var list: String = String(toggle[3])
+		Actions.register(toggle[0] as StringName, String(toggle[1]), String(toggle[2]),
+				func() -> void: Core.set_list_tree(list, not Core.list_tree(list)))
+		Actions.set_checked(toggle[0] as StringName, func() -> bool: return Core.list_tree(list))
+	var in_tree: Callable = func() -> bool:
+		var list: FoldingFileList = _tree_list()
+		return list != null and list.is_tree()
+	var not_tree: Callable = func() -> String:
+		return _or(_repo_block(), "Show the files as a tree")
+	Actions.register(&"tree.collapse_folders", "Collapse all folders", "View",
+			func() -> void: _tree_list().set_folders_open(false), PackedStringArray(), in_tree, not_tree)
+	Actions.register(&"tree.expand_folders", "Expand all folders", "View",
+			func() -> void: _tree_list().set_folders_open(true), PackedStringArray(), in_tree, not_tree)
+	var folder_dir: Callable = func() -> String:
+		var folder: String = _tree_folder()
+		return current_page().session.toplevel().path_join(folder) if not folder.is_empty() else ""
+	var on_disk: Callable = func() -> bool:
+		var dir: String = String(folder_dir.call())
+		return not dir.is_empty() and DirAccess.dir_exists_absolute(dir)
+	var not_on_disk: Callable = func() -> String:
+		if _tree_folder().is_empty():
+			return _or(_repo_block(), "Select a folder")
+		return "The folder isn't in the working copy"
+	Actions.register(&"tree.open_terminal", "Open terminal", "View",
+			func() -> void: current_page().ops().open_terminal(String(folder_dir.call())), PackedStringArray(),
+			on_disk, not_on_disk)
+	Actions.register(&"tree.show_folder", "Show in file manager", "View",
+			func() -> void: current_page().ops().show_in_file_manager(String(folder_dir.call())), PackedStringArray(),
+			on_disk, not_on_disk)
+	Actions.register(&"tree.copy_folder_path", "Copy path", "View",
+			func() -> void: _copy(String(folder_dir.call())), PackedStringArray(),
+			func() -> bool: return not _tree_folder().is_empty(),
+			func() -> String: return _or(_repo_block(), "Select a folder"))
+
+
 ## Changes-panel actions; they run on the current worktree's changes view.
 func _register_change_actions() -> void:
 	var repo_ready: Callable = func() -> bool:
@@ -1232,10 +1306,10 @@ func _register_change_actions() -> void:
 	var not_streaming: Callable = func() -> String:
 		return _or(_view_block(WorktreeView.View.HISTORY), "Turn on All files")
 	Actions.register(&"history.collapse_all", "Collapse all files", "History",
-			func() -> void: current_page().session.stream_collapse_all(), PackedStringArray(), streaming,
+			func() -> void: current_page().session.stream_collapse_all("commit"), PackedStringArray(), streaming,
 			not_streaming)
 	Actions.register(&"history.expand_all", "Expand all files", "History",
-			func() -> void: current_page().session.stream_expand_all(), PackedStringArray(), streaming,
+			func() -> void: current_page().session.stream_expand_all("commit"), PackedStringArray(), streaming,
 			not_streaming)
 	var view_ready: Callable = func() -> bool:
 		return current_view() != null and current_view().session != null and current_view().session.is_ready()
@@ -1404,13 +1478,17 @@ func _register_change_actions() -> void:
 			PackedStringArray(), has_shelf, no_shelf)
 	var has_shelf_file: Callable = func() -> bool:
 		return has_shelf.call() and not _feedback.is_busy(current_page().session) \
-				and not current_page().changes().selected_shelf_file().is_empty()
-	Actions.register(&"shelf.restore_file", "Restore file", "Shelves",
-			func() -> void: current_page().ops().restore_shelf_file(changes.call().selected_shelf(), changes.call().selected_shelf_file()),
+				and not current_page().changes().selected_shelf_files().is_empty()
+	var restore_file: ActionRegistry.Action = Actions.register(&"shelf.restore_file", "Restore file", "Shelves",
+			func() -> void: current_page().ops().restore_shelf_files(changes.call().selected_shelf(), changes.call().selected_shelf_files()),
 			PackedStringArray(), has_shelf_file, _says("Select a shelved file"))
-	Actions.register(&"shelf.discard_file", "Discard file", "Shelves",
-			func() -> void: current_page().ops().discard_shelf_file(changes.call().selected_shelf(), changes.call().selected_shelf_file()),
+	restore_file.dynamic_label = func() -> String:
+		return tr("Restore files") if has_shelf.call() and current_page().changes().selected_shelf_files().size() > 1 else ""
+	var discard_file: ActionRegistry.Action = Actions.register(&"shelf.discard_file", "Discard file", "Shelves",
+			func() -> void: current_page().ops().discard_shelf_files(changes.call().selected_shelf(), changes.call().selected_shelf_files()),
 			PackedStringArray(), has_shelf_file, _says("Select a shelved file"))
+	discard_file.dynamic_label = func() -> String:
+		return tr("Discard files") if has_shelf.call() and current_page().changes().selected_shelf_files().size() > 1 else ""
 	Actions.register(&"shelf.undo_discard", "Undo shelf discard", "Shelves",
 			func() -> void: current_page().ops().undo_shelf_discard(), PackedStringArray(),
 			func() -> bool: return repo_ready.call() and current_page().session.can_undo_shelf_discard(),
@@ -1440,6 +1518,19 @@ func _register_change_actions() -> void:
 			func() -> bool: return in_shelves.call() and not changes.call().row_menu_branch().is_empty(),
 			_says("Right-click a deleted branch's row"))
 	cleanup_branch.hidden = true
+	# All files mode: every file of the shelf in one scroll of cards.
+	Actions.register(&"shelf.all_files", "Show all files of the shelf", "Shelves",
+			func() -> void: _set_shelf_all_files(not Core.shelf_all_files()))
+	var shelf_streaming: Callable = func() -> bool:
+		return has_shelf.call() and current_page().changes().shelf_all_files()
+	var shelf_not_streaming: Callable = func() -> String:
+		return _or(_view_block(WorktreeView.View.SHELVES), "Turn on All files")
+	Actions.register(&"shelf.collapse_all", "Collapse all files", "Shelves",
+			func() -> void: current_page().session.stream_collapse_all("shelf"), PackedStringArray(),
+			shelf_streaming, shelf_not_streaming)
+	Actions.register(&"shelf.expand_all", "Expand all files", "Shelves",
+			func() -> void: current_page().session.stream_expand_all("shelf"), PackedStringArray(),
+			shelf_streaming, shelf_not_streaming)
 	var commit: ActionRegistry.Action = Actions.register(&"changes.commit", "Commit", "Changes",
 			func() -> void: changes.call().commit(), PackedStringArray(["Ctrl+Enter"]),
 			func() -> bool:
@@ -1599,6 +1690,8 @@ func _register_sync_actions() -> void:
 			func() -> bool: return is_ready.call() and not fold_paths().is_empty(),
 			_says("Select a file that isn't conflicted"))
 	fold_file.dynamic_label = func() -> String:
+		if not _tree_folder().is_empty():
+			return tr("Fold folder…")
 		var count: int = fold_paths().size()
 		return tr("Fold %d files…") % count if count > 1 else ""
 	# A Folded files group's header menu: the header under the cursor.
@@ -2381,13 +2474,23 @@ func _focused_diff() -> DiffView:
 	return get_viewport().gui_get_focus_owner() as DiffView
 
 
-## History's stream of cards when it shows in All files mode, else null:
-## find and the change jumps go across its files.
+## The stream of cards on screen in All files mode (History's, Compare's
+## or a shelf's), else null: find and the change jumps go across its files.
 func _all_files_stream() -> DiffStream:
 	var page: RepoTab = current_page()
-	if page != null and page.session != null and page.view == WorktreeView.View.HISTORY \
-			and page.history().details().all_files():
-		return page.history().details().stream()
+	if page == null or page.session == null:
+		return null
+	match page.view:
+		WorktreeView.View.HISTORY:
+			if page.history().details().all_files():
+				return page.history().details().stream()
+		WorktreeView.View.COMPARE:
+			var compare: CompareView = page.active_view().compare()
+			if compare.all_files() and compare.has_comparison():
+				return compare.stream()
+		WorktreeView.View.SHELVES:
+			if page.changes().shows_shelf_stream() and not page.changes().selected_shelf().is_empty():
+				return page.changes().shelf_stream()
 	return null
 
 
@@ -2587,11 +2690,15 @@ func fold_paths() -> PackedStringArray:
 	return PackedStringArray()
 
 
-## The files of `list`'s highlighted rows (the cursor's when none are).
+## The files of `list`'s highlighted rows (the cursor's when none are); a
+## folder's files for a folder.
 static func _list_paths(list: FoldingFileList) -> PackedStringArray:
 	var rows: PackedInt32Array = list.selected_rows()
 	if rows.is_empty() and list.cursor >= 0:
 		rows = PackedInt32Array([list.cursor])
+	for index: int in rows:
+		if list.is_folder_row(index):
+			return list.row_paths(rows)
 	var out: PackedStringArray = PackedStringArray()
 	for index: int in rows:
 		var path: String = list.path_at(index)
@@ -2625,7 +2732,9 @@ func _view_diff_panel(page: RepoTab) -> DiffPanel:
 		WorktreeView.View.HISTORY:
 			return page.history().details().shown_diff_panel()
 		WorktreeView.View.COMPARE:
-			return page.active_view().compare().diff_panel()
+			return page.active_view().compare().shown_diff_panel()
+		WorktreeView.View.SHELVES:
+			return page.changes().shown_diff_panel()
 	return page.changes().diff_panel()
 
 
@@ -2635,7 +2744,9 @@ static func _diff_slot(page: RepoTab) -> String:
 		WorktreeView.View.HISTORY:
 			return page.history().details().shown_slot()
 		WorktreeView.View.COMPARE:
-			return "compare"
+			return page.active_view().compare().shown_slot()
+		WorktreeView.View.SHELVES:
+			return page.changes().shown_slot()
 		WorktreeView.View.FILE:
 			return FileView.SLOT
 	return "changes"
@@ -2704,6 +2815,19 @@ func _toggle_minimap() -> void:
 func _set_history_all_files(value: bool) -> void:
 	Core.set_history_all_files(value)
 	get_tree().call_group(CommitDetails.GROUP, &"set_all_files", value)
+
+
+## All files mode in Compare (every file of what is selected in one scroll),
+## saved.
+func _set_compare_all_files(value: bool) -> void:
+	Core.set_compare_all_files(value)
+	get_tree().call_group(CompareView.GROUP, &"set_all_files", value)
+
+
+## All files mode in a shelf's files, saved.
+func _set_shelf_all_files(value: bool) -> void:
+	Core.set_shelf_all_files(value)
+	get_tree().call_group(ChangesView.GROUP, &"set_shelf_all_files", value)
 
 
 func _toggle_history_compact() -> void:
@@ -3191,6 +3315,19 @@ func _register_compare_actions() -> void:
 			PackedStringArray(),
 			func() -> bool: return shown.call() and not page.call().compare().selected_commits().is_empty(),
 			_says("Select a commit"))
+	# All files mode: every file of the comparison in one scroll of cards.
+	Actions.register(&"compare.all_files", "Show all files of the comparison", "Compare",
+			func() -> void: _set_compare_all_files(not Core.compare_all_files()))
+	var compare_streaming: Callable = func() -> bool:
+		return shown.call() and page.call().compare().all_files()
+	var compare_not_streaming: Callable = func() -> String:
+		return _or(_view_block(WorktreeView.View.COMPARE), "Turn on All files")
+	Actions.register(&"compare.collapse_all", "Collapse all files", "Compare",
+			func() -> void: page.call().session.stream_collapse_all("compare"), PackedStringArray(),
+			compare_streaming, compare_not_streaming)
+	Actions.register(&"compare.expand_all", "Expand all files", "Compare",
+			func() -> void: page.call().session.stream_expand_all("compare"), PackedStringArray(),
+			compare_streaming, compare_not_streaming)
 	Actions.register(&"branch.compare", "Compare…", "Branches",
 			func() -> void: page.call().open_compare(page.call().current_side(), "", true, "", "right"),
 			PackedStringArray(["Ctrl+Shift+C"]), has_head, _says("No commits yet"))

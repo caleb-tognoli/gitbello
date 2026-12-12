@@ -183,14 +183,14 @@ func run() -> void:
 	stream.set_scroll_offset(stream.entry_top(target) + 7.0)
 	await get_tree().process_frame
 	var above: int = stream.entry_of_file(stream.file_of_path("f05.txt"))
-	var gen: int = session.stream_generation()
-	session.set_stream_collapsed(gen, int(stream.entry(above)["file"]), true)
+	var gen: int = session.stream_generation("commit")
+	session.set_stream_collapsed("commit", gen, int(stream.entry(above)["file"]), true)
 	expect(await wait_until(func() -> bool: return is_equal_approx(stream.entry_height(above), header)),
 			"a collapsed card is its header")
 	expect_eq(stream.top_entry(), target, "the top card stays when a card above shrinks")
 	expect(is_equal_approx(stream.scroll_offset() - stream.entry_top(target), 7.0),
 			"at the same offset in it: %.1f" % (stream.scroll_offset() - stream.entry_top(target)))
-	session.set_stream_collapsed(gen, int(stream.entry(above)["file"]), false)
+	session.set_stream_collapsed("commit", gen, int(stream.entry(above)["file"]), false)
 	expect(await wait_until(func() -> bool: return stream.entry_height(above) > header), "expanded again")
 	expect_eq(stream.top_entry(), target, "the top card stays when it grows back")
 

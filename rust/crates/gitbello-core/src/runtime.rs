@@ -77,6 +77,7 @@ mod compare;
 mod draft;
 mod fast_forward;
 mod file_history;
+mod file_tree;
 mod find;
 mod finished;
 mod folded;
@@ -191,13 +192,13 @@ pub use stack::{
     STACK_PUSH_PLAN_JOB_LABEL,
 };
 use stream::{
-    apply_stream_diff, apply_stream_find, stream_commit_loaded, stream_commit_requested,
-    stream_rows_changed, CommitStream,
+    apply_stream_diff, apply_stream_find, refresh_streams, streams_after_status, Streams,
 };
 pub use stream::{
-    CardRows, ChangeStop, FileFound, StreamChange, StreamEntry, StreamFindInfo, StreamFindOutput,
-    StreamFindStep, StreamFrom, FIND_CHUNK_FILES, STREAM_DIFF_JOB_LABEL, STREAM_FIND_JOB_LABEL,
-    STREAM_MAX_BYTES, STREAM_MAX_FILES, STREAM_MAX_LOADING,
+    CardRows, ChangeStop, FileFound, StreamChange, StreamEntry, StreamFile, StreamFindInfo,
+    StreamFindOutput, StreamFindStep, StreamFrom, StreamHost, StreamList, FIND_CHUNK_FILES,
+    STREAM_DIFF_JOB_LABEL, STREAM_FIND_JOB_LABEL, STREAM_MAX_BYTES, STREAM_MAX_FILES,
+    STREAM_MAX_LOADING,
 };
 pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
@@ -500,15 +501,17 @@ pub enum RuntimeEvent {
     SelectionChanged {
         repo: PathBuf,
     },
-    /// History's All files mode was switched, its commit changed, or its
+    /// A host's All files mode was switched, its list changed, or its
     /// rows or collapsed cards changed (a stream file's own diff changing
     /// is [`RuntimeEvent::DiffChanged`] with [`DiffSlot::Stream`]).
     StreamChanged {
         repo: PathBuf,
+        host: StreamHost,
     },
-    /// The All files mode's Find count progressed, finished or restarted.
+    /// A host's All files Find count progressed, finished or restarted.
     StreamFindChanged {
         repo: PathBuf,
+        host: StreamHost,
     },
     /// A selected diff loaded or failed.
     DiffChanged {
@@ -686,6 +689,12 @@ pub enum RuntimeEvent {
     /// files, Compare) were rebuilt.
     FoldedChanged {
         repo: PathBuf,
+    },
+    /// `list` switched between a folder tree and a flat list
+    /// ([`Runtime::set_list_tree`]): its rows were rebuilt.
+    FileTreeChanged {
+        repo: PathBuf,
+        list: crate::file_tree::TreeList,
     },
     LibraryChanged {
         error: Option<String>,
@@ -968,6 +977,14 @@ pub struct RepoState {
     fold_open: crate::folded::OpenGroups,
     /// The loaded commit's files, with its folded groups.
     commit_rows: crate::folded::FoldedRows,
+    /// Which lists show as a folder tree (the config's, see [`file_tree`]).
+    tree_modes: crate::file_tree::TreeModes,
+    /// The folders closed in each list, for this session.
+    tree_closed: crate::file_tree::TreeClosed,
+    /// The loaded commit's files as shown (a tree in tree mode).
+    commit_tree: crate::file_tree::FileTree,
+    /// Each loaded shelf's files as shown.
+    shelf_trees: HashMap<String, crate::file_tree::FileTree>,
     selection: Selection,
     amend: Option<AmendSession>,
     /// [`Selection::line_states`] of the Changes diff, per line.
@@ -981,15 +998,9 @@ pub struct RepoState {
     commit: Option<CommitDetails>,
     commit_requested: Option<String>,
     commit_diff: Option<DiffState>,
-    /// History's All files mode: every file of the loaded commit (see
-    /// [`stream`]); `None` while it is off.
-    stream: Option<CommitStream>,
-    /// Cards collapsed or opened by hand in All files mode, by commit and
-    /// path, for the session (the rest follow [`stream::starts_collapsed`]).
-    stream_collapsed: HashMap<(String, PathBuf), bool>,
-    /// Bumped whenever the stream's files are dropped (a commit loaded, the
-    /// mode switched): addresses of older cards no longer apply.
-    stream_generation: u64,
+    /// All files mode of History, Compare and the shelf preview (see
+    /// [`stream`]).
+    streams: Streams,
     compare: Option<CompareState>,
     compare_diff: Option<DiffState>,
     /// The diff of the selected version of a line history.
@@ -1104,6 +1115,10 @@ impl RepoState {
             generated_inputs: None,
             fold_open: crate::folded::OpenGroups::default(),
             commit_rows: crate::folded::FoldedRows::default(),
+            tree_modes: crate::file_tree::TreeModes::default(),
+            tree_closed: crate::file_tree::TreeClosed::default(),
+            commit_tree: crate::file_tree::FileTree::default(),
+            shelf_trees: HashMap::new(),
             selection: Selection::default(),
             amend: None,
             diff_picks: Vec::new(),
@@ -1114,9 +1129,7 @@ impl RepoState {
             commit: None,
             commit_requested: None,
             commit_diff: None,
-            stream: None,
-            stream_collapsed: HashMap::new(),
-            stream_generation: 0,
+            streams: Streams::default(),
             compare: None,
             compare_diff: None,
             lines_diff: None,
@@ -1726,6 +1739,7 @@ impl RepoState {
             &self.fold_open.changes,
             &self.change_filter,
         );
+        self.build_changes_tree(status, &mut changes);
         self.changes = changes;
     }
 
@@ -1845,7 +1859,7 @@ impl RepoState {
             DiffSlot::Commit => Some(&mut self.commit_diff),
             DiffSlot::Compare => Some(&mut self.compare_diff),
             DiffSlot::Lines => Some(&mut self.lines_diff),
-            DiffSlot::Stream(file) => self.stream.as_mut()?.file_slot(file),
+            DiffSlot::Stream(host, file) => self.streams.file_slot(host, file),
         }
     }
 
@@ -1857,9 +1871,7 @@ impl RepoState {
     /// Every slot with a diff kept: the fixed ones, then the stream's files.
     fn diff_slots(&self) -> Vec<DiffSlot> {
         let mut slots = DIFF_SLOTS.to_vec();
-        if let Some(stream) = &self.stream {
-            slots.extend(stream.loaded_files().map(DiffSlot::Stream));
-        }
+        slots.extend(self.streams.loaded_slots());
         slots
     }
 
@@ -2130,9 +2142,9 @@ pub enum DiffSlot {
     Compare,
     /// The selected version of a line history (File history's range mode).
     Lines,
-    /// A file of the loaded commit in History's All files mode, by its
-    /// index in [`CommitDetails::files`].
-    Stream(u32),
+    /// A file of a host's All files mode, by its index in the stream's
+    /// [`StreamList::files`].
+    Stream(StreamHost, u32),
 }
 
 impl DiffSlot {
@@ -2142,7 +2154,7 @@ impl DiffSlot {
             Self::Commit => COMMIT_DIFF_JOB_LABEL,
             Self::Compare => COMPARE_DIFF_JOB_LABEL,
             Self::Lines => LINES_DIFF_JOB_LABEL,
-            Self::Stream(_) => STREAM_DIFF_JOB_LABEL,
+            Self::Stream(..) => STREAM_DIFF_JOB_LABEL,
         }
     }
 }
@@ -3003,7 +3015,9 @@ impl Runtime {
         if self.repos.contains_key(&key) {
             return key;
         }
-        self.repos.insert(key.clone(), RepoState::new(key.clone()));
+        let mut state = RepoState::new(key.clone());
+        state.tree_modes = self.config.file_tree;
+        self.repos.insert(key.clone(), state);
         self.submit_open(&key);
         key
     }
@@ -3088,7 +3102,13 @@ impl Runtime {
         }
         state.commit_requested = Some(oid.to_owned());
         state.commit_diff = None;
-        stream_commit_requested(&self.scheduler, state, &mut self.pending);
+        refresh_streams(
+            &self.scheduler,
+            &self.config,
+            state,
+            &mut self.diff_generation,
+            &mut self.pending,
+        );
         let oid = oid.to_owned();
         self.scheduler
             .submit(JobSpec::read(key, COMMIT_DETAILS_JOB_LABEL, move |ctx| {
@@ -3163,8 +3183,8 @@ impl Runtime {
             let keys: Vec<PathBuf> = self.repos.keys().cloned().collect();
             for key in keys {
                 let mut slots = vec![DiffSlot::Changes, DiffSlot::Commit, DiffSlot::Compare];
-                if let Some(stream) = self.repos.get(&key).and_then(|s| s.stream.as_ref()) {
-                    slots.extend(stream.loaded_files().map(DiffSlot::Stream));
+                if let Some(state) = self.repos.get(&key) {
+                    slots.extend(state.streams.loaded_slots());
                 }
                 for slot in slots {
                     self.reselect_whitespace(&key, slot);
@@ -3194,8 +3214,8 @@ impl Runtime {
         };
         state.whitespace_shown.insert(shown);
         self.reselect_whitespace(key, slot);
-        if let DiffSlot::Stream(file) = slot {
-            self.stream_whitespace_changed(key, Some(file));
+        if let DiffSlot::Stream(host, file) = slot {
+            self.stream_whitespace_changed(key, Some((host, file)));
         }
     }
 
@@ -3423,6 +3443,7 @@ impl Runtime {
     /// Shows only the changed files `filter` lets through.
     pub fn set_change_filter(&mut self, key: &Path, filter: ChangeFilter) {
         if let Some(state) = self.repos.get_mut(key) {
+            state.change_filter_text(&state.change_filter.text.clone(), &filter.text);
             state.change_filter = filter;
             state.rebuild_changes();
         }
@@ -4019,17 +4040,30 @@ impl Runtime {
         )))
     }
 
-    pub fn restore_shelf_file(&self, key: &Path, oid: &str, path: &Path) -> Option<JobId> {
-        self.edit_shelf_file(key, oid, path, true)
+    /// Restores `paths` of shelf `oid` (a file, or a folder's files) in
+    /// one job; `None` without paths.
+    pub fn restore_shelf_files(&self, key: &Path, oid: &str, paths: &[PathBuf]) -> Option<JobId> {
+        self.edit_shelf_files(key, oid, paths, true)
     }
 
-    pub fn discard_shelf_file(&self, key: &Path, oid: &str, path: &Path) -> Option<JobId> {
-        self.edit_shelf_file(key, oid, path, false)
+    /// Discards `paths` from shelf `oid` in one job (one Undo); `None`
+    /// without paths.
+    pub fn discard_shelf_files(&self, key: &Path, oid: &str, paths: &[PathBuf]) -> Option<JobId> {
+        self.edit_shelf_files(key, oid, paths, false)
     }
 
-    fn edit_shelf_file(&self, key: &Path, oid: &str, path: &Path, restore: bool) -> Option<JobId> {
+    fn edit_shelf_files(
+        &self,
+        key: &Path,
+        oid: &str,
+        paths: &[PathBuf],
+        restore: bool,
+    ) -> Option<JobId> {
+        if paths.is_empty() {
+            return None;
+        }
         let toplevel = self.toplevel_of(key)?;
-        let (oid, path) = (oid.to_owned(), path.to_owned());
+        let (oid, paths) = (oid.to_owned(), paths.to_vec());
         let label = if restore {
             RESTORE_SHELF_FILE_JOB_LABEL
         } else {
@@ -4039,17 +4073,17 @@ impl Runtime {
             self.scheduler
                 .submit(JobSpec::write(key, label, shelf_refresh(), move |ctx| {
                     let change = if restore {
-                        ctx.backend().restore_shelf_file(
+                        ctx.backend().restore_shelf_files(
                             &toplevel,
                             &oid,
-                            &path,
+                            &paths,
                             ctx.cancel_token(),
                         )?
                     } else {
-                        ctx.backend().discard_shelf_file(
+                        ctx.backend().discard_shelf_files(
                             &toplevel,
                             &oid,
-                            &path,
+                            &paths,
                             ctx.cancel_token(),
                         )?
                     };
@@ -4119,28 +4153,7 @@ impl Runtime {
     pub fn select_shelf_file(&mut self, key: &Path, oid: &str, path: &Path, full: bool) {
         let target = self.repos.get(key).and_then(|s| {
             let file = s.shelf_files(oid)?.iter().find(|f| f.path == path)?;
-            let commit = if file.untracked {
-                CommitSide {
-                    oid: format!("{oid}^3"),
-                    parent: None,
-                }
-            } else {
-                CommitSide {
-                    oid: if file.index_only {
-                        format!("{oid}^2")
-                    } else {
-                        oid.to_owned()
-                    },
-                    parent: Some(format!("{oid}^1")),
-                }
-            };
-            Some(DiffTarget {
-                kind: DiffKind::Commit,
-                path: file.path.clone(),
-                original_path: file.original_path.clone(),
-                commit: Some(commit),
-                ignore_whitespace: false,
-            })
+            Some(shelf_file_target(oid, file))
         });
         if target.is_some() {
             self.select_diff(key, target, full);
@@ -5490,6 +5503,13 @@ impl Runtime {
         }
         if label == COMPARE_JOB_LABEL || label == COMPARE_COMMIT_JOB_LABEL {
             apply_compare(state, &label, kind, &repo, out);
+            refresh_streams(
+                &self.scheduler,
+                &self.config,
+                state,
+                &mut self.diff_generation,
+                out,
+            );
             return;
         }
         if label == LINE_STATES_JOB_LABEL {
@@ -5549,7 +5569,13 @@ impl Runtime {
                 {
                     state.commit = Some(*details);
                     state.rebuild_commit_rows();
-                    stream_commit_loaded(&self.scheduler, &self.config, state, out);
+                    refresh_streams(
+                        &self.scheduler,
+                        &self.config,
+                        state,
+                        &mut self.diff_generation,
+                        out,
+                    );
                     out.push(RuntimeEvent::CommitLoaded { repo });
                 }
                 EventKind::Finished(Err(error)) if error.kind != GitErrorKind::Cancelled => {
@@ -5585,6 +5611,14 @@ impl Runtime {
         if label == SHELF_FILES_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::ShelfFiles(oid, files))) = kind {
                 state.shelf_files.insert(oid.clone(), files);
+                state.rebuild_shelf_tree(&oid);
+                refresh_streams(
+                    &self.scheduler,
+                    &self.config,
+                    state,
+                    &mut self.diff_generation,
+                    out,
+                );
                 out.push(RuntimeEvent::ShelfLoaded { repo, oid });
                 return;
             }
@@ -5599,7 +5633,13 @@ impl Runtime {
                     folded::apply_generated(&self.config, &self.library, state, generated);
                 if rules_changed {
                     out.push(RuntimeEvent::FoldedChanged { repo: repo.clone() });
-                    stream_rows_changed(state, out);
+                    refresh_streams(
+                        &self.scheduler,
+                        &self.config,
+                        state,
+                        &mut self.diff_generation,
+                        out,
+                    );
                 }
             }
             return;
@@ -7106,6 +7146,34 @@ fn pop_stash(
             }
         }
         Err(err) => Err(err),
+    }
+}
+
+/// The diff of `file` in shelf `oid`: a tracked file against the shelf's
+/// base (its staged version when only that changed), an untracked one in
+/// full.
+fn shelf_file_target(oid: &str, file: &ShelfFile) -> DiffTarget {
+    let commit = if file.untracked {
+        CommitSide {
+            oid: format!("{oid}^3"),
+            parent: None,
+        }
+    } else {
+        CommitSide {
+            oid: if file.index_only {
+                format!("{oid}^2")
+            } else {
+                oid.to_owned()
+            },
+            parent: Some(format!("{oid}^1")),
+        }
+    };
+    DiffTarget {
+        kind: DiffKind::Commit,
+        path: file.path.clone(),
+        original_path: file.original_path.clone(),
+        commit: Some(commit),
+        ignore_whitespace: false,
     }
 }
 

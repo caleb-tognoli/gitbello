@@ -43,3 +43,17 @@ static func submenu() -> Dictionary:
 		for folder: String in FolderHistory.parents(path):
 			out.append({"label": folder, "run": FolderHistory.request.bind(folder), "icon": &"Folder"})
 		return out, &"History")
+
+
+## History of ▸ for a folder row's menu: the folder `folder` (from the top
+## of the worktree, with or without its last `/`), then the folders it is in.
+static func folder_submenu(folder: String) -> Dictionary:
+	var path: String = folder.trim_suffix("/") + "/"
+	return ActionMenu.dynamic(TranslationServer.translate("History of"), func() -> Array:
+		var out: Array = []
+		if path == "/":
+			return out
+		out.append({"label": path, "run": FolderHistory.request.bind(path), "icon": &"Folder"})
+		for parent: String in FolderHistory.parents(path):
+			out.append({"label": parent, "run": FolderHistory.request.bind(parent), "icon": &"Folder"})
+		return out, &"History")

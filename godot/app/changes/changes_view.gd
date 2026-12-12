@@ -8,7 +8,10 @@ extends HSplitContainer
 ## selection kept in core (ARCHITECTURE §3.10). With no changes, suggested actions
 ## take the diff's place. The Shelves view hides the list column and shows
 ## the shelf band (`ShelfBand`) over the shelf's files and the diff, without
-## commit controls. A conflicted
+## commit controls; in All files mode (the shelf files header's menu or
+## the palette, saved) a `DiffStream` shows every file of the shelf in one
+## scroll in the diff's place, the list and the scroll following each
+## other. A conflicted
 ## file shows the resolver in the diff's place (UX.md Conflict resolver).
 ## Keyboard: arrows move, Space or Enter toggle the checkbox of the
 ## highlighted file or diff lines (a hunk header takes its hunk), Right and
@@ -16,6 +19,9 @@ extends HSplitContainer
 ## last discard; see the `changes.*` actions for the rest.
 
 const THEME_TYPE: StringName = &"ChangesView"
+## Every Changes view, so switching the shelf's All files mode reaches them
+## all.
+const GROUP: StringName = &"changes_view"
 signal shelf_selection_changed()
 ## The filter's options (`RepoSession.set_change_filter`), like GitHub
 ## Desktop's: rows of toggle chips in the field's options popover.
@@ -117,6 +123,18 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 @onready var _shelf_files_box: Control = %ShelfFilesBox
 @onready var _shelf_files_header: ListHeader = %ShelfFilesHeader
 @onready var _shelf_files_split: HSplitContainer = %ShelfFilesSplit
+@onready var _diff_area: Control = %DiffArea
+## The shelf's All files mode: the stream of cards and the files header's
+## menu.
+var _shelf_stream: DiffStream = DiffStream.new()
+var _shelf_header_menu: ActionMenu = ActionMenu.new()
+var _shelf_all_files: bool = false
+## The list's selection follows the scroll (or a card's menu).
+var _shelf_syncing: bool = false
+## The stream scrolls to the list's selection: the selection stays.
+var _shelf_from_list: bool = false
+## Whether the diff's place is shown (not the suggested actions).
+var _diff_shown: bool = true
 
 
 func _ready() -> void:
@@ -132,6 +150,7 @@ func _ready() -> void:
 	_list_header.check_toggled.connect(pick_all)
 	_list_header.context_menu_requested.connect(_show_header_menu)
 	var popover: OptionsPopover = _filter.add_options()
+	ViewOptions.add(popover, &"changes.tree")
 	popover.add_section("Filter", &"changes.clear_filter_options", &"Filter")
 	for row: Array in FILTER_OPTIONS:
 		var chips: Array[Dictionary] = []
@@ -228,15 +247,14 @@ func _ready() -> void:
 		if ops != null:
 			ops.rename_shelf(shelf, new_name))
 	_shelves.files_requested.connect(_focus_shelf_files)
-	_shelf_files.current_changed.connect(func(path: String) -> void:
-		if not path.is_empty():
-			_show_shelf_file(_shelf_oid, path))
+	_shelf_files.current_changed.connect(_on_shelf_file_changed)
 	_shelf_files.gui_input.connect(_on_shelf_files_key)
 	_shelf_files.context_menu_requested.connect(_show_shelf_file_menu)
 	_apply_shelf_theme()
 	_offer_button.icon = Actions.icon(&"shelf.restore_left")
 	_offer_button.pressed.connect(func() -> void: Actions.run_action(&"shelf.restore_left", _offer_button))
 	_build_hint_bar()
+	_build_shelf_stream()
 
 
 func set_session(value: RepoSession) -> void:
@@ -244,6 +262,7 @@ func set_session(value: RepoSession) -> void:
 		session.refreshing_changed.disconnect(_update_loading)
 		session.status_changed.disconnect(reload)
 		session.folded_changed.disconnect(reload)
+		session.file_tree_changed.disconnect(_on_tree_changed)
 		session.operation_changed.disconnect(_on_operation_changed)
 		session.diff_changed.disconnect(_on_diff_changed)
 		session.selection_changed.disconnect(_on_selection_changed)
@@ -262,6 +281,7 @@ func set_session(value: RepoSession) -> void:
 		session.refreshing_changed.connect(_update_loading)
 		session.status_changed.connect(reload)
 		session.folded_changed.connect(reload)
+		session.file_tree_changed.connect(_on_tree_changed)
 		session.operation_changed.connect(_on_operation_changed)
 		session.diff_changed.connect(_on_diff_changed)
 		session.selection_changed.connect(_on_selection_changed)
@@ -274,7 +294,12 @@ func set_session(value: RepoSession) -> void:
 		# A deleted or new branch strikes its shelves' row or clears it.
 		session.refs_changed.connect(reload_shelves)
 		session.ignore_rules_ready.connect(_on_ignore_rules_ready)
+	_shelf_stream.session = session
+	if session != null and _shelf_all_files:
+		session.set_stream("shelf", true)
+		session.set_stream_shelf(_shelf_oid)
 	_list.session = session
+	_shelf_files.session = session
 	_commit_box.session = session
 	_ignore.session = session
 	if session != null and is_node_ready():
@@ -399,6 +424,8 @@ func show_shelves_view(enabled: bool) -> void:
 	else:
 		_shelf_oid = ""
 		_shelf_path = ""
+		if session != null:
+			session.set_stream_shelf("")
 		_on_current_changed(current_path())
 
 
@@ -408,11 +435,13 @@ func _on_shelf_selected(shelf: Dictionary) -> void:
 	var oid: String = String(shelf.get("oid", ""))
 	var changed: bool = oid != _shelf_oid
 	_shelf_oid = oid
+	if changed and session != null:
+		session.set_stream_shelf(oid)
 	_update_empty()
 	if changed or shelf.is_empty():
 		_shelf_path = ""
 		_clear_diff()
-		_shelf_files.show_files([])
+		_shelf_files.clear_files()
 		_shelf_files_header.set_text("")
 	shelf_selection_changed.emit()
 	if shelf.is_empty():
@@ -453,6 +482,17 @@ func selected_shelf_file() -> String:
 	return _shelf_files.path_at(_shelf_files.cursor) if _shelves_mode else ""
 
 
+## What a shelf's file actions act on: the selected file, or a folder's
+## files.
+func selected_shelf_files() -> PackedStringArray:
+	if not _shelves_mode:
+		return PackedStringArray()
+	if _shelf_files.is_folder_row(_shelf_files.cursor):
+		return _shelf_files.folder_paths(_shelf_files.cursor)
+	var path: String = selected_shelf_file()
+	return PackedStringArray([path]) if not path.is_empty() else PackedStringArray()
+
+
 func _on_shelf_replaced(old_oid: String, new_oid: String) -> void:
 	_shelves.replace_shelf(old_oid, new_oid)
 
@@ -484,9 +524,19 @@ func _shelvable_highlighted() -> PackedStringArray:
 	var paths: PackedStringArray = PackedStringArray()
 	for index: int in _list.highlighted_rows():
 		var row: Dictionary = _list.row(index)
-		if row.has("path") and not bool(row.get("conflicted", false)) and not bool(row.get("ignored", false)):
+		if FoldingFileList.is_folder(row):
+			if _folder_of_changes(row):
+				paths.append_array(_list.folder_paths(index))
+		elif row.has("path") and not bool(row.get("conflicted", false)) and not bool(row.get("ignored", false)):
 			paths.append(String(row["path"]))
 	return paths
+
+
+## Whether folder row `data` holds changes the file actions take (not the
+## conflicted or the ignored files).
+static func _folder_of_changes(data: Dictionary) -> bool:
+	var block: String = String(data.get("block", ""))
+	return block == "files" or block.begins_with("group:")
 
 
 ## Whether Shelve… and Discard… act on the highlighted file (or the diff's
@@ -527,7 +577,8 @@ func can_shelve_lines() -> bool:
 
 
 func _show_header_menu(at: Vector2) -> void:
-	_open_menu([&"changes.absorb", &"", &"changes.shelve", &"changes.discard"], at, &"header")
+	_open_menu(Menus.joined([[&"changes.absorb"], [&"changes.shelve", &"changes.discard"],
+			Menus.tree_items("changes")]), at, &"header")
 
 
 ## Opens the shared menu with `ids` at `at`; Shelve… and Discard… in it act
@@ -582,9 +633,30 @@ func _on_shelf_files_loaded(oid: String) -> void:
 	if _shelves_mode and oid == _shelf_oid:
 		var files: Array[Dictionary] = session.shelf_files(oid)
 		_shelf_files_header.set_text(ListHeader.count_text(files.size(), "changed file"))
-		_shelf_files.show_files(files, _shelf_path)
+		_shelf_files.show_shelf(oid, _shelf_path)
 	if String(left_shelf().get("oid", "")) == oid:
 		_update_offer()
+
+
+## The shelf list's selection changed: its diff, or its card in All files
+## mode.
+func _on_shelf_file_changed(path: String) -> void:
+	if path.is_empty():
+		if _shelf_files.is_folder_row(_shelf_files.cursor):
+			_shelf_path = ""
+			if _shelf_all_files:
+				if not _shelf_syncing:
+					_show_shelf_selection_in_stream()
+			else:
+				_clear_diff()
+				_show_folder_of(_shelf_files)
+		return
+	if _shelf_all_files:
+		_shelf_path = path
+		if not _shelf_syncing:
+			_show_shelf_selection_in_stream()
+		return
+	_show_shelf_file(_shelf_oid, path)
 
 
 func _show_shelf_file(oid: String, path: String) -> void:
@@ -673,12 +745,163 @@ func move_popover() -> BranchPopover:
 
 
 func _show_shelf_file_menu(row: int, at: Vector2) -> void:
+	var data: Dictionary = _shelf_files.row(row)
+	if FoldingFileList.is_folder(data):
+		var ids: Array = Menus.folder(String(data["path"]), [&"shelf.restore_file", &"", &"shelf.discard_file"], false)
+		ids.push_front(Menus.files_title(int(data.get("count", 0))))
+		_open_menu(ids, _shelf_files.get_screen_position() + at)
+		return
 	var path: String = _shelf_files.path_at(row)
 	if path.is_empty():
 		return
 	_shelf_files.choose_path(path)
-	_open_menu(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"]),
-		_shelf_files.get_screen_position() + at)
+	_open_shelf_file_menu(_shelf_files.get_screen_position() + at)
+
+
+## The selected shelved file's menu at `at` (screen).
+func _open_shelf_file_menu(at: Vector2) -> void:
+	_open_menu(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"]), at)
+
+
+# --- The shelf's All files mode -------------------------------------------------
+
+func _build_shelf_stream() -> void:
+	add_to_group(GROUP)
+	_shelf_stream.name = "ShelfStream"
+	_shelf_stream.host = "shelf"
+	_shelf_stream.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_shelf_stream.hide()
+	_diff_area.add_child(_shelf_stream)
+	_diff_area.custom_minimum_size.x = _diff_panel.get_combined_minimum_size().x
+	_shelf_stream.top_changed.connect(_on_shelf_stream_top)
+	_shelf_stream.entries_read.connect(func(fresh: bool) -> void:
+		if fresh:
+			_show_shelf_selection_in_stream())
+	_shelf_stream.header_menu_requested.connect(func(_file: int, path: String, at: Vector2) -> void:
+		_shelf_stream.selected_file = _shelf_stream.file_of_path(path)
+		_shelf_syncing = true
+		_shelf_files.choose_path(path)
+		_shelf_syncing = false
+		_open_shelf_file_menu(at))
+	_shelf_stream.diff_menu_requested.connect(func(_panel: DiffPanel, at: Vector2) -> void:
+		_open_menu(Menus.diff(), at))
+	_shelf_stream.left_requested.connect(func() -> void: _shelf_files.grab_focus())
+	_shelf_stream.file_link_requested.connect(func(path: String) -> void:
+		_shelf_files.choose_path(path))
+	add_child(_shelf_header_menu)
+	_shelf_files_header.context_menu_requested.connect(func(at: Vector2) -> void:
+		_shelf_header_menu.open(Menus.shelf_files_header(), at))
+	ViewOptions.add(_shelf_files_header.add_options(), &"shelf.tree", &"shelf.all_files")
+	set_shelf_all_files(Core.shelf_all_files())
+
+
+## Shows every file of the selected shelf in one scroll (`on`), or the
+## selected file's diff. Saving is the action's.
+func set_shelf_all_files(on: bool) -> void:
+	_shelf_all_files = on
+	_update_diff_area(_diff_shown)
+	if session == null:
+		return
+	session.set_stream("shelf", on)
+	if on:
+		session.set_stream_shelf(_shelf_oid)
+		_shelf_stream.reload()
+		return
+	var path: String = selected_shelf_file()
+	if _shelves_mode and not path.is_empty():
+		_shelf_path = ""
+		_show_shelf_file(_shelf_oid, path)
+
+
+func shelf_all_files() -> bool:
+	return _shelf_all_files
+
+
+## The shelf's stream of cards (All files mode).
+func shelf_stream() -> DiffStream:
+	return _shelf_stream
+
+
+## Whether the shelf's stream of cards is what the diff area shows.
+func shows_shelf_stream() -> bool:
+	return _shelves_mode and _shelf_all_files
+
+
+## The line above the shelf's files.
+func shelf_files_header() -> ListHeader:
+	return _shelf_files_header
+
+
+## The shelf files header's menu.
+func shelf_files_header_menu() -> ActionMenu:
+	return _shelf_header_menu
+
+
+## The diff the diff actions act on: the shelf's focused card in All files
+## mode (null on none), else the panel.
+func shown_diff_panel() -> DiffPanel:
+	return _shelf_stream.focused_panel() if shows_shelf_stream() else _diff_panel
+
+
+## The session slot of `shown_diff_panel()`: a card's, or `changes`.
+func shown_slot() -> String:
+	if not shows_shelf_stream():
+		return "changes"
+	var panel: DiffPanel = _shelf_stream.focused_panel()
+	return _shelf_stream.slot_of(panel) if panel != null else ""
+
+
+## The diff panel or the shelf's stream, as the mode wants; `shown` false
+## hides both.
+func _update_diff_area(shown: bool) -> void:
+	_diff_shown = shown
+	var stream: bool = shows_shelf_stream()
+	_diff_panel.visible = shown and not stream
+	_shelf_stream.visible = shown and stream
+
+
+## The list's selection in the stream: its card (opened) at the top.
+func _show_shelf_selection_in_stream() -> void:
+	var cursor: int = _shelf_files.cursor
+	var path: String = _shelf_files.path_at(cursor)
+	if _shelf_files.is_folder_row(cursor):
+		# A folder: its first file's card, as the tree orders the cards.
+		path = _shelf_files.first_path_of(cursor)
+	if path.is_empty() or session == null:
+		return
+	_shelf_from_list = true
+	var file: int = _shelf_stream.file_of_path(path)
+	_shelf_stream.selected_file = file
+	var index: int = _shelf_stream.entry_of_file(file)
+	if index >= 0 and bool(_shelf_stream.entry(index).get("collapsed", false)):
+		session.set_stream_collapsed("shelf", session.stream_generation("shelf"), file, false)
+	_shelf_stream.scroll_to_entry(index)
+	_shelf_from_list = false
+
+
+## Scrolling moved another card under the sticky header: the list selects it.
+func _on_shelf_stream_top(index: int) -> void:
+	if not shows_shelf_stream() or _shelf_from_list:
+		return
+	var data: Dictionary = _shelf_stream.entry(index)
+	_shelf_stream.selected_file = int(data.get("file", -1))
+	var path: String = String(data.get("path", ""))
+	# A file under a closed folder selects the folder.
+	var row: int = _shelf_files.shown_row_of(path) if not path.is_empty() else -1
+	if row < 0 or row == _shelf_files.cursor:
+		return
+	_shelf_syncing = true
+	_shelf_files.select_only(row)
+	_shelf_files.scroll_to_row(row)
+	_shelf_syncing = false
+
+
+## Changes' or the shelves' files turned into a tree or a list.
+func _on_tree_changed(tree: String) -> void:
+	if tree == "changes":
+		reload()
+	elif tree == "shelf" and not _shelf_files.oid.is_empty():
+		_shelf_files.reload()
 
 
 ## Re-reads the list from the session (after every status change).
@@ -826,7 +1049,8 @@ func discard() -> void:
 			return
 		var rows: PackedInt32Array = PackedInt32Array()
 		for index: int in _list.highlighted_rows():
-			if not bool(_list.row(index).get("ignored", false)):
+			var data: Dictionary = _list.row(index)
+			if not bool(data.get("ignored", false)) and (not FoldingFileList.is_folder(data) or _folder_of_changes(data)):
 				rows.append(index)
 		_discard_paths(_list.paths(rows))
 		return
@@ -1154,12 +1378,12 @@ func _update_empty() -> void:
 		_empty.hide()
 		var has_shelf: bool = not _shelf_oid.is_empty()
 		_shelf_files_split.visible = has_shelf
-		_diff_panel.visible = has_shelf
+		_update_diff_area(has_shelf)
 		return
 	# Until the first status arrives nothing is known: the list shows loading.
 	var empty: bool = session != null and session.has_status() and session.change_count() == 0
 	_empty.visible = empty
-	_diff_panel.visible = not empty
+	_update_diff_area(not empty)
 	_shelf_files_split.visible = not empty
 	if not empty:
 		return
@@ -1213,6 +1437,13 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 			ids = Menus.conflict_block()
 	elif _list.is_group_row(_list.cursor):
 		ids = Menus.folded_group()
+	elif _list.is_folder_row(_list.cursor):
+		var folder: Dictionary = _list.row(_list.cursor)
+		var extra: Array = [_ignore_menu(), &"", &"changes.shelve", &"changes.discard"] if _folder_of_changes(folder) else []
+		ids = Menus.folder(String(folder["path"]), extra, _folder_of_changes(folder))
+		ids.push_front(Menus.files_title(int(folder.get("count", 0))))
+		_open_menu(ids, source.get_screen_position() + at_position, &"row")
+		return
 	elif _highlights_ignored():
 		# An ignored file is not a change: it can only be opened or brought back.
 		ids = Menus.hidden_edits_file() if can_show_edits() else Menus.ignored_file()
@@ -1253,7 +1484,8 @@ func ignore_paths() -> PackedStringArray:
 	var rows: PackedInt32Array = _list.highlighted_rows()
 	for index: int in rows:
 		var row: Dictionary = _list.row(index)
-		if bool(row.get("conflicted", false)) or bool(row.get("ignored", false)):
+		if bool(row.get("conflicted", false)) or bool(row.get("ignored", false)) \
+				or (FoldingFileList.is_folder(row) and not _folder_of_changes(row)):
 			return PackedStringArray()
 	return _list.paths(rows)
 
@@ -1473,6 +1705,7 @@ func _on_current_changed(path: String) -> void:
 	if path.is_empty():
 		if not _showing_shelf:
 			_clear_diff()
+			_show_folder_of(_list)
 		return
 	var edited: String = _unsaved.path()
 	if not edited.is_empty() and path != edited:
@@ -1488,6 +1721,8 @@ func _on_current_changed(path: String) -> void:
 
 ## Right in the list moves into the diff.
 func _on_list_key(event: InputEvent) -> void:
+	if FoldingFileList.is_header(_list.row(_list.cursor)):
+		return
 	if event.is_action_pressed("ui_right", false, true) and _diff_view.row_count() > 0:
 		_diff_view.grab_focus()
 		if _diff_view.cursor < 0:
@@ -1516,13 +1751,27 @@ func _focus_shelf_files() -> void:
 ## Right goes on to the diff; Up from the first file or Escape goes back to
 ## the band.
 func _on_shelf_files_key(event: InputEvent) -> void:
-	if event.is_action_pressed("ui_right", false, true) and _diff_view.row_count() > 0:
+	if event.is_action_pressed("ui_right", false, true) and _shelf_files.is_folder_row(_shelf_files.cursor):
+		return
+	if shows_shelf_stream():
+		if event.is_action_pressed("ui_right", false, true) \
+				and _shelf_stream.focus_file(_shelf_stream.file_of_path(selected_shelf_file())):
+			_shelf_files.accept_event()
+			return
+	elif event.is_action_pressed("ui_right", false, true) and _diff_view.row_count() > 0:
 		_diff_view.grab_focus()
 		_shelf_files.accept_event()
 	elif event.is_action_pressed("ui_cancel", false, true) \
 			or (event.is_action_pressed("ui_up", false, true) and _shelf_files.cursor <= 0):
 		_shelves.focus_band()
 		_shelf_files.accept_event()
+
+
+## The folder empty state in the diff while `files`' cursor is on a folder.
+func _show_folder_of(files: FoldingFileList) -> void:
+	var data: Dictionary = files.row(files.cursor)
+	if FoldingFileList.is_folder(data):
+		_diff_panel.show_folder(String(data["path"]), int(data.get("count", 0)))
 
 
 func _clear_diff() -> void:
@@ -1533,6 +1782,11 @@ func _clear_diff() -> void:
 
 
 func retry_diff() -> void:
+	if session != null and shows_shelf_stream():
+		var card: DiffPanel = _shelf_stream.focused_panel()
+		if card != null and card.can_retry():
+			session.stream_load_full("shelf", session.stream_generation("shelf"), _shelf_stream.file_of(card))
+		return
 	if session == null or not _diff_panel.can_retry():
 		return
 	var info: Dictionary = session.diff_info()

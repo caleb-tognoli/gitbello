@@ -35,23 +35,32 @@ func run() -> void:
 	expect(not details.all_files(), "one file is the default")
 	expect(await wait_until(func() -> bool: return details.diff_panel().view().row_count() > 0), "the diff shows")
 	expect(Actions.is_enabled(&"diff.find"), "Find in file runs in one-file mode")
+	details.files_header().context_menu_requested.emit(Vector2(10, 10))
+	expect(not details.files_header_menu().visible, "one file as a list: no header menu")
 
-	# The toggle at the end of the files header.
-	var toggle: Button = details.all_files_button()
-	expect(toggle.is_visible_in_tree(), "the toggle shows")
-	expect(not toggle.button_pressed, "unpressed")
-	toggle.toggled.emit(true)
-	expect(Core.history_all_files(), "pressing it turns All files on, saved")
-	expect(toggle.button_pressed and details.all_files(), "pressed, the details in All files mode")
+	# Diff in the files header's options popover.
+	var header: ListHeader = details.files_header()
+	expect(header.options_button().is_visible_in_tree(), "the options button shows")
+	header.open_options()
+	var popover: OptionsPopover = header.options_popover()
+	expect_eq(popover.value("diff"), "one", "Diff: One file")
+	expect_eq(popover.value("show"), "list", "Show: List")
+	(popover.control("diff") as SegmentedControl).selected.emit("all")
+	expect(Core.history_all_files(), "All files turns it on, saved")
+	expect(details.all_files(), "the details in All files mode")
+	expect_eq(popover.value("diff"), "all", "the popover shows it")
+	expect_eq(header.options_popover().count(), 0, "a view setting is not counted")
+	popover.hide()
 	var stream: DiffStream = details.stream()
 	expect(await wait_until(func() -> bool: return stream.entry_count() == 9), "the stream reads the commit")
 	expect(await wait_until(func() -> bool: return _top_ready(stream)), "the top card loads")
 	expect_eq(files.cursor, 0, "the first file stays selected")
 	expect_eq(stream.top_entry(), 0, "its card is at the top")
-	details.files_header_menu().open(Menus.commit_files_header(), Vector2(10, 10))
+	details.files_header().context_menu_requested.emit(Vector2(10, 10))
+	expect(details.files_header_menu().visible, "All files: a right-click on the files header opens its menu")
 	expect_eq(details.files_header_menu().action_ids(),
-			[&"history.all_files", &"history.collapse_all", &"history.expand_all"] as Array[StringName],
-			"the files header's menu")
+			[&"history.collapse_all", &"history.expand_all"] as Array[StringName],
+			"the cards' Collapse all and Expand all, no view toggles")
 	details.files_header_menu().hide()
 
 	# Find and the change jumps go across the stream's files.
@@ -61,7 +70,7 @@ func run() -> void:
 
 	# List → stream: a click puts the card at the top, opening it.
 	var c_file: int = stream.file_of_path("c.txt")
-	session.set_stream_collapsed(session.stream_generation(), c_file, true)
+	session.set_stream_collapsed("commit", session.stream_generation("commit"), c_file, true)
 	expect(await wait_until(func() -> bool: return bool(stream.entry(stream.entry_of_file(c_file)).get("collapsed", false))),
 			"c.txt's card collapses")
 	var c_row: int = session.commit_file_index("c.txt")
@@ -90,7 +99,7 @@ func run() -> void:
 
 	# Stream → list: scrolling selects the card under the header, opening nothing.
 	var e_file: int = stream.file_of_path("e.txt")
-	session.set_stream_collapsed(session.stream_generation(), e_file, true)
+	session.set_stream_collapsed("commit", session.stream_generation("commit"), e_file, true)
 	expect(await wait_until(func() -> bool: return bool(stream.entry(stream.entry_of_file(e_file)).get("collapsed", false))),
 			"e.txt's card collapses")
 	stream.set_scroll_offset(stream.entry_top(stream.entry_of_file(e_file)))
@@ -103,7 +112,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return files.path_at(files.cursor) == "f.txt"), "mid-card too")
 	expect(is_equal_approx(stream.scroll_offset(), stream.entry_top(f_entry) + 10.0),
 			"the selection following the scroll moves nothing")
-	session.set_stream_collapsed(session.stream_generation(), e_file, false)
+	session.set_stream_collapsed("commit", session.stream_generation("commit"), e_file, false)
 
 	# prefer_file: its card at the top.
 	details.prefer_file(head, "b.txt")
@@ -179,7 +188,7 @@ func run() -> void:
 	var path_center: float = path_label.get_global_rect().get_center().y - b_panel.header_panel().global_position.y
 	expect(b_panel.card_tools().visible, "an open card shows its diff controls")
 	var b_file: int = int(stream.entry(stream.entry_of_file(stream.file_of_path("b.txt")))["file"])
-	session.set_stream_collapsed(session.stream_generation(), b_file, true)
+	session.set_stream_collapsed("commit", session.stream_generation("commit"), b_file, true)
 	expect(await wait_until(func() -> bool:
 		var panel: DiffPanel = stream.panel_of_entry(stream.entry_of_file(b_file))
 		return panel != null and not panel.card_tools().visible), "a collapsed card hides its diff controls")
@@ -196,7 +205,7 @@ func run() -> void:
 	expect(Actions.is_enabled(&"diff.copy_path") and Actions.is_enabled(&"file_history.open"),
 			"its actions run on the file")
 	details.file_menu().hide()
-	session.set_stream_collapsed(session.stream_generation(), b_file, false)
+	session.set_stream_collapsed("commit", session.stream_generation("commit"), b_file, false)
 	expect(await wait_until(func() -> bool:
 		var panel: DiffPanel = stream.panel_of_entry(stream.entry_of_file(b_file))
 		return panel != null and panel.card_tools().visible), "opened again, the controls come back")
@@ -228,10 +237,13 @@ func run() -> void:
 	page2.show_view(WorktreeView.View.HISTORY)
 	var details2: CommitDetails = page2.history().details()
 	expect(details2.all_files(), "All files mode is back")
-	expect(details2.all_files_button().button_pressed, "the toggle shows it")
+	details2.files_header().open_options()
+	var popover2: OptionsPopover = details2.files_header().options_popover()
+	expect_eq(popover2.value("diff"), "all", "the popover shows it")
 
 	# Off: one-file mode as before.
-	details2.all_files_button().toggled.emit(false)
+	(popover2.control("diff") as SegmentedControl).selected.emit("one")
+	popover2.hide()
 	expect(not Core.history_all_files(), "unpressed, saved off")
 	expect(details2.diff_panel().is_visible_in_tree() and not details2.stream().is_visible_in_tree(), "the panel is back")
 	details2.show_commit(head)

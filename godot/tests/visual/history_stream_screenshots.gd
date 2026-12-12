@@ -1,6 +1,6 @@
 extends Node
 ## History's All files mode in numbered shots, dark then light: one file
-## with the files header's toggle (2x crop of the header rows), All files at
+## with the files header's options button (2x crop of the header rows), All files at
 ## the top (2x crop: the files header and the first card's header level),
 ## collapsed cards, a sticky header mid-card and
 ## pushed up by the next card (2x crops of the top), the Folded group row
@@ -76,18 +76,17 @@ func _ready() -> void:
 	if not await _wait(func() -> bool: return _stream.entry_count() > 5 and _top_ready()):
 		return
 	await _shot("all-files-top", true)
-	print("  toggle tooltip: %s" % _details.all_files_button().tooltip_text.replace("\n", " | "))
 
 	# Collapsed cards.
-	var gen: int = _session.stream_generation()
+	var gen: int = _session.stream_generation("commit")
 	for path: String in ["src/app.gd", "src/config.gd"]:
-		_session.set_stream_collapsed(gen, _stream.file_of_path(path), true)
+		_session.set_stream_collapsed("commit", gen, _stream.file_of_path(path), true)
 	if not await _wait(func() -> bool: return _collapsed("src/config.gd")):
 		return
 	_stream.scroll_to_entry(_entry("src/app.gd") - 1)
 	await _shot("collapsed-cards")
 	for path: String in ["src/app.gd", "src/config.gd"]:
-		_session.set_stream_collapsed(gen, _stream.file_of_path(path), false)
+		_session.set_stream_collapsed("commit", gen, _stream.file_of_path(path), false)
 	if not await _wait(func() -> bool: return not _collapsed("src/config.gd")):
 		return
 
@@ -198,7 +197,7 @@ func _split_shot(prefix: String) -> void:
 ## Find across files: the bar from the top card, a step into another file,
 ## one into a collapsed card (src/player.gd), and the strip's Find marks.
 func _find_shots(prefix: String) -> void:
-	_session.set_stream_collapsed(_session.stream_generation(), _stream.file_of_path("src/player.gd"), true)
+	_session.set_stream_collapsed("commit", _session.stream_generation("commit"), _stream.file_of_path("src/player.gd"), true)
 	await _wait(func() -> bool: return _collapsed("src/player.gd"))
 	_stream.scroll_to_entry(0)
 	await _wait(func() -> bool: return _top_ready())

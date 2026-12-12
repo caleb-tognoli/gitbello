@@ -3,7 +3,8 @@ extends FoldingFileList
 ## The changed files of a worktree, one list with commit checkboxes (UX.md
 ## Changes view): conflicted files first, then the rest by path, then Folded
 ## files groups (docs/FOLDED_FILES.md), whose header's checkbox checks their
-## files. Rows come from `RepoSession.change_rows()` (the files the filter
+## files. Shown as a tree, each folder's checkbox is all, some or none of
+## the files under it, and checks them all. Rows come from `RepoSession.change_rows()` (the files the filter
 ## shows) for a window around the visible range only.
 ## During a merge or other operation, a line under the conflicted and resolved
 ## files sets them apart from the rest.
@@ -29,6 +30,8 @@ var _kept_paths: PackedStringArray = PackedStringArray()
 var _kept_cursor: String = ""
 ## The group whose header had the cursor ("" for a file).
 var _kept_group: String = ""
+## The folder that had the cursor: `[block, path]`, or empty.
+var _kept_folder: PackedStringArray = PackedStringArray()
 var _reloading: bool = false
 var _divider_color: Color = Color.WHITE
 
@@ -56,6 +59,7 @@ func reload() -> void:
 	var kept: PackedStringArray = _kept_paths
 	var cursor_path: String = _kept_cursor
 	var cursor_group: String = _kept_group
+	var cursor_folder: PackedStringArray = _kept_folder
 	var old_cursor: int = cursor
 	_reloading = true
 	_cache.clear()
@@ -63,6 +67,11 @@ func reload() -> void:
 	refresh()
 	_selected.clear()
 	var new_cursor: int = group_row(cursor_group) if not cursor_group.is_empty() else _find(cursor_path)
+	if cursor_folder.size() == 2:
+		new_cursor = folder_row(cursor_folder[0], cursor_folder[1])
+	elif new_cursor < 0 and not cursor_path.is_empty():
+		# Its folder was closed: the folder row stands for it.
+		new_cursor = shown_row_of(cursor_path)
 	for path: String in kept:
 		var index: int = _find(path)
 		if index >= 0:
@@ -85,8 +94,31 @@ func reload_picks() -> void:
 	queue_redraw()
 
 
-## Paths of `rows`, in row order (a group's header has none).
+## Paths of `rows`, in row order: a folder's files for a folder (a group's
+## header has none).
 func paths(rows: PackedInt32Array) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if rows.is_empty() or session == null:
+		return out
+	var folders: PackedInt32Array = PackedInt32Array()
+	for index: int in rows:
+		if is_folder_row(index):
+			folders.append(index)
+	if not folders.is_empty():
+		return row_paths(_without_groups(rows))
+	return _file_paths(rows)
+
+
+func _without_groups(rows: PackedInt32Array) -> PackedInt32Array:
+	var out: PackedInt32Array = PackedInt32Array()
+	for index: int in rows:
+		if not is_group_row(index):
+			out.append(index)
+	return out
+
+
+## Paths of the file rows of `rows`, in row order.
+func _file_paths(rows: PackedInt32Array) -> PackedStringArray:
 	var out: PackedStringArray = PackedStringArray()
 	if rows.is_empty() or session == null:
 		return out
@@ -125,10 +157,12 @@ func toggle_rows(rows: PackedInt32Array) -> void:
 			continue
 		if is_group(data):
 			group_files.append_array(group_paths(String(data["name"])))
+		elif is_folder(data):
+			group_files.append_array(folder_paths(index))
 		else:
 			picked.append(index)
 		include = include or String(data.get("pick", "none")) != "all"
-	var files: PackedStringArray = paths(picked)
+	var files: PackedStringArray = _file_paths(picked)
 	files.append_array(group_files)
 	if not files.is_empty():
 		pick_toggled.emit(files, include)
@@ -188,6 +222,8 @@ func _draw_row(index: int, rect: Rect2, _selected_row: bool) -> void:
 
 
 static func _in_conflict_group(data: Dictionary) -> bool:
+	if is_folder(data):
+		return String(data.get("block", "")) == "conflicts"
 	return bool(data.get("conflicted", false)) or bool(data.get("resolved", false))
 
 
@@ -197,6 +233,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return ""
 	if is_group(data):
 		return tr("Folded files: %s") % String(data["name"])
+	if is_folder(data):
+		return FileRowPainter.folder_tip(data)
 	var tip: String = String(data["path"])
 	var rename: String = FileRowPainter.rename_tip(data)
 	if not rename.is_empty():
@@ -233,10 +271,13 @@ func _on_selection_changed() -> void:
 		return
 	_kept_cursor = path_at(cursor)
 	_kept_group = group_name(cursor)
+	var data: Dictionary = row(cursor)
+	_kept_folder = PackedStringArray([String(data["block"]), String(data["path"])]) if is_folder(data) \
+			else PackedStringArray()
 	_kept_paths = PackedStringArray()
 	var rows: PackedInt32Array = selected_rows()
 	if rows.size() <= MAX_KEPT_SELECTION:
-		_kept_paths = paths(rows)
+		_kept_paths = _file_paths(rows)
 	current_changed.emit(_kept_cursor)
 
 

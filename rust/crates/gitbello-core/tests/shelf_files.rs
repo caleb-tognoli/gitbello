@@ -76,7 +76,7 @@ fn restore_one_preserves_staging_unrelated_local_edits_and_the_remainder() {
     );
     repo.write("local.txt", "unrelated staged\n");
     repo.git(&["add", "local.txt"]);
-    let job = rt.restore_shelf_file(&key, &original.oid, Path::new("a.txt"));
+    let job = rt.restore_shelf_files(&key, &original.oid, &[PathBuf::from("a.txt")]);
     succeed(&mut rt, &key, job);
     assert_eq!(
         fs::read_to_string(repo.path().join("a.txt")).unwrap(),
@@ -104,7 +104,7 @@ fn restore_one_preserves_staging_unrelated_local_edits_and_the_remainder() {
         listed.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
         [PathBuf::from("b.txt"), PathBuf::from("new ünï.txt")]
     );
-    let job = rt.restore_shelf_file(&key, &remainder.oid, Path::new("new ünï.txt"));
+    let job = rt.restore_shelf_files(&key, &remainder.oid, &[PathBuf::from("new ünï.txt")]);
     succeed(&mut rt, &key, job);
     assert_eq!(
         fs::read_to_string(repo.path().join("new ünï.txt")).unwrap(),
@@ -113,7 +113,7 @@ fn restore_one_preserves_staging_unrelated_local_edits_and_the_remainder() {
     assert_eq!(repo.git(&["show", ":a.txt"]), "a staged");
     assert_eq!(repo.git(&["show", ":local.txt"]), "unrelated staged");
     let remainder = shelf(&rt, &key);
-    let job = rt.restore_shelf_file(&key, &remainder.oid, Path::new("b.txt"));
+    let job = rt.restore_shelf_files(&key, &remainder.oid, &[PathBuf::from("b.txt")]);
     succeed(&mut rt, &key, job);
     assert!(rt.repo(&key).unwrap().shelves().is_empty());
     assert_eq!(
@@ -135,7 +135,7 @@ fn discard_one_and_undo_replace_the_shelf_without_touching_working_files() {
     let original = create(&mut rt, &key);
     repo.write("local.txt", "keep me\n");
     let before = repo.git(&["status", "--porcelain"]);
-    let job = rt.discard_shelf_file(&key, &original.oid, Path::new("new.txt"));
+    let job = rt.discard_shelf_files(&key, &original.oid, &[PathBuf::from("new.txt")]);
     succeed(&mut rt, &key, job);
     let remainder = shelf(&rt, &key);
     assert_eq!(files(&mut rt, &key, &remainder.oid).len(), 1);
@@ -153,6 +153,72 @@ fn discard_one_and_undo_replace_the_shelf_without_touching_working_files() {
     assert!(!rt.repo(&key).unwrap().can_undo_shelf_discard());
 }
 
+/// A folder's files in one go: modified and untracked files come back
+/// together; the file outside stays.
+#[test]
+fn restore_several_files_takes_a_folders_files_in_one_rewrite() {
+    let repo = TestRepo::init();
+    repo.commit("src/a.txt", "a base\n", "base");
+    repo.commit("keep.txt", "keep base\n", "base keep");
+    repo.write("src/a.txt", "a saved\n");
+    repo.write("src/new.txt", "new saved\n");
+    repo.write("keep.txt", "keep saved\n");
+    let (mut rt, key) = open(&repo);
+    let original = create(&mut rt, &key);
+    let folder = [PathBuf::from("src/a.txt"), PathBuf::from("src/new.txt")];
+    let job = rt.restore_shelf_files(&key, &original.oid, &folder);
+    succeed(&mut rt, &key, job);
+    assert_eq!(
+        fs::read_to_string(repo.path().join("src/a.txt")).unwrap(),
+        "a saved\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("src/new.txt")).unwrap(),
+        "new saved\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("keep.txt")).unwrap(),
+        "keep base\n"
+    );
+    let remainder = shelf(&rt, &key);
+    let listed = files(&mut rt, &key, &remainder.oid);
+    assert_eq!(
+        listed.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        [PathBuf::from("keep.txt")]
+    );
+    assert!(rt.restore_shelf_files(&key, &remainder.oid, &[]).is_none());
+}
+
+#[test]
+fn discard_several_files_is_one_undo() {
+    let repo = TestRepo::init();
+    repo.commit("src/a.txt", "a base\n", "base");
+    repo.commit("keep.txt", "keep base\n", "base keep");
+    repo.write("src/a.txt", "a saved\n");
+    repo.write("src/new.txt", "new saved\n");
+    repo.write("keep.txt", "keep saved\n");
+    let (mut rt, key) = open(&repo);
+    let original = create(&mut rt, &key);
+    let before = repo.git(&["status", "--porcelain"]);
+    let job = rt.discard_shelf_files(
+        &key,
+        &original.oid,
+        &[PathBuf::from("src/a.txt"), PathBuf::from("src/new.txt")],
+    );
+    succeed(&mut rt, &key, job);
+    let remainder = shelf(&rt, &key);
+    let listed = files(&mut rt, &key, &remainder.oid);
+    assert_eq!(
+        listed.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        [PathBuf::from("keep.txt")]
+    );
+    assert_eq!(repo.git(&["status", "--porcelain"]), before);
+    let job = rt.undo_shelf_discard(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(shelf(&rt, &key).oid, original.oid);
+    assert_eq!(files(&mut rt, &key, &original.oid).len(), 3);
+}
+
 #[test]
 fn last_file_discard_removes_the_shelf_and_undo_recovers_it() {
     let repo = TestRepo::init();
@@ -160,7 +226,7 @@ fn last_file_discard_removes_the_shelf_and_undo_recovers_it() {
     repo.write("a.txt", "saved\n");
     let (mut rt, key) = open(&repo);
     let original = create(&mut rt, &key);
-    let job = rt.discard_shelf_file(&key, &original.oid, Path::new("a.txt"));
+    let job = rt.discard_shelf_files(&key, &original.oid, &[PathBuf::from("a.txt")]);
     succeed(&mut rt, &key, job);
     assert!(rt.repo(&key).unwrap().shelves().is_empty());
     let job = rt.undo_shelf_discard(&key);
@@ -234,9 +300,9 @@ fn restore_and_discard(kind: &str) {
             repo.git(&["status", "--porcelain"])
         );
         let job = if restore {
-            rt.restore_shelf_file(&key, &original.oid, Path::new(path))
+            rt.restore_shelf_files(&key, &original.oid, &[PathBuf::from(path)])
         } else {
-            rt.discard_shelf_file(&key, &original.oid, Path::new(path))
+            rt.discard_shelf_files(&key, &original.oid, &[PathBuf::from(path)])
         };
         succeed(&mut rt, &key, job);
         let remainder = shelf(&rt, &key);
@@ -290,7 +356,7 @@ fn invalid_and_conflicting_restores_keep_the_original_shelf_and_local_edits() {
     repo.write("a.txt", "local edit\n");
     for path in ["missing.txt", "../a.txt", "a.txt"] {
         let error = outcome(&mut rt, &key, |rt| {
-            rt.restore_shelf_file(&key, &original.oid, Path::new(path))
+            rt.restore_shelf_files(&key, &original.oid, &[PathBuf::from(path)])
         });
         assert!(error.is_some(), "{path} must fail");
         assert_eq!(shelf(&rt, &key).oid, original.oid);
@@ -303,10 +369,10 @@ fn invalid_and_conflicting_restores_keep_the_original_shelf_and_local_edits() {
             "base b\n"
         );
     }
-    assert!(outcome(&mut rt, &key, |rt| rt.discard_shelf_file(
+    assert!(outcome(&mut rt, &key, |rt| rt.discard_shelf_files(
         &key,
         "deadbeef",
-        Path::new("a.txt")
+        &[PathBuf::from("a.txt")]
     ))
     .is_some());
 }
@@ -320,7 +386,7 @@ fn undo_refuses_a_changed_or_missing_remainder_and_remains_available() {
         repo.write("new.txt", "new saved\n");
         let (mut rt, key) = open(&repo);
         let original = create(&mut rt, &key);
-        let job = rt.discard_shelf_file(&key, &original.oid, Path::new("new.txt"));
+        let job = rt.discard_shelf_files(&key, &original.oid, &[PathBuf::from("new.txt")]);
         succeed(&mut rt, &key, job);
         let remainder = shelf(&rt, &key);
         if rename {
@@ -349,7 +415,7 @@ fn file_edit_refreshes_other_worktrees_and_reports_the_replacement() {
         rt.repo(&other_key).is_some_and(|s| !s.shelves().is_empty())
     });
     let job = rt
-        .discard_shelf_file(&key, &original.oid, Path::new("new.txt"))
+        .discard_shelf_files(&key, &original.oid, &[PathBuf::from("new.txt")])
         .unwrap();
     let events = poll_until(&mut rt, |rt, events| {
         support::rt::result(events, job).is_some()
@@ -374,7 +440,7 @@ fn index_only_remainders_stay_visible_and_restore_staged_and_working_versions() 
     repo.git(&["stash", "push", "-q", "-m", "index only"]);
     let (mut rt, key) = open(&repo);
     let original = shelf(&rt, &key);
-    let job = rt.restore_shelf_file(&key, &original.oid, Path::new("b.txt"));
+    let job = rt.restore_shelf_files(&key, &original.oid, &[PathBuf::from("b.txt")]);
     succeed(&mut rt, &key, job);
     let remainder = shelf(&rt, &key);
     let list = files(&mut rt, &key, &remainder.oid);
@@ -395,7 +461,7 @@ fn index_only_remainders_stay_visible_and_restore_staged_and_working_versions() 
         .unwrap()
         .lines(0, 20)
         .any(|line| line.text == b"staged a"));
-    let job = rt.restore_shelf_file(&key, &remainder.oid, Path::new("a.txt"));
+    let job = rt.restore_shelf_files(&key, &remainder.oid, &[PathBuf::from("a.txt")]);
     succeed(&mut rt, &key, job);
     assert_eq!(repo.git(&["show", ":a.txt"]), "staged a");
     assert_eq!(
@@ -417,7 +483,7 @@ fn divergent_branch_conflict_keeps_the_shelf_and_real_index_conflict_stages() {
     let (mut rt, key) = open(&repo);
     let original = shelf(&rt, &key);
     let error = outcome(&mut rt, &key, |rt| {
-        rt.restore_shelf_file(&key, &original.oid, Path::new("a.txt"))
+        rt.restore_shelf_files(&key, &original.oid, &[PathBuf::from("a.txt")])
     })
     .expect("conflict");
     assert_eq!(error.kind, gitbello_core::git::GitErrorKind::Conflict);
@@ -443,7 +509,7 @@ fn editing_an_older_shelf_does_not_change_other_shelves() {
     let job = rt.shelve(&key, vec![PathBuf::from("other.txt")], "other");
     succeed(&mut rt, &key, job);
     let other = shelf(&rt, &key);
-    let job = rt.discard_shelf_file(&key, &original.oid, Path::new("new.txt"));
+    let job = rt.discard_shelf_files(&key, &original.oid, &[PathBuf::from("new.txt")]);
     succeed(&mut rt, &key, job);
     let all = rt.repo(&key).unwrap().shelves();
     assert_eq!(all.len(), 2);
@@ -467,10 +533,10 @@ fn restore_never_overwrites_an_existing_ignored_file() {
     repo.write("new.txt", "local ignored file\n");
     let (mut rt, key) = open(&repo);
     let original = shelf(&rt, &key);
-    assert!(outcome(&mut rt, &key, |rt| rt.restore_shelf_file(
+    assert!(outcome(&mut rt, &key, |rt| rt.restore_shelf_files(
         &key,
         &original.oid,
-        Path::new("new.txt")
+        &[PathBuf::from("new.txt")]
     ))
     .is_some());
     assert_eq!(

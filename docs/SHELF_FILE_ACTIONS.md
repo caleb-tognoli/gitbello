@@ -8,6 +8,7 @@ Operations on a branch's shelves (following a renamed branch, moving a shelf, cl
 - Restore applies only that file's shelved changes to the current worktree, preserving its staged changes when they apply. After success, the file leaves the shelf. Other shelved files and unrelated working-copy changes remain intact. A rename includes its original path.
 - A failed or conflicting restore keeps the original shelf available. Existing local edits must never be silently overwritten: when the file has local edits, its shelved changes go on as a patch, and a patch that does not apply cleanly is refused, touching nothing.
 - Discard asks for confirmation, removes only that file from the shelf, and offers Undo through the existing shelf-discard action. Undo replaces the remaining shelf with its original contents rather than adding a duplicate shelf.
+- With the shelf's files shown as a tree ([UX.md](UX.md#file-lists-as-a-tree)), a folder row's menu offers **Restore files** and **Discard files** (Restore and Discard for a folder of one file): every file under the folder, in one rewrite of the shelf and one Undo. The discard form lists the files and the shelf (`RepoSession.restore_shelf_files` / `discard_shelf_files` take a list of paths).
 - A shelf with no remaining files disappears. Otherwise its name, branch and automatic-shelf metadata remain, and the UI follows the remaining shelf and selects the next available file.
 - As with whole-shelf actions, Git work runs on core workers and repository writes are serialized.
 

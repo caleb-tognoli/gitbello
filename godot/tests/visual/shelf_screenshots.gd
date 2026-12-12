@@ -12,7 +12,9 @@ extends Node
 ## Restore in new worktree… (From main's tip, shown as main, then an older
 ## commit, shown by its subject); then the band, the hovered card, renaming,
 ## no match, the Move submenu, a drag, Clean up shelves… and both New
-## worktrees in the light theme. Each shot prints the rows with their chips, and the menus'
+## worktrees in the light theme; All files mode on a four-file shelf after
+## each theme's actions: the files header's menu (drawn in), the cards,
+## Find across them and Collapse all. Each shot prints the rows with their chips, and the menus'
 ## items or the form's rows.
 ## Builds its own repository with a remote in `--work` (shelves on main
 ## around two later commits, two branches, a branch deleted, a branch only on the remote, an automatic
@@ -122,6 +124,7 @@ func _run() -> void:
 	view.context_menu().hide()
 
 	await _actions(view, band, "")
+	await _all_files(view, band, "")
 
 	# The minimum window width.
 	root.size = Vector2i(root.min_size.x if root.min_size.x > 0 else 960, 680)
@@ -143,6 +146,7 @@ func _run() -> void:
 	await _shot("no-match-light", null)
 	band.filter_field().set_text("")
 	await _actions(view, band, "-light")
+	await _all_files(view, band, "-light")
 	_quit()
 
 
@@ -228,6 +232,53 @@ func _actions(view: ChangesView, band: ShelfBand, suffix: String) -> void:
 
 
 ## Presses at `from` and moves to `to` in steps, without releasing.
+## All files mode on "WIP parser comments" (four files), named with
+## `suffix`: the files header's menu, the cards, Find and Collapse all; off
+## again.
+func _all_files(view: ChangesView, band: ShelfBand, suffix: String) -> void:
+	var oid: String = ""
+	for shelf: Dictionary in _page.session.shelves():
+		if String(shelf.get("name", "")) == "WIP parser comments":
+			oid = String(shelf["oid"])
+	band.select_shelf(oid)
+	await _until(func() -> bool: return view.shelf_files().row_count() == 4)
+	Actions.run_action(&"shelf.all_files")
+	var stream: DiffStream = view.shelf_stream()
+	await _until(func() -> bool:
+		return stream.entry_count() == 4 and String(stream.entry(0).get("state", "")) == "ready" \
+				and String(stream.entry(3).get("state", "")) == "ready")
+	var header: ListHeader = view.shelf_files_header()
+	_anchor = header.get_global_rect().get_center()
+	header.context_menu_requested.emit(_anchor)
+	await _shot("all-files-menu" + suffix, view.shelf_files_header_menu())
+	view.shelf_files_header_menu().hide()
+	_print_stream(stream)
+	await _shot("all-files" + suffix, null)
+	stream.panel_of_entry(0).view().grab_focus()
+	var bar: StreamFind = stream.find_bar()
+	bar.open()
+	bar.field().set_text("changed")
+	await _until(func() -> bool: return bar.count_text().begins_with("1/") and not bar.count_text().ends_with("+"))
+	print("  find: %s" % bar.count_text())
+	await _shot("all-files-find" + suffix, null)
+	bar.close()
+	Actions.run_action(&"shelf.collapse_all")
+	await _until(func() -> bool: return bool(stream.entry(3).get("collapsed", false)))
+	await _shot("all-files-collapsed" + suffix, null)
+	Actions.run_action(&"shelf.expand_all")
+	Actions.run_action(&"shelf.all_files")
+	band.select_shelf(String(band.chips("main")[0].oid()))
+	await _loaded(view)
+
+
+## The stream's cards: path, collapsed, state.
+func _print_stream(stream: DiffStream) -> void:
+	for index: int in stream.entry_count():
+		var entry: Dictionary = stream.entry(index)
+		print("  card %d: %s%s %s" % [index, entry.get("path", entry.get("name", "")),
+				" (collapsed)" if bool(entry.get("collapsed", false)) else "", entry.get("state", "")])
+
+
 func _drag_over(from: Vector2, to: Vector2) -> void:
 	# The off-screen window never has the OS mouse over it: say it has, so
 	# pushed motion finds the controls under it (the drop targets).

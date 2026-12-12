@@ -216,20 +216,20 @@ impl GitBackend for FakeBackend {
     fn restore_shelf(&self, _: &Path, _: &str, _: &CancelToken) -> Result<(), GitError> {
         Ok(())
     }
-    fn restore_shelf_file(
+    fn restore_shelf_files(
         &self,
         _: &Path,
         _: &str,
-        _: &Path,
+        _: &[PathBuf],
         _: &CancelToken,
     ) -> Result<ShelfChange, GitError> {
         unreachable!()
     }
-    fn discard_shelf_file(
+    fn discard_shelf_files(
         &self,
         _: &Path,
         _: &str,
-        _: &Path,
+        _: &[PathBuf],
         _: &CancelToken,
     ) -> Result<ShelfChange, GitError> {
         unreachable!()

@@ -1,8 +1,9 @@
 extends Node
-## History's All files mode benchmark (windowed, read-only on the
-## repository): opens the app on `--repo`, turns All files on and selects
-## `--rev` (default HEAD~1, the 1,000-file commit of `stream_bench_prep.sh`),
-## then times the first card, scrolls the stream a wheel step and then a
+## All files mode benchmark (windowed, read-only on the repository): opens
+## the app on `--repo`, turns All files on and selects `--rev` (default
+## HEAD~1, the 1,000-file commit of `stream_bench_prep.sh`) in History, or
+## with `--compare=<left>` compares `<left>` with `--rev` in Compare (`HEAD~2`
+## gives the same 1,000 files), then times the first card, scrolls the stream a wheel step and then a
 ## page a frame to the end, and finds `--find` (default "tuned") across the
 ## commit. Prints `BENCH <key> <value>` lines and quits: time to the first
 ## card, frame times (median, p99, worst) per scroll phase, the strip's mark
@@ -11,7 +12,7 @@ extends Node
 ## time and git processes.
 ## Usage: GITBELLO_CONFIG=<scratch file> godot --path <sandbox copy>
 ##        res://tests/perf/stream_bench.tscn -- --repo=<dir>/repo [--rev=<rev>]
-##        [--find=<text>]
+##        [--compare=<left>] [--find=<text>]
 ## It saves All files mode and the text mode: scratch `GITBELLO_CONFIG` only.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -32,7 +33,10 @@ func _ready() -> void:
 	var rev: String = _arg("--rev=")
 	var text: String = _arg("--find=")
 	var oid: String = _git(repo, ["rev-parse", rev if not rev.is_empty() else "HEAD~1"])
-	Core.set_history_all_files(true)
+	var left: String = _arg("--compare=")
+	var host: String = "commit" if left.is_empty() else "compare"
+	Core.set_history_all_files(left.is_empty())
+	Core.set_compare_all_files(not left.is_empty())
 	Core.set_diff_mode("text", "unified")
 	get_window().size = Vector2i(1500, 900)
 	var main: Main = MAIN.instantiate() as Main
@@ -42,12 +46,17 @@ func _ready() -> void:
 	var session: RepoSession = page.session
 	if not await _wait(func() -> bool: return session.is_ready(), "the repository to open"):
 		return
-	page.show_view(WorktreeView.View.HISTORY)
 	var details: CommitDetails = page.history().details()
-	var stream: DiffStream = details.stream()
-	if not await _wait(func() -> bool: return details.file_list().row_count() > 0 and stream.entry_count() > 0, "HEAD's files"):
-		return
-	var files: int = _git(repo, ["diff-tree", "--no-commit-id", "-r", "--name-only", "--root", oid]).split("\n", false).size()
+	var compare: CompareView = page.active_view().compare()
+	var stream: DiffStream = details.stream() if left.is_empty() else compare.stream()
+	var files: int = 0
+	if left.is_empty():
+		page.show_view(WorktreeView.View.HISTORY)
+		if not await _wait(func() -> bool: return details.file_list().row_count() > 0 and stream.entry_count() > 0, "HEAD's files"):
+			return
+		files = _git(repo, ["diff-tree", "--no-commit-id", "-r", "--name-only", "--root", oid]).split("\n", false).size()
+	else:
+		files = _git(repo, ["diff", "--name-only", left, oid]).split("\n", false).size()
 	await _frames(SETTLE_FRAMES)
 	var strip: StreamStrip = stream.strip()
 	strip.take_timings()
@@ -55,13 +64,17 @@ func _ready() -> void:
 
 	# The first card.
 	var started: int = Time.get_ticks_usec()
-	details.show_commit(oid)
+	if left.is_empty():
+		details.show_commit(oid)
+	else:
+		page.active_view().open_compare(left, oid, false, "exact")
 	if not await _wait(func() -> bool: return stream.entry_count() >= files, "the entries"):
 		return
 	var entries_ms: float = (Time.get_ticks_usec() - started) / 1000.0
 	if not await _wait(func() -> bool: return _is_ready(stream, stream.top_entry()), "the first card"):
 		return
-	print("BENCH files %d" % details.file_list().row_count())
+	print("BENCH host %s" % host)
+	print("BENCH files %d" % (details.file_list().row_count() if left.is_empty() else compare.file_list().row_count()))
 	print("BENCH entries %d" % stream.entry_count())
 	print("BENCH entries_ms %.1f" % entries_ms)
 	print("BENCH first_card_ms %.1f" % ((Time.get_ticks_usec() - started) / 1000.0))
@@ -97,7 +110,7 @@ func _ready() -> void:
 		print("BENCH %s_top_not_ready %d" % [phase, int(unready[phase])])
 	_print_timings("scroll", strip.take_timings())
 	await _frames(SETTLE_FRAMES)
-	var kept: Dictionary = session.stream_kept()
+	var kept: Dictionary = session.stream_kept(host)
 	print("BENCH kept_files %d" % int(kept.get("files", 0)))
 	print("BENCH kept_mb %.1f" % (int(kept.get("bytes", 0)) / 1048576.0))
 	print("BENCH pool %s" % stream.panel_stats())
@@ -112,10 +125,10 @@ func _ready() -> void:
 	started = Time.get_ticks_usec()
 	bar.field().set_text(text if not text.is_empty() else "tuned")
 	if not await _wait(func() -> bool:
-			var now: Dictionary = session.stream_find_info()
+			var now: Dictionary = session.stream_find_info(host)
 			return not now.is_empty() and bool(now.get("done", false)), "the Find count"):
 		return
-	var info: Dictionary = session.stream_find_info()
+	var info: Dictionary = session.stream_find_info(host)
 	print("BENCH find_wall_ms %.1f" % ((Time.get_ticks_usec() - started) / 1000.0))
 	print("BENCH find_took_ms %d" % int(info.get("took_ms", 0)))
 	print("BENCH find_total %d" % int(info.get("total", 0)))
@@ -128,6 +141,7 @@ func _ready() -> void:
 	print("BENCH rss_after_find_mb %.0f" % _rss_mb())
 	bar.close()
 	Core.set_history_all_files(false)
+	Core.set_compare_all_files(false)
 	get_tree().quit(0)
 
 

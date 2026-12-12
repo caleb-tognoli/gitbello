@@ -1010,8 +1010,14 @@ func _on_list_key(event: InputEvent) -> void:
 		_commit_list.accept_event()
 
 
+## Left in the commit's files goes back to the commits, unless the tree
+## takes it: closing an open folder or going up to the row's folder.
 func _on_files_key(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_left", false, true):
+		var files: CommitFileList = _details.file_list()
+		var data: Dictionary = files.row(files.cursor)
+		if (FoldingFileList.is_header(data) and bool(data.get("open", false))) or files.parent_of(files.cursor) >= 0:
+			return
 		_commit_list.grab_focus()
 		_details.file_list().accept_event()
 

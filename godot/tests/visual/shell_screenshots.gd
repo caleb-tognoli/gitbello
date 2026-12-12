@@ -165,7 +165,7 @@ func _ready() -> void:
 	Actions.run_action(&"view.theme_dark")
 	filter.options_button().pressed.emit()
 	await _shot_window(filter.options_popover(), out, "changes_filter_menu")
-	filter.options_popover().clear_button(0).pressed.emit()
+	filter.options_popover().clear_button(1).pressed.emit()
 	await _shot_window(filter.options_popover(), out, "changes_filter_menu_cleared")
 	filter.options_popover().hide()
 	# The history search: matches highlighted, other rows dimmed.

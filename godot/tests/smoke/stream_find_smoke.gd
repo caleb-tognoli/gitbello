@@ -58,13 +58,13 @@ func run() -> void:
 	# (until then its line count's estimate fills most of the strip).
 	expect(await wait_until(func() -> bool: return _ready_path(stream, "big.txt")), "big.txt's card is read")
 	expect_eq(stream.file_of_path("z.lock"), -1, "the closed group's files are not in the scroll")
-	session.set_stream_collapsed(session.stream_generation(), stream.file_of_path("c.txt"), true)
+	session.set_stream_collapsed("commit", session.stream_generation("commit"), stream.file_of_path("c.txt"), true)
 	expect(await wait_until(func() -> bool: return _collapsed(stream, "c.txt")), "c.txt's card collapses")
 
 	await _check_strip(stream, session)
 	await _check_f7(stream, files)
 	# Back to the start: c.txt collapsed, the group closed, at the top.
-	session.set_stream_collapsed(session.stream_generation(), stream.file_of_path("c.txt"), true)
+	session.set_stream_collapsed("commit", session.stream_generation("commit"), stream.file_of_path("c.txt"), true)
 	stream.group_toggle_requested.emit("Lockfiles", false)
 	expect(await wait_until(func() -> bool: return _collapsed(stream, "c.txt") and stream.file_of_path("z.lock") < 0),
 			"c.txt collapsed and the group closed again")
@@ -118,14 +118,14 @@ func _check_strip(stream: DiffStream, session: RepoSession) -> void:
 	expect(not _has_estimate(marks["estimates"], last_top), "its estimate goes once loaded")
 	stream.set_scroll_offset(0.0)
 	# Collapsed cards: a Find mark on the header (the count runs).
-	session.set_stream_find("needle", {})
+	session.set_stream_find("commit", "needle", {})
 	strip.finding = true
 	var c_index: int = stream.entry_of_file(stream.file_of_path("c.txt"))
 	expect(await wait_until(func() -> bool:
 		var found: PackedByteArray = strip.marks()["found"]
 		var y: int = int(strip.y_of(stream.entry_top(c_index)))
 		return found.size() > y and found[y] == 1), "the collapsed c.txt has a Find mark on its header")
-	session.set_stream_find("", {})
+	session.set_stream_find("commit", "", {})
 	strip.finding = false
 	await get_tree().process_frame
 
@@ -253,7 +253,7 @@ func _check_cancel(stream: DiffStream, files: CommitFileList, details: CommitDet
 	expect(await wait_until(func() -> bool: return bar.count_text() == "1/%d" % MATCHES), "found again")
 	# Every card collapsed: back from the first goes around to a card that
 	# has to open first.
-	session.stream_collapse_all()
+	session.stream_collapse_all("commit")
 	expect(await wait_until(func() -> bool: return _collapsed(stream, "a.txt") and _collapsed(stream, "guide.md")),
 			"every card collapses")
 	Actions.run_action(&"diff.find_previous")
@@ -268,8 +268,8 @@ func _check_cancel(stream: DiffStream, files: CommitFileList, details: CommitDet
 	expect(not bar.is_open(), "the bar closed")
 	expect_eq(stream.scroll_offset(), 0.0, "nothing scrolled in the new commit")
 	expect_eq(files.cursor, 0, "nothing selected in it")
-	expect_eq(session.stream_find_info(), {}, "no find runs")
-	session.stream_expand_all()
+	expect_eq(session.stream_find_info("commit"), {}, "no find runs")
+	session.stream_expand_all("commit")
 
 
 # --- Helpers -----------------------------------------------------------------

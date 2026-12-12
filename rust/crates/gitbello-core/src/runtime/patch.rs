@@ -27,11 +27,17 @@ impl Runtime {
                     paths: Vec::new(),
                 }
             }
-            ComparePatch::File(path) => {
+            ComparePatch::Files(wanted) => {
                 let shown = compare.shown_comparison()?;
-                let file = shown.file(&path)?;
-                let mut paths = vec![file.path.clone()];
-                paths.extend(file.original_path.clone());
+                let mut paths = Vec::new();
+                for path in &wanted {
+                    let file = shown.file(path)?;
+                    paths.push(file.path.clone());
+                    paths.extend(file.original_path.clone());
+                }
+                if paths.is_empty() {
+                    return None;
+                }
                 PatchSource::Diff {
                     base: shown.base.clone(),
                     right: side_revision(&shown.right)?,

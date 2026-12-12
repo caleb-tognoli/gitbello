@@ -6,6 +6,29 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### File lists as a tree
+- Changes, a commit's files, Compare's files and a shelf's files can show as a folder tree
+  (Show: List / Tree in each list's options popover, or the palette): folders with their
+  file counts, single-folder chains on one row, open and close with the arrow, Enter,
+  Left and Right. A folder's menu acts on its files (Changes' check box, Shelve…,
+  Discard…, Ignore; a shelf's Restore files and Discard files; Compare's Save as patch and
+  Restore), with History of ▸, Open in ▸ and Collapse / Expand all folders.
+- All files cards follow the tree's order. History's All files button moved into the
+  commit files header's new options popover (Diff: One file / All files), which Compare
+  and a shelf's files have too.
+- The files headers' right-click menus no longer repeat the All files and tree toggles of
+  the options popover: they hold Collapse all / Expand all in All files mode and Collapse
+  / Expand all folders in a tree, and a one-file list shows none.
+- A file or folder picked in a commit's files stays picked when History refreshes (a
+  fetch, a new branch, a search) or the commit is clicked again, instead of going back
+  to the first file.
+
+### All files in Compare and shelves
+- Compare and a shelf's files have History's All files mode: every file as a card in one
+  scroll, with Find in file and F7 across the files, Collapse all and Expand all. Turn it
+  on with Diff: All files in the list's options popover or the palette; each view keeps
+  its own setting.
+
 ### Commit details
 - Reword an unpushed commit in place: in History's details, a click on the summary or
   message edits it, Enter (Ctrl+Enter in the message) rewords and Escape cancels. Leaving

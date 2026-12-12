@@ -1,9 +1,10 @@
 class_name DiffStream
 extends Control
-## History's All files mode (docs/DIFF_VIEW.md): every file of the loaded
-## commit one after another in one scroll, each a card that is the same
-## `DiffPanel` one-file mode shows, on its stream slot
-## (`"commit#<generation>:<file>"`, `RepoSession.stream_entries`). Folded
+## All files mode (docs/DIFF_VIEW.md): every file of a list (`host`:
+## History's commit, Compare's comparison, a shelf) one after another in one
+## scroll, each a card that is the same `DiffPanel` one-file mode shows, on
+## its stream slot (`"<host>#<generation>:<file>"`,
+## `RepoSession.stream_entries`). Folded
 ## files groups show as the file list's group row with a divider; a closed
 ## group's files are not in the scroll.
 ##
@@ -53,6 +54,9 @@ const SPARE_PANELS: int = 1
 
 var session: RepoSession = null:
 	set = set_session
+## Whose list the cards are (`RepoSession.set_stream`): `commit` (History),
+## `compare` or `shelf`. Set before the session.
+var host: String = "commit"
 ## The file selected in the file list (-1: none): the card the diff actions
 ## act on while no card holds the focus, when it is on screen (the last
 ## cards never reach the top).
@@ -72,6 +76,10 @@ var _measured: Dictionary[int, float] = {}
 var _bar_room: Dictionary[int, float] = {}
 var _generation: int = -1
 var _offset: float = 0.0
+## The entry `scroll_to_entry` put at the top while the scroll could not
+## reach it yet (cards below it still estimates, as a shelf's are): its
+## top follows the heights as they load, until reached or scrolled away.
+var _wanted_entry: int = -1
 var _strip: StreamStrip = StreamStrip.new()
 var _find: StreamFind = StreamFind.new()
 ## A step waiting for a card: `{generation, file, action, change}` (with
@@ -149,7 +157,7 @@ func set_session(value: RepoSession) -> void:
 
 ## Reads every entry again (the mode just switched on).
 func reload() -> void:
-	_on_stream_changed(-1)
+	_on_stream_changed(host, -1)
 
 
 # --- Queries ----------------------------------------------------------------
@@ -236,6 +244,7 @@ func max_scroll_offset() -> float:
 
 
 func set_scroll_offset(offset: float) -> void:
+	_wanted_entry = -1
 	_offset = clampf(offset, 0.0, max_scroll_offset())
 	_layout()
 
@@ -335,6 +344,8 @@ func scroll_to_entry(index: int) -> void:
 	if index < 0 or index >= _entries.size():
 		return
 	set_scroll_offset(_tops[index])
+	if _tops[index] > max_scroll_offset() + 0.5:
+		_wanted_entry = index
 
 
 func scroll_to_file(file: int) -> void:
@@ -410,6 +421,7 @@ func _reset() -> void:
 	selected_file = -1
 	_tops = PackedFloat64Array([0.0])
 	_offset = 0.0
+	_wanted_entry = -1
 	_generation = -1
 	_window = Vector2i(-1, -1)
 	_top_entry = -1
@@ -421,7 +433,9 @@ func _reset() -> void:
 	_layout()
 
 
-func _on_stream_changed(file: int) -> void:
+func _on_stream_changed(changed_host: String, file: int) -> void:
+	if changed_host != host:
+		return
 	if session == null or not is_node_ready():
 		return
 	if file < 0:
@@ -430,7 +444,7 @@ func _on_stream_changed(file: int) -> void:
 	var index: int = int(_entry_of.get(file, -1))
 	if index < 0:
 		return
-	var rows: Array = session.stream_entries(index, 1)
+	var rows: Array = session.stream_entries(host, index, 1)
 	if rows.is_empty() or int((rows[0] as Dictionary).get("file", -1)) != file:
 		_read_entries()
 		return
@@ -448,7 +462,7 @@ func _on_stream_changed(file: int) -> void:
 ## Reads every entry; a new generation (another commit, the mode switched)
 ## starts at the top with fresh panels.
 func _read_entries() -> void:
-	var generation: int = session.stream_generation()
+	var generation: int = session.stream_generation(host)
 	var anchor: Vector2 = _anchor()
 	var fresh: bool = generation != _generation
 	if fresh:
@@ -464,8 +478,8 @@ func _read_entries() -> void:
 		_change_stop = {}
 		_find.close()
 		set_find_current(-1, Vector4i(-1, 0, 0, 0))
-	var count: int = session.stream_entry_count()
-	var read: Array = session.stream_entries(0, count)
+	var count: int = session.stream_entry_count(host)
+	var read: Array = session.stream_entries(host, 0, count)
 	_entries.clear()
 	_entry_of.clear()
 	_file_of_path.clear()
@@ -487,6 +501,7 @@ func _read_entries() -> void:
 	_recompute_tops()
 	if fresh:
 		_offset = 0.0
+		_wanted_entry = -1
 		_top_entry = -1
 	else:
 		_restore_anchor(anchor)
@@ -513,6 +528,12 @@ func _anchor() -> Vector2:
 
 
 func _restore_anchor(anchor: Vector2) -> void:
+	if _wanted_entry >= 0 and _wanted_entry < _entries.size():
+		_offset = clampf(_tops[_wanted_entry], 0.0, max_scroll_offset())
+		if _tops[_wanted_entry] <= max_scroll_offset() + 0.5:
+			_wanted_entry = -1
+		return
+	_wanted_entry = -1
 	var key: int = int(anchor.x)
 	var index: int = int(_entry_of.get(key, -1)) if key >= 0 else (-2 - key if key <= -2 else -1)
 	if index < 0 or index >= _entries.size():
@@ -710,7 +731,8 @@ func _fill(panel: DiffPanel, index: int) -> void:
 		# from the entry, the body loading.
 		info = {"state": "loading", "kind": "commit", "path": data.get("path", ""),
 			"original_path": data.get("original_path", ""), "code": data.get("code", ""),
-			"additions": data.get("additions", 0), "deletions": data.get("deletions", 0)}
+			"additions": data.get("additions", 0), "deletions": data.get("deletions", 0),
+			"message": data.get("message", false)}
 	panel.show_info(info)
 
 
@@ -721,7 +743,7 @@ func _ask_window(first: int, last: int) -> void:
 	var to: int = mini(_entries.size() - 1, last + ahead)
 	if Vector2i(from, to) != _window:
 		_window = Vector2i(from, to)
-		session.set_stream_window(from, to - from + 1)
+		session.set_stream_window(host, from, to - from + 1)
 
 
 func _draw_rows() -> void:
@@ -803,7 +825,7 @@ func _trim_pool() -> void:
 ## nothing of core).
 func _live(panel: DiffPanel) -> bool:
 	var card: Dictionary = _card_of.get(panel, {})
-	return session != null and not card.is_empty() and int(card["generation"]) == session.stream_generation()
+	return session != null and not card.is_empty() and int(card["generation"]) == session.stream_generation(host)
 
 
 ## Connects a new panel once: every source and request reads the slot its
@@ -828,7 +850,7 @@ func _bind(panel: DiffPanel) -> void:
 		return session.diff_moved_target(slot_of(panel), split, row, side) if _live(panel) else {})
 	panel.load_full_requested.connect(func() -> void:
 		if _live(panel):
-			session.stream_load_full(int(_card_of[panel]["generation"]), file_of(panel)))
+			session.stream_load_full(host, int(_card_of[panel]["generation"]), file_of(panel)))
 	panel.expand_requested.connect(func(gap: int, how: String) -> void:
 		if _live(panel):
 			session.expand_diff(slot_of(panel), gap, how))
@@ -845,7 +867,7 @@ func _bind(panel: DiffPanel) -> void:
 	panel.collapse_toggled.connect(func() -> void:
 		if _live(panel):
 			var index: int = entry_of_file(file_of(panel))
-			session.set_stream_collapsed(_generation, file_of(panel), not bool(entry(index).get("collapsed", false))))
+			session.set_stream_collapsed(host, _generation, file_of(panel), not bool(entry(index).get("collapsed", false))))
 	panel.card_bar_toggled.connect(func() -> void:
 		var file: int = file_of(panel)
 		if _live(panel) and file >= 0 and not is_equal_approx(float(_bar_room.get(file, 0.0)), panel.card_bar_room()):
@@ -894,7 +916,9 @@ func _on_header_wheel(event: InputEvent, _panel: DiffPanel) -> void:
 # --- Find and F7 across files ----------------------------------------------
 
 
-func _on_find_changed() -> void:
+func _on_find_changed(changed_host: String) -> void:
+	if changed_host != host:
+		return
 	_strip.invalidate()
 	_find.count_changed()
 
@@ -941,7 +965,7 @@ func when_card_ready(file: int, action: Callable, change: bool = false) -> void:
 	_pending = {"generation": _generation, "file": file, "action": action, "change": change, "changed": false}
 	var index: int = entry_of_file(file)
 	if index < 0 or bool(entry(index).get("collapsed", false)):
-		session.stream_reveal(_generation, file)
+		session.stream_reveal(host, _generation, file)
 	if index >= 0 and not change:
 		_bring_into_view(index)
 
@@ -963,7 +987,7 @@ func has_pending() -> bool:
 func _run_pending() -> void:
 	if _pending.is_empty() or session == null:
 		return
-	if int(_pending["generation"]) != _generation or session.stream_generation() != _generation:
+	if int(_pending["generation"]) != _generation or session.stream_generation(host) != _generation:
 		_pending = {}
 		return
 	var file: int = int(_pending["file"])
@@ -1072,7 +1096,7 @@ func _change_origin(forward: bool) -> Vector2i:
 
 func _ask_change(file: int, from_row: int, forward: bool) -> void:
 	var split: bool = Core.diff_mode("text") == "split"
-	var step: Dictionary = session.stream_change_step(_generation, file, from_row, split, forward)
+	var step: Dictionary = session.stream_change_step(host, _generation, file, from_row, split, forward)
 	if step.is_empty():
 		return
 	var to: int = int(step["file"])

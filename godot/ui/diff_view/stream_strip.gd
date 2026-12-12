@@ -97,8 +97,8 @@ func _refetch_if_needed() -> void:
 	var buckets: int = maxi(1, int(size.y))
 	var heights: PackedFloat64Array = stream.entry_heights()
 	var split: bool = Core.diff_mode("text") == "split"
-	_flags = stream.session.stream_overview(heights, split, buckets, false)
-	_found = stream.session.stream_find_overview(heights, buckets, stream.header_height(),
+	_flags = stream.session.stream_overview(stream.host, heights, split, buckets, false)
+	_found = stream.session.stream_find_overview(stream.host, heights, buckets, stream.header_height(),
 			stream.row_height(), split) if finding else PackedByteArray()
 	_estimates.clear()
 	_notches = PackedFloat32Array()

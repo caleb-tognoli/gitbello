@@ -755,26 +755,39 @@ func move_shelf(shelf: Dictionary, branch: String) -> void:
 					_track(session.undo_shelf_move(oid), tr("Moving “%s” back") % String(shelf["name"])))
 
 
-func restore_shelf_file(shelf: Dictionary, path: String) -> void:
-	_track(session.restore_shelf_file(String(shelf["oid"]), path),
-			tr("Restoring %s") % path.get_file())
+func restore_shelf_files(shelf: Dictionary, paths: PackedStringArray) -> void:
+	if paths.is_empty():
+		return
+	_track(session.restore_shelf_files(String(shelf["oid"]), paths),
+			tr("Restoring %s") % paths[0].get_file() if paths.size() == 1 else tr("Restoring %d files") % paths.size())
 
 
-## Discards `path` from `shelf` after the delete form: the file and the
-## shelf it leaves. The toast offers Undo.
-func discard_shelf_file(shelf: Dictionary, path: String) -> void:
-	var code: String = ""
+## Discards `paths` from `shelf` after the delete form: the files and the
+## shelf they leave. The toast offers Undo.
+func discard_shelf_files(shelf: Dictionary, paths: PackedStringArray) -> void:
+	if paths.is_empty():
+		return
+	var codes: Dictionary[String, String] = {}
 	for file: Dictionary in session.shelf_files(String(shelf["oid"])):
-		if String(file["path"]) == path:
-			code = String(file["code"])
-	_begin_form("discard_shelf_file", "Discard shelved file", "Discard", func(_values: Dictionary) -> void:
-		var names: Array[Dictionary] = [{"icon": _file_icon(code), "text": path},
-			{"icon": &"GitShelf", "text": String(shelf["name"])}]
-		_track(session.discard_shelf_file(String(shelf["oid"]), path), "Discarding shelved file",
-				"Discarded shelved file", Callable(), null, undo_shelf_discard, "", names))
+		codes[String(file["path"])] = String(file["code"])
+	var one: bool = paths.size() == 1
+	_begin_form("discard_shelf_file", "Discard shelved file" if one else "Discard shelved files", "Discard",
+			func(_values: Dictionary) -> void:
+				var names: Array[Dictionary] = [{"icon": _file_icon(codes.get(paths[0], "")),
+					"text": paths[0] if one else tr("%d files") % paths.size()},
+					{"icon": &"GitShelf", "text": String(shelf["name"])}]
+				_track(session.discard_shelf_files(String(shelf["oid"]), paths), "Discarding shelved file",
+						"Discarded shelved file", Callable(), null, undo_shelf_discard, "", names))
 	_form.narrow()
-	_form.add_item("file", _file_icon(code), path, true, true, [_fact(String(shelf["name"]), &"", "", &"GitShelf")],
-			false, "", "", "", code)
+	if one:
+		_form.add_item("file", _file_icon(codes.get(paths[0], "")), paths[0], true, true,
+				[_fact(String(shelf["name"]), &"", "", &"GitShelf")], false, "", "", "", codes.get(paths[0], ""))
+	else:
+		var items: Array = []
+		for path: String in paths:
+			items.append({"icon": _file_icon(codes.get(path, "")), "text": path, "code": codes.get(path, "")})
+		_form.add_items(items)
+		_form.add_item("shelf", &"GitShelf", String(shelf["name"]), true, true)
 	_form.make_destructive()
 	_form.open()
 

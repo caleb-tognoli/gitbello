@@ -34,6 +34,11 @@ var _requested_oid: String = ""
 ## loads (`prefer_file`).
 var _preferred_oid: String = ""
 var _preferred_file: String = ""
+## The row picked in commit `_kept_oid`'s files (`FoldingFileList.row_key`),
+## picked again when that commit shows again (History refreshing, the
+## commit clicked again); a placeholder in between keeps it.
+var _kept_oid: String = ""
+var _kept_key: Dictionary = {}
 
 
 @onready var _files_box: VBoxContainer = %FilesBox
@@ -46,7 +51,6 @@ var _preferred_file: String = ""
 ## All files mode: the stream of cards, the files header's toggle and its
 ## menu.
 var _stream: DiffStream = DiffStream.new()
-var _all_button: Button = Button.new()
 var _header_menu: ActionMenu = ActionMenu.new()
 var _all_files: bool = false
 ## The list's selection follows the scroll (or a card's menu): it opens and
@@ -150,13 +154,7 @@ func _build_stream() -> void:
 	_stream.file_link_requested.connect(func(path: String) -> void:
 		if session != null:
 			DiffPanel.show_linked_file(_files, session.toplevel(), path))
-	_all_button.toggle_mode = true
-	_all_button.focus_mode = Control.FOCUS_NONE
-	_all_button.theme_type_variation = &"IconToggle"
-	_all_button.toggled.connect(func(on: bool) -> void:
-		_all_button.set_pressed_no_signal(not on)
-		Actions.run_action(&"history.all_files", _all_button))
-	_files_header.add_tool(_all_button)
+	ViewOptions.add(_files_header.add_options(), &"history.files_tree", &"history.all_files")
 	_files_header.context_menu_requested.connect(func(at: Vector2) -> void:
 		_header_menu.open(Menus.commit_files_header(), at))
 	add_child(_header_menu)
@@ -172,7 +170,6 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_THEME_CHANGED:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
-		_update_all_button()
 		if session != null:
 			_on_commit_loaded()
 			_on_diff_changed()
@@ -183,6 +180,7 @@ func set_session(value: RepoSession) -> void:
 		session.commit_loaded.disconnect(_on_commit_loaded)
 		session.commit_diff_changed.disconnect(_on_diff_changed)
 		session.folded_changed.disconnect(_on_folded_changed)
+		session.file_tree_changed.disconnect(_on_tree_changed)
 	session = value
 	_header.session = session
 	show_placeholder()
@@ -192,21 +190,21 @@ func set_session(value: RepoSession) -> void:
 		session.commit_loaded.connect(_on_commit_loaded)
 		session.commit_diff_changed.connect(_on_diff_changed)
 		session.folded_changed.connect(_on_folded_changed)
+		session.file_tree_changed.connect(_on_tree_changed)
 		if _all_files:
-			session.set_stream(true)
+			session.set_stream("commit", true)
 			_stream.reload()
 
 
 ## Shows every file of the commit in one scroll (`on`), or the selected
-## file's diff; the toggle shows which. Saving is the action's.
+## file's diff. Saving is the action's.
 func set_all_files(on: bool) -> void:
 	_all_files = on
-	_update_all_button()
 	_diff_panel.visible = not on
 	_stream.visible = on
 	if session == null:
 		return
-	session.set_stream(on)
+	session.set_stream("commit", on)
 	if on:
 		_stream.reload()
 		return
@@ -218,11 +216,6 @@ func set_all_files(on: bool) -> void:
 
 func all_files() -> bool:
 	return _all_files
-
-
-## The files header's All files toggle.
-func all_files_button() -> Button:
-	return _all_button
 
 
 ## The stream of cards (All files mode).
@@ -262,15 +255,6 @@ func shown_path() -> String:
 	return panel.shown_path() if panel != null else ""
 
 
-func _update_all_button() -> void:
-	_all_button.icon = AppTheme.icon(&"AllFiles")
-	_all_button.set_pressed_no_signal(_all_files)
-	var title: String = tr("All files") if _all_files else tr("One file")
-	var line: String = tr("Every file of the commit in one scroll") if _all_files else tr("The selected file's diff")
-	_all_button.tooltip_text = TooltipCard.text_for(title, Actions.shortcut_text(&"history.all_files"),
-			PackedStringArray([line]))
-
-
 ## The list's selection in the stream: its card (opened) or group row at
 ## the top.
 func _show_selection_in_stream() -> void:
@@ -281,12 +265,17 @@ func _show_selection_in_stream() -> void:
 	if _files.is_group_row(cursor):
 		_stream.selected_file = -1
 		_stream.scroll_to_entry(_stream.group_entry(_files.group_name(cursor)))
+	elif _files.is_folder_row(cursor):
+		# A folder: its first file's card, as the tree orders the cards.
+		var first: int = _stream.file_of_path(_files.first_path_of(cursor))
+		_stream.selected_file = first
+		_stream.scroll_to_entry(_stream.entry_of_file(first))
 	else:
 		var file: int = _stream.file_of_path(_files.path_at(cursor))
 		_stream.selected_file = file
 		var index: int = _stream.entry_of_file(file)
 		if index >= 0 and bool(_stream.entry(index).get("collapsed", false)):
-			session.set_stream_collapsed(session.stream_generation(), file, false)
+			session.set_stream_collapsed("commit", session.stream_generation("commit"), file, false)
 		_stream.scroll_to_entry(index)
 	_from_list = false
 
@@ -300,7 +289,7 @@ func _on_stream_top(index: int) -> void:
 	var row: int = -1
 	_stream.selected_file = int(data.get("file", -1))
 	if String(data.get("kind", "")) == "file":
-		row = session.commit_file_index(String(data["path"]))
+		row = _files.shown_row_of(String(data["path"]))
 	elif not data.is_empty():
 		row = _files.group_row(String(data["name"]))
 	if row < 0 or row == _files.cursor:
@@ -433,12 +422,19 @@ func _on_folded_changed() -> void:
 		_files.reload()
 
 
+## The commit's files turned into a tree or a list.
+func _on_tree_changed(list: String) -> void:
+	if list == "commit" and not _shown_oid.is_empty():
+		_files.reload()
+
+
 func _on_commit_loaded() -> void:
 	var info: Dictionary = session.commit_info()
 	if info.is_empty() or _requested_oid.is_empty() or not String(info["oid"]).begins_with(_requested_oid):
 		return
 	_loading.hide_loading()
 	var oid: String = String(info["oid"])
+	var kept: Dictionary = _kept_key if _kept_oid == oid else {}
 	_requested_oid = oid
 	_shown_oid = oid
 	_header.show_info(info)
@@ -448,7 +444,11 @@ func _on_commit_loaded() -> void:
 	_files.show_files(count)
 	_files_empty.visible = count == 0
 	if count > 0:
-		var row: int = maxi(_preferred_row(oid), 0)
+		var row: int = _preferred_row(oid)
+		if row < 0 and not kept.is_empty():
+			row = _files.row_of_key(kept)
+		if row < 0:
+			row = maxi(_files.first_file_row(), 0)
 		_files.select_only(row)
 		_files.scroll_to_row(row)
 	else:
@@ -471,7 +471,7 @@ func prefer_file(oid: String, file: String) -> void:
 func _preferred_row(oid: String) -> int:
 	if _preferred_oid.is_empty() or not oid.begins_with(_preferred_oid):
 		return -1
-	var row: int = session.commit_file_index(_preferred_file)
+	var row: int = _files.shown_row_of(_preferred_file)
 	_preferred_oid = ""
 	_preferred_file = ""
 	return row
@@ -496,11 +496,21 @@ func commit_oid() -> String:
 
 
 func _on_file_changed(path: String) -> void:
+	if not _shown_oid.is_empty() and _files.cursor >= 0:
+		var key: Dictionary = _files.row_key(_files.cursor)
+		if not key.is_empty():
+			_kept_oid = _shown_oid
+			_kept_key = key
 	if _all_files:
 		if not _syncing:
 			_show_selection_in_stream()
 		return
 	if path.is_empty():
+		var data: Dictionary = _files.row(_files.cursor)
+		if FoldingFileList.is_folder(data):
+			# Drops a file's diff still loading, so it can't land over the folder.
+			session.clear_commit_diff()
+			_diff_panel.show_folder(String(data["path"]), int(data.get("count", 0)))
 		return
 	session.select_commit_file(path, false)
 	_on_diff_changed()
@@ -510,7 +520,7 @@ func retry_diff() -> void:
 	if session != null and _all_files:
 		var card: DiffPanel = _stream.focused_panel()
 		if card != null and card.can_retry():
-			session.stream_load_full(session.stream_generation(), _stream.file_of(card))
+			session.stream_load_full("commit", session.stream_generation("commit"), _stream.file_of(card))
 		return
 	if session == null or not _diff_panel.can_retry():
 		return
@@ -522,6 +532,9 @@ func retry_diff() -> void:
 
 
 func _on_diff_changed() -> void:
+	# A folder row keeps its empty state.
+	if not _all_files and _files.is_folder_row(_files.cursor):
+		return
 	_diff_panel.show_info(session.commit_diff_info())
 
 
@@ -538,8 +551,14 @@ func diff_menu() -> ActionMenu:
 
 ## The file list's context menu (the right-clicked file is selected): Open.
 func _show_file_menu(row: int, at_position: Vector2) -> void:
-	_file_menu.open(Menus.folded_group() if _files.is_group_row(row) else Menus.file_at_commit([&"folded.fold_file"]),
-			_files.get_screen_position() + at_position)
+	var data: Dictionary = _files.row(row)
+	var ids: Array = Menus.file_at_commit([&"folded.fold_file"])
+	if FoldingFileList.is_group(data):
+		ids = Menus.folded_group()
+	elif FoldingFileList.is_folder(data):
+		ids = Menus.folder(String(data["path"]))
+		ids.push_front(Menus.files_title(int(data.get("count", 0))))
+	_file_menu.open(ids, _files.get_screen_position() + at_position)
 
 
 ## The file list's context menu, for tests.
@@ -561,11 +580,13 @@ func files() -> CommitFileList:
 ## selected file's card).
 func _on_files_key(event: InputEvent) -> void:
 	if _all_files:
-		if event.is_action_pressed("ui_right", false, true) and not _files.is_group_row(_files.cursor) \
+		if event.is_action_pressed("ui_right", false, true) and not FoldingFileList.is_header(_files.row(_files.cursor)) \
 				and _stream.focus_file(_stream.file_of_path(_files.path_at(_files.cursor))):
 			_files.accept_event()
 		return
 	var view: DiffView = _diff_panel.view()
+	if FoldingFileList.is_header(_files.row(_files.cursor)):
+		return
 	if event.is_action_pressed("ui_right", false, true) and view.row_count() > 0:
 		view.grab_focus()
 		if view.cursor < 0:

@@ -13,7 +13,8 @@ use gitbello_core::diff::minimap::{
 use gitbello_core::diff::version::VersionSide;
 use gitbello_core::diff::{Expand, PatchMode};
 use gitbello_core::draft::{Caret, EditKind};
-use gitbello_core::folded::{self, FoldGroup, FoldList, FoldedRows, ListRow};
+use gitbello_core::file_tree::{TreeBlock, TreeList, TreeRow};
+use gitbello_core::folded::{self, FoldGroup, FoldList, FoldedRows};
 use gitbello_core::graph::{to_hex, HistoryFilter, HistoryQuery, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
 use gitbello_core::identity::{IdentityScope, IdentitySource};
@@ -28,7 +29,7 @@ use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::{
     BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
-    FileSelection, FindSlot, RepoState, StreamEntry, StreamFrom,
+    FileSelection, FindSlot, RepoState, StreamEntry, StreamFrom, StreamHost,
 };
 use gitbello_core::search::{ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
@@ -126,18 +127,23 @@ impl RepoSession {
     /// have new rows (docs/FOLDED_FILES.md).
     #[signal]
     fn folded_changed();
+    /// `list` (`changes`, `commit`, `compare` or `shelf`) switched between a
+    /// folder tree and a flat list (`AppCore.set_list_tree`): its rows changed.
+    #[signal]
+    fn file_tree_changed(list: GString);
     /// The commit file diff loaded or failed (`commit_diff_info`).
     #[signal]
     fn commit_diff_changed();
-    /// All files mode: card `file`'s diff loaded, changed, failed or was
-    /// dropped; -1 when the rows changed (the mode switched, a commit
-    /// loaded, a group opened or closed, cards collapsed or opened).
+    /// All files mode of `host` (`commit`, `compare`, `shelf`): card
+    /// `file`'s diff loaded, changed, failed or was dropped; -1 when the
+    /// rows changed (the mode switched, the list changed, a group opened or
+    /// closed, cards collapsed or opened).
     #[signal]
-    fn stream_changed(file: i64);
-    /// All files mode's Find count progressed, finished or restarted
+    fn stream_changed(host: GString, file: i64);
+    /// `host`'s All files Find count progressed, finished or restarted
     /// (`stream_find_info`).
     #[signal]
-    fn stream_find_changed();
+    fn stream_find_changed(host: GString);
     /// The comparison loaded or failed (`compare_info`).
     #[signal]
     fn compare_changed();
@@ -719,6 +725,46 @@ impl RepoSession {
             .unwrap_or_default()
     }
 
+    /// Rows of shelf `oid`'s file list once its files loaded (folders
+    /// included in tree mode), else 0.
+    #[func]
+    fn shelf_row_count(&self, oid: GString) -> i64 {
+        self.read(|s| s.shelf_tree(&oid.to_string()).map(|t| to_i64(t.len())))
+            .flatten()
+            .unwrap_or(0)
+    }
+
+    /// Rows `start..start + count` of shelf `oid`'s file list: a file is
+    /// `shelf_files`' dictionary with `depth` (and `name` in tree mode), a
+    /// folder `convert::tree_folder_row`.
+    #[func]
+    fn shelf_rows(&self, oid: GString, start: i64, count: i64) -> Array<VarDictionary> {
+        let (start, count) = span(start, count);
+        let oid = oid.to_string();
+        self.read(|s| {
+            let mut rows = Array::new();
+            let (Some(tree), Some(files)) = (s.shelf_tree(&oid), s.shelf_files(&oid)) else {
+                return rows;
+            };
+            for (row, entry) in tree.rows().iter().enumerate().skip(start).take(count) {
+                match *entry {
+                    TreeRow::Item(i) => {
+                        let Some(file) = files.get(i) else {
+                            continue;
+                        };
+                        let mut dict = convert::shelf_file(file);
+                        convert::add_tree_keys(&mut dict, tree, row, &file.path);
+                        rows.push(&dict);
+                    }
+                    TreeRow::Folder(f) => rows.push(&convert::tree_folder_row(&tree.folders()[f])),
+                    TreeRow::Group(_) => {}
+                }
+            }
+            rows
+        })
+        .unwrap_or_default()
+    }
+
     /// Shows the diff of `path` in shelf `oid` in the Changes view (its files
     /// must be loaded); `diff_changed` follows.
     #[func]
@@ -783,23 +829,25 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.restore_shelf(&self.key, &oid.to_string())).flatten())
     }
 
+    /// Restores `paths` of shelf `oid` (a file, or a folder's files),
+    /// keeping the rest shelved; -1 without paths.
     #[func]
-    fn restore_shelf_file(&self, oid: GString, path: GString) -> i64 {
+    fn restore_shelf_files(&self, oid: GString, paths: PackedStringArray) -> i64 {
+        let paths = path_list(&paths);
         job_id(
-            runtime_cell::with(|rt| {
-                rt.restore_shelf_file(&self.key, &oid.to_string(), Path::new(&path.to_string()))
-            })
-            .flatten(),
+            runtime_cell::with(|rt| rt.restore_shelf_files(&self.key, &oid.to_string(), &paths))
+                .flatten(),
         )
     }
 
+    /// Discards `paths` from shelf `oid` in one job (one Undo); -1 without
+    /// paths.
     #[func]
-    fn discard_shelf_file(&self, oid: GString, path: GString) -> i64 {
+    fn discard_shelf_files(&self, oid: GString, paths: PackedStringArray) -> i64 {
+        let paths = path_list(&paths);
         job_id(
-            runtime_cell::with(|rt| {
-                rt.discard_shelf_file(&self.key, &oid.to_string(), Path::new(&path.to_string()))
-            })
-            .flatten(),
+            runtime_cell::with(|rt| rt.discard_shelf_files(&self.key, &oid.to_string(), &paths))
+                .flatten(),
         )
     }
 
@@ -2171,37 +2219,54 @@ impl RepoSession {
     }
 
     /// Rows the Changes list shows: the files, with the files Folded files
-    /// groups take under their headers (closed groups hide theirs).
+    /// groups take under their headers (closed groups hide theirs), and in
+    /// tree mode folder rows (closed folders hide theirs).
     #[func]
     fn change_row_count(&self) -> i64 {
-        self.read(|s| to_i64(s.changes().rows().len())).unwrap_or(0)
+        self.read(|s| to_i64(s.changes().tree().len())).unwrap_or(0)
     }
 
     /// Rows `start..start + count` of the Changes list: a file is
     /// `{path, original_path, code, pick, conflicted, as_staged, folded}`
     /// (code is `M`, `A`, `D`, `R`, `?`, `U`, ...; pick is `all`, `none` or
-    /// `partial`; `folded` under a group's header); a group's header is
-    /// `convert::folded_group_row` with the pick of its files.
+    /// `partial`; `folded` under a group's header; `depth`, and `name` in
+    /// tree mode); a group's header is `convert::folded_group_row` with the
+    /// pick of its files; a folder `convert::tree_folder_row` with the pick
+    /// of the files under it.
     #[func]
     fn change_rows(&self, start: i64, count: i64) -> Array<VarDictionary> {
-        let start = usize::try_from(start).unwrap_or(0);
-        let count = usize::try_from(count).unwrap_or(0);
+        let (start, count) = span(start, count);
         self.read(|s| {
             let mut rows = Array::new();
             let Some(status) = s.changes_status() else {
                 return rows;
             };
             let list = s.changes().rows();
-            for row in list.rows().iter().skip(start).take(count) {
-                match *row {
-                    ListRow::Item(i) => {
-                        let mut dict = convert::change_row(&status.changes[i], s);
+            let tree = s.changes().tree();
+            for (row, entry) in tree.rows().iter().enumerate().skip(start).take(count) {
+                match *entry {
+                    TreeRow::Item(i) => {
+                        let change = &status.changes[i];
+                        let mut dict = convert::change_row(change, s);
                         if list.group_of_item(i).is_some() {
                             dict.set("folded", true);
                         }
+                        convert::add_tree_keys(&mut dict, tree, row, &change.path);
                         rows.push(&dict);
                     }
-                    ListRow::Group(g) => {
+                    TreeRow::Folder(f) => {
+                        let folder = &tree.folders()[f];
+                        let pick = s.selection().state_of(
+                            folder
+                                .items
+                                .iter()
+                                .map(|&i| status.changes[i].path.as_path()),
+                        );
+                        let mut dict = convert::tree_folder_row(folder);
+                        dict.set("pick", pick.id());
+                        rows.push(&dict);
+                    }
+                    TreeRow::Group(g) => {
                         let group = &list.groups()[g];
                         let pick = s.selection().state_of(
                             group
@@ -2246,24 +2311,24 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// Paths of rows `start..start + count` ("" for a group's header).
+    /// Paths of rows `start..start + count` ("" for a group's header and a
+    /// folder; `tree_row_paths` gives their files).
     #[func]
     fn change_paths(&self, start: i64, count: i64) -> PackedStringArray {
-        let start = usize::try_from(start).unwrap_or(0);
-        let count = usize::try_from(count).unwrap_or(0);
+        let (start, count) = span(start, count);
         self.read(|s| {
             let Some(status) = s.changes_status() else {
                 return PackedStringArray::new();
             };
             s.changes()
-                .rows()
+                .tree()
                 .rows()
                 .iter()
                 .skip(start)
                 .take(count)
                 .map(|row| match *row {
-                    ListRow::Item(i) => path_str(&status.changes[i].path),
-                    ListRow::Group(_) => GString::new(),
+                    TreeRow::Item(i) => path_str(&status.changes[i].path),
+                    TreeRow::Group(_) | TreeRow::Folder(_) => GString::new(),
                 })
                 .collect()
         })
@@ -2288,19 +2353,13 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// Row of `path`, or -1 (also while its group is closed).
+    /// Row of `path`, or -1 (also while its group or folder is closed).
     #[func]
     fn change_index(&self, path: GString) -> i64 {
         let path = PathBuf::from(path.to_string());
         self.read(|s| {
-            let status = s.changes_status()?;
-            let i = s
-                .changes()
-                .indices()
-                .iter()
-                .copied()
-                .find(|&i| status.changes[i].path == path)?;
-            s.changes().rows().row_of_item(i).map(to_i64)
+            let i = s.tree_item_of(TreeList::Changes, None, &path)?;
+            s.changes().tree().row_of_item(i).map(to_i64)
         })
         .flatten()
         .unwrap_or(-1)
@@ -2847,7 +2906,7 @@ impl RepoSession {
         let found = self
             .read(|s| {
                 s.with_found(
-                    parse_find_slot(&slot, s.stream_generation()),
+                    parse_find_slot(&slot, |h| s.stream_generation(h)),
                     split,
                     |found, _| (found.len(), found.is_partial(), found.is_capped()),
                 )
@@ -2871,7 +2930,7 @@ impl RepoSession {
         };
         self.read(|s| {
             s.with_found(
-                parse_find_slot(&slot, s.stream_generation()),
+                parse_find_slot(&slot, |h| s.stream_generation(h)),
                 split,
                 |found, rows| {
                     let m = found.get(index)?;
@@ -2914,7 +2973,7 @@ impl RepoSession {
         let column = u32::try_from(column).ok();
         self.read(|s| {
             s.with_found(
-                parse_find_slot(&slot, s.stream_generation()),
+                parse_find_slot(&slot, |h| s.stream_generation(h)),
                 split,
                 |found, rows| found.nearest(rows, row, side, column, forward),
             )
@@ -2947,7 +3006,7 @@ impl RepoSession {
         };
         self.read(|s| {
             s.with_found(
-                parse_find_slot(&slot, s.stream_generation()),
+                parse_find_slot(&slot, |h| s.stream_generation(h)),
                 split,
                 |found, rows| {
                     PackedByteArray::from(found.overview(rows, &strip, buckets).as_slice())
@@ -2971,7 +3030,7 @@ impl RepoSession {
         };
         self.read(|s| {
             s.with_found(
-                parse_find_slot(&slot, s.stream_generation()),
+                parse_find_slot(&slot, |h| s.stream_generation(h)),
                 split,
                 |found, rows| found.strip_position(rows, &strip, index),
             )
@@ -3062,29 +3121,30 @@ impl RepoSession {
     }
 
     /// Rows of Compare's file list (the files the filter shows, folded
-    /// groups' headers, closed groups' files left out).
+    /// groups' headers, closed groups' files left out; folders in tree mode).
     #[func]
     fn compare_row_count(&self) -> i64 {
-        self.read(|s| s.compare().map_or(0, |c| to_i64(c.rows().len())))
+        self.read(|s| s.compare().map_or(0, |c| to_i64(c.tree().len())))
             .unwrap_or(0)
     }
 
     /// Rows `start..start + count` of Compare's file list: a file is
-    /// `convert::compare_file_row` (with `folded` under a group's header), a
-    /// group's header `convert::folded_group_row`.
+    /// `convert::compare_file_row` (with `folded` under a group's header,
+    /// `depth`, and `name` in tree mode), a group's header
+    /// `convert::folded_group_row`, a folder `convert::tree_folder_row`.
     #[func]
     fn compare_files(&self, start: i64, count: i64) -> Array<VarDictionary> {
-        let start = usize::try_from(start).unwrap_or(0);
-        let count = usize::try_from(count).unwrap_or(0);
+        let (start, count) = span(start, count);
         self.read(|s| {
             let mut rows = Array::new();
             let Some(compare) = s.compare() else {
                 return rows;
             };
             let list = compare.rows();
-            for row in list.rows().iter().skip(start).take(count) {
-                match *row {
-                    ListRow::Item(i) => {
+            let tree = compare.tree();
+            for (row, entry) in tree.rows().iter().enumerate().skip(start).take(count) {
+                match *entry {
+                    TreeRow::Item(i) => {
                         let Some(file) = compare.shown_file(i) else {
                             continue;
                         };
@@ -3092,9 +3152,11 @@ impl RepoSession {
                         if list.group_of_item(i).is_some() {
                             dict.set("folded", true);
                         }
+                        convert::add_tree_keys(&mut dict, tree, row, &file.path);
                         rows.push(&dict);
                     }
-                    ListRow::Group(g) => rows.push(&convert::folded_group_row(&list.groups()[g])),
+                    TreeRow::Group(g) => rows.push(&convert::folded_group_row(&list.groups()[g])),
+                    TreeRow::Folder(f) => rows.push(&convert::tree_folder_row(&tree.folders()[f])),
                 }
             }
             rows
@@ -3103,7 +3165,7 @@ impl RepoSession {
     }
 
     /// The row of `path` in Compare's file list, or -1 (also while its group
-    /// is closed).
+    /// or folder is closed).
     #[func]
     fn compare_file_index(&self, path: GString) -> i64 {
         let path = PathBuf::from(path.to_string());
@@ -3193,12 +3255,12 @@ impl RepoSession {
     }
 
     /// Saves what Compare shows as a patch to file `out`: `what` `all` (All
-    /// changes) or `file` (`path` of the shown comparison). Label `save
-    /// patch`; -1 when there is nothing to save.
+    /// changes) or `file` (`paths` of the shown comparison: a file, or a
+    /// folder's files). Label `save patch`; -1 when there is nothing to save.
     #[func]
-    fn save_compare_patch(&self, what: GString, path: GString, out: GString) -> i64 {
+    fn save_compare_patch(&self, what: GString, paths: PackedStringArray, out: GString) -> i64 {
         let what = if what == "file" {
-            ComparePatch::File(PathBuf::from(path.to_string()))
+            ComparePatch::Files(path_list(&paths))
         } else {
             ComparePatch::All
         };
@@ -3752,28 +3814,29 @@ impl RepoSession {
     }
 
     /// Rows of the loaded commit's file list (its files, folded groups'
-    /// headers, closed groups' files left out).
+    /// headers, closed groups' files left out; folders in tree mode).
     #[func]
     fn commit_row_count(&self) -> i64 {
-        self.read(|s| to_i64(s.commit_rows().len())).unwrap_or(0)
+        self.read(|s| to_i64(s.commit_tree().len())).unwrap_or(0)
     }
 
     /// Rows `start..start + count` of the loaded commit's file list: a file
-    /// is `{path, original_path, code, folded}`, a group's header
-    /// `convert::folded_group_row`.
+    /// is `{path, original_path, code, folded, depth}` (and `name` in tree
+    /// mode), a group's header `convert::folded_group_row`, a folder
+    /// `convert::tree_folder_row`.
     #[func]
     fn commit_files(&self, start: i64, count: i64) -> Array<VarDictionary> {
-        let start = usize::try_from(start).unwrap_or(0);
-        let count = usize::try_from(count).unwrap_or(0);
+        let (start, count) = span(start, count);
         self.read(|s| {
             let mut rows = Array::new();
             let Some(commit) = s.commit() else {
                 return rows;
             };
             let list = s.commit_rows();
-            for row in list.rows().iter().skip(start).take(count) {
-                match *row {
-                    ListRow::Item(i) => {
+            let tree = s.commit_tree();
+            for (row, entry) in tree.rows().iter().enumerate().skip(start).take(count) {
+                match *entry {
+                    TreeRow::Item(i) => {
                         let Some(file) = commit.files.get(i) else {
                             continue;
                         };
@@ -3781,9 +3844,11 @@ impl RepoSession {
                         if list.group_of_item(i).is_some() {
                             dict.set("folded", true);
                         }
+                        convert::add_tree_keys(&mut dict, tree, row, &file.path);
                         rows.push(&dict);
                     }
-                    ListRow::Group(g) => rows.push(&convert::folded_group_row(&list.groups()[g])),
+                    TreeRow::Group(g) => rows.push(&convert::folded_group_row(&list.groups()[g])),
+                    TreeRow::Folder(f) => rows.push(&convert::tree_folder_row(&tree.folders()[f])),
                 }
             }
             rows
@@ -3792,17 +3857,14 @@ impl RepoSession {
     }
 
     /// The row of `path` (repository-relative) in the loaded commit's file
-    /// list (`commit_files`), or -1 (also while its group is closed).
+    /// list (`commit_files`), or -1 (also while its group or folder is
+    /// closed).
     #[func]
     fn commit_file_index(&self, path: GString) -> i64 {
         let path = PathBuf::from(path.to_string());
         self.read(|s| {
-            let i = s
-                .commit()?
-                .files
-                .iter()
-                .position(|file| file.path == path)?;
-            s.commit_rows().row_of_item(i)
+            let i = s.tree_item_of(TreeList::Commit, None, &path)?;
+            s.commit_tree().row_of_item(i)
         })
         .flatten()
         .map_or(-1, to_i64)
@@ -3929,64 +3991,83 @@ impl RepoSession {
     }
 
     // --- All files mode -----------------------------------------------------
+    //
+    // Each call takes the host: `commit` (History), `compare` or `shelf`.
+    // A card is addressed as a diff slot `"<host>#<generation>:<file>"`.
 
-    /// Switches History's All files mode: on, every file of the loaded
-    /// commit is a card (`stream_entries`), each addressed as a diff slot
-    /// `"commit#<generation>:<file>"`; off, their diffs go. `stream_changed(-1)`
-    /// follows.
+    /// Switches a host's All files mode: on, every file of its list is a
+    /// card (`stream_entries`), each addressed as a diff slot
+    /// `"<host>#<generation>:<file>"`; off, their diffs go.
+    /// `stream_changed(host, -1)` follows.
     #[func]
-    fn set_stream(&self, on: bool) {
-        runtime_cell::with(|rt| rt.set_stream(&self.key, on));
+    fn set_stream(&self, host: GString, on: bool) {
+        if let Some(host) = parse_host(&host) {
+            runtime_cell::with(|rt| rt.set_stream(&self.key, host, on));
+        }
     }
 
-    /// Bumped whenever the stream's cards are dropped (a commit loaded, the
-    /// mode switched): a card address with an older generation names
-    /// nothing, so its reads are empty and its changes ignored.
+    /// The shelf the shelf stream shows ("" nothing): its cards come once
+    /// its files are loaded (`load_shelf_files`).
     #[func]
-    fn stream_generation(&self) -> i64 {
-        self.read(|s| generation_out(s.stream_generation()))
+    fn set_stream_shelf(&self, oid: GString) {
+        let oid = oid.to_string();
+        let oid = (!oid.is_empty()).then_some(oid.as_str());
+        runtime_cell::with(|rt| rt.set_stream_shelf(&self.key, oid));
+    }
+
+    /// Bumped whenever a host's cards are dropped (another list, the mode
+    /// switched): a card address with an older generation names nothing,
+    /// so its reads are empty and its changes ignored.
+    #[func]
+    fn stream_generation(&self, host: GString) -> i64 {
+        let Some(host) = parse_host(&host) else {
+            return 0;
+        };
+        self.read(|s| generation_out(s.stream_generation(host)))
             .unwrap_or(0)
     }
 
-    /// Rows of the stream (the commit file list's; 0 while the commit loads).
+    /// Rows of the stream (its list's entries; 0 while the list loads).
     #[func]
-    fn stream_entry_count(&self) -> i64 {
-        self.read(|s| to_i64(s.stream_entry_count())).unwrap_or(0)
+    fn stream_entry_count(&self, host: GString) -> i64 {
+        let Some(host) = parse_host(&host) else {
+            return 0;
+        };
+        self.read(|s| to_i64(s.stream_entry_count(host)))
+            .unwrap_or(0)
     }
 
-    /// Rows `start..start + count` of the stream. A file is `{kind: "file",
-    /// file, slot, path, original_path, code, folded, collapsed, state,
-    /// rows, split_rows, estimate, estimate_split, additions, deletions}`:
-    /// `slot` is its diff slot for every per-slot call, `state` is `none`
-    /// (not loaded), `loading`, `ready` or `error`, `rows` and `split_rows`
-    /// its loaded diff's row counts (-1 until loaded), `estimate` and
-    /// `estimate_split` a guess from its line counts until then, and
-    /// `additions` and `deletions` its line counts (-1 for a binary file).
-    /// A group's header is `convert::folded_group_row`.
+    /// Rows `start..start + count` of the stream. A file is the host list's
+    /// row for it plus `{kind: "file", file, slot, folded, collapsed, state,
+    /// rows, split_rows, estimate, estimate_split}`: `slot` is its diff slot
+    /// for every per-slot call, `state` is `none` (not loaded), `loading`,
+    /// `ready` or `error`, `rows` and `split_rows` its loaded diff's row
+    /// counts (-1 until loaded), `estimate` and `estimate_split` a guess
+    /// from its line counts until then (-1 when the list has none). A
+    /// group's header is `convert::folded_group_row`.
     #[func]
-    fn stream_entries(&self, start: i64, count: i64) -> Array<VarDictionary> {
+    fn stream_entries(&self, host: GString, start: i64, count: i64) -> Array<VarDictionary> {
+        let Some(host) = parse_host(&host) else {
+            return Array::new();
+        };
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             let mut rows = Array::new();
-            let Some(commit) = s.commit() else {
-                return rows;
-            };
-            let end = start.saturating_add(count).min(s.stream_entry_count());
+            let end = start.saturating_add(count).min(s.stream_entry_count(host));
             for row in start..end {
-                match s.stream_entry(row) {
+                match s.stream_entry(host, row) {
                     Some(StreamEntry::File {
                         file,
                         collapsed,
                         folded,
                     }) => {
-                        let Some(info) = commit.files.get(file) else {
-                            continue;
-                        };
-                        rows.push(&stream_file_row(s, info, file, collapsed, folded));
+                        if let Some(dict) = stream_file_row(s, host, file, collapsed, folded) {
+                            rows.push(&dict);
+                        }
                     }
                     Some(StreamEntry::Group(g)) => {
-                        if let Some(group) = s.commit_rows().group(g) {
+                        if let Some(group) = s.stream_groups(host).and_then(|r| r.group(g)) {
                             rows.push(&convert::folded_group_row(group));
                         }
                     }
@@ -4001,75 +4082,103 @@ impl RepoSession {
     /// The row of file `file` in the stream, or -1 (also while its group is
     /// closed).
     #[func]
-    fn stream_entry_of_file(&self, file: i64) -> i64 {
-        let Ok(file) = usize::try_from(file) else {
+    fn stream_entry_of_file(&self, host: GString, file: i64) -> i64 {
+        let (Some(host), Ok(file)) = (parse_host(&host), usize::try_from(file)) else {
             return -1;
         };
-        self.read(|s| s.stream_entry_of_file(file))
+        self.read(|s| s.stream_entry_of_file(host, file))
             .flatten()
             .map_or(-1, to_i64)
+    }
+
+    /// The stream file showing `path`, or -1.
+    #[func]
+    fn stream_file_of_path(&self, host: GString, path: GString) -> i64 {
+        let Some(host) = parse_host(&host) else {
+            return -1;
+        };
+        let path = PathBuf::from(path.to_string());
+        self.read(|s| {
+            s.stream_list(host)?
+                .files()
+                .iter()
+                .position(|f| f.path == path)
+        })
+        .flatten()
+        .map_or(-1, to_i64)
     }
 
     /// The stream rows `first..first + count` show (with what is read
     /// ahead): their open files load; loads started for files out of them
     /// stop.
     #[func]
-    fn set_stream_window(&self, first: i64, count: i64) {
+    fn set_stream_window(&self, host: GString, first: i64, count: i64) {
+        let Some(host) = parse_host(&host) else {
+            return;
+        };
         let first = usize::try_from(first).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         runtime_cell::with(|rt| {
-            rt.set_stream_window(&self.key, first..first.saturating_add(count))
+            rt.set_stream_window(&self.key, host, first..first.saturating_add(count))
         });
     }
 
     /// Load anyway on a card (`generation` and `file` as its slot has
     /// them); Find counts it whole too.
     #[func]
-    fn stream_load_full(&self, generation: i64, file: i64) {
-        let Some(file) = self.stream_file(generation, file) else {
+    fn stream_load_full(&self, host: GString, generation: i64, file: i64) {
+        let Some((host, file)) = self.stream_file(&host, generation, file) else {
             return;
         };
         let Ok(file) = u32::try_from(file) else {
             return;
         };
-        runtime_cell::with(|rt| rt.stream_load_full(&self.key, file));
+        runtime_cell::with(|rt| rt.stream_load_full(&self.key, host, file));
     }
 
-    /// Collapses or opens a card, remembered for its commit and path.
+    /// Collapses or opens a card, remembered for what the stream shows and
+    /// its path.
     #[func]
-    fn set_stream_collapsed(&self, generation: i64, file: i64, collapsed: bool) {
-        if let Some(file) = self.stream_file(generation, file) {
-            runtime_cell::with(|rt| rt.set_stream_collapsed(&self.key, file, collapsed));
+    fn set_stream_collapsed(&self, host: GString, generation: i64, file: i64, collapsed: bool) {
+        if let Some((host, file)) = self.stream_file(&host, generation, file) {
+            runtime_cell::with(|rt| rt.set_stream_collapsed(&self.key, host, file, collapsed));
         }
     }
 
     /// Collapse all: every card.
     #[func]
-    fn stream_collapse_all(&self) {
-        runtime_cell::with(|rt| rt.set_stream_all_collapsed(&self.key, true));
+    fn stream_collapse_all(&self, host: GString) {
+        if let Some(host) = parse_host(&host) {
+            runtime_cell::with(|rt| rt.set_stream_all_collapsed(&self.key, host, true));
+        }
     }
 
     /// Expand all: every card but the files in a Folded files group.
     #[func]
-    fn stream_expand_all(&self) {
-        runtime_cell::with(|rt| rt.set_stream_all_collapsed(&self.key, false));
+    fn stream_expand_all(&self, host: GString) {
+        if let Some(host) = parse_host(&host) {
+            runtime_cell::with(|rt| rt.set_stream_all_collapsed(&self.key, host, false));
+        }
     }
 
     /// Shows a card for Find or F7: opens its Folded files group when
     /// closed (in the file list too) and the card.
     #[func]
-    fn stream_reveal(&self, generation: i64, file: i64) {
-        if let Some(file) = self.stream_file(generation, file) {
-            runtime_cell::with(|rt| rt.stream_reveal(&self.key, file));
+    fn stream_reveal(&self, host: GString, generation: i64, file: i64) {
+        if let Some((host, file)) = self.stream_file(&host, generation, file) {
+            runtime_cell::with(|rt| rt.stream_reveal(&self.key, host, file));
         }
     }
 
     /// Sets what every card finds (`text` with `options` as `set_find`
-    /// takes them; "" stops). The count over the commit's files runs in the
+    /// takes them; "" stops). The count over the list's files runs in the
     /// background (`stream_find_changed` as it goes); the cards' rows carry
     /// `found` as with `set_find`.
     #[func]
-    fn set_stream_find(&self, text: GString, options: VarDictionary) {
+    fn set_stream_find(&self, host: GString, text: GString, options: VarDictionary) {
+        let Some(host) = parse_host(&host) else {
+            return;
+        };
         let flag = |key: &str| {
             options
                 .get(key)
@@ -4077,7 +4186,7 @@ impl RepoSession {
                 .unwrap_or(false)
         };
         let query = FindQuery::new(&text.to_string(), flag("match_case"), flag("whole_word"));
-        runtime_cell::with(|rt| rt.set_stream_find(&self.key, query));
+        runtime_cell::with(|rt| rt.set_stream_find(&self.key, host, query));
     }
 
     /// The stream's Find count: `{total, files, counted, done, capped,
@@ -4085,9 +4194,12 @@ impl RepoSession {
     /// `fallbacks` the files read alone as `{file, why}`); empty without a
     /// query.
     #[func]
-    fn stream_find_info(&self) -> VarDictionary {
+    fn stream_find_info(&self, host: GString) -> VarDictionary {
+        let Some(host) = parse_host(&host) else {
+            return VarDictionary::new();
+        };
         self.read(|s| {
-            let info = s.stream_find_info()?;
+            let info = s.stream_find_info(host)?;
             let mut fallbacks = Array::<VarDictionary>::new();
             for (file, why) in &info.fallbacks {
                 fallbacks.push(&vdict! { "file" => i64::from(*file), "why" => *why });
@@ -4110,7 +4222,7 @@ impl RepoSession {
 
     /// The next Find match from a card (`from_row` the current match's row,
     /// -1 the card's top, -2 just arrived in it; `side` and `column` as
-    /// `find_nearest` takes them), across the commit and wrapping:
+    /// `find_nearest` takes them), across the list and wrapping:
     /// `{file, slot, index}`, `index` -1 when the file is not loaded yet
     /// (`stream_reveal` it, let it load, then step again with -2). Empty
     /// without matches.
@@ -4118,6 +4230,7 @@ impl RepoSession {
     #[allow(clippy::too_many_arguments)]
     fn stream_find_step(
         &self,
+        host: GString,
         generation: i64,
         file: i64,
         from_row: i64,
@@ -4126,17 +4239,24 @@ impl RepoSession {
         split: bool,
         forward: bool,
     ) -> VarDictionary {
-        let Some(file) = self.stream_file(generation, file) else {
+        let Some((host, file)) = self.stream_file(&host, generation, file) else {
             return VarDictionary::new();
         };
         let side = u8::try_from(side.clamp(0, 1)).unwrap_or(0);
         let column = u32::try_from(column).ok();
         self.read(|s| {
-            let step =
-                s.stream_find_step(file, stream_from(from_row), side, column, split, forward)?;
+            let step = s.stream_find_step(
+                host,
+                file,
+                stream_from(from_row),
+                side,
+                column,
+                split,
+                forward,
+            )?;
             Some(vdict! {
                 "file" => to_i64(step.file),
-                "slot" => &stream_slot(s.stream_generation(), step.file),
+                "slot" => &stream_slot(host, s.stream_generation(host), step.file),
                 "index" => step.index.map_or(-1, to_i64),
             })
         })
@@ -4144,15 +4264,24 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// Match `index` of a card counted across the commit, from 0 (the "3"
+    /// Match `index` of a card counted across the list, from 0 (the "3"
     /// of "3/120"); -1 without a query.
     #[func]
-    fn stream_find_ordinal(&self, generation: i64, file: i64, index: i64, split: bool) -> i64 {
-        let (Some(file), Ok(index)) = (self.stream_file(generation, file), usize::try_from(index))
-        else {
+    fn stream_find_ordinal(
+        &self,
+        host: GString,
+        generation: i64,
+        file: i64,
+        index: i64,
+        split: bool,
+    ) -> i64 {
+        let (Some((host, file)), Ok(index)) = (
+            self.stream_file(&host, generation, file),
+            usize::try_from(index),
+        ) else {
             return -1;
         };
-        self.read(|s| s.stream_find_ordinal(file, index, split))
+        self.read(|s| s.stream_find_ordinal(host, file, index, split))
             .flatten()
             .map_or(-1, to_i64)
     }
@@ -4166,17 +4295,18 @@ impl RepoSession {
     #[func]
     fn stream_change_step(
         &self,
+        host: GString,
         generation: i64,
         file: i64,
         from_row: i64,
         split: bool,
         forward: bool,
     ) -> VarDictionary {
-        let Some(file) = self.stream_file(generation, file) else {
+        let Some((host, file)) = self.stream_file(&host, generation, file) else {
             return VarDictionary::new();
         };
         self.read(|s| {
-            let step = s.stream_change_step(file, stream_from(from_row), split, forward)?;
+            let step = s.stream_change_step(host, file, stream_from(from_row), split, forward)?;
             let row = match step.to {
                 ChangeStop::Row(row) => to_i64(row),
                 ChangeStop::Top => -1,
@@ -4184,7 +4314,7 @@ impl RepoSession {
             };
             Some(vdict! {
                 "file" => to_i64(step.file),
-                "slot" => &stream_slot(s.stream_generation(), step.file),
+                "slot" => &stream_slot(host, s.stream_generation(host), step.file),
                 "row" => row,
             })
         })
@@ -4198,15 +4328,19 @@ impl RepoSession {
     #[func]
     fn stream_overview(
         &self,
+        host: GString,
         heights: PackedFloat64Array,
         split: bool,
         buckets: i64,
         whole_file: bool,
     ) -> PackedByteArray {
+        let Some(host) = parse_host(&host) else {
+            return PackedByteArray::new();
+        };
         let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
         self.read(|s| {
             PackedByteArray::from(
-                s.stream_overview(heights.as_slice(), split, buckets, whole_file)
+                s.stream_overview(host, heights.as_slice(), split, buckets, whole_file)
                     .as_slice(),
             )
         })
@@ -4221,12 +4355,16 @@ impl RepoSession {
     #[func]
     fn stream_find_overview(
         &self,
+        host: GString,
         heights: PackedFloat64Array,
         buckets: i64,
         header: f64,
         row_height: f64,
         split: bool,
     ) -> PackedByteArray {
+        let Some(host) = parse_host(&host) else {
+            return PackedByteArray::new();
+        };
         let buckets = usize::try_from(buckets).unwrap_or(0).min(16_384);
         let cards = (row_height > 0.0).then_some(CardRows {
             header: header.max(0.0),
@@ -4235,7 +4373,7 @@ impl RepoSession {
         });
         self.read(|s| {
             PackedByteArray::from(
-                s.stream_find_overview(heights.as_slice(), buckets, cards)
+                s.stream_find_overview(host, heights.as_slice(), buckets, cards)
                     .as_slice(),
             )
         })
@@ -4245,13 +4383,16 @@ impl RepoSession {
     /// What the stream keeps: `{files, bytes, loading}` (diffs kept, about
     /// how many bytes they hold, loads running).
     #[func]
-    fn stream_kept(&self) -> VarDictionary {
+    fn stream_kept(&self, host: GString) -> VarDictionary {
+        let Some(host) = parse_host(&host) else {
+            return VarDictionary::new();
+        };
         self.read(|s| {
-            let (files, bytes) = s.stream_kept();
+            let (files, bytes) = s.stream_kept(host);
             vdict! {
                 "files" => to_i64(files),
                 "bytes" => to_i64(bytes),
-                "loading" => to_i64(s.stream_loading()),
+                "loading" => to_i64(s.stream_loading(host)),
             }
         })
         .unwrap_or_default()
@@ -4500,11 +4641,18 @@ impl RepoSession {
     fn folded_group_row(&self, list: GString, name: GString) -> i64 {
         let name = name.to_string();
         let list = FoldList::parse(&list.to_string());
-        self.read(|s| match list {
-            Some(FoldList::Changes) => s.changes().rows().row_of_group(&name),
-            Some(FoldList::Commit) => s.commit_rows().row_of_group(&name),
-            Some(FoldList::Compare) => s.compare()?.rows().row_of_group(&name),
-            None => None,
+        self.read(|s| {
+            let list = match list? {
+                FoldList::Changes => TreeList::Changes,
+                FoldList::Commit => TreeList::Commit,
+                FoldList::Compare => TreeList::Compare,
+            };
+            let group = s
+                .folded_rows(list)?
+                .groups()
+                .iter()
+                .position(|g| g.name == name)?;
+            s.file_tree(list, None)?.row_of_group(group)
         })
         .flatten()
         .map_or(-1, to_i64)
@@ -4639,6 +4787,157 @@ impl RepoSession {
             out.push(&convert::fold_group(&group));
         }
         out
+    }
+
+    // --- File lists as a folder tree ------------------------------------
+    //
+    // `list` is `changes`, `commit`, `compare` or `shelf:<oid>` (a shelf's
+    // files); a list's mode is `AppCore.list_tree`. Rows change at once (no
+    // signal).
+
+    /// Opens or closes the folder `path` of `block` (a folder row's `block`
+    /// and `path`; any folder of a compacted row names it) in `list` for the
+    /// session; whether its rows changed.
+    #[func]
+    fn set_tree_folder_open(
+        &self,
+        list: GString,
+        block: GString,
+        path: GString,
+        open: bool,
+    ) -> bool {
+        let (Some((list, shelf)), Some(block)) =
+            (tree_list(&list), TreeBlock::parse(&block.to_string()))
+        else {
+            return false;
+        };
+        runtime_cell::with(|rt| {
+            rt.set_tree_folder_open(
+                &self.key,
+                list,
+                shelf.as_deref(),
+                &block,
+                &path.to_string(),
+                open,
+            )
+        })
+        .unwrap_or(false)
+    }
+
+    /// Opens (Expand all) or closes (Collapse all) every folder `list` shows
+    /// now; whether its rows changed.
+    #[func]
+    fn set_tree_folders_open(&self, list: GString, open: bool) -> bool {
+        let Some((list, shelf)) = tree_list(&list) else {
+            return false;
+        };
+        runtime_cell::with(|rt| rt.set_tree_folders_open(&self.key, list, shelf.as_deref(), open))
+            .unwrap_or(false)
+    }
+
+    /// Opens the closed folders holding `path` in `list`, so its row shows;
+    /// whether the rows changed.
+    #[func]
+    fn reveal_tree_path(&self, list: GString, path: GString) -> bool {
+        let Some((list, shelf)) = tree_list(&list) else {
+            return false;
+        };
+        let path = PathBuf::from(path.to_string());
+        runtime_cell::with(|rt| rt.reveal_tree_path(&self.key, list, shelf.as_deref(), &path))
+            .unwrap_or(false)
+    }
+
+    /// The files under the folder `path` of `block` in `list`, open or not,
+    /// in the tree's order: what a folder row's check box and menu act on.
+    #[func]
+    fn tree_folder_paths(&self, list: GString, block: GString, path: GString) -> PackedStringArray {
+        let (Some((list, shelf)), Some(block)) =
+            (tree_list(&list), TreeBlock::parse(&block.to_string()))
+        else {
+            return PackedStringArray::new();
+        };
+        let path = path.to_string();
+        self.read(|s| {
+            let Some((_, folder)) = s
+                .file_tree(list, shelf.as_deref())
+                .and_then(|t| t.folder_at(&block, &path))
+            else {
+                return PackedStringArray::new();
+            };
+            folder
+                .items
+                .iter()
+                .filter_map(|&i| s.tree_item_path(list, shelf.as_deref(), i))
+                .map(path_str)
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The row of the folder `path` of `block` in `list` (any folder of a
+    /// compacted row names it), or -1 inside a closed folder or group.
+    #[func]
+    fn tree_folder_row(&self, list: GString, block: GString, path: GString) -> i64 {
+        let (Some((list, shelf)), Some(block)) =
+            (tree_list(&list), TreeBlock::parse(&block.to_string()))
+        else {
+            return -1;
+        };
+        let path = path.to_string();
+        self.read(|s| {
+            s.file_tree(list, shelf.as_deref())?
+                .row_of_folder(&block, &path)
+                .map(to_i64)
+        })
+        .flatten()
+        .unwrap_or(-1)
+    }
+
+    /// The row standing for file `path` in `list`: its own row, or while
+    /// closed folders hold it the outermost one's; -1 when the list leaves
+    /// it out or a closed Folded files group hides it.
+    #[func]
+    fn tree_row_of_path(&self, list: GString, path: GString) -> i64 {
+        let Some((list, shelf)) = tree_list(&list) else {
+            return -1;
+        };
+        let path = PathBuf::from(path.to_string());
+        self.read(|s| {
+            let item = s.tree_item_of(list, shelf.as_deref(), &path)?;
+            s.file_tree(list, shelf.as_deref())?
+                .shown_row_of_item(item)
+                .map(to_i64)
+        })
+        .flatten()
+        .unwrap_or(-1)
+    }
+
+    /// The files of `rows` of `list`, in row order, each once: a file row's
+    /// file, a folder's and a Folded files group header's files (open or
+    /// not). What a selection of rows acts on.
+    #[func]
+    fn tree_row_paths(&self, list: GString, rows: PackedInt32Array) -> PackedStringArray {
+        let Some((list, shelf)) = tree_list(&list) else {
+            return PackedStringArray::new();
+        };
+        let rows: Vec<usize> = rows
+            .as_slice()
+            .iter()
+            .filter_map(|&r| usize::try_from(r).ok())
+            .collect();
+        self.read(|s| {
+            let Some(tree) = s.file_tree(list, shelf.as_deref()) else {
+                return PackedStringArray::new();
+            };
+            let none = FoldedRows::default();
+            let folded = s.folded_rows(list).unwrap_or(&none);
+            tree.row_items(&rows, folded)
+                .into_iter()
+                .filter_map(|i| s.tree_item_path(list, shelf.as_deref(), i))
+                .map(path_str)
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     // --- Ignore rules (docs/IGNORE_RULES.md) ---------------------------
@@ -5402,45 +5701,51 @@ impl RepoSession {
 const BLAME_SLOT: &str = "blame";
 
 /// The find slot `id` names: `blame`, else a diff's (see `parse_slot`).
-fn parse_find_slot(id: &GString, stream_generation: u64) -> FindSlot {
+fn parse_find_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> FindSlot {
     if *id == BLAME_SLOT {
         FindSlot::Blame
     } else {
-        FindSlot::Diff(parse_slot(id, stream_generation))
+        FindSlot::Diff(parse_slot(id, generation))
     }
 }
-
-/// Prefix of an All files card's slot: `commit#<generation>:<file>`.
-const STREAM_SLOT: &str = "commit#";
 
 /// A stream file no card names: what a stale or malformed card address
 /// reads as (nothing).
 const NO_STREAM_FILE: u32 = u32::MAX;
 
 /// The diff slot `id` names: `changes`, `commit`, `compare`, `lines`, or
-/// an All files card's `commit#<generation>:<file>`, which names its file
-/// only while the stream is at `stream_generation`.
-fn parse_slot(id: &GString, stream_generation: u64) -> DiffSlot {
+/// an All files card's `<host>#<generation>:<file>`, which names its file
+/// only while the host's stream is at `generation(host)`.
+fn parse_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> DiffSlot {
     if *id == "commit" {
-        DiffSlot::Commit
+        return DiffSlot::Commit;
     } else if *id == "compare" {
-        DiffSlot::Compare
+        return DiffSlot::Compare;
     } else if *id == "lines" {
-        DiffSlot::Lines
-    } else if let Some(card) = id.to_string().strip_prefix(STREAM_SLOT) {
-        let file = card
-            .split_once(':')
-            .filter(|(generation, _)| generation.parse::<u64>().ok() == Some(stream_generation))
-            .and_then(|(_, file)| file.parse::<u32>().ok());
-        DiffSlot::Stream(file.unwrap_or(NO_STREAM_FILE))
-    } else {
-        DiffSlot::Changes
+        return DiffSlot::Lines;
     }
+    let text = id.to_string();
+    let Some((host, card)) = text.split_once('#') else {
+        return DiffSlot::Changes;
+    };
+    let Some(host) = StreamHost::parse(host) else {
+        return DiffSlot::Changes;
+    };
+    let file = card
+        .split_once(':')
+        .filter(|(g, _)| g.parse::<u64>().ok() == Some(generation(host)))
+        .and_then(|(_, file)| file.parse::<u32>().ok());
+    DiffSlot::Stream(host, file.unwrap_or(NO_STREAM_FILE))
 }
 
-/// The slot id of stream file `file` at `generation`.
-fn stream_slot(generation: u64, file: usize) -> GString {
-    gstr(&format!("{STREAM_SLOT}{generation}:{file}"))
+/// The slot id of `host`'s stream file `file` at `generation`.
+fn stream_slot(host: StreamHost, generation: u64, file: usize) -> GString {
+    gstr(&format!("{}#{generation}:{file}", host.id()))
+}
+
+/// The stream host `id` names (`commit`, `compare`, `shelf`).
+fn parse_host(id: &GString) -> Option<StreamHost> {
+    StreamHost::parse(&id.to_string())
 }
 
 /// A stream generation for GDScript.
@@ -5457,18 +5762,30 @@ fn stream_from(row: i64) -> StreamFrom {
     }
 }
 
-/// A stream row of file `file` (see `stream_entries`).
+/// A stream row of `host`'s file `file` (see `stream_entries`): the host
+/// list's row for it with the card's state.
 fn stream_file_row(
     s: &RepoState,
-    info: &gitbello_core::repo::CommitFile,
+    host: StreamHost,
     file: usize,
     collapsed: bool,
     folded: bool,
-) -> VarDictionary {
-    let mut row = convert::commit_file_row(info);
+) -> Option<VarDictionary> {
+    let info = s.stream_list(host)?.file(file)?;
+    let mut row = match host {
+        StreamHost::Commit => convert::commit_file_row(s.commit()?.files.get(file)?),
+        StreamHost::Compare => {
+            let shown = s.compare()?.shown_comparison()?;
+            convert::compare_file_row(shown.files.get(file)?)
+        }
+        StreamHost::Shelf => {
+            let files = s.shelf_files(s.stream_shelf()?)?;
+            convert::shelf_files(files.get(file..=file)?).get(0)?
+        }
+    };
     let diff = u32::try_from(file)
         .ok()
-        .and_then(|f| s.diff_in(DiffSlot::Stream(f)));
+        .and_then(|f| s.diff_in(DiffSlot::Stream(host, f)));
     let state = match diff {
         None => "none",
         Some(d) if d.error().is_some() && !d.is_loading() => "error",
@@ -5489,7 +5806,7 @@ fn stream_file_row(
     };
     row.set("kind", "file");
     row.set("file", to_i64(file));
-    row.set("slot", &stream_slot(s.stream_generation(), file));
+    row.set("slot", &stream_slot(host, s.stream_generation(host), file));
     row.set("folded", folded);
     row.set("collapsed", collapsed);
     row.set("state", state);
@@ -5497,7 +5814,7 @@ fn stream_file_row(
     row.set("split_rows", rows(true));
     row.set("estimate", estimate);
     row.set("estimate_split", estimate_split);
-    row
+    Some(row)
 }
 
 /// The diff shown in `slot`.
@@ -5569,21 +5886,27 @@ impl RepoSession {
 
     /// The diff slot `id` names now (see `parse_slot`).
     fn slot(&self, id: &GString) -> DiffSlot {
-        let generation = self.read(|s| s.stream_generation()).unwrap_or(0);
-        parse_slot(id, generation)
+        self.read(|s| parse_slot(id, |h| s.stream_generation(h)))
+            .unwrap_or_else(|| parse_slot(id, |_| 0))
     }
 
     /// The find slot `id` names now (see `parse_find_slot`).
     fn find_slot(&self, id: &GString) -> FindSlot {
-        let generation = self.read(|s| s.stream_generation()).unwrap_or(0);
-        parse_find_slot(id, generation)
+        self.read(|s| parse_find_slot(id, |h| s.stream_generation(h)))
+            .unwrap_or_else(|| parse_find_slot(id, |_| 0))
     }
 
-    /// Stream file `file` when `generation` is the stream's.
-    fn stream_file(&self, generation: i64, file: i64) -> Option<usize> {
-        let current = self.read(|s| s.stream_generation())?;
+    /// `host`'s stream file `file` when `generation` is its stream's.
+    fn stream_file(
+        &self,
+        host: &GString,
+        generation: i64,
+        file: i64,
+    ) -> Option<(StreamHost, usize)> {
+        let host = parse_host(host)?;
+        let current = self.read(|s| s.stream_generation(host))?;
         u64::try_from(generation).ok().filter(|g| *g == current)?;
-        usize::try_from(file).ok()
+        Some((host, usize::try_from(file).ok()?))
     }
 
     fn read<R>(&self, f: impl FnOnce(&RepoState) -> R) -> Option<R> {
@@ -5738,6 +6061,25 @@ fn absorb_source(oid: &GString) -> gitbello_core::absorb::AbsorbSource {
 }
 
 /// The items of the group named `name` in `rows` (none without one).
+/// `start, count` of a row call as indices (negative ones as 0).
+fn span(start: i64, count: i64) -> (usize, usize) {
+    (
+        usize::try_from(start).unwrap_or(0),
+        usize::try_from(count).unwrap_or(0),
+    )
+}
+
+/// A file list's id: `changes`, `commit`, `compare`, `shelf` or
+/// `shelf:<oid>` (the shelf's files).
+fn tree_list(id: &GString) -> Option<(TreeList, Option<String>)> {
+    let id = id.to_string();
+    match id.split_once(':') {
+        Some(("shelf", oid)) if !oid.is_empty() => Some((TreeList::Shelf, Some(oid.to_owned()))),
+        Some(_) => None,
+        None => TreeList::parse(&id).map(|list| (list, None)),
+    }
+}
+
 fn group_items<'a>(rows: &'a FoldedRows, name: &'a str) -> impl Iterator<Item = usize> + 'a {
     rows.groups()
         .iter()

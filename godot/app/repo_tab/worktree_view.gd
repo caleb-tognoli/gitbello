@@ -541,7 +541,7 @@ func selected_line_text() -> String:
 		View.HISTORY:
 			diff = _history.details().shown_view()
 		View.COMPARE:
-			diff = _compare.diff_panel().view()
+			diff = _compare.shown_view()
 		View.FILE:
 			diff = _file_view.blame_view()
 		View.SEARCH:
@@ -622,8 +622,8 @@ func file_history_target() -> Dictionary:
 				start = details.commit_oid()
 				start_name = details.summary_text()
 		View.COMPARE:
-			path = _compare.current_file()
-			diff = _compare.diff_panel().view()
+			path = _compare.shown_file()
+			diff = _compare.shown_view()
 			var from: Dictionary = _compare.file_history_start()
 			start = String(from["start"])
 			start_name = String(from["start_name"])
@@ -672,8 +672,8 @@ func line_history_target() -> Dictionary:
 			new_side = _commit_side(oid, details.summary_text(), head, path)
 			old_side = _parent_side(oid, details.summary_text(), _original_path(StringName(details.shown_slot()), path))
 		View.COMPARE:
-			path = _compare.current_file()
-			diff = _compare.diff_panel().view()
+			path = _compare.shown_file()
+			diff = _compare.shown_view()
 			var from: Dictionary = _compare.file_history_start()
 			var start: String = String(from["start"])
 			# No start: the right side is the working copy.

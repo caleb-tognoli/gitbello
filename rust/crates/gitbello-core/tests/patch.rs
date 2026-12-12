@@ -265,6 +265,8 @@ fn the_runtime_saves_what_compare_shows() {
     repo.commit("main.txt", "main\n", "Main moves on");
     repo.checkout("topic");
     let topic_commit = repo.commit("topic.txt", "topic\n", "Topic adds a file");
+    repo.commit("lib/one.txt", "one\n", "Topic adds lib one");
+    repo.commit("lib/two.txt", "two\n", "Topic adds lib two");
     repo.checkout("main");
     let (mut rt, key) = open(&repo);
     rt.open_compare(
@@ -292,17 +294,32 @@ fn the_runtime_saves_what_compare_shows() {
     let file = repo.sibling("file.patch");
     let job = rt.save_compare_patch(
         &key,
-        ComparePatch::File(PathBuf::from("topic.txt")),
+        ComparePatch::Files(vec![PathBuf::from("topic.txt")]),
         file.clone(),
     );
     succeed(&mut rt, &key, job);
     assert!(fs::read_to_string(&file)
         .expect("file.patch")
         .contains("+topic"));
+    let folder = repo.sibling("folder.patch");
+    let job = rt.save_compare_patch(
+        &key,
+        ComparePatch::Files(vec![
+            PathBuf::from("lib/one.txt"),
+            PathBuf::from("lib/two.txt"),
+        ]),
+        folder.clone(),
+    );
+    succeed(&mut rt, &key, job);
+    let text = fs::read_to_string(&folder).expect("folder.patch");
+    assert!(
+        text.contains("+one") && text.contains("+two") && !text.contains("+topic"),
+        "a folder's files: {text}"
+    );
     assert!(
         rt.save_compare_patch(
             &key,
-            ComparePatch::File(PathBuf::from("nope.txt")),
+            ComparePatch::Files(vec![PathBuf::from("nope.txt")]),
             file.clone()
         )
         .is_none(),

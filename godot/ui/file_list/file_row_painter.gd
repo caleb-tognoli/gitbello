@@ -17,6 +17,14 @@ extends RefCounted
 ## A Folded files group's header (`kind: "group"`, docs/FOLDED_FILES.md) has
 ## an arrow in the status icon's column, its name and its file count at the
 ## right edge; the files under an open one (`folded`) are indented a column.
+## In a list shown as a folder tree (docs/UX.md, "File lists as a tree"),
+## rows carry a `depth`: each level indents them `indent` pixels with a thin
+## guide line under the arrow of the folder above. A folder row
+## (`kind: "folder"`) has an arrow, a folder icon, its name and its file
+## count in a chip (a compacted chain's name gives way from the left); a
+## file row there shows its `name` only (the path is in the tooltip), a
+## rename `old.rs → new.rs` within its folder or `old/path.rs → new.rs`
+## across folders.
 ## Colors and sizes come from the `ChangeList` theme type.
 
 const THEME_TYPE: StringName = &"ChangeList"
@@ -70,6 +78,8 @@ var _chip_box: StyleBoxFlat = StyleBoxFlat.new()
 var _ignored_color: Color = Color.WHITE
 var _unsaved_color: Color = Color.WHITE
 var _divider_color: Color = Color.WHITE
+var _guide_color: Color = Color.WHITE
+var _indent: float = 0.0
 ## Draw the commit-selection checkbox before each row.
 var show_picks: bool = false
 var _picks: PickPainter = PickPainter.new()
@@ -93,6 +103,8 @@ func update_theme(control: Control) -> void:
 	_ignored_color = control.get_theme_color(&"ignored_color", THEME_TYPE)
 	_unsaved_color = control.get_theme_color(&"unsaved_color", THEME_TYPE)
 	_divider_color = control.get_theme_color(&"divider_color", THEME_TYPE)
+	_guide_color = control.get_theme_color(&"guide_color", THEME_TYPE)
+	_indent = float(control.get_theme_constant(&"indent", THEME_TYPE))
 	_code_colors.clear()
 	for code: String in CODE_COLORS:
 		_code_colors[code] = control.get_theme_color(CODE_COLORS[code], THEME_TYPE)
@@ -101,7 +113,8 @@ func update_theme(control: Control) -> void:
 func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	if data.is_empty() or _font == null:
 		return
-	if String(data.get("kind", "")) == "group":
+	var kind: String = String(data.get("kind", ""))
+	if kind == "group":
 		_draw_group(canvas, rect, data)
 		return
 	var baseline: float = rect.position.y + (rect.size.y + _font.get_ascent(_font_size) - _font.get_descent(_font_size)) / 2.0
@@ -109,11 +122,20 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var ignored: bool = bool(data.get("ignored", false))
 	if show_picks:
 		var conflicted: bool = bool(data.get("conflicted", false))
-		if not ignored:
+		if kind == "folder":
+			_picks.draw(canvas, _picks.box_rect(rect, x), String(data.get("pick", "none")), false)
+		elif not ignored:
 			_picks.draw(canvas, _picks.box_rect(rect, x), "none" if conflicted else String(data.get("pick", "none")),
 					conflicted or bool(data.get("locked", false)))
 		x += pick_width()
-	if bool(data.get("folded", false)):
+	var depth: int = int(data.get("depth", 0))
+	_draw_guides(canvas, rect, x, depth)
+	x += float(depth) * _indent
+	if kind == "folder":
+		_draw_folder(canvas, rect, x, data)
+		return
+	var tree: bool = data.has("name")
+	if bool(data.get("folded", false)) and not tree:
 		x += _code_width
 	var code: String = String(data.get("code", ""))
 	var resolved: bool = bool(data.get("resolved", false))
@@ -129,6 +151,8 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var path: String = String(data.get("label", data["path"])) + ("/" if bool(data.get("ignored_dir", false)) else "")
 	var name: String = path.trim_suffix("/").get_file() + ("/" if path.ends_with("/") else "")
 	var lead: PackedStringArray = path_lead(path, String(data.get("original_path", "")))
+	if tree and not data.has("label"):
+		lead = tree_lead(path, String(data.get("original_path", "")))
 	var room: float = rect.end.x - _padding - x
 	var right: float = rect.end.x - _padding
 	if bool(data.get("amending", false)) and bool(data.get("in_original_commit", false)):
@@ -179,6 +203,47 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 			_font_size, name_color)
 
 
+## A folder row from `x` (after its indent): arrow, folder icon, name and
+## its count in a chip right after it.
+func _draw_folder(canvas: CanvasItem, rect: Rect2, x: float, data: Dictionary) -> void:
+	var top: float = rect.position.y + (rect.size.y - _icon_size) / 2.0
+	var arrow: Texture2D = AppTheme.icon(&"GuiTreeArrowDown" if bool(data.get("open", false)) else &"GuiTreeArrowRight")
+	if arrow != null:
+		canvas.draw_texture_rect(arrow, Rect2(x, top, _icon_size, _icon_size), false, _dir_color)
+	x += _indent
+	var folder: Texture2D = AppTheme.icon(&"Folder")
+	if folder != null:
+		canvas.draw_texture_rect(folder, Rect2(x, top, _icon_size, _icon_size), false, _dir_color)
+	x += _code_width
+	_draw_name_chip(canvas, rect, x, String(data.get("name", "")), str(int(data.get("count", 0))), true)
+
+
+## `text` from `x`, then `count` in a chip right after it; the text gives
+## way first (from the left with `cut_left`: `…/core/src`).
+func _draw_name_chip(canvas: CanvasItem, rect: Rect2, x: float, text: String, count: String, cut_left: bool) -> void:
+	var chip_width: float = _chip_width(count)
+	var gap: float = roundf(_padding / 2.0)
+	var room: float = rect.end.x - _padding - chip_width - gap - x
+	var text_top: float = rect.position.y + (rect.size.y - _font.get_height(_font_size)) / 2.0
+	var name_width: float = 0.0
+	if room > 0.0:
+		var shown: String = text
+		if cut_left:
+			shown = left_trimmed(text, room, 0, _text_width)
+		if not shown.is_empty():
+			_trimmed(shown, room).draw(canvas.get_canvas_item(), Vector2(x, text_top), _path_color)
+			name_width = minf(_text_width(shown), room)
+	_draw_chip(canvas, count, x + name_width + gap + chip_width, rect)
+
+
+## The guide lines of a row `depth` levels deep, its levels starting at
+## `x`: one under the arrow of each folder (or group) above it.
+func _draw_guides(canvas: CanvasItem, rect: Rect2, x: float, depth: int) -> void:
+	for level: int in depth:
+		var gx: float = floorf(x + float(level) * _indent + _icon_size / 2.0) + 0.5
+		canvas.draw_line(Vector2(gx, rect.position.y), Vector2(gx, rect.end.y), _guide_color)
+
+
 func _draw_group(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var x: float = rect.position.x + _padding
 	if show_picks:
@@ -190,17 +255,7 @@ func _draw_group(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 		canvas.draw_texture_rect(arrow, Rect2(x, top, _icon_size, _icon_size), false, _dir_color)
 	x += _code_width
 	# The name, then its count in a chip right after it.
-	var count_text: String = str(int(data.get("count", 0)))
-	var chip_width: float = _chip_width(count_text)
-	var gap: float = roundf(_padding / 2.0)
-	var room: float = rect.end.x - _padding - chip_width - gap - x
-	var text_top: float = rect.position.y + (rect.size.y - _font.get_height(_font_size)) / 2.0
-	var name_width: float = 0.0
-	if room > 0.0:
-		var group_text: String = String(data.get("name", ""))
-		_trimmed(group_text, room).draw(canvas.get_canvas_item(), Vector2(x, text_top), _path_color)
-		name_width = minf(_text_width(group_text), room)
-	_draw_chip(canvas, count_text, x + name_width + gap + chip_width, rect)
+	_draw_name_chip(canvas, rect, x, String(data.get("name", "")), str(int(data.get("count", 0))), false)
 
 
 ## Tints the marks of `text` (which starts at character `offset` of the
@@ -225,11 +280,12 @@ func draw_group_line(canvas: CanvasItem, rect: Rect2) -> void:
 
 
 ## Whether `at` (in the row's coordinates) is on the arrow of a group's
-## header drawn in `rect`.
-func is_on_arrow(rect: Rect2, at: Vector2) -> bool:
-	# Without a checkbox, the padding before the arrow counts too.
-	var left: float = rect.position.x + _padding + pick_width()
-	return at.x >= (left if show_picks else rect.position.x) and at.x < left + _code_width
+## header or a folder `depth` levels deep drawn in `rect`.
+func is_on_arrow(rect: Rect2, at: Vector2, depth: int = 0) -> bool:
+	var left: float = rect.position.x + _padding + pick_width() + float(depth) * _indent
+	# Without a checkbox, the padding before a top-level arrow counts too.
+	var start: float = rect.position.x if not show_picks and depth == 0 else left
+	return at.x >= start and at.x < left + (_indent if depth > 0 else _code_width)
 
 
 ## How wide the unsaved dot is beside text of `font_size`.
@@ -265,6 +321,24 @@ static func path_lead(path: String, original: String) -> PackedStringArray:
 	if original.is_empty() or original == path or original.get_base_dir() != dir:
 		return PackedStringArray([dir, "/" if not dir.is_empty() else ""])
 	return PackedStringArray([original, " → "])
+
+
+## What goes before a file's name in a tree, muted, like `path_lead`: the
+## old name within its folder (`old.md → `), the old path across folders
+## (`docs/old.md → `), else nothing.
+static func tree_lead(path: String, original: String) -> PackedStringArray:
+	if original.is_empty() or original == path:
+		return PackedStringArray(["", ""])
+	if original.get_base_dir() == path.trim_suffix("/").get_base_dir():
+		return PackedStringArray([original.get_file(), " → "])
+	return PackedStringArray([original, " → "])
+
+
+## The tooltip of a folder row: its path and how many files it holds.
+static func folder_tip(data: Dictionary) -> String:
+	var count: int = int(data.get("count", 0))
+	return "%s/\n%s" % [String(data.get("path", "")),
+			TranslationServer.translate(&"%d file" if count == 1 else &"%d files") % count]
 
 
 ## The tooltip line of a renamed or copied row (`original_path`, `code` and

@@ -150,10 +150,14 @@ layout_mode = 2
 size_flags_vertical = 3
 script = ExtResource("10_shelf_files")
 
-[node name="DiffPanel" parent="Right/ShelfFilesSplit" instance=ExtResource("5_panel")]
+[node name="DiffArea" type="Control" parent="Right/ShelfFilesSplit"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
+
+[node name="DiffPanel" parent="Right/ShelfFilesSplit/DiffArea" instance=ExtResource("5_panel")]
+unique_name_in_owner = true
+layout_mode = 1
 
 [node name="Empty" parent="Right" instance=ExtResource("6_empty")]
 unique_name_in_owner = true

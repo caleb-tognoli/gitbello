@@ -276,6 +276,34 @@ top card was not loaded yet on 380 of 385 frames), so every frame of that
 phase had one. `gitbello-cli stream <repo> HEAD~1 --find tuned --time`
 (debug) counts the same 2,032 matches in 745 ms with 80 git processes.
 
+## Compare: All files mode across files
+
+The same bench and repository with `--compare=HEAD~2`: Compare opened on
+`HEAD~2` ⇄ `HEAD~1` with All files on, so the cards are the same 1,000
+files. Same machine, one run each, History run again beside it
+(2026-12-11):
+
+```text
+                               Compare                  History
+entries (1,000)                697 ms                   353 ms
+first card ready               747 ms                   408 ms
+content height                 ~258,900 px              ~259,700 px
+wheel (60 px a frame, 300)     p50 6.3, p99 16.6, max 18.7 ms   p50 6.1, p99 14.3, max 24.3 ms
+page a frame to the end        p50 6.4, p99 16.9, max 32.6 ms (320)   p50 7.0, p99 21.4, max 41.3 ms (364)
+strip refetch while scrolling  p50 3.5 ms, max 5.7 ms (83)          p50 3.5 ms, max 5.9 ms (91)
+strip redraw                   p50 0.33 ms, max 0.57 ms             p50 0.31 ms, max 1.7 ms
+kept after scrolling           63 cards, 0.2 MB; 8 panels made, 5 at most   69 cards, 0.2 MB; 7 made, 5 at most
+process memory (working set)   460 → 491 → 492 MB                   467 → 482 → 484 MB
+Find "tuned" (2,032 matches)   753 ms (80 git processes)            727 ms (80 git processes)
+```
+
+Scrolling, the strip and Find cost what they cost in History. The first
+card waits on the comparison itself (merge base, its commits, its files
+with their counts) before the stream has a list: `gitbello-cli stream
+<repo> HEAD~1 --compare HEAD~2 --time` (debug) has the list after 654-839
+ms against 369 ms for the commit, and counts the same 2,032 matches in
+745 ms.
+
 The syntax highlighting runs below were taken in stages, called P1 … P7 in their text: P1 the framework, P2 more languages, P3 web and data languages, P4 more scripting languages, P5a line states, P5b mixed-language files, P6 readable colours, P7 quieter colours.
 
 ## Syntax highlighting: quieter colours
@@ -399,6 +427,28 @@ minimap tile unified, p50       533 /  535 us     524 /  530 us
 minimap tile split, p50         743 /  715 us     756 /  745 us
 paging frame p99               47.2 / 47.3 ms    46.3 / 47.8 ms
 ```
+
+## File lists as a tree
+
+`res://tests/perf/tree_bench.tscn -- --repo=<dir>/repo` on the repository
+`tests/perf/tree_bench_prep.sh` builds: 20,000 new files in 200 folders
+(`module-NN/part-NN/file-NNN.txt`). Changes is opened as a list, shown as a
+tree, then as a list again; each mode adds a file and refreshes five times
+and scrolls 240 frames. Windowed at 1280×800 off screen, release gdext,
+Windows 11, 20 cores (2026-12-11):
+
+```text
+                          tree (20,220 rows)       list (20,000 rows)
+flip to the mode          29.4 ms                  22.2 ms
+refresh to the new row    p50 499 ms, max 505 ms   p50 509 ms, max 527 ms
+scroll a row a frame      p50 5.88 ms, max 9.1 ms  p50 5.88 ms, max 9.4 ms
+scroll a page a frame     p50 5.89 ms, max 14.6 ms p50 5.89 ms, max 10.4 ms
+Godot static memory       231.6 MB at the end
+```
+
+A refresh is `git status` over the 20,000 untracked files either way; the
+tree's build is a small part of it: `gitbello-cli file-tree <repo> --changes
+--time` (release) builds the 220 folders and 20,220 rows in 8.6-9.9 ms.
 
 ## Syntax highlighting: more scripting languages
 

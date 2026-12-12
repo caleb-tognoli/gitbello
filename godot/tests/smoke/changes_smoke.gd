@@ -93,29 +93,29 @@ func run() -> void:
 	# The options popover: filter chips, the count on the button, Clear.
 	var options: OptionsPopover = filter.options_popover()
 	expect_eq(filter.options_button().icon, AppTheme.icon(&"Sliders"), "the options button has the sliders icon")
-	expect_eq(options.ids(), PackedStringArray(["new", "modified", "deleted", "included", "excluded", "endings_only",
+	expect_eq(options.ids(), PackedStringArray(["show", "new", "modified", "deleted", "included", "excluded", "endings_only",
 			"ignored"]), "the filters are chips in the popover")
 	expect(options.control("new") is ToggleChip, "New files is a chip")
 	filter.open_options()
 	await get_tree().process_frame
 	expect(options.visible, "the button opens the popover")
-	expect(not options.clear_button(0).visible, "Clear is absent without active filters")
+	expect(not options.clear_button(1).visible, "Clear is absent without active filters")
 	expect(not Actions.is_enabled(&"changes.clear_filter_options"), "clearing options is disabled without options on")
 	(options.control("new") as ToggleChip).button_pressed = true
 	expect(options.visible, "a chip changes the filter with the popover open")
 	expect_eq(list.row_count(), 1, "the chip filters the list")
-	expect(options.clear_button(0).visible, "Clear appears when a filter is on")
+	expect(options.clear_button(1).visible, "Clear appears when a filter is on")
 	expect_eq(filter.options_badge().count, 1, "the button counts the filter on")
 	expect(filter.options_button().button_pressed, "the button looks pressed meanwhile")
 	(options.control("ignored") as ToggleChip).button_pressed = true
 	expect_eq(filter.options_badge().count, 2, "Show ignored files counts too")
 	(options.control("ignored") as ToggleChip).button_pressed = false
 	(options.control("new") as ToggleChip).button_pressed = false
-	expect(not options.clear_button(0).visible, "Clear disappears when the last filter is off")
+	expect(not options.clear_button(1).visible, "Clear disappears when the last filter is off")
 	expect_eq(filter.options_badge().count, 0, "no count without filters")
 	filter.set_text("notes")
 	filter.set_option("new", true)
-	options.clear_button(0).pressed.emit()
+	options.clear_button(1).pressed.emit()
 	expect(filter.options().is_empty(), "Clear turns the filter options off")
 	expect_eq(filter.text(), "notes", "Clear leaves the text")
 	expect(not filter.options_button().button_pressed, "Clear resets the options button")
