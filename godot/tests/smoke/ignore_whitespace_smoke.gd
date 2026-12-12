@@ -109,7 +109,7 @@ func run() -> void:
 	var reasons: Dictionary[String, Dictionary] = {
 		DiffPanel.WHITESPACE_CHANGES: {"kind": "unstaged", "code": "M", "content": "text"},
 		DiffPanel.WHITESPACE_RESOLVER: {"kind": "unstaged", "code": "U", "content": "conflict"},
-		DiffPanel.WHITESPACE_LINES: {"kind": "commit", "code": "M", "content": "text"},
+		DiffPanel.WHITESPACE_VERSIONS: {"kind": "commit", "code": "M", "content": "text", "interdiff": true},
 		DiffPanel.WHITESPACE_MODIFIED: {"kind": "commit", "code": "D", "content": "text", "whitespace_toggle": true},
 		DiffPanel.WHITESPACE_TEXT: {"kind": "commit", "code": "M", "content": "binary", "whitespace_toggle": true},
 		"": {"kind": "working", "code": "M", "content": "text", "whitespace_toggle": true},

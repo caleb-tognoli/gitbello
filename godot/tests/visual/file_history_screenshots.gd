@@ -3,9 +3,10 @@ extends Node
 ## uncommitted changes' blame, a commit with its details, the rename (its
 ## chip), a version's menu, the filter (its matches, a tag's name with its
 ## chip marked, then no match), two versions selected, those versions in Compare (filtered to the
-## file), the field's options popover, compact rows, a history read from
-## another branch ("as of …"), a deleted file's history, the files' menu in
-## Changes; then, dark only, the blame's menu, Open in History
+## file), the bar's options popover (rows and the blame's options), compact
+## rows, a history read from another branch ("as of …", with 2x crops of the
+## path and its start chip while following the current branch and then), the start chip's picker,
+## a deleted file's history, the files' menu in Changes; then, dark only, the blame's menu, Open in History
 ## with that file's menu, Restore version with its toast and what it
 ## changed, and the minimum window width. Pass --repo=<the CLI's history
 ## fixture> --out=<directory> and launch windowed with GITBELLO_CONFIG set
@@ -69,6 +70,7 @@ func _ready() -> void:
 			return int((session.file_history_info()["working"] as Dictionary).get("additions", -1)) >= 0):
 			return
 		await _shot("uncommitted-" + mode, null)
+		_crop("bar-current-" + mode, view)
 		# A commit with a message body and a co-author.
 		list.select_only(1)
 		if not await _wait(func() -> bool: return view.details_header().has_body()) or not await _blame_shown(view):
@@ -132,7 +134,7 @@ func _ready() -> void:
 			return
 		await _shot("compared-" + mode, null)
 		Actions.run_action(&"compare.close")
-		# The field's options, then compact rows.
+		# The bar's options, then compact rows.
 		_anchor = view.options_button().get_global_rect().position + Vector2(0, view.options_button().size.y)
 		view.options_button().pressed.emit()
 		await _shot("options-menu-" + mode, view.options_popover())
@@ -148,6 +150,13 @@ func _ready() -> void:
 		if not await _loaded(session, view) or not await _blame_shown(view):
 			return
 		await _shot("as-of-topic-" + mode, null)
+		_crop("bar-as-of-" + mode, view)
+		# The chip's picker.
+		_anchor = view.start_chip().get_global_rect().position + Vector2(0, view.start_chip().size.y)
+		view.start_chip().pressed.emit()
+		print("PICKER rows=", view.start_picker().row_labels())
+		await _shot("start-picker-" + mode, view.start_picker())
+		view.start_picker().hide()
 		# A deleted file.
 		worktree.open_file_history("gone.txt")
 		if not await _loaded(session, view) or not await _blame_shown(view):
@@ -232,6 +241,24 @@ func _blame_shown(view: FileView) -> bool:
 		var info: Dictionary = view.session.blame_info()
 		return String(info.get("state", "")) == "done" and int(info.get("lines", 0)) > 0 \
 				and view.blame_view().row_count() == int(info["lines"]))
+
+
+## A 2x crop of the bar's path and the start chip after it from
+## the last frame drawn.
+func _crop(file_name: String, view: FileView) -> void:
+	var image: Image = get_viewport().get_texture().get_image()
+	var row: Rect2 = (view.start_chip().get_parent() as Control).get_global_rect()
+	# The path and the chip after it, with some of the room past the chip.
+	var left: float = view.path_label().get_global_rect().position.x - 12.0
+	var right: float = minf(view.start_chip().get_global_rect().end.x + 48.0, row.end.x)
+	var rect: Rect2i = Rect2i(Rect2(left, row.position.y, right - left, row.size.y)).intersection(
+			Rect2i(Vector2i.ZERO, image.get_size()))
+	var crop: Image = image.get_region(rect)
+	crop.resize(rect.size.x * 2, rect.size.y * 2, Image.INTERPOLATE_NEAREST)
+	var path: String = _out.path_join("%02d-%s.png" % [_step, file_name])
+	_step += 1
+	crop.save_png(path)
+	print("SHOT ", path, " chip='", view.start_text(), "' (", view.start_chip().theme_type_variation, ")")
 
 
 func _wait(predicate: Callable) -> bool:

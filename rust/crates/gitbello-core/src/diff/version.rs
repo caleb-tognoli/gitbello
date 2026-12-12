@@ -49,14 +49,13 @@ pub fn new_source(target: &DiffTarget) -> Option<VersionSource> {
         DiffKind::Unstaged
         | DiffKind::Untracked
         | DiffKind::Head
-        | DiffKind::HeadLines { .. }
         | DiffKind::Amend
         | DiffKind::Working => Some(VersionSource::Working(target.path.clone())),
         DiffKind::Staged => Some(VersionSource::Blob(format!(":{path}"))),
         // Patches, not files.
         DiffKind::Interdiff => None,
         DiffKind::ConflictSide { stage } => Some(VersionSource::Blob(format!(":{stage}:{path}"))),
-        DiffKind::Commit | DiffKind::CommitLines { .. } | DiffKind::AmendStaged => target
+        DiffKind::Commit | DiffKind::AmendStaged => target
             .commit
             .as_ref()
             .map(|c| VersionSource::Blob(format!("{}:{path}", c.oid))),
@@ -71,15 +70,9 @@ pub fn old_source(target: &DiffTarget) -> Option<VersionSource> {
     match target.kind {
         DiffKind::Untracked | DiffKind::Interdiff => None,
         DiffKind::Unstaged => Some(VersionSource::Blob(format!(":{path}"))),
-        DiffKind::Staged | DiffKind::Head | DiffKind::HeadLines { .. } => {
-            Some(VersionSource::Blob(format!("HEAD:{path}")))
-        }
+        DiffKind::Staged | DiffKind::Head => Some(VersionSource::Blob(format!("HEAD:{path}"))),
         DiffKind::ConflictSide { .. } => Some(VersionSource::Blob(format!(":1:{path}"))),
-        DiffKind::Commit
-        | DiffKind::CommitLines { .. }
-        | DiffKind::Amend
-        | DiffKind::AmendStaged
-        | DiffKind::Working => target
+        DiffKind::Commit | DiffKind::Amend | DiffKind::AmendStaged | DiffKind::Working => target
             .commit
             .as_ref()
             .and_then(|c| c.parent.as_ref())

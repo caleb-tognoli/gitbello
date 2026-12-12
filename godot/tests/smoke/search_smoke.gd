@@ -160,8 +160,8 @@ func run() -> void:
 	expect_eq(list.path_at(0), "notes.txt", "in notes.txt")
 	expect_eq(String(list.row_data(0).get("code", "")), "?", "its header marks it untracked")
 	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "its line is selected")
-	expect(not Actions.is_enabled(&"search.blame_line"), "no Blame for an untracked file")
-	expect_eq(Actions.disabled_reason(&"search.blame_line"), tr("Not committed yet"), "and it says why")
+	expect(not Actions.is_enabled(&"file_history.open"), "no File history for an untracked file")
+	expect_eq(Actions.disabled_reason(&"file_history.open"), tr("Not committed yet"), "and it says why")
 	await _search(search, "local")
 	expect_eq(String(list.row_data(0).get("code", "")), "M", "app.txt's header marks it modified")
 	await _search(search, "repo")
@@ -234,16 +234,17 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == last_line),
 			"and wraps to the last line listed")
 
-	# The menu on a match, and Blame at this line.
+	# The menu on a match, and File history at the match's line.
 	await _search(search, "local")
 	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "app.txt's line is selected")
 	list.context_menu_requested.emit(1, Vector2(10, 10))
 	var labels: PackedStringArray = search.menu().labels()
-	for wanted: String in ["Blame at this line", "File history", "Open in", "Default app", "File manager", "Copy path",
+	expect(not labels.has("Blame at this line"), "no Blame entry beside File history: %s" % labels)
+	for wanted: String in ["File history", "Open in", "Default app", "File manager", "Copy path",
 			"Copy results", "Copy file paths"]:
 		expect(labels.has(tr(wanted)), "the menu has %s: %s" % [wanted, labels])
 	search.menu().hide()
-	expect(Actions.run_action(&"search.blame_line"), "Blame at this line runs")
+	expect(Actions.run_action(&"file_history.open"), "File history runs")
 	expect_eq(page.view, WorktreeView.View.FILE, "it opens File history")
 	expect(await wait_until(func() -> bool: return worktree.file_view().blame_view().row_count() > 0), "blaming the file")
 	expect_eq(worktree.file_view().shown_path(), "app.txt", "on the match's file")

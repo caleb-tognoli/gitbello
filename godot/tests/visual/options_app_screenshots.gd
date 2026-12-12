@@ -92,9 +92,9 @@ func _ready() -> void:
 		if not await _wait(func() -> bool: return not view.blame_status_text().is_empty()):
 			return
 		Actions.run_action(&"blame.toggle_ignore_whitespace")
-		view.blame_options_button().pressed.emit()
-		await _shot("%s-blame-options-on" % theme, view.blame_options_popover())
-		view.blame_options_popover().hide()
+		view.options_button().pressed.emit()
+		await _shot("%s-blame-options-on" % theme, view.options_popover())
+		view.options_popover().hide()
 		Actions.run_action(&"blame.toggle_ignore_whitespace")
 	Actions.run_action(&"view.theme_dark")
 	# Changes: Alt+Down from the field, then a chip focused from the keyboard.

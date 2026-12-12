@@ -14,9 +14,6 @@ extends VBoxContainer
 
 ## The user closed the view.
 signal closed()
-## Blame `path` at line `line` (0-based), read from `start` (a commit; "" for
-## HEAD), named `start_name`.
-signal blame_requested(path: String, start: String, start_name: String, line: int)
 
 ## Every open Search view (Settings' context lines reruns them).
 const GROUP: StringName = &"search_views"
@@ -119,17 +116,17 @@ func _ready() -> void:
 		if session != null:
 			session.repo_search_select_name(file))
 	_list.name_activated.connect(func(_file: int) -> void:
-		# A file matching only by name: Blame opens on its first line.
+		# A file matching only by name: File history opens on its first line.
 		_activated_number = 1
-		Actions.run_action(&"search.blame_line", _list)
+		Actions.run_action(&"file_history.open", _list)
 		_activated_number = 0)
 	_list.fold_requested.connect(func(path: String, folded: bool) -> void:
 		if session != null:
 			session.repo_search_fold(PackedStringArray([path]), folded))
 	_list.line_activated.connect(func(_line: int, number: int) -> void:
-		# Blame opens on the line activated, a context line's too.
+		# File history opens on the line activated, a context line's too.
 		_activated_number = number
-		Actions.run_action(&"search.blame_line", _list)
+		Actions.run_action(&"file_history.open", _list)
 		_activated_number = 0)
 	_list.context_menu_requested.connect(_show_menu)
 	_list_area.add_child(_loading)
@@ -640,21 +637,14 @@ func target_line() -> int:
 	return int(found["number"]) - 1
 
 
-## Why Blame cannot open the target file, or "" when it can.
-func blame_reason() -> String:
+## Why File history cannot open the target file (a key), or "" when it can.
+func file_history_reason() -> String:
 	var path: String = target_path()
 	if path.is_empty():
 		return "Select a match"
 	if searched_rev().is_empty() and _is_untracked(path):
 		return "Not committed yet"
 	return ""
-
-
-func blame_target() -> void:
-	var path: String = target_path()
-	if not blame_reason().is_empty():
-		return
-	blame_requested.emit(path, searched_rev(), searched_subject(), target_line())
 
 
 ## The absolute path of the target file in the working copy, or "".

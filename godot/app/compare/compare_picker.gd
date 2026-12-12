@@ -1,7 +1,8 @@
 class_name ComparePicker
 extends PopupPanel
 ## Picks one side of a comparison: a filter, then Working copy
-## (right side only), the local branches, remote branches, tags and recent
+## (right side only; File history's start picker relabels that row Current
+## branch, `working_label`), the local branches, remote branches, tags and recent
 ## commits (recent comparisons have their own popover); branch names
 ## show their prefix muted (`BranchNameLayer`). While the
 ## filter has text, the matching rows come first and the last row uses the
@@ -18,6 +19,10 @@ const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.ts
 const RECENT_COMMITS: int = 20
 
 var session: RepoSession = null
+## The working-copy row's label, icon and tooltip (keys).
+var working_label: String = "Working copy"
+var working_icon: StringName = &"FileList"
+var working_tooltip: String = "Your files as they are now"
 
 var _filter: FilterField = FILTER_FIELD.instantiate() as FilterField
 var _tree: Tree = Tree.new()
@@ -28,6 +33,8 @@ var _allow_working: bool = false
 ## The side shown when the picker opened, selected when listed.
 var _current: String = ""
 var _scale: float = 1.0
+## What the row chosen last names (`chosen_name`).
+var _chosen_name: String = ""
 
 
 func _ready() -> void:
@@ -74,6 +81,12 @@ func set_filter(text: String) -> void:
 	_rebuild()
 
 
+## What the row chosen last names: a commit's subject, a ref's name, the
+## revision typed, or the working-copy row's label.
+func chosen_name() -> String:
+	return _chosen_name
+
+
 ## The choosable rows' labels in order (for tests).
 func row_labels() -> PackedStringArray:
 	var out: PackedStringArray = PackedStringArray()
@@ -112,8 +125,9 @@ func _rebuild() -> void:
 	var query: String = _filter.text().strip_edges()
 	var lower: String = query.to_lower()
 	var matches: Callable = func(text: String) -> bool: return lower.is_empty() or text.to_lower().contains(lower)
-	if _allow_working and matches.call(tr("Working copy")):
-		_add(root, tr("Working copy"), &"FileList", {"spec": "", "working": true}, tr("Your files as they are now"))
+	if _allow_working and matches.call(tr(working_label)):
+		_add(root, tr(working_label), working_icon, {"spec": "", "working": true, "name": tr(working_label)},
+				tr(working_tooltip))
 	var local: Array[Dictionary] = []
 	var remote: Array[Dictionary] = []
 	for ref: Dictionary in session.branch_refs():
@@ -152,7 +166,8 @@ func _rebuild() -> void:
 		var section: TreeItem = _section(root, "Recent commits")
 		for row: Dictionary in commits:
 			var oid: String = String(row["hash"])
-			_add(section, String(row["subject"]), &"GitCommit", {"spec": oid, "working": false},
+			_add(section, String(row["subject"]), &"GitCommit",
+					{"spec": oid, "working": false, "name": String(row["subject"])},
 					"%s\n%s" % [String(row["subject"]), String(row["author"])])
 	if not query.is_empty() and not exact:
 		_add(root, tr("Use revision “%s”") % query, &"Search", {"spec": query, "working": false},
@@ -217,6 +232,7 @@ func _choose(item: TreeItem) -> void:
 	if item == null or not item.get_metadata(0) is Dictionary:
 		return
 	var side: Dictionary = item.get_metadata(0)
+	_chosen_name = String(side.get("name", side["spec"]))
 	hide()
 	side_chosen.emit(String(side["spec"]), bool(side["working"]))
 

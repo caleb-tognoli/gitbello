@@ -86,10 +86,17 @@ func _get_minimum_size() -> Vector2:
 	return Vector2(0.0, font.get_height(get_theme_font_size(&"font_size", &"Label")))
 
 
-## The width the whole path takes.
+## The width the whole path takes, measured as `_draw` lays it out: the
+## folder, the separator and the name each on its own.
 func full_width() -> float:
 	var font: Font = get_theme_font(&"font", &"Label")
-	return font.get_string_size(path, HORIZONTAL_ALIGNMENT_LEFT, -1, get_theme_font_size(&"font_size", &"Label")).x
+	var font_size: int = get_theme_font_size(&"font_size", &"Label")
+	var name_width: float = font.get_string_size(path.get_file(), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var folder: String = path.get_base_dir()
+	if folder.is_empty():
+		return name_width
+	return ceilf(font.get_string_size(folder, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x) \
+			+ font.get_string_size("/", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + name_width
 
 
 ## Whether the path is drawn in full (not cut).

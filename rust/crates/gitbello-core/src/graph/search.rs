@@ -35,7 +35,7 @@ pub const SEARCH_CHUNK_ROWS: usize = 4096;
 
 /// Shortest query that matches hash prefixes like any other field (shorter
 /// hex runs are common words and numbers in subjects; see [`HashQuery`]).
-pub(crate) const MIN_HASH_DIGITS: usize = 4;
+const MIN_HASH_DIGITS: usize = 4;
 
 /// How a query (trimmed, lowercased) matches commit hashes. History's
 /// search and File history's filter follow the same rule.

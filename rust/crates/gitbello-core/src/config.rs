@@ -418,6 +418,9 @@ const RENAMED_ACTIONS: &[(&str, &str)] = &[
     ("image.zoom_in", "view.zoom_in"),
     ("image.zoom_out", "view.zoom_out"),
     ("image.zoom_actual", "view.zoom_reset"),
+    // Blame opened File history, as File history does.
+    ("file_history.blame", "file_history.open"),
+    ("search.blame_line", "file_history.open"),
 ];
 
 /// Moves shortcuts saved for renamed actions to their new ids (an existing
@@ -1109,6 +1112,28 @@ mod tests {
             Some("Ctrl+Alt+S")
         );
         assert!(!keys.keybindings.contains_key("diff.toggle_side_by_side"));
+        // Blame merged into File history: its shortcut moves over, unless
+        // File history has one of its own.
+        let blame =
+            Config::parse("[keybindings]\n\"file_history.blame\" = \"Ctrl+Alt+B\"").unwrap();
+        assert_eq!(
+            blame
+                .keybindings
+                .get("file_history.open")
+                .map(String::as_str),
+            Some("Ctrl+Alt+B")
+        );
+        let both = Config::parse(
+            "[keybindings]\n\"file_history.blame\" = \"Ctrl+Alt+B\"\n\"file_history.open\" = \"F9\"",
+        )
+        .unwrap();
+        assert_eq!(
+            both.keybindings
+                .get("file_history.open")
+                .map(String::as_str),
+            Some("F9")
+        );
+        assert!(!both.keybindings.contains_key("file_history.blame"));
         for (text, key) in [
             ("diff_text_mode = \"onion\"", "diff_text_mode"),
             ("diff_image_mode = \"unified\"", "diff_image_mode"),

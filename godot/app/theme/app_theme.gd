@@ -1954,10 +1954,26 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	file_bar.border_color = p.border
 	file_bar.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"FileBar", file_bar)
-	_variation(theme, &"FileHistoryStart", &"Label")
-	theme.set_color(&"font_color", &"FileHistoryStart", p.text_muted)
-	theme.set_font_size(&"font_size", &"FileHistoryStart", 12)
-	theme.set_stylebox(&"normal", &"FileHistoryStart", _box(Color(p.text_muted, 0.16), 3, Vector4(6, 1, 6, 1)))
+	# Where File history reads from, a chip that opens the picker: muted while
+	# it follows the current branch, in the accent once read from elsewhere.
+	var start_margins: Vector4 = Vector4(6, 1, 4, 1)
+	for chip: Array in [[&"FileHistoryStart", p.text_muted, p.text_muted, p.text],
+			[&"FileHistoryStartFixed", p.accent, p.accent_text, p.accent_text]]:
+		var type: StringName = chip[0]
+		var tint: Color = chip[1]
+		_variation(theme, type, &"Button")
+		theme.set_stylebox(&"normal", type, _box(Color(tint, 0.16), 3, start_margins))
+		for state: StringName in [&"hover", &"pressed", &"hover_pressed"]:
+			theme.set_stylebox(state, type, _box(Color(tint, 0.28), 3, start_margins))
+		theme.set_stylebox(&"focus", type, _box(Color.TRANSPARENT, 3, start_margins))
+		theme.set_font_size(&"font_size", type, 12)
+		theme.set_constant(&"h_separation", type, 2)
+		theme.set_constant(&"icon_max_width", type, 12)
+		for color: StringName in [&"font_color", &"font_focus_color", &"icon_normal_color", &"icon_focus_color"]:
+			theme.set_color(color, type, chip[2])
+		for color: StringName in [&"font_hover_color", &"font_pressed_color", &"font_hover_pressed_color",
+				&"icon_hover_color", &"icon_pressed_color", &"icon_hover_pressed_color"]:
+			theme.set_color(color, type, chip[3])
 	var filter: StyleBoxFlat = _box(p.raised, 0, Vector4(8, 6, 4, 6))
 	filter.border_color = p.border
 	filter.border_width_bottom = 1

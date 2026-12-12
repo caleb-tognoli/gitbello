@@ -72,7 +72,7 @@ const OPTION_MINIMAP: String = "show_minimap"
 ## Why a diff cannot hide its whitespace changes (the greyed chip's tooltip).
 const WHITESPACE_CHANGES: String = "Changes always shows every change"
 const WHITESPACE_RESOLVER: String = "The resolver always shows every change"
-const WHITESPACE_LINES: String = "Line history always shows every change"
+const WHITESPACE_VERSIONS: String = "Versions always shows every change"
 const WHITESPACE_MODIFIED: String = "Only on modified files"
 const WHITESPACE_TEXT: String = "Only on text"
 
@@ -1777,8 +1777,8 @@ static func whitespace_reason(info: Dictionary) -> String:
 	if not bool(info.get("whitespace_toggle", false)):
 		if content == "conflict" or kind == "conflict_side":
 			return WHITESPACE_RESOLVER
-		if kind in ["commit", "working"]:
-			return WHITESPACE_LINES
+		if bool(info.get("interdiff", false)):
+			return WHITESPACE_VERSIONS
 		return WHITESPACE_CHANGES
 	if String(info.get("code", "")) in ["A", "D"]:
 		return WHITESPACE_MODIFIED

@@ -20,7 +20,7 @@ pub use qualifiers::{
     filter_completions, split_text, CompletionSource, DateSpec, FilterCompletion, HistoryFilter,
     DATE_PRESETS, FILTER_KEYS, MERGES_VALUES,
 };
-pub(crate) use search::{contains_folded, named_commits, HashQuery, MIN_HASH_DIGITS};
+pub(crate) use search::{contains_folded, named_commits, HashQuery};
 pub use search::{
     CommitMatcher, CommitSearch, FilterMatcher, HistoryQuery, NamedCommits, PASS_JOB_LABEL,
     SEARCH_CHUNK_ROWS, SEARCH_JOB_LABEL,

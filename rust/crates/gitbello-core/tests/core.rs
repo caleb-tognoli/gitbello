@@ -47,8 +47,6 @@ mod image_diffs;
 mod jobs;
 mod library;
 mod line_endings;
-mod line_history;
-mod line_log;
 mod line_staging;
 mod line_states;
 mod markdown_diffs;

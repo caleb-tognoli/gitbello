@@ -63,13 +63,6 @@ pub enum DiffKind {
     /// the merge base (stage 1), or the whole side when there is no base.
     /// Read-only.
     ConflictSide { stage: u8 },
-    /// What a commit did to lines `start..=end` of its version of the file
-    /// (`git log -1 -L`, see [`crate::line_log`]), against its first parent.
-    /// Read-only.
-    CommitLines { start: u32, end: u32 },
-    /// The working tree against HEAD, only the hunks that touch HEAD's
-    /// lines `start..=end`. Read-only.
-    HeadLines { start: u32, end: u32 },
     /// Compare's Versions mode: how one file's change (or, with an empty
     /// path, the message) differs between two versions of a commit
     /// (`git range-diff`, see [`crate::range_diff`]): `commit.parent` is the
@@ -131,7 +124,7 @@ pub fn side_specs(target: &DiffTarget) -> (String, Option<String>) {
         .map_or_else(|| path.clone(), slashed);
     match target.kind {
         DiffKind::Staged => (format!("HEAD:{old_path}"), Some(format!(":{path}"))),
-        DiffKind::Head | DiffKind::HeadLines { .. } => (format!("HEAD:{old_path}"), None),
+        DiffKind::Head => (format!("HEAD:{old_path}"), None),
         DiffKind::Amend | DiffKind::AmendStaged => {
             let side = target.commit.as_ref();
             let base = side.and_then(|s| s.parent.as_deref()).unwrap_or("HEAD");
@@ -145,7 +138,7 @@ pub fn side_specs(target: &DiffTarget) -> (String, Option<String>) {
             )
         }
         DiffKind::Unstaged | DiffKind::Untracked => (format!(":{path}"), None),
-        DiffKind::Commit | DiffKind::CommitLines { .. } | DiffKind::Interdiff => {
+        DiffKind::Commit | DiffKind::Interdiff => {
             let side = target.commit.as_ref();
             let oid = side.map_or("HEAD", |c| c.oid.as_str());
             // `<oid>^` is missing for a root commit, which reads as "no old side".

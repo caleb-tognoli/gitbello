@@ -206,8 +206,6 @@ fn file_history_opens_the_selected_version_without_its_diff() {
                 path: PathBuf::from(path),
                 start: None,
                 start_name: String::new(),
-                lines: None,
-                lines_from_working: false,
             },
         );
         poll_until(rt, |rt, _| {

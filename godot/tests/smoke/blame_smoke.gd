@@ -40,10 +40,9 @@ func run() -> void:
 	var view: FileView = worktree.file_view()
 	var list: FileHistoryList = view.version_list()
 	var blame: BlameView = view.blame_view()
-	expect_eq(ActionRegistry.context_for(&"file_history.blame"), ActionRegistry.GLOBAL, "Blame works anywhere")
+	expect(Actions.get_action(&"file_history.blame") == null, "Blame is File history's: no action of its own")
+	expect_eq(ActionRegistry.context_for(&"file_history.open"), ActionRegistry.GLOBAL, "File history works anywhere")
 	expect_eq(ActionRegistry.context_for(&"blame.before"), &"File history", "its actions work in the view")
-	for text: String in Actions.get_action(&"file_history.blame").default_shortcuts:
-		expect(Actions.conflicts(&"file_history.blame", text).is_empty(), "default %s of Blame clashes" % text)
 	expect(not Actions.is_enabled(&"blame.before"), "nothing to blame before without a blame")
 	expect_eq(Actions.get_action(&"blame.before").reason.call(), tr("No blame open"), "and it says why")
 	Core.set_blame_ignore_whitespace(false)
@@ -58,7 +57,7 @@ func run() -> void:
 	expect(tr("File history") in changes.menu_labels() and not tr("Blame") in changes.menu_labels(),
 			"the files' menu offers File history, not Blame: %s" % changes.menu_labels())
 	changes.context_menu().hide()
-	expect(Actions.run_action(&"file_history.blame"), "Blame runs")
+	expect(Actions.run_action(&"file_history.open"), "File history runs")
 	expect_eq(page.view, WorktreeView.View.FILE, "the File history view shows")
 	expect(await _blamed(session, view), "the blame loads")
 	expect(await wait_until(func() -> bool:
@@ -184,20 +183,20 @@ func run() -> void:
 			and await _blamed(session, view), "selecting a version blames it")
 
 	# The options run the blame again and are saved.
-	var options: OptionsPopover = view.blame_options_popover()
-	view.blame_options_button().pressed.emit()
+	var options: OptionsPopover = view.options_popover()
+	view.options_button().pressed.emit()
 	expect(options.visible, "the options open")
-	expect_eq(options.ids(), PackedStringArray(["ignore_whitespace", DiffPanel.OPTION_MINIMAP, "follow"]),
-			"Ignore whitespace, Show minimap and Follow lines")
+	expect_eq(options.ids(), PackedStringArray(["rows", "ignore_whitespace", DiffPanel.OPTION_MINIMAP, "follow"]),
+			"the rows, then Ignore whitespace, Show minimap and Follow lines")
 	expect_eq(String(options.value("follow")), "off", "following nothing")
 	expect_eq(view.skipped_text(), tr("None"), "no commits skipped")
 	expect_eq((options.control("ignore_whitespace") as ToggleChip).text, tr("Ignore whitespace"), "named")
-	expect_eq(view.blame_options_badge().count, 0, "no count while both are off")
+	expect_eq(view.options_badge().count, 0, "no count while both are off")
 	(options.control("ignore_whitespace") as ToggleChip).button_pressed = true
 	expect(options.visible, "a chip keeps the popover open")
 	options.hide()
 	expect(Core.blame_ignore_whitespace(), "Ignore whitespace is saved")
-	expect_eq(view.blame_options_badge().count, 1, "the button counts it")
+	expect_eq(view.options_badge().count, 1, "the button counts it")
 	expect(await _blamed(session, view), "the blame runs again")
 	# Show minimap: the diffs' setting, not counted.
 	var minimap: ToggleChip = options.control(DiffPanel.OPTION_MINIMAP) as ToggleChip
@@ -205,12 +204,12 @@ func run() -> void:
 	var minimap_on: bool = Core.diff_minimap()
 	minimap.button_pressed = not minimap_on
 	expect_eq(Core.diff_minimap(), not minimap_on, "the chip turns the minimap over")
-	expect_eq(view.blame_options_badge().count, 1, "not counted")
+	expect_eq(view.options_badge().count, 1, "not counted")
 	Actions.run_action(&"diff.toggle_minimap")
 	expect(Core.diff_minimap() == minimap_on and minimap.button_pressed == minimap_on,
 			"the action turns it back, the chip follows")
 	Actions.run_action(&"blame.toggle_ignore_whitespace")
-	expect(not bool(options.value("ignore_whitespace")) and view.blame_options_badge().count == 0,
+	expect(not bool(options.value("ignore_whitespace")) and view.options_badge().count == 0,
 			"the action turns it off, the chip and the count follow")
 	expect(await _blamed(session, view), "and blames again")
 	expect(Actions.run_action(&"blame.toggle_ignore_whitespace"), "Ignore whitespace runs")
@@ -221,7 +220,7 @@ func run() -> void:
 	(options.control("follow") as SegmentedControl).choice_button("files").pressed.emit()
 	expect_eq(Core.blame_follow(), "files", "the segment saves Across files")
 	expect(Actions.get_action(&"blame.follow_files").is_checked(), "its action is checked")
-	expect_eq(view.blame_options_badge().count, 2, "the button counts both options")
+	expect_eq(view.options_badge().count, 2, "the button counts both options")
 	expect(await _blamed(session, view), "the blame runs again")
 	Actions.run_action(&"blame.toggle_ignore_whitespace")
 	Actions.run_action(&"blame.follow_off")
@@ -245,7 +244,7 @@ func run() -> void:
 			"its line goes to an earlier commit, or is marked")
 	expect(list.is_skipped(tokens), "its version is faded in the list")
 	expect_eq(view.skipped_text(), "1", "the options count it")
-	expect_eq(view.blame_options_badge().count, 1, "and the button")
+	expect_eq(view.options_badge().count, 1, "and the button")
 	expect(Actions.is_enabled(&"blame.clear_skips"), "Clear is on")
 	# Its version, blamed: still skipped; its menu takes it back.
 	var tokens_row: int = list.row_of(tokens)
@@ -279,12 +278,9 @@ func run() -> void:
 	expect(blame.gutter_width() > 0.0 and blame.gutter_width() < blame.size.x * 0.5,
 			"the gutter leaves room for the lines")
 
-	# File history on the same file leaves the blame as it is; Blame has
-	# nothing to do in the view.
+	# File history on the same file leaves the blame as it is.
 	expect(Actions.run_action(&"file_history.open"), "File history runs while blaming")
 	expect(view.shown_path() == FILE and String(session.blame_info()["oid"]) == newest, "the same history and blame")
-	expect(not Actions.is_enabled(&"file_history.blame"), "Blame is off in the view")
-	expect_eq(Actions.get_action(&"file_history.blame").reason.call(), tr("Already blaming"), "it says why")
 	view.version_list().context_menu_requested.emit(view.version_list().cursor, Vector2(10, 10))
 	expect(not _menu_has(view.version_menu(), tr("Blame")), "a version's menu has no Blame")
 	view.version_menu().hide()

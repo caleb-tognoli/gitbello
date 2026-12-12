@@ -3055,23 +3055,8 @@ func _register_file_history_actions() -> void:
 				page.call().open_file_history(String(file["path"]), String(file["start"]), String(file["start_name"]),
 						int(file.get("line", -1))),
 			PackedStringArray(["Ctrl+Shift+H"]),
-			func() -> bool: return not target.call().is_empty(), _says("Select a file"))
-	# File history is the blame: Blame opens it at the caret's line.
-	Actions.register(&"file_history.blame", "Blame", "File history",
-			func() -> void:
-				var file: Dictionary = target.call()
-				page.call().open_file_history(String(file["path"]), String(file["start"]), String(file["start_name"]),
-						int(file.get("line", -1))),
-			PackedStringArray(["Ctrl+Alt+B"]),
-			func() -> bool: return not shown.call() and not target.call().is_empty(),
-			func() -> String: return tr("Already blaming") if shown.call() else tr("Select a file"))
-	# History of these lines: the selection's (or the caret's) in a diff or the blame.
-	var lines: Callable = func() -> Dictionary:
-		return page.call().line_history_target() if is_ready.call() else {"reason": tr("Open a repository")}
-	Actions.register(&"file_history.lines", "History of these lines", "File history",
-			func() -> void: page.call().open_line_history(), PackedStringArray(["Ctrl+Alt+H"]),
-			func() -> bool: return not lines.call().has("reason"),
-			func() -> String: return String(lines.call().get("reason", "")))
+			func() -> bool: return target.call().has("path"),
+			func() -> String: return tr(String(target.call().get("reason", "Select a file"))))
 	var blaming: Callable = shown
 	Actions.register(&"blame.before", "Blame before this commit", "Blame",
 			func() -> void: page.call().file_view().blame_before(), PackedStringArray(),
@@ -3114,6 +3099,8 @@ func _register_file_history_actions() -> void:
 			is_ready, _repo_block)
 	Actions.register(&"file_history.close", "Close file history", "File history",
 			func() -> void: page.call().close_file_history(), PackedStringArray(), has_open, no_history)
+	Actions.register(&"file_history.start", "Read history from…", "File history",
+			func() -> void: page.call().file_view().choose_start(), PackedStringArray(), shown, no_history)
 	Actions.register(&"file_history.compare_versions", "Compare versions", "File history",
 			func() -> void: page.call().file_view().compare_versions(), PackedStringArray(),
 			func() -> bool: return shown.call() and page.call().file_view().can_compare_versions(),
@@ -3190,12 +3177,6 @@ func _register_search_actions() -> void:
 			func() -> String: return _or(not_shown.call(), "No options on"))
 	var has_target: Callable = func() -> bool: return shown.call() and not search.call().target_path().is_empty()
 	var no_target: Callable = func() -> String: return _or(not_shown.call(), "Select a match")
-	Actions.register(&"search.blame_line", "Blame at this line", "Search",
-			func() -> void: search.call().blame_target(), PackedStringArray(),
-			func() -> bool: return shown.call() and search.call().blame_reason().is_empty(),
-			func() -> String:
-				var why: String = not_shown.call()
-				return why if not why.is_empty() else search.call().blame_reason())
 	# The working copy's file: a commit's is not on disk.
 	var on_disk: Callable = func() -> bool:
 		return bool(has_target.call()) and search.call().searched_rev().is_empty()

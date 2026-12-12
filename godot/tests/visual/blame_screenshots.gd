@@ -79,10 +79,10 @@ func _ready() -> void:
 	blame.context_menu_requested.emit(20, at)
 	await _shot("menu", view.blame_menu(), Rect2(), null, blame.get_global_rect().position + at)
 	view.blame_menu().hide()
-	view.blame_options_button().pressed.emit()
-	await _shot("options", view.blame_options_popover(), Rect2(), null,
-			_below(view.blame_options_button(), view.blame_options_popover()))
-	view.blame_options_popover().hide()
+	view.options_button().pressed.emit()
+	await _shot("options", view.options_popover(), Rect2(), null,
+			_below(view.options_button(), view.options_popover()))
+	view.options_popover().hide()
 	if not await _skips(session, view):
 		return
 	if not await _across_files(session, worktree, view):
@@ -114,7 +114,7 @@ func _ready() -> void:
 	await _shot("changes-menu", changes.context_menu(), Rect2(), null,
 			changes.list().get_global_rect().position + Vector2(140, 12))
 	changes.context_menu().hide()
-	Actions.run_action(&"file_history.blame")
+	Actions.run_action(&"file_history.open")
 	list.select_only(0)
 	if not await _blamed(session, view):
 		return
@@ -146,11 +146,11 @@ func _skips(session: RepoSession, view: FileView) -> bool:
 		await _shot("skipped-%s" % mode, null, Rect2(Vector2.ZERO, Vector2(blame.gutter_width() + 260.0, 0.0)), blame)
 	Actions.run_action(&"view.theme_dark")
 	_print_rows(session, blame, aligned - 2, FOCUS_LINE + 4)
-	print("options: Skipped commits ", view.skipped_text(), ", badge ", view.blame_options_badge().count)
-	view.blame_options_button().pressed.emit()
-	await _shot("skipped-options", view.blame_options_popover(), Rect2(), null,
-			_below(view.blame_options_button(), view.blame_options_popover()))
-	view.blame_options_popover().hide()
+	print("options: Skipped commits ", view.skipped_text(), ", badge ", view.options_badge().count)
+	view.options_button().pressed.emit()
+	await _shot("skipped-options", view.options_popover(), Rect2(), null,
+			_below(view.options_button(), view.options_popover()))
+	view.options_popover().hide()
 	var faded: int = list.row_of(String(PackedStringArray(session.blame_info()["skipped"])[0]))
 	list.grab_focus()
 	list.cursor = faded

@@ -5,7 +5,7 @@ extends SmokeTest
 ## the stream moving the list (opening nothing), Right into a card and Left
 ## back, Down from a card's last line into the next card, the card menus and
 ## the files header's menu, Whole file and the mode on the focused card,
-## History of these lines and the image zoom on a card, find and the change
+## the image zoom on a card, find and the change
 ## jumps enabled, and Ctrl+F in the file list going to the history search
 ## as in one-file mode. Skipped without `--fixtures`.
 
@@ -142,7 +142,7 @@ func run() -> void:
 	expect(b_panel != null and b_panel.view().has_focus(), "Down goes on into the next card")
 	expect(b_panel != null and b_panel.view().cursor == 0, "on its first line")
 
-	# Actions on the focused card: Whole file, the mode, History of these lines.
+	# Actions on the focused card: Whole file and the mode.
 	# The card's height still settles a little after it loads: compare
 	# settled heights, and wait for the rows Whole file adds.
 	var b_height: float = await _settled_height(stream, b_entry)
@@ -157,12 +157,6 @@ func run() -> void:
 	Actions.run_action(&"diff.toggle_whole_file")
 	expect(await wait_until(func() -> bool:
 		return stream.entry_height(b_entry) < grown and not b_panel.whole_file_button().button_pressed), "and back")
-	# Whole file read the card again: the caret goes back on a line.
-	b_panel.view().grab_focus()
-	b_panel.view().select_only(_first_line_row(b_panel.view()))
-	expect(Actions.is_enabled(&"file_history.lines"), "History of these lines reads the card's caret")
-	var target: Dictionary = page.active_view().line_history_target()
-	expect_eq(String(target.get("path", "")), "b.txt", "on the card's file")
 	var mode: String = Core.diff_mode("text")
 	expect(Actions.is_enabled(&"diff.cycle_mode"), "the mode cycles on a card")
 	Actions.run_action(&"diff.cycle_mode")
@@ -252,14 +246,6 @@ func run() -> void:
 	expect(Actions.is_enabled(&"diff.find"), "Find in file runs again")
 	again.queue_free()
 	await get_tree().process_frame
-
-
-## The first row of `view` with a line of the new side.
-static func _first_line_row(view: DiffView) -> int:
-	for row: int in view.row_count():
-		if int(view.line(row).get("new", 0)) > 0:
-			return row
-	return 0
 
 
 static func _top_ready(stream: DiffStream) -> bool:

@@ -372,8 +372,6 @@ fn request(path: &str, start: Option<&str>) -> FileHistoryRequest {
         path: PathBuf::from(path),
         start: start.map(str::to_owned),
         start_name: start.map(|_| "a commit".to_owned()).unwrap_or_default(),
-        lines: None,
-        lines_from_working: false,
     }
 }
 

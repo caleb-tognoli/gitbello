@@ -98,7 +98,7 @@ commands:
   restack <root> --continue|--abort [--time]
                                    finishes the rebase a paused Restack waits
                                    for in that worktree and carries it on
-  file-history <root> <file> [--from <rev>] [--rows a..b] [--lines a..b] [--patch] [--time]
+  file-history <root> <file> [--from <rev>] [--rows a..b] [--time]
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
   blame <root> <file> [--rev <rev>] [-w] [-M|-C] [--ignore-rev <oid>]... [--lines a..b] [--time]

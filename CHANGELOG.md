@@ -6,6 +6,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### File history
+- History of these lines (Ctrl+Alt+H) is gone, with its range mode in File history and
+  `gitbello-cli file-history --lines`.
+- One File history action (Ctrl+Shift+H) opens a file's history with its blame at the caret's
+  line: Blame (Ctrl+Alt+B) and Search's Blame at this line are gone. A shortcut you set for
+  Blame moves to File history.
+- File history's bar always says where the history is read from: the current branch, muted, or
+  "as of" a branch, tag or commit. Click it (or Read history from…) to pick another start, or
+  Current branch to follow HEAD again.
+- One options button ends File history's bar, with the rows and the blame's options; the filter
+  field no longer has its own.
+
 ### File lists as a tree
 - Changes, a commit's files, Compare's files and a shelf's files can show as a folder tree
   (Show: List / Tree in each list's options popover, or the palette): folders with their

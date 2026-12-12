@@ -8,7 +8,8 @@ extends SmokeTest
 ## the filter (text, hash, a tag's name, no match, Find), the Compact rows option and the
 ## switch's Alt+number shortcuts. Then from History's
 ## file list (a fixed start: "as of …", a deleted file's history, no
-## reload), from Compare's files, and a commit on another branch shown in
+## reload), the start chip and its picker (a branch, Current branch, a
+## recent commit), from Compare's files, and a commit on another branch shown in
 ## History (All branches). On fixture `history`: `src/login/auth.rs` was
 ## `src/auth.rs`, edited on `side` under that name; `gone.txt` was added and
 ## deleted; `topic` has one more commit; the file is edited locally. It
@@ -75,7 +76,15 @@ func run() -> void:
 	expect_eq(view.path_label().path, FILE, "the bar names the file")
 	expect(view.path_label().tooltip_text.contains(OLD), "its tooltip has the old name: %s" % view.path_label().tooltip_text)
 	expect(view.filter_count_text().is_empty(), "no count without a filter")
-	expect(view.start_text().is_empty(), "no start chip for a history read from HEAD")
+	expect_eq(view.start_text(), session.current_branch(), "the start chip names the current branch")
+	expect_eq(view.start_chip().theme_type_variation, &"FileHistoryStart", "muted")
+	# The chip sits right after the path, not at the bar's end.
+	var path_label: PathLabel = view.path_label()
+	expect(await wait_until(func() -> bool:
+		return absf(path_label.size.x - (path_label.full_width() + 1.0)) <= 2.0),
+			"the path takes its own width: %.0f for %.0f" % [path_label.size.x, path_label.full_width()])
+	var gap: float = view.start_chip().position.x - (path_label.position.x + path_label.size.x)
+	expect(gap >= 0.0 and gap <= 12.0, "the chip follows the path: %.0f px between them" % gap)
 	expect_eq(list.row_count(), 7, "the uncommitted changes and six commits")
 	expect(list.is_working_row(0), "the uncommitted changes come first")
 	for i: int in SUBJECTS.size():
@@ -179,17 +188,21 @@ func run() -> void:
 	expect_eq(list.row_count(), 7, "the uncommitted changes too")
 	expect(view.filter_count_text().is_empty(), "and the count is gone")
 
-	# The field's options: the rows, History's setting.
+	# The bar's options: the rows (History's setting), then the blame's.
+	expect(view.filter_field().options_button() == null or not view.filter_field().options_button().visible,
+			"the filter has no options button")
 	var options: OptionsPopover = view.options_popover()
 	view.options_button().pressed.emit()
 	expect(options.visible, "the options open")
-	expect_eq(options.ids(), PackedStringArray(["rows"]), "with the rows choice")
+	expect_eq(options.ids(), PackedStringArray(["rows", "ignore_whitespace", DiffPanel.OPTION_MINIMAP, "follow"]),
+			"the rows choice, then the blame's options")
 	expect_eq(options.value("rows"), "detailed", "on Detailed")
 	(options.control("rows") as SegmentedControl).choice_button("compact").pressed.emit()
 	options.hide()
 	expect(list.compact and Core.history_compact(), "Compact switches to one-line rows, for History too")
 	Actions.run_action(&"history.detailed_rows")
 	expect(not list.compact and options.value("rows") == "detailed", "and back, the choice following")
+	expect_eq(view.options_badge().count, 0, "the rows are not counted")
 	list.select_only(rename)
 	expect(await _version_selected(session, FILE), "the rename is selected again")
 
@@ -334,6 +347,36 @@ func run() -> void:
 	expect(await _loaded(session, view), "the history as of topic loads")
 	expect_eq(int(session.file_history_info()["count"]), 7, "topic's commit and the six")
 	expect_eq(view.start_text(), tr("as of %s") % "topic", "the bar names topic")
+	expect_eq(view.start_chip().theme_type_variation, &"FileHistoryStartFixed", "in the accent")
+	# The chip picks where the history is read from.
+	var picker: ComparePicker = view.start_picker()
+	view.start_chip().pressed.emit()
+	expect(picker.visible, "a click on the chip opens the picker")
+	var picks: PackedStringArray = picker.row_labels()
+	expect(not picks.is_empty() and picks[0] == tr("Current branch"), "Current branch first: %s" % picks)
+	expect(picks.has("side") and picks.has("topic"), "then the branches")
+	expect(picker.choose_row("side"), "side is picked")
+	expect(await wait_until(func() -> bool: return String(view.shown_request()["start"]) == "side")
+			and await _loaded(session, view), "the history as of side loads")
+	expect_eq(view.start_text(), tr("as of %s") % "side", "the chip names side")
+	expect(Actions.run_action(&"file_history.start"), "Read history from… runs")
+	expect(picker.visible, "and opens the picker")
+	expect(picker.choose_row(tr("Current branch")), "Current branch is picked")
+	expect(await wait_until(func() -> bool: return String(view.shown_request()["start"]).is_empty())
+			and await _loaded(session, view), "the history from HEAD loads")
+	expect(bool(session.file_history_info()["has_working"]), "with the uncommitted changes")
+	expect_eq(view.start_text(), session.current_branch(), "the chip names the branch again")
+	expect_eq(view.start_chip().theme_type_variation, &"FileHistoryStart", "muted")
+	view.start_chip().pressed.emit()
+	picker.set_filter("Move auth")
+	picker.choose_selected()
+	expect(await wait_until(func() -> bool: return not String(view.shown_request()["start"]).is_empty())
+			and await _loaded(session, view), "a recent commit's history loads")
+	expect_eq(view.start_text(), tr("as of %s") % "Move auth into login", "named by its subject")
+	expect_eq(int(session.file_history_info()["count"]), 3, "as of the move: it and the two before")
+	worktree.open_file_history(FILE, "topic", "topic")
+	expect(await wait_until(func() -> bool: return String(view.shown_request()["start"]) == "topic")
+			and await _loaded(session, view), "topic again")
 	expect(await wait_until(func() -> bool: return list.cursor == 0), "topic's commit is selected")
 	var topic_oid: String = String(list.version_at(0)["oid"])
 	expect_eq(String(list.version_at(0)["subject"]), "Try a longer timeout", "it is topic's commit")

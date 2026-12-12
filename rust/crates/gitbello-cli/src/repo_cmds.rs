@@ -634,19 +634,15 @@ fn change_letter(change: Change) -> &'static str {
     }
 }
 
-/// `file-history <root> <file> [--from <rev>] [--rows a..b] [--lines a..b]
-/// [--patch] [--time]`: the commits that changed a file under every name it
-/// had, newest first, and with `--time` how long the list took. `--lines`
-/// lists the commits that changed those lines (numbered from 1, both
-/// included) instead, `--patch` with each one's change to them.
+/// `file-history <root> <file> [--from <rev>] [--rows a..b] [--time]`: the
+/// commits that changed a file under every name it had, newest first, and
+/// with `--time` how long the list took.
 pub fn file_history(args: &[String]) -> Result<()> {
     use gitbello_core::file_history::{FileHistoryLoader, HistoryLoad};
 
     let mut positional = Vec::new();
     let mut from = "HEAD".to_owned();
     let mut rows = 0..50;
-    let mut lines = None;
-    let mut patch = false;
     let mut time = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
@@ -656,11 +652,6 @@ pub fn file_history(args: &[String]) -> Result<()> {
                 let spec = iter.next().context("--rows needs a range like 0..50")?;
                 rows = crate::parse_range(spec)?;
             }
-            "--lines" => {
-                let spec = iter.next().context("--lines needs lines like 40..62")?;
-                lines = Some(parse_lines(spec)?);
-            }
-            "--patch" => patch = true,
             "--time" => time = true,
             other => positional.push(other),
         }
@@ -669,18 +660,6 @@ pub fn file_history(args: &[String]) -> Result<()> {
         bail!("file-history needs a worktree root and a file (relative to it)");
     };
     let backend = backend()?;
-    if let Some(lines) = lines {
-        return line_history(
-            &backend,
-            Path::new(root),
-            &from,
-            Path::new(file),
-            lines,
-            rows,
-            patch,
-            time,
-        );
-    }
     let loader = FileHistoryLoader::load(&backend, Path::new(root), &from, Path::new(file));
     let progress = loader.progress();
     match progress.state {
@@ -714,93 +693,6 @@ pub fn file_history(args: &[String]) -> Result<()> {
             ms(progress.first_row),
             ms(progress.total),
             progress.passes
-        );
-    }
-    Ok(())
-}
-
-/// `40..62`: lines 40 to 62, both included.
-fn parse_lines(spec: &str) -> Result<gitbello_core::line_log::LineRange> {
-    let (a, b) = spec.split_once("..").context("lines look like 40..62")?;
-    gitbello_core::line_log::LineRange::new(a.trim().parse()?, b.trim().parse()?)
-        .context("lines are numbered from 1")
-}
-
-/// `file-history … --lines a..b`: `git log -L` read as the app reads it.
-#[allow(clippy::too_many_arguments)]
-fn line_history(
-    backend: &CliBackend,
-    root: &Path,
-    from: &str,
-    file: &Path,
-    lines: gitbello_core::line_log::LineRange,
-    rows: std::ops::Range<usize>,
-    patch: bool,
-    time: bool,
-) -> Result<()> {
-    use gitbello_core::line_log::LineCommit;
-    use std::time::{Duration, Instant};
-
-    let slashed = |path: &Path| path.to_string_lossy().replace('\\', "/");
-    let started = Instant::now();
-    let mut first = None;
-    let mut commits: Vec<LineCommit> = Vec::new();
-    backend
-        .line_log(
-            root,
-            from,
-            file,
-            lines,
-            &CancelToken::new(),
-            &mut |commit| {
-                first.get_or_insert_with(|| started.elapsed());
-                commits.push(commit);
-            },
-        )
-        .context("line history failed")?;
-    let total = started.elapsed();
-    let span = |range: Option<gitbello_core::line_log::LineRange>| {
-        range.map_or_else(|| "-".to_owned(), |r| format!("{}..{}", r.start, r.end))
-    };
-    for commit in commits.iter().skip(rows.start).take(rows.len()) {
-        let oid = &commit.commit.oid[..7.min(commit.commit.oid.len())];
-        let Some(file) = commit.commit.files.first() else {
-            println!(
-                "{oid} merge              {}  [not read]",
-                commit.commit.subject
-            );
-            continue;
-        };
-        let stats = file
-            .stats
-            .map_or_else(|| "binary".to_owned(), |(a, r)| format!("+{a} -{r}"));
-        let name = match &file.original_path {
-            Some(old) => format!("{} <- {}", slashed(&file.path), slashed(old)),
-            None => slashed(&file.path),
-        };
-        println!(
-            "{oid} {} {stats:>8} {:>9} <- {:<9} {}  [{name}]",
-            change_letter(file.change),
-            span(commit.range),
-            span(commit.parent_range),
-            commit.commit.subject
-        );
-        if patch {
-            print!("{}", String::from_utf8_lossy(&commit.patch));
-        }
-    }
-    eprintln!(
-        "{} commits · lines {}..{}",
-        commits.len(),
-        lines.start,
-        lines.end
-    );
-    if time {
-        let ms = |d: Option<Duration>| d.map_or(0.0, |d| d.as_secs_f64() * 1e3);
-        eprintln!(
-            "first row {:.0} ms · full list {:.0} ms",
-            ms(first),
-            ms(Some(total))
         );
     }
     Ok(())
