@@ -138,8 +138,8 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.fold_in")), "Fold in changes is available")
 	expect(Actions.run_action(&"commit.fold_in"), "Fold in changes runs")
 	expect(await wait_until(func() -> bool: return ops.confirm_dialog().visible), "a conflicting fold-in asks first")
-	expect(ops.confirm_dialog().dialog_text.begins_with("Conflicts with “Improve app”."),
-			"it names the commit: %s" % ops.confirm_dialog().dialog_text)
+	expect(ops.confirm_dialog().question_text().contains("Conflicts with “Improve app”"),
+			"it names the commit: %s" % ops.confirm_dialog().question_text())
 	expect_eq(ops.confirm_dialog().get_ok_button().text, "Fold in anyway", "and offers to fold in anyway")
 	ops.confirm_dialog().hide()
 	expect_eq(String(session.status().get("oid", "")), folded_head, "nothing was rewritten")

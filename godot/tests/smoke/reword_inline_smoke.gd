@@ -113,8 +113,8 @@ func run() -> void:
 	header.summary_edit().text = "Improve app again"
 	view.show_in_history(parent, true)
 	expect(await wait_until(func() -> bool: return history.leave_dialog() != null), "another commit asks first")
-	expect(history.leave_dialog().dialog_text.contains("Improve app in place"), "naming the commit: %s"
-			% history.leave_dialog().dialog_text)
+	expect(history.leave_dialog().question_text().contains("Improve app in place"), "naming the commit: %s"
+			% history.leave_dialog().question_text())
 	history.answer_leave("cancel")
 	expect(await wait_until(func() -> bool: return String(page.commit_target().get("hash", "")) == reworded),
 			"Cancel goes back to the edited commit")

@@ -25,7 +25,7 @@ var reset_all: Button = Button.new()
 var _scroll: ScrollContainer = ScrollContainer.new()
 var _list: VBoxContainer = VBoxContainer.new()
 var _empty: Label = Label.new()
-var _confirm: ConfirmationDialog = ConfirmationDialog.new()
+var _confirm: FormDialog = (load("res://ui/form_dialog/form_dialog.tscn") as PackedScene).instantiate() as FormDialog
 ## id -> the row's controls (see `_add_row`).
 var _rows: Dictionary[StringName, Dictionary] = {}
 ## Category (as shown) -> {header, button, count, ids}.
@@ -56,7 +56,7 @@ func _init() -> void:
 	toolbar.add_child(changed_filter)
 	reset_all.theme_type_variation = &"ToolbarButton"
 	reset_all.icon = AppTheme.icon(&"Reload")
-	reset_all.pressed.connect(func() -> void: _confirm.popup_centered())
+	reset_all.pressed.connect(ask_reset)
 	toolbar.add_child(reset_all)
 
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -74,7 +74,6 @@ func _init() -> void:
 	_empty.hide()
 	body.add_child(_empty)
 
-	_confirm.confirmed.connect(Actions.reset_all_shortcuts)
 	add_child(_confirm)
 	Actions.actions_changed.connect(_queue_refresh)
 
@@ -87,7 +86,6 @@ func _ready() -> void:
 		if _key_mode and search.text().is_empty():
 			_key_query = ""
 		_filter())
-	_confirm.get_ok_button().theme_type_variation = &"DangerButton"
 	_translate()
 	_rebuild()
 
@@ -587,6 +585,16 @@ func _filter() -> void:
 	_empty.text = tr("No shortcuts use these keys") if not _key_query.is_empty() else tr("No shortcuts match")
 
 
+## Asks before every shortcut goes back to its default.
+func ask_reset() -> void:
+	_confirm.begin("Reset shortcuts", "Reset", func(_values: Dictionary) -> void: Actions.reset_all_shortcuts())
+	_confirm.narrow()
+	_confirm.set_ok_icon(AppTheme.icon(&"Undo"))
+	_confirm.make_destructive()
+	_confirm.add_note("Every shortcut goes back to its default.")
+	_confirm.open()
+
+
 func _translate() -> void:
 	search.placeholder = tr("Press a shortcut…") if _key_mode else tr("Filter shortcuts")
 	if key_search != null:
@@ -594,7 +602,3 @@ func _translate() -> void:
 	changed_filter.tooltip_text = tr("Changed shortcuts only")
 	reset_all.text = tr("Reset All…")
 	reset_all.tooltip_text = tr("Every shortcut back to its default")
-	_confirm.title = tr("Reset shortcuts")
-	_confirm.dialog_text = tr("Restore every shortcut to its default?")
-	_confirm.ok_button_text = tr("Reset")
-	_confirm.cancel_button_text = tr("Cancel")

@@ -374,7 +374,9 @@ func _shot_dialog(dialog: AcceptDialog, step: String) -> void:
 	var big: Image = image.duplicate() as Image
 	big.resize(image.get_width() * 2, image.get_height() * 2, Image.INTERPOLATE_NEAREST)
 	big.save_png(path.trim_suffix(".png") + "-2x.png")
-	print("SHOT ", path, " · ", dialog.title, " · ", dialog.dialog_text, " · ", dialog.get_ok_button().text)
+	var form: FormDialog = dialog as FormDialog
+	print("SHOT ", path, " · ", dialog.title, " · ", form.question_text() if form != null else dialog.dialog_text,
+			" · ", form.button_texts() if form != null else PackedStringArray([dialog.get_ok_button().text]))
 
 
 func _until(condition: Callable, seconds: float = 30.0) -> void:

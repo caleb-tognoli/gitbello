@@ -60,7 +60,7 @@ func run() -> void:
 	(form.field("summary") as LineEdit).text = "Reworded in gitbello"
 	form.revalidate()
 	expect(form.submit(), "the message is accepted")
-	var confirm: ConfirmationDialog = ops.confirm_dialog()
+	var confirm: FormDialog = ops.confirm_dialog()
 	expect(not confirm.visible, "an unpushed commit does not ask")
 	expect(await wait_until(func() -> bool:
 		var now: String = String(session.status().get("oid", ""))
@@ -83,7 +83,7 @@ func run() -> void:
 	expect_eq(int(session.rewrite_check(root, "drop").get("pushed", 0)), 2, "two pushed commits are rewritten")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.drop")) and Actions.run_action(&"commit.drop"), "Drop runs")
 	expect(await wait_until(func() -> bool: return confirm.visible), "dropping a pushed commit asks first")
-	expect(confirm.dialog_text.contains("force push"), "it says a force push follows: %s" % confirm.dialog_text)
+	expect(confirm.question_text().contains("force push"), "it says a force push follows: %s" % confirm.question_text())
 	confirm.get_ok_button().pressed.emit()
 	expect(await wait_until(func() -> bool:
 		return String(session.undoable_commit().get("rewrite", "")) == "drop"), "the undo strip offers the drop")

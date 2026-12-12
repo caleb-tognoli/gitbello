@@ -29,6 +29,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   on with Diff: All files in the list's options popover or the palette; each view keeps
   its own setting.
 
+### Questions
+- The small yes/no questions (Force push, Revert, Abort, the history rewrites, Switch with
+  local changes, Unsaved edits, Amend pushed commit, Stop tracking, Home's and the
+  Reset questions…) look like the delete forms: a row names what they act on, with
+  badges for what matters ("1 pushed", "Detached HEAD"), instead of a sentence.
+- Every dialog has one button order on every platform: Cancel then the primary button on
+  the right, a second answer such as Discard or Leave them apart on the left (Discard in
+  red). Primary buttons carry the operation's icon, delete and discard forms included.
+
 ### Commit details
 - Reword an unpushed commit in place: in History's details, a click on the summary or
   message edits it, Enter (Ctrl+Enter in the message) rewords and Escape cancels. Leaving

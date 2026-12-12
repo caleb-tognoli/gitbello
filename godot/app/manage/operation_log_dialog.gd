@@ -101,6 +101,8 @@ func _ready() -> void:
 	_confirm_body.add_theme_constant_override(&"separation", 6)
 	_confirm.add_child(_confirm_body)
 	add_child(_confirm)
+	_confirm.get_ok_button().icon = Actions.icon(&"oplog.restore")
+	FormDialog.align_right(_confirm, _confirm.get_ok_button())
 
 
 func _notification(what: int) -> void:

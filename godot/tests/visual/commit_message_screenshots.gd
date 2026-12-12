@@ -103,8 +103,8 @@ func _ready() -> void:
 		view.show_view(WorktreeView.View.CHANGES)
 		if not await _wait(func() -> bool: return history.leave_dialog() != null):
 			return
-		var dialog: ConfirmationDialog = history.leave_dialog()
-		print("  question: ", dialog.title, " / ", dialog.dialog_text)
+		var dialog: FormDialog = history.leave_dialog()
+		print("  question: ", dialog.title, " / ", dialog.question_text(), " / ", dialog.button_texts())
 		var centre: Vector2 = (Vector2(get_window().size) - Vector2(dialog.size)) / 2.0
 		await _shot("leave-" + mode, dialog, centre)
 		history.answer_leave("cancel")

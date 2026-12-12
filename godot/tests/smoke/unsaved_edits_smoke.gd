@@ -51,7 +51,7 @@ func run() -> void:
 	var index: int = _session.change_index("app.txt")
 	var pick: String = String(list.row(index).get("pick", ""))
 	list.toggle_rows(PackedInt32Array([index]))
-	expect(_dialog_says("Save them first?"), "ticking asks first: %s" % _dialog_text())
+	expect(_dialog_says("|Save and proceed|"), "ticking asks first: %s" % _dialog_text())
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect_eq(String(list.row(_session.change_index("app.txt")).get("pick", "")), pick, "Cancel ticks nothing")
@@ -85,13 +85,13 @@ func run() -> void:
 	list.select_only(_session.change_index("app.txt"))
 	list.grab_focus()
 	press("Delete")
-	expect(_dialog_says("Save them first?"), "Discard asks to save first")
+	expect(_dialog_says("|Save and proceed|"), "Discard asks to save first")
 	_unsaved.answer("cancel")
 	expect(not _view.discard_form().visible, "Cancel does not go on to the discard question")
 
 	# Another file: Save / Discard / Cancel. Cancel keeps the file shown.
 	_select(list, "notes.txt")
-	expect(_dialog_says("Save your edits to app.txt?"), "showing another file asks: %s" % _dialog_text())
+	expect(_dialog_says("|Save|Discard|app.txt"), "showing another file asks: %s" % _dialog_text())
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect_eq(list.path_at(list.cursor), "app.txt", "Cancel goes back to app.txt")
@@ -107,7 +107,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return bool(_session.draft_status().get("ready", false)), 5000), "back on app.txt")
 	await _type_at_end("W")
 	page.show_view(WorktreeView.View.HISTORY)
-	expect(_dialog_says("Save your edits to app.txt?"), "leaving Changes asks")
+	expect(_dialog_says("|Save|Discard|app.txt"), "leaving Changes asks")
 	expect_eq(page.view, WorktreeView.View.CHANGES, "Changes stays while it asks")
 	_unsaved.answer("ok")
 	expect(await wait_until(func() -> bool:
@@ -132,7 +132,7 @@ func run() -> void:
 	expect(panel.disk_bar_text().contains("Reload") and panel.disk_bar_text().contains("Overwrite"),
 			"Reload and Overwrite: %s" % panel.disk_bar_text())
 	Actions.run_action(&"changes.save_file")
-	expect(_dialog_says("Overwrite it with your edits?"), "Save asks before overwriting: %s" % _dialog_text())
+	expect(_dialog_says("Changed on disk|Overwrite|"), "Save asks before overwriting: %s" % _dialog_text())
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect_eq(read_file(file), "outside\n", "Cancel writes nothing")
@@ -151,7 +151,7 @@ func run() -> void:
 	# Another tab, closing the tab, quitting: each asks; Cancel stays.
 	await _type_at_end("T")
 	var other: RepoTab = main.open_repo(fixtures.path_join("repo-19"))
-	expect(_dialog_says("Save your edits to app.txt?"), "another tab asks")
+	expect(_dialog_says("|Save|Discard|app.txt"), "another tab asks")
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect(main.current_page() == page, "Cancel stays on the tab")
@@ -159,12 +159,12 @@ func run() -> void:
 	main.close_tab(_index_of(main, other))
 	expect_eq(main.tab_count(), 1, "a tab without edits closes without a question")
 	main.close_tab(_index_of(main, page))
-	expect(_dialog_says("Save your edits to app.txt?"), "closing the tab asks")
+	expect(_dialog_says("|Save|Discard|app.txt"), "closing the tab asks")
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect_eq(main.tab_count(), 1, "Cancel keeps the tab open")
 	main.request_quit()
-	expect(_dialog_says("Save your edits to app.txt?"), "quitting asks")
+	expect(_dialog_says("|Save|Discard|app.txt"), "quitting asks")
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect_eq(main.tab_count(), 1, "Cancel quits nothing")
@@ -177,7 +177,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return _view.commit_box().can_commit(), 5000), "Commit is on")
 	var changes: int = _session.change_count()
 	_view.commit()
-	expect(_dialog_says("Save them first?"), "Commit asks first")
+	expect(_dialog_says("|Save and proceed|"), "Commit asks first")
 	_unsaved.answer("ok")
 	expect(await wait_until(func() -> bool: return _session.change_count() < changes and not _unsaved.is_dirty(), 15_000),
 			"Save and proceed commits the saved file")
@@ -228,8 +228,11 @@ func _type_at_end(text: String) -> void:
 
 
 func _dialog_text() -> String:
-	var dialog: ConfirmationDialog = _unsaved.open_dialog()
-	return dialog.dialog_text if dialog != null else "(no question)"
+	var dialog: FormDialog = _unsaved.open_dialog()
+	if dialog == null:
+		return "(no question)"
+	var alternative: String = dialog.alternative_button().text if dialog.alternative_button().visible else ""
+	return "|".join([dialog.title, dialog.get_ok_button().text, alternative, dialog.question_text()])
 
 
 func _dialog_says(text: String) -> bool:

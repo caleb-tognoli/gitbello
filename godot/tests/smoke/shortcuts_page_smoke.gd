@@ -148,7 +148,9 @@ func run() -> void:
 
 	# Reset all
 	expect(not page.reset_all.disabled, "Reset all is available with changes")
-	page._confirm.confirmed.emit()
+	page.ask_reset()
+	expect(page._confirm.visible, "Reset all asks first")
+	page._confirm.submit()
 	await get_tree().process_frame
 	expect_eq(Actions.modified_count(), 0, "Reset all restores every default")
 	expect(Core.keybindings().is_empty(), "and empties the config's keybindings")

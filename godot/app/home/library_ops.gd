@@ -26,8 +26,8 @@ var is_open: Callable = Callable()
 var close_repo: Callable = Callable()
 
 var _form: FormDialog = FORM.instantiate() as FormDialog
-## Rebuilt for each question (see `_ask`).
-var _confirm: ConfirmationDialog = null
+## The yes/no questions (see `_question`).
+var _confirm: FormDialog = FORM.instantiate() as FormDialog
 var _scan: ScanDialog = ScanDialog.new()
 ## Clone jobs: job id -> `{job, url, path, name, percent, text, error}`.
 var _clones: Dictionary[int, Dictionary] = {}
@@ -52,6 +52,7 @@ var _default_branch_job: int = -1
 
 func _ready() -> void:
 	add_child(_form)
+	add_child(_confirm)
 	add_child(_scan)
 	_form.field_changed.connect(_on_field_changed)
 	_form.canceled.connect(_on_form_canceled)
@@ -66,7 +67,7 @@ func form() -> FormDialog:
 
 
 ## The last question asked (for tests), or null.
-func confirm_dialog() -> ConfirmationDialog:
+func confirm_dialog() -> FormDialog:
 	return _confirm
 
 
@@ -351,8 +352,11 @@ func add_folder(path: String) -> void:
 		if not String(result.get("root", "")).is_empty():
 			open_requested.emit(path)
 			return
-		_ask("Not a git repository", tr("“%s” is not in a git repository.") % path,
-				"Initialize here", init_folder.bind(path), "Scan inside", scan.bind(path)))
+		var question: FormDialog = _question("Not a git repository", "Initialize here", &"FolderAdd",
+				init_folder.bind(path))
+		question.set_alternative("Scan inside", scan.bind(path))
+		question.add_subject(&"Folder", _folder_name(path), [], "", "", path)
+		question.open())
 
 
 ## Scans `root` (or a folder chosen now) for repositories to add.
@@ -379,9 +383,11 @@ func relocate_to(chosen: String, path: String) -> void:
 			_toast_error("Not a git repository", tr("“%s” is not in a git repository.") % chosen)
 			return
 		if int(result.get("same_root", -1)) == 0:
-			_ask("Different repository",
-					tr("“%s” has a different history than “%s”. Use it anyway?") % [root, path],
-					"Use anyway", _relocate.bind(path, root))
+			var question: FormDialog = _question("Different repository", "Use anyway", &"Folder",
+					_relocate.bind(path, root))
+			question.add_subject(&"Folder", _folder_name(path), [{"text": tr("Different history"), "tone": &"warning"}],
+					"→", _folder_name(root), root)
+			question.open()
 			return
 		_relocate(path, root))
 
@@ -409,13 +415,13 @@ func rename(path: String, current_name: String) -> void:
 ## repository's tab closes, after asking.
 func remove(path: String) -> void:
 	if is_open.is_valid() and bool(is_open.call(path)):
-		_ask("Remove from list",
-				tr("“%s” is open. Remove it from the list and close its tab?") % path.replace("\\", "/").get_file(),
-				"Remove and close tab", func() -> void:
-					if close_repo.is_valid():
-						close_repo.call(path)
-					_remove(path))
-		_confirm.get_ok_button().theme_type_variation = &"DangerButton"
+		var question: FormDialog = _question("Remove from list", "Remove and close tab", &"Remove", func() -> void:
+			if close_repo.is_valid():
+				close_repo.call(path)
+			_remove(path), true)
+		question.add_subject(&"Folder", _folder_name(path), [{"text": tr("Open in a tab")}], "", "", path)
+		question.add_note("Its files stay where they are.")
+		question.open()
 		return
 	_remove(path)
 
@@ -479,29 +485,21 @@ func _check(path: String, expected_for: String, done: Callable) -> void:
 	_checks[job] = done
 
 
-## A question whose OK (`ok_text`) runs `run`, with an optional second
-## choice `extra_text` that runs `extra`.
-func _ask(title_text: String, text: String, ok_text: String, run: Callable,
-		extra_text: String = "", extra: Callable = Callable()) -> void:
-	if _confirm != null:
-		_confirm.queue_free()
-	_confirm = ConfirmationDialog.new()
-	_confirm.title = tr(title_text)
-	_confirm.dialog_text = text
-	_confirm.dialog_autowrap = true
-	_confirm.ok_button_text = tr(ok_text)
-	_confirm.cancel_button_text = tr("Cancel")
-	_confirm.get_ok_button().theme_type_variation = &"PrimaryButton"
-	_confirm.confirmed.connect(func() -> void: run.call())
-	if not extra_text.is_empty():
-		_confirm.add_button(tr(extra_text), false, &"extra")
-		_confirm.custom_action.connect(func(_action: StringName) -> void:
-			_confirm.hide()
-			extra.call())
-	add_child(_confirm)
-	FormDialog.align_right(_confirm, _confirm.get_ok_button())
-	_confirm.min_size.x = _confirm.get_theme_constant(&"width", &"FormDialog")
-	_confirm.popup_centered()
+## Starts a yes/no question whose OK (`ok_text`, with `icon`) runs `run`;
+## name what it acts on with `add_subject`, then `open()` it.
+func _question(title_text: String, ok_text: String, icon: StringName, run: Callable,
+		danger: bool = false) -> FormDialog:
+	_confirm.begin(title_text, ok_text, func(_values: Dictionary) -> void: run.call())
+	_confirm.narrow()
+	_confirm.set_ok_icon(AppTheme.icon(icon))
+	if danger:
+		_confirm.make_destructive()
+	return _confirm
+
+
+## A folder's last part, as Home names a repository.
+static func _folder_name(path: String) -> String:
+	return path.replace("\\", "/").trim_suffix("/").get_file()
 
 
 func _toast_error(title_text: String, message: String) -> void:

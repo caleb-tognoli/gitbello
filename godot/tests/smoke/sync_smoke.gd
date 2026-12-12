@@ -209,10 +209,10 @@ func _commit_and_push(repo: String, session: RepoSession, button: BigButton, fil
 ## Accepts the force push confirmation, which names the rewrite, and waits
 ## for the push.
 func _confirm_force_push(ops: RepoOps, session: RepoSession) -> void:
-	var confirm: ConfirmationDialog = ops.confirm_dialog()
+	var confirm: FormDialog = ops.confirm_dialog()
 	expect(await wait_until(func() -> bool: return confirm.visible), "Force push asks first")
-	expect(confirm.dialog_text.begins_with("Replace the old versions of your commits on origin/"),
-			"the confirmation names the rewrite: %s" % confirm.dialog_text)
+	expect(confirm.question_text().contains("Rewritten commits"),
+			"the confirmation names the rewrite: %s" % confirm.question_text())
 	confirm.get_ok_button().pressed.emit()
 	expect(await wait_until(func() -> bool: return _ahead(session) == 0 and _behind(session) == 0),
 			"force pushed: ahead %d, behind %d" % [_ahead(session), _behind(session)])

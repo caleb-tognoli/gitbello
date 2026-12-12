@@ -6,9 +6,12 @@ extends ConfirmationDialog
 ## Labels sit in a column left of their fields; notes added before the first
 ## field introduce the form, later ones are hints under the field above.
 ## `set_menu` joins a ▾ to OK with other ways to submit (a split button).
-## The buttons sit on the right, Cancel then OK.
+## The buttons sit on the right, Cancel then OK; a second answer
+## (`set_alternative`, Discard) sits apart at the left end.
 ## Delete forms list what goes as item rows (`add_item`): a check box, an
 ## icon, the name in a chip and short facts coloured by tone.
+## A question (`add_subject`) names what it acts on the same way, without the
+## check box, with at most one dim line (`add_note`) under it.
 
 ## The user changed field `key` (code setting a value does not count).
 signal field_changed(key: String)
@@ -46,6 +49,9 @@ var _lists: Array[ScrollContainer] = []
 ## Item rows' facts (see `add_item`), and the fields the user changed.
 var _facts: Dictionary[String, HBoxContainer] = {}
 var _touched: Dictionary[String, bool] = {}
+## The second answer at the left end (see `set_alternative`) and what it runs.
+var _alternative: Button = null
+var _on_alternative: Callable = Callable()
 
 @onready var _intro: VBoxContainer = %Intro
 @onready var _box: GridContainer = %Fields
@@ -60,6 +66,9 @@ func _ready() -> void:
 	_menu_button.tooltip_text = "More options"
 	_menu_button.pressed.connect(_open_menu)
 	add_child(_menu)
+	_alternative = add_button("", false, &"alternative")
+	_alternative.hide()
+	custom_action.connect(_on_custom_action)
 	_arrange_buttons()
 	# Height the dialog gains goes to a list's row (see `add_list`).
 	_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -77,22 +86,41 @@ func _arrange_buttons() -> void:
 	align_right(self, _split)
 
 
-## Right-aligns `dialog`'s buttons as forms have them: Cancel, then `ok` (the
-## OK button or what holds it), then any others.
+## Arranges `dialog`'s buttons as every dialog in the app has them, on every
+## platform: other answers (`add_button` ones: Discard, Leave them) apart at
+## the left end, then Cancel and `ok` (the OK button or what holds it) on the
+## right.
 static func align_right(dialog: ConfirmationDialog, ok: Control) -> void:
 	var row: HBoxContainer = ok.get_parent() as HBoxContainer
-	row.move_child(dialog.get_cancel_button(), 1)
-	row.move_child(ok, 2)
-	# The first spacer pushes the buttons right; the others would centre them.
-	# The dialog shows and hides them itself, so they stop expanding and move
-	# to the left end, where their gaps are taken from the first.
+	var cancel: Button = dialog.get_cancel_button()
+	# Our own spacer pushes Cancel and OK right: the dialog shows and hides
+	# its spacers with the buttons they came with, so they stop expanding and
+	# go beside ours, where their gaps are taken from it.
+	var push: Control = null
+	var others: Array[Node] = []
 	var spacers: Array[Control] = []
 	for child: Node in row.get_children(true):
-		if child.get_class() == "Control":
+		if child.has_meta(&"push"):
+			push = child as Control
+		elif child.get_class() == "Control":
 			spacers.append(child as Control)
-	for i: int in range(1, spacers.size()):
-		spacers[i].size_flags_horizontal = Control.SIZE_FILL
-		row.move_child(spacers[i], 0)
+		elif child != cancel and child != ok:
+			others.append(child)
+	if push == null:
+		push = Control.new()
+		push.set_meta(&"push", true)
+		push.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(push)
+	push.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var order: Array[Node] = others.duplicate()
+	for spacer: Control in spacers:
+		spacer.size_flags_horizontal = Control.SIZE_FILL
+		order.append(spacer)
+	order.append(push)
+	order.append(cancel)
+	order.append(ok)
+	for i: int in order.size():
+		row.move_child(order[i], i)
 
 
 func _notification(what: int) -> void:
@@ -107,6 +135,8 @@ func begin(title_text: String, ok_text: String, on_submit: Callable) -> void:
 	cancel_button_text = tr("Cancel")
 	get_ok_button().theme_type_variation = &"PrimaryButton"
 	get_ok_button().icon = null
+	_alternative.hide()
+	_on_alternative = Callable()
 	_on_submit = on_submit
 	validator = Callable()
 	for parent: Node in [_intro, _box]:
@@ -298,9 +328,61 @@ func _on_menu_id(id: int) -> void:
 	run.call(current)
 
 
-## Makes OK the red button of a delete or discard (until the next `begin`).
+## Makes OK the red button of a delete or discard (until the next `begin`),
+## with the delete icon unless `set_ok_icon` gave it another.
 func make_destructive() -> void:
 	get_ok_button().theme_type_variation = &"DangerButton"
+	if get_ok_button().icon == null:
+		get_ok_button().icon = AppTheme.icon(&"Remove")
+
+
+## A second answer, apart at the left end (until the next `begin`): `run`
+## runs when it is pressed and the dialog closes. `danger` makes it red
+## (Discard).
+func set_alternative(text: String, run: Callable, danger: bool = false) -> Button:
+	_alternative.text = tr(text)
+	_alternative.theme_type_variation = &"DangerButton" if danger else &""
+	_on_alternative = run
+	_alternative.show()
+	return _alternative
+
+
+## The texts of the shown buttons, left to right (for tests and
+## screenshots).
+func button_texts() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for node: Node in get_cancel_button().get_parent().find_children("*", "Button", true, false):
+		var button: Button = node as Button
+		if button.visible and not button.text.is_empty():
+			out.append(button.text)
+	return out
+
+
+## The answer set with `set_alternative` (for tests).
+func alternative_button() -> Button:
+	return _alternative
+
+
+func _on_custom_action(action: StringName) -> void:
+	if action != &"alternative":
+		return
+	var run: Callable = _on_alternative
+	hide()
+	if run.is_valid():
+		run.call()
+
+
+## What a question shows, one line per subject row (its chips, words and
+## facts) and dim line, for tests and screenshots.
+func question_text() -> String:
+	var lines: PackedStringArray = PackedStringArray()
+	for parent: Node in [_intro, _box]:
+		for child: Node in parent.get_children():
+			if child.has_meta(&"subject"):
+				lines.append(String(child.get_meta(&"subject")))
+			elif child is Label and (child as Label).theme_type_variation == &"DimLabel" and child.visible:
+				lines.append((child as Label).text)
+	return "\n".join(lines)
 
 
 ## Shows or hides field `key` with its label. The dialog keeps its width;
@@ -378,6 +460,58 @@ func add_item(key: String, icon: StringName, text: String, value: bool = true, f
 	_add_label("")
 	_box.add_child(row)
 	return row.get_meta(&"check") as CheckBox
+
+
+## What a question acts on: `icon`, `text` in a chip and, with `link`, a dim
+## word and `other` in a second chip ("feature → origin", "topic into
+## main"), then `facts` as badges (see `add_item`). `code` tints the icon
+## as a file's status does. No check box: a question has nothing to tick.
+func add_subject(icon: StringName, text: String, facts: Array = [], link: String = "", other: String = "",
+		tooltip: String = "", code: String = "") -> HBoxContainer:
+	var row: HBoxContainer = HBoxContainer.new()
+	row.tooltip_text = tooltip
+	# The facts end at the dialog's right edge, under OK.
+	row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var icon_rect: TextureRect = _icon(icon)
+	if FileRowPainter.CODE_COLORS.has(code):
+		icon_rect.modulate = get_theme_color(FileRowPainter.CODE_COLORS[code], FileRowPainter.THEME_TYPE)
+	row.add_child(icon_rect)
+	row.add_child(_name_chip(text))
+	var shown: String = text
+	if not link.is_empty():
+		var word: Label = Label.new()
+		word.text = tr(link)
+		word.theme_type_variation = &"DimLabel"
+		row.add_child(word)
+		row.add_child(_name_chip(other))
+		shown += " %s %s" % [word.text, other]
+	var spacer: Control = Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.custom_minimum_size.x = float(get_theme_constant(&"separation", THEME_TYPE) * 2)
+	spacer.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(spacer)
+	var facts_box: HBoxContainer = HBoxContainer.new()
+	facts_box.mouse_filter = Control.MOUSE_FILTER_PASS
+	facts_box.add_theme_constant_override(&"separation", get_theme_constant(&"gap", BADGE))
+	row.add_child(facts_box)
+	_show_facts(facts_box, facts)
+	for fact: Dictionary in facts:
+		shown += " · " + String(fact["text"])
+	row.set_meta(&"subject", shown)
+	_add_label("")
+	_box.add_child(row)
+	return row
+
+
+## A name in a chip, as item rows and subjects show it.
+func _name_chip(text: String) -> PanelContainer:
+	var chip: PanelContainer = PanelContainer.new()
+	chip.theme_type_variation = &"RefChip"
+	chip.mouse_filter = Control.MOUSE_FILTER_PASS
+	var label: Label = Label.new()
+	label.text = text
+	chip.add_child(label)
+	return chip
 
 
 ## Item rows (`{icon, text, facts, tooltip, code}`, see `add_item`) in a list that
@@ -776,7 +910,7 @@ func add_note(text: String) -> Label:
 	note.theme_type_variation = &"DimLabel"
 	# Wrapping needs a width up front, or the label measures itself tall.
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	note.custom_minimum_size.x = float(get_theme_constant(&"note_width", THEME_TYPE))
+	note.custom_minimum_size.x = float(mini(get_theme_constant(&"note_width", THEME_TYPE), _width))
 	if _box.get_child_count() == 0:
 		_intro.add_child(note)
 		_intro.show()
@@ -817,6 +951,8 @@ func error_text() -> String:
 
 
 func open() -> void:
+	# A question with only a line has no fields: no gap for them.
+	_box.visible = _box.get_child_count() > 0
 	_validate()
 	_fit_label_column()
 	_fit_lists()
@@ -897,6 +1033,8 @@ func _shrink_to_content() -> void:
 
 
 func _add_label(text: String, top: bool = false) -> void:
+	# Fields added after `open` show the grid `open` hid while it was empty.
+	_box.show()
 	var label: Label = Label.new()
 	label.text = text
 	label.custom_minimum_size.x = float(get_theme_constant(&"label_width", THEME_TYPE))

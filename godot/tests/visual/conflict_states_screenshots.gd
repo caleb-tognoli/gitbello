@@ -40,6 +40,8 @@ func _ready() -> void:
 	await get_tree().process_frame
 	var page: RepoTab = main.open_repo(repo)
 	var session: RepoSession = page.session
+	# History reads the graph once it shows.
+	page.show_view(WorktreeView.View.HISTORY)
 	if not await _wait(func() -> bool: return session.is_ready() and session.graph_row_count() > 0):
 		get_tree().quit(3)
 		return
@@ -73,7 +75,7 @@ func _ready() -> void:
 	# Abort names the commit by subject.
 	ops.abort_operation()
 	await _wait(func() -> bool: return ops.confirm_dialog().visible)
-	print("ABORT ", ops.confirm_dialog().dialog_text)
+	print("ABORT ", ops.confirm_dialog().question_text(), " · ", ops.confirm_dialog().button_texts())
 	await _shot("cherry-pick-abort-confirmation")
 	ops.confirm_dialog().get_ok_button().pressed.emit()
 	await _wait(func() -> bool: return session.operation().is_empty())

@@ -79,7 +79,7 @@ func run() -> void:
 
 	# A choice asks to save first; Save and proceed saves, then resolves.
 	view.resolve_block(0, "theirs")
-	expect(_unsaved.open_dialog() != null and _unsaved.open_dialog().dialog_text.contains("Save them first?"),
+	expect(_unsaved.open_dialog() != null and _unsaved.open_dialog().get_ok_button().text == "Save and proceed",
 			"the choice asks to save first")
 	_unsaved.answer("ok")
 	expect(await wait_until(func() -> bool:

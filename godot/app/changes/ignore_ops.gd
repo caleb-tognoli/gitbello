@@ -51,8 +51,7 @@ var _untrack_note: Label = null
 ## Fields are being set by code: their changes are not the user's.
 var _setting: bool = false
 ## Asks before stopping tracking from the rules viewer.
-var _confirm: ConfirmationDialog = ConfirmationDialog.new()
-var _pending: Callable = Callable()
+var _confirm: FormDialog = null
 
 
 func _ready() -> void:
@@ -63,11 +62,7 @@ func _ready() -> void:
 	_timer.wait_time = PREVIEW_DELAY
 	_timer.timeout.connect(_load_preview)
 	add_child(_timer)
-	_confirm.confirmed.connect(func() -> void:
-		if _pending.is_valid():
-			_pending.call()
-		_pending = Callable())
-	_confirm.canceled.connect(func() -> void: _pending = Callable())
+	_confirm = FORM.instantiate() as FormDialog
 	add_child(_confirm)
 
 
@@ -417,20 +412,20 @@ func remove_rule(source: int, line: int, text: String) -> void:
 func confirm_untrack(source: int, line: int, count: int, text: String) -> void:
 	if session == null or count <= 0:
 		return
-	_confirm.title = tr("Stop tracking")
-	_confirm.dialog_text = (tr("Stop tracking the 1 file that %s matches?") % text if count == 1
-			else tr("Stop tracking the %d files that %s matches?") % [count, text])
-	_confirm.ok_button_text = tr("Stop tracking")
-	_pending = func() -> void:
+	_confirm.begin("Stop tracking", "Stop tracking", func(_values: Dictionary) -> void:
 		var job: int = session.untrack_ignored(source, line)
 		if job >= 0 and feedback != null:
 			feedback.track(session, job, "Stopping tracking", tr("Stopped tracking the files %s matches") % text,
-					null, Callable(), undo)
-	_confirm.popup_centered()
+					null, Callable(), undo))
+	_confirm.narrow()
+	_confirm.set_ok_icon(AppTheme.icon(&"GitIgnore"))
+	_confirm.add_subject(&"GitIgnore", text, [{"text": tr("1 file") if count == 1 else tr("%d files") % count}])
+	_confirm.add_note("The files stay on disk; git stops tracking them.")
+	_confirm.open()
 
 
 ## The confirmation of `confirm_untrack` (for tests).
-func untrack_confirmation() -> ConfirmationDialog:
+func untrack_confirmation() -> FormDialog:
 	return _confirm
 
 

@@ -9,6 +9,7 @@ extends AcceptDialog
 const THEME_TYPE: StringName = &"SettingsDialog"
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
 const KEYBOARD: String = "Keyboard"
+const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
 const CATEGORIES: Array = [
 	[
 		"General",
@@ -108,7 +109,7 @@ var _headers: Array[Label] = []
 var _refreshers: Dictionary[StringName, Callable] = {}
 var _category: String = "General"
 var _refreshing: bool = false
-var _reset: ConfirmationDialog = ConfirmationDialog.new()
+var _reset: FormDialog = FORM.instantiate() as FormDialog
 var _reset_all: Button
 var _scroll: ScrollContainer = ScrollContainer.new()
 var _shortcut_header: Label = Label.new()
@@ -160,10 +161,6 @@ func _init() -> void:
 	categories.item_selected.connect(_on_category_selected)
 	search.changed.connect(_filter)
 
-	_reset.title = "Reset settings"
-	_reset.dialog_text = "Restore every setting to its default?"
-	_reset.ok_button_text = "Reset"
-	_reset.confirmed.connect(reset_to_defaults)
 	add_child(_reset)
 
 
@@ -179,7 +176,6 @@ func _notification(what: int) -> void:
 func _ready() -> void:
 	_translate()
 	get_ok_button().theme_type_variation = &"PrimaryButton"
-	_reset.get_ok_button().theme_type_variation = &"DangerButton"
 	for row: Dictionary in _rows:
 		(row.label as Label).custom_minimum_size.x = get_theme_constant(&"label_width", THEME_TYPE)
 	_refresh(&"")
@@ -560,9 +556,6 @@ func _translate() -> void:
 	search.placeholder = tr("Filter settings")
 	_reset_all.text = tr("Reset All…")
 	_reset_all.tooltip_text = tr("Every setting back to its default")
-	_reset.title = tr("Reset settings")
-	_reset.dialog_text = tr("Restore every setting to its default?")
-	_reset.ok_button_text = tr("Reset")
 	for i: int in categories.item_count:
 		categories.set_item_text(i, tr(String(categories.get_item_metadata(i))))
 	for header: Label in _headers:
@@ -587,4 +580,14 @@ func _translate() -> void:
 
 func _on_custom_action(action: StringName) -> void:
 	if action == &"reset":
-		_reset.popup_centered()
+		ask_reset()
+
+
+## Asks before every setting goes back to its default.
+func ask_reset() -> void:
+	_reset.begin("Reset settings", "Reset", func(_values: Dictionary) -> void: reset_to_defaults())
+	_reset.narrow()
+	_reset.set_ok_icon(AppTheme.icon(&"Undo"))
+	_reset.make_destructive()
+	_reset.add_note("Every setting goes back to its default.")
+	_reset.open()

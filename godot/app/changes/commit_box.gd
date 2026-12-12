@@ -68,7 +68,7 @@ var _filled_message: PackedStringArray = PackedStringArray(["", ""])
 var _reason: Label = Label.new()
 var _amend_hint: Label = Label.new()
 var _amend_warning: Label = Label.new()
-var _amend_confirm: ConfirmationDialog = ConfirmationDialog.new()
+var _amend_confirm: FormDialog = FORM.instantiate() as FormDialog
 var _confirm_origin: Control = null
 var _undo_strip: HBoxContainer = HBoxContainer.new()
 var _undo_icon: TextureRect = TextureRect.new()
@@ -147,7 +147,6 @@ func _ready() -> void:
 	_amend_warning.theme_type_variation = &"ErrorLabel"
 	_amend_warning.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_amend_hint.add_sibling(_amend_warning)
-	_amend_confirm.confirmed.connect(func() -> void: _submit_commit(_confirm_origin))
 	add_child(_amend_confirm)
 	_undo_icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
 	_undo_icon.modulate.a = 0.6
@@ -760,14 +759,22 @@ func commit(origin: Control = null, push: bool = false) -> bool:
 		unsaved.before_action(func() -> void: commit(origin, push))
 		return false
 	if _amending and session.amend_requires_force_push():
-		_confirm_origin = origin
-		_amend_confirm.title = tr("Amend a pushed commit?")
-		_amend_confirm.dialog_text = tr("This commit has been pushed. Amending rewrites history and will require a force push.")
-		_amend_confirm.ok_button_text = tr("Save amended commit")
-		_amend_confirm.cancel_button_text = tr("Cancel")
-		_amend_confirm.popup_centered()
+		ask_amend_pushed(origin)
 		return false
 	return _submit_commit(origin)
+
+
+## Asks before amending a pushed commit; Save amended commit commits.
+func ask_amend_pushed(origin: Control) -> void:
+	_confirm_origin = origin
+	_amend_confirm.begin("Amend pushed commit", "Save amended commit",
+			func(_values: Dictionary) -> void: _submit_commit(_confirm_origin))
+	_amend_confirm.narrow()
+	_amend_confirm.set_ok_icon(AppTheme.icon(&"GitAmend"))
+	_amend_confirm.add_subject(&"GitCommit", RepoOps.commit_name(_amend_head, _amend_subject),
+			[{"text": tr("Pushed"), "tone": &"warning"}])
+	_amend_confirm.add_note("Needs a force push.")
+	_amend_confirm.open()
 
 
 ## The ▾ joined to the commit button's right edge: its menu, opening above

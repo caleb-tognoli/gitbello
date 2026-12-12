@@ -99,7 +99,7 @@ var _empty: EmptyState = null
 ## Asks Reword / Discard / Cancel before an inline reword's edits would be
 ## left (`leave_reword`); `_reselecting` while the list goes back to the
 ## edited commit.
-var _leave: ConfirmationDialog = null
+var _leave: FormDialog = null
 var _leave_proceed: Callable = Callable()
 var _leave_cancelled: Callable = Callable()
 var _reselecting: bool = false
@@ -1119,14 +1119,21 @@ func leave_reword(proceed: Callable, cancelled: Callable = Callable()) -> void:
 		return
 	_leave_proceed = proceed
 	_leave_cancelled = cancelled
-	_leave.dialog_text = tr("Reword “%s” with your edits?") % _details.header().summary_text()
-	_leave.reset_size()
-	_leave.popup_centered(Vector2i(420, 0))
-	_leave.get_ok_button().grab_focus()
+	# Reword runs the edit, then goes on once it is done (a quit waits for it).
+	_leave.begin("Unsaved message", "Reword", func(_values: Dictionary) -> void:
+		_details.header().submit_edit(func(ok: bool) -> void: _take_leave(ok)))
+	_leave.narrow()
+	_leave.set_ok_icon(AppTheme.icon(&"Rename"))
+	_leave.set_alternative("Discard", func() -> void:
+		_details.header().end_edit()
+		_take_leave(true), true)
+	_leave.add_subject(&"GitCommit", RepoOps.commit_name("", _details.header().summary_text()),
+			[{"text": tr("Edited")}])
+	_leave.open()
 
 
 ## The open Reword / Discard / Cancel question, or null (tests).
-func leave_dialog() -> ConfirmationDialog:
+func leave_dialog() -> FormDialog:
 	return _leave if _leave != null and _leave.visible else null
 
 
@@ -1135,31 +1142,18 @@ func leave_dialog() -> ConfirmationDialog:
 func answer_leave(answer: String) -> void:
 	if leave_dialog() == null:
 		return
-	_leave.hide()
 	match answer:
 		"ok":
-			_leave.confirmed.emit()
+			_leave.submit()
 		"discard":
-			_leave.custom_action.emit(&"discard")
+			_leave.alternative_button().pressed.emit()
 		_:
+			_leave.hide()
 			_leave.canceled.emit()
 
 
 func _build_leave() -> void:
-	_leave = ConfirmationDialog.new()
-	_leave.title = "Unsaved message"
-	_leave.dialog_autowrap = true
-	_leave.ok_button_text = "Reword"
-	_leave.get_ok_button().theme_type_variation = &"PrimaryButton"
-	_leave.add_button("Discard", false, &"discard")
-	# Reword runs the edit, then goes on once it is done (a quit waits for it).
-	_leave.confirmed.connect(func() -> void:
-		_details.header().submit_edit(func(ok: bool) -> void: _take_leave(ok)))
-	_leave.custom_action.connect(func(action: StringName) -> void:
-		if action == &"discard":
-			_leave.hide()
-			_details.header().end_edit()
-			_take_leave(true))
+	_leave = (load("res://ui/form_dialog/form_dialog.tscn") as PackedScene).instantiate() as FormDialog
 	_leave.canceled.connect(func() -> void: _take_leave(false))
 	add_child(_leave)
 

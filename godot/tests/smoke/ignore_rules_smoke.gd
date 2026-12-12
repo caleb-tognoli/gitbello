@@ -90,9 +90,9 @@ func run() -> void:
 
 	# Stop tracking…, confirmed, then Undo.
 	dialog.press("untrack")
-	var confirm: ConfirmationDialog = ops.untrack_confirmation()
+	var confirm: FormDialog = ops.untrack_confirmation()
 	expect(confirm.visible, "Stop tracking asks first")
-	expect("1 file" in confirm.dialog_text, "the question counts the files: %s" % confirm.dialog_text)
+	expect("1 file" in confirm.question_text(), "the question counts the files: %s" % confirm.question_text())
 	confirm.get_ok_button().pressed.emit()
 	expect(await wait_until(func() -> bool: return _git(repo, ["ls-files", "tracked.log"]).is_empty()),
 			"tracked.log is no longer tracked")

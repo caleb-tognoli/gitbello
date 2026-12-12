@@ -105,9 +105,9 @@ func run() -> void:
 	expect(await _select(page, root), "the root commit is selected again")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.revert")) and Actions.run_action(&"commit.revert"),
 			"Revert runs")
-	var confirm: ConfirmationDialog = ops.confirm_dialog()
+	var confirm: FormDialog = ops.confirm_dialog()
 	expect(await wait_until(func() -> bool: return confirm.visible), "Revert asks first")
-	expect(confirm.dialog_text.contains("Initial commit"), "it names the commit: %s" % confirm.dialog_text)
+	expect(confirm.question_text().contains("Initial commit"), "it names the commit: %s" % confirm.question_text())
 	confirm.get_ok_button().pressed.emit()
 	expect(await wait_until(func() -> bool:
 		var now: String = String(session.status().get("oid", ""))
@@ -120,7 +120,7 @@ func run() -> void:
 	var reverted: String = String(session.status().get("oid", ""))
 	ops.revert_commits(PackedStringArray([root, reverted]))
 	expect(await wait_until(func() -> bool: return confirm.visible), "the run asks first")
-	expect_eq(confirm.dialog_text, "Revert 2 commits on main, newest first?", "it counts them")
+	expect_eq(confirm.question_text(), "2 commits on main\nNew commits undo them, newest first.", "it counts them")
 	confirm.get_ok_button().pressed.emit()
 	expect(await wait_until(func() -> bool: return box.undo_text() == "Reverted 2 commits"),
 			"the undo strip offers the run: %s" % box.undo_text())

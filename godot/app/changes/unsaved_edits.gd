@@ -14,11 +14,12 @@ extends Node
 ## Each question's answer runs `proceed` once the file is saved (or the edits
 ## dropped); Cancel runs `cancelled`, if any.
 
+const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
+
 var session: RepoSession = null
 
-var _action: ConfirmationDialog = ConfirmationDialog.new()
-var _leave: ConfirmationDialog = ConfirmationDialog.new()
-var _overwrite: ConfirmationDialog = ConfirmationDialog.new()
+## The question asked (`before_action`, `leave` or `save`'s overwrite).
+var _dialog: FormDialog = null
 var _proceed: Callable = Callable()
 var _cancelled: Callable = Callable()
 ## Save jobs running, to what follows each.
@@ -26,28 +27,9 @@ var _saves: Dictionary[int, Callable] = {}
 
 
 func _ready() -> void:
-	for dialog: ConfirmationDialog in [_action, _leave, _overwrite]:
-		dialog.dialog_autowrap = true
-		dialog.title = "Unsaved edits"
-		dialog.get_ok_button().theme_type_variation = &"PrimaryButton"
-		dialog.canceled.connect(_on_cancelled)
-		add_child(dialog)
-	_action.ok_button_text = "Save and proceed"
-	_action.confirmed.connect(func() -> void: save(_take()))
-	_leave.ok_button_text = "Save"
-	_leave.add_button("Discard", false, &"discard")
-	_leave.confirmed.connect(func() -> void: save(_take()))
-	_leave.custom_action.connect(func(action: StringName) -> void:
-		if action == &"discard":
-			_leave.hide()
-			discard()
-			var proceed: Callable = _take()
-			if proceed.is_valid():
-				proceed.call())
-	_overwrite.title = "Changed on disk"
-	_overwrite.ok_button_text = "Overwrite"
-	_overwrite.get_ok_button().theme_type_variation = &"DangerButton"
-	_overwrite.confirmed.connect(func() -> void: _start_save(true, _take()))
+	_dialog = FORM.instantiate() as FormDialog
+	_dialog.canceled.connect(_on_cancelled)
+	add_child(_dialog)
 
 
 func set_session(value: RepoSession) -> void:
@@ -91,7 +73,8 @@ func before_action(proceed: Callable, paths: PackedStringArray = PackedStringArr
 	if bool(Core.settings().get("save_without_asking", false)):
 		save(proceed)
 		return
-	_ask(_action, tr("%s has unsaved edits. Save them first?") % path().get_file(), proceed)
+	_ask("Unsaved edits", "Save and proceed", path(), [{"text": tr("Unsaved")}], proceed)
+	_dialog.open()
 
 
 ## Runs `proceed` now without unsaved edits, else after Save or Discard;
@@ -100,15 +83,24 @@ func leave(proceed: Callable, cancelled: Callable = Callable()) -> void:
 	if not is_dirty():
 		proceed.call()
 		return
-	_ask(_leave, tr("Save your edits to %s?") % path().get_file(), proceed, cancelled)
+	_ask("Unsaved edits", "Save", path(), [{"text": tr("Unsaved")}], proceed, cancelled)
+	_dialog.set_alternative("Discard", func() -> void:
+		discard()
+		var then: Callable = _take()
+		if then.is_valid():
+			then.call(), true)
+	_dialog.open()
 
 
 ## Saves the edits, then runs `then` (also when there was nothing to save).
 ## A file changed on disk since asks before it is overwritten.
 func save(then: Callable = Callable()) -> void:
 	if has_conflict():
-		_ask(_overwrite, tr("%s changed on disk since you started editing it. Overwrite it with your edits?")
-				% String(session.diff_info().get("path", "")).get_file(), then)
+		_ask("Changed on disk", "Overwrite", String(session.diff_info().get("path", "")),
+				[{"text": tr("Changed on disk"), "tone": &"warning"}], then)
+		_dialog.make_destructive()
+		_dialog.add_note("Your edits replace what changed on disk.")
+		_dialog.open()
 		return
 	_start_save(false, then)
 
@@ -119,48 +111,42 @@ func discard() -> void:
 		session.discard_draft()
 
 
-## The open question, for tests: `_action`, `_leave`, `_overwrite` or null.
-func open_dialog() -> ConfirmationDialog:
-	for dialog: ConfirmationDialog in [_action, _leave, _overwrite]:
-		if dialog.visible:
-			return dialog
-	return null
+## The open question, for tests, or null.
+func open_dialog() -> FormDialog:
+	return _dialog if _dialog != null and _dialog.visible else null
 
 
 ## Answers the open question as its button `answer` would (`ok`,
 ## `discard` or `cancel`), for tests.
 func answer(answer_id: String) -> void:
-	var dialog: ConfirmationDialog = open_dialog()
-	if dialog == null:
+	if open_dialog() == null:
 		return
 	match answer_id:
 		"ok":
-			dialog.hide()
-			dialog.confirmed.emit()
+			_dialog.submit()
 		"discard":
-			dialog.custom_action.emit(&"discard")
+			_dialog.alternative_button().pressed.emit()
 		_:
-			dialog.hide()
-			dialog.canceled.emit()
+			_dialog.hide()
+			_dialog.canceled.emit()
 
 
-func _ask(dialog: ConfirmationDialog, text: String, proceed: Callable, cancelled: Callable = Callable()) -> void:
+## Asks `title_text` about the edited file at `file` (with `facts`): OK
+## (`ok_text`) saves, then runs `proceed`; Cancel runs `cancelled`. Callers
+## add to it, then open it.
+func _ask(title_text: String, ok_text: String, file: String, facts: Array, proceed: Callable,
+		cancelled: Callable = Callable()) -> void:
 	_proceed = proceed
 	_cancelled = cancelled
-	dialog.dialog_text = text
-	dialog.min_size = Vector2i(420, 0)
-	dialog.reset_size()
-	dialog.popup_centered()
-	dialog.get_ok_button().grab_focus()
-	# As tall as its text: a wrapped label is measured at its last width (none
-	# the first time, which leaves blank lines), so fit again once laid out.
-	_fit.call_deferred(dialog)
-
-
-func _fit(dialog: ConfirmationDialog) -> void:
-	if dialog.visible:
-		dialog.reset_size()
-		dialog.move_to_center()
+	var overwrite: bool = title_text == "Changed on disk"
+	_dialog.begin(title_text, ok_text, func(_values: Dictionary) -> void:
+		if overwrite:
+			_start_save(true, _take())
+		else:
+			save(_take()))
+	_dialog.narrow()
+	_dialog.set_ok_icon(AppTheme.icon(&"Save"))
+	_dialog.add_subject(&"FileModified", file.get_file(), facts, "", "", file, "M")
 
 
 func _take() -> Callable:

@@ -292,14 +292,11 @@ func _shot(file_name: String, theme: String, dots: bool = false, caret: bool = f
 
 ## The open question over the window, with a 2x crop of it.
 func _shot_question(file_name: String, theme: String) -> void:
-	var dialog: ConfirmationDialog = _unsaved.open_dialog()
+	var dialog: FormDialog = _unsaved.open_dialog()
 	if dialog == null:
 		printerr("resolver_edits_screenshots: no question for %s" % file_name)
 		return
-	var buttons: PackedStringArray = PackedStringArray()
-	for button: Button in dialog.get_ok_button().get_parent().find_children("*", "Button", false, false):
-		if button.visible:
-			buttons.append(button.text)
+	var buttons: PackedStringArray = dialog.button_texts()
 	for frame: int in 30:
 		await get_tree().process_frame
 	var image: Image = get_viewport().get_texture().get_image()
@@ -307,4 +304,4 @@ func _shot_question(file_name: String, theme: String) -> void:
 	image.save_png(_out.path_join(stem + ".png"))
 	var area: Rect2 = Rect2(Vector2(dialog.position), Vector2(dialog.size)).grow(8).grow_side(SIDE_TOP, 32)
 	_save_crop(image, area, 2, _out.path_join(stem + "-dialog.png"))
-	print("SHOT %s · %s · %s · [%s]" % [_out.path_join(stem + ".png"), dialog.title, dialog.dialog_text, ", ".join(buttons)])
+	print("SHOT %s · %s · %s · [%s]" % [_out.path_join(stem + ".png"), dialog.title, dialog.question_text(), ", ".join(buttons)])

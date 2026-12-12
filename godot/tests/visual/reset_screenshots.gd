@@ -85,10 +85,10 @@ func _ready() -> void:
 		page.show_view(WorktreeView.View.HISTORY)
 		await _select(page, add_app)
 		Actions.run_action(&"commit.revert")
-		var confirm: ConfirmationDialog = ops.confirm_dialog()
+		var confirm: FormDialog = ops.confirm_dialog()
 		if not await _wait(func() -> bool: return confirm.visible):
 			return
-		await _shot_window(confirm, "revert-ask-" + theme, confirm.dialog_text)
+		await _shot_window(confirm, "revert-ask-" + theme, confirm.question_text())
 		confirm.hide()
 		# Two commits reverted in one run (as Compare does), then the
 		# strip's whole-run undo. The fixture's edit of app.txt goes on a
@@ -101,7 +101,7 @@ func _ready() -> void:
 		ops.revert_commits(PackedStringArray([add_app, head]))
 		if not await _wait(func() -> bool: return confirm.visible):
 			return
-		await _shot_window(confirm, "revert-run-ask-" + theme, confirm.dialog_text)
+		await _shot_window(confirm, "revert-run-ask-" + theme, confirm.question_text())
 		confirm.get_ok_button().pressed.emit()
 		page.show_view(WorktreeView.View.CHANGES)
 		if not await _wait(func() -> bool: return box.undo_text().begins_with("Reverted")):

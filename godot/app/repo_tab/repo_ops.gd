@@ -64,6 +64,11 @@ const REWRITE_OK: Dictionary[String, String] = {
 	"reword": "Reword", "squash": "Squash", "move_up": "Move up", "move_down": "Move down",
 	"drop": "Drop", "fold_in": "Fold in",
 }
+## The icon on each rewrite question's OK (the action's, as in menus).
+const REWRITE_ICONS: Dictionary[String, StringName] = {
+	"reword": &"Rename", "squash": &"GitSquash", "move_up": &"ChevronUp", "move_down": &"ChevronDown",
+	"drop": &"Remove", "fold_in": &"GitAmend",
+}
 const REWRITE_DOING: Dictionary[String, String] = {
 	"reword": "Rewording %s", "squash": "Squashing %s", "move_up": "Moving %s up",
 	"move_down": "Moving %s down", "drop": "Dropping %s", "fold_in": "Folding changes into %s",
@@ -88,8 +93,8 @@ var session: RepoSession = null:
 var feedback: Feedback = null
 
 var _form: FormDialog = null
-var _confirm: ConfirmationDialog = ConfirmationDialog.new()
-var _on_confirm: Callable = Callable()
+## The yes/no questions (see `_question`).
+var _confirm: FormDialog = null
 ## Restack's and Push stack's dialogs and what follows them.
 var _stack: StackFlows = StackFlows.new()
 ## Checkouts started here: job id -> `{name, start, origin}`; `start` is
@@ -152,9 +157,9 @@ var _cleanup_list: Array[Dictionary] = []
 ## Clean up shelves…: the branch it lists ("" for all) and its rows.
 var _shelf_cleanup_branch: String = ""
 var _shelf_cleanup_list: Array[Dictionary] = []
-## Switching with local changes: bring them (OK) or leave them (a button).
-var _switch: ConfirmationDialog = ConfirmationDialog.new()
-var _leave_button: Button = null
+## Switching with local changes: bring them (OK) or leave them (the
+## alternative at the left).
+var _switch: FormDialog = null
 ## The checkout the switch dialog is about: `{name, start, origin}`.
 var _pending_switch: Dictionary = {}
 var _merge_dialog: MergeDialog = null
@@ -193,19 +198,10 @@ func _ready() -> void:
 	_form.field_changed.connect(_on_form_field)
 	_base_popover.base_chosen.connect(_on_base_chosen)
 	_form.add_child(_base_popover)
-	_confirm.dialog_autowrap = true
-	_confirm.confirmed.connect(_on_confirmed)
-	_confirm.get_ok_button().theme_type_variation = &"PrimaryButton"
+	_confirm = FORM.instantiate() as FormDialog
 	add_child(_confirm)
-	_switch.title = tr("Switch with local changes")
-	_switch.dialog_autowrap = true
-	_switch.get_ok_button().theme_type_variation = &"PrimaryButton"
-	_leave_button = _switch.add_button(tr("Leave them"), false, "leave")
-	_switch.confirmed.connect(func() -> void: _answer_switch("bring"))
-	_switch.custom_action.connect(func(action: StringName) -> void:
-		if action == &"leave":
-			_switch.hide()
-			_answer_switch("leave"))
+	_switch = FORM.instantiate() as FormDialog
+	_switch.canceled.connect(func() -> void: _pending_switch = {})
 	add_child(_switch)
 	# Two choices as rows (icon, title, hint); Escape or × cancels.
 	_undo_merge.title = "Undo merge"
@@ -239,11 +235,6 @@ func _ready() -> void:
 	add_child(_apply_patch)
 	_stack.ops = self
 	add_child(_stack)
-
-
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
-		_switch.title = tr("Switch with local changes")
 
 
 func set_session(value: RepoSession) -> void:
@@ -300,12 +291,12 @@ func folder_preview_text() -> String:
 	return _folder_label.text if _folder_label != null and _folder_label.is_visible_in_tree() else ""
 
 
-func confirm_dialog() -> ConfirmationDialog:
+func confirm_dialog() -> FormDialog:
 	return _confirm
 
 
 ## The bring-or-leave dialog of a switch with local changes.
-func switch_dialog() -> ConfirmationDialog:
+func switch_dialog() -> FormDialog:
 	return _switch
 
 
@@ -394,7 +385,7 @@ func _choose_undo(mode: String) -> void:
 
 
 func leave_button() -> Button:
-	return _leave_button
+	return _switch.alternative_button()
 
 
 ## Errors a dialog here follows up (stash and switch, delete anyway, a merge
@@ -596,13 +587,18 @@ func force_push() -> void:
 	var branch: String = session.current_branch()
 	var origin: Control = Actions.origin()
 	var lease: String = session.push_lease()
-	var text: String = tr("Replace %s on %s with your local branch?\nThis is refused if the remote branch has commits you have not fetched.") % [
-		branch, session.default_remote()]
+	var facts: Array = []
 	if not session.upstream_rewrite().is_empty():
-		text = tr("Replace the old versions of your commits on %s with the rewritten ones?\nThis is refused if it has commits you have not fetched.") % upstream_name()
-	_ask("Force push", text, "Force push", func() -> void:
+		facts.append({"text": tr("Rewritten commits"), "tone": &"warning"})
+	var remote: String = upstream_name()
+	if remote.is_empty():
+		remote = session.default_remote()
+	var question: FormDialog = _question("Force push", "Force push", &"GitPush", func() -> void:
 			_track(session.force_push(lease), tr("Force pushing %s") % branch, "", Callable(), origin, Callable(),
-					"Force pushing"))
+					"Force pushing"), true)
+	question.add_subject(&"GitBranch", branch, facts, "→", remote)
+	question.add_note(tr("Refused if %s has commits you haven't fetched.") % remote)
+	question.open()
 
 
 # --- Checkout -------------------------------------------------------------------
@@ -620,8 +616,12 @@ func checkout_remote(ref_name: String) -> int:
 
 
 func checkout_commit(oid: String, subject: String) -> void:
-	_ask("Check out commit", tr("Check out %s?\nHEAD will be detached: new commits are not on any branch until you create one.") % ShortHash.subject(subject, oid),
-			"Check out", _checkout_detached.bind(oid, subject))
+	var question: FormDialog = _question("Check out commit", "Check out", &"GitCheckout",
+			_checkout_detached.bind(oid, subject))
+	question.add_subject(&"GitCommit", commit_name(oid, subject), [{"text": tr("Detached HEAD"), "tone": &"warning",
+			"tip": tr("New commits are on no branch until you create one.")}])
+	question.add_note("New commits are on no branch until you create one.")
+	question.open()
 
 
 func _checkout_detached(oid: String, subject: String) -> void:
@@ -633,21 +633,25 @@ func _checkout(shown: String, start: Callable) -> int:
 	var then: Callable = _switch_then
 	_switch_then = Callable()
 	if session.change_count() > 0:
-		_ask_switch(shown, start, origin, then)
+		ask_switch(shown, start, origin, then)
 		return -1
 	return _start_checkout(shown, start, "keep", origin, then)
 
 
 ## Asks whether to bring the local changes to `name` or leave them here;
 ## `then` follows the switch (see `_switch_then`).
-func _ask_switch(shown: String, start: Callable, origin: Control, then: Callable = Callable()) -> void:
+func ask_switch(shown: String, start: Callable, origin: Control, then: Callable = Callable()) -> void:
 	_pending_switch = {"name": shown, "start": start, "origin": origin, "then": then}
 	var here: String = _here()
-	_switch.dialog_text = tr("You have local changes. Bring them to %s, or leave them on %s? Left changes are shelved and offered back when you return.") % [shown, here]
-	_switch.ok_button_text = tr("Bring them to %s") % shown
-	_leave_button.text = tr("Leave them on %s") % here
-	_switch.popup_centered()
-	_switch.get_ok_button().grab_focus()
+	_switch.begin("Switch with local changes", tr("Bring them to %s") % shown,
+			func(_values: Dictionary) -> void: _answer_switch("bring"))
+	_switch.narrow()
+	_switch.set_ok_icon(AppTheme.icon(&"GitBranch"))
+	_switch.set_alternative(tr("Leave them on %s") % here, _answer_switch.bind("leave"))
+	var changed: int = int(session.badge().get("changed", 0))
+	_switch.add_subject(&"GitBranch", here, [{"text": _files(changed)}] if changed > 0 else [], "→", shown)
+	_switch.add_note("Changes left behind are shelved and offered back when you return.")
+	_switch.open()
 
 
 func _answer_switch(changes: String) -> void:
@@ -1430,9 +1434,17 @@ func rename_remote(remote_name: String) -> void:
 
 
 func remove_remote(remote_name: String) -> void:
-	_ask("Remove remote", tr("Remove %s? Its remote-tracking branches go too, and local branches stop following it. Nothing changes on the remote itself.") % remote_name,
-			"Remove", func() -> void: _track(session.remove_remote(remote_name), tr("Removing %s") % remote_name),
-			true)
+	var question: FormDialog = _question("Remove remote", "Remove", &"Remove",
+			func() -> void: _track(session.remove_remote(remote_name), tr("Removing %s") % remote_name), true)
+	# Local branches that follow it stop following it.
+	var following: int = 0
+	for ref: Dictionary in session.branch_refs():
+		if String(ref["kind"]) == "branch" and String(ref["upstream"]).begins_with(remote_name + "/"):
+			following += 1
+	question.add_subject(&"GitRemote", remote_name, [{"text": tr("1 branch follows it") if following == 1
+			else tr("%d branches follow it") % following}] if following > 0 else [])
+	question.add_note("Its remote-tracking branches go; nothing changes on the remote.")
+	question.open()
 
 
 func _check_remote(values: Dictionary, current: String, needs_url: bool) -> String:
@@ -1546,16 +1558,20 @@ func undo_block_choice() -> int:
 
 
 func reopen_conflicts(path: String) -> void:
-	_ask("Reopen conflicts", tr("Bring back the conflicts of %s? How you resolved it is lost.") % path.get_file(),
-			"Reopen", func() -> void:
-				_track(session.reopen_conflicts(path), tr("Reopening %s") % path.get_file()))
+	var question: FormDialog = _question("Reopen conflicts", "Reopen", &"GitConflict", func() -> void:
+			_track(session.reopen_conflicts(path), tr("Reopening %s") % path.get_file()), true)
+	question.add_subject(&"FileConflict", path.get_file(), [{"text": tr("Resolution lost"), "tone": &"error"}],
+			"", "", path)
+	question.open()
 
 
 ## Recreates the conflicts of `path` with the base between the markers.
 func recreate_with_base(path: String) -> void:
-	_ask("Show the base", tr("Recreate the conflicts of %s with the base between them? Changes made to the file since the merge are lost.") % path.get_file(),
-			"Recreate", func() -> void:
-				_track(session.recreate_conflicts_with_base(path), tr("Recreating %s") % path.get_file()))
+	var question: FormDialog = _question("Show the base", "Recreate", &"GitConflict", func() -> void:
+			_track(session.recreate_conflicts_with_base(path), tr("Recreating %s") % path.get_file()), true)
+	question.add_subject(&"FileConflict", path.get_file(), [{"text": tr("Edits since the merge lost"),
+			"tone": &"error"}], "", "", path)
+	question.open()
 
 
 # --- History editing (UX.md History editing) ---------------------------------
@@ -1605,7 +1621,7 @@ func _ask_rewrite_message(oid: String, action: String, check: Dictionary, origin
 ## (`then(ok)` once it finishes).
 func _confirm_rewrite(oid: String, action: String, check: Dictionary, subject: String, summary: String,
 		body: String, origin: Control, then: Callable = Callable()) -> void:
-	_confirm_rewrite_then(check, action,
+	_confirm_rewrite_then(check, action, commit_name(oid, subject),
 			func() -> void: _run_rewrite(oid, action, subject, summary, body, origin, then))
 
 
@@ -1691,14 +1707,21 @@ func fold_in(commit: Dictionary) -> void:
 		if found is Array:
 			conflicts = found
 	if conflicts.is_empty():
-		_confirm_rewrite_then(check, "fold_in", run)
+		_confirm_rewrite_then(check, "fold_in", commit_name(oid, subject), run)
 		return
-	var text: String = fold_in_conflict_text(conflicts)
-	var pushed: int = int(check.get("pushed", 0))
-	if pushed > 0:
-		text += "\n" + tr("Rewrites %s (%d pushed); you will need to force push.") % [
-				_commits(int(check.get("commits", 0))), pushed]
-	_ask(REWRITE_TITLES["fold_in"], text, "Fold in anyway", run, false)
+	ask_fold_in_anyway(commit_name(oid, subject), check, conflicts, run)
+
+
+## Fold in's question when later commits (`conflicts`, `{oid, subject}`)
+## would conflict: Fold in anyway runs `run`.
+func ask_fold_in_anyway(shown: String, check: Dictionary, conflicts: Array, run: Callable) -> void:
+	var question: FormDialog = _question(REWRITE_TITLES["fold_in"], "Fold in anyway", REWRITE_ICONS["fold_in"], run)
+	var facts: Array = [{"text": fold_in_conflict_text(conflicts), "tone": &"warning"}]
+	facts.append_array(_rewrite_facts(check))
+	question.add_subject(&"GitCommit", shown, facts)
+	if int(check.get("pushed", 0)) > 0:
+		question.add_note("Needs a force push.")
+	question.open()
 
 
 ## "Conflicts with “Polish”." for Fold in's question: the later commits
@@ -1708,23 +1731,40 @@ func fold_in_conflict_text(conflicts: Array) -> String:
 	for commit: Dictionary in conflicts:
 		names.append(ShortHash.subject(String(commit["subject"]), String(commit["oid"])))
 	if names.size() == 1:
-		return tr("Conflicts with %s.") % names[0]
+		return tr("Conflicts with %s") % names[0]
 	if names.size() == 2:
-		return tr("Conflicts with %s and %s.") % [names[1], names[0]]
-	return tr("Conflicts with %d later commits.") % names.size()
+		return tr("Conflicts with %s and %s") % [names[1], names[0]]
+	return tr("Conflicts with %d later commits") % names.size()
 
 
-## Runs `run`, asking first when `check` (`RepoSession.rewrite_check`) says so.
-func _confirm_rewrite_then(check: Dictionary, action: String, run: Callable) -> void:
-	var commits: int = int(check.get("commits", 0))
-	var pushed: int = int(check.get("pushed", 0))
+## Runs `run`, asking first when `check` (`RepoSession.rewrite_check`) says
+## so; the question names the commit as `shown`.
+func _confirm_rewrite_then(check: Dictionary, action: String, shown: String, run: Callable) -> void:
 	if not bool(check.get("confirm", false)):
 		run.call()
 		return
-	var text: String = tr("Rewrites %s.") % _commits(commits)
+	ask_rewrite(check, action, shown, run)
+
+
+## A history rewrite's question (`action` as in `REWRITE_TITLES`) about
+## the commit shown as `shown`, with `check`'s counts; OK runs `run`.
+func ask_rewrite(check: Dictionary, action: String, shown: String, run: Callable) -> void:
+	var question: FormDialog = _question(REWRITE_TITLES.get(action, "Edit history"), REWRITE_OK.get(action, "Rewrite"),
+			REWRITE_ICONS.get(action, &""), run, action == "drop")
+	question.add_subject(&"GitCommit", shown, _rewrite_facts(check))
+	if int(check.get("pushed", 0)) > 0:
+		question.add_note("Needs a force push.")
+	question.open()
+
+
+## A rewrite question's facts: how many commits it rewrites, how many of
+## them are pushed.
+func _rewrite_facts(check: Dictionary) -> Array:
+	var facts: Array = [{"text": tr("%s rewritten") % _commits(int(check.get("commits", 0)))}]
+	var pushed: int = int(check.get("pushed", 0))
 	if pushed > 0:
-		text = tr("Rewrites %s (%d pushed); you will need to force push.") % [_commits(commits), pushed]
-	_ask(REWRITE_TITLES.get(action, "Edit history"), text, REWRITE_OK.get(action, "Rewrite"), run, action == "drop")
+		facts.append({"text": tr("%d pushed") % pushed, "tone": &"warning"})
+	return facts
 
 
 # --- Undo commit (UX.md Undo commit strip) ----------------------------------
@@ -1802,10 +1842,7 @@ func _start_pick(oids: PackedStringArray, shown: String, no_commit: bool, shelve
 		_track(job, tr("Cherry-picking %s") % shown, "", Callable(), origin)
 	if no_commit and shelve_first:
 		var overlap: PackedStringArray = _merge_dialog.pick_check().get("overlap", PackedStringArray())
-		_ask(tr("Bring into Changes"),
-				tr("Your changes to %s go on a shelf first. It stays there until you restore it from Changes.")
-				% (overlap[0] if overlap.size() == 1 else tr("%d files") % overlap.size()),
-				tr("Shelve and continue"), run)
+		ask_shelve_first(overlap, run)
 	else:
 		run.call()
 
@@ -1845,9 +1882,11 @@ func _picked_message(check: Dictionary) -> PackedStringArray:
 ## banner.
 func revert(oid: String, subject: String) -> void:
 	var origin: Control = Actions.origin()
-	_ask("Revert commit", tr("Revert “%s”? A new commit on %s undoes it.") % [subject, _head_name()], "Revert",
-			func() -> void:
-				_track(session.revert(oid), tr("Reverting %s") % ShortHash.subject(subject, oid), "", Callable(), origin))
+	var question: FormDialog = _question("Revert commit", "Revert", &"GitRevert", func() -> void:
+			_track(session.revert(oid), tr("Reverting %s") % ShortHash.subject(subject, oid), "", Callable(), origin))
+	question.add_subject(&"GitCommit", commit_name(oid, subject), [], "on (question)", _head_name())
+	question.add_note("A new commit undoes it.")
+	question.open()
 
 
 ## Several commits at once (Compare's Commits tab, oldest first), reverted
@@ -1855,9 +1894,11 @@ func revert(oid: String, subject: String) -> void:
 ## rest. Undo takes back the whole run.
 func revert_commits(oids: PackedStringArray) -> void:
 	var origin: Control = Actions.origin()
-	_ask("Revert commits", tr("Revert %d commits on %s, newest first?") % [oids.size(), _head_name()], "Revert",
-			func() -> void:
-				_track(session.revert_commits(oids), tr("Reverting %d commits") % oids.size(), "", Callable(), origin))
+	var question: FormDialog = _question("Revert commits", "Revert", &"GitRevert", func() -> void:
+			_track(session.revert_commits(oids), tr("Reverting %d commits") % oids.size(), "", Callable(), origin))
+	question.add_subject(&"GitCommit", _commits(oids.size()), [], "on (question)", _head_name())
+	question.add_note("New commits undo them, newest first.")
+	question.open()
 
 
 ## Reset to here: opens the dialog for `commit` (`{hash, subject}`); its
@@ -1991,25 +2032,32 @@ func _head_name() -> String:
 
 
 func abort_operation() -> void:
-	var doing: String = String(session.badge().get("operation", ""))
-	var what: String = tr(doing) if not doing.is_empty() else tr("the operation in progress")
 	var info: Dictionary = session.operation_info()
-	# "merging topic", "rebasing series", "cherry-picking 8bc5af2"
-	var stopping: String = what
+	var head: String = _head_name()
+	var other: String = String(info.get("other_name", ""))
+	var other_oid: String = String(info.get("other_oid", ""))
+	var resolved: int = int(info.get("resolved", 0))
+	var facts: Array = [{"text": tr("Loses %s you resolved") % _files(resolved), "tone": &"error"}] if resolved > 0 else []
+	var question: FormDialog = _question("Abort", "Abort", &"Close", func() -> void:
+			_track(session.abort_operation(), "Aborting"), true)
+	# What stops: "topic into main", "series (step 2 of 5)", a commit onto main.
 	match session.operation():
 		"merge":
-			stopping = tr("merging %s") % String(info.get("other_name", ""))
+			question.add_subject(&"GitMerge", other, facts, "into (question)", head)
 		"rebase":
-			stopping = tr("rebasing %s") % String(info.get("head_name", ""))
+			var steps: int = int(info.get("steps", 0))
+			if steps > 0:
+				facts.push_front({"text": tr("Step %d of %d") % [int(info.get("step", 0)), steps]})
+			question.add_subject(&"GitRebase", String(info.get("head_name", head)), facts)
 		"cherry_pick":
-			stopping = tr("cherry-picking %s") % ShortHash.subject(String(info.get("other_name", "")), String(info.get("other_oid", "")))
+			question.add_subject(&"GitCherryPick", commit_name(other_oid, other), facts, "onto (question)", head)
 		"revert":
-			stopping = tr("reverting %s") % ShortHash.subject(String(info.get("other_name", "")), String(info.get("other_oid", "")))
-	var resolved: int = int(info.get("resolved", 0))
-	var question: String = tr("Stop %s and discard its changes?") % stopping if resolved == 0 \
-			else tr("Stop %s and discard its changes, with the %s you resolved?") % [stopping, _files(resolved)]
-	_ask("Abort", question, "Abort", func() -> void:
-			_track(session.abort_operation(), "Aborting"), true)
+			question.add_subject(&"GitRevert", commit_name(other_oid, other), facts, "on (question)", head)
+		_:
+			var doing: String = String(session.badge().get("operation", ""))
+			question.add_subject(&"GitConflict", tr(doing) if not doing.is_empty() else head, facts)
+	question.add_note("Its changes are discarded.")
+	question.open()
 
 
 func copy_hash(oid: String) -> void:
@@ -3065,7 +3113,7 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 		# Changes that appeared after the switch started: ask now.
 		if not ok and kind == "local_changes" \
 				and session.edits_hidden_in(String(error.get("stderr", ""))).is_empty():
-			_ask_switch(String(entry["name"]), entry["start"], entry.get("origin") as Control,
+			ask_switch(String(entry["name"]), entry["start"], entry.get("origin") as Control,
 					entry.get("then", Callable()))
 	elif _tag_pushes.has(job):
 		var tag: String = _tag_pushes[job]
@@ -3128,23 +3176,38 @@ func _begin_form(kind: String, title_text: String, ok_text: String, on_submit: C
 	_form.begin(title_text, ok_text, on_submit)
 
 
-## Asks `text` with OK `ok_text`, then calls `run`; `danger` makes OK red
-## (deletes and discards).
-func _ask(title_text: String, text: String, ok_text: String, run: Callable, danger: bool = false) -> void:
-	_confirm.title = title_text
-	_confirm.dialog_text = text
-	_confirm.ok_button_text = ok_text
-	_confirm.get_ok_button().theme_type_variation = &"DangerButton" if danger else &"PrimaryButton"
-	_on_confirm = run
-	_confirm.popup_centered(Vector2i(_form.get_theme_constant(&"width", FormDialog.THEME_TYPE), 0))
-	_confirm.get_ok_button().grab_focus()
+## Starts a yes/no question titled `title_text` whose OK (`ok_text`, with
+## `icon`) runs `run`; `danger` makes OK red (deletes, discards, a force
+## push). Name what it acts on with `add_subject` (and at most one
+## `add_note`), then `open()` it.
+func _question(title_text: String, ok_text: String, icon: StringName, run: Callable,
+		danger: bool = false) -> FormDialog:
+	_confirm.begin(title_text, ok_text, func(_values: Dictionary) -> void: run.call())
+	_confirm.narrow()
+	if not icon.is_empty():
+		_confirm.set_ok_icon(AppTheme.icon(icon))
+	if danger:
+		_confirm.make_destructive()
+	return _confirm
 
 
-func _on_confirmed() -> void:
-	var run: Callable = _on_confirm
-	_on_confirm = Callable()
-	if run.is_valid():
-		run.call()
+## Bringing commits into Changes over local edits to `overlap`: Shelve and
+## continue runs `run`.
+func ask_shelve_first(overlap: PackedStringArray, run: Callable) -> void:
+	var question: FormDialog = _question("Bring into Changes", "Shelve and continue", &"GitShelf", run)
+	var shelved: Array = [{"text": tr("Shelved first")}]
+	if overlap.size() == 1:
+		question.add_subject(&"FileModified", overlap[0].get_file(), shelved, "", "", overlap[0], "M")
+	else:
+		question.add_subject(&"FileList", _files(overlap.size()), shelved)
+	question.add_note("Your edits to these files wait on a shelf until you restore it from Changes.")
+	question.open()
+
+
+## A commit as a question's chip names it: its subject, shortened (the chip
+## sets it apart, so no quotes), or its short hash.
+static func commit_name(oid: String, subject: String) -> String:
+	return ShortHash.subject(subject, oid, 48).trim_prefix("“").trim_suffix("”")
 
 
 # --- Stacks -------------------------------------------------------------------

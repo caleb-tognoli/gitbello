@@ -240,15 +240,12 @@ func _shot(file_name: String, theme: String, dots: bool = false, strip: bool = f
 
 ## The open question over the window, with a 2x crop of it.
 func _shot_question(file_name: String, theme: String) -> void:
-	var dialog: ConfirmationDialog = _unsaved.open_dialog()
+	var dialog: FormDialog = _unsaved.open_dialog()
 	if dialog == null:
 		printerr("unsaved_edits_screenshots: no question for %s" % file_name)
 		return
-	var buttons: PackedStringArray = PackedStringArray()
-	for button: Button in dialog.get_ok_button().get_parent().find_children("*", "Button", false, false):
-		if button.visible:
-			buttons.append(button.text)
-	await _shot_window(dialog, file_name, theme, "%s · %s · [%s]" % [dialog.title, dialog.dialog_text, ", ".join(buttons)])
+	var buttons: PackedStringArray = dialog.button_texts()
+	await _shot_window(dialog, file_name, theme, "%s · %s · [%s]" % [dialog.title, dialog.question_text(), ", ".join(buttons)])
 
 
 func _shot_window(window: Window, file_name: String, theme: String, note: String) -> void:
