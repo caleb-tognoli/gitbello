@@ -768,9 +768,16 @@ fn times_a_stack_of_thirty_commits() {
     let mut parent = "main".to_owned();
     for name in ["feat-a", "feat-b", "feat-c"] {
         repo.git(&["switch", "--quiet", "-c", name, &parent]);
-        for n in 0..10 {
-            repo.commit(&format!("{name}-{n}.txt"), "x\n", &format!("{name} {n}"));
-        }
+        let commits: Vec<_> = (0..10)
+            .map(|n| {
+                (
+                    format!("{name}-{n}.txt"),
+                    "x\n".to_owned(),
+                    format!("{name} {n}"),
+                )
+            })
+            .collect();
+        repo.commit_many(&commits);
         parent = name.to_owned();
     }
     repo.git(&["switch", "--quiet", "main"]);

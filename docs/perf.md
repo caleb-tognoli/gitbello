@@ -902,6 +902,42 @@ Lowering low processor mode's sleep per frame from 6.9 ms to 1 ms
 140.2 s), and its first run failed `branches_smoke` and `worktrees_smoke`, so
 the runner keeps the default.
 
+## Fewer git processes per refresh
+
+The CLI backend keeps each repository's paths (the `rev-parse --git-dir
+--git-common-dir --is-bare-repository` most reads start) and its remotes
+(`remote -v`, read twice per refs refresh) until the files they come from
+change: the worktree's `.git` file, the common `config` and
+`config.worktree`, stamped by modified time and size. A refs refresh now starts
+one git process (`for-each-ref`) instead of four.
+Whether any remote branch exists (asked by status before it counts an
+unpushed branch's commits, and by Delete branch and the merge checks) is read
+from `refs/remotes/` and `packed-refs` instead of a `for-each-ref`; a reftable
+repository still asks git.
+
+Git processes started by the `merge::` and `content_merge::` tests (28 tests,
+counted with `GIT_TRACE2`), before (`fd9bbbb`) and after:
+
+| Command | Before | After |
+|---|---|---|
+| all (paths and remotes cached) | 3,867 | 3,133 (-19%) |
+| `rev-parse` (repository paths) | 417 | 31 |
+| `remote -v` | 382 | 29 |
+| `for-each-ref --count=1 refs/remotes/` (status) | 332 | 0 |
+
+The core suite's wall time on the machine above, busy with other sessions'
+builds, alternating before and after: 210.6 s → 189.2 s, then 242.9 s → 244.3 s.
+Load swamps the difference. With the remote-branch check read from the files
+too, the totals could not be counted cleanly: on the loaded machine 3 to 10 of
+the 28 tests timed out (so did the build before both changes, 3 and 7 of 28),
+cutting their runs short. The three tests that built 20-30 commits one add
+and commit at a time now use one `git fast-import` (`TestRepo::commit_many`);
+no merge test builds a long history.
+
+`gitbello-cli busy-bench` on git/git could not compare refresh latency: on the
+busy machine edit → diff and commit → status took ~30 s in both builds (the
+watcher's busy hold, `watch::BUSY_HOLD`).
+
 ## `cargo xtask quick`
 
 Wall time of `cargo xtask quick`, warm build, on the machine above, each after a

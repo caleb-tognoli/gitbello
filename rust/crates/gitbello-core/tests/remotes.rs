@@ -5,10 +5,13 @@ use crate::support;
 
 use std::path::Path;
 
+use gitbello_core::backend::{CliBackend, GitBackend};
+use gitbello_core::git::CancelToken;
+use gitbello_core::jobs::{RefreshKind, RefreshSet};
 use gitbello_core::ops::RefOp;
 use gitbello_core::repo::Remote;
 use gitbello_core::runtime::Runtime;
-use support::rt::{finish, ok, open, open_keeping_tags, settle};
+use support::rt::{finish, ok, open, open_keeping_tags, poll_until, settle};
 use support::TestRepo;
 
 fn remotes(rt: &Runtime, key: &Path) -> Vec<Remote> {
@@ -331,6 +334,98 @@ fn a_fetch_shares_the_remote_tags_with_the_other_open_worktrees() {
     ok(&mut rt, &key, |rt| rt.push_tag(&key, "local"));
     settle(&mut rt, &other);
     assert_eq!(tag(&rt, &other, "local"), Some(TagOnRemote::Same));
+}
+
+/// The git commands `repo`'s runner ran after `seq` that contain `text`.
+fn commands_since(repo: &TestRepo, seq: u64, text: &str) -> usize {
+    repo.runner()
+        .log()
+        .records_since(seq)
+        .iter()
+        .filter(|r| r.command.contains(text))
+        .count()
+}
+
+#[test]
+fn remotes_and_paths_are_read_once_until_their_files_change() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let worktree = repo.add_worktree("side", "wörktree side");
+    let backend = CliBackend::new(repo.runner().clone());
+    let cancel = CancelToken::new();
+    let names = |dir: &Path| -> Vec<String> {
+        backend
+            .remotes(dir, &cancel)
+            .expect("remotes")
+            .into_iter()
+            .map(|r| r.name)
+            .collect()
+    };
+    assert!(names(repo.path()).is_empty());
+
+    // Read again: no git process for the remotes or the paths.
+    let seq = repo.runner().log().latest_seq();
+    assert!(names(repo.path()).is_empty());
+    let paths = backend.repo_paths(repo.path(), &cancel).expect("paths");
+    assert_eq!(commands_since(&repo, seq, "remote"), 0);
+    assert_eq!(commands_since(&repo, seq, "rev-parse"), 0);
+
+    // Changed outside gitbello (no watcher here): read again.
+    let origin = support::path_arg(&repo.add_remote());
+    assert_eq!(names(repo.path()), ["origin"]);
+    assert_eq!(names(&worktree), ["origin"], "a worktree shares the config");
+    repo.git(&["remote", "rename", "origin", "upstream"]);
+    assert_eq!(names(&worktree), ["upstream"]);
+    // A new URL of the same length still changes the file's time.
+    let same_length: String = origin.chars().rev().collect();
+    repo.git(&["remote", "set-url", "upstream", &same_length]);
+    let urls = backend.remotes(repo.path(), &cancel).expect("remotes");
+    assert_eq!(urls[0].fetch_url, same_length);
+    repo.git(&["remote", "remove", "upstream"]);
+    assert!(names(repo.path()).is_empty());
+    assert!(names(&worktree).is_empty());
+
+    // The paths stay as read (the worktree's since its first remotes read),
+    // and a worktree's are its own.
+    let seq = repo.runner().log().latest_seq();
+    assert_eq!(
+        backend.repo_paths(repo.path(), &cancel).expect("paths"),
+        paths
+    );
+    let side = backend.repo_paths(&worktree, &cancel).expect("paths");
+    assert_eq!(side.common_dir, paths.common_dir);
+    assert_ne!(side.git_dir, paths.git_dir);
+    assert_eq!(commands_since(&repo, seq, "rev-parse"), 0);
+
+    // A subfolder is not cached.
+    repo.write("sub/b.txt", "b\n");
+    let sub = repo.path().join("sub");
+    backend.repo_paths(&sub, &cancel).expect("paths");
+    backend.repo_paths(&sub, &cancel).expect("paths");
+    assert_eq!(commands_since(&repo, seq, "rev-parse"), 2);
+}
+
+#[test]
+fn a_refs_refresh_reads_only_the_refs() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.add_remote();
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    let seq = repo.runner().log().latest_seq();
+    rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Refs));
+    poll_until(&mut rt, |rt, _| rt.pending_jobs() == 0);
+    let commands: Vec<String> = repo
+        .runner()
+        .log()
+        .records_since(seq)
+        .into_iter()
+        .map(|r| r.command)
+        .collect();
+    let count = |text: &str| commands.iter().filter(|c| c.contains(text)).count();
+    assert_eq!(count("for-each-ref --format=%(refname)"), 1, "{commands:?}");
+    assert_eq!(count("remote"), 0, "{commands:?}");
+    assert_eq!(count("rev-parse"), 0, "{commands:?}");
 }
 
 fn remote(rt: &Runtime, key: &Path, name: &str) -> Remote {

@@ -44,13 +44,10 @@ fn creates_and_opens_a_repository_on_the_requested_branch() {
 #[test]
 fn clones_with_progress_before_opening_a_repo_state() {
     let fixture = TestRepo::init();
-    for i in 0..20 {
-        fixture.commit(
-            &format!("f{i}.txt"),
-            &"x".repeat(1000 + i),
-            &format!("c{i}"),
-        );
-    }
+    let commits: Vec<_> = (0..20)
+        .map(|i| (format!("f{i}.txt"), "x".repeat(1000 + i), format!("c{i}")))
+        .collect();
+    fixture.commit_many(&commits);
     let target = fixture.path().with_file_name("cloned répo");
     let mut rt = runtime(&fixture);
     let job = rt.clone_repository(

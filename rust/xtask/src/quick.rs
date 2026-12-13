@@ -59,6 +59,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/backend/shelf_parts.rs",
         &["shelf_files", "shelf_lines", "shelves"],
     ),
+    (
+        "src/backend/read_cache.rs",
+        &["remotes", "backend", "worktrees"],
+    ),
     ("src/backend/stack.rs", &["stack", "stack_push", "restack"]),
     ("src/backend/stash_counts.rs", &["shelves"]),
     ("src/backend/shelf_worktree.rs", &["worktrees"]),

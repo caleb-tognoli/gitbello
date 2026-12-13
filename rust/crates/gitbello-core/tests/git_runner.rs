@@ -105,13 +105,10 @@ fn reports_progress_from_a_clone() {
     use std::sync::{Arc, Mutex};
 
     let repo = TestRepo::init();
-    for i in 0..20 {
-        repo.commit(
-            &format!("f{i}.txt"),
-            &"x".repeat(1000 + i),
-            &format!("c{i}"),
-        );
-    }
+    let commits: Vec<_> = (0..20)
+        .map(|i| (format!("f{i}.txt"), "x".repeat(1000 + i), format!("c{i}")))
+        .collect();
+    repo.commit_many(&commits);
     let url = format!(
         "file:///{}",
         support::path_arg(repo.path()).trim_start_matches('/')

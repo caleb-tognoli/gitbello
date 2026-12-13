@@ -6,6 +6,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Refreshes
+- A refresh of a repository's branches starts one git process instead of four: its
+  remotes and folders are read again only when its config or `.git` file changes.
+- A status refresh no longer starts git to ask whether any remote branch exists.
+
 ### Commit profiles
 - Commit profiles keep the identities you commit as (label, name, email, SSH or GPG
   signing key, folders) in a window of their own (Commit profiles… in the Commit menu,

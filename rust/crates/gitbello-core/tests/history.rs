@@ -93,6 +93,55 @@ fn unpublished_and_gone_upstream_branches_count_commits_on_no_remote() {
     assert_eq!(status.ahead, 2);
 }
 
+/// Whether any remote branch exists is read from the ref files (loose,
+/// packed, gone): without one, nothing counts as published.
+#[test]
+fn remote_branches_are_found_loose_packed_or_not_at_all() {
+    let repo = TestRepo::init();
+    let base = repo.commit("base", "base", "base");
+    repo.git(&["checkout", "--quiet", "-b", "topic"]);
+    repo.commit("a", "a", "first");
+    let backend = CliBackend::new(repo.app_runner());
+    let ahead = || {
+        backend
+            .status(repo.path(), &CancelToken::new())
+            .expect("status")
+            .ahead
+    };
+    let seq = repo.runner().log().latest_seq();
+    assert_eq!(ahead(), 0, "no remote branch: nothing to count");
+    let probes = repo
+        .runner()
+        .log()
+        .records_since(seq)
+        .iter()
+        .filter(|r| r.command.contains("for-each-ref"))
+        .count();
+    assert_eq!(probes, 0, "read from the files, not git");
+
+    // A lock file left by a ref being written is not a ref.
+    let remotes = repo.path().join(".git/refs/remotes/origin");
+    std::fs::create_dir_all(&remotes).expect("dir");
+    std::fs::write(remotes.join("main.lock"), "").expect("lock");
+    assert_eq!(ahead(), 0);
+    std::fs::remove_file(remotes.join("main.lock")).expect("unlock");
+
+    // Loose: the commit on it is published.
+    repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+    assert_eq!(ahead(), 1);
+    // Packed (the loose file and its folders removed).
+    repo.git(&["pack-refs", "--all", "--prune"]);
+    assert!(!remotes.join("main").exists());
+    assert_eq!(ahead(), 1);
+    // Deleted from packed-refs: none left.
+    repo.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(ahead(), 0);
+    // A tag in packed-refs is not a remote branch.
+    repo.git(&["tag", "-a", "-m", "v1", "v1", &base]);
+    repo.git(&["pack-refs", "--all"]);
+    assert_eq!(ahead(), 0);
+}
+
 #[test]
 fn divergent_upstream_and_merged_work_are_classified_by_reachability() {
     let repo = TestRepo::init();

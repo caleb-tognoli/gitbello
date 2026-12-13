@@ -236,6 +236,39 @@ impl TestRepo {
         self.head()
     }
 
+    /// Commits each `(file, content, message)` on the current branch, one
+    /// commit apiece, through one `git fast-import` instead of an add and a
+    /// commit per commit, then checks the result out. The working tree must
+    /// be clean (it is reset to the new tip) and the paths plain. Returns the
+    /// new tip.
+    pub fn commit_many(&self, commits: &[(String, String, String)]) -> String {
+        use std::fmt::Write as _;
+        let branch = self.git(&["symbolic-ref", "HEAD"]);
+        let parent = self
+            .try_git(&["rev-parse", "-q", "--verify", "HEAD"])
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned());
+        let mut stream = String::new();
+        for (i, (file, content, message)) in commits.iter().enumerate() {
+            let time = self.clock.get();
+            self.clock.set(time + 60);
+            let who = format!("Ada Lövelace <ada@example.com> {time} +0000");
+            _ = writeln!(stream, "commit {branch}\nauthor {who}\ncommitter {who}");
+            _ = writeln!(stream, "data {}\n{message}", message.len());
+            if let (0, Some(parent)) = (i, &parent) {
+                _ = writeln!(stream, "from {parent}");
+            }
+            _ = writeln!(
+                stream,
+                "M 100644 inline {file}\ndata {}\n{content}",
+                content.len()
+            );
+        }
+        self.fast_import(&stream);
+        self.git(&["reset", "--hard", "--quiet"]);
+        self.head()
+    }
+
     /// Feeds a `git fast-import` stream (fast way to build large histories).
     pub fn fast_import(&self, stream: &str) {
         self.command()

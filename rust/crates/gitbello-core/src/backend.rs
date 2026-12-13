@@ -57,6 +57,7 @@ mod path_log;
 mod people;
 mod profiles;
 mod range_diff;
+mod read_cache;
 mod restack;
 mod shelf_files;
 mod shelf_parts;
@@ -1661,6 +1662,8 @@ pub struct CliBackend {
     /// they were found among.
     moves: moves::MoveCache,
     algorithms: AlgorithmCache,
+    /// Each repository's paths and remotes, read again when their files change.
+    reads: read_cache::ReadCache,
 }
 
 impl CliBackend {
@@ -1669,6 +1672,7 @@ impl CliBackend {
             runner,
             moves: moves::MoveCache::default(),
             algorithms: AlgorithmCache::default(),
+            reads: read_cache::ReadCache::default(),
         }
     }
 
@@ -1721,6 +1725,13 @@ impl CliBackend {
     /// Whether the repository has any remote-tracking branch (without one,
     /// `--not --remotes` would count the whole history as unpublished).
     fn has_remote_branches(&self, repo: &Path, cancel: &CancelToken) -> Result<bool, GitError> {
+        if let Some(found) = self
+            .repo_paths(repo, cancel)
+            .ok()
+            .and_then(|paths| read_cache::remote_refs_on_disk(&paths.common_dir))
+        {
+            return Ok(found);
+        }
         let out = self.read(
             repo,
             &["for-each-ref", "--count=1", "--format=x", "refs/remotes/"],
@@ -1973,8 +1984,10 @@ impl GitBackend for CliBackend {
     }
 
     fn repo_paths(&self, repo: &Path, cancel: &CancelToken) -> Result<RepoPaths, GitError> {
-        let out = self.read(repo, REPO_PATHS_ARGS, cancel)?;
-        parse_repo_paths(&out.stdout).map_err(|e| unexpected(REPO_PATHS_ARGS, e))
+        self.reads.paths(repo, || {
+            let out = self.read(repo, REPO_PATHS_ARGS, cancel)?;
+            parse_repo_paths(&out.stdout).map_err(|e| unexpected(REPO_PATHS_ARGS, e))
+        })
     }
 
     fn toplevel(&self, repo: &Path, cancel: &CancelToken) -> Result<PathBuf, GitError> {
@@ -2909,9 +2922,16 @@ impl GitBackend for CliBackend {
     }
 
     fn remotes(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<Remote>, GitError> {
-        Ok(parse_remote_urls(
-            &self.read(repo, &["remote", "-v"], cancel)?.stdout,
-        ))
+        let read = || {
+            Ok(parse_remote_urls(
+                &self.read(repo, &["remote", "-v"], cancel)?.stdout,
+            ))
+        };
+        match self.repo_paths(repo, cancel) {
+            Ok(paths) => self.reads.remotes(&paths, read),
+            Err(err) if err.kind == GitErrorKind::Cancelled => Err(err),
+            Err(_) => read(),
+        }
     }
 
     fn sync(
