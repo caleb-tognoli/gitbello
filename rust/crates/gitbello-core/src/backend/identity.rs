@@ -62,10 +62,15 @@ impl CliBackend {
             _ => None,
         };
         let source = identity_source(&email, origin.as_ref(), global_file.as_deref());
+        let origin_file = origin
+            .as_ref()
+            .filter(|(_, path, value)| !path.is_empty() && *value == email)
+            .map(|(_, path, _)| std::path::PathBuf::from(path));
         Ok(Some(CommitIdentity {
             name,
             email,
             source,
+            origin_file,
         }))
     }
 

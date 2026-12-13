@@ -1,15 +1,20 @@
 extends SmokeTest
 ## Commit identity (UX.md): without a name and email the avatar button warns
-## and Commit reads "Set name and email…" and opens Commit as…; Edit name and
-## email… saves to the global config; the picker lists the identities in use
-## in Home's repositories, ticks the current one and sets the one picked for
-## this repository, picking the global one by removing the repository's own.
-## The run's `GIT_AUTHOR_*` and `GIT_CONFIG_GLOBAL` are swapped for a global
-## config of its own while it runs.
+## and Commit reads "Set name and email…" and opens Commit as…, which lists
+## the identities in use in Home's repositories, then Commit profiles…. In
+## the window, the first profile saved with no global identity becomes it
+## (with an Undo toast); a later one is only saved. The picker ticks who commits now, sets an identity in use for this
+## repository, links a profile, and picking the global one removes the
+## repository's own. The run's `GIT_AUTHOR_*` and `GIT_CONFIG_GLOBAL` are
+## swapped for a global config of its own while it runs; its profiles are
+## removed at the end.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const IDENT_ENV: PackedStringArray = ["GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
 		"GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]
+const PROFILES_JOB: String = "write commit profiles"
+
+var _finished: Array[int] = []
 
 
 func run() -> void:
@@ -20,8 +25,10 @@ func run() -> void:
 	var repo: String = fixtures.path_join("identity repo")
 	var work: String = fixtures.path_join("identity work")
 	var global: String = fixtures.path_join("identity.gitconfig")
-	# Without useConfigOnly git may guess an email from the machine's name.
-	write_file(global, "[user]\n\tuseConfigOnly = true\n")
+	# Without useConfigOnly git may guess an email from the machine's name. No
+	# gpg runs: it can start daemons that outlive the test and hold its output.
+	write_file(global, "[user]\n\tuseConfigOnly = true\n"
+			+ "[gpg]\n\tprogram = %s\n" % fixtures.path_join("no gpg here.exe").replace("\\", "/"))
 	var saved: Dictionary = {}
 	for key: String in IDENT_ENV + PackedStringArray(["GIT_CONFIG_GLOBAL"]):
 		saved[key] = OS.get_environment(key)
@@ -29,12 +36,15 @@ func run() -> void:
 	OS.set_environment("GIT_CONFIG_GLOBAL", global)
 	_build_repo(repo, [])
 	_build_repo(work, ["user.name", "Sam Lee", "user.email", "sam@work.example"])
+	Core.repository_job_finished.connect(_on_finished)
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	await get_tree().process_frame
 	Core.library_add(work)
 	await _check(main, repo, work, global)
+	await _remove_all()
 	Core.library_remove(work)
+	Core.repository_job_finished.disconnect(_on_finished)
 	main.queue_free()
 	await get_tree().process_frame
 	for key: String in saved:
@@ -72,54 +82,124 @@ func _check(main: Main, repo: String, work: String, global: String) -> void:
 	expect(picker.visible, "it opens Commit as…")
 	expect(await wait_until(func() -> bool: return picker.labels().has("Sam Lee <sam@work.example>")),
 			"which lists Home's repositories' identities: %s" % ", ".join(picker.labels()))
-	expect(picker.labels().has(tr("Edit name and email…")), "and Edit name and email…")
-	picker.hide()
+	var all_label: String = Actions.get_action(&"changes.commit_profiles").label
+	expect(picker.labels().has(all_label) and not picker.labels().has(tr("New profile…")),
+			"then Commit profiles… alone: %s" % ", ".join(picker.labels()))
 
-	# Edit name and email…: nobody yet, so it saves to the global config.
-	box.edit_identity()
-	var form: FormDialog = box.identity_form()
-	expect_eq(String(form.values()["scope"]), "global", "without an identity it saves globally")
-	var name_line: LineEdit = form.field("name") as LineEdit
-	var email_line: LineEdit = form.field("email") as LineEdit
-	expect(name_line != null and email_line != null, "the form asks for a name and an email")
-	if name_line == null or email_line == null:
-		return
-	name_line.text = "Sam Lee"
-	email_line.text = "not an address"
-	form.revalidate()
-	expect_eq(form.error_text(), "Enter an email address", "an email needs an @")
-	email_line.text = "sam@home.example"
-	form.revalidate()
-	expect(form.submit(), "Save runs")
+	# The first profile saved with nobody global becomes the global identity.
+	var dialog: CommitProfilesDialog = main.profiles_dialog()
+	(picker.find_child("CommitProfiles", true, false) as Button).pressed.emit()
+	expect(not picker.visible and dialog.visible, "Commit profiles… closes the picker and opens the window")
+	expect(dialog.lines().has("* Sam Lee <sam@work.example> [%s]" % tr("In use")),
+			"on the first entry, an identity in use with its badge: %s" % ", ".join(dialog.lines()))
+	dialog.request_select("new")
+	expect_eq(dialog.selected_key(), "new", "+ opens a blank form")
+	var form: ProfileForm = dialog.form()
+	(form.field("name") as LineEdit).text = "Sam Lee"
+	(form.field("email") as LineEdit).text = "sam@home.example"
+	(form.field("email") as LineEdit).text_changed.emit("sam@home.example")
+	expect_eq(form.block_reason(), "", "the label falls back to the domain")
+	dialog.save()
 	expect(await wait_until(func() -> bool: return box.identity().get("email", "") == "sam@home.example"),
-			"the box commits as the saved identity")
-	expect_eq(String(box.identity().get("source", "")), "global", "set in the global config")
-	expect(FileAccess.get_file_as_string(global).contains("sam@home.example"), "the global config has it")
-	expect(avatar.tooltip_text.contains("sam@home.example") and avatar.tooltip_text.contains(tr("Global setting")),
-			"the avatar's card says who and where: %s" % avatar.tooltip_text)
+			"the box commits as the new profile: %s" % box.identity())
+	expect_eq(String(session.commit_profile().get("how", "")), "global", "the profile is the global identity")
+	expect(read_file(global).contains("include"), "the global config includes gitbello's profiles")
+	expect(avatar.tooltip_text.contains("home.example · " + tr("Global setting")),
+			"the avatar's card names the profile: %s" % avatar.tooltip_text)
+	expect(await wait_until(func() -> bool: return main.toasts().toast_texts().has(
+			tr("%s is the global identity") % "home.example")), "with an Undo toast: %s" % ", ".join(main.toasts().toast_texts()))
 	expect(await wait_until(func() -> bool: return button.text != tr("Set name and email…")),
 			"Commit is Commit again: %s" % button.text)
+	# A second profile saved in the same window stays a plain profile.
+	dialog.request_select("new")
+	(form.field("label") as LineEdit).text = "Second"
+	(form.field("name") as LineEdit).text = "Sam Lee"
+	(form.field("email") as LineEdit).text = "sam@second.example"
+	(form.field("email") as LineEdit).text_changed.emit("sam@second.example")
+	dialog.save()
+	expect(await wait_until(func() -> bool: return not _profile("Second").is_empty()), "a second profile is saved")
+	await get_tree().create_timer(0.5).timeout
+	expect(not bool(_profile("Second").get("global", false)) and bool(_profile("home.example").get("global", false)),
+			"the first one stays the global identity")
+	expect_eq(String(box.identity().get("email", "")), "sam@home.example", "and the box still commits as it")
+	dialog.hide()
 
-	# The picker: the current one ticked; another sets this repository's.
+	# The picker: the profile ticked; an identity in use is set here.
 	box.open_identity()
-	expect(await wait_until(func() -> bool: return picker.labels().has("✓ Sam Lee <sam@home.example>")),
-			"the global identity is ticked: %s" % ", ".join(picker.labels()))
+	expect(await wait_until(func() -> bool: return picker.labels().has("✓ home.example <sam@home.example>")),
+			"the global profile is ticked: %s" % ", ".join(picker.labels()))
 	expect(picker.choose("sam@work.example"), "the work identity is picked")
 	expect(await wait_until(func() -> bool: return box.identity().get("email", "") == "sam@work.example"),
 			"the box commits as the picked identity")
 	expect_eq(String(box.identity().get("source", "")), "repository", "set for this repository")
 	expect_eq(_git(repo, ["config", "--local", "user.email"]), "sam@work.example", "in its config")
 
-	# Picking the global one again removes the repository's own.
+	# A profile picked is linked here, in place of the repository's own.
 	box.open_identity()
 	expect(await wait_until(func() -> bool: return picker.labels().has("✓ Sam Lee <sam@work.example>")),
-			"the picked identity is ticked")
-	expect(picker.choose("sam@home.example"), "the global identity is picked")
+			"the picked identity is ticked: %s" % ", ".join(picker.labels()))
+	expect(picker.choose_profile("home.example"), "the profile is picked")
+	expect(await wait_until(func() -> bool: return String(session.commit_profile().get("how", "")) == "repository"),
+			"the profile is linked here: %s" % session.commit_profile())
 	expect(await wait_until(func() -> bool: return box.identity().get("email", "") == "sam@home.example"),
-			"the box commits as the global identity")
-	expect_eq(String(box.identity().get("source", "")), "global", "read from the global config")
+			"the box commits as it")
 	expect_eq(_git(repo, ["config", "--local", "user.email"]), "", "the repository's own is gone")
 	expect_eq(_git(work, ["config", "--local", "user.email"]), "sam@work.example", "the other repository keeps its own")
+
+	# A profile saved with a global identity is only saved; picked, it is
+	# linked here.
+	Actions.run_action(&"changes.commit_profiles")
+	dialog.request_select("new")
+	expect(dialog.visible and dialog.selected_key() == "new", "a blank form")
+	(form.field("label") as LineEdit).text = "Client"
+	(form.field("name") as LineEdit).text = "Sam Lee"
+	(form.field("email") as LineEdit).text = "sam@client.example"
+	(form.field("email") as LineEdit).text_changed.emit("sam@client.example")
+	var toasts: int = main.toasts().toast_texts().size()
+	dialog.save()
+	expect(await wait_until(func() -> bool: return not _profile("Client").is_empty()), "the profile is saved")
+	await get_tree().create_timer(0.3).timeout
+	expect(bool(_profile("home.example").get("global", false)) and not bool(_profile("Client").get("global", false)),
+			"the global identity stays")
+	expect_eq(String(session.commit_profile().get("label", "")), "home.example", "nothing is linked here")
+	expect(main.toasts().toast_texts().size() <= toasts, "no toast: %s" % ", ".join(main.toasts().toast_texts()))
+	dialog.hide()
+	box.open_identity()
+	expect(await wait_until(func() -> bool: return picker.labels().has("Client <sam@client.example>")),
+			"the picker lists it: %s" % ", ".join(picker.labels()))
+	expect(picker.choose_profile("Client"), "the profile is picked")
+	expect(await wait_until(func() -> bool: return session.commit_profile().get("label", "") == "Client"),
+			"it is linked here: %s (toasts: %s)" % [session.commit_profile(), ", ".join(main.toasts().toast_texts())])
+	expect(await wait_until(func() -> bool: return box.identity().get("email", "") == "sam@client.example"),
+			"the box commits as it")
+
+	# Commit profiles… opens the window.
+	box.open_identity()
+	(picker.find_child("CommitProfiles", true, false) as Button).pressed.emit()
+	expect(not picker.visible and dialog.visible, "Commit profiles… opens the window")
+	# The count badge comes with the overview the link reloads.
+	expect(await wait_until(func() -> bool: return dialog.lines().has("* Client <sam@client.example> [1 repository]")),
+			"on the profile in use here, linked once: %s" % ", ".join(dialog.lines()))
+	dialog.hide()
+
+
+func _profile(label: String) -> Dictionary:
+	for value: Variant in Core.profiles_overview().get("profiles", []) as Array:
+		if String((value as Dictionary)["label"]) == label:
+			return value as Dictionary
+	return {}
+
+
+## Removes every saved profile and waits for the writes.
+func _remove_all() -> void:
+	for value: Variant in Core.profiles_overview().get("profiles", []) as Array:
+		var job: int = Core.remove_profile(String((value as Dictionary)["id"]))
+		await wait_until(func() -> bool: return _finished.has(job))
+
+
+func _on_finished(job: int, _path: String, label: String, _ok: bool, _error: Dictionary) -> void:
+	if label == PROFILES_JOB:
+		_finished.append(job)
 
 
 func _build_repo(repo: String, config: Array) -> void:

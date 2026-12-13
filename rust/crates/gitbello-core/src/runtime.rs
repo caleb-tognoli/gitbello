@@ -89,6 +89,7 @@ mod new_worktree;
 mod open_with;
 mod oplog;
 mod patch;
+mod profiles;
 mod repo_search;
 mod reset;
 mod restack;
@@ -163,6 +164,7 @@ use oplog::OpLogState;
 pub use oplog::{
     OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
 };
+pub use profiles::{PROFILES_WRITE_JOB_LABEL, PROFILE_LINK_JOB_LABEL, SIGNING_KEYS_JOB_LABEL};
 use repo_search::repo_search_after_status;
 pub use repo_search::{
     RepoSearch, SearchFileChange, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL,
@@ -661,6 +663,15 @@ pub enum RuntimeEvent {
     },
     /// [`Runtime::load_identities`] finished.
     IdentitiesLoaded,
+    /// A commit profiles job (Use as global, removing a profile, clearing
+    /// folder overrides) finished; [`Runtime::undo_profiles`] with `undo`
+    /// puts back what it changed.
+    ProfileUndo {
+        job: JobId,
+        undo: Box<crate::profiles::ProfileUndo>,
+    },
+    /// [`Runtime::load_signing_keys`] finished.
+    SigningKeysLoaded,
     /// [`Runtime::load_oplog`] finished ([`RepoState::oplog`]).
     OpLogLoaded {
         repo: PathBuf,
@@ -963,6 +974,9 @@ pub struct RepoState {
     /// Who this worktree commits as: `None` until read, `Some(None)` when
     /// git has no name and email.
     identity: Option<Option<crate::identity::CommitIdentity>>,
+    /// The newest identity read applied: an older one finishing later is
+    /// stale (it may predate a profile link or identity write).
+    identity_read: JobId,
     labels: HashMap<String, Vec<RefLabel>>,
     changes: ChangeList,
     change_filter: ChangeFilter,
@@ -1104,6 +1118,7 @@ impl RepoState {
             merge_run: None,
             head_info: HeadInfo::default(),
             identity: None,
+            identity_read: 0,
             labels: HashMap::new(),
             changes: ChangeList::default(),
             change_filter: ChangeFilter::default(),
@@ -2472,6 +2487,8 @@ pub struct Runtime {
     summaries: HashMap<String, RepoSummary>,
     /// The identities [`Runtime::load_identities`] read last.
     identities: Option<Vec<crate::identity::KnownIdentity>>,
+    /// Home's identities and the signing keys, for commit profiles.
+    profile_state: profiles::ProfileState,
     /// The operation logs the job worker writes (UX.md Operation log).
     oplog: Arc<crate::oplog::OpLog>,
     summary_queue: VecDeque<PathBuf>,
@@ -2572,6 +2589,7 @@ impl Runtime {
             library: RepoLibrary::default(),
             summaries: HashMap::new(),
             identities: None,
+            profile_state: profiles::ProfileState::default(),
             oplog,
             summary_queue: VecDeque::new(),
             summary_wanted: HashSet::new(),
@@ -3721,13 +3739,13 @@ impl Runtime {
     pub fn commit(&self, key: &Path, message: String, amend: bool) -> Option<JobId> {
         let options = CommitOptions {
             amend,
-            skip_hooks: false,
+            ..CommitOptions::default()
         };
         self.commit_with(key, message, options)
     }
 
-    /// [`Self::commit`] with every option; `skip_hooks` also applies to
-    /// the commit that finishes a merge, cherry-pick or revert.
+    /// [`Self::commit`] with every option; `skip_hooks` and `unsigned` also
+    /// apply to the commit that finishes a merge, cherry-pick or revert.
     pub fn commit_with(
         &self,
         key: &Path,
@@ -3742,7 +3760,6 @@ impl Runtime {
             // run of several picks or reverts offers it as one undo.
             let operation = state.operation?;
             let branch = state.current_branch().map(str::to_owned);
-            let skip_hooks = options.skip_hooks;
             return Some(self.scheduler.submit(JobSpec::write(
                 key,
                 COMMIT_JOB_LABEL,
@@ -3750,11 +3767,11 @@ impl Runtime {
                 move |ctx| {
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                     let start = sequence_start(backend, &toplevel, operation, cancel)?;
-                    backend.continue_operation(
+                    backend.continue_operation_with(
                         &toplevel,
                         operation,
                         Some(&message),
-                        skip_hooks,
+                        options,
                         cancel,
                     )?;
                     finish_run(backend, &toplevel, branch, operation, start)
@@ -5202,7 +5219,9 @@ impl Runtime {
         let Some(kind) = apply_avatar(self, &label, kind, out) else {
             return;
         };
-        if self.apply_identity_event(&label, &kind, &repo, out) {
+        if self.apply_identity_event(job, &label, &kind, &repo, out)
+            || self.apply_profile_event(job, &repo, &label, &kind, out)
+        {
             return;
         }
         if self.apply_oplog_event(&label, &kind, &repo, out) {
@@ -6408,6 +6427,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::HeadInfo(_)
         | JobOutput::Identity(_)
         | JobOutput::Identities(_)
+        | JobOutput::ProfileUndo(_)
+        | JobOutput::SigningKeys(_)
         | JobOutput::OpLog(_)
         | JobOutput::RestorePlan(_)
         | JobOutput::CommitUndone(_)

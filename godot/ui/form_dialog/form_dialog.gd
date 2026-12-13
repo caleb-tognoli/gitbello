@@ -462,6 +462,15 @@ func add_item(key: String, icon: StringName, text: String, value: bool = true, f
 	return row.get_meta(&"check") as CheckBox
 
 
+## A row like `add_item`'s without a check box: something a confirmation
+## names that cannot be left out (nothing there to tick).
+func add_plain_item(icon: StringName, text: String, facts: Array = [], tooltip: String = "") -> void:
+	var row: HBoxContainer = _item_row("", icon, text, true, true, facts, false, tooltip)
+	(row.get_meta(&"check") as CheckBox).visible = false
+	_add_label("")
+	_box.add_child(row)
+
+
 ## What a question acts on: `icon`, `text` in a chip and, with `link`, a dim
 ## word and `other` in a second chip ("feature → origin", "topic into
 ## main"), then `facts` as badges (see `add_item`). `code` tints the icon
@@ -514,7 +523,8 @@ func _name_chip(text: String) -> PanelContainer:
 	return chip
 
 
-## Item rows (`{icon, text, facts, tooltip, code}`, see `add_item`) in a list that
+## Item rows (`{icon, text, facts, tooltip, code, plain}`, see `add_item`; `plain`
+## leaves out the check box, as `add_plain_item`) in a list that
 ## scrolls past `max_rows` rows, or sooner when the window is short:
 ## everything a delete form acts on when that can be many things. A row with
 ## a `key` can be ticked (field `key`, ticked when its `value` is true);
@@ -526,6 +536,8 @@ func add_items(items: Array, max_rows: int = 10) -> ScrollContainer:
 		rows.add_child(_item_row(key, StringName(item.get("icon", &"")), String(item["text"]),
 				bool(item.get("value", true)), key.is_empty(), item.get("facts", []), false,
 				String(item.get("tooltip", "")), "", "", String(item.get("code", ""))))
+		if bool(item.get("plain", false)):
+			(rows.get_child(-1).get_meta(&"check") as CheckBox).visible = false
 	var scroll: ScrollContainer = add_list("items", "", rows)
 	scroll.set_meta(&"max_rows", max_rows)
 	return scroll

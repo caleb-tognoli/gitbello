@@ -61,6 +61,7 @@ mod open_with_runtime;
 mod oplog;
 mod palette;
 mod patch;
+mod profiles;
 mod range_diff;
 mod remotes;
 mod reset;

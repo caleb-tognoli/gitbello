@@ -77,6 +77,11 @@ fn env_dir(var: &str) -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
 }
 
+/// Where SSH keys live: `~/.ssh`.
+pub fn ssh_dir() -> Option<PathBuf> {
+    home().map(|h| h.join(".ssh"))
+}
+
 fn home() -> Option<PathBuf> {
     env_dir("HOME").or_else(|| env_dir("USERPROFILE"))
 }

@@ -23,6 +23,9 @@ pub struct CommitIdentity {
     pub name: String,
     pub email: String,
     pub source: IdentitySource,
+    /// The config file that sets the email (a profile's file when a
+    /// profile is in effect); `None` when no file sets it.
+    pub origin_file: Option<std::path::PathBuf>,
 }
 
 /// A name and email in use somewhere (Commit as…'s list).

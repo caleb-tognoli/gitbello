@@ -12,6 +12,7 @@ mod image_fixture;
 mod markdown_fixture;
 mod open_with_cmd;
 mod oplog_cmd;
+mod profiles_cmd;
 mod range_diff_cmd;
 mod repo_cmds;
 mod restack_cmd;
@@ -147,6 +148,11 @@ commands:
   highlight-bench [<dir>] [--rounds N]
                                    lexing speed per language over the syntax
                                    samples (default: core's tests/highlight)
+  profiles [--config <file>]       commit profiles saved in the config (the
+                                   first line names the file read: --config,
+                                   GITBELLO_CONFIG, else the real one), the
+                                   identities in use not saved and who each
+                                   Home repository commits as (read-only)
   in-use <dir>                     programs running files from a folder
                                    (Windows; what blocks deleting it)
   open-with <file> [--icons <dir>] [--open <n> | --other]
@@ -213,6 +219,7 @@ fn main() -> Result<()> {
         Some("highlight") => highlight_cmds::highlight(rest),
         Some("highlight-bench") => highlight_cmds::bench(rest),
         Some("avatar") => avatar(rest),
+        Some("profiles") => profiles_cmd::run(rest),
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())

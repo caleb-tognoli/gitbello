@@ -24,7 +24,8 @@ use gitbello_core::palette;
 use gitbello_core::patch;
 use gitbello_core::paths;
 use gitbello_core::runtime::{
-    DiffSlot, JobState, Runtime, RuntimeEvent, FALLBACK_DEFAULT_BRANCH, REPOSITORY_JOB_LABELS,
+    DiffSlot, JobState, Runtime, RuntimeEvent, FALLBACK_DEFAULT_BRANCH, PROFILES_WRITE_JOB_LABEL,
+    REPOSITORY_JOB_LABELS,
 };
 use gitbello_core::ui_state::{self, UiState};
 
@@ -421,6 +422,14 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::IdentitiesLoaded => {
             core.emit_signal("identities_loaded", &[]);
         }
+        RuntimeEvent::ProfileUndo { job, undo } => {
+            crate::profiles::keep_undo(job, *undo);
+            let job = i64::try_from(job).unwrap_or(i64::MAX);
+            core.emit_signal("profile_undo_ready", &[job.to_variant()]);
+        }
+        RuntimeEvent::SigningKeysLoaded => {
+            core.emit_signal("signing_keys_loaded", &[]);
+        }
         RuntimeEvent::CommitUndone { repo, message } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let (summary, body) = split_message(&message);
@@ -480,7 +489,9 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         } => {
             let finished = matches!(state, JobState::Finished(_)).then(|| label.clone());
             let job = i64::try_from(job).unwrap_or(i64::MAX).to_variant();
-            if REPOSITORY_JOB_LABELS.contains(&label.as_str()) {
+            // The profiles' writes run on their folder, not a repository.
+            if REPOSITORY_JOB_LABELS.contains(&label.as_str()) || label == PROFILES_WRITE_JOB_LABEL
+            {
                 let path = path_str(&repo).to_variant();
                 let label = gstr(&label).to_variant();
                 match state {
@@ -611,6 +622,13 @@ impl AppCore {
     /// `load_identities` finished (`identities`).
     #[signal]
     fn identities_loaded();
+    /// Use as global, Remove or Use <label> (job `job`) finished; its
+    /// change can be undone (`undo_profiles`).
+    #[signal]
+    fn profile_undo_ready(job: i64);
+    /// `load_signing_keys` finished (`signing_keys`).
+    #[signal]
+    fn signing_keys_loaded();
 
     /// The profile picture of `email` (normalized: trimmed, lowercase)
     /// arrived or went away; see `avatar`.

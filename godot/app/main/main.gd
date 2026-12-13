@@ -53,6 +53,8 @@ var _operation_log_dialog: OperationLogDialog = OperationLogDialog.new()
 var _ignore_rules_dialog: IgnoreRulesDialog = IgnoreRulesDialog.new()
 var _folded_files_dialog: FoldedFilesDialog = FoldedFilesDialog.new()
 var _fold_file_form: FoldFileForm = FoldFileForm.new()
+var _profiles_dialog: CommitProfilesDialog = CommitProfilesDialog.new()
+var _profile_toasts: ProfileUndoToasts = ProfileUndoToasts.new()
 var _about: AboutDialog = AboutDialog.new()
 var _activity: ActivityPage = ACTIVITY_PAGE.instantiate() as ActivityPage
 ## Spins the busy tabs' icons.
@@ -100,6 +102,10 @@ func _ready() -> void:
 	for dialog: Window in [_remotes_dialog, _tags_dialog, _operation_log_dialog, _ignore_rules_dialog, _folded_files_dialog, _about]:
 		add_child(dialog)
 	add_child(_fold_file_form)
+	add_child(_profiles_dialog)
+	_profile_toasts.toasts = _toasts
+	add_child(_profile_toasts)
+	_profiles_dialog.undoable.connect(_profile_toasts.track)
 	_fold_file_form.failed.connect(func(error: String) -> void:
 		_toasts.show_toast("Cannot save Folded files", error))
 	_library.name = "Library"
@@ -595,6 +601,14 @@ func folded_files_dialog() -> FoldedFilesDialog:
 
 func fold_file_form() -> FoldFileForm:
 	return _fold_file_form
+
+
+func profiles_dialog() -> CommitProfilesDialog:
+	return _profiles_dialog
+
+
+func profile_toasts() -> ProfileUndoToasts:
+	return _profile_toasts
 
 
 ## The tab of repository or worktree `repo_path` (a session key), or null.
@@ -1557,6 +1571,15 @@ func _register_change_actions() -> void:
 			func() -> String:
 				var why: String = _view_block(WorktreeView.View.CHANGES)
 				return why if not why.is_empty() else "Reading who commits here")
+	# Commit profiles (UX.md Commit identity): the window, opened on the
+	# profile in effect in this repository.
+	var page_session: Callable = func() -> RepoSession:
+		var page: RepoTab = current_page()
+		return page.session if page != null else null
+	var has_profiles_dir: Callable = func() -> bool: return not Core.profiles_dir().is_empty()
+	Actions.register(&"changes.commit_profiles", "Commit profiles…", "Changes",
+			func() -> void: _profiles_dialog.open(page_session.call()), PackedStringArray(),
+			has_profiles_dir, _says("Profiles need a config file"))
 	var absorb_reason: Callable = func() -> String:
 		var page: RepoTab = current_page()
 		if page == null or page.session == null or not page.session.is_ready():

@@ -5,14 +5,18 @@ extends Node
 ## and push (opening above it), then the box filled from
 ## `commit.template` and a pre-commit hook's rejection with Commit anyway;
 ## then who commits, each in both themes: no name and email (the warning and
-## Set name and email…), Edit name and email…'s form, the avatar with its card
-## (drawn in) and Commit as… with a Home repository's identity.
+## Set name and email…) and Commit as… then (a Home repository's identity,
+## Commit profiles…); after the window's first profile became the global one
+## and a second was saved, the avatar's card naming it (drawn in) and Commit
+## as… with the profiles; a profile linked here and its card; then a commit whose
+## signing fails with Commit unsigned.
 ## Pass --repo=<CLI fixture repo-1> --out=<directory> and set GITBELLO_CONFIG
 ## and GIT_CONFIG_GLOBAL to scratch files before launching windowed (it quits
 ## without the latter and writes identities into it). It sets
-## `commit.template` and adds a rejecting pre-commit hook for the run, then
-## removes both, and adds a repository beside the fixture to Home; nothing is
-## committed (throwaway fixtures only).
+## `commit.template`, a rejecting pre-commit hook and a bogus signing key for
+## the run, then removes them, adds a repository beside the fixture to Home
+## and saves two commit profiles (removed at the end); nothing is committed
+## (throwaway fixtures only).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -106,13 +110,18 @@ func _ready() -> void:
 	get_tree().quit(0)
 
 
-## Who commits: nobody, the form, the avatar's card and Commit as….
+## Who commits: nobody and Commit as… then; the first profile saved in the
+## window (global, so the card names it), the picker with profiles, a profile linked
+## here and its card; then Commit unsigned after signing fails.
 func _identity_shots(main: Main, repo: String) -> bool:
 	for key: String in IDENT_ENV:
 		OS.unset_environment(key)
-	var file: FileAccess = FileAccess.open(OS.get_environment("GIT_CONFIG_GLOBAL"), FileAccess.WRITE)
-	# Without it git may guess an email from the machine's name.
-	file.store_string("[user]\n\tuseConfigOnly = true\n")
+	var global: String = OS.get_environment("GIT_CONFIG_GLOBAL")
+	var file: FileAccess = FileAccess.open(global, FileAccess.WRITE)
+	# Without useConfigOnly git may guess an email from the machine's name;
+	# a missing gpg makes signing fail without starting gpg's daemons.
+	var no_gpg: String = repo.get_base_dir().path_join("no gpg here.exe").replace("\\", "/")
+	file.store_string("[user]\n\tuseConfigOnly = true\n[gpg]\n\tprogram = %s\n" % no_gpg)
 	file.close()
 	var work: String = repo.get_base_dir().path_join("identity-work")
 	DirAccess.make_dir_recursive_absolute(work)
@@ -124,57 +133,120 @@ func _identity_shots(main: Main, repo: String) -> bool:
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	var page: RepoTab = main.open_repo(repo)
-	if not await _wait(func() -> bool: return page.session.is_ready()):
+	var session: RepoSession = page.session
+	if not await _wait(func() -> bool: return session.is_ready()):
 		return false
 	page.show_view(WorktreeView.View.CHANGES)
 	var box: CommitBox = page.changes().commit_box()
 	if not await _wait(func() -> bool: return bool(box.identity().get("missing", false))):
 		return false
 	box.set_message("Fix login", "")
-	for theme: String in ["dark", "light"]:
-		Actions.run_action(StringName("view.theme_" + theme))
-		print("IDENTITY %s reason=%s" % [box.identity(), page.session.commit_block_reason(false)])
-		await _shot("no-identity-" + theme, box)
-		box.edit_identity()
-		var form: FormDialog = box.identity_form()
-		(form.field("name") as LineEdit).text = "Sam Lee"
-		(form.field("email") as LineEdit).text = "sam@home.example"
-		form.revalidate()
-		print("FORM %s error=%s" % [form.values(), form.error_text()])
-		await _shot("edit-name-and-email-" + theme, box, form, _centered(form))
-		if theme == "light":
-			form.submit()
-		else:
-			form.hide()
-	if not await _wait(func() -> bool: return box.identity().get("email", "") == "sam@home.example"):
-		return false
-	var avatar: Button = box.find_child("IdentityButton", true, false) as Button
 	var picker: IdentityPicker = box.identity_picker()
 	for theme: String in ["dark", "light"]:
 		Actions.run_action(StringName("view.theme_" + theme))
-		print("CARD %s" % avatar.tooltip_text.c_escape())
-		var card: PanelContainer = PanelContainer.new()
-		card.theme_type_variation = &"TooltipPanel"
-		card.add_child(TooltipCard.from_text(avatar.tooltip_text))
-		main.add_child(card)
-		await get_tree().process_frame
-		card.reset_size()
-		card.position = avatar.get_global_rect().position - Vector2(0, card.size.y + 4)
-		await _shot("identity-card-" + theme, box, null, Rect2i(), card.get_global_rect())
-		card.queue_free()
+		print("IDENTITY %s reason=%s" % [box.identity(), session.commit_block_reason(false)])
+		await _shot("no-identity-" + theme, box)
 		box.open_identity()
 		if not await _wait(func() -> bool: return picker.labels().has("Sam Lee <sam@work.example>")):
 			return false
 		print("PICKER %s" % [picker.labels()])
-		var at: Vector2 = (box.find_child("Summary", true, false) as Control).get_global_rect().position
-		var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
-		var where: Rect2i = Rect2i(Vector2i(at * scale) - Vector2i(0, picker.size.y), picker.size)
-		await _shot("commit-as-" + theme, box, picker, where)
+		await _shot("commit-as-nobody-" + theme, box, picker, _above_summary(box, picker))
 		picker.hide()
+
+	# Commit profiles… from Commit as…: with nobody global, the first profile
+	# saved becomes global.
+	var dialog: CommitProfilesDialog = main.profiles_dialog()
+	box.open_identity()
+	(picker.find_child("CommitProfiles", true, false) as Button).pressed.emit()
+	dialog.request_select("new")
+	var form: ProfileForm = dialog.form()
+	_fill(form, "Personal", "Sam Lee", "sam@home.example")
+	dialog.save()
+	if not await _wait(func() -> bool: return box.identity().get("email", "") == "sam@home.example"):
+		return false
+	dialog.request_select("new")
+	_fill(form, "Work", "Sam Lee", "sam.lee@company.example")
+	dialog.save()
+	if not await _wait(func() -> bool: return Core.profiles_overview().get("profiles", []).size() == 2):
+		return false
+	dialog.hide()
+	var avatar: Button = box.find_child("IdentityButton", true, false) as Button
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		await _card_shot("identity-card-global-" + theme, main, box, avatar)
+		box.open_identity()
+		if not await _wait(func() -> bool: return picker.labels().has("Sam Lee <sam@work.example>")):
+			return false
+		print("PICKER %s" % [picker.labels()])
+		await _shot("commit-as-profiles-" + theme, box, picker, _above_summary(box, picker))
+		picker.hide()
+
+	# A profile picked is linked here; the card says so.
+	box.open_identity()
+	picker.choose_profile("Work")
+	if not await _wait(func() -> bool: return String(session.commit_profile().get("how", "")) == "repository" \
+			and box.identity().get("email", "") == "sam.lee@company.example"):
+		return false
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		await _card_shot("identity-card-linked-" + theme, main, box, avatar)
+
+	# Signing fails: git's error and Commit unsigned (nothing is committed).
+	_git(repo, ["config", "user.signingkey", "BOGUS0KEY"])
+	_git(repo, ["config", "commit.gpgsign", "true"])
+	box.set_message("Fix login", "")
+	box.commit()
+	if not await _wait(func() -> bool: return not box.is_busy() and box.can_commit_unsigned()):
+		return false
+	print("UNSIGNED output=%s unsigned=%s anyway=%s" % [box.output_text().c_escape(), box.can_commit_unsigned(),
+			box.can_commit_anyway()])
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		await _shot("commit-unsigned-" + theme, box)
+	_git(repo, ["config", "--unset", "user.signingkey"])
+	_git(repo, ["config", "--unset", "commit.gpgsign"])
+
+	for value: Variant in Core.profiles_overview().get("profiles", []) as Array:
+		var job: int = Core.remove_profile(String((value as Dictionary)["id"]))
+		var done: Array[bool] = [false]
+		var on_done: Callable = func(finished: int, _path: String, _label: String, _ok: bool, _error: Dictionary) -> void:
+			if finished == job:
+				done[0] = true
+		Core.repository_job_finished.connect(on_done)
+		await _wait(func() -> bool: return done[0])
+		Core.repository_job_finished.disconnect(on_done)
 	Core.library_remove(work)
 	box.set_message("", "")
 	box.save_draft()
 	return true
+
+
+static func _fill(form: ProfileForm, label: String, name_text: String, email: String) -> void:
+	(form.field("label") as LineEdit).text = label
+	(form.field("name") as LineEdit).text = name_text
+	(form.field("email") as LineEdit).text = email
+	(form.field("email") as LineEdit).text_changed.emit(email)
+
+
+## The avatar's card drawn in above it.
+func _card_shot(file_name: String, main: Main, box: CommitBox, avatar: Button) -> void:
+	print("CARD %s" % avatar.tooltip_text.c_escape())
+	var card: PanelContainer = PanelContainer.new()
+	card.theme_type_variation = &"TooltipPanel"
+	card.add_child(TooltipCard.from_text(avatar.tooltip_text))
+	main.add_child(card)
+	await get_tree().process_frame
+	card.reset_size()
+	card.position = avatar.get_global_rect().position - Vector2(0, card.size.y + 4)
+	await _shot(file_name, box, null, Rect2i(), card.get_global_rect())
+	card.queue_free()
+
+
+## Where Commit as… opens: above the summary, in pixels.
+func _above_summary(box: CommitBox, picker: IdentityPicker) -> Rect2i:
+	var at: Vector2 = (box.find_child("Summary", true, false) as Control).get_global_rect().position
+	var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
+	return Rect2i(Vector2i(at * scale) - Vector2i(0, picker.size.y), picker.size)
 
 
 ## Where a dialog centred on the window sits in it, in pixels.

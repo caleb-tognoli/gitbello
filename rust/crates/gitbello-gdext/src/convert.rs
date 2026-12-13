@@ -169,6 +169,7 @@ pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
         GitErrorKind::TrackedMatches => "tracked_matches",
         GitErrorKind::UnknownRevision => "unknown_revision",
         GitErrorKind::HookRejected => "hook_rejected",
+        GitErrorKind::SigningFailed => "signing_failed",
         GitErrorKind::UnsafeRepository => "unsafe_repository",
         GitErrorKind::IdentityUnknown => "identity_unknown",
         _ => "other",

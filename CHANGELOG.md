@@ -6,6 +6,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Commit profiles
+- Commit profiles keep the identities you commit as (label, name, email, SSH or GPG
+  signing key, folders) in a window of their own (Commit profiles… in the Commit menu,
+  the palette and Commit as…). A profile's folders become git `includeIf` rules, so
+  repositories under them commit as it in any tool; Use as global, Remove and clearing a
+  folder's own identities end with an Undo toast. With no global identity yet, the first
+  profile saved becomes it.
+- Commit as… lists the saved profiles first (picking one links it to the repository),
+  then the identities in use and Commit profiles…; Edit name and email… is gone. The avatar's card names the profile in effect and how it applies.
+- A commit that fails to sign offers Commit unsigned, which commits that once without
+  signing.
+
 ### File history
 - History of these lines (Ctrl+Alt+H) is gone, with its range mode in File history and
   `gitbello-cli file-history --lines`.

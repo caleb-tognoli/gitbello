@@ -72,6 +72,11 @@ pub enum GitErrorKind {
     /// in stderr); committing again with `--no-verify` skips it.
     #[error("a hook rejected the commit")]
     HookRejected,
+    /// git could not sign the commit (gpg or ssh-keygen failed: a missing
+    /// or locked key, no gpg); committing again with `-c
+    /// commit.gpgsign=false` makes it unsigned.
+    #[error("the commit could not be signed")]
+    SigningFailed,
     /// git refuses a repository owned by another account
     /// (`safe.directory`); [`GitError::safe_directory`] is the folder to trust.
     #[error("the folder is not trusted")]
@@ -85,6 +90,20 @@ pub enum GitErrorKind {
     IdentityUnknown,
     #[error("git failed")]
     Other,
+}
+
+/// Whether git says it could not sign a commit: gpg's own words, or a
+/// commit object it could not write with a signing tool named beside it.
+fn signing_failed(stdout: &str, stderr: &str) -> bool {
+    let text = format!("{stdout}\n{stderr}");
+    if text.contains("failed to sign the data") {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    lower.contains("failed to write commit object")
+        && ["sign", "ssh-keygen", "public key", "gpg"]
+            .iter()
+            .any(|word| lower.contains(word))
 }
 
 /// `'a b'` → `a b` (git quotes a path for the shell when it needs to,
@@ -166,6 +185,8 @@ impl GitErrorKind {
             || has("unable to auto-detect email address")
         {
             Self::IdentityUnknown
+        } else if signing_failed(stdout, stderr) {
+            Self::SigningFailed
         } else if has("not a git repository") {
             Self::NotARepository
         } else if has(".lock': File exists") || has(".lock': file exists") {
@@ -215,6 +236,21 @@ mod tests {
     #[test]
     fn classifies_captured_output() {
         let cases = [
+            (
+                "",
+                "error: cannot run gitbello-no-gpg: No such file or directory\nerror: gpg failed to sign the data\nfatal: failed to write commit object\n",
+                GitErrorKind::SigningFailed,
+            ),
+            (
+                "",
+                "error: Couldn't load public key C:/k.pub: No such file or directory?\n\nfatal: failed to write commit object\n",
+                GitErrorKind::SigningFailed,
+            ),
+            (
+                "",
+                "error: insufficient permission for adding an object to repository database .git/objects\nfatal: failed to write commit object\n",
+                GitErrorKind::Other,
+            ),
             (
                 "",
                 "fatal: not a git repository (or any of the parent directories): .git\n",

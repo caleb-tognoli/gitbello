@@ -1730,6 +1730,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"panel", &"OperationBannerReady", ready_banner)
 	theme.set_color(&"icon_color", &"OperationBannerReady", p.added)
 	_add_stack_bar(theme, p)
+	_add_profiles(theme, p)
 	# The busy overlay dims one worktree's panes
 	_variation(theme, &"BusyOverlay", &"Panel")
 	theme.set_stylebox(&"panel", &"BusyOverlay", _box(Color(p.background, 0.7)))
@@ -2842,6 +2843,55 @@ static func _add_stack_bar(theme: Theme, p: Palette) -> void:
 	note.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"StackNote", note)
 	theme.set_color(&"icon_color", &"StackNote", p.text_muted)
+
+
+## Commit profiles…: a column of profile rows beside the picked one's form.
+static func _add_profiles(theme: Theme, p: Palette) -> void:
+	theme.set_constant(&"width", &"CommitProfilesDialog", 820)
+	theme.set_constant(&"height", &"CommitProfilesDialog", 520)
+	theme.set_constant(&"min_width", &"CommitProfilesDialog", 620)
+	theme.set_constant(&"min_height", &"CommitProfilesDialog", 400)
+	theme.set_constant(&"list_width", &"CommitProfilesDialog", 250)
+	theme.set_constant(&"column_separation", &"CommitProfilesDialog", 10)
+	theme.set_constant(&"form_separation", &"CommitProfilesDialog", 10)
+	theme.set_constant(&"label_separation", &"CommitProfilesDialog", 12)
+	theme.set_constant(&"row_separation", &"CommitProfilesDialog", 8)
+	theme.set_constant(&"avatar_size", &"CommitProfilesDialog", 28)
+	theme.set_constant(&"badge_icon", &"CommitProfilesDialog", 12)
+	theme.set_constant(&"chip_max_width", &"CommitProfilesDialog", 300)
+	theme.set_color(&"badge_color", &"CommitProfilesDialog", p.text_muted)
+	theme.set_color(&"warning_color", &"CommitProfilesDialog", p.modified)
+	_variation(theme, &"ProfileRow", &"Button")
+	var row: Vector4 = Vector4(8, 6, 8, 6)
+	theme.set_stylebox(&"normal", &"ProfileRow", _box(Color.TRANSPARENT, 5, row))
+	theme.set_stylebox(&"hover", &"ProfileRow", _box(p.hover, 5, row))
+	theme.set_stylebox(&"pressed", &"ProfileRow", _box(p.hover, 5, row))
+	theme.set_stylebox(&"hover_pressed", &"ProfileRow", _box(p.hover, 5, row))
+	theme.set_stylebox(&"focus", &"ProfileRow", _box(Color.TRANSPARENT, 5, Vector4.ZERO, p.accent, 1))
+	_variation(theme, &"ProfileRowSelected", &"ProfileRow")
+	for state: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed"]:
+		theme.set_stylebox(state, &"ProfileRowSelected", _box(Color(p.accent, 0.22), 5, row))
+	_variation(theme, &"ProfileRowLine", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ProfileRowLine", 8)
+	_variation(theme, &"ProfileRowTexts", &"VBoxContainer")
+	theme.set_constant(&"separation", &"ProfileRowTexts", 0)
+	_variation(theme, &"ProfileRowTitle", &"Label")
+	theme.set_font(&"font", &"ProfileRowTitle", bold_font())
+	_variation(theme, &"ProfileRowEmail", &"Label")
+	theme.set_color(&"font_color", &"ProfileRowEmail", p.text_muted)
+	_variation(theme, &"ProfileBadges", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ProfileBadges", 4)
+	_variation(theme, &"ProfileBadge", &"HBoxContainer")
+	theme.set_constant(&"separation", &"ProfileBadge", 3)
+	_variation(theme, &"ProfileBadgeText", &"Label")
+	theme.set_color(&"font_color", &"ProfileBadgeText", p.text_muted)
+	theme.set_font_size(&"font_size", &"ProfileBadgeText", 11)
+	_variation(theme, &"ProfileInUse", &"Label")
+	theme.set_color(&"font_color", &"ProfileInUse", p.text_muted)
+	theme.set_font_size(&"font_size", &"ProfileInUse", 11)
+	theme.set_stylebox(&"normal", &"ProfileInUse", _box(p.hover, 4, Vector4(5, 0, 5, 0)))
+	_variation(theme, &"ProfileFolderChip", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"ProfileFolderChip", _box(p.hover, 4, Vector4(7, 1, 1, 1)))
 
 
 static func _box(color: Color, radius: int = 0, margins: Vector4 = Vector4.ZERO,

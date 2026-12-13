@@ -55,6 +55,7 @@ mod oplog;
 mod patch;
 mod path_log;
 mod people;
+mod profiles;
 mod range_diff;
 mod restack;
 mod shelf_files;
@@ -473,6 +474,40 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<(), GitError>;
     /// Removes `user.name` and `user.email` from `repo`'s own config.
     fn unset_identity(&self, repo: &Path, cancel: &CancelToken) -> Result<(), GitError>;
+    /// Every value of `key` in `target` (none when unset); a file target
+    /// is read without its includes.
+    fn config_values(
+        &self,
+        target: &crate::profiles::ConfigTarget,
+        key: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        let _ = (target, key, cancel);
+        Err(unsupported("config edits"))
+    }
+    /// Adds `key = value` to `target` (`git config --add`).
+    fn config_add(
+        &self,
+        target: &crate::profiles::ConfigTarget,
+        key: &str,
+        value: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        let _ = (target, key, value, cancel);
+        Err(unsupported("config edits"))
+    }
+    /// Removes every value of `key` from `target`, or only those equal to
+    /// `value`; nothing to remove is not an error.
+    fn config_unset(
+        &self,
+        target: &crate::profiles::ConfigTarget,
+        key: &str,
+        value: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        let _ = (target, key, value, cancel);
+        Err(unsupported("config edits"))
+    }
     /// The first of HEAD's root commits (in name order), or `None` on an
     /// unborn branch.
     fn root_commit(&self, repo: &Path, cancel: &CancelToken) -> Result<Option<String>, GitError>;
@@ -988,6 +1023,19 @@ pub trait GitBackend: Send + Sync {
         skip_hooks: bool,
         cancel: &CancelToken,
     ) -> Result<(), GitError>;
+    /// [`Self::continue_operation`] with every commit option: `unsigned`
+    /// also commits a merge, cherry-pick or revert unsigned (amend is not
+    /// an option here).
+    fn continue_operation_with(
+        &self,
+        toplevel: &Path,
+        operation: Operation,
+        message: Option<&str>,
+        options: CommitOptions,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.continue_operation(toplevel, operation, message, options.skip_hooks, cancel)
+    }
     /// Skips the commit a rebase (or cherry-pick) stopped at.
     fn skip_operation(
         &self,
@@ -1538,7 +1586,13 @@ pub struct CommitOptions {
     pub amend: bool,
     /// Skip the pre-commit and commit-msg hooks (`--no-verify`).
     pub skip_hooks: bool,
+    /// Commit unsigned (`-c commit.gpgsign=false`), after signing failed
+    /// ([`GitErrorKind::SigningFailed`]).
+    pub unsigned: bool,
 }
+
+/// The arguments that make a commit unsigned whatever the config says.
+const UNSIGNED: [&str; 2] = ["-c", "commit.gpgsign=false"];
 
 /// Hooks that `git commit` runs and `--no-verify` skips.
 const COMMIT_HOOKS: [&str; 2] = ["pre-commit", "commit-msg"];
@@ -2769,6 +2823,35 @@ impl GitBackend for CliBackend {
         self.remove_repo_identity(repo, cancel)
     }
 
+    fn config_values(
+        &self,
+        target: &crate::profiles::ConfigTarget,
+        key: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        self.config_values_impl(target, key, cancel)
+    }
+
+    fn config_add(
+        &self,
+        target: &crate::profiles::ConfigTarget,
+        key: &str,
+        value: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.config_add_impl(target, key, value, cancel)
+    }
+
+    fn config_unset(
+        &self,
+        target: &crate::profiles::ConfigTarget,
+        key: &str,
+        value: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.config_unset_impl(target, key, value, cancel)
+    }
+
     fn global_default_branch(&self, cancel: &CancelToken) -> Result<Option<String>, GitError> {
         // `--global` reads no repository's config; any existing folder will do.
         let result = self
@@ -3812,7 +3895,22 @@ impl GitBackend for CliBackend {
         skip_hooks: bool,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
-        self.continue_operation_impl(toplevel, operation, message, skip_hooks, cancel)
+        let options = CommitOptions {
+            skip_hooks,
+            ..CommitOptions::default()
+        };
+        self.continue_operation_impl(toplevel, operation, message, options, cancel)
+    }
+
+    fn continue_operation_with(
+        &self,
+        toplevel: &Path,
+        operation: Operation,
+        message: Option<&str>,
+        options: CommitOptions,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.continue_operation_impl(toplevel, operation, message, options, cancel)
     }
 
     fn skip_operation(
@@ -4407,8 +4505,11 @@ impl CliBackend {
             .runner
             .write(toplevel)
             .env("GIT_INDEX_FILE", index)
-            .cancel_token(cancel)
-            .args(["commit", "-F", "-"]);
+            .cancel_token(cancel);
+        if options.unsigned {
+            commit = commit.args(UNSIGNED);
+        }
+        commit = commit.args(["commit", "-F", "-"]);
         if options.amend {
             commit = commit.arg("--amend");
             if write.base.is_some() {

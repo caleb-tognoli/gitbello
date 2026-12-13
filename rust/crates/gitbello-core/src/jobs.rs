@@ -419,7 +419,11 @@ pub enum JobOutput {
     /// Who a worktree commits as (`None`: git has no name and email).
     Identity(Box<Option<crate::identity::CommitIdentity>>),
     /// The identities in use across Home's repositories.
-    Identities(Vec<crate::identity::KnownIdentity>),
+    Identities(Box<crate::profiles::IdentityScan>),
+    /// What undo puts back after a commit profiles write.
+    ProfileUndo(Box<crate::profiles::ProfileUndo>),
+    /// The SSH and GPG keys signing can use.
+    SigningKeys(Box<crate::profiles::SigningKeys>),
     /// The operation log, newest first.
     OpLog(Vec<crate::oplog::OpEntry>),
     /// What a restore would do.

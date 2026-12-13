@@ -277,6 +277,8 @@ pub struct Config {
     pub file_tree: crate::file_tree::TreeModes,
     /// The view switch's order and pinned views.
     pub views: ViewLayout,
+    /// Commit profiles (`[[profiles]]`, see [`crate::profiles`]).
+    pub profiles: Vec<crate::profiles::Profile>,
     /// Keys this version does not model, kept as read.
     extra: Table,
 }
@@ -384,6 +386,7 @@ impl Default for Config {
             avatar_providers: Providers::ALL,
             keybindings: BTreeMap::new(),
             folded_files: Vec::new(),
+            profiles: Vec::new(),
             file_tree: crate::file_tree::TreeModes::default(),
             views: ViewLayout::default(),
             extra: Table::new(),
@@ -531,6 +534,7 @@ const KEYS: &[&str] = &[
     "avatar_providers",
     "keybindings",
     "folded_files",
+    "profiles",
     "changes_tree",
     "commit_tree",
     "compare_tree",
@@ -667,6 +671,7 @@ impl Config {
             avatar_providers: take_providers(&mut table, "avatar_providers")?,
             keybindings: migrate_keybindings(take_string_map(&mut table, "keybindings")?),
             folded_files: crate::folded::parse_groups(table.remove("folded_files")),
+            profiles: crate::profiles::parse_profiles(table.remove("profiles")),
             file_tree: crate::file_tree::TreeModes {
                 changes: take_bool(&mut table, "changes_tree")?.unwrap_or(false),
                 commit: take_bool(&mut table, "commit_tree")?.unwrap_or(false),
@@ -835,6 +840,12 @@ impl Config {
             table.insert(
                 "folded_files".into(),
                 crate::folded::groups_value(&self.folded_files),
+            );
+        }
+        if !self.profiles.is_empty() {
+            table.insert(
+                "profiles".into(),
+                crate::profiles::profiles_value(&self.profiles),
             );
         }
         for (key, on) in [
@@ -1202,6 +1213,15 @@ mod tests {
             avatar_providers: Providers::ALL.with(crate::avatars::Provider::Gravatar, false),
             keybindings: [("palette".to_owned(), "Ctrl+Shift+K".to_owned())].into(),
             folded_files: vec![crate::folded::FoldGroup::new("Lockfiles", &["*.lock"])],
+            profiles: vec![crate::profiles::Profile {
+                id: "work".into(),
+                label: "Wörk".into(),
+                name: "Ädä".into(),
+                email: "ada@work.example".into(),
+                signing: crate::profiles::Signing::Gpg("ABCD".into()),
+                folders: vec!["C:/my repos/wörk".into()],
+                global: true,
+            }],
             file_tree: crate::file_tree::TreeModes {
                 changes: true,
                 commit: false,

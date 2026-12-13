@@ -102,6 +102,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"changes.commit": &"GitCommit",
 	&"changes.commit_push": &"GitPush",
 	&"changes.commit_identity": &"User",
+	&"changes.commit_profiles": &"User",
 	&"changes.discard": &"Remove",
 	&"changes.shelve_lines": &"GitShelf",
 	&"edit.undo": &"Undo",

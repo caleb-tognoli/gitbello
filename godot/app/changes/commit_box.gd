@@ -10,11 +10,13 @@ extends VBoxContainer
 ## Past 50 characters the summary shows its length at its right edge, in the
 ## warning colour past 72; it never blocks committing. At the summary's left
 ## edge, before a divider, an avatar button shows who commits (its card: name,
-## email, where it is set) and opens Commit as…; without a name and email it
-## shows a warning and the commit button reads "Set name and email…" and opens
-## Commit as… instead of committing.
+## email, the commit profile in effect and how it applies, or where it is
+## set) and opens Commit as…; without a name and email it shows a warning and
+## the commit button reads "Set name and email…" and opens Commit as…
+## instead of committing.
 ## When a pre-commit or commit-msg hook rejects the commit, Commit anyway
-## under its output commits again without hooks. An empty box starts with
+## under its output commits again without hooks; when signing fails, Commit
+## unsigned commits this once without signing. An empty box starts with
 ## `commit.template` (an untouched template counts as empty), and the unsent
 ## message is kept per worktree across restarts (`Core.commit_draft`).
 
@@ -34,6 +36,11 @@ const COMMIT_LABEL: String = "commit"
 ## Why Commit cannot run without a name and email (`commit_block_reason`).
 const IDENTITY_MISSING: String = "Set your name and email"
 const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
+## How a commit profile applies, by `commit_profile()["how"]` (a folder's
+## text takes the folder).
+const PROFILE_HOW: Dictionary[String, String] = {
+	"repository": "%s · This repository", "folder": "%s · Folder %s", "global": "%s · Global setting",
+}
 ## Where an identity is set, by `commit_identity()["source"]`.
 const IDENTITY_SOURCES: Dictionary[String, String] = {
 	"repository": "This repository", "global": "Global setting", "system": "System setting",
@@ -80,6 +87,10 @@ var _compare_button: Button = Button.new()
 var _delete_button: Button = Button.new()
 var _summary_count: Label = Label.new()
 var _commit_anyway: Button = Button.new()
+## After a signing failure: commits once more without signing.
+var _commit_unsigned: Button = Button.new()
+## Whether the last commit skipped hooks (Commit unsigned keeps that).
+var _skipped_hooks: bool = false
 ## The commit message template, `[summary, body]` (both empty: none).
 var _template: PackedStringArray = PackedStringArray(["", ""])
 ## The worktree whose draft the box holds (`RepoSession.repo_path()`).
@@ -90,8 +101,7 @@ var _identity_lead: HBoxContainer = HBoxContainer.new()
 var _identity_button: Button = Button.new()
 var _identity_avatar: AvatarView = AvatarView.new()
 var _identity_picker: IdentityPicker = IdentityPicker.new()
-var _identity_form: FormDialog = null
-## The running Commit as… or Edit name and email… job, or -1.
+## The running Commit as… job, or -1.
 var _identity_job: int = -1
 ## Whether the running (or last failed) commit pushes once it succeeds: set
 ## by `commit`, so Commit anyway after a hook's rejection keeps it.
@@ -135,7 +145,15 @@ func _ready() -> void:
 	_commit_anyway.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_commit_anyway.pressed.connect(func() -> void: _submit_commit(_commit_anyway, true))
 	_commit_anyway.hide()
+	_commit_unsigned.hide()
 	_output.add_sibling(_commit_anyway)
+	_commit_unsigned.name = "CommitUnsigned"
+	_commit_unsigned.text = tr("Commit unsigned")
+	_commit_unsigned.tooltip_text = tr("Commits this once without signing")
+	_commit_unsigned.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_commit_unsigned.pressed.connect(func() -> void: commit_unsigned(_commit_unsigned))
+	_commit_unsigned.hide()
+	_commit_anyway.add_sibling(_commit_unsigned)
 	_cancel_amend.pressed.connect(func() -> void: Actions.run_action(&"changes.cancel_amend", _cancel_amend))
 	_commit_button.pressed.connect(func() -> void: commit())
 	_commit_button.resized.connect(func() -> void:
@@ -198,6 +216,8 @@ func _notification(what: int) -> void:
 		_compare_button.text = tr("Compare")
 		_commit_anyway.text = tr("Commit anyway")
 		_commit_anyway.tooltip_text = tr("Skips pre-commit and commit-msg hooks")
+		_commit_unsigned.text = tr("Commit unsigned")
+		_commit_unsigned.tooltip_text = tr("Commits this once without signing")
 		update_state()
 	elif what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_WM_CLOSE_REQUEST:
 		save_draft()
@@ -283,6 +303,18 @@ func can_commit_anyway() -> bool:
 ## whether it started.
 func commit_anyway(origin: Control = null) -> bool:
 	return can_commit_anyway() and _submit_commit(origin, true)
+
+
+## Whether Commit unsigned shows (signing failed on the last commit).
+func can_commit_unsigned() -> bool:
+	return _commit_unsigned.visible
+
+
+## Commits again without signing (`-c commit.gpgsign=false`) after signing
+## failed, skipping hooks if the failed commit did. Returns whether it
+## started.
+func commit_unsigned(origin: Control = null) -> bool:
+	return can_commit_unsigned() and _submit_commit(origin, _skipped_hooks, true)
 
 
 ## Saves the unsent message for this worktree (an empty box or the
@@ -377,6 +409,7 @@ func begin_amend(target: Dictionary) -> void:
 	_amending = true
 	_output.hide()
 	_commit_anyway.hide()
+	_commit_unsigned.hide()
 	_message_job = session.begin_amend(_amend_head)
 	if _message_job < 0:
 		cancel_amend()
@@ -398,6 +431,7 @@ func cancel_amend() -> void:
 	_draft_body = ""
 	_output.hide()
 	_commit_anyway.hide()
+	_commit_unsigned.hide()
 
 
 func is_busy() -> bool:
@@ -636,7 +670,12 @@ func _build_identity_lead() -> void:
 	_identity_lead.add_child(divider)
 	_summary.add_child(_identity_lead)
 	_identity_picker.chosen.connect(_use_identity)
-	_identity_picker.edit_requested.connect(edit_identity)
+	_identity_picker.profile_chosen.connect(func(id: String) -> void:
+		_start_identity_job(session.link_profile(id)))
+	# A profile renamed or applied elsewhere changes the card's text.
+	Core.identities_loaded.connect(func() -> void:
+		if session != null:
+			_update_identity())
 	add_child(_identity_picker)
 
 
@@ -655,8 +694,14 @@ func needs_identity() -> bool:
 	return session != null and _job < 0 and session.commit_block_reason(_amending) == IDENTITY_MISSING
 
 
-## Where the identity is set, as its card says ("Global setting", a file name).
-static func identity_source_text(info: Dictionary) -> String:
+## Where the identity is set, as its card says: the commit profile in effect
+## and how ("Work · Folder C:/work", "Personal · Global setting"), else
+## "Global setting", "This repository", an included file's name….
+static func identity_source_text(info: Dictionary, profile: Dictionary = {}) -> String:
+	if not profile.is_empty():
+		var how: String = String(profile.get("how", ""))
+		var text: String = String(TranslationServer.translate(PROFILE_HOW.get(how, "%s")))
+		return text % [profile["label"], profile["folder"]] if how == "folder" else text % String(profile["label"])
 	var source: String = String(info.get("source", ""))
 	if source == "include":
 		return String(info.get("source_file", ""))
@@ -682,7 +727,7 @@ func _update_identity() -> void:
 	_identity_avatar.email = String(info.get("email", ""))
 	_identity_button.tooltip_text = TooltipCard.text_for(String(info.get("name", "")),
 			Actions.shortcut_text(&"changes.commit_identity"),
-			PackedStringArray([String(info.get("email", "")), identity_source_text(info)]))
+			PackedStringArray([String(info.get("email", "")), identity_source_text(info, session.commit_profile() if session != null else {})]))
 
 
 ## Commit as…: the identities in use, over the commit row.
@@ -692,7 +737,8 @@ func open_identity() -> void:
 	var info: Dictionary = identity()
 	var current: Dictionary = {}
 	if not bool(info.get("missing", true)):
-		current = {"name": info["name"], "email": info["email"]}
+		current = {"name": info["name"], "email": info["email"],
+				"profile": String(session.commit_profile().get("id", ""))}
 	_identity_picker.open_above(_summary, current)
 
 
@@ -702,40 +748,6 @@ func identity_picker() -> IdentityPicker:
 
 func _use_identity(name_text: String, email: String, global: bool) -> void:
 	_start_identity_job(session.use_identity(name_text, email, global))
-
-
-## Edit name and email…: a form filled with who commits now, saving to this
-## repository or the global config.
-func edit_identity() -> void:
-	if session == null:
-		return
-	if _identity_form == null:
-		_identity_form = FORM.instantiate() as FormDialog
-		add_child(_identity_form)
-	var info: Dictionary = identity()
-	_identity_form.begin("Name and email", "Save", func(values: Dictionary) -> void:
-		_start_identity_job(session.set_identity(String(values["name"]), String(values["email"]),
-				String(values["scope"]) == "global")))
-	_identity_form.add_line("name", "Name", String(info.get("name", "")))
-	_identity_form.add_line("email", "Email", String(info.get("email", "")), false, "you@example.com")
-	var scope: SegmentedControl = SegmentedControl.new()
-	scope.add_choice("repository", null, tr("This repository"))
-	scope.add_choice("global", null, tr("Global setting"))
-	# Someone without any identity likely wants it everywhere.
-	scope.set_value("global" if bool(info.get("missing", false)) else "repository")
-	_identity_form.add_control("scope", tr("Save to"), scope)
-	scope.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	_identity_form.validator = func(values: Dictionary) -> String:
-		if String(values["name"]).is_empty():
-			return "Enter a name"
-		if not String(values["email"]).contains("@"):
-			return "Enter an email address"
-		return ""
-	_identity_form.open()
-
-
-func identity_form() -> FormDialog:
-	return _identity_form
 
 
 func _start_identity_job(job: int) -> void:
@@ -831,12 +843,16 @@ func _commits_unsaved() -> bool:
 	return rows.is_empty() or String(rows[0].get("pick", "none")) != "none"
 
 
-func _submit_commit(origin: Control = null, skip_hooks: bool = false) -> bool:
+func _submit_commit(origin: Control = null, skip_hooks: bool = false, unsigned: bool = false) -> bool:
 	if not can_commit() or (_amending and not session.is_amending()):
 		return false
 	_output.hide()
 	_commit_anyway.hide()
-	if skip_hooks:
+	_commit_unsigned.hide()
+	_skipped_hooks = skip_hooks
+	if unsigned:
+		_job = session.commit_unsigned(_summary.text, _body.text, skip_hooks)
+	elif skip_hooks:
 		_job = session.commit_skipping_hooks(_summary.text, _body.text, _amending)
 	else:
 		_job = session.commit(_summary.text, _body.text, _amending)
@@ -1019,6 +1035,9 @@ func _show_error(error: Dictionary) -> void:
 	_output.text = stderr if not stderr.is_empty() else tr(String(error.get("title", "Commit failed")))
 	_output.show()
 	_commit_anyway.visible = String(error.get("kind", "")) == "hook_rejected"
+	# Amending unsigned is not offered (only a new commit or one finishing a
+	# merge, cherry-pick or revert).
+	_commit_unsigned.visible = String(error.get("kind", "")) == "signing_failed" and not _amending
 
 
 func _apply_theme() -> void:

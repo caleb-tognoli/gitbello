@@ -61,6 +61,7 @@ fn a_rejecting_hook_is_named_and_skipping_hooks_commits() {
     let options = CommitOptions {
         amend: false,
         skip_hooks: true,
+        ..CommitOptions::default()
     };
     let job = rt.commit_with(&key, "Past the hook\n".into(), options);
     succeed(&mut rt, &key, job);
@@ -90,6 +91,7 @@ fn commit_msg_hooks_under_core_hooks_path_and_amend() {
     let options = CommitOptions {
         amend: true,
         skip_hooks: true,
+        ..CommitOptions::default()
     };
     let job = rt.commit_with(&key, "Reworded\n".into(), options);
     succeed(&mut rt, &key, job);
@@ -175,6 +177,7 @@ fn skipping_hooks_finishes_a_merge_and_a_cherry_pick() {
     let skip = CommitOptions {
         amend: false,
         skip_hooks: true,
+        ..CommitOptions::default()
     };
     for operation in [Operation::Merge, Operation::CherryPick] {
         outcome(&mut rt, &key, |rt| match operation {

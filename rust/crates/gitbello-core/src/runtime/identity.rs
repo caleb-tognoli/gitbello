@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::identity::{add_known, CommitIdentity, IdentityScope, KnownIdentity};
+use crate::profiles::{ConfigTarget, HomeIdentity, IdentityScan, ProfileUndo};
 
 /// Reads who a worktree commits as.
 pub const IDENTITY_JOB_LABEL: &str = "read commit identity";
@@ -39,7 +40,7 @@ pub(super) fn submit_identity(scheduler: &JobScheduler, key: &Path) {
 
 impl Runtime {
     /// Reads again who every open worktree commits as.
-    fn reread_identities(&self) {
+    pub(super) fn reread_identities(&self) {
         for (key, state) in &self.repos {
             if state.is_ready() && !state.missing {
                 submit_identity(&self.scheduler, key);
@@ -75,7 +76,7 @@ impl Runtime {
     /// Commit as…: `key`'s repository commits as `name` and `email`. The
     /// global identity (`global`) removes the repository's own setting
     /// instead of copying it, unless something else (an include) still
-    /// wins over it.
+    /// wins over it. Either way the repository's profile link goes.
     pub fn use_identity(
         &mut self,
         key: &Path,
@@ -85,12 +86,22 @@ impl Runtime {
     ) -> Option<JobId> {
         let (name, email) = clean(name, email)?;
         self.repos.get(key)?;
+        let dir = self.profiles_dir();
         let spec = JobSpec::write(
             key,
             IDENTITY_WRITE_JOB_LABEL,
             RefreshSet::EMPTY,
             move |ctx| {
                 let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
+                if let Some(dir) = &dir {
+                    super::profiles::unlink(
+                        backend,
+                        repo,
+                        dir,
+                        &mut ProfileUndo::default(),
+                        cancel,
+                    )?;
+                }
                 if global {
                     backend.unset_identity(repo, cancel)?;
                     let now = backend.commit_identity(repo, cancel)?;
@@ -107,19 +118,16 @@ impl Runtime {
     }
 
     /// Reads, in the background, the global identity and the identity of
-    /// every Home repository ([`RuntimeEvent::IdentitiesLoaded`], then
-    /// [`Runtime::identities`]).
+    /// every Home repository, with its profile link ([`RuntimeEvent::IdentitiesLoaded`],
+    /// then [`Runtime::identities`] and [`Runtime::profiles_overview`]).
     pub fn load_identities(&mut self) -> JobId {
-        let repos: Vec<PathBuf> = self
-            .library
-            .entries()
-            .iter()
-            .map(|e| e.path.clone())
-            .filter(|p| p.is_dir())
-            .collect();
+        let repos = self.home_repos();
+        // Links and git dirs only matter to profiles: none, no extra reads.
+        let links = !self.config.profiles.is_empty();
         let spec = JobSpec::read(std::env::temp_dir(), IDENTITIES_JOB_LABEL, move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
             let mut known = Vec::new();
+            let mut scan = Vec::new();
             if let Some((name, email)) = backend.global_identity(cancel)? {
                 add_known(
                     &mut known,
@@ -134,12 +142,11 @@ impl Runtime {
                 if cancel.is_cancelled() {
                     break;
                 }
-                let read: Vec<Option<CommitIdentity>> = std::thread::scope(|scope| {
+                let read: Vec<Option<HomeIdentity>> = std::thread::scope(|scope| {
                     let readers: Vec<_> = chunk
                         .iter()
                         .map(|repo| {
-                            scope
-                                .spawn(move || backend.commit_identity(repo, cancel).ok().flatten())
+                            scope.spawn(move || home_identity(backend, repo, links, cancel))
                         })
                         .collect();
                     readers
@@ -147,19 +154,24 @@ impl Runtime {
                         .map(|r| r.join().ok().flatten())
                         .collect()
                 });
-                for identity in read.into_iter().flatten() {
-                    let (name, email) = (identity.name, identity.email);
-                    add_known(
-                        &mut known,
-                        KnownIdentity {
-                            name,
-                            email,
-                            global: false,
-                        },
-                    );
+                for home in read.into_iter().flatten() {
+                    if let Some(identity) = &home.identity {
+                        add_known(
+                            &mut known,
+                            KnownIdentity {
+                                name: identity.name.clone(),
+                                email: identity.email.clone(),
+                                global: false,
+                            },
+                        );
+                    }
+                    scan.push(home);
                 }
             }
-            Ok(JobOutput::Identities(known))
+            Ok(JobOutput::Identities(Box::new(IdentityScan {
+                known,
+                repos: scan,
+            })))
         })
         .with_priority(JobPriority::Interactive);
         self.scheduler.submit(spec)
@@ -174,16 +186,18 @@ impl Runtime {
     /// Handles the identity jobs' events; `true` when it took the event.
     pub(super) fn apply_identity_event(
         &mut self,
+        job: JobId,
         label: &str,
         kind: &EventKind,
         repo: &Path,
         out: &mut Vec<RuntimeEvent>,
     ) -> bool {
         if label == IDENTITIES_JOB_LABEL {
-            if let EventKind::Finished(Ok(JobOutput::Identities(known))) = kind {
-                let mut known = known.clone();
-                known.sort_by_key(|k| !k.global);
-                self.identities = Some(known);
+            if let EventKind::Finished(Ok(JobOutput::Identities(scan))) = kind {
+                let mut scan = scan.as_ref().clone();
+                scan.known.sort_by_key(|k| !k.global);
+                self.identities = Some(scan.known.clone());
+                self.profile_state.set_scan(scan);
                 out.push(RuntimeEvent::IdentitiesLoaded);
             }
             return true;
@@ -198,6 +212,12 @@ impl Runtime {
         }
         if let EventKind::Finished(Ok(JobOutput::Identity(identity))) = kind {
             if let Some(state) = self.repos.get_mut(repo) {
+                // Reads run side by side: one that started before a newer,
+                // already applied read would put an older identity back.
+                if job < state.identity_read {
+                    return true;
+                }
+                state.identity_read = job;
                 let identity = Some(identity.as_ref().clone());
                 if state.identity != identity {
                     state.identity = identity;
@@ -215,4 +235,37 @@ impl Runtime {
 fn clean(name: &str, email: &str) -> Option<(String, String)> {
     let (name, email) = (name.trim(), email.trim());
     (!name.is_empty() && !email.is_empty()).then(|| (name.to_owned(), email.to_owned()))
+}
+
+/// A Home repository's identity and, with `links`, its common git dir and
+/// `include.path` values; `None` when it cannot be read.
+fn home_identity(
+    backend: &dyn GitBackend,
+    repo: &Path,
+    links: bool,
+    cancel: &CancelToken,
+) -> Option<HomeIdentity> {
+    let identity = backend.commit_identity(repo, cancel).ok()?;
+    if !links {
+        return Some(HomeIdentity {
+            repo: repo.to_path_buf(),
+            git_dir: None,
+            identity,
+            includes: Vec::new(),
+        });
+    }
+    let git_dir = backend.repo_paths(repo, cancel).ok().map(|p| p.common_dir);
+    let includes = backend
+        .config_values(
+            &ConfigTarget::Repository(repo.to_path_buf()),
+            "include.path",
+            cancel,
+        )
+        .unwrap_or_default();
+    Some(HomeIdentity {
+        repo: repo.to_path_buf(),
+        git_dir,
+        identity,
+        includes,
+    })
 }

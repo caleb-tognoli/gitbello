@@ -17,7 +17,7 @@ use gitbello_core::file_tree::{TreeBlock, TreeList, TreeRow};
 use gitbello_core::folded::{self, FoldGroup, FoldList, FoldedRows};
 use gitbello_core::graph::{to_hex, HistoryFilter, HistoryQuery, LoadState};
 use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
-use gitbello_core::identity::{IdentityScope, IdentitySource};
+use gitbello_core::identity::IdentitySource;
 use gitbello_core::ignore::{self, Untrack};
 use gitbello_core::jobs::{JobId, RefreshSet};
 use gitbello_core::merge::{BlockChoice, FileChoice, MergeMode, UndoMode};
@@ -1689,20 +1689,6 @@ impl RepoSession {
                 }
             }
         }
-    }
-
-    /// Edit name and email…: saves them for this repository, or globally
-    /// with `global`. Returns the job id (label `set commit identity`), or -1
-    /// when either is empty.
-    #[func]
-    fn set_identity(&self, name: GString, email: GString, global: bool) -> i64 {
-        let scope = if global {
-            IdentityScope::Global
-        } else {
-            IdentityScope::Repository
-        };
-        let (name, email) = (name.to_string(), email.to_string());
-        job_id(runtime_cell::with(|rt| rt.set_identity(&self.key, &name, &email, scope)).flatten())
     }
 
     /// Commit as…: this repository commits as `name` and `email`; `global`
@@ -5231,6 +5217,7 @@ impl RepoSession {
         let options = CommitOptions {
             amend,
             skip_hooks: true,
+            unsigned: false,
         };
         job_id(runtime_cell::with(|rt| rt.commit_with(&self.key, message, options)).flatten())
     }

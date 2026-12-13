@@ -726,9 +726,10 @@ impl CliBackend {
         toplevel: &Path,
         operation: Operation,
         message: Option<&str>,
-        skip_hooks: bool,
+        options: CommitOptions,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
+        let skip_hooks = options.skip_hooks;
         // Resolved files may have been edited after they were staged.
         let resolved: Vec<PathBuf> = self
             .resolved_paths_impl(toplevel, cancel)?
@@ -744,7 +745,11 @@ impl CliBackend {
             Operation::Rebase { .. } => git().args(["rebase", "--continue"]).run().map(drop),
             Operation::ApplyMailbox => git().args(["am", "--continue"]).run().map(drop),
             _ => {
-                let mut args = vec!["commit"];
+                let mut args: Vec<&str> = Vec::new();
+                if options.unsigned {
+                    args.extend(super::UNSIGNED);
+                }
+                args.push("commit");
                 if skip_hooks {
                     args.push("--no-verify");
                 }
@@ -760,7 +765,7 @@ impl CliBackend {
                 };
                 let options = CommitOptions {
                     amend: false,
-                    skip_hooks,
+                    ..options
                 };
                 committed.map_err(|err| self.hook_rejection(toplevel, err, options))?;
                 // Several commits picked at once: git's sequencer has the

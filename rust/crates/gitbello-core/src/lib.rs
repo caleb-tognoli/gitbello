@@ -43,6 +43,7 @@ pub mod patch;
 pub mod path_log;
 pub mod paths;
 pub mod png;
+pub mod profiles;
 pub mod range_diff;
 pub mod repo;
 pub mod reset;

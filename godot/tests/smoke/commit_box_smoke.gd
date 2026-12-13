@@ -2,7 +2,8 @@ extends SmokeTest
 ## The commit box's message on a repository built here in the fixtures
 ## folder: `commit.template` filling an empty box (and an untouched template
 ## keeping Commit disabled), the unsent message kept across a closed and
-## reopened tab, and Commit anyway after a rejecting pre-commit hook.
+## reopened tab, Commit anyway after a rejecting pre-commit hook, and Commit
+## unsigned after signing fails (a commit, then one finishing a merge).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -88,6 +89,57 @@ func run() -> void:
 	expect(not box.can_commit_anyway(), "no Commit anyway for git's own error: %s" % box.output_text())
 	DirAccess.remove_absolute(lock)
 	DirAccess.remove_absolute(hook_path)
+
+	# Signing fails: git's error, then Commit unsigned commits that once. The
+	# smoke run's own `commit.gpgsign=false` (GIT_CONFIG_COUNT) is lifted.
+	var config_count: String = OS.get_environment("GIT_CONFIG_COUNT")
+	OS.set_environment("GIT_CONFIG_COUNT", "0")
+	_git(repo, ["config", "gpg.program", fixtures.path_join("no gpg here.exe").replace("\\", "/")])
+	_git(repo, ["config", "user.signingkey", "BOGUS0KEY"])
+	_git(repo, ["config", "commit.gpgsign", "true"])
+	write_file(repo.path_join("a.txt"), "signed?\n")
+	expect(await wait_until(func() -> bool: return session.change_count() == 1), "a change to sign")
+	box.set_message("Unsigned once", "")
+	expect(box.commit(), "the signed commit starts")
+	expect(await wait_until(func() -> bool: return not box.is_busy() and box.can_commit_unsigned()),
+			"signing fails and Commit unsigned is offered: %s" % box.output_text())
+	expect(not box.can_commit_anyway(), "not Commit anyway")
+	expect(_git(repo, ["log", "-1", "--format=%s"]) != "Unsigned once", "nothing was committed")
+	expect(box.commit_unsigned(), "Commit unsigned starts")
+	expect(await wait_until(func() -> bool: return not box.is_busy() \
+			and _git(repo, ["log", "-1", "--format=%s"]) == "Unsigned once"),
+			"it commits without signing: %s" % box.output_text())
+	expect_eq(_git(repo, ["log", "-1", "--format=%G?"]), "N", "unsigned")
+	expect(not box.can_commit_unsigned(), "Commit unsigned goes with the output")
+	expect_eq(_git(repo, ["config", "commit.gpgsign"]), "true", "signing stays on")
+
+	# Finishing a merge: Commit unsigned makes the merge commit.
+	_git(repo, ["branch", "side", "HEAD~1"])
+	_git(repo, ["checkout", "-q", "side"])
+	write_file(repo.path_join("a.txt"), "side\n")
+	_git(repo, ["-c", "commit.gpgsign=false", "commit", "-q", "-am", "side"])
+	_git(repo, ["checkout", "-q", "main"])
+	_git(repo, ["merge", "side"])
+	expect(await wait_until(func() -> bool: return session.commit_mode() == "merge"), "a merge stopped on a conflict")
+	write_file(repo.path_join("a.txt"), "merged\n")
+	_git(repo, ["add", "a.txt"])
+	expect(await wait_until(func() -> bool: return int(session.operation_info().get("conflicts", -1)) == 0 \
+			and int(session.operation_info().get("resolved", 0)) == 1 and box.can_commit()),
+			"the resolved merge can be committed: %s" % box.block_reason())
+	expect(box.commit(), "the merge commit starts")
+	expect(await wait_until(func() -> bool: return not box.is_busy() and box.can_commit_unsigned()),
+			"signing fails there too: %s" % box.output_text())
+	expect(box.commit_unsigned(), "Commit unsigned starts there too: %s" % box.block_reason())
+	expect(await wait_until(func() -> bool: return not box.is_busy() \
+			and _git(repo, ["log", "-1", "--format=%P"]).split(" ").size() == 2),
+			"the merge is committed: %s" % box.output_text())
+	expect_eq(_git(repo, ["log", "-1", "--format=%G?"]), "N", "unsigned")
+	expect(await wait_until(func() -> bool: return session.commit_mode() != "merge"), "the merge is over")
+	_git(repo, ["config", "--unset", "commit.gpgsign"])
+	if config_count.is_empty():
+		OS.unset_environment("GIT_CONFIG_COUNT")
+	else:
+		OS.set_environment("GIT_CONFIG_COUNT", config_count)
 
 	while main.tab_count() > 0:
 		main.close_tab(0)
