@@ -4,7 +4,11 @@ The icons in this folder named like Godot's editor icons (`Add`, `Close`, `Folde
 `GuiTreeArrowDown`, …) come from the Godot Engine editor and are under its MIT
 license, below (`Link` is its `LinkButton`, recoloured to the editor grey). The `Git*`, `Chevron*`, `Expand*`, `AutoScroll*`, `Rows*`, `KeyCaps`, `Terminal`, `User`, `Clock`, `FileHistory`, `Filter`, `Home`, `More`, `Image*`, `Zoom*`, `Swap`, `Sliders`, `LineEndings`, `MarkdownPreview`, `Restore`, `Blame`, `Globe`, `Hash`, `Power`, `Bug`, `Sparkle`, `Minimap`, `SelectAll`, `Skip`, `Scissors`, `Unlock` (after Godot's `Lock`), `EditsHidden`, `Whitespace`, `Save` (after Godot's), `AllFiles`, `FileTree`, `App`, `OtherApp`, `CollapseAll`, `Grip` and `Commit*` icons were drawn for gitbello
 in the same style, and the `File*` status icons after GitHub Desktop's; they are
-under gitbello's license (MIT).
+under gitbello's license (MIT). The `Host*` icons (GitHub, GitLab, Bitbucket, Azure
+DevOps, Codeberg, Gitea) are those services' logos, taken from
+[Simple Icons](https://simpleicons.org) (CC0 1.0), drawn in the editor's grey, with
+Codeberg's and Gitea's simplified to read at 16 px; the logos are their owners'
+trademarks, used only to name the host a remote is on.
 
 ```
 Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md).

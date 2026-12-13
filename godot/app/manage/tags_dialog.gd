@@ -1,123 +1,280 @@
 class_name TagsDialog
-extends AcceptDialog
-## Repository → Tags… (UX.md): the tags with their commits; tag HEAD, push
-## or delete one. The forms and confirmations are RepoOps'.
+extends ManageWindow
+## Repository → Tags… (UX.md): the tags, newest first, each with its message
+## or commit subject, its age and a chip saying whether the default remote has
+## it (pushed, local, differs), and the tags only the remote has, muted, with
+## the remote's chip. A filter (name, message, tagger) with a Show segment;
+## right-click or a row's ⋯ opens its menu (`Menus.tag_window`, run through
+## the registry with the row as the menu's target, `RepoTab.ref_scope`);
+## Enter or a double-click shows the tag in History and closes the window;
+## Delete asks to delete it. After the filter: New (a tag on HEAD) and, while
+## tags are only here, Push with their count (Push all tags…).
+##
+## The rows reload (`RepoSession.load_tags`) when the refs change and when a
+## job that changes what the remote has finishes (`RELOAD_LABELS`), keeping
+## the filter, the Show value and the selection. The forms are RepoOps'.
 
-const THEME_TYPE: StringName = &"ManageDialog"
+## Jobs after which the rows read again: what the remote has changed (fetches,
+## pushes, deletes on the remote) without the local refs changing.
+const RELOAD_LABELS: PackedStringArray = ["fetch", "auto-fetch", "push", "push tag", "push tags",
+	"fetch tag", "delete remote tag", "read saved remote tags"]
+## The tooltip shows at most this many lines of a message's body.
+const BODY_LINES: int = 8
+const SHOW_CHOICES: Array[Dictionary] = [
+	{"id": "all", "label": "All"},
+	{"id": "local", "label": "Not pushed", "tooltip": "Tags the remote doesn't have"},
+	{"id": "remote", "label": "Only on remote", "tooltip": "Tags only the remote has"},
+]
 
-var _tree: Tree = Tree.new()
 var _ops: RepoOps = null
 var _session: RepoSession = null
-var _buttons: Dictionary[String, Button] = {}
+## The repository tab whose tags show: the menus' target is set on it.
+var _page: RepoTab = null
+var _popover: OptionsPopover = null
+var _row_menu: ActionMenu = ActionMenu.new()
+## The count of local-only tags on Push.
+var _push_badge: CountBadge = CountBadge.new()
+## `RepoSession.tag_rows` as last read (on open and `tags_loaded`): the
+## filter and Show work on these without asking again.
+var _tags: Array[Dictionary] = []
+## Tag name -> its row in `_tags`.
+var _rows_by_name: Dictionary[String, Dictionary] = {}
 
 
 func _ready() -> void:
+	super()
 	title = tr("Tags")
-	ok_button_text = tr("Close")
-	var box: VBoxContainer = VBoxContainer.new()
-	add_child(box)
-	_tree.hide_root = true
-	_tree.columns = 3
-	_tree.column_titles_visible = true
-	_tree.set_column_title(0, tr("Tag"))
-	_tree.set_column_title(1, tr("Commit"))
-	_tree.set_column_title(2, tr("Kind"))
-	_tree.set_column_expand(1, false)
-	_tree.set_column_expand(2, false)
-	_tree.set_column_custom_minimum_width(1, 90)
-	_tree.set_column_custom_minimum_width(2, 100)
-	_tree.select_mode = Tree.SELECT_ROW
-	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_tree.item_selected.connect(_update_buttons)
-	box.add_child(_tree)
-	var row: HBoxContainer = HBoxContainer.new()
-	box.add_child(row)
-	for entry: Array in [["new", "Tag HEAD…", &"GitTag"], ["push", "Push", &"GitPush"], ["delete", "Delete…", &"Remove"]]:
-		var button: Button = Button.new()
-		button.text = tr(entry[1])
-		button.icon = AppTheme.icon(entry[2])
-		button.pressed.connect(_run.bind(String(entry[0])))
-		row.add_child(button)
-		_buttons[String(entry[0])] = button
+	_popover = filter_field().add_options()
+	_popover.add_section("Filter", &"", &"Filter")
+	_popover.add_segmented("show", "Show", SHOW_CHOICES, "all", "all", true)
+	add_tool("new", "New (tag)", AppTheme.icon(&"Add"), "New tag…")
+	add_tool("push_all", "Push", AppTheme.icon(&"GitPush"), "Push all tags…").add_child(_push_badge)
+	add_child(_row_menu)
 
 
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
-		_tree.set_column_title(0, tr("Tag"))
-		_tree.set_column_title(1, tr("Commit"))
-		_tree.set_column_title(2, tr("Kind"))
-		_buttons["new"].text = tr("Tag HEAD…")
-		_buttons["push"].text = tr("Push")
-		_buttons["delete"].text = tr("Delete…")
-		if _session != null:
-			_rebuild()
-
-
-## Shows the tags of `ops`' repository.
-func open(ops: RepoOps) -> void:
-	if _session != null and _session.refs_changed.is_connected(_rebuild):
-		_session.refs_changed.disconnect(_rebuild)
+## Shows the tags of `ops`' repository, open in `page`. The filter and Show
+## stay as they were for the next open.
+func open(ops: RepoOps, page: RepoTab) -> void:
+	if _session != null and _session.tags_loaded.is_connected(_on_tags_loaded):
+		_session.tags_loaded.disconnect(_on_tags_loaded)
+		_session.refs_changed.disconnect(_reload)
 		_session.job_finished.disconnect(_on_job_finished)
 	_ops = ops
+	_page = page
 	_session = ops.session
-	_session.refs_changed.connect(_rebuild)
-	# A push or fetch changes what the remote has, not the local refs.
+	_session.tags_loaded.connect(_on_tags_loaded)
+	_session.refs_changed.connect(_reload)
 	_session.job_finished.connect(_on_job_finished)
+	_on_tags_loaded()
+	_session.load_tags()
+	popup_window()
+
+
+## The session shown (for tests).
+func session() -> RepoSession:
+	return _session
+
+
+## The row menu (for tests and the visual script).
+func menu() -> ActionMenu:
+	return _row_menu
+
+
+## Shows `name`'s menu at screen position `at` (for tests and the visual
+## script); false when no row has that name.
+func show_menu_of(tag_name: String, at: Vector2) -> bool:
+	var index: int = list().index_of(tag_name)
+	if index < 0:
+		return false
+	list().select_only(index)
+	_menu(index, at)
+	return true
+
+
+## Sets the Show segment to `value` (all, local, remote) and rebuilds the
+## rows (for tests and the visual script).
+func set_show(value: String) -> void:
+	_popover.set_value("show", value)
+	filter_field().refresh_options()
 	_rebuild()
-	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), get_theme_constant(&"height", THEME_TYPE)))
 
 
-## Tag names in order (for tests).
-func rows() -> PackedStringArray:
-	var out: PackedStringArray = PackedStringArray()
-	var root: TreeItem = _tree.get_root()
-	if root != null:
-		for item: TreeItem in root.get_children():
-			out.append(item.get_text(0))
-	return out
+func _on_tags_loaded() -> void:
+	_tags = _session.tag_rows()
+	_rows_by_name.clear()
+	for tag: Dictionary in _tags:
+		_rows_by_name[String(tag["name"])] = tag
+	_rebuild()
+
+
+func _reload() -> void:
+	if visible:
+		_session.load_tags()
+
+
+func _on_job_finished(_job: int, label: String, _ok: bool, _error: Dictionary) -> void:
+	if visible and label in RELOAD_LABELS:
+		_session.load_tags()
+
+
+func _show_value() -> String:
+	return String(_popover.value("show")) if _popover != null else "all"
 
 
 func _rebuild() -> void:
-	var chosen: String = _selected()
-	_tree.clear()
-	var root: TreeItem = _tree.create_item()
-	for tag: Dictionary in _session.tags():
-		var item: TreeItem = _tree.create_item(root)
-		item.set_text(0, String(tag["name"]))
-		item.set_text(1, ShortHash.of(String(tag["commit"])))
-		item.set_tooltip_text(1, String(tag["commit"]))
-		item.set_text(2, tr("annotated") if bool(tag["annotated"]) else tr("lightweight"))
-		if String(tag["name"]) == chosen:
-			item.select(0)
-	_update_buttons()
+	if _session == null:
+		return
+	var remote: String = _session.default_remote()
+	var known: bool = not remote.is_empty() and _session.remote_tags_known()
+	filter_field().options_button().visible = not remote.is_empty()
+	if not remote.is_empty() and not known:
+		set_hint(tr("Not fetched yet"), tr("Fetch"), func() -> void: _ops.fetch(), AppTheme.icon(&"GitFetch"))
+	else:
+		set_hint("")
+	var local_only: int = _session.local_only_tags().size() if known else 0
+	_push_badge.count = local_only
+	tool_button("push_all").visible = local_only > 0
+	tool_button("new").disabled = String(_session.status().get("oid", "")).is_empty()
+	var shown: String = _show_value() if not remote.is_empty() else "all"
+	var query: String = filter_field().text().strip_edges().to_lower()
+	var now: int = int(Time.get_unix_time_from_system())
+	var out: Array[Dictionary] = []
+	for tag: Dictionary in _tags:
+		var state: String = String(tag["state"])
+		if shown == "local" and state != "local" or shown == "remote" and state != "remote":
+			continue
+		if not query.is_empty() and not _matches(tag, query):
+			continue
+		out.append(_row_of(tag, remote, now))
+	show_rows(out, not _tags.is_empty())
 
 
-func _selected() -> String:
-	var item: TreeItem = _tree.get_selected()
-	return item.get_text(0) if item != null else ""
+## Whether `tag` matches the filter `query` (lower case): its name, message or
+## subject, or tagger.
+static func _matches(tag: Dictionary, query: String) -> bool:
+	for field: String in ["name", "subject", "tagger"]:
+		if String(tag[field]).to_lower().contains(query):
+			return true
+	return false
 
 
-func _update_buttons() -> void:
-	var none: bool = _selected().is_empty()
-	# A tag the remote has at the same commit needs no push (unknown until a fetch).
-	_buttons["push"].disabled = none or _session.default_remote().is_empty() 			or _session.tag_on_remote(_selected()) == "same"
-	_buttons["delete"].disabled = none
-	_buttons["new"].disabled = String(_session.status().get("oid", "")).is_empty()
+func _row_of(tag: Dictionary, remote: String, now: int) -> Dictionary:
+	var state: String = String(tag["state"])
+	var time: int = int(tag["time"])
+	var subject: String = String(tag["subject"])
+	var remote_only: bool = state == "remote"
+	var text: String = subject if not subject.is_empty() else ShortHash.of(String(tag["commit"]))
+	var chip: Dictionary = {}
+	match state:
+		"pushed":
+			chip = {"text": tr("pushed"), "tone": &"success"}
+		"local":
+			chip = {"text": tr("local"), "tone": &"neutral"}
+		"differs":
+			chip = {"text": tr("differs"), "tone": &"warning"}
+		"remote":
+			chip = {"text": remote, "tone": &"neutral", "icon": &"GitRemote"}
+	return {"key": String(tag["name"]), "icon": &"GitTag", "name": String(tag["name"]), "text": text,
+		"age": RelativeDate.short(time, now) if time > 0 else "", "muted": remote_only, "chip": chip}
 
 
-func _on_job_finished(_job: int, _label: String, _ok: bool, _error: Dictionary) -> void:
-	_update_buttons()
+func _show_empty(state: EmptyState) -> void:
+	# Text only: New is on the toolbar.
+	state.show_compact(&"GitTag", "No tags yet")
 
 
-func _run(button: String) -> void:
-	var tag_name: String = _selected()
-	match button:
+func _tooltip(row: int) -> String:
+	var tag: Dictionary = _rows_by_name.get(list().row(row).get("key", ""), {})
+	if tag.is_empty():
+		return ""
+	var tag_name: String = String(tag["name"])
+	var state: String = String(tag["state"])
+	var remote: String = _session.default_remote()
+	var lines: PackedStringArray = [tag_name]
+	if state == "remote":
+		lines.append(tr("Only on %s") % remote)
+	else:
+		var details: Dictionary = _session.tag_details(tag_name)
+		var tagger: String = String(tag["tagger"])
+		var email: String = String(details.get("tagger_email", ""))
+		if bool(tag["annotated"]):
+			lines.append(tr("Annotated by %s") % (tagger + (" <%s>" % email if not email.is_empty() else ""))
+					if not tagger.is_empty() else tr("Annotated"))
+		else:
+			lines.append(tr("Lightweight"))
+		if not String(tag["subject"]).is_empty():
+			lines.append(String(tag["subject"]))
+		var body: PackedStringArray = String(details.get("body", "")).split("\n", false)
+		for i: int in mini(body.size(), BODY_LINES):
+			lines.append(body[i])
+		if body.size() > BODY_LINES:
+			lines.append("…")
+	var commit: String = ShortHash.of(String(tag["commit"]))
+	var time: int = int(tag["time"])
+	lines.append(commit + (" · " + RelativeDate.exact(time, RelativeDate.local_offset()) if time > 0 else ""))
+	match state:
+		"pushed":
+			lines.append(tr("On %s") % remote)
+		"local":
+			lines.append(tr("Not on %s") % remote)
+		"differs":
+			lines.append(tr("%s has it at another commit") % remote)
+	return "\n".join(lines)
+
+
+## The menus' target for row `row`: a local tag, or a tag only the remote
+## has (`remote_tag`).
+func _ref_of(row: int) -> Dictionary:
+	var tag: Dictionary = _rows_by_name.get(list().row(row).get("key", ""), {})
+	if tag.is_empty():
+		return {}
+	var tag_name: String = String(tag["name"])
+	if String(tag["state"]) == "remote":
+		return {"type": "remote_tag", "name": "refs/tags/" + tag_name, "short": tag_name,
+			"commit": String(tag["commit"])}
+	return {"type": "tag", "name": "refs/tags/" + tag_name, "short": tag_name, "commit": String(tag["commit"]),
+		"is_head": false, "upstream": ""}
+
+
+## Runs action `id` on row `row` when it can run.
+func _run_on(row: int, id: StringName) -> void:
+	var ref: Dictionary = _ref_of(row)
+	if ref.is_empty() or _page == null:
+		return
+	_page.ref_scope(ref).call(func() -> bool:
+		if Actions.is_enabled(id):
+			Actions.run_action(id)
+		return true)
+
+
+func _activate(row: int) -> void:
+	_run_on(row, &"tag.show_in_history")
+
+
+func _delete(row: int) -> void:
+	var ref: Dictionary = _ref_of(row)
+	_run_on(row, &"tag.delete_remote" if String(ref.get("type", "")) == "remote_tag" else &"tag.delete")
+
+
+func _menu(row: int, at: Vector2) -> void:
+	var ref: Dictionary = _ref_of(row)
+	if ref.is_empty() or _page == null:
+		return
+	_row_menu.scope = _page.ref_scope(ref)
+	var entries: Array = Menus.tag_window(String(ref["type"]) == "remote_tag")
+	var shown: int = int(_row_menu.scope.call(func() -> int: return _row_menu.fill(entries)))
+	if shown > 0:
+		_row_menu.open_at(at)
+
+
+func _tool_pressed(id: String) -> void:
+	match id:
 		"new":
-			var head: String = _session.current_branch()
-			_ops.new_tag("HEAD", head if not head.is_empty() else "HEAD")
-		"push":
-			if not tag_name.is_empty():
-				_ops.push_tag(tag_name)
-		"delete":
-			if not tag_name.is_empty():
-				_ops.delete_tag(tag_name)
+			_new_tag()
+		"push_all":
+			_ops.push_all_tags()
+
+
+func _new_tag() -> void:
+	var head: String = _session.current_branch()
+	_ops.new_tag("HEAD", head if not head.is_empty() else "HEAD")

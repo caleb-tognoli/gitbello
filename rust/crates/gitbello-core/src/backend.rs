@@ -63,6 +63,7 @@ mod shelf_parts;
 mod shelf_worktree;
 mod stack;
 mod stash_counts;
+mod tags;
 mod trust;
 
 pub use absorb::AbsorbInput;
@@ -774,6 +775,25 @@ pub trait GitBackend: Send + Sync {
         _cancel: &CancelToken,
     ) -> Result<bool, GitError> {
         Err(unsupported("ancestry checks"))
+    }
+    /// The local tags with their kind, tagger, date and message
+    /// (Repository → Tags…). Read-only.
+    fn tags(
+        &self,
+        _repo: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<crate::repo::TagInfo>, GitError> {
+        Err(unsupported("tag listings"))
+    }
+    /// The committer date and subject of each of `oids` this repository
+    /// has (the others are left out). Read-only.
+    fn commit_summaries(
+        &self,
+        _repo: &Path,
+        _oids: &[String],
+        _cancel: &CancelToken,
+    ) -> Result<HashMap<String, (i64, String)>, GitError> {
+        Err(unsupported("commit summaries"))
     }
     /// The tags `remote` has, each with the commit it names (asks the
     /// remote: network).
@@ -2913,6 +2933,10 @@ impl GitBackend for CliBackend {
             SyncOp::FetchBranch { remote, branch } => {
                 cmd.args(["fetch", "--progress", "--", remote, branch])
             }
+            SyncOp::FetchTag { remote, name } => {
+                let refspec = format!("refs/tags/{name}:refs/tags/{name}");
+                cmd.args(["fetch", "--progress", "--no-tags", "--", remote, &refspec])
+            }
             SyncOp::Pull { mode, upstream } => {
                 // Explicit flags win over the user's pull.rebase / pull.ff config.
                 let flags: &[&str] = match mode {
@@ -3082,6 +3106,18 @@ impl GitBackend for CliBackend {
             RefOp::RenameRemote { old, new } => git(&["remote", "rename", "--", old, new]),
             RefOp::RemoveRemote { name } => git(&["remote", "remove", "--", name]),
             RefOp::SetRemoteUrl { name, url } => git(&["remote", "set-url", "--", name, url]),
+            RefOp::SetRemotePushUrl { name, url } => {
+                let key = format!("remote.{name}.pushurl");
+                match url {
+                    // `remote set-url --push` refuses a key with several values.
+                    Some(url) => git(&["config", "--replace-all", &key, url]),
+                    // Exit 5: none was set.
+                    None => match git(&["config", "--unset-all", &key]) {
+                        Err(err) if err.exit_code == Some(5) => Ok(()),
+                        other => other,
+                    },
+                }
+            }
             RefOp::CherryPick {
                 commits,
                 no_commit,
@@ -3551,6 +3587,23 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Vec<ContentMerge>, GitError> {
         self.merged_by_content_impl(repo, bases, tips, limit, cancel)
+    }
+
+    fn tags(
+        &self,
+        repo: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Vec<crate::repo::TagInfo>, GitError> {
+        self.tags_impl(repo, cancel)
+    }
+
+    fn commit_summaries(
+        &self,
+        repo: &Path,
+        oids: &[String],
+        cancel: &CancelToken,
+    ) -> Result<HashMap<String, (i64, String)>, GitError> {
+        self.commit_summaries_impl(repo, oids, cancel)
     }
 
     fn remote_tags(

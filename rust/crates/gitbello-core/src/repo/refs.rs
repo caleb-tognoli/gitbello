@@ -68,8 +68,12 @@ pub struct Ref {
 pub struct Remote {
     pub name: String,
     pub fetch_url: String,
-    /// Usually the fetch URL; differs when `pushurl` is set.
+    /// Usually the fetch URL; differs when `pushurl` is set (the first
+    /// one when it has several).
     pub push_url: String,
+    /// Every URL pushes go to: `remote.<name>.pushurl` may have several
+    /// values; just the fetch URL when none is set.
+    pub push_urls: Vec<String>,
 }
 
 impl Ref {
@@ -120,12 +124,17 @@ pub fn parse_remote_urls(output: &[u8]) -> Vec<Remote> {
                     name: name.to_owned(),
                     fetch_url: url.to_owned(),
                     push_url: url.to_owned(),
+                    push_urls: Vec::new(),
                 });
                 remotes.len() - 1
             }
         };
         if push {
-            remotes[index].push_url = url.to_owned();
+            let remote = &mut remotes[index];
+            if remote.push_urls.is_empty() {
+                remote.push_url = url.to_owned();
+            }
+            remote.push_urls.push(url.to_owned());
         } else {
             remotes[index].fetch_url = url.to_owned();
         }
@@ -462,14 +471,22 @@ mod tests {
                     name: "origin".into(),
                     fetch_url: "https://example.com/a.git".into(),
                     push_url: "https://example.com/a.git".into(),
+                    push_urls: vec!["https://example.com/a.git".into()],
                 },
                 Remote {
                     name: "team/x".into(),
                     fetch_url: "C:/My Repos/x".into(),
                     push_url: "git@host:x.git".into(),
+                    push_urls: vec!["git@host:x.git".into()],
                 },
             ]
         );
+        // Several push URLs: the first is the one shown.
+        let several = parse_remote_urls(
+            "o\thttps://a/x (fetch)\no\tgit@a:x (push)\no\tgit@b:x (push)\n".as_bytes(),
+        );
+        assert_eq!(several[0].push_url, "git@a:x");
+        assert_eq!(several[0].push_urls, ["git@a:x", "git@b:x"]);
         assert!(parse_refs(b"refs/heads/a\0only two\n", &[]).is_err());
         let bad = line([
             "refs/heads/a",

@@ -846,6 +846,30 @@ merge dialog, rebase with Move branches above 1.7–2.1 s to the rows (3 branche
 merge dialog, a plain rebase's check          0.17 s
 ```
 
+## Tags window
+
+Repository → Tags… on a debug build, Windows, 20 cores. The repository: 1,000
+commits and 5,000 tags (2,500 annotated with five-line messages, 2,500
+lightweight), refs packed (`git pack-refs --all`; 5,000 loose tag files took
+`git for-each-ref` itself 15 s while a build loaded the machine). Window times
+from a scratch bench in a windowed sandbox, three opens in one run:
+
+| Step | First open | Reopens |
+|---|---|---|
+| `Actions.run_action(&"repo.tags")` returns | 24 ms (no rows yet) | 77 ms (rows from the last read) |
+| `tags_loaded` (the read on a worker thread) | 321 ms | 125-184 ms |
+| first frame drawn with 5,000 rows | 373 ms | 177-237 ms |
+| `tag_rows()` (gdext, 5,000 dictionaries) | 16-20 ms | |
+| rows rebuilt after a read (`tag_rows` and the list) | 44-49 ms | |
+| a filter keystroke (rows kept between reads) | 14 ms (40 ms when it read `tag_rows` again) | |
+| a frame while open | 3-7 ms | |
+| static memory | +15 MB on the first open, +0.8 MB per reopen | |
+
+`gitbello-cli tags <root> --time` (the runtime started, the read, the rows):
+5,000 tags 1.1-1.3 s read, 18-51 ms rows; git's own repository (1,012 tags)
+0.8-1.3 s read, 0.4 ms rows, read-only. The CLI's read includes starting the
+runtime (0.4 s on a three-tag repository).
+
 ## Smoke suite: shards and a compile-only pass
 
 `cargo xtask smoke` wall time, warm build, on the machine above (20 threads,

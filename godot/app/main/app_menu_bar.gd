@@ -28,7 +28,7 @@ const MENUS: Array[Array] = [
 			&"history.folder_history"]], &"",
 		&"app.command_palette", &"view.toggle_git_log"]],
 	["Repository", [&"sync.fetch", "Fast-forward", &"",
-		&"repo.remotes", &"repo.tags", &"repo.ignore_rules", &"repo.folded_files", &"", &"changes.shelve", &"shelf.restore_left", &"repo.apply_patch", &"",
+		&"repo.remotes", &"repo.tags", &"tag.push_all", &"repo.ignore_rules", &"repo.folded_files", &"", &"changes.shelve", &"shelf.restore_left", &"repo.apply_patch", &"",
 		["Open in", [&"repo.open_terminal", &"repo.show_in_file_manager"], {&"repo.open_terminal": "Terminal",
 			&"repo.show_in_file_manager": "File manager"}], &"",
 		&"operation.continue", &"operation.skip", &"operation.open_resolver", &"operation.abort", &"",

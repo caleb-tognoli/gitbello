@@ -378,6 +378,11 @@ func commit_target() -> Dictionary:
 	return _active.commit_target() if _active != null else {}
 
 
+## See `WorktreeView.ref_scope`.
+func ref_scope(ref: Dictionary) -> Callable:
+	return _active.ref_scope(ref)
+
+
 func show_menu(ids: Array, at_position: Vector2) -> void:
 	_active.show_menu(ids, at_position)
 

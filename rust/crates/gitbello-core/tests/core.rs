@@ -77,6 +77,7 @@ mod stack;
 mod stack_push;
 mod sync;
 mod syntax_detection;
+mod tags;
 mod tree_stream;
 mod trust;
 mod watch;

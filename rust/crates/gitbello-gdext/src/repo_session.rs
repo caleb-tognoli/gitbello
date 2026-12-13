@@ -238,6 +238,9 @@ impl RepoSession {
     /// (`reset_check`, empty when it failed).
     #[signal]
     fn reset_check_ready(target: GString);
+    /// `load_tags` finished (`tag_rows`).
+    #[signal]
+    fn tags_loaded();
     /// `load_oplog` finished (`oplog_entries`).
     #[signal]
     fn oplog_loaded();
@@ -420,17 +423,29 @@ impl RepoSession {
 
     // --- Sync, branches and tags -----------------------------------------------
 
-    /// The configured remotes: `{name, fetch_url, push_url}`.
+    /// The configured remotes: `{name, fetch_url, push_url, push_urls,
+    /// host}`. `push_url` is the first of `push_urls` (`pushurl` may have
+    /// several values; just the fetch URL when none is set); `host` is the
+    /// known host the fetch URL is on (`GitHub`, `GitLab`, `Bitbucket`,
+    /// `Azure DevOps`, `Codeberg`, `Gitea`), else empty.
     #[func]
     fn remote_list(&self) -> Array<VarDictionary> {
+        use gitbello_core::web_links::WebRepo;
         self.read(|s| {
             s.remote_list()
                 .iter()
                 .map(|r| {
+                    let host = WebRepo::from_remote_url(&r.fetch_url)
+                        .map(|w| w.host.name())
+                        .unwrap_or_default();
+                    let push_urls: PackedStringArray =
+                        r.push_urls.iter().map(|u| gstr(u)).collect();
                     vdict! {
                         "name" => &gstr(&r.name),
                         "fetch_url" => &gstr(&r.fetch_url),
                         "push_url" => &gstr(&r.push_url),
+                        "push_urls" => &push_urls,
+                        "host" => host,
                     }
                 })
                 .collect()
@@ -438,13 +453,43 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// Label `add remote`.
+    /// Adds remote `name` at `url` and fetches it in the same job; a failed
+    /// fetch fails the job and leaves the remote. Label `add remote`.
     #[func]
     fn add_remote(&self, name: GString, url: GString) -> i64 {
-        self.ref_op(RefOp::AddRemote {
+        job_id(
+            runtime_cell::with(|rt| rt.add_remote(&self.key, &name.to_string(), &url.to_string()))
+                .flatten(),
+        )
+    }
+
+    /// Sets the URL pushes to remote `name` go to (replacing every value),
+    /// or with an empty `url` clears it so pushes go to the fetch URL.
+    /// Label `set push URL`.
+    #[func]
+    fn set_remote_push_url(&self, name: GString, url: GString) -> i64 {
+        let url = url.to_string();
+        self.ref_op(RefOp::SetRemotePushUrl {
             name: name.to_string(),
-            url: url.to_string(),
+            url: (!url.is_empty()).then_some(url),
         })
+    }
+
+    /// Fetches remote `name` only. Job label `fetch`, as [`Self::fetch`];
+    /// returns the running fetch's id if one is under way, else -1.
+    #[func]
+    fn fetch_remote(&self, name: GString) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.fetch_remote(&self.key, &name.to_string())).flatten())
+    }
+
+    /// `{host, url}`: the home page of remote `name`'s repository; empty for
+    /// a remote on no known host.
+    #[func]
+    fn remote_web_page(&self, name: GString) -> VarDictionary {
+        web_page(
+            self.read(|s| s.remote_web_page(&name.to_string()))
+                .flatten(),
+        )
     }
 
     /// Label `rename remote`.
@@ -464,7 +509,8 @@ impl RepoSession {
         })
     }
 
-    /// Sets the fetch and push URL. Label `set remote URL`.
+    /// Sets the fetch URL (where pushes go too while no push URL is set).
+    /// Label `set remote URL`.
     #[func]
     fn set_remote_url(&self, name: GString, url: GString) -> i64 {
         self.ref_op(RefOp::SetRemoteUrl {
@@ -1372,6 +1418,86 @@ impl RepoSession {
         };
         let (target, subject) = (target.to_string(), subject.to_string());
         job_id(runtime_cell::with(|rt| rt.reset_head(&self.key, &target, mode, &subject)).flatten())
+    }
+
+    // --- Tags… (UX.md) ---------------------------------------------------
+
+    /// Reads the tags with their messages; `tags_loaded` follows.
+    #[func]
+    fn load_tags(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.load_tags(&self.key)).flatten())
+    }
+
+    /// The tags, newest first (`convert::tag_row`), the default remote's
+    /// tags it lacks here included; empty until `tags_loaded`. The state
+    /// follows what is known of the remote now, without a new read.
+    #[func]
+    fn tag_rows(&self) -> Array<VarDictionary> {
+        self.read(|s| {
+            s.tag_rows()
+                .map(|rows| rows.iter().map(convert::tag_row).collect())
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// What a local tag's tooltip adds to its row: `{body, tagger_email}`
+    /// (the message after its first line, cut long); empty for a tag the
+    /// last read did not list.
+    #[func]
+    fn tag_details(&self, name: GString) -> VarDictionary {
+        let name = name.to_string();
+        self.read(|s| {
+            s.tag_info(&name).map(|t| {
+                vdict! {
+                    "body" => &gstr(&t.body),
+                    "tagger_email" => &gstr(&t.tagger_email),
+                }
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Whether the default remote's tags are known (a fetch read them).
+    #[func]
+    fn remote_tags_known(&self) -> bool {
+        self.read(RepoState::remote_tags_known).unwrap_or(false)
+    }
+
+    /// The local tags the default remote lacks, newest first (empty while
+    /// its tags are not known, or before `tags_loaded`).
+    #[func]
+    fn local_only_tags(&self) -> PackedStringArray {
+        self.read(|s| {
+            s.local_only_tags()
+                .map(|names| names.iter().map(|n| gstr(n)).collect())
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Fetches tag `name` alone from the default remote. Label `fetch tag`.
+    #[func]
+    fn fetch_tag(&self, name: GString) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.fetch_tag(&self.key, &name.to_string())).flatten())
+    }
+
+    /// Pushes those of `names` the default remote lacks, in one push (a tag
+    /// it has at another commit is skipped). Label `push tags`.
+    #[func]
+    fn push_tags(&self, names: PackedStringArray) -> i64 {
+        let names: Vec<String> = names.as_slice().iter().map(GString::to_string).collect();
+        job_id(runtime_cell::with(|rt| rt.push_tags(&self.key, &names)).flatten())
+    }
+
+    /// Deletes tag `name` on the default remote only. Label `delete remote
+    /// tag`.
+    #[func]
+    fn delete_remote_tag(&self, name: GString) -> i64 {
+        job_id(
+            runtime_cell::with(|rt| rt.delete_remote_tag(&self.key, &name.to_string())).flatten(),
+        )
     }
 
     // --- Operation log (UX.md) -------------------------------------------

@@ -1001,6 +1001,7 @@ func _register_actions() -> void:
 	_register_change_actions()
 	_register_sync_actions()
 	_register_branch_actions()
+	_register_remote_actions()
 	StackActions.register(self)
 	_register_merge_actions()
 	_register_worktree_actions()
@@ -1686,9 +1687,9 @@ func _register_sync_actions() -> void:
 	Actions.register(&"repo.show_in_file_manager", "Show in file manager", "Repository",
 			func() -> void: ops.call().show_in_file_manager(), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.remotes", "Remotes…", "Repository",
-			func() -> void: _remotes_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
+			func() -> void: _remotes_dialog.open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.tags", "Tags…", "Repository",
-			func() -> void: _tags_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
+			func() -> void: _tags_dialog.open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
 	var patch_block: Callable = func() -> String:
 		var block: String = _repo_block()
 		return block if not block.is_empty() else String(session.call().apply_patch_block())
@@ -1809,18 +1810,64 @@ func _register_branch_actions() -> void:
 				var start: Array = _start_point(ref.call(), commit.call())
 				ops.call().new_tag(start[0], start[1]),
 			PackedStringArray(), has_head, func() -> String: return _or(_repo_block(), "No commits yet"))
+	# A tag the remote has at another commit: a push would be refused (no force).
+	var tag_differs: Callable = func() -> bool:
+		return ref_is.call("tag") \
+				and current_page().session.tag_on_remote(String(ref.call()["short"])) == "different"
 	Actions.register(&"tag.push", "Push tag", "Tags",
 			func() -> void: ops.call().push_tag(String(ref.call()["short"])), PackedStringArray(),
-			func() -> bool: return ref_is.call("tag") and not current_page().session.default_remote().is_empty(),
+			func() -> bool:
+				return ref_is.call("tag") and not current_page().session.default_remote().is_empty() \
+						and not tag_differs.call(),
 			func() -> String:
-				return "Select a tag" if not ref_is.call("tag") else "No remote (Repository → Remotes…)")
+				if not ref_is.call("tag"):
+					return "Select a tag"
+				var remote: String = current_page().session.default_remote()
+				if remote.is_empty():
+					return "No remote (Repository → Remotes…)"
+				return tr("%s has %s at another commit") % [remote, String(ref.call()["short"])])
 	# A tag the remote has at the same commit needs no push (unknown until a fetch).
 	Actions.set_visible(&"tag.push", func() -> bool:
 		return not ref_is.call("tag") \
 				or current_page().session.tag_on_remote(String(ref.call()["short"])) != "same")
+	Actions.register(&"tag.push_all", "Push all tags…", "Tags",
+			func() -> void: ops.call().push_all_tags(), PackedStringArray(),
+			func() -> bool: return is_ready.call() and not current_page().session.local_only_tags().is_empty(),
+			func() -> String:
+				if not _repo_block().is_empty():
+					return _repo_block()
+				var session: RepoSession = current_page().session
+				var remote: String = session.default_remote()
+				if remote.is_empty():
+					return "No remote (Repository → Remotes…)"
+				if not session.remote_tags_known():
+					return tr("Fetch to see %s's tags") % remote
+				return tr("Every tag is on %s") % remote)
 	Actions.register(&"tag.delete", "Delete tag…", "Tags",
 			func() -> void: ops.call().delete_tag(String(ref.call()["short"])), PackedStringArray(),
 			func() -> bool: return ref_is.call("tag"), _says("Select a tag"))
+	# Repository → Tags…'s rows: a local tag's commit in History (the
+	# window closes), and a tag only the remote has (`remote_tag`).
+	var show_tag: ActionRegistry.Action = Actions.register(&"tag.show_in_history", "Show in History", "Tags",
+			func() -> void:
+				_tags_dialog.hide()
+				current_page().active_view().show_in_history(String(ref.call()["commit"]), false),
+			PackedStringArray(), func() -> bool: return ref_is.call("tag"), _says("Select a tag in Tags…"))
+	show_tag.hidden = true
+	Actions.set_visible(&"tag.show_in_history", func() -> bool: return ref_is.call("tag"))
+	var fetch_tag: ActionRegistry.Action = Actions.register(&"tag.fetch", "Fetch tag", "Tags",
+			func() -> void: ops.call().fetch_tag(String(ref.call()["short"])), PackedStringArray(),
+			func() -> bool: return ref_is.call("remote_tag"), _says("Select a tag only the remote has"))
+	fetch_tag.hidden = true
+	Actions.set_visible(&"tag.fetch", func() -> bool: return ref_is.call("remote_tag"))
+	var delete_remote_tag: ActionRegistry.Action = Actions.register(&"tag.delete_remote", "Delete tag on the remote…",
+			"Tags", func() -> void: ops.call().delete_remote_tag(String(ref.call()["short"])), PackedStringArray(),
+			func() -> bool: return ref_is.call("remote_tag"), _says("Select a tag only the remote has"))
+	delete_remote_tag.hidden = true
+	delete_remote_tag.dynamic_label = func() -> String:
+		var remote: String = current_page().session.default_remote() if is_ready.call() else ""
+		return tr("Delete on %s…") % remote if not remote.is_empty() else ""
+	Actions.set_visible(&"tag.delete_remote", func() -> bool: return ref_is.call("remote_tag"))
 	# Commit actions take the history's commit, or a tag's.
 	var target_commit: Callable = func() -> Dictionary:
 		var target: Dictionary = ref.call()
@@ -2056,6 +2103,39 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 	Actions.register(&"diff.copy_path", "Copy file path", "View",
 			func() -> void: _copy(_open_path()), PackedStringArray(),
 			func() -> bool: return not _open_path().is_empty(), _says("Select a file"))
+
+
+## Repository → Remotes… (UX.md): Add remote…, and the actions of a remote's
+## row, run with the row as the menu's target (`{type: remote_repo, short}`,
+## `RepoTab.ref_scope`); they are hidden from the palette.
+func _register_remote_actions() -> void:
+	var is_ready: Callable = func() -> bool:
+		var page: RepoTab = current_page()
+		return page != null and page.session != null and page.session.is_ready()
+	var ops: Callable = func() -> RepoOps: return current_page().ops()
+	var remote: Callable = func() -> String:
+		var target: Dictionary = current_page().ref_target() if is_ready.call() else {}
+		return String(target.get("short", "")) if String(target.get("type", "")) == "remote_repo" else ""
+	var picked: Callable = func() -> bool: return not String(remote.call()).is_empty()
+	var pick: Callable = _says("Select a remote in Remotes…")
+	Actions.register(&"remote.add", "Add remote…", "Repository",
+			func() -> void: ops.call().add_remote(), PackedStringArray(), is_ready, _repo_block)
+	for entry: Array in [[&"remote.fetch", "Fetch remote", func(remote_name: String) -> void: ops.call().fetch_remote(remote_name)],
+			[&"remote.change_url", "Change remote URL…", func(remote_name: String) -> void: ops.call().edit_remote_url(remote_name)],
+			[&"remote.push_url", "Set push URL…", func(remote_name: String) -> void: ops.call().edit_push_url(remote_name)],
+			[&"remote.rename", "Rename remote…", func(remote_name: String) -> void: ops.call().rename_remote(remote_name)],
+			[&"remote.remove", "Remove remote…", func(remote_name: String) -> void: ops.call().remove_remote(remote_name)],
+			[&"remote.copy_url", "Copy remote URL", func(remote_name: String) -> void: _copy(ops.call().remote_url(remote_name))]]:
+		var run: Callable = entry[2]
+		var action: ActionRegistry.Action = Actions.register(entry[0], entry[1], "Repository",
+				func() -> void: run.call(String(remote.call())), PackedStringArray(), picked, pick)
+		action.hidden = true
+		action.visible = picked
+	var remote_page: Callable = func() -> Dictionary:
+		return current_page().session.remote_web_page(String(remote.call())) if picked.call() else {}
+	_register_web(&"remote.open_web", "Open remote on the web", "Repository", remote_page,
+			func() -> String: return "" if picked.call() else "Select a remote in Remotes…")
+	Actions.get_action(&"remote.open_web").hidden = true
 
 
 ## An action that opens the page `page` returns (`{host, url}`), labelled
@@ -2482,6 +2562,10 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 				fixes.append({"label": "Try again", "run": func() -> void: ops.retry_worktree_delete(error)})
 			elif not RepoOps.moved_worktree(error).is_empty():
 				fixes.append({"label": "Try again", "run": func() -> void: ops.retry_worktree_move(error)})
+	# A fetch of one remote (Add… fetches the new one): its URL may be wrong.
+	var fetched: String = command.get_slice(" ", command.get_slice_count(" ") - 1)
+	if command.begins_with("fetch ") and fetched in view.session.remotes():
+		fixes.append({"label": "Change URL…", "run": func() -> void: ops.edit_remote_url(fetched)})
 	return fixes
 
 

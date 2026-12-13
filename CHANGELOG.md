@@ -18,6 +18,28 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - A commit that fails to sign offers Commit unsigned, which commits that once without
   signing.
 
+### Remotes window
+- Repository → Remotes… is a filtered list in the Tags window's style: each remote with
+  its host's logo, its fetch URL, `↑` and the push URL when pushes go elsewhere, and a
+  "default" chip. Rows open the remote's menu: Fetch (that remote alone), Change URL…,
+  Push URL… (set, or clear when saved empty), Rename…, Open on <host>, Copy URL,
+  Remove…; Enter changes the URL and Delete removes it. Add sits after the filter and
+  fetches the new remote at once; if that fetch fails the remote stays and the toast
+  offers Change URL….
+- Renaming the default remote keeps what is known of its tags (pushed, local, differs).
+
+### Tags window
+- Repository → Tags… is a filtered list: each tag with its message or commit subject, its
+  age and whether origin has it (pushed, local, differs), and the tags only origin has,
+  muted, with Fetch tag and Delete on origin…. The filter matches names, messages and
+  taggers, with Show: All · Not pushed · Only on remote. Rows open the tag's menu (Show
+  in History, Check out, Merge, Compare ▸, Push, Delete…), Enter shows the tag in History
+  and Delete deletes it. New and Push sit after the filter; the window has no button row.
+- Push all tags (the window's Push with its count, shown while origin lacks a tag, the
+  Repository menu and the palette) pushes every
+  tag origin lacks in one push after listing them, skipping tags origin has at another
+  commit; Push tag is greyed on such a tag with the reason.
+
 ### File history
 - History of these lines (Ctrl+Alt+H) is gone, with its range mode in File history and
   `gitbello-cli file-history --lines`.

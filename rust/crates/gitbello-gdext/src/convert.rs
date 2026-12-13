@@ -38,7 +38,7 @@ use gitbello_core::repo::{
 };
 use gitbello_core::runtime::{
     BlameState, CompareState, ConflictState, DiffState, FileHistoryState, FileSelection,
-    RepoSearch, RepoState, SearchRow, WorkingVersion,
+    RepoSearch, RepoState, SearchRow, TagRow, WorkingVersion,
 };
 use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
 use gitbello_core::sidebar::{operation_label, Badge, BranchNode, LabelKind, RefLabel};
@@ -426,6 +426,21 @@ pub fn tags(refs: &[Ref]) -> Array<VarDictionary> {
         });
     }
     out
+}
+
+/// A row of Repository → Tags…: `{name, commit, annotated, time (Unix
+/// seconds, 0 when not known), subject, tagger, state}`; `state` is
+/// `unknown`, `pushed`, `local`, `differs` or `remote`.
+pub fn tag_row(row: &TagRow) -> VarDictionary {
+    vdict! {
+        "name" => &gstr(&row.name),
+        "commit" => &gstr(&row.commit),
+        "annotated" => row.annotated,
+        "time" => row.date.unwrap_or(0),
+        "subject" => &gstr(&row.subject),
+        "tagger" => &gstr(&row.tagger),
+        "state" => &gstr(row.state.as_str()),
+    }
 }
 
 pub fn stashes(entries: &[StashEntry]) -> Array<VarDictionary> {

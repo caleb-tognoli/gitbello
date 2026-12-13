@@ -6,6 +6,7 @@ mod operation;
 mod refs;
 mod stash;
 mod status;
+mod tags;
 mod trailers;
 mod worktree;
 
@@ -29,6 +30,7 @@ pub use stash::{
 pub use status::{
     parse_status, Change, Conflict, FileChange, FileState, Head, RepoStatus, STATUS_ARGS,
 };
+pub use tags::{parse_tags, TagInfo, TAGS_ARGS};
 pub use trailers::{
     coauthor_values, distinct_coauthors, parse_identity, split_trailers, Trailer, COAUTHOR_KEY,
 };

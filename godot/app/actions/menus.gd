@@ -29,6 +29,22 @@ static func ref(type: String) -> Array:
 	return []
 
 
+## A row's menu in Repository → Tags…: a local tag's menu with Show in
+## History first and Push all tags… beside Push tag, or the few items of a
+## tag only the remote has (`remote_only`).
+static func tag_window(remote_only: bool) -> Array:
+	if remote_only:
+		return [&"tag.fetch", &"", &"branch.copy_name", &"branch.open_web", &"", &"tag.delete_remote"]
+	return [&"tag.show_in_history", &"", &"commit.checkout", &"branch.merge", &"", &"branch.new", &"", compare_ref(),
+		&"branch.copy_name", &"branch.open_web", &"", &"tag.push", &"", &"tag.delete"]
+
+
+## A remote's menu in Repository → Remotes….
+static func remote_window() -> Array:
+	return [&"remote.fetch", &"", &"remote.change_url", &"remote.push_url", &"remote.rename", &"",
+		&"remote.open_web", &"remote.copy_url", &"", &"remote.remove"]
+
+
 ## A worktree's menu: its own items, then Branch ▸ (the menu of the branch
 ## checked out there, with `branch_scope`: see `ActionMenu.scope`), then Move…
 ## (Locate… while its folder is missing), Lock beside Delete (a lock keeps the

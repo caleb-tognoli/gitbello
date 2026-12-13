@@ -369,6 +369,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("fold_in_check_ready", &[]);
             }
         }
+        RuntimeEvent::TagsLoaded { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("tags_loaded", &[]);
+            }
+        }
         RuntimeEvent::OpLogLoaded { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("oplog_loaded", &[]);

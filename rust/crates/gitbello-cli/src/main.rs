@@ -14,12 +14,14 @@ mod open_with_cmd;
 mod oplog_cmd;
 mod profiles_cmd;
 mod range_diff_cmd;
+mod remotes_cmd;
 mod repo_cmds;
 mod restack_cmd;
 mod shelf_cmds;
 mod stack_cmd;
 mod stream_cmd;
 mod syntax_fixture;
+mod tags_cmd;
 mod tree_cmd;
 mod whitespace_fixture;
 mod write_race;
@@ -74,6 +76,14 @@ commands:
   range-diff <root> <old> <new> [--base <ref>] [--pair N]
                                    two versions of a branch paired as Compare's
                                    Versions mode does, or pair N's interdiff
+  tags <root> [--fetch] [--time]
+                                   the rows of Repository → Tags…, newest first,
+                                   with each tag's state on the default remote
+                                   (--fetch fetches first)
+  remotes <root> [--fetch <name>] [--time]
+                                   the rows of Repository → Remotes…: host,
+                                   fetch URL, push URLs when they differ and the
+                                   default remote (--fetch fetches one first)
   oplog <root> [--restore N [--dry-run]] [--time]
                                    the operation log, newest first; --restore
                                    restores to before entry N (moves refs:
@@ -197,6 +207,8 @@ fn main() -> Result<()> {
         Some("apply-patch") => apply_patch_cmd::run(rest),
         Some("absorb") => repo_cmds::absorb(rest),
         Some("oplog") => oplog_cmd::run(rest),
+        Some("tags") => tags_cmd::run(rest),
+        Some("remotes") => remotes_cmd::run(rest),
         Some("range-diff") => range_diff_cmd::run(rest),
         Some("fast-forward") => fast_forward_cmd::run(rest),
         Some("stack") => stack_cmd::run(rest),

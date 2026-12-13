@@ -332,3 +332,258 @@ fn a_fetch_shares_the_remote_tags_with_the_other_open_worktrees() {
     settle(&mut rt, &other);
     assert_eq!(tag(&rt, &other, "local"), Some(TagOnRemote::Same));
 }
+
+fn remote(rt: &Runtime, key: &Path, name: &str) -> Remote {
+    remotes(rt, key)
+        .into_iter()
+        .find(|r| r.name == name)
+        .expect("listed")
+}
+
+fn has_ref(rt: &Runtime, key: &Path, name: &str) -> bool {
+    rt.repo(key)
+        .expect("open")
+        .refs()
+        .expect("refs read")
+        .iter()
+        .any(|r| r.name == name)
+}
+
+/// A bare repository beside `repo` holding `repo`'s main and a branch
+/// `extra` of its own, pushed from a scratch clone.
+fn bare_with_branch(repo: &TestRepo, name: &str, extra: &str) -> String {
+    let bare = support::path_arg(&repo.sibling(&format!("{name}.git")));
+    let scratch = support::path_arg(&repo.sibling(&format!("{name}-clone")));
+    repo.git(&["init", "--quiet", "--bare", "--initial-branch=main", &bare]);
+    repo.git(&["push", "--quiet", &bare, "main"]);
+    repo.git(&["clone", "--quiet", &bare, &scratch]);
+    let run = |args: &[&str]| {
+        let mut all = vec!["-C", scratch.as_str()];
+        all.extend_from_slice(args);
+        repo.git(&all);
+    };
+    run(&["switch", "--quiet", "-c", extra]);
+    run(&[
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        extra,
+    ]);
+    run(&["push", "--quiet", "origin", extra]);
+    bare
+}
+
+#[test]
+fn push_url_is_set_replaced_and_cleared() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let origin = support::path_arg(&repo.add_remote());
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    let push = |url: Option<&str>| RefOp::SetRemotePushUrl {
+        name: "origin".into(),
+        url: url.map(str::to_owned),
+    };
+
+    // Clearing when none is set does nothing (git exits 5).
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, push(None)));
+    assert_eq!(remote(&rt, &key, "origin").push_urls, [origin.as_str()]);
+
+    let fork = "git@example.com:me/fork.git";
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, push(Some(fork))));
+    let listed = remote(&rt, &key, "origin");
+    assert_eq!(
+        (listed.fetch_url.as_str(), listed.push_url.as_str()),
+        (origin.as_str(), fork)
+    );
+    assert_eq!(listed.push_urls, [fork]);
+
+    // Several push URLs: listed, the first shown, all replaced by a set.
+    repo.git(&[
+        "config",
+        "--add",
+        "remote.origin.pushurl",
+        "git@example.com:me/mirror.git",
+    ]);
+    settle(&mut rt, &key);
+    let listed = remote(&rt, &key, "origin");
+    assert_eq!(listed.push_url, fork);
+    assert_eq!(listed.push_urls, [fork, "git@example.com:me/mirror.git"]);
+    let other = "git@example.com:me/other.git";
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, push(Some(other))));
+    assert_eq!(remote(&rt, &key, "origin").push_urls, [other]);
+
+    // Cleared, again with several: pushes go to the fetch URL.
+    repo.git(&["config", "--add", "remote.origin.pushurl", fork]);
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, push(None)));
+    let listed = remote(&rt, &key, "origin");
+    assert_eq!(listed.push_url, origin);
+    assert_eq!(listed.push_urls, [origin.as_str()]);
+    assert_eq!(
+        repo.git(&["config", "--get-all", "remote.origin.url"])
+            .trim(),
+        origin
+    );
+}
+
+#[test]
+fn fetching_one_remote_leaves_the_others() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let origin = bare_with_branch(&repo, "origin", "from-origin");
+    let other = bare_with_branch(&repo, "other", "from-other");
+    repo.git(&["remote", "add", "origin", &origin]);
+    repo.git(&["remote", "add", "other", &other]);
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    assert!(!has_ref(&rt, &key, "refs/remotes/origin/from-origin"));
+
+    ok(&mut rt, &key, |rt| rt.fetch_remote(&key, "other"));
+    assert!(has_ref(&rt, &key, "refs/remotes/other/from-other"));
+    assert!(
+        !has_ref(&rt, &key, "refs/remotes/origin/from-origin"),
+        "origin is left alone"
+    );
+    // Not the default remote: what is known of origin's tags is unchanged.
+    assert_eq!(rt.repo(&key).expect("open").tag_on_remote("v1"), None);
+
+    ok(&mut rt, &key, |rt| rt.fetch_remote(&key, "origin"));
+    assert!(has_ref(&rt, &key, "refs/remotes/origin/from-origin"));
+}
+
+#[test]
+fn an_added_remote_is_fetched_at_once() {
+    use gitbello_core::runtime::TagOnRemote;
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.git(&["tag", "v1"]);
+    let up = bare_with_branch(&repo, "up", "feature");
+    repo.git(&["push", "--quiet", &up, "v1"]);
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    assert!(rt.repo(&key).expect("open").remotes().is_empty());
+
+    let started = std::time::Instant::now();
+    ok(&mut rt, &key, |rt| rt.add_remote(&key, "upstream", &up));
+    eprintln!("add + fetch of a local remote: {:?}", started.elapsed());
+    assert_eq!(remote(&rt, &key, "upstream").fetch_url, up);
+    assert!(
+        has_ref(&rt, &key, "refs/remotes/upstream/feature"),
+        "its branches are there"
+    );
+    // The only remote is the default one: its tags are known, as after a fetch.
+    let state = rt.repo(&key).expect("open");
+    assert_eq!(state.default_remote().as_deref(), Some("upstream"));
+    assert_eq!(state.tag_on_remote("v1"), Some(TagOnRemote::Same));
+
+    // One sorting after it is fetched too, and leaves the default's tags.
+    let later = bare_with_branch(&repo, "later", "topic");
+    ok(&mut rt, &key, |rt| rt.add_remote(&key, "zeta", &later));
+    assert!(has_ref(&rt, &key, "refs/remotes/zeta/topic"));
+    assert_eq!(
+        rt.repo(&key).expect("open").tag_on_remote("v1"),
+        Some(TagOnRemote::Same)
+    );
+
+    // One sorting first becomes the default: its tags are read (it lacks v1).
+    let first = bare_with_branch(&repo, "first", "other");
+    ok(&mut rt, &key, |rt| rt.add_remote(&key, "alpha", &first));
+    let state = rt.repo(&key).expect("open");
+    assert_eq!(state.default_remote().as_deref(), Some("alpha"));
+    assert_eq!(state.tag_on_remote("v1"), Some(TagOnRemote::Missing));
+}
+
+#[test]
+fn an_added_remote_stays_when_its_fetch_fails() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    let nowhere = support::path_arg(&repo.sibling("nowhere.git"));
+    let job = rt.add_remote(&key, "gone", &nowhere);
+    assert!(finish(&mut rt, &key, job).is_some(), "the fetch fails");
+    assert_eq!(
+        remote(&rt, &key, "gone").fetch_url,
+        nowhere,
+        "the remote stays"
+    );
+}
+
+#[test]
+fn a_renamed_remote_keeps_what_is_known_of_its_tags() {
+    use gitbello_core::runtime::TagOnRemote;
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.add_remote();
+    repo.git(&["tag", "v1"]);
+    repo.git(&["push", "--quiet", "origin", "v1"]);
+    let cache = support::TempDir::new("tags");
+    let dir = || Some(cache.path().join("remote-tags"));
+    let (mut rt, key) = open_keeping_tags(&repo, dir());
+    settle(&mut rt, &key);
+    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    settle(&mut rt, &key);
+    assert_eq!(
+        rt.repo(&key).expect("open").tag_on_remote("v1"),
+        Some(TagOnRemote::Same)
+    );
+
+    let rename = RefOp::RenameRemote {
+        old: "origin".into(),
+        new: "up".into(),
+    };
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, rename));
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).expect("open");
+    assert_eq!(state.default_remote().as_deref(), Some("up"));
+    assert_eq!(
+        state.tag_on_remote("v1"),
+        Some(TagOnRemote::Same),
+        "known under the new name"
+    );
+    drop(rt);
+
+    // Saved under the new name for the next run.
+    let (mut rt, key) = open_keeping_tags(&repo, dir());
+    settle(&mut rt, &key);
+    settle(&mut rt, &key);
+    assert_eq!(
+        rt.repo(&key).expect("open").tag_on_remote("v1"),
+        Some(TagOnRemote::Same)
+    );
+
+    // Renamed again before any fetch in this run: the saved list follows.
+    let rename = RefOp::RenameRemote {
+        old: "up".into(),
+        new: "main-remote".into(),
+    };
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, rename));
+    settle(&mut rt, &key);
+    assert_eq!(
+        rt.repo(&key).expect("open").tag_on_remote("v1"),
+        Some(TagOnRemote::Same)
+    );
+}
+
+#[test]
+fn a_remote_on_a_known_host_has_a_home_page() {
+    use gitbello_core::web_links::WebHost;
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.add_remote();
+    repo.git(&["remote", "add", "hub", "git@github.com:owner/repo.git"]);
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).expect("open");
+    assert_eq!(
+        state.remote_web_page("hub"),
+        Some((WebHost::GitHub, "https://github.com/owner/repo".to_owned()))
+    );
+    assert_eq!(state.remote_web_page("origin"), None, "a local path");
+    assert_eq!(state.remote_web_page("missing"), None);
+}

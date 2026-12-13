@@ -49,6 +49,12 @@ pub enum SyncOp {
         remote: String,
         branch: String,
     },
+    /// `git fetch --no-tags <remote> refs/tags/<name>:refs/tags/<name>`:
+    /// one tag the remote has, and the commits it needs, nothing else.
+    FetchTag {
+        remote: String,
+        name: String,
+    },
     /// `git pull` of the current branch's upstream; local changes are
     /// stashed around it (`--autostash`). `upstream` (remote, branch) names
     /// it on the command line, so a branch whose config lists several merge
@@ -114,6 +120,17 @@ impl PushSpec {
         Self {
             remote: remote.to_owned(),
             refspecs: vec![format!("refs/tags/{tag}")],
+            set_upstream: false,
+            force_with_lease: None,
+        }
+    }
+
+    /// Pushes tags `tags` in one push (none is forced: a tag the remote has
+    /// at another commit is refused).
+    pub fn tags(remote: &str, tags: &[String]) -> Self {
+        Self {
+            remote: remote.to_owned(),
+            refspecs: tags.iter().map(|t| format!("refs/tags/{t}")).collect(),
             set_upstream: false,
             force_with_lease: None,
         }
@@ -241,10 +258,16 @@ pub enum RefOp {
     RemoveRemote {
         name: String,
     },
-    /// Sets the fetch and push URL.
+    /// Sets the fetch URL (also where pushes go while no push URL is set).
     SetRemoteUrl {
         name: String,
         url: String,
+    },
+    /// Sets the URL pushes go to, replacing every `pushurl` value, or with
+    /// `None` clears them so pushes go to the fetch URL again.
+    SetRemotePushUrl {
+        name: String,
+        url: Option<String>,
     },
     /// Merge commits are picked against their first parent.
     /// Several commits are applied oldest first, as listed (git's
@@ -283,6 +306,7 @@ impl RefOp {
             Self::RenameRemote { .. } => "rename remote",
             Self::RemoveRemote { .. } => "remove remote",
             Self::SetRemoteUrl { .. } => "set remote URL",
+            Self::SetRemotePushUrl { .. } => "set push URL",
             Self::CherryPick { .. } => "cherry-pick",
             Self::Revert { .. } => "revert",
             Self::Abort(_) => "abort",

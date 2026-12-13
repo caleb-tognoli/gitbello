@@ -1,130 +1,202 @@
 class_name RemotesDialog
-extends AcceptDialog
-## Repository → Remotes… (UX.md): the remotes with their URLs; add one,
-## change a URL, rename or remove. The forms and confirmations are RepoOps'.
+extends ManageWindow
+## Repository → Remotes… (UX.md): the remotes, each with its host's icon,
+## its fetch URL (and after ↑ where pushes go, when that differs) and a
+## "default" chip on the remote pushes and tag states use. A filter (name,
+## URLs); right-click or a row's ⋯ opens its menu (`Menus.remote_window`, run
+## through the registry with the row as the menu's target,
+## `RepoTab.ref_scope`); Enter or a double-click changes its URL; Delete
+## asks to remove it. After the filter: Add (Add remote…, which fetches it).
+##
+## The rows rebuild when the refs change (adding, renaming, removing a remote
+## or changing a URL refreshes them) and after fetches, keeping the filter
+## and the selection; a renamed remote stays selected under its new name.
+## The forms are RepoOps'.
 
-const THEME_TYPE: StringName = &"ManageDialog"
+## Jobs after which the rows rebuild without waiting for the refs.
+const RELOAD_LABELS: PackedStringArray = ["fetch", "auto-fetch", "add remote", "rename remote",
+	"remove remote", "set remote URL", "set push URL"]
 
-var _tree: Tree = Tree.new()
 var _ops: RepoOps = null
 var _session: RepoSession = null
-var _buttons: Dictionary[String, Button] = {}
+## The repository tab whose remotes show: the menus' target is set on it.
+var _page: RepoTab = null
+var _row_menu: ActionMenu = ActionMenu.new()
+## `RepoSession.remote_list` as last read.
+var _remotes: Array[Dictionary] = []
+## A remote just renamed: selected once the rows list it.
+var _follow: String = ""
 
 
 func _ready() -> void:
+	super()
 	title = tr("Remotes")
-	ok_button_text = tr("Close")
-	var box: VBoxContainer = VBoxContainer.new()
-	add_child(box)
-	_tree.hide_root = true
-	_tree.columns = 2
-	_tree.column_titles_visible = true
-	_tree.set_column_title(0, tr("Name"))
-	_tree.set_column_title(1, "URL")
-	_tree.set_column_expand(0, false)
-	_tree.set_column_custom_minimum_width(0, 140)
-	_tree.select_mode = Tree.SELECT_ROW
-	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_tree.item_selected.connect(_update_buttons)
-	_tree.item_activated.connect(func() -> void: _run("url"))
-	box.add_child(_tree)
-	var row: HBoxContainer = HBoxContainer.new()
-	box.add_child(row)
-	for entry: Array in [["add", "Add…", &"Add"], ["url", "Change URL…", &"Rename"], ["rename", "Rename…", &"Rename"],
-			["remove", "Remove…", &"Remove"]]:
-		var button: Button = Button.new()
-		button.text = tr(entry[1])
-		button.set_meta(&"label", entry[1])
-		button.icon = AppTheme.icon(entry[2])
-		button.pressed.connect(_run.bind(String(entry[0])))
-		row.add_child(button)
-		_buttons[String(entry[0])] = button
+	add_tool("add", "Add (remote)", AppTheme.icon(&"Add"), "Add remote…")
+	add_child(_row_menu)
 
 
-func _notification(what: int) -> void:
-	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
-		title = tr("Remotes")
-		ok_button_text = tr("Close")
-		_tree.set_column_title(0, tr("Name"))
-		for button: Button in _buttons.values():
-			button.text = tr(String(button.get_meta(&"label")))
-		if _session != null:
-			_rebuild()
-
-
-## Shows the remotes of `ops`' worktree.
-func open(ops: RepoOps) -> void:
-	if _session != null and _session.refs_changed.is_connected(_rebuild):
-		_session.refs_changed.disconnect(_rebuild)
+## Shows the remotes of `ops`' worktree, open in `page`. The filter stays as
+## it was for the next open.
+func open(ops: RepoOps, page: RepoTab) -> void:
+	if _session != null and _session.refs_changed.is_connected(_reload):
+		_session.refs_changed.disconnect(_reload)
+		_session.job_finished.disconnect(_on_job_finished)
+		_ops.remote_renamed.disconnect(_on_renamed)
 	_ops = ops
+	_page = page
 	_session = ops.session
-	_session.refs_changed.connect(_rebuild)
-	_rebuild()
-	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), get_theme_constant(&"height", THEME_TYPE)))
+	_session.refs_changed.connect(_reload)
+	_session.job_finished.connect(_on_job_finished)
+	_ops.remote_renamed.connect(_on_renamed)
+	_reload()
+	popup_window()
 
 
-## `name  url` per remote (for tests).
-func rows() -> PackedStringArray:
-	var out: PackedStringArray = PackedStringArray()
-	var root: TreeItem = _tree.get_root()
-	if root != null:
-		for item: TreeItem in root.get_children():
-			out.append("%s  %s" % [item.get_text(0), item.get_text(1)])
-	return out
+## The session shown (for tests).
+func session() -> RepoSession:
+	return _session
 
 
-func select(remote_name: String) -> void:
-	var root: TreeItem = _tree.get_root()
-	if root == null:
+## The row menu (for tests and the visual script).
+func menu() -> ActionMenu:
+	return _row_menu
+
+
+## Shows `remote_name`'s menu at screen position `at` (for tests and the
+## visual script); false when no row has that name.
+func show_menu_of(remote_name: String, at: Vector2) -> bool:
+	var index: int = list().index_of(remote_name)
+	if index < 0:
+		return false
+	list().select_only(index)
+	_menu(index, at)
+	return true
+
+
+## The host icon of a remote on `host` (`RepoSession.remote_list`'s), or
+## GitRemote for one on no known host.
+static func host_icon(host: String) -> StringName:
+	return &"GitRemote" if host.is_empty() else StringName("Host" + host.replace(" ", ""))
+
+
+func _reload() -> void:
+	if _session == null:
 		return
-	for item: TreeItem in root.get_children():
-		if item.get_text(0) == remote_name:
-			item.select(0)
-	_update_buttons()
+	_remotes = _session.remote_list()
+	_rebuild()
 
 
-func press(button: String) -> void:
-	_run(button)
+func _on_job_finished(_job: int, label: String, _ok: bool, _error: Dictionary) -> void:
+	if visible and label in RELOAD_LABELS:
+		_reload()
+
+
+func _on_renamed(old: String, new: String) -> void:
+	if visible and list().selected_key() == old:
+		_follow = new
+		_reload()
 
 
 func _rebuild() -> void:
-	var chosen: String = _selected()
-	_tree.clear()
-	var root: TreeItem = _tree.create_item()
-	for remote: Dictionary in _session.remote_list():
-		var item: TreeItem = _tree.create_item(root)
-		var fetch_url: String = String(remote["fetch_url"])
-		var push_url: String = String(remote["push_url"])
-		item.set_text(0, String(remote["name"]))
-		item.set_text(1, fetch_url if fetch_url == push_url else tr("%s (push: %s)") % [fetch_url, push_url])
-		item.set_tooltip_text(1, item.get_text(1))
-		if String(remote["name"]) == chosen:
-			item.select(0)
-	_update_buttons()
+	if _session == null:
+		return
+	show_rows(_rows(), not _remotes.is_empty())
+	if not _follow.is_empty() and list().index_of(_follow) >= 0:
+		list().select_key(_follow)
+		_follow = ""
 
 
-func _selected() -> String:
-	var item: TreeItem = _tree.get_selected()
-	return item.get_text(0) if item != null else ""
+func _rows() -> Array[Dictionary]:
+	var default: String = _session.default_remote()
+	var query: String = filter_field().text().strip_edges().to_lower()
+	var out: Array[Dictionary] = []
+	for remote: Dictionary in _remotes:
+		if not query.is_empty() and not _matches(remote, query):
+			continue
+		out.append(_row_of(remote, default))
+	return out
 
 
-func _update_buttons() -> void:
-	var none: bool = _selected().is_empty()
-	for key: String in ["url", "rename", "remove"]:
-		_buttons[key].disabled = none
+## Whether `remote` matches the filter `query` (lower case): its name or one
+## of its URLs.
+static func _matches(remote: Dictionary, query: String) -> bool:
+	var fields: PackedStringArray = [String(remote["name"]), String(remote["fetch_url"])]
+	fields.append_array(PackedStringArray(remote.get("push_urls", PackedStringArray())))
+	for field: String in fields:
+		if field.to_lower().contains(query):
+			return true
+	return false
 
 
-func _run(button: String) -> void:
-	var remote_name: String = _selected()
-	match button:
-		"add":
-			_ops.add_remote()
-		"url":
-			if not remote_name.is_empty():
-				_ops.edit_remote_url(remote_name)
-		"rename":
-			if not remote_name.is_empty():
-				_ops.rename_remote(remote_name)
-		"remove":
-			if not remote_name.is_empty():
-				_ops.remove_remote(remote_name)
+func _row_of(remote: Dictionary, default: String) -> Dictionary:
+	var remote_name: String = String(remote["name"])
+	var text: String = String(remote["fetch_url"])
+	if RepoOps.has_push_url(remote):
+		text += "  ↑ " + String(remote["push_url"])
+	var chip: Dictionary = {"text": tr("default"), "tone": &"accent"} if remote_name == default else {}
+	return {"key": remote_name, "icon": host_icon(String(remote.get("host", ""))), "name": remote_name,
+		"text": text, "age": "", "muted": false, "chip": chip}
+
+
+func _show_empty(state: EmptyState) -> void:
+	# Text only: Add is on the toolbar.
+	state.show_compact(&"GitRemote", "No remotes")
+
+
+func _tooltip(row: int) -> String:
+	var remote: Dictionary = _ops.remote_info(String(list().row(row).get("key", ""))) if _ops != null else {}
+	if remote.is_empty():
+		return ""
+	var host: String = String(remote.get("host", ""))
+	var lines: PackedStringArray = [String(remote["name"]) + (" · " + host if not host.is_empty() else "")]
+	lines.append(tr("Fetch: %s") % String(remote["fetch_url"]))
+	if RepoOps.has_push_url(remote):
+		for url: String in PackedStringArray(remote["push_urls"]):
+			lines.append(tr("Push: %s") % url)
+	else:
+		lines.append(tr("Pushes to the same URL"))
+	if String(remote["name"]) == _session.default_remote():
+		lines.append(tr("Default: pushes and tag states use it"))
+	return "\n".join(lines)
+
+
+## The menus' target for row `row`.
+func _ref_of(row: int) -> Dictionary:
+	var remote_name: String = String(list().row(row).get("key", ""))
+	if remote_name.is_empty():
+		return {}
+	return {"type": "remote_repo", "name": remote_name, "short": remote_name}
+
+
+## Runs action `id` on row `row` when it can run.
+func _run_on(row: int, id: StringName) -> void:
+	var ref: Dictionary = _ref_of(row)
+	if ref.is_empty() or _page == null:
+		return
+	_page.ref_scope(ref).call(func() -> bool:
+		if Actions.is_enabled(id):
+			Actions.run_action(id)
+		return true)
+
+
+func _activate(row: int) -> void:
+	_run_on(row, &"remote.change_url")
+
+
+func _delete(row: int) -> void:
+	_run_on(row, &"remote.remove")
+
+
+func _menu(row: int, at: Vector2) -> void:
+	var ref: Dictionary = _ref_of(row)
+	if ref.is_empty() or _page == null:
+		return
+	_row_menu.scope = _page.ref_scope(ref)
+	var shown: int = int(_row_menu.scope.call(func() -> int: return _row_menu.fill(Menus.remote_window())))
+	if shown > 0:
+		_row_menu.open_at(at)
+
+
+func _tool_pressed(id: String) -> void:
+	if id == "add" and Actions.is_enabled(&"remote.add"):
+		Actions.run_action(&"remote.add")

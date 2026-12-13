@@ -21,6 +21,8 @@ signal close_requested(path: String)
 ## `keep` (`{name, oid}`, unless empty) keeps a detached worktree's commit
 ## as a new branch first.
 signal delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary)
+## Remote `old` was renamed to `new` (Remotes… keeps it selected).
+signal remote_renamed(old: String, new: String)
 ## The user asked to move worktree `from` to folder `to` (`-2`… when taken);
 ## `undo` takes back the repository's newest move. The tab closes its view
 ## first and runs `run_worktree_move` from another worktree.
@@ -1396,29 +1398,138 @@ func push_tag(tag_name: String) -> int:
 			tr("Pushed tag %s to %s") % [tag_name, session.default_remote()])
 
 
+## Push all tags…: one ticked row per tag the remote lacks (untick any),
+## then the tags it has at another commit, greyed (a push would be refused).
+func push_all_tags() -> void:
+	var remote: String = session.default_remote()
+	var local: PackedStringArray = session.local_only_tags()
+	if remote.is_empty() or local.is_empty():
+		return
+	_begin_form("push_tags", "Push tags", "Push", func(values: Dictionary) -> void:
+		var picked: PackedStringArray = _picked_tags(values, local)
+		if picked.is_empty():
+			return
+		var doing: String = tr("Pushing tag %s") % picked[0] if picked.size() == 1 \
+				else tr("Pushing %d tags") % picked.size()
+		var done: String = tr("Pushed tag %s to %s") % [picked[0], remote] if picked.size() == 1 \
+				else tr("Pushed %d tags to %s") % [picked.size(), remote]
+		_track(session.push_tags(picked), doing, done))
+	_form.narrow()
+	_form.add_note(tr("To %s.") % remote)
+	var items: Array = []
+	for tag_name: String in local:
+		items.append({"key": "tag:" + tag_name, "icon": &"GitTag", "text": tag_name})
+	_form.add_items(items)
+	for row: Dictionary in session.tag_rows():
+		if String(row["state"]) == "differs":
+			var check: CheckBox = _form.add_item("differs:" + String(row["name"]), &"GitTag", String(row["name"]),
+					false, false, [_fact(tr("%s has it at another commit") % remote, &"warning")])
+			check.disabled = true
+			(check.get_parent() as Control).modulate.a = 0.6
+	_form.set_ok_icon(AppTheme.icon(&"GitPush"))
+	# The button names how many go: "Push 3 tags".
+	_form.validator = func(values: Dictionary) -> String:
+		var count: int = _picked_tags(values, local).size()
+		_form.ok_button_text = tr("Push 1 tag") if count == 1 else tr("Push %d tags") % count
+		return "" if count > 0 else "Tick a tag to push"
+	_form.open()
+
+
+static func _picked_tags(values: Dictionary, local: PackedStringArray) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for tag_name: String in local:
+		if bool(values.get("tag:" + tag_name, false)):
+			out.append(tag_name)
+	return out
+
+
+## Fetches `tag_name`, a tag only the default remote has.
+func fetch_tag(tag_name: String) -> int:
+	return _track(session.fetch_tag(tag_name), tr("Fetching tag %s") % tag_name,
+			tr("Fetched tag %s") % tag_name)
+
+
+## Delete on origin…: deletes `tag_name` on the default remote only (a tag
+## this repository doesn't have). Gone for everyone, with no Undo.
+func delete_remote_tag(tag_name: String) -> void:
+	var remote: String = session.default_remote()
+	if remote.is_empty():
+		return
+	var question: FormDialog = _question("Delete tag on remote", "Delete", &"", func() -> void:
+		_track(session.delete_remote_tag(tag_name), tr("Deleting tag %s on %s") % [tag_name, remote], "",
+				Callable(), null, Callable(), "",
+				[{"icon": &"GitRemote", "text": tr("%s on %s") % [tag_name, remote]}]), true)
+	question.add_subject(&"GitTag", tag_name, [_fact(tr("gone for everyone"), &"warning")], "on", remote)
+	question.open()
+
+
 # --- Remotes ------------------------------------------------------------------
 
 func add_remote() -> void:
 	_begin_form("remote", "Add remote", "Add", func(values: Dictionary) -> void:
 		var remote_name: String = String(values["name"])
-		_track(session.add_remote(remote_name, String(values["url"])), tr("Adding %s") % remote_name))
+		_track(session.add_remote(remote_name, String(values["url"])), tr("Adding %s") % remote_name, "",
+				Callable(), null, Callable(), "Fetching"))
 	_form.add_line("name", "Name", "origin" if session.remotes().is_empty() else "", true)
 	_form.add_line("url", "URL", "", false, "https://… or git@…")
 	_form.validator = _check_remote.bind("", true)
 	_form.open()
 
 
-func edit_remote_url(remote_name: String) -> void:
-	var current: String = ""
+## Fetches remote `remote_name` alone (Remotes…' Fetch).
+func fetch_remote(remote_name: String) -> int:
+	return _track(session.fetch_remote(remote_name), tr("Fetching %s") % remote_name, "", Callable(), null,
+			Callable(), "Fetching")
+
+
+## Remote `remote_name` as `RepoSession.remote_list` lists it, or {}.
+func remote_info(remote_name: String) -> Dictionary:
 	for remote: Dictionary in session.remote_list():
 		if String(remote["name"]) == remote_name:
-			current = String(remote["fetch_url"])
+			return remote
+	return {}
+
+
+## Remote `remote_name`'s fetch URL, or "".
+func remote_url(remote_name: String) -> String:
+	return String(remote_info(remote_name).get("fetch_url", ""))
+
+
+## Whether pushes to `remote` (a `remote_list` row) go elsewhere than its
+## fetch URL.
+static func has_push_url(remote: Dictionary) -> bool:
+	for url: String in PackedStringArray(remote.get("push_urls", PackedStringArray())):
+		if url != String(remote.get("fetch_url", "")):
+			return true
+	return false
+
+
+func edit_remote_url(remote_name: String) -> void:
+	var remote: Dictionary = remote_info(remote_name)
 	_begin_form("remote_url", "Change URL", "Save", func(values: Dictionary) -> void:
 		_track(session.set_remote_url(remote_name, String(values["url"])), tr("Updating %s") % remote_name))
-	_form.add_note(tr("Where %s fetches from and pushes to.") % remote_name)
-	_form.add_line("url", "URL", current)
+	_form.add_note(tr("Where %s fetches from; pushes keep their own URL.") % remote_name if has_push_url(remote)
+			else tr("Where %s fetches from and pushes to.") % remote_name)
+	_form.add_line("url", "URL", String(remote.get("fetch_url", "")))
 	_form.validator = func(values: Dictionary) -> String:
 		return tr("Enter a URL.") if String(values["url"]).is_empty() else ""
+	_form.open()
+
+
+## Push URL… (Remotes…): where pushes to `remote_name` go, empty while they
+## go to the fetch URL; saving it empty clears it.
+func edit_push_url(remote_name: String) -> void:
+	var remote: Dictionary = remote_info(remote_name)
+	var current: String = String(remote.get("push_url", "")) if has_push_url(remote) else ""
+	_begin_form("remote_push_url", "Push URL", "Save", func(values: Dictionary) -> void:
+		var url: String = String(values["url"]).strip_edges()
+		if url == current:
+			return
+		var doing: String = tr("Clearing the push URL of %s") % remote_name if url.is_empty() \
+				else tr("Updating %s") % remote_name
+		_track(session.set_remote_push_url(remote_name, url), doing))
+	_form.add_note(tr("Empty: pushes go to the fetch URL."))
+	_form.add_line("url", "URL", current, false, String(remote.get("fetch_url", "")))
 	_form.open()
 
 
@@ -1426,7 +1537,10 @@ func rename_remote(remote_name: String) -> void:
 	_begin_form("remote_rename", "Rename remote", "Rename", func(values: Dictionary) -> void:
 		var new: String = String(values["name"])
 		if new != remote_name:
-			_track(session.rename_remote(remote_name, new), tr("Renaming %s") % remote_name))
+			_track(session.rename_remote(remote_name, new), tr("Renaming %s") % remote_name, "",
+					func(ok: bool) -> void:
+						if ok:
+							remote_renamed.emit(remote_name, new)))
 	_form.add_note(tr("Renaming %s; branches that follow it keep following it.") % remote_name)
 	_form.add_line("name", "New name", remote_name, true)
 	_form.validator = _check_remote.bind(remote_name, false)

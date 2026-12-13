@@ -18,7 +18,7 @@ const VERBS: Dictionary[String, String] = {
 	"create branch": "Branch", "rename branch": "Rename", "delete branch": "Delete",
 	"undo branch delete": "Undo delete", "create tag": "Tag", "delete tag": "Delete",
 	"delete ref": "Delete", "merge": "Merge", "rebase": "Rebase", "undo rebase": "Undo rebase",
-	"pull": "Pull", "fetch": "Fetch", "auto-fetch": "Fetch", "reset": "Reset",
+	"pull": "Pull", "fetch": "Fetch", "auto-fetch": "Fetch", "fetch tag": "Fetch", "reset": "Reset",
 	"cherry-pick": "Cherry-pick", "revert": "Revert", "abort": "Abort", "continue": "Continue",
 	"skip": "Skip", "absorb": "Absorb", "fold in": "Fold in", "edit history": "Rewrite",
 	"reword": "Reword", "squash": "Squash", "fixup": "Fixup", "drop": "Drop",

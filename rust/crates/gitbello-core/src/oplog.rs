@@ -84,6 +84,8 @@ const NOT_CAPTURED: &[&str] = &[
     "initialize folder",
     "push",
     "push tag",
+    "push tags",
+    "delete remote tag",
     "write commit-graph",
     "save remote tags",
     "set upstream",
@@ -106,7 +108,12 @@ const CAPTURED_READS: &[&str] = &[FETCH_JOB_LABEL, AUTO_FETCH_JOB_LABEL];
 
 /// Jobs whose new tags came from a remote: Restore keeps those tags (the
 /// next fetch would bring them back).
-const FETCHING: &[&str] = &[FETCH_JOB_LABEL, AUTO_FETCH_JOB_LABEL, PULL_JOB_LABEL];
+const FETCHING: &[&str] = &[
+    FETCH_JOB_LABEL,
+    AUTO_FETCH_JOB_LABEL,
+    PULL_JOB_LABEL,
+    crate::runtime::FETCH_TAG_JOB_LABEL,
+];
 
 /// Whether write jobs labelled `label` are captured.
 pub fn captures(label: &str) -> bool {

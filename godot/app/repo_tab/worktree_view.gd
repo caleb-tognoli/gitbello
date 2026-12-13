@@ -922,6 +922,24 @@ func _branch_scope(branch: String) -> Callable:
 		return result
 
 
+## Sets the menus' target to `ref` around a call (see `ActionMenu.scope`):
+## the menu of a row in a window of its own (Repository → Tags…), which stays
+## open while its actions run.
+func ref_scope(ref: Dictionary) -> Callable:
+	return func(body: Callable) -> Variant:
+		var before: Dictionary = _menu_ref
+		var before_commit: Dictionary = _menu_commit
+		var was_active: bool = _menu_active
+		_menu_ref = ref
+		_menu_commit = {}
+		_menu_active = true
+		var result: Variant = body.call()
+		_menu_ref = before
+		_menu_commit = before_commit
+		_menu_active = was_active
+		return result
+
+
 ## Local branch `branch` (short name) as a menu target, or {}.
 func branch_ref(branch: String) -> Dictionary:
 	if branch.is_empty():

@@ -1748,6 +1748,16 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	# Remotes… and Tags…
 	theme.set_constant(&"width", &"ManageDialog", 620)
 	theme.set_constant(&"height", &"ManageDialog", 380)
+	# Their rows (`ManageList`): icon, name, state chip, dim text, age, ⋯
+	theme.set_constant(&"row_height", &"ManageList", 28)
+	theme.set_constant(&"padding", &"ManageList", 8)
+	theme.set_constant(&"gap", &"ManageList", 8)
+	theme.set_constant(&"icon_size", &"ManageList", 16)
+	theme.set_constant(&"more_size", &"ManageList", 16)
+	theme.set_color(&"name_color", &"ManageList", p.text)
+	theme.set_color(&"text_color", &"ManageList", p.text_muted)
+	# A row only the remote has
+	theme.set_color(&"muted_color", &"ManageList", Color(p.text_muted, 0.7))
 	# Repository → Ignore rules…
 	theme.set_constant(&"width", &"IgnoreRulesDialog", 960)
 	theme.set_constant(&"height", &"IgnoreRulesDialog", 560)

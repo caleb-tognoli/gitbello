@@ -310,13 +310,19 @@ pub enum JobOutput {
         remote: Option<String>,
         tags: Option<HashMap<String, String>>,
     },
+    /// Remote `old` is now called `new`.
+    RemoteRenamed {
+        old: String,
+        new: String,
+    },
     /// Whether the connection is metered, asked before an auto-fetch.
     Metered(crate::metered::Metered),
-    /// Tag `name` was pushed to, or deleted on, `remote`.
+    /// Tags `names` were pushed to `remote`.
     TagPushed {
         remote: String,
-        name: String,
+        names: Vec<String>,
     },
+    /// Tag `name` was deleted on `remote`.
     TagDeleted {
         remote: String,
         name: String,
@@ -426,6 +432,8 @@ pub enum JobOutput {
     SigningKeys(Box<crate::profiles::SigningKeys>),
     /// The operation log, newest first.
     OpLog(Vec<crate::oplog::OpEntry>),
+    /// The tag listing (`Runtime::load_tags`).
+    Tags(Box<crate::runtime::TagListing>),
     /// What a restore would do.
     RestorePlan(Box<crate::oplog::RestorePlan>),
     /// Jobs whose effect is elsewhere (writes, graph loads).
@@ -1080,7 +1088,8 @@ fn worker(inner: &Inner) {
                 | JobOutput::ShelvesDropped(_)
                 | JobOutput::ShelfDropsUndone(_)
                 | JobOutput::BranchRenamed(_)
-                | JobOutput::BranchRenameUndone(_))
+                | JobOutput::BranchRenameUndone(_)
+                | JobOutput::RemoteRenamed { .. })
         );
         let cancelled = !committed_shelf
             && (cancel.is_cancelled()

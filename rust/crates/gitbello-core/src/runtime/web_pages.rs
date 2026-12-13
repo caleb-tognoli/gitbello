@@ -133,7 +133,7 @@ impl RepoState {
     /// The default remote's tags with their commits: from this run's last
     /// fetch, else as an earlier run saved them while the remote's URL is
     /// the same.
-    fn known_tags(&self) -> Option<&HashMap<String, String>> {
+    pub(super) fn known_tags(&self) -> Option<&HashMap<String, String>> {
         let remote = self.default_remote()?;
         if let Some((known, tags)) = &self.remote.tags {
             return (*known == remote).then_some(tags);
@@ -170,6 +170,13 @@ impl RepoState {
         if let Some(saved) = self.remote.saved.take() {
             self.remote.tags = Some((saved.remote, tags));
         }
+    }
+
+    /// The home page of remote `name`'s repository and its host, `None`
+    /// for a remote on no known host (a local path, a self-hosted server).
+    pub fn remote_web_page(&self, name: &str) -> Option<(WebHost, String)> {
+        let repo = self.web_repo(name)?;
+        Some((repo.host, repo.base))
     }
 
     fn web_repo(&self, remote: &str) -> Option<WebRepo> {
@@ -240,13 +247,21 @@ pub(super) fn submit_load_remote_tags(
 
 /// Keeps this run's tags of the remote for the next run, with the remote's
 /// URL. Label [`SAVE_REMOTE_TAGS_JOB_LABEL`].
-fn submit_save_remote_tags(scheduler: &JobScheduler, state: &RepoState, dir: Option<&Path>) {
+/// Saves the default remote's tags; `renamed_from` is the remote's name
+/// before a rename the remote list has not caught up with yet.
+fn submit_save_remote_tags(
+    scheduler: &JobScheduler,
+    state: &RepoState,
+    dir: Option<&Path>,
+    renamed_from: Option<&str>,
+) {
     let (Some(dir), Some(paths), Some((remote, tags))) =
         (dir, state.paths.as_ref(), state.remote.tags.as_ref())
     else {
         return;
     };
-    let Some(url) = state.remote_list().iter().find(|r| r.name == *remote) else {
+    let listed = |name: &str| state.remote_list().iter().find(|r| r.name == name);
+    let Some(url) = listed(remote).or_else(|| renamed_from.and_then(listed)) else {
         return;
     };
     let saved = SavedRemoteTags {
@@ -342,8 +357,39 @@ impl Runtime {
             state.adopt_saved_tags();
         }
         let mut save = false;
+        let mut renamed_from = None;
+        let current_url = |name: &str| {
+            state
+                .remote_list()
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.fetch_url.clone())
+        };
+        let renamed_url = match result {
+            Ok(JobOutput::RemoteRenamed { old, .. }) => current_url(old),
+            _ => None,
+        };
         let known = &mut state.remote;
         match result {
+            // What is known of a renamed remote follows it, saved tags
+            // included (taken as this run's, so they are saved again under
+            // the new name).
+            Ok(JobOutput::RemoteRenamed { old, new }) => {
+                let saved_matches = known
+                    .saved
+                    .as_ref()
+                    .is_some_and(|s| s.remote == *old && Some(&s.url) == renamed_url.as_ref());
+                if known.tags.is_none() && saved_matches {
+                    if let Some(saved) = known.saved.take() {
+                        known.tags = Some((saved.remote, saved.tags));
+                    }
+                }
+                if let Some((remote, _)) = known.tags.as_mut().filter(|(r, _)| r == old) {
+                    *remote = new.clone();
+                    save = true;
+                    renamed_from = Some(old.as_str());
+                }
+            }
             Ok(JobOutput::Fetched {
                 remote: Some(remote),
                 tags: Some(tags),
@@ -355,17 +401,19 @@ impl Runtime {
             Ok(JobOutput::SavedRemoteTags(saved)) => {
                 known.saved = saved.as_deref().cloned();
             }
-            Ok(JobOutput::TagPushed { remote, name }) => {
-                let full = format!("refs/tags/{name}");
-                let oid = state
-                    .refs
-                    .as_deref()
-                    .and_then(|refs| refs.iter().find(|r| r.name == full))
-                    .map(|r| r.peeled.clone().unwrap_or_else(|| r.target.clone()));
-                if let (Some((known_remote, tags)), Some(oid)) = (known.tags.as_mut(), oid) {
-                    if known_remote == remote {
-                        tags.insert(name.clone(), oid);
-                        save = true;
+            Ok(JobOutput::TagPushed { remote, names }) => {
+                for name in names {
+                    let full = format!("refs/tags/{name}");
+                    let oid = state
+                        .refs
+                        .as_deref()
+                        .and_then(|refs| refs.iter().find(|r| r.name == full))
+                        .map(|r| r.peeled.clone().unwrap_or_else(|| r.target.clone()));
+                    if let (Some((known_remote, tags)), Some(oid)) = (known.tags.as_mut(), oid) {
+                        if known_remote == remote {
+                            tags.insert(name.clone(), oid);
+                            save = true;
+                        }
                     }
                 }
             }
@@ -386,7 +434,7 @@ impl Runtime {
             _ => {}
         }
         if save {
-            submit_save_remote_tags(scheduler, state, tags_dir);
+            submit_save_remote_tags(scheduler, state, tags_dir, renamed_from);
         }
         if state.tag_commits() != before {
             submit_local_only(scheduler, state);

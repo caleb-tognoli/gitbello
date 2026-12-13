@@ -90,6 +90,7 @@ mod open_with;
 mod oplog;
 mod patch;
 mod profiles;
+mod remotes;
 mod repo_search;
 mod reset;
 mod restack;
@@ -97,6 +98,7 @@ mod shelf_ops;
 mod shelve_lines;
 mod stack;
 mod stream;
+mod tags;
 mod trust;
 mod web_pages;
 mod worktree_move;
@@ -165,6 +167,7 @@ pub use oplog::{
     OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
 };
 pub use profiles::{PROFILES_WRITE_JOB_LABEL, PROFILE_LINK_JOB_LABEL, SIGNING_KEYS_JOB_LABEL};
+pub use remotes::ADD_REMOTE_JOB_LABEL;
 use repo_search::repo_search_after_status;
 pub use repo_search::{
     RepoSearch, SearchFileChange, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL,
@@ -201,6 +204,11 @@ pub use stream::{
     StreamFindOutput, StreamFindStep, StreamFrom, StreamHost, StreamList, FIND_CHUNK_FILES,
     STREAM_DIFF_JOB_LABEL, STREAM_FIND_JOB_LABEL, STREAM_MAX_BYTES, STREAM_MAX_FILES,
     STREAM_MAX_LOADING,
+};
+use tags::TagsState;
+pub use tags::{
+    TagListing, TagRow, TagState, DELETE_REMOTE_TAG_JOB_LABEL, FETCH_TAG_JOB_LABEL,
+    PUSH_TAGS_JOB_LABEL, TAGS_JOB_LABEL,
 };
 pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
@@ -672,6 +680,10 @@ pub enum RuntimeEvent {
     },
     /// [`Runtime::load_signing_keys`] finished.
     SigningKeysLoaded,
+    /// [`Runtime::load_tags`] finished ([`RepoState::tag_rows`]).
+    TagsLoaded {
+        repo: PathBuf,
+    },
     /// [`Runtime::load_oplog`] finished ([`RepoState::oplog`]).
     OpLogLoaded {
         repo: PathBuf,
@@ -1074,6 +1086,7 @@ pub struct RepoState {
     ignore: IgnoreState,
     reset: ResetState,
     oplog: OpLogState,
+    tags: TagsState,
     absorb: AbsorbState,
     branch_delete: BranchDeleteState,
     new_worktree: NewWorktreeState,
@@ -1176,6 +1189,7 @@ impl RepoState {
             ignore: IgnoreState::default(),
             reset: ResetState::default(),
             oplog: OpLogState::default(),
+            tags: TagsState::default(),
             absorb: AbsorbState::default(),
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
@@ -3844,10 +3858,17 @@ impl Runtime {
     /// Fetches every remote (with `--prune`); refs, status and worktree
     /// badges refresh afterwards. Returns the fetch already under way, if any.
     pub fn fetch(&mut self, key: &Path) -> Option<JobId> {
-        self.submit_fetch(key, FETCH_JOB_LABEL)
+        self.submit_fetch(key, FETCH_JOB_LABEL, None)
     }
 
-    fn submit_fetch(&mut self, key: &Path, label: &'static str) -> Option<JobId> {
+    /// Fetches every remote, or only `only`; the tags of the default remote
+    /// are read after it when it was fetched.
+    pub(crate) fn submit_fetch(
+        &mut self,
+        key: &Path,
+        label: &'static str,
+        only: Option<String>,
+    ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key).filter(|s| s.can_fetch())?;
         if let Some(job) = state.fetch_job {
@@ -3860,17 +3881,21 @@ impl Runtime {
         ]
         .into_iter()
         .collect();
-        let remote = state.default_remote();
+        // The remote whose tags are read: the default one, when fetched.
+        let default = state.default_remote();
+        let read_tags = only.is_none() || only == default;
+        let remote = only.clone().or(default);
         // A read for the scheduler: it only moves remote-tracking refs, so
         // commits and staging need not wait for the network.
         let spec = JobSpec::read(key, label, move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
-            let op = SyncOp::Fetch { remote: None };
+            let op = SyncOp::Fetch { remote: only };
             backend.sync(&toplevel, &op, Box::new(ctx.progress_sink()), cancel)?;
             // Which tags the remote has (Open on <host>, Push tag); the
             // fetch stands without them.
             let tags = remote
                 .as_deref()
+                .filter(|_| read_tags)
                 .and_then(|r| backend.remote_tags(&toplevel, r, cancel).ok());
             Ok(JobOutput::Fetched { remote, tags })
         })
@@ -3926,7 +3951,10 @@ impl Runtime {
                 let progress = Box::new(ctx.progress_sink());
                 ctx.backend()
                     .sync(&toplevel, &op, progress, ctx.cancel_token())
-                    .map(|()| JobOutput::TagPushed { remote, name })
+                    .map(|()| JobOutput::TagPushed {
+                        remote,
+                        names: vec![name],
+                    })
             },
         )))
     }
@@ -4184,7 +4212,8 @@ impl Runtime {
             | RefOp::CreateTag { .. }
             | RefOp::DeleteTag { .. }
             | RefOp::AddRemote { .. }
-            | RefOp::SetRemoteUrl { .. } => RefreshSet::EMPTY.with(RefreshKind::Refs),
+            | RefOp::SetRemoteUrl { .. }
+            | RefOp::SetRemotePushUrl { .. } => RefreshSet::EMPTY.with(RefreshKind::Refs),
             // Upstreams of local branches name the remote.
             RefOp::RenameRemote { .. } | RefOp::RemoveRemote { .. } => RefreshSet::EMPTY
                 .with(RefreshKind::Refs)
@@ -4222,9 +4251,16 @@ impl Runtime {
                 .map(|parent| (name.clone(), parent)),
             _ => None,
         };
-        // A rename's shelves follow it (`apply_shelf_ops_event`).
+        // A rename's shelves follow it (`apply_shelf_ops_event`), and what
+        // is known of a renamed remote follows it (`apply_remote_event`).
         let renamed = match &op {
-            RefOp::RenameBranch { old, new } => Some(BranchRename {
+            RefOp::RenameBranch { old, new } => {
+                Some(JobOutput::BranchRenamed(Box::new(BranchRename {
+                    old: old.clone(),
+                    new: new.clone(),
+                })))
+            }
+            RefOp::RenameRemote { old, new } => Some(JobOutput::RemoteRenamed {
                 old: old.clone(),
                 new: new.clone(),
             }),
@@ -4239,10 +4275,7 @@ impl Runtime {
                         if let Some((name, parent)) = &created {
                             link_created_branch(backend, &toplevel, name, parent, cancel);
                         }
-                        return Ok(match renamed {
-                            Some(rename) => JobOutput::BranchRenamed(Box::new(rename)),
-                            None => JobOutput::Done,
-                        });
+                        return Ok(renamed.unwrap_or(JobOutput::Done));
                     };
                     let before = backend.resolve(&toplevel, "HEAD", cancel)?;
                     backend.ref_op(&toplevel, &op, cancel)?;
@@ -5093,7 +5126,7 @@ impl Runtime {
             self.metered_job = Some(self.scheduler.submit(spec));
             return;
         }
-        self.submit_fetch(&key, AUTO_FETCH_JOB_LABEL);
+        self.submit_fetch(&key, AUTO_FETCH_JOB_LABEL, None);
     }
 
     /// Takes the answer of [`METERED_CHECK_JOB_LABEL`]: metered pushes every
@@ -5225,6 +5258,9 @@ impl Runtime {
             return;
         }
         if self.apply_oplog_event(&label, &kind, &repo, out) {
+            return;
+        }
+        if self.apply_tags_event(&label, &kind, &repo, out) {
             return;
         }
         self.apply_shelf_ops_event(job, &label, &kind, &repo, out);
@@ -6416,6 +6452,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::FoldInCheck(_)
         | JobOutput::Rebased(_)
         | JobOutput::Fetched { .. }
+        | JobOutput::RemoteRenamed { .. }
         | JobOutput::Metered(_)
         | JobOutput::TagPushed { .. }
         | JobOutput::TagDeleted { .. }
@@ -6430,6 +6467,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::ProfileUndo(_)
         | JobOutput::SigningKeys(_)
         | JobOutput::OpLog(_)
+        | JobOutput::Tags(_)
         | JobOutput::RestorePlan(_)
         | JobOutput::CommitUndone(_)
         | JobOutput::IgnorePreview(_)
