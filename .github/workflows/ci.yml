@@ -65,5 +65,21 @@ jobs:
           chmod +x "$dir/${{ matrix.godot_bin }}"
           echo "GODOT=$dir/${{ matrix.godot_bin }}" >> "$GITHUB_ENV"
 
+      # The smoke tests' last times, so `cargo xtask smoke` splits them over
+      # its shards by duration instead of in name order. Each run saves its
+      # own entry; the newest for this OS is restored by the key's prefix.
+      - name: Restore smoke test times
+        uses: actions/cache/restore@v5
+        with:
+          path: rust/target/smoke-times.tsv
+          key: smoke-times-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: smoke-times-${{ runner.os }}-
+
       - name: Smoke tests (headless import + smoke scripts)
         run: cargo xtask smoke
+
+      - name: Save smoke test times
+        uses: actions/cache/save@v5
+        with:
+          path: rust/target/smoke-times.tsv
+          key: smoke-times-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
