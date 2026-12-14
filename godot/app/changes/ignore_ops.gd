@@ -429,7 +429,7 @@ func untrack_confirmation() -> FormDialog:
 	return _confirm
 
 
-## Makes git stop ignoring `path` (a row of "Show ignored files"): removes
+## Makes git stop ignoring `path` (a row of "Ignored files"): removes
 ## the line that names it, or adds a `!` line after it.
 func stop_ignoring(path: String) -> void:
 	if session == null:

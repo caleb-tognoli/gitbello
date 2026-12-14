@@ -264,7 +264,7 @@ impl RepoSession {
     #[signal]
     fn ignore_preview_ready(job: i64);
     /// The ignore rules arrived (`load_ignore_rules`, and again after each
-    /// status while the viewer or "Show ignored files" shows them).
+    /// status while the viewer or the Ignored files chip shows them).
     #[signal]
     fn ignore_rules_ready(job: i64);
     /// HEAD's undoable commit or the commits HEAD lacks changed
@@ -2298,7 +2298,7 @@ impl RepoSession {
         self.read(|s| to_i64(s.changes().len())).unwrap_or(0)
     }
 
-    /// Ignored files among the rows shown ("Show ignored files"); they are
+    /// Ignored files among the rows shown ("Ignored files"); they are
     /// the last rows.
     #[func]
     fn shown_ignored_count(&self) -> i64 {
@@ -2306,20 +2306,23 @@ impl RepoSession {
     }
 
     /// Shows only the changed files whose path contains `text` (any case),
-    /// narrowed by `options`: any of `included`, `excluded`, `new`,
-    /// `modified`, `deleted`, `endings_only`, and `ignored` (also list ignored
-    /// files, last). Rows change at once (no signal).
+    /// narrowed by `options`, the filter options turned away from their
+    /// default: `included`, `excluded`, `new`, `modified`, `deleted` and
+    /// `endings` (modified files whose only changes are line endings) hide
+    /// those files (conflicted ones still show), and `ignored` also lists
+    /// ignored files, last.
+    /// Rows change at once (no signal).
     #[func]
     fn set_change_filter(&self, text: GString, options: PackedStringArray) {
         let has = |id: &str| options.as_slice().iter().any(|o| *o == id);
         let filter = ChangeFilter {
             text: text.to_string(),
-            included: has("included"),
-            excluded: has("excluded"),
-            new: has("new"),
-            modified: has("modified"),
-            deleted: has("deleted"),
-            endings_only: has("endings_only"),
+            hide_included: has("included"),
+            hide_excluded: has("excluded"),
+            hide_new: has("new"),
+            hide_modified: has("modified"),
+            hide_deleted: has("deleted"),
+            hide_endings: has("endings"),
             ignored: has("ignored"),
         };
         runtime_cell::with(|rt| rt.set_change_filter(&self.key, filter));
@@ -5231,7 +5234,7 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// Makes git stop ignoring `path`, a row of "Show ignored files"
+    /// Makes git stop ignoring `path`, a row of the Ignored files chip
     /// (undoable). Label `stop ignoring`.
     #[func]
     fn stop_ignoring(&self, path: GString) -> i64 {

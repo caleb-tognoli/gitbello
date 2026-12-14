@@ -1,4 +1,4 @@
-//! The ignore rules viewer and "Show ignored files": every ignore
+//! The ignore rules viewer and the Ignored files chip: every ignore
 //! file with what each line decides, removing a rule, untracking, Stop
 //! ignoring, the global excludes file and templates, on real temporary
 //! repositories.

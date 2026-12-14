@@ -39,6 +39,26 @@ func run() -> void:
 			expect_eq(discard.get_theme_stylebox(state).get_minimum_size(), padding,
 					"%s: Discard padding stays stable in %s" % [theme_name, state])
 		discard.free()
+		# Filter field buttons: squares as tall as the field's row; the small
+		# icon buttons outside fields keep their padding in every state.
+		for entry: Array in [[&"FilterFieldButton", Vector2(14, 14)], [&"FilterFieldOptions", Vector2(14, 14)],
+				[&"SmallIconButton", Vector2(10, 6)]]:
+			for state: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed"]:
+				expect_eq(_stylebox(theme, entry[0], state).get_minimum_size(), entry[1],
+						"%s: %s padding in %s" % [theme_name, entry[0], state])
+		var on_badge: StyleBoxFlat = theme.get_stylebox(&"normal", &"CountBadgeAccent") as StyleBoxFlat
+		expect_eq(on_badge.bg_color, p.accent, "%s: the on badge fills in the accent" % theme_name)
+		_expect_readable(theme.get_color(&"font_color", &"CountBadgeAccent"), p.accent,
+				"%s: the on badge's count" % theme_name)
+		# The tab bar's overflow arrows: chevrons, a box when hovered.
+		for arrow: StringName in [&"increment", &"decrement"]:
+			var plain: Texture2D = theme.get_icon(arrow, &"TabBar")
+			var hovered: Texture2D = theme.get_icon(StringName("%s_highlight" % arrow), &"TabBar")
+			expect(plain is DPITexture and hovered is DPITexture and plain != hovered,
+					"%s: TabBar %s is the app's chevron, another when hovered" % [theme_name, arrow])
+			expect_eq(plain.get_size(), Vector2(AppTheme.TAB_ARROW_SIZE, AppTheme.TAB_ARROW_SIZE),
+					"%s: TabBar %s's size" % [theme_name, arrow])
+			expect_eq(hovered.get_size(), plain.get_size(), "%s: hovering keeps %s's size" % [theme_name, arrow])
 		var label_text: Color = theme.get_color(&"text_color", &"RefChip")
 		for label: StringName in [&"chip_head", &"chip_branch", &"chip_remote", &"chip_tag"]:
 			var box: StyleBoxFlat = theme.get_stylebox(label, &"RefChip") as StyleBoxFlat
@@ -60,6 +80,14 @@ func run() -> void:
 	expect(not Core.set_settings({"accent": "pink"}).is_empty(), "a bad accent is refused")
 	expect_eq(Core.set_settings({"accent": before}), "", "accent restored")
 	await get_tree().process_frame
+
+
+## Stylebox `state` of `type`, or of the type it is a variation of.
+func _stylebox(theme: Theme, type: StringName, state: StringName) -> StyleBox:
+	var current: StringName = type
+	while current != &"" and not theme.has_stylebox(state, current):
+		current = theme.get_type_variation_base(current)
+	return theme.get_stylebox(state, current)
 
 
 func _expect_readable(text: Color, background: Color, what: String) -> void:

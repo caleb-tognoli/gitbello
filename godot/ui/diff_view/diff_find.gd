@@ -92,7 +92,7 @@ func _ready() -> void:
 	_close.icon = AppTheme.icon(&"Close")
 	_close.flat = true
 	_close.focus_mode = Control.FOCUS_NONE
-	_close.theme_type_variation = &"FilterFieldButton"
+	_close.theme_type_variation = &"SmallIconButton"
 	_close.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_close.pressed.connect(close)
 	_row.add_child(_close)

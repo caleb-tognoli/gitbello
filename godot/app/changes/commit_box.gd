@@ -654,7 +654,7 @@ func _build_identity_lead() -> void:
 	_identity_lead.add_theme_constant_override(&"separation", 0)
 	_identity_lead.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
 	_identity_button.name = "IdentityButton"
-	_identity_button.theme_type_variation = &"FilterFieldButton"
+	_identity_button.theme_type_variation = &"SmallIconButton"
 	_identity_button.focus_mode = Control.FOCUS_ALL
 	_identity_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_identity_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER

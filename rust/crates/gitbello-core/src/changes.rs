@@ -42,7 +42,8 @@ impl ChangeList {
     }
 
     /// [`Self::filtered`], with the files in `resolved` listed among the
-    /// conflicted ones; `endings_only` answers the line-endings option.
+    /// conflicted ones; `endings_only` holds the files of the line-endings
+    /// kind ([`ChangeFilter::hide_endings`]).
     pub fn grouped(
         status: &RepoStatus,
         selection: &Selection,
@@ -56,9 +57,13 @@ impl ChangeList {
             .filter(|c| c.state != FileState::Ignored)
             .count();
         let mut indices: Vec<usize> = (0..status.changes.len())
-            .filter(|&i| filter.matches(&status.changes[i], selection))
+            .filter(|&i| {
+                let change = &status.changes[i];
+                let in_conflicts = is_conflicted(change) || resolved.contains(&change.path);
+                let endings = endings_only.contains(&change.path);
+                filter.matches(change, selection, in_conflicts, endings)
+            })
             .collect();
-        indices.retain(|&i| !filter.endings_only || endings_only.contains(&status.changes[i].path));
         // Conflicted (and resolved) files, the other changes, then ignored ones.
         indices.sort_by(|&a, &b| {
             let (a, b) = (&status.changes[a], &status.changes[b]);
@@ -152,7 +157,7 @@ impl ChangeList {
         self.total
     }
 
-    /// Ignored files shown ("Show ignored files"); they come last.
+    /// Ignored files shown (the Ignored files chip); they come last.
     pub fn ignored(&self) -> usize {
         self.ignored
     }
@@ -160,24 +165,28 @@ impl ChangeList {
 
 /// Which changed files the Changes list shows (UX.md; like GitHub
 /// Desktop's filter): paths containing `text`, ignoring case (a rename's
-/// source path counts too), then narrowed by the options. Among the pick
-/// options and among the kinds, any checked one lets a file through; with
-/// none checked, all do.
+/// source path counts too), then narrowed by the options. The kind and pick
+/// options hide: by default every file shows, and a file is hidden when its
+/// kind's flag or its pick state's flag is set. Modified files whose only
+/// changes are line endings are a kind of their own. Conflicted files, and
+/// the ones resolved during the operation, show whatever those flags say.
+/// Ignored files are hidden unless [`Self::ignored`] lists them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeFilter {
     pub text: String,
-    /// Files the next commit takes something of.
-    pub included: bool,
-    /// Files left out of the next commit (conflicted ones too).
-    pub excluded: bool,
-    /// Added and untracked files.
-    pub new: bool,
-    /// Modified, renamed, copied and type-changed files.
-    pub modified: bool,
-    pub deleted: bool,
-    /// Modified files whose only changes are line endings or the final
-    /// newline (narrows the rest).
-    pub endings_only: bool,
+    /// Hides files the next commit takes something of.
+    pub hide_included: bool,
+    /// Hides files left out of the next commit.
+    pub hide_excluded: bool,
+    /// Hides added and untracked files.
+    pub hide_new: bool,
+    /// Hides modified, renamed, copied and type-changed files (but the
+    /// line-endings kind).
+    pub hide_modified: bool,
+    pub hide_deleted: bool,
+    /// Hides modified files whose only changes are line endings or the
+    /// final newline.
+    pub hide_endings: bool,
     /// Also lists ignored files (only the text narrows them).
     pub ignored: bool,
 }
@@ -185,19 +194,32 @@ pub struct ChangeFilter {
 impl ChangeFilter {
     /// Whether it hides anything.
     pub fn is_active(&self) -> bool {
-        !self.text.trim().is_empty() || self.uses_picks() || self.uses_kinds() || self.endings_only
+        !self.text.trim().is_empty() || self.hides_kinds() || self.hides_picks()
     }
 
     /// Whether including or leaving out a file can change what is shown.
     pub fn uses_picks(&self) -> bool {
-        self.included != self.excluded
+        self.hide_included != self.hide_excluded
     }
 
-    fn uses_kinds(&self) -> bool {
-        self.new || self.modified || self.deleted
+    fn hides_picks(&self) -> bool {
+        self.hide_included || self.hide_excluded
     }
 
-    pub fn matches(&self, change: &FileChange, selection: &Selection) -> bool {
+    fn hides_kinds(&self) -> bool {
+        self.hide_new || self.hide_modified || self.hide_deleted || self.hide_endings
+    }
+
+    /// Whether `change` shows; `in_conflicts` when it is conflicted or was
+    /// resolved during the operation (the kind and pick flags pass it),
+    /// `endings_only` when its only changes are line endings (its kind).
+    pub fn matches(
+        &self,
+        change: &FileChange,
+        selection: &Selection,
+        in_conflicts: bool,
+        endings_only: bool,
+    ) -> bool {
         let text = self.text.trim().to_lowercase();
         let has_text = |path: &PathBuf| path.to_string_lossy().to_lowercase().contains(&text);
         if !text.is_empty()
@@ -209,19 +231,20 @@ impl ChangeFilter {
         if change.state == FileState::Ignored {
             return self.ignored;
         }
-        if self.uses_picks() && (selection.state(&change.path) != PickState::None) != self.included
-        {
+        if in_conflicts {
+            return true;
+        }
+        let included = selection.state(&change.path) != PickState::None;
+        if (included && self.hide_included) || (!included && self.hide_excluded) {
             return false;
         }
-        if self.uses_kinds() {
-            return match change_code(change) {
-                "A" | "?" => self.new,
-                "D" => self.deleted,
-                "M" | "T" | "R" | "C" => self.modified,
-                _ => false,
-            };
+        match change_code(change) {
+            "A" | "?" => !self.hide_new,
+            "D" => !self.hide_deleted,
+            _ if endings_only => !self.hide_endings,
+            "M" | "T" | "R" | "C" => !self.hide_modified,
+            _ => true,
         }
-        true
     }
 }
 
@@ -283,7 +306,7 @@ pub fn change_code(change: &FileChange) -> &'static str {
 pub fn diff_target(status: &RepoStatus, path: &Path) -> DiffTarget {
     let change = find(status, path);
     let kind = match change.map(|c| c.state) {
-        // An ignored file ("Show ignored files") shows as a new one.
+        // An ignored file (the Ignored files chip) shows as a new one.
         Some(FileState::Untracked | FileState::Ignored) => DiffKind::Untracked,
         Some(FileState::Unmerged(_)) => DiffKind::Unstaged,
         _ => DiffKind::Head,
@@ -995,7 +1018,7 @@ u UU N... 100644 100644 100644 100644 a b c clash.txt\0\
     }
 
     #[test]
-    fn filters_by_text_kind_and_pick() {
+    fn filters_by_text() {
         let status = status();
         let mut selection = Selection::default();
         selection.reconcile(&status);
@@ -1013,51 +1036,174 @@ u UU N... 100644 100644 100644 100644 a b c clash.txt\0\
         assert_eq!((list.len(), list.total()), (0, 6));
         assert!(filter.is_active());
         assert!(!ChangeFilter::default().is_active());
+        assert!(!ChangeFilter::default().uses_picks());
+    }
 
-        let kinds = ChangeFilter {
-            new: true,
-            deleted: true,
+    /// Every kind and pick flag set.
+    fn hide_all() -> ChangeFilter {
+        ChangeFilter {
+            hide_new: true,
+            hide_modified: true,
+            hide_deleted: true,
+            hide_endings: true,
+            hide_included: true,
+            hide_excluded: true,
+            ..ChangeFilter::default()
+        }
+    }
+
+    #[test]
+    fn kind_flags_hide_their_files() {
+        let status = status();
+        let mut selection = Selection::default();
+        selection.reconcile(&status);
+        let new = ChangeFilter {
+            hide_new: true,
             ..ChangeFilter::default()
         };
+        assert!(new.is_active());
+        assert!(!new.uses_picks());
+        // The conflicted file shows whatever the flags say.
         assert_eq!(
-            shown(&status, &selection, kinds),
-            ["added.txt", "notes.txt"]
+            shown(&status, &selection, new),
+            ["clash.txt", "both.txt", "new.txt", "z.txt"]
         );
         let modified = ChangeFilter {
-            modified: true,
+            hide_modified: true,
             ..ChangeFilter::default()
         };
         assert_eq!(
             shown(&status, &selection, modified),
-            ["both.txt", "new.txt", "z.txt"]
+            ["clash.txt", "added.txt", "notes.txt"]
         );
+        let kinds = ChangeFilter {
+            hide_new: true,
+            hide_modified: true,
+            hide_deleted: true,
+            ..ChangeFilter::default()
+        };
+        let list = ChangeList::filtered(&status, &selection, &kinds);
+        assert_eq!((list.len(), list.total()), (1, 6), "only the conflict");
 
-        // Partly included counts as included; conflicts have no checkbox.
+        let status = status_of(
+            "1 .D N... 100644 100644 000000 a a gone.txt\0\
+1 D. N... 100644 000000 000000 a 0 staged.txt\0\
+1 .M N... 100644 100644 100644 a a kept.txt\0",
+        );
+        let mut selection = Selection::default();
+        selection.reconcile(&status);
+        let deleted = ChangeFilter {
+            hide_deleted: true,
+            ..ChangeFilter::default()
+        };
+        assert_eq!(shown(&status, &selection, deleted), ["kept.txt"]);
+    }
+
+    #[test]
+    fn line_endings_are_a_kind_of_their_own() {
+        let status = status();
+        let mut selection = Selection::default();
+        selection.reconcile(&status);
+        let endings: HashSet<PathBuf> = [PathBuf::from("z.txt")].into();
+        let shown = |filter: &ChangeFilter| -> Vec<String> {
+            ChangeList::grouped(&status, &selection, filter, &[], &endings)
+                .indices()
+                .iter()
+                .map(|&i| status.changes[i].path.display().to_string())
+                .collect()
+        };
+        assert_eq!(shown(&ChangeFilter::default()).len(), 6, "shown by default");
+        let hide_endings = ChangeFilter {
+            hide_endings: true,
+            ..ChangeFilter::default()
+        };
+        assert!(hide_endings.is_active());
+        assert_eq!(
+            shown(&hide_endings),
+            ["clash.txt", "added.txt", "both.txt", "new.txt", "notes.txt"]
+        );
+        // Not a modified file: it stays with Modified off.
+        let hide_modified = ChangeFilter {
+            hide_modified: true,
+            ..ChangeFilter::default()
+        };
+        assert_eq!(
+            shown(&hide_modified),
+            ["clash.txt", "added.txt", "notes.txt", "z.txt"]
+        );
+        // The other kinds off: only the conflict and the line endings.
+        let only_endings = ChangeFilter {
+            hide_new: true,
+            hide_modified: true,
+            hide_deleted: true,
+            ..ChangeFilter::default()
+        };
+        assert_eq!(shown(&only_endings), ["clash.txt", "z.txt"]);
+        // The picks still hide it.
+        let excluded = ChangeFilter {
+            hide_excluded: true,
+            ..only_endings
+        };
+        assert_eq!(shown(&excluded), ["clash.txt"]);
+        assert_eq!(shown(&hide_all()), ["clash.txt"]);
+    }
+
+    #[test]
+    fn pick_flags_hide_their_files() {
+        let status = status();
+        let mut selection = Selection::default();
+        selection.reconcile(&status);
+        // Partly included counts as included.
         let included = ChangeFilter {
-            included: true,
+            hide_included: true,
             ..ChangeFilter::default()
         };
         assert!(included.uses_picks());
         assert_eq!(
             shown(&status, &selection, included),
-            ["added.txt", "both.txt", "new.txt"]
+            ["clash.txt", "notes.txt", "z.txt"]
         );
         let excluded = ChangeFilter {
-            excluded: true,
-            text: "t".into(),
+            hide_excluded: true,
             ..ChangeFilter::default()
         };
         assert_eq!(
             shown(&status, &selection, excluded),
-            ["clash.txt", "notes.txt", "z.txt"]
+            ["clash.txt", "added.txt", "both.txt", "new.txt"]
         );
         let both = ChangeFilter {
-            included: true,
-            excluded: true,
+            hide_included: true,
+            hide_excluded: true,
             ..ChangeFilter::default()
         };
-        assert!(!both.is_active());
-        assert_eq!(shown(&status, &selection, both).len(), 6);
+        assert!(both.is_active());
+        assert!(!both.uses_picks());
+        assert_eq!(shown(&status, &selection, both), ["clash.txt"]);
+    }
+
+    #[test]
+    fn conflicts_show_whatever_kinds_and_picks_hide() {
+        let status = status();
+        let mut selection = Selection::default();
+        selection.reconcile(&status);
+        assert_eq!(shown(&status, &selection, hide_all()), ["clash.txt"]);
+        // Files resolved during the operation stay with the conflicts.
+        let resolved = [PathBuf::from("z.txt")];
+        let list =
+            ChangeList::grouped(&status, &selection, &hide_all(), &resolved, &HashSet::new());
+        let paths: Vec<&Path> = list
+            .indices()
+            .iter()
+            .map(|&i| status.changes[i].path.as_path())
+            .collect();
+        assert_eq!(paths, [Path::new("clash.txt"), Path::new("z.txt")]);
+        // The text still narrows them.
+        let text = |text: &str| ChangeFilter {
+            text: text.into(),
+            ..hide_all()
+        };
+        assert!(shown(&status, &selection, text("notes")).is_empty());
+        assert_eq!(shown(&status, &selection, text("CLASH")), ["clash.txt"]);
     }
 
     #[test]

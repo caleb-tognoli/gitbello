@@ -75,13 +75,13 @@ static func changed_file(ignore: Variant) -> Array:
 		ignore, &"folded.fold_file", &"changes.restore_line_endings", &"changes.restore_bom", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
 
 
-## An ignored file's menu ("Show ignored files"): open it or bring it back.
+## An ignored file's menu ("Ignored files"): open it or bring it back.
 static func ignored_file() -> Array:
 	return [open_file(&"changes.show_file"), &"changes.copy_path", &"",
 		&"changes.stop_ignoring", &"changes.undo_ignore"]
 
 
-## The menu of a file whose edits are hidden ("Show ignored files"): open it
+## The menu of a file whose edits are hidden ("Ignored files"): open it
 ## or show its edits again.
 static func hidden_edits_file() -> Array:
 	return [open_file(&"changes.show_file"), &"changes.copy_path", &"",

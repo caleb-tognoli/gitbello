@@ -13,7 +13,7 @@ extends RefCounted
 ## (`unsaved`) ends with a dot. `marks` (`[start, end)` pairs of characters
 ## in `path`) are tinted behind the text in `mark_color`, as Search marks the
 ## letters of a file's name that match.
-## An `ignored` row ("Show ignored files") is drawn muted, with no checkbox.
+## An `ignored` row ("Ignored files") is drawn muted, with no checkbox.
 ## A Folded files group's header (`kind: "group"`, docs/FOLDED_FILES.md) has
 ## an arrow in the status icon's column, its name and its file count at the
 ## right edge; the files under an open one (`folded`) are indented a column.

@@ -152,10 +152,14 @@ func _ready() -> void:
 	panel_column.add_child(_panel_scroll)
 	_panel.add_child(panel_column)
 	_split.add_child(_panel)
-	# The loading line runs along the top of the grid and the panel.
+	# The loading line runs along the top of the grid and the panel, in a strip
+	# of its own above them (it would square the panel's rounded corners).
 	var stage: MarginContainer = MarginContainer.new()
 	stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	stage.add_child(_split)
+	var below_line: MarginContainer = MarginContainer.new()
+	below_line.theme_type_variation = &"BelowLoadingLine"
+	below_line.add_child(_split)
+	stage.add_child(below_line)
 	stage.add_child(_loading)
 	column.add_child(stage)
 	_body.add_child(column)

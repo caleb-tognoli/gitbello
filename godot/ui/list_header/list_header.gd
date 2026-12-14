@@ -104,7 +104,7 @@ func add_options() -> OptionsPopover:
 	_options_button = Button.new()
 	_options_button.icon = AppTheme.icon(&"Sliders")
 	_options_button.focus_mode = Control.FOCUS_NONE
-	_options_button.theme_type_variation = &"FilterFieldButton"
+	_options_button.theme_type_variation = &"SmallIconButton"
 	_options_button.tooltip_text = tr("Options")
 	_options_button.pressed.connect(open_options)
 	add_tool(_options_button)

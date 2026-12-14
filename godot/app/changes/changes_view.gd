@@ -23,16 +23,22 @@ const THEME_TYPE: StringName = &"ChangesView"
 ## all.
 const GROUP: StringName = &"changes_view"
 signal shelf_selection_changed()
-## The filter's options (`RepoSession.set_change_filter`), like GitHub
-## Desktop's: rows of toggle chips in the field's options popover.
+## The filter's options (`RepoSession.set_change_filter` gets the ones
+## turned away from their default), like GitHub Desktop's: rows of toggle
+## chips in the field's options popover. A lit chip's files show: the kinds
+## (Line endings: modified files whose only changes are line endings) and
+## picks start lit and one turned off hides its files; Ignored files starts
+## off, as ignored files are hidden.
 const FILTER_OPTIONS: Array[Array] = [
-	[{"id": "new", "icon": "FileAdded", "label": "New files"},
-		{"id": "modified", "icon": "FileModified", "label": "Modified files"},
-		{"id": "deleted", "icon": "FileDeleted", "label": "Deleted files"}],
-	[{"id": "included", "icon": "CommitIncluded", "label": "Included in commit"},
-		{"id": "excluded", "icon": "CommitExcluded", "label": "Excluded from commit"}],
-	[{"id": "endings_only", "icon": "LineEndings", "label": "Line endings only"},
-		{"id": "ignored", "icon": "GitIgnore", "label": "Show ignored files"}],
+	[{"id": "new", "icon": "FileAdded", "label": "New files", "value": true, "default": true},
+		{"id": "modified", "icon": "FileModified", "label": "Modified files", "value": true, "default": true},
+		{"id": "deleted", "icon": "FileDeleted", "label": "Deleted files", "value": true, "default": true}],
+	[{"id": "included", "icon": "CommitIncluded", "label": "Included in commit", "value": true, "default": true},
+		{"id": "excluded", "icon": "CommitExcluded", "label": "Excluded from commit", "value": true,
+			"default": true}],
+	[{"id": "endings", "icon": "LineEndings", "label": "Line endings", "value": true, "default": true,
+			"tooltip": "Files whose only changes are line endings"},
+		{"id": "ignored", "icon": "GitIgnore", "label": "Ignored files"}],
 ]
 ## Per-repository UI state: the hash of the folder whose ignore hint was
 ## dismissed (0: none).
@@ -308,7 +314,7 @@ func set_session(value: RepoSession) -> void:
 	_commit_box.session = session
 	_ignore.session = session
 	if session != null and is_node_ready():
-		session.set_change_filter(_filter.text(), _filter.options())
+		session.set_change_filter(_filter.text(), _filter.changed_options())
 	reload()
 	reload_shelves()
 
@@ -1359,7 +1365,7 @@ func _update_header() -> void:
 	var count: int = session.change_count() if session != null else 0
 	var ignored: int = session.shown_ignored_count() if session != null else 0
 	var shown: int = _list.row_count() - ignored
-	var filtered: bool = _filter.is_active() and _filter.options() != PackedStringArray(["ignored"])
+	var filtered: bool = _filter_hides()
 	_filter_bar.visible = (count > 0 or _filter.is_active()) and not _shelves_mode
 	_list_header.visible = count > 0 and not _shelves_mode
 	var text: String = ListHeader.count_text(count, "changed file")
@@ -1394,16 +1400,33 @@ func _update_conflict_status() -> void:
 				tr("Conflicted files resolved: %d of %d") % [resolved, left + resolved])
 
 
+## Whether the filter hides changed files: text, or a kind or pick turned
+## off (Ignored files alone adds rows).
+func _filter_hides() -> bool:
+	if not _filter.text().strip_edges().is_empty():
+		return true
+	var changed: PackedStringArray = _filter.changed_options()
+	changed.erase("ignored")
+	return not changed.is_empty()
+
+
 ## Whether including or leaving out a file can change what the filter shows.
 func _filter_uses_picks() -> bool:
 	var ids: PackedStringArray = _filter.options()
 	return ("included" in ids) != ("excluded" in ids)
 
 
+## Whether a file moving between Modified and Line endings can change what
+## the filter shows.
+func _filter_splits_endings() -> bool:
+	var ids: PackedStringArray = _filter.options()
+	return ("modified" in ids) != ("endings" in ids)
+
+
 func _apply_filter() -> void:
 	if session == null:
 		return
-	session.set_change_filter(_filter.text(), _filter.options())
+	session.set_change_filter(_filter.text(), _filter.changed_options())
 	_list.reload()
 	_update_header()
 	# The button counts picked files the filter hides.
@@ -1452,10 +1475,10 @@ func _on_operation_changed() -> void:
 
 
 func _on_selection_changed() -> void:
-	# With "Included" or "Excluded" on, a toggled file may leave the list; a
+	# With "Included" or "Excluded" off, a toggled file may leave the list; a
 	# file found resolved moves among the conflicts, one found changing only
-	# its line endings joins "Line endings only".
-	if _filter_uses_picks() or not session.operation_info().is_empty() or "endings_only" in _filter.options():
+	# its line endings moves from Modified to Line endings.
+	if _filter_uses_picks() or not session.operation_info().is_empty() or _filter_splits_endings():
 		_list.reload()
 	else:
 		_list.reload_picks()
@@ -1530,7 +1553,7 @@ func ignore_paths() -> PackedStringArray:
 	return _list.paths(rows)
 
 
-## Whether a highlighted row is an ignored file ("Show ignored files").
+## Whether a highlighted row is an ignored file ("Ignored files").
 func _highlights_ignored() -> bool:
 	for index: int in _list.highlighted_rows():
 		if bool(_list.row(index).get("ignored", false)):

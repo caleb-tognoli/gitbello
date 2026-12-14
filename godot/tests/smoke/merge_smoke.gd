@@ -121,6 +121,17 @@ func run() -> void:
 			"their line was taken: %s" % read_file(conflict_path).c_escape())
 	expect(await wait_until(func() -> bool: return int(session.operation_info().get("conflicts", -1)) == 0),
 			"the file was staged as resolved")
+	# The filter's kind and pick chips never hide the conflicts group.
+	expect(await wait_until(func() -> bool: return int(session.operation_info().get("resolved", 0)) == 1),
+			"the file is known resolved")
+	var filter: FilterField = changes.filter_field()
+	for id: String in ["new", "modified", "deleted", "included", "excluded"]:
+		filter.set_option(id, false)
+	var listed: PackedStringArray = PackedStringArray()
+	for i: int in changes.list().row_count():
+		listed.append(changes.list().path_at(i))
+	expect_eq(listed, PackedStringArray(["conflict.txt"]), "every chip off still lists the resolved file")
+	filter.clear_options()
 	expect(await wait_until(func() -> bool: return view.banner_text().ends_with("ready to commit")),
 			"the banner says so: %s" % view.banner_text())
 	view.show_view(WorktreeView.View.HISTORY)

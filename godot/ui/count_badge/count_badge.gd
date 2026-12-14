@@ -3,7 +3,7 @@ extends Label
 ## A count in a pill after a button's text, like GitHub Desktop's Changes
 ## tab: add it as the button's child and set `count` (zero hides it). The
 ## button grows to make room and its text moves to the left. Style from the
-## `CountBadge` theme type.
+## `CountBadge` theme type (or a variation of it set before it is ready).
 
 const THEME_TYPE: StringName = &"CountBadge"
 
@@ -21,7 +21,8 @@ var _button: Button = null
 
 
 func _ready() -> void:
-	theme_type_variation = THEME_TYPE
+	if theme_type_variation == &"":
+		theme_type_variation = THEME_TYPE
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vertical_alignment = VERTICAL_ALIGNMENT_CENTER

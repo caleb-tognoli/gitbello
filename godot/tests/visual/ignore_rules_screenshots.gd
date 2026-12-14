@@ -1,10 +1,10 @@
 extends Node
-## The ignore rules viewer, "Show ignored files", templates and the folder hint, one numbered screenshot per
+## The ignore rules viewer, "Ignored files", templates and the folder hint, one numbered screenshot per
 ## step, actions included: the folder hint, its close menu and what Ignore
 ## does; Repository → Ignore rules… on each file (chips), a chip's menu, the
 ## Add form, its ▾ templates and template rules before and after adding, Stop tracking
-## asked and done, a rule removed, the light theme; "Show ignored files", its
-## menu and Stop ignoring; Hide my edits on a tracked file (the Ignore ▸
+## asked and done, a rule removed, the light theme; the filter's "Ignored
+## files" chip lit over the rows it lists (light, dark), the rows, their menu and Stop ignoring; Hide my edits on a tracked file (the Ignore ▸
 ## submenu, the toast, its muted row and menu, the viewer's "Edits hidden"
 ## chip, dark and light, and the toast of a switch they block); the Ignore
 ## dialog's Where choices and a rule added to the global file. Pass --work=<empty directory> --out=<dir> and launch
@@ -19,6 +19,7 @@ var _step: int = 0
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var work: String = ""
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--work="):
@@ -36,6 +37,8 @@ func _ready() -> void:
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	await get_tree().process_frame
+	# The shell may place the window: off the screen again.
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var page: RepoTab = main.open_repo(repo)
 	var session: RepoSession = page.session
 	if not await _wait(func() -> bool: return session.is_ready() and session.change_index("notes.txt") >= 0):
@@ -115,12 +118,19 @@ func _ready() -> void:
 	Actions.run_action(&"view.theme_dark")
 	dialog.hide()
 
-	# Show ignored files: muted rows at the end, their menu, Stop ignoring.
+	# Ignored files lit: muted rows at the end, their menu, Stop ignoring.
 	changes.filter_field().set_option("ignored", true)
 	await _wait(func() -> bool: return session.change_index("a.log") >= 0)
 	var row: int = session.change_index("a.log")
 	list.select_only(row)
-	await _shot("show-ignored-files")
+	for theme: String in ["light", "dark"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		changes.filter_field().open_options()
+		await _shot("ignored-files-chip-" + theme)
+		changes.filter_field().options_popover().hide()
+		# A popover just closed does not reopen at once.
+		await get_tree().create_timer(0.5).timeout
+	await _shot("ignored-files-listed")
 	_right_click(list.global_position + Vector2(list.size.x / 3.0, (float(row) + 0.5) * list.row_height()))
 	await _wait(func() -> bool: return changes.context_menu().visible)
 	await _shot("ignored-file-menu")

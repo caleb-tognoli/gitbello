@@ -3,8 +3,8 @@ extends Node
 ## row unified and side by side, the "No newline at end of file" row both
 ## ways, the cards of endings-only, final-newline-only and both, Show diff,
 ## and History's card, then the same in the light theme, with 2x crops of
-## the marker rows. Then the list's `EOL` chips (2x crop), the "Line endings
-## only" filter, the list menu with Restore line endings and the toast after
+## the marker rows. Then the list's `EOL` chips (2x crop), the filter's "Line
+## endings" chip alone lit among the kinds and turned off, the list menu with Restore line endings and the toast after
 ## restoring from the card (then undone). Pass --repo=<the CLI's `eol`
 ## fixture> --out=<directory> and set GITBELLO_CONFIG to a scratch config
 ## (it saves the text mode) before launching windowed. It restores a file
@@ -19,6 +19,7 @@ var _main: Main = null
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var repo: String = ""
 	for arg: String in OS.get_cmdline_user_args():
 		if arg.begins_with("--repo="):
@@ -30,9 +31,12 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 	DirAccess.make_dir_recursive_absolute(_out)
+	get_viewport().gui_embed_subwindows = true
 	_main = MAIN.instantiate() as Main
 	add_child(_main)
 	await get_tree().process_frame
+	# The shell may place the window: off the screen again.
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var page: RepoTab = _main.open_repo(repo)
 	var session: RepoSession = page.session
 	if not await _wait(func() -> bool: return session.is_ready() and session.change_count() == 5):
@@ -66,11 +70,19 @@ func _ready() -> void:
 		await _shot("%s-show-diff" % theme, panel)
 		# The filter, the list menu, Restore line endings and its toast.
 		var filter: FilterField = changes.filter_field()
-		filter.set_option("endings_only", true)
+		for kind: String in ["new", "modified", "deleted"]:
+			filter.set_option(kind, false)
 		filter.options_button().pressed.emit()
-		await _shot("%s-filter-endings-only" % theme, null, filter.options_popover())
+		await _shot("%s-filter-only-line-endings" % theme, null, filter.options_popover())
 		filter.options_popover().hide()
-		filter.set_option("endings_only", false)
+		filter.clear_options()
+		filter.set_option("endings", false)
+		# A popover just closed does not reopen at once.
+		await get_tree().create_timer(0.5).timeout
+		filter.options_button().pressed.emit()
+		await _shot("%s-filter-line-endings-off" % theme, null, filter.options_popover())
+		filter.options_popover().hide()
+		filter.clear_options()
 		if not await _select(changes, session, "crlf.txt"):
 			return
 		var row: int = changes.list().cursor
@@ -134,11 +146,11 @@ func _shot(file_name: String, panel: DiffPanel, popup: Window = null) -> void:
 	for frame: int in 20:
 		await get_tree().process_frame
 	var image: Image = get_viewport().get_texture().get_image()
-	if popup != null and popup.visible:
+	if popup != null and popup.visible and not popup.is_embedded():
 		var menu: Image = popup.get_texture().get_image()
 		menu.convert(image.get_format())
 		image.blit_rect(menu, Rect2i(Vector2i.ZERO, menu.get_size()), popup.position - get_window().position)
-	elif popup != null:
+	elif popup != null and not popup.visible:
 		printerr("line_endings_screenshots: %s: the menu did not open" % file_name)
 	_save(image, file_name)
 	if panel == null or panel.view().row_count() == 0:

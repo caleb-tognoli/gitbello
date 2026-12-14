@@ -1,6 +1,6 @@
 //! "Hide my edits" (`skip-worktree`, docs/IGNORE_RULES.md): hiding a
 //! tracked file's local edits, its undo (staged content included), Show
-//! edits again, the list status carries, "Show ignored files", a sparse
+//! edits again, the list status carries, the Ignored files chip, a sparse
 //! checkout's left-out files, and the error a pull or switch then gives, on
 //! real temporary repositories.
 

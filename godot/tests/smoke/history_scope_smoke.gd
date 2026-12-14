@@ -44,7 +44,7 @@ func run() -> void:
 	expect(options.control("graph") is ToggleChip, "the graph is a chip")
 	expect_eq(options.value("scope"), "current", "only current branch is selected")
 	expect(history.scope_button().get_parent() == history.search_field().get_node("%Buttons"), "scope is inside the filter field")
-	expect_eq(history.scope_button().theme_type_variation, &"FilterFieldButton", "scope uses the Changes filter button style")
+	expect_eq(history.scope_button().theme_type_variation, &"FilterFieldOptions", "scope uses the Changes filter options button style")
 	expect(history.scope_button().tooltip_text.contains("main"), "the scope tooltip names the branch")
 	var jump: ActionRegistry.Action = Actions.get_action(&"history.go_to_current_commit")
 	expect_eq(jump.label, "Go to current commit", "the action uses the new name")

@@ -12,6 +12,8 @@ const DEFAULT_ACCENT: Color = Color("4c9cff")
 const DEFAULT_CODE_SIZE: int = 13
 ## The lowest diff row height: the 14 px line check box and a gap.
 const MIN_CODE_ROW: int = 17
+## Height of the loading line along the top of content that loads again.
+const LOADING_LINE: int = 3
 ## The swatches offered in Settings, the default first.
 const ACCENT_PRESETS: Array[Color] = [
 	Color("4c9cff"), Color("2bb3a8"), Color("5cb85c"), Color("f0a030"),
@@ -50,6 +52,8 @@ const LIGHT_ICON_GREY: Color = Color("5a5a5a")
 const ARROW_DOWN: Texture2D = preload("res://themes/icons/GuiTreeArrowDown.svg")
 const ARROW_RIGHT: Texture2D = preload("res://themes/icons/GuiTreeArrowRight.svg")
 const CLOSE: Texture2D = preload("res://themes/icons/Close.svg")
+## The side of the tab bar's overflow arrows (a toolbar icon button's height).
+const TAB_ARROW_SIZE: int = 24
 ## The ▾ part of every split button (toolbar, worktree strip, dialogs): the
 ## ARROW_DOWN icon with this padding each side, so the part is
 ## 12 + 2 × 8 = 28 px wide, behind a full-height 1 px line.
@@ -66,6 +70,8 @@ const MONO_FONTS: PackedStringArray = [
 static var _icons: Dictionary[String, DPITexture] = {}
 ## The swatches made so far, by colour (see `swatch`).
 static var _swatches: Dictionary[Color, DPITexture] = {}
+## `tab_arrow`'s textures by chevron and box colour.
+static var _tab_arrows: Dictionary[String, DPITexture] = {}
 ## Spinner frames by `(frame, light)` and dots by colour (see `spinner`, `dot`).
 static var _spinners: Dictionary[Vector2i, DPITexture] = {}
 static var _dots: Dictionary[Color, DPITexture] = {}
@@ -547,8 +553,9 @@ static func _add_panels(theme: Theme, p: Palette) -> void:
 		theme.set_stylebox(&"split_bar_background", type, split)
 		theme.set_constant(&"separation", type, 5)
 		theme.set_constant(&"autohide", type, 0)
-	theme.set_stylebox(&"background", &"ProgressBar", _box(p.raised, 3, Vector4(0, 3, 0, 3)))
-	theme.set_stylebox(&"fill", &"ProgressBar", _box(p.accent, 3))
+	var track: StyleBoxFlat = _box(p.raised, 3, Vector4(0, 3, 0, 3))
+	theme.set_stylebox(&"background", &"ProgressBar", track)
+	theme.set_stylebox(&"fill", &"ProgressBar", inner_box(track, p.accent))
 	theme.set_color(&"font_color", &"ProgressBar", p.text)
 	for dialog: StringName in [&"AcceptDialog", &"ConfirmationDialog"]:
 		theme.set_stylebox(&"panel", dialog, _box(p.surface, 0, Vector4(12, 12, 12, 12)))
@@ -903,6 +910,29 @@ static func _add_tabs(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"drop_mark_color", &"TabBar", p.accent)
 	theme.set_constant(&"h_separation", &"TabBar", 6)
 	theme.set_icon(&"close", &"TabBar", CLOSE)
+	# The arrows when the tabs overflow: the app's chevrons, muted; hovered,
+	# on a toolbar button's hover box (TabBar draws no box of its own).
+	for entry: Array in [[&"increment", true], [&"decrement", false]]:
+		theme.set_icon(entry[0], &"TabBar", tab_arrow(entry[1], p.text_muted, Color.TRANSPARENT))
+		theme.set_icon(StringName("%s_highlight" % entry[0]), &"TabBar", tab_arrow(entry[1], p.text, p.hover))
+
+
+## The tab bar's overflow arrow (`right` or left): a chevron in `chevron`
+## on a rounded square of `box` (transparent for none), as big as a toolbar
+## icon button.
+static func tab_arrow(right: bool, chevron: Color, box: Color) -> Texture2D:
+	var key: String = "%s:%s:%s" % [right, chevron.to_html(), box.to_html()]
+	if not _tab_arrows.has(key):
+		var side: int = TAB_ARROW_SIZE
+		var inset: int = int((side - 16) / 2.0)
+		var svg: String = '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">' % [side, side]
+		if box.a > 0.0:
+			svg += '<rect x="1" y="1" width="%d" height="%d" rx="4" fill="#%s" fill-opacity="%.3f"/>' % [
+					side - 2, side - 2, box.to_html(false), box.a]
+		svg += '<path fill="none" stroke="#%s" stroke-opacity="%.3f" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="%s" transform="translate(%d %d)"/></svg>' % [
+				chevron.to_html(false), chevron.a, "m6 4 4 4-4 4" if right else "m10 4-4 4 4 4", inset, inset]
+		_tab_arrows[key] = DPITexture.create_from_string(svg)
+	return _tab_arrows[key]
 
 
 ## The shell around the repo views: welcome screen, palette,
@@ -960,11 +990,13 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 		theme.set_color(color, &"ToastActionButton", p.accent_text)
 	# The time left of a success, and a job's progress: thin lines.
 	_variation(theme, &"ToastCountdown", &"ProgressBar")
-	theme.set_stylebox(&"background", &"ToastCountdown", _box(Color.TRANSPARENT, 1, Vector4(0, 1, 0, 1)))
-	theme.set_stylebox(&"fill", &"ToastCountdown", _box(Color(p.accent, 0.55), 1))
+	var countdown: StyleBoxFlat = _box(Color.TRANSPARENT, 1, Vector4(0, 1, 0, 1))
+	theme.set_stylebox(&"background", &"ToastCountdown", countdown)
+	theme.set_stylebox(&"fill", &"ToastCountdown", inner_box(countdown, Color(p.accent, 0.55)))
 	_variation(theme, &"ToastProgress", &"ProgressBar")
-	theme.set_stylebox(&"background", &"ToastProgress", _box(p.hover, 2, Vector4(0, 2, 0, 2)))
-	theme.set_stylebox(&"fill", &"ToastProgress", _box(p.accent, 2))
+	var job_track: StyleBoxFlat = _box(p.hover, 2, Vector4(0, 2, 0, 2))
+	theme.set_stylebox(&"background", &"ToastProgress", job_track)
+	theme.set_stylebox(&"fill", &"ToastProgress", inner_box(job_track, p.accent))
 	theme.set_constant(&"seconds", &"Toasts", 6)
 	theme.set_constant(&"undo_seconds", &"Toasts", 12)
 	theme.set_constant(&"width", &"Toasts", 340)
@@ -2017,12 +2049,27 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	divider.grow_begin = -5.0
 	divider.grow_end = -5.0
 	theme.set_stylebox(&"separator", &"FilterFieldDivider", divider)
+	# The buttons inside a filter field: squares as tall as the field's row
+	# (30 px: the text's height).
 	_variation(theme, &"FilterFieldButton", &"ToolbarButton")
+	var in_field: Vector4 = Vector4(7, 7, 7, 7)
+	theme.set_stylebox(&"normal", &"FilterFieldButton", _box(Color.TRANSPARENT, 4, in_field))
+	theme.set_stylebox(&"hover", &"FilterFieldButton", _box(p.hover, 4, in_field))
+	theme.set_stylebox(&"pressed", &"FilterFieldButton", _box(Color(p.accent, 0.25), 4, in_field))
+	theme.set_stylebox(&"hover_pressed", &"FilterFieldButton", _box(Color(p.accent, 0.35), 4, in_field))
+	theme.set_stylebox(&"disabled", &"FilterFieldButton", _box(Color.TRANSPARENT, 4, in_field))
+	# The options button: on (accent icon, badge in the accent) while filters are.
+	_variation(theme, &"FilterFieldOptions", &"FilterFieldButton")
+	_variation(theme, &"CountBadgeAccent", &"CountBadge")
+	theme.set_stylebox(&"normal", &"CountBadgeAccent", _box(p.accent, 8, Vector4(6, 0, 6, 1)))
+	theme.set_color(&"font_color", &"CountBadgeAccent", readable_text([p.accent], p.text))
+	# Small icon buttons outside filter fields (a tab's ×, the stack bar).
+	_variation(theme, &"SmallIconButton", &"ToolbarButton")
 	var tool_small: Vector4 = Vector4(5, 3, 5, 3)
-	theme.set_stylebox(&"normal", &"FilterFieldButton", _box(Color.TRANSPARENT, 3, tool_small))
-	theme.set_stylebox(&"hover", &"FilterFieldButton", _box(p.hover, 3, tool_small))
-	theme.set_stylebox(&"pressed", &"FilterFieldButton", _box(Color(p.accent, 0.25), 3, tool_small))
-	theme.set_stylebox(&"hover_pressed", &"FilterFieldButton", _box(Color(p.accent, 0.35), 3, tool_small))
+	theme.set_stylebox(&"normal", &"SmallIconButton", _box(Color.TRANSPARENT, 3, tool_small))
+	theme.set_stylebox(&"hover", &"SmallIconButton", _box(p.hover, 3, tool_small))
+	theme.set_stylebox(&"pressed", &"SmallIconButton", _box(Color(p.accent, 0.25), 3, tool_small))
+	theme.set_stylebox(&"hover_pressed", &"SmallIconButton", _box(Color(p.accent, 0.35), 3, tool_small))
 	_variation(theme, &"CommitPanel", &"PanelContainer")
 	var commit: StyleBoxFlat = _box(p.surface, 0, Vector4(8, 8, 8, 8))
 	commit.border_color = p.border
@@ -2425,7 +2472,11 @@ static func _add_loading(theme: Theme, p: Palette) -> void:
 	# LoadingSpinner's, beside text ("Checking…")
 	theme.set_constant(&"inline_size", T, 13)
 	theme.set_constant(&"gap", T, 12)
-	theme.set_constant(&"line_height", T, 3)
+	theme.set_constant(&"line_height", T, LOADING_LINE)
+	# Content under a loading line that starts with a rounded panel: the line
+	# runs in its own strip above, never across the panel's rounding.
+	_variation(theme, &"BelowLoadingLine", &"MarginContainer")
+	theme.set_constant(&"margin_top", &"BelowLoadingLine", LOADING_LINE)
 
 
 ## Check boxes, radio buttons and switches everywhere: the commit
@@ -2902,6 +2953,28 @@ static func _add_profiles(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"normal", &"ProfileInUse", _box(p.hover, 4, Vector4(5, 0, 5, 0)))
 	_variation(theme, &"ProfileFolderChip", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"ProfileFolderChip", _box(p.hover, 4, Vector4(7, 1, 1, 1)))
+
+
+## A box drawn inside `outer`, against its edges: a progress bar's fill in its
+## track, a row or a strip inside a rounded panel. Each corner takes the outer
+## corner's radius less `inset` (how far in the inner box starts) and the outer
+## border, so no square corner shows past the outer rounding; its side margins
+## keep it at least as wide as its two corners, so a narrow one (a fill at a
+## few percent) stays round instead of squaring. `Color.TRANSPARENT` gives a
+## box that draws nothing and lets the parent paint.
+static func inner_box(outer: StyleBoxFlat, color: Color, inset: int = 0) -> StyleBoxFlat:
+	var box: StyleBoxFlat = StyleBoxFlat.new()
+	box.bg_color = color
+	box.draw_center = color.a > 0.0
+	var border: int = maxi(outer.border_width_left, outer.border_width_top)
+	box.corner_radius_top_left = maxi(outer.corner_radius_top_left - inset - border, 0)
+	box.corner_radius_top_right = maxi(outer.corner_radius_top_right - inset - border, 0)
+	box.corner_radius_bottom_right = maxi(outer.corner_radius_bottom_right - inset - border, 0)
+	box.corner_radius_bottom_left = maxi(outer.corner_radius_bottom_left - inset - border, 0)
+	box.content_margin_left = maxi(box.corner_radius_top_left, box.corner_radius_bottom_left)
+	box.content_margin_right = maxi(box.corner_radius_top_right, box.corner_radius_bottom_right)
+	box.anti_aliasing = outer.anti_aliasing
+	return box
 
 
 static func _box(color: Color, radius: int = 0, margins: Vector4 = Vector4.ZERO,

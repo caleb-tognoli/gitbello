@@ -1098,7 +1098,7 @@ pub struct RepoState {
     fast_forward: FastForwardState,
     stack: StackState,
     restack: RestackRepoState,
-    /// The status plus the ignored paths, while "Show ignored files" is on.
+    /// The status plus the ignored paths, while the Ignored files chip is lit.
     listed: Option<RepoStatus>,
     /// The default remote's tags and the commits it lacks.
     remote: RemoteKnowledge,

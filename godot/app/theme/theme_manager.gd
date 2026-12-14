@@ -134,6 +134,33 @@ static func apply(root: Node) -> void:
 	previous.clear()
 
 
+## Keeps rounded corners round on the nodes the theme alone cannot fix, now
+## and as they are added. Every popup window (menus, popovers, tooltips) is
+## made see-through: its rounded panel draws over a transparent background,
+## and on an opaque OS window those corners show black (needs
+## `display/window/per_pixel_transparency/allowed`; where the OS cannot blend,
+## Linux without a compositor, they stay dark). Every progress bar gets a
+## `ProgressSweep`, which draws its indeterminate sweep with rounded ends.
+static func install_rounded_corners(tree: SceneTree) -> void:
+	if tree.node_added.is_connected(_round_corners):
+		return
+	tree.node_added.connect(_round_corners)
+	_round_corners_below(tree.root)
+
+
+static func _round_corners_below(node: Node) -> void:
+	for child: Node in node.get_children(true):
+		_round_corners(child)
+		_round_corners_below(child)
+
+
+static func _round_corners(node: Node) -> void:
+	if node is Popup:
+		(node as Popup).transparent = true
+	elif node is ProgressBar:
+		ProgressSweep.attach(node as ProgressBar)
+
+
 ## UI scale for the screen `window` is on: the OS scale on macOS, otherwise
 ## derived from the DPI, rounded to quarters and clamped to 1..3, times the
 ## configured interface size.

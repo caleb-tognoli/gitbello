@@ -88,6 +88,7 @@ func _ready() -> void:
 	ThemeManager.min_window = MIN_WINDOW_SIZE
 	ThemeManager.fit_min_size(window)
 	ThemeManager.apply(self)
+	ThemeManager.install_rounded_corners(get_tree())
 	TooltipCard.install(get_tree())
 	AutoScroll.install(get_tree())
 	if DisplayServer.has_method(&"set_system_theme_change_callback"):
@@ -1232,7 +1233,7 @@ func _register_change_actions() -> void:
 			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No filters on"))
 	Actions.register(&"changes.clear_filter_options", "Clear filter options", "Changes",
 			func() -> void: changes.call().filter_field().clear_options(), PackedStringArray(),
-			func() -> bool: return in_changes.call() and not changes.call().filter_field().options().is_empty(),
+			func() -> bool: return in_changes.call() and not changes.call().filter_field().changed_options().is_empty(),
 			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No filter options on"))
 	var not_in_changes: Callable = func() -> String: return _view_block(WorktreeView.View.CHANGES)
 	var not_ready: Callable = _repo_block
@@ -1443,7 +1444,7 @@ func _register_change_actions() -> void:
 	Actions.register(&"changes.stop_ignoring", "Stop ignoring", "Changes",
 			func() -> void: changes.call().stop_ignoring(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_stop_ignoring(),
-			_says("Select an ignored file (Show ignored files)"))
+			_says("Select an ignored file (Ignored files)"))
 	Actions.register(&"changes.hide_edits", "Hide my edits", "Changes",
 			func() -> void: changes.call().hide_edits(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_hide_edits(),
@@ -1451,7 +1452,7 @@ func _register_change_actions() -> void:
 	Actions.register(&"changes.show_edits", "Show edits again", "Changes",
 			func() -> void: changes.call().show_edits(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().can_show_edits(),
-			_says("Select a file whose edits are hidden (Show ignored files)"))
+			_says("Select a file whose edits are hidden (Ignored files)"))
 	Actions.register(&"changes.ignore_hint", "Ignore the suggested folder", "Changes",
 			func() -> void: changes.call().ignore_hint_folder(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and current_page().changes().has_ignore_hint(),

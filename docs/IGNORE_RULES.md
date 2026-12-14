@@ -95,7 +95,7 @@ A dialog like Remotes… and Tags… (`godot/app/manage/`):
 
 ### Additions (1–3 built)
 
-1. **"Show ignored files"** in the Changes filter menu. It lists ignored files greyed out, each with the rule that hides it ("ignored by .gitignore:12 `*.log`"). This makes "Why isn't my file showing up?" answerable. Right-clicking one offers **Stop ignoring**: remove the line when it matches exactly that path, otherwise add a `!` negation, with the parent-folder warning.
+1. **Ignored files**, a chip of the Changes filter (off at first). It lists ignored files greyed out, each with the rule that hides it ("ignored by .gitignore:12 `*.log`"). This makes "Why isn't my file showing up?" answerable. Right-clicking one offers **Stop ignoring**: remove the line when it matches exactly that path, otherwise add a `!` negation, with the parent-folder warning.
 2. **Ignore templates** in the viewer: "Add rules for Godot / Rust / Node / macOS…" from the same templates Create repository already uses (`library_ops.gd`), showing only the lines that are missing.
 3. **Home or status hint.** When many untracked files sit under one folder (`node_modules/`, `target/`, `.godot/`), the Changes empty or offer bar suggests "Ignore folder `target/`?". Cheap, and it covers the most common first-day annoyance.
 4. **Hide my edits** (skip-worktree, "keep tracked, ignore my local edits"): see "Hide my edits" below.
@@ -104,7 +104,7 @@ A dialog like Remotes… and Tags… (`godot/app/manage/`):
 
 - **Where:** the last entry of the Changes files' Ignore ▸ submenu, for modified files the last commit has (not new, deleted, renamed, conflicted or submodule files; all the highlighted files or none). Its tooltip says what it does. It is the action `changes.hide_edits`.
 - **What it does:** `git update-index --skip-worktree`. The file stays tracked and its edits stay on disk, but Changes no longer lists it and commits leave it as the last commit has it. Staged content is unstaged first (`reset`), so the next commit does not take it either. A toast says "Hid your edits to <file>" with **Undo**, which clears the flag and puts the staged content back.
-- **Never hidden state:** the viewer shows an **Edits hidden** chip after the sources while any file of this worktree is flagged (the flag lives in the worktree's index). Picking it lists the files, with **Show edits again** for the selected one; the chip's menu has **Show all edits again**. With "Show ignored files" on, Changes lists them too, as muted rows with their own icon, the tooltip "Edits hidden" and a menu with Show edits again (`changes.show_edits`). Show edits again is undoable too, and Edit → Undo names which it takes back ("Undo hide edits", "Undo show edits").
+- **Never hidden state:** the viewer shows an **Edits hidden** chip after the sources while any file of this worktree is flagged (the flag lives in the worktree's index). Picking it lists the files, with **Show edits again** for the selected one; the chip's menu has **Show all edits again**. With the Ignored files chip lit, Changes lists them too, as muted rows with their own icon, the tooltip "Edits hidden" and a menu with Show edits again (`changes.show_edits`). Show edits again is undoable too, and Edit → Undo names which it takes back ("Undo hide edits", "Undo show edits").
 - **When they are in the way:** a pull, merge, rebase or switch that would change a flagged file fails with git's "local changes would be overwritten", though Changes shows none. The toast then says "Your hidden edits to <file> are in the way" and offers **Show edits again**, so the edits can be committed, shelved or discarded; a switch does not ask to bring the changes along (a stash would not take them).
 - **Sparse checkout:** it flags every file it leaves out; those are not on disk and are not listed. git clears the flag of files on disk at its next index refresh, so Hide my edits refuses there with an error that says why.
 - **Core:** status carries the flagged files (`RepoStatus::edits_hidden`, from `ls-files -v`, skipped when the index is version 2, which cannot hold the flag). `Runtime::hide_edits`, `show_edits`, `hideable_edits`, `edits_hidden_in(stderr)` and `ignore_undo_kind`; jobs `hide edits` and `show edits` share the ignore undo stack.
@@ -277,7 +277,7 @@ The interface as designed; "As built (b)" below lists what changed.
   - `ignored_entries`: `ls-files -z -o -i --exclude-standard --directory`, minus the parent folders that `check-ignore` does not attribute.
   - `check_ignore_verbose`: `-v -n -z --stdin`, with `--no-index` for tracked files.
   - `global_excludes_file`: `config --path core.excludesFile`, falling back to the XDG default.
-- "Show ignored files" adds an `ignored` option to `set_change_filter` and an `ignored_by` field (`source:line pattern`) to `change_rows`.
+- The Ignored files chip adds an `ignored` option to `set_change_filter` and an `ignored_by` field (`source:line pattern`) to `change_rows`.
 
 ### As built (b)
 
@@ -286,12 +286,12 @@ Core (`gitbello-core/src/ignore/rules.rs`, pure and unit-tested): `IgnoreRules::
 Differences from §4.5:
 - Sources carry `exists` instead of `writable`: every source is writable, and a global file that is not created yet is listed as "not created yet". When `core.excludesFile` is unset the global file is git's default (`$XDG_CONFIG_HOME/git/ignore`, else `~/.config/git/ignore`).
 - `ignore_hidden` rows add `tracked`, and tracked matches come first. `ignore_lines` rows add `reincluded` (what a `!` line brings back).
-- The rules load once (`load_ignore_rules`) or are kept up to date by `watch_ignore_rules(open)`: while the viewer is open, or "Show ignored files" is on, each status refresh reloads them. Closing the viewer drops them.
+- The rules load once (`load_ignore_rules`) or are kept up to date by `watch_ignore_rules(open)`: while the viewer is open, or the Ignored files chip is lit, each status refresh reloads them. Closing the viewer drops them.
 - New bindings: `untrack_ignored(source, line)` (Stop tracking… for every tracked file a line matches), `stop_ignoring(path)` and `stop_ignoring_plan(path)`, `ignore_template_lines(name)`, `ignore_hint()`, `shown_ignored_count()`. All writes share the undo stack of (a).
 - Stop ignoring removes the line when it is anchored and names exactly that path; otherwise it adds `!/<path>` to the same file. For a rule in the global file the negation goes to `info/exclude`, so other repositories keep the rule.
 - Remove rule checks the line's text before writing and keeps the file's BOM and line endings; Undo refuses (`stale`) when the file changed after the removal.
 - A write to the global file refreshes every open repository; a write to `info/exclude` refreshes the repository's other worktrees.
-- "Show ignored files" is the `ignored` option of the change filter. Ignored rows come last, muted, without a checkbox (they are never committed, discarded, shelved or ignored again), with "Ignored by <file>, line <n>: <pattern>" as their tooltip. An ignored folder is one row (`build/`) and shows no diff. A path that is also a change (a file just untracked, or one Stop ignoring brought back before the rules reload) is listed once, as the change.
+- The Ignored files chip is the `ignored` option of the change filter. Ignored rows come last, muted, without a checkbox (they are never committed, discarded, shelved or ignored again), with "Ignored by <file>, line <n>: <pattern>" as their tooltip. An ignored folder is one row (`build/`) and shows no diff. A path that is also a change (a file just untracked, or one Stop ignoring brought back before the rules reload) is listed once, as the change.
 - The viewer: a row of chips, one per source, styled like the worktree strip (icon, short name, how many paths it hides, a warning when a rule matches tracked files); middle-click opens the file, right-click offers Open file and Show in file manager. Under a divider, the toolbar (Add with its ▾, Remove, and Stop tracking… only for a rule matching tracked files) above the numbered lines, and beside them what the selected rule hides: a one-line recap with icons ("2 files · 1 tracked") over the paths. Nothing shows without a rule selected. What a line does is in its tooltip. The viewer is not exclusive, so the Ignore dialog and the Stop tracking confirmation open over it.
 - Add opens the Ignore form on an empty pattern; its ▾ (one button with a divider, a `SplitButton`; Alt+Down opens it too) lists the templates under "Templates", and one opens the form with the lines the root `.gitignore` lacks.
 - An edit in the Ignore form drops the preview still loading for the text before it (it used to land as current and could disable Ignore).
@@ -318,10 +318,10 @@ UI: `godot/app/manage/ignore_rules_dialog.gd` (`IgnoreRulesDialog`), `ignore_sou
 
 ## 6. Decisions
 
-1. **Two parts:** **(a)** Ignore from Changes, the dialog and untrack. **(b)** The rules viewer, "Show ignored files", templates and the folder hint.
+1. **Two parts:** **(a)** Ignore from Changes, the dialog and untrack. **(b)** The rules viewer, the Ignored files chip, templates and the folder hint.
 2. **Quick entries** write to the shared root `.gitignore` without the dialog. The last target used in the dialog is remembered per repository.
 3. **Untrack checkbox:** on by default for shared rules, off for local ones.
 4. **Nested `.gitignore`:** the root by default. A nested file can be chosen in the dialog, with the pattern rewritten relative to it.
 5. **Global excludes file:** read-only in (a), and a writable third target ("All my repositories") in (b).
-6. **Skip-worktree:** its own action, Hide my edits, listed in the viewer's Edits hidden chip and under "Show ignored files" (see §2).
+6. **Skip-worktree:** its own action, Hide my edits, listed in the viewer's Edits hidden chip and under the Ignored files chip (see §2).
 7. **After untracking:** `.gitignore` and the removed files are included in the commit together. The user writes and makes the commit.

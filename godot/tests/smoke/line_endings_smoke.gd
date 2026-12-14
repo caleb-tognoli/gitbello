@@ -33,10 +33,19 @@ func run() -> void:
 	var endings_only: PackedStringArray = PackedStringArray(["both.txt", "crlf.txt", "nonl.txt"])
 	expect(await wait_until(func() -> bool: return _chipped(changes) == endings_only),
 			"EOL chips on %s" % [_chipped(changes)])
-	session.set_change_filter("", PackedStringArray(["endings_only"]))
-	expect_eq(session.shown_change_count(), 3, "the Line endings only filter shows them")
-	session.set_change_filter("", PackedStringArray())
-	changes.list().reload()
+	# They are the Line endings kind: its chip off hides them, the other
+	# kinds off leave only them.
+	var filter: FilterField = changes.filter_field()
+	filter.set_option("endings", false)
+	expect_eq(session.shown_change_count(), 2, "Line endings off hides them")
+	expect(not changes.no_match_state().visible, "the rest still shows")
+	filter.set_option("endings", true)
+	for kind: String in ["new", "modified", "deleted"]:
+		filter.set_option(kind, false)
+	expect_eq(session.shown_change_count(), 3, "the other kinds off leave only them")
+	expect_eq(filter.options_badge().count, 3, "the badge counts the kinds turned off")
+	filter.clear_filters()
+	expect_eq(session.shown_change_count(), 5, "Clear shows every file again")
 
 	# CRLF lines in an LF file: one row after the last line.
 	expect(await _select(changes, session, "edit.txt"), "edit.txt's diff loads")

@@ -73,7 +73,7 @@ impl RepoState {
         self.ignore.rules.as_ref()
     }
 
-    /// Whether `path` is an ignored folder listed by "Show ignored files".
+    /// Whether `path` is an ignored folder listed by the Ignored files chip.
     pub fn ignored_folder(&self, path: &Path) -> bool {
         self.listed.is_some()
             && self.ignore.rules.as_ref().is_some_and(|rules| {
@@ -97,7 +97,7 @@ impl RepoState {
         self.edits_hidden().iter().any(|p| p == path)
     }
 
-    /// The file and line that ignore `path` (a row of "Show ignored files").
+    /// The file and line that ignore `path` (a row of the Ignored files chip).
     pub fn ignored_by(&self, path: &Path) -> Option<(&IgnoreSource, &IgnoreLine)> {
         let rules = self.ignore.rules.as_ref()?;
         let (source, line) = rules.ignored_by(path)?;
@@ -344,7 +344,7 @@ impl Runtime {
         Some(job)
     }
 
-    /// Makes git stop ignoring `path` (a row of "Show ignored files"):
+    /// Makes git stop ignoring `path` (a row of the Ignored files chip):
     /// removes the line when it names exactly that path, otherwise adds a
     /// `!` line (see [`crate::ignore::unignore`]). Label
     /// [`STOP_IGNORING_JOB_LABEL`].
@@ -587,7 +587,7 @@ impl Runtime {
         false
     }
 
-    /// After a filter change: loads the rules "Show ignored files" needs, or
+    /// After a filter change: loads the rules the Ignored files chip needs, or
     /// lets them go.
     pub(super) fn sync_ignore_rules(&mut self, key: &Path) {
         let Some(state) = self.repos.get_mut(key) else {

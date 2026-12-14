@@ -182,8 +182,11 @@ fn the_scan_finds_the_files_whose_only_changes_are_endings() {
         "not shown, not endings only"
     );
 
+    // The other kinds hidden: only the line-endings kind shows.
     let filter = ChangeFilter {
-        endings_only: true,
+        hide_new: true,
+        hide_modified: true,
+        hide_deleted: true,
         ..ChangeFilter::default()
     };
     rt.set_change_filter(&key, filter);
@@ -196,6 +199,21 @@ fn the_scan_finds_the_files_whose_only_changes_are_endings() {
         .map(|&i| status.changes[i].path.to_string_lossy().into_owned())
         .collect();
     assert_eq!(shown, wanted);
+    let filter = ChangeFilter {
+        hide_endings: true,
+        ..ChangeFilter::default()
+    };
+    rt.set_change_filter(&key, filter);
+    let state = rt.repo(&key).expect("state");
+    let status = state.status().expect("status");
+    let shown: Vec<String> = state
+        .changes()
+        .indices()
+        .iter()
+        .map(|&i| status.changes[i].path.to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(shown, ["real.txt"], "the line-endings kind hidden");
+    rt.set_change_filter(&key, ChangeFilter::default());
 
     // Restoring them all leaves no changes.
     let job = rt.restore_line_endings(&key, paths(&wanted));

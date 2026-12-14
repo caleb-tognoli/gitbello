@@ -87,7 +87,7 @@ func _ready() -> void:
 	_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_flow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	row.add_child(_flow)
-	_more.theme_type_variation = &"FilterFieldButton"
+	_more.theme_type_variation = &"SmallIconButton"
 	_more.focus_mode = Control.FOCUS_NONE
 	_more.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_more.pressed.connect(func() -> void:
@@ -97,7 +97,7 @@ func _ready() -> void:
 	_strip.theme_type_variation = &"StackStrip"
 	_strip.add_child(_line(_strip_icon, _strip_label, [_restack, _close]))
 	_restack.pressed.connect(func() -> void: Actions.run_action(&"stack.restack", _restack))
-	_close.theme_type_variation = &"FilterFieldButton"
+	_close.theme_type_variation = &"SmallIconButton"
 	_close.focus_mode = Control.FOCUS_NONE
 	_close.pressed.connect(_dismiss_strip)
 	add_child(_strip)
@@ -111,7 +111,7 @@ func _ready() -> void:
 	_undo_button.pressed.connect(func() -> void:
 		if not _last.is_empty():
 			undo_requested.emit(int(_last["job"])))
-	_undo_close.theme_type_variation = &"FilterFieldButton"
+	_undo_close.theme_type_variation = &"SmallIconButton"
 	_undo_close.focus_mode = Control.FOCUS_NONE
 	_undo_close.pressed.connect(func() -> void:
 		if not _last.is_empty():

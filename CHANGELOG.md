@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Filters and theme
+- Changes' filter chips show what the list shows: New, Modified, Deleted, Included,
+  Excluded and Line endings start lit, and turning one off hides those files. Ignored
+  files is a chip that starts off and lists the ignored files when lit. Conflicted files
+  always show. The options badge counts the chips changed from their default, in the
+  accent colour.
+- The buttons inside filter fields are as tall as the field.
+- The repository tabs' overflow arrows use the app's chevrons.
+- Menus, popovers and tooltips keep their rounded corners round instead of black, progress
+  bars keep round ends, and Activity's loading line no longer runs over its panel.
+
 ### Refreshes
 - A file another program keeps writing holds Changes' refresh only when git tracks it,
   and only until it has been quiet for a moment: a log or database written nonstop no

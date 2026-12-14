@@ -84,7 +84,7 @@ func _build_page() -> Control:
 	bar.add_child(field)
 	_anchor = Button.new()
 	_anchor.icon = AppTheme.icon(&"Sliders")
-	_anchor.theme_type_variation = &"FilterFieldButton"
+	_anchor.theme_type_variation = &"FilterFieldOptions"
 	bar.add_child(_anchor)
 	_popover = OptionsPopover.new()
 	_popover.return_focus = field

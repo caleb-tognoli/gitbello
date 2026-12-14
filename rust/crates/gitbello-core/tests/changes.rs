@@ -520,11 +520,11 @@ fn runtime_filters_changes_and_checks_only_the_shown_files() {
         ["src/app.rs", "src/more.rs", "src/new.rs"]
     );
 
-    // With "included" checked, leaving a file out hides it at once.
+    // With excluded files hidden, leaving a file out hides it at once.
     rt.set_change_filter(
         &key,
         ChangeFilter {
-            included: true,
+            hide_excluded: true,
             ..ChangeFilter::default()
         },
     );

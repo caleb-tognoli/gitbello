@@ -253,8 +253,7 @@ ten
         &key,
         ChangeFilter {
             text: "".into(),
-            modified: true,
-            new: true,
+            hide_deleted: true,
             ..ChangeFilter::default()
         },
     );

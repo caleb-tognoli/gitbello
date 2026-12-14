@@ -75,48 +75,80 @@ func run() -> void:
 	press("Escape")
 	expect_eq(filter.text(), "", "Escape clears the filter")
 	expect_eq(list.row_count(), 2, "every file is back")
-	filter.set_option("new", true)
+	# The kind and pick chips start lit (shown); one turned off hides its files.
+	expect_eq(filter.options(), PackedStringArray(["new", "modified", "deleted", "included", "excluded", "endings"]),
+			"the kind and pick chips start lit, Ignored files off")
+	expect(not filter.is_active(), "lit chips filter nothing")
+	expect(not filter.options_button().button_pressed, "the options button is off with every chip lit")
+	filter.set_option("modified", false)
 	expect(filter.options_button().button_pressed, "the options button shows options are on")
-	expect_eq(list.row_count(), 1, "New files: only the untracked file")
+	expect_eq(list.row_count(), 1, "Modified files off: only the untracked file")
 	expect_eq(list.path_at(0), "notes.txt", "the new file is notes.txt")
-	filter.set_option("new", false)
-	filter.set_option("included", true)
+	expect_eq(view.list_header().text(), "1 of 2 changed files", "a chip off counts as filtering")
+	filter.set_option("modified", true)
+	filter.set_option("excluded", false)
 	expect_eq(list.row_count(), 2, "both files are included")
 	session.pick_files(PackedStringArray(["notes.txt"]), false)
 	expect(await wait_until(func() -> bool: return list.row_count() == 1),
-			"a file left out leaves the Included list at once")
+			"a file left out leaves the list at once with Excluded off")
 	session.pick_files(PackedStringArray(["notes.txt"]), true)
 	expect(await wait_until(func() -> bool: return list.row_count() == 2), "and comes back when included")
-	filter.set_option("included", false)
+	filter.set_option("excluded", true)
 	expect(not filter.is_active(), "no filter left")
 	expect_eq(view.list_header().text(), "2 changed files", "the header counts every file again")
+	# Every chip of a set off: nothing shows, the no-match state offers Clear filter.
+	filter.set_option("new", false)
+	filter.set_option("modified", false)
+	filter.set_option("deleted", false)
+	expect_eq(list.row_count(), 0, "every kind off hides every file")
+	expect(view.no_match_state().visible, "the no-match state shows")
+	view.no_match_state().first_button().pressed.emit()
+	expect_eq(list.row_count(), 2, "Clear filter lights the chips again")
+	expect_eq(filter.options(), PackedStringArray(["new", "modified", "deleted", "included", "excluded", "endings"]),
+			"every kind chip is lit again")
 	# The options popover: filter chips, the count on the button, Clear.
 	var options: OptionsPopover = filter.options_popover()
 	expect_eq(filter.options_button().icon, AppTheme.icon(&"Sliders"), "the options button has the sliders icon")
-	expect_eq(options.ids(), PackedStringArray(["show", "new", "modified", "deleted", "included", "excluded", "endings_only",
+	expect_eq(options.ids(), PackedStringArray(["show", "new", "modified", "deleted", "included", "excluded", "endings",
 			"ignored"]), "the filters are chips in the popover")
+	expect((options.control("endings") as ToggleChip).button_pressed, "Line endings starts lit")
+	expect(not (options.control("ignored") as ToggleChip).button_pressed, "Ignored files starts off")
 	expect(options.control("new") is ToggleChip, "New files is a chip")
+	var options_button: Button = filter.options_button()
+	var field_row: Control = filter.text_box().get_parent() as Control
+	await get_tree().process_frame  # the badge just hid: the button shrinks back
+	expect_eq(options_button.theme_type_variation, &"FilterFieldOptions", "the options button's style")
+	expect(options_button.size.x == options_button.size.y and options_button.size.y == field_row.size.y,
+			"the options button is a square as tall as the field's row: %s in %s" % [options_button.size, field_row.size])
+	expect_eq(filter.options_badge().theme_type_variation, &"CountBadge", "the badge is plain while off")
 	filter.open_options()
 	await get_tree().process_frame
 	expect(options.visible, "the button opens the popover")
 	expect(not options.clear_button(1).visible, "Clear is absent without active filters")
 	expect(not Actions.is_enabled(&"changes.clear_filter_options"), "clearing options is disabled without options on")
-	(options.control("new") as ToggleChip).button_pressed = true
+	(options.control("modified") as ToggleChip).button_pressed = false
 	expect(options.visible, "a chip changes the filter with the popover open")
 	expect_eq(list.row_count(), 1, "the chip filters the list")
-	expect(options.clear_button(1).visible, "Clear appears when a filter is on")
-	expect_eq(filter.options_badge().count, 1, "the button counts the filter on")
+	expect(options.clear_button(1).visible, "Clear appears when a chip is off")
+	expect_eq(filter.options_badge().count, 1, "the button counts the chip turned off")
 	expect(filter.options_button().button_pressed, "the button looks pressed meanwhile")
+	expect_eq(filter.options_badge().theme_type_variation, &"CountBadgeAccent", "the badge fills in the accent")
 	(options.control("ignored") as ToggleChip).button_pressed = true
-	expect_eq(filter.options_badge().count, 2, "Show ignored files counts too")
+	expect_eq(filter.options_badge().count, 2, "Ignored files lit counts too")
 	(options.control("ignored") as ToggleChip).button_pressed = false
-	(options.control("new") as ToggleChip).button_pressed = false
-	expect(not options.clear_button(1).visible, "Clear disappears when the last filter is off")
+	(options.control("modified") as ToggleChip).button_pressed = true
+	expect(not options.clear_button(1).visible, "Clear disappears when the last chip is lit again")
 	expect_eq(filter.options_badge().count, 0, "no count without filters")
+	expect_eq(filter.options_badge().theme_type_variation, &"CountBadge", "the badge is plain again")
 	filter.set_text("notes")
-	filter.set_option("new", true)
+	filter.set_option("new", false)
+	filter.set_option("endings", false)
+	filter.set_option("ignored", true)
+	expect_eq(filter.options_badge().count, 3, "the badge counts Line endings off and Ignored files lit")
 	options.clear_button(1).pressed.emit()
-	expect(filter.options().is_empty(), "Clear turns the filter options off")
+	expect_eq(filter.options(), PackedStringArray(["new", "modified", "deleted", "included", "excluded", "endings"]),
+			"Clear lights the chips and turns Ignored files off")
+	expect(filter.changed_options().is_empty(), "nothing differs from the defaults")
 	expect_eq(filter.text(), "notes", "Clear leaves the text")
 	expect(not filter.options_button().button_pressed, "Clear resets the options button")
 	options.hide()
@@ -126,19 +158,19 @@ func run() -> void:
 		if mode != "option":
 			filter.set_text("notes")
 		if mode != "text":
-			filter.set_option("new", true)
+			filter.set_option("new", false)
 		expect(Actions.is_enabled(&"changes.clear_filters"), "Clear all filters is enabled for %s filtering" % mode)
 		Actions.run_action(&"changes.clear_filters")
 		expect_eq(filter.text(), "", "Clear all filters removes the search text")
-		expect(filter.options().is_empty(), "Clear all filters removes option filters")
+		expect(filter.changed_options().is_empty(), "Clear all filters lights every chip")
 		expect_eq(list.row_count(), 2, "clear restores every changed file")
 		expect_eq(session.picked_count(), 2, "clear does not change the commit selection")
-	filter.set_option("new", true)
+	filter.set_option("new", false)
 	filter.set_text("notes")
 	filter.focus_text()
 	press("Escape")
 	expect_eq(filter.text(), "", "Escape still clears just the text")
-	expect_eq(filter.options(), PackedStringArray(["new"]), "Escape leaves option filters active")
+	expect_eq(filter.changed_options(), PackedStringArray(["new"]), "Escape leaves the chips as they are")
 	filter.focus_text()
 	expect(Actions.is_enabled(&"view.options"), "Alt+Down is available in the field")
 	press("Alt+Down")
@@ -147,7 +179,7 @@ func run() -> void:
 	press("Escape", options)
 	await get_tree().process_frame
 	expect(not options.visible and filter.text_box().has_focus(), "Escape closes them back into the field")
-	filter.set_option("new", false)
+	filter.set_option("new", true)
 	filter.set_text("   ")
 	expect(not filter.is_active(), "whitespace alone is not an active filter")
 	filter.set_text("")

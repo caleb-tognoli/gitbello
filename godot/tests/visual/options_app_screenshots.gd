@@ -1,6 +1,6 @@
 extends Node
 ## The options popovers in the app, numbered, dark then light: Changes' options (at
-## their defaults, then two filters on with the count and Clear), History's
+## their defaults, then two chips off with the count and Clear), History's
 ## (then All branches and Compact chosen), File history's rows, and Blame's
 ## with an option on and its count. Then, dark: a chip focused from the
 ## keyboard, a hovered segment's tooltip with its shortcut, Changes' and
@@ -54,8 +54,8 @@ func _ready() -> void:
 		var filter: FilterField = page.changes().filter_field()
 		filter.open_options()
 		await _shot("%s-changes-options" % theme, filter.options_popover())
-		filter.set_option("modified", true)
-		filter.set_option("included", true)
+		filter.set_option("modified", false)
+		filter.set_option("excluded", false)
 		filter.open_options()
 		await _shot("%s-changes-filters-on" % theme, filter.options_popover())
 		filter.options_popover().hide()
@@ -118,7 +118,7 @@ func _ready() -> void:
 	# Italian.
 	TranslationServer.set_locale("it")
 	page.show_view(WorktreeView.View.CHANGES)
-	field.set_option("new", true)
+	field.set_option("new", false)
 	field.open_options()
 	await _shot("dark-it-changes-options", field.options_popover())
 	field.options_popover().hide()

@@ -32,7 +32,7 @@ func _init(tab_button: Button, close_action: StringName = &"", on_close: Callabl
 	_on_close = on_close
 	_badge = badge
 	button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	close.theme_type_variation = &"FilterFieldButton"
+	close.theme_type_variation = &"SmallIconButton"
 	close.icon = AppTheme.icon(&"Close")
 	close.focus_mode = Control.FOCUS_NONE
 	close.pressed.connect(func() -> void:

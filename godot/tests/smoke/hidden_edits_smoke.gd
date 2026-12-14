@@ -2,7 +2,7 @@ extends SmokeTest
 ## "Hide my edits" (git skip-worktree, docs/IGNORE_RULES.md) on a repository
 ## built here in the fixtures folder: the Ignore ▸ submenu's entry for a
 ## modified tracked file, Edit → Undo's label, the viewer's "Edits hidden"
-## chip with Show edits again, the muted row under "Show ignored files" with
+## chip with Show edits again, the muted row under "Ignored files" with
 ## its menu, and the toast text and fix when hidden edits stop a switch.
 ## Skipped without `--fixtures`.
 
@@ -67,7 +67,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return dialog.edits_chip() != null), "and the chip comes back")
 	dialog.hide()
 
-	# Show ignored files: a muted row with Show edits again.
+	# Ignored files lit: a muted row with Show edits again.
 	view.filter_field().set_option("ignored", true)
 	expect(await wait_until(func() -> bool: return session.change_index("config.json") >= 0), "it is listed")
 	var row: Dictionary = list.row(session.change_index("config.json"))

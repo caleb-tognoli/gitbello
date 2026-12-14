@@ -125,13 +125,14 @@ func add_leading(control: Control) -> void:
 	row.move_child(control, _text.get_index())
 
 
-## Adds a flat icon button after the divider; returns it to connect.
+## Adds a flat icon button after the divider, a square as tall as the
+## field's row (`FilterFieldButton`); returns it to connect.
 func add_button(icon: StringName, tooltip: String) -> Button:
 	var button: Button = Button.new()
 	button.icon = AppTheme.icon(icon)
 	button.tooltip_text = tr(tooltip)
 	button.focus_mode = Control.FOCUS_NONE
-	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	button.size_flags_vertical = Control.SIZE_FILL
 	button.theme_type_variation = &"FilterFieldButton"
 	_buttons.add_child(button)
 	button.visibility_changed.connect(_update_divider)
@@ -151,6 +152,7 @@ func add_options() -> OptionsPopover:
 	_popover.changed.connect(_on_option_changed)
 	add_child(_popover)
 	_options_button = add_button(&"Sliders", "Options")
+	_options_button.theme_type_variation = &"FilterFieldOptions"
 	_options_button.toggle_mode = true
 	_options_button.focus_mode = Control.FOCUS_NONE
 	_badge = CountBadge.new()
@@ -179,6 +181,18 @@ func options() -> PackedStringArray:
 		return out
 	for id: String in _popover.ids():
 		if _popover.is_counted(id) and _popover.value(id) is bool and bool(_popover.value(id)):
+			out.append(id)
+	return out
+
+
+## Ids of the on/off filter options turned away from their default: on
+## ones that start off, off ones that start on (Changes' kind chips).
+func changed_options() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	if _popover == null:
+		return out
+	for id: String in _popover.ids():
+		if _popover.is_counted(id) and _popover.value(id) is bool and not _popover.is_default(id):
 			out.append(id)
 	return out
 
@@ -250,13 +264,14 @@ func _options_changed() -> void:
 	changed.emit()
 
 
-## The badge counts the filters on (and `set_extra_count`'s); the button
-## looks pressed meanwhile.
+## The badge counts the filters on (and `set_extra_count`'s); meanwhile the
+## button is on: pressed, its icon and badge in the accent.
 func _update_options_button() -> void:
 	if _options_button == null:
 		return
 	var count: int = _popover.count() + _extra_count
 	_badge.count = count
+	_badge.theme_type_variation = &"CountBadgeAccent" if count > 0 else CountBadge.THEME_TYPE
 	_options_button.set_pressed_no_signal(count > 0)
 
 

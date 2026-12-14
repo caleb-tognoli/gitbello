@@ -147,6 +147,14 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   - native file dialogs on
   - the untyped-declaration GDScript warning set to **error**
   - a sensible minimum window size
+  - subwindows not embedded (`embed_subwindows = false`: menus, popovers, tooltips and
+    dialogs are OS windows) and per-pixel transparency allowed
+    (`display/window/per_pixel_transparency/allowed`), so `ThemeManager.install_rounded_corners`
+    can make every `Popup` window see-through as it is added: their rounded panels show the
+    screen behind their corners instead of black. Only popups change; the main window and
+    dialogs stay opaque. Where the OS cannot blend (Linux without a compositor) the corners
+    stay dark. The same hook gives every `ProgressBar` a `ProgressSweep`, which draws its
+    indeterminate sweep with rounded ends (Godot cuts its own chunk square at the bar's ends).
 - **UI scale:** `ThemeManager.ui_scale` is the screen's scale (the OS scale on macOS,
   else DPI / 96, rounded to quarters, clamped to 1..3) times the chosen **Interface size**
   (Settings → Interface: 90, 100, 110, 125 or 150%, `interface_size`; a saved size not

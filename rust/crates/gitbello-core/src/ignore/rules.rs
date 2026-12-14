@@ -299,7 +299,7 @@ impl IgnoreRules {
         self.sources.iter().find(|s| s.kind == SourceKind::Root)
     }
 
-    /// The ignored entries as status rows, for "Show ignored files".
+    /// The ignored entries as status rows, for the Ignored files chip.
     pub fn status_rows(&self) -> impl Iterator<Item = crate::repo::FileChange> + '_ {
         self.ignored
             .iter()

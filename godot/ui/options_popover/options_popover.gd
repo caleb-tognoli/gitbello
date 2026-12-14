@@ -291,6 +291,11 @@ func count() -> int:
 	return total
 
 
+## Whether option `id` is set to its default.
+func is_default(id: String) -> bool:
+	return _controls.has(id) and value(id) == _defaults[id]
+
+
 ## Whether option `id` counts (is a filter rather than a view setting).
 func is_counted(id: String) -> bool:
 	return _counted.get(id, false)

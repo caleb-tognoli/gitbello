@@ -1,8 +1,8 @@
 extends SmokeTest
-## The ignore rules viewer, "Show ignored files", templates and the folder hint, on a repository built here
+## The ignore rules viewer, "Ignored files", templates and the folder hint, on a repository built here
 ## in the fixtures folder: Repository → Ignore rules… with every source and
 ## what each line decides, Stop tracking… and Remove rule with Undo, the Add
-## rules menu, "Show ignored files" with Stop ignoring, the global target of
+## rules menu, "Ignored files" with Stop ignoring, the global target of
 ## the Ignore dialog and the folder hint. The global excludes file is a
 ## scratch file set in the smoke's scratch global config (`GIT_CONFIG_GLOBAL`);
 ## that part is skipped without one. Skipped without `--fixtures`.
@@ -136,7 +136,7 @@ func run() -> void:
 	dialog.hide()
 	expect(await wait_until(func() -> bool: return not session.has_ignore_rules()), "closing lets the rules go")
 
-	# Show ignored files, with the rule behind each and Stop ignoring.
+	# Ignored files lit, with the rule behind each and Stop ignoring.
 	view.filter_field().set_option("ignored", true)
 	var list: ChangeList = view.list()
 	expect(await wait_until(func() -> bool: return session.change_index("a.log") >= 0), "a.log is listed")

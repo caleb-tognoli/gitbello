@@ -73,9 +73,9 @@ The filter fields' options are one themed popover per field, opened by a sliders
 [🔍 src/…                ✕ │ ⚟2]      ⚟ = sliders icon, 2 = CountBadge
           ┌───────────────────────────────────────┐
           │ Filter                         Clear  │
-          │ Show    (+ New) (~ Modified) (− Deleted)│
-          │ Commit  (✓ Included) (✗ Excluded)     │
-          │ Also    (↵ Line endings only) (⊘ Ignored)│
+          │ (+ New) (~ Modified) (− Deleted)      │   lit = shown
+          │ (✓ Included) (✗ Excluded)             │
+          │ (↵ Line endings) ( ⊘ Ignored files )  │
           ├───────────────────────────────────────┤
           │ View                                  │
           │ Rows    [≡ Compact | ☰ Detailed]      │
@@ -85,10 +85,11 @@ The filter fields' options are one themed popover per field, opened by a sliders
 
 - **Sections:** Filter (what is listed) and View (how it looks), split by a full-width divider; each with an optional accent icon and a bold title. One label column across sections. At most 400 px wide.
 - **Either/or choices** are segmented controls (`SegmentedControl`) with an icon and a short label, the chosen side filled with the accent: Rows `Compact | Detailed`, Branches `Current | All`.
-- **On/off options** are toggle chips (`ToggleChip`) that fill with the accent when on, wrapping in a flow row: Changes' Included / Excluded, New / Modified / Deleted, Line endings only, Show ignored files; History's Show graph.
+- **On/off options** are toggle chips (`ToggleChip`) that fill with the accent when on, wrapping in a flow row: Changes' New / Modified / Deleted, Included / Excluded and Line endings (lit at first: a chip off hides those files) and Ignored files (off at first: lit, it lists them); History's Show graph.
 - **Dynamic lists** are check rows (`add_checks`, with a `count` badge and `{separator}`): the shelves' branch filter.
 - **Text rows** (`add_text`) are a one-line field whose value is its text, counted when not empty: Search's Files filter.
-- **Active state:** with the popover closed, the button reads pressed with a `CountBadge` of the options that differ from their default. History's branch scope does not count (it is in the button's tooltip), so History never shows a badge.
+- **The field's buttons** (clear, options and the like) are as tall as the field's text row (`FilterFieldButton`, `FilterFieldOptions`); smaller icon buttons elsewhere use `SmallIconButton`.
+- **Active state:** with the popover closed, the button reads pressed with an accent `CountBadge` (`CountBadgeAccent`) of the options that differ from their default. History's branch scope does not count (it is in the button's tooltip), so History never shows a badge.
 - **Clear:** an accent-tinted pill with a cross at the right of the Filter header, shown while a counted filter is on (`changes.clear_filter_options`); it resets counted filters only, not the text, view settings or the branch scope.
 - **Behaviour:** clicks change options live and keep the popover open; Tab / Shift+Tab move between controls, Left / Right within a segmented control, Space / Enter toggle, Escape closes and returns focus to the field. Alt+Down in the field opens it (`view.options`). Shortcuts show in each control's tooltip.
 - **Where:** Changes (View: Show `List | Tree`, not counted; Filter: three chip rows with Clear), Compare's filter field (View: Show and Diff `One file | All files`), the commit files and shelf files headers (`ListHeader.add_options()`: a sliders button at the header's end, View: Show and Diff, no badge; `ViewOptions` runs each choice's action), History (Filter: Branches; View: Rows and Show graph), File history (View: Rows), Blame (its own sliders button: Ignore whitespace and Show minimap, Follow lines and Skipped commits with Clear, with a badge), every diff header but an image's (Diff: Show whitespace changes, greyed with its reason where hiding does not apply, and Show minimap, with a badge), the shelves' branch filter (its GitBranch button and badge).
