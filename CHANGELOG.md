@@ -7,6 +7,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ## Unreleased
 
 ### Refreshes
+- A file another program keeps writing holds Changes' refresh only when git tracks it,
+  and only until it has been quiet for a moment: a log or database written nonstop no
+  longer delays every refresh by up to 30 s, and a commit or checkout made elsewhere
+  shows in History at once while a tracked file is still being written. Changes says
+  which file it waits for in a line under its header.
 - A refresh of a repository's branches starts one git process instead of four: its
   remotes and folders are read again only when its config or `.git` file changes.
 - A status refresh no longer starts git to ask whether any remote branch exists.

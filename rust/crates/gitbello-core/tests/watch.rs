@@ -194,3 +194,78 @@ fn ignored_output_being_written_does_not_hold_git_changes() {
     writer.join().unwrap();
     assert!(waited < Duration::from_secs(2), "held for {waited:?}");
 }
+
+#[test]
+fn an_untracked_file_written_nonstop_does_not_hold_refreshes() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let h = watch(&repo, &[repo.path()]);
+    h.expect_quiet();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = keep_writing(repo.path().join("server.log"), stop.clone());
+    let started = Instant::now();
+    repo.branch("feature/new");
+    h.expect(repo.path(), RefreshKind::Refs);
+    h.expect(repo.path(), RefreshKind::Status);
+    let waited = started.elapsed();
+    let held = h.watcher.held_file(repo.path());
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert!(waited < Duration::from_secs(2), "held for {waited:?}");
+    assert_eq!(held, None);
+}
+
+#[test]
+fn a_held_status_lets_git_dir_changes_through_and_names_the_file() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let h = watch(&repo, &[repo.path()]);
+    h.expect_quiet();
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = keep_writing(repo.path().join("a.txt"), stop.clone());
+    // Past four quiet times the burst is held on the tracked file.
+    std::thread::sleep(Duration::from_millis(700));
+    let held = h.watcher.held_file(repo.path());
+    let started = Instant::now();
+    repo.branch("feature/new");
+    let early = h.expect(repo.path(), RefreshKind::Refs);
+    let waited = started.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    assert_eq!(held, Some(PathBuf::from("a.txt")));
+    assert!(!early.contains(RefreshKind::Status), "{early:?}");
+    assert!(waited < Duration::from_secs(2), "refs held for {waited:?}");
+    // Once the file settles, the status follows and the hold ends.
+    h.expect(repo.path(), RefreshKind::Status);
+    assert_eq!(h.watcher.held_file(repo.path()), None);
+}
+
+#[test]
+fn tracked_lists_the_paths_the_index_has() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    repo.commit("dir with space/ünï.txt", "u\n", "second");
+    repo.write("new.txt", "n\n");
+    let backend = CliBackend::new(repo.runner().clone());
+    let paths: Vec<PathBuf> = ["a.txt", "dir with space/ünï.txt", "new.txt", "gone/x.txt"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    let mut tracked = backend
+        .tracked(repo.path(), &paths, &CancelToken::new())
+        .expect("tracked");
+    tracked.sort();
+    assert_eq!(
+        tracked,
+        [
+            PathBuf::from("a.txt"),
+            PathBuf::from("dir with space/ünï.txt")
+        ]
+    );
+    // A tracked file deleted from the worktree is still tracked.
+    std::fs::remove_file(repo.path().join("a.txt")).unwrap();
+    let tracked = backend
+        .tracked(repo.path(), &paths[..1], &CancelToken::new())
+        .expect("tracked");
+    assert_eq!(tracked, [PathBuf::from("a.txt")]);
+}

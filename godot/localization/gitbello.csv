@@ -267,6 +267,7 @@ keys,en,it
 "No branch","No branch","Nessun ramo"
 "Loading files…","Loading files…","Caricamento file…"
 "Changes were left on %s","Changes were left on %s","Delle modifiche sono state lasciate su %s"
+"Waiting for %s to settle","Waiting for %s to settle","In attesa che %s si assesti"
 "1 change was left on %s","1 change was left on %s","1 modifica è stata lasciata su %s"
 "%d changes were left on %s","%d changes were left on %s","%d modifiche sono state lasciate su %s"
 "Discarding","Discarding","Scarto in corso"

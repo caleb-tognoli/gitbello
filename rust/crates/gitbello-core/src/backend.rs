@@ -180,6 +180,17 @@ pub trait GitBackend: Send + Sync {
         paths: &[PathBuf],
         cancel: &CancelToken,
     ) -> Result<Vec<PathBuf>, GitError>;
+    /// The subset of `paths` (relative to `repo`'s worktree) that the index
+    /// tracks, read without touching the files themselves (used by the watcher
+    /// to hold refreshes while tracked files are still being written).
+    fn tracked(
+        &self,
+        _repo: &Path,
+        _paths: &[PathBuf],
+        _cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        Ok(Vec::new())
+    }
 
     /// The line diff `repo`'s diffs run with (see [`DiffAlgorithm`]).
     fn diff_algorithm(&self, _repo: &Path, _cancel: &CancelToken) -> DiffAlgorithm {
@@ -2098,6 +2109,45 @@ impl GitBackend for CliBackend {
             Err(err) if err.exit_code == Some(1) => Ok(Vec::new()),
             Err(err) => Err(err),
         }
+    }
+
+    fn tracked(
+        &self,
+        repo: &Path,
+        paths: &[PathBuf],
+        cancel: &CancelToken,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        // `:<path>` names a path's index entry; `cat-file --batch-check` answers
+        // one line per input line, in order, from the index and object headers
+        // alone (`ls-files` takes no pathspecs on stdin). A path with a line
+        // break can't be asked this way: count it as tracked.
+        let (asked, odd): (Vec<&PathBuf>, Vec<&PathBuf>) = paths
+            .iter()
+            .partition(|p| !p.to_string_lossy().contains(['\n', '\r']));
+        let mut tracked: Vec<PathBuf> = odd.into_iter().cloned().collect();
+        if asked.is_empty() {
+            return Ok(tracked);
+        }
+        let mut input = Vec::new();
+        for path in &asked {
+            input.push(b':');
+            input.extend_from_slice(path.to_string_lossy().replace('\\', "/").as_bytes());
+            input.push(b'\n');
+        }
+        let out = self
+            .runner
+            .read(repo)
+            .args(["cat-file", "--batch-check=%(objectname)"])
+            .stdin(input)
+            .cancel_token(cancel)
+            .run()?;
+        let text = out.stdout_text();
+        for (path, line) in asked.into_iter().zip(text.lines()) {
+            if !line.ends_with(" missing") && !line.ends_with(" ambiguous") {
+                tracked.push(path.clone());
+            }
+        }
+        Ok(tracked)
     }
 
     fn diff(

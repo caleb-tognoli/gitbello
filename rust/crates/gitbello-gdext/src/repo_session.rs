@@ -5401,6 +5401,22 @@ impl RepoSession {
         .unwrap_or(false)
     }
 
+    /// The tracked file (relative to the worktree, `/`-separated) another
+    /// program is still writing while the status refresh waits for it to
+    /// settle; empty when none does (`refreshing_changed` on change).
+    #[func]
+    fn status_held_file(&self) -> GString {
+        self.read(|state| {
+            state
+                .held_file()
+                .map(|file| file.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default()
+        })
+        .unwrap_or_default()
+        .as_str()
+        .into()
+    }
+
     /// Whether the history is loading again behind the rows shown.
     #[func]
     fn graph_reloading(&self) -> bool {

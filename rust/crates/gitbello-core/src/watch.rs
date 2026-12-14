@@ -3,7 +3,9 @@
 //! The watcher only decides *which* refreshes a change needs; status and the
 //! other reads do the real work. Changes are debounced per repository, object
 //! database churn is ignored, and working-tree changes that git ignores (build
-//! output and the like) are dropped with one batched `git check-ignore`.
+//! output and the like) are dropped with one batched `git check-ignore`. While
+//! tracked files keep being written, a working-tree status waits for them to
+//! settle ([`BUSY_HOLD`]); other refreshes don't.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -25,12 +27,16 @@ use crate::repo::RepoPaths;
 /// Quiet time before a burst of changes is reported.
 pub const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(250);
 
-/// The longest a burst waits for quiet while tracked working-tree files keep
-/// changing. Reading a file another program is still writing gets a half
-/// written state, and on Windows git maps the files it hashes or diffs, so
-/// the writer's next truncate or resize of that file fails ("a user-mapped
-/// section open", error 1224). Bursts of ignored files and git-dir changes
-/// alone are reported after at most four quiet times, as before.
+/// The longest a status refresh waits for quiet while tracked working-tree
+/// files keep changing. Reading a file another program is still writing gets
+/// a half written state, and on Windows git maps the files it hashes or diffs,
+/// so the writer's next truncate or resize of that file fails ("a user-mapped
+/// section open", error 1224). Only tracked files hold it: `git status` lists
+/// untracked files without reading them, so a log or database written nonstop
+/// beside the code never does. Quiet is timed on tracked writes alone, and
+/// git-dir changes (a commit, a checkout) report their other refreshes on the
+/// usual cap while the status waits. Bursts of untracked or ignored files and
+/// git-dir changes alone are reported after at most four quiet times.
 pub const BUSY_HOLD: Duration = Duration::from_secs(30);
 
 /// Worktree paths remembered per burst for the ignore check; beyond this the
@@ -153,6 +159,8 @@ pub fn classify(target: &WatchTarget, path: &Path) -> Change {
 }
 
 type OnChange = Box<dyn Fn(&Path, RefreshSet) + Send>;
+/// Per repository key, the file its held status waits on.
+type Held = Arc<Mutex<HashMap<PathBuf, PathBuf>>>;
 
 struct Burst {
     refresh: RefreshSet,
@@ -160,9 +168,34 @@ struct Burst {
     overflow: bool,
     first: Instant,
     last: Instant,
-    /// Tracked files are still being written: wait for quiet, up to
-    /// [`BUSY_HOLD`].
-    held: bool,
+    /// The last git-dir change (a refresh other than a file's status).
+    git_last: Instant,
+    /// Tracked files are still being written: the status waits for quiet, up
+    /// to [`BUSY_HOLD`].
+    hold: Option<Hold>,
+}
+
+/// A burst's status held while tracked files are written.
+struct Hold {
+    /// The burst's files already asked about, and those the index tracks.
+    checked: HashSet<PathBuf>,
+    tracked: HashSet<PathBuf>,
+    /// The file named to the user: the first tracked one, by path.
+    file: PathBuf,
+    /// The last write to a tracked file (quiet is timed from it).
+    last: Instant,
+}
+
+impl Hold {
+    fn new(checked: HashSet<PathBuf>, tracked: HashSet<PathBuf>, now: Instant) -> Option<Self> {
+        let file = tracked.iter().min()?.clone();
+        Some(Self {
+            checked,
+            tracked,
+            file,
+            last: now,
+        })
+    }
 }
 
 /// What to do with a burst now.
@@ -176,16 +209,31 @@ enum Due {
 }
 
 fn due(burst: &Burst, now: Instant, debounce: Duration) -> Due {
-    let (quiet, age) = (now - burst.last, now - burst.first);
-    if quiet >= debounce || (burst.held && age >= BUSY_HOLD) {
+    let age = now - burst.first;
+    if let Some(hold) = &burst.hold {
+        return if now - hold.last >= debounce || age >= BUSY_HOLD {
+            Due::Report
+        } else {
+            Due::Wait
+        };
+    }
+    if now - burst.last >= debounce {
         Due::Report
-    } else if burst.held || age < debounce * 4 {
+    } else if age < debounce * 4 {
         Due::Wait
     } else if burst.files.is_empty() {
         Due::Report
     } else {
         Due::CheckHold
     }
+}
+
+/// The refreshes a held burst can report now: its git-dir changes, once they
+/// have been quiet for `debounce`, without the status it holds back.
+fn due_early(burst: &Burst, now: Instant, debounce: Duration) -> Option<RefreshSet> {
+    burst.hold.as_ref()?;
+    let early = burst.refresh.without(RefreshKind::Status);
+    (!early.is_empty() && now - burst.git_last >= debounce).then_some(early)
 }
 
 enum Message {
@@ -197,6 +245,7 @@ enum Message {
 pub struct RepoWatcher {
     watcher: Mutex<RecommendedWatcher>,
     targets: Arc<Mutex<Vec<WatchTarget>>>,
+    held: Held,
     tx: Sender<Message>,
     thread: Option<JoinHandle<()>>,
 }
@@ -219,17 +268,27 @@ impl RepoWatcher {
             source,
         })?;
         let targets = Arc::new(Mutex::new(Vec::new()));
+        let held: Held = Arc::default();
         let thread_targets = Arc::clone(&targets);
+        let thread_held = Arc::clone(&held);
         let on_change: OnChange = Box::new(on_change);
         let thread = thread::Builder::new()
             .name("gitbello-watch".into())
             .spawn(move || {
-                debounce_loop(&rx, &thread_targets, backend.as_ref(), debounce, &on_change)
+                debounce_loop(
+                    &rx,
+                    &thread_targets,
+                    &thread_held,
+                    backend.as_ref(),
+                    debounce,
+                    &on_change,
+                )
             })
             .ok();
         Ok(Self {
             watcher: Mutex::new(watcher),
             targets,
+            held,
             tx,
             thread,
         })
@@ -258,6 +317,16 @@ impl RepoWatcher {
         Ok(())
     }
 
+    /// The tracked file (relative to the worktree) still being written while
+    /// `repo`'s status refresh waits for it to settle, if one does.
+    pub fn held_file(&self, repo: &Path) -> Option<PathBuf> {
+        self.held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(repo)
+            .cloned()
+    }
+
     pub fn unwatch(&self, repo: &Path) {
         let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
         let mut targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
@@ -265,6 +334,7 @@ impl RepoWatcher {
             return;
         };
         let removed = targets.remove(pos);
+        set_held(&self.held, repo, None);
         let still_needed: HashSet<PathBuf> = targets.iter().flat_map(WatchTarget::roots).collect();
         for root in removed.roots() {
             if !still_needed.iter().any(|w| root.starts_with(w)) {
@@ -286,6 +356,7 @@ impl Drop for RepoWatcher {
 fn debounce_loop(
     rx: &Receiver<Message>,
     targets: &Mutex<Vec<WatchTarget>>,
+    held: &Mutex<HashMap<PathBuf, PathBuf>>,
     backend: &dyn GitBackend,
     debounce: Duration,
     on_change: &OnChange,
@@ -316,14 +387,29 @@ fn debounce_loop(
         let now = Instant::now();
         let mut ready = Vec::new();
         for (repo, burst) in bursts.iter_mut() {
+            if let Some(hold) = &mut burst.hold {
+                check_new_files(backend, repo, &burst.files, hold, now);
+            }
+            if let Some(early) = due_early(burst, now, debounce) {
+                // Only the held status stays behind.
+                burst.refresh = if burst.refresh.contains(RefreshKind::Status) {
+                    RefreshSet::EMPTY.with(RefreshKind::Status)
+                } else {
+                    RefreshSet::EMPTY
+                };
+                on_change(repo, early);
+            }
             match due(burst, now, debounce) {
                 Due::Wait => {}
                 Due::Report => ready.push(repo.clone()),
                 Due::CheckHold => {
-                    if has_unignored(backend, repo, &burst.files) {
-                        burst.held = true;
-                    } else {
-                        ready.push(repo.clone());
+                    let tracked = tracked_files(backend, repo, &burst.files);
+                    match Hold::new(burst.files.clone(), tracked, now) {
+                        Some(hold) => {
+                            set_held(held, repo, Some(&hold.file));
+                            burst.hold = Some(hold);
+                        }
+                        None => ready.push(repo.clone()),
                     }
                 }
             }
@@ -333,8 +419,13 @@ fn debounce_loop(
                 continue;
             };
             let mut refresh = burst.refresh;
+            if burst.hold.is_some() {
+                set_held(held, &repo, None);
+            }
             if !refresh.contains(RefreshKind::Status)
-                && (burst.held || burst.overflow || has_unignored(backend, &repo, &burst.files))
+                && (burst.hold.is_some()
+                    || burst.overflow
+                    || has_unignored(backend, &repo, &burst.files))
             {
                 refresh = refresh.with(RefreshKind::Status);
             }
@@ -343,6 +434,49 @@ fn debounce_loop(
             }
         }
     }
+}
+
+/// The tracked ones among `files`. Errors count every file as tracked (a
+/// status then waits for quiet, as it should for a file being written).
+fn tracked_files(
+    backend: &dyn GitBackend,
+    repo: &Path,
+    files: &HashSet<PathBuf>,
+) -> HashSet<PathBuf> {
+    let paths: Vec<PathBuf> = files.iter().cloned().collect();
+    match backend.tracked(repo, &paths, &CancelToken::new()) {
+        Ok(tracked) => tracked.into_iter().collect(),
+        Err(_) => files.clone(),
+    }
+}
+
+/// Asks about the files a held burst saw since it was last checked; a tracked
+/// one among them was just written, so the quiet starts again.
+fn check_new_files(
+    backend: &dyn GitBackend,
+    repo: &Path,
+    files: &HashSet<PathBuf>,
+    hold: &mut Hold,
+    now: Instant,
+) {
+    let new: HashSet<PathBuf> = files.difference(&hold.checked).cloned().collect();
+    if new.is_empty() {
+        return;
+    }
+    let tracked = tracked_files(backend, repo, &new);
+    if !tracked.is_empty() {
+        hold.last = now;
+        hold.tracked.extend(tracked);
+    }
+    hold.checked.extend(new);
+}
+
+fn set_held(held: &Mutex<HashMap<PathBuf, PathBuf>>, repo: &Path, file: Option<&Path>) {
+    let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+    match file {
+        Some(file) => held.insert(repo.to_path_buf(), file.to_path_buf()),
+        None => held.remove(repo),
+    };
 }
 
 fn targets_now(targets: &Mutex<Vec<WatchTarget>>) -> Vec<WatchTarget> {
@@ -398,12 +532,21 @@ fn record(bursts: &mut HashMap<PathBuf, Burst>, target: &WatchTarget, change: Ch
         overflow: false,
         first: now,
         last: now,
-        held: false,
+        git_last: now,
+        hold: None,
     });
     burst.last = now;
     match change {
-        Change::Refresh(set) => burst.refresh = burst.refresh.union(set),
+        Change::Refresh(set) => {
+            burst.refresh = burst.refresh.union(set);
+            burst.git_last = now;
+        }
         Change::WorktreeFile(path) => {
+            if let Some(hold) = &mut burst.hold {
+                if hold.tracked.contains(&path) {
+                    hold.last = now;
+                }
+            }
             if burst.files.len() < MAX_PATHS_PER_BURST {
                 burst.files.insert(path);
             } else {
@@ -489,16 +632,26 @@ mod tests {
         assert!(missed(&["/elsewhere"]).is_empty());
     }
 
+    /// A burst `age_ms` old, its last event `quiet_ms` ago; `held`: holding
+    /// on its files, its last tracked write `quiet_ms` ago too.
     fn burst(files: &[&str], age_ms: u64, quiet_ms: u64, held: bool) -> (Burst, Instant) {
         let first = Instant::now();
         let now = first + Duration::from_millis(age_ms);
+        let last = now - Duration::from_millis(quiet_ms);
+        let files: HashSet<PathBuf> = files.iter().map(PathBuf::from).collect();
+        let hold = if held {
+            Hold::new(files.clone(), files.clone(), last)
+        } else {
+            None
+        };
         let burst = Burst {
             refresh: RefreshSet::EMPTY,
-            files: files.iter().map(PathBuf::from).collect(),
+            files,
             overflow: false,
             first,
-            last: now - Duration::from_millis(quiet_ms),
-            held,
+            last,
+            git_last: first,
+            hold,
         };
         (burst, now)
     }
@@ -521,6 +674,45 @@ mod tests {
         // Held: wait while files keep changing, up to the hold.
         assert_eq!(at(&["a"], 29_000, 10, true), Due::Wait);
         assert_eq!(at(&["a"], 30_000, 10, true), Due::Report);
+    }
+
+    #[test]
+    fn a_hold_times_quiet_on_tracked_writes_alone() {
+        let debounce = Duration::from_millis(250);
+        let (mut b, now) = burst(&["a.c", "app.log"], 5_000, 10, false);
+        // Only a.c is tracked; it was last written 300 ms ago, while the log
+        // was written 10 ms ago.
+        let tracked: HashSet<PathBuf> = [PathBuf::from("a.c")].into();
+        b.hold = Hold::new(b.files.clone(), tracked, now - Duration::from_millis(300));
+        assert_eq!(due(&b, now, debounce), Due::Report);
+        assert_eq!(
+            b.hold.as_ref().map(|h| h.file.clone()),
+            Some(PathBuf::from("a.c"))
+        );
+        // No tracked file: no hold.
+        assert!(Hold::new(b.files.clone(), HashSet::new(), now).is_none());
+    }
+
+    #[test]
+    fn a_held_burst_reports_git_dir_changes_without_its_status() {
+        use RefreshKind::*;
+        let debounce = Duration::from_millis(250);
+        let (mut b, now) = burst(&["a.c"], 5_000, 10, true);
+        b.refresh = [Status, Refs].into_iter().collect();
+        // The git-dir change is still settling.
+        b.git_last = now - Duration::from_millis(100);
+        assert_eq!(due_early(&b, now, debounce), None);
+        b.git_last = now - Duration::from_millis(300);
+        assert_eq!(
+            due_early(&b, now, debounce),
+            Some(RefreshSet::EMPTY.with(Refs))
+        );
+        // A status alone waits; an unheld burst reports everything together.
+        b.refresh = RefreshSet::EMPTY.with(Status);
+        assert_eq!(due_early(&b, now, debounce), None);
+        b.refresh = [Status, Refs].into_iter().collect();
+        b.hold = None;
+        assert_eq!(due_early(&b, now, debounce), None);
     }
 
     #[test]

@@ -938,6 +938,31 @@ no merge test builds a long history.
 busy machine edit → diff and commit → status took ~30 s in both builds (the
 watcher's busy hold, `watch::BUSY_HOLD`).
 
+## Busy hold on tracked files only
+
+The watcher's busy hold (up to `watch::BUSY_HOLD`, 30 s) now starts and lasts
+only while tracked files are written, and git-dir changes report their refs
+while Status waits. busy-bench appends an untracked `bench-churn.log` every
+200 ms, which used to hold every refresh. `gitbello-cli busy-bench` on git/git,
+quiet machine (an exclusive run), release builds of `009bc63` and of the change:
+
+| Step | Before | After |
+|---|---|---|
+| open → status | 242 ms | 241 ms |
+| open → every history | 3,588 ms | 3,787 ms |
+| select file → diff shown (median) | 60 ms | 71 ms |
+| edit → diff shows it (median of 4) | 30,140 ms | 1,401 ms |
+| commit → status (median of 3) | 29,583 ms | 1,069 ms (max 1,823) |
+| commit → history top (median of 3) | 29,910 ms | 2,005 ms |
+| show other worktrees' history | 361 ms | 1,931 ms |
+| longest poll (core per frame) | 7.8 ms | 1.4 ms |
+
+Edit → diff is the 1 s cap on a burst that never goes quiet (the churn log)
+plus the diff. Other worktrees' history is slower because the status reads the
+hold used to put off now run beside it, one about every second while the log
+grows. `gitbello-cli write-race --reader runtime` (tracked files rewritten while
+the runtime watches): error 1224 failures 1 before, 0 after.
+
 ## `cargo xtask quick`
 
 Wall time of `cargo xtask quick`, warm build, on the machine above, each after a

@@ -497,7 +497,8 @@ pub enum RuntimeEvent {
     GraphReloading {
         repo: PathBuf,
     },
-    /// The refreshes queued or running changed (see [`RepoState::refreshing`]).
+    /// The refreshes queued or running changed, or the file a held status
+    /// waits for (see [`RepoState::refreshing`], [`RepoState::held_file`]).
     Refreshing {
         repo: PathBuf,
     },
@@ -1058,6 +1059,9 @@ pub struct RepoState {
     history_visible: bool,
     /// Refreshes queued or running, as last reported.
     refreshing: RefreshSet,
+    /// The tracked file still being written that the status refresh waits
+    /// for (`watch::BUSY_HOLD`), as last reported.
+    held_file: Option<PathBuf>,
     /// Refresh kinds that have landed at least once.
     loaded: RefreshSet,
     graph_dirty_since: Option<Instant>,
@@ -1172,6 +1176,7 @@ impl RepoState {
             next_graph: None,
             history_visible: true,
             refreshing: RefreshSet::EMPTY,
+            held_file: None,
             loaded: RefreshSet::EMPTY,
             graph_dirty_since: None,
             head_info_stale: false,
@@ -1577,6 +1582,13 @@ impl RepoState {
     /// The refreshes queued or running (see [`RuntimeEvent::Refreshing`]).
     pub fn refreshing(&self) -> RefreshSet {
         self.refreshing
+    }
+
+    /// The tracked file (relative to the worktree) another program is still
+    /// writing while the status refresh waits for it to settle (see
+    /// [`RuntimeEvent::Refreshing`]).
+    pub fn held_file(&self) -> Option<&Path> {
+        self.held_file.as_deref()
     }
 
     /// Whether the history is loading again behind the rows shown (or waits
@@ -6261,8 +6273,13 @@ impl Runtime {
         let pending = self.scheduler.pending_refresh_map();
         for state in self.repos.values_mut() {
             let now = pending.get(&state.key).copied().unwrap_or_default();
-            if now != state.refreshing {
+            let held = self
+                .watcher
+                .as_ref()
+                .and_then(|watcher| watcher.held_file(&state.key));
+            if now != state.refreshing || held != state.held_file {
                 state.refreshing = now;
+                state.held_file = held;
                 out.push(RuntimeEvent::Refreshing {
                     repo: state.key.clone(),
                 });

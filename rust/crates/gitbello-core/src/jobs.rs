@@ -130,6 +130,10 @@ impl RefreshSet {
         Self(self.0 | kind.bit())
     }
 
+    pub fn without(self, kind: RefreshKind) -> Self {
+        Self(self.0 & !kind.bit())
+    }
+
     pub fn union(self, other: Self) -> Self {
         Self(self.0 | other.0)
     }

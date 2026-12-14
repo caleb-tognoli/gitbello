@@ -111,6 +111,10 @@ var _no_match: EmptyState = EmptyState.create_compact()
 ## Over the list while the status is read: blocking until the first one
 ## arrives, over the files while a refresh runs.
 var _loading: LoadingIndicator = LoadingIndicator.new()
+## Under the list header while the status waits for a tracked file another
+## program is still writing (`RepoSession.status_held_file`).
+var _held_bar: PanelContainer = PanelContainer.new()
+var _held_label: Label = Label.new()
 @onready var _commit_box: CommitBox = %CommitBox
 @onready var _diff_panel: DiffPanel = %DiffPanel
 @onready var _diff_view: DiffView = _diff_panel.view()
@@ -254,6 +258,7 @@ func _ready() -> void:
 	_offer_button.icon = Actions.icon(&"shelf.restore_left")
 	_offer_button.pressed.connect(func() -> void: Actions.run_action(&"shelf.restore_left", _offer_button))
 	_build_hint_bar()
+	_build_held_bar()
 	_build_shelf_stream()
 
 
@@ -929,8 +934,9 @@ func reload() -> void:
 
 
 ## The list's loading indicator, from whether a status is known and whether
-## one is being read.
+## one is being read, and the line saying which file a held status waits for.
 func _update_loading() -> void:
+	_update_held()
 	if session == null or _shelves_mode:
 		_loading.hide_loading()
 	elif not session.has_status():
@@ -939,6 +945,40 @@ func _update_loading() -> void:
 		_loading.show_loading(false, tr("Updating…"))
 	else:
 		_loading.hide_loading()
+
+
+func _update_held() -> void:
+	var file: String = "" if session == null or _shelves_mode else session.status_held_file()
+	_held_bar.visible = not file.is_empty()
+	if file.is_empty():
+		return
+	_held_label.text = tr("Waiting for %s to settle") % file.get_file()
+	_held_label.tooltip_text = file
+
+
+func _build_held_bar() -> void:
+	_held_bar.theme_type_variation = &"OfferBar"
+	_held_bar.visible = false
+	var row: HBoxContainer = HBoxContainer.new()
+	row.theme_type_variation = &"ListHeaderRow"
+	_held_bar.add_child(row)
+	row.add_child(LoadingSpinner.new())
+	_held_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_held_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_held_label.mouse_filter = Control.MOUSE_FILTER_PASS
+	row.add_child(_held_label)
+	_files.add_child(_held_bar)
+	_files.move_child(_held_bar, _list_header.get_index() + 1)
+
+
+## The line under the list header while a held status waits for a file
+## (smoke tests and screenshots).
+func held_bar() -> Control:
+	return _held_bar
+
+
+func held_text() -> String:
+	return _held_label.text if _held_bar.visible else ""
 
 
 ## The list's loading indicator (smoke tests and screenshots).

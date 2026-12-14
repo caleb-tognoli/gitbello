@@ -65,6 +65,9 @@ func run() -> void:
 	expect_eq(_git(repo, ["ls-remote", "origin", "refs/heads/feat-c"]).get_slice("\t", 0),
 			_git(repo, ["rev-parse", "feat-c"]), "feat-c is pushed")
 	main.toasts().close_all()
+	# The checked-out feat-a's ahead count comes with the status the push
+	# refreshes: until it lands, Push stack reads "Nothing to push".
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.push")), "feat-a still to push")
 	Actions.run_action(&"stack.push")
 	expect(await wait_until(func() -> bool: return flows.push_form.visible), "again: the confirmation")
 	expect_eq(flows.push_form.get_ok_button().text, "Push 1 branch", "the force push alone")
