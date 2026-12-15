@@ -100,12 +100,29 @@
                               ^^ string.interpolation
                                   ^ string.interpolation
                                    ^ string
+|       safe = "#{id.to_s.gsub(/"/, '')}" if id
+               ^ string
+                ^^ string.interpolation
+                          ^^^^ function
+                               ^^^ regex
+                                    ^^ string
+                                       ^ string.interpolation
+                                        ^ string
+                                          ^^ keyword.control
 |       body = <<~SQL
                ^^^^^^ string
 |         SELECT * FROM carts WHERE id = #{id}
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ string
                                          ^^ string.interpolation
                                              ^ string.interpolation
+|         AND note = '#{id.to_s.gsub(/'/, "''")}'
+  ^^^^^^^^^^^^^^^^^^^^ string
+                      ^^ string.interpolation
+                                ^^^^ function
+                                     ^^^ regex
+                                          ^^^^ string
+                                               ^ string.interpolation
+                                                ^ string
 |       SQL
         ^^^ string
 |       $stdout.puts(:"quoted sym", %r{^/x}, $1)

@@ -95,6 +95,19 @@
      ^^ string.interpolation
                ^ string.interpolation
                 ^^^^^ string
+| const quoteArg = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
+  ^^^^^ keyword
+                           ^^^^^^^ regex
+                                   ^^^^ function
+                                             ^^ string
+                                               ^^ string.interpolation
+                                                   ^^^^^^^ function
+                                                           ^^^^ regex
+                                                                 ^ string
+                                                                  ^^ string.escape
+                                                                    ^^ string
+                                                                       ^ string.interpolation
+                                                                        ^^ string
 | /* a block comment
   ^^^^^^^^^^^^^^^^^^ comment
 |    on two lines */ const after = 1;

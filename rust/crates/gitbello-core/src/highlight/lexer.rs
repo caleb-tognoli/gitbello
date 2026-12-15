@@ -18,6 +18,12 @@ pub const MAX_DEPTH: usize = 4;
 pub trait Lexer: Sync {
     /// Lexes `cx.chars()` from `cx.pos` to the end, pushing tokens in order.
     fn lex(&self, cx: &mut Cx<'_>);
+
+    /// Whether `/…/` where an operand may start is a regex literal, so the
+    /// end of this language's code embedded in a string skips one.
+    fn regex_literals(&self) -> bool {
+        false
+    }
 }
 
 /// One level of the nesting stack: the language and its lexer's own state

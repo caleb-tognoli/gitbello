@@ -26,5 +26,6 @@ function greet(user) {
 }
 const page = `<p>${user.name}</p>
 <p>${user.age}</p>`;
+const quoteArg = (a) => (/[\s"]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a);
 /* a block comment
    on two lines */ const after = 1;

@@ -90,6 +90,18 @@
 |     const pattern = /^[a-z]+\d*$/i;
       ^^^^^ keyword
                       ^^^^^^^^^^^^^^ regex
+|     const label: string = `"${item.name.replace(/"/g, '\\"')}"`;
+      ^^^^^ keyword
+                   ^^^^^^ type
+                            ^^ string
+                              ^^ string.interpolation
+                                          ^^^^^^^ function
+                                                  ^^^^ regex
+                                                        ^ string
+                                                         ^^ string.escape
+                                                           ^^ string
+                                                              ^ string.interpolation
+                                                               ^^ string
 |     return `${item.name}: ${item.count ?? 0} of ${Bag.MAX_ITEMS}`; /* block */
       ^^^^^^ keyword.control
              ^ string

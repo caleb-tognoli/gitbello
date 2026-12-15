@@ -25,6 +25,7 @@ export abstract class Bag<T extends Item> implements Iterable<T> {
 
   describe(item: T): string {
     const pattern = /^[a-z]+\d*$/i;
+    const label: string = `"${item.name.replace(/"/g, '\\"')}"`;
     return `${item.name}: ${item.count ?? 0} of ${Bag.MAX_ITEMS}`; /* block */
   }
 }

@@ -111,7 +111,7 @@ pub fn tag_hash(tag: &str) -> u16 {
 /// [`heredoc::open`], and the language's resume hands lines in a
 /// [`heredoc::is`] state to [`heredoc::resume`].
 pub mod heredoc {
-    use super::{dollar_end, matching, tag_hash, HOOK_STATE};
+    use super::{dollar_end, interp_end, tag_hash, HOOK_STATE};
     use crate::highlight::kind::TokenKind;
     use crate::highlight::languages::Language;
     use crate::highlight::lexer::Cx;
@@ -177,7 +177,7 @@ pub mod heredoc {
                 }
             }
             if let Some(id) = rules.hash_interp.filter(|_| cx.starts_with(j, "#{")) {
-                let close = matching(chars, j + 2, '}');
+                let close = interp_end(chars, j + 2, '}', id);
                 cx.push(seg, j, TokenKind::String);
                 cx.push(j, j + 2, TokenKind::StringInterpolation);
                 if let Some(language) = Language::by_id(id) {
@@ -518,6 +518,10 @@ impl Tables {
 const REGEX_AFTER: &str = "(,=:[!&|?{};+-*%<>~^";
 
 impl Lexer for SpecLexer {
+    fn regex_literals(&self) -> bool {
+        self.spec.regex_literals
+    }
+
     fn lex(&self, cx: &mut Cx<'_>) {
         let spec = self.spec;
         let tables = self.tables();
@@ -795,6 +799,20 @@ fn char_literal(chars: &[char], i: usize) -> bool {
 /// The index of the `close` that ends what opened just before `from`,
 /// counting nested openers of the same pair and skipping quoted strings.
 pub fn matching(chars: &[char], from: usize, close: char) -> Option<usize> {
+    matching_code(chars, from, close, false)
+}
+
+/// [`matching`] for the code of language `id` embedded in a string up to
+/// `close`: when that language has regex literals, a `/…/` where an operand
+/// may start is skipped too, so a quote or `close` inside one (`/"/g`) ends
+/// nothing.
+fn interp_end(chars: &[char], from: usize, close: char, id: &str) -> Option<usize> {
+    let regexes = Language::by_id(id).is_some_and(|l| l.lexer().regex_literals());
+    matching_code(chars, from, close, regexes)
+}
+
+/// [`matching`], also skipping regex literals when `regexes` is set.
+fn matching_code(chars: &[char], from: usize, close: char, regexes: bool) -> Option<usize> {
     let open = match close {
         '}' => '{',
         ')' => '(',
@@ -804,12 +822,27 @@ pub fn matching(chars: &[char], from: usize, close: char) -> Option<usize> {
     };
     let mut depth = 0usize;
     let mut j = from;
+    // A `/` here would start a regex (only read when `regexes`).
+    let mut operand = true;
     while j < chars.len() {
         let c = chars[j];
-        if matches!(c, '"' | '\'' | '`') && c != close {
-            j = string_end(chars, j, c);
+        if c.is_whitespace() {
+            j += 1;
             continue;
         }
+        if matches!(c, '"' | '\'' | '`') && c != close {
+            j = string_end(chars, j, c);
+            operand = false;
+            continue;
+        }
+        if regexes && c == '/' && operand {
+            if let Some(end) = regex_end(chars, j) {
+                j = end;
+                operand = false;
+                continue;
+            }
+        }
+        operand = REGEX_AFTER.contains(c);
         if c == close {
             if depth == 0 {
                 return Some(j);
@@ -969,7 +1002,7 @@ pub fn lex_str_to(
         for interp in rule.interps {
             if cx.starts_with(j, interp.open) {
                 let inner = j + interp.open.chars().count();
-                let end = matching(chars, inner, interp.close);
+                let end = interp_end(chars, inner, interp.close, interp.language);
                 cx.push(seg, j, base);
                 cx.push(j, inner, TokenKind::StringInterpolation);
                 if let Some(language) = Language::by_id(interp.language) {
@@ -1073,6 +1106,14 @@ mod tests {
         let c = chars("f(a, (b), \")\") + 1");
         assert_eq!(matching(&c, 2, ')'), Some(13));
         assert_eq!(matching(&chars("{a"), 1, '}'), None);
+        // A quote in a regex literal opens no string when the code reads
+        // regexes; a `/` after an operand is division.
+        let c = chars("${a.replace(/\"/g, '\\\"')}\"`");
+        assert_eq!(matching(&c, 2, '}'), None);
+        assert_eq!(matching_code(&c, 2, '}', true), Some(23));
+        let c = chars("${a / b + '}'} / 2 }");
+        assert_eq!(matching_code(&c, 2, '}', true), Some(13));
+        assert_eq!(matching_code(&chars("${x(/}/)}"), 2, '}', true), Some(8));
         assert_eq!(dollar_end(&chars("$HOME/x"), 0), 5);
         assert_eq!(dollar_end(&chars("${a:-{b}} c"), 0), 9);
         assert_eq!(dollar_end(&chars("$@"), 0), 2);

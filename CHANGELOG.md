@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Syntax highlighting
+- A regex with a quote inside a template's `${…}` (JavaScript, TypeScript) or a string's
+  `#{…}` (Ruby), as in `` `"${a.replace(/"/g, '\\"')}"` ``, no longer turns the rest of
+  the file into a string.
+- Visual Studio's XML solution files (`.slnx`) are highlighted as XML.
+
 ### Filters and theme
 - Changes' filter chips show what the list shows: New, Modified, Deleted, Included,
   Excluded and Line endings start lit, and turning one off hides those files. Ignored

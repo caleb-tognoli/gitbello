@@ -35,8 +35,10 @@ module Shop
       list = %i[a b c]
       pattern = /cart-(\d+)/i
       text = `git rev-parse #{id}`
+      safe = "#{id.to_s.gsub(/"/, '')}" if id
       body = <<~SQL
         SELECT * FROM carts WHERE id = #{id}
+        AND note = '#{id.to_s.gsub(/'/, "''")}'
       SQL
       $stdout.puts(:"quoted sym", %r{^/x}, $1)
       yield id if block_given?
