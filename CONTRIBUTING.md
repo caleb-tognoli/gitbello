@@ -92,16 +92,9 @@ cargo xtask bless-highlight  # rewrite the syntax samples' expected tokens (revi
   names and can miss a test that a change breaks from afar.
 - **CI** runs `check` and `smoke` on Linux, Windows and macOS.
 
-The tests of `check`, `smoke` and `quick` share the machine's test slots (4, or
-`TESTQ_SLOTS`), first come first served: two full suites side by side starve each
-other's processes into timeouts, while small runs fit beside each other. `check`'s
-tests and a full `smoke` take every slot, `smoke --only`/`--tests` one per shard and
-`quick`'s core tests two. A run that has to wait says what runs and how many are
-ahead, again when that changes and every 5 minutes; builds, clippy, unit tests and
-the compile pass don't wait. `cargo xtask queue` prints the slots, the runs and the
-queue. The queue is the machine's, not this repository's: it is a folder
-(`$TESTQ_DIR`, else `testq` in the temp folder) that other tools can join, as
-`rust/xtask/src/suite_lock.rs` describes; a run that is killed leaves it.
+Don't run two full suites (`check`, `smoke`) side by side, from two worktrees say:
+they starve each other's git processes and Godot shards into timeouts. Small runs
+(`quick`, `smoke --only`) fit beside each other.
 
 A smoke shard that fails prints the `--tests` line that replays it alone; replay it
 before blaming your change on a timing-sensitive check.

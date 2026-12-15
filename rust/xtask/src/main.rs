@@ -15,7 +15,6 @@ use anyhow::{bail, Context, Result};
 mod fixture_copy;
 mod quick;
 mod quick_run;
-mod suite_lock;
 
 use quick_run::quick;
 
@@ -43,11 +42,6 @@ commands:
                           run exactly these tests in this order in one process
                           (replays a shard: each run prints its shards' lists)
   smoke --compile-only    build, import and check that every script compiles
-  queue                   print the test run in progress and the runs waiting
-
-  The tests of check, smoke (not --compile-only) and quick share the machine's
-  test slots in arrival order: check takes them all, smoke one per shard, quick's
-  core tests two; a run waits its turn and says who it waits for
   bench-graph <path> [--ui] [--record]
                           time a graph load of <path> (read-only); --ui adds the
                           windowed scroll benchmark; --record appends to docs/perf.md
@@ -82,7 +76,6 @@ fn main() -> Result<()> {
         "check" => check(),
         "quick" => quick(rest),
         "smoke" => smoke(rest),
-        "queue" => suite_lock::print_queue(),
         "bench-graph" => bench_graph(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -275,11 +268,6 @@ fn check() -> Result<()> {
     ]);
     run_cargo_checked(clippy, "cargo clippy failed")?;
 
-    // Build outside the queue; running the tests takes every test slot.
-    let mut build = cargo();
-    build.args(["test", "--workspace", "--no-run"]);
-    run_cargo_checked(build, "cargo test failed to build")?;
-    let _slots = suite_lock::acquire(suite_lock::ALL)?;
     cargo_test(&[])
 }
 
@@ -443,14 +431,6 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
         .join("debug")
         .join(format!("gitbello-cli{}", env::consts::EXE_SUFFIX));
 
-    // Fixtures, import and tests take a test slot per shard (the compile
-    // pass rides along), every slot when they are the whole suite; the build
-    // does not wait.
-    let _slots = suite_lock::acquire(if selected.len() == all.len() {
-        suite_lock::ALL
-    } else {
-        shards.len()
-    })?;
     let mut jobs = Vec::new();
     for (i, tests) in shards.iter().enumerate() {
         let name = format!("s{}", i + 1);

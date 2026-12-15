@@ -1084,9 +1084,10 @@ queue. Side by side, suites time out rather than slow down:
 tests on 2026-12-11. 4 and 8 shards could not be compared under that load
 (592 s and 534 s, both timed out), so the default stays at 4.
 
-Since then the tests of `check`, `smoke` and `quick` take test slots
-(`rust/xtask/src/suite_lock.rs`): 4 per machine, every one for a full suite.
-Waits seen: 299 s for a `smoke --only` behind another, 147 s and 277 s for two
+For a while after that the tests of `check`, `smoke` and `quick` took test
+slots (a machine-wide queue in xtask, since removed: runs are now queued
+outside the repository): 4 per machine, every one for a full suite. Waits
+seen: 299 s for a `smoke --only` behind another, 147 s and 277 s for two
 runs queued behind a held lock (they started in arrival order), 52 s behind a
 `testq` run. A 1-slot `smoke --only` ran beside another 1-slot run without
 waiting.
