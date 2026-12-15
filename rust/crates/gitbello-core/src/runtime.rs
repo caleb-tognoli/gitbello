@@ -197,13 +197,15 @@ pub use stack::{
     STACK_PUSH_PLAN_JOB_LABEL,
 };
 use stream::{
-    apply_stream_diff, apply_stream_find, refresh_streams, streams_after_status, Streams,
+    advance_changes_stream, apply_stream_diff, apply_stream_find, apply_stream_stats,
+    recount_draft_card, recount_file, refresh_card_picks, refresh_stream_picks, refresh_streams,
+    streams_after_status, Streams,
 };
 pub use stream::{
     CardRows, ChangeStop, FileFound, StreamChange, StreamEntry, StreamFile, StreamFindInfo,
-    StreamFindOutput, StreamFindStep, StreamFrom, StreamHost, StreamList, FIND_CHUNK_FILES,
-    STREAM_DIFF_JOB_LABEL, STREAM_FIND_JOB_LABEL, STREAM_MAX_BYTES, STREAM_MAX_FILES,
-    STREAM_MAX_LOADING,
+    StreamFindOutput, StreamFindStep, StreamFrom, StreamHost, StreamList, StreamStatsOutput,
+    FIND_CHUNK_FILES, STREAM_DIFF_JOB_LABEL, STREAM_FIND_JOB_LABEL, STREAM_MAX_BYTES,
+    STREAM_MAX_FILES, STREAM_MAX_LOADING, STREAM_STATS_JOB_LABEL,
 };
 use tags::TagsState;
 pub use tags::{
@@ -788,22 +790,19 @@ pub struct ConflictState {
     kind: ConflictKind,
     generation: u64,
     loading: bool,
+    /// The running load.
+    job: Option<JobId>,
     file: Option<ConflictFile>,
     layout: ConflictLayout,
     error: Option<GitError>,
-    /// Line ranges block choices wrote while the file was shown, for the
-    /// minimap; dropped when the file changes otherwise.
-    resolved: Vec<Range<usize>>,
-    /// `resolved` before each choice, newest last, for undo.
-    resolved_before: Vec<Vec<Range<usize>>>,
-    /// Hash of the content `resolved` belongs to.
-    resolved_for: Option<u64>,
     /// Ours and theirs of a conflicted image.
     images: Option<ImageSides>,
     /// How the file's text is coloured.
     syntax: Syntax,
-    /// Hash of the file's content (see [`content_hash`]).
+    /// Hash of the file's content (see [`content_hash`]), a text file's.
     content: Option<u64>,
+    /// Hash of the file's bytes, text or not, once read.
+    file_hash: Option<u64>,
     /// The state each line of the file starts in, and the content hash it
     /// was found for.
     states: Option<(u64, Arc<LineStates>)>,
@@ -821,15 +820,14 @@ impl ConflictState {
             kind,
             generation: 0,
             loading: false,
+            job: None,
             file: None,
             layout: ConflictLayout::default(),
             error: None,
-            resolved: Vec::new(),
-            resolved_before: Vec::new(),
-            resolved_for: None,
             images: None,
             syntax: Syntax::plain(),
             content: None,
+            file_hash: None,
             states: None,
             states_job: None,
             changes: false,
@@ -883,6 +881,35 @@ impl ConflictState {
         self.file.as_ref().map_or(self.kind, |f| f.kind)
     }
 
+    /// The stage (2 ours, 3 theirs) of the side that has the file of a
+    /// conflict without blocks where one side deleted or lacks it.
+    fn changed_stage(&self) -> Option<u8> {
+        match self.kind {
+            ConflictKind::ModifyDelete { deleted_by_us } => Some(if deleted_by_us { 3 } else { 2 }),
+            ConflictKind::AddedByOne { by_us } => Some(if by_us { 2 } else { 3 }),
+            _ => None,
+        }
+    }
+
+    /// About how many bytes it keeps (for a stream's budget).
+    fn approx_bytes(&self) -> usize {
+        let file = self.file.as_ref().map_or(0, |f| f.content.len() * 2);
+        let side = |side: &image::SideImage| match side {
+            image::SideImage::Loaded { bytes, .. } => bytes.len(),
+            _ => 0,
+        };
+        let images = self
+            .images
+            .as_ref()
+            .map_or(0, |i| side(&i.old) + side(&i.new));
+        file + images + 256
+    }
+
+    /// Hash of the file's bytes, once read (text or not).
+    fn content_of_file(&self) -> Option<u64> {
+        self.file_hash
+    }
+
     pub fn is_loading(&self) -> bool {
         self.loading
     }
@@ -899,20 +926,10 @@ impl ConflictState {
         self.error.as_ref()
     }
 
-    /// Line ranges of the file that block choices wrote while it was shown.
-    pub fn resolved(&self) -> &[Range<usize>] {
-        &self.resolved
-    }
-
-    /// Keeps the resolved ranges only while the file is the one they were
-    /// recorded for.
-    fn check_resolved(&mut self) {
-        let content = self.file.as_ref().map(|f| content_hash(&f.content));
-        if content.is_none() || content != self.resolved_for {
-            self.resolved.clear();
-            self.resolved_before.clear();
-            self.resolved_for = None;
-        }
+    /// Whether it shows the changed side's diff (a conflict without
+    /// blocks), not its card.
+    pub fn shows_changes(&self) -> bool {
+        self.changes
     }
 
     fn relayout(&mut self, show_base: bool) {
@@ -925,11 +942,12 @@ impl ConflictState {
             .file
             .as_ref()
             .map_or_else(Syntax::plain, |f| conflict_syntax(&self.path, f));
+        self.file_hash = self.file.as_ref().map(|f| content_hash(&f.content));
         self.content = self
             .file
             .as_ref()
             .filter(|f| f.kind.is_text())
-            .map(|f| content_hash(&f.content));
+            .and(self.file_hash);
     }
 }
 
@@ -938,6 +956,21 @@ fn content_hash(content: &[u8]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     content.hash(&mut hasher);
     hasher.finish()
+}
+
+/// The block choices made in a conflicted file, shared by every view of it
+/// (One file's resolver and its All files card), so a view loaded again
+/// keeps them. Kept while the file is unmerged or a choice of it can be
+/// undone, and until the operation ends.
+#[derive(Debug, Clone, Default)]
+struct ChoiceHistory {
+    /// Line ranges the choices wrote, for the green marks.
+    resolved: Vec<Range<usize>>,
+    /// `resolved` before each choice, newest last, for undo.
+    before: Vec<Vec<Range<usize>>>,
+    /// Hash of the content `resolved` belongs to: a view of other content
+    /// (the file edited since) shows no marks.
+    content: Option<u64>,
 }
 
 /// A block choice that can be undone: the file before and after it.
@@ -973,6 +1006,8 @@ pub struct RepoState {
     resolved: Vec<PathBuf>,
     /// Block choices, newest last, for undo.
     conflict_undo: Vec<ConflictUndo>,
+    /// The block choices of each conflicted file (see [`ChoiceHistory`]).
+    choices: HashMap<PathBuf, ChoiceHistory>,
     merge_preview: Option<MergePreview>,
     merge_preview_requested: Option<String>,
     rebase_check: Option<RebaseCheck>,
@@ -1125,6 +1160,7 @@ impl RepoState {
             conflict_show_base: false,
             resolved: Vec::new(),
             conflict_undo: Vec::new(),
+            choices: HashMap::new(),
             merge_preview: None,
             merge_preview_requested: None,
             rebase_check: None,
@@ -1343,6 +1379,76 @@ impl RepoState {
 
     pub fn conflict_shows_base(&self) -> bool {
         self.conflict_show_base
+    }
+
+    /// The conflicted file `slot` shows: One file's resolver
+    /// ([`DiffSlot::Changes`]) or a Changes card's in All files mode,
+    /// whether it shows its blocks (or card) or its changed side's diff.
+    pub fn conflict_in(&self, slot: DiffSlot) -> Option<&ConflictState> {
+        match slot {
+            DiffSlot::Changes => self.conflict.as_ref(),
+            DiffSlot::Stream(StreamHost::Changes, file) => {
+                self.streams.conflict(StreamHost::Changes, file)
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Self::conflict_in`], to change.
+    fn conflict_in_mut(&mut self, slot: DiffSlot) -> Option<&mut ConflictState> {
+        match slot {
+            DiffSlot::Changes => self.conflict.as_mut(),
+            DiffSlot::Stream(StreamHost::Changes, file) => {
+                self.streams.conflict_mut(StreamHost::Changes, file)
+            }
+            _ => None,
+        }
+    }
+
+    /// The resolver `slot` shows (its blocks, or the card of a conflict
+    /// without blocks); `None` while it shows the changed side's diff.
+    pub fn resolver_in(&self, slot: DiffSlot) -> Option<&ConflictState> {
+        self.conflict_in(slot).filter(|c| !c.changes)
+    }
+
+    /// The conflict without blocks whose changed side's diff `slot` shows.
+    pub fn conflict_bar_in(&self, slot: DiffSlot) -> Option<&ConflictState> {
+        self.conflict_in(slot).filter(|c| c.changes)
+    }
+
+    /// Every slot showing a conflicted file: One file's, then the cards.
+    fn conflict_slots(&self) -> Vec<DiffSlot> {
+        let mut slots: Vec<DiffSlot> = self
+            .conflict
+            .as_ref()
+            .map(|_| DiffSlot::Changes)
+            .into_iter()
+            .collect();
+        slots.extend(self.streams.conflict_slots());
+        slots
+    }
+
+    /// The slots showing conflicted file `path`.
+    fn conflict_slots_of(&self, path: &Path) -> Vec<DiffSlot> {
+        self.conflict_slots()
+            .into_iter()
+            .filter(|&slot| self.conflict_in(slot).is_some_and(|c| c.path == path))
+            .collect()
+    }
+
+    /// The line ranges block choices wrote in the file `conflict` shows,
+    /// while it holds what they were recorded for (green in the resolver
+    /// and its marks).
+    pub fn conflict_resolved(&self, conflict: &ConflictState) -> &[Range<usize>] {
+        self.choices
+            .get(&conflict.path)
+            .filter(|h| h.content.is_some() && h.content == conflict.content_of_file())
+            .map_or(&[], |h| h.resolved.as_slice())
+    }
+
+    /// The file the last block choice changed (what Undo choice restores).
+    pub fn last_block_choice_path(&self) -> Option<&Path> {
+        self.conflict_undo.last().map(|u| u.path.as_path())
     }
 
     /// Whether a block choice can be undone.
@@ -1731,6 +1837,7 @@ impl RepoState {
     }
 
     fn rebuild_changes(&mut self) {
+        self.streams.changes_dirty = true;
         self.listed = None;
         if self.change_filter.ignored && self.amend.is_none() {
             if let (Some(status), Some(rules)) = (&self.status, &self.ignore.rules) {
@@ -1792,7 +1899,7 @@ impl RepoState {
     pub fn can_restore_endings(&self, paths: &[PathBuf]) -> bool {
         paths.iter().any(|path| {
             self.endings_only.contains(path)
-                || self.diff.as_ref().is_some_and(|d| {
+                || self.changes_diffs().any(|d| {
                     d.target().path == *path
                         && d.diff().is_some_and(|f| {
                             // A final newline comes back only with its line's text.
@@ -1809,24 +1916,28 @@ impl RepoState {
     }
 
     /// Whether Restore BOM has something to do in `paths`: the Changes
-    /// diff's file is among them, shows a UTF-8 byte order mark added or
-    /// removed, and has unstaged edits.
+    /// diff's file (or a loaded Changes card's) is among them, shows a
+    /// UTF-8 byte order mark added or removed, and has unstaged edits.
     pub fn can_restore_bom(&self, paths: &[PathBuf]) -> bool {
-        let Some(path) = self
-            .diff
-            .as_ref()
+        self.changes_diffs()
             .filter(|d| d.diff().is_some_and(|f| f.bom().change.is_some()))
-            .map(|d| d.target().path.clone())
-        else {
-            return false;
-        };
-        paths.contains(&path)
-            && self.status.as_ref().is_some_and(|status| {
-                status
-                    .changes
-                    .iter()
-                    .any(|c| c.path == path && has_unstaged_edit(c))
+            .map(|d| &d.target().path)
+            .filter(|path| paths.contains(path))
+            .any(|path| {
+                self.status.as_ref().is_some_and(|status| {
+                    status
+                        .changes
+                        .iter()
+                        .any(|c| c.path == *path && has_unstaged_edit(c))
+                })
             })
+    }
+
+    /// The Changes diff and the loaded Changes cards.
+    fn changes_diffs(&self) -> impl Iterator<Item = &DiffState> {
+        self.diff
+            .iter()
+            .chain(self.streams.loaded_files(StreamHost::Changes))
     }
 
     /// The commit selection (ARCHITECTURE §3.10).
@@ -1840,10 +1951,29 @@ impl RepoState {
         &self.diff_picks
     }
 
+    /// [`Self::diff_picks`] of a Changes diff: the Changes slot's or a
+    /// loaded Changes card's (empty for other slots).
+    pub fn line_picks(&self, slot: DiffSlot) -> &[PickState] {
+        match slot {
+            DiffSlot::Changes => &self.diff_picks,
+            DiffSlot::Stream(StreamHost::Changes, file) => self.streams.card_picks(file),
+            _ => &[],
+        }
+    }
+
     /// Whether lines of the Changes diff can be picked: a loaded text diff
     /// against HEAD (or of an untracked file), not a rename or copy.
     pub fn can_pick_lines(&self) -> bool {
-        let Some(state) = &self.diff else {
+        self.can_pick_lines_in(DiffSlot::Changes)
+    }
+
+    /// [`Self::can_pick_lines`] for a Changes diff: the Changes slot's or a
+    /// Changes card's (false for other slots).
+    pub fn can_pick_lines_in(&self, slot: DiffSlot) -> bool {
+        if !changes_slot(slot) {
+            return false;
+        }
+        let Some(state) = self.diff_in(slot) else {
             return false;
         };
         let Some(diff) = &state.diff else {
@@ -1864,9 +1994,16 @@ impl RepoState {
     /// Whether the Changes file is committed exactly as staged (staged in
     /// part outside gitbello in a way line picks cannot express).
     pub fn diff_as_staged(&self) -> bool {
-        self.diff
-            .as_ref()
-            .is_some_and(|d| self.selection.pick(&d.target.path) == Some(&FilePick::AsStaged))
+        self.as_staged_in(DiffSlot::Changes)
+    }
+
+    /// [`Self::diff_as_staged`] for a Changes diff: the Changes slot's or a
+    /// Changes card's (false for other slots).
+    pub fn as_staged_in(&self, slot: DiffSlot) -> bool {
+        changes_slot(slot)
+            && self
+                .diff_in(slot)
+                .is_some_and(|d| self.selection.pick(&d.target.path) == Some(&FilePick::AsStaged))
     }
 
     /// Badge of a worktree, by the path `git worktree list` prints.
@@ -1915,7 +2052,16 @@ impl RepoState {
     /// text diff of the matching kind (unstaged for stage and discard,
     /// staged for unstage), not a rename or copy.
     pub fn can_apply_lines(&self, mode: PatchMode) -> bool {
-        let Some(state) = &self.diff else {
+        self.can_apply_lines_in(DiffSlot::Changes, mode)
+    }
+
+    /// [`Self::can_apply_lines`] for a Changes diff: the Changes slot's or a
+    /// Changes card's (false for other slots).
+    pub fn can_apply_lines_in(&self, slot: DiffSlot, mode: PatchMode) -> bool {
+        if !changes_slot(slot) {
+            return false;
+        }
+        let Some(state) = self.diff_in(slot) else {
             return false;
         };
         let kind_ok = match mode {
@@ -2658,8 +2804,8 @@ impl Runtime {
     /// folder.
     pub fn open_version(&self, key: &Path, slot: DiffSlot, side: VersionSide) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
-        let target = match (slot, state.conflict()) {
-            (DiffSlot::Changes, Some(conflict)) => DiffTarget {
+        let target = match state.resolver_in(slot) {
+            Some(conflict) => DiffTarget {
                 kind: DiffKind::Unstaged,
                 path: conflict.path().to_path_buf(),
                 original_path: None,
@@ -3175,7 +3321,11 @@ impl Runtime {
             return;
         };
         let target = shown_target(&self.config, state, target);
-        if slot == DiffSlot::Changes && state.draft.as_ref().is_some_and(|d| d.path != target.path)
+        if slot == DiffSlot::Changes
+            && state
+                .draft
+                .as_ref()
+                .is_some_and(|d| d.target == slot && d.path != target.path)
         {
             state.draft = None;
         }
@@ -3382,12 +3532,21 @@ impl Runtime {
             };
             if !same {
                 state.conflict = Some(ConflictState::new(path.to_path_buf(), kind));
-                if state.draft.as_ref().is_some_and(|d| d.path != path) {
+                if state
+                    .draft
+                    .as_ref()
+                    .is_some_and(|d| d.target == DiffSlot::Changes && d.path != path)
+                {
                     state.draft = None;
                 }
             }
             self.diff_generation += 1;
-            submit_conflict(&self.scheduler, state, self.diff_generation);
+            submit_conflict(
+                &self.scheduler,
+                state,
+                DiffSlot::Changes,
+                self.diff_generation,
+            );
             return;
         }
         // An ignored folder has no diff of its own, and git sees no edits
@@ -3403,35 +3562,32 @@ impl Runtime {
     }
 
     /// Shows the diff of the side that changed (or the only side) of the
-    /// conflict without blocks shown, read-only against the merge base, or
-    /// its card again.
-    pub fn show_conflict_changes(&mut self, key: &Path, on: bool) {
+    /// conflict without blocks `slot` shows (One file's or a Changes
+    /// card's), read-only against the merge base, or its card again.
+    pub fn show_conflict_changes(&mut self, key: &Path, slot: DiffSlot, on: bool) {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
+        if state
+            .conflict_in(slot)
+            .is_none_or(|c| c.changes == on || c.changed_stage().is_none())
+        {
+            return;
+        }
+        if let DiffSlot::Stream(StreamHost::Changes, file) = slot {
+            stream::show_card_changes(&self.scheduler, state, file, on, &mut self.diff_generation);
+            self.pending.push(RuntimeEvent::DiffChanged {
+                repo: key.to_path_buf(),
+                slot,
+            });
+            return;
+        }
         let Some(conflict) = state.conflict.as_mut() else {
             return;
         };
-        let stage = match conflict.kind {
-            ConflictKind::ModifyDelete { deleted_by_us } => {
-                if deleted_by_us {
-                    3
-                } else {
-                    2
-                }
-            }
-            ConflictKind::AddedByOne { by_us } => {
-                if by_us {
-                    2
-                } else {
-                    3
-                }
-            }
-            _ => return,
-        };
-        if conflict.changes == on {
+        let Some(stage) = conflict.changed_stage() else {
             return;
-        }
+        };
         conflict.changes = on;
         let target = on.then(|| DiffTarget {
             kind: DiffKind::ConflictSide { stage },
@@ -3489,14 +3645,30 @@ impl Runtime {
     /// Picks or unpicks lines of the Changes diff (a hunk header takes its
     /// hunk). False when its lines cannot be picked.
     pub fn pick_lines(&mut self, key: &Path, lines: &[usize], include: bool) -> bool {
+        self.pick_lines_in(key, DiffSlot::Changes, lines, include)
+    }
+
+    /// [`Self::pick_lines`] of a Changes diff: the Changes slot's or a
+    /// Changes card's.
+    pub fn pick_lines_in(
+        &mut self,
+        key: &Path,
+        slot: DiffSlot,
+        lines: &[usize],
+        include: bool,
+    ) -> bool {
         let Some(state) = self
             .repos
             .get_mut(key)
-            .filter(|s| s.can_pick_lines() && !s.commit_mode().locks_picks())
+            .filter(|s| s.can_pick_lines_in(slot) && !s.commit_mode().locks_picks())
         else {
             return false;
         };
-        let changed = match &state.diff {
+        let diff = match slot {
+            DiffSlot::Stream(host, file) => state.streams.file(host, file),
+            _ => state.diff.as_ref(),
+        };
+        let changed = match diff {
             Some(DiffState {
                 target,
                 diff: Some(diff),
@@ -3513,6 +3685,7 @@ impl Runtime {
         if changed {
             if let Some(state) = self.repos.get_mut(key) {
                 refresh_diff_picks(state);
+                refresh_stream_picks(state);
                 if state.change_filter.uses_picks() {
                     state.rebuild_changes();
                 }
@@ -3563,12 +3736,24 @@ impl Runtime {
     /// selected diff; a hunk header takes its whole hunk). `None` when the
     /// diff does not allow it or no change is selected.
     pub fn apply_lines(&self, key: &Path, lines: &[usize], mode: PatchMode) -> Option<JobId> {
+        self.apply_lines_in(key, DiffSlot::Changes, lines, mode)
+    }
+
+    /// [`Self::apply_lines`] on a Changes diff: the Changes slot's or a
+    /// Changes card's.
+    pub fn apply_lines_in(
+        &self,
+        key: &Path,
+        slot: DiffSlot,
+        lines: &[usize],
+        mode: PatchMode,
+    ) -> Option<JobId> {
         let state = self.repos.get(key)?;
-        if !state.can_apply_lines(mode) {
+        if !state.can_apply_lines_in(slot, mode) {
             return None;
         }
         let toplevel = self.toplevel_of(key)?;
-        let diff_state = state.diff.as_ref()?;
+        let diff_state = state.diff_in(slot)?;
         let diff = diff_state.diff.as_ref()?;
         let path = diff_state.target.path.clone();
         let git_path = path.to_string_lossy().replace('\\', "/");
@@ -4705,8 +4890,10 @@ impl Runtime {
         )))
     }
 
-    /// Resolves conflict block `block` of the selected conflicted file
-    /// `path` with `choice`. The file is staged once no block is left.
+    /// Resolves conflict block `block` of conflicted file `path` (shown in
+    /// One file's resolver or a Changes card, or both) with `choice`. Every
+    /// view of the file shows the result at once; the file is staged once no
+    /// block is left.
     pub fn resolve_block(
         &mut self,
         key: &Path,
@@ -4717,8 +4904,22 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
         let show_base = state.conflict_show_base;
-        let conflict = state.conflict.as_mut().filter(|c| c.path == path)?;
-        let file = conflict.file.as_ref()?;
+        let mut slots = state.conflict_slots_of(path);
+        // The resolver typed in holds the file's newest text (saved before
+        // the choice): the choice reads that one, not another view's
+        // resolver of the file read before the typing.
+        let typed = state
+            .draft
+            .as_ref()
+            .filter(|d| d.conflict && d.path == path)
+            .map(|d| d.target);
+        if let Some(at) = typed.and_then(|target| slots.iter().position(|&s| s == target)) {
+            slots.swap(0, at);
+        }
+        let file = slots
+            .iter()
+            .filter_map(|&slot| state.conflict_in(slot)?.file.as_ref())
+            .next()?;
         let (kind, sizes) = (file.kind, (file.ours_size, file.theirs_size));
         let before = file.content.clone();
         let found = file.blocks.get(block).cloned();
@@ -4729,23 +4930,32 @@ impl Runtime {
         if !state.follow_conflict_choice(path, &after) {
             return None;
         }
-        let conflict = state.conflict.as_mut().filter(|c| c.path == path)?;
-        conflict.check_resolved();
-        conflict.resolved_before.push(conflict.resolved.clone());
-        if let Some(found) = &found {
-            merge::record_choice(&mut conflict.resolved, found, choice);
+        // The choice is recorded for the file, whichever view made it; a
+        // history of other content (the file edited since) starts again.
+        let history = state.choices.entry(path.to_path_buf()).or_default();
+        if history.content != Some(content_hash(&before)) {
+            *history = ChoiceHistory::default();
         }
-        conflict.resolved_for = Some(content_hash(&after));
+        history.before.push(history.resolved.clone());
+        if let Some(found) = &found {
+            merge::record_choice(&mut history.resolved, found, choice);
+        }
+        history.content = Some(content_hash(&after));
         // Show the result at once; the reload after the write confirms it.
-        let mut next = ConflictFile::new(path.to_path_buf(), kind, Some(after.clone()));
-        (next.ours_size, next.theirs_size) = sizes;
-        conflict.file = Some(next);
-        conflict.relayout(show_base);
-        submit_conflict_states(&self.scheduler, state);
-        self.pending.push(RuntimeEvent::DiffChanged {
-            repo: key.to_path_buf(),
-            slot: DiffSlot::Changes,
-        });
+        for slot in slots {
+            let Some(conflict) = state.conflict_in_mut(slot) else {
+                continue;
+            };
+            let mut next = ConflictFile::new(path.to_path_buf(), kind, Some(after.clone()));
+            (next.ours_size, next.theirs_size) = sizes;
+            conflict.file = Some(next);
+            conflict.relayout(show_base);
+            submit_conflict_states(&self.scheduler, state, slot);
+            self.pending.push(RuntimeEvent::DiffChanged {
+                repo: key.to_path_buf(),
+                slot,
+            });
+        }
         let path = path.to_path_buf();
         let op = ConflictOp::Write {
             path: path.clone(),
@@ -4782,9 +4992,11 @@ impl Runtime {
             state.diff = None;
             state.conflict = Some(ConflictState::new(undo.path.clone(), ConflictKind::Content));
         }
-        if let Some(conflict) = state.conflict.as_mut().filter(|c| c.path == undo.path) {
-            conflict.resolved = conflict.resolved_before.pop().unwrap_or_default();
-            conflict.resolved_for = Some(content_hash(&undo.before));
+        // A card of the file shows its conflicts again once the status says
+        // it is conflicted (the Changes list taken again).
+        if let Some(history) = state.choices.get_mut(&undo.path) {
+            history.resolved = history.before.pop().unwrap_or_default();
+            history.content = Some(content_hash(&undo.before));
         }
         let op = ConflictOp::Restore {
             path: undo.path,
@@ -4883,12 +5095,14 @@ impl Runtime {
             return;
         };
         state.conflict_show_base = show;
-        if let Some(conflict) = state.conflict.as_mut() {
-            conflict.relayout(show);
-            self.pending.push(RuntimeEvent::DiffChanged {
-                repo: key.to_path_buf(),
-                slot: DiffSlot::Changes,
-            });
+        for slot in state.conflict_slots() {
+            if let Some(conflict) = state.conflict_in_mut(slot) {
+                conflict.relayout(show);
+                self.pending.push(RuntimeEvent::DiffChanged {
+                    repo: key.to_path_buf(),
+                    slot,
+                });
+            }
         }
     }
 
@@ -5235,6 +5449,7 @@ impl Runtime {
             self.apply(event, &mut out);
         }
         self.reload_dirty_graphs(&held, &mut out);
+        self.advance_changes_streams(&mut out);
         self.swap_reloaded_graphs(&mut out);
         self.report_refreshing(&mut out);
         self.advance_searches(&mut out);
@@ -5252,6 +5467,20 @@ impl Runtime {
             out.push(RuntimeEvent::CommandsLogged);
         }
         out
+    }
+
+    /// Each repository's Changes stream takes what changed since the last
+    /// poll (see [`advance_changes_stream`]).
+    fn advance_changes_streams(&mut self, out: &mut Vec<RuntimeEvent>) {
+        for state in self.repos.values_mut() {
+            advance_changes_stream(
+                &self.scheduler,
+                &self.config,
+                state,
+                &mut self.diff_generation,
+                out,
+            );
+        }
     }
 
     fn apply(&mut self, event: Event, out: &mut Vec<RuntimeEvent>) {
@@ -5475,9 +5704,9 @@ impl Runtime {
             let landed = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
             apply_diff(state, DiffSlot::Changes, kind, &repo, out);
             if landed {
-                git_diff_shown(state);
+                git_diff_shown(state, DiffSlot::Changes);
             }
-            sync_draft(&self.scheduler, state);
+            sync_draft(&self.scheduler, state, DiffSlot::Changes);
             state.show_draft(&self.scheduler);
             submit_image_reread(&self.scheduler, state, DiffSlot::Changes);
             refresh_diff_picks(state);
@@ -5532,6 +5761,10 @@ impl Runtime {
         }
         if label == STREAM_FIND_JOB_LABEL {
             apply_stream_find(state, job, kind, &repo, out);
+            return;
+        }
+        if label == STREAM_STATS_JOB_LABEL {
+            apply_stream_stats(state, job, kind);
             return;
         }
         if label == FILE_COMMIT_JOB_LABEL {
@@ -5673,7 +5906,18 @@ impl Runtime {
             }
         }
         if label == CONFLICT_JOB_LABEL {
-            apply_conflict(&self.scheduler, state, kind, &repo, out);
+            let landed = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
+            apply_conflict(&self.scheduler, state, job, kind, &repo, out);
+            if landed {
+                stream::card_conflict_landed(
+                    &self.scheduler,
+                    &self.config,
+                    state,
+                    &mut self.diff_generation,
+                    &repo,
+                    out,
+                );
+            }
             return;
         }
         if label == GENERATED_SCAN_JOB_LABEL {
@@ -5869,6 +6113,7 @@ impl Runtime {
                     if state.loaded.contains(refresh) && refresh_unchanged(state, &output) =>
                 {
                     if refresh == RefreshKind::Status {
+                        state.streams.changes_reload = true;
                         submit_endings_scan(&self.scheduler, state);
                         folded::submit_generated_scan(&self.scheduler, state);
                         // These read more than the status shows (ignored
@@ -5884,7 +6129,10 @@ impl Runtime {
                         blame_after_status(&self.scheduler, state, out);
                         repo_search_after_status(&self.scheduler, state);
                         // Conflict markers live in the files, not the status.
-                        if state.conflict.is_some() || state.operation.is_some() {
+                        if state.conflict.is_some()
+                            || state.operation.is_some()
+                            || !state.streams.conflict_slots().is_empty()
+                        {
                             self.diff_generation += 1;
                             after_status_conflicts(&self.scheduler, state, self.diff_generation);
                         }
@@ -5905,6 +6153,8 @@ impl Runtime {
                         submit_finished_scan(&self.scheduler, state);
                     }
                     if refresh == RefreshKind::Status {
+                        state.streams.changes_reload = true;
+                        state.streams.changes_count = true;
                         submit_endings_scan(&self.scheduler, state);
                         folded::submit_generated_scan(&self.scheduler, state);
                         refresh_amend(&self.scheduler, state);
@@ -6400,6 +6650,13 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
             if details.is_some() {
                 state.end_amend();
             }
+            if state.operation.is_some() && details.is_none() {
+                // The operation ended (finished or aborted): its block
+                // choices can no longer be undone, and a later conflict of
+                // the same files starts clean.
+                state.choices.clear();
+                state.conflict_undo.clear();
+            }
             state.operation = details.as_ref().map(|d| d.kind);
             state.operation_details = details;
             // Resolved files are grouped with the conflicts only during one.
@@ -6442,6 +6699,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::AmendChanges { .. }
         | JobOutput::Commit(_)
         | JobOutput::StreamFind(_)
+        | JobOutput::StreamStats(_)
         | JobOutput::Compare { .. }
         | JobOutput::Discarded(_)
         | JobOutput::PatchCheck(_)
@@ -6725,16 +6983,28 @@ fn submit_head_info(scheduler: &JobScheduler, key: &Path) {
     }));
 }
 
-/// Starts loading the selected conflicted file as `generation`.
-fn submit_conflict(scheduler: &JobScheduler, state: &mut RepoState, generation: u64) {
+/// Starts loading the conflicted file `slot` shows (One file's resolver or
+/// a Changes card's) as `generation`.
+fn submit_conflict(
+    scheduler: &JobScheduler,
+    state: &mut RepoState,
+    slot: DiffSlot,
+    generation: u64,
+) {
     let key = state.key.clone();
-    let (Some(conflict), Some(toplevel)) = (state.conflict.as_mut(), state.toplevel.clone()) else {
+    let Some(toplevel) = state.toplevel.clone() else {
         return;
     };
+    let Some(conflict) = state.conflict_in_mut(slot) else {
+        return;
+    };
+    if let Some(job) = conflict.job.take().filter(|_| conflict.loading) {
+        scheduler.cancel(job);
+    }
     conflict.generation = generation;
     conflict.loading = true;
     let (path, kind) = (conflict.path.clone(), conflict.kind);
-    scheduler.submit(JobSpec::read(&key, CONFLICT_JOB_LABEL, move |ctx| {
+    let job = scheduler.submit(JobSpec::read(&key, CONFLICT_JOB_LABEL, move |ctx| {
         let file = ctx
             .backend()
             .conflict_file(&toplevel, &path, kind, ctx.cancel_token())?;
@@ -6755,28 +7025,43 @@ fn submit_conflict(scheduler: &JobScheduler, state: &mut RepoState, generation: 
             images: images.map(Box::new),
         })
     }));
+    if let Some(conflict) = state.conflict_in_mut(slot) {
+        conflict.job = Some(job);
+    }
 }
 
-/// Stores a loaded conflicted file if it is still the current one; a text
-/// file without conflict blocks left is staged as resolved.
+/// Stores a loaded conflicted file in the slot whose load it is, if any; a
+/// text file without conflict blocks left is staged as resolved.
 fn apply_conflict(
     scheduler: &JobScheduler,
     state: &mut RepoState,
+    job: JobId,
     kind: EventKind,
     repo: &Path,
     out: &mut Vec<RuntimeEvent>,
 ) {
-    let mut resolved = None;
     let show_base = state.conflict_show_base;
-    let Some(conflict) = state.conflict.as_mut() else {
+    let Some(slot) = state.conflict_slots().into_iter().find(|&slot| {
+        state
+            .conflict_in(slot)
+            .is_some_and(|c| c.loading && c.job == Some(job))
+    }) else {
         return;
     };
+    let mut resolved = None;
     match kind {
         EventKind::Finished(Ok(JobOutput::Conflict {
             generation,
             file,
             images,
-        })) if generation == conflict.generation && file.path == conflict.path => {
+        })) => {
+            let Some(conflict) = state
+                .conflict_in_mut(slot)
+                .filter(|c| c.generation == generation && c.path == file.path)
+            else {
+                return;
+            };
+            conflict.job = None;
             conflict.loading = false;
             conflict.error = None;
             conflict.images = images.map(|i| *i);
@@ -6785,29 +7070,43 @@ fn apply_conflict(
             }
             conflict.kind = file.kind;
             conflict.file = Some(*file);
-            conflict.check_resolved();
             conflict.relayout(show_base);
             // The draft follows the file read (or keeps its edits), and the
             // resolver shows the draft's text.
-            sync_conflict_draft(scheduler, state);
+            sync_conflict_draft(scheduler, state, slot);
             state.show_draft(scheduler);
         }
-        EventKind::Finished(Err(error))
-            if error.kind != GitErrorKind::Cancelled && conflict.loading =>
-        {
+        EventKind::Finished(Err(error)) if error.kind != GitErrorKind::Cancelled => {
+            let Some(conflict) = state.conflict_in_mut(slot) else {
+                return;
+            };
+            conflict.job = None;
             conflict.loading = false;
             conflict.error = Some(error);
         }
         _ => return,
     }
-    submit_conflict_states(scheduler, state);
+    submit_conflict_states(scheduler, state, slot);
     if let Some(path) = resolved.filter(|p| state.is_unmerged(p)) {
         submit_mark_resolved(scheduler, state, vec![path]);
     }
     out.push(RuntimeEvent::DiffChanged {
         repo: repo.to_path_buf(),
-        slot: DiffSlot::Changes,
+        slot,
     });
+}
+
+/// Drops the block choices of files no longer unmerged whose choices can
+/// no longer be undone (every file's go when the operation ends, see
+/// `JobOutput::Operation`).
+fn prune_choices(state: &mut RepoState) {
+    let keep: HashSet<PathBuf> = state
+        .choices
+        .keys()
+        .filter(|p| state.is_unmerged(p) || state.conflict_undo.iter().any(|u| &u.path == *p))
+        .cloned()
+        .collect();
+    state.choices.retain(|p, _| keep.contains(p));
 }
 
 /// Stages conflicted files whose markers are gone.
@@ -6845,7 +7144,7 @@ fn after_status_conflicts(scheduler: &JobScheduler, state: &mut RepoState, gener
     }
     if let Some(path) = state.conflict.as_ref().map(|c| c.path.clone()) {
         if state.is_unmerged(&path) {
-            submit_conflict(scheduler, state, generation);
+            submit_conflict(scheduler, state, DiffSlot::Changes, generation);
         } else {
             state.conflict = None;
             let target = state
@@ -6859,6 +7158,17 @@ fn after_status_conflicts(scheduler: &JobScheduler, state: &mut RepoState, gener
             }
         }
     }
+    // The cards' resolvers read their files again (one whose file is no
+    // longer conflicted closes as the Changes list is taken again).
+    for slot in state.streams.conflict_slots() {
+        let unmerged = state
+            .conflict_in(slot)
+            .is_some_and(|c| state.is_unmerged(&c.path));
+        if unmerged {
+            submit_conflict(scheduler, state, slot, generation);
+        }
+    }
+    prune_choices(state);
     let Some(status) = &state.status else {
         return;
     };
@@ -7252,10 +7562,12 @@ fn shown_target(config: &Config, state: &RepoState, mut target: DiffTarget) -> D
 fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, generation: u64) {
     let key = state.key.clone();
     let toplevel = state.toplevel.clone();
-    let as_staged = slot == DiffSlot::Changes && state.diff_as_staged();
+    let as_staged = state.as_staged_in(slot);
     let shown = state.diff_in(slot).map(|d| d.target.clone());
     let inputs = match (slot, shown) {
-        (DiffSlot::Changes, Some(target)) => diff_inputs(state, &target),
+        (DiffSlot::Changes | DiffSlot::Stream(StreamHost::Changes, _), Some(target)) => {
+            diff_inputs(state, &target)
+        }
         _ => None,
     };
     let (Some(diff), Some(toplevel)) = (state.diff_mut(slot), toplevel) else {
@@ -7869,11 +8181,11 @@ fn is_working_kind(kind: DiffKind) -> bool {
     )
 }
 
-/// Starts finding the line states of the conflicted file shown when its
-/// content has none yet.
-fn submit_conflict_states(scheduler: &JobScheduler, state: &mut RepoState) {
+/// Starts finding the line states of the conflicted file `slot` shows
+/// when its content has none yet.
+fn submit_conflict_states(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot) {
     let key = state.key.clone();
-    let Some(conflict) = state.conflict.as_mut() else {
+    let Some(conflict) = state.conflict_in_mut(slot) else {
         return;
     };
     let Some(hash) = conflict.content else {
@@ -7965,7 +8277,10 @@ fn apply_line_states(
         break;
     }
     if changed.is_none() {
-        if let Some(conflict) = state.conflict.as_mut() {
+        for slot in state.conflict_slots() {
+            let Some(conflict) = state.conflict_in_mut(slot) else {
+                continue;
+            };
             if conflict.states_job.is_some_and(|(j, _)| j == job) {
                 conflict.states_job = None;
                 if let Some(output) = &output {
@@ -7974,7 +8289,8 @@ fn apply_line_states(
                         conflict.states = Some((hash, Arc::clone(new)));
                     }
                 }
-                changed = Some(DiffSlot::Changes);
+                changed = Some(slot);
+                break;
             }
         }
     }
@@ -8060,6 +8376,14 @@ fn apply_old_file(
     }
 }
 
+/// Whether `slot` holds a Changes diff: the Changes slot or a Changes card.
+fn changes_slot(slot: DiffSlot) -> bool {
+    matches!(
+        slot,
+        DiffSlot::Changes | DiffSlot::Stream(StreamHost::Changes, _)
+    )
+}
+
 /// Recomputes [`RepoState::diff_picks`] after the diff or the selection changed.
 fn refresh_diff_picks(state: &mut RepoState) {
     state.diff_picks = if state.can_pick_lines() {
@@ -8143,8 +8467,13 @@ fn apply_diff(
             diff: Some(diff),
             ..
         }),
-    ) = (resolve, &state.diff)
-    {
+    ) = (
+        resolve,
+        match slot {
+            DiffSlot::Stream(host, file) => state.streams.file(host, file),
+            _ => state.diff.as_ref(),
+        },
+    ) {
         state
             .selection
             .resolve_as_staged(&target.path, diff, &staged);

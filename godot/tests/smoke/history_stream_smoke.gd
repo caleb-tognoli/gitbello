@@ -244,6 +244,28 @@ func run() -> void:
 	expect(await wait_until(func() -> bool:
 		return details2.file_list().row_count() == 9 and details2.diff_panel().view().row_count() > 0), "the diff shows")
 	expect(Actions.is_enabled(&"diff.find"), "Find in file runs again")
+
+	# A file selected in the same frame All files turns on keeps its
+	# selection, its card scrolled to the top (either order).
+	var files2: CommitFileList = details2.file_list()
+	var stream2: DiffStream = details2.stream()
+	for selects_first: bool in [false, true]:
+		var same_frame: String = "f.txt" if selects_first else "g.txt"
+		if selects_first:
+			files2.select_only(page2.session.commit_file_index(same_frame))
+			Actions.run_action(&"history.all_files")
+		else:
+			Actions.run_action(&"history.all_files")
+			files2.select_only(page2.session.commit_file_index(same_frame))
+		expect(await wait_until(func() -> bool:
+			return stream2.entry_count() == 9 and _top_ready(stream2)), "the stream loads (%s)" % same_frame)
+		for frame: int in 10:
+			await get_tree().process_frame
+		expect_eq(files2.path_at(files2.cursor), same_frame, "the selection made with the toggle stays")
+		expect_eq(stream2.top_entry(), stream2.entry_of_file(stream2.file_of_path(same_frame)),
+				"its card is at the top (%s)" % same_frame)
+		Actions.run_action(&"history.all_files")
+		expect(not details2.all_files(), "off again")
 	again.queue_free()
 	await get_tree().process_frame
 

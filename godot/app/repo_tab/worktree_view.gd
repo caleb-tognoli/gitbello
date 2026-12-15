@@ -603,8 +603,11 @@ func file_history_target() -> Dictionary:
 	var diff: DiffView = null
 	match view:
 		View.CHANGES:
-			path = _changes.current_path()
-			diff = _changes.diff_panel().view()
+			# One file's diff, or the card that has the focus in All files.
+			var panel: DiffPanel = _changes.shown_diff_panel()
+			var slot: String = _changes.shown_slot()
+			path = _changes.current_path() if slot == "changes" else _changes.changes_stream().path_of(panel)
+			diff = panel.view() if panel != null else null
 		View.SHELVES:
 			path = _changes.selected_shelf_file()
 		View.FILE:

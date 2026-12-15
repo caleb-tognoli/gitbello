@@ -450,6 +450,82 @@ A refresh is `git status` over the 20,000 untracked files either way; the
 tree's build is a small part of it: `gitbello-cli file-tree <repo> --changes
 --time` (release) builds the 220 folders and 20,220 rows in 8.6-9.9 ms.
 
+## Changes' All files mode
+
+The same `tree_bench.tscn` run on the same 20,000 new files then turns on
+All files in Changes: a card per file. Windowed at 1280×800 off screen,
+release gdext, Windows 11, 20 cores, with other sessions' builds running
+(the list's own refresh took 1.4-1.9 s in this run against 0.5 s in the
+tree run above, so compare the two columns of a row, not runs):
+(2026-12-12)
+
+```text
+turn on (to the top card loaded)        342 ms, 20,000 cards
+line counts (numstat + 20,000 sizes)    1,496 ms in the background
+refresh to the new card                 p50 1,581 ms, max 1,711 ms
+  the list's, same run                  p50 1,425 ms, max 1,956 ms
+  the stream's read of every entry      28.6-30.0 ms (stream_shape 2.3-3.0 ms)
+scroll a row a frame                    p50 5.88 ms, p95 11.4 ms
+scroll a page a frame                   p50 19.7 ms, p95 28.7 ms
+content height changes while scrolling  0-1 of 240 frames
+panels made                             11 (110 ms in all)
+Godot static memory                     263.9 MB at the end
+```
+
+The stream reads its entries as numbers (`RepoSession.stream_shape`, nine
+per entry: file, flags, state, rows, estimates, lines added and removed)
+and reads a card's whole row only when it shows; before that, reading
+20,000 rows took 0.9-1.3 s per refresh and turning on took 1.9 s. A page a
+frame puts about eleven new one-line cards on screen each frame (about a
+millisecond each to fill); the strip's overview of the 20,000 entries is
+fetched at most every 150 ms while cards load.
+
+### Typing in a card
+
+`stream_bench.tscn -- --typing=<file>`: 200 keys typed at the end of an
+added line, each timed from the key event to the end of the frame that
+shows it, in the file's Changes card and then in One file. A throwaway
+repository with 68 changed files (67 of 120 lines, one of 3,000 lines with
+60 changed lines). Windowed off screen, debug gdext, Windows 11, 20 cores,
+other sessions' test runs and builds going on (CPU 16-100 % around the
+runs, sampled before each).
+(2026-12-13)
+
+```text
+file          card: p50 / p99 / max       One file: p50 / p99 / max
+120 lines     11.66 / 13.44 / 13.65 ms    11.66 / 11.76 / 11.79 ms
+              13.84 / 37.66 / 57.12 ms    11.60 / 21.11 / 26.26 ms   (load not sampled)
+3,000 lines   11.71 / 11.80 / 14.39 ms    11.71 / 17.61 / 17.67 ms   (CPU 90 %)
+              11.69 / 17.62 / 23.43 ms    11.70 / 17.64 / 22.03 ms
+```
+
+A key shows on the next frame in both: the medians are the frame time
+(vsync), and a card costs nothing a frame of its own doesn't; the tails
+are the busy machine's.
+
+### Conflicts in cards
+
+A throwaway merge stopped on 200 conflicted files (60 lines, two blocks
+each) with 20 clean edits, `gitbello-cli stream <repo> --changes --rows
+<window> --time`, release build, Windows 11, 20 cores, other sessions'
+test runs going on. The status refresh is the median of five, each timed
+until every job it started is done.
+(2026-12-13)
+
+```text
+turn on (to the window's 12 resolver cards read)   91-119 ms
+line counts (numstat)                              220-228 ms in the background
+status refresh, 12 resolver cards in the window    147-197 ms
+  the same with 12 clean cards in the window       76-77 ms
+  All files off                                    70-80 ms
+a block choice to its card redrawn (windowed)      8.5-10.0 ms
+```
+
+A status refresh reads every loaded resolver card again (as One file reads
+its resolver), about 6-10 ms a card: 70-120 ms over the clean window,
+which misses the +50 ms target (left for a later change). Skipping the read of a card whose file is the
+text its resolver already holds would remove most of it.
+
 ## Syntax highlighting: more scripting languages
 
 Lexing, release `gitbello-cli highlight-bench` as in P1. The six new

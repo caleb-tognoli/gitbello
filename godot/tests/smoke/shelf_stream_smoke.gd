@@ -140,6 +140,22 @@ func run() -> void:
 	view2.shelf_band().select_shelf(String(page2.session.shelves()[0]["oid"]))
 	expect(await wait_until(func() -> bool: return view2.shelf_stream().entry_count() == FILES.size()), "with its cards")
 
+	# A file chosen in the same frame All files turns on keeps its
+	# selection, its card at the top.
+	var files2: ShelfFileList = view2.shelf_files()
+	expect(await wait_until(func() -> bool: return files2.row_count() == FILES.size()), "the shelf's files list")
+	files2.choose_path("a.txt")
+	expect(Actions.run_action(&"shelf.all_files"), "off")
+	expect(Actions.run_action(&"shelf.all_files"), "on again")
+	expect(files2.choose_path("s.txt"), "s.txt chosen in the same frame")
+	var stream2: DiffStream = view2.shelf_stream()
+	expect(await wait_until(func() -> bool:
+		return stream2.entry_count() == FILES.size() and _top_ready(stream2)), "the cards load")
+	for frame: int in 10:
+		await get_tree().process_frame
+	expect_eq(files2.path_at(files2.cursor), "s.txt", "the file chosen with the toggle stays selected")
+	expect_eq(stream2.top_entry(), stream2.entry_of_file(stream2.file_of_path("s.txt")), "its card at the top")
+
 	# Off: one file as before.
 	expect(Actions.run_action(&"shelf.all_files"), "All files runs again")
 	expect(not Core.shelf_all_files(), "saved off")

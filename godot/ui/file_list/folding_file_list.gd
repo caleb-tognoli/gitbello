@@ -22,6 +22,11 @@ const FETCH_MARGIN: int = 64
 var session: RepoSession = null
 ## Whose groups these are: `changes`, `commit` or `compare`.
 var fold_list: String = ""
+## Asked before a group or folder closes: called with `(index, close)`
+## (index -1: Collapse all folders), it runs `close` to go on (Changes asks
+## first about a card's unsaved typing the close would hide). Unset: it
+## closes at once.
+var before_close: Callable = Callable()
 
 ## The rows were read again after a folder or group opened or closed here.
 signal rows_reread()
@@ -154,6 +159,15 @@ func first_path_of(index: int) -> String:
 func set_folders_open(open: bool) -> void:
 	if session == null:
 		return
+	if not open and before_close.is_valid():
+		before_close.call(-1, func() -> void: _set_folders_open_now(open))
+		return
+	_set_folders_open_now(open)
+
+
+func _set_folders_open_now(open: bool) -> void:
+	if session == null:
+		return
 	var path: String = path_at(cursor)
 	var data: Dictionary = row(cursor)
 	if not session.set_tree_folders_open(tree_list(), open):
@@ -233,8 +247,18 @@ func parent_of(index: int) -> int:
 
 
 ## Opens or closes the group or folder of row `index`; the cursor goes to
-## it.
+## it. Closing asks `before_close` first, when set.
 func set_group_open(index: int, open: bool) -> void:
+	var data: Dictionary = row(index)
+	if not is_header(data) or bool(data.get("open", false)) == open or session == null:
+		return
+	if not open and before_close.is_valid():
+		before_close.call(index, func() -> void: _set_group_open_now(index, open))
+		return
+	_set_group_open_now(index, open)
+
+
+func _set_group_open_now(index: int, open: bool) -> void:
 	var data: Dictionary = row(index)
 	if not is_header(data) or bool(data.get("open", false)) == open or session == null:
 		return

@@ -25,7 +25,8 @@ const MENUS: Array[Array] = [
 		["History", [&"history.current_branch", &"history.all_branches", &"", &"history.compact_rows",
 			&"history.detailed_rows", &"", &"history.toggle_graph", &"", &"history.show_all",
 			&"history.show_matches", &"", &"history.all_files", &"history.collapse_all", &"history.expand_all", &"",
-			&"history.folder_history"]], &"",
+			&"history.folder_history"]],
+		["Changes", [&"changes.all_files", &"changes.collapse_all", &"changes.expand_all"]], &"",
 		&"app.command_palette", &"view.toggle_git_log"]],
 	["Repository", [&"sync.fetch", "Fast-forward", &"",
 		&"repo.remotes", &"repo.tags", &"tag.push_all", &"repo.ignore_rules", &"repo.folded_files", &"", &"changes.shelve", &"shelf.restore_left", &"repo.apply_patch", &"",
@@ -216,7 +217,7 @@ func _fill(popup: ActionMenu, ids: Array) -> void:
 ## by `dynamic_menus`, an Array is a static submenu.
 ## Icons of the submenus, by title.
 const SUB_ICONS: Dictionary[String, StringName] = {
-	"Open recent": &"Clock", "Diff": &"Panels2", "History": &"RowsTwoLine",
+	"Open recent": &"Clock", "Diff": &"Panels2", "History": &"RowsTwoLine", "Changes": &"GitCommit",
 	"Open in": &"ExternalLink", "Copy": &"ActionCopy", "Sync": &"Reload", "Fast-forward": &"GitFastForward",
 }
 

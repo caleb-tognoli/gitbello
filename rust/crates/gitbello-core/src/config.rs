@@ -232,6 +232,9 @@ pub struct Config {
     pub compare_all_files: bool,
     /// A shelf's preview shows every file in one scroll (All files mode).
     pub shelf_all_files: bool,
+    /// Changes' diff shows every changed file in one scroll (All files
+    /// mode).
+    pub changes_all_files: bool,
     /// Draw the commit graph beside History's rows.
     pub history_graph: bool,
     /// History's search shows only the matching commits (else highlights
@@ -368,6 +371,7 @@ impl Default for Config {
             history_all_files: false,
             compare_all_files: false,
             shelf_all_files: false,
+            changes_all_files: false,
             history_graph: true,
             history_only_matches: false,
             blame_ignore_whitespace: false,
@@ -512,6 +516,7 @@ const KEYS: &[&str] = &[
     "history_all_files",
     "compare_all_files",
     "shelf_all_files",
+    "changes_all_files",
     "history_graph",
     "history_only_matches",
     "blame_ignore_whitespace",
@@ -648,6 +653,7 @@ impl Config {
             history_all_files: take_bool(&mut table, "history_all_files")?.unwrap_or(false),
             compare_all_files: take_bool(&mut table, "compare_all_files")?.unwrap_or(false),
             shelf_all_files: take_bool(&mut table, "shelf_all_files")?.unwrap_or(false),
+            changes_all_files: take_bool(&mut table, "changes_all_files")?.unwrap_or(false),
             history_graph: take_bool(&mut table, "history_graph")?.unwrap_or(true),
             history_only_matches: take_bool(&mut table, "history_only_matches")?.unwrap_or(false),
             blame_ignore_whitespace: take_bool(&mut table, "blame_ignore_whitespace")?
@@ -778,6 +784,10 @@ impl Config {
         table.insert(
             "shelf_all_files".into(),
             Value::Boolean(self.shelf_all_files),
+        );
+        table.insert(
+            "changes_all_files".into(),
+            Value::Boolean(self.changes_all_files),
         );
         table.insert("history_graph".into(), Value::Boolean(self.history_graph));
         table.insert(
@@ -1195,6 +1205,7 @@ mod tests {
             history_all_files: true,
             compare_all_files: true,
             shelf_all_files: true,
+            changes_all_files: true,
             history_graph: false,
             history_only_matches: true,
             blame_ignore_whitespace: true,

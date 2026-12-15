@@ -34,10 +34,16 @@ impl RepoState {
     /// Whether "Shelve lines…" can take lines of the Changes diff: lines
     /// that can be picked, of a file HEAD has, outside an amend.
     pub fn can_shelve_lines(&self) -> bool {
-        let (Some(state), Some(status)) = (&self.diff, self.status()) else {
+        self.can_shelve_lines_in(DiffSlot::Changes)
+    }
+
+    /// [`Self::can_shelve_lines`] for a Changes diff: the Changes slot's or
+    /// a Changes card's.
+    pub fn can_shelve_lines_in(&self, slot: DiffSlot) -> bool {
+        let (Some(state), Some(status)) = (self.diff_in(slot), self.status()) else {
             return false;
         };
-        self.can_pick_lines()
+        self.can_pick_lines_in(slot)
             && !self.is_amending()
             && state.target.kind == DiffKind::Head
             && can_shelve_part(status, &state.target.path)
@@ -85,8 +91,23 @@ impl Runtime {
     /// takes its hunk) as `name`. The file's other lines keep their ticks.
     /// `None` unless [`RepoState::can_shelve_lines`]. Label [`SHELVE_JOB_LABEL`].
     pub fn shelve_lines(&self, key: &Path, lines: &[usize], name: &str) -> Option<JobId> {
-        let state = self.repos.get(key).filter(|s| s.can_shelve_lines())?;
-        let diff_state = state.diff.as_ref()?;
+        self.shelve_lines_in(key, DiffSlot::Changes, lines, name)
+    }
+
+    /// [`Self::shelve_lines`] of a Changes diff: the Changes slot's or a
+    /// Changes card's.
+    pub fn shelve_lines_in(
+        &self,
+        key: &Path,
+        slot: DiffSlot,
+        lines: &[usize],
+        name: &str,
+    ) -> Option<JobId> {
+        let state = self
+            .repos
+            .get(key)
+            .filter(|s| s.can_shelve_lines_in(slot))?;
+        let diff_state = state.diff_in(slot)?;
         let diff = diff_state.diff.as_ref()?;
         let keys = changes::keys_of(diff, lines);
         if keys.is_empty() {

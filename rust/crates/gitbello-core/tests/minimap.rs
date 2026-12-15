@@ -96,12 +96,13 @@ fn a_conflicted_file_marks_its_blocks() {
             .and_then(|s| s.conflict())
             .is_some_and(|c| !c.is_loading() && c.file().is_some())
     });
-    let conflict = rt.repo(&key).unwrap().conflict().unwrap();
+    let state = rt.repo(&key).unwrap();
+    let conflict = state.conflict().unwrap();
     for split in [false, true] {
         let source = ConflictMinimap::new(
             conflict.file().unwrap(),
             conflict.layout(),
-            conflict.resolved(),
+            state.conflict_resolved(conflict),
             split,
             conflict.syntax(),
             conflict.line_states(),
@@ -133,8 +134,7 @@ fn show_blocks(rt: &mut Runtime, key: &Path, blocks: usize) {
 
 fn resolved(rt: &Runtime, key: &Path) -> Vec<std::ops::Range<usize>> {
     rt.repo(key)
-        .and_then(|s| s.conflict())
-        .map(|c| c.resolved().to_vec())
+        .and_then(|s| s.conflict().map(|c| s.conflict_resolved(c).to_vec()))
         .unwrap_or_default()
 }
 
@@ -178,11 +178,12 @@ fn chosen_blocks_stay_marked_until_undone_or_edited_elsewhere() {
     });
     show_blocks(&mut rt, &key, 2);
     assert_eq!(resolved(&rt, &key), vec![middle..middle + 1]);
-    let conflict = rt.repo(&key).unwrap().conflict().unwrap();
+    let state = rt.repo(&key).unwrap();
+    let conflict = state.conflict().unwrap();
     let source = ConflictMinimap::new(
         conflict.file().unwrap(),
         conflict.layout(),
-        conflict.resolved(),
+        state.conflict_resolved(conflict),
         false,
         conflict.syntax(),
         conflict.line_states(),

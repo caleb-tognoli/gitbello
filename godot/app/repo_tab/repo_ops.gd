@@ -699,13 +699,13 @@ func shelve(paths: PackedStringArray, picked: bool = false) -> void:
 
 
 ## Asks for a name, then shelves `lines` (`diff_lines` indices) of the Changes
-## diff of `path`.
-func shelve_lines(path: String, lines: PackedInt32Array) -> void:
+## diff of `path` (`slot`: a Changes card's, `changes` for One file's).
+func shelve_lines(path: String, lines: PackedInt32Array, slot: String = "changes") -> void:
 	if lines.is_empty():
 		return
 	var what: String = tr("Lines of %s") % path.get_file()
 	_ask_shelf_name(what, what, func(shelf_name: String) -> int:
-		return session.shelve_lines(lines, shelf_name))
+		return session.shelve_slot_lines(slot, lines, shelf_name))
 
 
 ## How many of `paths` a picked shelve takes in part: partly ticked modified

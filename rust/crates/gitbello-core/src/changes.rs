@@ -304,7 +304,11 @@ pub fn change_code(change: &FileChange) -> &'static str {
 /// HEAD (a rename compares against its source); an untracked file
 /// in full; a conflicted file as git's combined diff.
 pub fn diff_target(status: &RepoStatus, path: &Path) -> DiffTarget {
-    let change = find(status, path);
+    change_diff_target(find(status, path), path)
+}
+
+/// [`diff_target`] of `change` (the status entry of `path`, when it has one).
+pub fn change_diff_target(change: Option<&FileChange>, path: &Path) -> DiffTarget {
     let kind = match change.map(|c| c.state) {
         // An ignored file (the Ignored files chip) shows as a new one.
         Some(FileState::Untracked | FileState::Ignored) => DiffKind::Untracked,

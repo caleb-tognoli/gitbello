@@ -10,9 +10,13 @@ extends Node
 ## refetches and redraws (median, worst), what the stream keeps
 ## (`stream_kept`), the card pool, process memory, and the Find count's
 ## time and git processes.
+## With `--typing=<file>` (a file with uncommitted changes, among others)
+## it times typing instead: a key's time to the frame that shows it, typed
+## in the file's Changes card and in One file (median, p99, worst), and
+## nothing else (nothing is saved).
 ## Usage: GITBELLO_CONFIG=<scratch file> godot --path <sandbox copy>
 ##        res://tests/perf/stream_bench.tscn -- --repo=<dir>/repo [--rev=<rev>]
-##        [--compare=<left>] [--find=<text>]
+##        [--compare=<left>] [--find=<text>] [--typing=<file>]
 ## It saves All files mode and the text mode: scratch `GITBELLO_CONFIG` only.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -21,6 +25,7 @@ const WHEEL_FRAMES: int = 300
 const WHEEL_STEP: float = 60.0
 const MAX_PAGE_FRAMES: int = 2000
 const SETTLE_FRAMES: int = 30
+const KEYS: int = 200
 
 
 func _ready() -> void:
@@ -45,6 +50,13 @@ func _ready() -> void:
 	var page: RepoTab = main.open_repo(repo)
 	var session: RepoSession = page.session
 	if not await _wait(func() -> bool: return session.is_ready(), "the repository to open"):
+		return
+	if not _arg("--typing=").is_empty():
+		await _typing(page, session, _arg("--typing="))
+		Core.set_history_all_files(false)
+		Core.set_compare_all_files(false)
+		Core.set_changes_all_files(false)
+		get_tree().quit(0)
 		return
 	var details: CommitDetails = page.history().details()
 	var compare: CompareView = page.active_view().compare()
@@ -143,6 +155,93 @@ func _ready() -> void:
 	Core.set_history_all_files(false)
 	Core.set_compare_all_files(false)
 	get_tree().quit(0)
+
+
+## Typing in `path`'s Changes card, then in One file: each key's time from
+## the key event to the end of the frame drawing it.
+func _typing(page: RepoTab, session: RepoSession, path: String) -> void:
+	# Every frame drawn, so a key's frame is the one after it.
+	OS.low_processor_usage_mode = false
+	page.show_view(WorktreeView.View.CHANGES)
+	var view: ChangesView = page.changes()
+	if not await _wait(func() -> bool: return session.change_index(path) >= 0, "the edited file"):
+		return
+	print("BENCH changes %d" % session.change_count())
+	for mode: String in ["card", "one_file"]:
+		if view.changes_all_files() != (mode == "card"):
+			Actions.run_action(&"changes.all_files")
+		var diff: DiffView = null
+		if mode == "card":
+			var stream: DiffStream = view.changes_stream()
+			if not await _wait(func() -> bool: return stream.file_of_path(path) >= 0, "the file's card"):
+				return
+			var file: int = stream.file_of_path(path)
+			stream.scroll_to_file(file)
+			if not await _wait(func() -> bool:
+				return stream.panel_of_file(file) != null and _is_ready(stream, stream.entry_of_file(file)), "the card to load"):
+				return
+			diff = stream.panel_of_file(file).view()
+		else:
+			# Another file first: the diff and its draft load afresh.
+			var other: int = 0 if session.change_index(path) != 0 else 1
+			view.list().select_only(other)
+			await _frames(SETTLE_FRAMES)
+			view.list().select_only(session.change_index(path))
+			diff = view.diff_view()
+			if not await _wait(func() -> bool:
+				return diff.row_count() > 0 and String(session.draft_status().get("slot", "")) == "changes", "the diff to load"):
+				return
+		var row: int = -1
+		for r: int in diff.row_count():
+			if diff.editable_line(r) >= 0 and int(diff.line(r).get("kind", 0)) == 2:
+				row = r
+				break
+		if row < 0:
+			printerr("stream_bench: no added line to type on in %s" % path)
+			get_tree().quit(1)
+			return
+		diff.grab_focus()
+		diff.set_text_selection(Vector2i(row, 0), Vector2i(row, 0), false)
+		diff.editor.pointer_selected()
+		if not await _wait(func() -> bool:
+			return diff.editor.is_active() and diff.editor.editable() and bool(session.draft_status().get("ready", false)),
+				"the caret in the %s" % mode):
+			return
+		await _frames(SETTLE_FRAMES)
+		print("BENCH typing_%s_file_lines %d" % [mode, int(session.draft_status().get("lines", 0))])
+		var line: int = diff.editor.caret().x
+		var times: PackedFloat64Array = PackedFloat64Array()
+		for key: int in KEYS:
+			var before: String = session.draft_line_text(line)
+			var event: InputEventKey = InputEventKey.new()
+			event.pressed = true
+			event.unicode = 120
+			event.keycode = KEY_X
+			var started: int = Time.get_ticks_usec()
+			get_viewport().push_input(event)
+			while session.draft_line_text(line) == before \
+					or diff.line_text(_row_of(diff, line)) != session.draft_line_text(line):
+				await get_tree().process_frame
+				if Time.get_ticks_usec() - started > 5_000_000:
+					printerr("stream_bench: key %d never showed" % key)
+					get_tree().quit(1)
+					return
+			await RenderingServer.frame_post_draw
+			times.append((Time.get_ticks_usec() - started) / 1000.0)
+			await get_tree().process_frame
+		print("BENCH typing_%s_keys %d" % [mode, times.size()])
+		print("BENCH typing_%s_ms_p50 %.2f" % [mode, _percentile(times, 0.5)])
+		print("BENCH typing_%s_ms_p99 %.2f" % [mode, _percentile(times, 0.99)])
+		print("BENCH typing_%s_ms_max %.2f" % [mode, _percentile(times, 1.0)])
+		session.discard_draft()
+		await _frames(SETTLE_FRAMES)
+
+
+static func _row_of(diff: DiffView, line: int) -> int:
+	for row: int in diff.row_count():
+		if diff.editable_line(row) == line:
+			return row
+	return -1
 
 
 ## Median and worst of the strip's mark refetches and redraws (µs).

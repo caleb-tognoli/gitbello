@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use super::compare::{untracked_stats, WORKING_DIFF_ARGS};
-use super::{unexpected, CliBackend, GitBackend};
+use super::{unexpected, CliBackend, FileNumstat, GitBackend};
 use crate::compare::parse_numstat;
 use crate::diff::{DiffKind, DiffTarget};
 use crate::git::{CancelToken, GitError, GitErrorKind};
@@ -234,6 +234,32 @@ impl CliBackend {
             fs::set_permissions(&target, perms).map_err(io)?;
         }
         Ok(backups)
+    }
+
+    /// [`GitBackend::working_numstat`]: one `git diff --numstat` over the
+    /// whole working copy.
+    pub(super) fn read_working_numstat(
+        &self,
+        toplevel: &Path,
+        base: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileNumstat>, GitError> {
+        let base = match base {
+            Some(base) => base.to_owned(),
+            None => match self.resolve(toplevel, "HEAD", cancel)? {
+                Some(head) => head,
+                None => return Ok(Vec::new()),
+            },
+        };
+        let out = self
+            .runner
+            .read(toplevel)
+            .args(["--no-optional-locks"])
+            .args(WORKING_DIFF_ARGS)
+            .args(["--numstat", &base, "--"])
+            .cancel_token(cancel)
+            .run()?;
+        Ok(parse_numstat(&out.stdout))
     }
 
     pub(super) fn count_working_lines(

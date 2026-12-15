@@ -135,7 +135,8 @@ func step(forward: bool) -> void:
 	else:
 		found = session().stream_find_step(_stream.host, _stream.stream_generation(), _file, _current.x, _current.y,
 				_current.z + 1 if forward else _current.z, split, forward)
-	_go(found, forward, 0)
+	# Into another card while one has unsaved typing: asked first.
+	_stream.guard_card(int(found.get("file", -1)), func() -> void: _go(found, forward, 0))
 
 
 func count_changed() -> void:
@@ -159,6 +160,15 @@ func _on_done() -> void:
 	var panel: DiffPanel = _stream.panel_of_file(_file) if _file >= 0 else null
 	if panel != null:
 		panel.view().grab_focus()
+		# A card that takes typing: the caret at the match, as One file's
+		# Find leaves it (not when another card has unsaved typing: only
+		# F3's step asks about that, not the first match a search shows).
+		var editor: DiffEditing = panel.view().editor
+		if editor != null and _current.x >= 0 \
+				and (editor.editable() or not bool(session().draft_status().get("dirty", false))):
+			panel.view().set_text_selection(Vector2i(_current.x, _current.z), Vector2i(_current.x, _current.w),
+					false, _current.y)
+			panel.view().editor.pointer_selected()
 
 
 func _apply(reload: bool) -> void:
@@ -323,11 +333,11 @@ func count_tooltip() -> String:
 ## and its row there.
 func _view_origin() -> Vector4i:
 	var index: int = _stream.top_entry()
-	while index >= 0 and index < _stream.entry_count() and String(_stream.entry(index).get("kind", "")) != "file":
+	while index >= 0 and index < _stream.entry_count() and not _stream.is_file_entry(index):
 		index += 1
 	if index < 0 or index >= _stream.entry_count():
 		return Vector4i(-1, -1, 0, -1)
-	var file: int = int(_stream.entry(index)["file"])
+	var file: int = _stream.entry_file(index)
 	return Vector4i(file, _stream.row_at_top(file), 0, -1)
 
 

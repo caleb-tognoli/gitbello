@@ -1,7 +1,9 @@
-//! `stream <root> <rev> [--compare <left> | --shelf] [--rows a..b] [--find <text>] [--case]
-//! [--word] [--steps N] [--time]`: All files mode as the app drives it, over
+//! `stream <root> (<rev> [--compare <left> | --shelf] | --changes) [--rows a..b] [--find <text>]
+//! [--case] [--word] [--steps N] [--time]`: All files mode as the app drives it, over
 //! one commit (History), Compare's `<left>` against `<rev>` (`working` for
-//! the working copy) or the shelf `<rev>` names (`stash@{0}`, an oid). It loads
+//! the working copy), the shelf `<rev>` names (`stash@{0}`, an oid) or, with
+//! `--changes`, Changes' local changes (each card's kind, its commit pick,
+//! conflicted files and the line counts' read with its time). It loads
 //! the cards of `--rows` (default 0..50), prints a line per row with what
 //! each card's per-slot calls give (rows unified and side by side, Whole
 //! file, pictures, the Markdown preview), then F7's first stops and, with
@@ -72,14 +74,19 @@ fn parse(args: &[String]) -> Result<Args> {
                 parsed.left = Some(args.next().context("--compare needs a left side")?.clone());
             }
             "--shelf" => parsed.host = StreamHost::Shelf,
+            "--changes" => parsed.host = StreamHost::Changes,
             other => positional.push(other),
         }
     }
-    let [root, rev] = positional[..] else {
-        bail!("stream needs a worktree root and a commit");
-    };
-    parsed.root = PathBuf::from(root);
-    parsed.rev = rev.to_owned();
+    match (parsed.host, &positional[..]) {
+        (StreamHost::Changes, [root]) => parsed.root = PathBuf::from(root),
+        (StreamHost::Changes, _) => bail!("stream --changes needs a worktree root"),
+        (_, [root, rev]) => {
+            parsed.root = PathBuf::from(root);
+            parsed.rev = (*rev).to_owned();
+        }
+        _ => bail!("stream needs a worktree root and a commit"),
+    }
     Ok(parsed)
 }
 
@@ -110,6 +117,11 @@ fn slot(host: StreamHost, file: usize) -> DiffSlot {
 /// line states included: they read the old side, which sets the rows
 /// after its last hunk.
 fn settled(s: &RepoState, host: StreamHost, file: usize) -> bool {
+    if let Some(conflict) = s.resolver_in(slot(host, file)) {
+        return !conflict.is_loading()
+            && (conflict.file().is_some() || conflict.error().is_some())
+            && conflict.states_status() != StatesStatus::Loading;
+    }
     s.diff_in(slot(host, file)).is_some_and(|d| {
         !d.is_loading()
             && (d.diff().is_some() || d.error().is_some())
@@ -128,13 +140,14 @@ pub fn run(args: &[String]) -> Result<()> {
     let runner = crate::repo_cmds::runner()?;
     let cancel = CancelToken::new();
     let host = args.host;
-    let oid = if host == StreamHost::Compare && args.rev == "working" {
-        String::new()
-    } else {
-        CliBackend::new(runner.clone())
-            .resolve(&args.root, &args.rev, &cancel)?
-            .with_context(|| format!("no commit {}", args.rev))?
-    };
+    let oid =
+        if host == StreamHost::Changes || (host == StreamHost::Compare && args.rev == "working") {
+            String::new()
+        } else {
+            CliBackend::new(runner.clone())
+                .resolve(&args.root, &args.rev, &cancel)?
+                .with_context(|| format!("no commit {}", args.rev))?
+        };
     let mut config = Config::default();
     config.auto_fetch_minutes = 0;
     let mut rt = Runtime::with_runner(config, None, runner);
@@ -183,6 +196,18 @@ pub fn run(args: &[String]) -> Result<()> {
                 rt.repo(&key).is_some_and(|s| s.shelf_files(&oid).is_some())
             })?
         }
+        StreamHost::Changes => until(&mut rt, "the local changes", |rt| {
+            rt.repo(&key).is_some_and(|s| s.stream_list(host).is_some())
+        })?,
+    };
+    // The line counts that size the cards not loaded yet.
+    let counted = if host == StreamHost::Changes {
+        Some(until(&mut rt, "the line counts", |rt| {
+            rt.repo(&key)
+                .is_some_and(|s| s.stream_stats_took().is_some())
+        })?)
+    } else {
+        None
     };
     let count = state(&rt, &key)?.stream_entry_count(host);
     let rows = args.rows.start.min(count)..args.rows.end.min(count);
@@ -243,11 +268,30 @@ pub fn run(args: &[String]) -> Result<()> {
                         |(a, d)| format!("+{a} -{d}"),
                     );
                 let mut line = format!("{row:>4}  {}  {stat}", path_of(s, host, file));
+                if host == StreamHost::Changes {
+                    line.push_str(&changes_facts(s, file));
+                }
                 if folded {
                     line.push_str("  folded");
                 }
                 if collapsed {
                     line.push_str("  collapsed");
+                }
+                if let Some(conflict) = s.resolver_in(slot(host, file)) {
+                    // A conflicted card: its resolver.
+                    match conflict.file() {
+                        None if conflict.error().is_some() => line.push_str("  resolver failed"),
+                        None => line.push_str("  resolver not read"),
+                        Some(f) => line.push_str(&format!(
+                            "  resolver {}: {} blocks, {} rows, {} side by side",
+                            conflict.kind().id(),
+                            f.blocks.len(),
+                            conflict.layout().unified.len(),
+                            conflict.layout().split.len()
+                        )),
+                    }
+                    println!("{line}");
+                    continue;
                 }
                 match s.diff_in(slot(host, file)) {
                     None => line.push_str("  not loaded"),
@@ -432,8 +476,70 @@ pub fn run(args: &[String]) -> Result<()> {
     println!("kept: {files} cards, {} KB", bytes / 1024);
     if args.time {
         println!("# list {opened:?}, window loaded {loaded:?}");
+        if let (Some(counted), Some(took)) = (counted, s.stream_stats_took()) {
+            println!("# line counts read in {took:?} ({counted:?} polled)");
+        }
+        let resolvers = open
+            .iter()
+            .filter(|&&f| s.resolver_in(slot(host, f)).is_some())
+            .count();
+        if host == StreamHost::Changes {
+            // What a status refresh costs with the window's cards (and their
+            // resolvers) read again, against one with All files off; each
+            // the median of five.
+            let with = median_refresh(&mut rt, &key)?;
+            rt.set_stream(&key, host, false);
+            let without = median_refresh(&mut rt, &key)?;
+            println!(
+                "# status refresh: {with:?} with {resolvers} resolvers loaded, {without:?} with All files off"
+            );
+        }
     }
     Ok(())
+}
+
+/// The median of five status refreshes' times.
+fn median_refresh(rt: &mut Runtime, key: &Path) -> Result<Duration> {
+    let mut times = (0..5)
+        .map(|_| refresh_time(rt, key))
+        .collect::<Result<Vec<_>>>()?;
+    times.sort();
+    Ok(times[2])
+}
+
+/// How long a status refresh takes until every job it started is done.
+fn refresh_time(rt: &mut Runtime, key: &Path) -> Result<Duration> {
+    use gitbello_core::jobs::{RefreshKind, RefreshSet};
+    until(rt, "a quiet moment", |rt| rt.pending_jobs() == 0)?;
+    let start = Instant::now();
+    rt.refresh(key, RefreshSet::EMPTY.with(RefreshKind::Status));
+    until(rt, "the refresh", |rt| rt.pending_jobs() == 0)?;
+    Ok(start.elapsed())
+}
+
+/// A Changes card's kind, its row guess, its commit pick and whether it is
+/// conflicted.
+fn changes_facts(s: &RepoState, file: usize) -> String {
+    let Some(info) = s
+        .stream_list(StreamHost::Changes)
+        .and_then(|l| l.file(file))
+    else {
+        return String::new();
+    };
+    let mut out = format!("  {:?}", info.target.kind);
+    if let (None, Some(rows)) = (info.stat, info.rows) {
+        out.push_str(&format!(" ~{rows} rows"));
+    }
+    if info.conflicted {
+        out.push_str("  conflicted");
+    } else {
+        out.push_str(&format!("  pick {}", s.selection().state(&info.path).id()));
+    }
+    let picks = s.line_picks(slot(StreamHost::Changes, file));
+    if !picks.is_empty() {
+        out.push_str(&format!(" ({} pickable lines)", picks.len()));
+    }
+    out
 }
 
 /// Waits for file `file`'s card after a reveal (the window moved to it).

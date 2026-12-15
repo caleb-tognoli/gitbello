@@ -130,6 +130,10 @@ pub enum BlobAt {
     },
 }
 
+/// A path with its lines added and removed (`None`: binary), as
+/// `git diff --numstat` gives them.
+pub type FileNumstat = (PathBuf, Option<(u32, u32)>);
+
 /// Read access to a repository. `repo` is any directory inside a worktree (or
 /// a bare repository). Implementations must be usable from worker threads.
 pub trait GitBackend: Send + Sync {
@@ -1442,6 +1446,18 @@ pub trait GitBackend: Send + Sync {
         _target: &DiffTarget,
         _cancel: &CancelToken,
     ) -> Result<Option<(u32, u32)>, GitError> {
+        Err(unsupported("working line counts"))
+    }
+    /// Lines added and removed in each tracked file the working copy
+    /// changed against `base` (HEAD when `None`; nothing in a repository
+    /// without commits), `None` for a binary file. Read-only, without
+    /// optional locks.
+    fn working_numstat(
+        &self,
+        _toplevel: &Path,
+        _base: Option<&str>,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<FileNumstat>, GitError> {
         Err(unsupported("working line counts"))
     }
     /// The newest commit on `remote`'s branches that `email` authored, or
@@ -4151,6 +4167,15 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Option<(u32, u32)>, GitError> {
         self.count_working_lines(toplevel, target, cancel)
+    }
+
+    fn working_numstat(
+        &self,
+        toplevel: &Path,
+        base: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileNumstat>, GitError> {
+        self.read_working_numstat(toplevel, base, cancel)
     }
 
     fn published_commit_by(

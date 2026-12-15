@@ -44,6 +44,13 @@ var _dragging: bool = false
 ## Microseconds of each refetch of the marks and of each draw (docs/perf.md).
 var _refetch_usec: PackedInt64Array = PackedInt64Array()
 var _draw_usec: PackedInt64Array = PackedInt64Array()
+## When the marks were last fetched: while cards keep loading (a fast
+## scroll over thousands), at most one fetch per `REFETCH_MSEC`, the last
+## marks drawn meanwhile.
+var _fetched_msec: int = -REFETCH_MSEC
+var _refetch_queued: bool = false
+
+const REFETCH_MSEC: int = 150
 
 
 func _init() -> void:
@@ -72,7 +79,7 @@ func invalidate() -> void:
 ## What the strip shows, for tests: `{flags, found, estimates, notches}`
 ## (fetched now if needed).
 func marks() -> Dictionary:
-	_refetch_if_needed()
+	_refetch_if_needed(true)
 	return {"flags": _flags, "found": _found, "estimates": _estimates.duplicate(), "notches": _notches}
 
 
@@ -89,9 +96,18 @@ func y_of(stream_y: float) -> float:
 	return stream_y / maxf(1.0, stream.content_height()) * size.y
 
 
-func _refetch_if_needed() -> void:
+func _refetch_if_needed(now: bool = false) -> void:
 	if _valid or stream == null or stream.session == null:
 		return
+	var since: int = Time.get_ticks_msec() - _fetched_msec
+	if not now and since < REFETCH_MSEC and not _flags.is_empty():
+		if not _refetch_queued and is_inside_tree():
+			_refetch_queued = true
+			get_tree().create_timer((REFETCH_MSEC - since) / 1000.0).timeout.connect(func() -> void:
+				_refetch_queued = false
+				queue_redraw())
+		return
+	_fetched_msec = Time.get_ticks_msec()
 	var started: int = Time.get_ticks_usec()
 	_valid = true
 	var buckets: int = maxi(1, int(size.y))
@@ -104,24 +120,39 @@ func _refetch_if_needed() -> void:
 	_notches = PackedFloat32Array()
 	var gap: float = float(get_theme_constant(&"file_mark_gap", THEME_TYPE))
 	var last: float = -INF
-	for index: int in stream.entry_count():
-		var top: float = y_of(stream.entry_top(index))
+	# The entries' numbers read straight (thousands of cards).
+	var shape: PackedInt64Array = stream.shape()
+	var ratio: float = size.y / maxf(1.0, stream.content_height())
+	var header: float = stream.header_height()
+	var count: int = stream.entry_count()
+	for index: int in count:
+		var stream_top: float = stream.entry_top(index)
+		var top: float = stream_top * ratio
 		if index > 0 and top - last >= gap:
 			_notches.append(top)
 			last = top
-		var data: Dictionary = stream.entry(index)
-		if String(data.get("kind", "")) != "file" or bool(data.get("collapsed", false)):
+		var at: int = index * DiffStream.SHAPE
+		# A group row, a collapsed card, a card loaded (2) or failed (3).
+		if shape[at + DiffStream.SHAPE_FILE] < 0 or (shape[at + DiffStream.SHAPE_FLAGS] & DiffStream.FLAG_COLLAPSED) != 0 \
+				or shape[at + DiffStream.SHAPE_STATE] >= 2:
 			continue
-		var state: String = String(data.get("state", "none"))
-		var added: int = int(data.get("additions", -1))
-		var removed: int = int(data.get("deletions", -1))
-		if state == "ready" or state == "error" or added < 0 or removed < 0 or added + removed == 0:
+		var added: int = int(shape[at + DiffStream.SHAPE_ADDED])
+		var removed: int = int(shape[at + DiffStream.SHAPE_REMOVED])
+		if added < 0 or removed < 0 or added + removed == 0:
 			continue
-		var body: float = y_of(stream.entry_top(index) + stream.header_height())
-		var bottom: float = y_of(stream.entry_top(index) + stream.entry_height(index))
+		var body: float = (stream_top + header) * ratio
+		var bottom: float = (stream_top + heights[index]) * ratio
 		if bottom > body:
 			_estimates.append(Vector3(body, bottom, float(removed) / float(added + removed)))
 	_refetch_usec.append(Time.get_ticks_usec() - started)
+
+
+## The colours a bucket with overview `flags` draws, side by side: a
+## resolver card's conflict and chosen blocks as the minimap draws them,
+## else its change marks (dimmed where lines are left out).
+func bucket_colors(flags: int) -> Array[Color]:
+	var alpha: float = get_theme_constant(&"left_out_percent", THEME_TYPE) / 100.0 if flags & DiffMinimap.LEFT_OUT else 1.0
+	return DiffMinimap.mark_colors(self, flags, alpha, get_theme_color(&"resolved_mark", DiffMinimap.THEME_TYPE))
 
 
 func _draw() -> void:
@@ -142,9 +173,8 @@ func _draw() -> void:
 		draw_rect(Rect2(area.position.x + split, estimate.x, area.size.x - split, height), Color(added, dim))
 	var step: float = size.y / maxf(1.0, float(_flags.size()))
 	for run: Vector3i in MarkStrip.runs(_flags):
-		var alpha: float = dim if run.z & DiffMinimap.LEFT_OUT else 1.0
-		DiffMinimap.draw_change_marks(self, Rect2(area.position.x, run.x * step, area.size.x,
-				maxf(1.0, run.y * step)), run.z, alpha)
+		DiffMinimap.draw_colors(self, Rect2(area.position.x, run.x * step, area.size.x,
+				maxf(1.0, run.y * step)), bucket_colors(run.z))
 	_draw_found(area)
 	var thumb: Rect2 = thumb_rect()
 	if thumb.size.y > 0.0:

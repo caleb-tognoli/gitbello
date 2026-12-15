@@ -109,7 +109,7 @@ func run() -> void:
 	# The options popover: filter chips, the count on the button, Clear.
 	var options: OptionsPopover = filter.options_popover()
 	expect_eq(filter.options_button().icon, AppTheme.icon(&"Sliders"), "the options button has the sliders icon")
-	expect_eq(options.ids(), PackedStringArray(["show", "new", "modified", "deleted", "included", "excluded", "endings",
+	expect_eq(options.ids(), PackedStringArray(["show", "diff", "new", "modified", "deleted", "included", "excluded", "endings",
 			"ignored"]), "the filters are chips in the popover")
 	expect((options.control("endings") as ToggleChip).button_pressed, "Line endings starts lit")
 	expect(not (options.control("ignored") as ToggleChip).button_pressed, "Ignored files starts off")

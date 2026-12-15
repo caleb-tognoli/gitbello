@@ -385,24 +385,44 @@ func _draw_found(strip: Rect2) -> void:
 
 func _draw_marks(strip: Rect2, top: float, height: float, flags: int) -> void:
 	var alpha: float = get_theme_constant(&"left_out_percent", THEME_TYPE) / 100.0 if flags & LEFT_OUT else 1.0
-	var height_px: float = maxf(1.0, height)
+	draw_marks(self, Rect2(strip.position.x, top, strip.size.x, maxf(1.0, height)), flags, alpha, _color(&"resolved_mark"))
+
+
+## Draws a strip bucket's marks on `canvas` across `rect` (`mark_colors`).
+static func draw_marks(canvas: Control, rect: Rect2, flags: int, alpha: float, resolved: Color) -> void:
+	draw_colors(canvas, rect, mark_colors(canvas, flags, alpha, resolved))
+
+
+## A strip bucket's mark colours: a conflict block's, else a chosen
+## block's (`resolved`), else its change marks'.
+static func mark_colors(canvas: Control, flags: int, alpha: float, resolved: Color) -> Array[Color]:
+	var colors: Array[Color] = []
 	if flags & CONFLICT:
-		draw_rect(Rect2(strip.position.x, top, strip.size.x, height_px),
-				Color(get_theme_color(&"conflict_mark", THEME_TYPE), alpha))
+		colors.append(Color(canvas.get_theme_color(&"conflict_mark", THEME_TYPE), alpha))
 	elif flags & RESOLVED:
-		draw_rect(Rect2(strip.position.x, top, strip.size.x, height_px),
-				_color(&"resolved_mark"))
+		colors.append(resolved)
 	else:
-		draw_change_marks(self, Rect2(strip.position.x, top, strip.size.x, height_px), flags, alpha)
+		colors = change_colors(canvas, flags, alpha)
+	return colors
 
 
-## Draws a strip bucket's change marks on `canvas` across `rect`, side by
-## side: removed, moved, then added, as `flags` holds them.
+## Draws a strip bucket's change marks on `canvas` across `rect`.
 static func draw_change_marks(canvas: Control, rect: Rect2, flags: int, alpha: float) -> void:
+	draw_colors(canvas, rect, change_colors(canvas, flags, alpha))
+
+
+## A strip bucket's change mark colours: removed, moved, then added, as
+## `flags` holds them.
+static func change_colors(canvas: Control, flags: int, alpha: float) -> Array[Color]:
 	var colors: Array[Color] = []
 	for entry: Array in [[REMOVED, &"removed_mark"], [MOVED, &"moved_mark"], [ADDED, &"added_mark"]]:
 		if flags & int(entry[0]):
 			colors.append(Color(canvas.get_theme_color(entry[1], THEME_TYPE), alpha))
+	return colors
+
+
+## Draws `colors` on `canvas` across `rect`, side by side.
+static func draw_colors(canvas: Control, rect: Rect2, colors: Array[Color]) -> void:
 	var width: float = rect.size.x / maxf(1.0, float(colors.size()))
 	for i: int in colors.size():
 		var left: float = rect.position.x + roundf(width * i)

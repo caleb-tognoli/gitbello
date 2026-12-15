@@ -15,6 +15,7 @@ mod branch_delete;
 mod branches;
 mod busy;
 mod changes;
+mod changes_stream;
 mod commit_details;
 mod commit_message;
 mod commit_stream;

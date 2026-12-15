@@ -50,7 +50,12 @@ impl RepoState {
     }
 
     pub(super) fn change_target(&self, path: &Path) -> Option<DiffTarget> {
-        let mut target = changes::diff_target(self.changes_status()?, path);
+        Some(self.amended_target(changes::diff_target(self.changes_status()?, path)))
+    }
+
+    /// `target` (a Changes file's), against the amended commit's parent
+    /// while amending.
+    pub(super) fn amended_target(&self, mut target: DiffTarget) -> DiffTarget {
         if let Some(snapshot) = self.amend.as_ref().and_then(|a| a.snapshot.as_ref()) {
             // A rename keeps its source (from `diff_target`).
             target.kind = DiffKind::Amend;
@@ -59,7 +64,16 @@ impl RepoState {
                 parent: Some(snapshot.base.clone()),
             });
         }
-        Some(target)
+        target
+    }
+
+    /// The amended commit's parent while amending (what the Changes diffs
+    /// compare against then).
+    pub(super) fn amend_base(&self) -> Option<&str> {
+        self.amend
+            .as_ref()
+            .and_then(|a| a.snapshot.as_ref())
+            .map(|s| s.base.as_str())
     }
 
     pub(super) fn end_amend(&mut self) {

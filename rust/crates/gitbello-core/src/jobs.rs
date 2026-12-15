@@ -229,6 +229,8 @@ pub enum JobOutput {
     Commit(Box<CommitDetails>),
     /// A chunk of History's All files Find count.
     StreamFind(Box<crate::runtime::StreamFindOutput>),
+    /// The Changes stream's line counts and new files' sizes.
+    StreamStats(Box<crate::runtime::StreamStatsOutput>),
     /// A comparison (`Runtime::open_compare`); `generation` as for diffs.
     Compare {
         generation: u64,

@@ -117,10 +117,10 @@ commands:
                                    Find in file over a file's diff, its
                                    collapsed gaps included: the count and
                                    the first matches
-  stream <root> <rev> [--compare <left> | --shelf] [--rows a..b] [--find <text>] [--case]
+  stream <root> (<rev> [--compare <left> | --shelf] | --changes) [--rows a..b] [--find <text>] [--case]
          [--word] [--steps N] [--time]
-                                   All files mode over a commit, a comparison
-                                   or a shelf:
+                                   All files mode over a commit, a comparison,
+                                   a shelf or the local changes:
                                    each card's rows, F7's stops and, with
                                    --find, the count over every file (git
                                    processes, files read alone and why)

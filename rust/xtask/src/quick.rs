@@ -47,7 +47,12 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ),
     (
         "src/runtime/stream.rs",
-        &["commit_stream", "host_stream", "tree_stream"],
+        &[
+            "commit_stream",
+            "host_stream",
+            "tree_stream",
+            "changes_stream",
+        ],
     ),
     ("src/backend/apply.rs", &["apply_patch"]),
     ("src/backend/decoded.rs", &["encoding"]),

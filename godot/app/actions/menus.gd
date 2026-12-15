@@ -75,6 +75,12 @@ static func changed_file(ignore: Variant) -> Array:
 		ignore, &"folded.fold_file", &"changes.restore_line_endings", &"changes.restore_bom", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
 
 
+## The menu of a Changes card kept only for its unsaved typing (its file no
+## longer a change): what works on the file itself.
+static func kept_file() -> Array:
+	return [open_file(), FolderHistory.submenu(), &"diff.copy_path"]
+
+
 ## An ignored file's menu ("Ignored files"): open it or bring it back.
 static func ignored_file() -> Array:
 	return [open_file(&"changes.show_file"), &"changes.copy_path", &"",
@@ -107,6 +113,14 @@ static func commit_files_header() -> Array:
 ## Compare's files header menu (as `commit_files_header`).
 static func compare_files_header() -> Array:
 	return files_header(Core.compare_all_files(), &"compare", "compare")
+
+
+## Changes' files header menu: Absorb, Shelve… and Discard… (on the checked
+## files), the cards' Collapse all and Expand all in All files mode, then
+## the tree's folder items.
+static func changes_files_header() -> Array:
+	var cards: Array = [&"changes.collapse_all", &"changes.expand_all"] if Core.changes_all_files() else []
+	return joined([[&"changes.absorb"], [&"changes.shelve", &"changes.discard"], cards, tree_items("changes")])
 
 
 ## A shelf's files header menu (as `commit_files_header`).

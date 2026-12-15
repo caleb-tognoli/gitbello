@@ -1,8 +1,10 @@
 class_name UnsavedEdits
 extends Node
-## The unsaved edits of the file typed in the Changes diff (docs/DIFF_VIEW.md
-## Typing in the diff): saving them, and the questions asked before they could
-## be lost or left behind.
+## The unsaved edits of the file typed in the Changes diff, or in one of its
+## All files cards (docs/DIFF_VIEW.md Typing in the diff): saving them, and
+## the questions asked before they could be lost or left behind. They name
+## the draft's own file (`RepoSession.draft_status().path`), wherever it
+## shows.
 ## - `before_action`: ticking lines, Commit, Stage, Shelve or Discard on the
 ##   edited file asks "Save and proceed / Cancel" every time, unless Settings →
 ##   General → Save edits without asking (`save_without_asking`) saves first
@@ -41,7 +43,7 @@ func set_session(value: RepoSession) -> void:
 		session.job_finished.connect(_on_job_finished)
 
 
-## Whether the Changes diff's file has edits not saved yet.
+## Whether the file typed in has edits not saved yet.
 func is_dirty() -> bool:
 	return session != null and bool(session.draft_status().get("dirty", false))
 
@@ -53,7 +55,7 @@ func has_conflict() -> bool:
 
 ## The edited file (worktree-relative), or "" without unsaved edits.
 func path() -> String:
-	return String(session.diff_info().get("path", "")) if is_dirty() else ""
+	return String(session.draft_status().get("path", "")) if is_dirty() else ""
 
 
 ## Whether an action on `paths` (the edited file itself when empty) has to
@@ -96,7 +98,7 @@ func leave(proceed: Callable, cancelled: Callable = Callable()) -> void:
 ## A file changed on disk since asks before it is overwritten.
 func save(then: Callable = Callable()) -> void:
 	if has_conflict():
-		_ask("Changed on disk", "Overwrite", String(session.diff_info().get("path", "")),
+		_ask("Changed on disk", "Overwrite", String(session.draft_status().get("path", "")),
 				[{"text": tr("Changed on disk"), "tone": &"warning"}], then)
 		_dialog.make_destructive()
 		_dialog.add_note("Your edits replace what changed on disk.")

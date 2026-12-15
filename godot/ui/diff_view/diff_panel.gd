@@ -106,6 +106,8 @@ signal disk_action(id: String)
 signal collapse_toggled()
 ## A card's header was right-clicked at `at` (screen coordinates).
 signal header_menu_requested(at: Vector2)
+## A card's check box was clicked: include its whole file or leave it out.
+signal card_pick_toggled(include: bool)
 ## A card's sideways bar showed or hid, so the room under its last line
 ## changed (`card_bar_room`).
 signal card_bar_toggled()
@@ -132,6 +134,7 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 ## outer scroll drives the lines, and there is no scroll column or minimap.
 var is_card: bool = false
 var _chevron: Button = null
+var _card_check: PickBox = null
 var _collapsed: bool = false
 ## A card's diff controls (Whole file, the modes, options), hidden while it
 ## is collapsed.
@@ -316,6 +319,13 @@ func make_card() -> void:
 	var row: HBoxContainer = _status_icon.get_parent() as HBoxContainer
 	row.add_child(_chevron)
 	row.move_child(_chevron, 0)
+	# A Changes card's file check box, first (the column of the line boxes).
+	_card_check = PickBox.new()
+	_card_check.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_card_check.hide()
+	_card_check.toggled_to.connect(func(include: bool) -> void: card_pick_toggled.emit(include))
+	row.add_child(_card_check)
+	row.move_child(_card_check, 0)
 	row.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_card_tools = HBoxContainer.new()
 	_card_tools.theme_type_variation = &"DiffHeaderRow"
@@ -380,6 +390,30 @@ func _draw_card_top_line() -> void:
 
 ## Room a card keeps under its last line: its sideways bar's height while
 ## the bar shows, else none.
+## The height of the bar over a conflict's changed side (`conflict_bar`).
+func side_bar_height() -> float:
+	return _side_bar.get_combined_minimum_size().y
+
+
+## The room a binary image conflict's previews take above its card's text.
+func card_preview_room() -> float:
+	var box: BoxContainer = _card.get_parent() as BoxContainer
+	return _preview.get_combined_minimum_size().y + (float(box.get_theme_constant(&"separation")) if box != null else 0.0)
+
+
+## The height of the card's icon, text, sizes, previews and buttons as shown.
+func card_content_height() -> float:
+	return (_card.get_parent() as Control).get_combined_minimum_size().y
+
+
+## Whether `info`'s card previews the sides of a binary image conflict.
+static func previews_conflict(info: Dictionary) -> bool:
+	var image: Dictionary = info.get("image", {})
+	return String(info.get("content", "")) == "conflict" \
+			and String((info.get("conflict", {}) as Dictionary).get("kind", "")) == "binary" \
+			and not image.is_empty() and not _too_large(image)
+
+
 func card_bar_room() -> float:
 	return _view.sideways_bar_height() if _view.scroll_axes().x == 1 else 0.0
 
@@ -409,6 +443,24 @@ func set_card_slice(inner: float, full: float) -> void:
 		control.anchor_bottom = 0.0
 		control.offset_top = -inner
 		control.offset_bottom = full - inner
+
+
+## Shows the card's file check box in `state` (`all`, `partial`, `none`),
+## dimmed when `locked`; "" hides it (a file whose lines take no ticks).
+func show_card_pick(state: String, locked: bool = false, tooltip: String = "") -> void:
+	if _card_check == null:
+		return
+	_card_check.visible = not state.is_empty()
+	if state.is_empty():
+		return
+	_card_check.state = state
+	_card_check.dim = locked
+	_card_check.tooltip_text = tooltip
+
+
+## The card's file check box, or null on a panel that is not a card.
+func card_check() -> PickBox:
+	return _card_check
 
 
 ## The card's chevron (for tests).
@@ -449,7 +501,8 @@ static func shown_mode(info: Dictionary) -> String:
 
 ## What a card's body shows for `info` (`show_info`'s choice): `lines`,
 ## `image`, `preview` (a Markdown file in Preview) or `message` (a card,
-## a message or the loading state).
+## a message or the loading state). A resolver with blocks (or typed in)
+## shows lines.
 static func body_kind(info: Dictionary) -> String:
 	var state: String = String(info.get("state", "none"))
 	if state != "ready":
@@ -464,6 +517,11 @@ static func body_kind(info: Dictionary) -> String:
 	if content in ["text", "combined", "empty"] and bool(info.get("eol_only", false)) and not _eol_full.has(key):
 		return "message"
 	match content:
+		"conflict":
+			var conflict: Dictionary = info.get("conflict", {})
+			var text: bool = String(conflict.get("kind", "")) in ["content", "add_add"] \
+					and (int(conflict.get("blocks", 0)) > 0 or bool(info.get("edited", false)))
+			return "lines" if text else "message"
 		"text", "combined":
 			var preview: bool = viewer_id == "markdown" and shown_mode(info) == "preview" and content == "text"
 			return "preview" if preview else "lines"
@@ -580,6 +638,7 @@ func _build_conflict_bar() -> void:
 		_conflict_bar.add_child(button)
 	_conflict_bar.hide()
 	_stats.add_sibling(_conflict_bar)
+	resized.connect(_fit_conflict_bar)
 	_view.selection_changed.connect(_update_block_position)
 	# Side by side, each column's side above it, pinned while the lines scroll.
 	var stack: Control = _view.get_parent()
@@ -627,6 +686,16 @@ func show_disk_changed(on: bool) -> void:
 	_disk_bar.visible = on
 
 
+## The height the changed-on-disk strip adds under a card's header (it
+## stays there, pinned with the header, while the card scrolls).
+func card_disk_room() -> float:
+	var shown: bool = _disk_bar.visible
+	_disk_bar.show()
+	var room: float = _disk_bar.get_combined_minimum_size().y + float(get_theme_constant(&"separation"))
+	_disk_bar.visible = shown
+	return room
+
+
 ## The changed-on-disk strip (for tests): `text · button · button`, or ""
 ## when it is hidden.
 func disk_bar_text() -> String:
@@ -671,13 +740,18 @@ func _build_side_bar(stack: Control) -> void:
 	close.focus_mode = Control.FOCUS_NONE
 	close.icon = AppTheme.icon(&"Close")
 	close.tooltip_text = "Hide changes"
-	close.pressed.connect(func() -> void:
-		_file_shown.erase("conflict:" + String(_info.get("path", "")))
-		conflict_changes_requested.emit(false))
+	close.pressed.connect(hide_conflict_changes)
 	row.add_child(close)
 	stack.add_sibling(_side_bar)
 	move_child(_side_bar, stack.get_index())
 	_side_bar.hide()
+
+
+## Hide changes (the side bar's ×): back to the conflict's card, which
+## stops remembering that its changes were shown.
+func hide_conflict_changes() -> void:
+	_file_shown.erase("conflict:" + String(_info.get("path", "")))
+	conflict_changes_requested.emit(false)
 
 
 ## Shows the bar of the conflict without blocks `bar` (`{kind, side}`, from
@@ -772,6 +846,31 @@ func _show_conflict_bar(blocks: int, names: PackedStringArray, tips: PackedStrin
 		var swatch: TextureRect = _legend[i].get_parent().get_node("Swatch")
 		swatch.texture = AppTheme.swatch(get_theme_color(&"ours_mark" if i == 0 else &"theirs_mark", DiffView.DIFF_THEME_TYPE))
 	_update_block_position()
+	_fit_conflict_bar()
+
+
+## Hides the sides' legend when the header can't hold the resolver's bar
+## and still show some of the path (a narrow card): the blocks' lines and
+## Use buttons name the sides too.
+func _fit_conflict_bar() -> void:
+	if _legend.size() != 2 or not _conflict_bar.visible:
+		return
+	var separation: float = float(_conflict_bar.get_theme_constant(&"separation"))
+	var legend: float = 0.0
+	for label: Label in _legend:
+		legend += (label.get_parent() as Control).get_combined_minimum_size().x + separation
+	var shown: bool = conflict_legend_shown()
+	var need: float = _header_panel.get_combined_minimum_size().x + (0.0 if shown else legend)
+	var path_room: float = float(get_theme_default_font_size()) * 8.0
+	var fits: bool = need + path_room <= size.x
+	if fits != shown:
+		for label: Label in _legend:
+			(label.get_parent() as Control).visible = fits
+
+
+## Whether the bar shows the sides' legend (for tests).
+func conflict_legend_shown() -> bool:
+	return _legend.size() == 2 and (_legend[0].get_parent() as Control).visible
 
 
 ## The legend's tooltips, ours then theirs (for tests).
@@ -1144,6 +1243,12 @@ func show_info(info: Dictionary) -> void:
 				_show_side_bar({}, PackedStringArray())
 				_show_images(info.get("image", {}), keep_images, translated_notes)
 				return
+			if key != _shown and info.has("line_count"):
+				# Loading again over its last diff, shown here for the first
+				# time (a card come into view): that diff until the new one.
+				_show_ready(info, key, code, notes, translated_notes)
+				_loading.show_loading(false, tr("Updating…"))
+				return
 			_show_whole_button(false, false)
 			if key != _shown:
 				_view.show_lines(0, 0, false)
@@ -1169,6 +1274,14 @@ func show_info(info: Dictionary) -> void:
 			_shown = ""
 			return
 	_loading.hide_loading()
+	_show_ready(info, key, code, notes, translated_notes)
+
+
+## The diff `info` describes (keyed `key`), loaded: its lines, its
+## pictures or its card.
+func _show_ready(info: Dictionary, key: String, code: String, notes: PackedStringArray,
+		translated_notes: PackedStringArray) -> void:
+	var path: String = String(info["path"])
 	var keep: bool = key == _shown
 	_shown = key
 	var whole: bool = bool(info.get("whole", false))
@@ -1703,6 +1816,30 @@ func _on_card_action(id: String) -> void:
 		conflict_changes_requested.emit(true)
 	elif id == "show_whitespace" and not _shown.is_empty():
 		whitespace_shown_requested.emit()
+
+
+## A card of All files mode that shows no diff: its file's header from
+## `info` (`path`, `original_path`, `code`) over `text` with `buttons` (as
+## `show_card`), such as a conflicted file's.
+func show_placeholder_card(info: Dictionary, text: String, buttons: Array) -> void:
+	_info = info.duplicate(true)
+	var code: String = String(info.get("code", ""))
+	_show_code(code)
+	_show_path(String(info.get("path", "")), String(info.get("original_path", "")), -1)
+	_stats.text = ""
+	show_counts(_added, _removed, 0, 0)
+	_retry.hide()
+	_set_offered("none", PackedStringArray())
+	_show_whole_button(false, false)
+	_base_button.hide()
+	_show_conflict_bar(0, PackedStringArray())
+	_show_side_bar({}, PackedStringArray())
+	_view.show_lines(0, 0, false)
+	_hide_images()
+	_hide_markdown()
+	_loading.hide_loading()
+	_shown = "placeholder:" + String(info.get("path", ""))
+	show_card(text, buttons, code)
 
 
 ## A message with buttons (`[id, label, icon]`) that emit `card_action`, over

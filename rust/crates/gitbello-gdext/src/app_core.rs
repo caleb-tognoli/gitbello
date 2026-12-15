@@ -1651,6 +1651,21 @@ impl AppCore {
         .unwrap_or(false)
     }
 
+    /// Whether Changes' diff shows every changed file in one scroll (saved).
+    #[func]
+    fn changes_all_files(&self) -> bool {
+        runtime_cell::with(|rt| rt.config().changes_all_files).unwrap_or(false)
+    }
+
+    #[func]
+    fn set_changes_all_files(&mut self, value: bool) -> bool {
+        runtime_cell::with(|rt| {
+            rt.config_mut().changes_all_files = value;
+            rt.save_config().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
     /// Search in repo's saved options: `{match_case, regex, whole_word,
     /// ignored, names}` (bools; names is on by default). Context lines is a setting (`settings`).
     #[func]

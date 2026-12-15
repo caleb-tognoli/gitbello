@@ -133,7 +133,7 @@ impl RepoSession {
     /// The commit file diff loaded or failed (`commit_diff_info`).
     #[signal]
     fn commit_diff_changed();
-    /// All files mode of `host` (`commit`, `compare`, `shelf`): card
+    /// All files mode of `host` (`commit`, `compare`, `shelf`, `changes`): card
     /// `file`'s diff loaded, changed, failed or was dropped; -1 when the
     /// rows changed (the mode switched, the list changed, a group opened or
     /// closed, cards collapsed or opened).
@@ -2575,11 +2575,15 @@ impl RepoSession {
     // conflicted file's (a row's `new` - 1), and an edit that would touch a
     // conflict block (its markers, ours, the base or theirs) changes nothing.
 
-    /// The draft of the Changes diff's file (or the resolver's): `{ready, loading, dirty,
-    /// conflict, saving, can_undo, can_redo, error, caret, lines,
-    /// indent_unit, diff_us, matches_git}`. `error` is why the file cannot be
-    /// edited (an English translation key, empty when it can); `caret` is
-    /// `(-1, -1)` before any edit; `lines` counts the rows the diff can show.
+    /// The draft of the Changes diff's file (or the resolver's), or of a
+    /// Changes All files card's: `{ready, loading, dirty, conflict, saving,
+    /// can_undo, can_redo, error, caret, lines, indent_unit, diff_us,
+    /// matches_git, slot, path}`. `error` is why the file cannot be edited
+    /// (an English translation key, empty when it can); `caret` is
+    /// `(-1, -1)` before any edit; `lines` counts the rows the diff can
+    /// show; `slot` is the slot it edits (`changes` or the card's
+    /// `changes#<generation>:<file>`, empty without a draft) and `path` its
+    /// file. The `draft_*` edits act on it wherever it is.
     #[func]
     fn draft_status(&self) -> VarDictionary {
         self.read(|s| {
@@ -2599,9 +2603,36 @@ impl RepoSession {
                 "indent_unit" => &gstr(draft.map_or("\t", |d| d.indent_unit())),
                 "diff_us" => i64::try_from(status.diff_us).unwrap_or(i64::MAX),
                 "matches_git" => status.matches_git,
+                "slot" => &draft_slot_id(s, status.target),
+                "path" => &path_str(&status.path),
             }
         })
         .unwrap_or_default()
+    }
+
+    /// Whether the file shown in `slot` (`changes` or a Changes All files
+    /// card's slot) can be typed in: a working-copy text diff of a file
+    /// still there (not deleted, binary or decoded).
+    #[func]
+    fn draft_editable(&self, slot: GString) -> bool {
+        self.read(|s| s.draft_editable_in(parse_slot(&slot, |h| s.stream_generation(h))))
+            .unwrap_or(false)
+    }
+
+    /// Aims the draft at `slot` (`changes`, or a Changes All files card's
+    /// slot): true when it edits that slot's file now (read in the
+    /// background; edits wait for it). False when the file cannot be
+    /// edited, or another slot's draft has unsaved edits: save or discard
+    /// them first. A draft elsewhere without unsaved edits moves.
+    #[func]
+    fn draft_begin(&self, slot: GString) -> bool {
+        runtime_cell::with(|rt| {
+            let slot = rt
+                .repo(&self.key)
+                .map(|s| parse_slot(&slot, |h| s.stream_generation(h)));
+            slot.is_some_and(|slot| rt.begin_draft(&self.key, slot))
+        })
+        .unwrap_or(false)
     }
 
     /// Replaces the text from `from` to `to` with `text`. `kind` groups undo
@@ -2745,11 +2776,22 @@ impl RepoSession {
         runtime_cell::with(|rt| rt.select_change(&self.key, &path, full));
     }
 
-    /// Shows the changed side's diff of the conflict without blocks shown
-    /// (`diff_info` then has `conflict_bar`), or its card again.
+    /// Shows the changed side's diff of the conflict without blocks `slot`
+    /// shows (`changes`, or a Changes card's slot; its info then has
+    /// `conflict_bar`), or its card again.
     #[func]
-    fn show_conflict_changes(&self, on: bool) {
-        runtime_cell::with(|rt| rt.show_conflict_changes(&self.key, on));
+    fn show_conflict_changes(&self, slot: GString, on: bool) {
+        let slot = self.slot(&slot);
+        runtime_cell::with(|rt| rt.show_conflict_changes(&self.key, slot, on));
+    }
+
+    /// The file the last block choice changed (what Undo choice restores),
+    /// or "".
+    #[func]
+    fn last_block_choice_path(&self) -> GString {
+        self.read(|s| s.last_block_choice_path().map(path_str))
+            .flatten()
+            .unwrap_or_default()
     }
 
     #[func]
@@ -2820,19 +2862,19 @@ impl RepoSession {
         let count = usize::try_from(count).unwrap_or(0);
         let slot = self.slot(&slot);
         self.read(|s| {
-            if let (DiffSlot::Changes, Some(conflict)) = (slot, s.conflict()) {
+            if let Some(conflict) = s.resolver_in(slot) {
                 return Some(convert::conflict_rows(conflict, true, start, count));
             }
             let state = slot_diff(s, slot)?;
             let rows = convert::diff_rows(state, true, start, count);
             convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), true);
-            if slot == DiffSlot::Changes {
+            if slot == DiffSlot::Changes || changes_card(slot) {
                 for row in rows.iter_shared() {
                     for side in ["left", "right"] {
                         if let Some(Ok(mut line)) =
                             row.get(side).map(|v| v.try_to::<VarDictionary>())
                         {
-                            mark_picked(&mut line, s.diff_picks());
+                            mark_picked(&mut line, s.line_picks(slot));
                         }
                     }
                 }
@@ -3846,22 +3888,51 @@ impl RepoSession {
 
     /// Like `diff_info`, for the diff in `slot` (`changes`, `commit` or
     /// `compare`).
+    /// A conflicted Changes card's is its resolver's, as `diff_info`'s
+    /// (`edited` when the draft typed in it has unsaved edits), or its
+    /// changed side's diff with `conflict_bar`.
     #[func]
     fn slot_diff_info(&self, slot: GString) -> VarDictionary {
         let slot = self.slot(&slot);
-        self.read(|s| convert::diff_info(slot_diff(s, slot)))
-            .unwrap_or_default()
+        self.read(|s| {
+            if let Some(conflict) = s.resolver_in(slot) {
+                let mut info = convert::conflict_info(conflict, s.conflict_shows_base());
+                let status = s.draft_status();
+                info.set("edited", status.dirty && status.target == Some(slot));
+                return info;
+            }
+            let mut info = convert::diff_info(slot_diff(s, slot));
+            if changes_card(slot) {
+                // A Changes card's lines take ticks as One file's do.
+                info.set("pickable", s.can_pick_lines_in(slot));
+                info.set("as_staged", s.as_staged_in(slot));
+            }
+            if let Some(conflict) = s.conflict_bar_in(slot) {
+                info.set("conflict_bar", &convert::conflict_bar(conflict));
+            }
+            info
+        })
+        .unwrap_or_default()
     }
 
-    /// Like `diff_lines`, for the diff in `slot`, without commit picks.
+    /// Like `diff_lines`, for the diff in `slot`; only a Changes card's
+    /// lines carry `picked`.
     #[func]
     fn slot_diff_lines(&self, slot: GString, start: i64, count: i64) -> Array<VarDictionary> {
         let slot = self.slot(&slot);
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
+            if let Some(conflict) = s.resolver_in(slot) {
+                return Some(convert::conflict_rows(conflict, false, start, count));
+            }
             let rows = convert::diff_rows(slot_diff(s, slot)?, false, start, count);
             convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), false);
+            if changes_card(slot) {
+                for mut line in rows.iter_shared() {
+                    mark_picked(&mut line, s.line_picks(slot));
+                }
+            }
             Some(rows)
         })
         .flatten()
@@ -4014,7 +4085,7 @@ impl RepoSession {
         let start = usize::try_from(start).unwrap_or(0);
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
-            if let (DiffSlot::Changes, Some(_)) = (slot, s.conflict()) {
+            if s.resolver_in(slot).is_some() {
                 return None;
             }
             let diff = slot_diff(s, slot)?;
@@ -4146,13 +4217,105 @@ impl RepoSession {
                     }
                     Some(StreamEntry::Group(g)) => {
                         if let Some(group) = s.stream_groups(host).and_then(|r| r.group(g)) {
-                            rows.push(&convert::folded_group_row(group));
+                            let mut dict = convert::folded_group_row(group);
+                            if host == StreamHost::Changes {
+                                if let Some(status) = s.changes_status() {
+                                    let pick = s.selection().state_of(
+                                        group
+                                            .items
+                                            .iter()
+                                            .filter_map(|&i| status.changes.get(i))
+                                            .map(|c| c.path.as_path()),
+                                    );
+                                    dict.set("pick", pick.id());
+                                }
+                            }
+                            rows.push(&dict);
                         }
                     }
                     None => {}
                 }
             }
             rows
+        })
+        .unwrap_or_default()
+    }
+
+    /// Rows `start..start + count` of the stream as numbers, [`SHAPE`] per
+    /// row, so the stream lays out thousands of cards without reading each
+    /// one's row: `file` (a group's row: `-1 - group`), flags (1 collapsed,
+    /// 2 conflicted, 4 folded), `state` (0 `none`, 1 `loading`, 2 `ready`,
+    /// 3 `error`), `rows`, `split_rows`, `estimate`, `estimate_split`, and
+    /// the lines added and removed (-1 when not known). The values are
+    /// `stream_entries`'.
+    #[func]
+    fn stream_shape(&self, host: GString, start: i64, count: i64) -> PackedInt64Array {
+        let Some(host) = parse_host(&host) else {
+            return PackedInt64Array::new();
+        };
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| {
+            let end = start.saturating_add(count).min(s.stream_entry_count(host));
+            let mut out: Vec<i64> = Vec::with_capacity(end.saturating_sub(start) * SHAPE);
+            for row in start..end {
+                match s.stream_entry(host, row) {
+                    Some(StreamEntry::File {
+                        file,
+                        collapsed,
+                        folded,
+                    }) => {
+                        let shape = file_shape(s, host, file);
+                        let conflicted = s.stream_conflicted(host, file);
+                        let flags = i64::from(collapsed)
+                            | i64::from(conflicted) << 1
+                            | i64::from(folded) << 2;
+                        let (added, removed) = shape
+                            .as_ref()
+                            .and_then(|f| f.stat)
+                            .map_or((-1, -1), |(a, r)| (i64::from(a), i64::from(r)));
+                        let shape = shape.unwrap_or_default();
+                        out.extend([
+                            to_i64(file),
+                            flags,
+                            shape.state,
+                            shape.rows,
+                            shape.split_rows,
+                            shape.estimate,
+                            shape.estimate_split,
+                            added,
+                            removed,
+                        ]);
+                    }
+                    Some(StreamEntry::Group(group)) => {
+                        out.extend([-1 - to_i64(group), 0, 0, 0, 0, 0, 0, -1, -1]);
+                    }
+                    None => out.extend([i64::MIN, 0, 0, 0, 0, 0, 0, -1, -1]),
+                }
+            }
+            PackedInt64Array::from(out.as_slice())
+        })
+        .unwrap_or_default()
+    }
+
+    /// The paths of the stream's files from file `from` on, by file index
+    /// (a Changes file keeps its index, and its path, while the mode is on).
+    #[func]
+    fn stream_paths(&self, host: GString, from: i64) -> PackedStringArray {
+        let Some(host) = parse_host(&host) else {
+            return PackedStringArray::new();
+        };
+        let from = usize::try_from(from).unwrap_or(0);
+        self.read(|s| {
+            s.stream_list(host)
+                .map(|list| {
+                    list.files()
+                        .iter()
+                        .skip(from)
+                        .map(|f| path_str(&f.path))
+                        .collect::<PackedStringArray>()
+                })
+                .unwrap_or_default()
         })
         .unwrap_or_default()
     }
@@ -4400,6 +4563,42 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
+    /// F8 in the Changes stream from card `file` of `generation` (`from_row`
+    /// as `stream_change_step`'s: -1 its top, -2 arriving in it): the next
+    /// (or previous) conflict block header, in that card or the next
+    /// conflicted one (wrapping): `{file, slot, row}`, `row` -1 for a card
+    /// without blocks (its top) and -2 for one not read yet (reveal it and
+    /// ask again on arrival); empty when no card is conflicted.
+    #[func]
+    fn stream_conflict_step(
+        &self,
+        host: GString,
+        generation: i64,
+        file: i64,
+        from_row: i64,
+        split: bool,
+        forward: bool,
+    ) -> VarDictionary {
+        let Some((host, file)) = self.stream_file(&host, generation, file) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| {
+            let step = s.stream_conflict_step(host, file, stream_from(from_row), split, forward)?;
+            let row = match step.to {
+                ChangeStop::Row(row) => to_i64(row),
+                ChangeStop::Top => -1,
+                ChangeStop::Load => -2,
+            };
+            Some(vdict! {
+                "file" => to_i64(step.file),
+                "slot" => &stream_slot(host, s.stream_generation(host), step.file),
+                "row" => row,
+            })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
     /// The marks of the stream's loaded open cards in `buckets` slices of
     /// one strip over the whole stream, each row taking `heights[row]` of it
     /// (the cards' heights as laid out); flags as `diff_overview`.
@@ -4541,6 +4740,70 @@ impl RepoSession {
             .filter_map(|&l| usize::try_from(l).ok())
             .collect();
         job_id(runtime_cell::with(|rt| rt.apply_lines(&self.key, &lines, mode)).flatten())
+    }
+
+    /// `can_pick_lines` for the Changes diff in `slot` (`changes` or a
+    /// Changes card's slot).
+    #[func]
+    fn can_pick_slot_lines(&self, slot: GString) -> bool {
+        let slot = self.slot(&slot);
+        self.read(|s| s.can_pick_lines_in(slot)).unwrap_or(false)
+    }
+
+    /// `pick_lines` for the Changes diff in `slot` (`slot_diff_lines`
+    /// indices).
+    #[func]
+    fn pick_slot_lines(&self, slot: GString, lines: PackedInt32Array, include: bool) -> bool {
+        let slot = self.slot(&slot);
+        let lines = line_indices(&lines);
+        runtime_cell::with(|rt| rt.pick_lines_in(&self.key, slot, &lines, include)).unwrap_or(false)
+    }
+
+    /// `can_apply_lines` for the Changes diff in `slot`.
+    #[func]
+    fn can_apply_slot_lines(&self, slot: GString, mode: GString) -> bool {
+        let (slot, Some(mode)) = (self.slot(&slot), parse_mode(&mode)) else {
+            return false;
+        };
+        self.read(|s| s.can_apply_lines_in(slot, mode))
+            .unwrap_or(false)
+    }
+
+    /// `apply_lines` for the Changes diff in `slot`.
+    #[func]
+    fn apply_slot_lines(&self, slot: GString, mode: GString, lines: PackedInt32Array) -> i64 {
+        let (slot, Some(mode)) = (self.slot(&slot), parse_mode(&mode)) else {
+            return -1;
+        };
+        let lines = line_indices(&lines);
+        job_id(runtime_cell::with(|rt| rt.apply_lines_in(&self.key, slot, &lines, mode)).flatten())
+    }
+
+    /// `can_shelve_lines` for the Changes diff in `slot`.
+    #[func]
+    fn can_shelve_slot_lines(&self, slot: GString) -> bool {
+        let slot = self.slot(&slot);
+        self.read(|s| s.can_shelve_lines_in(slot)).unwrap_or(false)
+    }
+
+    /// `shelve_lines` for the Changes diff in `slot`.
+    #[func]
+    fn shelve_slot_lines(&self, slot: GString, lines: PackedInt32Array, name: GString) -> i64 {
+        let slot = self.slot(&slot);
+        let lines = line_indices(&lines);
+        job_id(
+            runtime_cell::with(|rt| rt.shelve_lines_in(&self.key, slot, &lines, &name.to_string()))
+                .flatten(),
+        )
+    }
+
+    /// How long the Changes stream's last line count took, in ms (-1 before
+    /// one finished).
+    #[func]
+    fn stream_stats_ms(&self) -> f64 {
+        self.read(|s| s.stream_stats_took().map(|d| d.as_secs_f64() * 1000.0))
+            .flatten()
+            .unwrap_or(-1.0)
     }
 
     /// Restores `paths` to HEAD, index and working tree (untracked files are
@@ -5831,12 +6094,39 @@ fn parse_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> DiffSlot 
     DiffSlot::Stream(host, file.unwrap_or(NO_STREAM_FILE))
 }
 
+/// The slot id of the draft's `target` (empty without a draft).
+fn draft_slot_id(s: &RepoState, target: Option<DiffSlot>) -> GString {
+    match target {
+        None => GString::new(),
+        Some(DiffSlot::Stream(host, file)) => stream_slot(
+            host,
+            s.stream_generation(host),
+            usize::try_from(file).unwrap_or(usize::MAX),
+        ),
+        Some(_) => gstr("changes"),
+    }
+}
+
+/// Whether `slot` is a Changes All files card.
+fn changes_card(slot: DiffSlot) -> bool {
+    matches!(slot, DiffSlot::Stream(StreamHost::Changes, _))
+}
+
+/// `lines` as indices (negative ones dropped).
+fn line_indices(lines: &PackedInt32Array) -> Vec<usize> {
+    lines
+        .as_slice()
+        .iter()
+        .filter_map(|&l| usize::try_from(l).ok())
+        .collect()
+}
+
 /// The slot id of `host`'s stream file `file` at `generation`.
 fn stream_slot(host: StreamHost, generation: u64, file: usize) -> GString {
     gstr(&format!("{}#{generation}:{file}", host.id()))
 }
 
-/// The stream host `id` names (`commit`, `compare`, `shelf`).
+/// The stream host `id` names (`commit`, `compare`, `shelf`, `changes`).
 fn parse_host(id: &GString) -> Option<StreamHost> {
     StreamHost::parse(&id.to_string())
 }
@@ -5875,15 +6165,102 @@ fn stream_file_row(
             let files = s.shelf_files(s.stream_shelf()?)?;
             convert::shelf_files(files.get(file..=file)?).get(0)?
         }
+        StreamHost::Changes => match s.stream_change(file) {
+            Some(change) => {
+                let mut row = convert::change_row(change, s);
+                row.set("conflicted", info.conflicted);
+                row
+            }
+            // Kept only for its unsaved edits: no row in the list, nothing
+            // to tick.
+            None if s.stream_orphan(file) => vdict! {
+                "path" => &path_str(&info.path),
+                "original_path" => "",
+                "code" => "M",
+                "similarity" => -1,
+                "orphan" => true,
+            },
+            None => return None,
+        },
     };
-    let diff = u32::try_from(file)
+    let shape = file_shape(s, host, file)?;
+    row.set("kind", "file");
+    row.set("file", to_i64(file));
+    row.set("slot", &stream_slot(host, s.stream_generation(host), file));
+    row.set("folded", folded);
+    row.set("collapsed", collapsed);
+    let state = usize::try_from(shape.state)
         .ok()
-        .and_then(|f| s.diff_in(DiffSlot::Stream(host, f)));
+        .and_then(|i| STREAM_STATES.get(i))
+        .copied()
+        .unwrap_or("none");
+    row.set("state", state);
+    row.set("rows", shape.rows);
+    row.set("split_rows", shape.split_rows);
+    row.set("estimate", shape.estimate);
+    row.set("estimate_split", shape.estimate_split);
+    Some(row)
+}
+
+/// Numbers per row of `stream_shape`.
+const SHAPE: usize = 9;
+
+/// A stream file's `state` ids, by `FileShape::state`.
+const STREAM_STATES: [&str; 4] = ["none", "loading", "ready", "error"];
+
+/// What a stream file's height needs (see `stream_shape`).
+#[derive(Default)]
+struct FileShape {
+    /// An index into [`STREAM_STATES`].
+    state: i64,
+    rows: i64,
+    split_rows: i64,
+    estimate: i64,
+    estimate_split: i64,
+    stat: Option<(u32, u32)>,
+}
+
+fn file_shape(s: &RepoState, host: StreamHost, file: usize) -> Option<FileShape> {
+    let info = s.stream_list(host)?.file(file)?;
+    let slot = DiffSlot::Stream(host, u32::try_from(file).ok()?);
+    let diff = s.diff_in(slot);
+    // A conflicted card's resolver: its rows once read (a card without
+    // blocks shows a message, no rows).
+    if let Some(conflict) = s.resolver_in(slot) {
+        let state = match (conflict.file(), conflict.error()) {
+            (_, Some(_)) if !conflict.is_loading() => 3,
+            (None, _) => 1,
+            (Some(_), _) => 2,
+        };
+        let rows = |split: bool| {
+            conflict.file().map_or(-1, |_| {
+                let layout = conflict.layout();
+                to_i64(if split {
+                    layout.split.len()
+                } else {
+                    layout.unified.len()
+                })
+            })
+        };
+        let guess = info
+            .stat
+            .map_or(-1, |(a, r)| i64::from(a) + i64::from(r) + 7);
+        return Some(FileShape {
+            state,
+            rows: rows(false),
+            split_rows: rows(true),
+            estimate: guess,
+            estimate_split: guess,
+            stat: info.stat,
+        });
+    }
+    // A card loading again (a Changes file edited, HEAD moved) stays ready
+    // with its last diff until the new one lands, so its height holds.
     let state = match diff {
-        None => "none",
-        Some(d) if d.error().is_some() && !d.is_loading() => "error",
-        Some(d) if d.diff().is_none() || d.is_loading() => "loading",
-        Some(_) => "ready",
+        None => 0,
+        Some(d) if d.error().is_some() && !d.is_loading() => 3,
+        Some(d) if d.diff().is_none() => 1,
+        Some(_) => 2,
     };
     let rows = |split: bool| {
         diff.filter(|d| d.diff().is_some())
@@ -5895,19 +6272,17 @@ fn stream_file_row(
             i64::from(added) + i64::from(removed) + 7,
             i64::from(added.max(removed)) + 7,
         ),
-        None => (-1, -1),
+        // A new file's or a guess before the line counts are read.
+        None => info.rows.map_or((-1, -1), |r| (i64::from(r), i64::from(r))),
     };
-    row.set("kind", "file");
-    row.set("file", to_i64(file));
-    row.set("slot", &stream_slot(host, s.stream_generation(host), file));
-    row.set("folded", folded);
-    row.set("collapsed", collapsed);
-    row.set("state", state);
-    row.set("rows", rows(false));
-    row.set("split_rows", rows(true));
-    row.set("estimate", estimate);
-    row.set("estimate_split", estimate_split);
-    Some(row)
+    Some(FileShape {
+        state,
+        rows: rows(false),
+        split_rows: rows(true),
+        estimate,
+        estimate_split,
+        stat: info.stat,
+    })
 }
 
 /// The diff shown in `slot`.
@@ -6011,7 +6386,7 @@ impl RepoSession {
     fn with_images<R>(&self, slot: &GString, f: impl FnOnce(&ImageSides) -> R) -> Option<R> {
         let slot = self.slot(slot);
         self.read(|s| {
-            if let (DiffSlot::Changes, Some(conflict)) = (slot, s.conflict()) {
+            if let Some(conflict) = s.resolver_in(slot) {
                 return conflict.images().map(f);
             }
             slot_diff(s, slot)?.images().map(f)
@@ -6036,12 +6411,12 @@ impl RepoSession {
         }
         let slot = self.slot(slot);
         self.read(|s| {
-            if let (DiffSlot::Changes, Some(conflict)) = (slot, s.conflict()) {
+            if let Some(conflict) = s.resolver_in(slot) {
                 let file = conflict.file()?;
                 return Some(f(&ConflictMinimap::new(
                     file,
                     conflict.layout(),
-                    conflict.resolved(),
+                    s.conflict_resolved(conflict),
                     split,
                     conflict.syntax(),
                     conflict.line_states(),

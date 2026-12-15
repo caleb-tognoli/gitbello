@@ -12,7 +12,7 @@ use gitbello_core::git::GitErrorKind;
 use gitbello_core::merge::{BlockChoice, ConflictKind, FileChoice, MergeMode, UndoMode};
 use gitbello_core::ops::RefOp;
 use gitbello_core::repo::Operation;
-use gitbello_core::runtime::{CommitMode, Runtime, RuntimeEvent};
+use gitbello_core::runtime::{CommitMode, DiffSlot, Runtime, RuntimeEvent};
 use support::rt::{finish, ok, open, outcome, poll_until, settle};
 use support::TestRepo;
 
@@ -762,7 +762,7 @@ fn a_conflict_without_blocks_shows_the_changed_side_on_request() {
 
     // We deleted it, they changed it: their side against the base.
     show_conflict(&mut rt, &key, "gone.txt");
-    rt.show_conflict_changes(&key, true);
+    rt.show_conflict_changes(&key, DiffSlot::Changes, true);
     let diff = loaded_diff(&mut rt, &key);
     let state = rt.repo(&key).unwrap();
     assert!(
@@ -778,7 +778,7 @@ fn a_conflict_without_blocks_shows_the_changed_side_on_request() {
     assert!(!diff.header.new_file && !diff.header.deleted_file);
 
     // Back to the card.
-    rt.show_conflict_changes(&key, false);
+    rt.show_conflict_changes(&key, DiffSlot::Changes, false);
     let state = rt.repo(&key).unwrap();
     assert!(state.conflict().is_some() && state.conflict_bar().is_none());
     assert!(state.diff().is_none());
@@ -789,7 +789,7 @@ fn a_conflict_without_blocks_shows_the_changed_side_on_request() {
         rt.repo(&key).unwrap().conflict().unwrap().kind(),
         ConflictKind::AddedByOne { by_us: true }
     );
-    rt.show_conflict_changes(&key, true);
+    rt.show_conflict_changes(&key, DiffSlot::Changes, true);
     let diff = loaded_diff(&mut rt, &key);
     assert!(diff.header.new_file);
     assert_eq!(diff.additions, 2);

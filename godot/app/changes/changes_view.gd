@@ -93,6 +93,15 @@ var _jump_to_block: bool = false
 ## What the last block choice wrote, shown once the file reloads: `[first
 ## row, rows, text]`, or [].
 var _choice: Array = []
+## All files mode: per conflicted file, what its last block choice wrote
+## (`[first row, rows, text]`), shown on its card once it reloads.
+var _card_choices: Dictionary[String, Array] = {}
+## All files mode: per conflicted file, the header rows of its block choices
+## in order, for Undo to put the cursor back on.
+var _choice_rows: Dictionary[String, PackedInt32Array] = {}
+## All files mode: the file whose block choice was undone, to bring into
+## view with the cursor on the block that came back (`{path, row}`).
+var _undone: Dictionary = {}
 ## Both ▾ of a conflict header: ours then theirs, or theirs then ours.
 var _both_menu: ActionMenu = ActionMenu.new()
 ## `open_first_conflict` waits (until this tick count) for the status that
@@ -145,6 +154,19 @@ var _shelf_syncing: bool = false
 var _shelf_from_list: bool = false
 ## Whether the diff's place is shown (not the suggested actions).
 var _diff_shown: bool = true
+## All files mode of the local changes: every changed file a card.
+var _changes_stream: DiffStream = DiffStream.new()
+var _changes_all_files: bool = false
+## The list follows the stream (the stream must not follow it back), and
+## the stream follows the list (its top must not select another file).
+var _changes_syncing: bool = false
+var _changes_from_list: bool = false
+## The filter as last applied, and whether its question about a card's
+## unsaved typing is open (keystrokes meanwhile don't ask again).
+var _filter_text: String = ""
+var _filter_options: PackedStringArray = PackedStringArray()
+var _filter_changed: PackedStringArray = PackedStringArray()
+var _filter_asking: bool = false
 
 
 func _ready() -> void:
@@ -160,7 +182,7 @@ func _ready() -> void:
 	_list_header.check_toggled.connect(pick_all)
 	_list_header.context_menu_requested.connect(_show_header_menu)
 	var popover: OptionsPopover = _filter.add_options()
-	ViewOptions.add(popover, &"changes.tree")
+	ViewOptions.add(popover, &"changes.tree", &"changes.all_files")
 	popover.add_section("Filter", &"changes.clear_filter_options", &"Filter")
 	for row: Array in FILTER_OPTIONS:
 		var chips: Array[Dictionary] = []
@@ -215,7 +237,7 @@ func _ready() -> void:
 	_diff_view.editor = DiffEditing.new(_diff_view)
 	_diff_view.editor.session = session
 	_diff_view.enable_find(func() -> RepoSession: return session, "changes",
-			func() -> bool: return not is_conflict_shown())
+			func() -> bool: return not _is_conflict_info(session.diff_info()))
 	_diff_view.context_menu_requested.connect(_show_menu.bind(_diff_view))
 	_diff_view.block_action.connect(_on_block_action)
 	_diff_panel.card_action.connect(func(id: String) -> void:
@@ -223,12 +245,12 @@ func _ready() -> void:
 			restore_line_endings(PackedStringArray([String(session.diff_info().get("path", ""))]))
 		elif id == "bom_restore":
 			restore_bom(PackedStringArray([String(session.diff_info().get("path", ""))]))
-		elif is_conflict_shown() and ops != null:
-			var path: String = conflict_path()
+		elif _is_conflict_info(session.diff_info()) and ops != null:
+			var path: String = String(session.diff_info().get("path", ""))
 			_unsaved.before_action(func() -> void: ops.resolve_file(path, id), PackedStringArray([path])))
 	_diff_panel.base_requested.connect(_on_base_requested)
 	_diff_panel.conflict_step_requested.connect(step_conflict)
-	_diff_panel.conflict_changes_requested.connect(func(on: bool) -> void: session.show_conflict_changes(on))
+	_diff_panel.conflict_changes_requested.connect(func(on: bool) -> void: session.show_conflict_changes("changes", on))
 	_diff_view.undo_choice_requested.connect(func() -> void: Actions.run_action(&"conflict.undo"))
 	_diff_panel.open_side_requested.connect(func(side: String) -> void: session.open_version("changes", side))
 	add_child(_both_menu)
@@ -238,11 +260,7 @@ func _ready() -> void:
 	_commit_box.push_requested.connect(func() -> void:
 		if ops != null:
 			ops.push())
-	_diff_panel.disk_action.connect(func(id: String) -> void:
-		if id == "reload":
-			session.reload_draft()
-		elif id == "overwrite":
-			session.save_draft(true))
+	_diff_panel.disk_action.connect(_on_disk_action)
 	add_child(_menu)
 	add_child(_ignore)
 	_shelves.menu_requested.connect(_show_shelf_menu)
@@ -266,6 +284,7 @@ func _ready() -> void:
 	_build_hint_bar()
 	_build_held_bar()
 	_build_shelf_stream()
+	_build_changes_stream()
 
 
 func set_session(value: RepoSession) -> void:
@@ -276,6 +295,7 @@ func set_session(value: RepoSession) -> void:
 		session.file_tree_changed.disconnect(_on_tree_changed)
 		session.operation_changed.disconnect(_on_operation_changed)
 		session.diff_changed.disconnect(_on_diff_changed)
+		session.stream_changed.disconnect(_on_stream_draft_changed)
 		session.selection_changed.disconnect(_on_selection_changed)
 		session.stashes_changed.disconnect(reload_shelves)
 		session.shelf_files_loaded.disconnect(_on_shelf_files_loaded)
@@ -295,6 +315,7 @@ func set_session(value: RepoSession) -> void:
 		session.file_tree_changed.connect(_on_tree_changed)
 		session.operation_changed.connect(_on_operation_changed)
 		session.diff_changed.connect(_on_diff_changed)
+		session.stream_changed.connect(_on_stream_draft_changed)
 		session.selection_changed.connect(_on_selection_changed)
 		session.stashes_changed.connect(reload_shelves)
 		session.shelf_files_loaded.connect(_on_shelf_files_loaded)
@@ -306,15 +327,21 @@ func set_session(value: RepoSession) -> void:
 		session.refs_changed.connect(reload_shelves)
 		session.ignore_rules_ready.connect(_on_ignore_rules_ready)
 	_shelf_stream.session = session
+	_changes_stream.session = session
+	if session != null and _changes_all_files:
+		session.set_stream("changes", true)
+		_changes_stream.reload()
 	if session != null and _shelf_all_files:
 		session.set_stream("shelf", true)
 		session.set_stream_shelf(_shelf_oid)
 	_list.session = session
+	_list.before_close = _before_list_close
 	_shelf_files.session = session
 	_commit_box.session = session
 	_ignore.session = session
 	if session != null and is_node_ready():
 		session.set_change_filter(_filter.text(), _filter.changed_options())
+		_remember_filter()
 	reload()
 	reload_shelves()
 
@@ -577,19 +604,43 @@ func scope_label(discard_label: bool) -> String:
 func shelve_lines() -> void:
 	if ops == null or not can_shelve_lines():
 		return
-	if _unsaved.blocks():
-		_unsaved.before_action(shelve_lines)
+	var card: DiffPanel = _focused_card()
+	var paths: PackedStringArray = PackedStringArray([_changes_stream.path_of(card)]) if card != null \
+			else PackedStringArray()
+	if _unsaved.blocks(paths):
+		_unsaved.before_action(shelve_lines, paths)
+		return
+	if card != null:
+		ops.shelve_lines(_changes_stream.path_of(card), card.view().selected_or_cursor(), _changes_stream.slot_of(card))
 		return
 	ops.shelve_lines(String(session.diff_info().get("path", "")), _diff_view.selected_or_cursor())
 
 
 func can_shelve_lines() -> bool:
-	return session != null and session.can_shelve_lines() and not _diff_view.selected_or_cursor().is_empty()
+	if session == null:
+		return false
+	var card: DiffPanel = _focused_card()
+	if card != null:
+		return session.can_shelve_slot_lines(_changes_stream.slot_of(card)) \
+				and not card.view().selected_or_cursor().is_empty()
+	return not shows_changes_stream() and session.can_shelve_lines() and not _diff_view.selected_or_cursor().is_empty()
+
+
+## The Changes card holding the keyboard focus (All files mode), or null.
+func _focused_card() -> DiffPanel:
+	if not shows_changes_stream() or not is_inside_tree():
+		return null
+	var focus: Control = get_viewport().gui_get_focus_owner()
+	if focus == null:
+		return null
+	for panel: DiffPanel in _changes_stream.shown_panels():
+		if panel.is_ancestor_of(focus):
+			return panel
+	return null
 
 
 func _show_header_menu(at: Vector2) -> void:
-	_open_menu(Menus.joined([[&"changes.absorb"], [&"changes.shelve", &"changes.discard"],
-			Menus.tree_items("changes")]), at, &"header")
+	_open_menu(Menus.changes_files_header(), at, &"header")
 
 
 ## Opens the shared menu with `ids` at `at`; Shelve… and Discard… in it act
@@ -848,27 +899,38 @@ func shelf_files_header_menu() -> ActionMenu:
 	return _shelf_header_menu
 
 
-## The diff the diff actions act on: the shelf's focused card in All files
-## mode (null on none), else the panel.
+## The stream of cards shown (the shelf's or the changes'), or null.
+func _shown_stream() -> DiffStream:
+	if shows_shelf_stream():
+		return _shelf_stream
+	return _changes_stream if shows_changes_stream() else null
+
+
+## The diff the diff actions act on: the focused card in All files mode
+## (null on none), else the panel.
 func shown_diff_panel() -> DiffPanel:
-	return _shelf_stream.focused_panel() if shows_shelf_stream() else _diff_panel
+	var stream: DiffStream = _shown_stream()
+	return stream.focused_panel() if stream != null else _diff_panel
 
 
 ## The session slot of `shown_diff_panel()`: a card's, or `changes`.
 func shown_slot() -> String:
-	if not shows_shelf_stream():
+	var stream: DiffStream = _shown_stream()
+	if stream == null:
 		return "changes"
-	var panel: DiffPanel = _shelf_stream.focused_panel()
-	return _shelf_stream.slot_of(panel) if panel != null else ""
+	var panel: DiffPanel = stream.focused_panel()
+	return stream.slot_of(panel) if panel != null else ""
 
 
-## The diff panel or the shelf's stream, as the mode wants; `shown` false
-## hides both.
+## The diff panel or a stream of cards, as the mode wants; `shown` false
+## hides them all.
 func _update_diff_area(shown: bool) -> void:
 	_diff_shown = shown
-	var stream: bool = shows_shelf_stream()
-	_diff_panel.visible = shown and not stream
-	_shelf_stream.visible = shown and stream
+	var shelf: bool = shows_shelf_stream()
+	var changes: bool = shows_changes_stream()
+	_diff_panel.visible = shown and not shelf and not changes
+	_shelf_stream.visible = shown and shelf
+	_changes_stream.visible = shown and changes
 
 
 ## The list's selection in the stream: its card (opened) at the top.
@@ -907,6 +969,216 @@ func _on_shelf_stream_top(index: int) -> void:
 	_shelf_syncing = false
 
 
+# --- Changes' All files mode ----------------------------------------------------
+
+func _build_changes_stream() -> void:
+	_changes_stream.name = "ChangesStream"
+	_changes_stream.host = "changes"
+	_changes_stream.pickable_cards = true
+	_changes_stream.typeable_cards = true
+	_changes_stream.ask_leave = func(proceed: Callable, cancelled: Callable) -> void:
+		_unsaved.leave(proceed, cancelled)
+	_changes_stream.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_changes_stream.hide()
+	_diff_area.add_child(_changes_stream)
+	_changes_stream.top_changed.connect(_on_changes_stream_top)
+	_changes_stream.entries_read.connect(func(fresh: bool) -> void:
+		if fresh:
+			_show_changes_selection_in_stream()
+		elif session != null and _list.row_count() != session.change_row_count():
+			# Find or F7 opened a Folded files group: the list opens it too.
+			_changes_syncing = true
+			_reload_list()
+			_changes_syncing = false)
+	_changes_stream.group_toggle_requested.connect(func(group: String, open: bool) -> void:
+		var row: int = _list.group_row(group)
+		if row >= 0:
+			_changes_syncing = true
+			_list.set_group_open(row, open)
+			_changes_syncing = false)
+	_changes_stream.header_menu_requested.connect(func(file: int, path: String, at: Vector2) -> void:
+		if not bool(_changes_stream.entry(_changes_stream.entry_of_file(file)).get("orphan", false)):
+			_select_card_file(path)
+			_show_menu(-1, at - _list.get_screen_position(), _list)
+			return
+		# A card kept only for its unsaved typing (no row in the list): what
+		# works on the file itself.
+		_changes_stream.selected_file = file
+		var panel: DiffPanel = _changes_stream.panel_of_file(file)
+		if panel != null:
+			panel.view().grab_focus()
+		_open_menu(Menus.kept_file(), at, &"row"))
+	_changes_stream.diff_menu_requested.connect(func(panel: DiffPanel, at: Vector2) -> void:
+		_select_card_file(_changes_stream.path_of(panel))
+		if not panel.view().has_focus():
+			panel.view().grab_focus()
+		_show_menu(-1, at - panel.view().get_screen_position(), panel.view()))
+	_changes_stream.left_requested.connect(focus_files)
+	_changes_stream.file_link_requested.connect(func(path: String) -> void:
+		if session != null:
+			DiffPanel.show_linked_file(_list, session.toplevel(), path))
+	_changes_stream.pick_toggled.connect(func(paths: PackedStringArray, include: bool) -> void:
+		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
+	_changes_stream.group_pick_toggled.connect(func(group: String, include: bool) -> void:
+		var paths: PackedStringArray = _list.group_paths(group)
+		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
+	_changes_stream.lines_picked.connect(func(slot: String, lines: PackedInt32Array, include: bool) -> void:
+		var paths: PackedStringArray = PackedStringArray([_changes_stream.path_of_file(_changes_stream.file_of_slot(slot))])
+		_unsaved.before_action(func() -> void: session.pick_slot_lines(slot, lines, include), paths))
+	_changes_stream.lines_activated.connect(func(panel: DiffPanel) -> void: toggle_card_lines(panel))
+	_changes_stream.card_action.connect(_on_changes_card_action)
+	_changes_stream.info_hook = _conflict_info
+	_changes_stream.card_shown.connect(_on_card_shown)
+	_changes_stream.block_action.connect(func(panel: DiffPanel, block: int, action: String) -> void:
+		_on_block_action(block, action, panel))
+	_changes_stream.base_requested.connect(func(panel: DiffPanel, shown: bool) -> void:
+		_on_base_requested(shown, panel))
+	_changes_stream.conflict_step_requested.connect(func(panel: DiffPanel, forward: bool) -> void:
+		_step_card_conflict(panel, forward))
+	_changes_stream.conflict_changes_requested.connect(func(panel: DiffPanel, on: bool) -> void:
+		if session != null:
+			session.show_conflict_changes(_changes_stream.slot_of(panel), on))
+	_changes_stream.undo_choice_requested.connect(func(_panel: DiffPanel) -> void:
+		Actions.run_action(&"conflict.undo"))
+	_changes_stream.disk_action.connect(func(_panel: DiffPanel, id: String) -> void: _on_disk_action(id))
+	set_changes_all_files(Core.changes_all_files())
+
+
+## Shows every changed file in one scroll (`on`), or the selected file's
+## diff. Saving (and asking about unsaved typing first) is the action's.
+func set_changes_all_files(on: bool) -> void:
+	if on == _changes_all_files and is_node_ready() and session != null:
+		return
+	_changes_all_files = on
+	_update_diff_area(_diff_shown)
+	if session == null:
+		return
+	session.set_stream("changes", on)
+	if on:
+		_changes_stream.reload()
+		return
+	# Back to One file: the list's selection.
+	var path: String = current_path()
+	if not _shelves_mode and not path.is_empty():
+		_showing_shelf = false
+		session.select_change(path, false)
+		_on_diff_changed()
+
+
+func changes_all_files() -> bool:
+	return _changes_all_files
+
+
+## The changes' stream of cards (All files mode).
+func changes_stream() -> DiffStream:
+	return _changes_stream
+
+
+## Whether the changes' stream of cards is what the diff area shows.
+func shows_changes_stream() -> bool:
+	return _changes_all_files and not _shelves_mode
+
+
+## Reads the list again. In All files mode a cursor it moves (its file
+## gone, a row added above) leaves the stream where it is: the stream keeps
+## its top card and the list follows that.
+func _reload_list() -> void:
+	_changes_syncing = true
+	_list.reload()
+	_changes_syncing = false
+
+
+## The list's selection in the stream: its card (opened) or group row at
+## the top.
+func _show_changes_selection_in_stream() -> void:
+	var cursor: int = _list.cursor
+	if cursor < 0 or session == null or not shows_changes_stream():
+		return
+	_changes_from_list = true
+	if _list.is_group_row(cursor):
+		_changes_stream.selected_file = -1
+		_changes_stream.scroll_to_entry(_changes_stream.group_entry(_list.group_name(cursor)))
+	else:
+		var path: String = _list.first_path_of(cursor) if _list.is_folder_row(cursor) else _list.path_at(cursor)
+		var file: int = _changes_stream.file_of_path(path)
+		_changes_stream.selected_file = file
+		var index: int = _changes_stream.entry_of_file(file)
+		if index >= 0 and bool(_changes_stream.entry(index).get("collapsed", false)):
+			session.set_stream_collapsed("changes", session.stream_generation("changes"), file, false)
+		_changes_stream.scroll_to_entry(index)
+	_changes_from_list = false
+
+
+## Scrolling moved another card (or group row) under the sticky header:
+## the list selects it.
+func _on_changes_stream_top(index: int) -> void:
+	if not shows_changes_stream() or _changes_from_list or session == null:
+		return
+	var data: Dictionary = _changes_stream.entry(index)
+	var row: int = -1
+	_changes_stream.selected_file = int(data.get("file", -1))
+	if String(data.get("kind", "")) == "file":
+		row = _list.shown_row_of(String(data["path"]))
+	elif not data.is_empty():
+		row = _list.group_row(String(data["name"]))
+	if row < 0 or row == _list.cursor:
+		return
+	_changes_syncing = true
+	_list.select_only(row)
+	_list.scroll_to_row(row)
+	_changes_syncing = false
+
+
+## A card's menu: its file selected in the list (without moving the stream).
+func _select_card_file(path: String) -> void:
+	_changes_stream.selected_file = _changes_stream.file_of_path(path)
+	var row: int = _list.shown_row_of(path)
+	if row >= 0 and row != _list.cursor:
+		_changes_syncing = true
+		_list.select_only(row)
+		_changes_syncing = false
+
+
+## Ticks the card's highlighted lines, or leaves them out when all are
+## ticked (Space, a double-click).
+func toggle_card_lines(panel: DiffPanel) -> void:
+	var slot: String = _changes_stream.slot_of(panel)
+	if session == null or slot.is_empty() or not session.can_pick_slot_lines(slot):
+		return
+	var lines: PackedInt32Array = panel.view().selected_or_cursor()
+	if not lines.is_empty():
+		var include: bool = not panel.view().selection_fully_picked()
+		_unsaved.before_action(func() -> void: session.pick_slot_lines(slot, lines, include),
+				PackedStringArray([_changes_stream.path_of(panel)]))
+
+
+## A card's button: Restore line endings or BOM on its file, a conflict
+## card's choice for the whole file (its unsaved edits saved first).
+func _on_changes_card_action(panel: DiffPanel, id: String) -> void:
+	var path: String = _changes_stream.path_of(panel)
+	if path.is_empty():
+		return
+	match id:
+		"eol_restore":
+			restore_line_endings(PackedStringArray([path]))
+		"bom_restore":
+			restore_bom(PackedStringArray([path]))
+		"resolve":
+			resolve_in_one_file(path)
+		_:
+			if ops != null and _is_conflict_info(session.slot_diff_info(_changes_stream.slot_of(panel))):
+				_unsaved.before_action(func() -> void: ops.resolve_file(path, id), PackedStringArray([path]))
+
+
+## Turns All files off (saved) and opens `path`'s resolver.
+func resolve_in_one_file(path: String) -> void:
+	var index: int = session.change_index(path) if session != null else -1
+	Actions.run_action(&"changes.all_files")
+	if index >= 0:
+		_list.select_only(index)
+		_list.scroll_to_row(index)
+
+
 ## Changes' or the shelves' files turned into a tree or a list.
 func _on_tree_changed(tree: String) -> void:
 	if tree == "changes":
@@ -920,7 +1192,7 @@ func reload() -> void:
 	if not is_node_ready():
 		return
 	var had_focus: bool = _list.has_focus()
-	_list.reload()
+	_reload_list()
 	# A last-shelf restore can remove the shelf before the status refresh
 	# brings files back. Select the first arriving file without stealing focus.
 	if not _shelves_mode:
@@ -1018,7 +1290,11 @@ func diff_view_focused() -> bool:
 ## Picks the highlighted diff lines, or leaves them out when all are picked.
 ## Returns whether anything changed.
 func toggle_diff_lines() -> bool:
-	if session == null or not session.can_pick_lines():
+	var card: DiffPanel = _focused_card()
+	if card != null:
+		toggle_card_lines(card)
+		return true
+	if session == null or shows_changes_stream() or not session.can_pick_lines():
 		return false
 	var lines: PackedInt32Array = _diff_view.selected_or_cursor()
 	if lines.is_empty():
@@ -1055,7 +1331,7 @@ func reveal_path(path: String) -> bool:
 			return false
 		if not session.set_folded_open("changes", group, true):
 			return false
-		_list.reload()
+		_reload_list()
 		index = session.change_index(path)
 	if index < 0:
 		return false
@@ -1090,7 +1366,7 @@ func discard() -> void:
 	if session == null:
 		return
 	if _acts_on_file():
-		if _diff_view.has_focus():
+		if _diff_view.has_focus() or _focused_card() != null:
 			_discard_lines()
 			return
 		var rows: PackedInt32Array = PackedInt32Array()
@@ -1178,6 +1454,9 @@ func _restore_paths() -> PackedStringArray:
 	if focus != null and (focus == _diff_view or _diff_panel.is_ancestor_of(focus)):
 		var path: String = String(session.diff_info().get("path", ""))
 		return PackedStringArray([path]) if not path.is_empty() else PackedStringArray()
+	var card: DiffPanel = _focused_card()
+	if card != null:
+		return PackedStringArray([_changes_stream.path_of(card)])
 	return _list.paths(_list.highlighted_rows())
 
 
@@ -1236,27 +1515,69 @@ func begin_amend(target: Dictionary) -> void:
 
 # --- Conflicts (UX.md Conflict resolver) ------------------------------------
 
-## Whether the diff pane shows a conflicted file's resolver (or the diff of
-## the side that changed a file the other side deleted, under its choices).
-func is_conflict_shown() -> bool:
-	if session == null:
-		return false
-	var info: Dictionary = session.diff_info()
+## Whether `info` is a conflicted file's resolver (or the diff of the side
+## that changed a file the other side deleted, under its choices).
+static func _is_conflict_info(info: Dictionary) -> bool:
 	return String(info.get("kind", "")) == "conflict" or info.has("conflict_bar")
+
+
+## The panel the resolver actions act on: in All files mode the card the
+## diff actions act on, when it is a resolver; else One file's diff.
+func _resolver_panel() -> DiffPanel:
+	if session == null:
+		return null
+	if not shows_changes_stream():
+		return _diff_panel if _is_conflict_info(session.diff_info()) else null
+	var panel: DiffPanel = _changes_stream.focused_panel()
+	if panel != null and _is_conflict_info(session.slot_diff_info(_changes_stream.slot_of(panel))):
+		return panel
+	return null
+
+
+## The diff slot `panel` shows (`changes` for One file's).
+func _slot_of(panel: DiffPanel) -> String:
+	return "changes" if panel == _diff_panel else _changes_stream.slot_of(panel)
+
+
+## Whether the diff pane shows a conflicted file's resolver (in All files
+## mode, as the card the diff actions act on).
+func is_conflict_shown() -> bool:
+	return _resolver_panel() != null
 
 
 ## The conflicted file the resolver shows, or "".
 func conflict_path() -> String:
-	return String(session.diff_info().get("path", "")) if is_conflict_shown() else ""
+	var panel: DiffPanel = _resolver_panel()
+	return String(session.slot_diff_info(_slot_of(panel)).get("path", "")) if panel != null else ""
 
 
 ## Whether the resolver shows conflict blocks (not a card).
 func has_conflict_blocks() -> bool:
-	return is_conflict_shown() and int((session.diff_info().get("conflict", {}) as Dictionary).get("blocks", 0)) > 0
+	return _has_blocks(_resolver_panel())
+
+
+func _has_blocks(panel: DiffPanel) -> bool:
+	if panel == null:
+		return false
+	var info: Dictionary = session.slot_diff_info(_slot_of(panel))
+	return int((info.get("conflict", {}) as Dictionary).get("blocks", 0)) > 0
+
+
+## Whether F8 has somewhere to go: the resolver's blocks, or in All files
+## mode any conflicted card.
+func can_step_conflict() -> bool:
+	if session == null:
+		return false
+	if not shows_changes_stream():
+		return has_conflict_blocks()
+	for index: int in _changes_stream.entry_count():
+		if _changes_stream.entry_conflicted(index):
+			return true
+	return false
 
 
 ## Highlights the first conflicted file (conflicts are listed first) and
-## moves into its resolver.
+## moves into its resolver (in All files mode, its card's first block).
 func open_first_conflict() -> void:
 	_want_conflict_until = Time.get_ticks_msec() + CONFLICT_WAIT_MSEC
 	reload()
@@ -1272,65 +1593,164 @@ func _show_wanted_conflict() -> void:
 	_want_conflict_until = 0
 	_list.select_only(0)
 	_list.scroll_to_row(0)
+	if shows_changes_stream():
+		_changes_stream.open_conflict(_changes_stream.file_of_path(_list.path_at(0)))
+		return
 	_diff_view.grab_focus()
 
 
 ## The block the keyboard acts on: the one at the diff's cursor, else the first.
 func current_block() -> int:
-	var block: int = _diff_view.row_block(_diff_view.cursor) if _diff_view.cursor >= 0 else -1
+	var panel: DiffPanel = _resolver_panel()
+	var view: DiffView = panel.view() if panel != null else _diff_view
+	var block: int = view.row_block(view.cursor) if view.cursor >= 0 else -1
 	return block if block >= 0 else 0
 
 
-## Resolves conflict `block` of the file shown (`ours`, `theirs`,
-## `ours_theirs`, `theirs_ours`); unsaved edits of the file are saved first.
-func resolve_block(block: int, choice: String) -> void:
-	if not has_conflict_blocks() or ops == null or block < 0:
+## Resolves conflict `block` of the file the resolver shows (or `panel`'s:
+## `ours`, `theirs`, `ours_theirs`, `theirs_ours`). Unsaved edits of that
+## file are saved first; another card's edits stay as they are.
+func resolve_block(block: int, choice: String, panel: DiffPanel = null) -> void:
+	if panel == null:
+		panel = _resolver_panel()
+	if not _has_blocks(panel) or ops == null or block < 0:
 		return
-	if _unsaved.blocks():
-		_unsaved.before_action(resolve_block.bind(block, choice))
+	var path: String = String(session.slot_diff_info(_slot_of(panel)).get("path", ""))
+	var paths: PackedStringArray = PackedStringArray([path])
+	if _unsaved.blocks(paths):
+		_unsaved.before_action(resolve_block.bind(block, choice, panel), paths)
 		return
-	_jump_to_block = true
-	var header: int = _diff_view.find_block_header(-1, true, block)
-	var lines: Vector2i = _diff_view.block_side_lines(block)
-	var names: PackedStringArray = _diff_view.side_names
+	var view: DiffView = panel.view()
+	var header: int = view.find_block_header(-1, true, block)
+	var lines: Vector2i = view.block_side_lines(block)
+	var names: PackedStringArray = view.side_names
 	var count: int = {"ours": lines.x, "theirs": lines.y}.get(choice, lines.x + lines.y)
 	var text: String = {"ours": tr("Used %s") % names[0], "theirs": tr("Used %s") % names[1]}.get(choice, tr("Used both"))
-	_choice = [header, count, text] if header >= 0 else []
-	ops.resolve_block(conflict_path(), block, choice)
+	if panel == _diff_panel:
+		_jump_to_block = true
+		_choice = [header, count, text] if header >= 0 else []
+	else:
+		_card_choices[path] = [header, count, text]
+		var rows: PackedInt32Array = _choice_rows.get(path, PackedInt32Array())
+		rows.append(header)
+		_choice_rows[path] = rows
+	ops.resolve_block(path, block, choice)
 
 
-## Moves the diff's cursor to the next (or previous) conflict block.
+## Moves the cursor to the next (or previous) conflict block: in All files
+## mode across the conflicted cards.
 func step_conflict(forward: bool) -> void:
+	if shows_changes_stream():
+		_changes_stream.step_conflict(forward)
+		return
 	var row: int = _diff_view.find_block_header(_diff_view.cursor if _diff_view.cursor >= 0 else -1, forward)
 	if row >= 0:
 		_diff_view.grab_focus()
 		_diff_view.select_only(row)
 
 
-func _on_block_action(block: int, action: String) -> void:
-	if action != "both":
-		resolve_block(block, action)
+## A card's previous / next buttons: from that card's cursor.
+func _step_card_conflict(panel: DiffPanel, forward: bool) -> void:
+	panel.view().grab_focus()
+	_changes_stream.step_conflict(forward)
+
+
+## Undoes the last block choice; in All files mode its card comes into view
+## with the cursor on the block that came back.
+func undo_block_choice() -> void:
+	if ops == null or session == null:
 		return
-	var names: PackedStringArray = _diff_view.side_names
+	var path: String = session.last_block_choice_path()
+	if shows_changes_stream() and not path.is_empty():
+		var rows: PackedInt32Array = _choice_rows.get(path, PackedInt32Array())
+		var row: int = rows[rows.size() - 1] if not rows.is_empty() else -1
+		if not rows.is_empty():
+			rows.resize(rows.size() - 1)
+			_choice_rows[path] = rows
+		_card_choices.erase(path)
+		_undone = {"path": path, "row": row}
+		var file: int = _changes_stream.file_of_path(path)
+		if file >= 0:
+			_changes_stream.scroll_to_file(file)
+	ops.undo_block_choice()
+
+
+func _on_block_action(block: int, action: String, panel: DiffPanel = null) -> void:
+	if panel == null:
+		panel = _diff_panel
+	if action != "both":
+		resolve_block(block, action, panel)
+		return
+	var view: DiffView = panel.view()
+	var names: PackedStringArray = view.side_names
 	_both_menu.fill([
-		ActionMenu.item(tr("%s first") % names[0], resolve_block.bind(block, "ours_theirs")),
-		ActionMenu.item(tr("%s first") % names[1], resolve_block.bind(block, "theirs_ours"))])
+		ActionMenu.item(tr("%s first") % names[0], resolve_block.bind(block, "ours_theirs", panel)),
+		ActionMenu.item(tr("%s first") % names[1], resolve_block.bind(block, "theirs_ours", panel))])
 	# Under the header's Both ▾ button.
-	var button: Rect2 = _diff_view.block_button_rect(_diff_view.find_block_header(-1, true, block), "both")
-	_both_menu.open_at(_diff_view.get_screen_position() + button.position + Vector2(0.0, button.size.y))
+	var button: Rect2 = view.block_button_rect(view.find_block_header(-1, true, block), "both")
+	_both_menu.open_at(view.get_screen_position() + button.position + Vector2(0.0, button.size.y))
 
 
-## Show base: shows the base between the sides, or (markers without one)
-## offers to recreate the conflicts with it.
-func _on_base_requested(shown: bool) -> void:
-	var conflict: Dictionary = session.diff_info().get("conflict", {})
+## Show base: shows the base between the sides (in every resolver), or
+## (markers without one) offers to recreate the conflicts with it.
+func _on_base_requested(shown: bool, panel: DiffPanel = null) -> void:
+	if panel == null:
+		panel = _diff_panel
+	var info: Dictionary = session.slot_diff_info(_slot_of(panel))
+	var conflict: Dictionary = info.get("conflict", {})
 	if not shown or bool(conflict.get("has_base", false)):
 		session.show_conflict_base(shown)
 		return
-	_diff_panel.base_button().set_pressed_no_signal(false)
+	panel.base_button().set_pressed_no_signal(false)
 	if ops != null:
-		var path: String = conflict_path()
+		var path: String = String(info.get("path", ""))
 		_unsaved.before_action(func() -> void: ops.recreate_with_base(path), PackedStringArray([path]))
+
+
+## A card's info before its panel shows it: a resolver's side names and
+## tips (its view takes the names too).
+func _conflict_info(panel: DiffPanel, info: Dictionary) -> Dictionary:
+	if not _is_conflict_info(info):
+		return info
+	var names: PackedStringArray = _side_names(info.get("conflict", {}) if String(info.get("kind", "")) == "conflict" else {})
+	panel.view().side_names = names
+	info["side_names"] = names
+	info["code"] = "U"
+	if String(info.get("kind", "")) == "conflict":
+		info["side_tips"] = _side_tips()
+		info["notes"] = PackedStringArray()
+	return info
+
+
+## A card showed its file again: after a block choice, the "Used ours"
+## strip and the cursor on the card's next block, or (none left) on the
+## next conflicted card's first; after Undo, the block that came back.
+func _on_card_shown(panel: DiffPanel) -> void:
+	var info: Dictionary = session.slot_diff_info(_changes_stream.slot_of(panel))
+	if String(info.get("state", "")) != "ready":
+		return
+	var path: String = _changes_stream.path_of(panel)
+	var view: DiffView = panel.view()
+	if not _undone.is_empty() and String(_undone["path"]) == path and _has_blocks(panel):
+		var row: int = int(_undone["row"])
+		_undone = {}
+		if row >= 0:
+			_changes_stream.center_card_row(_changes_stream.file_of(panel), row)
+			view.grab_focus()
+			view.select_only(row)
+		return
+	if not _card_choices.has(path):
+		return
+	var choice: Array = _card_choices[path]
+	_card_choices.erase(path)
+	if not _has_blocks(panel):
+		_changes_stream.step_conflict.call_deferred(true, false, _changes_stream.file_of(panel))
+		return
+	if int(choice[0]) >= 0:
+		view.show_choice(int(choice[0]), int(choice[1]), String(choice[2]))
+	var next: int = view.find_block_header(maxi(-1, view.cursor - 1), true)
+	if next >= 0:
+		view.select_only(next)
 
 
 func has_changes() -> bool:
@@ -1338,6 +1758,10 @@ func has_changes() -> bool:
 
 
 func _discard_lines() -> void:
+	var card: DiffPanel = _focused_card()
+	if card != null:
+		_discard_card_lines(card)
+		return
 	if not session.can_apply_lines("discard"):
 		return
 	var rows: PackedInt32Array = _diff_view.selected_or_cursor()
@@ -1351,6 +1775,22 @@ func _discard_lines() -> void:
 	var path: String = String(session.diff_info().get("path", ""))
 	ops.confirm_discard(_files_of(PackedStringArray([path])),
 			func() -> void: session.apply_lines("discard", rows), false, rows.size())
+
+
+## Discards the highlighted lines of a Changes card (asks first).
+func _discard_card_lines(card: DiffPanel) -> void:
+	var slot: String = _changes_stream.slot_of(card)
+	if not session.can_apply_slot_lines(slot, "discard") or ops == null:
+		return
+	var rows: PackedInt32Array = card.view().selected_or_cursor()
+	if rows.is_empty():
+		return
+	var path: String = _changes_stream.path_of(card)
+	if _unsaved.blocks(PackedStringArray([path])):
+		_unsaved.before_action(_discard_card_lines.bind(card), PackedStringArray([path]))
+		return
+	ops.confirm_discard(_files_of(PackedStringArray([path])),
+			func() -> void: session.apply_slot_lines(slot, "discard", rows), false, rows.size())
 
 
 static func _describe(paths: PackedStringArray) -> String:
@@ -1400,6 +1840,61 @@ func _update_conflict_status() -> void:
 				tr("Conflicted files resolved: %d of %d") % [resolved, left + resolved])
 
 
+## The file of the All files card with unsaved typing, or "".
+func _card_draft_path() -> String:
+	if session == null or not shows_changes_stream():
+		return ""
+	var status: Dictionary = session.draft_status()
+	if not bool(status.get("dirty", false)) or String(status.get("slot", "")) == "changes":
+		return ""
+	return String(status.get("path", ""))
+
+
+## Keeps the filter as applied, for a question's Cancel to put back.
+func _remember_filter() -> void:
+	_filter_text = _filter.text()
+	_filter_options = _filter.options()
+	_filter_changed = _filter.changed_options()
+
+
+## Cancel on the question a filter asked: the field as the filter it last
+## applied, focused with its caret at the end.
+func _restore_filter() -> void:
+	var options: PackedStringArray = _filter.options()
+	_filter_asking = true
+	for id: String in options:
+		if not _filter_options.has(id):
+			_filter.set_option(id, false)
+	for id: String in _filter_options:
+		if not options.has(id):
+			_filter.set_option(id, true)
+	_filter.set_text(_filter_text)
+	_filter_asking = false
+	var box: LineEdit = _filter.text_box()
+	box.grab_focus()
+	box.deselect()
+	box.caret_column = box.text.length()
+
+
+## Before a group or folder of the list closes: a card with unsaved typing
+## it would hide asks first.
+func _before_list_close(index: int, close: Callable) -> void:
+	var edited: String = _card_draft_path()
+	var data: Dictionary = _list.row(index) if index >= 0 else {}
+	var holds: bool = false
+	if not edited.is_empty():
+		if index < 0:
+			holds = edited.contains("/")
+		elif FoldingFileList.is_folder(data):
+			holds = edited.begins_with(String(data.get("path", "")).trim_suffix("/") + "/")
+		else:
+			holds = session.change_group_of(edited) == String(data.get("name", ""))
+	if holds:
+		_unsaved.leave(close)
+	else:
+		close.call()
+
+
 ## Whether the filter hides changed files: text, or a kind or pick turned
 ## off (Ignored files alone adds rows).
 func _filter_hides() -> bool:
@@ -1426,8 +1921,27 @@ func _filter_splits_endings() -> bool:
 func _apply_filter() -> void:
 	if session == null:
 		return
+	var edited: String = _card_draft_path()
+	var shown: bool = not edited.is_empty() and session.change_index(edited) >= 0
 	session.set_change_filter(_filter.text(), _filter.changed_options())
-	_list.reload()
+	if _filter_asking:
+		# The question is open: its answer applies the field as it is then.
+		session.set_change_filter(_filter_text, _filter_changed)
+		return
+	if shown and session.change_index(edited) < 0:
+		# This would hide the card with unsaved typing: asked first (once,
+		# at the keystroke that hides it).
+		session.set_change_filter(_filter_text, _filter_changed)
+		_filter_asking = true
+		_unsaved.leave(func() -> void:
+			_filter_asking = false
+			_apply_filter(),
+		func() -> void:
+			_filter_asking = false
+			_restore_filter())
+		return
+	_remember_filter()
+	_reload_list()
 	_update_header()
 	# The button counts picked files the filter hides.
 	_commit_box.update_state()
@@ -1470,7 +1984,7 @@ func _update_empty() -> void:
 ## A merge or other operation started or ended: the list's order, locked
 ## checkboxes and header follow it.
 func _on_operation_changed() -> void:
-	_list.reload()
+	_reload_list()
 	_update_header()
 
 
@@ -1479,10 +1993,11 @@ func _on_selection_changed() -> void:
 	# file found resolved moves among the conflicts, one found changing only
 	# its line endings moves from Modified to Line endings.
 	if _filter_uses_picks() or not session.operation_info().is_empty() or _filter_splits_endings():
-		_list.reload()
+		_reload_list()
 	else:
 		_list.reload_picks()
 	_diff_view.invalidate()
+	_changes_stream.refresh_picks()
 	_update_header()
 	_commit_box.update_state()
 
@@ -1493,7 +2008,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	# it, then shelve or discard it (the header's Shelve… and Discard… take
 	# the checked files).
 	var ids: Array = Menus.changed_file(_ignore_menu())
-	if source == _diff_view:
+	if source is DiffView:
 		ids = Menus.diff([&"changes.restore_line_endings", &"changes.restore_bom", &"changes.shelve_lines", &"changes.discard",
 				&"changes.undo_discard"], true, &"changes.show_file")
 		if has_conflict_blocks():
@@ -1511,7 +2026,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 		# An ignored file is not a change: it can only be opened or brought back.
 		ids = Menus.hidden_edits_file() if can_show_edits() else Menus.ignored_file()
 	var count: int = _list.highlighted_rows().size()
-	if source != _diff_view and count > 1:
+	if not source is DiffView and count > 1:
 		ids.push_front(ActionMenu.title(tr("%d files") % count))
 	_open_menu(ids, source.get_screen_position() + at_position, &"row")
 
@@ -1617,7 +2132,7 @@ func show_edits() -> void:
 
 func _on_ignore_rules_ready(_job: int) -> void:
 	if "ignored" in _filter.options():
-		_list.reload()
+		_reload_list()
 		_update_header()
 
 
@@ -1765,6 +2280,10 @@ func menu_labels() -> PackedStringArray:
 func _on_current_changed(path: String) -> void:
 	if _shelves_mode:
 		return
+	if shows_changes_stream():
+		if not _changes_syncing:
+			_show_changes_selection_in_stream()
+		return
 	if path.is_empty():
 		if not _showing_shelf:
 			_clear_diff()
@@ -1903,14 +2422,30 @@ func _on_diff_changed() -> void:
 				_diff_view.select_only(row)
 
 
-## The unsaved dot on the diff's header and the file's row, and the strip
-## of a file changed on disk under the edits.
+## The strip's Reload (the file as on disk, the edits an undo step away)
+## or Overwrite (the edits saved over it).
+func _on_disk_action(id: String) -> void:
+	if id == "reload":
+		session.reload_draft()
+	elif id == "overwrite":
+		session.save_draft(true)
+
+
+## A card of All files mode changed: its draft's dot on the list row.
+func _on_stream_draft_changed(host: String, _file: int) -> void:
+	if host == "changes" and session != null:
+		_show_draft_state()
+
+
+## The unsaved dot on the diff's header (a card's draws its own) and the
+## file's row, and the strip of a file changed on disk under the edits.
 func _show_draft_state() -> void:
 	var status: Dictionary = session.draft_status()
 	var dirty: bool = bool(status.get("dirty", false)) and not _showing_shelf
-	_diff_panel.set_unsaved(dirty)
-	_diff_panel.show_disk_changed(dirty and bool(status.get("conflict", false)))
-	var edited: String = String(session.diff_info().get("path", "")) if dirty else ""
+	var card: bool = String(status.get("slot", "")) != "changes"
+	_diff_panel.set_unsaved(dirty and not card)
+	_diff_panel.show_disk_changed(dirty and not card and bool(status.get("conflict", false)))
+	var edited: String = String(status.get("path", "")) if dirty else ""
 	if _list.unsaved_path != edited:
 		_list.unsaved_path = edited
 		_list.queue_redraw()

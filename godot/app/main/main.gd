@@ -179,6 +179,7 @@ func _ready() -> void:
 	Actions.set_checked(&"history.all_files", func() -> bool: return Core.history_all_files())
 	Actions.set_checked(&"compare.all_files", func() -> bool: return Core.compare_all_files())
 	Actions.set_checked(&"shelf.all_files", func() -> bool: return Core.shelf_all_files())
+	Actions.set_checked(&"changes.all_files", func() -> bool: return Core.changes_all_files())
 	var all_branches: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.session != null and page.session.is_ready() \
@@ -1479,6 +1480,19 @@ func _register_change_actions() -> void:
 	Actions.get_action(&"changes.shelve").dynamic_label = func() -> String:
 		return current_page().changes().scope_label(false) if in_changes.call() else ""
 	Actions.get_action(&"changes.shelve").palette_dynamic = true
+	# All files mode: every changed file in one scroll of cards.
+	Actions.register(&"changes.all_files", "Show all changed files", "Changes",
+			func() -> void: _set_changes_all_files(not Core.changes_all_files()))
+	var changes_streaming: Callable = func() -> bool:
+		return in_changes.call() and current_page().changes().shows_changes_stream()
+	var changes_not_streaming: Callable = func() -> String:
+		return _or(_view_block(WorktreeView.View.CHANGES), "Turn on All files")
+	Actions.register(&"changes.collapse_all", "Collapse all files", "Changes",
+			func() -> void: current_page().session.stream_collapse_all("changes"), PackedStringArray(),
+			changes_streaming, changes_not_streaming)
+	Actions.register(&"changes.expand_all", "Expand all files", "Changes",
+			func() -> void: current_page().session.stream_expand_all("changes"), PackedStringArray(),
+			changes_streaming, changes_not_streaming)
 	var has_shelf: Callable = func() -> bool:
 		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES \
 				and not current_page().changes().selected_shelf().is_empty()
@@ -2257,16 +2271,21 @@ func _register_merge_actions() -> void:
 		Actions.register(entry[0], entry[1], "Conflicts",
 				func() -> void: changes.call().resolve_block(changes.call().current_block(), choice),
 				PackedStringArray([entry[3]]), blocks, no_blocks)
+	# F8 in All files mode crosses into the other conflicted cards.
+	var steps: Callable = func() -> bool:
+		return is_ready.call() and page.call().view == WorktreeView.View.CHANGES and changes.call().can_step_conflict()
 	Actions.register(&"conflict.next", "Next conflict", "Conflicts",
-			func() -> void: changes.call().step_conflict(true), PackedStringArray(["F8"]), blocks, no_blocks)
+			func() -> void: changes.call().step_conflict(true), PackedStringArray(["F8"]), steps, no_blocks)
 	Actions.register(&"conflict.previous", "Previous conflict", "Conflicts",
-			func() -> void: changes.call().step_conflict(false), PackedStringArray(["Shift+F8"]), blocks, no_blocks)
+			func() -> void: changes.call().step_conflict(false), PackedStringArray(["Shift+F8"]), steps, no_blocks)
 	# Choices write the file: its unsaved edits are saved first (UnsavedEdits).
 	var saved_first: Callable = func(action: Callable, path: String) -> void:
 		changes.call().unsaved().before_action(action,
 				PackedStringArray() if path.is_empty() else PackedStringArray([path]))
 	Actions.register(&"conflict.undo", "Undo last conflict choice", "Conflicts",
-			func() -> void: saved_first.call(func() -> void: ops.call().undo_block_choice(), ""), PackedStringArray(),
+			func() -> void:
+				saved_first.call(func() -> void: changes.call().undo_block_choice(), session.call().last_block_choice_path()),
+			PackedStringArray(),
 			func() -> bool: return is_ready.call() and session.call().can_undo_block_choice(),
 			_says("No conflict choice to undo"))
 	# Whole files, from the changed files' menu.
@@ -2599,6 +2618,9 @@ func _all_files_stream() -> DiffStream:
 		WorktreeView.View.SHELVES:
 			if page.changes().shows_shelf_stream() and not page.changes().selected_shelf().is_empty():
 				return page.changes().shelf_stream()
+		WorktreeView.View.CHANGES:
+			if page.changes().shows_changes_stream():
+				return page.changes().changes_stream()
 	return null
 
 
@@ -2930,6 +2952,32 @@ func _set_history_all_files(value: bool) -> void:
 func _set_compare_all_files(value: bool) -> void:
 	Core.set_compare_all_files(value)
 	get_tree().call_group(CompareView.GROUP, &"set_all_files", value)
+
+
+## All files mode in Changes, saved. Turning it on hides One file's diff in
+## every tab, and turning it off every tab's cards, so the typing not saved
+## in any worktree's diff or card is asked about first, as quitting does:
+## each one shows and asks (Save / Discard / Cancel), the current tab's
+## first. Cancel leaves every tab as it was.
+func _set_changes_all_files(value: bool) -> void:
+	if value != Core.changes_all_files():
+		var current: RepoTab = current_page()
+		var pages: Array[RepoTab] = _pages.duplicate()
+		if current != null:
+			pages.erase(current)
+			pages.push_front(current)
+		for page: RepoTab in pages:
+			for view: WorktreeView in [page.active_view()] + page.views():
+				if view == null or view.changes() == null or not view.changes().unsaved().is_dirty():
+					continue
+				if page != current:
+					_tabs.current_tab = _tab_of(page)
+				if view != page.active_view():
+					page.show_worktree(view.worktree_path())
+				view.changes().unsaved().leave(_set_changes_all_files.bind(value))
+				return
+	Core.set_changes_all_files(value)
+	get_tree().call_group(ChangesView.GROUP, &"set_changes_all_files", value)
 
 
 ## All files mode in a shelf's files, saved.

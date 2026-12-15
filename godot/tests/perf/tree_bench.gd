@@ -4,9 +4,13 @@ extends Node
 ## 20,000 untracked files in nested folders), shows Changes as a tree,
 ## then as a list again, and in each mode times the flip, a status refresh
 ## that adds one file (refresh to the row shown) and scrolling the list a row
-## a frame and a page a frame, printing `BENCH <key> <value>` lines. It writes and deletes
-## `bench-probe-<n>.txt` in the repository and saves Changes' tree setting:
-## throwaway repositories and a scratch `GITBELLO_CONFIG` only.
+## a frame and a page a frame, printing `BENCH <key> <value>` lines. Then
+## All files mode over the list: turning it on (to the top card loaded), the
+## line counts' read, a refresh that adds a file (to its card in the
+## entries), scrolling the cards a row and a page a frame, and how the
+## content height (the strip's thumb) moves as cards load. It writes and deletes
+## `bench-probe-<n>.txt` in the repository and saves Changes' tree and All
+## files settings: throwaway repositories and a scratch `GITBELLO_CONFIG` only.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const FRAMES: int = 240
@@ -88,9 +92,67 @@ func _run() -> void:
 				frame_ms.append((now - last) / 1000.0)
 				last = now
 			print("BENCH %s_scroll_%s_frame_ms %s" % [mode, step, _summary(frame_ms)])
+	await _all_files(repo, session, page.changes())
 	print("BENCH memory_static_mb %.1f" % (OS.get_static_memory_usage() / 1048576.0))
 	Core.set_list_tree("changes", false)
 	get_tree().quit(0)
+
+
+## Changes' All files mode over the list.
+func _all_files(repo: String, session: RepoSession, view: ChangesView) -> void:
+	var stream: DiffStream = view.changes_stream()
+	var count: int = session.change_count()
+	var on: int = Time.get_ticks_usec()
+	Actions.run_action(&"changes.all_files")
+	var shown: Callable = func() -> bool:
+		return stream.entry_count() >= count and String(stream.entry(stream.top_entry()).get("state", "")) == "ready"
+	await _wait(shown, 60_000)
+	print("BENCH all_files_on_ms %.1f" % ((Time.get_ticks_usec() - on) / 1000.0))
+	print("BENCH all_files_cards %d" % stream.entry_count())
+	await _wait(func() -> bool: return session.stream_stats_ms() >= 0.0, 60_000)
+	print("BENCH all_files_line_counts_ms %.1f" % session.stream_stats_ms())
+	await _frames(30)
+	var refresh_ms: PackedFloat64Array = PackedFloat64Array()
+	for n: int in REFRESHES:
+		var probe: String = "bench-probe-%d.txt" % n
+		var path: String = repo.path_join(probe)
+		var handle: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+		handle.store_string("probe\n")
+		handle.close()
+		var begin: int = Time.get_ticks_usec()
+		session.refresh()
+		var carded: Callable = func() -> bool: return stream.file_of_path(probe) >= 0
+		await _wait(carded, 60_000)
+		refresh_ms.append((Time.get_ticks_usec() - begin) / 1000.0)
+		DirAccess.remove_absolute(path)
+	session.refresh()
+	await _frames(30)
+	print("BENCH all_files_refresh_ms %s" % _summary(refresh_ms))
+	for step: String in ["row", "page"]:
+		stream.set_scroll_offset(0.0)
+		await _frames(10)
+		var delta: float = stream.row_height() if step == "row" else stream.size.y
+		var frame_ms: PackedFloat64Array = PackedFloat64Array()
+		var height_moves: int = 0
+		var largest_move: float = 0.0
+		var height: float = stream.content_height()
+		var last: int = Time.get_ticks_usec()
+		for frame: int in FRAMES:
+			stream.set_scroll_offset(stream.scroll_offset() + delta)
+			await RenderingServer.frame_post_draw
+			var now: int = Time.get_ticks_usec()
+			frame_ms.append((now - last) / 1000.0)
+			last = now
+			var moved: float = absf(stream.content_height() - height)
+			if moved > 0.5:
+				height_moves += 1
+				largest_move = maxf(largest_move, moved)
+			height = stream.content_height()
+		print("BENCH all_files_scroll_%s_frame_ms %s" % [step, _summary(frame_ms)])
+		print("BENCH all_files_scroll_%s_height_changes %d of %d frames, largest %.0f px of %.0f px" % [
+			step, height_moves, FRAMES, largest_move, stream.content_height()])
+	print("BENCH all_files_panels %s" % stream.panel_stats())
+	Actions.run_action(&"changes.all_files")
 
 
 static func _summary(values: PackedFloat64Array) -> String:

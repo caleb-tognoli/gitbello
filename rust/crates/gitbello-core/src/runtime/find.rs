@@ -129,7 +129,7 @@ impl RepoState {
                 Some(f(&found, FindRows::Lines))
             }
             FindSlot::Diff(diff_slot) => {
-                if diff_slot == DiffSlot::Changes && self.conflict().is_some() {
+                if self.resolver_in(diff_slot).is_some() {
                     return None;
                 }
                 let state = self.diff_in(diff_slot)?;

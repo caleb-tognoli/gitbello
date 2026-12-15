@@ -19,6 +19,14 @@ extends RefCounted
 ## (Ctrl+C or Ctrl+X without a selection) paste as new lines below the
 ## caret's line.
 ##
+## In Changes' All files mode every card has one, on its card's `slot`; the
+## session's one draft edits one card at a time. Putting the caret in a
+## card takes the draft (`RepoSession.draft_begin`); while another card
+## holds unsaved edits, `ask_leave` asks about them first (Save / Discard /
+## Cancel), and the caret lands only after Save or Discard. Up on the
+## file's first line and Down on its last go on into the neighbouring card
+## (`cross_host`).
+##
 ## Keys: characters, Enter (keeping the line's indent), Tab and Shift+Tab
 ## (indent and outdent the selected lines), Backspace and Delete (with Ctrl,
 ## by words), the arrows (Ctrl by words; Shift extends), Home (the indent,
@@ -29,6 +37,10 @@ extends RefCounted
 const TAB_WIDTH: int = 4
 ## How long an edit's caret waits for its rows before it shows anyway (s).
 const ROWS_WAIT_SEC: float = 0.3
+## How often keys held for a draft being read check it, and how long they
+## wait at most.
+const HOLD_POLL_SEC: float = 0.02
+const HOLD_LIMIT_MSEC: int = 5000
 
 ## Puts text on the clipboard; tests replace both to see what was copied.
 static var clipboard_set: Callable = func(text: String) -> void: DisplayServer.clipboard_set(text)
@@ -38,6 +50,17 @@ static var clipboard_get: Callable = func() -> String: return DisplayServer.clip
 static var _line_copy: String = ""
 
 var session: RepoSession = null
+## The diff slot whose file the keys edit: `changes` (One file), or an All
+## files card's (`DiffStream` sets it as its panel shows a card).
+var slot: String = "changes"
+## Asks about another card's unsaved edits before this card takes the
+## draft: called with `(proceed, cancelled)`, it runs one of them once
+## answered (`UnsavedEdits.leave`). Unset in One file.
+var ask_leave: Callable = Callable()
+## Up on the file's first line or Down on its last: called with `(forward,
+## column)` to go on into the neighbouring card at that display column.
+## Unset: the caret goes to the line's start or end.
+var cross_host: Callable = Callable()
 var _view: DiffView = null
 var _active: bool = false
 var _caret: Vector2i = Vector2i(-1, -1)
@@ -55,6 +78,13 @@ var _scroll: bool = false
 var _opening: int = -1
 ## The selection is being set from here.
 var _own: bool = false
+## Another card's unsaved edits are being asked about.
+var _claiming: bool = false
+## Keys pressed while the draft is still being read (a card just taken):
+## replayed in order once it is, so End, the arrows and typed characters
+## act on the file's text.
+var _held: Array[InputEventKey] = []
+var _held_since: int = 0
 
 
 func _init(view: DiffView) -> void:
@@ -81,13 +111,98 @@ func has_range() -> bool:
 	return _active and _anchor != _caret
 
 
-## Whether the shown file can be edited: its draft is read or reading.
+## Whether the shown file can be edited: the draft is its (`slot`'s) and is
+## read or reading.
 func editable() -> bool:
 	if session == null:
 		return false
 	var status: Dictionary = session.draft_status()
-	return (bool(status.get("ready", false)) or bool(status.get("loading", false))) \
+	return String(status.get("slot", "")) == slot \
+			and (bool(status.get("ready", false)) or bool(status.get("loading", false))) \
 			and String(status.get("error", "")).is_empty()
+
+
+## Whether keys would edit this card's file once it takes the draft (an All
+## files card that can be typed in, the draft elsewhere or nowhere).
+func can_take() -> bool:
+	return session != null and slot != "changes" and not editable() and session.draft_editable(slot)
+
+
+## Whether another card's unsaved edits are being asked about before this
+## one takes the draft.
+func is_claiming() -> bool:
+	return _claiming
+
+
+## Forgets the caret (its panel shows another card now).
+func reset() -> void:
+	_held.clear()
+	_active = false
+	_stale = false
+	_awaiting = false
+	_claiming = false
+	_goal = -1
+
+
+## Arrives from the neighbouring card: the caret on the first line the rows
+## show (the last with `last`), at display column `column`, once this card
+## holds the draft (asking about another card's unsaved edits first).
+func arrive(last: bool, column: int) -> void:
+	_take(func() -> void:
+		var count: int = _view.row_count()
+		var row: int = _prev_editable(count - 1) if last else _next_editable(0)
+		if row < 0 or row >= count:
+			return
+		var line: int = _view.editable_line(row)
+		_caret = Vector2i(line, _snap(line, column))
+		_anchor = _caret
+		_goal = column
+		_active = true
+		_scroll = true
+		_show())
+
+
+## Puts the caret at draft position `at` (back to this card after Cancel).
+func place(at: Vector2i) -> void:
+	if not editable():
+		return
+	var lines: int = _lines()
+	_caret = _clamped(at, lines) if lines > 0 else at
+	_anchor = _caret
+	_goal = -1
+	_active = true
+	_scroll = true
+	_show()
+
+
+## Shows the caret again, scrolled into view.
+func reveal() -> void:
+	_scroll = true
+	_show()
+
+
+## Runs `then` once this card's file holds the draft: at once when it does
+## or can take it, else after the question about another card's unsaved
+## edits is answered Save or Discard (nothing on Cancel).
+func _take(then: Callable) -> void:
+	if editable():
+		then.call()
+		return
+	if _claiming or session == null:
+		return
+	if session.draft_begin(slot):
+		then.call()
+		return
+	if not ask_leave.is_valid() or not bool(session.draft_status().get("dirty", false)) \
+			or not session.draft_editable(slot):
+		return
+	_claiming = true
+	ask_leave.call(func() -> void:
+		_claiming = false
+		if session != null and session.draft_begin(slot):
+			then.call(),
+	func() -> void:
+		_claiming = false)
 
 
 ## Leaves the text: the caret's line is selected, and the diff's keys work.
@@ -103,8 +218,22 @@ func stop() -> void:
 ## The mouse selected text (a click, a drag, a double or triple click): edit
 ## there when it is on the file's lines.
 func pointer_selected() -> void:
-	if not editable() or _view.selection_side() != _view.edit_side():
+	if _view.selection_side() != _view.edit_side():
 		_active = false
+		return
+	if not editable():
+		_active = false
+		if not can_take() or _view.editable_line(_view.selection_caret().x) < 0:
+			return
+		# Takes the draft first (asking about another card's unsaved
+		# edits), then puts the caret where the mouse did.
+		var side: int = _view.selection_side()
+		var sel_from: Vector2i = _view.selection_anchor()
+		var sel_to: Vector2i = _view.selection_caret()
+		_take(func() -> void:
+			_view.set_text_selection(sel_from, sel_to, false, side)
+			if editable():
+				pointer_selected())
 		return
 	var to: Vector2i = _view.selection_caret()
 	var from: Vector2i = _view.selection_anchor()
@@ -176,10 +305,59 @@ func select_all() -> void:
 	_show()
 
 
+## Whether `key` edits or moves the caret (so it waits for the draft to be
+## read rather than going to the app's shortcuts).
+static func _holds(key: InputEventKey) -> bool:
+	if key.unicode >= 32 and key.unicode != 127:
+		return true
+	if key.keycode in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN,
+			KEY_BACKSPACE, KEY_DELETE, KEY_ENTER, KEY_KP_ENTER, KEY_TAB]:
+		return true
+	return key.is_command_or_control_pressed() and key.keycode in [KEY_Z, KEY_Y, KEY_X, KEY_V, KEY_A, KEY_C]
+
+
+func _hold(key: InputEventKey) -> void:
+	if _held.is_empty():
+		_held_since = Time.get_ticks_msec()
+		_poll_held_later()
+	_held.append(key.duplicate() as InputEventKey)
+
+
+func _poll_held_later() -> void:
+	if _view.is_inside_tree():
+		_view.get_tree().create_timer(HOLD_POLL_SEC).timeout.connect(_poll_held)
+
+
+## Replays the held keys once the draft is read (drops them after
+## `HOLD_LIMIT_MSEC`, or when the caret left the file).
+func _poll_held() -> void:
+	if _held.is_empty():
+		return
+	if not _active or session == null or not editable() \
+			or Time.get_ticks_msec() - _held_since > HOLD_LIMIT_MSEC:
+		_held.clear()
+		return
+	if not bool(session.draft_status().get("ready", false)):
+		_poll_held_later()
+		return
+	var keys: Array[InputEventKey] = _held.duplicate()
+	_held.clear()
+	for key: InputEventKey in keys:
+		handle_key(key)
+
+
 ## Handles a key while editing; false leaves it to the diff.
 func handle_key(key: InputEventKey) -> bool:
 	if not _active or not key.pressed:
 		return false
+	if not editable():
+		# The draft went to another card.
+		_active = false
+		_held.clear()
+		return false
+	if _holds(key) and (not _held.is_empty() or not bool(session.draft_status().get("ready", false))):
+		_hold(key)
+		return true
 	var ctrl: bool = key.is_command_or_control_pressed()
 	var shift: bool = key.shift_pressed
 	var alt: bool = key.alt_pressed
@@ -448,6 +626,12 @@ func _step(at: Vector2i, forward: bool, word: bool) -> Vector2i:
 func _vertical(delta: int, extend: bool) -> void:
 	if _goal < 0:
 		_goal = _caret.y
+	var lines: int = _lines()
+	if cross_host.is_valid() and not extend and lines > 0 \
+			and (_caret.x + delta < 0 or _caret.x + delta >= lines):
+		# Past the file's first or last line: on into the next card.
+		cross_host.call(delta > 0, _goal)
+		return
 	var line: int = clampi(_caret.x + delta, 0, maxi(0, _lines() - 1))
 	var past: int = _skip_blocks(line, delta > 0)
 	line = past if past >= 0 else _caret.x

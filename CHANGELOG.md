@@ -90,6 +90,23 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   fetch, a new branch, a search) or the commit is clicked again, instead of going back
   to the first file.
 
+### All files in Changes
+- Changes has All files mode too: every changed file as a card in one scroll, ticked as
+  in the list (a check box on each card and group row, line boxes in the cards), with the
+  card menus acting on their file, Find in file and F7 across the cards, and Collapse all
+  and Expand all. Turn it on with Diff: All files in the filter's options popover, View →
+  Changes ▸ or the palette. Refreshes add and drop cards without moving the view.
+- A file selected in the same moment All files turns on keeps its selection.
+- Type in Changes' cards as in One file: one card at a time holds unsaved typing, with its
+  dot on the card and the row. Moving into another card (a click, the arrows past a card's
+  end, F3 or F7), a filter or closed group that would hide it, and turning All files off ask
+  Save / Discard / Cancel first. A file reverted outside under unsaved typing keeps its card.
+- Resolve conflicts in Changes' cards: a conflicted file's card is its resolver, with the
+  block choices, Show base, Show changes and the Undo strip. F8 steps through the blocks
+  across the conflicted cards, a card's last choice moves on to the next one, and Open
+  resolver stays in All files. Block choices stay with the file when switching between
+  One file and All files.
+
 ### All files in Compare and shelves
 - Compare and a shelf's files have History's All files mode: every file as a card in one
   scroll, with Find in file and F7 across the files, Collapse all and Expand all. Turn it
