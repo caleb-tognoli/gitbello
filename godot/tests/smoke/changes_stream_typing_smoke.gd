@@ -58,7 +58,8 @@ func run() -> void:
 	# A click in another card asks; Cancel goes back to b.txt.
 	var d: DiffPanel = await _card("d.txt")
 	await _click(d, 0, 0)
-	expect(_dialog_says("|Save|Discard|b.txt"), "a click in d.txt asks: %s" % _dialog_text())
+	if not await _asks("|Save|Discard|b.txt", "a click in d.txt asks"):
+		return
 	_unsaved.answer("cancel")
 	expect(await wait_until(func() -> bool: return _stream.typing_in(_panel("b.txt"))), "Cancel: the caret back in b.txt")
 	expect_eq(String(_session.draft_status().get("slot", "")), _stream.slot_of(_panel("b.txt")), "b.txt keeps the draft")
@@ -70,13 +71,19 @@ func run() -> void:
 	b.view().editor.place(Vector2i(last, 2))
 	b.view().grab_focus()
 	press("Down")
-	expect(_dialog_says("|Save|Discard|b.txt"), "Down past the last line asks: %s" % _dialog_text())
+	# The question comes once the caret's way past the image is known: at
+	# once when its card is loaded, else when it is.
+	if not await _asks("|Save|Discard|b.txt", "Down past the last line asks"):
+		return
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect(_stream.typing_in(_panel("b.txt")) and _panel("b.txt").view().editor.caret().x == last, "Cancel stays on b.txt's last line")
 	press("Down")
+	if not await _asks("|Save|Discard|b.txt", "Down asks again"):
+		return
 	_unsaved.answer("ok")
-	expect(await wait_until(func() -> bool: return _stream.typing_in(_panel("d.txt")), 10_000), "Save crosses into d.txt, past the image")
+	if not await _until(func() -> bool: return _stream.typing_in(_panel("d.txt")), "Save crosses into d.txt, past the image"):
+		return
 	expect_eq(read_file(repo.path_join("b.txt")), _small("b", 2, "X"), "b.txt saved")
 	expect_eq(_panel("d.txt").view().editor.caret(), Vector2i(0, 2), "on d.txt's first line at the column")
 	# Edit → Undo takes the save back.
@@ -93,8 +100,9 @@ func run() -> void:
 	d.view().grab_focus()
 	press("Up")
 	expect(_unsaved.open_dialog() == null, "nothing to ask")
-	expect(await wait_until(func() -> bool: return _stream.typing_in(_panel("b.txt")), 10_000),
-			"Up crosses back into b.txt: %s" % _session.draft_status())
+	if not await _until(func() -> bool: return _stream.typing_in(_panel("b.txt")), "Up crosses back into b.txt"):
+		print("  draft: %s" % _session.draft_status())
+		return
 	expect(await wait_until(func() -> bool: return int(_session.draft_status().get("lines", 0)) > 0), "b.txt's draft read")
 	expect_eq(_panel("b.txt").view().editor.caret().x, int(_session.draft_status().get("lines", 0)) - 1, "on its last line")
 
@@ -261,6 +269,22 @@ func run() -> void:
 	expect_eq(_session.set_global_folded([] as Array[Dictionary]), "", "the Lockfiles group goes")
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## Waits up to 10 s for `condition`, recording `message` when it stays
+## false; returns whether it came true (a step the rest builds on stops the
+## walk instead of failing on in a state no later check makes sense in).
+func _until(condition: Callable, message: String) -> bool:
+	var ok: bool = await wait_until(condition, 10_000)
+	expect(ok, message)
+	return ok
+
+
+## Waits for the Save / Discard question whose buttons and text hold `text`.
+func _asks(text: String, message: String) -> bool:
+	var ok: bool = await wait_until(func() -> bool: return _dialog_says(text), 10_000)
+	expect(ok, "%s: %s" % [message, _dialog_text()])
+	return ok
 
 
 ## File `path`'s card on screen, scrolled to.

@@ -76,6 +76,10 @@ func _test_paths(only: String, listed: PackedStringArray,
 
 
 func _run_tests(paths: PackedStringArray, failures: PackedStringArray) -> void:
+	# The settings as the run starts (the scratch config): each test starts
+	# from them, whatever the tests before it changed or left on when they
+	# failed halfway.
+	Core.snapshot_settings()
 	for path: String in paths:
 		var script: GDScript = load(path) as GDScript
 		if script == null or not script.can_instantiate():
@@ -88,6 +92,13 @@ func _run_tests(paths: PackedStringArray, failures: PackedStringArray) -> void:
 			failures.append("%s: not a SmokeTest" % path)
 			continue
 		add_child(test)
+		# The window at least the app's minimum size, as Main leaves it: a
+		# dialog a test opens without Main fits whether or not one ran before.
+		get_tree().root.min_size = Main.MIN_WINDOW_SIZE
+		if Core.restore_settings():
+			L10n.apply(L10n.choice())
+			ThemeManager.refresh(get_tree().root)
+			Actions.reload_shortcuts()
 		# Every test starts like a fresh launch, with an empty library (Home
 		# would load a summary of every repository the tests before added)
 		# and no tabs to restore (they would come before the test's own).

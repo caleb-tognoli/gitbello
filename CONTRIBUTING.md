@@ -164,7 +164,11 @@ folder; a gdext function picks the smoke tests of the scripts that call it;
   test. `cargo xtask smoke` builds the library,
   imports the project headless, builds throwaway fixtures once and copies them with a
   scratch config (`GITBELLO_CONFIG`) into each shard, and runs them in a few Godot
-  processes beside a compile pass that loads every script. Add one for each UI feature.
+  processes beside a compile pass that loads every script. Each test starts from the
+  settings the process began with: before each one the runner puts back the settings
+  and UI state the tests before it changed (`Core.restore_settings`) and gives the
+  window the app's minimum size, so a test that fails halfway leaves nothing on for
+  the next, and none depends on which tests ran before it. Add one for each UI feature.
 - **Visual and performance scripts:** `godot/tests/visual/` captures screenshots of a
   feature in both themes and `godot/tests/perf/` times hot paths. Each script's header
   says what it expects; [AGENTS.md](AGENTS.md) lists them all with their arguments.

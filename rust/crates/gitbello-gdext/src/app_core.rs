@@ -7,7 +7,9 @@ use gitbello_core::avatars::{Provider, Providers};
 use gitbello_core::blame::BlameFollow;
 use gitbello_core::changes::split_message;
 use gitbello_core::compare::{push_recent, CompareMode, CompareSide, RecentComparison};
-use gitbello_core::config::{self, parse_accent, LanguageChoice, OpenTab, ThemeChoice, ViewLayout};
+use gitbello_core::config::{
+    self, parse_accent, Config, LanguageChoice, OpenTab, ThemeChoice, ViewLayout,
+};
 use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::file_tree::TreeList;
@@ -60,6 +62,8 @@ pub struct AppCore {
     ui_state: UiState,
     /// The folder holding the config file (a scratch one under GITBELLO_CONFIG).
     config_folder: Option<PathBuf>,
+    /// The settings and UI state `snapshot_settings` took (smoke tests).
+    settings_snapshot: Option<(Config, UiState)>,
 }
 
 #[godot_api]
@@ -73,6 +77,7 @@ impl INode for AppCore {
             library_warning: String::new(),
             ui_state: UiState::default(),
             config_folder: None,
+            settings_snapshot: None,
         }
     }
 
@@ -1309,6 +1314,35 @@ impl AppCore {
     #[func]
     fn forget_all_saved_views(&mut self) {
         let _ = self.ui_state.forget_all_views();
+    }
+
+    /// Takes a copy of the settings and the UI state, for
+    /// `restore_settings` (the smoke runner takes one as it starts).
+    #[func]
+    fn snapshot_settings(&mut self) {
+        let config = runtime_cell::with(|rt| rt.config().clone()).unwrap_or_default();
+        self.settings_snapshot = Some((config, self.ui_state.clone()));
+    }
+
+    /// Puts back the settings and UI state `snapshot_settings` copied,
+    /// saving them (the smoke runner, before each test, so no test sees
+    /// another's settings). Returns whether anything changed.
+    #[func]
+    fn restore_settings(&mut self) -> bool {
+        let Some((config, ui)) = &self.settings_snapshot else {
+            return false;
+        };
+        let ui_changed = self.ui_state.restore(ui).unwrap_or(true);
+        let config_changed = runtime_cell::with(|rt| {
+            if rt.config() == config {
+                return false;
+            }
+            *rt.config_mut() = config.clone();
+            let _ = rt.save_config();
+            true
+        })
+        .unwrap_or(false);
+        ui_changed || config_changed
     }
 
     /// The unsent commit message saved for worktree `worktree`:

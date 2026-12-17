@@ -543,9 +543,21 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	reload_shortcuts()
+
+
+## Reads the user's shortcuts from the settings again (the smoke runner,
+## after it puts back the settings a test changed).
+func reload_shortcuts() -> void:
+	var overrides: Dictionary[StringName, String] = {}
 	var bindings: Dictionary = Core.keybindings()
 	for id: Variant in bindings:
-		_overrides[StringName(str(id))] = str(bindings[id])
+		overrides[StringName(str(id))] = str(bindings[id])
+	if overrides == _overrides:
+		return
+	_overrides = overrides
+	_parsed.clear()
+	actions_changed.emit()
 
 
 ## Registers (or replaces) an action. `shortcuts` are defaults like "Ctrl+K".

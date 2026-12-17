@@ -867,6 +867,11 @@ static func stack_above_of(stack: Dictionary, target: String, check: Dictionary)
 
 ## Whether the rebase moves the branches above too (Rebase picked, the box
 ## shown and on).
+## The restack check job this dialog waits on, or -1 (for tests).
+func stack_check_job() -> int:
+	return _stack_job
+
+
 func stack_moving() -> bool:
 	return _strategy == "rebase" and _stack_box.button_pressed and _stack_above() > 0
 

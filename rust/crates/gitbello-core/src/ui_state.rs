@@ -78,7 +78,7 @@ impl SavedViews {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct UiState {
     /// `None` keeps the state in memory only.
     path: Option<PathBuf>,
@@ -155,6 +155,22 @@ impl UiState {
         }
         self.views.insert(key, views);
         self.save()
+    }
+
+    /// Puts back what `snapshot` (a clone taken earlier) held, saving only
+    /// when something differs. Returns whether it did (smoke tests start
+    /// from the state the run began with).
+    pub fn restore(&mut self, snapshot: &UiState) -> Result<bool, ConfigError> {
+        if self.repos == snapshot.repos
+            && self.lists == snapshot.lists
+            && self.views == snapshot.views
+        {
+            return Ok(false);
+        }
+        self.repos = snapshot.repos.clone();
+        self.lists = snapshot.lists.clone();
+        self.views = snapshot.views.clone();
+        self.save().map(|()| true)
     }
 
     /// Forgets the views saved for every worktree (tests start like a
@@ -356,6 +372,28 @@ mod tests {
 
         fs::write(&file, "not [toml").unwrap();
         assert!(UiState::load(Some(file)).get(&repo).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restores_a_snapshot_and_saves_it() {
+        let dir = std::env::temp_dir().join(format!("gitbello ui restore {}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let file = dir.join(FILE_NAME);
+        let repo = dir.join("repo");
+        let mut state = UiState::load(Some(file.clone()));
+        state.set(&repo, "history_width", 420).unwrap();
+        let snapshot = state.clone();
+        assert!(!state.restore(&snapshot).unwrap(), "nothing changed");
+
+        state.set(&repo, "history_width", 500).unwrap();
+        state
+            .set_list(&repo, "compare_recent", vec!["a..b".to_owned()])
+            .unwrap();
+        assert!(state.restore(&snapshot).unwrap());
+        let loaded = UiState::load(Some(file));
+        assert_eq!(loaded.get(&repo).get("history_width"), Some(&420));
+        assert!(loaded.list(&repo, "compare_recent").is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 

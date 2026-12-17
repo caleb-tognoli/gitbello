@@ -69,6 +69,10 @@ func run() -> void:
 	_git(repo, ["update-ref", "refs/heads/main", moved])
 	var ops: RepoOps = page.ops()
 	var dialog: MergeDialog = ops.merge_dialog()
+	# How many restack checks arrived: a "Checking…" that never ends says
+	# whether the check never came back or came back and was not taken.
+	var arrived: Array[int] = [0]
+	page.session.restack_check_ready.connect(func() -> void: arrived[0] += 1)
 	var ok: Button = dialog.get_ok_button()
 	ops.merge_into_current("refs/heads/main", "main")
 	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "Rebase can be picked")
@@ -76,7 +80,7 @@ func run() -> void:
 	expect(dialog.set_strategy("rebase"), "Rebase")
 	expect(dialog.stack_box().visible and dialog.stack_box().button_pressed, "the box shows, on")
 	expect(await wait_until(func() -> bool: return dialog.stack_lines().size() == 2 and ok.text == "Restack 3 branches"),
-			"the branches it moves too: %s / %s" % [dialog.stack_lines(), ok.text])
+			"the branches it moves too: %s / %s (%s)" % [dialog.stack_lines(), ok.text, _check_state(dialog, page.session, arrived[0])])
 	expect_eq(dialog.stack_box().text, "Move branches above (2)", "the box counts them")
 	lines = dialog.stack_lines()
 	expect(lines[0].begins_with("feat-b: 1 commit") and lines[1].begins_with("feat-c: 2 commits")
@@ -91,7 +95,8 @@ func run() -> void:
 	ops.merge_into_current("refs/heads/main", "main")
 	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "once more")
 	dialog.set_strategy("rebase")
-	expect(await wait_until(func() -> bool: return ok.text == "Restack 3 branches" and not ok.disabled), "ready")
+	expect(await wait_until(func() -> bool: return ok.text == "Restack 3 branches" and not ok.disabled),
+			"ready (%s)" % _check_state(dialog, page.session, arrived[0]))
 	ok.pressed.emit()
 	var bar: StackBar = page.active_view().stack_bar()
 	expect(await wait_until(func() -> bool: return bar.undo_text() == "Restacked 3 branches onto main"),
@@ -125,6 +130,14 @@ func _box_rules() -> void:
 	(chain[2] as Dictionary)["current"] = true
 	expect_eq(MergeDialog.stack_above_of(stack, "refs/heads/main", {}), 0, "a branch above the bottom one: no box")
 	expect_eq(MergeDialog.stack_above_of({}, "refs/heads/main", {}), 0, "no stack: no box")
+
+
+## The merge dialog's restack check: its job, the checks that arrived and
+## the last one the session holds.
+static func _check_state(dialog: MergeDialog, session: RepoSession, arrived: int) -> String:
+	var found: Dictionary = session.restack_check()
+	return "check job %d, %d arrived, last: %s" % [dialog.stack_check_job(), arrived,
+			"none" if found.is_empty() else "%s/%s" % [found.get("branch", ""), found.get("scope", "")]]
 
 
 ## `root`/repo on feat-a with a remote: main and feat-a pushed, feat-b on
