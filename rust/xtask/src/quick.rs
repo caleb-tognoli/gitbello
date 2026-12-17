@@ -87,6 +87,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/git/error.rs", &["git_runner", "jobs"]),
     ("src/git/log.rs", &["git_runner", "diff_retry"]),
     ("src/git/progress.rs", &["git_runner", "add_repository"]),
+    ("src/git/tally.rs", &["git_runner"]),
     ("src/git/version.rs", &["git_runner"]),
     ("src/graph/", &["graph_load", "graph_search", "history"]),
     (

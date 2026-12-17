@@ -45,21 +45,48 @@ fn project() -> TestRepo {
 }
 
 #[test]
-fn hiding_edits_keeps_the_file_tracked_and_out_of_changes() {
+fn hiding_showing_and_undoing_edits_walks_its_cases() {
     let repo = project();
+    repo.branch("other");
+    repo.checkout("other");
+    repo.commit("config/local.json", "{\"theirs\": 1}\n", "theirs");
+    repo.checkout("main");
+    // Status skips git when the index has no flags.
+    let index = std::fs::read(repo.path().join(".git/index")).unwrap();
+    assert_eq!(&index[4..8], &[0, 0, 0, 2], "version 2: no extended flags");
+
     repo.write("config/local.json", "{\"mine\": 1}\n");
     repo.write("new.txt", "n\n");
+    repo.write("added.txt", "a\n");
+    repo.git(&["add", "added.txt"]);
+    std::fs::remove_file(repo.path().join("readme.txt")).unwrap();
     let (mut rt, key) = open(&repo);
+    assert!(hidden(&rt, &key).is_empty(), "no flags: nothing hidden");
     let files = p("config/local.json");
+
+    // Only modified files HEAD has, all or none.
     assert!(rt.hideable_edits(&key, &files));
     assert!(!rt.hideable_edits(&key, &p("new.txt")), "untracked");
+    assert!(!rt.hideable_edits(&key, &p("added.txt")), "added");
+    assert!(!rt.hideable_edits(&key, &p("readme.txt")), "deleted");
     assert!(
-        !rt.hideable_edits(&key, &p("readme.txt")),
-        "not changed: not in Changes"
+        !rt.hideable_edits(
+            &key,
+            &[
+                PathBuf::from("config/local.json"),
+                PathBuf::from("added.txt")
+            ]
+        ),
+        "all or none"
     );
+    assert!(!rt.hideable_edits(&key, &[]));
+
+    // Hiding keeps the file tracked and out of Changes.
     let job = rt.hide_edits(&key, &files);
     succeed(&mut rt, &key, job);
-    assert_eq!(changed(&rt, &key), vec!["new.txt"]);
+    let mut rows = changed(&rt, &key);
+    rows.sort();
+    assert_eq!(rows, vec!["added.txt", "new.txt", "readme.txt"], "hide");
     assert_eq!(hidden(&rt, &key), files);
     assert!(flags(&repo).contains("S config/local.json"));
     assert_eq!(
@@ -84,62 +111,40 @@ fn hiding_edits_keeps_the_file_tracked_and_out_of_changes() {
     assert!(hidden(&rt, &key).is_empty());
     assert!(changed(&rt, &key).contains(&"config/local.json".to_owned()));
     assert!(rt.show_edits(&key, &files).is_none(), "nothing hidden");
-}
 
-#[test]
-fn staged_content_is_unstaged_and_undo_brings_it_back() {
-    let repo = project();
+    // Staged content is unstaged, and undo brings it back.
+    repo.git(&["rm", "-q", "--cached", "added.txt"]);
+    std::fs::remove_file(repo.path().join("added.txt")).unwrap();
+    std::fs::remove_file(repo.path().join("new.txt")).unwrap();
+    repo.git(&["checkout", "--", "readme.txt"]);
     repo.write("config/local.json", "{\"staged\": 1}\n");
     repo.git(&["add", "config/local.json"]);
     repo.write("config/local.json", "{\"staged\": 1, \"more\": 2}\n");
     let staged_blob = repo.git(&["ls-files", "-s", "config/local.json"]);
-    let (mut rt, key) = open(&repo);
-    let job = rt.hide_edits(&key, &p("config/local.json"));
+    support::rt::settle(&mut rt, &key);
+    assert!(
+        !rt.hideable_edits(&key, &p("readme.txt")),
+        "not changed: not in Changes"
+    );
+    let job = rt.hide_edits(&key, &files);
     succeed(&mut rt, &key, job);
     assert_eq!(
         repo.git(&["diff", "--cached", "--name-only"]).trim(),
         "",
-        "nothing staged: the next commit leaves the file as HEAD has it"
+        "staged: nothing staged, the next commit leaves the file as HEAD has it"
     );
-    assert!(changed(&rt, &key).is_empty());
+    assert!(changed(&rt, &key).is_empty(), "staged");
     let job = rt.undo_ignore(&key);
     succeed(&mut rt, &key, job);
     assert_eq!(
         repo.git(&["ls-files", "-s", "config/local.json"]),
-        staged_blob
+        staged_blob,
+        "staged: undo"
     );
     assert!(!flags(&repo).contains("S config/local.json"));
-}
 
-#[test]
-fn only_modified_files_head_has() {
-    let repo = project();
-    repo.write("added.txt", "a\n");
-    repo.git(&["add", "added.txt"]);
-    std::fs::remove_file(repo.path().join("readme.txt")).unwrap();
-    repo.write("config/local.json", "x\n");
-    let (rt, key) = open(&repo);
-    assert!(!rt.hideable_edits(&key, &p("added.txt")), "added");
-    assert!(!rt.hideable_edits(&key, &p("readme.txt")), "deleted");
-    assert!(
-        !rt.hideable_edits(
-            &key,
-            &[
-                PathBuf::from("config/local.json"),
-                PathBuf::from("added.txt")
-            ]
-        ),
-        "all or none"
-    );
-    assert!(!rt.hideable_edits(&key, &[]));
-}
-
-#[test]
-fn show_ignored_files_lists_hidden_edits() {
-    let repo = project();
-    repo.write("config/local.json", "x\n");
-    let (mut rt, key) = open(&repo);
-    let job = rt.hide_edits(&key, &p("config/local.json"));
+    // "Show ignored files" lists hidden edits.
+    let job = rt.hide_edits(&key, &files);
     succeed(&mut rt, &key, job);
     rt.set_change_filter(
         &key,
@@ -149,17 +154,34 @@ fn show_ignored_files_lists_hidden_edits() {
         },
     );
     poll_until(&mut rt, |rt, _| rt.ignore_rules(&key).is_some());
-    let state = rt.repo(&key).unwrap();
-    let status = state.changes_status().unwrap();
-    let rows: Vec<String> = state
-        .changes()
-        .indices()
-        .iter()
-        .map(|&i| status.changes[i].path.to_string_lossy().replace('\\', "/"))
-        .collect();
-    assert_eq!(rows, vec!["config/local.json"]);
-    assert!(state.edit_hidden(Path::new("config/local.json")));
-    assert!(state.ignored_by(Path::new("config/local.json")).is_none());
+    {
+        let state = rt.repo(&key).unwrap();
+        let status = state.changes_status().unwrap();
+        let rows: Vec<String> = state
+            .changes()
+            .indices()
+            .iter()
+            .map(|&i| status.changes[i].path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(rows, vec!["config/local.json"], "show ignored");
+        assert!(state.edit_hidden(Path::new("config/local.json")));
+        assert!(state.ignored_by(Path::new("config/local.json")).is_none());
+    }
+    rt.set_change_filter(&key, ChangeFilter::default());
+
+    // A switch that would overwrite hidden edits names them.
+    let job = rt.checkout(
+        &key,
+        CheckoutTarget::Branch("other".into()),
+        CheckoutChanges::Keep,
+    );
+    let err = finish(&mut rt, &key, job).expect("git refuses");
+    assert_eq!(err.kind, GitErrorKind::LocalChanges, "{err}");
+    assert_eq!(rt.edits_hidden_in(&key, &err.stderr), files);
+    // Show edits again: now they are a change Changes shows.
+    let job = rt.show_edits(&key, &files);
+    succeed(&mut rt, &key, job);
+    assert!(changed(&rt, &key).contains(&"config/local.json".to_owned()));
 }
 
 #[test]
@@ -189,41 +211,4 @@ fn a_sparse_checkout_lists_no_left_out_files_and_refuses_to_hide() {
     assert!(err.stderr.contains("sparse checkout"), "{err}");
     assert!(changed(&rt, &key).contains(&"config/local.json".to_owned()));
     assert!(!rt.can_undo_ignore(&key));
-}
-
-#[test]
-fn a_switch_that_would_overwrite_hidden_edits_names_them() {
-    let repo = project();
-    repo.branch("other");
-    repo.checkout("other");
-    repo.commit("config/local.json", "{\"theirs\": 1}\n", "theirs");
-    repo.checkout("main");
-    repo.write("config/local.json", "{\"mine\": 1}\n");
-    let (mut rt, key) = open(&repo);
-    let job = rt.hide_edits(&key, &p("config/local.json"));
-    succeed(&mut rt, &key, job);
-    let job = rt.checkout(
-        &key,
-        CheckoutTarget::Branch("other".into()),
-        CheckoutChanges::Keep,
-    );
-    let err = finish(&mut rt, &key, job).expect("git refuses");
-    assert_eq!(err.kind, GitErrorKind::LocalChanges, "{err}");
-    assert_eq!(
-        rt.edits_hidden_in(&key, &err.stderr),
-        p("config/local.json")
-    );
-    // Show edits again: now they are a change Changes shows.
-    let job = rt.show_edits(&key, &p("config/local.json"));
-    succeed(&mut rt, &key, job);
-    assert!(changed(&rt, &key).contains(&"config/local.json".to_owned()));
-}
-
-#[test]
-fn status_skips_git_when_the_index_has_no_flags() {
-    let repo = project();
-    let (rt, key) = open(&repo);
-    let index = std::fs::read(repo.path().join(".git/index")).unwrap();
-    assert_eq!(&index[4..8], &[0, 0, 0, 2], "version 2: no extended flags");
-    assert!(hidden(&rt, &key).is_empty());
 }

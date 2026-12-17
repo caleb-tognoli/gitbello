@@ -37,20 +37,20 @@ fn has(rt: &mut Runtime, key: &Path, path: &Path) -> bool {
 }
 
 #[test]
-fn moves_a_worktree_and_undoes_the_move() {
+fn moves_a_worktree_undoes_and_refuses() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     let old = repo.add_worktree("topic", "wörk old");
     let (mut rt, key) = open(&repo);
 
-    // Into a folder that does not exist yet, two levels down.
+    // Move into a folder that does not exist yet, two levels down; undo.
     let wanted = repo.sibling("nëw").join("tasks").join("topic");
     let job = rt.move_worktree(&key, &old, &wanted);
-    assert!(finish(&mut rt, &key, job).is_none());
+    assert!(finish(&mut rt, &key, job).is_none(), "move");
     let moved = rt.moved_worktree(job.unwrap()).expect("result kept");
-    assert_eq!(moved.to, wanted);
-    assert!(!old.exists() && wanted.join("a.txt").exists());
-    assert!(has(&mut rt, &key, &wanted));
+    assert_eq!(moved.to, wanted, "move");
+    assert!(!old.exists() && wanted.join("a.txt").exists(), "move");
+    assert!(has(&mut rt, &key, &wanted), "move");
     assert!(rt.worktree_move_live(job.unwrap()));
     assert_eq!(rt.newest_undo_id(&key), Some("worktree_move"));
     assert_eq!(
@@ -60,174 +60,126 @@ fn moves_a_worktree_and_undoes_the_move() {
             to: wanted.clone()
         })
     );
-
     let undo = rt.undo_worktree_move(&key);
-    assert!(finish(&mut rt, &key, undo).is_none());
-    assert!(old.join("a.txt").exists() && !wanted.exists());
-    assert!(has(&mut rt, &key, &old));
-    assert!(!rt.worktree_move_live(job.unwrap()));
-    assert_eq!(rt.newest_undo_id(&key), None);
+    assert!(finish(&mut rt, &key, undo).is_none(), "undo");
+    assert!(old.join("a.txt").exists() && !wanted.exists(), "undo");
+    assert!(has(&mut rt, &key, &old), "undo");
+    assert!(!rt.worktree_move_live(job.unwrap()), "undo");
+    assert_eq!(rt.newest_undo_id(&key), None, "undo");
     assert!(
         rt.undo_worktree_move(&key).is_none(),
         "nothing left to undo"
     );
-}
 
-#[test]
-fn a_taken_folder_gets_a_number() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let old = repo.add_worktree("topic", "old");
+    // A taken folder gets a number; the worktree stays there from here on.
     let taken = repo.sibling("taken");
     fs::create_dir_all(&taken).unwrap();
     fs::write(taken.join("keep.txt"), "mine").unwrap();
-    let (mut rt, key) = open(&repo);
-
     let job = rt.move_worktree(&key, &old, &taken);
-    assert!(finish(&mut rt, &key, job).is_none());
-    let to = rt.moved_worktree(job.unwrap()).unwrap().to;
-    assert_eq!(to, repo.sibling("taken-2"));
-    assert!(taken.join("keep.txt").exists() && to.join("a.txt").exists());
-}
-
-#[test]
-fn a_locked_worktree_is_not_moved() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let old = repo.add_worktree("topic", "old");
-    let (mut rt, key) = open(&repo);
-    let lock = WorktreeOp::Lock {
-        path: old.clone(),
-        reason: String::new(),
-    };
-    ok(&mut rt, &key, |rt| rt.worktree_op(&key, lock));
-
-    let to = repo.sibling("new");
-    let error = outcome(&mut rt, &key, |rt| rt.move_worktree(&key, &old, &to)).expect("refused");
-    assert!(error.stderr.contains("locked"), "{error}");
-    assert!(old.exists() && !to.exists());
-    assert_eq!(rt.newest_undo_id(&key), None, "nothing to undo");
-}
-
-#[cfg(windows)]
-#[test]
-fn a_program_running_from_a_worktree_stops_its_move() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let old = repo.add_worktree("topic", "in üse");
-    let (mut rt, key) = open(&repo);
-    let mut child = support::run_from(&old);
-    let to = repo.sibling("moved");
-
-    let error = outcome(&mut rt, &key, |rt| rt.move_worktree(&key, &old, &to)).expect("in use");
-    assert_eq!(error.kind, GitErrorKind::InUse, "{error}");
+    assert!(finish(&mut rt, &key, job).is_none(), "taken folder");
+    let cur = rt.moved_worktree(job.unwrap()).unwrap().to;
+    assert_eq!(cur, repo.sibling("taken-2"), "taken folder");
     assert!(
-        error
-            .stderr
-            .starts_with(&format!("error: held.exe (PID {})", child.id())),
-        "{error}"
+        taken.join("keep.txt").exists() && cur.join("a.txt").exists(),
+        "taken folder"
     );
-    assert!(error.command.contains("worktree move"), "{}", error.command);
-    assert!(has(&mut rt, &key, &old), "still a worktree at its folder");
-    assert!(old.join("a.txt").is_file() && !to.exists(), "nothing moved");
-    assert_eq!(rt.newest_undo_id(&key), None, "nothing to undo");
 
-    child.kill().unwrap();
-    child.wait().unwrap();
-    let job = rt.move_worktree(&key, &old, &to);
-    assert!(finish(&mut rt, &key, job).is_none());
-    assert!(!old.exists() && to.join("a.txt").is_file());
-    assert!(has(&mut rt, &key, &to));
-}
-
-#[test]
-fn undo_is_refused_once_the_old_folder_is_taken_and_stays_undoable() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let old = repo.add_worktree("topic", "old");
-    let (mut rt, key) = open(&repo);
+    // Undo is refused while the old folder is taken, and stays undoable.
     let to = repo.sibling("new");
-    ok(&mut rt, &key, |rt| rt.move_worktree(&key, &old, &to));
-    fs::create_dir_all(&old).unwrap();
-
+    ok(&mut rt, &key, |rt| rt.move_worktree(&key, &cur, &to));
+    fs::create_dir_all(&cur).unwrap();
     let error = outcome(&mut rt, &key, |rt| rt.undo_worktree_move(&key)).expect("refused");
-    assert_eq!(error.kind, GitErrorKind::AlreadyExists);
-    assert!(to.join("a.txt").exists());
-    assert_eq!(rt.newest_undo_id(&key), Some("worktree_move"));
-
-    fs::remove_dir(&old).unwrap();
+    assert_eq!(error.kind, GitErrorKind::AlreadyExists, "old folder taken");
+    assert!(to.join("a.txt").exists(), "old folder taken");
+    assert_eq!(
+        rt.newest_undo_id(&key),
+        Some("worktree_move"),
+        "old folder taken: still undoable"
+    );
+    fs::remove_dir(&cur).unwrap();
     ok(&mut rt, &key, |rt| rt.undo_worktree_move(&key));
-    assert!(old.join("a.txt").exists());
-}
-
-#[test]
-fn undo_follows_the_repository_into_the_moved_worktree() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let old = repo.add_worktree("topic", "old");
-    let (mut rt, key) = open(&repo);
-    let to = repo.sibling("new");
-    ok(&mut rt, &key, |rt| rt.move_worktree(&key, &old, &to));
+    assert!(cur.join("a.txt").exists(), "old folder freed");
 
     // The moved worktree, opened at its new folder, can take it back.
+    let to = repo.sibling("new 2");
+    ok(&mut rt, &key, |rt| rt.move_worktree(&key, &cur, &to));
     let moved_key = rt.open(&to);
     poll_until(&mut rt, |rt, _| {
         rt.repo(&moved_key).is_some_and(|s| s.status().is_some())
     });
-    assert_eq!(rt.newest_undo_id(&moved_key), Some("worktree_move"));
+    assert_eq!(
+        rt.newest_undo_id(&moved_key),
+        Some("worktree_move"),
+        "undo from the moved worktree"
+    );
     rt.close(&moved_key);
     ok(&mut rt, &key, |rt| rt.undo_worktree_move(&key));
-    assert!(old.join("a.txt").exists());
-}
+    assert!(cur.join("a.txt").exists(), "undo from the moved worktree");
 
-#[test]
-fn the_newer_of_a_discard_and_a_move_is_undone_first() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let old = repo.add_worktree("topic", "old");
-    let (mut rt, key) = open(&repo);
+    // The newer of a discard and a move is undone first.
     repo.write("a.txt", "changed\n");
     settle(&mut rt, &key);
     ok(&mut rt, &key, |rt| {
         rt.discard_files(&key, vec![PathBuf::from("a.txt")])
     });
-    assert_eq!(rt.newest_undo_id(&key), Some("discard"));
+    assert_eq!(rt.newest_undo_id(&key), Some("discard"), "discard first");
     ok(&mut rt, &key, |rt| {
-        rt.move_worktree(&key, &old, &repo.sibling("new"))
+        rt.move_worktree(&key, &cur, &repo.sibling("new 3"))
     });
-    assert_eq!(rt.newest_undo_id(&key), Some("worktree_move"));
+    assert_eq!(rt.newest_undo_id(&key), Some("worktree_move"), "then move");
     ok(&mut rt, &key, |rt| rt.undo_worktree_move(&key));
-    assert_eq!(rt.newest_undo_id(&key), Some("discard"));
+    assert_eq!(rt.newest_undo_id(&key), Some("discard"), "move undone");
+
+    // A locked worktree is not moved, and the refusal leaves nothing to undo.
+    let newest = rt.newest_undo_id(&key);
+    let lock = WorktreeOp::Lock {
+        path: cur.clone(),
+        reason: String::new(),
+    };
+    ok(&mut rt, &key, |rt| rt.worktree_op(&key, lock));
+    let to = repo.sibling("locked");
+    let error = outcome(&mut rt, &key, |rt| rt.move_worktree(&key, &cur, &to)).expect("refused");
+    assert!(error.stderr.contains("locked"), "locked: {error}");
+    assert!(cur.exists() && !to.exists(), "locked");
+    assert_eq!(rt.newest_undo_id(&key), newest, "locked: nothing to undo");
+    let unlock = WorktreeOp::Unlock { path: cur.clone() };
+    ok(&mut rt, &key, |rt| rt.worktree_op(&key, unlock));
+
+    #[cfg(windows)]
+    {
+        // In use: a program running from the worktree stops its move.
+        let mut child = support::run_from(&cur);
+        let to = repo.sibling("moved");
+        let error = outcome(&mut rt, &key, |rt| rt.move_worktree(&key, &cur, &to)).expect("in use");
+        assert_eq!(error.kind, GitErrorKind::InUse, "in use: {error}");
+        assert!(
+            error
+                .stderr
+                .starts_with(&format!("error: held.exe (PID {})", child.id())),
+            "in use: {error}"
+        );
+        assert!(
+            error.command.contains("worktree move"),
+            "in use: {}",
+            error.command
+        );
+        assert!(has(&mut rt, &key, &cur), "in use: still at its folder");
+        assert!(
+            cur.join("a.txt").is_file() && !to.exists(),
+            "in use: nothing moved"
+        );
+        assert_eq!(rt.newest_undo_id(&key), newest, "in use: nothing to undo");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let job = rt.move_worktree(&key, &cur, &to);
+        assert!(finish(&mut rt, &key, job).is_none(), "in use: ended");
+        assert!(!cur.exists() && to.join("a.txt").is_file(), "in use: ended");
+        assert!(has(&mut rt, &key, &to), "in use: ended");
+    }
 }
 
 #[test]
-fn locates_a_worktree_moved_by_hand() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let old = repo.add_worktree("topic", "old");
-    let (mut rt, key) = open(&repo);
-    let elsewhere = repo.sibling("moved by hand");
-    fs::rename(&old, &elsewhere).unwrap();
-    assert!(listed(&mut rt, &key).iter().any(|(_, missing)| *missing));
-
-    let job = rt.locate_worktree(&key, &old, &elsewhere);
-    assert!(finish(&mut rt, &key, job).is_none());
-    assert_eq!(
-        rt.moved_worktree(job.unwrap()).map(|m| m.to),
-        Some(normalize(&elsewhere))
-    );
-    assert!(has(&mut rt, &key, &elsewhere));
-    assert!(listed(&mut rt, &key).iter().all(|(_, missing)| !missing));
-    let status = repo
-        .command_in(&elsewhere)
-        .args(["status", "--short"])
-        .run();
-    assert!(status.is_ok(), "the worktree works again: {status:?}");
-    assert_eq!(rt.newest_undo_id(&key), None, "a locate is not undone");
-}
-
-#[test]
-fn locate_refuses_a_folder_that_is_not_that_worktree() {
+fn locates_a_worktree_moved_by_hand_and_refuses_other_folders() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     let old = repo.add_worktree("topic", "old");
@@ -238,8 +190,35 @@ fn locate_refuses_a_folder_that_is_not_that_worktree() {
     let plain = repo.sibling("plain");
     fs::create_dir_all(&plain).unwrap();
     let (mut rt, key) = open(&repo);
-    fs::remove_dir_all(&old).unwrap();
 
+    // Moved by hand: missing, then located at its new folder.
+    let elsewhere = repo.sibling("moved by hand");
+    fs::rename(&old, &elsewhere).unwrap();
+    assert!(
+        listed(&mut rt, &key).iter().any(|(_, missing)| *missing),
+        "locate: missing"
+    );
+    let job = rt.locate_worktree(&key, &old, &elsewhere);
+    assert!(finish(&mut rt, &key, job).is_none(), "locate");
+    assert_eq!(
+        rt.moved_worktree(job.unwrap()).map(|m| m.to),
+        Some(normalize(&elsewhere)),
+        "locate"
+    );
+    assert!(has(&mut rt, &key, &elsewhere), "locate");
+    assert!(
+        listed(&mut rt, &key).iter().all(|(_, missing)| !missing),
+        "locate: none missing"
+    );
+    let status = repo
+        .command_in(&elsewhere)
+        .args(["status", "--short"])
+        .run();
+    assert!(status.is_ok(), "the worktree works again: {status:?}");
+    assert_eq!(rt.newest_undo_id(&key), None, "a locate is not undone");
+
+    // Missing again: folders that are not that worktree are refused.
+    fs::remove_dir_all(&elsewhere).unwrap();
     let common = normalize(&repo.path().join(".git"));
     let cases = [
         (plain.as_path(), "This folder is not a worktree"),
@@ -254,12 +233,14 @@ fn locate_refuses_a_folder_that_is_not_that_worktree() {
         ),
     ];
     for (picked, reason) in cases {
-        assert_eq!(located_error(&old, picked, &common), Some(reason));
+        assert_eq!(located_error(&elsewhere, picked, &common), Some(reason));
     }
-    let error =
-        outcome(&mut rt, &key, |rt| rt.locate_worktree(&key, &old, &plain)).expect("refused");
-    assert_eq!(error.kind, GitErrorKind::WrongWorktree);
-    assert!(error.stderr.contains("not a worktree"), "{error}");
+    let error = outcome(&mut rt, &key, |rt| {
+        rt.locate_worktree(&key, &elsewhere, &plain)
+    })
+    .expect("refused");
+    assert_eq!(error.kind, GitErrorKind::WrongWorktree, "refused");
+    assert!(error.stderr.contains("not a worktree"), "refused: {error}");
 }
 
 #[test]

@@ -30,9 +30,10 @@ fn runtime_with_library(repo: &TestRepo) -> (Runtime, PathBuf) {
     (rt, file)
 }
 
-fn open_and_wait(rt: &mut Runtime, path: &Path) -> Vec<RuntimeEvent> {
+fn open_and_wait(rt: &mut Runtime, path: &Path) -> (PathBuf, Vec<RuntimeEvent>) {
     let key = rt.open(path);
-    poll_until(rt, |rt, _| rt.repo(&key).is_some_and(|s| s.is_ready()))
+    let events = poll_until(rt, |rt, _| rt.repo(&key).is_some_and(|s| s.is_ready()));
+    (key, events)
 }
 
 fn same(a: &Path, b: &Path) -> bool {
@@ -48,18 +49,23 @@ fn entry_paths(rt: &Runtime) -> Vec<PathBuf> {
 }
 
 #[test]
-fn opening_a_subfolder_or_linked_worktree_lists_its_repository() {
+fn opening_lists_the_repository_and_location_checks_resolve_it() {
     let repo = TestRepo::init();
     repo.write("sub dir/a.txt", "a\n");
+    repo.write("deep/x.txt", "x\n");
     repo.commit("a.txt", "a\n", "first");
+    let remote = repo.add_remote();
+    let copy = repo.clone_remote(&remote, "cöpy");
     let worktree = repo.add_worktree("task", "wörktree");
+    let stranger = TestRepo::init();
+    stranger.commit("s.txt", "s\n", "other history");
     let (mut rt, file) = runtime_with_library(&repo);
 
-    let events = open_and_wait(&mut rt, &repo.path().join("sub dir"));
+    let (sub_key, events) = open_and_wait(&mut rt, &repo.path().join("sub dir"));
     assert!(events
         .iter()
         .any(|e| matches!(e, RuntimeEvent::LibraryChanged { error: None })));
-    open_and_wait(&mut rt, &worktree);
+    let (worktree_key, _) = open_and_wait(&mut rt, &worktree);
     let paths = entry_paths(&rt);
     assert_eq!(paths.len(), 1, "{paths:?}");
     assert!(same(&paths[0], repo.path()), "{paths:?}");
@@ -69,10 +75,40 @@ fn opening_a_subfolder_or_linked_worktree_lists_its_repository() {
     let mut other = runtime(&repo);
     assert!(other.load_library(Some(file)).is_none());
     assert_eq!(entry_paths(&other), paths);
+    // Closed: open repositories keep refreshing while the checks run.
+    rt.close(&sub_key);
+    rt.close(&worktree_key);
+
+    // Location checks resolve the repository and compare root commits,
+    // recorded through a summary.
+    rt.load_summaries(&entry_paths(&rt));
+    poll_until(&mut rt, |rt, _| {
+        rt.library().entries()[0].root_commit.is_some()
+    });
+
+    let check = |rt: &mut Runtime, path: &Path, expected_for: Option<&Path>| {
+        let job = rt.check_location(path, expected_for);
+        let events = poll_until(rt, |_, ev| result(ev, job).is_some());
+        assert_eq!(result(&events, job), Some(None));
+        rt.take_location(job).expect("a location result")
+    };
+    let sub = check(&mut rt, &repo.path().join("deep"), None);
+    assert!(same(sub.root.as_deref().unwrap(), repo.path()));
+    assert_eq!(sub.same_root, None);
+    let linked = check(&mut rt, &worktree, None);
+    assert!(same(linked.root.as_deref().unwrap(), repo.path()));
+
+    let moved = check(&mut rt, &copy, Some(repo.path()));
+    assert!(same(moved.root.as_deref().unwrap(), &copy));
+    assert_eq!(moved.same_root, Some(true));
+    let different = check(&mut rt, stranger.path(), Some(repo.path()));
+    assert_eq!(different.same_root, Some(false));
+    let none = check(&mut rt, &repo.non_repo_dir(), Some(repo.path()));
+    assert_eq!((none.root, none.same_root), (None, None));
 }
 
 #[test]
-fn imports_the_old_recent_list_into_a_new_library() {
+fn imports_the_old_recent_list_then_edits_save_and_report() {
     let repo = TestRepo::init();
     let mut config = Config::default();
     config.known_repos = vec![repo.path().to_path_buf(), repo.sibling("gone")];
@@ -82,11 +118,8 @@ fn imports_the_old_recent_list_into_a_new_library() {
     let recent: Vec<String> = rt.library().recent(8).iter().map(|e| e.name()).collect();
     assert_eq!(recent, ["wörk tree", "gone"]);
     assert!(file.exists());
-}
 
-#[test]
-fn library_edits_save_and_report() {
-    let repo = TestRepo::init();
+    // Edits save and report.
     let (mut rt, file) = runtime_with_library(&repo);
     let other = repo.non_repo_dir();
     assert!(rt.library_add(repo.path()));
@@ -192,46 +225,6 @@ fn summaries_report_branch_changes_upstream_and_missing() {
 }
 
 #[test]
-fn location_checks_resolve_the_repository_and_compare_root_commits() {
-    let repo = TestRepo::init();
-    repo.write("deep/x.txt", "x\n");
-    repo.commit("a.txt", "a\n", "first");
-    let remote = repo.add_remote();
-    let copy = repo.clone_remote(&remote, "cöpy");
-    let worktree = repo.add_worktree("task", "task tree");
-    let stranger = TestRepo::init();
-    stranger.commit("s.txt", "s\n", "other history");
-
-    let (mut rt, _) = runtime_with_library(&repo);
-    rt.library_add(repo.path());
-    // Record the root commit through a summary.
-    rt.load_summaries(&entry_paths(&rt));
-    poll_until(&mut rt, |rt, _| {
-        rt.library().entries()[0].root_commit.is_some()
-    });
-
-    let check = |rt: &mut Runtime, path: &Path, expected_for: Option<&Path>| {
-        let job = rt.check_location(path, expected_for);
-        let events = poll_until(rt, |_, ev| result(ev, job).is_some());
-        assert_eq!(result(&events, job), Some(None));
-        rt.take_location(job).expect("a location result")
-    };
-    let sub = check(&mut rt, &repo.path().join("deep"), None);
-    assert!(same(sub.root.as_deref().unwrap(), repo.path()));
-    assert_eq!(sub.same_root, None);
-    let linked = check(&mut rt, &worktree, None);
-    assert!(same(linked.root.as_deref().unwrap(), repo.path()));
-
-    let moved = check(&mut rt, &copy, Some(repo.path()));
-    assert!(same(moved.root.as_deref().unwrap(), &copy));
-    assert_eq!(moved.same_root, Some(true));
-    let different = check(&mut rt, stranger.path(), Some(repo.path()));
-    assert_eq!(different.same_root, Some(false));
-    let none = check(&mut rt, &repo.non_repo_dir(), Some(repo.path()));
-    assert_eq!((none.root, none.same_root), (None, None));
-}
-
-#[test]
 fn scans_find_repositories_and_fold_worktrees() {
     let fixture = TestRepo::init();
     let dir = TempDir::new("scän");
@@ -314,7 +307,7 @@ fn scans_find_repositories_and_fold_worktrees() {
 }
 
 #[test]
-fn creates_with_a_template_readme_and_first_commit() {
+fn creates_a_repository_or_initializes_a_folder() {
     let fixture = TestRepo::init();
     let (mut rt, _) = runtime_with_library(&fixture);
     let target = fixture.sibling("new répo");
@@ -350,12 +343,8 @@ fn creates_with_a_template_readme_and_first_commit() {
         fs::read_to_string(target.join("README.md")).unwrap(),
         "# new répo\n"
     );
-}
 
-#[test]
-fn initializes_a_folder_with_files() {
-    let fixture = TestRepo::init();
-    let mut rt = runtime(&fixture);
+    // Initialize folder keeps its files and an existing .gitignore.
     let folder = fixture.non_repo_dir();
     fs::write(folder.join("notes.txt"), "keep me\n").unwrap();
     fs::write(folder.join(".gitignore"), "mine\n").unwrap();

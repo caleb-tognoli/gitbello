@@ -53,19 +53,26 @@ fn paths(cmp: &Comparison) -> Vec<(Change, String)> {
 /// `main` and `topic` both move on after `topic` splits off.
 fn diverged() -> TestRepo {
     let repo = TestRepo::init();
-    repo.commit("shared.txt", "one\ntwo\nthree\n", "Base");
-    repo.branch("topic");
-    repo.commit("main only.txt", "main\n", "Main moves on");
-    repo.checkout("topic");
-    repo.commit("tópic file.txt", "a\nb\n", "Topic adds a file");
-    repo.commit("shared.txt", "one\nTWO\nthree\n", "Topic edits shared");
-    repo.checkout("main");
+    let mut b = repo.build();
+    b.commit("shared.txt", "one\ntwo\nthree\n", "Base");
+    b.branch("topic");
+    b.commit("main only.txt", "main\n", "Main moves on");
+    b.switch("topic");
+    b.commit("tópic file.txt", "a\nb\n", "Topic adds a file");
+    b.commit("shared.txt", "one\nTWO\nthree\n", "Topic edits shared");
+    b.switch("main");
+    b.finish();
     repo
 }
 
+/// The backend on two branches that both moved on: since the fork and
+/// exact, the commits per side, a commit's own files, then the working copy
+/// (which checks out the topic: last).
 #[test]
-fn branches_since_fork_and_exact() {
+fn diverged_branches_since_the_fork_exactly_and_against_the_working_copy() {
     let repo = diverged();
+
+    // Branches compare since the fork, or exactly.
     let cmp = compare(&repo, "main", rev("topic"), None);
     assert_eq!(cmp.left.kind, SideKind::Branch);
     assert_eq!(cmp.right.kind, SideKind::Branch);
@@ -87,7 +94,6 @@ fn branches_since_fork_and_exact() {
     let shared = cmp.file(Path::new("shared.txt")).unwrap();
     assert_eq!(shared.stats, Some((1, 1)));
     assert_eq!((cmp.additions, cmp.deletions), (3, 1));
-
     let exact = compare(&repo, "main", rev("topic"), Some(CompareMode::Exact));
     assert_eq!(exact.mode, CompareMode::Exact);
     assert_eq!(exact.base, exact.left.oid.clone().unwrap());
@@ -100,36 +106,121 @@ fn branches_since_fork_and_exact() {
         ],
         "exact shows main's newer file as removed"
     );
-}
 
-#[test]
-fn tags_and_commits_also_compare_since_the_fork() {
-    let repo = TestRepo::init();
-    let first = repo.commit("a.txt", "1\n", "One");
-    repo.git(&["tag", "v1"]);
-    repo.commit("a.txt", "1\n2\n", "Two");
-    let cmp = compare(&repo, "v1", rev("HEAD"), None);
-    assert_eq!(cmp.left.kind, SideKind::Tag);
-    assert_eq!(cmp.left.name(), "v1");
-    assert_eq!(cmp.right.kind, SideKind::Branch, "HEAD names the branch");
-    assert_eq!(cmp.mode, CompareMode::SinceFork);
-    assert_eq!((cmp.only_right, cmp.only_left), (1, 0));
-    assert_eq!(paths(&cmp), vec![(Change::Modified, "a.txt".to_owned())]);
-
-    let by_hash = compare(&repo, &first, rev("HEAD~0"), None);
-    assert_eq!(by_hash.left.kind, SideKind::Commit);
+    // The commits are listed per side and marked when HEAD has them.
+    let listed: Vec<(&str, OnlyOn, bool)> = cmp
+        .commits
+        .iter()
+        .map(|c| (c.subject.as_str(), c.only, c.in_head))
+        .collect();
     assert_eq!(
-        by_hash.left.name(),
-        &first[..gitbello_core::graph::SHORT_HASH_LEN]
+        listed,
+        vec![
+            ("Topic edits shared", OnlyOn::Right, false),
+            ("Topic adds a file", OnlyOn::Right, false),
+            ("Main moves on", OnlyOn::Left, true),
+        ]
     );
-    assert_eq!(by_hash.right.kind, SideKind::Commit);
-    assert_eq!(by_hash.right.name(), "HEAD~0");
+    assert!(!cmp.commits_truncated);
+    assert!(cmp.commits.iter().all(|c| c.parents == 1 && c.time > 0));
+    // Against the working copy the right side is HEAD: its commits are
+    // HEAD's, the left side's are not.
+    let working = compare(&repo, "topic", CompareSide::WorkingCopy, None);
+    assert!(working
+        .commits
+        .iter()
+        .all(|c| c.in_head == (c.only == OnlyOn::Right)));
+    assert_eq!(working.commits.len(), 3);
+
+    // A root commit's own files: it has no parent.
+    let root = repo
+        .git(&["rev-list", "--max-parents=0", "HEAD"])
+        .trim()
+        .to_owned();
+    let first = backend(&repo)
+        .compare_commit(repo.path(), &root, &CancelToken::new())
+        .unwrap();
+    assert_eq!(
+        paths(&first),
+        vec![(Change::Added, "shared.txt".to_owned())]
+    );
+    assert!(first.left.oid.is_none(), "a root commit has no parent");
+
+    // The working copy against a branch.
+    repo.checkout("topic");
+    repo.write("shared.txt", "one\nTWO\nthree\nfour\n");
+    repo.write("ünträcked.txt", "x\ny\nz\n");
+    std::fs::remove_file(repo.path().join("tópic file.txt")).unwrap();
+    let cmp = compare(&repo, "main", CompareSide::WorkingCopy, None);
+    assert_eq!(cmp.right.kind, SideKind::WorkingCopy);
+    assert_eq!(cmp.right.name(), "");
+    assert_eq!(cmp.default_mode, CompareMode::SinceFork);
+    assert_eq!((cmp.only_right, cmp.only_left), (2, 1), "counted from HEAD");
+    assert_eq!(
+        paths(&cmp),
+        vec![
+            (Change::Modified, "shared.txt".to_owned()),
+            (Change::Added, "ünträcked.txt".to_owned()),
+        ],
+        "the deleted topic file was never on the fork point"
+    );
+    let shared = cmp.file(Path::new("shared.txt")).unwrap();
+    assert_eq!(shared.stats, Some((2, 1)));
+    assert!(!shared.untracked);
+    let untracked = cmp.file(Path::new("ünträcked.txt")).unwrap();
+    assert!(untracked.untracked);
+    assert_eq!(untracked.stats, Some((3, 0)));
+    assert_eq!(cmp.target(untracked).kind, DiffKind::Untracked);
+    let target = cmp.target(shared);
+    assert_eq!(target.kind, DiffKind::Working);
+    let diff = backend(&repo)
+        .diff(repo.path(), &target, None, &CancelToken::new())
+        .unwrap();
+    let changed: Vec<(LineKind, &[u8])> = diff
+        .lines(0, 99)
+        .filter(|l| matches!(l.kind, LineKind::Added | LineKind::Removed))
+        .map(|l| (l.kind, l.text))
+        .collect();
+    assert_eq!(
+        changed,
+        vec![
+            (LineKind::Removed, &b"two"[..]),
+            (LineKind::Added, &b"TWO"[..]),
+            (LineKind::Added, &b"four"[..]),
+        ]
+    );
+    let exact = compare(
+        &repo,
+        "main",
+        CompareSide::WorkingCopy,
+        Some(CompareMode::Exact),
+    );
+    assert!(paths(&exact).contains(&(Change::Deleted, "main only.txt".to_owned())));
 }
 
+/// Sides without a merge base, revisions git does not know and an unborn
+/// branch's working copy, on one repository (the orphans last).
 #[test]
-fn unrelated_histories_force_exact() {
+fn unknown_revisions_unrelated_histories_and_an_unborn_branch() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "Main root");
+
+    // Unknown and option-like revisions fail.
+    let b = backend(&repo);
+    for spec in ["nope", "--output=x", "", "  "] {
+        let request = CompareRequest {
+            left: spec.to_owned(),
+            right: CompareSide::WorkingCopy,
+            mode: None,
+        };
+        let err = b
+            .compare(repo.path(), &request, &CancelToken::new())
+            .expect_err("should fail");
+        assert_eq!(err.kind, GitErrorKind::UnknownRevision, "{spec:?}: {err}");
+    }
+    assert!(!repo.path().join("x").exists());
+
+    // Unrelated histories force exact.
     repo.git(&["checkout", "--quiet", "--orphan", "other"]);
     repo.git(&["rm", "-rfq", "."]);
     repo.commit("b.txt", "b\n", "Other root");
@@ -146,6 +237,41 @@ fn unrelated_histories_force_exact() {
             (Change::Added, "b.txt".to_owned()),
         ]
     );
+
+    // The working copy on an unborn branch compares against the left.
+    repo.git(&["checkout", "--quiet", "--orphan", "fresh"]);
+    let cmp = compare(&repo, "main", CompareSide::WorkingCopy, None);
+    assert_eq!(cmp.right.oid, None);
+    assert_eq!(cmp.mode, CompareMode::Exact);
+    assert_eq!((cmp.only_right, cmp.only_left), (0, 1));
+    assert_eq!(paths(&cmp), vec![], "the index still holds a.txt");
+}
+
+#[test]
+fn tags_and_commits_also_compare_since_the_fork() {
+    let repo = TestRepo::init();
+    let mut b = repo.build();
+    let first = b.commit("a.txt", "1\n", "One");
+    b.tag("v1");
+    b.commit("a.txt", "1\n2\n", "Two");
+    let built = b.finish();
+    let first = built.oid(first);
+    let cmp = compare(&repo, "v1", rev("HEAD"), None);
+    assert_eq!(cmp.left.kind, SideKind::Tag);
+    assert_eq!(cmp.left.name(), "v1");
+    assert_eq!(cmp.right.kind, SideKind::Branch, "HEAD names the branch");
+    assert_eq!(cmp.mode, CompareMode::SinceFork);
+    assert_eq!((cmp.only_right, cmp.only_left), (1, 0));
+    assert_eq!(paths(&cmp), vec![(Change::Modified, "a.txt".to_owned())]);
+
+    let by_hash = compare(&repo, &first, rev("HEAD~0"), None);
+    assert_eq!(by_hash.left.kind, SideKind::Commit);
+    assert_eq!(
+        by_hash.left.name(),
+        &first[..gitbello_core::graph::SHORT_HASH_LEN]
+    );
+    assert_eq!(by_hash.right.kind, SideKind::Commit);
+    assert_eq!(by_hash.right.name(), "HEAD~0");
 }
 
 #[test]
@@ -181,68 +307,14 @@ fn renames_are_listed_once_with_counts() {
 }
 
 #[test]
-fn working_copy_against_a_branch() {
-    let repo = diverged();
-    repo.checkout("topic");
-    repo.write("shared.txt", "one\nTWO\nthree\nfour\n");
-    repo.write("ünträcked.txt", "x\ny\nz\n");
-    std::fs::remove_file(repo.path().join("tópic file.txt")).unwrap();
-    let cmp = compare(&repo, "main", CompareSide::WorkingCopy, None);
-    assert_eq!(cmp.right.kind, SideKind::WorkingCopy);
-    assert_eq!(cmp.right.name(), "");
-    assert_eq!(cmp.default_mode, CompareMode::SinceFork);
-    assert_eq!((cmp.only_right, cmp.only_left), (2, 1), "counted from HEAD");
-    assert_eq!(
-        paths(&cmp),
-        vec![
-            (Change::Modified, "shared.txt".to_owned()),
-            (Change::Added, "ünträcked.txt".to_owned()),
-        ],
-        "the deleted topic file was never on the fork point"
-    );
-    let shared = cmp.file(Path::new("shared.txt")).unwrap();
-    assert_eq!(shared.stats, Some((2, 1)));
-    assert!(!shared.untracked);
-    let untracked = cmp.file(Path::new("ünträcked.txt")).unwrap();
-    assert!(untracked.untracked);
-    assert_eq!(untracked.stats, Some((3, 0)));
-    assert_eq!(cmp.target(untracked).kind, DiffKind::Untracked);
-
-    let target = cmp.target(shared);
-    assert_eq!(target.kind, DiffKind::Working);
-    let diff = backend(&repo)
-        .diff(repo.path(), &target, None, &CancelToken::new())
-        .unwrap();
-    let changed: Vec<(LineKind, &[u8])> = diff
-        .lines(0, 99)
-        .filter(|l| matches!(l.kind, LineKind::Added | LineKind::Removed))
-        .map(|l| (l.kind, l.text))
-        .collect();
-    assert_eq!(
-        changed,
-        vec![
-            (LineKind::Removed, &b"two"[..]),
-            (LineKind::Added, &b"TWO"[..]),
-            (LineKind::Added, &b"four"[..]),
-        ]
-    );
-
-    let exact = compare(
-        &repo,
-        "main",
-        CompareSide::WorkingCopy,
-        Some(CompareMode::Exact),
-    );
-    assert!(paths(&exact).contains(&(Change::Deleted, "main only.txt".to_owned())));
-}
-
-#[test]
 fn binary_sizes_use_the_compare_base() {
     let repo = TestRepo::init();
-    repo.commit("pic.bin", "\0one", "One");
-    repo.git(&["tag", "v1"]);
-    repo.commit("pic.bin", "\0two two", "Two");
-    repo.commit("other.txt", "x\n", "Three");
+    let mut b = repo.build();
+    b.commit("pic.bin", "\0one", "One");
+    b.tag("v1");
+    b.commit("pic.bin", "\0two two", "Two");
+    b.commit("other.txt", "x\n", "Three");
+    b.finish();
     let cmp = compare(&repo, "v1", rev("HEAD"), None);
     let file = cmp.file(Path::new("pic.bin")).unwrap();
     assert_eq!(file.stats, None, "binary files have no line counts");
@@ -257,126 +329,6 @@ fn binary_sizes_use_the_compare_base() {
         },
         "the old side is the base, not the right side's parent"
     );
-}
-
-#[test]
-fn unknown_and_option_like_revisions_fail() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "One");
-    let b = backend(&repo);
-    for spec in ["nope", "--output=x", "", "  "] {
-        let request = CompareRequest {
-            left: spec.to_owned(),
-            right: CompareSide::WorkingCopy,
-            mode: None,
-        };
-        let err = b
-            .compare(repo.path(), &request, &CancelToken::new())
-            .expect_err("should fail");
-        assert_eq!(err.kind, GitErrorKind::UnknownRevision, "{spec:?}: {err}");
-    }
-    assert!(!repo.path().join("x").exists());
-}
-
-#[test]
-fn working_copy_on_an_unborn_branch_compares_against_the_left() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "One");
-    repo.git(&["checkout", "--quiet", "--orphan", "fresh"]);
-    let cmp = compare(&repo, "main", CompareSide::WorkingCopy, None);
-    assert_eq!(cmp.right.oid, None);
-    assert_eq!(cmp.mode, CompareMode::Exact);
-    assert_eq!((cmp.only_right, cmp.only_left), (0, 1));
-    assert_eq!(paths(&cmp), vec![], "the index still holds a.txt");
-}
-
-#[test]
-fn runtime_opens_filters_and_diffs_a_comparison() {
-    let repo = diverged();
-    let (mut rt, key) = open(&repo);
-    rt.open_compare(
-        &key,
-        CompareRequest {
-            left: "main".to_owned(),
-            right: rev("topic"),
-            mode: None,
-        },
-    );
-    let loaded = |rt: &gitbello_core::runtime::Runtime| {
-        rt.repo(&key)
-            .and_then(|s| s.compare())
-            .is_some_and(|c| !c.is_loading() && c.comparison().is_some())
-    };
-    let events = poll_until(&mut rt, |rt, _| loaded(rt));
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, RuntimeEvent::CompareChanged { .. })));
-    let state = rt.repo(&key).unwrap().compare().unwrap();
-    assert_eq!(state.shown_count(), 2);
-    assert_eq!(state.shown_index(Path::new("tópic file.txt")), Some(1));
-
-    rt.set_compare_filter(&key, "TÓPIC");
-    let state = rt.repo(&key).unwrap().compare().unwrap();
-    assert_eq!(state.shown_count(), 1);
-    assert_eq!(
-        state.shown_file(0).unwrap().path,
-        PathBuf::from("tópic file.txt")
-    );
-    rt.set_compare_filter(&key, "");
-
-    rt.select_compare_file(&key, Some(Path::new("shared.txt")), false);
-    poll_until(&mut rt, |rt, ev| {
-        ev.iter().any(|e| {
-            matches!(
-                e,
-                RuntimeEvent::DiffChanged {
-                    slot: DiffSlot::Compare,
-                    ..
-                }
-            )
-        }) && rt
-            .repo(&key)
-            .and_then(|s| s.compare_diff())
-            .is_some_and(|d| d.diff().is_some())
-    });
-    let diff = rt.repo(&key).unwrap().compare_diff().unwrap();
-    assert_eq!(diff.target().kind, DiffKind::Commit);
-    assert!(diff.layout().row_count(false) > 0);
-
-    rt.set_compare_mode(&key, Some(CompareMode::Exact));
-    poll_until(&mut rt, |rt, _| {
-        loaded(rt)
-            && rt
-                .repo(&key)
-                .and_then(|s| s.compare())
-                .and_then(|c| c.comparison())
-                .is_some_and(|c| c.mode == CompareMode::Exact)
-    });
-    let state = rt.repo(&key).unwrap();
-    assert_eq!(state.compare().unwrap().shown_count(), 3);
-    assert!(
-        state.compare_diff().is_none(),
-        "the base changed: the old diff is dropped"
-    );
-
-    rt.open_compare(
-        &key,
-        CompareRequest {
-            left: "nope".to_owned(),
-            right: rev("topic"),
-            mode: None,
-        },
-    );
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .and_then(|s| s.compare())
-            .is_some_and(|c| c.error().is_some())
-    });
-    let error = rt.repo(&key).unwrap().compare().unwrap().error().unwrap();
-    assert_eq!(error.kind, GitErrorKind::UnknownRevision);
-
-    rt.close_compare(&key);
-    assert!(rt.repo(&key).unwrap().compare().is_none());
 }
 
 fn request(left: &str, right: CompareSide) -> CompareRequest {
@@ -420,51 +372,132 @@ fn shown_paths(rt: &gitbello_core::runtime::Runtime, key: &Path) -> Vec<String> 
 }
 
 #[test]
-fn commits_are_listed_per_side_and_marked_when_head_has_them() {
-    let repo = diverged();
-    let cmp = compare(&repo, "main", rev("topic"), None);
-    let listed: Vec<(&str, OnlyOn, bool)> = cmp
-        .commits
-        .iter()
-        .map(|c| (c.subject.as_str(), c.only, c.in_head))
-        .collect();
+fn several_commits_cherry_pick_and_continue_after_a_conflict() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "base\n", "Base");
+    repo.branch("topic");
+    repo.commit("a.txt", "main\n", "Main edits a");
+    repo.checkout("topic");
+    let first = repo.commit("b.txt", "b\n", "Add b");
+    let second = repo.commit("a.txt", "topic\n", "Topic edits a");
+    let third = repo.commit("c.txt", "c\n", "Add c");
+    repo.checkout("main");
+    let (mut rt, key) = open(&repo);
+    let error = outcome(&mut rt, &key, |rt| {
+        rt.ref_op(
+            &key,
+            RefOp::CherryPick {
+                commits: vec![first, second, third],
+                no_commit: false,
+                record_origin: false,
+            },
+        )
+    })
+    .expect("the second pick conflicts");
+    assert_eq!(error.kind, GitErrorKind::Conflict);
+    settle(&mut rt, &key);
+    assert!(repo.path().join("b.txt").exists(), "the first pick landed");
+    ok(&mut rt, &key, |rt| {
+        rt.resolve_file(&key, Path::new("a.txt"), FileChoice::Theirs)
+    });
+    ok(&mut rt, &key, |rt| rt.continue_operation(&key, None));
+    assert!(rt.repo(&key).unwrap().operation().is_none());
+    assert!(repo.path().join("c.txt").exists(), "the rest was applied");
     assert_eq!(
-        listed,
-        vec![
-            ("Topic edits shared", OnlyOn::Right, false),
-            ("Topic adds a file", OnlyOn::Right, false),
-            ("Main moves on", OnlyOn::Left, true),
-        ]
+        repo.git(&["log", "--format=%s", "-3"]).trim(),
+        "Add c\nTopic edits a\nAdd b"
     );
-    assert!(!cmp.commits_truncated);
-    assert!(cmp.commits.iter().all(|c| c.parents == 1 && c.time > 0));
-    // Against the working copy the right side is HEAD: its commits are
-    // HEAD's, the left side's are not.
-    let working = compare(&repo, "topic", CompareSide::WorkingCopy, None);
-    assert!(working
-        .commits
-        .iter()
-        .all(|c| c.in_head == (c.only == OnlyOn::Right)));
-    assert_eq!(working.commits.len(), 3);
 }
 
+/// The runtime on two branches that both moved on: opening, filtering and
+/// diffing, a commit's own files, restoring from a side, then the sides
+/// following the working copy and the refs (which move `topic`: last).
 #[test]
-fn a_commit_narrows_the_files_to_its_own() {
+fn the_runtime_opens_narrows_restores_and_follows_a_comparison() {
     let repo = diverged();
-    let root = repo
-        .git(&["rev-list", "--max-parents=0", "HEAD"])
-        .trim()
-        .to_owned();
-    let first = backend(&repo)
-        .compare_commit(repo.path(), &root, &CancelToken::new())
-        .unwrap();
-    assert_eq!(
-        paths(&first),
-        vec![(Change::Added, "shared.txt".to_owned())]
-    );
-    assert!(first.left.oid.is_none(), "a root commit has no parent");
-
     let (mut rt, key) = open(&repo);
+
+    // Opening, filtering and diffing a comparison.
+    rt.open_compare(
+        &key,
+        CompareRequest {
+            left: "main".to_owned(),
+            right: rev("topic"),
+            mode: None,
+        },
+    );
+    let loaded = |rt: &gitbello_core::runtime::Runtime| {
+        rt.repo(&key)
+            .and_then(|s| s.compare())
+            .is_some_and(|c| !c.is_loading() && c.comparison().is_some())
+    };
+    let events = poll_until(&mut rt, |rt, _| loaded(rt));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RuntimeEvent::CompareChanged { .. })));
+    let state = rt.repo(&key).unwrap().compare().unwrap();
+    assert_eq!(state.shown_count(), 2);
+    assert_eq!(state.shown_index(Path::new("tópic file.txt")), Some(1));
+    rt.set_compare_filter(&key, "TÓPIC");
+    let state = rt.repo(&key).unwrap().compare().unwrap();
+    assert_eq!(state.shown_count(), 1);
+    assert_eq!(
+        state.shown_file(0).unwrap().path,
+        PathBuf::from("tópic file.txt")
+    );
+    rt.set_compare_filter(&key, "");
+    rt.select_compare_file(&key, Some(Path::new("shared.txt")), false);
+    poll_until(&mut rt, |rt, ev| {
+        ev.iter().any(|e| {
+            matches!(
+                e,
+                RuntimeEvent::DiffChanged {
+                    slot: DiffSlot::Compare,
+                    ..
+                }
+            )
+        }) && rt
+            .repo(&key)
+            .and_then(|s| s.compare_diff())
+            .is_some_and(|d| d.diff().is_some())
+    });
+    let diff = rt.repo(&key).unwrap().compare_diff().unwrap();
+    assert_eq!(diff.target().kind, DiffKind::Commit);
+    assert!(diff.layout().row_count(false) > 0);
+    rt.set_compare_mode(&key, Some(CompareMode::Exact));
+    poll_until(&mut rt, |rt, _| {
+        loaded(rt)
+            && rt
+                .repo(&key)
+                .and_then(|s| s.compare())
+                .and_then(|c| c.comparison())
+                .is_some_and(|c| c.mode == CompareMode::Exact)
+    });
+    let state = rt.repo(&key).unwrap();
+    assert_eq!(state.compare().unwrap().shown_count(), 3);
+    assert!(
+        state.compare_diff().is_none(),
+        "the base changed: the old diff is dropped"
+    );
+    rt.open_compare(
+        &key,
+        CompareRequest {
+            left: "nope".to_owned(),
+            right: rev("topic"),
+            mode: None,
+        },
+    );
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.compare())
+            .is_some_and(|c| c.error().is_some())
+    });
+    let error = rt.repo(&key).unwrap().compare().unwrap().error().unwrap();
+    assert_eq!(error.kind, GitErrorKind::UnknownRevision);
+    rt.close_compare(&key);
+    assert!(rt.repo(&key).unwrap().compare().is_none());
+
+    // A commit narrows the files to its own.
     open_loaded(&mut rt, &key, request("main", rev("topic")));
     assert_eq!(shown_paths(&rt, &key), vec!["shared.txt", "tópic file.txt"]);
     let adds = repo.git(&["rev-parse", "topic~1"]).trim().to_owned();
@@ -510,13 +543,8 @@ fn a_commit_narrows_the_files_to_its_own() {
         rt.repo(&key).unwrap().compare_diff().is_none(),
         "the commit's diff is not the comparison's"
     );
-}
 
-#[test]
-fn restore_from_a_side_backs_up_and_undoes() {
-    let repo = diverged();
-    let (mut rt, key) = open(&repo);
-    open_loaded(&mut rt, &key, request("main", rev("topic")));
+    // Restoring from a side backs up and undoes.
     let shared = repo.path().join("shared.txt");
     let topic_file = repo.path().join("tópic file.txt");
     std::fs::write(&shared, "local edit\n").unwrap();
@@ -541,7 +569,6 @@ fn restore_from_a_side_backs_up_and_undoes() {
     ok(&mut rt, &key, |rt| rt.undo_discard(&key));
     assert_eq!(std::fs::read_to_string(&shared).unwrap(), "local edit\n");
     assert!(!topic_file.exists(), "a file the restore created goes away");
-
     // The left side lacks the topic's file: restoring it deletes it.
     std::fs::write(&topic_file, "draft\n").unwrap();
     ok(&mut rt, &key, |rt| {
@@ -550,25 +577,22 @@ fn restore_from_a_side_backs_up_and_undoes() {
     assert!(!topic_file.exists());
     ok(&mut rt, &key, |rt| rt.undo_discard(&key));
     assert_eq!(std::fs::read_to_string(&topic_file).unwrap(), "draft\n");
-
+    // The working copy cannot restore from itself.
+    repo.git(&["checkout", "--", "shared.txt"]);
+    std::fs::remove_file(&topic_file).unwrap();
+    settle(&mut rt, &key);
     open_loaded(&mut rt, &key, request("main", CompareSide::WorkingCopy));
     assert!(
         rt.restore_compare_files(&key, &[PathBuf::from("shared.txt")], OnlyOn::Right)
             .is_none(),
         "the working copy cannot restore from itself"
     );
-}
 
-#[test]
-fn sides_follow_the_working_copy_and_the_refs() {
-    let repo = diverged();
-    let (mut rt, key) = open(&repo);
-    open_loaded(&mut rt, &key, request("main", CompareSide::WorkingCopy));
+    // The sides follow the working copy and the refs.
     assert!(shown_paths(&rt, &key).is_empty());
     std::fs::write(repo.path().join("new file.txt"), "x\n").unwrap();
     rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Status));
     poll_until(&mut rt, |rt, _| shown_paths(rt, &key) == ["new file.txt"]);
-
     open_loaded(&mut rt, &key, request("main", rev("topic")));
     assert_eq!(
         rt.repo(&key)
@@ -593,42 +617,4 @@ fn sides_follow_the_working_copy_and_the_refs() {
         .clone();
     assert_eq!((cmp.only_right, cmp.only_left), (0, 0));
     assert!(cmp.files.is_empty());
-}
-
-#[test]
-fn several_commits_cherry_pick_and_continue_after_a_conflict() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "base\n", "Base");
-    repo.branch("topic");
-    repo.commit("a.txt", "main\n", "Main edits a");
-    repo.checkout("topic");
-    let first = repo.commit("b.txt", "b\n", "Add b");
-    let second = repo.commit("a.txt", "topic\n", "Topic edits a");
-    let third = repo.commit("c.txt", "c\n", "Add c");
-    repo.checkout("main");
-    let (mut rt, key) = open(&repo);
-    let error = outcome(&mut rt, &key, |rt| {
-        rt.ref_op(
-            &key,
-            RefOp::CherryPick {
-                commits: vec![first, second, third],
-                no_commit: false,
-                record_origin: false,
-            },
-        )
-    })
-    .expect("the second pick conflicts");
-    assert_eq!(error.kind, GitErrorKind::Conflict);
-    settle(&mut rt, &key);
-    assert!(repo.path().join("b.txt").exists(), "the first pick landed");
-    ok(&mut rt, &key, |rt| {
-        rt.resolve_file(&key, Path::new("a.txt"), FileChoice::Theirs)
-    });
-    ok(&mut rt, &key, |rt| rt.continue_operation(&key, None));
-    assert!(rt.repo(&key).unwrap().operation().is_none());
-    assert!(repo.path().join("c.txt").exists(), "the rest was applied");
-    assert_eq!(
-        repo.git(&["log", "--format=%s", "-3"]).trim(),
-        "Add c\nTopic edits a\nAdd b"
-    );
 }

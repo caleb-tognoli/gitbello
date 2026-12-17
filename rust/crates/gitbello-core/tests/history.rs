@@ -7,8 +7,10 @@ use gitbello_core::runtime::RuntimeEvent;
 use support::rt::{open, poll_until, settle};
 use support::TestRepo;
 
+/// Outgoing commits are those the configured upstream lacks, in the
+/// backend and in the runtime once the upstream moves.
 #[test]
-fn outgoing_is_relative_to_the_configured_upstream_not_any_remote() {
+fn outgoing_is_relative_to_the_configured_upstream_and_follows_it() {
     let repo = TestRepo::init();
     let base = repo.commit("base", "base", "base");
     repo.add_remote();
@@ -23,41 +25,50 @@ fn outgoing_is_relative_to_the_configured_upstream_not_any_remote() {
     assert!(info.outgoing.contains(&first) && info.outgoing.contains(&second));
     assert!(!info.outgoing.contains(&base));
 
+    // Pushed: nothing is outgoing, and the runtime refreshes to say so.
+    let (mut rt, key) = open(&repo);
+    poll_until(&mut rt, |rt, _| rt.repo(&key).unwrap().is_outgoing(&second));
     repo.git(&["push", "origin", "main"]);
     let info = backend.head_info(repo.path(), &CancelToken::new()).unwrap();
     assert!(info.outgoing.is_empty());
+    settle(&mut rt, &key);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .unwrap()
+            .history_tracking()
+            .is_some_and(|i| i.outgoing.is_empty())
+    });
+    assert!(!rt.repo(&key).unwrap().is_outgoing(&second));
 }
 
+/// Nothing is outgoing without a remote branch, detached or on an empty
+/// repository; an unpublished branch, or one whose upstream is gone,
+/// counts the commits on no remote.
 #[test]
-fn without_a_remote_branch_detached_or_empty_nothing_is_outgoing() {
+fn unpublished_and_gone_upstream_branches_count_commits_on_no_remote() {
     let repo = TestRepo::init();
     let backend = CliBackend::new(repo.app_runner());
+    // Empty.
     assert!(backend
         .head_info(repo.path(), &CancelToken::new())
         .unwrap()
         .outgoing
         .is_empty());
     // No remote branches at all: not the whole history.
-    let head = repo.commit("base", "base", "base");
+    let base = repo.commit("base", "base", "base");
     let info = backend.head_info(repo.path(), &CancelToken::new()).unwrap();
     assert!(info.upstream.is_none() && info.outgoing.is_empty());
+    // Detached.
     repo.add_remote();
     let local = repo.commit("local", "local", "local");
     repo.git(&["checkout", "--quiet", "--detach", &local]);
     let info = backend.head_info(repo.path(), &CancelToken::new()).unwrap();
     assert!(info.upstream.is_none() && !info.upstream_gone && info.outgoing.is_empty());
-    assert_ne!(head, local);
-}
 
-#[test]
-fn unpublished_and_gone_upstream_branches_count_commits_on_no_remote() {
-    let repo = TestRepo::init();
-    let base = repo.commit("base", "base", "base");
-    repo.add_remote();
-    repo.git(&["checkout", "--quiet", "-b", "topic"]);
+    // An unpublished branch.
+    repo.git(&["checkout", "--quiet", "-b", "topic", &base]);
     let first = repo.commit("a", "a", "first unpublished");
     let second = repo.commit("b", "b", "second unpublished");
-    let backend = CliBackend::new(repo.app_runner());
     let info = backend.head_info(repo.path(), &CancelToken::new()).unwrap();
     assert!(info.upstream.is_none());
     assert_eq!(info.outgoing.len(), 2);
@@ -228,23 +239,4 @@ fn switching_scope_rebuilds_the_graph_and_search_without_checkout() {
     });
     assert_eq!(rt.repo(&key).unwrap().graph().unwrap().row_count(), 2);
     assert_eq!(repo.head(), head);
-}
-
-#[test]
-fn runtime_refreshes_outgoing_after_upstream_moves() {
-    let repo = TestRepo::init();
-    repo.commit("base", "base", "base");
-    repo.add_remote();
-    let head = repo.commit("local", "local", "outgoing");
-    let (mut rt, key) = open(&repo);
-    poll_until(&mut rt, |rt, _| rt.repo(&key).unwrap().is_outgoing(&head));
-    repo.git(&["push", "origin", "main"]);
-    settle(&mut rt, &key);
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .unwrap()
-            .history_tracking()
-            .is_some_and(|i| i.outgoing.is_empty())
-    });
-    assert!(!rt.repo(&key).unwrap().is_outgoing(&head));
 }

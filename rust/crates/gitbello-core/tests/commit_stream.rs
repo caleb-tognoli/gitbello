@@ -182,20 +182,28 @@ fn many_files(count: usize) -> (TestRepo, String) {
     (repo, head)
 }
 
+/// The stream's rows on two commits with folded lock files: groups, the
+/// collapse kept by commit and path, Expand and Collapse all, and the
+/// generation.
 #[test]
-fn rows_follow_the_file_list_and_its_folded_groups() {
+fn rows_follow_the_file_list_its_groups_and_the_collapse() {
     let repo = TestRepo::init();
-    repo.commit("a.rs", "a\n", "base");
+    repo.commit("x.txt", "x\n", "base");
+    put(&repo, "x.txt", b"x2\n");
+    put(&repo, "y.txt", b"y\n");
     put(&repo, "Cargo.lock", b"lock\n");
-    put(&repo, "b.rs", b"b\n");
     put(&repo, "z.lock", b"z\n");
-    let head = commit_all(&repo, "second");
+    let first = commit_all(&repo, "first");
+    put(&repo, "x.txt", b"x3\n");
+    let second = commit_all(&repo, "second");
     let (mut rt, key) = open(&repo);
     rt.set_global_folded(vec![lockfiles()]).unwrap();
     rt.set_stream(&key, H, true);
-    show(&mut rt, &key, &head);
+    show(&mut rt, &key, &first);
+    let generation = |rt: &Runtime| rt.repo(&key).unwrap().stream_generation(H);
 
-    assert_eq!(entries(&rt, &key), ["b.rs", "[Lockfiles closed]"]);
+    // The rows follow the file list and its folded groups.
+    assert_eq!(entries(&rt, &key), ["x.txt", "y.txt", "[Lockfiles closed]"]);
     rt.poll();
     rt.set_fold_open(&key, FoldList::Commit, "Lockfiles", true);
     let events = rt.poll();
@@ -208,7 +216,8 @@ fn rows_follow_the_file_list_and_its_folded_groups() {
     assert_eq!(
         entries(&rt, &key),
         [
-            "b.rs",
+            "x.txt",
+            "y.txt",
             "[Lockfiles open]",
             "Cargo.lock (collapsed)",
             "z.lock (collapsed)"
@@ -217,20 +226,84 @@ fn rows_follow_the_file_list_and_its_folded_groups() {
     );
     let state = rt.repo(&key).unwrap();
     let lock = file_of(&rt, &key, "z.lock");
-    assert_eq!(state.stream_entry_of_file(H, lock), Some(3));
+    assert_eq!(state.stream_entry_of_file(H, lock), Some(4));
     assert!(matches!(
-        state.stream_entry(H, 2),
+        state.stream_entry(H, 3),
         Some(StreamEntry::File { folded: true, .. })
     ));
+
+    // The collapse is kept by commit and path, across the mode.
+    let x = file_of(&rt, &key, "x.txt");
+    rt.set_stream_collapsed(&key, H, x, true);
+    assert_eq!(entries(&rt, &key)[0], "x.txt (collapsed)");
+    let before = generation(&rt);
+    show(&mut rt, &key, &second);
+    assert!(
+        generation(&rt) > before,
+        "the generation moves with the commit"
+    );
+    assert_eq!(entries(&rt, &key), ["x.txt"], "another commit's x.txt");
+    show(&mut rt, &key, &first);
+    assert_eq!(entries(&rt, &key)[0], "x.txt (collapsed)");
+    rt.set_stream(&key, H, false);
+    rt.set_stream(&key, H, true);
+    assert_eq!(
+        entries(&rt, &key)[0],
+        "x.txt (collapsed)",
+        "kept across the mode"
+    );
+
+    // Expand all skips folded files; Collapse all takes every card.
+    rt.set_stream_all_collapsed(&key, H, false);
+    assert_eq!(
+        entries(&rt, &key),
+        [
+            "x.txt",
+            "y.txt",
+            "[Lockfiles open]",
+            "Cargo.lock (collapsed)",
+            "z.lock (collapsed)"
+        ]
+    );
+    rt.set_stream_all_collapsed(&key, H, true);
+    assert_eq!(
+        entries(&rt, &key),
+        [
+            "x.txt (collapsed)",
+            "y.txt (collapsed)",
+            "[Lockfiles open]",
+            "Cargo.lock (collapsed)",
+            "z.lock (collapsed)"
+        ]
+    );
+    assert!(
+        rt.repo(&key).unwrap().commit_rows().groups()[0].open,
+        "groups stay as they are"
+    );
+
+    // The generation moves with the mode; off, the stream has no rows.
+    let before = generation(&rt);
+    rt.set_stream(&key, H, false);
+    assert!(generation(&rt) > before);
+    assert_eq!(rt.repo(&key).unwrap().stream_entry_count(H), 0);
 }
 
+/// Loads, supersede and eviction on one commit of 20 files, each case on a
+/// fresh stream (the mode off and on again).
 #[test]
-fn a_window_loads_its_open_files_from_the_top_a_few_at_a_time() {
+fn a_window_loads_its_files_drops_old_loads_and_keeps_a_budget() {
     let (repo, head) = many_files(20);
     let (mut rt, key) = stream_on(&repo, &head);
+    let restart = |rt: &mut Runtime| {
+        rt.set_stream(&key, H, false);
+        rt.set_stream(&key, H, true);
+        show(rt, &key, &head);
+        assert!((0..20).all(|f| !kept(rt, &key, f)), "a fresh stream");
+    };
+
+    // A window loads its open files from the top, a few at a time.
     rt.set_stream_collapsed(&key, H, 2, true);
     rt.set_stream_window(&key, H, 0..10);
-
     let state = rt.repo(&key).unwrap();
     assert_eq!(state.stream_loading(H), STREAM_MAX_LOADING);
     let started: Vec<usize> = (0..20).filter(|&f| kept(&rt, &key, f)).collect();
@@ -239,7 +312,6 @@ fn a_window_loads_its_open_files_from_the_top_a_few_at_a_time() {
         [0, 1, 3, 4, 5, 6],
         "the top first, collapsed skipped"
     );
-
     wait_loaded(&mut rt, &key, &[0, 1, 3, 4, 5, 6, 7, 8, 9]);
     assert!(!kept(&rt, &key, 2), "a collapsed file does not load");
     assert!(
@@ -251,16 +323,12 @@ fn a_window_loads_its_open_files_from_the_top_a_few_at_a_time() {
     assert_eq!(card.target().kind, DiffKind::Commit);
     assert!(card.layout().row_count(false) > 0);
     assert!(card.layout().row_count(true) > 0);
-
     // Opening the collapsed card in the window loads it.
     rt.set_stream_collapsed(&key, H, 2, false);
     wait_loaded(&mut rt, &key, &[2]);
-}
 
-#[test]
-fn a_new_window_drops_the_loads_the_old_one_started() {
-    let (repo, head) = many_files(20);
-    let (mut rt, key) = stream_on(&repo, &head);
+    // A new window drops the loads the old one started.
+    restart(&mut rt);
     rt.set_stream_window(&key, H, 0..6);
     assert!((0..6).all(|f| kept(&rt, &key, f)));
     rt.set_stream_window(&key, H, 14..20);
@@ -275,12 +343,9 @@ fn a_new_window_drops_the_loads_the_old_one_started() {
         (0..6).all(|f| !kept(&rt, &key, f)),
         "late results of dropped loads are not kept"
     );
-}
 
-#[test]
-fn files_far_from_the_window_go_past_the_budget() {
-    let (repo, head) = many_files(20);
-    let (mut rt, key) = stream_on(&repo, &head);
+    // Files far from the window go past the budget.
+    restart(&mut rt);
     rt.set_stream_budget(&key, H, 4, usize::MAX);
     for window in [0..3, 5..8, 15..18] {
         rt.set_stream_window(&key, H, window.clone());
@@ -296,142 +361,12 @@ fn files_far_from_the_window_go_past_the_budget() {
         kept_files.contains(&7),
         "the nearest other file stays: {kept_files:?}"
     );
-
     // A byte budget too: everything out of the window goes.
     rt.set_stream_budget(&key, H, 100, 1);
     rt.set_stream_window(&key, H, 10..12);
     wait_loaded(&mut rt, &key, &[10, 11]);
     let kept_files: Vec<usize> = (0..20).filter(|&f| kept(&rt, &key, f)).collect();
     assert_eq!(kept_files, [10, 11]);
-}
-
-#[test]
-fn collapse_is_kept_by_commit_and_path_and_folded_files_start_collapsed() {
-    let repo = TestRepo::init();
-    repo.commit("x.txt", "x\n", "base");
-    put(&repo, "x.txt", b"x2\n");
-    put(&repo, "y.txt", b"y\n");
-    put(&repo, "z.lock", b"z\n");
-    let first = commit_all(&repo, "first");
-    put(&repo, "x.txt", b"x3\n");
-    let second = commit_all(&repo, "second");
-    let (mut rt, key) = open(&repo);
-    rt.set_global_folded(vec![lockfiles()]).unwrap();
-    rt.set_stream(&key, H, true);
-    show(&mut rt, &key, &first);
-    rt.set_fold_open(&key, FoldList::Commit, "Lockfiles", true);
-    let x = file_of(&rt, &key, "x.txt");
-    rt.set_stream_collapsed(&key, H, x, true);
-    assert_eq!(
-        entries(&rt, &key),
-        [
-            "x.txt (collapsed)",
-            "y.txt",
-            "[Lockfiles open]",
-            "z.lock (collapsed)"
-        ]
-    );
-
-    show(&mut rt, &key, &second);
-    assert_eq!(entries(&rt, &key), ["x.txt"], "another commit's x.txt");
-    show(&mut rt, &key, &first);
-    assert_eq!(entries(&rt, &key)[0], "x.txt (collapsed)");
-
-    rt.set_stream(&key, H, false);
-    rt.set_stream(&key, H, true);
-    assert_eq!(
-        entries(&rt, &key)[0],
-        "x.txt (collapsed)",
-        "kept across the mode"
-    );
-
-    // Expand all skips folded files; Collapse all takes every card.
-    rt.set_stream_all_collapsed(&key, H, false);
-    assert_eq!(
-        entries(&rt, &key),
-        ["x.txt", "y.txt", "[Lockfiles open]", "z.lock (collapsed)"]
-    );
-    rt.set_stream_all_collapsed(&key, H, true);
-    assert_eq!(
-        entries(&rt, &key),
-        [
-            "x.txt (collapsed)",
-            "y.txt (collapsed)",
-            "[Lockfiles open]",
-            "z.lock (collapsed)"
-        ]
-    );
-    assert!(
-        rt.repo(&key).unwrap().commit_rows().groups()[0].open,
-        "groups stay as they are"
-    );
-}
-
-#[test]
-fn the_generation_moves_with_the_commit_and_the_mode() {
-    let repo = TestRepo::init();
-    let first = repo.commit("a.txt", "a\n", "first");
-    let second = repo.commit("a.txt", "b\n", "second");
-    let (mut rt, key) = stream_on(&repo, &first);
-    let generation = |rt: &Runtime| rt.repo(&key).unwrap().stream_generation(H);
-    let before = generation(&rt);
-    show(&mut rt, &key, &second);
-    assert!(generation(&rt) > before);
-    let before = generation(&rt);
-    rt.set_stream(&key, H, false);
-    assert!(generation(&rt) > before);
-    assert_eq!(rt.repo(&key).unwrap().stream_entry_count(H), 0);
-}
-
-#[test]
-fn a_large_file_in_the_middle_waits_for_load_anyway() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    put(&repo, "a.txt", b"a2\n");
-    let big: String = (0..200_000).map(|n| format!("big line {n}\n")).collect();
-    assert!(big.len() > 2 * 1024 * 1024);
-    put(&repo, "m-big.txt", big.as_bytes());
-    put(&repo, "z.txt", b"z\n");
-    let head = commit_all(&repo, "big in the middle");
-    let (mut rt, key) = stream_on(&repo, &head);
-    load_all(&mut rt, &key);
-    let big = file_of(&rt, &key, "m-big.txt");
-    let card = rt.repo(&key).unwrap().diff_in(slot(big)).unwrap();
-    assert!(matches!(
-        card.diff().unwrap().content,
-        DiffContent::TooLarge { .. }
-    ));
-    let z = file_of(&rt, &key, "z.txt");
-    assert_eq!(
-        rt.repo(&key)
-            .unwrap()
-            .diff_in(slot(z))
-            .unwrap()
-            .diff()
-            .unwrap()
-            .additions,
-        1,
-        "the file after it loads"
-    );
-
-    rt.stream_load_full(&key, H, u32::try_from(big).unwrap());
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .unwrap()
-            .diff_in(slot(big))
-            .and_then(|d| d.diff())
-            .is_some_and(|d| d.content == DiffContent::Text)
-    });
-    assert_eq!(
-        rt.repo(&key)
-            .unwrap()
-            .diff_in(slot(big))
-            .unwrap()
-            .diff()
-            .unwrap()
-            .additions,
-        200_000
-    );
 }
 
 /// A commit for Find: `a.txt` with a match on a changed line and one
@@ -472,16 +407,194 @@ fn wait_find(rt: &mut Runtime, key: &Path) {
     });
 }
 
+/// Find across one commit's files: stepping into closed groups and gaps,
+/// the overviews and marks, a large file loaded anyway (one runtime), then
+/// the count from a fresh runtime.
 #[test]
-fn find_counts_every_file_and_skips_large_ones_until_load_anyway() {
+fn find_steps_marks_and_counts_across_files_and_a_large_one() {
     let (repo, head) = find_commit();
     let (mut rt, key) = open(&repo);
     rt.set_global_folded(vec![lockfiles()]).unwrap();
     rt.set_stream(&key, H, true);
     show(&mut rt, &key, &head);
     rt.set_stream_find(&key, H, query("needle"));
+    load_all(&mut rt, &key);
     wait_find(&mut rt, &key);
+    let a = file_of(&rt, &key, "a.txt");
+    let lock = file_of(&rt, &key, "z.lock");
+    let big = file_of(&rt, &key, "m-big.txt");
 
+    // A large file in the middle waits for Load anyway.
+    let card = rt.repo(&key).unwrap().diff_in(slot(big)).unwrap();
+    assert!(matches!(
+        card.diff().unwrap().content,
+        DiffContent::TooLarge { .. }
+    ));
+
+    // Find steps across files: the old file is read for the lines between
+    // hunks.
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .unwrap()
+            .with_found(FindSlot::Diff(slot(a)), false, |found, _| found.len())
+            == Some(2)
+    });
+    let step = |rt: &Runtime, file, from, forward| {
+        rt.repo(&key)
+            .unwrap()
+            .stream_find_step(H, file, from, 0, None, false, forward)
+            .unwrap()
+    };
+    let first = step(&rt, a, StreamFrom::Top, true);
+    assert_eq!((first.file, first.index), (a, Some(0)));
+    assert_eq!(
+        rt.repo(&key).unwrap().stream_find_ordinal(H, a, 1, false),
+        Some(1)
+    );
+    // The second match sits in a collapsed gap; revealing it opens the gap.
+    let placed = |rt: &Runtime| {
+        rt.repo(&key)
+            .unwrap()
+            .with_found(FindSlot::Diff(slot(a)), false, |found, rows| {
+                found.locate(rows, 1)
+            })
+            .flatten()
+            .unwrap()
+    };
+    let (gap, offset) = placed(&rt).gap.expect("in a gap");
+    rt.reveal_found_line(&key, slot(a), gap, offset);
+    poll_until(&mut rt, |rt, _| placed(rt).gap.is_none());
+    // Past a.txt's last match: the lock file in the closed group, unloaded.
+    let rows = rt
+        .repo(&key)
+        .unwrap()
+        .diff_in(slot(a))
+        .unwrap()
+        .layout()
+        .row_count(false);
+    let next = step(&rt, a, StreamFrom::Row(rows), true);
+    assert_eq!((next.file, next.index), (lock, None));
+    rt.stream_reveal(&key, H, lock);
+    assert_eq!(
+        entries(&rt, &key).last().map(String::as_str),
+        Some("z.lock"),
+        "its group and card open"
+    );
+    load_all(&mut rt, &key);
+    let arrived = step(&rt, lock, StreamFrom::Arrive, true);
+    assert_eq!((arrived.file, arrived.index), (lock, Some(0)));
+    assert_eq!(
+        rt.repo(&key)
+            .unwrap()
+            .stream_find_ordinal(H, lock, 0, false),
+        Some(2)
+    );
+    // Past the last match: back to the first; backward wraps the other way.
+    let wrapped = step(&rt, lock, StreamFrom::Row(99), true);
+    assert_eq!((wrapped.file, wrapped.index), (a, Some(0)));
+    let back = step(&rt, a, StreamFrom::Top, false);
+    assert_eq!((back.file, back.index), (lock, Some(0)));
+    // The file after the large one loads.
+    assert_eq!(
+        rt.repo(&key)
+            .unwrap()
+            .diff_in(slot(lock))
+            .unwrap()
+            .diff()
+            .unwrap()
+            .additions,
+        1,
+        "the file after it loads"
+    );
+
+    // The overviews cover each open file in its band.
+    let state = rt.repo(&key).unwrap();
+    let rows = state.stream_entry_count(H);
+    let heights = vec![10.0; rows];
+    let marks = state.stream_overview(H, &heights, false, rows * 10, false);
+    let a_row = state.stream_entry_of_file(H, a).unwrap();
+    assert!(marks[a_row * 10..a_row * 10 + 10].iter().any(|&m| m != 0));
+    let found = state.stream_find_overview(H, &heights, rows * 10, None);
+    assert!(found[a_row * 10..a_row * 10 + 10].contains(&1));
+    let b = file_of(&rt, &key, "b.txt");
+    let b_row = state.stream_entry_of_file(H, b).unwrap();
+    assert!(found[b_row * 10..b_row * 10 + 10].iter().all(|&m| m == 0));
+
+    // Find marks follow a card's rows. One strip pixel per bucket: a.txt
+    // as tall as its header and rows, every other row 10 px.
+    let cards = CardRows {
+        header: 30.0,
+        row: 20.0,
+        split: false,
+    };
+    let (heights, a_row, rows) = {
+        let state = rt.repo(&key).unwrap();
+        let a_row = state.stream_entry_of_file(H, a).unwrap();
+        let rows = state.diff_in(slot(a)).unwrap().layout().row_count(false);
+        let mut heights = vec![10.0; state.stream_entry_count(H)];
+        heights[a_row] = 30.0 + rows as f64 * 20.0;
+        (heights, a_row, rows)
+    };
+    let top: usize = heights[..a_row].iter().map(|h| *h as usize).sum();
+    let total: usize = heights.iter().map(|h| *h as usize).sum();
+    let state = rt.repo(&key).unwrap();
+    let placed: Vec<usize> = state
+        .with_found(FindSlot::Diff(slot(a)), false, |found, rows| {
+            (0..found.len())
+                .filter_map(|i| found.locate(rows, i))
+                .map(|p| p.row)
+                .collect()
+        })
+        .unwrap();
+    assert_eq!(placed.len(), 2, "line 5's match and the gap's");
+    let marks = state.stream_find_overview(H, &heights, total, Some(cards));
+    for row in &placed {
+        let y = top + 30 + row * 20 + 10;
+        assert_eq!(marks[y], 1, "row {row} of {rows}");
+    }
+    let band = &marks[top..top + heights[a_row] as usize];
+    assert_eq!(band.iter().filter(|&&m| m == 1).count(), 2);
+    // Collapsed: its header holds the mark.
+    rt.set_stream_collapsed(&key, H, a, true);
+    let state = rt.repo(&key).unwrap();
+    let mut heights = heights;
+    heights[a_row] = 30.0;
+    let total: usize = heights.iter().map(|h| *h as usize).sum();
+    let marks = state.stream_find_overview(H, &heights, total, Some(cards));
+    assert_eq!(marks[top], 1);
+    assert!(marks[top + 1..top + 30].iter().all(|&m| m == 0));
+    // Without the cards' geometry: no change for a collapsed card either.
+    assert_eq!(state.stream_find_overview(H, &heights, total, None)[top], 1);
+
+    // Load anyway: the large file's whole text.
+    rt.stream_load_full(&key, H, u32::try_from(big).unwrap());
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .unwrap()
+            .diff_in(slot(big))
+            .and_then(|d| d.diff())
+            .is_some_and(|d| d.content == DiffContent::Text)
+    });
+    assert_eq!(
+        rt.repo(&key)
+            .unwrap()
+            .diff_in(slot(big))
+            .unwrap()
+            .diff()
+            .unwrap()
+            .additions,
+        200_001
+    );
+    drop(rt);
+
+    // Find counts every file, the closed group's included, and skips large
+    // ones until Load anyway: a fresh runtime, nothing loaded.
+    let (mut rt, key) = open(&repo);
+    rt.set_global_folded(vec![lockfiles()]).unwrap();
+    rt.set_stream(&key, H, true);
+    show(&mut rt, &key, &head);
+    rt.set_stream_find(&key, H, query("needle"));
+    wait_find(&mut rt, &key);
     let info = find_info(&rt, &key);
     assert_eq!(
         info.total, 3,
@@ -501,13 +614,10 @@ fn find_counts_every_file_and_skips_large_ones_until_load_anyway() {
         "one diff-tree, the image, one cat-file: {}",
         info.processes
     );
-    let a = file_of(&rt, &key, "a.txt");
     let found = rt.repo(&key).unwrap().stream_file_found(H, a).unwrap();
     assert_eq!(found.count, 2);
     assert_eq!(found.positions.len(), 2);
     assert!(found.positions[0] < found.positions[1]);
-
-    let big = file_of(&rt, &key, "m-big.txt");
     rt.stream_load_full(&key, H, u32::try_from(big).unwrap());
     wait_find(&mut rt, &key);
     assert_eq!(find_info(&rt, &key).total, 4, "counted once loaded whole");
@@ -623,86 +733,6 @@ fn the_chunk_read_matches_reading_each_file_alone() {
         .blobs(repo.path(), &[keep_old], 10, &cancel)
         .unwrap();
     assert_eq!(small, [None]);
-}
-
-#[test]
-fn find_steps_across_files_into_closed_groups_and_gaps_and_wraps() {
-    let (repo, head) = find_commit();
-    let (mut rt, key) = open(&repo);
-    rt.set_global_folded(vec![lockfiles()]).unwrap();
-    rt.set_stream(&key, H, true);
-    show(&mut rt, &key, &head);
-    rt.set_stream_find(&key, H, query("needle"));
-    load_all(&mut rt, &key);
-    wait_find(&mut rt, &key);
-    let a = file_of(&rt, &key, "a.txt");
-    let lock = file_of(&rt, &key, "z.lock");
-    // The old file is read for the lines between hunks.
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .unwrap()
-            .with_found(FindSlot::Diff(slot(a)), false, |found, _| found.len())
-            == Some(2)
-    });
-
-    let step = |rt: &Runtime, file, from, forward| {
-        rt.repo(&key)
-            .unwrap()
-            .stream_find_step(H, file, from, 0, None, false, forward)
-            .unwrap()
-    };
-    let first = step(&rt, a, StreamFrom::Top, true);
-    assert_eq!((first.file, first.index), (a, Some(0)));
-    assert_eq!(
-        rt.repo(&key).unwrap().stream_find_ordinal(H, a, 1, false),
-        Some(1)
-    );
-
-    // The second match sits in a collapsed gap; revealing it opens the gap.
-    let placed = |rt: &Runtime| {
-        rt.repo(&key)
-            .unwrap()
-            .with_found(FindSlot::Diff(slot(a)), false, |found, rows| {
-                found.locate(rows, 1)
-            })
-            .flatten()
-            .unwrap()
-    };
-    let (gap, offset) = placed(&rt).gap.expect("in a gap");
-    rt.reveal_found_line(&key, slot(a), gap, offset);
-    poll_until(&mut rt, |rt, _| placed(rt).gap.is_none());
-
-    // Past a.txt's last match: the lock file in the closed group, unloaded.
-    let rows = rt
-        .repo(&key)
-        .unwrap()
-        .diff_in(slot(a))
-        .unwrap()
-        .layout()
-        .row_count(false);
-    let next = step(&rt, a, StreamFrom::Row(rows), true);
-    assert_eq!((next.file, next.index), (lock, None));
-    rt.stream_reveal(&key, H, lock);
-    assert_eq!(
-        entries(&rt, &key).last().map(String::as_str),
-        Some("z.lock"),
-        "its group and card open"
-    );
-    load_all(&mut rt, &key);
-    let arrived = step(&rt, lock, StreamFrom::Arrive, true);
-    assert_eq!((arrived.file, arrived.index), (lock, Some(0)));
-    assert_eq!(
-        rt.repo(&key)
-            .unwrap()
-            .stream_find_ordinal(H, lock, 0, false),
-        Some(2)
-    );
-
-    // Past the last match: back to the first; backward wraps the other way.
-    let wrapped = step(&rt, lock, StreamFrom::Row(99), true);
-    assert_eq!((wrapped.file, wrapped.index), (a, Some(0)));
-    let back = step(&rt, a, StreamFrom::Top, false);
-    assert_eq!((back.file, back.index), (lock, Some(0)));
 }
 
 #[test]
@@ -928,83 +958,6 @@ fn per_card_calls_work_on_stream_files() {
     assert!(rt.repo(&key).unwrap().diff_in(slot(a)).is_none());
     rt.expand_diff(&key, slot(a), 0, Expand::All);
     assert!(rt.repo(&key).unwrap().diff_in(slot(a)).is_none());
-}
-
-#[test]
-fn the_overviews_cover_each_open_file_in_its_band() {
-    let (repo, head) = find_commit();
-    let (mut rt, key) = stream_on(&repo, &head);
-    rt.set_stream_find(&key, H, query("needle"));
-    load_all(&mut rt, &key);
-    wait_find(&mut rt, &key);
-    let state = rt.repo(&key).unwrap();
-    let rows = state.stream_entry_count(H);
-    let heights = vec![10.0; rows];
-    let marks = state.stream_overview(H, &heights, false, rows * 10, false);
-    let a = file_of(&rt, &key, "a.txt");
-    let a_row = state.stream_entry_of_file(H, a).unwrap();
-    assert!(marks[a_row * 10..a_row * 10 + 10].iter().any(|&m| m != 0));
-    let found = state.stream_find_overview(H, &heights, rows * 10, None);
-    assert!(found[a_row * 10..a_row * 10 + 10].contains(&1));
-    let b = file_of(&rt, &key, "b.txt");
-    let b_row = state.stream_entry_of_file(H, b).unwrap();
-    assert!(found[b_row * 10..b_row * 10 + 10].iter().all(|&m| m == 0));
-}
-
-#[test]
-fn find_marks_follow_a_cards_rows_and_a_collapsed_cards_header() {
-    let (repo, head) = find_commit();
-    let (mut rt, key) = stream_on(&repo, &head);
-    rt.set_stream_find(&key, H, query("needle"));
-    load_all(&mut rt, &key);
-    wait_find(&mut rt, &key);
-    let a = file_of(&rt, &key, "a.txt");
-    let cards = CardRows {
-        header: 30.0,
-        row: 20.0,
-        split: false,
-    };
-    // One strip pixel per bucket: a.txt as tall as its header and rows,
-    // every other row 10 px.
-    let (heights, a_row, rows) = {
-        let state = rt.repo(&key).unwrap();
-        let a_row = state.stream_entry_of_file(H, a).unwrap();
-        let rows = state.diff_in(slot(a)).unwrap().layout().row_count(false);
-        let mut heights = vec![10.0; state.stream_entry_count(H)];
-        heights[a_row] = 30.0 + rows as f64 * 20.0;
-        (heights, a_row, rows)
-    };
-    let top: usize = heights[..a_row].iter().map(|h| *h as usize).sum();
-    let total: usize = heights.iter().map(|h| *h as usize).sum();
-    let state = rt.repo(&key).unwrap();
-    let placed: Vec<usize> = state
-        .with_found(FindSlot::Diff(slot(a)), false, |found, rows| {
-            (0..found.len())
-                .filter_map(|i| found.locate(rows, i))
-                .map(|p| p.row)
-                .collect()
-        })
-        .unwrap();
-    assert_eq!(placed.len(), 2, "line 5's match and the gap's");
-    let marks = state.stream_find_overview(H, &heights, total, Some(cards));
-    for row in &placed {
-        let y = top + 30 + row * 20 + 10;
-        assert_eq!(marks[y], 1, "row {row} of {rows}");
-    }
-    let band = &marks[top..top + heights[a_row] as usize];
-    assert_eq!(band.iter().filter(|&&m| m == 1).count(), 2);
-
-    // Collapsed: its header holds the mark.
-    rt.set_stream_collapsed(&key, H, a, true);
-    let state = rt.repo(&key).unwrap();
-    let mut heights = heights;
-    heights[a_row] = 30.0;
-    let total: usize = heights.iter().map(|h| *h as usize).sum();
-    let marks = state.stream_find_overview(H, &heights, total, Some(cards));
-    assert_eq!(marks[top], 1);
-    assert!(marks[top + 1..top + 30].iter().all(|&m| m == 0));
-    // Without the cards' geometry: no change for a collapsed card either.
-    assert_eq!(state.stream_find_overview(H, &heights, total, None)[top], 1);
 }
 
 #[test]

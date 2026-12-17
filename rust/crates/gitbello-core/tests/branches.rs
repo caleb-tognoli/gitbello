@@ -207,59 +207,58 @@ fn dirty_checkout_is_refused_then_stashes_and_reapplies() {
     assert_eq!(repo.git(&["stash", "list"]), "", "the stash was popped");
 }
 
+/// A switch to a branch checked out in another worktree is classified; a
+/// switch that fails puts the shelved changes back; one whose changes
+/// conflict when brought along keeps the stash.
 #[test]
-fn stash_flow_keeps_the_stash_when_reapplying_conflicts() {
+fn switches_that_fail_or_conflict_keep_the_changes() {
     let repo = TestRepo::init();
     repo.commit("f.txt", "base\n", "base");
+    repo.add_worktree("elsewhere", "wörktree");
     repo.branch("topic");
     repo.checkout("topic");
     repo.commit("f.txt", "topic\n", "topic edit");
     repo.checkout("main");
-    repo.write("f.txt", "local\n");
     let (mut rt, key) = open(&repo);
 
-    let err = outcome(&mut rt, &key, |rt| {
-        rt.checkout(&key, branch("topic"), CheckoutChanges::Bring)
-    })
-    .expect("conflict");
-    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
-    assert_eq!(head_branch(&rt, &key).as_deref(), Some("topic"));
-    assert!(
-        repo.git(&["stash", "list"])
-            .contains("gitbello: switching to topic"),
-        "the changes stay in the stash"
-    );
-}
-
-#[test]
-fn stash_flow_puts_changes_back_when_the_switch_fails() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "base\n", "base");
-    repo.write("f.txt", "local\n");
-    let (mut rt, key) = open(&repo);
-    let err = outcome(&mut rt, &key, |rt| {
-        rt.checkout(&key, branch("no-such-branch"), CheckoutChanges::Bring)
-    })
-    .expect("fails");
-    assert_ne!(err.kind, GitErrorKind::Conflict, "{err}");
-    assert_eq!(
-        fs::read_to_string(repo.path().join("f.txt")).unwrap(),
-        "local\n"
-    );
-    assert_eq!(repo.git(&["stash", "list"]), "");
-}
-
-#[test]
-fn checkout_of_a_branch_used_by_another_worktree_is_classified() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    repo.add_worktree("elsewhere", "wörktree");
-    let (mut rt, key) = open(&repo);
+    // Case: checked out in another worktree.
     let err = outcome(&mut rt, &key, |rt| {
         rt.checkout(&key, branch("elsewhere"), CheckoutChanges::Keep)
     })
     .expect("busy");
-    assert_eq!(err.kind, GitErrorKind::CheckedOutElsewhere, "{err}");
+    assert_eq!(
+        err.kind,
+        GitErrorKind::CheckedOutElsewhere,
+        "elsewhere: {err}"
+    );
+
+    // Case: the switch fails: the changes are put back.
+    repo.write("f.txt", "local\n");
+    support::rt::settle(&mut rt, &key);
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.checkout(&key, branch("no-such-branch"), CheckoutChanges::Bring)
+    })
+    .expect("fails");
+    assert_ne!(err.kind, GitErrorKind::Conflict, "fails: {err}");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("f.txt")).unwrap(),
+        "local\n",
+        "fails: put back"
+    );
+    assert_eq!(repo.git(&["stash", "list"]), "", "fails: no stash left");
+
+    // Case: reapplying conflicts: the changes stay in the stash.
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.checkout(&key, branch("topic"), CheckoutChanges::Bring)
+    })
+    .expect("conflict");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "conflict: {err}");
+    assert_eq!(head_branch(&rt, &key).as_deref(), Some("topic"), "conflict");
+    assert!(
+        repo.git(&["stash", "list"])
+            .contains("gitbello: switching to topic"),
+        "conflict: the changes stay in the stash"
+    );
 }
 
 #[test]

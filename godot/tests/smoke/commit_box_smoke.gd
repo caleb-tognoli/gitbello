@@ -3,7 +3,7 @@ extends SmokeTest
 ## folder: `commit.template` filling an empty box (and an untouched template
 ## keeping Commit disabled), the unsent message kept across a closed and
 ## reopened tab, Commit anyway after a rejecting pre-commit hook, and Commit
-## unsigned after signing fails (a commit, then one finishing a merge).
+## unsigned after signing fails (a merge's is core's, `profiles`).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -113,28 +113,6 @@ func run() -> void:
 	expect(not box.can_commit_unsigned(), "Commit unsigned goes with the output")
 	expect_eq(_git(repo, ["config", "commit.gpgsign"]), "true", "signing stays on")
 
-	# Finishing a merge: Commit unsigned makes the merge commit.
-	_git(repo, ["branch", "side", "HEAD~1"])
-	_git(repo, ["checkout", "-q", "side"])
-	write_file(repo.path_join("a.txt"), "side\n")
-	_git(repo, ["-c", "commit.gpgsign=false", "commit", "-q", "-am", "side"])
-	_git(repo, ["checkout", "-q", "main"])
-	_git(repo, ["merge", "side"])
-	expect(await wait_until(func() -> bool: return session.commit_mode() == "merge"), "a merge stopped on a conflict")
-	write_file(repo.path_join("a.txt"), "merged\n")
-	_git(repo, ["add", "a.txt"])
-	expect(await wait_until(func() -> bool: return int(session.operation_info().get("conflicts", -1)) == 0 \
-			and int(session.operation_info().get("resolved", 0)) == 1 and box.can_commit()),
-			"the resolved merge can be committed: %s" % box.block_reason())
-	expect(box.commit(), "the merge commit starts")
-	expect(await wait_until(func() -> bool: return not box.is_busy() and box.can_commit_unsigned()),
-			"signing fails there too: %s" % box.output_text())
-	expect(box.commit_unsigned(), "Commit unsigned starts there too: %s" % box.block_reason())
-	expect(await wait_until(func() -> bool: return not box.is_busy() \
-			and _git(repo, ["log", "-1", "--format=%P"]).split(" ").size() == 2),
-			"the merge is committed: %s" % box.output_text())
-	expect_eq(_git(repo, ["log", "-1", "--format=%G?"]), "N", "unsigned")
-	expect(await wait_until(func() -> bool: return session.commit_mode() != "merge"), "the merge is over")
 	_git(repo, ["config", "--unset", "commit.gpgsign"])
 	if config_count.is_empty():
 		OS.unset_environment("GIT_CONFIG_COUNT")

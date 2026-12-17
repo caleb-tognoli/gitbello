@@ -666,38 +666,39 @@ mod runtime {
         assert_eq!(stub.paths().len(), 10);
     }
 
-    #[test]
-    fn a_miss_is_cached_and_initials_stay() {
-        let repo = TestRepo::init();
-        repo.commit("a.txt", "a", "first");
-        let stub = HttpStub::start(|_, _| Reply::status(404));
-        let cache = TempDir::new("avatar misses");
-        let (mut rt, key) = rt::open(&repo);
-        use_stub(&mut rt, &stub, &cache);
-
-        rt.request_avatar(Some(&key), "nobody@example.com");
-        rt::poll_until(&mut rt, |_, _| stub.paths().len() == 4);
-        let events = idle(&mut rt);
-        assert_eq!(changed(&events, "nobody@example.com"), 0);
-        assert!(rt.avatar("nobody@example.com").is_none());
-
-        use_stub(&mut rt, &stub, &cache);
-        rt.request_avatar(Some(&key), "nobody@example.com");
-        idle(&mut rt);
-        assert_eq!(stub.paths().len(), 4, "the miss was read from the cache");
-    }
-
-    #[test]
-    fn an_old_picture_shows_until_its_refresh_arrives() {
-        let repo = TestRepo::init();
-        repo.commit("a.txt", "a", "first");
-        let stub = HttpStub::start(|req, _| {
+    /// A stub answering Gravatar with `JPEG`, everyone else with 404.
+    fn gravatar_stub() -> HttpStub {
+        HttpStub::start(|req, _| {
             if req.path().starts_with("/gravatar/") {
                 Reply::png(JPEG)
             } else {
                 Reply::status(404)
             }
-        });
+        })
+    }
+
+    #[test]
+    fn misses_refreshes_providers_and_pictures_off_follow_the_cache_and_settings() {
+        let repo = TestRepo::init();
+        repo.commit("a.txt", "a", "first");
+        let (mut rt, key) = rt::open(&repo);
+
+        // A miss is cached and initials stay.
+        let stub = HttpStub::start(|_, _| Reply::status(404));
+        let cache = TempDir::new("avatar misses");
+        use_stub(&mut rt, &stub, &cache);
+        rt.request_avatar(Some(&key), "nobody@example.com");
+        rt::poll_until(&mut rt, |_, _| stub.paths().len() == 4);
+        let events = idle(&mut rt);
+        assert_eq!(changed(&events, "nobody@example.com"), 0, "miss");
+        assert!(rt.avatar("nobody@example.com").is_none(), "miss");
+        use_stub(&mut rt, &stub, &cache);
+        rt.request_avatar(Some(&key), "nobody@example.com");
+        idle(&mut rt);
+        assert_eq!(stub.paths().len(), 4, "the miss was read from the cache");
+
+        // An old picture shows until its refresh arrives.
+        let stub = gravatar_stub();
         let cache = TempDir::new("avatar refresh");
         let key_file = email_hash("old@example.com");
         AvatarCache::new(cache.path())
@@ -708,17 +709,13 @@ mod runtime {
             .open(cache.path().join(format!("{key_file}.gravatar.png")))
             .and_then(|f| f.set_modified(SystemTime::now() - Duration::from_secs(40 * 86_400)))
             .expect("age the picture");
-        let (mut rt, key) = rt::open(&repo);
         use_stub(&mut rt, &stub, &cache);
-
         rt.request_avatar(Some(&key), "old@example.com");
-        let events = rt::poll_until(&mut rt, |_, ev| changed(ev, "old@example.com") == 2);
-        assert!(events
-            .iter()
-            .any(|e| matches!(e, RuntimeEvent::AvatarChanged { .. })));
+        rt::poll_until(&mut rt, |_, ev| changed(ev, "old@example.com") == 2);
         assert_eq!(
             &*rt.avatar("old@example.com").expect("refreshed").bytes,
-            JPEG
+            JPEG,
+            "refreshed"
         );
         assert!(cache
             .path()
@@ -728,73 +725,52 @@ mod runtime {
             .path()
             .join(format!("{key_file}.gravatar.png"))
             .exists());
-    }
 
-    #[test]
-    fn turning_a_provider_off_hides_its_pictures_and_on_asks_it_again() {
-        let repo = TestRepo::init();
-        repo.commit("a.txt", "a", "first");
-        let stub = HttpStub::start(|req, _| {
-            if req.path().starts_with("/gravatar/") {
-                Reply::png(JPEG)
-            } else {
-                Reply::status(404)
-            }
-        });
+        // Turning a provider off hides its pictures, and on asks it again.
+        let stub = gravatar_stub();
         let cache = TempDir::new("avatar providers");
         AvatarCache::new(cache.path())
             .store_picture(&email_hash(ADA), PNG, ImageFormat::Png, Provider::Gravatar)
             .expect("seed the cache");
-        let (mut rt, key) = rt::open(&repo);
         use_stub(&mut rt, &stub, &cache);
-
         rt.request_avatar(Some(&key), ADA);
         rt::poll_until(&mut rt, |_, ev| changed(ev, ADA) == 1);
         assert!(stub.paths().is_empty(), "read from the cache");
-
         // Off: the cached picture is not shown and Gravatar is not asked.
         rt.set_avatar_providers(Providers::ALL.with(Provider::Gravatar, false));
         rt.request_avatar(Some(&key), ADA);
         rt::poll_until(&mut rt, |_, _| stub.paths().len() == 3);
         let events = idle(&mut rt);
-        assert_eq!(changed(&events, ADA), 0);
-        assert!(rt.avatar(ADA).is_none());
+        assert_eq!(changed(&events, ADA), 0, "provider off");
+        assert!(rt.avatar(ADA).is_none(), "provider off");
         assert!(stub.paths().iter().all(|p| !p.starts_with("/gravatar/")));
         assert_eq!(stub.paths()[0], GITLAB);
-
         // On again: that miss did not ask Gravatar, so it is asked now.
         rt.set_avatar_providers(Providers::ALL);
         rt.request_avatar(Some(&key), ADA);
         rt::poll_until(&mut rt, |_, ev| changed(ev, ADA) == 1);
-        assert_eq!(&*rt.avatar(ADA).expect("found").bytes, JPEG);
+        assert_eq!(&*rt.avatar(ADA).expect("found").bytes, JPEG, "on again");
         assert!(stub.paths()[3..]
             .iter()
             .any(|p| p.starts_with("/gravatar/")));
-
         // Every provider off: nothing is asked.
         rt.set_avatar_providers(Providers::NONE);
         let before = stub.paths().len();
         rt.request_avatar(Some(&key), "new@example.com");
         idle(&mut rt);
-        assert_eq!(stub.paths().len(), before);
-    }
+        assert_eq!(stub.paths().len(), before, "every provider off");
+        rt.set_avatar_providers(Providers::ALL);
 
-    #[test]
-    fn nothing_is_looked_up_while_pictures_are_off() {
-        let repo = TestRepo::init();
-        repo.commit("a.txt", "a", "first");
+        // Nothing is looked up while pictures are off.
         let stub = HttpStub::start(|_, _| Reply::png(PNG));
         let cache = TempDir::new("avatars off");
-        let (mut rt, key) = rt::open(&repo);
         use_stub(&mut rt, &stub, &cache);
         rt.set_avatars_enabled(false);
-
         rt.request_avatar(Some(&key), "dev@example.com");
         rt.request_avatar(Some(&key), "not an email");
         idle(&mut rt);
-        assert!(stub.paths().is_empty());
-        assert!(rt.avatar("dev@example.com").is_none());
-
+        assert!(stub.paths().is_empty(), "pictures off");
+        assert!(rt.avatar("dev@example.com").is_none(), "pictures off");
         rt.set_avatars_enabled(true);
         rt.request_avatar(Some(&key), "dev@example.com");
         rt::poll_until(&mut rt, |_, ev| changed(ev, "dev@example.com") == 1);

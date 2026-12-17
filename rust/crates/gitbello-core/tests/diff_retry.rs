@@ -58,42 +58,45 @@ fn diff_commands(rt: &Runtime) -> usize {
         .count()
 }
 
+/// One repository and runtime walk the retries: a failed diff of a change, a
+/// commit's file and a shelf's file retried without reselecting, the size
+/// limit and an earlier full-load consent kept, then open gaps and a line
+/// selection kept.
 #[test]
-fn failed_changes_commit_and_shelf_retry_without_reselecting() {
+fn failed_diffs_retry_and_keep_the_size_limit_gaps_and_selection() {
+    let repo = TestRepo::init();
+    let original = (0..100).map(|n| format!("line {n}\n")).collect::<String>();
+    repo.write("g.txt", &original);
+    repo.write("big1.txt", "base\n");
+    repo.write("big2.txt", "base\n");
+    repo.git(&["add", "."]);
+    repo.commit("f.txt", "base\n", "base");
+    let oid = repo.commit("f.txt", "next\n", "next");
+    repo.write("f.txt", "shelved\n");
+    repo.git(&["stash", "push", "-m", "retry shelf"]);
+    let shelf = repo.git(&["rev-parse", "refs/stash"]);
+    repo.write("f.txt", "edit\n");
+    let large = "changed line\n".repeat(LARGE_DIFF_BYTES / 8);
+    repo.write("big1.txt", &large);
+    repo.write("big2.txt", &large);
+    repo.write("g.txt", &original.replace("line 50\n", "changed\n"));
+    let temp = TempDir::new("retry config");
+    let config = temp.path().join("global.gitconfig");
+    let (mut rt, key) = open(&repo, &config);
+
+    // A change's, a commit's and a shelf's file retry without reselecting.
+    rt.load_commit(&key, &oid);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.commit()).is_some()
+    });
+    rt.load_shelf_files(&key, &shelf).expect("shelf files job");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.shelf_files(&shelf)).is_some()
+    });
     for mode in ["changes", "commit", "shelf"] {
-        let repo = TestRepo::init();
-        repo.commit("f.txt", "base\n", "base");
-        let oid = repo.commit("f.txt", "next\n", "next");
-        repo.write("f.txt", "edit\n");
-        let shelf = if mode == "shelf" {
-            repo.git(&["stash", "push", "-m", "retry shelf"]);
-            Some(repo.git(&["rev-parse", "refs/stash"]))
-        } else {
-            None
-        };
-        let temp = TempDir::new("retry config");
-        let config = temp.path().join("global.gitconfig");
-        let (mut rt, key) = open(&repo, &config);
-        if mode == "commit" {
-            rt.load_commit(&key, &oid);
-            poll_until(&mut rt, |rt, _| {
-                rt.repo(&key).and_then(|s| s.commit()).is_some()
-            });
-        }
-        if let Some(oid) = &shelf {
-            rt.load_shelf_files(&key, oid).expect("shelf files job");
-            poll_until(&mut rt, |rt, _| {
-                rt.repo(&key).and_then(|s| s.shelf_files(oid)).is_some()
-            });
-        }
         let select = |rt: &mut Runtime| match mode {
             "commit" => rt.select_commit_file(&key, Some(Path::new("f.txt")), false),
-            "shelf" => rt.select_shelf_file(
-                &key,
-                shelf.as_deref().expect("shelf"),
-                Path::new("f.txt"),
-                false,
-            ),
+            "shelf" => rt.select_shelf_file(&key, &shelf, Path::new("f.txt"), false),
             _ => rt.select_change(&key, Path::new("f.txt"), false),
         };
         break_diff(&config);
@@ -127,38 +130,25 @@ fn failed_changes_commit_and_shelf_retry_without_reselecting() {
             "{mode}: successful requests deduplicate"
         );
     }
-}
 
-#[test]
-fn retry_keeps_the_size_limit_and_previous_full_load_consent() {
-    for full in [false, true] {
-        let repo = TestRepo::init();
-        repo.commit("f.txt", "base\n", "base");
-        repo.write("f.txt", &"changed line\n".repeat(LARGE_DIFF_BYTES / 8));
-        let temp = TempDir::new("retry size config");
-        let config = temp.path().join("global.gitconfig");
-        let (mut rt, key) = open(&repo, &config);
+    // A retry keeps the size limit, or the full load agreed to before.
+    for (file, full) in [("big1.txt", false), ("big2.txt", true)] {
         break_diff(&config);
-        rt.select_change(&key, Path::new("f.txt"), full);
+        rt.select_change(&key, Path::new(file), full);
         wait(&mut rt, &key, false, true);
         fs::write(&config, "").expect("repair config");
-        rt.select_change(&key, Path::new("f.txt"), false);
+        rt.select_change(&key, Path::new(file), false);
         wait(&mut rt, &key, false, false);
         let content = state(&rt, &key, false).diff().expect("loaded").content;
-        assert_eq!(matches!(content, DiffContent::TooLarge { .. }), !full);
+        assert_eq!(
+            matches!(content, DiffContent::TooLarge { .. }),
+            !full,
+            "{file}"
+        );
     }
-}
 
-#[test]
-fn retry_preserves_open_gaps_and_commit_selection() {
-    let repo = TestRepo::init();
-    let original = (0..100).map(|n| format!("line {n}\n")).collect::<String>();
-    repo.commit("f.txt", &original, "base");
-    repo.write("f.txt", &original.replace("line 50\n", "changed\n"));
-    let temp = TempDir::new("retry expansion config");
-    let config = temp.path().join("global.gitconfig");
-    let (mut rt, key) = open(&repo, &config);
-    rt.select_change(&key, Path::new("f.txt"), false);
+    // A retry keeps the open gaps and the line selection.
+    rt.select_change(&key, Path::new("g.txt"), false);
     wait(&mut rt, &key, false, false);
     rt.show_whole_diff(&key, gitbello_core::runtime::DiffSlot::Changes, true);
     poll_until(&mut rt, |rt, _| rt.pending_jobs() == 0);
@@ -175,24 +165,24 @@ fn retry_preserves_open_gaps_and_commit_selection() {
         .repo(&key)
         .expect("repo")
         .selection()
-        .pick(Path::new("f.txt"))
+        .pick(Path::new("g.txt"))
         .cloned();
     assert!(matches!(
         selection,
         Some(gitbello_core::changes::FilePick::Lines(_))
     ));
     break_diff(&config);
-    rt.select_change(&key, Path::new("f.txt"), true);
+    rt.select_change(&key, Path::new("g.txt"), true);
     wait(&mut rt, &key, false, true);
     fs::write(&config, "").expect("repair config");
-    rt.select_change(&key, Path::new("f.txt"), false);
+    rt.select_change(&key, Path::new("g.txt"), false);
     wait(&mut rt, &key, false, false);
     assert!(state(&rt, &key, false).expansion().is_whole());
     assert_eq!(
         rt.repo(&key)
             .expect("repo")
             .selection()
-            .pick(Path::new("f.txt"))
+            .pick(Path::new("g.txt"))
             .cloned(),
         selection
     );

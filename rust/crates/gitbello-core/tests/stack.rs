@@ -151,11 +151,15 @@ fn infers_a_chain_and_a_fork_from_how_branches_were_created() {
     assert_eq!(member(&again, "feat-c").source, Some(LinkSource::Recorded));
 }
 
+/// No link to a branch merely contained (merged in, or left by a rebase),
+/// to a bottom with nothing on it, to a merged branch or to a shared one
+/// (a stack on `develop` has it as its base).
 #[test]
-fn a_branch_merely_containing_another_gets_no_link() {
+fn a_branch_merely_containing_or_made_from_a_merged_or_shared_one_gets_no_link() {
     let repo = with_feat_a();
     repo.git(&["switch", "--quiet", "main"]);
-    // Made from main, then feat-a merged into it: it contains feat-a.
+
+    // Case: made from main, then feat-a merged into it: it contains feat-a.
     repo.git(&["switch", "--quiet", "-c", "integration"]);
     repo.git(&["merge", "--quiet", "--no-ff", "-m", "merge a", "feat-a"]);
     // Made from feat-a, then moved onto main by hand: no longer has the
@@ -168,14 +172,10 @@ fn a_branch_merely_containing_another_gets_no_link() {
     repo.commit("s.txt", "s\n", "s1");
     repo.git(&["switch", "--quiet", "main"]);
     let stacks = read(&repo);
-    assert!(stacks.stacks.is_empty(), "{stacks:#?}");
-    assert!(stacks.pending.is_empty());
-}
+    assert!(stacks.stacks.is_empty(), "containing: {stacks:#?}");
+    assert!(stacks.pending.is_empty(), "containing");
 
-#[test]
-fn a_branch_made_from_a_merged_or_shared_branch_is_not_linked_to_it() {
-    let repo = with_feat_a();
-    repo.git(&["switch", "--quiet", "main"]);
+    // Case: made from a merged branch, and a stack on a shared one.
     repo.git(&["merge", "--quiet", "--no-ff", "-m", "merge a", "feat-a"]);
     repo.git(&["switch", "--quiet", "-c", "after", "feat-a"]);
     repo.commit("x.txt", "x\n", "x");
@@ -186,21 +186,32 @@ fn a_branch_made_from_a_merged_or_shared_branch_is_not_linked_to_it() {
     repo.git(&["switch", "--quiet", "-c", "above"]);
     repo.commit("p.txt", "p\n", "p");
     let stacks = read(&repo);
-    assert!(stacks.member("after").is_none());
-    assert!(stacks.member("develop").is_none());
+    assert!(stacks.member("after").is_none(), "merged: no link");
+    assert!(stacks.member("develop").is_none(), "shared: not a member");
     // A stack on develop: develop is its base, not a member.
     let stack = stacks.stack_of("above").expect("stack on develop");
-    assert_eq!(stack.base, "develop");
-    assert_eq!(parent(&stacks, "on-develop"), Parent::Base);
-    assert_eq!(parent(&stacks, "above"), branch_parent("on-develop"));
+    assert_eq!(stack.base, "develop", "shared: the base");
+    assert_eq!(parent(&stacks, "on-develop"), Parent::Base, "shared");
+    assert_eq!(
+        parent(&stacks, "above"),
+        branch_parent("on-develop"),
+        "shared"
+    );
 }
 
+/// A parent moving on or rewritten makes its child out of date; a moved
+/// base marks only the bottom, and the stack goes onto the upstream when
+/// local main is only behind it.
 #[test]
-fn a_parent_moving_on_or_rewritten_makes_its_child_out_of_date() {
+fn a_parent_or_base_moving_on_makes_the_branch_above_out_of_date() {
     let repo = with_feat_a();
     repo.git(&["switch", "--quiet", "-c", "feat-b"]);
     repo.commit("b.txt", "b\n", "b1");
     let first = read_and_record(&repo);
+    assert!(
+        !member(&first, "feat-a").state.base_moved,
+        "base: not moved yet"
+    );
     let seen = member(&first, "feat-b").parent_tip.clone().unwrap();
     assert_eq!(seen, oid(&repo, "feat-a"));
 
@@ -235,21 +246,15 @@ fn a_parent_moving_on_or_rewritten_makes_its_child_out_of_date() {
     repo.git(&["commit", "--quiet", "--amend", "-m", "a2 reworded"]);
     let stacks = read(&repo);
     let b = member(&stacks, "feat-b");
-    assert!(b.state.out_of_date);
-    assert_eq!(b.parent_tip.as_deref(), Some(before.as_str()));
-}
+    assert!(b.state.out_of_date, "rewritten");
+    assert_eq!(b.parent_tip.as_deref(), Some(before.as_str()), "rewritten");
 
-#[test]
-fn a_moved_base_marks_the_bottom() {
-    let repo = with_feat_a();
-    repo.git(&["switch", "--quiet", "-c", "feat-b"]);
-    repo.commit("b.txt", "b\n", "b1");
-    assert!(!member(&read(&repo), "feat-a").state.base_moved);
+    // Case: main moves on: only the bottom is marked.
     repo.git(&["switch", "--quiet", "main"]);
     repo.commit("m.txt", "m\n", "main moves");
     let stacks = read(&repo);
-    assert!(member(&stacks, "feat-a").state.base_moved);
-    assert!(!member(&stacks, "feat-b").state.base_moved);
+    assert!(member(&stacks, "feat-a").state.base_moved, "base moved");
+    assert!(!member(&stacks, "feat-b").state.base_moved, "base moved");
     // Onto: the upstream when local main is only behind it.
     let remote = repo.add_remote();
     let other = repo.clone_remote(&remote, "other");
@@ -257,9 +262,9 @@ fn a_moved_base_marks_the_bottom() {
     repo.git(&["fetch", "--quiet", "origin"]);
     let stacks = read(&repo);
     let stack = stacks.stack_of("feat-a").unwrap();
-    assert_eq!(stack.base, "main");
-    assert_eq!(stack.onto, "origin/main");
-    assert_eq!(stack.onto_oid, oid(&repo, "origin/main"));
+    assert_eq!(stack.base, "main", "onto");
+    assert_eq!(stack.onto, "origin/main", "onto the upstream");
+    assert_eq!(stack.onto_oid, oid(&repo, "origin/main"), "onto");
 }
 
 #[test]
@@ -529,13 +534,65 @@ fn without_a_remote_the_base_comes_from_init_default_branch() {
     assert_eq!(parent(&stacks, "feat-a"), Parent::Base);
 }
 
+/// Record jobs among `events`.
+fn records(events: &[RuntimeEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| {
+            matches!(e, RuntimeEvent::Job { label, state: JobState::Finished(None), .. }
+                if label == RECORD_STACK_LINKS_JOB_LABEL)
+        })
+        .count()
+}
+
+/// The runtime reads the stacks and records once, and reads again when
+/// refs change; then gitbello's own creates link the new branch.
 #[test]
-fn gitbellos_own_creates_link_the_new_branch() {
+fn the_runtime_reads_records_once_and_its_creates_link_the_new_branch() {
     let repo = with_feat_a();
-    // Another branch at feat-a's commit: a create from HEAD is ambiguous by
-    // tip, so only the create itself can link it.
-    repo.git(&["branch", "twin"]);
+    repo.git(&["switch", "--quiet", "-c", "feat-b"]);
+    repo.commit("b.txt", "b\n", "b1");
     let (mut rt, key) = open(&repo);
+
+    // Case: one read and one record.
+    rt.load_stacks(&key).expect("read job");
+    let events = poll_until(&mut rt, |rt, ev| records(ev) == 1 && rt.pending_jobs() == 0);
+    assert_eq!(records(&events), 1);
+    let stacks = rt.repo(&key).unwrap().stacks().unwrap().clone();
+    assert!(stacks.pending.is_empty());
+    assert_eq!(parent(&stacks, "feat-b"), branch_parent("feat-a"));
+    assert_eq!(
+        config(&repo, "branch.feat-b.gitbelloParent").as_deref(),
+        Some("feat-a")
+    );
+    // The config write does not bring the read (and a record) back.
+    settle(&mut rt, &key);
+    let started = Instant::now();
+    let mut seen = Vec::new();
+    while started.elapsed().as_millis() < 500 {
+        seen.extend(rt.poll());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(records(&seen), 0, "{seen:#?}");
+
+    // Case: a commit on feat-a: refs change, the stacks are read again.
+    repo.git(&["switch", "--quiet", "feat-a"]);
+    repo.commit("a2.txt", "a2\n", "a2");
+    settle(&mut rt, &key);
+    poll_until(&mut rt, |rt, _| {
+        rt.pending_jobs() == 0
+            && rt
+                .repo(&key)
+                .and_then(|s| s.stacks())
+                .and_then(|s| s.member("feat-b"))
+                .is_some_and(|m| m.state.out_of_date)
+    });
+
+    // Case: gitbello's own creates. Another branch at feat-a's commit: a
+    // create from HEAD (feat-a) is ambiguous by tip, so only the create
+    // itself can link it.
+    repo.git(&["branch", "twin"]);
+    settle(&mut rt, &key);
     let create = |name: &str, start: &str, checkout: bool| RefOp::CreateBranch {
         name: name.into(),
         start: start.into(),
@@ -577,7 +634,7 @@ fn gitbellos_own_creates_link_the_new_branch() {
     // From a commit (the commit menu's New branch): inferred from the one
     // branch at that commit.
     repo.git(&["switch", "--quiet", "feat-a"]);
-    repo.commit("a2.txt", "a2\n", "a2");
+    repo.commit("a3.txt", "a3\n", "a3");
     let tip = oid(&repo, "feat-a");
     repo.git(&["branch", "from-oid", &tip]);
     let stacks = read(&repo);
@@ -586,57 +643,6 @@ fn gitbellos_own_creates_link_the_new_branch() {
         member(&stacks, "from-oid").source,
         Some(LinkSource::Inferred)
     );
-}
-
-/// Record jobs among `events`.
-fn records(events: &[RuntimeEvent]) -> usize {
-    events
-        .iter()
-        .filter(|e| {
-            matches!(e, RuntimeEvent::Job { label, state: JobState::Finished(None), .. }
-                if label == RECORD_STACK_LINKS_JOB_LABEL)
-        })
-        .count()
-}
-
-#[test]
-fn the_runtime_reads_records_once_and_reads_again_when_refs_change() {
-    let repo = with_feat_a();
-    repo.git(&["switch", "--quiet", "-c", "feat-b"]);
-    repo.commit("b.txt", "b\n", "b1");
-    let (mut rt, key) = open(&repo);
-    rt.load_stacks(&key).expect("read job");
-    let events = poll_until(&mut rt, |rt, ev| records(ev) == 1 && rt.pending_jobs() == 0);
-    assert_eq!(records(&events), 1);
-    let stacks = rt.repo(&key).unwrap().stacks().unwrap().clone();
-    assert!(stacks.pending.is_empty());
-    assert_eq!(parent(&stacks, "feat-b"), branch_parent("feat-a"));
-    assert_eq!(
-        config(&repo, "branch.feat-b.gitbelloParent").as_deref(),
-        Some("feat-a")
-    );
-    // The config write does not bring the read (and a record) back.
-    settle(&mut rt, &key);
-    let started = Instant::now();
-    let mut seen = Vec::new();
-    while started.elapsed().as_millis() < 500 {
-        seen.extend(rt.poll());
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(records(&seen), 0, "{seen:#?}");
-
-    // A commit on feat-a: refs change, the stacks are read again.
-    repo.git(&["switch", "--quiet", "feat-a"]);
-    repo.commit("a2.txt", "a2\n", "a2");
-    settle(&mut rt, &key);
-    poll_until(&mut rt, |rt, _| {
-        rt.pending_jobs() == 0
-            && rt
-                .repo(&key)
-                .and_then(|s| s.stacks())
-                .and_then(|s| s.member("feat-b"))
-                .is_some_and(|m| m.state.out_of_date)
-    });
 }
 
 #[test]

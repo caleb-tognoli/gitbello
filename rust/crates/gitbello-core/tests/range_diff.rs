@@ -65,9 +65,12 @@ fn rebased() -> TestRepo {
     repo
 }
 
+/// One rebased repository walks the backend's cases: the pairs, the edited
+/// pair's interdiff, no default branch and the working copy refused.
 #[test]
-fn a_rebase_pairs_kept_edited_dropped_and_added_commits() {
+fn a_rebase_pairs_its_commits_and_diffs_an_edited_one() {
     let repo = rebased();
+    // Kept, edited, dropped and added commits are paired.
     let cmp = versions(&repo, "old", "topic", Some("main"));
     assert_eq!(cmp.mode, CompareMode::Versions);
     assert!(!cmp.versions_capped);
@@ -97,12 +100,8 @@ fn a_rebase_pairs_kept_edited_dropped_and_added_commits() {
         .map(|f| f.path.to_string_lossy().replace('\\', "/"))
         .collect();
     assert_eq!(files, vec!["g.txt", "long.txt", "main.txt", "x.txt"]);
-}
 
-#[test]
-fn an_edited_commit_shows_its_interdiff() {
-    let repo = rebased();
-    let cmp = versions(&repo, "old", "topic", Some("main"));
+    // An edited commit shows its interdiff.
     let edited = cmp
         .pairs
         .iter()
@@ -141,6 +140,22 @@ fn an_edited_commit_shows_its_interdiff() {
             (LineKind::Added, "+FIVE".to_owned()),
         ]
     );
+
+    // Without a default branch the sides' own commits are paired.
+    let cmp = versions(&repo, "old", "topic", None);
+    let subjects: Vec<String> = cmp.commits.iter().map(|c| c.subject.clone()).collect();
+    assert!(subjects.contains(&"Main moves on".to_owned()));
+    assert!(subjects.contains(&"Add x".to_owned()));
+
+    // The working copy is not a version.
+    let request = CompareRequest {
+        left: "old".to_owned(),
+        right: CompareSide::WorkingCopy,
+        mode: Some(CompareMode::Versions),
+    };
+    assert!(backend
+        .compare_versions(repo.path(), &request, None, &CancelToken::new())
+        .is_err());
 }
 
 #[test]
@@ -179,28 +194,6 @@ fn a_reworded_commit_lists_its_message() {
         .map(|l| String::from_utf8_lossy(l.text).trim().to_owned())
         .collect();
     assert_eq!(texts, vec!["Second body"]);
-}
-
-#[test]
-fn without_a_default_branch_the_sides_own_commits_are_paired() {
-    let repo = rebased();
-    let cmp = versions(&repo, "old", "topic", None);
-    let subjects: Vec<String> = cmp.commits.iter().map(|c| c.subject.clone()).collect();
-    assert!(subjects.contains(&"Main moves on".to_owned()));
-    assert!(subjects.contains(&"Add x".to_owned()));
-}
-
-#[test]
-fn the_working_copy_is_not_a_version() {
-    let repo = rebased();
-    let request = CompareRequest {
-        left: "old".to_owned(),
-        right: CompareSide::WorkingCopy,
-        mode: Some(CompareMode::Versions),
-    };
-    assert!(backend(&repo)
-        .compare_versions(repo.path(), &request, None, &CancelToken::new())
-        .is_err());
 }
 
 #[test]

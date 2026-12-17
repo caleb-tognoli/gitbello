@@ -2,8 +2,10 @@ extends SmokeTest
 ## The Changes view: checkboxes, commit and amend
 ## through History and keyboard shortcuts, on fixture `repo-6` (app.txt modified, notes.txt
 ## untracked). Also checks the diff of the highlighted file, the commit
-## button's text and reason, hook output on a failed commit, the empty state
-## and the linked worktree's badge. Skipped without `--fixtures`.
+## button's text and reason, hook output on a failed commit and the empty
+## state. What an amend with new or left-out files commits, and the linked
+## worktree's badge, are core's (`selection`, `changes`). Skipped without
+## `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -414,24 +416,6 @@ func run() -> void:
 	expect_eq(box.summary(), "Next task", "successful amend restores the ordinary draft")
 	expect_eq(box.body(), "Keep this draft", "successful amend restores the draft body")
 
-	write_file(repo.path_join("app.txt"), "amended content\n")
-	write_file(repo.path_join("left-out.txt"), "leave this out\n")
-	expect(await wait_until(func() -> bool: return session.change_count() == 2), "two new changes arrive")
-	session.pick_all(false)
-	session.pick_files(PackedStringArray(["app.txt"]), true)
-	expect(await wait_until(func() -> bool: return session.picked_count() == 1), "one file is included")
-	page.show_view(WorktreeView.View.HISTORY)
-	history.commit_list().select_only(0)
-	Actions.run_action(&"commit.amend")
-	expect(await wait_until(func() -> bool: return box.summary() == "Add notes (amended)" and box.can_commit()),
-			"amend loads with checked changes: %s" % box.block_reason())
-	expect(box.commit(), "amend submits the checked file")
-	expect(await wait_until(func() -> bool: return not box.is_amend() and not box.is_busy() and session.change_count() == 1),
-			"amend leaves only the excluded file")
-	expect_eq(session.change_paths(0, session.change_count()), PackedStringArray(["left-out.txt"]), "excluded file is untouched")
-	expect_eq(session.graph_row_count(), commits, "amend with changes does not add a commit")
-	expect_eq(box.summary(), "Next task", "amend with changes also preserves the draft")
-
 	# A rejecting pre-commit hook keeps amend mode, its message and output.
 	var hook_path: String = repo.path_join(".git/hooks/pre-commit")
 	var hook: FileAccess = FileAccess.open(hook_path, FileAccess.WRITE)
@@ -476,14 +460,6 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return prepare_finished[0]), "the cancelled preparation finishes")
 	expect(not session.is_amending(), "an obsolete preparation cannot reopen amend")
 	expect_eq(box.summary(), "Next task", "the obsolete result does not overwrite the draft")
-
-	box.begin_amend({"hash": String(session.status().get("oid", "")), "subject": "Add notes (amended)"})
-	expect(await wait_until(func() -> bool: return box.can_commit()), "amend is ready to remove an original file")
-	session.pick_files(PackedStringArray(["notes.txt"]), false)
-	expect(box.commit(), "saving an original-file exclusion starts")
-	expect(await wait_until(func() -> bool: return not box.is_busy() and not box.is_amend() and session.change_count() == 2), "excluded original content returns as an ordinary working change")
-	expect(FileAccess.file_exists(repo.path_join("notes.txt")), "excluding an original file does not delete it")
-	expect("notes.txt" in session.change_paths(0, session.change_count()), "the original file is now uncommitted")
 
 	var fetched: Array[bool] = [false]
 	var pushed: Array[bool] = [false]
@@ -532,14 +508,6 @@ func run() -> void:
 		return String(session.status().get("oid", "")) != old_head and not box.is_amend()),
 			"a changed HEAD exits stale amend mode")
 	expect_eq(box.summary(), "Next task", "a changed HEAD preserves the ordinary draft")
-
-	# The linked worktree's badge arrives (clean: 0 changes).
-	var badged: bool = await wait_until(func() -> bool:
-		for wt: Dictionary in session.worktrees():
-			if not bool(wt["is_main"]) and int(wt["changed"]) == 0:
-				return true
-		return false)
-	expect(badged, "linked worktree has a badge: %s" % [session.worktrees()])
 
 	press("Alt+2")
 	expect_eq(page.view, WorktreeView.View.HISTORY, "Alt+2 shows history")

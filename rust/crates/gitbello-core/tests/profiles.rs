@@ -237,91 +237,6 @@ fn a_folder_rule_and_a_repository_link_win_where_git_says() {
 }
 
 #[test]
-fn the_deepest_folder_wins_and_a_folder_belongs_to_one_profile() {
-    let dir = TempDir::new("profiles");
-    let global = global_config(dir.path(), "");
-    let repo = TestRepo::init();
-    let parent = slash(repo.path().parent().unwrap());
-    let own = slash(repo.path());
-    let mut rt = runtime(dir.path(), &global);
-    let (_, job) = rt
-        .save_profile(&profile("Work", "sam@work.example", &[&parent]))
-        .unwrap();
-    wait(&mut rt, job);
-    let (oss, job) = rt
-        .save_profile(&profile("OSS", "sam@oss.example", &[&own]))
-        .unwrap();
-    wait(&mut rt, job);
-    assert_eq!(
-        git_email(&global, repo.path()).as_deref(),
-        Some("sam@oss.example")
-    );
-    let key = open(&mut rt, repo.path());
-    assert_eq!(
-        rt.identity_profile(&key).map(|u| (u.id, u.how)),
-        Some((oss, ProfileHow::Folder(own.clone())))
-    );
-    assert_eq!(
-        rt.save_profile(&profile("Other", "x@example.com", &[&format!("{parent}/")]))
-            .unwrap_err(),
-        ProfileError::FolderTaken {
-            folder: parent,
-            label: "Work".into()
-        }
-    );
-}
-
-#[test]
-fn a_profile_linked_while_it_is_still_being_saved_is_linked() {
-    let dir = TempDir::new("profiles");
-    let global = global_config(dir.path(), "");
-    let repo = TestRepo::init();
-    let mut rt = runtime(dir.path(), &global);
-    let key = open(&mut rt, repo.path());
-    // Both jobs write the new profile's file, under different keys.
-    for (n, label) in ["One", "Two", "Three", "Four"].into_iter().enumerate() {
-        let email = format!("sam@{n}.example");
-        let (id, save) = rt.save_profile(&profile(label, &email, &[])).unwrap();
-        let link = rt.link_profile(&key, &id).expect("link");
-        let events = poll_until(&mut rt, |_, events| {
-            result(events, save).is_some() && result(events, link).is_some()
-        });
-        assert_eq!(result(&events, save), Some(None), "{label} saved");
-        assert_eq!(result(&events, link), Some(None), "{label} linked");
-        wait_for_email(&mut rt, &key, &email);
-        assert_eq!(git_email(&global, repo.path()), Some(email), "{label}");
-    }
-    let names: Vec<String> = fs::read_dir(config_file(dir.path()).with_file_name("profiles"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
-}
-
-#[cfg(windows)]
-#[test]
-fn a_folder_in_another_case_matches_on_windows() {
-    let dir = TempDir::new("profiles");
-    let global = global_config(dir.path(), "");
-    let repo = TestRepo::init();
-    let folder = slash(repo.path().parent().unwrap()).to_ascii_uppercase();
-    let mut rt = runtime(dir.path(), &global);
-    let (_, job) = rt
-        .save_profile(&profile("Work", "sam@work.example", &[&folder]))
-        .unwrap();
-    wait(&mut rt, job);
-    assert_eq!(
-        git_email(&global, repo.path()).as_deref(),
-        Some("sam@work.example")
-    );
-    let key = open(&mut rt, repo.path());
-    assert_eq!(
-        rt.identity_profile(&key).map(|u| u.how),
-        Some(ProfileHow::Folder(folder))
-    );
-}
-
-#[test]
 fn profiles_are_saved_with_their_own_files_and_checked() {
     let dir = TempDir::new("profiles");
     let global = global_config(dir.path(), "");
@@ -380,6 +295,91 @@ fn profiles_are_saved_with_their_own_files_and_checked() {
             .unwrap_err(),
         ProfileError::NoFolder
     );
+}
+
+#[test]
+fn the_deepest_folder_wins_and_a_folder_belongs_to_one_profile() {
+    let dir = TempDir::new("profiles");
+    let global = global_config(dir.path(), "");
+    let repo = TestRepo::init();
+    let parent = slash(repo.path().parent().unwrap());
+    let own = slash(repo.path());
+    let mut rt = runtime(dir.path(), &global);
+    let (_, job) = rt
+        .save_profile(&profile("Work", "sam@work.example", &[&parent]))
+        .unwrap();
+    wait(&mut rt, job);
+    let (oss, job) = rt
+        .save_profile(&profile("OSS", "sam@oss.example", &[&own]))
+        .unwrap();
+    wait(&mut rt, job);
+    assert_eq!(
+        git_email(&global, repo.path()).as_deref(),
+        Some("sam@oss.example")
+    );
+    let key = open(&mut rt, repo.path());
+    assert_eq!(
+        rt.identity_profile(&key).map(|u| (u.id, u.how)),
+        Some((oss, ProfileHow::Folder(own.clone())))
+    );
+    assert_eq!(
+        rt.save_profile(&profile("Other", "x@example.com", &[&format!("{parent}/")]))
+            .unwrap_err(),
+        ProfileError::FolderTaken {
+            folder: parent,
+            label: "Work".into()
+        }
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_in_another_case_matches_on_windows() {
+    let dir = TempDir::new("profiles");
+    let global = global_config(dir.path(), "");
+    let repo = TestRepo::init();
+    let folder = slash(repo.path().parent().unwrap()).to_ascii_uppercase();
+    let mut rt = runtime(dir.path(), &global);
+    let (_, job) = rt
+        .save_profile(&profile("Work", "sam@work.example", &[&folder]))
+        .unwrap();
+    wait(&mut rt, job);
+    assert_eq!(
+        git_email(&global, repo.path()).as_deref(),
+        Some("sam@work.example")
+    );
+    let key = open(&mut rt, repo.path());
+    assert_eq!(
+        rt.identity_profile(&key).map(|u| u.how),
+        Some(ProfileHow::Folder(folder))
+    );
+}
+
+#[test]
+fn a_profile_linked_while_it_is_still_being_saved_is_linked() {
+    let dir = TempDir::new("profiles");
+    let global = global_config(dir.path(), "");
+    let repo = TestRepo::init();
+    let mut rt = runtime(dir.path(), &global);
+    let key = open(&mut rt, repo.path());
+    // Both jobs write the new profile's file, under different keys.
+    for (n, label) in ["One", "Two", "Three", "Four"].into_iter().enumerate() {
+        let email = format!("sam@{n}.example");
+        let (id, save) = rt.save_profile(&profile(label, &email, &[])).unwrap();
+        let link = rt.link_profile(&key, &id).expect("link");
+        let events = poll_until(&mut rt, |_, events| {
+            result(events, save).is_some() && result(events, link).is_some()
+        });
+        assert_eq!(result(&events, save), Some(None), "{label} saved");
+        assert_eq!(result(&events, link), Some(None), "{label} linked");
+        wait_for_email(&mut rt, &key, &email);
+        assert_eq!(git_email(&global, repo.path()), Some(email), "{label}");
+    }
+    let names: Vec<String> = fs::read_dir(config_file(dir.path()).with_file_name("profiles"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
 }
 
 #[test]
@@ -675,19 +675,20 @@ fn signing_runtime(dir: &Path, global: &Path, repo: &TestRepo) -> (Runtime, Path
 }
 
 #[test]
-fn a_commit_that_cannot_be_signed_commits_unsigned() {
+fn a_commit_or_merge_that_cannot_be_signed_commits_unsigned() {
     let (repo, dir, global) = signing_repo();
     repo.write("a.txt", "a2\n");
     let (mut rt, key) = signing_runtime(dir.path(), &global, &repo);
-    let job = rt.commit(&key, "Signed?\n".into(), false);
-    let err = finish(&mut rt, &key, job).expect("signing fails");
-    assert_eq!(err.kind, GitErrorKind::SigningFailed, "{err:?}");
-    assert_eq!(repo.git(&["show", "-s", "--format=%s", "HEAD"]), "base");
-
     let options = CommitOptions {
         unsigned: true,
         ..CommitOptions::default()
     };
+
+    // A commit: signing fails, Commit unsigned commits.
+    let job = rt.commit(&key, "Signed?\n".into(), false);
+    let err = finish(&mut rt, &key, job).expect("signing fails");
+    assert_eq!(err.kind, GitErrorKind::SigningFailed, "commit: {err:?}");
+    assert_eq!(repo.git(&["show", "-s", "--format=%s", "HEAD"]), "base");
     let job = rt.commit_with(&key, "Unsigned\n".into(), options);
     succeed(&mut rt, &key, job);
     assert_eq!(repo.git(&["show", "-s", "--format=%s", "HEAD"]), "Unsigned");
@@ -697,29 +698,27 @@ fn a_commit_that_cannot_be_signed_commits_unsigned() {
     settle(&mut rt, &key);
     let job = rt.commit(&key, "Signed again?\n".into(), false);
     let err = finish(&mut rt, &key, job).expect("signing fails");
-    assert_eq!(err.kind, GitErrorKind::SigningFailed);
-}
+    assert_eq!(err.kind, GitErrorKind::SigningFailed, "commit again");
+    repo.git(&["reset", "--quiet", "--hard"]);
 
-#[test]
-fn a_merge_that_cannot_be_signed_commits_unsigned() {
-    let (repo, dir, global) = signing_repo();
+    // A merge: the same, and the merge is committed.
     repo.start_conflicting_merge("c.txt");
     repo.write("c.txt", "both\n");
     repo.git(&["add", "c.txt"]);
-    let (mut rt, key) = signing_runtime(dir.path(), &global, &repo);
+    settle(&mut rt, &key);
     let job = rt.commit(&key, "Merge conflict\n".into(), false);
     let err = finish(&mut rt, &key, job).expect("signing fails");
-    assert_eq!(err.kind, GitErrorKind::SigningFailed, "{err:?}");
-
-    let options = CommitOptions {
-        unsigned: true,
-        ..CommitOptions::default()
-    };
+    assert_eq!(err.kind, GitErrorKind::SigningFailed, "merge: {err:?}");
     let job = rt.commit_with(&key, "Merge conflict\n".into(), options);
     succeed(&mut rt, &key, job);
     assert_eq!(
         repo.git(&["show", "-s", "--format=%s", "HEAD"]),
-        "Merge conflict"
+        "Merge conflict",
+        "merge"
     );
-    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
+    assert_eq!(
+        repo.git(&["rev-list", "--count", "--merges", "HEAD"]),
+        "1",
+        "merge committed"
+    );
 }

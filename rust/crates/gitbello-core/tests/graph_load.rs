@@ -33,8 +33,14 @@ fn wait_done(loader: GraphLoader) -> GraphLoader {
     loader
 }
 
+/// A linear history, loaded on this thread and as a scheduler job.
 #[test]
-fn loads_linear_history_newest_first() {
+fn loads_linear_history_newest_first_alone_and_as_a_job() {
+    use gitbello_core::backend::CliBackend;
+    use gitbello_core::jobs::{EventKind, JobOutput, JobScheduler};
+    use std::sync::Arc;
+    use std::time::Duration;
+
     let repo = TestRepo::init();
     let hashes: Vec<String> = (0..5)
         .map(|i| repo.commit("f.txt", &format!("{i}\n"), &format!("commit {i}")))
@@ -51,45 +57,28 @@ fn loads_linear_history_newest_first() {
     }
     assert!(index.layouts(0, 5).iter().all(|row| row.column == 0));
     assert_eq!(index.max_width(), 1);
+    drop(index);
+
+    // As a scheduler job, reporting its events.
+    let (scheduler, events) =
+        JobScheduler::new(Arc::new(CliBackend::new(repo.runner().clone())), 2);
+    let (loader, job) =
+        GraphLoader::submit(&scheduler, repo.runner().clone(), repo.path().to_path_buf());
+    let finished = loop {
+        let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
+        if event.job == job && !matches!(event.kind, EventKind::Started) {
+            break event.kind;
+        }
+    };
+    assert_eq!(finished, EventKind::Finished(Ok(JobOutput::Done)));
+    assert_eq!(loader.index().row_count(), 5);
+    assert_eq!(loader.progress().state, LoadState::Done);
 }
 
+/// A feature branch merged into main: the current branch's scope before
+/// and after the merge, and the merge's layout.
 #[test]
-fn lays_out_a_feature_branch_merge() {
-    let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    repo.branch("feature");
-    repo.commit("main.txt", "main\n", "main work");
-    repo.checkout("feature");
-    repo.commit("feature.txt", "feature\n", "feature work");
-    repo.checkout("main");
-    let merge = repo.merge("feature", "Merge feature");
-
-    let loader = wait_done(load(&repo));
-    let index = loader.index();
-    assert_eq!(index.row_count(), 4);
-    let top = index.commit(0).unwrap();
-    assert_eq!(top.hash_hex(), merge);
-    assert_eq!(top.parent_rows.len(), 2);
-
-    let layouts = index.layouts(0, 4);
-    let merge_outs = layouts[0]
-        .segments
-        .iter()
-        .filter(|s| s.kind == SegmentKind::Out)
-        .count();
-    assert_eq!(merge_outs, 2, "{:?}", layouts[0]);
-    assert_eq!(index.max_width(), 2);
-    // The base commit closes both lanes.
-    let base_ins = layouts[3]
-        .segments
-        .iter()
-        .filter(|s| s.kind == SegmentKind::In)
-        .count();
-    assert_eq!(base_ins, 2, "{:?}", layouts[3]);
-}
-
-#[test]
-fn current_branch_excludes_unmerged_refs_but_keeps_merged_ancestors() {
+fn a_feature_branch_merge_its_layout_and_the_current_branch_scope() {
     use gitbello_core::graph::HistoryScope;
     let repo = TestRepo::init();
     let base = repo.commit("base", "base", "base");
@@ -106,6 +95,8 @@ fn current_branch_excludes_unmerged_refs_but_keeps_merged_ancestors() {
             HistoryScope::CurrentBranch,
         ))
     };
+
+    // The current branch leaves out unmerged refs.
     let loader = current();
     let index = loader.index();
     assert_eq!(index.row_count(), 2);
@@ -115,17 +106,49 @@ fn current_branch_excludes_unmerged_refs_but_keeps_merged_ancestors() {
     assert_eq!(index.row_for_oid("invalid"), None);
     assert_eq!(wait_done(load(&repo)).row_count(), 3);
     drop(index);
-    repo.merge("feature", "merge feature");
+
+    // Merged, it keeps the feature's commits.
+    let merge = repo.merge("feature", "merge feature");
     let loader = current();
     let index = loader.index();
     assert_eq!(index.row_count(), 4);
     assert!(index.row_for_oid(&feature).is_some());
     assert_eq!(index.commit(0).unwrap().parent_rows.len(), 2);
+    drop(index);
+
+    // The merge's layout: two lanes out, both closed by the base.
+    let loader = wait_done(load(&repo));
+    let index = loader.index();
+    assert_eq!(index.row_count(), 4);
+    let top = index.commit(0).unwrap();
+    assert_eq!(top.hash_hex(), merge);
+    assert_eq!(top.parent_rows.len(), 2);
+    let layouts = index.layouts(0, 4);
+    let merge_outs = layouts[0]
+        .segments
+        .iter()
+        .filter(|s| s.kind == SegmentKind::Out)
+        .count();
+    assert_eq!(merge_outs, 2, "{:?}", layouts[0]);
+    assert_eq!(index.max_width(), 2);
+    let base_ins = layouts[3]
+        .segments
+        .iter()
+        .filter(|s| s.kind == SegmentKind::In)
+        .count();
+    assert_eq!(base_ins, 2, "{:?}", layouts[3]);
 }
 
+/// An empty repository and a folder that is none, then the current scope
+/// on a detached and an unborn HEAD.
 #[test]
-fn current_scope_handles_detached_and_unborn_head() {
+fn empty_missing_detached_and_unborn() {
+    use gitbello_core::backend::CliBackend;
     use gitbello_core::graph::HistoryScope;
+    use gitbello_core::jobs::{EventKind, JobScheduler};
+    use std::sync::Arc;
+    use std::time::Duration;
+
     let repo = TestRepo::init();
     let current = || {
         wait_done(GraphLoader::start_scoped(
@@ -134,7 +157,38 @@ fn current_scope_handles_detached_and_unborn_head() {
             HistoryScope::CurrentBranch,
         ))
     };
+
+    // An empty repository loads zero rows, in either scope.
+    let loader = wait_done(load(&repo));
+    assert_eq!(loader.index().row_count(), 0);
     assert_eq!(current().row_count(), 0);
+
+    // A folder that is no repository fails with a classified error, on
+    // this thread and as a scheduler job.
+    let loader = GraphLoader::start(repo.runner().clone(), repo.non_repo_dir());
+    let progress = loader.wait();
+    match progress.state {
+        LoadState::Failed(GraphLoadError::Git(err)) => {
+            assert_eq!(err.kind, GitErrorKind::NotARepository)
+        }
+        other => panic!("unexpected state {other:?}"),
+    }
+    let (scheduler, events) =
+        JobScheduler::new(Arc::new(CliBackend::new(repo.runner().clone())), 1);
+    let (loader, job) = GraphLoader::submit(&scheduler, repo.runner().clone(), repo.non_repo_dir());
+    let finished = loop {
+        let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
+        if event.job == job && !matches!(event.kind, EventKind::Started) {
+            break event.kind;
+        }
+    };
+    assert!(
+        matches!(&finished, EventKind::Finished(Err(err)) if err.kind == GitErrorKind::NotARepository),
+        "{finished:?}"
+    );
+    assert!(matches!(loader.progress().state, LoadState::Failed(_)));
+
+    // The current scope on a detached HEAD, then an unborn one.
     let base = repo.commit("a", "a", "base");
     repo.commit("b", "b", "later");
     repo.git(&["checkout", "--detach", &base]);
@@ -144,26 +198,6 @@ fn current_scope_handles_detached_and_unborn_head() {
     repo.git(&["checkout", "--orphan", "unborn"]);
     assert_eq!(current().row_count(), 0);
     assert_eq!(wait_done(load(&repo)).row_count(), 2);
-}
-
-#[test]
-fn empty_repository_loads_zero_rows() {
-    let repo = TestRepo::init();
-    let loader = wait_done(load(&repo));
-    assert_eq!(loader.index().row_count(), 0);
-}
-
-#[test]
-fn non_repository_fails_with_a_classified_error() {
-    let repo = TestRepo::init();
-    let loader = GraphLoader::start(repo.runner().clone(), repo.non_repo_dir());
-    let progress = loader.wait();
-    match progress.state {
-        LoadState::Failed(GraphLoadError::Git(err)) => {
-            assert_eq!(err.kind, GitErrorKind::NotARepository)
-        }
-        other => panic!("unexpected state {other:?}"),
-    }
 }
 
 /// A fast-import stream with `commits` commits on a few branches that merge
@@ -235,56 +269,6 @@ fn large_history_slices_match_and_parents_resolve() {
         assert!(commit.parent_rows.iter().all(|&p| p > row), "row {row}");
     }
     assert!(index.max_width() >= 3);
-}
-
-#[test]
-fn loads_as_a_scheduler_job_and_reports_events() {
-    use gitbello_core::backend::CliBackend;
-    use gitbello_core::jobs::{EventKind, JobOutput, JobScheduler};
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    let repo = TestRepo::init();
-    for i in 0..3 {
-        repo.commit("f.txt", &format!("{i}\n"), &format!("c{i}"));
-    }
-    let (scheduler, events) =
-        JobScheduler::new(Arc::new(CliBackend::new(repo.runner().clone())), 2);
-    let (loader, job) =
-        GraphLoader::submit(&scheduler, repo.runner().clone(), repo.path().to_path_buf());
-    let finished = loop {
-        let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
-        if event.job == job && !matches!(event.kind, EventKind::Started) {
-            break event.kind;
-        }
-    };
-    assert_eq!(finished, EventKind::Finished(Ok(JobOutput::Done)));
-    assert_eq!(loader.index().row_count(), 3);
-    assert_eq!(loader.progress().state, LoadState::Done);
-}
-
-#[test]
-fn scheduler_graph_job_reports_git_errors() {
-    use gitbello_core::backend::CliBackend;
-    use gitbello_core::jobs::{EventKind, JobScheduler};
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    let repo = TestRepo::init();
-    let (scheduler, events) =
-        JobScheduler::new(Arc::new(CliBackend::new(repo.runner().clone())), 1);
-    let (loader, job) = GraphLoader::submit(&scheduler, repo.runner().clone(), repo.non_repo_dir());
-    let finished = loop {
-        let event = events.recv_timeout(Duration::from_secs(10)).unwrap();
-        if event.job == job && !matches!(event.kind, EventKind::Started) {
-            break event.kind;
-        }
-    };
-    assert!(
-        matches!(&finished, EventKind::Finished(Err(err)) if err.kind == GitErrorKind::NotARepository),
-        "{finished:?}"
-    );
-    assert!(matches!(loader.progress().state, LoadState::Failed(_)));
 }
 
 #[test]
@@ -373,57 +357,56 @@ fn scheduler_for(repo: &TestRepo) -> gitbello_core::jobs::JobScheduler {
     gitbello_core::jobs::JobScheduler::new(Arc::new(CliBackend::new(repo.runner().clone())), 2).0
 }
 
+/// A commit reachable only from `refname`: committed on a scratch branch that
+/// is then deleted.
+fn commit_only_under(repo: &TestRepo, refname: &str, subject: &str) -> String {
+    repo.git(&["checkout", "-q", "-b", "scratch"]);
+    let hash = repo.commit("hidden.txt", subject, subject);
+    repo.git(&["update-ref", refname, &hash]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["branch", "-q", "-D", "scratch"]);
+    hash
+}
+
+/// A replace ref for a commit nothing reaches, so it changes no shown commit;
+/// returns the replacement, reachable only from the replace ref.
+fn replace_ref(repo: &TestRepo) -> String {
+    let replaced = commit_only_under(repo, "refs/scratch", "replaced");
+    repo.git(&["update-ref", "-d", "refs/scratch"]);
+    commit_only_under(repo, &format!("refs/replace/{replaced}"), "replacement")
+}
+
+/// Reloads on one repository as it changes: nothing new, new commits and
+/// a merge (incremental), then rewritten history (in full).
 #[test]
-fn a_reload_with_nothing_new_keeps_the_previous_load() {
+fn reloads_keep_read_only_what_is_new_or_load_in_full() {
     let repo = TestRepo::init();
-    repo.commit(
-        "f.txt", "1
-", "one",
-    );
+    repo.commit("f.txt", "1\n", "one");
+    repo.commit("f.txt", "2\n", "two");
+    repo.branch("side");
+    repo.checkout("side");
+    repo.commit("s.txt", "s\n", "side work");
+    repo.checkout("main");
     let scheduler = scheduler_for(&repo);
     let first = reload(&scheduler, &repo, None);
     assert!(!first.is_unchanged());
-    // Moving HEAD between existing branches changes no tip.
-    repo.branch("side");
-    let first = reload(&scheduler, &repo, Some(&first));
-    let again = reload(&scheduler, &repo, Some(&first));
+    assert_eq!(first.index().row_count(), 3);
+
+    // A reload with nothing new keeps the previous load: moving HEAD
+    // between existing branches changes no tip.
+    repo.branch("other");
+    let same = reload(&scheduler, &repo, Some(&first));
+    let again = reload(&scheduler, &repo, Some(&same));
     assert!(again.is_unchanged());
     assert_eq!(
         again.index().row_count(),
         0,
         "an unchanged reload reads no rows"
     );
-}
 
-#[test]
-fn a_reload_after_new_commits_reads_only_them_and_matches_a_full_load() {
-    let repo = TestRepo::init();
-    repo.commit(
-        "f.txt", "1
-", "one",
-    );
-    repo.commit(
-        "f.txt", "2
-", "two",
-    );
-    repo.branch("side");
-    repo.checkout("side");
-    repo.commit(
-        "s.txt",
-        "s
-",
-        "side work",
-    );
-    repo.checkout("main");
-    let scheduler = scheduler_for(&repo);
-    let first = reload(&scheduler, &repo, None);
-    assert_eq!(first.index().row_count(), 3);
-
-    repo.commit(
-        "f.txt", "3
-", "three",
-    );
-    repo.merge("side", "merge side");
+    // New commits: read alone, matching a full load.
+    repo.commit("f.txt", "3\n", "three");
+    let merge = repo.merge("side", "merge side");
     let next = reload(&scheduler, &repo, Some(&first));
     assert!(next.is_incremental());
     assert!(!next.is_unchanged());
@@ -452,51 +435,16 @@ fn a_reload_after_new_commits_reads_only_them_and_matches_a_full_load() {
     a.sort();
     b.sort();
     assert_eq!(a, b);
-}
 
-#[test]
-fn a_reload_after_rewritten_history_loads_in_full() {
-    let repo = TestRepo::init();
-    repo.commit(
-        "f.txt", "1
-", "one",
-    );
-    repo.commit(
-        "f.txt", "2
-", "two",
-    );
-    let scheduler = scheduler_for(&repo);
-    let first = reload(&scheduler, &repo, None);
+    // Rewritten history loads in full: the dropped merge is gone.
     repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
-    repo.commit(
-        "f.txt",
-        "2b
-",
-        "two again",
-    );
-    let next = reload(&scheduler, &repo, Some(&first));
-    assert!(!next.is_incremental() && !next.is_unchanged());
-    assert_eq!(next.index().row_count(), 2, "the dropped commit is gone");
-    assert_eq!(hashes(&next)[0], repo.head());
-}
-
-/// A commit reachable only from `refname`: committed on a scratch branch that
-/// is then deleted.
-fn commit_only_under(repo: &TestRepo, refname: &str, subject: &str) -> String {
-    repo.git(&["checkout", "-q", "-b", "scratch"]);
-    let hash = repo.commit("hidden.txt", subject, subject);
-    repo.git(&["update-ref", refname, &hash]);
-    repo.git(&["checkout", "-q", "main"]);
-    repo.git(&["branch", "-q", "-D", "scratch"]);
-    hash
-}
-
-/// A replace ref for a commit nothing reaches, so it changes no shown commit;
-/// returns the replacement, reachable only from the replace ref.
-fn replace_ref(repo: &TestRepo) -> String {
-    let replaced = commit_only_under(repo, "refs/scratch", "replaced");
-    repo.git(&["update-ref", "-d", "refs/scratch"]);
-    commit_only_under(repo, &format!("refs/replace/{replaced}"), "replacement")
+    repo.commit("f.txt", "3b\n", "three again");
+    let rewritten = reload(&scheduler, &repo, Some(&full));
+    assert!(!rewritten.is_incremental() && !rewritten.is_unchanged());
+    let rows = hashes(&rewritten);
+    assert_eq!(rows.len(), 5, "one, two, side work, three, three again");
+    assert_eq!(rows[0], repo.head());
+    assert!(!rows.contains(&merge), "the dropped commit is gone");
 }
 
 #[test]

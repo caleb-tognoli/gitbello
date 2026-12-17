@@ -20,13 +20,15 @@ use support::TestRepo;
 /// `new.txt`. Leaves `main` checked out.
 fn diverged() -> TestRepo {
     let repo = TestRepo::init();
-    repo.commit("f.txt", "a\nb\nc\n", "base");
-    repo.branch("feat");
-    repo.commit("f.txt", "a\nB1\nc\n", "main change");
-    repo.checkout("feat");
-    repo.commit("f.txt", "a\nB2\nc\n", "feat change");
-    repo.commit("new.txt", "new\n", "feat adds a file");
-    repo.checkout("main");
+    let mut b = repo.build();
+    b.commit("f.txt", "a\nb\nc\n", "base");
+    b.branch("feat");
+    b.commit("f.txt", "a\nB1\nc\n", "main change");
+    b.switch("feat");
+    b.commit("f.txt", "a\nB2\nc\n", "feat change");
+    b.commit("new.txt", "new\n", "feat adds a file");
+    b.switch("main");
+    b.finish();
     repo
 }
 
@@ -67,11 +69,19 @@ fn conflicted(rt: &Runtime, key: &Path) -> usize {
     rt.repo(key).map_or(0, |s| s.conflict_counts().0)
 }
 
+/// Which commits HEAD lacks, then the merge previews: clean with a
+/// conflict, already in HEAD, and a fast-forward over a local edit.
 #[test]
 fn previews_clean_conflicting_and_fast_forward_merges() {
     let repo = diverged();
     repo.branch("ahead");
     let (mut rt, key) = open(&repo);
+
+    // Case: HEAD lacks feat's commits, not its own.
+    let feat = repo.git(&["rev-parse", "feat"]);
+    let main = repo.head();
+    poll_until(&mut rt, |rt, _| !rt.repo(&key).unwrap().in_head(&feat));
+    assert!(rt.repo(&key).unwrap().in_head(&main), "in HEAD: main");
 
     let p = preview(&mut rt, &key, "feat");
     assert!(!p.up_to_date && !p.can_ff);
@@ -157,58 +167,86 @@ fn merges_in_each_mode() {
 #[test]
 fn shelves_local_changes_around_a_merge() {
     let repo = diverged();
-    repo.commit("f.txt", "a\nB2\nc\n", "main agrees with feat");
+    let agreed = repo.commit("f.txt", "a\nB2\nc\n", "main agrees with feat");
     repo.write("new.txt", "my own new.txt\n");
     let (mut rt, key) = open(&repo);
     let p = preview(&mut rt, &key, "feat");
-    assert_eq!(p.overlap, [PathBuf::from("new.txt")]);
+    assert_eq!(p.overlap, [PathBuf::from("new.txt")], "overlap");
 
-    // Without shelving, git refuses to overwrite the untracked file.
+    // Case: without shelving, git refuses to overwrite the untracked file.
     let err = outcome(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::Default, None, false)
     });
-    assert!(err.is_some());
+    assert!(err.is_some(), "unshelved: refused");
     assert_eq!(read(&repo, "new.txt"), "my own new.txt\n");
 
-    // Shelved: the merge goes through and the change comes back (as a
+    // Case: shelved, the merge goes through and the change comes back (as a
     // conflicting restore, since new.txt now exists: the shelf stays).
     let job = rt.merge(&key, "feat", MergeMode::Default, None, true);
     let err = finish(&mut rt, &key, job);
-    assert!(repo
-        .git(&["log", "--format=%s"])
-        .contains("feat adds a file"));
+    assert!(
+        repo.git(&["log", "--format=%s"])
+            .contains("feat adds a file"),
+        "shelved: merged"
+    );
     if err.is_some() {
-        assert_eq!(rt.repo(&key).unwrap().shelves().len(), 1);
+        assert_eq!(rt.repo(&key).unwrap().shelves().len(), 1, "shelved");
     }
 
-    // A clean shelve-and-merge restores the changes and drops the shelf.
-    let repo = diverged();
-    repo.commit("f.txt", "a\nB2\nc\n", "main agrees with feat");
+    // Case: a clean shelve-and-merge restores the changes and drops the
+    // shelf (back before the merge, without the shelf left above).
+    repo.git(&["reset", "--quiet", "--hard", &agreed]);
+    repo.git(&["stash", "clear"]);
     repo.write("f.txt", "a\nB2\nc\nlocal\n");
-    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
     ok(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::NoFastForward, None, true)
     });
-    assert_eq!(read(&repo, "f.txt"), "a\nB2\nc\nlocal\n");
-    assert!(rt.repo(&key).unwrap().shelves().is_empty());
+    assert_eq!(read(&repo, "f.txt"), "a\nB2\nc\nlocal\n", "clean: restored");
+    assert!(
+        rt.repo(&key).unwrap().shelves().is_empty(),
+        "clean: dropped"
+    );
 }
 
+/// A shelve-and-merge that conflicts keeps the shelf; so does a
+/// shelve-and-rebase that conflicts, which offers no rebase undo.
 #[test]
-fn conflicting_shelve_and_merge_keeps_the_shelf() {
+fn conflicting_shelve_and_merge_or_rebase_keeps_the_shelf() {
     let repo = diverged();
     repo.write("other.txt", "local\n");
     repo.git(&["add", "other.txt"]);
     let (mut rt, key) = open(&repo);
+
+    // Case: merge.
     let err = outcome(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::Default, None, true)
     })
     .expect("conflicts");
-    assert_eq!(err.kind, GitErrorKind::Conflict);
+    assert_eq!(err.kind, GitErrorKind::Conflict, "merge");
     let state = rt.repo(&key).unwrap();
-    assert_eq!(state.operation(), Some(Operation::Merge));
-    assert_eq!(state.shelves().len(), 1);
-    assert!(state.shelves()[0].auto);
-    assert!(!repo.path().join("other.txt").exists());
+    assert_eq!(state.operation(), Some(Operation::Merge), "merge");
+    assert_eq!(state.shelves().len(), 1, "merge: the shelf stays");
+    assert!(state.shelves()[0].auto, "merge: automatic shelf");
+    assert!(!repo.path().join("other.txt").exists(), "merge: shelved");
+
+    // Case: rebase, from feat (the merge aborted, its shelf dropped).
+    repo.git(&["merge", "--abort"]);
+    repo.git(&["stash", "clear"]);
+    repo.checkout("feat");
+    repo.write("other.txt", "local\n");
+    settle(&mut rt, &key);
+    let err = outcome(&mut rt, &key, |rt| rt.rebase(&key, "main", true)).expect("conflicts");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "rebase");
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).unwrap();
+    assert!(
+        matches!(state.operation(), Some(Operation::Rebase { .. })),
+        "rebase"
+    );
+    assert_eq!(state.shelves().len(), 1, "rebase: the shelf stays");
+    assert!(state.shelves()[0].auto, "rebase: automatic shelf");
+    assert!(state.rebase_undo().is_none(), "rebase: no undo");
 }
 
 #[test]
@@ -398,10 +436,12 @@ fn resolves_modify_delete_and_binary_conflicts() {
 #[test]
 fn commits_a_cherry_pick_with_its_author() {
     let repo = TestRepo::init();
-    repo.commit("f.txt", "base\n", "base");
-    repo.branch("other");
-    repo.commit("f.txt", "ours\n", "ours");
-    repo.checkout("other");
+    let mut b = repo.build();
+    b.commit("f.txt", "base\n", "base");
+    b.branch("other");
+    b.commit("f.txt", "ours\n", "ours");
+    b.switch("other");
+    b.finish();
     fs::write(repo.path().join("f.txt"), "theirs\n").unwrap();
     repo.git(&[
         "commit",
@@ -446,12 +486,14 @@ fn commits_a_cherry_pick_with_its_author() {
 #[test]
 fn continues_and_skips_a_rebase() {
     let repo = TestRepo::init();
-    repo.commit("f.txt", "base\n", "base");
-    repo.branch("topic");
-    repo.commit("f.txt", "main\n", "main");
-    repo.checkout("topic");
-    repo.commit("f.txt", "topic 1\n", "topic 1");
-    repo.commit("f.txt", "topic 2\n", "topic 2");
+    let mut b = repo.build();
+    b.commit("f.txt", "base\n", "base");
+    b.branch("topic");
+    b.commit("f.txt", "main\n", "main");
+    b.switch("topic");
+    b.commit("f.txt", "topic 1\n", "topic 1");
+    b.commit("f.txt", "topic 2\n", "topic 2");
+    b.finish();
     let (mut rt, key) = open(&repo);
     let error = repo
         .try_git(&["rebase", "main"])
@@ -558,12 +600,18 @@ fn undoes_the_first_commit() {
 
 #[test]
 fn undoes_a_merge_commit_either_way() {
+    let repo = diverged();
+    let before = repo.commit("f.txt", "a\nB2\nc\n", "main agrees with feat");
+    repo.write("local.txt", "local\n");
+    let (mut rt, key) = open(&repo);
     for mode in [UndoMode::KeepChanges, UndoMode::RemoveMerge] {
-        let repo = diverged();
-        repo.commit("f.txt", "a\nB2\nc\n", "main agrees with feat");
-        let before = repo.head();
-        repo.write("local.txt", "local\n");
-        let (mut rt, key) = open(&repo);
+        // Each mode starts before the merge, with local.txt untracked (the
+        // first undo may leave feat's new.txt behind).
+        if mode == UndoMode::RemoveMerge {
+            repo.git(&["reset", "--quiet", "--hard", &before]);
+            let _ = fs::remove_file(repo.path().join("new.txt"));
+            settle(&mut rt, &key);
+        }
         ok(&mut rt, &key, |rt| {
             rt.merge(&key, "feat", MergeMode::NoFastForward, None, false)
         });
@@ -576,16 +624,6 @@ fn undoes_a_merge_commit_either_way() {
         let merged_file = repo.path().join("new.txt").exists();
         assert_eq!(merged_file, mode == UndoMode::KeepChanges, "{mode:?}");
     }
-}
-
-#[test]
-fn knows_which_commits_head_lacks() {
-    let repo = diverged();
-    let (mut rt, key) = open(&repo);
-    let feat = repo.git(&["rev-parse", "feat"]).trim().to_owned();
-    let main = repo.head();
-    poll_until(&mut rt, |rt, _| !rt.repo(&key).unwrap().in_head(&feat));
-    assert!(rt.repo(&key).unwrap().in_head(&main));
 }
 
 fn rebase_check(rt: &mut Runtime, key: &Path, target: &str) -> gitbello_core::merge::RebaseCheck {
@@ -708,22 +746,6 @@ fn rebases_and_undoes_the_rebase() {
     assert_eq!(read(&repo, "new.txt"), "new\nlocal\n");
     settle(&mut rt, &key);
     assert!(rt.repo(&key).unwrap().rebase_undo().is_none());
-}
-
-#[test]
-fn conflicting_rebase_keeps_the_shelf() {
-    let repo = diverged();
-    repo.checkout("feat");
-    repo.write("other.txt", "local\n");
-    let (mut rt, key) = open(&repo);
-    let err = outcome(&mut rt, &key, |rt| rt.rebase(&key, "main", true)).expect("conflicts");
-    assert_eq!(err.kind, GitErrorKind::Conflict);
-    settle(&mut rt, &key);
-    let state = rt.repo(&key).unwrap();
-    assert!(matches!(state.operation(), Some(Operation::Rebase { .. })));
-    assert_eq!(state.shelves().len(), 1);
-    assert!(state.shelves()[0].auto);
-    assert!(state.rebase_undo().is_none());
 }
 
 /// The diff state of the Changes view once it has loaded.
@@ -890,69 +912,90 @@ fn checks_a_cherry_pick_commit_by_commit() {
     assert_eq!(check.stop, None);
     assert_eq!(check.files, [PathBuf::from("part.txt")]);
     assert_eq!(check.body, "Why it was merged.");
+
+    // Case: picking feat's conflicting change into Changes leaves the
+    // conflict in the files but no operation.
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.cherry_pick(&key, vec![change.clone()], true, false)
+    })
+    .expect("conflict");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "into changes: {err}");
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).unwrap();
+    assert_eq!(state.operation(), None, "into changes: no operation");
+    assert!(
+        state.status().is_some_and(|s| s.has_conflicts()),
+        "into changes: conflicts"
+    );
 }
 
 /// `main` with `f.txt` and a `tweak` branch whose commit adds a line at its
 /// end; leaves `main` checked out with line 1 edited locally.
 fn tweaked() -> (TestRepo, String) {
     let repo = TestRepo::init();
-    repo.commit("f.txt", "a\nb\nc\n", "base");
-    repo.branch("tweak");
-    repo.checkout("tweak");
-    let tweak = repo.commit("f.txt", "a\nb\nc\nd\n", "tweak adds d");
-    repo.checkout("main");
+    let mut b = repo.build();
+    b.commit("f.txt", "a\nb\nc\n", "base");
+    b.branch("tweak");
+    b.switch("tweak");
+    let tweak = b.commit("f.txt", "a\nb\nc\nd\n", "tweak adds d");
+    b.switch("main");
+    let built = b.finish();
+    let tweak = built.oid(tweak);
     repo.write("f.txt", "A\nb\nc\n");
     (repo, tweak)
 }
 
 #[test]
 fn cherry_picks_as_commits_or_into_changes() {
-    // As a commit, with the origin noted: the local edit is shelved and put
-    // back after the clean pick.
+    // Case: as a commit, with the origin noted: the local edit is shelved
+    // and put back after the clean pick.
     let (repo, tweak) = tweaked();
+    let head = repo.head();
     let (mut rt, key) = open(&repo);
     rt.config_mut().cherry_pick_record_origin = true;
     ok(&mut rt, &key, |rt| {
         rt.cherry_pick(&key, vec![tweak.clone()], false, true)
     });
-    assert_eq!(subject(&repo, "HEAD"), "tweak adds d");
+    assert_eq!(subject(&repo, "HEAD"), "tweak adds d", "as a commit");
     let message = repo.git(&["log", "-1", "--format=%B"]);
     assert!(
         message.contains(&format!("(cherry picked from commit {tweak})")),
-        "{message}"
+        "as a commit: {message}"
     );
-    assert_eq!(read(&repo, "f.txt"), "A\nb\nc\nd\n");
-    assert_eq!(repo.git(&["stash", "list"]), "");
+    assert_eq!(read(&repo, "f.txt"), "A\nb\nc\nd\n", "as a commit");
+    assert_eq!(repo.git(&["stash", "list"]), "", "as a commit: no shelf");
 
-    // Leave in Changes: HEAD stays, the change is staged, and the shelf
-    // with the local edit waits.
-    let (repo, tweak) = tweaked();
-    let (mut rt, key) = open(&repo);
-    let head = repo.head();
+    // Case: Leave in Changes (from the same start): HEAD stays, the change
+    // is staged, and the shelf with the local edit waits.
+    rt.config_mut().cherry_pick_record_origin = false;
+    repo.git(&["reset", "--quiet", "--hard", &head]);
+    repo.write("f.txt", "A\nb\nc\n");
+    settle(&mut rt, &key);
     ok(&mut rt, &key, |rt| {
         rt.cherry_pick(&key, vec![tweak.clone()], true, true)
     });
-    assert_eq!(repo.head(), head);
-    assert_eq!(read(&repo, "f.txt"), "a\nb\nc\nd\n");
+    assert_eq!(repo.head(), head, "into changes: HEAD stays");
+    assert_eq!(read(&repo, "f.txt"), "a\nb\nc\nd\n", "into changes");
     assert_eq!(repo.git(&["status", "--porcelain"]), "M  f.txt");
-    assert!(repo
-        .git(&["stash", "list"])
-        .contains("Left when cherry-picking"));
-    assert_eq!(rt.repo(&key).unwrap().operation(), None);
+    assert!(
+        repo.git(&["stash", "list"])
+            .contains("Left when cherry-picking"),
+        "into changes: the shelf waits"
+    );
+    assert_eq!(rt.repo(&key).unwrap().operation(), None, "into changes");
 
-    // Several commits as commits undo as one run.
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "a\n", "base");
-    repo.branch("topic");
-    repo.checkout("topic");
+    // Case: several commits as commits undo as one run.
+    repo.git(&["reset", "--quiet", "--hard", &head]);
+    repo.git(&["stash", "clear"]);
+    repo.checkout("tweak");
     let one = repo.commit("one.txt", "1\n", "topic one");
     let two = repo.commit("two.txt", "2\n", "topic two");
     repo.checkout("main");
-    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
     ok(&mut rt, &key, |rt| {
         rt.cherry_pick(&key, vec![one.clone(), two.clone()], false, false)
     });
-    assert_eq!(subject(&repo, "HEAD"), "topic two");
+    assert_eq!(subject(&repo, "HEAD"), "topic two", "a run");
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
     });
@@ -964,20 +1007,4 @@ fn cherry_picks_as_commits_or_into_changes() {
         run.map(|r| (r.operation, r.count)),
         Some((Operation::CherryPick, 2))
     );
-}
-
-#[test]
-fn a_conflicting_pick_into_changes_leaves_no_operation() {
-    let repo = diverged();
-    let change = repo.git(&["rev-parse", "feat~1"]);
-    let (mut rt, key) = open(&repo);
-    let err = outcome(&mut rt, &key, |rt| {
-        rt.cherry_pick(&key, vec![change.clone()], true, false)
-    })
-    .expect("conflict");
-    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
-    settle(&mut rt, &key);
-    let state = rt.repo(&key).unwrap();
-    assert_eq!(state.operation(), None);
-    assert!(state.status().is_some_and(|s| s.has_conflicts()));
 }

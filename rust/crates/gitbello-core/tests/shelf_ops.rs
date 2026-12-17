@@ -130,24 +130,21 @@ fn shelves_follow_a_renamed_branch_and_go_back_on_undo() {
         .repo(&key)
         .expect("open")
         .can_undo_rename_branch("töpic", "renamed"));
-}
 
-#[test]
-fn undoing_a_rename_is_refused_once_the_old_name_is_taken() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    repo.branch("topic");
-    let (mut rt, key) = open(&repo);
+    // Undoing a rename is refused once the old name is taken again.
     ok(&mut rt, &key, |rt| {
-        rt.ref_op(&key, rename("topic", "renamed"))
+        rt.ref_op(&key, rename("töpic", "renamed"))
     });
-    repo.branch("topic");
+    repo.branch("töpic");
     let error = outcome(&mut rt, &key, |rt| {
-        rt.undo_rename_branch(&key, "topic", "renamed")
+        rt.undo_rename_branch(&key, "töpic", "renamed")
     })
     .expect("refused");
-    assert_eq!(error.kind, GitErrorKind::Stale, "{error}");
-    assert!(error.stderr.contains("topic exists again"), "{error}");
+    assert_eq!(error.kind, GitErrorKind::Stale, "taken: {error}");
+    assert!(
+        error.stderr.contains("töpic exists again"),
+        "taken: {error}"
+    );
 }
 
 #[test]
@@ -238,25 +235,31 @@ fn a_shelf_moves_to_another_branch_and_back() {
         (shelf.oid.as_str(), Some("main"), true)
     );
     assert!(!rt.repo(&key).expect("open").can_undo_shelf_move(&shelf.oid));
-}
 
-#[test]
-fn undoing_a_move_is_refused_once_the_shelf_moved_on() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    repo.branch("other");
-    stash_new(&repo, "a.txt", "gitbello-shelf: main: work");
-    let (mut rt, key) = open(&repo);
-    let shelf = named(&rt, &key, "work");
-    ok(&mut rt, &key, |rt| rt.move_shelf(&key, &shelf.oid, "other"));
-    // Moved again outside gitbello's undo record.
-    let oid = shelf.oid.clone();
-    repo.git(&["stash", "drop", "--quiet"]);
-    repo.git(&["stash", "store", "-m", "gitbello-shelf: third: work", &oid]);
+    // Moved again outside gitbello's undo record: Undo is refused.
+    let newer = named(&rt, &key, "newer");
+    ok(&mut rt, &key, |rt| rt.move_shelf(&key, &newer.oid, "other"));
+    let at = repo
+        .git(&["stash", "list", "--format=%H"])
+        .lines()
+        .position(|oid| oid == newer.oid)
+        .expect("the moved shelf is a stash");
+    repo.git(&["stash", "drop", "--quiet", &format!("stash@{{{at}}}")]);
+    repo.git(&[
+        "stash",
+        "store",
+        "-m",
+        "gitbello-shelf: third: newer",
+        &newer.oid,
+    ]);
     refresh_stashes(&mut rt, &key);
-    let error = outcome(&mut rt, &key, |rt| rt.undo_shelf_move(&key, &oid)).expect("refused");
-    assert_eq!(error.kind, GitErrorKind::Stale, "{error}");
-    assert_eq!(named(&rt, &key, "work").branch.as_deref(), Some("third"));
+    let error = outcome(&mut rt, &key, |rt| rt.undo_shelf_move(&key, &newer.oid)).expect("refused");
+    assert_eq!(error.kind, GitErrorKind::Stale, "moved on: {error}");
+    assert_eq!(
+        named(&rt, &key, "newer").branch.as_deref(),
+        Some("third"),
+        "moved on: left where it is"
+    );
 }
 
 #[test]

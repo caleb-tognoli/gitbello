@@ -14,10 +14,6 @@ use support::TestRepo;
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn runtime() -> Runtime {
-    Runtime::new(Config::default(), None).expect("git available")
-}
-
 /// Polls until `done` returns true for an event (or the runtime state);
 /// returns every event seen.
 fn poll_until(
@@ -56,15 +52,26 @@ fn open_ready(rt: &mut Runtime, path: &Path) -> PathBuf {
     key
 }
 
+/// Settles the watcher after a load, so the next change starts fresh.
+fn quiet(rt: &mut Runtime) {
+    std::thread::sleep(Duration::from_millis(300));
+    rt.poll();
+}
+
 #[test]
-fn opening_resolves_and_loads_everything() {
+fn a_repository_opens_follows_changes_and_closes() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     repo.git(&["tag", "v1"]);
     repo.write("dirty.txt", "x");
-    let mut rt = runtime();
+    let config_path = repo.sibling("cönfig").join("config.toml");
+    let mut rt = Runtime::new(Config::default(), Some(config_path.clone())).expect("git available");
+
+    // Opening resolves the key and loads everything; opening again gives the same key.
     let key = rt.open(repo.path());
     assert_eq!(key, normalize(repo.path()));
+    assert_eq!(rt.open(repo.path()), key);
+    assert_eq!(rt.repos().count(), 1);
     let events = poll_until(&mut rt, |_, ev| {
         ev.iter().any(|e| matches!(e, RuntimeEvent::Opened { .. }))
             && RefreshKind::ALL.iter().all(|k| updated(ev, &key, *k))
@@ -89,84 +96,57 @@ fn opening_resolves_and_loads_everything() {
     );
     let entry = &rt.library().entries()[0];
     assert!(entry.last_opened_at.is_some() && entry.path == key);
-}
 
-#[test]
-fn opening_twice_returns_the_same_key() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let mut rt = runtime();
-    let a = rt.open(repo.path());
-    let b = rt.open(repo.path());
-    assert_eq!(a, b);
-    assert_eq!(rt.repos().count(), 1);
-}
+    // The config saves with its open tabs.
+    let tabs = vec![
+        OpenTab::Page("home".into()),
+        OpenTab::Repo(key.clone()),
+        OpenTab::Page("activity".into()),
+    ];
+    rt.config_mut().open_tabs = tabs.clone();
+    rt.save_config().unwrap();
+    let (loaded, error) = Runtime::load_config(Some(&config_path));
+    assert!(error.is_none());
+    assert_eq!(loaded.open_tabs, tabs);
 
-#[test]
-fn opening_a_plain_folder_fails_with_a_classified_error() {
-    let repo = TestRepo::init();
-    let mut rt = runtime();
-    let key = rt.open(&repo.non_repo_dir());
+    // A plain folder fails with a classified error.
+    let plain = rt.open(&repo.non_repo_dir());
     let events = poll_until(&mut rt, |_, ev| {
         ev.iter()
             .any(|e| matches!(e, RuntimeEvent::OpenFailed { .. }))
     });
     let error = events.iter().find_map(|e| match e {
-        RuntimeEvent::OpenFailed { repo, error } if *repo == key => Some(error.clone()),
+        RuntimeEvent::OpenFailed { repo, error } if *repo == plain => Some(error.clone()),
         _ => None,
     });
     assert_eq!(error.map(|e| e.kind), Some(GitErrorKind::NotARepository));
-    assert!(rt.repo(&key).unwrap().open_error().is_some());
-}
+    assert!(rt.repo(&plain).unwrap().open_error().is_some());
+    rt.close(&plain);
 
-#[test]
-fn outside_changes_arrive_through_the_watcher() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let mut rt = runtime();
-    let key = open_ready(&mut rt, repo.path());
-    std::thread::sleep(Duration::from_millis(300));
-    rt.poll();
-
+    // An outside edit arrives through the watcher.
+    quiet(&mut rt);
     repo.write("a.txt", "changed outside\n");
     poll_until(&mut rt, |rt, _| {
-        rt.repo(&key).is_some_and(|s| s.badge().changed == 1)
+        rt.repo(&key).is_some_and(|s| s.badge().changed == 2)
     });
-}
 
-#[test]
-fn a_new_commit_reloads_the_graph_once() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let mut rt = runtime();
-    let key = open_ready(&mut rt, repo.path());
-    std::thread::sleep(Duration::from_millis(300));
-    rt.poll();
-
+    // A new commit moves HEAD and the branch: the graph reloads once.
+    quiet(&mut rt);
     repo.commit("a.txt", "b\n", "second");
-    let events = poll_until(&mut rt, |rt, _| {
+    let mut events = poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
             .and_then(|s| s.graph())
             .is_some_and(|g| g.progress().is_finished() && g.row_count() == 2)
     });
-    // Status (HEAD moved) and refs (branch moved) both changed; one reload.
     std::thread::sleep(Duration::from_millis(400));
-    let mut events = events;
     events.extend(rt.poll());
     let resets = events
         .iter()
         .filter(|e| matches!(e, RuntimeEvent::GraphReset { .. }))
         .count();
     assert_eq!(resets, 1, "{events:#?}");
-}
 
-#[test]
-fn focus_refresh_picks_up_changes_and_close_forgets_the_repo() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let mut rt = runtime();
-    let key = open_ready(&mut rt, repo.path());
-    // A focus refresh runs; with nothing changed it lands without an event.
+    // A focus refresh with nothing changed lands without an event; with a change it updates.
     rt.on_focus(&key);
     poll_until(&mut rt, |_, ev| {
         ev.iter()
@@ -175,14 +155,11 @@ fn focus_refresh_picks_up_changes_and_close_forgets_the_repo() {
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key).is_some_and(|s| s.refreshing().is_empty())
     });
-    repo.write(
-        "a.txt", "changed
-",
-    );
+    repo.write("a.txt", "changed\n");
     rt.on_focus(&key);
-    let events = poll_until(&mut rt, |_, ev| updated(ev, &key, RefreshKind::Status));
-    assert!(updated(&events, &key, RefreshKind::Status));
+    poll_until(&mut rt, |_, ev| updated(ev, &key, RefreshKind::Status));
 
+    // Closing forgets the repository: later edits send nothing.
     rt.close(&key);
     assert!(rt.repo(&key).is_none());
     repo.write("a.txt", "after close\n");
@@ -193,23 +170,4 @@ fn focus_refresh_picks_up_changes_and_close_forgets_the_repo() {
         .filter(|e| !matches!(e, RuntimeEvent::CommandsLogged))
         .collect();
     assert!(late.is_empty(), "{late:#?}");
-}
-
-#[test]
-fn saves_config_with_open_tabs() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let config_path = repo.sibling("cönfig").join("config.toml");
-    let mut rt = Runtime::new(Config::default(), Some(config_path.clone())).unwrap();
-    let key = rt.open(repo.path());
-    let tabs = vec![
-        OpenTab::Page("home".into()),
-        OpenTab::Repo(key),
-        OpenTab::Page("activity".into()),
-    ];
-    rt.config_mut().open_tabs = tabs.clone();
-    rt.save_config().unwrap();
-    let (loaded, error) = Runtime::load_config(Some(&config_path));
-    assert!(error.is_none());
-    assert_eq!(loaded.open_tabs, tabs);
 }

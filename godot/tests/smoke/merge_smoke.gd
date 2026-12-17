@@ -200,25 +200,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return box.summary().is_empty()),
 			"the merge's message goes with it: %s" % box.summary())
 
-	# Rebase topic onto main: the check stops at topic's first commit.
-	expect(await _switch(ops, session, "topic"), "on topic to rebase it")
-	ops.merge_into_current("refs/heads/main", "main")
-	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")),
-			"Rebase can be picked: %s" % dialog.strategy_reason("rebase"))
-	expect(dialog.set_strategy("rebase"), "Rebase is picked")
-	expect_eq(dialog.title, "Rebase topic", "the title says what is rebased")
-	expect(await wait_until(func() -> bool: return dialog.summary_texts().has("Conflicts")),
-			"the check finds the stop: %s" % dialog.summary_texts())
-	expect_eq(ok.text, "Shelve changes and rebase", "local changes go on a shelf first")
-	expect_eq(dialog.summary_texts(), PackedStringArray(["Conflicts", "1 file", "1 shelved"]), "the badges say so")
-	expect_eq(dialog.conflict_paths(), PackedStringArray(["conflict.txt"]), "it lists where it stops")
-	expect_eq(dialog.commits_section().header_text(), "To replay · 2", "topic's commits are replayed")
-	expect(dialog.incoming_section().visible and dialog.incoming_section().is_folded(), "main's commits come in, folded")
-	expect(not dialog.message_edit().visible, "a rebase has no message")
-	dialog.hide()
-
 	# A clean rebase, then Undo puts the branch back.
-	expect(await _switch(ops, session, "main"), "back on main")
 	session.create_branch("side", "main", false)
 	expect(await wait_until(func() -> bool: return _has_branch(session, "side")), "created side")
 	write_file(repo.path_join("main2.txt"), "main\n")

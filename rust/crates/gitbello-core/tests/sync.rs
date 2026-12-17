@@ -30,129 +30,6 @@ fn tracking(rt: &Runtime, key: &std::path::Path) -> (u32, u32) {
     (status.ahead, status.behind)
 }
 
-#[test]
-fn fetch_reports_behind_and_pull_fast_forwards() {
-    let (repo, other) = shared();
-    repo.push_from(&other, "b.txt", "b\n", "from the other clone");
-    let (mut rt, key) = open(&repo);
-    assert_eq!(tracking(&rt, &key), (0, 0));
-    assert!(rt.repo(&key).unwrap().can_fetch());
-    assert_eq!(rt.repo(&key).unwrap().remotes(), ["origin"]);
-
-    let job = rt.fetch(&key);
-    assert_eq!(rt.fetch(&key), job, "a second fetch joins the running one");
-    assert!(rt.repo(&key).unwrap().is_fetching());
-    succeed(&mut rt, &key, job);
-    assert!(!rt.repo(&key).unwrap().is_fetching());
-    assert_eq!(tracking(&rt, &key), (0, 1));
-
-    // Local changes survive the pull (autostash).
-    repo.write("a.txt", "local edit\n");
-    assert!(rt.repo(&key).unwrap().can_pull());
-    let job = rt.pull(&key, None);
-    succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (0, 0));
-    assert_eq!(
-        fs::read_to_string(repo.path().join("b.txt")).unwrap(),
-        "b\n"
-    );
-    assert_eq!(
-        fs::read_to_string(repo.path().join("a.txt")).unwrap(),
-        "local edit\n"
-    );
-}
-
-#[test]
-fn pull_names_the_upstream_when_the_branch_lists_several_merge_refs() {
-    let (repo, other) = shared();
-    repo.push_from(&other, "b.txt", "b\n", "from the other clone");
-    repo.git(&["push", "--quiet", "origin", "main:extra"]);
-    // A second merge ref makes a bare `git pull --ff-only` fail with
-    // "Cannot fast-forward to multiple branches".
-    repo.git(&["config", "--add", "branch.main.merge", "refs/heads/extra"]);
-    let (mut rt, key) = open(&repo);
-    let job = rt.fetch(&key);
-    succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (0, 1));
-
-    let job = rt.pull(&key, Some(PullMode::FastForwardOnly));
-    succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (0, 0));
-    assert_eq!(
-        fs::read_to_string(repo.path().join("b.txt")).unwrap(),
-        "b\n"
-    );
-}
-
-#[test]
-fn diverged_pull_refuses_then_merges_or_rebases() {
-    let (repo, other) = shared();
-    repo.push_from(&other, "b.txt", "b\n", "theirs");
-    repo.commit("c.txt", "c\n", "ours");
-    let (mut rt, key) = open(&repo);
-    let job = rt.fetch(&key);
-    succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (1, 1));
-
-    let job = rt.pull(&key, Some(PullMode::FastForwardOnly));
-    let err = finish(&mut rt, &key, job).expect("ff-only cannot pull diverged branches");
-    assert_eq!(err.kind, GitErrorKind::Diverged, "{err}");
-
-    let job = rt.pull(&key, Some(PullMode::Rebase));
-    succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (1, 0));
-    let parents = repo.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
-    assert_eq!(parents.split(' ').count(), 2, "rebased: no merge commit");
-
-    // A merge pull from a fresh divergence makes a merge commit.
-    repo.push_from(&other, "d.txt", "d\n", "theirs again");
-    repo.commit("e.txt", "e\n", "ours again");
-    let job = rt.fetch(&key);
-    succeed(&mut rt, &key, job);
-    let job = rt.pull(&key, Some(PullMode::Merge));
-    succeed(&mut rt, &key, job);
-    let parents = repo.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
-    assert_eq!(parents.split(' ').count(), 3, "a merge commit");
-    assert_eq!(tracking(&rt, &key).1, 0);
-}
-
-#[test]
-fn push_updates_the_upstream_and_sets_one_for_new_branches() {
-    let (repo, other) = shared();
-    repo.commit("b.txt", "b\n", "to push");
-    let (mut rt, key) = open(&repo);
-    assert_eq!(tracking(&rt, &key), (1, 0));
-    assert!(rt.repo(&key).unwrap().can_push());
-    let job = rt.push(&key, None);
-    succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (0, 0));
-    assert_eq!(
-        repo.git(&["rev-parse", "refs/remotes/origin/main"]),
-        repo.head()
-    );
-
-    // A branch without upstream is pushed under its own name and tracks it.
-    repo.git(&["switch", "--quiet", "-c", "topic"]);
-    repo.commit("t.txt", "t\n", "topic work");
-    settle(&mut rt, &key);
-    assert_eq!(rt.repo(&key).unwrap().upstream_of("topic"), None);
-    let job = rt.push(&key, None);
-    succeed(&mut rt, &key, job);
-    assert_eq!(
-        rt.repo(&key).unwrap().upstream_of("topic"),
-        Some(("origin".to_owned(), "topic".to_owned()))
-    );
-
-    // Someone else pushed to main: our push is rejected as non-fast-forward.
-    repo.git(&["switch", "--quiet", "main"]);
-    repo.push_from(&other, "x.txt", "x\n", "theirs");
-    repo.commit("y.txt", "y\n", "ours");
-    settle(&mut rt, &key);
-    let job = rt.push(&key, None);
-    let err = finish(&mut rt, &key, job).expect("rejected");
-    assert_eq!(err.kind, GitErrorKind::NonFastForward, "{err}");
-}
-
 /// Waits until HEAD's info (which says whether the branch was rewritten)
 /// matches HEAD again, then returns the rewrite state.
 fn rewrite_after_settle(
@@ -190,25 +67,155 @@ fn push_as(repo: &TestRepo, dir: &std::path::Path, branch: &str, email: &str, fi
 }
 
 #[test]
-fn amending_a_pushed_commit_is_a_rewrite_and_force_pushes_with_a_pinned_lease() {
+fn fetches_pulls_and_pushes_the_default_branch() {
     let (repo, other) = shared();
-    repo.git(&["switch", "--quiet", "-c", "topic"]);
-    repo.commit("t.txt", "t\n", "topic work");
+    repo.push_from(&other, "b.txt", "b\n", "from the other clone");
     let (mut rt, key) = open(&repo);
+    assert_eq!(tracking(&rt, &key), (0, 0));
+    assert!(rt.repo(&key).unwrap().can_fetch());
+    assert_eq!(rt.repo(&key).unwrap().remotes(), ["origin"]);
+
+    // Fetch reports behind; a second fetch joins the running one.
+    let job = rt.fetch(&key);
+    assert_eq!(rt.fetch(&key), job, "a second fetch joins the running one");
+    assert!(rt.repo(&key).unwrap().is_fetching());
+    succeed(&mut rt, &key, job);
+    assert!(!rt.repo(&key).unwrap().is_fetching());
+    assert_eq!(tracking(&rt, &key), (0, 1), "fetch");
+
+    // Pull fast-forwards; local changes survive it (autostash).
+    repo.write("a.txt", "local edit\n");
+    assert!(rt.repo(&key).unwrap().can_pull());
+    let job = rt.pull(&key, None);
+    succeed(&mut rt, &key, job);
+    assert_eq!(tracking(&rt, &key), (0, 0), "pull");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("b.txt")).unwrap(),
+        "b\n"
+    );
+    assert_eq!(
+        fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "local edit\n",
+        "pull: autostash"
+    );
+    repo.git(&["checkout", "--quiet", "--", "a.txt"]);
+
+    // Several merge refs: a bare `git pull --ff-only` fails with "Cannot
+    // fast-forward to multiple branches", so the pull names the upstream.
+    repo.push_from(&other, "c.txt", "c\n", "again from the other clone");
+    repo.git(&["push", "--quiet", "origin", "main:extra"]);
+    repo.git(&["config", "--add", "branch.main.merge", "refs/heads/extra"]);
+    let job = rt.fetch(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(tracking(&rt, &key), (0, 1), "several merge refs");
+    let job = rt.pull(&key, Some(PullMode::FastForwardOnly));
+    succeed(&mut rt, &key, job);
+    assert_eq!(tracking(&rt, &key), (0, 0), "several merge refs");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("c.txt")).unwrap(),
+        "c\n",
+        "several merge refs"
+    );
+    repo.git(&["config", "--unset", "branch.main.merge", "refs/heads/extra"]);
+
+    // Diverged: ff-only refuses, then a rebase pull.
+    repo.push_from(&other, "d.txt", "d\n", "theirs");
+    repo.commit("e.txt", "e\n", "ours");
+    let job = rt.fetch(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(tracking(&rt, &key), (1, 1), "diverged");
+    let job = rt.pull(&key, Some(PullMode::FastForwardOnly));
+    let err = finish(&mut rt, &key, job).expect("ff-only cannot pull diverged branches");
+    assert_eq!(err.kind, GitErrorKind::Diverged, "diverged: {err}");
+    let job = rt.pull(&key, Some(PullMode::Rebase));
+    succeed(&mut rt, &key, job);
+    assert_eq!(tracking(&rt, &key), (1, 0), "rebased");
+    let parents = repo.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+    assert_eq!(parents.split(' ').count(), 2, "rebased: no merge commit");
+
+    // A merge pull from a fresh divergence makes a merge commit.
+    repo.push_from(&other, "f.txt", "f\n", "theirs again");
+    repo.commit("g.txt", "g\n", "ours again");
+    let job = rt.fetch(&key);
+    succeed(&mut rt, &key, job);
+    let job = rt.pull(&key, Some(PullMode::Merge));
+    succeed(&mut rt, &key, job);
+    let parents = repo.git(&["rev-list", "--parents", "-n", "1", "HEAD"]);
+    assert_eq!(parents.split(' ').count(), 3, "a merge commit");
+    assert_eq!(tracking(&rt, &key).1, 0, "merged");
+
+    // Push updates the upstream.
+    settle(&mut rt, &key);
+    assert!(rt.repo(&key).unwrap().can_push(), "push");
     let job = rt.push(&key, None);
     succeed(&mut rt, &key, job);
-    assert_eq!(rt.repo(&key).unwrap().upstream_rewrite(), None);
+    assert_eq!(tracking(&rt, &key), (0, 0), "push");
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/remotes/origin/main"]),
+        repo.head(),
+        "push"
+    );
 
+    // Rewriting the pushed default branch is a shared rewrite.
+    repo.git(&["commit", "--amend", "--quiet", "-m", "merged, amended"]);
+    let shared_rewrite = Some(UpstreamRewrite { shared: true });
+    assert_eq!(
+        rewrite_after_settle(&mut rt, &key, shared_rewrite),
+        shared_rewrite,
+        "default branch rewritten"
+    );
+    repo.git(&["reset", "--quiet", "--hard", "origin/main"]);
+
+    // A branch without upstream is pushed under its own name and tracks it.
+    repo.git(&["switch", "--quiet", "-c", "topic"]);
+    repo.commit("t.txt", "t\n", "topic work");
+    settle(&mut rt, &key);
+    assert_eq!(rt.repo(&key).unwrap().upstream_of("topic"), None);
+    let job = rt.push(&key, None);
+    succeed(&mut rt, &key, job);
+    assert_eq!(
+        rt.repo(&key).unwrap().upstream_of("topic"),
+        Some(("origin".to_owned(), "topic".to_owned())),
+        "new branch pushed"
+    );
+
+    // Someone else pushed to main: our push is rejected as non-fast-forward.
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.push_from(&other, "x.txt", "x\n", "theirs");
+    repo.commit("y.txt", "y\n", "ours");
+    settle(&mut rt, &key);
+    let job = rt.push(&key, None);
+    let err = finish(&mut rt, &key, job).expect("rejected");
+    assert_eq!(err.kind, GitErrorKind::NonFastForward, "rejected: {err}");
+}
+
+#[test]
+fn a_rewrite_is_an_own_commit_replaced_on_a_pushed_branch() {
+    let (repo, other) = shared();
+    let (mut rt, key) = open(&repo);
+    // Starts branch `name` from main with a commit of its own and pushes it.
+    let start = |rt: &mut Runtime, name: &str| {
+        repo.git(&["switch", "--quiet", "-c", name, "main"]);
+        repo.commit(&format!("{name}.txt"), "t\n", &format!("{name} work"));
+        settle(rt, &key);
+        let job = rt.push(&key, None);
+        succeed(rt, &key, job);
+    };
+
+    // Amending a pushed commit is a rewrite, force-pushed with a lease
+    // pinned to what was pushed.
+    start(&mut rt, "topic");
+    assert_eq!(rt.repo(&key).unwrap().upstream_rewrite(), None, "amend");
     repo.git(&["commit", "--amend", "--quiet", "-m", "topic work, amended"]);
     let own = Some(UpstreamRewrite { shared: false });
-    assert_eq!(rewrite_after_settle(&mut rt, &key, own), own);
-    assert_eq!(tracking(&rt, &key), (1, 1));
+    assert_eq!(rewrite_after_settle(&mut rt, &key, own), own, "amend");
+    assert_eq!(tracking(&rt, &key), (1, 1), "amend");
     let pushed = repo.git(&["rev-parse", "refs/remotes/origin/topic"]);
     let lease = rt.repo(&key).unwrap().push_lease().expect("a lease");
-    assert_eq!(lease, pushed);
+    assert_eq!(lease, pushed, "amend: the lease");
     let job = rt.push(&key, Some(&lease));
     succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (0, 0));
+    assert_eq!(tracking(&rt, &key), (0, 0), "amend: force-pushed");
     assert_eq!(
         repo.git(&["rev-parse", "refs/remotes/origin/topic"]),
         repo.head()
@@ -224,12 +231,16 @@ fn amending_a_pushed_commit_is_a_rewrite_and_force_pushes_with_a_pinned_lease() 
         "-m",
         "topic work, amended twice",
     ]);
-    assert_eq!(rewrite_after_settle(&mut rt, &key, own), own);
+    assert_eq!(rewrite_after_settle(&mut rt, &key, own), own, "amend twice");
     let lease = rt.repo(&key).unwrap().push_lease().expect("a lease");
     push_as(&repo, &other, "topic", "bob@example.com", "b.txt");
     let job = rt.fetch(&key);
     succeed(&mut rt, &key, job);
-    assert_eq!(rewrite_after_settle(&mut rt, &key, None), None);
+    assert_eq!(
+        rewrite_after_settle(&mut rt, &key, None),
+        None,
+        "teammate on top"
+    );
     let theirs = repo.git(&["rev-parse", "refs/remotes/origin/topic"]);
     assert_ne!(theirs, lease);
     let job = rt.push(&key, Some(&lease));
@@ -241,68 +252,38 @@ fn amending_a_pushed_commit_is_a_rewrite_and_force_pushes_with_a_pinned_lease() 
     succeed(&mut rt, &key, job);
     assert_eq!(
         repo.git(&["rev-parse", "refs/remotes/origin/topic"]),
-        theirs
+        theirs,
+        "nothing forced"
     );
-}
 
-#[test]
-fn a_teammates_commit_dropped_locally_is_not_a_rewrite() {
-    let (repo, other) = shared();
-    repo.git(&["switch", "--quiet", "-c", "topic"]);
-    repo.commit("t.txt", "t\n", "topic work");
-    let (mut rt, key) = open(&repo);
-    let job = rt.push(&key, None);
-    succeed(&mut rt, &key, job);
-    push_as(&repo, &other, "topic", "bob@example.com", "b.txt");
+    // A teammate's commit dropped locally is not a rewrite: it was on this
+    // branch (its reflog) but is not ours.
+    start(&mut rt, "dropped");
+    push_as(&repo, &other, "dropped", "bob@example.com", "b.txt");
     let job = rt.pull(&key, None);
     succeed(&mut rt, &key, job);
-    // Their commit was on this branch (its reflog) but is not ours.
     repo.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
     repo.commit("c.txt", "c\n", "ours instead");
-    assert_eq!(rewrite_after_settle(&mut rt, &key, None), None);
-    assert_eq!(tracking(&rt, &key), (1, 1));
-}
+    assert_eq!(
+        rewrite_after_settle(&mut rt, &key, None),
+        None,
+        "teammate's commit dropped"
+    );
+    assert_eq!(tracking(&rt, &key), (1, 1), "teammate's commit dropped");
 
-#[test]
-fn your_own_push_from_another_clone_is_not_a_rewrite() {
-    let (repo, other) = shared();
-    repo.git(&["switch", "--quiet", "-c", "topic"]);
-    repo.commit("t.txt", "t\n", "topic work");
-    let (mut rt, key) = open(&repo);
-    let job = rt.push(&key, None);
-    succeed(&mut rt, &key, job);
-    // Yours, but this branch never pointed at it: a real divergence.
-    push_as(&repo, &other, "topic", "ada@example.com", "b.txt");
+    // Your own push from another clone is not a rewrite: yours, but this
+    // branch never pointed at it: a real divergence.
+    start(&mut rt, "mine");
+    push_as(&repo, &other, "mine", "ada@example.com", "b.txt");
     repo.commit("c.txt", "c\n", "here");
     let job = rt.fetch(&key);
     succeed(&mut rt, &key, job);
-    assert_eq!(tracking(&rt, &key), (1, 1));
-    assert_eq!(rewrite_after_settle(&mut rt, &key, None), None);
-}
-
-#[test]
-fn rewriting_the_default_branch_is_a_shared_rewrite() {
-    let (repo, _other) = shared();
-    repo.commit("b.txt", "b\n", "second");
-    let (mut rt, key) = open(&repo);
-    let job = rt.push(&key, None);
-    succeed(&mut rt, &key, job);
-    repo.git(&["commit", "--amend", "--quiet", "-m", "second, amended"]);
-    let shared = Some(UpstreamRewrite { shared: true });
-    assert_eq!(rewrite_after_settle(&mut rt, &key, shared), shared);
-}
-
-#[test]
-fn nothing_to_sync_without_remotes_or_upstream() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let (mut rt, key) = open(&repo);
-    let state = rt.repo(&key).unwrap();
-    assert!(!state.can_fetch() && !state.can_pull() && !state.can_push());
-    assert_eq!(state.default_remote(), None);
-    assert_eq!(rt.fetch(&key), None);
-    assert_eq!(rt.pull(&key, None), None);
-    assert_eq!(rt.push(&key, None), None);
+    assert_eq!(tracking(&rt, &key), (1, 1), "own push elsewhere");
+    assert_eq!(
+        rewrite_after_settle(&mut rt, &key, None),
+        None,
+        "own push elsewhere"
+    );
 }
 
 #[test]
@@ -459,7 +440,9 @@ fn auto_fetch_runs_once_per_repository_across_its_worktrees() {
     });
     // One fetch moves every worktree's remote-tracking refs, so the next
     // waits a whole interval, whichever worktree runs it.
-    let starts = auto_fetch_starts(&mut rt, WAIT, |s| s.len() >= 4);
+    // Each cycle is a fetch and an interval: under load four take longer than
+    // WAIT, so this waits up to a minute (it ends at the fourth start).
+    let starts = auto_fetch_starts(&mut rt, Duration::from_secs(60), |s| s.len() >= 4);
     assert!(starts.len() >= 4, "auto-fetches: {}", starts.len());
     for pair in starts.windows(2) {
         let gap = pair[1] - pair[0];

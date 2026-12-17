@@ -59,16 +59,20 @@ fn finish(search: &CommitSearch, repo: &TestRepo) {
     }
 }
 
+/// One linear history of several search chunks: a search following its
+/// load, cancelling, then short hashes over a finished load.
 #[test]
-fn search_follows_a_load_in_progress_and_matches_a_full_scan() {
+fn a_long_history_s_search_follows_the_load_cancels_and_matches_hashes() {
     let repo = TestRepo::init();
     let commits = 2 * SEARCH_CHUNK_ROWS + 300;
     repo.fast_import(&linear_history(commits));
+
+    // The search follows a load in progress and matches a full scan.
     let loader = GraphLoader::start(repo.runner().clone(), repo.path().to_path_buf());
     // Started right away, so (on most runs) rows are still arriving.
-    let search = text_search("change 1", &loader).expect("a query");
-    finish(&search, &repo);
-    assert_eq!(search.searched(), commits);
+    let text = text_search("change 1", &loader).expect("a query");
+    finish(&text, &repo);
+    assert_eq!(text.searched(), commits);
 
     let mut expected = Vec::new();
     let index = loader.index();
@@ -76,8 +80,8 @@ fn search_follows_a_load_in_progress_and_matches_a_full_scan() {
         .expect("a query")
         .scan(&index, 0..commits, &mut expected);
     let expected: Vec<usize> = expected.iter().map(|&row| row as usize).collect();
-    assert_eq!(search.match_count(), expected.len());
-    assert_eq!(search.matches(0, usize::MAX), expected);
+    assert_eq!(text.match_count(), expected.len());
+    assert_eq!(text.matches(0, usize::MAX), expected);
     // Newest first: "Change 8492" ... down to "Change 1".
     assert_eq!(
         index
@@ -89,13 +93,13 @@ fn search_follows_a_load_in_progress_and_matches_a_full_scan() {
     // Stepping wraps around and works from rows that are not matches.
     let first = expected[0];
     let last = *expected.last().expect("matches");
-    assert_eq!(search.next_match(last, true), Some(first));
-    assert_eq!(search.next_match(first, false), Some(last));
-    assert_eq!(search.next_match(first, true), Some(expected[1]));
-    assert_eq!(search.next_match(first + 1, false), Some(first));
-    assert_eq!(search.match_index(expected[1]), Some(1));
-    assert!(search.is_match(first));
-    assert!(!search.is_match(first + 1) || expected.contains(&(first + 1)));
+    assert_eq!(text.next_match(last, true), Some(first));
+    assert_eq!(text.next_match(first, false), Some(last));
+    assert_eq!(text.next_match(first, true), Some(expected[1]));
+    assert_eq!(text.next_match(first + 1, false), Some(first));
+    assert_eq!(text.match_index(expected[1]), Some(1));
+    assert!(text.is_match(first));
+    assert!(!text.is_match(first + 1) || expected.contains(&(first + 1)));
 
     // Authors and hash prefixes.
     let grace = text_search("NAVY.MIL", &loader).expect("a query");
@@ -108,19 +112,72 @@ fn search_follows_a_load_in_progress_and_matches_a_full_scan() {
     let by_hash = text_search(&hash[..8], &loader).expect("a query");
     finish(&by_hash, &repo);
     assert_eq!(by_hash.matches(0, 10), [5]);
-}
 
-#[test]
-fn a_cancelled_search_stops() {
-    let repo = TestRepo::init();
-    repo.fast_import(&linear_history(50));
-    let loader = GraphLoader::start(repo.runner().clone(), repo.path().to_path_buf());
-    let search = text_search("change", &loader).expect("a query");
-    search.cancel();
-    search.run_now(None);
-    assert_eq!(search.searched(), 0);
-    assert_eq!(search.match_count(), 0);
+    // A cancelled search stops; a blank query is none.
+    let cancelled = text_search("change", &loader).expect("a query");
+    cancelled.cancel();
+    cancelled.run_now(None);
+    assert_eq!(cancelled.searched(), 0);
+    assert_eq!(cancelled.match_count(), 0);
     assert!(text_search("  ", &loader).is_none());
+
+    drop(index);
+
+    // Short hashes match only when nothing else does: over a finished load
+    // of several chunks, so the rule holds across the scan.
+    let loader = loaded(&repo);
+    let (hashes, subjects): (Vec<String>, Vec<String>) = {
+        let index = loader.index();
+        (0..index.row_count())
+            .map(|row| {
+                let commit = index.commit(row).expect("a row");
+                let hex: String = commit.hash.iter().map(|b| format!("{b:02x}")).collect();
+                (hex, commit.subject.to_lowercase())
+            })
+            .unzip()
+    };
+    let with_prefix = |prefix: &str| -> Vec<usize> {
+        (0..hashes.len())
+            .filter(|&row| hashes[row].starts_with(prefix))
+            .collect()
+    };
+
+    // Three hex characters no subject, author or email has ("Change N" by
+    // Ada, Grace and Linus): the commits whose hash starts with them, from
+    // every chunk.
+    let row = (SEARCH_CHUNK_ROWS + 10..hashes.len())
+        .find(|&row| {
+            let prefix = &hashes[row][..3];
+            prefix.bytes().any(|b| b.is_ascii_alphabetic()) && !["ada", "ace"].contains(&prefix)
+        })
+        .expect("a hash starting with a letter");
+    let prefix = hashes[row][..3].to_owned();
+    let found = search(&repo, &loader, &prefix.to_uppercase(), &[]);
+    assert!(found.contains(&row), "{prefix}: {found:?}");
+    assert_eq!(found, with_prefix(&prefix), "{prefix}");
+    // Two characters too.
+    assert_eq!(
+        search(&repo, &loader, &prefix[..2], &[]),
+        with_prefix(&prefix[..2])
+    );
+
+    // A short hex text subjects have: only the subjects, though some
+    // hashes start with it.
+    let subject_rows: Vec<usize> = (0..subjects.len())
+        .filter(|&row| subjects[row].contains('1'))
+        .collect();
+    assert!(with_prefix("1")
+        .iter()
+        .any(|row| !subject_rows.contains(row)));
+    assert_eq!(search(&repo, &loader, "1", &[]), subject_rows);
+    assert_eq!(
+        search(&repo, &loader, "e", &[]),
+        (0..hashes.len()).collect::<Vec<_>>(),
+        "every subject has an e"
+    );
+
+    // Not hex: no hash matches.
+    assert!(search(&repo, &loader, "zz", &[]).is_empty());
 }
 
 fn search_changed(events: &[RuntimeEvent]) -> bool {
@@ -192,86 +249,13 @@ fn search(repo: &TestRepo, loader: &GraphLoader, text: &str, paths: &[&str]) -> 
     search.matches(0, usize::MAX)
 }
 
-#[test]
-fn short_hashes_match_only_when_nothing_else_does() {
-    let repo = TestRepo::init();
-    // Several chunks, so the rule holds across the scan.
-    let commits = 2 * SEARCH_CHUNK_ROWS + 300;
-    repo.fast_import(&linear_history(commits));
-    let loader = loaded(&repo);
-    let (hashes, subjects): (Vec<String>, Vec<String>) = {
-        let index = loader.index();
-        (0..index.row_count())
-            .map(|row| {
-                let commit = index.commit(row).expect("a row");
-                let hex: String = commit.hash.iter().map(|b| format!("{b:02x}")).collect();
-                (hex, commit.subject.to_lowercase())
-            })
-            .unzip()
-    };
-    let with_prefix = |prefix: &str| -> Vec<usize> {
-        (0..hashes.len())
-            .filter(|&row| hashes[row].starts_with(prefix))
-            .collect()
-    };
-
-    // Three hex characters no subject, author or email has ("Change N" by
-    // Ada, Grace and Linus): the commits whose hash starts with them, from
-    // every chunk.
-    let row = (SEARCH_CHUNK_ROWS + 10..hashes.len())
-        .find(|&row| {
-            let prefix = &hashes[row][..3];
-            prefix.bytes().any(|b| b.is_ascii_alphabetic()) && !["ada", "ace"].contains(&prefix)
-        })
-        .expect("a hash starting with a letter");
-    let prefix = hashes[row][..3].to_owned();
-    let found = search(&repo, &loader, &prefix.to_uppercase(), &[]);
-    assert!(found.contains(&row), "{prefix}: {found:?}");
-    assert_eq!(found, with_prefix(&prefix), "{prefix}");
-    // Two characters too.
-    assert_eq!(
-        search(&repo, &loader, &prefix[..2], &[]),
-        with_prefix(&prefix[..2])
-    );
-
-    // A short hex text subjects have: only the subjects, though some
-    // hashes start with it.
-    let subject_rows: Vec<usize> = (0..subjects.len())
-        .filter(|&row| subjects[row].contains('1'))
-        .collect();
-    assert!(with_prefix("1")
-        .iter()
-        .any(|row| !subject_rows.contains(row)));
-    assert_eq!(search(&repo, &loader, "1", &[]), subject_rows);
-    assert_eq!(
-        search(&repo, &loader, "e", &[]),
-        (0..hashes.len()).collect::<Vec<_>>(),
-        "every subject has an e"
-    );
-
-    // Not hex: no hash matches.
-    assert!(search(&repo, &loader, "zz", &[]).is_empty());
-}
-
-#[test]
-fn the_text_matches_whole_messages() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "1\n", "Add parser\n\nIt reads the Widget format.");
-    repo.commit("a.txt", "2\n", "Fix typo");
-    repo.commit("a.txt", "3\n", "Widget docs");
-    let loader = loaded(&repo);
-    // Rows newest first: 0 "Widget docs", 1 "Fix typo", 2 "Add parser".
-    assert_eq!(search(&repo, &loader, "widget", &[]), [0, 2]);
-    assert_eq!(search(&repo, &loader, "WIDGET FORMAT", &[]), [2]);
-    assert_eq!(
-        search(&repo, &loader, "nothing like it", &[]),
-        Vec::<usize>::new()
-    );
-}
-
+/// Paths match the commits that touched them, read from the top of the
+/// worktree.
 #[test]
 fn paths_match_the_commits_that_touched_them() {
     let repo = TestRepo::init();
+    repo.commit("a b/ü.txt", "1\n", "Add a file with spaces and ü");
+    repo.commit("other.txt", "1\n", "Other");
     repo.commit("src/app/main.gd", "1\n", "Start the app");
     repo.commit("docs/guide.md", "1\n", "Write the guide");
     repo.commit("src/app/main.gd", "2\n", "Fix the app");
@@ -280,7 +264,7 @@ fn paths_match_the_commits_that_touched_them() {
     repo.git(&["commit", "--quiet", "-m", "Drop the guide"]);
     let loader = loaded(&repo);
     // Rows: 0 Drop the guide, 1 Add the core, 2 Fix the app, 3 Write the
-    // guide, 4 Start the app.
+    // guide, 4 Start the app, 5 Other, 6 the file with spaces.
     assert_eq!(search(&repo, &loader, "", &["src/app/"]), [2, 4]);
     assert_eq!(search(&repo, &loader, "", &["src/app"]), [2, 4], "no slash");
     assert_eq!(search(&repo, &loader, "", &["src"]), [1, 2, 4]);
@@ -308,16 +292,9 @@ fn paths_match_the_commits_that_touched_them() {
         search(&repo, &loader, "", &["nowhere/"]),
         Vec::<usize>::new()
     );
-}
-
-#[test]
-fn paths_are_read_from_the_top_of_the_worktree() {
-    let repo = TestRepo::init();
-    repo.commit("a b/ü.txt", "1\n", "Add a file with spaces and ü");
-    repo.commit("other.txt", "1\n", "Other");
-    let loader = loaded(&repo);
-    assert_eq!(search(&repo, &loader, "", &["a b/ü.txt"]), [1]);
-    assert_eq!(search(&repo, &loader, "", &["a b\\"]), [1], "backslashes");
+    // Spaces, non-ASCII and backslashes.
+    assert_eq!(search(&repo, &loader, "", &["a b/ü.txt"]), [6]);
+    assert_eq!(search(&repo, &loader, "", &["a b\\"]), [6], "backslashes");
 }
 
 fn only_matches_shown(rt: &Runtime, key: &std::path::Path) -> Option<Vec<String>> {
@@ -414,8 +391,11 @@ fn only_matches_shows_the_matches_linked_over_the_rest() {
     // whole history.
     rt.set_history_only_matches(true);
     assert!(rt.history_filter_pending(&key));
-    poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_some());
-    assert!(!rt.history_filter_pending(&key));
+    // A refresh (the watcher's, under load) can run the search again and
+    // want one more build after the first lands: wait for both.
+    poll_until(&mut rt, |rt, _| {
+        only_matches_shown(rt, &key).is_some() && !rt.history_filter_pending(&key)
+    });
     rt.search_commits(&key, "");
     poll_until(&mut rt, |rt, _| only_matches_shown(rt, &key).is_none());
 }
@@ -458,10 +438,12 @@ fn named(
     )
 }
 
+/// The text matches whole messages, and the revisions, links and ref names
+/// it names.
 #[test]
-fn the_text_matches_revisions_links_and_ref_names() {
+fn the_text_matches_messages_revisions_links_and_ref_names() {
     let repo = TestRepo::init();
-    let parser = repo.commit("a.txt", "1\n", "Add parser");
+    let parser = repo.commit("a.txt", "1\n", "Add parser\n\nIt reads the Widget format.");
     repo.git(&["tag", "-a", "v0.8.2", "-m", "Release 0.8.2"]);
     repo.git(&["checkout", "--quiet", "-b", "feature-login"]);
     let login = repo.commit("login.txt", "1\n", "Login form");
@@ -473,6 +455,14 @@ fn the_text_matches_revisions_links_and_ref_names() {
     let current = loaded_current(&repo);
     // Rows: 0 "Widget docs", 1 "Fix typo", 2 "Add parser".
     let none: Vec<String> = Vec::new();
+
+    // The text matches whole messages.
+    assert_eq!(search(&repo, &current, "widget", &[]), [0, 2]);
+    assert_eq!(search(&repo, &current, "WIDGET FORMAT", &[]), [2]);
+    assert_eq!(
+        search(&repo, &current, "nothing like it", &[]),
+        Vec::<usize>::new()
+    );
 
     // What git resolves: a tag (annotated, peeled), HEAD~1, a hash.
     assert_eq!(
@@ -639,8 +629,9 @@ fn qualified(repo: &TestRepo, loader: &GraphLoader, text: &str, filters: &[&str]
     subjects
 }
 
+/// Qualifiers narrow the search, and the runtime completes them.
 #[test]
-fn qualifiers_narrow_the_search() {
+fn qualifiers_narrow_the_search_and_complete() {
     let repo = TestRepo::init();
     repo.fast_import(&qualified_history());
     repo.git(&["checkout", "--quiet", "main"]);
@@ -686,13 +677,8 @@ fn qualifiers_narrow_the_search() {
     assert_eq!(found("co-authored", &["merges:none"]), ["Add docs"]);
     assert_eq!(found("typo", &["on:feature"]), Vec::<String>::new());
     assert_eq!(found("", &["path:f3.txt", "author:linus"]), ["Login form"]);
-}
 
-#[test]
-fn completions_offer_keys_people_refs_and_paths() {
-    let repo = TestRepo::init();
-    repo.fast_import(&qualified_history());
-    repo.git(&["checkout", "--quiet", "main"]);
+    // Completions offer keys, people, refs and paths.
     let (mut rt, key) = open(&repo);
     rt.load_history_paths(&key);
     poll_until(&mut rt, |rt, _| {

@@ -45,102 +45,99 @@ fn wait_head(rt: &mut Runtime, key: &Path, head: Option<&str>) {
     });
 }
 
+/// Merges into a `main` that moved on: not into another branch, then a
+/// merge commit (gitbello's, then git's), a deleted branch and a squash.
 #[test]
-fn a_merge_commit_names_its_branch_until_the_next_commit() {
+fn merges_squashes_and_deletes_name_the_branch_or_stop() {
     let repo = repo(false);
+    let main_work = repo.head();
+    let feat = repo.git(&["rev-parse", "feat"]);
     let (mut rt, key) = open(&repo);
+
+    // Case: only merges into the default branch count.
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    settle(&mut rt, &key);
     ok(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::NoFastForward, None, false)
     });
     wait_head(&mut rt, &key, Some(&repo.head()));
-    assert_eq!(rt.merged_branch(&key), merged("feat", false));
+    assert_eq!(rt.merged_branch(&key), None, "into topic");
+    repo.git(&["switch", "-q", "main"]);
+    settle(&mut rt, &key);
 
+    // Case: a merge commit names its branch until the next commit.
+    ok(&mut rt, &key, |rt| {
+        rt.merge(&key, "feat", MergeMode::NoFastForward, None, false)
+    });
+    wait_head(&mut rt, &key, Some(&repo.head()));
+    assert_eq!(rt.merged_branch(&key), merged("feat", false), "merge");
     let next = repo.commit("b.txt", "b\n", "after the merge");
     settle(&mut rt, &key);
     wait_head(&mut rt, &key, Some(&next));
-    assert_eq!(rt.merged_branch(&key), None);
-}
+    assert_eq!(rt.merged_branch(&key), None, "next commit");
 
-#[test]
-fn a_merge_made_outside_gitbello_counts_too() {
-    let repo = repo(false);
-    let (mut rt, key) = open(&repo);
+    // Case: a merge made outside gitbello counts too, until the branch
+    // is deleted.
+    repo.git(&["reset", "-q", "--hard", &main_work]);
     let merge = repo.merge("feat", "Merge feat");
     settle(&mut rt, &key);
     wait_head(&mut rt, &key, Some(&merge));
-    assert_eq!(rt.merged_branch(&key), merged("feat", false));
-}
+    assert_eq!(rt.merged_branch(&key), merged("feat", false), "outside");
+    repo.git(&["branch", "-q", "-D", "feat"]);
+    settle(&mut rt, &key);
+    assert_eq!(rt.merged_branch(&key), None, "deleted");
 
-#[test]
-fn a_squash_names_its_branch_once_committed() {
-    let repo = repo(false);
-    let (mut rt, key) = open(&repo);
-    let before = repo.head();
+    // Case: a squash names its branch once committed.
+    repo.git(&["branch", "-q", "feat", &feat]);
+    repo.git(&["reset", "-q", "--hard", &main_work]);
+    settle(&mut rt, &key);
     ok(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::Squash, None, false)
     });
-    wait_head(&mut rt, &key, Some(&before));
-    assert_eq!(rt.merged_branch(&key), None, "nothing is committed yet");
-
+    wait_head(&mut rt, &key, Some(&main_work));
+    assert_eq!(
+        rt.merged_branch(&key),
+        None,
+        "squash: nothing committed yet"
+    );
     repo.git(&["commit", "-q", "-m", "Squashed feat"]);
     settle(&mut rt, &key);
     wait_head(&mut rt, &key, Some(&repo.head()));
-    assert_eq!(rt.merged_branch(&key), merged("feat", false));
+    assert_eq!(rt.merged_branch(&key), merged("feat", false), "squash");
 }
 
+/// Fast-forwards: one names its branch; one to a pushed branch does until
+/// `main` is pushed.
 #[test]
-fn a_fast_forward_names_its_branch() {
+fn a_fast_forward_names_its_branch_until_main_is_pushed() {
     let repo = repo(true);
+    let base = repo.head();
     let (mut rt, key) = open(&repo);
+
+    // Case: a fast-forward names its branch.
     ok(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::Default, None, false)
     });
     wait_head(&mut rt, &key, Some(&repo.head()));
-    assert_eq!(rt.merged_branch(&key), merged("feat", true));
-}
+    assert_eq!(rt.merged_branch(&key), merged("feat", true), "fast-forward");
 
-#[test]
-fn a_fast_forward_to_a_pushed_branch_until_main_is_pushed() {
-    let repo = repo(true);
+    // Case: to a pushed branch: HEAD is on origin/feat, nothing to undo,
+    // but the branch is offered until main is pushed.
+    repo.git(&["reset", "-q", "--hard", &base]);
     repo.add_remote();
     repo.git(&["push", "-q", "-u", "origin", "feat"]);
-    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
     ok(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::FastForwardOnly, None, false)
     });
-    // HEAD is on origin/feat: nothing to undo, but the branch is offered.
     poll_until(&mut rt, |rt, _| {
         rt.merged_branch(&key) == merged("feat", true)
     });
-    assert!(rt.repo(&key).unwrap().undoable_commit().is_none());
-
+    assert!(
+        rt.repo(&key).unwrap().undoable_commit().is_none(),
+        "pushed: nothing to undo"
+    );
     repo.git(&["push", "-q", "origin", "main"]);
     settle(&mut rt, &key);
     poll_until(&mut rt, |rt, _| rt.merged_branch(&key).is_none());
-}
-
-#[test]
-fn only_merges_into_the_default_branch() {
-    let repo = repo(false);
-    repo.git(&["switch", "-q", "-c", "topic"]);
-    let (mut rt, key) = open(&repo);
-    ok(&mut rt, &key, |rt| {
-        rt.merge(&key, "feat", MergeMode::NoFastForward, None, false)
-    });
-    wait_head(&mut rt, &key, Some(&repo.head()));
-    assert_eq!(rt.merged_branch(&key), None);
-}
-
-#[test]
-fn a_deleted_branch_is_no_longer_offered() {
-    let repo = repo(false);
-    let (mut rt, key) = open(&repo);
-    ok(&mut rt, &key, |rt| {
-        rt.merge(&key, "feat", MergeMode::NoFastForward, None, false)
-    });
-    wait_head(&mut rt, &key, Some(&repo.head()));
-    assert!(rt.merged_branch(&key).is_some());
-    repo.git(&["branch", "-q", "-D", "feat"]);
-    settle(&mut rt, &key);
-    assert_eq!(rt.merged_branch(&key), None);
 }

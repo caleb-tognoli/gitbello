@@ -47,14 +47,26 @@ fn git_in(repo: &TestRepo, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// Diffs between commits: the whole diff keeps a rename as one and applies;
+/// one file of a rename takes its old name along.
 #[test]
-fn a_diff_between_commits_applies_with_renames() {
+fn diffs_between_commits_apply_with_renames() {
     let repo = TestRepo::init();
+    // Setup: two files renamed (one into a folder, one edited) beside a
+    // commit that changes another file.
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    repo.git(&["add", "a.txt"]);
     let base = repo.commit("old name.txt", "one\ntwo\nthree\nfour\nfive\n", "Base");
+    repo.commit("other.txt", "other\n", "Other");
     fs::create_dir_all(repo.path().join("dir")).expect("create dir");
     repo.git(&["mv", "old name.txt", "dir/néw name.txt"]);
+    repo.git(&["mv", "a.txt", "b.txt"]);
+    repo.write("b.txt", "one\ntwo\nthree\nfour\n");
+    repo.git(&["add", "b.txt"]);
     repo.commit("edited.txt", "edited\n", "Rename and add");
     let right = repo.head();
+
+    // Case: the whole diff.
     let source = PatchSource::Diff {
         base: base.clone(),
         right: Some(right.clone()),
@@ -64,7 +76,7 @@ fn a_diff_between_commits_applies_with_renames() {
     let text = String::from_utf8_lossy(&text);
     assert!(
         text.contains("rename from old name.txt"),
-        "a rename stays one: {text}"
+        "whole: a rename stays one: {text}"
     );
     let clone = clone_at(&repo, "clone", &base);
     git_in(&repo, &clone, &["apply", "--index", &path_arg(&out)]);
@@ -72,36 +84,36 @@ fn a_diff_between_commits_applies_with_renames() {
     assert_eq!(
         tree,
         repo.git(&["rev-parse", &format!("{right}^{{tree}}")]),
-        "the clone has the right side's tree"
+        "whole: the clone has the right side's tree"
     );
-}
 
-#[test]
-fn one_file_of_a_rename_takes_its_old_name_along() {
-    let repo = TestRepo::init();
-    let base = repo.commit("a.txt", "one\ntwo\nthree\n", "Base");
-    repo.commit("other.txt", "other\n", "Other");
-    repo.git(&["mv", "a.txt", "b.txt"]);
-    repo.commit("b.txt", "one\ntwo\nthree\nfour\n", "Move and edit");
+    // Case: one file of a rename.
     let source = PatchSource::Diff {
         base: base.clone(),
-        right: Some(repo.head()),
+        right: Some(right),
         paths: vec![PathBuf::from("b.txt"), PathBuf::from("a.txt")],
     };
     let (out, text) = save(&repo, &source);
     let text = String::from_utf8_lossy(&text);
     assert!(
         text.contains("rename from a.txt") && text.contains("+four"),
-        "{text}"
+        "one file: {text}"
     );
-    assert!(!text.contains("other.txt"), "only that file: {text}");
-    let clone = clone_at(&repo, "clone", &base);
+    assert!(
+        !text.contains("other.txt") && !text.contains("old name"),
+        "one file: only that file: {text}"
+    );
+    let clone = clone_at(&repo, "clone one", &base);
     git_in(&repo, &clone, &["apply", &path_arg(&out)]);
     assert_eq!(
         fs::read_to_string(clone.join("b.txt")).expect("b.txt"),
-        "one\ntwo\nthree\nfour\n"
+        "one\ntwo\nthree\nfour\n",
+        "one file"
     );
-    assert!(!clone.join("a.txt").exists(), "the old name is gone");
+    assert!(
+        !clone.join("a.txt").exists(),
+        "one file: the old name is gone"
+    );
 }
 
 #[test]
@@ -181,8 +193,10 @@ fn the_working_copy_includes_untracked_and_binary_files_without_touching_the_ind
     );
 }
 
+/// Commits are mails `git am` recreates; a merge commit and an option are
+/// refused.
 #[test]
-fn commits_are_mails_that_am_recreates() {
+fn commits_are_mails_that_am_recreates_and_merges_are_refused() {
     let repo = TestRepo::init();
     let base = repo.commit("a.txt", "a\n", "Base");
     let first = repo.commit("b.txt", "b\n", "Add b\n\nWith a body.");
@@ -222,12 +236,8 @@ fn commits_are_mails_that_am_recreates() {
         !clone.join("skipped.txt").exists(),
         "the skipped commit stays out"
     );
-}
 
-#[test]
-fn merge_commits_and_options_are_refused() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "Base");
+    // Case: a merge commit and an option are refused.
     repo.branch("topic");
     repo.commit("main.txt", "main\n", "Main");
     repo.checkout("topic");
@@ -244,8 +254,8 @@ fn merge_commits_and_options_are_refused() {
             &CancelToken::new(),
         )
         .expect_err("a merge has no patch");
-    assert!(err.stderr.contains("merge commit"), "{err}");
-    assert!(!out.exists(), "nothing is written");
+    assert!(err.stderr.contains("merge commit"), "merge: {err}");
+    assert!(!out.exists(), "merge: nothing is written");
     let err = backend
         .write_patch(
             repo.path(),
@@ -254,7 +264,7 @@ fn merge_commits_and_options_are_refused() {
             &CancelToken::new(),
         )
         .expect_err("an option is not a revision");
-    assert_eq!(err.kind, GitErrorKind::UnknownRevision);
+    assert_eq!(err.kind, GitErrorKind::UnknownRevision, "option");
 }
 
 #[test]

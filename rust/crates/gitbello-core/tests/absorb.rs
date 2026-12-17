@@ -35,11 +35,13 @@ fn branch() -> TestRepo {
     let repo = TestRepo::init();
     repo.commit("base.txt", &lines(5, &[]), "base");
     repo.add_remote();
-    repo.branch("feat");
-    repo.checkout("feat");
-    repo.commit("f.txt", &lines(30, &[]), "add f");
-    repo.commit("f.txt", &lines(30, &[(3, "three")]), "edit f top");
-    repo.commit("g.txt", &lines(10, &[]), "add g");
+    let mut b = repo.build();
+    b.branch("feat");
+    b.switch("feat");
+    b.commit("f.txt", &lines(30, &[]), "add f");
+    b.commit("f.txt", &lines(30, &[(3, "three")]), "edit f top");
+    b.commit("g.txt", &lines(10, &[]), "add g");
+    b.finish();
     repo
 }
 
@@ -120,6 +122,8 @@ fn stays(check: &Absorption, include_pushed: bool) -> Vec<(String, StayReason, u
         .collect()
 }
 
+/// Absorbs the ticked changes, keeps every file and undoes; then absorbs
+/// again with changes left out in the preview, which stay.
 #[test]
 fn absorbs_the_ticked_changes_and_keeps_every_file() {
     let repo = branch();
@@ -193,12 +197,77 @@ fn absorbs_the_ticked_changes_and_keeps_every_file() {
         (RewriteKind::Absorb, 3, 3, true)
     );
     ok(&mut rt, &key, |rt| rt.undo_rebase(&key));
-    assert_eq!(repo.head(), before);
-    assert_eq!((read(&repo, "f.txt"), read(&repo, "g.txt")), (f, g));
+    assert_eq!(repo.head(), before, "undo");
+    assert_eq!(
+        (read(&repo, "f.txt"), read(&repo, "g.txt")),
+        (f.clone(), g.clone()),
+        "undo keeps the files"
+    );
     assert_eq!(
         repo.git(&["diff", "HEAD", "--name-only"]).trim(),
         "base.txt\nf.txt\ng.txt"
     );
+
+    // Case: changes left out in the preview stay. With only f and g
+    // changed, "edit f top" would take f's line 3, "add g" g's line 5 and
+    // "add f" f's line 25; the preview leaves out g and all of "add f".
+    repo.write("base.txt", &lines(5, &[]));
+    fs::remove_file(repo.path().join("new.txt")).expect("remove new.txt");
+    let found = check(&mut rt, &key, &repo, AbsorbSource::Working);
+    let oid = |subject: &str| {
+        found
+            .targets
+            .iter()
+            .find(|t| t.subject == subject)
+            .map(|t| t.oid.clone())
+            .expect("a target")
+    };
+    let skipped = vec![
+        (oid("add g"), "g.txt".to_owned()),
+        (oid("add f"), "f.txt".to_owned()),
+    ];
+    let left = found.clone().without(&skipped);
+    assert_eq!(
+        left.targets
+            .iter()
+            .map(|t| t.subject.as_str())
+            .collect::<Vec<_>>(),
+        ["edit f top"],
+        "left out: targets"
+    );
+    assert_eq!(
+        stays(&left, false),
+        [
+            ("f.txt".to_owned(), StayReason::Skipped, 1),
+            ("g.txt".to_owned(), StayReason::Skipped, 1),
+        ],
+        "left out: stays"
+    );
+    ok(&mut rt, &key, |rt| {
+        rt.absorb(&key, AbsorbSource::Working, false, skipped.clone())
+    });
+    assert_eq!(subjects(&repo), ["add g", "edit f top", "add f"]);
+    assert_eq!(
+        show_file(&repo, "HEAD~1", "f.txt"),
+        lines(30, &[(3, "THREE")]),
+        "left out: line 3 absorbed"
+    );
+    assert_eq!(show_file(&repo, "HEAD", "g.txt"), lines(10, &[]));
+    assert_eq!((read(&repo, "f.txt"), read(&repo, "g.txt")), (f, g));
+    assert_eq!(
+        repo.git(&["diff", "HEAD", "--name-only"]).trim(),
+        "f.txt\ng.txt",
+        "left out: still changes"
+    );
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.rebase_undo())
+            .and_then(|u| u.rewrite.as_ref())
+            .is_some_and(|r| r.changes == 1)
+    });
+    let undo = rt.repo(&key).and_then(|s| s.rebase_undo()).cloned();
+    let done = undo.and_then(|u| u.rewrite).expect("a history edit");
+    assert_eq!((done.changes, done.commits), (1, 1), "left out: one change");
 }
 
 #[test]
@@ -335,54 +404,6 @@ fn absorbs_a_commit_into_older_ones() {
     );
 }
 
-#[test]
-fn folds_changes_into_a_chosen_commit() {
-    let repo = branch();
-    let f = lines(30, &[(3, "three"), (20, "twenty")]);
-    repo.write("f.txt", &f);
-    let (mut rt, key) = open(&repo);
-    ready(&mut rt, &key, &repo);
-    let add_g = repo.head();
-    ok(&mut rt, &key, |rt| rt.fold_in(&key, &add_g));
-    assert_eq!(subjects(&repo), ["add g", "edit f top", "add f"]);
-    assert_eq!(show_file(&repo, "HEAD", "f.txt"), f);
-    assert_eq!(read(&repo, "f.txt"), f);
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
-    });
-    let done = rt
-        .repo(&key)
-        .unwrap()
-        .rebase_undo()
-        .unwrap()
-        .rewrite
-        .clone()
-        .unwrap();
-    assert_eq!(done.kind, RewriteKind::FoldIn);
-    assert_eq!(done.subject, "add g");
-}
-
-#[test]
-fn a_conflicting_fold_in_stops_for_the_banner() {
-    let repo = branch();
-    // Into "add f", but "edit f top" changed line 3 after it.
-    repo.write("f.txt", &lines(30, &[(3, "THREE")]));
-    let (mut rt, key) = open(&repo);
-    ready(&mut rt, &key, &repo);
-    let add_f = repo.git(&["rev-parse", "HEAD~2"]).trim().to_owned();
-    let err = outcome(&mut rt, &key, |rt| rt.fold_in(&key, &add_f)).expect("conflicts");
-    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
-    settle(&mut rt, &key);
-    assert!(matches!(
-        rt.repo(&key).unwrap().operation(),
-        Some(Operation::Rebase { interactive: true })
-    ));
-    // The changes wait on an automatic shelf.
-    let list = repo.git(&["stash", "list"]);
-    assert!(list.contains("Kept while absorbing changes"), "{list}");
-    repo.git(&["rebase", "--abort"]);
-}
-
 /// Loads Fold in's check of commit `oid` and returns the conflicting commits.
 fn fold_check(rt: &mut Runtime, key: &Path, repo: &TestRepo, oid: &str) -> Vec<String> {
     ready(rt, key, repo);
@@ -398,43 +419,87 @@ fn fold_check(rt: &mut Runtime, key: &Path, repo: &TestRepo, oid: &str) -> Vec<S
         .to_vec()
 }
 
+/// Fold in's check finds the later commit a fold-in conflicts with and
+/// writes nothing; a conflicting fold-in stops for the banner with the
+/// changes on a shelf; a clean one folds them into the chosen commit.
 #[test]
-fn fold_in_checks_for_conflicts_first() {
+fn fold_in_checks_for_conflicts_then_stops_or_folds() {
     let repo = branch();
     let edit_f = repo.git(&["rev-parse", "HEAD~1"]).trim().to_owned();
     let add_f = repo.git(&["rev-parse", "HEAD~2"]).trim().to_owned();
+    let add_g = repo.head();
     // Line 3 changed in "edit f top", after "add f".
     repo.write("f.txt", &lines(30, &[(3, "THREE")]));
     let (mut rt, key) = open(&repo);
-    assert_eq!(fold_check(&mut rt, &key, &repo, &add_f), [edit_f.as_str()]);
-    // Into "edit f top" itself: no later commit changed f.txt.
-    assert!(fold_check(&mut rt, &key, &repo, &edit_f).is_empty());
-    // Far from line 3, "add f" takes it cleanly too.
-    repo.write("f.txt", &lines(30, &[(3, "three"), (25, "x")]));
+
+    // Case: the check, into "add f" and into "edit f top" itself (no later
+    // commit changed f.txt).
+    assert_eq!(
+        fold_check(&mut rt, &key, &repo, &add_f),
+        [edit_f.as_str()],
+        "check: add f conflicts"
+    );
+    assert!(
+        fold_check(&mut rt, &key, &repo, &edit_f).is_empty(),
+        "check: edit f top is clean"
+    );
+
+    // Case: folding into "add f" anyway conflicts and stops for the banner;
+    // the changes wait on an automatic shelf.
+    let err = outcome(&mut rt, &key, |rt| rt.fold_in(&key, &add_f)).expect("conflicts");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "conflicting: {err}");
+    settle(&mut rt, &key);
+    assert!(
+        matches!(
+            rt.repo(&key).unwrap().operation(),
+            Some(Operation::Rebase { interactive: true })
+        ),
+        "conflicting: the rebase waits"
+    );
+    let list = repo.git(&["stash", "list"]);
+    assert!(
+        list.contains("Kept while absorbing changes"),
+        "conflicting: {list}"
+    );
+    repo.git(&["rebase", "--abort"]);
+    repo.git(&["stash", "clear"]);
+
+    // Case: far from line 3, "add f" takes it cleanly too; nothing was
+    // written by the checks.
+    let f = lines(30, &[(3, "three"), (25, "x")]);
+    repo.write("f.txt", &f);
     rt.refresh(&key, gitbello_core::jobs::RefreshSet::all());
     settle(&mut rt, &key);
-    assert!(fold_check(&mut rt, &key, &repo, &add_f).is_empty());
-    // Nothing was written: no operation, the same branch.
+    assert!(
+        fold_check(&mut rt, &key, &repo, &add_f).is_empty(),
+        "check: far from line 3"
+    );
     assert_eq!(subjects(&repo), ["add g", "edit f top", "add f"]);
-    assert_eq!(rt.repo(&key).unwrap().operation(), None);
-}
+    assert_eq!(
+        rt.repo(&key).unwrap().operation(),
+        None,
+        "check: no operation"
+    );
 
-#[test]
-fn a_moved_head_is_refused() {
-    let repo = branch();
-    repo.write("g.txt", &lines(10, &[(5, "five")]));
-    let (mut rt, key) = open(&repo);
-    check(&mut rt, &key, &repo, AbsorbSource::Working);
-    let before = repo.head();
-    // Another tool commits before the status refreshes.
-    repo.commit("other.txt", "x\n", "elsewhere");
-    let err = outcome(&mut rt, &key, |rt| {
-        rt.absorb(&key, AbsorbSource::Working, false, Vec::new())
+    // Case: fold into "add g".
+    ready(&mut rt, &key, &repo);
+    ok(&mut rt, &key, |rt| rt.fold_in(&key, &add_g));
+    assert_eq!(subjects(&repo), ["add g", "edit f top", "add f"]);
+    assert_eq!(show_file(&repo, "HEAD", "f.txt"), f, "fold: committed");
+    assert_eq!(read(&repo, "f.txt"), f, "fold: the file kept");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
     });
-    let err = err.expect("refused");
-    assert_eq!(err.kind, GitErrorKind::Stale, "{err}");
-    assert_ne!(repo.head(), before);
-    assert_eq!(read(&repo, "g.txt"), lines(10, &[(5, "five")]));
+    let done = rt
+        .repo(&key)
+        .unwrap()
+        .rebase_undo()
+        .unwrap()
+        .rewrite
+        .clone()
+        .unwrap();
+    assert_eq!(done.kind, RewriteKind::FoldIn, "fold: the undo strip");
+    assert_eq!(done.subject, "add g", "fold: the undo strip");
 }
 
 #[test]
@@ -442,9 +507,11 @@ fn follows_renames_and_odd_names() {
     let repo = TestRepo::init();
     repo.commit("base.txt", "base\n", "base");
     repo.add_remote();
-    repo.branch("feat");
-    repo.checkout("feat");
-    repo.commit("dir/ünï space.txt", &lines(20, &[]), "add file");
+    let mut b = repo.build();
+    b.branch("feat");
+    b.switch("feat");
+    b.commit("dir/ünï space.txt", &lines(20, &[]), "add file");
+    b.finish();
     repo.git(&["mv", "dir/ünï space.txt", "dir/rénamed file.txt"]);
     repo.git(&["commit", "--quiet", "-m", "rename"]);
     repo.write("dir/rénamed file.txt", &lines(20, &[(10, "ten")]));
@@ -463,17 +530,37 @@ fn follows_renames_and_odd_names() {
     assert!(repo.git(&["status", "--porcelain"]).trim().is_empty());
 }
 
+/// A HEAD moved since the check is refused; edits wait for the history
+/// after HEAD moves, and a detached HEAD has no branch.
 #[test]
-fn edits_wait_for_the_history_and_a_detached_head_has_no_branch() {
+fn a_moved_head_is_refused_and_edits_wait_for_the_history() {
     use gitbello_core::history_edit::{RewriteAction, RewriteBlock};
     use gitbello_core::jobs::RefreshSet;
 
     let repo = branch();
     repo.write("g.txt", &lines(10, &[(5, "five")]));
     let (mut rt, key) = open(&repo);
-    ready(&mut rt, &key, &repo);
-    // HEAD moves: until its commits are read again, the edits wait for
+
+    // Case: another tool commits after the check, before the status
+    // refreshes: Absorb is refused and the files stay.
+    check(&mut rt, &key, &repo, AbsorbSource::Working);
+    let before = repo.head();
+    repo.commit("other.txt", "x\n", "elsewhere");
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.absorb(&key, AbsorbSource::Working, false, Vec::new())
+    });
+    let err = err.expect("refused");
+    assert_eq!(err.kind, GitErrorKind::Stale, "moved HEAD: {err}");
+    assert_ne!(repo.head(), before, "moved HEAD");
+    assert_eq!(
+        read(&repo, "g.txt"),
+        lines(10, &[(5, "five")]),
+        "moved HEAD"
+    );
+
+    // Case: HEAD moves: until its commits are read again, the edits wait for
     // them; they never say there is no branch.
+    ready(&mut rt, &key, &repo);
     repo.commit("h.txt", "h\n", "add h");
     let head = repo.head();
     rt.refresh(&key, RefreshSet::all());
@@ -501,65 +588,4 @@ fn edits_wait_for_the_history_and_a_detached_head_has_no_branch() {
         Err(RewriteBlock::NoBranch)
     );
     assert_eq!(state.absorb_block_reason(), Some("No branch checked out"));
-}
-
-#[test]
-fn changes_left_out_in_the_preview_stay() {
-    let repo = branch();
-    // "edit f top" would take f's line 3, "add g" g's line 5 and "add f"
-    // f's line 25; the preview leaves out g and all of "add f".
-    let f = lines(30, &[(3, "THREE"), (25, "twenty-five")]);
-    let g = lines(10, &[(5, "five")]);
-    repo.write("f.txt", &f);
-    repo.write("g.txt", &g);
-    let (mut rt, key) = open(&repo);
-    let found = check(&mut rt, &key, &repo, AbsorbSource::Working);
-    let oid = |subject: &str| {
-        found
-            .targets
-            .iter()
-            .find(|t| t.subject == subject)
-            .map(|t| t.oid.clone())
-            .expect("a target")
-    };
-    let skipped = vec![
-        (oid("add g"), "g.txt".to_owned()),
-        (oid("add f"), "f.txt".to_owned()),
-    ];
-    let left = found.clone().without(&skipped);
-    assert_eq!(
-        left.targets
-            .iter()
-            .map(|t| t.subject.as_str())
-            .collect::<Vec<_>>(),
-        ["edit f top"]
-    );
-    assert_eq!(
-        stays(&left, false),
-        [
-            ("f.txt".to_owned(), StayReason::Skipped, 1),
-            ("g.txt".to_owned(), StayReason::Skipped, 1),
-        ]
-    );
-
-    ok(&mut rt, &key, |rt| {
-        rt.absorb(&key, AbsorbSource::Working, false, skipped.clone())
-    });
-    assert_eq!(subjects(&repo), ["add g", "edit f top", "add f"]);
-    assert_eq!(
-        show_file(&repo, "HEAD~1", "f.txt"),
-        lines(30, &[(3, "THREE")])
-    );
-    assert_eq!(show_file(&repo, "HEAD", "g.txt"), lines(10, &[]));
-    assert_eq!((read(&repo, "f.txt"), read(&repo, "g.txt")), (f, g));
-    assert_eq!(
-        repo.git(&["diff", "HEAD", "--name-only"]).trim(),
-        "f.txt\ng.txt"
-    );
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
-    });
-    let undo = rt.repo(&key).and_then(|s| s.rebase_undo()).cloned();
-    let done = undo.and_then(|u| u.rewrite).expect("a history edit");
-    assert_eq!((done.changes, done.commits), (1, 1));
 }

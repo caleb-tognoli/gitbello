@@ -84,10 +84,7 @@ func run() -> void:
 	press("Ctrl+Enter")
 	expect(await wait_until(func() -> bool: return not box.is_busy() and box.summary().is_empty()),
 			"Ctrl+Enter committed (output: %s)" % box.output_text())
-	# A hidden history waits to reload until it is shown.
-	page.show_view(WorktreeView.View.HISTORY)
-	expect(await wait_until(func() -> bool: return _head_subject(session) == "Add line a"), "graph shows the commit")
-	page.show_view(WorktreeView.View.CHANGES)
+	expect_eq(_git_subject(repo), "Add line a", "the commit is made")
 	expect_eq(read_file(readme), "# repo 7\nline a\nline b\n", "the working copy keeps line b")
 	expect(await wait_until(func() -> bool: return session.change_count() == 3), "the rest is still a change")
 	list.grab_focus()
@@ -118,6 +115,7 @@ func run() -> void:
 	await get_tree().process_frame
 
 
-func _head_subject(session: RepoSession) -> String:
-	var rows: Array[Dictionary] = session.graph_rows(0, 1)
-	return String(rows[0]["subject"]) if not rows.is_empty() else ""
+func _git_subject(repo: String) -> String:
+	var output: Array = []
+	OS.execute("git", PackedStringArray(["-C", repo, "log", "-1", "--format=%s"]), output, true)
+	return String(output[0]).strip_edges() if not output.is_empty() else ""

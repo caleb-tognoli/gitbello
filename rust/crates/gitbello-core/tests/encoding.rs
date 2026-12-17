@@ -104,16 +104,56 @@ fn commit_diff(rt: &mut Runtime, key: &Path, oid: &str, file: &str) -> FileDiff 
         .expect("the diff")
 }
 
+/// One repository walks every read: a BOM added alone and one removed with
+/// edits, UTF-16 files (changed, resaved from UTF-8, new, untracked, the
+/// whole file's old side), a binary that stays binary and a commit that
+/// only changed the encoding.
 #[test]
-fn a_bom_added_alone_shows_the_card_and_its_row() {
+fn boms_and_utf16_files_diff_in_changes_and_commits() {
     let repo = TestRepo::init();
-    repo.commit("Program.cs", "using System;\nclass P {}\n", "base");
+    let rc = "BEGIN\r\n  CAPTION \"Old\"\r\n  STYLE 1\r\nEND\r\n";
+    let big: String = (1..=30).map(|n| format!("line {n}\r\n")).collect();
+    put(&repo, "Program.cs", b"using System;\nclass P {}\n");
+    put(&repo, "notes.txt", &with_bom("one\r\ntwo\r\n"));
+    put(&repo, "app.rc", &utf16le(rc));
+    put(&repo, "script.ps1", b"Write-Host 'a'\nWrite-Host 'b'\n");
+    put(&repo, "big.rc", &utf16le(&big));
+    put(&repo, "res.reg", b"Windows Registry Editor\r\n[HKEY]\r\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "base"]);
+    let reg = commit_bytes(
+        &repo,
+        "res.reg",
+        &utf16le("Windows Registry Editor\r\n[HKEY]\r\n"),
+        "to UTF-16",
+    );
+    let added_oid = commit_bytes(&repo, "added.rc", &utf16le("one\r\ntwo\r\n"), "add");
     put(
         &repo,
         "Program.cs",
         &with_bom("using System;\nclass P {}\n"),
     );
+    repo.write("notes.txt", "one\r\nTWO\r\n");
+    put(
+        &repo,
+        "app.rc",
+        &utf16le("BEGIN\r\n  CAPTION \"Nüovo 😀\"\r\n  STYLE 1\r\nEND\r\n"),
+    );
+    put(
+        &repo,
+        "script.ps1",
+        &utf16be("Write-Host 'a'\nWrite-Host 'c'\n"),
+    );
+    put(
+        &repo,
+        "big.rc",
+        &utf16le(&big.replace("line 20\r\n", "LINE 20\r\n")),
+    );
+    put(&repo, "untracked.rc", &utf16le("u\r\n"));
+    put(&repo, "blob.bin", b"\xFF\xFE\x00\xD8 not text");
     let (mut rt, key) = open(&repo);
+
+    // A BOM added alone shows the card and its row.
     let diff = changes_diff(&mut rt, &key, "Program.cs");
     assert_eq!(diff.bom().change, Some(BomChange::Added));
     assert!(diff.bom().only && diff.marks_only());
@@ -133,14 +173,8 @@ fn a_bom_added_alone_shows_the_card_and_its_row() {
     let state = rt.repo(&key).expect("state");
     assert!(state.can_restore_bom(&paths(&["Program.cs"])));
     assert!(state.can_pick_lines(), "a UTF-8 file stays pickable");
-}
 
-#[test]
-fn a_bom_removed_with_other_edits_keeps_the_diff_with_a_row() {
-    let repo = TestRepo::init();
-    commit_bytes(&repo, "notes.txt", &with_bom("one\r\ntwo\r\n"), "base");
-    repo.write("notes.txt", "one\r\nTWO\r\n");
-    let (mut rt, key) = open(&repo);
+    // A BOM removed with other edits keeps the diff, with a row.
     let diff = changes_diff(&mut rt, &key, "notes.txt");
     assert_eq!(diff.bom().change, Some(BomChange::Removed));
     assert!(!diff.marks_only());
@@ -148,55 +182,8 @@ fn a_bom_removed_with_other_edits_keeps_the_diff_with_a_row() {
         changes_markers(&rt, &key),
         [LayoutRow::Marker(Marker::Bom(BomChange::Removed))]
     );
-}
 
-#[test]
-fn restoring_the_bom_keeps_the_rest_and_can_be_undone() {
-    let repo = TestRepo::init();
-    repo.commit("added.cs", "a\r\nb\r\n", "added");
-    commit_bytes(&repo, "removed é.txt", &with_bom("x\n"), "removed");
-    repo.commit("staged.txt", "s\n", "staged");
-    put(&repo, "added.cs", &with_bom("a\r\nB\r\n"));
-    repo.write("removed é.txt", "x\ny\n");
-    put(&repo, "staged.txt", &with_bom("s\n"));
-    repo.git(&["add", "staged.txt"]);
-    put(&repo, "new.txt", &with_bom("n\n"));
-    let (mut rt, key) = open(&repo);
-    let files = ["added.cs", "removed é.txt", "staged.txt", "new.txt"];
-    let job = rt.restore_bom(&key, paths(&files));
-    succeed(&mut rt, &key, job);
-    assert_eq!(bytes(&repo, "added.cs"), b"a\r\nB\r\n", "B stays");
-    assert_eq!(bytes(&repo, "removed é.txt"), with_bom("x\ny\n"));
-    assert_eq!(bytes(&repo, "staged.txt"), with_bom("s\n"), "staged only");
-    assert_eq!(bytes(&repo, "new.txt"), with_bom("n\n"), "untracked");
-
-    let job = rt.undo_discard(&key);
-    succeed(&mut rt, &key, job);
-    assert_eq!(bytes(&repo, "added.cs"), with_bom("a\r\nB\r\n"));
-    assert_eq!(bytes(&repo, "removed é.txt"), b"x\ny\n");
-}
-
-#[test]
-fn nothing_to_restore_starts_no_job() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "a\n", "base");
-    put(&repo, "f.txt", &with_bom("a\n"));
-    repo.git(&["add", "f.txt"]);
-    let (rt, key) = open(&repo);
-    assert_eq!(rt.restore_bom(&key, paths(&["f.txt"])), None);
-}
-
-#[test]
-fn a_utf16_file_diffs_as_read_only_text() {
-    let repo = TestRepo::init();
-    let text = "BEGIN\r\n  CAPTION \"Old\"\r\n  STYLE 1\r\nEND\r\n";
-    commit_bytes(&repo, "app.rc", &utf16le(text), "base");
-    put(
-        &repo,
-        "app.rc",
-        &utf16le("BEGIN\r\n  CAPTION \"Nüovo 😀\"\r\n  STYLE 1\r\nEND\r\n"),
-    );
-    let (mut rt, key) = open(&repo);
+    // A UTF-16 file diffs as read-only text.
     let diff = changes_diff(&mut rt, &key, "app.rc");
     assert_eq!(diff.content, DiffContent::Text);
     let decoded = diff.decoded.expect("decoded");
@@ -214,18 +201,8 @@ fn a_utf16_file_diffs_as_read_only_text() {
     let state = rt.repo(&key).expect("state");
     assert!(!state.can_pick_lines());
     assert!(!state.draft_status().ready);
-}
 
-#[test]
-fn a_file_resaved_as_utf16_shows_its_encoding_change() {
-    let repo = TestRepo::init();
-    repo.commit("script.ps1", "Write-Host 'a'\nWrite-Host 'b'\n", "base");
-    put(
-        &repo,
-        "script.ps1",
-        &utf16be("Write-Host 'a'\nWrite-Host 'c'\n"),
-    );
-    let (mut rt, key) = open(&repo);
+    // A file resaved as UTF-16 shows its encoding change.
     let diff = changes_diff(&mut rt, &key, "script.ps1");
     assert_eq!(
         diff.decoded.and_then(|d| d.change()),
@@ -239,37 +216,8 @@ fn a_file_resaved_as_utf16_shows_its_encoding_change() {
             to: Encoding::Utf16Be
         })]
     );
-}
 
-#[test]
-fn only_the_encoding_changed_in_a_commit() {
-    let repo = TestRepo::init();
-    repo.commit("res.reg", "Windows Registry Editor\r\n[HKEY]\r\n", "base");
-    let oid = commit_bytes(
-        &repo,
-        "res.reg",
-        &utf16le("Windows Registry Editor\r\n[HKEY]\r\n"),
-        "to UTF-16",
-    );
-    let (mut rt, key) = open(&repo);
-    let diff = commit_diff(&mut rt, &key, &oid, "res.reg");
-    assert!(diff.encoding_only() && diff.marks_only());
-    assert!(!diff.is_empty());
-    assert_eq!(diff.line_count(), 0);
-}
-
-#[test]
-fn new_and_untracked_utf16_files_are_text_and_binaries_stay_binary() {
-    let repo = TestRepo::init();
-    repo.commit("keep.txt", "k\n", "base");
-    let oid = commit_bytes(&repo, "added.rc", &utf16le("one\r\ntwo\r\n"), "add");
-    put(&repo, "untracked.rc", &utf16le("u\r\n"));
-    put(&repo, "blob.bin", b"\xFF\xFE\x00\xD8 not text");
-    let (mut rt, key) = open(&repo);
-    let added = commit_diff(&mut rt, &key, &oid, "added.rc");
-    assert_eq!(added.content, DiffContent::Text);
-    assert_eq!(added.additions, 2);
-    assert!(added.header.new_file);
+    // Untracked UTF-16 files are text; binaries stay binary.
     let untracked = changes_diff(&mut rt, &key, "untracked.rc");
     assert_eq!(untracked.content, DiffContent::Text);
     assert_eq!(
@@ -278,19 +226,18 @@ fn new_and_untracked_utf16_files_are_text_and_binaries_stay_binary() {
     );
     let binary = changes_diff(&mut rt, &key, "blob.bin");
     assert!(matches!(binary.content, DiffContent::Binary { .. }));
-}
 
-#[test]
-fn the_whole_file_of_a_utf16_diff_reads_its_old_side_decoded() {
-    let repo = TestRepo::init();
-    let text: String = (1..=30).map(|n| format!("line {n}\r\n")).collect();
-    commit_bytes(&repo, "big.rc", &utf16le(&text), "base");
-    put(
-        &repo,
-        "big.rc",
-        &utf16le(&text.replace("line 20\r\n", "LINE 20\r\n")),
-    );
-    let (mut rt, key) = open(&repo);
+    // Commits: only the encoding changed, and a new UTF-16 file is text.
+    let diff = commit_diff(&mut rt, &key, &reg, "res.reg");
+    assert!(diff.encoding_only() && diff.marks_only());
+    assert!(!diff.is_empty());
+    assert_eq!(diff.line_count(), 0);
+    let added = commit_diff(&mut rt, &key, &added_oid, "added.rc");
+    assert_eq!(added.content, DiffContent::Text);
+    assert_eq!(added.additions, 2);
+    assert!(added.header.new_file);
+
+    // The whole file of a UTF-16 diff reads its old side decoded.
     changes_diff(&mut rt, &key, "big.rc");
     rt.show_whole_diff(&key, gitbello_core::runtime::DiffSlot::Changes, true);
     poll_until(&mut rt, |rt, _| {
@@ -308,4 +255,32 @@ fn the_whole_file_of_a_utf16_diff_reads_its_old_side_decoded() {
         .filter(|r| matches!(r, LayoutRow::Hidden { .. }))
         .count();
     assert_eq!(hidden, 30 - 7, "every line outside the hunk shows");
+}
+
+#[test]
+fn restoring_the_bom_keeps_the_rest_and_can_be_undone() {
+    let repo = TestRepo::init();
+    repo.commit("added.cs", "a\r\nb\r\n", "added");
+    commit_bytes(&repo, "removed é.txt", &with_bom("x\n"), "removed");
+    repo.commit("staged.txt", "s\n", "staged");
+    put(&repo, "added.cs", &with_bom("a\r\nB\r\n"));
+    repo.write("removed é.txt", "x\ny\n");
+    put(&repo, "staged.txt", &with_bom("s\n"));
+    repo.git(&["add", "staged.txt"]);
+    put(&repo, "new.txt", &with_bom("n\n"));
+    let (mut rt, key) = open(&repo);
+    // A BOM only staged leaves nothing to restore: no job.
+    assert_eq!(rt.restore_bom(&key, paths(&["staged.txt"])), None);
+    let files = ["added.cs", "removed é.txt", "staged.txt", "new.txt"];
+    let job = rt.restore_bom(&key, paths(&files));
+    succeed(&mut rt, &key, job);
+    assert_eq!(bytes(&repo, "added.cs"), b"a\r\nB\r\n", "B stays");
+    assert_eq!(bytes(&repo, "removed é.txt"), with_bom("x\ny\n"));
+    assert_eq!(bytes(&repo, "staged.txt"), with_bom("s\n"), "staged only");
+    assert_eq!(bytes(&repo, "new.txt"), with_bom("n\n"), "untracked");
+
+    let job = rt.undo_discard(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(bytes(&repo, "added.cs"), with_bom("a\r\nB\r\n"));
+    assert_eq!(bytes(&repo, "removed é.txt"), b"x\ny\n");
 }

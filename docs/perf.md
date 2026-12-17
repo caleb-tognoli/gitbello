@@ -1106,3 +1106,699 @@ The copy hard-links `.git/objects`, skips the hook samples (840 of 2686 files)
 and rewrites the three kinds of git files that hold the fixture folder's path.
 It stays inside the import's time when the machine is lightly loaded; under heavy
 load it costs about as much as a second build.
+
+## Core and smoke test times: baseline
+
+Taken 2026-12-13 at `e90998a` (branch `cc/b1-timing-rules-390ad4`) on the machine above
+(i7-12700, 20 threads, git 2.53.0.windows.3), right after a reboot. Each run held
+every test slot, so no other session's tests ran beside it; other sessions'
+builds could. CPU load (5 samples over 2 s) and `cargo xtask queue`:
+
+| Moment | CPU | Queue |
+|---|---:|---|
+| test-times gets the slots (12:00:31) | 44% | test-times running; another worktree's `smoke` waiting |
+| test-times ends (12:05:29), slots released | 29% | that `smoke` running |
+| smoke gets the slots (12:08:29) | 25% | smoke running, nobody waiting |
+| smoke ends (12:11:10), slots released | 0% | empty |
+
+`cargo xtask test-times` (four tests at once, each alone in its own process)
+took 299 s and every test passed; `cargo xtask smoke` took 148.7 s in Godot (four
+shards of 109-149 s, compile pass 22 s), every test passed. Each core time is
+the test process's wall time; "git s" sums the git processes' times, which can
+exceed it because a test's job threads run git side by side.
+
+724 core tests: 1196.3 s of test time, 52740 git calls, 1701.5 s in git (each time includes a process start of ~11 ms).
+
+**Slowest 15**
+
+| Test | s | git calls | git s |
+|---|---:|---:|---:|
+| `restack::times_a_stack_of_thirty_commits` | 11.4 | 356 | 10.9 |
+| `restack::continue_in_the_app_carries_on_and_the_operation_log_records_it` | 8.2 | 499 | 14.7 |
+| `fast_forward::undo_leaves_a_branch_that_moved_since_and_says_so` | 7.0 | 254 | 9.6 |
+| `shelf_files::restore_one_preserves_staging_unrelated_local_edits_and_the_remainder` | 6.5 | 302 | 8.8 |
+| `restack::a_conflict_pauses_in_its_worktree_and_continue_carries_on` | 6.5 | 223 | 6.4 |
+| `restack::a_rebase_finished_outside_gitbello_leaves_the_rest_out_of_date` | 6.5 | 207 | 6.3 |
+| `restack::a_second_conflict_pauses_again_and_switches_back_after` | 6.4 | 202 | 6.2 |
+| `selection::amend_session_rejects_stale_head_and_preserves_failed_hook_state` | 6.3 | 355 | 9.5 |
+| `fast_forward::moves_every_branch_and_undo_puts_them_back` | 6.1 | 203 | 8.4 |
+| `absorb::absorbs_a_commit_into_older_ones` | 5.6 | 255 | 8.3 |
+| `restack::scope_branch_moves_only_that_branch` | 5.6 | 195 | 5.5 |
+| `stack::worktrees_of_one_repository_share_one_squash_check` | 5.6 | 411 | 13.4 |
+| `absorb::pushed_commits_take_changes_only_when_asked` | 5.5 | 230 | 7.5 |
+| `history_edit::squashes_fixes_up_and_drops` | 5.5 | 312 | 9.5 |
+| `restack::rebase_update_refs_moves_no_other_branch` | 5.5 | 178 | 5.3 |
+
+**Most git calls (15)**
+
+| Test | s | git calls | git s |
+|---|---:|---:|---:|
+| `restack::continue_in_the_app_carries_on_and_the_operation_log_records_it` | 8.2 | 499 | 14.7 |
+| `stack::worktrees_of_one_repository_share_one_squash_check` | 5.6 | 411 | 13.4 |
+| `restack::times_a_stack_of_thirty_commits` | 11.4 | 356 | 10.9 |
+| `selection::amend_session_rejects_stale_head_and_preserves_failed_hook_state` | 6.3 | 355 | 9.5 |
+| `oplog::records_operations_and_restores_to_before_one` | 5.4 | 345 | 9.6 |
+| `commit_message::skipping_hooks_finishes_a_merge_and_a_cherry_pick` | 4.4 | 313 | 8.9 |
+| `history_edit::squashes_fixes_up_and_drops` | 5.5 | 312 | 9.5 |
+| `oplog::moves_a_branch_in_another_worktree_and_keeps_its_changes` | 3.9 | 305 | 8.9 |
+| `shelf_files::restore_one_preserves_staging_unrelated_local_edits_and_the_remainder` | 6.5 | 302 | 8.8 |
+| `worktrees::add_lock_remove_and_prune_worktrees` | 4.0 | 282 | 7.9 |
+| `shelf_files::undo_refuses_a_changed_or_missing_remainder_and_remains_available` | 5.0 | 281 | 8.6 |
+| `merge::cherry_picks_as_commits_or_into_changes` | 4.6 | 273 | 8.5 |
+| `reset::resets_keeping_changes_and_undoes` | 4.6 | 273 | 7.7 |
+| `stack::gitbellos_own_creates_link_the_new_branch` | 4.5 | 262 | 7.5 |
+| `merge::undoes_a_merge_commit_either_way` | 4.6 | 261 | 8.0 |
+
+**Over 5 s (26)**
+
+| Test | s | git calls | git s |
+|---|---:|---:|---:|
+| `restack::times_a_stack_of_thirty_commits` | 11.4 | 356 | 10.9 |
+| `restack::continue_in_the_app_carries_on_and_the_operation_log_records_it` | 8.2 | 499 | 14.7 |
+| `fast_forward::undo_leaves_a_branch_that_moved_since_and_says_so` | 7.0 | 254 | 9.6 |
+| `shelf_files::restore_one_preserves_staging_unrelated_local_edits_and_the_remainder` | 6.5 | 302 | 8.8 |
+| `restack::a_conflict_pauses_in_its_worktree_and_continue_carries_on` | 6.5 | 223 | 6.4 |
+| `restack::a_rebase_finished_outside_gitbello_leaves_the_rest_out_of_date` | 6.5 | 207 | 6.3 |
+| `restack::a_second_conflict_pauses_again_and_switches_back_after` | 6.4 | 202 | 6.2 |
+| `selection::amend_session_rejects_stale_head_and_preserves_failed_hook_state` | 6.3 | 355 | 9.5 |
+| `fast_forward::moves_every_branch_and_undo_puts_them_back` | 6.1 | 203 | 8.4 |
+| `absorb::absorbs_a_commit_into_older_ones` | 5.6 | 255 | 8.3 |
+| `restack::scope_branch_moves_only_that_branch` | 5.6 | 195 | 5.5 |
+| `stack::worktrees_of_one_repository_share_one_squash_check` | 5.6 | 411 | 13.4 |
+| `absorb::pushed_commits_take_changes_only_when_asked` | 5.5 | 230 | 7.5 |
+| `history_edit::squashes_fixes_up_and_drops` | 5.5 | 312 | 9.5 |
+| `restack::rebase_update_refs_moves_no_other_branch` | 5.5 | 178 | 5.3 |
+| `oplog::records_operations_and_restores_to_before_one` | 5.4 | 345 | 9.6 |
+| `restack::restacks_across_worktrees_and_their_files_follow` | 5.4 | 181 | 5.2 |
+| `restack::a_base_only_behind_its_remote_restacks_onto_the_remote` | 5.3 | 159 | 5.2 |
+| `absorb::absorbs_the_ticked_changes_and_keeps_every_file` | 5.3 | 247 | 7.9 |
+| `sync::amending_a_pushed_commit_is_a_rewrite_and_force_pushes_with_a_pinned_lease` | 5.3 | 220 | 7.6 |
+| `line_staging::random_selections_stage_exactly_what_was_picked_2` | 5.2 | 182 | 5.0 |
+| `restack::a_conflicting_branch_checked_out_nowhere_runs_here_and_switches_back` | 5.2 | 173 | 5.0 |
+| `draft_diff::generated_files_diff_like_git_histogram_and_minimal` | 5.2 | 10 | 4.6 |
+| `fast_forward::a_branch_that_moved_since_the_refs_were_read_is_skipped` | 5.1 | 156 | 6.8 |
+| `fast_forward::local_edits_keep_a_worktree_back_but_not_the_others` | 5.0 | 143 | 6.4 |
+| `shelf_files::undo_refuses_a_changed_or_missing_remainder_and_remains_available` | 5.0 | 281 | 8.6 |
+
+**Modules (78)**
+
+| Module | tests | s | git calls | git s |
+|---|---:|---:|---:|---:|
+| `restack` | 23 | 112.7 | 3933 | 116.0 |
+| `shelf_files` | 16 | 58.9 | 2947 | 91.4 |
+| `worktrees` | 23 | 57.1 | 3159 | 96.8 |
+| `merge` | 21 | 53.8 | 3023 | 92.3 |
+| `selection` | 23 | 44.5 | 2405 | 68.5 |
+| `absorb` | 11 | 40.8 | 1892 | 61.7 |
+| `file_history` | 27 | 38.3 | 1369 | 48.6 |
+| `fast_forward` | 8 | 37.6 | 1104 | 48.6 |
+| `stack` | 16 | 36.5 | 1463 | 46.3 |
+| `reset` | 10 | 36.2 | 1928 | 59.8 |
+| `sync` | 12 | 36.0 | 1656 | 57.9 |
+| `oplog` | 9 | 30.8 | 1929 | 57.2 |
+| `history_edit` | 8 | 24.8 | 1371 | 42.4 |
+| `stack_push` | 8 | 23.7 | 663 | 24.2 |
+| `branch_delete` | 9 | 21.3 | 946 | 33.1 |
+| `line_staging` | 10 | 20.5 | 738 | 20.9 |
+| `compare` | 14 | 20.3 | 839 | 25.8 |
+| `blame` | 20 | 19.1 | 532 | 21.6 |
+| `search` | 20 | 18.8 | 476 | 21.1 |
+| `draft_diff` | 9 | 18.8 | 50 | 16.5 |
+| `shelf_lines` | 10 | 18.4 | 1042 | 31.0 |
+| `branches` | 8 | 17.6 | 1039 | 32.5 |
+| `profiles` | 11 | 16.9 | 925 | 25.8 |
+| `shelves` | 9 | 16.7 | 999 | 31.5 |
+| `remotes` | 7 | 16.2 | 871 | 28.7 |
+| `commit_stream` | 16 | 15.6 | 848 | 26.7 |
+| `worktree_move` | 10 | 15.6 | 1004 | 30.2 |
+| `shelf_ops` | 7 | 14.7 | 732 | 24.1 |
+| `apply_patch` | 10 | 14.0 | 794 | 24.6 |
+| `merged_branch` | 7 | 12.8 | 689 | 21.1 |
+| `avatars` | 22 | 12.4 | 300 | 9.1 |
+| `ignore` | 12 | 12.4 | 783 | 23.9 |
+| `graph_search` | 11 | 12.3 | 367 | 15.0 |
+| `content_merge` | 7 | 11.3 | 414 | 14.2 |
+| `commit_message` | 5 | 11.2 | 697 | 20.0 |
+| `moves` | 8 | 11.1 | 670 | 19.2 |
+| `ignore_rules` | 11 | 11.0 | 678 | 21.0 |
+| `graph_load` | 14 | 10.6 | 249 | 9.9 |
+| `watch` | 8 | 10.6 | 75 | 3.6 |
+| `range_diff` | 6 | 10.3 | 312 | 10.7 |
+| `history` | 6 | 9.1 | 288 | 10.0 |
+| `host_stream` | 7 | 8.6 | 410 | 12.7 |
+| `hidden_edits` | 7 | 8.3 | 430 | 14.2 |
+| `drafts` | 7 | 7.7 | 424 | 12.7 |
+| `image_diffs` | 8 | 7.7 | 281 | 8.6 |
+| `backend` | 10 | 7.2 | 117 | 6.8 |
+| `encoding` | 9 | 7.2 | 390 | 12.4 |
+| `git_runner` | 13 | 7.0 | 112 | 6.6 |
+| `folded` | 9 | 7.0 | 392 | 12.5 |
+| `activity` | 7 | 7.0 | 208 | 6.6 |
+| `library` | 9 | 6.9 | 121 | 6.8 |
+| `patch` | 6 | 6.7 | 203 | 7.3 |
+| `changes` | 8 | 6.6 | 240 | 8.8 |
+| `diff_retry` | 4 | 6.2 | 307 | 8.8 |
+| `line_endings` | 7 | 6.0 | 310 | 9.8 |
+| `runtime` | 7 | 5.9 | 214 | 6.4 |
+| `diff_algorithm` | 4 | 5.6 | 257 | 8.4 |
+| `add_repository` | 6 | 5.4 | 118 | 5.0 |
+| `busy` | 4 | 5.2 | 188 | 5.5 |
+| `markdown_diffs` | 7 | 4.5 | 193 | 6.3 |
+| `ignore_whitespace` | 6 | 4.2 | 122 | 4.5 |
+| `file_tree` | 5 | 4.1 | 211 | 6.6 |
+| `tree_stream` | 4 | 3.8 | 200 | 6.3 |
+| `line_states` | 4 | 3.5 | 168 | 5.6 |
+| `minimap` | 3 | 3.3 | 167 | 5.3 |
+| `open_version` | 3 | 3.2 | 120 | 4.4 |
+| `commit_details` | 3 | 2.8 | 91 | 3.2 |
+| `find_in_file` | 4 | 2.7 | 175 | 5.0 |
+| `identity` | 4 | 2.2 | 116 | 3.1 |
+| `syntax_detection` | 2 | 2.0 | 95 | 3.2 |
+| `jobs` | 18 | 1.8 | 0 | 0.0 |
+| `palette` | 1 | 0.9 | 34 | 1.3 |
+| `trust` | 3 | 0.9 | 39 | 1.2 |
+| `highlight` | 11 | 0.8 | 0 | 0.0 |
+| `diff_layout` | 1 | 0.7 | 44 | 1.2 |
+| `moved_code` | 1 | 0.6 | 39 | 1.0 |
+| `open_with_runtime` | 6 | 0.3 | 5 | 0.1 |
+| `open_with` | 4 | 0.3 | 0 | 0.0 |
+
+Per area of the test-suite work (A-D), core (`target/core-times.tsv`) beside smoke
+(`target/smoke-times.tsv`, the same run's times per test, summed):
+
+| Area | core tests | core s | git calls | smoke tests | smoke s |
+|---|---:|---:|---:|---:|---:|
+| A: reading (history, diffs, search) | 242 | 263.2 | 9641 | 30 | 106.1 |
+| B: rewriting (merges, branches, stacks, oplog) | 161 | 480.4 | 21391 | 18 | 168.4 |
+| C: working copy (changes, shelves, ignore) | 149 | 253.6 | 12743 | 17 | 88.1 |
+| D: repositories, sync, shell | 172 | 199.1 | 8965 | 39 | 115.8 |
+| **all** | 724 | 1196.3 | 52740 | 104 | 478.5 |
+
+**Slowest smoke tests:**
+
+| Smoke test | s |
+|---|---:|
+| `restack_flow_smoke.gd` | 45.5 |
+| `merge_smoke.gd` | 21.6 |
+| `shell_smoke.gd` | 20.4 |
+| `shelves_smoke.gd` | 15.9 |
+| `stack_push_merge_smoke.gd` | 15.5 |
+| `worktrees_smoke.gd` | 15.0 |
+| `changes_smoke.gd` | 13.5 |
+| `stack_bar_smoke.gd` | 12.3 |
+| `shelf_actions_smoke.gd` | 11.4 |
+| `branches_smoke.gd` | 9.6 |
+| `diff_retry_smoke.gd` | 9.6 |
+| `diff_stream_smoke.gd` | 8.3 |
+| `sync_smoke.gd` | 8.2 |
+| `cherry_pick_smoke.gd` | 7.9 |
+| `history_edit_smoke.gd` | 7.9 |
+
+Before the reboot the same tools measured about five times slower on an
+otherwise idle machine (CPU ~30%, git starting in ~40 ms): 6,018 s of core test
+time with one test past its 20 s wait, the whole `core` binary in one process
+337 s with 5 tests failing their waits, and every smoke shard at its 300 s
+limit. Numbers that far off mean the machine, not the tests: reboot and measure
+again.
+
+## Cheaper fixtures
+
+The core test helpers (`rust/crates/gitbello-core/tests/support`) start fewer git
+processes, without changing what any test asserts or the repositories it gets:
+
+- `TestRepo::commit` reads the new HEAD from the ref files instead of running
+  `rev-parse`, and commits a file that was already there with `commit -i`
+  instead of `add` and `commit`: 3 git processes become 2, or 1.
+- `repo.build()` (`support/builder.rs`) writes a setup's commits, branches,
+  switches, renames, removals, tags and merges with one `git fast-import` and
+  one `git read-tree`, with the reflogs and `ORIG_HEAD` git would have written.
+  Each step moves the fixture clock as the command it stands for, so the
+  history is the same hash for hash; `support::tests` checks it against git.
+- The multi-commit setups of 13 modules use it: file_history, restack, merge,
+  fast_forward, reset, search, blame, absorb, compare, history_edit,
+  branch_delete, selection, worktrees. `stack` keeps its plain setups (its
+  tests check how branches real git made are inferred from their reflogs);
+  `remotes` has no multi-commit setup to build.
+
+Every git call is sorted by who started it: fixture calls before the first
+call of the code under test (setup), fixture calls after it (asserts, mid-test
+steps), and the code under test. Both builds ran back to back on 2026-12-13,
+base `97801e7` then `0bcabdf`, each test alone in its own process, four at
+once, holding every test slot (other sessions' builds could run):
+
+| | Before | After |
+|---|---:|---:|
+| Core tests | 738 | 740 (2 support self-tests) |
+| Git calls | 40,850 | 37,885 |
+| Setup | 7,726 | 4,969 |
+| Asserts and mid-test steps | 1,779 | 1,422 |
+| Code under test | 31,345 | 31,494 |
+| Test time (sum, s) | 1,160 | 1,025 |
+| Time in git (sum, s) | 1,500 | 1,391 |
+
+The code under test's calls move by a few hundred from run to run (the
+runtime's refreshes follow the watcher), and under load more: the same base
+measured under heavy load made 43,005 calls in 6,245 s of test time. Setup
+calls are fixed. Setup was 18% of the calls; the code under test is 83% now,
+so merging tests (steps 5-6) is where the rest is.
+
+Per module (the 13 converted, then the two left as they were):
+
+| Module | tests | calls before | after | setup before | after | s before | after |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `file_history` | 27 | 1162 | 724 | 564 | 114 | 38.2 | 22.9 |
+| `restack` | 23 | 3551 | 3216 | 420 | 108 | 101.5 | 98.1 |
+| `merge` | 21 | 2138 | 1832 | 367 | 144 | 50.6 | 39.5 |
+| `fast_forward` | 8 | 911 | 756 | 322 | 181 | 42.1 | 27.9 |
+| `reset` | 10 | 1337 | 1224 | 240 | 102 | 29.6 | 28.6 |
+| `search` | 20 | 416 | 277 | 230 | 94 | 11.9 | 8.7 |
+| `blame` | 20 | 471 | 334 | 225 | 84 | 20.5 | 10.1 |
+| `absorb` | 11 | 1395 | 1273 | 214 | 107 | 52.6 | 31.0 |
+| `compare` | 14 | 674 | 560 | 193 | 77 | 21.2 | 14.3 |
+| `history_edit` | 8 | 943 | 811 | 161 | 75 | 23.7 | 20.0 |
+| `branch_delete` | 9 | 797 | 752 | 163 | 118 | 24.7 | 21.2 |
+| `selection` | 23 | 1737 | 1686 | 170 | 123 | 40.6 | 44.1 |
+| `worktrees` | 23 | 2093 | 2064 | 197 | 165 | 47.6 | 49.0 |
+| the 13 | 217 | 17,625 | 15,509 | 3,466 | 1,492 | 505.0 | 415.5 |
+| `stack` | 16 | 1238 | 1169 | 274 | 212 | 36.6 | 36.0 |
+| `remotes` | 15 | 1066 | 1048 | 160 | 142 | 25.7 | 24.7 |
+
+`cargo xtask test-times` after the change: 740 tests in 284 s (four at once),
+1,134.7 s of test time, 37,763 git calls, every test passed.
+
+## Seeded worktree targets
+
+The first build in a new worktree used to compile everything, third-party crates
+included (godot-core alone: ~290 s of `cargo check` under load). xtask now seeds
+an empty worktree target from the main checkout's (CONTRIBUTING, "Worktrees: a
+seeded target"). Measured on the 20-core Windows machine (windows-gnu), with
+the worktree's `rust/target` deleted before each run; cold means
+`GITBELLO_SEED_TARGET=0`. Load is the mean CPU load sampled every 15 s while a
+phase ran; other sessions' builds and tests ran meanwhile. Waits for test slots
+and the test runs are left out: seeding doesn't change them.
+
+- **Reuse:** a copy of the main checkout's `debug` target is reused from another
+  path: every third-party unit was fresh (clippy 64 of 64, test build 46 of
+  46). Only the four workspace crates rebuild.
+- **The copy:** 4,527 files, 4.8 GB in 7 s (20 s once at 97% load). The main
+  checkout's `debug` holds 19 GB: 9.6 GB incremental files, 3.9 GB of the
+  workspace crates' own builds (old test binaries included) and 7.2 GB of
+  third-party builds (several feature and profile variants).
+
+First `cargo xtask check`, 2026-12-14 (both runs passed every test):
+
+| Phase | Cold | Load | Seeded | Load |
+|---|---:|---:|---:|---:|
+| seed copy | | | 7 s | |
+| clippy | 88 s | 64% | 33 s | 60% |
+| test build | 150 s | 88% | 122 s | 87% |
+| **builds** | **238 s** | | **162 s** | |
+
+First `cargo xtask quick` (every test picked: the branch touches the smoke
+runner), 2026-12-13; the seeded run had the heavier load, so the saving is if
+anything larger:
+
+| Phase | Cold | Load | Seeded | Load |
+|---|---:|---:|---:|---:|
+| seed copy | | | 7 s | |
+| build library and cli | 157 s | 46% | 80 s | 71% |
+| clippy | 67 s | 62% | 32 s | 71% |
+| test build | 61 s | 87% | 65 s | 82% |
+| **builds** | **285 s** | | **184 s** | |
+
+What stays is the workspace crates: gitbello-core (opt-level 2) as a library,
+as its unit tests and as the `core` test binary is most of the test build. A
+first pair on 2026-12-13, with the two sides under very different load (a cold
+`quick` at 1,500 s of builds against 454 s seeded), is not counted.
+
+## Pruning area A
+
+Step 5 and 6 of the lean test suite for area A (reading: history, diffs,
+search). Core tests that build the same repository are merged into one test
+that walks its cases, so the setup's git calls and the runtime's start are
+paid once; `draft_diff` keeps its tests with fewer cases of the same kinds.
+Smoke tests lose checks core already covers, or that another smoke test
+repeats; `blame` joins `file_history`, `code_size` joins `diff_find` and
+`history_rows` joins `history` (same fixture, one window); `diff_retry`
+keeps the Changes wiring and its three-mode flow with shots moves to
+`tests/visual/diff_retry_flow.gd`; the 200-file scroll timing in
+`diff_stream` goes (`tests/perf/stream_bench.tscn` times it).
+
+Before (`97d7248`, in a worktree of its own) and after ran back to back on
+2026-12-14, under the same conditions: `cargo xtask test-times` for both, then
+`cargo xtask smoke --tests` with the area's smoke files in one process for
+both (the before run's 30 files, the after run's 27). The machine was shared:
+test-times holds every test slot, but other sessions' builds could run
+beside it. The earlier baseline's smoke times (`history_stream` and
+`diff_stream` near 26 s) were taken under heavy load and are not compared.
+
+Core, area A's 31 modules (each test alone in its own process, four at
+once):
+
+| Module | Tests | Time (s) | Git calls |
+|---|---:|---:|---:|
+| `file_history` | 27 → 5 | 20.8 → 9.2 | 720 → 390 |
+| `draft_diff` | 9 → 9 | 16.9 → 6.8 | 50 → 50 |
+| `compare` | 14 → 7 | 14.3 → 11.8 | 560 → 438 |
+| `commit_stream` | 16 → 8 | 14.2 → 8.5 | 680 → 421 |
+| `blame` | 20 → 5 | 10.5 → 6.6 | 334 → 220 |
+| `commit_message` | 5 → 2 | 9.8 → 9.7 | 451 → 417 |
+| `search` | 20 → 4 | 9.0 → 4.1 | 280 → 152 |
+| `graph_search` | 11 → 6 | 8.9 → 7.2 | 303 → 281 |
+| `range_diff` | 6 → 3 | 8.7 → 6.0 | 256 → 175 |
+| `history` | 7 → 5 | 8.4 → 7.6 | 247 → 225 |
+| `host_stream` | 7 → 4 | 7.7 → 4.8 | 316 → 206 |
+| `graph_load` | 14 → 7 | 7.6 → 6.6 | 195 → 158 |
+| `image_diffs` | 8 → 8 | 6.7 → 7.1 | 253 → 253 |
+| `encoding` | 9 → 2 | 5.5 → 2.5 | 286 → 113 |
+| `diff_retry` | 4 → 2 | 5.4 → 2.9 | 226 → 98 |
+| `line_endings` | 7 → 3 | 4.4 → 3.2 | 221 → 137 |
+| `diff_algorithm` | 4 → 4 | 4.2 → 4.7 | 198 → 198 |
+| `markdown_diffs` | 7 → 7 | 3.9 → 3.9 | 161 → 161 |
+| `file_tree` | 5 → 5 | 3.9 → 3.7 | 156 → 156 |
+| `tree_stream` | 4 → 4 | 3.6 → 3.4 | 154 → 154 |
+| `ignore_whitespace` | 6 → 6 | 3.1 → 3.2 | 102 → 102 |
+| `line_states` | 4 → 4 | 2.6 → 2.6 | 125 → 125 |
+| `minimap` | 3 → 3 | 2.5 → 2.6 | 115 → 116 |
+| `commit_details` | 3 → 3 | 2.2 → 2.3 | 76 → 76 |
+| `find_in_file` | 4 → 4 | 2.2 → 2.3 | 130 → 130 |
+| `open_version` | 3 → 3 | 2.1 → 2.0 | 96 → 96 |
+| `highlight` | 11 → 11 | 1.4 → 0.7 | 0 → 0 |
+| `syntax_detection` | 2 → 2 | 1.3 → 1.3 | 72 → 72 |
+| `diff_layout` | 1 → 1 | 0.6 → 0.6 | 34 → 34 |
+| `palette` | 1 → 1 | 0.5 → 0.6 | 25 → 25 |
+| `moved_code` | 1 → 1 | 0.5 → 0.5 | 30 → 30 |
+| **Area A** | **243 → 139** | **193.5 → 138.8** | **6,852 → 5,209** |
+
+The whole suite: 740 → 636 tests, 252.9 → 238.5 s of wall time, 999.5 →
+953.1 s of test time, 37,626 → 35,981 git calls. One area A test runs past
+5 s: `commit_message::the_template_hook_rejections_and_skipping_hooks`, 5.6 s
+and 228 git calls, where the four tests it replaced took 6.1 s and 268 calls.
+The before run's `graph_search::only_matches_shows_the_matches_linked_over_the_rest`
+failed a race (a refresh can want another build right after the list
+shows); the after run waits for the list and the build together.
+
+Smoke, area A's files in one Godot process:
+
+| Smoke test | Before (s) | After (s) |
+|---|---:|---:|
+| `blame_smoke.gd` | 4.0 | merged into `file_history_smoke.gd` |
+| `code_size_smoke.gd` | 2.8 | merged into `diff_find_smoke.gd` |
+| `commit_list_smoke.gd` | 0.5 | 0.7 |
+| `compare_smoke.gd` | 9.5 | 7.3 |
+| `compare_stream_smoke.gd` | 5.5 | 4.6 |
+| `diff_find_smoke.gd` | 2.3 | 2.7 (with `code_size_smoke.gd`: 5.1 before) |
+| `diff_modes_smoke.gd` | 3.4 | 2.9 |
+| `diff_retry_smoke.gd` | 10.6 | 1.6 |
+| `diff_stream_smoke.gd` | 9.8 | 3.4 |
+| `diff_view_smoke.gd` | 3.5 | 2.8 |
+| `encoding_smoke.gd` | 2.5 | 2.1 |
+| `file_history_smoke.gd` | 5.2 | 6.4 (with `blame_smoke.gd`: 9.2 before) |
+| `file_tree_lists_smoke.gd` | 4.1 | 3.5 |
+| `history_smoke.gd` | 6.5 | 5.5 (with `history_rows_smoke.gd`: 8.1 before) |
+| `history_filter_smoke.gd` | 3.0 | 2.4 |
+| `history_rows_smoke.gd` | 1.6 | merged into `history_smoke.gd` |
+| `history_scope_smoke.gd` | 3.7 | 4.7 |
+| `history_stream_smoke.gd` | 3.6 | 3.2 |
+| `ignore_whitespace_smoke.gd` | 1.7 | 1.9 |
+| `image_diff_smoke.gd` | 2.7 | 2.9 |
+| `line_endings_smoke.gd` | 2.0 | 2.2 |
+| `loading_empty_smoke.gd` | 0.4 | 0.4 |
+| `markdown_preview_smoke.gd` | 1.6 | 1.7 |
+| `moved_lines_smoke.gd` | 1.8 | 1.8 |
+| `palette_smoke.gd` | 2.2 | 2.0 |
+| `search_smoke.gd` | 4.5 | 5.0 |
+| `stream_find_smoke.gd` | 3.7 | 3.4 |
+| `syntax_smoke.gd` | 2.3 | 2.2 |
+| `tree_stream_smoke.gd` | 1.9 | 1.7 |
+| `virtual_list_smoke.gd` | 0.1 | 0.2 |
+| **Area A** | **106.9** | **79.2** |
+
+`history_rows_smoke.gd`'s before time is from a run of its own (1.6 s): in
+the one-process order it ran after `history_smoke.gd`, whose merge changes
+`repo-5`, and failed on its wait (32.9 s). Run first inside
+`history_smoke.gd` it reads `repo-5` before the merge.
+
+## Pruning area B
+
+Steps 5 and 6 of the lean-suite plan for area B (merges, branches, stacks,
+the operation log): tests that build the same repository merged into one test
+walking its cases, the restack timing test dropped (`gitbello-cli restack
+<root> <branch> --dry-run --time` times the check), and the area's smoke tests
+cut to wiring.
+
+`cargo xtask test-times` on the base test files, then on the new ones,
+back to back (the other modules' tests took 669 s and 674 s of test time in
+the two runs, so the load was alike):
+
+| Module | tests before | after | s before | after | git calls before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| `restack` | 23 | 12 | 98.8 | 86.3 | 3230 | 2703 |
+| `merge` | 21 | 18 | 45.3 | 42.8 | 1842 | 1754 |
+| `absorb` | 11 | 7 | 39.0 | 32.2 | 1277 | 1169 |
+| `stack` | 16 | 13 | 36.1 | 36.8 | 1175 | 1136 |
+| `fast_forward` | 8 | 2 | 28.8 | 16.7 | 764 | 600 |
+| `oplog` | 9 | 6 | 28.3 | 21.4 | 1212 | 999 |
+| `reset` | 10 | 5 | 26.8 | 23.0 | 1180 | 1074 |
+| `history_edit` | 8 | 4 | 22.9 | 18.7 | 837 | 746 |
+| `stack_push` | 8 | 5 | 22.9 | 18.2 | 508 | 428 |
+| `branch_delete` | 9 | 2 | 22.4 | 14.5 | 746 | 546 |
+| `branches` | 8 | 6 | 16.2 | 13.7 | 672 | 630 |
+| `apply_patch` | 10 | 4 | 12.8 | 9.7 | 515 | 379 |
+| `merged_branch` | 7 | 2 | 11.9 | 7.0 | 437 | 307 |
+| `content_merge` | 7 | 3 | 11.8 | 8.7 | 314 | 250 |
+| `patch` | 6 | 4 | 6.5 | 5.2 | 147 | 140 |
+| area B | 161 | 93 | 430.5 | 354.8 | 14,856 | 12,861 |
+
+Area B's time in git went from 585.5 s to 481.3 s. The whole suite, before area A was pruned: 740
+tests, 1,099.7 s of test time and 37,978 git calls before; 672 tests,
+1,028.9 s and 35,975 calls after; every test passed in both runs. No area-B
+test takes over 15 s: the longest, `restack::a_conflict_pauses_in_its_worktree_then_continue_skip_or_abort`,
+takes 12.6 s (416 git calls); 17 merged tests take over 5 s, each replacing
+two to five tests that built the same repository.
+
+The four smoke tests that changed, in one process
+(`cargo xtask smoke --tests restack_flow_smoke.gd,stack_push_merge_smoke.gd,stack_bar_smoke.gd,merge_smoke.gd`),
+on the base files and the new ones, alternating, two rounds (s):
+
+| Smoke test | before 1 | after 1 | before 2 | after 2 |
+|---|---:|---:|---:|---:|
+| `restack_flow_smoke` | 36.4 | 16.6 | 45.6 | 17.3 |
+| `stack_push_merge_smoke` | 50.1 (failed) | 10.2 | 20.3 | 11.5 |
+| `stack_bar_smoke` | 12.4 | 8.9 | 12.3 | 9.0 |
+| `merge_smoke` | 22.7 | 16.7 | 20.7 | 16.7 |
+| the four | 126.9 | 56.6 | 103.9 | 58.7 |
+
+The base `stack_push_merge_smoke` failed in round 1 on a load-sensitive check
+of the force push's confirmation ("Push 1 branch" against "Push 2 branches"),
+which the cut version no longer walks. The other area-B smoke tests were
+already wiring and are unchanged.
+
+## Pruning area C
+
+Steps 5 and 6 of the lean-suite plan for area C (the working copy: changes,
+shelves, ignore): tests that build the same repository merged into one test
+walking its cases, `line_staging`'s three random tests made one test of ten
+seeded rounds, and the area's smoke tests cut where a core test already
+covers the flow.
+
+`cargo xtask test-times` on the base test files, then on the new ones,
+back to back (the other modules' tests took 679 s and 717 s of test time in
+the two runs). `selection` was timed again alone (`--only selection::`) after
+two of its merges were split back: they cut neither time nor git calls.
+
+| Module | tests before | after | s before | after | git calls before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| `shelf_files` | 16 | 6 | 53.9 | 43.9 | 2096 | 1686 |
+| `selection` | 23 | 16 | 39.6 | 38.8 | 1686 | 1534 |
+| `line_staging` | 10 | 3 | 19.8 | 9.4 | 660 | 312 |
+| `shelf_lines` | 10 | 3 | 17.1 | 18.2 | 733 | 650 |
+| `shelves` | 9 | 5 | 14.2 | 13.6 | 637 | 548 |
+| `shelf_ops` | 7 | 5 | 13.4 | 12.7 | 518 | 499 |
+| `ignore` | 12 | 4 | 10.4 | 6.4 | 481 | 277 |
+| `moves` | 8 | 4 | 10.4 | 11.3 | 516 | 469 |
+| `watch` | 8 | 2 | 9.2 | 7.2 | 62 | 32 |
+| `ignore_rules` | 11 | 5 | 9.2 | 7.3 | 466 | 314 |
+| `drafts` | 7 | 2 | 6.1 | 4.7 | 291 | 167 |
+| `hidden_edits` | 7 | 2 | 6.0 | 3.9 | 281 | 177 |
+| `folded` | 9 | 5 | 5.9 | 4.2 | 261 | 183 |
+| `changes` | 8 | 4 | 5.8 | 4.3 | 199 | 165 |
+| `busy` | 4 | 2 | 4.5 | 3.0 | 129 | 72 |
+| area C | 149 | 68 | 225.6 | 188.7 | 9,016 | 7,085 |
+
+Area C's time in git went from 310.9 s to 261.2 s. The whole suite: 568
+tests, 904.8 s of test time and 34,120 git calls before; 483 tests (with the
+twelve-test `selection`), 904.5 s and 32,287 calls after, the other modules
+38 s slower in that run; every test passed in both runs. No area-C test takes
+over 15 s. The merged tests over 5 s, beside what each replaced:
+
+| Merged test | s | git calls | replaced |
+|---|---:|---:|---|
+| `shelf_files::discarding_files_leaves_a_remainder_and_undo_puts_the_shelf_back` | 11.1 | 565 | 7 tests, 19.9 s, 801 calls |
+| `shelf_files::restore_each_kind_of_file` and `discard_each_kind_of_file_and_undo` | 9.9 + 7.5 | 285 + 277 | 4 tests, 17.4 s, 669 calls |
+| `shelf_lines::untracked_files_and_lines_share_a_shelf_and_clashes_touch_nothing` | 7.6 | 253 | 2 tests, 6.6 s, 260 calls |
+| `shelf_lines::shelving_lines_of_one_file` | 7.3 | 279 | 6 tests, 7.1 s, 330 calls |
+
+The kinds test first ran 16.4 s as one test; it was split in two sharing its
+setup. `shelf_files::restore_one_preserves_staging_unrelated_local_edits_and_the_remainder`
+(6.0 s) and `selection::amend_session_rejects_stale_head_and_preserves_failed_hook_state`
+(5.8 s) are unchanged.
+
+The six smoke tests that changed, in one process
+(`cargo xtask smoke --tests shelves_smoke.gd,changes_smoke.gd,shelf_actions_smoke.gd,commit_box_smoke.gd,lines_smoke.gd,shelve_lines_smoke.gd`),
+on the base files and the new ones, alternating, two rounds (s):
+
+| Smoke test | before 1 | after 1 | before 2 | after 2 |
+|---|---:|---:|---:|---:|
+| `shelves_smoke` | 13.8 | 9.5 | 13.1 | 8.5 |
+| `changes_smoke` | 10.8 | 8.9 | 11.0 | 7.6 |
+| `shelf_actions_smoke` | 9.5 | 8.1 | 8.9 | 7.5 |
+| `commit_box_smoke` | 6.5 | 5.3 | 6.2 | 5.8 |
+| `shelve_lines_smoke` | 2.7 | 2.4 | 2.7 | 2.6 |
+| `lines_smoke` | 2.1 | 2.2 | 2.0 | 2.2 |
+| the six | 45.4 | 36.4 | 43.9 | 34.2 |
+
+No area-C smoke files merged: no two use the same repository. The other
+eleven were already wiring and GDScript state and are unchanged.
+
+## Pruning area D
+
+Steps 5 and 6 of the lean-suite plan for area D (repositories, sync, the
+shell): tests that build the same repository merged into one test walking its
+cases, and the area's smoke tests cut to wiring (three view smoke files and
+the two open-with files merged into one each). `git_runner`, `jobs`,
+`open_with` and `open_with_runtime` are unchanged. The profile save tests
+stay apart: merged, every save rewrote each saved profile's file, and the
+walk cost more git calls (280 against 244) than the four tests.
+
+`cargo xtask test-times` on the base test files, then on the new ones,
+back to back (the other modules' tests took 783 s and 762 s of test time in
+the two runs, so the load was alike):
+
+| Module | tests before | after | s before | after | git calls before | after |
+|---|---:|---:|---:|---:|---:|---:|
+| `worktrees` | 23 | 8 | 52.9 | 40.8 | 2080 | 1706 |
+| `sync` | 12 | 5 | 35.6 | 31.5 | 1174 | 1035 |
+| `remotes` | 15 | 8 | 29.0 | 21.9 | 1082 | 873 |
+| `profiles` | 11 | 10 | 19.8 | 19.1 | 823 | 817 |
+| `avatars` | 22 | 19 | 13.9 | 12.5 | 217 | 145 |
+| `worktree_move` | 10 | 3 | 13.4 | 9.7 | 605 | 436 |
+| `tags` | 5 | 2 | 13.4 | 4.6 | 348 | 143 |
+| `library` | 9 | 6 | 7.6 | 6.7 | 114 | 114 |
+| `activity` | 7 | 5 | 7.5 | 6.4 | 180 | 163 |
+| `backend` | 10 | 6 | 6.1 | 4.1 | 95 | 77 |
+| `runtime` | 7 | 1 | 5.8 | 3.4 | 151 | 59 |
+| `git_runner` | 13 | 13 | 3.8 | 3.9 | 50 | 50 |
+| `add_repository` | 6 | 2 | 3.7 | 2.4 | 57 | 41 |
+| `identity` | 4 | 2 | 2.6 | 2.3 | 110 | 99 |
+| `jobs` | 18 | 18 | 1.9 | 1.9 | 0 | 0 |
+| `trust` | 3 | 1 | 0.8 | 0.8 | 33 | 37 |
+| `open_with` | 4 | 4 | 0.3 | 0.4 | 0 | 0 |
+| `open_with_runtime` | 6 | 6 | 0.3 | 0.5 | 5 | 5 |
+| area D | 185 | 119 | 218.7 | 172.7 | 7,124 | 5,800 |
+
+Area D's time in git went from 298.1 s to 225.6 s. The whole suite: 568
+tests, 1,002.0 s of test time and 34,281 git calls before; 502 tests,
+934.4 s and 33,052 calls after; every test passed in both runs. No area-D
+test takes over 15 s. The merged tests over 5 s, beside the tests they
+replaced (s, git calls):
+
+| Merged test | s | git calls | replaced | s | git calls |
+|---|---:|---:|---:|---:|---:|
+| `sync::fetches_pulls_and_pushes_the_default_branch` | 12.4 | 401 | 5 tests | 15.2 | 495 |
+| `sync::a_rewrite_is_an_own_commit_replaced_on_a_pushed_branch` | 10.3 | 338 | 3 tests | 11.1 | 349 |
+| `worktrees::creates_from_the_remote_fetched_or_last_fetched` | 8.9 | 405 | 4 tests | 10.2 | 429 |
+| `worktrees::creates_from_local_starts_rolls_back_and_undoes` | 8.8 | 436 | 5 tests | 9.5 | 459 |
+| `worktrees::adds_locks_removes_and_prunes_worktrees` | 8.3 | 255 | 3 tests | 8.9 | 282 |
+| `worktree_move::moves_a_worktree_undoes_and_refuses` | 7.6 | 342 | 7 tests | 10.6 | 487 |
+| `worktrees::finished_worktrees_follow_the_refs_and_cleanup_removes_them` | 5.7 | 188 | 2 tests | 8.9 | 285 |
+
+`worktrees::adds_locks_removes_and_prunes_worktrees` and
+`worktree_move::moves_a_worktree_undoes_and_refuses` walk a Windows-only
+case (a program running from the worktree) that asks every process which
+modules it loaded; under load that one call took 22–35 s.
+`sync::auto_fetch_runs_once_per_repository_across_its_worktrees` waits up
+to 60 s (was 20 s) for its four fetches, one per repository: the next
+auto-fetch is due an interval after the last one ends, so under load four
+take longer than 20 s. It took 3.3 s here (3.7 s before).
+
+The smoke tests that changed, in one process
+(`cargo xtask smoke --tests shell_smoke.gd,worktrees_smoke.gd,sync_smoke.gd,home_smoke.gd,delete_worktree_smoke.gd,` then the base's
+`view_memory_smoke.gd,view_restore_smoke.gd,view_switch_smoke.gd,open_file_smoke.gd,open_with_apps_smoke.gd`
+or the new `views_smoke.gd,open_file_smoke.gd`), on the base files and the
+new ones, alternating, two rounds (s):
+
+| Smoke test | before 1 | after 1 | before 2 | after 2 |
+|---|---:|---:|---:|---:|
+| `shell_smoke` | 19.1 | 14.7 | 20.5 | 11.8 |
+| `worktrees_smoke` | 14.4 | 13.2 | 13.6 | 11.8 |
+| `sync_smoke` | 7.8 | 7.7 | 8.1 | 7.3 |
+| `home_smoke` | 5.8 | 5.9 | 5.5 | 5.0 |
+| `delete_worktree_smoke` | 4.9 | 3.8 | 4.5 | 3.8 |
+| `views_smoke` (was `view_memory`, `view_restore`, `view_switch`) | 7.8 | 36.0 (failed) | 7.0 | 5.1 |
+| `open_file_smoke` (with `open_with_apps`) | 4.5 | 2.6 | 4.1 | 2.1 |
+| the seven | 64.5 | 83.9 | 63.3 | 47.0 |
+
+`views_smoke` failed once in round 1: after the restart, File history did not
+select the saved version within the wait. The check is unchanged from
+`view_restore_smoke`. It passed in seven more runs, three alone and four
+in this order, and now prints what File history restored when it fails.
+
+## Smoke shards: calibration
+
+`cargo xtask smoke` at 4, 6, 8 and 10 shards, taken 2026-12-15 and 17 at
+`bd4c8e3` and `bdff141` (branch `cc/b8-calibrate-shards-744aff`) on the machine
+above (i7-12700: 8 performance and 4 efficiency cores, 20 threads, 32 GB). The
+old default, `min(4, cores / 2)`, is 4 here, so the 4-shard runs are the old
+default's. Each run had the machine to itself (an exclusive loadgate slot) after
+a warm build and a warm-up run, with 3.6-12.1% CPU load before it (5 samples over
+5 s). Counts were run interleaved (10, 8, 6, 4, 4, 6, 8, 10, …) so that drift
+over the day hits every count alike.
+
+Every run leaves out `changes_stream_conflicts_smoke` (backlog #431: it fails
+whenever another test runs before it in its process), so they ran
+`cargo xtask smoke --tests <the other 104> --shards <n>`, which splits the list
+as a full run does. The split comes from `target/smoke-times.tsv`, the times of
+the run before. "Total" is the whole command (build check, import, fixtures,
+shards, cleanup); "Godot" is the shards' phase smoke prints. The table compares
+the **median total of the runs where every test passed**.
+
+| Shards | Clean runs, total (Godot) | Median total | Median Godot | Commit charge added | Other runs |
+|---:|---|---:|---:|---:|---|
+| 4 | 135.8 (117.0), 137.7 (123.1) | 136.8 s | 120.1 s | 2.6-3.9 GB | 167.7 (152.7, `views_smoke` failed); 134.5 (119.9, `stack_bar_smoke` failed); 314.0 (shard timed out) |
+| 6 | 112.9 (96.5), 102.9 (83.6), 113.5 (96.5) | 112.9 s | 96.5 s | 3.2-4.3 GB | 153.6 (136.7, `home_smoke` and `compare_stream_smoke` failed) |
+| 8 | 96.7 (78.0), 90.3 (74.1), 93.4 (75.9) | 93.4 s | 75.9 s | 4.3-4.5 GB | 218.9 (200.3, `apply_patch_smoke` and `worktree_move_smoke` failed, 12% CPU before); 191.2 (172.1, `changes_stream_typing_smoke` failed) |
+| 10 | 91.7 (70.5), 97.6 (77.9) | 94.7 s | 74.2 s | 5.5-5.7 GB | 95.9 (75.8, `worktrees_smoke` failed); 98.7 (80.5, `palette_smoke` failed, split skewed by the run before); three at 320-321 s (a shard timed out) |
+
+8 shards are 31% faster than 4 and 17% faster than 6. 10 are no faster than
+8 in total (94.7 s against 93.4 s): their Godot phase is 1.7 s shorter, and
+removing two more fixture copies at the end takes that back. So
+`MAX_DEFAULT_SHARDS` is 8 (the fewest shards within 5% of the fastest median
+total) and the default is `min(8, cores / 2)`. The formula stays: past 8
+shards on 20 threads the shards only slow each other, and on smaller machines
+`cores / 2` is what binds (CI's 4-thread runners get 2 shards, as before).
+
+At 8 shards the free RAM never went below 12.8 GB of 32, and the commit charge
+rose by 4.3-4.5 GB (each shard is a Godot process with its own fixture copy).
+
+Balance is not what limits the time. In the clean 8-shard runs the shards end
+within 4-12 s of each other (64.7-78.0 s), the compile process takes 28-30 s
+beside them, and the longest test, `restack_flow_smoke`, takes 17-22 s. The
+rest of the total, about 17 s, is the build check, the import (9-12 s) and
+the cleanup.
+
+Failures, all outside the code these runs changed:
+
+- `changes_stream_typing_smoke` failed 5 times in 22 runs (the warm-up
+  included): `view` on Nil at line 99 after a 52 s wait. Four of those times
+  it was the first test in its process (it passed the other 2 times it was
+  first), and four times the tests after it in its shard failed too until the
+  shard ran into the 300 s limit. More shards put more tests first in a process.
+- `compare_stream_smoke` failed twice (once in the warm-up). Each of
+  `views_smoke`, `stack_bar_smoke`, `home_smoke`, `apply_patch_smoke`,
+  `worktree_move_smoke`, `worktrees_smoke` and `palette_smoke` (`\` against
+  `/` in a remembered file path) failed once and passed in every other run.
+- A failed run wrote its failing tests' inflated times into the record (151 s for
+  `encoding_smoke`, normally 3.6 s), and the next run's split gave such tests
+  shards of their own (one 10-shard run had two shards of one test each). Since
+  `bdff141`, smoke records only passing tests' times.

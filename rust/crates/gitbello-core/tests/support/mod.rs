@@ -5,19 +5,24 @@
 
 #![allow(dead_code)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gitbello_core::git::{GitCommand, GitError, GitOutput, GitRunner};
 
+pub mod builder;
 pub mod http_stub;
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
 /// Fixed base time so fixture hashes are reproducible.
 const EPOCH: i64 = 1_700_000_000;
+
+/// How far each fixture git command moves the clock, in seconds.
+const CLOCK_STEP: i64 = 60;
 
 /// A temporary directory removed on drop.
 pub struct TempDir {
@@ -102,6 +107,8 @@ pub struct TestRepo {
     global_config: PathBuf,
     runner: GitRunner,
     clock: Cell<i64>,
+    /// The commits [`builder::Builder`]s made here, by hash.
+    built: RefCell<HashMap<String, builder::BuiltCommit>>,
 }
 
 impl TestRepo {
@@ -118,6 +125,7 @@ impl TestRepo {
             global_config,
             runner: runner(),
             clock: Cell::new(EPOCH),
+            built: RefCell::new(HashMap::new()),
         };
         repo.git(&["init", "--quiet", "--initial-branch=main"]);
         repo
@@ -166,9 +174,35 @@ impl TestRepo {
     }
 
     /// Like [`TestRepo::command`] but runs in `dir` (a worktree or remote).
+    /// Each command moves the fixture clock on a minute.
     pub fn command_in(&self, dir: &Path) -> GitCommand {
+        let time = self.tick();
+        self.command_at(dir, time)
+    }
+
+    /// The fixture clock's time, moved on a minute: what the next git
+    /// command would have used. Helpers that skip a git command call it in
+    /// its place, so every later date (and so every commit hash) stays as
+    /// it was when they ran it.
+    pub(crate) fn tick(&self) -> i64 {
         let time = self.clock.get();
-        self.clock.set(time + 60);
+        self.clock.set(time + CLOCK_STEP);
+        time
+    }
+
+    /// A fixture command in the repository that leaves the clock alone,
+    /// for helpers that stand in for commands whose steps moved it already.
+    pub(crate) fn quiet_command(&self) -> GitCommand {
+        self.quiet_command_in(&self.path)
+    }
+
+    /// [`TestRepo::quiet_command`] in `dir` (a worktree or clone).
+    pub fn quiet_command_in(&self, dir: &Path) -> GitCommand {
+        self.command_at(dir, self.clock.get())
+    }
+
+    /// A fixture command dated `time`, leaving the clock alone.
+    fn command_at(&self, dir: &Path, time: i64) -> GitCommand {
         let date = format!("{time} +0000");
         self.runner
             .write(dir)
@@ -203,12 +237,39 @@ impl TestRepo {
     }
 
     /// Writes `file`, stages it and commits. Returns the new commit hash.
+    ///
+    /// A file that was there already is committed with `commit -i` (one git
+    /// process instead of `add` and `commit`), unless an operation such as
+    /// a merge is under way; an untracked one falls back to `add` first.
+    /// Either way the clock moves as `add`, `commit` and `rev-parse` moved
+    /// it, so dates and hashes are the same.
     pub fn commit(&self, file: &str, content: &str, message: &str) -> String {
         let target = self.path.join(file);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).expect("create parent dirs");
         }
+        let existed = target.exists();
         write_retrying(&target, content.as_bytes());
+        if existed && !self.operation_under_way() {
+            let start = self.clock.get();
+            self.tick(); // the `add` it saves
+            match self
+                .command()
+                .args(["commit", "--quiet", "-i", "-F", "-", "--", file])
+                .stdin(message)
+                .run()
+            {
+                Ok(_) => return self.head(),
+                Err(err)
+                    if err
+                        .stderr
+                        .contains("did not match any file(s) known to git") =>
+                {
+                    self.clock.set(start);
+                }
+                Err(err) => panic!("commit failed: {err}"),
+            }
+        }
         self.git(&["add", "--", file]);
         self.command()
             .args(["commit", "--quiet", "-F", "-"])
@@ -218,8 +279,33 @@ impl TestRepo {
         self.head()
     }
 
+    /// Whether a merge, cherry-pick, revert or rebase is under way here.
+    fn operation_under_way(&self) -> bool {
+        let Some((git_dir, _)) = git_dirs(&self.path) else {
+            return true;
+        };
+        [
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+        ]
+        .iter()
+        .any(|name| git_dir.join(name).exists())
+    }
+
+    /// HEAD's commit, read from the ref files (moving the clock as the
+    /// `rev-parse` it saves would); `rev-parse` when they say nothing
+    /// plain.
     pub fn head(&self) -> String {
-        self.git(&["rev-parse", "HEAD"])
+        match head_from_files(&self.path) {
+            Some(oid) => {
+                self.tick();
+                oid
+            }
+            None => self.git(&["rev-parse", "HEAD"]),
+        }
     }
 
     pub fn branch(&self, name: &str) {
@@ -351,6 +437,70 @@ impl TestRepo {
 /// quoting git does internally on Windows.
 pub fn path_arg(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// The git dir and the common dir of the checkout at `dir`: its `.git`
+/// folder for both, or for a linked worktree the folder its `.git` file
+/// points at and the main repository's `.git`.
+fn git_dirs(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    let dot_git = dir.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let text = fs::read_to_string(&dot_git).ok()?;
+        dir.join(text.strip_prefix("gitdir:")?.trim())
+    };
+    let common = match fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim()),
+        Err(_) => git_dir.clone(),
+    };
+    Some((git_dir, common))
+}
+
+/// A full hexadecimal object id.
+fn is_oid(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The commit `name` (`HEAD` or a full ref name) points at in the checkout
+/// at `dir`, read from git's files: a loose ref, followed through symbolic
+/// refs, or a line of `packed-refs`. `None` when the files don't say it
+/// plainly (an unborn branch, another ref storage), so the caller asks git.
+pub(crate) fn ref_from_files(dir: &Path, name: &str) -> Option<String> {
+    let (git_dir, common) = git_dirs(dir)?;
+    let mut name = name.to_owned();
+    for _ in 0..5 {
+        // HEAD and refs/worktree/… belong to the worktree; the rest is shared.
+        let own = name == "HEAD" || name.starts_with("refs/worktree/");
+        let base = if own { &git_dir } else { &common };
+        match fs::read_to_string(base.join(&name)) {
+            Ok(text) => {
+                let text = text.trim();
+                if let Some(target) = text.strip_prefix("ref:") {
+                    name = target.trim().to_owned();
+                    continue;
+                }
+                return is_oid(text).then(|| text.to_owned());
+            }
+            Err(_) if own => return None,
+            Err(_) => {
+                let packed = fs::read_to_string(common.join("packed-refs")).ok()?;
+                return packed
+                    .lines()
+                    .filter(|line| !line.starts_with(['#', '^']))
+                    .find_map(|line| {
+                        let (oid, line_name) = line.split_once(' ')?;
+                        (line_name == name && is_oid(oid)).then(|| oid.to_owned())
+                    });
+            }
+        }
+    }
+    None
+}
+
+/// HEAD's commit in the checkout at `dir`, from git's files.
+fn head_from_files(dir: &Path) -> Option<String> {
+    ref_from_files(dir, "HEAD")
 }
 
 /// A program started from inside `folder` (a copy of `findstr` in its `bin`,
@@ -519,5 +669,163 @@ pub mod rt {
         poll_until(rt, |rt, _| rt.pending_jobs() == 0);
         // Final events are sent before a job leaves the queue: apply them.
         rt.poll();
+    }
+}
+
+/// The helpers' own checks: what they read from git's files and what the
+/// builder writes match what git says and what the plain commands made.
+#[cfg(test)]
+pub mod tests {
+    use super::{head_from_files, TestRepo};
+
+    /// What a setup left: refs, HEAD, reflogs, `ORIG_HEAD` and status.
+    pub fn left_behind(repo: &TestRepo) -> String {
+        let git_dir = repo.path().join(".git");
+        let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).unwrap_or_default();
+        let refs = repo.git(&["for-each-ref", "--format=%(refname) %(objectname)"]);
+        let mut out = format!(
+            "{refs}\nHEAD {}ORIG_HEAD {}",
+            read("HEAD"),
+            read("ORIG_HEAD")
+        );
+        out += &format!("logs/HEAD\n{}", read("logs/HEAD"));
+        for name in refs.lines().filter_map(|line| line.split(' ').next()) {
+            out += &format!("logs/{name}\n{}", read(&format!("logs/{name}")));
+        }
+        out + &repo.git(&["status", "--porcelain", "--untracked-files=all"])
+    }
+
+    /// What [`TestRepo::commit`] ran before it saved processes.
+    fn commit_by_hand(repo: &TestRepo, file: &str, content: &str, message: &str) -> String {
+        repo.write(file, content);
+        repo.git(&["add", "--", file]);
+        repo.command()
+            .args(["commit", "--quiet", "-F", "-"])
+            .stdin(message)
+            .run()
+            .expect("commit");
+        repo.git(&["rev-parse", "HEAD"])
+    }
+
+    #[test]
+    fn head_is_read_from_the_ref_files_wherever_it_points() {
+        let repo = TestRepo::init();
+        assert_eq!(head_from_files(repo.path()), None, "unborn");
+        repo.commit("a.txt", "a\n", "a");
+        let check = |dir: &std::path::Path, case: &str| {
+            let said = repo
+                .command_in(dir)
+                .args(["rev-parse", "HEAD"])
+                .run()
+                .expect("rev-parse");
+            let said = String::from_utf8_lossy(&said.stdout).trim().to_owned();
+            assert_eq!(
+                head_from_files(dir).as_deref(),
+                Some(said.as_str()),
+                "{case}"
+            );
+        };
+        check(repo.path(), "branch");
+        let tree = repo.add_worktree("feat", "wt fëat");
+        repo.command_in(&tree)
+            .args([
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "in the worktree",
+            ])
+            .run()
+            .expect("commit in the worktree");
+        check(&tree, "linked worktree");
+        check(repo.path(), "main checkout beside a worktree");
+        repo.command_in(&tree)
+            .args(["checkout", "--quiet", "--detach"])
+            .run()
+            .expect("detach");
+        check(&tree, "detached linked worktree");
+        repo.detach();
+        check(repo.path(), "detached");
+        repo.checkout("main");
+        repo.git(&["pack-refs", "--all"]);
+        check(repo.path(), "packed");
+        check(&tree, "packed, detached worktree");
+    }
+
+    #[test]
+    fn built_histories_and_quick_commits_match_the_plain_commands_hash_for_hash() {
+        let by_hand = TestRepo::init();
+        let built = TestRepo::init();
+        let message = "\n  Subject with spaces  \n\n\n  body line \n\n";
+
+        let base = commit_by_hand(&by_hand, "base.txt", "base\n", "base");
+        by_hand.git(&["switch", "--quiet", "-c", "feat-a"]);
+        let a1 = commit_by_hand(&by_hand, "dïr with space/a.txt", "a\n", message);
+        let a2 = commit_by_hand(&by_hand, "base.txt", "changed\n", "a2");
+        by_hand.git(&["switch", "--quiet", "main"]);
+        by_hand.git(&["branch", "kept"]);
+        by_hand.git(&["switch", "--quiet", "-c", "feat-b", "feat-a"]);
+        let b1 = commit_by_hand(&by_hand, "b.txt", "b\r\nno newline", "b1");
+        by_hand.git(&["mv", "b.txt", "b renamed ü.txt"]);
+        let b2 = commit_by_hand(&by_hand, "b renamed ü.txt", "b2\n", "b2");
+        by_hand.git(&["switch", "--quiet", "main"]);
+        let merged = by_hand.merge("feat-b", "Merge feat-b");
+
+        let mut b = built.build();
+        let m_base = b.commit("base.txt", "base\n", "base");
+        b.switch_new("feat-a");
+        let m_a1 = b.commit("dïr with space/a.txt", "a\n", message);
+        let m_a2 = b.commit("base.txt", "changed\n", "a2");
+        b.switch("main");
+        b.branch("kept");
+        b.switch_new_at("feat-b", "feat-a");
+        let m_b1 = b.commit("b.txt", "b\r\nno newline", "b1");
+        b.mv("b.txt", "b renamed ü.txt");
+        let m_b2 = b.commit("b renamed ü.txt", "b2\n", "b2");
+        b.switch("main");
+        let m_merged = b.merge("feat-b", "Merge feat-b", &[]);
+        let oids = b.finish();
+
+        let marks = [m_base, m_a1, m_a2, m_b1, m_b2, m_merged].map(|m| oids.oid(m));
+        assert_eq!(marks, [base, a1, a2, b1, b2, merged]);
+        assert_eq!(left_behind(&built), left_behind(&by_hand));
+
+        // A second build on top of the first: a removal, a tag, and a merge
+        // git makes line by line (given to the builder as resolved).
+        commit_by_hand(&by_hand, "base.txt", "1\n2\n3\n4\n5\n", "five lines");
+        by_hand.git(&["switch", "--quiet", "-c", "side"]);
+        by_hand.git(&["rm", "--quiet", "dïr with space/a.txt"]);
+        commit_by_hand(&by_hand, "base.txt", "ONE\n2\n3\n4\n5\n", "side");
+        by_hand.git(&["tag", "t1"]);
+        by_hand.git(&["switch", "--quiet", "main"]);
+        commit_by_hand(&by_hand, "base.txt", "1\n2\n3\n4\nFIVE\n", "main");
+        by_hand.merge("side", "Merge side");
+
+        let mut b = built.build();
+        b.commit("base.txt", "1\n2\n3\n4\n5\n", "five lines");
+        b.switch_new("side");
+        b.rm("dïr with space/a.txt");
+        b.commit("base.txt", "ONE\n2\n3\n4\n5\n", "side");
+        b.tag("t1");
+        b.switch("main");
+        b.commit("base.txt", "1\n2\n3\n4\nFIVE\n", "main");
+        b.merge(
+            "side",
+            "Merge side",
+            &[("base.txt", Some("ONE\n2\n3\n4\nFIVE\n"))],
+        );
+        b.finish();
+        assert_eq!(left_behind(&built), left_behind(&by_hand));
+
+        // The helper's `commit -i` on a tracked file, and its fallback on an
+        // untracked one, date and hash as add + commit did.
+        let edit = commit_by_hand(&by_hand, "base.txt", "edited\n", "edit");
+        assert_eq!(built.commit("base.txt", "edited\n", "edit"), edit);
+        by_hand.write("loose.txt", "loose\n");
+        built.write("loose.txt", "loose\n");
+        let loose = commit_by_hand(&by_hand, "loose.txt", "tracked\n", "loose");
+        assert_eq!(built.commit("loose.txt", "tracked\n", "loose"), loose);
+        assert_eq!(built.head(), by_hand.git(&["rev-parse", "HEAD"]));
+        assert_eq!(built.tick(), by_hand.tick(), "the clocks moved alike");
     }
 }

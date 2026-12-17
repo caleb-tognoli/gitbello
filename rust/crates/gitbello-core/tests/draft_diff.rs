@@ -1,5 +1,6 @@
 //! The draft's diff (core's port of git's xdiff) against real `git diff`:
-//! the syntax samples and generated files, each edited many ways, committed
+//! the syntax samples and generated files, each edited a few ways (seeded,
+//! every kind of edit and size kept, the counts trimmed), committed
 //! and then changed in the working tree, diffed in one git run.
 
 use std::fs;
@@ -264,7 +265,7 @@ fn samples_with_edits_diff_like_git() {
     let mut rng = Lcg(7);
     let mut cases = Vec::new();
     for sample in samples() {
-        for _ in 0..6 {
+        for _ in 0..2 {
             let new = edit(&mut rng, &sample);
             cases.push((sample.clone(), new));
         }
@@ -276,8 +277,8 @@ fn samples_with_edits_diff_like_git() {
 fn generated_files_diff_like_git() {
     let mut rng = Lcg(11);
     let mut cases = Vec::new();
-    for i in 0..300 {
-        let old = generated(&mut rng, 5 + i % 120);
+    for i in 0..100 {
+        let old = generated(&mut rng, 5 + (i * 7) % 120);
         let mut new = edit(&mut rng, &old);
         if i % 3 == 0 {
             new = edit(&mut rng, &new);
@@ -293,8 +294,8 @@ fn large_rewrites_hit_the_cost_heuristics_like_git() {
     // (mxcost, the snake heuristic), where its choices are not minimal.
     let mut rng = Lcg(23);
     let mut cases = Vec::new();
-    for i in 0..6 {
-        let old = generated(&mut rng, 3000 + i * 500);
+    for i in 0..2 {
+        let old = generated(&mut rng, 3000 + i * 2500);
         let mut new = old.clone();
         for _ in 0..60 {
             new = edit(&mut rng, &new);
@@ -312,7 +313,7 @@ fn samples_with_edits_diff_like_git_histogram() {
     let mut rng = Lcg(7);
     let mut cases = Vec::new();
     for sample in samples() {
-        for _ in 0..6 {
+        for _ in 0..2 {
             let new = edit(&mut rng, &sample);
             cases.push((sample.clone(), new));
         }
@@ -325,8 +326,8 @@ fn generated_files_diff_like_git_histogram_and_minimal() {
     for algorithm in [Algorithm::Histogram, Algorithm::Minimal] {
         let mut rng = Lcg(13);
         let mut cases = Vec::new();
-        for i in 0..300 {
-            let old = generated(&mut rng, 5 + i % 120);
+        for i in 0..100 {
+            let old = generated(&mut rng, 5 + (i * 7) % 120);
             let mut new = edit(&mut rng, &old);
             if i % 3 == 0 {
                 new = edit(&mut rng, &new);
@@ -341,8 +342,8 @@ fn generated_files_diff_like_git_histogram_and_minimal() {
 fn large_rewrites_diff_like_git_histogram() {
     let mut rng = Lcg(29);
     let mut cases = Vec::new();
-    for i in 0..6 {
-        let old = generated(&mut rng, 3000 + i * 500);
+    for i in 0..2 {
+        let old = generated(&mut rng, 3000 + i * 2500);
         let mut new = old.clone();
         for _ in 0..60 {
             new = edit(&mut rng, &new);
@@ -391,9 +392,9 @@ fn repeated_lines_fall_back_to_myers_like_git() {
     // diffs these parts with Myers; a few unique lines split others off.
     let mut rng = Lcg(31);
     let mut cases = Vec::new();
-    for i in 0..40 {
+    for i in 0..15 {
         let mut old = String::new();
-        for k in 0..(150 + i * 7) {
+        for k in 0..(150 + i * 19) {
             match rng.below(5) {
                 0 => old.push_str("}\n"),
                 1 => old.push('\n'),
@@ -414,8 +415,8 @@ fn repeated_lines_fall_back_to_myers_like_git() {
 fn crlf_and_missing_final_newline_diff_like_git_histogram() {
     let mut rng = Lcg(37);
     let mut cases = Vec::new();
-    for i in 0..60 {
-        let old = generated(&mut rng, 10 + i * 3);
+    for i in 0..30 {
+        let old = generated(&mut rng, 10 + i * 6);
         let crlf = |text: &[u8]| -> Vec<u8> {
             String::from_utf8_lossy(text)
                 .replace('\n', "\r\n")

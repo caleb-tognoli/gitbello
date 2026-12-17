@@ -4,13 +4,13 @@
 //! conflicts (Continue, a second conflict, a branch checked out nowhere,
 //! Skip, Abort), undo (and undo refused after another move), a stale check,
 //! the single-branch scope, kept authors, dropped empty commits and
-//! `rebase.updateRefs`.
+//! `rebase.updateRefs`. Tests that share a setup walk their cases in turn,
+//! each case a labelled block whose asserts name it.
 
 use crate::support;
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use gitbello_core::backend::{CliBackend, GitBackend};
 use gitbello_core::git::{CancelToken, GitErrorKind};
@@ -38,6 +38,15 @@ fn oid(repo: &TestRepo, rev: &str) -> String {
     repo.git(&["rev-parse", rev])
 }
 
+/// The commits `revs` name, in order, read with one git call.
+fn tips(repo: &TestRepo, revs: &[&str]) -> Vec<String> {
+    let mut args = vec!["rev-parse"];
+    args.extend_from_slice(revs);
+    repo.git(&args).lines().map(str::to_owned).collect()
+}
+
+const CHAIN: [&str; 3] = ["feat-a", "feat-b", "feat-c"];
+
 fn is_ancestor(repo: &TestRepo, ancestor: &str, of: &str) -> bool {
     repo.try_git(&["merge-base", "--is-ancestor", ancestor, of])
         .is_ok()
@@ -59,14 +68,16 @@ fn record(repo: &TestRepo) {
 /// links recorded, `main` checked out.
 fn chain() -> TestRepo {
     let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    repo.git(&["switch", "--quiet", "-c", "feat-a"]);
-    repo.commit("a.txt", "a\n", "a1");
-    repo.git(&["switch", "--quiet", "-c", "feat-b"]);
-    repo.commit("b.txt", "b\n", "b1");
-    repo.git(&["switch", "--quiet", "-c", "feat-c"]);
-    repo.commit("c.txt", "c\n", "c1");
-    repo.git(&["switch", "--quiet", "main"]);
+    let mut b = repo.build();
+    b.commit("base.txt", "base\n", "base");
+    b.switch_new("feat-a");
+    b.commit("a.txt", "a\n", "a1");
+    b.switch_new("feat-b");
+    b.commit("b.txt", "b\n", "b1");
+    b.switch_new("feat-c");
+    b.commit("c.txt", "c\n", "c1");
+    b.switch("main");
+    b.finish();
     record(&repo);
     repo
 }
@@ -87,6 +98,13 @@ fn git_in(repo: &TestRepo, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// Commits `file` with `content` in the worktree at `dir`.
+fn commit_in(repo: &TestRepo, dir: &Path, file: &str, content: &str, message: &str) {
+    fs::write(dir.join(file), content).expect("write");
+    git_in(repo, dir, &["add", file]);
+    git_in(repo, dir, &["commit", "--quiet", "-m", message]);
+}
+
 fn check(repo: &TestRepo, branch: &str) -> RestackCheck {
     check_in(repo, repo.path(), branch, RestackScope::Stack)
 }
@@ -97,6 +115,10 @@ fn check_in(repo: &TestRepo, dir: &Path, branch: &str, scope: RestackScope) -> R
 
 fn apply_in(repo: &TestRepo, dir: &Path, check: &RestackCheck) -> Restacked {
     restack_job(&backend(repo), dir, check, &cancel()).expect("restack")
+}
+
+fn undo(repo: &TestRepo, done: &Restacked) {
+    undo_restack_job(&backend(repo), repo.path(), done, &cancel()).expect("undo");
 }
 
 fn row_state<'a>(check: &'a RestackCheck, branch: &str) -> &'a RowState {
@@ -122,43 +144,113 @@ fn assert_stacked(repo: &TestRepo, chain: &[&str]) {
     }
 }
 
+fn paused_state(repo: &TestRepo) -> bool {
+    read_restack_state(&backend(repo), repo.path(), &cancel())
+        .expect("state")
+        .is_some()
+}
+
 /// Moves `main` on with a commit (from the main worktree, on main).
 fn move_main(repo: &TestRepo, file: &str, content: &str) -> String {
     repo.commit(file, content, &format!("main {file}"))
 }
 
+/// A chain that is up to date, then blocked by a worktree with local
+/// changes and by one in the middle of a cherry-pick: nothing moves, and the
+/// blocking worktree is never touched.
 #[test]
-fn restacks_across_worktrees_and_their_files_follow() {
+fn an_up_to_date_or_blocked_chain_moves_nothing() {
+    let repo = chain();
+    let wb = worktree(&repo, "feat-b", "wt b");
+
+    // Case: up to date.
+    let check = self::check(&repo, "feat-b");
+    assert!(check.up_to_date(), "up to date: {check:#?}");
+    assert!(!check.can_apply(), "up to date: nothing to apply");
+
+    // Case: local changes in wt b block the check and the job.
+    fs::write(wb.join("b.txt"), "edited\n").unwrap();
+    move_main(&repo, "m.txt", "m\n");
+    let before = tips(&repo, &CHAIN);
+    let check = self::check(&repo, "feat-a");
+    assert_eq!(check.blockers.len(), 1, "local changes: {check:#?}");
+    let blocker = &check.blockers[0];
+    assert_eq!(blocker.branch, "feat-b", "local changes: the blocker");
+    assert_eq!(blocker.reason, BlockReason::LocalChanges, "local changes");
+    assert!(!check.can_apply(), "local changes: greyed");
+    let err = restack_job(&backend(&repo), repo.path(), &check, &cancel()).unwrap_err();
+    assert_eq!(err.kind, GitErrorKind::LocalChanges, "local changes: {err}");
+    assert!(err.stderr.contains("wt b has local changes"), "{err}");
+    assert_eq!(tips(&repo, &CHAIN), before, "local changes: nothing moved");
+    assert_eq!(fs::read_to_string(wb.join("b.txt")).unwrap(), "edited\n");
+    assert!(!wb.join("m.txt").exists(), "local changes: wt b untouched");
+
+    // Case: a cherry-pick stopped in wt b blocks. A commit adding b.txt
+    // differently, made in a detached worktree, conflicts there.
+    git_in(&repo, &wb, &["checkout", "--", "b.txt"]);
+    let other = repo.sibling("other");
+    repo.git(&[
+        "worktree",
+        "add",
+        "--quiet",
+        "--detach",
+        &path_arg(&other),
+        "feat-a",
+    ]);
+    commit_in(&repo, &other, "b.txt", "other\n", "other b");
+    let pick = git_in(&repo, &other, &["rev-parse", "HEAD"]);
+    assert!(repo
+        .command_in(&wb)
+        .args(["cherry-pick", &pick])
+        .run()
+        .is_err());
+    let check = self::check(&repo, "feat-a");
+    let blocker = check
+        .blockers
+        .iter()
+        .find(|b| b.branch == "feat-b")
+        .unwrap_or_else(|| panic!("operation: {check:#?}"));
+    assert_eq!(
+        blocker.reason,
+        BlockReason::Operation(Operation::CherryPick),
+        "operation"
+    );
+}
+
+/// Restacks a chain across worktrees (their files follow), then refuses an
+/// undo once a branch moved since, and a check that went stale.
+#[test]
+fn restacks_across_worktrees_then_refuses_a_stale_undo_or_check() {
     let repo = chain();
     let wa = worktree(&repo, "feat-a", "wt a");
     let wb = worktree(&repo, "feat-b", "wt b");
-    // Untracked files alone don't block.
+
+    // Case: across worktrees. Untracked files alone don't block.
     fs::write(wa.join("notes.txt"), "mine\n").unwrap();
     let main_tip = move_main(&repo, "m.txt", "m\n");
-
-    let check = check(&repo, "feat-b");
-    assert!(check.blockers.is_empty(), "{check:#?}");
-    assert!(check.conflict.is_none());
-    for b in ["feat-a", "feat-b", "feat-c"] {
-        assert_eq!(*row_state(&check, b), RowState::Moves, "{b}");
-        assert_eq!(check.row(b).unwrap().commits, 1);
+    let check = self::check(&repo, "feat-b");
+    assert!(check.blockers.is_empty(), "across: {check:#?}");
+    assert!(check.conflict.is_none(), "across: no conflict");
+    for b in CHAIN {
+        assert_eq!(*row_state(&check, b), RowState::Moves, "across: {b}");
+        assert_eq!(check.row(b).unwrap().commits, 1, "across: {b}");
     }
     assert_eq!(check.row("feat-a").unwrap().onto, "main");
     assert_eq!(check.row("feat-b").unwrap().onto, "feat-a");
-    assert_eq!(check.worktrees_moving().len(), 2);
+    assert_eq!(check.worktrees_moving().len(), 2, "across: worktrees");
     assert!(check.can_apply());
-    // The check moved nothing.
-    assert!(!is_ancestor(&repo, &main_tip, "feat-a"));
-
+    assert!(
+        !is_ancestor(&repo, &main_tip, "feat-a"),
+        "across: the check moved nothing"
+    );
     let done = apply_in(&repo, repo.path(), &check);
-    assert_eq!(moved(&done), ["feat-a", "feat-b", "feat-c"]);
+    assert_eq!(moved(&done), CHAIN, "across: moved");
     assert!(done.paused.is_none());
     assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
-    // One commit each, on top.
     assert_eq!(repo.git(&["rev-list", "--count", "main..feat-c"]), "3");
     // The worktrees' files moved with their branch; the untracked file stays.
-    assert!(wa.join("m.txt").exists());
-    assert!(wb.join("m.txt").exists());
+    assert!(wa.join("m.txt").exists(), "across: wt a follows");
+    assert!(wb.join("m.txt").exists(), "across: wt b follows");
     assert_eq!(fs::read_to_string(wa.join("notes.txt")).unwrap(), "mine\n");
     assert_eq!(
         git_in(
@@ -169,83 +261,36 @@ fn restacks_across_worktrees_and_their_files_follow() {
         ""
     );
     // Links point at the parents' new tips.
+    let new = tips(&repo, &CHAIN);
     assert_eq!(
         config(&repo, "branch.feat-b.gitbelloParentTip"),
-        Some(oid(&repo, "feat-a"))
+        Some(new[0].clone())
     );
     assert_eq!(
         config(&repo, "branch.feat-c.gitbelloParentTip"),
-        Some(oid(&repo, "feat-b"))
+        Some(new[1].clone())
     );
-    // Up to date now.
-    assert!(self::check(&repo, "feat-c").up_to_date());
-}
+    assert!(self::check(&repo, "feat-c").up_to_date(), "across: done");
 
-#[test]
-fn a_dirty_worktree_blocks_and_is_never_touched() {
-    let repo = chain();
-    let wb = worktree(&repo, "feat-b", "wt b");
-    fs::write(wb.join("b.txt"), "edited\n").unwrap();
-    move_main(&repo, "m.txt", "m\n");
-    let tips: Vec<String> = ["feat-a", "feat-b", "feat-c"]
-        .iter()
-        .map(|b| oid(&repo, b))
-        .collect();
-
-    let check = check(&repo, "feat-a");
-    assert_eq!(check.blockers.len(), 1, "{check:#?}");
-    let blocker = &check.blockers[0];
-    assert_eq!(blocker.branch, "feat-b");
-    assert_eq!(blocker.reason, BlockReason::LocalChanges);
-    assert!(!check.can_apply());
-
-    let err = restack_job(&backend(&repo), repo.path(), &check, &cancel()).unwrap_err();
-    assert_eq!(err.kind, GitErrorKind::LocalChanges, "{err}");
-    assert!(err.stderr.contains("wt b has local changes"), "{err}");
-    let now: Vec<String> = ["feat-a", "feat-b", "feat-c"]
-        .iter()
-        .map(|b| oid(&repo, b))
-        .collect();
-    assert_eq!(now, tips);
-    assert_eq!(fs::read_to_string(wb.join("b.txt")).unwrap(), "edited\n");
-    assert!(!wb.join("m.txt").exists());
-}
-
-#[test]
-fn a_worktree_in_the_middle_of_an_operation_blocks() {
-    let repo = chain();
-    let wb = worktree(&repo, "feat-b", "wt b");
-    // A commit adding b.txt differently, cherry-picked onto feat-b.
-    let other = repo.sibling("other");
-    repo.git(&[
-        "worktree",
-        "add",
-        "--quiet",
-        "--detach",
-        &path_arg(&other),
-        "feat-a",
-    ]);
-    fs::write(other.join("b.txt"), "other\n").unwrap();
-    git_in(&repo, &other, &["add", "b.txt"]);
-    git_in(&repo, &other, &["commit", "--quiet", "-m", "other b"]);
-    let pick = git_in(&repo, &other, &["rev-parse", "HEAD"]);
-    assert!(repo
-        .command_in(&wb)
-        .args(["cherry-pick", &pick])
-        .run()
-        .is_err());
-    move_main(&repo, "m.txt", "m\n");
-
-    let check = check(&repo, "feat-a");
-    let blocker = check
-        .blockers
-        .iter()
-        .find(|b| b.branch == "feat-b")
-        .unwrap_or_else(|| panic!("{check:#?}"));
+    // Case: undo refused, naming a branch that moved since.
+    repo.checkout("feat-c");
+    repo.commit("c2.txt", "c2\n", "c2");
+    repo.checkout("main");
+    let err = undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).unwrap_err();
+    assert_eq!(err.kind, GitErrorKind::Stale, "stale undo");
+    assert!(err.stderr.contains("feat-c"), "stale undo: {err}");
     assert_eq!(
-        blocker.reason,
-        BlockReason::Operation(Operation::CherryPick)
+        tips(&repo, &["feat-a", "feat-b"]),
+        new[..2],
+        "stale undo: nothing moved"
     );
+
+    // Case: a check that went stale (feat-b moved in its worktree since).
+    move_main(&repo, "m2.txt", "m2\n");
+    let check = self::check(&repo, "feat-a");
+    commit_in(&repo, &wb, "b2.txt", "b2\n", "b2");
+    let err = restack_job(&backend(&repo), repo.path(), &check, &cancel()).unwrap_err();
+    assert_eq!(err.kind, GitErrorKind::Stale, "stale check: {err}");
 }
 
 #[test]
@@ -281,7 +326,7 @@ fn a_squash_merged_parent_sends_its_children_onto_the_base() {
     assert!(stack.member("feat-c").unwrap().state.up_to_date());
 
     // Undo puts the branches and the links back.
-    undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).expect("undo");
+    undo(&repo, &done);
     assert!(is_ancestor(&repo, &old_a, "feat-b"));
     assert_eq!(
         config(&repo, "branch.feat-b.gitbelloParent").as_deref(),
@@ -307,57 +352,72 @@ fn a_base_only_behind_its_remote_restacks_onto_the_remote() {
     assert_eq!(oid(&repo, "main"), main_before);
 }
 
+/// An amended lower branch takes the branches above along; then, with
+/// main holding feat-b's change, a restack keeps authors and messages and
+/// drops the commit already there.
 #[test]
-fn an_amended_lower_branch_takes_the_branches_above_along() {
+fn an_amended_branch_takes_the_rest_along_and_restacks_keep_authors() {
     let repo = chain();
+
+    // Case: feat-a amended.
     let old_a = oid(&repo, "feat-a");
     repo.checkout("feat-a");
     repo.write("a.txt", "a amended\n");
     repo.git(&["commit", "--quiet", "-a", "--amend", "-m", "a1 amended"]);
     repo.checkout("main");
-
     let check = check(&repo, "feat-a");
-    assert_eq!(*row_state(&check, "feat-a"), RowState::UpToDate);
-    assert_eq!(*row_state(&check, "feat-b"), RowState::Moves);
-    assert_eq!(check.row("feat-b").unwrap().commits, 1);
+    assert_eq!(*row_state(&check, "feat-a"), RowState::UpToDate, "amended");
+    assert_eq!(*row_state(&check, "feat-b"), RowState::Moves, "amended");
+    assert_eq!(check.row("feat-b").unwrap().commits, 1, "amended");
     let done = apply_in(&repo, repo.path(), &check);
-    assert_eq!(moved(&done), ["feat-b", "feat-c"]);
+    assert_eq!(moved(&done), ["feat-b", "feat-c"], "amended: moved");
     assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
-    assert!(!is_ancestor(&repo, &old_a, "feat-b"));
+    assert!(!is_ancestor(&repo, &old_a, "feat-b"), "amended: old a left");
     assert_eq!(repo.git(&["rev-list", "--count", "feat-a..feat-c"]), "2");
+
+    // Case: main gets b1's change, so feat-b's replay is empty and dropped
+    // (a bottom's duplicates are left out before replaying, as git does).
+    const WHO: &str = "--format=%cn|%an|%ae|%at|%B";
+    let before = repo.git(&["log", "-1", WHO, "feat-c"]);
+    repo.commit("b.txt", "b\n", "same as b1");
+    let check = self::check(&repo, "feat-a");
+    let b = check.row("feat-b").unwrap();
+    assert_eq!((b.commits, b.dropped), (1, 1), "authors: b1 dropped");
+    let done = apply_in(&repo, repo.path(), &check);
+    assert!(moved(&done).contains(&"feat-b"), "authors: feat-b moved");
+    assert_eq!(oid(&repo, "feat-b"), oid(&repo, "feat-a"));
+    let after = repo.git(&["log", "-1", WHO, "feat-c"]);
+    assert_eq!(after, before, "authors kept");
+    assert!(after.starts_with("Ada Lövelace|"), "authors: committer");
+    assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
 }
 
 #[test]
 fn a_fork_moves_every_tip_and_undoes_as_one() {
     let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    repo.git(&["switch", "--quiet", "-c", "feat-a"]);
-    repo.commit("a.txt", "a\n", "a1");
-    repo.git(&["switch", "--quiet", "-c", "feat-b"]);
-    repo.commit("b.txt", "b\n", "b1");
-    repo.git(&["switch", "--quiet", "-c", "feat-c", "feat-a"]);
-    repo.commit("c.txt", "c\n", "c1");
-    repo.git(&["switch", "--quiet", "main"]);
+    let mut b = repo.build();
+    b.commit("base.txt", "base\n", "base");
+    b.switch_new("feat-a");
+    b.commit("a.txt", "a\n", "a1");
+    b.switch_new("feat-b");
+    b.commit("b.txt", "b\n", "b1");
+    b.switch_new_at("feat-c", "feat-a");
+    b.commit("c.txt", "c\n", "c1");
+    b.switch("main");
+    b.finish();
     record(&repo);
-    let before: Vec<String> = ["feat-a", "feat-b", "feat-c"]
-        .iter()
-        .map(|b| oid(&repo, b))
-        .collect();
+    let before = tips(&repo, &CHAIN);
     move_main(&repo, "m.txt", "m\n");
 
     let check = check(&repo, "feat-b");
     let rows: Vec<&str> = check.rows.iter().map(|r| r.branch.as_str()).collect();
-    assert_eq!(rows, ["feat-a", "feat-b", "feat-c"]);
+    assert_eq!(rows, CHAIN);
     let done = apply_in(&repo, repo.path(), &check);
     assert_stacked(&repo, &["main", "feat-a", "feat-b"]);
     assert_stacked(&repo, &["main", "feat-a", "feat-c"]);
     assert!(done.can_undo());
-    undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).expect("undo");
-    let after: Vec<String> = ["feat-a", "feat-b", "feat-c"]
-        .iter()
-        .map(|b| oid(&repo, b))
-        .collect();
-    assert_eq!(after, before);
+    undo(&repo, &done);
+    assert_eq!(tips(&repo, &CHAIN), before);
 }
 
 /// A chain whose `main` adds `b.txt` (and with `c`, `c.txt`) differently,
@@ -384,69 +444,109 @@ fn continue_rebase(repo: &TestRepo, dir: &Path) -> Option<Restacked> {
     continue_restack(&backend(repo), dir, false, &cancel()).expect("carry on")
 }
 
+/// feat-b's replay conflicts in its own worktree: the Restack pauses there.
+/// Continue carries on and one undo puts everything back; then Skip carries
+/// on without the commit, and Abort keeps what moved, undoable.
 #[test]
-fn a_conflict_pauses_in_its_worktree_and_continue_carries_on() {
+fn a_conflict_pauses_in_its_worktree_then_continue_skip_or_abort() {
     let repo = conflicting(false);
     let wb = worktree(&repo, "feat-b", "wt b");
+    let start = tips(&repo, &CHAIN);
 
-    let check = check(&repo, "feat-a");
-    assert_eq!(*row_state(&check, "feat-a"), RowState::Moves);
+    // Case: pause, Continue, one undo.
+    let check = self::check(&repo, "feat-a");
+    assert_eq!(*row_state(&check, "feat-a"), RowState::Moves, "pause");
     assert!(
-        matches!(row_state(&check, "feat-b"), RowState::Conflict(stop) if stop.subject == "b1")
+        matches!(row_state(&check, "feat-b"), RowState::Conflict(stop) if stop.subject == "b1"),
+        "pause: feat-b stops at b1"
     );
     assert_eq!(
         *row_state(&check, "feat-c"),
-        RowState::Waits("feat-b".into())
+        RowState::Waits("feat-b".into()),
+        "pause: feat-c waits"
     );
     let conflict = check.conflict.clone().unwrap();
-    assert_eq!(conflict.branch, "feat-b");
-    assert!(!conflict.switches);
-    assert!(check.blockers.is_empty(), "{check:#?}");
-
+    assert_eq!(conflict.branch, "feat-b", "pause");
+    assert!(!conflict.switches, "pause: runs in wt b");
+    assert!(check.blockers.is_empty(), "pause: {check:#?}");
     let done = apply_in(&repo, repo.path(), &check);
     let paused = done.paused.clone().expect("paused");
-    assert_eq!(paused.branch, "feat-b");
-    assert_eq!(paused.onto, "feat-a");
-    assert_eq!(paused.remaining, ["feat-c"]);
-    assert_eq!(moved(&done), ["feat-a"]);
-    assert!(!done.can_undo());
-    assert!(read_restack_state(&backend(&repo), repo.path(), &cancel())
-        .unwrap()
-        .is_some());
+    assert_eq!(paused.branch, "feat-b", "pause");
+    assert_eq!(paused.onto, "feat-a", "pause");
+    assert_eq!(paused.remaining, ["feat-c"], "pause");
+    assert_eq!(moved(&done), ["feat-a"], "pause");
+    assert!(!done.can_undo(), "pause: no undo while paused");
+    assert!(paused_state(&repo), "pause: state written");
     // A Restack meanwhile is blocked.
     let again = self::check(&repo, "feat-a");
-    assert!(again
-        .blockers
-        .iter()
-        .any(|b| b.reason == BlockReason::Paused));
+    assert!(
+        again
+            .blockers
+            .iter()
+            .any(|b| b.reason == BlockReason::Paused),
+        "pause: another Restack is blocked"
+    );
     // Continue in the main worktree does nothing: it is not that rebase.
     assert!(
         continue_restack(&backend(&repo), repo.path(), false, &cancel())
             .unwrap()
-            .is_none()
+            .is_none(),
+        "pause: not the main worktree's rebase"
     );
-
     resolve(&repo, &wb, "b.txt", "both\n");
     let done = continue_rebase(&repo, &wb).expect("carried on");
-    assert!(done.paused.is_none());
-    assert_eq!(moved(&done), ["feat-a", "feat-b", "feat-c"]);
+    assert!(done.paused.is_none(), "continue");
+    assert_eq!(moved(&done), CHAIN, "continue: moved");
     assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
     assert_eq!(fs::read_to_string(wb.join("b.txt")).unwrap(), "both\n");
-    assert!(read_restack_state(&backend(&repo), repo.path(), &cancel())
-        .unwrap()
-        .is_none());
+    assert!(!paused_state(&repo), "continue: state removed");
+    let new = tips(&repo, &CHAIN);
     assert_eq!(
         config(&repo, "branch.feat-b.gitbelloParentTip"),
-        Some(oid(&repo, "feat-a"))
+        Some(new[0].clone()),
+        "continue: feat-b's link"
     );
     assert_eq!(
         config(&repo, "branch.feat-c.gitbelloParentTip"),
-        Some(oid(&repo, "feat-b"))
+        Some(new[1].clone()),
+        "continue: feat-c's link"
     );
-    // One undo for everything.
-    undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).expect("undo");
-    assert!(!is_ancestor(&repo, "main", "feat-a"));
+    undo(&repo, &done);
+    assert_eq!(tips(&repo, &CHAIN), start, "continue: one undo");
     assert_eq!(fs::read_to_string(wb.join("b.txt")).unwrap(), "b\n");
+
+    // Case: Skip carries on without the skipped commit.
+    apply_in(&repo, repo.path(), &self::check(&repo, "feat-a"));
+    backend(&repo)
+        .skip_operation(&wb, REBASE, &cancel())
+        .expect("skip");
+    let done = continue_restack(&backend(&repo), &wb, false, &cancel())
+        .unwrap()
+        .expect("carried on");
+    assert!(done.paused.is_none(), "skip");
+    assert_eq!(oid(&repo, "feat-b"), oid(&repo, "feat-a"), "skip: b1 gone");
+    assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
+    assert_eq!(repo.git(&["rev-list", "--count", "feat-b..feat-c"]), "1");
+    undo(&repo, &done);
+    assert_eq!(tips(&repo, &CHAIN), start, "skip: undone");
+
+    // Case: Abort keeps what moved, and undo puts it back.
+    apply_in(&repo, repo.path(), &self::check(&repo, "feat-a"));
+    backend(&repo)
+        .ref_op(&wb, &RefOp::Abort(REBASE), &cancel())
+        .expect("abort");
+    let done = continue_restack(&backend(&repo), &wb, true, &cancel())
+        .unwrap()
+        .expect("ended");
+    assert!(done.aborted, "abort");
+    assert_eq!(moved(&done), ["feat-a"], "abort: feat-a moved");
+    let now = tips(&repo, &CHAIN);
+    assert_ne!(now[0], start[0], "abort: feat-a moved");
+    assert_eq!(now[1..], start[1..], "abort: the rest stayed");
+    assert!(!paused_state(&repo), "abort: state removed");
+    assert!(done.can_undo(), "abort: undoable");
+    undo(&repo, &done);
+    assert_eq!(oid(&repo, "feat-a"), start[0], "abort: undone");
 }
 
 #[test]
@@ -468,7 +568,7 @@ fn a_second_conflict_pauses_again_and_switches_back_after() {
     let done = continue_rebase(&repo, &wb).expect("done");
     assert!(done.paused.is_none());
     assert!(done.stayed.is_empty());
-    assert_eq!(moved(&done), ["feat-a", "feat-b", "feat-c"]);
+    assert_eq!(moved(&done), CHAIN);
     assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
     // Back on its own branch.
     assert_eq!(git_in(&repo, &wb, &["branch", "--show-current"]), "feat-b");
@@ -476,145 +576,72 @@ fn a_second_conflict_pauses_again_and_switches_back_after() {
         git_in(&repo, &wb, &["rev-parse", "HEAD"]),
         oid(&repo, "feat-b")
     );
-    undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).expect("undo");
+    undo(&repo, &done);
     assert_eq!(repo.git(&["rev-list", "--count", "main..feat-c"]), "3");
     assert!(!is_ancestor(&repo, "main", "feat-a"));
 }
 
+/// feat-b, whose replay conflicts, is checked out nowhere: the Restack
+/// runs it here, which local changes here block, and switches back after.
+/// Then, with feat-b in a worktree, a rebase finished outside gitbello
+/// leaves the rest out of date for the next Restack.
 #[test]
-fn a_conflicting_branch_checked_out_nowhere_runs_here_and_switches_back() {
+fn a_conflict_checked_out_nowhere_runs_here_or_finishes_outside() {
     let repo = conflicting(false);
-    let check = check(&repo, "feat-c");
-    let conflict = check.conflict.clone().unwrap();
-    assert!(conflict.switches);
-    assert_eq!(conflict.branch, "feat-b");
 
+    // Case: runs here, blocked by local changes here.
+    repo.write("base.txt", "edited\n");
+    let check = self::check(&repo, "feat-c");
+    assert!(check.conflict.as_ref().unwrap().switches, "blocked here");
+    assert_eq!(check.blockers.len(), 1, "blocked here: {check:#?}");
+    assert_eq!(check.blockers[0].branch, "main", "blocked here");
+    assert_eq!(
+        check.blockers[0].reason,
+        BlockReason::LocalChanges,
+        "blocked here"
+    );
+    repo.git(&["checkout", "--", "base.txt"]);
+
+    // Case: runs here and switches back.
+    let check = self::check(&repo, "feat-c");
+    let conflict = check.conflict.clone().unwrap();
+    assert!(conflict.switches, "runs here");
+    assert_eq!(conflict.branch, "feat-b", "runs here");
     let done = apply_in(&repo, repo.path(), &check);
-    assert!(done.paused.is_some());
-    assert_eq!(repo.git(&["branch", "--show-current"]), "");
+    assert!(done.paused.is_some(), "runs here: paused");
+    assert_eq!(repo.git(&["branch", "--show-current"]), "", "runs here");
     resolve(&repo, repo.path(), "b.txt", "both\n");
     let done = continue_rebase(&repo, repo.path()).expect("done");
-    assert!(done.paused.is_none());
-    assert_eq!(repo.git(&["branch", "--show-current"]), "main");
-    assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
-}
-
-#[test]
-fn runs_here_is_blocked_by_local_changes_here() {
-    let repo = conflicting(false);
-    repo.write("base.txt", "edited\n");
-    let check = check(&repo, "feat-c");
-    assert!(check.conflict.as_ref().unwrap().switches);
-    assert_eq!(check.blockers.len(), 1, "{check:#?}");
-    assert_eq!(check.blockers[0].branch, "main");
-    assert_eq!(check.blockers[0].reason, BlockReason::LocalChanges);
-}
-
-#[test]
-fn skip_carries_on_without_the_skipped_commit() {
-    let repo = conflicting(false);
-    let wb = worktree(&repo, "feat-b", "wt b");
-    apply_in(&repo, repo.path(), &check(&repo, "feat-a"));
-    backend(&repo)
-        .skip_operation(&wb, REBASE, &cancel())
-        .expect("skip");
-    let done = continue_restack(&backend(&repo), &wb, false, &cancel())
-        .unwrap()
-        .expect("carried on");
-    assert!(done.paused.is_none());
-    assert_eq!(oid(&repo, "feat-b"), oid(&repo, "feat-a"));
-    assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
-    assert_eq!(repo.git(&["rev-list", "--count", "feat-b..feat-c"]), "1");
-}
-
-#[test]
-fn abort_keeps_what_moved_and_undo_puts_it_back() {
-    let repo = conflicting(false);
-    let wb = worktree(&repo, "feat-b", "wt b");
-    let (a, b, c) = (
-        oid(&repo, "feat-a"),
-        oid(&repo, "feat-b"),
-        oid(&repo, "feat-c"),
+    assert!(done.paused.is_none(), "runs here: done");
+    assert_eq!(
+        repo.git(&["branch", "--show-current"]),
+        "main",
+        "runs here: switched back"
     );
-    apply_in(&repo, repo.path(), &check(&repo, "feat-a"));
-    backend(&repo)
-        .ref_op(&wb, &RefOp::Abort(REBASE), &cancel())
-        .expect("abort");
-    let done = continue_restack(&backend(&repo), &wb, true, &cancel())
-        .unwrap()
-        .expect("ended");
-    assert!(done.aborted);
-    assert_eq!(moved(&done), ["feat-a"]);
-    assert_ne!(oid(&repo, "feat-a"), a);
-    assert_eq!(oid(&repo, "feat-b"), b);
-    assert_eq!(oid(&repo, "feat-c"), c);
-    assert!(read_restack_state(&backend(&repo), repo.path(), &cancel())
-        .unwrap()
-        .is_none());
-    assert!(done.can_undo());
-    undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).expect("undo");
-    assert_eq!(oid(&repo, "feat-a"), a);
-}
+    assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
+    undo(&repo, &done);
 
-#[test]
-fn a_rebase_finished_outside_gitbello_leaves_the_rest_out_of_date() {
-    let repo = conflicting(false);
+    // Case: finished in a terminal: nothing carries on.
     let wb = worktree(&repo, "feat-b", "wt b");
-    apply_in(&repo, repo.path(), &check(&repo, "feat-a"));
+    apply_in(&repo, repo.path(), &self::check(&repo, "feat-a"));
     resolve(&repo, &wb, "b.txt", "both\n");
-    // Finished in a terminal: nothing carries on.
     repo.command_in(&wb)
         .env("GIT_EDITOR", "true")
         .args(["rebase", "--continue"])
         .run()
         .expect("terminal continue");
     let stacks = read_stacks(&backend(&repo), repo.path(), &cancel()).unwrap();
-    assert!(stacks.member("feat-c").unwrap().state.out_of_date);
+    assert!(
+        stacks.member("feat-c").unwrap().state.out_of_date,
+        "outside: feat-c out of date"
+    );
     // The stale state no longer blocks; a Restack takes feat-c on.
-    let check = check(&repo, "feat-c");
-    assert!(check.blockers.is_empty(), "{check:#?}");
-    assert_eq!(*row_state(&check, "feat-c"), RowState::Moves);
+    let check = self::check(&repo, "feat-c");
+    assert!(check.blockers.is_empty(), "outside: {check:#?}");
+    assert_eq!(*row_state(&check, "feat-c"), RowState::Moves, "outside");
     apply_in(&repo, repo.path(), &check);
     assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
-    assert!(read_restack_state(&backend(&repo), repo.path(), &cancel())
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn undo_is_refused_naming_a_branch_that_moved_since() {
-    let repo = chain();
-    move_main(&repo, "m.txt", "m\n");
-    let done = apply_in(&repo, repo.path(), &check(&repo, "feat-a"));
-    let (a, b) = (oid(&repo, "feat-a"), oid(&repo, "feat-b"));
-    repo.checkout("feat-c");
-    repo.commit("c2.txt", "c2\n", "c2");
-    repo.checkout("main");
-    let err = undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).unwrap_err();
-    assert_eq!(err.kind, GitErrorKind::Stale);
-    assert!(err.stderr.contains("feat-c"), "{err}");
-    assert_eq!(oid(&repo, "feat-a"), a);
-    assert_eq!(oid(&repo, "feat-b"), b);
-}
-
-#[test]
-fn a_stale_check_is_refused() {
-    let repo = chain();
-    move_main(&repo, "m.txt", "m\n");
-    let check = check(&repo, "feat-a");
-    repo.checkout("feat-b");
-    repo.commit("b2.txt", "b2\n", "b2");
-    repo.checkout("main");
-    let err = restack_job(&backend(&repo), repo.path(), &check, &cancel()).unwrap_err();
-    assert_eq!(err.kind, GitErrorKind::Stale, "{err}");
-}
-
-#[test]
-fn an_up_to_date_stack_has_nothing_to_do() {
-    let repo = chain();
-    let check = check(&repo, "feat-b");
-    assert!(check.up_to_date(), "{check:#?}");
-    assert!(!check.can_apply());
+    assert!(!paused_state(&repo), "outside: no state left");
 }
 
 #[test]
@@ -648,45 +675,49 @@ fn scope_branch_moves_only_that_branch() {
     assert!(stacks.member("feat-c").unwrap().state.out_of_date);
 }
 
+/// A rebase that cannot start (an untracked file in its way) stops and
+/// keeps what moved, undoable; then, with `rebase.updateRefs` on, the
+/// conflicting rebase moves no other branch.
 #[test]
-fn keeps_authors_and_messages_and_drops_commits_already_there() {
-    let repo = chain();
-    let before = repo.git(&["log", "-1", "--format=%an|%ae|%at|%B", "feat-c"]);
-    // main gets b1's change: feat-b's replay becomes empty and is dropped
-    // (a bottom's duplicates are left out before replaying, as git does).
-    repo.commit("b.txt", "b\n", "same as b1");
-    let check = check(&repo, "feat-a");
-    let b = check.row("feat-b").unwrap();
-    assert_eq!((b.commits, b.dropped), (1, 1));
-    let done = apply_in(&repo, repo.path(), &check);
-    assert!(moved(&done).contains(&"feat-b"));
-    assert_eq!(oid(&repo, "feat-b"), oid(&repo, "feat-a"));
-    let after = repo.git(&["log", "-1", "--format=%an|%ae|%at|%B", "feat-c"]);
-    assert_eq!(after, before);
-    let committer = repo.git(&["log", "-1", "--format=%cn", "feat-c"]);
-    assert_eq!(committer, "Ada Lövelace");
-    assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
-}
-
-#[test]
-fn rebase_update_refs_moves_no_other_branch() {
+fn a_rebase_that_cannot_start_stops_and_update_refs_moves_nothing_else() {
     let repo = conflicting(false);
-    repo.git(&["config", "rebase.updateRefs", "true"]);
+    move_main(&repo, "x.txt", "main's x\n");
     let wb = worktree(&repo, "feat-b", "wt b");
-    // A ref inside feat-b's range that --update-refs would move.
+
+    // Case: an untracked file in the rebase's way (untracked alone doesn't
+    // block the check).
+    fs::write(wb.join("x.txt"), "mine\n").expect("write");
+    let a = oid(&repo, "feat-a");
+    let check = self::check(&repo, "feat-a");
+    assert!(check.blockers.is_empty(), "cannot start: {check:#?}");
+    let done = apply_in(&repo, repo.path(), &check);
+    assert!(done.paused.is_none(), "cannot start: {done:#?}");
+    assert_eq!(moved(&done), ["feat-a"], "cannot start: feat-a moved");
+    assert!(
+        matches!(&done.blocked[..], [b] if matches!(b.reason, BlockReason::Failed(_))),
+        "cannot start: {done:#?}"
+    );
+    assert_eq!(
+        fs::read_to_string(wb.join("x.txt")).expect("read"),
+        "mine\n",
+        "cannot start: the file stays"
+    );
+    assert!(!paused_state(&repo), "cannot start: nothing waits");
+    undo(&repo, &done);
+    assert_eq!(oid(&repo, "feat-a"), a, "cannot start: undone");
+    fs::remove_file(wb.join("x.txt")).expect("remove");
+
+    // Case: rebase.updateRefs, with a ref inside feat-b's range (feat-b
+    // gets a second commit) that --update-refs would move.
+    repo.git(&["config", "rebase.updateRefs", "true"]);
     let b1 = oid(&repo, "feat-b");
     repo.git(&["update-ref", "refs/heads/marker", &b1]);
-    // Give feat-b a second commit so marker sits inside its range.
-    git_in(&repo, &wb, &["switch", "--quiet", "feat-b"]);
-    fs::write(wb.join("b2.txt"), "b2\n").unwrap();
-    git_in(&repo, &wb, &["add", "b2.txt"]);
-    git_in(&repo, &wb, &["commit", "--quiet", "-m", "b2"]);
+    commit_in(&repo, &wb, "b2.txt", "b2\n", "b2");
     record(&repo);
-
-    apply_in(&repo, repo.path(), &check(&repo, "feat-a"));
+    apply_in(&repo, repo.path(), &self::check(&repo, "feat-a"));
     resolve(&repo, &wb, "b.txt", "both\n");
     continue_rebase(&repo, &wb).expect("done");
-    assert_eq!(oid(&repo, "marker"), b1);
+    assert_eq!(oid(&repo, "marker"), b1, "update refs: marker stays");
 }
 
 #[test]
@@ -714,6 +745,8 @@ fn continue_in_the_app_carries_on_and_the_operation_log_records_it() {
         .clone();
     assert_eq!(paused.unwrap().branch, "feat-b");
     assert_eq!(rt.restack_paused(&key).unwrap().branch, "feat-b");
+    // Closed, so its watcher doesn't refresh on what follows in wt b.
+    drop(rt);
 
     // Continue pressed in feat-b's worktree.
     let (mut rt_b, key_b) = open_at(&repo, &wb);
@@ -727,7 +760,7 @@ fn continue_in_the_app_carries_on_and_the_operation_log_records_it() {
             .is_some_and(|(_, r)| r.paused.is_none())
     });
     let (done_job, done) = rt_b.repo(&key_b).unwrap().last_restack().unwrap();
-    assert_eq!(moved(done), ["feat-a", "feat-b", "feat-c"]);
+    assert_eq!(moved(done), CHAIN);
     assert!(rt_b.repo(&key_b).unwrap().can_undo_restack(done_job));
     assert!(rt_b.restack_paused(&key_b).is_none());
     assert_stacked(&repo, &["main", "feat-a", "feat-b", "feat-c"]);
@@ -757,79 +790,4 @@ fn open_at(repo: &TestRepo, dir: &Path) -> (gitbello_core::runtime::Runtime, Pat
             .is_some_and(|s| s.status().is_some() && s.refs().is_some())
     });
     (rt, key)
-}
-
-/// Three branches of ten commits each across worktrees, base moved: the
-/// check's and apply's times (printed; run with `--nocapture`).
-#[test]
-fn times_a_stack_of_thirty_commits() {
-    let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    let mut parent = "main".to_owned();
-    for name in ["feat-a", "feat-b", "feat-c"] {
-        repo.git(&["switch", "--quiet", "-c", name, &parent]);
-        let commits: Vec<_> = (0..10)
-            .map(|n| {
-                (
-                    format!("{name}-{n}.txt"),
-                    "x\n".to_owned(),
-                    format!("{name} {n}"),
-                )
-            })
-            .collect();
-        repo.commit_many(&commits);
-        parent = name.to_owned();
-    }
-    repo.git(&["switch", "--quiet", "main"]);
-    record(&repo);
-    worktree(&repo, "feat-a", "wt a");
-    worktree(&repo, "feat-b", "wt b");
-    move_main(&repo, "m.txt", "m\n");
-
-    let b = backend(&repo);
-    let started = Instant::now();
-    let mut stacks = read_stacks(&b, repo.path(), &cancel()).unwrap();
-    let read = started.elapsed();
-    gitbello_core::runtime::check_stacks_merged(&b, repo.path(), &mut stacks, &cancel()).unwrap();
-    let squash = started.elapsed() - read;
-    let started = Instant::now();
-    let check = check(&repo, "feat-a");
-    let checked = started.elapsed();
-    let started = Instant::now();
-    let done = apply_in(&repo, repo.path(), &check);
-    let applied = started.elapsed();
-    assert_eq!(done.moves.len(), 3);
-    assert_eq!(repo.git(&["rev-list", "--count", "main..feat-c"]), "30");
-    eprintln!(
-        "restack timing (3×10 commits, 2 worktrees): read stacks {read:?}, squash check {squash:?}, \
-check {checked:?} (includes read + squash), apply {applied:?} (includes read + squash)"
-    );
-}
-
-#[test]
-fn a_rebase_that_cannot_start_stops_and_keeps_what_moved_undoable() {
-    let repo = conflicting(false);
-    move_main(&repo, "x.txt", "main's x\n");
-    let wb = worktree(&repo, "feat-b", "wt b");
-    // Untracked alone doesn't block, but this one is in the rebase's way.
-    fs::write(wb.join("x.txt"), "mine\n").expect("write");
-    let a = oid(&repo, "feat-a");
-    let check = check(&repo, "feat-a");
-    assert!(check.blockers.is_empty(), "{check:#?}");
-    let done = apply_in(&repo, repo.path(), &check);
-    assert!(done.paused.is_none(), "{done:#?}");
-    assert_eq!(moved(&done), ["feat-a"]);
-    assert!(
-        matches!(&done.blocked[..], [b] if matches!(b.reason, BlockReason::Failed(_))),
-        "{done:#?}"
-    );
-    assert_eq!(
-        fs::read_to_string(wb.join("x.txt")).expect("read"),
-        "mine\n"
-    );
-    assert!(read_restack_state(&backend(&repo), repo.path(), &cancel())
-        .expect("state")
-        .is_none());
-    undo_restack_job(&backend(&repo), repo.path(), &done, &cancel()).expect("undo");
-    assert_eq!(oid(&repo, "feat-a"), a);
 }

@@ -5,9 +5,9 @@ extends SmokeTest
 ## `--fixtures`, on a repository built for it: a squash-merged branch's row
 ## fills in as "squash-merged" and ticks itself, and its toast says
 ## "Deleted worktree and branch" with both names; a detached worktree offers
-## to keep its commits on no branch as a branch (renamed here) and keeps
-## them; a rebasing worktree offers its branch, unticked, and says the
-## rebase goes.
+## to keep its commits on no branch as a branch (renamed here); a rebasing
+## worktree offers its branch, unticked, and says the rebase goes (those two
+## forms are cancelled: what a delete keeps is core's).
 
 const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -31,7 +31,7 @@ func run() -> void:
 			"the three linked worktrees are listed")
 	var form: FormDialog = page.ops().form()
 	await _squashed(page, session, form, main.toasts())
-	await _detached(page, session, form, repo)
+	await _detached(page, session, form)
 	await _rebasing(page, session, form)
 	while main.tab_count() > 0:
 		main.close_tab(0)
@@ -102,7 +102,7 @@ func _squashed(page: RepoTab, session: RepoSession, form: FormDialog, toasts: To
 			"and names the folder, then the branch: %s" % [toasts.toast_names()])
 
 
-func _detached(page: RepoTab, session: RepoSession, form: FormDialog, repo: String) -> void:
+func _detached(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
 	expect(await _menu_for(page, session, "wt-detached"), "a detached worktree can be deleted")
 	expect(await wait_until(func() -> bool: return form.visible and form.field("keep") != null),
 			"keeping its commits is offered")
@@ -130,10 +130,8 @@ func _detached(page: RepoTab, session: RepoSession, form: FormDialog, repo: Stri
 	rename.text = "kept"
 	rename.text_changed.emit(rename.text)
 	expect(not form.get_ok_button().disabled, "a free name is fine")
-	var head: String = _git(repo.path_join("../wt-detached").simplify_path(), ["rev-parse", "HEAD"])
-	expect(form.submit(), "delete submitted")
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == 2), "the worktree was deleted")
-	expect_eq(_git(repo, ["rev-parse", "refs/heads/kept"]), head, "its commit is on the new branch")
+	# What the delete keeps is core's (worktrees and delete tests).
+	form.hide()
 
 
 func _rebasing(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
@@ -148,9 +146,7 @@ func _rebasing(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
 	expect(not branch.button_pressed, "a rebasing branch is not ticked")
 	expect_eq(form.item_facts("delete_branch"), PackedStringArray(["1 not in main"]), "and says what is not in main")
 	expect("rebasing" in form.item_facts("folder"), "the folder says the rebase goes")
-	expect(form.submit(), "delete submitted")
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == 1), "the worktree was deleted")
-	expect(_has_branch(session, "rebasing"), "its branch stays")
+	form.hide()
 
 
 ## `repo`: `main`; `squashed`, squash-merged into main, in worktree
@@ -204,13 +200,6 @@ static func _worktree(session: RepoSession, folder: String) -> Dictionary:
 		if String(wt["path"]).ends_with(folder):
 			return wt
 	return {}
-
-
-static func _has_branch(session: RepoSession, branch: String) -> bool:
-	for ref: Dictionary in session.branch_refs():
-		if String(ref["kind"]) == "branch" and String(ref["short_name"]) == branch:
-			return true
-	return false
 
 
 ## Runs git in `dir` and returns its output, trimmed.

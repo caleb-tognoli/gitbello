@@ -1,10 +1,14 @@
 extends Node
+## Retry's flow in Changes, History and Shelves with its shots (see
+## `diff_retry_flow.gd`). Arguments: `--fixtures=<CLI fixture dir>`
+## `--retry-preview=<out dir>` [`--retry-baseline`].
 
-const TEST: GDScript = preload("res://tests/smoke/diff_retry_smoke.gd")
+const FLOW: GDScript = preload("res://tests/visual/diff_retry_flow.gd")
 
 
 func _ready() -> void:
-	var test: SmokeTest = TEST.new() as SmokeTest
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
+	var test: SmokeTest = FLOW.new() as SmokeTest
 	add_child(test)
 	await test.run()
 	print("RETRY PREVIEW ", "PASSED" if test.failures.is_empty() else str(test.failures))

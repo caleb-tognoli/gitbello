@@ -39,9 +39,11 @@ fn changes_rows(rt: &Runtime, key: &Path) -> Vec<String> {
 }
 
 #[test]
-fn changes_fold_files_after_the_others_and_open_on_demand() {
+fn changes_fold_under_global_and_repository_groups() {
     let repo = TestRepo::init();
     repo.commit("a.rs", "a\n", "base");
+    let other = repo.add_worktree("task", "folded-task");
+    std::fs::write(other.join("Cargo.lock"), "lock\n").unwrap();
     repo.write("a.rs", "b\n");
     repo.write("Cargo.lock", "lock\n");
     repo.write("web/yarn.lock", "lock\n");
@@ -52,6 +54,7 @@ fn changes_fold_files_after_the_others_and_open_on_demand() {
         ["Cargo.lock", "a.rs", "web/yarn.lock", "z.rs"]
     );
 
+    // Files fold after the others and open on demand.
     rt.set_global_folded(vec![lockfiles()]).unwrap();
     let events = rt.poll();
     assert!(
@@ -102,63 +105,51 @@ fn changes_fold_files_after_the_others_and_open_on_demand() {
 
     // The rows follow the next status.
     repo.write("go.sum.lock", "x\n");
+    repo.write("a.snap", "snap\n");
     support::rt::settle(&mut rt, &key);
     assert_eq!(
         changes_rows(&rt, &key),
-        ["a.rs", "z.rs", "[Lockfiles 3 closed]"]
+        ["a.rs", "a.snap", "z.rs", "[Lockfiles 3 closed]"]
     );
     assert_eq!(rt.repo(&key).unwrap().folded_count(&lockfiles()), 3);
-}
 
-#[test]
-fn repository_groups_come_first_and_global_ones_can_be_off_here() {
-    let repo = TestRepo::init();
-    repo.commit("a.rs", "a\n", "base");
-    repo.write("Cargo.lock", "lock\n");
-    repo.write("yarn.lock", "lock\n");
-    repo.write("a.snap", "snap\n");
-    let (mut rt, key) = open(&repo);
-    rt.set_global_folded(vec![lockfiles()]).unwrap();
+    // Repository groups come first, and global ones can be off here.
     let mine = FoldGroup::new("Mine", &["Cargo.lock", "*.snap"]);
     rt.set_repo_folded(&key, vec![mine.clone()], Vec::new())
         .unwrap();
     assert_eq!(
         changes_rows(&rt, &key),
-        ["[Mine 2 closed]", "[Lockfiles 1 closed]"]
+        ["a.rs", "z.rs", "[Mine 2 closed]", "[Lockfiles 2 closed]"],
+        "repository groups"
     );
     let settings = rt.folded_settings(&key);
     assert_eq!(settings.repo, std::slice::from_ref(&mine));
     assert_eq!(settings.global, [lockfiles()]);
-
     rt.set_repo_folded(&key, vec![mine], vec!["Lockfiles".into()])
         .unwrap();
-    assert_eq!(changes_rows(&rt, &key), ["yarn.lock", "[Mine 2 closed]"]);
+    assert_eq!(
+        changes_rows(&rt, &key),
+        [
+            "a.rs",
+            "go.sum.lock",
+            "web/yarn.lock",
+            "z.rs",
+            "[Mine 2 closed]"
+        ],
+        "global off here"
+    );
     assert_eq!(rt.folded_settings(&key).global_off, ["Lockfiles"]);
-
     let mut off = FoldGroup::new("Mine", &["*"]);
     off.on = false;
     rt.set_repo_folded(&key, vec![off], Vec::new()).unwrap();
-    assert_eq!(changes_rows(&rt, &key), ["a.snap", "[Lockfiles 2 closed]"]);
-}
+    assert_eq!(
+        changes_rows(&rt, &key),
+        ["a.rs", "a.snap", "z.rs", "[Lockfiles 3 closed]"],
+        "repository group off"
+    );
 
-#[test]
-fn dont_fold_here_switches_the_folding_group_off_in_this_repository() {
-    let repo = TestRepo::init();
-    repo.commit(
-        "a.rs", "a
-", "base",
-    );
-    repo.write(
-        "Cargo.lock",
-        "lock
-",
-    );
-    repo.write(
-        "a.snap", "snap
-",
-    );
-    let (mut rt, key) = open(&repo);
-    rt.set_global_folded(vec![lockfiles()]).unwrap();
+    // Don't fold here switches the folding group off in this repository:
+    // the repository's own group is switched off; a global one only here.
     rt.set_repo_folded(
         &key,
         vec![FoldGroup::new("Snapshots", &["*.snap"])],
@@ -167,34 +158,45 @@ fn dont_fold_here_switches_the_folding_group_off_in_this_repository() {
     .unwrap();
     assert_eq!(
         changes_rows(&rt, &key),
-        ["[Snapshots 1 closed]", "[Lockfiles 1 closed]"]
+        [
+            "a.rs",
+            "z.rs",
+            "[Snapshots 1 closed]",
+            "[Lockfiles 3 closed]"
+        ]
     );
-
-    // The repository's own group is switched off; a global one only here.
     assert!(rt.fold_off_here(&key, "Snapshots").unwrap());
     assert!(rt.fold_off_here(&key, "Lockfiles").unwrap());
-    assert_eq!(changes_rows(&rt, &key), ["Cargo.lock", "a.snap"]);
+    assert_eq!(
+        changes_rows(&rt, &key),
+        [
+            "Cargo.lock",
+            "a.rs",
+            "a.snap",
+            "go.sum.lock",
+            "web/yarn.lock",
+            "z.rs"
+        ],
+        "don't fold here"
+    );
     let settings = rt.folded_settings(&key);
     assert!(!settings.repo[0].on);
     assert_eq!(settings.global_off, ["Lockfiles"]);
     assert_eq!(settings.global, [lockfiles()]);
     assert!(!rt.fold_off_here(&key, "Lockfiles").unwrap());
-}
 
-#[test]
-fn a_repositorys_groups_fold_in_every_worktree() {
-    let repo = TestRepo::init();
-    repo.commit("a.rs", "a\n", "base");
-    let other = repo.add_worktree("task", "folded-task");
-    std::fs::write(other.join("Cargo.lock"), "lock\n").unwrap();
-    let (mut rt, key) = open(&repo);
+    // A repository's groups fold in every worktree.
     let task = rt.open(&other);
     poll_until(&mut rt, |rt, _| {
         rt.repo(&task).is_some_and(|s| s.status().is_some())
     });
     rt.set_repo_folded(&key, vec![lockfiles()], Vec::new())
         .unwrap();
-    assert_eq!(changes_rows(&rt, &task), ["[Lockfiles 1 closed]"]);
+    assert_eq!(
+        changes_rows(&rt, &task),
+        ["[Lockfiles 1 closed]"],
+        "worktree"
+    );
     assert_eq!(rt.folded_settings(&task).repo, [lockfiles()]);
 }
 
@@ -302,7 +304,7 @@ fn wait_rows(rt: &mut Runtime, key: &Path, done: impl Fn(&[String]) -> bool) -> 
 }
 
 #[test]
-fn files_marked_generated_fold_with_no_setup() {
+fn files_marked_generated_fold_with_no_setup_and_switch_off_here() {
     let repo = marked_repo();
     repo.write("a.rs", "b\n");
     repo.write("api/x.g.cs", "x\n");
@@ -347,14 +349,10 @@ fn files_marked_generated_fold_with_no_setup() {
         describe(state.commit_rows(), |i| commit.files[i].path.clone()),
         ["a.rs", "dist/app.js", "gen/keep.cs", "[Generated 3 closed]"]
     );
-}
 
-#[test]
-fn the_generated_group_switches_off_and_on_here() {
-    let repo = marked_repo();
+    // The Generated group switches off and on here.
     repo.write("x.g.cs", "x\n");
     repo.write("b.rs", "b\n");
-    let (mut rt, key) = open(&repo);
     wait_rows(&mut rt, &key, |rows| {
         rows == ["b.rs", "[Generated 1 closed]"]
     });

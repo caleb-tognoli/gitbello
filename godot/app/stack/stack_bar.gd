@@ -231,6 +231,20 @@ func _on_job_finished(_job: int, label: String, _ok: bool, _error: Dictionary) -
 		refresh()
 
 
+## The undo strip's text: `count` branches restacked onto `onto`, or a
+## Restack that `stopped` (aborted or blocked) after moving them.
+static func undo_text_of(count: int, onto: String, stopped: bool) -> String:
+	if stopped:
+		return _t("Restack stopped: 1 branch moved") if count == 1 \
+				else _t("Restack stopped: %d branches moved") % count
+	return _t("Restacked 1 branch onto %s") % onto if count == 1 \
+			else _t("Restacked %d branches onto %s") % [count, onto]
+
+
+static func _t(text: String) -> String:
+	return String(TranslationServer.translate(text))
+
+
 ## The undo strip of the newest Restack that ended here, while Undo can put
 ## it back and × has not closed it: what moved, Delete for the merged
 ## branches it took out of the stack (while they exist), Undo.
@@ -244,13 +258,8 @@ func _update_undo() -> void:
 	_delete.visible = false
 	if not _undo.visible:
 		return
-	var count: int = moves.size()
-	var onto: String = String(_last["onto"])
-	var text: String = tr("Restacked 1 branch onto %s") % onto if count == 1 \
-			else tr("Restacked %d branches onto %s") % [count, onto]
-	if bool(_last.get("aborted", false)) or not (_last.get("blocked", []) as Array).is_empty():
-		text = tr("Restack stopped: 1 branch moved") if count == 1 else tr("Restack stopped: %d branches moved") % count
-	_undo_label.text = text
+	var stopped: bool = bool(_last.get("aborted", false)) or not (_last.get("blocked", []) as Array).is_empty()
+	_undo_label.text = undo_text_of(moves.size(), String(_last["onto"]), stopped)
 	var names: PackedStringArray = PackedStringArray()
 	for m: Dictionary in moves:
 		names.append(String(m["branch"]))

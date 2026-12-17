@@ -1,25 +1,25 @@
 extends SmokeTest
 ## Push stack's confirmation and the merge dialog's Move branches above
-## (docs/STACKS.md), on a repository built here in the fixtures folder with
-## its own identity: main › feat-a (pushed, the main worktree) › feat-b ›
-## feat-c (wt-c), and `other` (wt-other).
+## (docs/STACKS.md), wiring only (what is pushed, planned and moved is tested
+## in core `stack_push::` and `restack::`), on a repository built here in the
+## fixtures folder with its own identity: main › feat-a (pushed, the main
+## worktree) › feat-b › feat-c (wt-c).
+## - When the box shows, from hand-built stacks (no repository): the bottom
+##   branch onto the base, not onto another branch, not for a branch above.
 ## - Push stack with nothing to force pushes at once ("Pushed feat-b,
 ##   feat-c"); with feat-a rewritten the confirmation lists the force push
-##   and the plain one, its ▾ pushes without the force push ("feat-a not
-##   force-pushed"), then OK force-pushes; a branch whose remote branch is
-##   gone is published, never force-pushed, without asking.
+##   and the plain one, and its ▾ pushes without the force push ("feat-a not
+##   force-pushed").
 ## - Rebasing feat-a onto main: Move branches above (2) with the rows of
-##   feat-b and feat-c, "Restack 3 branches"; off, a plain rebase; local
-##   changes in wt-c named and greying it; no box for feat-c (not on the
-##   base) or onto another branch; on, OK restacks (the undo strip).
-## - The time to the merge dialog's rows with the box and to a plain rebase's
-##   check without it (printed).
+##   feat-b and feat-c, "Restack 3 branches"; off, a plain rebase; on, OK
+##   restacks (the undo strip).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
 
 func run() -> void:
+	_box_rules()
 	var fixtures: String = fixtures_dir()
 	if fixtures.is_empty():
 		print("stack_push_merge_smoke: no --fixtures, skipped")
@@ -27,13 +27,11 @@ func run() -> void:
 	var root: String = fixtures.path_join("stack push merge")
 	var repo: String = root.path_join("repo")
 	var wt_c: String = root.path_join("wt-c")
-	var wt_other: String = root.path_join("wt-other")
 	_build(root)
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	await get_tree().process_frame
 	var page: RepoTab = main.open_repo(repo)
-	var session: RepoSession = page.session
 	var flows: StackFlows = page.ops().stack_flows()
 	page.show_view(WorktreeView.View.HISTORY)
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.push")), "Push stack is enabled")
@@ -64,34 +62,6 @@ func run() -> void:
 	expect_eq(_git(repo, ["ls-remote", "origin", "refs/heads/feat-a"]).get_slice("\t", 0), remote_a, "feat-a stays")
 	expect_eq(_git(repo, ["ls-remote", "origin", "refs/heads/feat-c"]).get_slice("\t", 0),
 			_git(repo, ["rev-parse", "feat-c"]), "feat-c is pushed")
-	main.toasts().close_all()
-	# The checked-out feat-a's ahead count comes with the status the push
-	# refreshes: until it lands, Push stack reads "Nothing to push".
-	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.push")), "feat-a still to push")
-	Actions.run_action(&"stack.push")
-	expect(await wait_until(func() -> bool: return flows.push_form.visible), "again: the confirmation")
-	expect_eq(flows.push_form.get_ok_button().text, "Push 1 branch", "the force push alone")
-	expect(flows.push_form.menu_labels().has("Push without force pushes"), "the ▾ is there")
-	expect(flows.push_form.submit(), "OK force-pushes")
-	expect(await wait_until(func() -> bool:
-		return _git(repo, ["ls-remote", "origin", "refs/heads/feat-a"]).get_slice("\t", 0) == _git(repo, ["rev-parse", "feat-a"])),
-			"feat-a is force-pushed")
-
-	# A remote branch gone: published, never force-pushed.
-	_git(repo, ["checkout", "-q", "feat-b"])
-	_git(repo, ["commit", "-q", "--amend", "-m", "b rewritten"])
-	_git(repo, ["checkout", "-q", "feat-a"])
-	_git(repo, ["push", "-q", "origin", "--delete", "feat-b"])
-	session.refresh()
-	session.load_stack_push_plan("feat-a")
-	expect(await wait_until(func() -> bool:
-		var items: Array = session.stack_push_plan().get("items", [])
-		return items.size() == 1 and String(items[0]["branch"]) == "feat-b"), "feat-b is planned")
-	expect_eq(String((session.stack_push_plan()["items"] as Array)[0]["action"]), "publish", "as a publish")
-	main.toasts().close_all()
-	Actions.run_action(&"stack.push")
-	expect(await wait_until(func() -> bool: return main.toasts().toast_texts().has("Pushed feat-b")), "published")
-	expect(not flows.push_form.visible, "without asking")
 
 	# Move branches above.
 	var a_tip: String = _git(repo, ["rev-parse", "feat-a"])
@@ -103,12 +73,10 @@ func run() -> void:
 	ops.merge_into_current("refs/heads/main", "main")
 	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "Rebase can be picked")
 	expect(not dialog.stack_box().visible, "no box while merging")
-	var started: int = Time.get_ticks_msec()
 	expect(dialog.set_strategy("rebase"), "Rebase")
 	expect(dialog.stack_box().visible and dialog.stack_box().button_pressed, "the box shows, on")
 	expect(await wait_until(func() -> bool: return dialog.stack_lines().size() == 2 and ok.text == "Restack 3 branches"),
 			"the branches it moves too: %s / %s" % [dialog.stack_lines(), ok.text])
-	print("stack_push_merge_smoke: rebase with the box: rows in %d ms" % (Time.get_ticks_msec() - started))
 	expect_eq(dialog.stack_box().text, "Move branches above (2)", "the box counts them")
 	lines = dialog.stack_lines()
 	expect(lines[0].begins_with("feat-b: 1 commit") and lines[1].begins_with("feat-c: 2 commits")
@@ -119,55 +87,7 @@ func run() -> void:
 	dialog.stack_box().button_pressed = true
 	dialog.hide()
 
-	# Local changes in a stack worktree.
-	write_file(wt_c.path_join("c.txt"), "edited\n")
-	session.refresh()
-	ops.merge_into_current("refs/heads/main", "main")
-	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "again")
-	dialog.set_strategy("rebase")
-	expect(await wait_until(func() -> bool: return dialog.stack_lines().has("wt-c has local changes")),
-			"wt-c's changes are named: %s" % [dialog.stack_lines()])
-	expect(ok.disabled and ok.tooltip_text == "wt-c has local changes", "and grey Restack")
-	dialog.hide()
-	_git(wt_c, ["checkout", "--", "c.txt"])
-	session.refresh()
-
-	# Onto another branch: no box.
-	ops.merge_into_current("refs/heads/other", "other")
-	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "onto other")
-	dialog.set_strategy("rebase")
-	await get_tree().process_frame
-	expect(not dialog.stack_box().visible, "no box onto another branch")
-	dialog.hide()
-
-	# feat-c is not on the base: no box.
-	page.show_worktree(wt_c)
-	expect(await wait_until(func() -> bool: return page.active_view().session.is_ready()), "wt-c shows")
-	var ops_c: RepoOps = page.ops()
-	var dialog_c: MergeDialog = ops_c.merge_dialog()
-	ops_c.merge_into_current("refs/heads/main", "main")
-	expect(await wait_until(func() -> bool: return dialog_c.visible and dialog_c.strategy_enabled("rebase")), "from feat-c")
-	dialog_c.set_strategy("rebase")
-	await get_tree().process_frame
-	expect(not dialog_c.stack_box().visible, "no box for a branch above the bottom one")
-	dialog_c.hide()
-
-	# A plain branch's rebase, for the time without the box.
-	page.show_worktree(wt_other)
-	expect(await wait_until(func() -> bool: return page.active_view().session.is_ready()), "wt-other shows")
-	var dialog_o: MergeDialog = page.ops().merge_dialog()
-	page.ops().merge_into_current("refs/heads/main", "main")
-	expect(await wait_until(func() -> bool: return dialog_o.visible and dialog_o.strategy_enabled("rebase")), "from other")
-	started = Time.get_ticks_msec()
-	dialog_o.set_strategy("rebase")
-	expect(await wait_until(func() -> bool: return dialog_o.summary_texts().has("No conflicts")), "a plain rebase's check")
-	print("stack_push_merge_smoke: rebase without the box: check in %d ms" % (Time.get_ticks_msec() - started))
-	expect(not dialog_o.stack_box().visible, "no box")
-	dialog_o.hide()
-
 	# On: OK restacks.
-	page.show_worktree(repo)
-	expect(await wait_until(func() -> bool: return page.active_view().session.is_ready()), "the main worktree shows")
 	ops.merge_into_current("refs/heads/main", "main")
 	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "once more")
 	dialog.set_strategy("rebase")
@@ -185,8 +105,30 @@ func run() -> void:
 	await get_tree().process_frame
 
 
+## When Move branches above shows, from hand-built stacks
+## (`MergeDialog.stack_above_of`).
+func _box_rules() -> void:
+	var chain: Array = [
+		{"name": "feat-a", "parent": "main", "parent_gone": false, "merged": "", "current": true},
+		{"name": "feat-b", "parent": "feat-a", "parent_gone": false, "merged": "", "current": false},
+		{"name": "feat-c", "parent": "feat-b", "parent_gone": false, "merged": "", "current": false},
+	]
+	var stack: Dictionary = {"base": "main", "onto": "main", "chain": chain,
+			"members": PackedStringArray(["feat-a", "feat-b", "feat-c"])}
+	expect_eq(MergeDialog.stack_above_of(stack, "refs/heads/main", {}), 2, "the bottom branch onto the base: the box")
+	expect_eq(MergeDialog.stack_above_of(stack, "refs/remotes/origin/main", {}), 0,
+			"onto another branch: no box")
+	expect_eq(MergeDialog.stack_above_of(stack, "refs/heads/main",
+			{"rows": [{"state": "rebase"}, {"state": "rebase"}, {"state": "up_to_date"}]}), 1,
+			"once checked, what moves")
+	(chain[0] as Dictionary)["current"] = false
+	(chain[2] as Dictionary)["current"] = true
+	expect_eq(MergeDialog.stack_above_of(stack, "refs/heads/main", {}), 0, "a branch above the bottom one: no box")
+	expect_eq(MergeDialog.stack_above_of({}, "refs/heads/main", {}), 0, "no stack: no box")
+
+
 ## `root`/repo on feat-a with a remote: main and feat-a pushed, feat-b on
-## feat-a, feat-c on feat-b in wt-c, `other` from main in wt-other.
+## feat-a, feat-c on feat-b in wt-c.
 func _build(root: String) -> void:
 	var repo: String = root.path_join("repo")
 	var remote: String = root.path_join("remote.git")
@@ -210,11 +152,7 @@ func _build(root: String) -> void:
 		_git(repo, ["config", "branch.%s.gitbelloParent" % link[0], link[1]])
 		_git(repo, ["config", "branch.%s.gitbelloParentTip" % link[0], _git(repo, ["rev-parse", link[1]])])
 	_git(repo, ["checkout", "-q", "feat-a"])
-	_git(repo, ["branch", "other", "main"])
 	_git(repo, ["worktree", "add", "-q", root.path_join("wt-c"), "feat-c"])
-	_git(repo, ["worktree", "add", "-q", root.path_join("wt-other"), "other"])
-	_commit(root.path_join("wt-other"), "o.txt", "o
-", "o")
 
 
 func _commit(repo: String, file: String, text: String, message: String) -> void:

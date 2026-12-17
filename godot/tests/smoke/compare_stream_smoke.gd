@@ -3,8 +3,9 @@ extends SmokeTest
 ## header's menu, the action turning it on (saved, back in a new window),
 ## the list moving the stream and the stream moving the list, a focused
 ## commit's own cards and back to All changes, Find counting across the
-## files, F7 going on into the next file, a card header's file menu,
-## Collapse all and Expand all, and off again. Builds its own repository:
+## files and F7 running (their steps are core's, `host_stream`), a card
+## header's file menu, Collapse all and Expand all, and off again. Builds
+## its own repository:
 ## `topic` changes a.txt and b.txt, then c.txt and adds n.txt, each change
 ## with one "needle"; `main` moved on (d.txt) after the fork. Skipped
 ## without `--fixtures`.
@@ -91,26 +92,16 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return bar.count_text() == "1/%d" % FILES.size(), 30_000),
 			"the count covers every file: %s" % bar.count_text())
 	expect_eq(_path(stream, bar.current_file()), "a.txt", "the first match is a.txt's")
-	Actions.run_action(&"diff.find_next")
-	expect(await wait_until(func() -> bool: return bar.count_text() == "2/%d" % FILES.size() and not stream.has_pending()),
-			"F3 goes on: %s" % bar.count_text())
-	expect_eq(_path(stream, bar.current_file()), "b.txt", "into b.txt")
 	bar.close()
 
-	# F7 from a.txt's change into the next file.
+	# F7 runs on the stream (its steps across files are core's, host_stream).
 	stream.set_scroll_offset(0.0)
 	await get_tree().process_frame
-	var visited: PackedStringArray = PackedStringArray()
-	for i: int in 6:
-		var before: Dictionary = stream.last_change_stop().duplicate()
-		Actions.run_action(&"diff.next_change")
-		expect(await wait_until(func() -> bool:
-			var now: Dictionary = stream.last_change_stop()
-			return not now.is_empty() and now != before, 10_000), "F7 moves (%d)" % i)
-		var path: String = _path(stream, int(stream.last_change_stop().get("file", -1)))
-		if visited.is_empty() or visited[visited.size() - 1] != path:
-			visited.append(path)
-	expect(_in_turn(visited) and visited.size() > FILES.size(), "F7 goes from file to file and around: %s" % ", ".join(visited))
+	var before: Dictionary = stream.last_change_stop().duplicate()
+	Actions.run_action(&"diff.next_change")
+	expect(await wait_until(func() -> bool:
+		var now: Dictionary = stream.last_change_stop()
+		return not now.is_empty() and now != before, 10_000), "F7 moves")
 
 	# A card header's menu: the file's, its row selected.
 	files.select_only(session.compare_file_index("b.txt"))
@@ -150,14 +141,6 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return compare2.diff_panel().view().row_count() > 0), "with the file's diff")
 	again.queue_free()
 	await get_tree().process_frame
-
-
-## Whether `visited` steps through FILES one after another, wrapping.
-static func _in_turn(visited: PackedStringArray) -> bool:
-	for i: int in range(1, visited.size()):
-		if FILES.find(visited[i]) != (FILES.find(visited[i - 1]) + 1) % FILES.size():
-			return false
-	return not visited.is_empty()
 
 
 static func _top_ready(stream: DiffStream) -> bool:

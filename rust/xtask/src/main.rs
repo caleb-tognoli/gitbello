@@ -15,6 +15,8 @@ use anyhow::{bail, Context, Result};
 mod fixture_copy;
 mod quick;
 mod quick_run;
+mod seed;
+mod test_times;
 
 use quick_run::quick;
 
@@ -36,18 +38,29 @@ commands:
   smoke [--only <text>] [--shards <n>]
                           build, import, then run headless Godot smoke tests
                           (only those whose file name contains <text>) split
-                          over <n> processes (default min(4, cores / 2)), and
+                          over <n> processes (default min(8, cores / 2)), and
                           check that every script compiles
-  smoke --tests <a_smoke.gd,b_smoke.gd,...>
+  smoke --tests <a_smoke.gd,b_smoke.gd,...> [--shards <n>]
                           run exactly these tests in this order in one process
-                          (replays a shard: each run prints its shards' lists)
+                          (replays a shard: each run prints its shards' lists);
+                          with --shards <n>, split them as a full run is
   smoke --compile-only    build, import and check that every script compiles
+  test-times [--only <text>] [--jobs <n>]
+                          run each core integration test (only those whose
+                          name contains <text>) alone in its own process, <n>
+                          at once (default 4), and record its wall time and
+                          git calls in target/core-times.tsv; prints Markdown
+                          tables for docs/perf.md. Run it before and after
+                          pruning tests or changing fixtures
+
   bench-graph <path> [--ui] [--record]
                           time a graph load of <path> (read-only); --ui adds the
                           windowed scroll benchmark; --record appends to docs/perf.md
 
 environment:
-  GODOT                   path to the Godot executable (default: `godot` on PATH)";
+  GODOT                   path to the Godot executable (default: `godot` on PATH)
+  GITBELLO_SEED_TARGET=0  don't seed a worktree's fresh rust/target from the
+                          main checkout's (CONTRIBUTING, Building)";
 
 /// Godot minor version the project and the gdext `api-*` feature target.
 const GODOT_VERSION: &str = "4.7";
@@ -68,6 +81,9 @@ fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     };
+    if seed::builds_debug(command, rest) {
+        seed::maybe_seed(&repo_dir(), &target_dir());
+    }
     match command.as_str() {
         "build" => build(Profile::from_args(rest)?),
         "run" => run(rest),
@@ -76,6 +92,7 @@ fn main() -> Result<()> {
         "check" => check(),
         "quick" => quick(rest),
         "smoke" => smoke(rest),
+        "test-times" => test_times::test_times(rest),
         "bench-graph" => bench_graph(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
@@ -319,9 +336,6 @@ impl SmokeArgs {
         if parsed.only.is_some() && parsed.tests.is_some() {
             bail!("`--only` and `--tests` cannot be combined");
         }
-        if parsed.tests.is_some() && parsed.shards.is_some_and(|n| n > 1) {
-            bail!("`--tests` runs its list in one process, in order");
-        }
         if parsed.compile_only
             && (parsed.only.is_some() || parsed.tests.is_some() || parsed.shards.is_some())
         {
@@ -334,8 +348,9 @@ impl SmokeArgs {
 const SMOKE_USAGE: &str = "usage: cargo xtask smoke [--only <text> | --tests <a_smoke.gd,...>] \
                            [--shards <n>]\n       cargo xtask smoke --compile-only";
 
-/// Most shards a run starts by default.
-const MAX_DEFAULT_SHARDS: usize = 4;
+/// Most shards a run starts by default: past 8 a full run gets no faster on
+/// 20 threads (docs/perf.md, "Smoke shards: calibration").
+const MAX_DEFAULT_SHARDS: usize = 8;
 
 type Times = BTreeMap<String, u64>;
 
@@ -408,16 +423,7 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
     }
     let record_path = target_dir().join("smoke-times.tsv");
     let record = read_record(&record_path);
-    // A `--tests` list runs in order in one process; `quick` shards its own.
-    let shards: Vec<Vec<String>> = if args.tests.is_some() && args.shards.unwrap_or(1) == 1 {
-        vec![selected.clone()]
-    } else {
-        split_tests(
-            &selected,
-            args.shards.unwrap_or_else(default_shards),
-            &record,
-        )
-    };
+    let shards = shard_lists(args, &selected, &record);
     // A single full process checks every script itself, as it always did;
     // otherwise one more process does it beside the shards.
     let separate_compile = shards.len() > 1 || args.tests.is_some() || args.only.is_some();
@@ -499,8 +505,8 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
     let mut ran = Times::new();
     for result in &results {
         ran.extend(test_times(&result.output.text));
+        times.extend(passed_times(&result.output.text));
     }
-    times.extend(ran.clone());
     // Tests that were deleted or renamed drop out.
     times.retain(|name, _| all.contains(name));
     if let Err(err) = write_record(&record_path, &times) {
@@ -519,7 +525,17 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// min(4, cores / 2), at least 1.
+/// The test list of each shard. A `--tests` list without `--shards n > 1`
+/// runs in its order in one process (a shard's replay line); `quick` and
+/// `--tests` with `--shards n` split by time, as a full run does.
+fn shard_lists(args: &SmokeArgs, selected: &[String], record: &Times) -> Vec<Vec<String>> {
+    if args.tests.is_some() && args.shards.unwrap_or(1) == 1 {
+        return vec![selected.to_vec()];
+    }
+    split_tests(selected, args.shards.unwrap_or_else(default_shards), record)
+}
+
+/// min(8, cores / 2), at least 1.
 fn default_shards() -> usize {
     let cores = thread::available_parallelism().map_or(1, usize::from);
     (cores / 2).clamp(1, MAX_DEFAULT_SHARDS)
@@ -814,11 +830,21 @@ fn split_tests(tests: &[String], count: usize, record: &Times) -> Vec<Vec<String
 /// Each test's time from the runner's `ok  <file> (<ms> ms)` and
 /// `FAIL <file> (<ms> ms)` lines.
 fn test_times(text: &str) -> Times {
+    result_times(text, true)
+}
+
+/// The times of the tests that passed, for the record: a failed test's
+/// time (a hang, a timeout) would give it a shard of its own next run.
+fn passed_times(text: &str) -> Times {
+    result_times(text, false)
+}
+
+fn result_times(text: &str, with_failures: bool) -> Times {
     text.lines()
         .filter_map(|line| {
             let rest = line
                 .strip_prefix("ok  ")
-                .or_else(|| line.strip_prefix("FAIL "))?;
+                .or_else(|| with_failures.then(|| line.strip_prefix("FAIL ")).flatten())?;
             let (file, ms) = rest.trim().split_once(" (")?;
             let ms = ms.trim_end().strip_suffix(" ms)")?.parse().ok()?;
             file.ends_with("_smoke.gd").then(|| (file.to_owned(), ms))
@@ -1284,6 +1310,8 @@ mod tests {
             test_times(text),
             times(&[("a_smoke.gd", 1234), ("b_smoke.gd", 56)])
         );
+        // The record keeps only passes: a hang's time skews the next split.
+        assert_eq!(passed_times(text), times(&[("a_smoke.gd", 1234)]));
     }
 
     #[test]
@@ -1332,6 +1360,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tests_list_runs_in_order_in_one_process_unless_sharded() {
+        let list = names(&["c_smoke.gd", "a_smoke.gd", "b_smoke.gd"]);
+        let tests = |shards: Option<usize>| SmokeArgs {
+            tests: Some(list.clone()),
+            shards,
+            ..SmokeArgs::default()
+        };
+        let record = Times::new();
+        assert_eq!(
+            shard_lists(&tests(None), &list, &record),
+            vec![list.clone()]
+        );
+        assert_eq!(
+            shard_lists(&tests(Some(1)), &list, &record),
+            vec![list.clone()]
+        );
+        assert_eq!(
+            shard_lists(&tests(Some(2)), &list, &record),
+            vec![names(&["a_smoke.gd", "c_smoke.gd"]), names(&["b_smoke.gd"])]
+        );
+    }
+
+    #[test]
     fn smoke_args_refuse_conflicting_options() {
         let args = |list: &[&str]| SmokeArgs::parse(&names(list));
         assert_eq!(args(&[]).unwrap(), SmokeArgs::default());
@@ -1343,7 +1394,10 @@ mod tests {
         assert!(args(&["--shards", "0"]).is_err());
         assert!(args(&["--only"]).is_err());
         assert!(args(&["--only", "a", "--tests", "a_smoke.gd"]).is_err());
-        assert!(args(&["--tests", "a_smoke.gd", "--shards", "2"]).is_err());
+        // A `--tests` list with `--shards n` is split as a full run is.
+        let split = args(&["--tests", "a_smoke.gd,b_smoke.gd", "--shards", "2"]).unwrap();
+        assert_eq!(split.shards, Some(2));
+        assert_eq!(split.tests, Some(names(&["a_smoke.gd", "b_smoke.gd"])));
         assert!(args(&["--compile-only", "--only", "a"]).is_err());
         assert!(args(&["--bogus"]).is_err());
     }

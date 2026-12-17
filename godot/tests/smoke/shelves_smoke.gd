@@ -6,10 +6,11 @@ extends SmokeTest
 ## the filter and renaming in place. Then in the app on fixture `repo-11`
 ## (app.txt edited, notes.txt untracked, a stash "work in progress" on
 ## main): shelve a file, pointer and keyboard selection, the filter, leave
-## changes behind on a switch and restore them from the offer, a deleted
-## branch's row, preview and restore, discard with undo, the header's bulk
-## actions, renaming in a chip, the menus and the per-file actions; the app
-## runs git. The app part is skipped without `--fixtures`.
+## changes behind on a switch and restore them from the offer, preview and
+## restore, discard with undo, the header's bulk actions, renaming in a chip,
+## the menus and the per-file actions; the app runs git. What git ends up
+## with (a file's remainder, the last file, renames) is core's (`shelf_files`,
+## `shelves`). The app part is skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const BAND: PackedScene = preload("res://app/changes/shelf_band.tscn")
@@ -399,13 +400,6 @@ func _check_app(repo: String) -> void:
 	expect(await wait_until(func() -> bool: return view.diff_panel().visible and view.diff_view().row_count() > 0),
 			"a clean working copy still shows the shelf preview")
 	expect(not view.empty_state().visible, "No local changes does not cover the shelf preview")
-	write_file(repo.path_join("topic.txt"), "topic work\n")
-	session.refresh()
-	expect(await wait_until(func() -> bool: return session.change_count() == 1), "topic edit is seen")
-	expect(await _job_ok(session, session.shelve(PackedStringArray(["topic.txt"]), "topic work")), "shelf on topic created")
-	expect(await wait_until(func() -> bool: return session.change_count() == 0), "topic is clean again")
-	expect(await wait_until(func() -> bool: return shelves.row_branches() == PackedStringArray(["topic", "main"])),
-			"the current branch's row comes first: %s" % [shelves.row_branches()])
 	press("Alt+1")
 
 	# Back on main: the changes left there are offered back.
@@ -419,21 +413,9 @@ func _check_app(repo: String) -> void:
 			"notes.txt is back and the offer is gone")
 	expect_eq(read_file(repo.path_join("notes.txt")), "untracked\n", "notes.txt has its content")
 
-	# A deleted branch's row is struck through.
 	expect(Actions.run_action(&"view.shelves"), "open Shelves again")
-	expect(await wait_until(func() -> bool: return shelves.row_branches() == PackedStringArray(["main", "topic"])),
-			"main's row first now: %s" % [shelves.row_branches()])
-	expect(not shelves.row_label("topic").struck, "topic still exists")
-	_git(repo, ["branch", "-D", "topic"])
-	session.refresh()
-	expect(await wait_until(func() -> bool: return shelves.row_label("topic") != null and shelves.row_label("topic").struck),
-			"deleting topic strikes its row through")
-	expect("Branch deleted" in (shelves.row_control("topic").get_child(0) as Control).tooltip_text,
-			"and its tooltip says so")
-	expect(await _job_ok(session, session.discard_shelf(String(_shelf(session, "topic work")["oid"]))),
-			"remove the topic shelf")
 	expect(await wait_until(func() -> bool: return shelves.row_branches() == PackedStringArray(["main"])),
-			"its row goes with it")
+			"main's row: %s" % [shelves.row_branches()])
 
 	# Preview a shelved file, then restore that shelf.
 	var shelf: Dictionary = _shelf(session, "app edit")
@@ -523,11 +505,6 @@ func _check_app(repo: String) -> void:
 	shelves.editing_chip().name_field().text_submitted.emit("Renamed shelf")
 	expect(await wait_until(func() -> bool: return String(view.selected_shelf().get("name", "")) == "Renamed shelf"),
 			"rename keeps the selected shelf")
-	Actions.run_action(&"shelf.rename")
-	shelves.editing_chip().name_field().text = "Click-away name"
-	shelves.restore_button().grab_focus()
-	expect(await wait_until(func() -> bool: return String(view.selected_shelf().get("name", "")) == "Click-away name"),
-			"leaving the field saves the name")
 
 	# The menus: ⋯ and a chip's.
 	shelves.more_button().pressed.emit()
@@ -555,17 +532,15 @@ func _check_app(repo: String) -> void:
 	expect(pickable, "Changes restores its selectable diff: cursor %d, files %d, info %s" % [
 			view.list().cursor, view.list().row_count(), session.diff_info()])
 	# The same header action honors the visible list even when filtered.
-	for query: String in ["app.txt", ""]:
-		view.filter_field().set_text(query)
-		expect(Actions.run_action(&"changes.discard"), "Discard… runs on the checked files")
-		expect(form.visible and form.title == "Discard changes", "bulk discard asks for confirmation")
-		expect(form.submit(), "Discard submits")
-		var remaining: int = 1 if not query.is_empty() else 0
-		expect(await wait_until(func() -> bool: return session.change_count() == remaining), "discard covers only listed paths")
-		if not query.is_empty():
-			expect_eq(read_file(repo.path_join("notes.txt")), "untracked\n", "filter-hidden changes are kept")
-		expect(Actions.run_action(&"changes.undo_discard"), "bulk discard can be undone")
-		expect(await wait_until(func() -> bool: return session.change_count() == 2), "undo restores both files")
+	view.filter_field().set_text("app.txt")
+	expect(Actions.run_action(&"changes.discard"), "Discard… runs on the checked files")
+	expect(form.visible and form.title == "Discard changes", "bulk discard asks for confirmation")
+	expect(form.submit(), "Discard submits")
+	expect(await wait_until(func() -> bool: return session.change_count() == 1), "discard covers only listed paths")
+	expect_eq(read_file(repo.path_join("notes.txt")), "untracked\n", "filter-hidden changes are kept")
+	expect(Actions.run_action(&"changes.undo_discard"), "bulk discard can be undone")
+	expect(await wait_until(func() -> bool: return session.change_count() == 2), "undo restores both files")
+	view.filter_field().set_text("")
 
 	# Per-file shelf actions target the right-clicked file, retain the rest,
 	# follow the replacement shelf and undo without duplicating it.
@@ -606,20 +581,6 @@ func _check_app(repo: String) -> void:
 	expect_eq(read_file(repo.path_join("notes.txt")), "untracked\n", "untracked file content restored")
 	expect_eq(read_file(repo.path_join("app.txt")), "v2\n", "app.txt stays shelved")
 	expect_eq(view.selected_shelf_file(), "app.txt", "next remaining file is selected")
-	expect(Actions.run_action(&"shelf.discard_file"), "discard the last shelved file")
-	expect(form.submit(), "Discard submits")
-	expect(await wait_until(func() -> bool: return session.shelves().is_empty()), "last-file discard empties the shelves")
-	expect_eq(page.view, WorktreeView.View.SHELVES, "Shelves stays shown when it empties")
-	page.show_view(WorktreeView.View.CHANGES)
-	expect(Actions.run_action(&"shelf.undo_discard"), "undo last-file discard")
-	expect(await wait_until(func() -> bool: return session.shelves().size() == 1), "the shelf reappears")
-	expect_eq(page.view, WorktreeView.View.CHANGES, "Undo keeps the current view")
-	Actions.run_action(&"view.shelves")
-	expect(await wait_until(func() -> bool: return view.shelf_files().row_count() == 1), "last file loads again")
-	expect(Actions.run_action(&"shelf.restore_file"), "restore the last file")
-	expect(await wait_until(func() -> bool: return session.shelves().is_empty() and session.change_count() == 2),
-			"last-file restore brings both files back")
-	expect_eq(page.view, WorktreeView.View.SHELVES, "Shelves stays shown after its last file is restored")
 
 	while main.tab_count() > 0:
 		main.close_tab(0)
@@ -639,11 +600,6 @@ func _auto_chips(band: ShelfBand, branch: String) -> int:
 func _settle() -> void:
 	for frame: int in 4:
 		await get_tree().process_frame
-
-
-func _git(repo: String, args: Array[String]) -> void:
-	var output: Array = []
-	OS.execute("git", PackedStringArray(["-C", repo]) + PackedStringArray(args), output, true)
 
 
 func _shelf(session: RepoSession, shelf_name: String) -> Dictionary:

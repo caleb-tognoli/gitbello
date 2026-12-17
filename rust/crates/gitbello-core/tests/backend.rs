@@ -16,8 +16,9 @@ fn no_cancel() -> CancelToken {
 }
 
 #[test]
-fn status_reports_staged_unstaged_untracked_and_renames() {
+fn status_reports_staged_unstaged_untracked_renames_and_ignored() {
     let repo = TestRepo::init();
+    repo.commit(".gitignore", "target/\n*.log\n", "ignore");
     repo.commit("keep.txt", "keep\n", "base");
     repo.commit("old näme.txt", "rename me\n", "to rename");
     repo.write("keep.txt", "changed\n");
@@ -46,34 +47,45 @@ fn status_reports_staged_unstaged_untracked_and_renames() {
     let renamed = find("new näme.txt");
     assert_eq!(renamed.original_path, Some(PathBuf::from("old näme.txt")));
     assert_eq!(find("dir/ünïcode file.txt").state, FileState::Untracked);
+
+    // Only the ignored paths come back.
+    let backend = backend(&repo);
+    let paths = vec![
+        PathBuf::from("target/debug/x.o"),
+        PathBuf::from("src/main.rs"),
+        PathBuf::from("büild.log"),
+    ];
+    let ignored = backend.ignored(repo.path(), &paths, &no_cancel()).unwrap();
+    assert_eq!(
+        ignored,
+        vec![
+            PathBuf::from("target/debug/x.o"),
+            PathBuf::from("büild.log")
+        ]
+    );
+    let none = backend
+        .ignored(repo.path(), &[PathBuf::from("src/main.rs")], &no_cancel())
+        .unwrap();
+    assert!(none.is_empty());
 }
 
 #[test]
-fn status_on_unborn_and_detached_heads() {
+fn status_on_unborn_and_detached_heads_and_outside_a_repository() {
     let repo = TestRepo::init();
     let unborn = backend(&repo).status(repo.path(), &no_cancel()).unwrap();
     assert_eq!(unborn.oid, None);
     assert!(unborn.is_clean());
+    // Outside a repository a read fails with a classified error.
+    let err = backend(&repo)
+        .status(&repo.non_repo_dir(), &no_cancel())
+        .unwrap_err();
+    assert_eq!(err.kind, GitErrorKind::NotARepository);
 
     repo.commit("a.txt", "a\n", "first");
     repo.detach();
     let detached = backend(&repo).status(repo.path(), &no_cancel()).unwrap();
     assert_eq!(detached.head, Head::Detached);
     assert_eq!(detached.oid, Some(repo.head()));
-}
-
-#[test]
-fn status_tracks_upstream_and_stash_count() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    repo.add_remote();
-    repo.commit("a.txt", "b\n", "ahead one");
-    repo.stash("a.txt", "stashed\n", "my stash");
-
-    let status = backend(&repo).status(repo.path(), &no_cancel()).unwrap();
-    assert_eq!(status.upstream.as_deref(), Some("origin/main"));
-    assert_eq!((status.ahead, status.behind), (1, 0));
-    assert_eq!(status.stash_count, 1);
 }
 
 #[test]
@@ -129,7 +141,7 @@ fn refs_know_when_branches_were_last_checked_out_in_any_worktree() {
 }
 
 #[test]
-fn refs_cover_branches_remotes_tags_and_stash() {
+fn refs_status_and_stashes_cover_branches_remotes_tags_and_stashes() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     repo.add_remote();
@@ -137,7 +149,8 @@ fn refs_cover_branches_remotes_tags_and_stash() {
     repo.git(&["tag", "-a", "-m", "annotated", "v1.0"]);
     repo.branch("feature/wörk");
     repo.commit("a.txt", "b\n", "ahead");
-    repo.stash("a.txt", "c\n", "s");
+    repo.stash("a.txt", "one\n", "first stash");
+    repo.stash("a.txt", "two\n", "sëcond stash");
 
     let refs = backend(&repo).refs(repo.path(), &no_cancel()).unwrap();
     let get = |name: &str| {
@@ -163,6 +176,20 @@ fn refs_cover_branches_remotes_tags_and_stash() {
     assert!(tag.peeled.is_some() && tag.peeled.as_deref() != Some(tag.target.as_str()));
     assert_eq!(get("refs/tags/light").peeled, None);
     assert_eq!(get("refs/stash").kind, RefKind::Stash);
+
+    // Status tracks the upstream and the stash count.
+    let status = backend(&repo).status(repo.path(), &no_cancel()).unwrap();
+    assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+    assert_eq!((status.ahead, status.behind), (1, 0));
+    assert_eq!(status.stash_count, 2);
+
+    // The stash list has messages and branches, newest first.
+    let stashes = backend(&repo).stashes(repo.path(), &no_cancel()).unwrap();
+    assert_eq!(stashes.len(), 2);
+    assert_eq!(stashes[0].index, 0);
+    assert_eq!(stashes[0].message, "sëcond stash");
+    assert_eq!(stashes[1].message, "first stash");
+    assert_eq!(stashes[0].branch.as_deref(), Some("main"));
 }
 
 #[test]
@@ -193,51 +220,4 @@ fn worktrees_list_main_and_linked_with_lock() {
     assert!(!paths.bare);
     let status = backend.status(&linked, &no_cancel()).unwrap();
     assert_eq!(status.head, Head::Branch("feature/x".into()));
-}
-
-#[test]
-fn stash_list_has_messages_and_branches() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    repo.stash("a.txt", "one\n", "first stash");
-    repo.stash("a.txt", "two\n", "sëcond stash");
-    let stashes = backend(&repo).stashes(repo.path(), &no_cancel()).unwrap();
-    assert_eq!(stashes.len(), 2);
-    assert_eq!(stashes[0].index, 0);
-    assert_eq!(stashes[0].message, "sëcond stash");
-    assert_eq!(stashes[1].message, "first stash");
-    assert_eq!(stashes[0].branch.as_deref(), Some("main"));
-}
-
-#[test]
-fn ignored_returns_only_ignored_paths() {
-    let repo = TestRepo::init();
-    repo.commit(".gitignore", "target/\n*.log\n", "ignore");
-    let backend = backend(&repo);
-    let paths = vec![
-        PathBuf::from("target/debug/x.o"),
-        PathBuf::from("src/main.rs"),
-        PathBuf::from("büild.log"),
-    ];
-    let ignored = backend.ignored(repo.path(), &paths, &no_cancel()).unwrap();
-    assert_eq!(
-        ignored,
-        vec![
-            PathBuf::from("target/debug/x.o"),
-            PathBuf::from("büild.log")
-        ]
-    );
-    let none = backend
-        .ignored(repo.path(), &[PathBuf::from("src/main.rs")], &no_cancel())
-        .unwrap();
-    assert!(none.is_empty());
-}
-
-#[test]
-fn reads_fail_with_classified_errors_outside_a_repository() {
-    let repo = TestRepo::init();
-    let err = backend(&repo)
-        .status(&repo.non_repo_dir(), &no_cancel())
-        .unwrap_err();
-    assert_eq!(err.kind, GitErrorKind::NotARepository);
 }

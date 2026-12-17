@@ -156,33 +156,113 @@ fn records_operations_and_restores_to_before_one() {
     assert_eq!(log(&mut rt, &key)[0].label, "undo restore");
 }
 
+/// One commit made in the app, then the restores and plans around it:
+/// a reset made outside gitbello is logged and its dropped commit kept, a
+/// restore warns about a pushed branch and never touches the remote, local
+/// changes and a stopped merge block it, and a branch a new worktree has
+/// checked out is kept.
 #[test]
-fn records_changes_made_outside_and_keeps_dropped_commits() {
+fn records_outside_changes_and_plans_restores_around_a_commit() {
     let repo = TestRepo::init();
     repo.commit("base.txt", "base\n", "base");
+    let base = oid(&repo, "HEAD");
+    repo.add_remote();
     let (mut rt, key) = open(&repo);
     commit(&mut rt, &key, &repo, "a.txt", "add a");
     let dropped = oid(&repo, "HEAD");
 
-    // A reset in a terminal drops "add a".
+    // Case: a reset in a terminal drops "add a".
     repo.git(&["reset", "--hard", "-q", "HEAD~1"]);
     repo.git(&["tag", "v1"]);
     let entries = log(&mut rt, &key);
-    assert_eq!(labels(&entries), ["outside", "commit"]);
+    assert_eq!(labels(&entries), ["outside", "commit"], "outside");
     let names: Vec<&str> = entries[0].refs.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["refs/heads/main", "refs/tags/v1"]);
+    assert_eq!(names, ["refs/heads/main", "refs/tags/v1"], "outside");
     // Nothing points at "add a" any more: the log keeps it.
-    assert_eq!(oid(&repo, &format!("{KEEP_PREFIX}{dropped}")), dropped);
-    // Reading again records nothing new.
-    assert_eq!(log(&mut rt, &key).len(), 2);
-
+    assert_eq!(
+        oid(&repo, &format!("{KEEP_PREFIX}{dropped}")),
+        dropped,
+        "outside: kept"
+    );
+    assert_eq!(log(&mut rt, &key).len(), 2, "outside: read again");
     // Restoring to before the outside change brings the commit back.
     restore(&mut rt, &key, entries[0].id);
     settle(&mut rt, &key);
-    assert_eq!(oid(&repo, "HEAD"), dropped);
-    assert!(repo
-        .try_git(&["rev-parse", "--verify", "-q", "v1"])
-        .is_err());
+    assert_eq!(oid(&repo, "HEAD"), dropped, "outside: restored");
+    assert!(
+        repo.try_git(&["rev-parse", "--verify", "-q", "v1"])
+            .is_err(),
+        "outside: the tag goes"
+    );
+    let id = entries[1].id;
+
+    // Case: a pushed branch is flagged.
+    assert!(!plan(&mut rt, &key, id).refs[0].pushed, "pushed: not yet");
+    repo.git(&["push", "-q", "origin", "main"]);
+    settle(&mut rt, &key);
+    assert!(plan(&mut rt, &key, id).refs[0].pushed, "pushed");
+
+    // Case: an edit to the file the restore would remove blocks it.
+    repo.write("a.txt", "mine\n");
+    settle(&mut rt, &key);
+    match plan(&mut rt, &key, id).block {
+        Some(RestoreBlock::Changes { paths, .. }) => {
+            assert_eq!(paths, [PathBuf::from("a.txt")], "clash");
+        }
+        other => panic!("expected a clash, got {other:?}"),
+    }
+    assert!(rt.restore_operation(&key, id).is_none(), "clash: refused");
+    repo.git(&["checkout", "-q", "--", "a.txt"]);
+    settle(&mut rt, &key);
+
+    // Case: a branch and worktree made after the commit are kept; the
+    // remote is never touched.
+    let task = repo.sibling("task tree");
+    repo.git(&[
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "task",
+        &support::path_arg(&task),
+    ]);
+    let planned = restore(&mut rt, &key, id);
+    let kept = planned
+        .refs
+        .iter()
+        .find(|r| r.name == "refs/heads/task")
+        .expect("task is listed");
+    assert_eq!(kept.action, RefAction::Keep, "new worktree: kept");
+    settle(&mut rt, &key);
+    assert_eq!(branches(&repo), ["main", "task"], "new worktree");
+    assert_eq!(oid(&repo, "main"), base, "new worktree: main restored");
+    assert_eq!(
+        repo.git(&["log", "-1", "--format=%s", "origin/main"]),
+        "add a",
+        "pushed: the remote untouched"
+    );
+
+    // Case: a merge stopped on a conflict blocks it too.
+    repo.branch("other");
+    repo.write("base.txt", "main side\n");
+    repo.git(&["commit", "-qam", "main side"]);
+    repo.git(&["checkout", "-q", "other"]);
+    repo.write("base.txt", "other side\n");
+    repo.git(&["commit", "-qam", "other side"]);
+    repo.git(&["checkout", "-q", "main"]);
+    assert!(repo.try_git(&["merge", "other"]).is_err());
+    settle(&mut rt, &key);
+    assert!(
+        matches!(
+            plan(&mut rt, &key, id).block,
+            Some(RestoreBlock::Operation { .. })
+        ),
+        "operation"
+    );
+    assert!(
+        rt.restore_operation(&key, id).is_none(),
+        "operation: refused"
+    );
 }
 
 #[test]
@@ -216,50 +296,6 @@ fn moves_a_branch_in_another_worktree_and_keeps_its_changes() {
         fs::read_to_string(other.join("base.txt")).expect("read"),
         "edited\n"
     );
-}
-
-#[test]
-fn blocks_on_clashing_changes_and_operations() {
-    let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    let (mut rt, key) = open(&repo);
-    commit(&mut rt, &key, &repo, "a.txt", "add a");
-    let id = log(&mut rt, &key)[0].id;
-
-    // An edit to the file the restore would remove.
-    repo.write("a.txt", "mine\n");
-    settle(&mut rt, &key);
-    let planned = plan(&mut rt, &key, id);
-    match planned.block {
-        Some(RestoreBlock::Changes { paths, .. }) => {
-            assert_eq!(paths, [PathBuf::from("a.txt")]);
-        }
-        other => panic!("expected a clash, got {other:?}"),
-    }
-    assert!(rt.restore_operation(&key, id).is_none());
-
-    // A merge stopped on a conflict blocks it too.
-    repo.git(&["checkout", "-q", "--", "a.txt"]);
-    repo.branch("other");
-    repo.write("base.txt", "main side\n");
-    repo.git(&["commit", "-qam", "main side"]);
-    repo.git(&["checkout", "-q", "other"]);
-    repo.write("base.txt", "other side\n");
-    repo.git(&["commit", "-qam", "other side"]);
-    repo.git(&["checkout", "-q", "main"]);
-    assert!(repo.try_git(&["merge", "other"]).is_err());
-    settle(&mut rt, &key);
-    let id = log(&mut rt, &key)
-        .iter()
-        .rev()
-        .find(|e| e.label == "commit")
-        .map(|e| e.id)
-        .expect("the commit");
-    assert!(matches!(
-        plan(&mut rt, &key, id).block,
-        Some(RestoreBlock::Operation { .. })
-    ));
-    assert!(rt.restore_operation(&key, id).is_none());
 }
 
 #[test]
@@ -313,56 +349,6 @@ fn blocks_on_untracked_files_the_checkout_would_overwrite() {
     assert_eq!(oid(&repo, "main"), added);
     assert!(repo.path().join("lib/b.txt").exists());
     assert!(repo.path().join("notes.txt").exists());
-}
-
-#[test]
-fn keeps_a_branch_a_new_worktree_has_checked_out() {
-    let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    let (mut rt, key) = open(&repo);
-    commit(&mut rt, &key, &repo, "a.txt", "add a");
-    let id = log(&mut rt, &key)[0].id;
-    // A branch and worktree made after the commit.
-    let task = repo.sibling("task tree");
-    repo.git(&[
-        "worktree",
-        "add",
-        "-q",
-        "-b",
-        "task",
-        &support::path_arg(&task),
-    ]);
-    let planned = restore(&mut rt, &key, id);
-    let kept = planned
-        .refs
-        .iter()
-        .find(|r| r.name == "refs/heads/task")
-        .expect("task is listed");
-    assert_eq!(kept.action, RefAction::Keep);
-    settle(&mut rt, &key);
-    assert_eq!(branches(&repo), ["main", "task"]);
-    assert_eq!(repo.git(&["log", "-1", "--format=%s", "main"]), "base");
-}
-
-#[test]
-fn warns_when_a_pushed_branch_would_need_force() {
-    let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    repo.add_remote();
-    let (mut rt, key) = open(&repo);
-    commit(&mut rt, &key, &repo, "a.txt", "add a");
-    let id = log(&mut rt, &key)[0].id;
-    assert!(!plan(&mut rt, &key, id).refs[0].pushed);
-    repo.git(&["push", "-q", "origin", "main"]);
-    settle(&mut rt, &key);
-    assert!(plan(&mut rt, &key, id).refs[0].pushed);
-    // Restore never touches the remote.
-    restore(&mut rt, &key, id);
-    settle(&mut rt, &key);
-    assert_eq!(
-        repo.git(&["log", "-1", "--format=%s", "origin/main"]),
-        "add a"
-    );
 }
 
 #[test]

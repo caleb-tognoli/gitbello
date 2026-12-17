@@ -234,17 +234,17 @@ fn smoke_args(selection: &Selection) -> SmokeArgs {
 
 /// A test binary cargo built.
 #[derive(Debug, PartialEq)]
-struct TestBinary {
+pub(crate) struct TestBinary {
     /// The target's name (`core` for the core's integration tests).
-    name: String,
-    kind: String,
-    exe: PathBuf,
+    pub(crate) name: String,
+    pub(crate) kind: String,
+    pub(crate) exe: PathBuf,
     /// The package's folder, where cargo runs its tests.
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
 }
 
 impl TestBinary {
-    fn is_core(&self) -> bool {
+    pub(crate) fn is_core(&self) -> bool {
         self.name == "core" && self.kind == "test"
     }
 }
@@ -273,7 +273,7 @@ fn build_tests() -> Result<Vec<TestBinary>> {
 }
 
 /// A test binary from one of cargo's JSON messages.
-fn test_binary(line: &str) -> Option<TestBinary> {
+pub(crate) fn test_binary(line: &str) -> Option<TestBinary> {
     // Binaries built for integration tests to run (gitbello-cli) aren't tests.
     let profile = &line[line.find("\"profile\":{")?..];
     if !profile[..profile.find('}')?].contains("\"test\":true") {

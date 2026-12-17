@@ -73,81 +73,40 @@ impl Harness {
     }
 }
 
+/// One watcher on a repository and its linked worktree, walked as cases:
+/// a working-tree edit asks for status, a branch for refs, a stash for
+/// stashes, an edit in the linked worktree for its own status, a new
+/// worktree for the main one's worktree list, a merge conflict for the
+/// operation state.
 #[test]
-fn working_tree_edits_request_status() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let h = watch(&repo, &[repo.path()]);
-    h.expect_quiet();
-    repo.write("a.txt", "changed\n");
-    h.expect(repo.path(), RefreshKind::Status);
-}
-
-#[test]
-fn ignored_files_and_object_writes_are_skipped() {
-    let repo = TestRepo::init();
-    repo.commit(".gitignore", "target/\n", "ignore target");
-    std::fs::create_dir_all(repo.path().join("target")).unwrap();
-    let h = watch(&repo, &[repo.path()]);
-    h.expect_quiet();
-    repo.write("target/build output.o", "bin");
-    h.assert_nothing("ignored file");
-    repo.command()
-        .args(["hash-object", "-w", "--stdin"])
-        .stdin("loose object")
-        .run()
-        .unwrap();
-    h.assert_nothing("object write");
-}
-
-#[test]
-fn branch_and_stash_changes_request_refs_and_stashes() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let h = watch(&repo, &[repo.path()]);
-    h.expect_quiet();
-    repo.branch("feature/new");
-    h.expect(repo.path(), RefreshKind::Refs);
-    h.expect_quiet();
-    repo.stash("a.txt", "dirty\n", "wip");
-    h.expect(repo.path(), RefreshKind::Stashes);
-}
-
-#[test]
-fn merge_conflict_requests_operation_state() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let h = watch(&repo, &[repo.path()]);
-    repo.start_conflicting_merge("clash.txt");
-    h.expect(repo.path(), RefreshKind::Operation);
-}
-
-#[test]
-fn linked_worktrees_are_watched_separately() {
+fn each_change_requests_its_refresh() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
     let linked = repo.add_worktree("feature/x", "lïnked");
     let h = watch(&repo, &[repo.path(), &linked]);
     h.expect_quiet();
 
+    repo.write("a.txt", "changed\n");
+    h.expect(repo.path(), RefreshKind::Status);
+    h.expect_quiet();
+    repo.branch("feature/new");
+    h.expect(repo.path(), RefreshKind::Refs);
+    h.expect_quiet();
+    repo.stash("a.txt", "dirty\n", "wip");
+    h.expect(repo.path(), RefreshKind::Stashes);
+    h.expect_quiet();
+
+    // Linked worktrees are watched separately.
     std::fs::write(linked.join("a.txt"), "edited in linked\n").unwrap();
     h.expect(&linked, RefreshKind::Status);
-
     // A new worktree shows up in the worktree list of the main one.
     h.expect_quiet();
     repo.add_worktree("feature/y", "third");
     h.expect(repo.path(), RefreshKind::Worktrees);
-}
-
-#[test]
-fn unwatch_stops_reporting() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let h = watch(&repo, &[repo.path()]);
     h.expect_quiet();
-    h.watcher.unwatch(repo.path());
-    repo.write("a.txt", "changed\n");
-    h.assert_nothing("after unwatch");
+
+    repo.start_conflicting_merge("clash.txt");
+    h.expect(repo.path(), RefreshKind::Operation);
 }
 
 /// Rewrites `path` every 20 ms until `stop` is set.
@@ -162,28 +121,32 @@ fn keep_writing(path: PathBuf, stop: Arc<AtomicBool>) -> std::thread::JoinHandle
     })
 }
 
+/// What the watcher stays quiet about, walked as cases: an ignored file
+/// and an object write report nothing; ignored output being written does
+/// not hold a branch change back; a tracked file still being written waits
+/// for quiet; after unwatch nothing is reported.
 #[test]
-fn tracked_files_still_being_written_wait_for_quiet() {
+fn quiet_cases_report_nothing_or_wait() {
     let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    let h = watch(&repo, &[repo.path()]);
-    h.expect_quiet();
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = keep_writing(repo.path().join("a.txt"), stop.clone());
-    // Four quiet times (400 ms) used to force a refresh mid-write.
-    h.assert_nothing("while a tracked file is being written");
-    stop.store(true, Ordering::Relaxed);
-    writer.join().unwrap();
-    h.expect(repo.path(), RefreshKind::Status);
-}
-
-#[test]
-fn ignored_output_being_written_does_not_hold_git_changes() {
-    let repo = TestRepo::init();
-    repo.commit(".gitignore", "target/\n", "ignore target");
+    let mut b = repo.build();
+    b.commit(".gitignore", "target/\n", "ignore target");
+    b.commit("a.txt", "a\n", "first");
+    b.finish();
     std::fs::create_dir_all(repo.path().join("target")).unwrap();
     let h = watch(&repo, &[repo.path()]);
     h.expect_quiet();
+
+    // Ignored files and object writes are skipped.
+    repo.write("target/build output.o", "bin");
+    h.assert_nothing("ignored file");
+    repo.command()
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin("loose object")
+        .run()
+        .unwrap();
+    h.assert_nothing("object write");
+
+    // Ignored output being written does not hold git changes back.
     let stop = Arc::new(AtomicBool::new(false));
     let writer = keep_writing(repo.path().join("target/out.o"), stop.clone());
     let started = Instant::now();
@@ -192,7 +155,26 @@ fn ignored_output_being_written_does_not_hold_git_changes() {
     let waited = started.elapsed();
     stop.store(true, Ordering::Relaxed);
     writer.join().unwrap();
-    assert!(waited < Duration::from_secs(2), "held for {waited:?}");
+    assert!(
+        waited < Duration::from_secs(2),
+        "ignored output: held for {waited:?}"
+    );
+    h.expect_quiet();
+
+    // A tracked file still being written waits for quiet. Four quiet times
+    // (400 ms) used to force a refresh mid-write.
+    let stop = Arc::new(AtomicBool::new(false));
+    let writer = keep_writing(repo.path().join("a.txt"), stop.clone());
+    h.assert_nothing("while a tracked file is being written");
+    stop.store(true, Ordering::Relaxed);
+    writer.join().unwrap();
+    h.expect(repo.path(), RefreshKind::Status);
+    h.expect_quiet();
+
+    // Unwatch stops reporting.
+    h.watcher.unwatch(repo.path());
+    repo.write("a.txt", "changed\n");
+    h.assert_nothing("after unwatch");
 }
 
 #[test]

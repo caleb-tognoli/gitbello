@@ -6,13 +6,11 @@ extends SmokeTest
 ## up at a card's end, the pool (cards on screen plus one), collapsed cards,
 ## the group closed and open, a card's height changing without the top
 ## moving, the image card's height rule and a reused panel never reaching
-## the card it showed before; then scrolls a 200-file commit and prints the
-## pool's peak and the time spent making panels. Skipped without
-## `--fixtures`.
+## the card it showed before. Scrolling a big commit is timed by
+## `tests/perf/stream_bench.tscn`. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const FILES: int = 40
-const BIG_FILES: int = 200
 
 ## The files header's height, which every card header matches.
 var _band: float = 0.0
@@ -25,8 +23,6 @@ func run() -> void:
 		return
 	var repo: String = fixtures.path_join("stream-many")
 	_build_repo(repo)
-	var big: String = fixtures.path_join("stream-200")
-	_build_big_repo(big)
 
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
@@ -253,39 +249,11 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return stream.entry_height(0) > header), "Expand all opens them")
 	expect(Core.history_all_files(), "the mode is saved")
 
-	# 200 files: the pool and the time spent making panels while scrolling
-	# (in a bigger window, put back at the end for the tests after this one).
-	var window_size: Vector2i = get_window().size
-	get_window().size = Vector2i(1600, 1000)
-	var big_page: RepoTab = main.open_repo(big)
-	expect(await wait_until(func() -> bool: return big_page.session.is_ready()), "the big repository loads")
-	big_page.show_view(WorktreeView.View.HISTORY)
-	var big_details: CommitDetails = big_page.history().details()
-	var big_stream: DiffStream = big_details.stream()
-	big_details.show_commit(_git(big, ["rev-parse", "HEAD"]))
-	expect(await wait_until(func() -> bool: return big_stream.entry_count() == BIG_FILES), "200 cards")
-	var started: int = Time.get_ticks_usec()
-	var frames: int = 0
-	var step: float = big_stream.size.y * 0.5
-	var at: float = 0.0
-	while at <= big_stream.max_scroll_offset():
-		big_stream.set_scroll_offset(at)
-		await get_tree().process_frame
-		frames += 1
-		at += step
-	var stats: Dictionary = big_stream.panel_stats()
-	print("diff_stream_smoke: stream %s" % big_stream.size)
-	print("diff_stream_smoke: 200 files, %d frames in %.0f ms; panels made %d (%.2f ms in all, %.2f ms each), peak pool %d"
-			% [frames, (Time.get_ticks_usec() - started) / 1000.0, int(stats["made"]), int(stats["usec"]) / 1000.0,
-			int(stats["usec"]) / 1000.0 / maxi(1, int(stats["made"])), int(stats["peak"])])
-	expect(int(stats["peak"]) <= 12, "a small pool: %d" % int(stats["peak"]))
-
 	Actions.run_action(&"history.all_files")
 	expect(not Core.history_all_files(), "All files mode off again")
-	expect(not big_stream.is_visible_in_tree(), "the stream hides")
-	expect(big_details.diff_panel().is_visible_in_tree(), "the one-file panel is back")
-	expect_eq(big_page.session.set_global_folded([] as Array[Dictionary]), "", "the group goes")
-	get_window().size = window_size
+	expect(not stream.is_visible_in_tree(), "the stream hides")
+	expect(details.diff_panel().is_visible_in_tree(), "the one-file panel is back")
+	expect_eq(session.set_global_folded([] as Array[Dictionary]), "", "the group goes")
 	main.queue_free()
 	await get_tree().process_frame
 
@@ -375,19 +343,6 @@ func _build_repo(repo: String) -> void:
 	write_file(repo.path_join("web/yarn.lock"), "lock\n")
 	_git(repo, ["add", "-A"])
 	_commit(repo, "change everything")
-
-
-func _build_big_repo(repo: String) -> void:
-	DirAccess.make_dir_recursive_absolute(repo)
-	_git(repo, ["init", "-q", "-b", "main"])
-	for i: int in BIG_FILES:
-		write_file(repo.path_join("file%03d.txt" % i), _lines(i, 40, -1))
-	_git(repo, ["add", "."])
-	_commit(repo, "base")
-	for i: int in BIG_FILES:
-		write_file(repo.path_join("file%03d.txt" % i), _lines(i, 40, 20))
-	_git(repo, ["add", "-A"])
-	_commit(repo, "change 200 files")
 
 
 ## `count` lines of file `number`; line `changed` (when >= 0) and the five

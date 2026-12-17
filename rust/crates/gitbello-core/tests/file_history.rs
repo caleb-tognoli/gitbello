@@ -52,30 +52,40 @@ fn version(loader: &FileHistoryLoader, subject: &str) -> FileVersion {
 /// rename, edits it under its old name and is merged afterwards.
 fn renamed_with_side_edit() -> TestRepo {
     let repo = TestRepo::init();
-    repo.commit(OLD, "a\nb\nc\n", "Add file");
-    repo.commit("other.txt", "x\n", "Unrelated");
-    repo.commit(OLD, "a\nb\nc\nd\n", "Edit");
-    repo.branch("side");
-    repo.git(&["mv", OLD, NEW]);
-    repo.commit(NEW, "a\nB\nc\nd\n", "Rename and edit");
-    repo.checkout("side");
-    repo.commit(OLD, "a\nb\nc\nd\nside\n", "Side edit");
-    repo.checkout("main");
-    repo.merge("side", "Merge side");
-    repo.commit(NEW, "a\nB\nc\nd\nside\nlast\n", "Last");
+    let mut b = repo.build();
+    b.commit(OLD, "a\nb\nc\n", "Add file");
+    b.commit("other.txt", "x\n", "Unrelated");
+    b.commit(OLD, "a\nb\nc\nd\n", "Edit");
+    b.branch("side");
+    b.mv(OLD, NEW);
+    b.commit(NEW, "a\nB\nc\nd\n", "Rename and edit");
+    b.switch("side");
+    b.commit(OLD, "a\nb\nc\nd\nside\n", "Side edit");
+    b.switch("main");
+    // git follows the rename and merges the side's line into the new name.
+    let merged = [(NEW, Some("a\nB\nc\nd\nside\n")), (OLD, None)];
+    b.merge("side", "Merge side", &merged);
+    b.commit(NEW, "a\nB\nc\nd\nside\nlast\n", "Last");
+    b.finish();
     repo
 }
 
+/// The path log, the loader and the version diffs on one renamed file,
+/// then restoring its versions (which write the working tree: last).
 #[test]
-fn path_log_lists_the_commits_of_the_given_paths() {
+fn a_renamed_file_s_history_versions_and_restores() {
     let repo = renamed_with_side_edit();
+    let backend = backend(&repo);
+    let cancel = CancelToken::new();
+
+    // The path log lists the commits of the given paths.
     let mut commits: Vec<PathCommit> = Vec::new();
-    backend(&repo)
+    backend
         .path_log(
             repo.path(),
             "HEAD",
             &[PathBuf::from("other.txt")],
-            &CancelToken::new(),
+            &cancel,
             &mut |commit| commits.push(commit),
         )
         .expect("path log");
@@ -85,23 +95,20 @@ fn path_log_lists_the_commits_of_the_given_paths() {
     assert_eq!(commits[0].files.len(), 1);
     assert_eq!(commits[0].files[0].change, Change::Added);
     assert_eq!(commits[0].files[0].stats, Some((1, 0)));
-}
 
-#[test]
-fn path_log_takes_a_folder_and_several_paths() {
-    let repo = renamed_with_side_edit();
-    let mut subjects: Vec<String> = Vec::new();
-    backend(&repo)
+    // It takes a folder and several paths.
+    let mut listed: Vec<String> = Vec::new();
+    backend
         .path_log(
             repo.path(),
             "HEAD",
             &[PathBuf::from("docs"), PathBuf::from("other.txt")],
-            &CancelToken::new(),
-            &mut |commit| subjects.push(commit.subject),
+            &cancel,
+            &mut |commit| listed.push(commit.subject),
         )
         .expect("path log");
     assert_eq!(
-        subjects,
+        listed,
         [
             "Last",
             "Merge side",
@@ -112,19 +119,14 @@ fn path_log_takes_a_folder_and_several_paths() {
             "Add file"
         ]
     );
-}
 
-#[test]
-fn path_log_refuses_options_and_unknown_revisions() {
-    let repo = renamed_with_side_edit();
-    let backend = backend(&repo);
+    // It refuses options; a revision git does not know lists nothing, like
+    // an unborn branch.
     let paths = [PathBuf::from(NEW)];
-    let cancel = CancelToken::new();
     let err = backend
         .path_log(repo.path(), "--all", &paths, &cancel, &mut |_| {})
         .expect_err("an option is not a revision");
     assert_eq!(err.kind, GitErrorKind::UnknownRevision);
-    // A revision git does not know lists nothing, like an unborn branch.
     let mut count = 0;
     backend
         .path_log(repo.path(), "no-such-branch", &paths, &cancel, &mut |_| {
@@ -132,11 +134,16 @@ fn path_log_refuses_options_and_unknown_revisions() {
         })
         .expect("unknown revision");
     assert_eq!(count, 0);
-}
 
-#[test]
-fn a_rename_keeps_the_commits_made_under_the_old_name() {
-    let repo = renamed_with_side_edit();
+    // A cancelled load stops.
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    let err = backend
+        .path_log(repo.path(), "HEAD", &paths, &cancelled, &mut |_| {})
+        .expect_err("cancelled");
+    assert_eq!(err.kind, GitErrorKind::Cancelled);
+
+    // A rename keeps the commits made under the old name.
     let loader = history(&repo, "HEAD", NEW);
     assert_eq!(
         subjects(&loader),
@@ -171,37 +178,28 @@ fn a_rename_keeps_the_commits_made_under_the_old_name() {
     assert_eq!(slashed(&added.path), OLD);
     assert_eq!(added.stats, Some((3, 0)));
     assert!(added.parents.is_empty());
-}
 
-#[test]
-fn a_merge_row_is_diffed_against_its_first_parent() {
-    let repo = renamed_with_side_edit();
-    let loader = history(&repo, "HEAD", NEW);
+    // A merge row is diffed against its first parent: the side's line
+    // arrives on main with the merge.
     let merge = version(&loader, "Merge side");
     assert_eq!(merge.parents.len(), 2);
     assert_eq!(merge.change, Change::Modified);
     assert_eq!(slashed(&merge.path), NEW);
-    // The side's line arrives on main with the merge.
     assert_eq!(merge.stats, Some((1, 0)));
-    let diff = backend(&repo)
-        .diff(repo.path(), &merge.target(), None, &CancelToken::new())
+    let diff = backend
+        .diff(repo.path(), &merge.target(), None, &cancel)
         .expect("merge diff");
     assert_eq!(diff.content, DiffContent::Text);
-    let added: Vec<&[u8]> = diff
+    let added_lines: Vec<&[u8]> = diff
         .lines(0, 99)
         .filter(|l| l.kind == LineKind::Added)
         .map(|l| l.text)
         .collect();
-    assert_eq!(added, [&b"side"[..]]);
-}
+    assert_eq!(added_lines, [&b"side"[..]]);
 
-#[test]
-fn a_version_diff_follows_the_rename() {
-    let repo = renamed_with_side_edit();
-    let loader = history(&repo, "HEAD", NEW);
-    let rename = version(&loader, "Rename and edit");
-    let diff = backend(&repo)
-        .diff(repo.path(), &rename.target(), None, &CancelToken::new())
+    // A version's diff follows the rename.
+    let diff = backend
+        .diff(repo.path(), &rename.target(), None, &cancel)
         .expect("rename diff");
     assert_eq!(diff.content, DiffContent::Text);
     let changed: Vec<(LineKind, &[u8])> = diff
@@ -213,17 +211,75 @@ fn a_version_diff_follows_the_rename() {
         changed,
         [(LineKind::Removed, &b"b"[..]), (LineKind::Added, &b"B"[..])]
     );
+
+    // git's own follow setting changes nothing.
+    repo.git(&["config", "log.follow", "true"]);
+    assert_eq!(history(&repo, "HEAD", NEW).row_count(), 6);
+
+    // Restoring a version of the renamed file writes the current name,
+    // unstaged, and the backup undoes it.
+    let edit = version(&loader, "Edit");
+    assert_eq!(slashed(&edit.path), OLD);
+    let backups = backend
+        .restore_file_as(repo.path(), &edit.oid, &edit.path, Path::new(NEW), &cancel)
+        .expect("restore");
+    assert_eq!(
+        fs::read_to_string(repo.path().join(NEW)).expect("read"),
+        "a\nb\nc\nd\n"
+    );
+    assert!(!repo.path().join(OLD).exists(), "the old name stays gone");
+    assert_eq!(backups.len(), 1);
+    assert_eq!(slashed(&backups[0].0), NEW);
+    assert!(!backups[0].1.is_empty());
+    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
+    backend
+        .restore_backup(repo.path(), &backups, &cancel)
+        .expect("undo");
+    assert_eq!(
+        fs::read_to_string(repo.path().join(NEW)).expect("read"),
+        "a\nB\nc\nd\nside\nlast\n"
+    );
+
+    // Restoring under the same name restores in place.
+    let backups = backend
+        .restore_file_as(
+            repo.path(),
+            &rename.oid,
+            &rename.path,
+            Path::new(NEW),
+            &cancel,
+        )
+        .expect("restore");
+    assert_eq!(
+        fs::read_to_string(repo.path().join(NEW)).expect("read"),
+        "a\nB\nc\nd\n"
+    );
+    assert_eq!(backups.len(), 1);
 }
 
+/// Histories that start nowhere, follow two renames, end in a deletion or
+/// have no line counts, read from one repository.
 #[test]
-fn two_renames_in_a_row_are_followed() {
+fn renames_deletions_binaries_and_missing_files() {
     let repo = TestRepo::init();
-    repo.commit("one.txt", "1\n2\n3\n4\n5\n", "Add one");
-    repo.git(&["mv", "one.txt", "two.txt"]);
-    repo.commit("two.txt", "1\n2\n3\n4\n5\n6\n", "One becomes two");
-    repo.commit("two.txt", "1\n2\n3\n4\n5\n6\n7\n", "Edit two");
-    repo.git(&["mv", "two.txt", "thrée.txt"]);
-    repo.commit("thrée.txt", "1\n2\n3\n4\n5\n6\n7\n8\n", "Two becomes three");
+    // An unborn branch has no history.
+    assert_eq!(history(&repo, "HEAD", "one.txt").row_count(), 0);
+
+    let mut b = repo.build();
+    b.commit("one.txt", "1\n2\n3\n4\n5\n", "Add one");
+    b.mv("one.txt", "two.txt");
+    b.commit("two.txt", "1\n2\n3\n4\n5\n6\n", "One becomes two");
+    b.commit("two.txt", "1\n2\n3\n4\n5\n6\n7\n", "Edit two");
+    b.mv("two.txt", "thrée.txt");
+    b.commit("thrée.txt", "1\n2\n3\n4\n5\n6\n7\n8\n", "Two becomes three");
+    b.commit("gone.txt", "a\n", "Add gone");
+    let kept = b.commit("gone.txt", "a\nb\n", "Edit gone");
+    b.rm("gone.txt");
+    b.commit("other.txt", "x\n", "Delete gone");
+    b.commit("pic.bin", "pic\0bin\n", "Add a picture");
+    let kept = b.finish().oid(kept);
+
+    // Two renames in a row are followed.
     let loader = history(&repo, "HEAD", "thrée.txt");
     assert_eq!(
         subjects(&loader),
@@ -244,16 +300,9 @@ fn two_renames_in_a_row_are_followed() {
     );
     assert_eq!(loader.progress().passes, 3);
     assert_eq!(slashed(&version(&loader, "Edit two").path), "two.txt");
-}
 
-#[test]
-fn a_file_deleted_since_has_its_history_from_an_older_start() {
-    let repo = TestRepo::init();
-    repo.commit("gone.txt", "a\n", "Add gone");
-    let kept = repo.commit("gone.txt", "a\nb\n", "Edit gone");
-    repo.git(&["rm", "--quiet", "gone.txt"]);
-    repo.commit("other.txt", "x\n", "Delete gone");
-
+    // A file deleted since: its history from HEAD ends in the deletion, from
+    // an older start it does not.
     let from_head = history(&repo, "HEAD", "gone.txt");
     assert_eq!(
         subjects(&from_head),
@@ -263,108 +312,18 @@ fn a_file_deleted_since_has_its_history_from_an_older_start() {
     assert_eq!(deleted.change, Change::Deleted);
     assert!(!deleted.exists());
     assert_eq!(deleted.stats, Some((0, 2)));
-
     let from_older = history(&repo, &kept, "gone.txt");
     assert_eq!(subjects(&from_older), ["Edit gone", "Add gone"]);
-}
 
-#[test]
-fn an_unknown_file_and_an_unborn_branch_have_no_history() {
-    let repo = TestRepo::init();
-    let unborn = history(&repo, "HEAD", "a.txt");
-    assert_eq!(unborn.row_count(), 0);
-    repo.commit("a.txt", "a\n", "Add a");
-    let unknown = history(&repo, "HEAD", "no such file.txt");
-    assert_eq!(unknown.row_count(), 0);
-    assert_eq!(unknown.names(), [PathBuf::from("no such file.txt")]);
-}
-
-#[test]
-fn git_s_own_follow_setting_changes_nothing() {
-    let repo = renamed_with_side_edit();
-    repo.git(&["config", "log.follow", "true"]);
-    let loader = history(&repo, "HEAD", NEW);
-    assert_eq!(loader.row_count(), 6);
-}
-
-#[test]
-fn a_binary_file_has_no_line_counts() {
-    let repo = TestRepo::init();
-    fs::write(repo.path().join("pic.bin"), [0u8, 159, 146, 150, 0, 1]).expect("write");
-    repo.git(&["add", "pic.bin"]);
-    repo.commit("note.txt", "n\n", "Add a picture");
+    // A binary file has no line counts.
     let loader = history(&repo, "HEAD", "pic.bin");
     assert_eq!(subjects(&loader), ["Add a picture"]);
     assert_eq!(loader.rows()[0].stats, None);
-}
 
-#[test]
-fn a_cancelled_load_stops() {
-    let repo = renamed_with_side_edit();
-    let cancel = CancelToken::new();
-    cancel.cancel();
-    let err = backend(&repo)
-        .path_log(
-            repo.path(),
-            "HEAD",
-            &[PathBuf::from(NEW)],
-            &cancel,
-            &mut |_| {},
-        )
-        .expect_err("cancelled");
-    assert_eq!(err.kind, GitErrorKind::Cancelled);
-}
-
-#[test]
-fn restoring_a_version_of_a_renamed_file_writes_the_current_name() {
-    let repo = renamed_with_side_edit();
-    let loader = history(&repo, "HEAD", NEW);
-    let edit = version(&loader, "Edit");
-    assert_eq!(slashed(&edit.path), OLD);
-    let backend = backend(&repo);
-    let cancel = CancelToken::new();
-    let backups = backend
-        .restore_file_as(repo.path(), &edit.oid, &edit.path, Path::new(NEW), &cancel)
-        .expect("restore");
-    assert_eq!(
-        fs::read_to_string(repo.path().join(NEW)).expect("read"),
-        "a\nb\nc\nd\n"
-    );
-    assert!(!repo.path().join(OLD).exists(), "the old name stays gone");
-    assert_eq!(backups.len(), 1);
-    assert_eq!(slashed(&backups[0].0), NEW);
-    assert!(!backups[0].1.is_empty());
-    // Not staged: the index still has HEAD's file.
-    assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
-
-    backend
-        .restore_backup(repo.path(), &backups, &cancel)
-        .expect("undo");
-    assert_eq!(
-        fs::read_to_string(repo.path().join(NEW)).expect("read"),
-        "a\nB\nc\nd\nside\nlast\n"
-    );
-}
-
-#[test]
-fn restoring_under_the_same_name_restores_in_place() {
-    let repo = renamed_with_side_edit();
-    let loader = history(&repo, "HEAD", NEW);
-    let rename = version(&loader, "Rename and edit");
-    let backups = backend(&repo)
-        .restore_file_as(
-            repo.path(),
-            &rename.oid,
-            &rename.path,
-            Path::new(NEW),
-            &CancelToken::new(),
-        )
-        .expect("restore");
-    assert_eq!(
-        fs::read_to_string(repo.path().join(NEW)).expect("read"),
-        "a\nB\nc\nd\n"
-    );
-    assert_eq!(backups.len(), 1);
+    // An unknown file has no history.
+    let unknown = history(&repo, "HEAD", "no such file.txt");
+    assert_eq!(unknown.row_count(), 0);
+    assert_eq!(unknown.names(), [PathBuf::from("no such file.txt")]);
 }
 
 fn request(path: &str, start: Option<&str>) -> FileHistoryRequest {
@@ -436,10 +395,15 @@ fn target(rt: &Runtime, key: &Path) -> DiffTarget {
         .expect("a selected version")
 }
 
+/// The runtime on one renamed file: listing, selecting, another file, the
+/// filter (refs first, then text), then a history from a fixed commit.
 #[test]
-fn the_runtime_lists_a_history_and_shows_a_version() {
+fn the_runtime_lists_selects_and_filters_a_history() {
     let repo = renamed_with_side_edit();
+    let before_rename = repo.git(&["rev-parse", "main~2^1"]);
     let (mut rt, key) = open(&repo);
+
+    // Listing and showing a version.
     rt.open_file_history(&key, request(NEW, None));
     let events = poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
@@ -472,7 +436,7 @@ fn the_runtime_lists_a_history_and_shows_a_version() {
     assert_eq!(renamed.kind, DiffKind::Commit);
     assert_eq!(renamed.path, PathBuf::from(NEW));
     assert_eq!(renamed.original_path, Some(PathBuf::from(OLD)));
-    assert_eq!(renamed.commit.map(|c| c.oid), Some(rename));
+    assert_eq!(renamed.commit.map(|c| c.oid), Some(rename.clone()));
     // Another version: its own details load.
     let edit = oid_of(&rt, &key, "Edit");
     select(&mut rt, &key, FileSelection::Version(edit));
@@ -486,142 +450,8 @@ fn the_runtime_lists_a_history_and_shows_a_version() {
     assert!(rt.repo(&key).unwrap().file_version_target().is_none());
     rt.close_file_history(&key);
     assert!(rt.repo(&key).unwrap().file_history().is_none());
-}
 
-#[test]
-fn a_history_from_a_fixed_commit_names_the_file_as_it_was() {
-    let repo = renamed_with_side_edit();
-    let before_rename = repo.git(&["rev-parse", "main~2^1"]);
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request(OLD, Some(&before_rename)));
-    assert_eq!(listed(&rt, &key), ["Edit", "Add file"]);
-    // A commit moves HEAD: a fixed start does not reload.
-    repo.commit("other.txt", "y\n", "Elsewhere");
-    settle(&mut rt, &key);
-    assert_eq!(listed(&rt, &key), ["Edit", "Add file"]);
-    assert!(!rt.repo(&key).unwrap().file_history_has_working());
-}
-
-#[test]
-fn the_uncommitted_changes_row_follows_the_status() {
-    let repo = renamed_with_side_edit();
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request(NEW, None));
-    assert!(!rt.repo(&key).unwrap().file_history_has_working());
-
-    repo.write(NEW, "a\nB\nc\nd\nside\nlast\nlocal\n");
-    settle(&mut rt, &key);
-    assert!(rt.repo(&key).unwrap().file_history_has_working());
-    select(&mut rt, &key, FileSelection::Working);
-    let working = target(&rt, &key);
-    assert_eq!(working.kind, DiffKind::Head);
-    assert_eq!(working.path, PathBuf::from(NEW));
-
-    // Reverted: the row and its selection go.
-    repo.git(&["checkout", "--", NEW]);
-    settle(&mut rt, &key);
-    let state = rt.repo(&key).unwrap();
-    assert!(!state.file_history_has_working());
-    assert!(state.file_version_target().is_none());
-    assert!(state.file_history().unwrap().selected().is_none());
-}
-
-#[test]
-fn a_history_from_head_reloads_when_head_moves_and_keeps_the_selection() {
-    let repo = renamed_with_side_edit();
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request(NEW, None));
-    let edit = oid_of(&rt, &key, "Edit");
-    select(&mut rt, &key, FileSelection::Version(edit.clone()));
-
-    repo.commit(NEW, "a\nB\nc\nd\nside\nlast\nnewer\n", "Newer");
-    settle(&mut rt, &key);
-    poll_until(&mut rt, |rt, _| listed(rt, &key).len() == 7);
-    wait_loaded(&mut rt, &key);
-    assert_eq!(listed(&rt, &key)[0], "Newer");
-    let state = rt.repo(&key).unwrap();
-    assert_eq!(
-        state.file_history().unwrap().selected(),
-        Some(&FileSelection::Version(edit))
-    );
-    assert!(state.file_version_target().is_some());
-
-    // The selected commit leaves the history: its selection goes.
-    let newer = oid_of(&rt, &key, "Newer");
-    select(&mut rt, &key, FileSelection::Version(newer));
-    repo.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
-    settle(&mut rt, &key);
-    poll_until(&mut rt, |rt, _| listed(rt, &key).len() == 6);
-    wait_loaded(&mut rt, &key);
-    let state = rt.repo(&key).unwrap();
-    assert!(state.file_history().unwrap().selected().is_none());
-    assert!(state.file_version_target().is_none());
-}
-
-#[test]
-fn an_uncommitted_rename_reads_the_history_of_the_old_name() {
-    let repo = TestRepo::init();
-    repo.commit("before.txt", "1\n2\n3\n", "Add before");
-    repo.commit("before.txt", "1\n2\n3\n4\n", "Edit before");
-    repo.git(&["mv", "before.txt", "áfter.txt"]);
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request("áfter.txt", None));
-    assert_eq!(listed(&rt, &key), ["Edit before", "Add before"]);
-    assert!(rt.repo(&key).unwrap().file_history_has_working());
-}
-
-#[test]
-fn an_untracked_file_has_only_its_uncommitted_changes() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "Add a");
-    repo.write("new file.txt", "one\ntwo\n");
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request("new file.txt", None));
-    assert!(listed(&rt, &key).is_empty());
-    assert!(rt.repo(&key).unwrap().file_history_has_working());
-    select(&mut rt, &key, FileSelection::Working);
-    assert_eq!(target(&rt, &key).kind, DiffKind::Untracked);
-}
-
-#[test]
-fn the_runtime_restores_a_version_and_undoes_it() {
-    let repo = renamed_with_side_edit();
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request(NEW, None));
-    let edit = oid_of(&rt, &key, "Edit");
-    ok(&mut rt, &key, |rt| rt.restore_file_version(&key, &edit));
-    assert_eq!(
-        fs::read_to_string(repo.path().join(NEW)).expect("read"),
-        "a\nb\nc\nd\n"
-    );
-    let state = rt.repo(&key).unwrap();
-    assert!(state.file_history_has_working());
-    assert!(state.can_undo_discard());
-    ok(&mut rt, &key, |rt| rt.undo_discard(&key));
-    assert_eq!(
-        fs::read_to_string(repo.path().join(NEW)).expect("read"),
-        "a\nB\nc\nd\nside\nlast\n"
-    );
-    assert!(!rt.repo(&key).unwrap().file_history_has_working());
-    assert!(rt.restore_file_version(&key, "0000").is_none());
-}
-
-#[test]
-fn a_deleting_commit_cannot_be_restored() {
-    let repo = TestRepo::init();
-    repo.commit("gone.txt", "a\n", "Add gone");
-    repo.git(&["rm", "--quiet", "gone.txt"]);
-    let deleted = repo.commit("other.txt", "x\n", "Delete gone");
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request("gone.txt", None));
-    assert_eq!(listed(&rt, &key), ["Delete gone", "Add gone"]);
-    assert!(rt.restore_file_version(&key, &deleted).is_none());
-}
-
-#[test]
-fn opening_another_file_replaces_the_history() {
-    let repo = renamed_with_side_edit();
-    let (mut rt, key) = open(&repo);
+    // Opening another file replaces the history.
     rt.open_file_history(&key, request(NEW, None));
     rt.open_file_history(&key, request("other.txt", None));
     wait_loaded(&mut rt, &key);
@@ -633,90 +463,52 @@ fn opening_another_file_replaces_the_history() {
     );
     settle(&mut rt, &key);
     assert_eq!(rt.pending_jobs(), 0);
-}
 
-/// Waits for the uncommitted changes' line counts.
-fn working_stats(rt: &mut Runtime, key: &Path, expected: Option<(u32, u32)>) {
-    poll_until(rt, |rt, _| {
-        rt.repo(key)
-            .and_then(|s| s.file_history_working())
-            .is_some_and(|w| w.stats == expected)
-    });
-}
-
-#[test]
-fn the_uncommitted_changes_row_counts_its_lines() {
-    let repo = renamed_with_side_edit();
-    let (mut rt, key) = open(&repo);
+    // The filter finds the versions that refs and revisions name.
+    let unrelated = repo.git(&["rev-list", "-1", "--grep=Unrelated", "HEAD"]);
+    let edit = repo.git(&["rev-list", "-1", "--grep=^Edit$", "HEAD"]);
+    repo.git(&["tag", "v1", &unrelated]);
+    repo.git(&["tag", "-a", "release-old", "-m", "Old release", &edit]);
+    settle(&mut rt, &key);
     open_history(&mut rt, &key, request(NEW, None));
-    assert!(rt.repo(&key).unwrap().file_history_working().is_none());
-
-    // One line replaced and one added, part of it staged.
-    repo.write(NEW, "a\nB\nc\nD\nside\nlast\n");
-    repo.git(&["add", NEW]);
-    repo.write(NEW, "a\nB\nc\nD\nside\nlast\nlocal\n");
-    settle(&mut rt, &key);
-    working_stats(&mut rt, &key, Some((2, 1)));
-    let row = rt.repo(&key).unwrap().file_history_working().unwrap();
-    assert_eq!(row.code, "M");
-    assert_eq!(row.original_path, None);
-
-    // Edited again without a change of status: counted again.
-    repo.write(NEW, "a\nB\nc\nD\nside\nlast\nlocal\nmore\n");
-    settle(&mut rt, &key);
-    working_stats(&mut rt, &key, Some((3, 1)));
-
-    // Deleted.
-    fs::remove_file(repo.path().join(NEW)).expect("remove");
-    settle(&mut rt, &key);
-    working_stats(&mut rt, &key, Some((0, 6)));
-    assert_eq!(
-        rt.repo(&key).unwrap().file_history_working().unwrap().code,
-        "D"
+    let filtered = |rt: &mut Runtime, text: &str, expected: &[&str]| {
+        rt.set_file_history_filter(&key, text);
+        let expected: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
+        poll_until(rt, |rt, _| listed(rt, &key) == expected);
+    };
+    // A tag on a commit that left the file alone: the version current there.
+    filtered(&mut rt, "v1", &["Add file"]);
+    // Its hash, and a commit link to it, the same.
+    filtered(&mut rt, &unrelated, &["Add file"]);
+    let link = format!("https://gitlab.com/g/r/-/commit/{unrelated}");
+    filtered(&mut rt, &link, &["Add file"]);
+    // An annotated tag's name containing the text, any case.
+    filtered(&mut rt, "RELEASE", &["Edit"]);
+    // A branch: its tip changed the file; the merge's subject matches.
+    filtered(&mut rt, "side", &["Merge side", "Side edit"]);
+    // A revision: HEAD~1 is the merge, whose version is the merge itself or
+    // the newest before it.
+    rt.set_file_history_filter(&key, "HEAD~1");
+    poll_until(&mut rt, |rt, _| listed(rt, &key).len() == 1);
+    assert!(
+        ["Merge side", "Rename and edit", "Side edit"].contains(&listed(&rt, &key)[0].as_str()),
+        "{:?}",
+        listed(&rt, &key)
     );
-}
-
-#[test]
-fn untracked_and_renamed_files_count_their_uncommitted_lines() {
-    let repo = TestRepo::init();
-    repo.commit("before.txt", "1\n2\n3\n", "Add before");
-    repo.write("new file.txt", "one\ntwo\n");
-    repo.write("data.bin", "a\0b\n");
-    let (mut rt, key) = open(&repo);
-    open_history(&mut rt, &key, request("new file.txt", None));
-    working_stats(&mut rt, &key, Some((2, 0)));
-    assert_eq!(
-        rt.repo(&key).unwrap().file_history_working().unwrap().code,
-        "?"
-    );
-
-    // A binary file has no counts.
-    open_history(&mut rt, &key, request("data.bin", None));
+    // Text naming nothing.
+    filtered(&mut rt, "zzz", &[]);
+    // The tags go again, so no ref name matches the text below.
+    repo.git(&["tag", "-d", "v1", "release-old"]);
+    rt.set_file_history_filter(&key, " ");
     settle(&mut rt, &key);
-    working_stats(&mut rt, &key, None);
 
-    // A rename that is not committed yet, with an edit.
-    repo.git(&["mv", "before.txt", "áfter.txt"]);
-    repo.write("áfter.txt", "1\n2\n3\n4\n");
-    settle(&mut rt, &key);
-    open_history(&mut rt, &key, request("áfter.txt", None));
-    working_stats(&mut rt, &key, Some((1, 0)));
-    let row = rt.repo(&key).unwrap().file_history_working().unwrap();
-    assert_eq!(row.code, "R");
-    assert_eq!(row.original_path, Some(PathBuf::from("before.txt")));
-}
-
-#[test]
-fn a_filter_narrows_the_history_and_hides_the_uncommitted_changes() {
-    let repo = renamed_with_side_edit();
+    // The filter narrows the history and hides the uncommitted changes.
     repo.write(NEW, "a\nB\nc\nd\nside\nlast\nlocal\n");
-    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
     open_history(&mut rt, &key, request(NEW, None));
     assert_eq!(listed(&rt, &key).len(), 6);
     assert!(rt.repo(&key).unwrap().file_history_has_working());
-    let rename = oid_of(&rt, &key, "Rename and edit");
     let last = oid_of(&rt, &key, "Last");
-
     // By subject, any case.
     rt.set_file_history_filter(&key, "  EDIT ");
     let events = rt.poll();
@@ -781,42 +573,170 @@ fn a_filter_narrows_the_history_and_hides_the_uncommitted_changes() {
     rt.set_file_history_filter(&key, " ");
     assert_eq!(listed(&rt, &key).len(), 7);
     assert_eq!(shown(&rt, &key).filter(), "");
+
+    // A history from a fixed commit names the file as it was, and a commit
+    // that moves HEAD does not reload it.
+    open_history(&mut rt, &key, request(OLD, Some(&before_rename)));
+    assert_eq!(listed(&rt, &key), ["Edit", "Add file"]);
+    repo.commit("other.txt", "y\n", "Elsewhere");
+    settle(&mut rt, &key);
+    assert_eq!(listed(&rt, &key), ["Edit", "Add file"]);
+    assert!(!rt.repo(&key).unwrap().file_history_has_working());
 }
 
+/// Waits for the uncommitted changes' line counts.
+fn working_stats(rt: &mut Runtime, key: &Path, expected: Option<(u32, u32)>) {
+    poll_until(rt, |rt, _| {
+        rt.repo(key)
+            .and_then(|s| s.file_history_working())
+            .is_some_and(|w| w.stats == expected)
+    });
+}
+
+/// The runtime on one renamed file as the working copy and HEAD change:
+/// the uncommitted changes' row and counts, restoring, and reloads.
 #[test]
-fn a_filter_finds_the_versions_refs_and_revisions_name() {
+fn the_runtime_follows_the_working_copy_and_head() {
     let repo = renamed_with_side_edit();
-    let unrelated = repo.git(&["rev-list", "-1", "--grep=Unrelated", "HEAD"]);
-    let edit = repo.git(&["rev-list", "-1", "--grep=^Edit$", "HEAD"]);
-    repo.git(&["tag", "v1", &unrelated]);
-    repo.git(&["tag", "-a", "release-old", "-m", "Old release", &edit]);
     let (mut rt, key) = open(&repo);
     open_history(&mut rt, &key, request(NEW, None));
-    let filtered = |rt: &mut Runtime, text: &str, expected: &[&str]| {
-        rt.set_file_history_filter(&key, text);
-        let expected: Vec<String> = expected.iter().map(|s| (*s).to_owned()).collect();
-        poll_until(rt, |rt, _| listed(rt, &key) == expected);
-    };
+    assert!(!rt.repo(&key).unwrap().file_history_has_working());
+    assert!(rt.repo(&key).unwrap().file_history_working().is_none());
 
-    // A tag on a commit that left the file alone: the version current there.
-    filtered(&mut rt, "v1", &["Add file"]);
-    // Its hash, and a commit link to it, the same.
-    filtered(&mut rt, &unrelated, &["Add file"]);
-    let link = format!("https://gitlab.com/g/r/-/commit/{unrelated}");
-    filtered(&mut rt, &link, &["Add file"]);
-    // An annotated tag's name containing the text, any case.
-    filtered(&mut rt, "RELEASE", &["Edit"]);
-    // A branch: its tip changed the file; the merge's subject matches.
-    filtered(&mut rt, "side", &["Merge side", "Side edit"]);
-    // A revision: HEAD~1 is the merge, whose version is the merge itself or
-    // the newest before it.
-    rt.set_file_history_filter(&key, "HEAD~1");
-    poll_until(&mut rt, |rt, _| listed(rt, &key).len() == 1);
-    assert!(
-        ["Merge side", "Rename and edit", "Side edit"].contains(&listed(&rt, &key)[0].as_str()),
-        "{:?}",
-        listed(&rt, &key)
+    // The uncommitted changes' row follows the status.
+    repo.write(NEW, "a\nB\nc\nd\nside\nlast\nlocal\n");
+    settle(&mut rt, &key);
+    assert!(rt.repo(&key).unwrap().file_history_has_working());
+    select(&mut rt, &key, FileSelection::Working);
+    let working = target(&rt, &key);
+    assert_eq!(working.kind, DiffKind::Head);
+    assert_eq!(working.path, PathBuf::from(NEW));
+    // Reverted: the row and its selection go.
+    repo.git(&["checkout", "--", NEW]);
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).unwrap();
+    assert!(!state.file_history_has_working());
+    assert!(state.file_version_target().is_none());
+    assert!(state.file_history().unwrap().selected().is_none());
+
+    // The row counts its lines: one replaced and one added, part of it
+    // staged.
+    repo.write(NEW, "a\nB\nc\nD\nside\nlast\n");
+    repo.git(&["add", NEW]);
+    repo.write(NEW, "a\nB\nc\nD\nside\nlast\nlocal\n");
+    settle(&mut rt, &key);
+    working_stats(&mut rt, &key, Some((2, 1)));
+    let row = rt.repo(&key).unwrap().file_history_working().unwrap();
+    assert_eq!(row.code, "M");
+    assert_eq!(row.original_path, None);
+    // Edited again without a change of status: counted again.
+    repo.write(NEW, "a\nB\nc\nD\nside\nlast\nlocal\nmore\n");
+    settle(&mut rt, &key);
+    working_stats(&mut rt, &key, Some((3, 1)));
+    // Deleted.
+    fs::remove_file(repo.path().join(NEW)).expect("remove");
+    settle(&mut rt, &key);
+    working_stats(&mut rt, &key, Some((0, 6)));
+    assert_eq!(
+        rt.repo(&key).unwrap().file_history_working().unwrap().code,
+        "D"
     );
-    // Text naming nothing.
-    filtered(&mut rt, "zzz", &[]);
+    repo.git(&["checkout", "HEAD", "--", NEW]);
+    settle(&mut rt, &key);
+    assert!(!rt.repo(&key).unwrap().file_history_has_working());
+
+    // Restoring a version, and undoing it.
+    let edit = oid_of(&rt, &key, "Edit");
+    ok(&mut rt, &key, |rt| rt.restore_file_version(&key, &edit));
+    assert_eq!(
+        fs::read_to_string(repo.path().join(NEW)).expect("read"),
+        "a\nb\nc\nd\n"
+    );
+    let state = rt.repo(&key).unwrap();
+    assert!(state.file_history_has_working());
+    assert!(state.can_undo_discard());
+    ok(&mut rt, &key, |rt| rt.undo_discard(&key));
+    assert_eq!(
+        fs::read_to_string(repo.path().join(NEW)).expect("read"),
+        "a\nB\nc\nd\nside\nlast\n"
+    );
+    assert!(!rt.repo(&key).unwrap().file_history_has_working());
+    assert!(rt.restore_file_version(&key, "0000").is_none());
+
+    // A history from HEAD reloads when HEAD moves and keeps the selection.
+    select(&mut rt, &key, FileSelection::Version(edit.clone()));
+    repo.commit(NEW, "a\nB\nc\nd\nside\nlast\nnewer\n", "Newer");
+    settle(&mut rt, &key);
+    poll_until(&mut rt, |rt, _| listed(rt, &key).len() == 7);
+    wait_loaded(&mut rt, &key);
+    assert_eq!(listed(&rt, &key)[0], "Newer");
+    let state = rt.repo(&key).unwrap();
+    assert_eq!(
+        state.file_history().unwrap().selected(),
+        Some(&FileSelection::Version(edit))
+    );
+    assert!(state.file_version_target().is_some());
+    // The selected commit leaves the history: its selection goes.
+    let newer = oid_of(&rt, &key, "Newer");
+    select(&mut rt, &key, FileSelection::Version(newer));
+    repo.git(&["reset", "--quiet", "--hard", "HEAD~1"]);
+    settle(&mut rt, &key);
+    poll_until(&mut rt, |rt, _| listed(rt, &key).len() == 6);
+    wait_loaded(&mut rt, &key);
+    let state = rt.repo(&key).unwrap();
+    assert!(state.file_history().unwrap().selected().is_none());
+    assert!(state.file_version_target().is_none());
+}
+
+/// The runtime on files with little or no history: a deleting commit,
+/// untracked files and a rename that is not committed yet.
+#[test]
+fn the_runtime_on_untracked_deleted_and_uncommitted_renamed_files() {
+    let repo = TestRepo::init();
+    let mut b = repo.build();
+    b.commit("before.txt", "1\n2\n3\n", "Add before");
+    b.commit("before.txt", "1\n2\n3\n4\n", "Edit before");
+    b.commit("gone.txt", "a\n", "Add gone");
+    b.rm("gone.txt");
+    let deleted = b.commit("other.txt", "x\n", "Delete gone");
+    let deleted = b.finish().oid(deleted);
+    repo.write("new file.txt", "one\ntwo\n");
+    repo.write("data.bin", "a\0b\n");
+    let (mut rt, key) = open(&repo);
+
+    // A deleting commit cannot be restored.
+    open_history(&mut rt, &key, request("gone.txt", None));
+    assert_eq!(listed(&rt, &key), ["Delete gone", "Add gone"]);
+    assert!(rt.restore_file_version(&key, &deleted).is_none());
+
+    // An untracked file has only its uncommitted changes, counted.
+    open_history(&mut rt, &key, request("new file.txt", None));
+    assert!(listed(&rt, &key).is_empty());
+    assert!(rt.repo(&key).unwrap().file_history_has_working());
+    working_stats(&mut rt, &key, Some((2, 0)));
+    assert_eq!(
+        rt.repo(&key).unwrap().file_history_working().unwrap().code,
+        "?"
+    );
+    select(&mut rt, &key, FileSelection::Working);
+    assert_eq!(target(&rt, &key).kind, DiffKind::Untracked);
+
+    // An untracked binary file has no counts.
+    open_history(&mut rt, &key, request("data.bin", None));
+    settle(&mut rt, &key);
+    working_stats(&mut rt, &key, None);
+
+    // A rename that is not committed yet reads the old name's history and
+    // counts its edit.
+    repo.git(&["mv", "before.txt", "áfter.txt"]);
+    settle(&mut rt, &key);
+    open_history(&mut rt, &key, request("áfter.txt", None));
+    assert_eq!(listed(&rt, &key), ["Edit before", "Add before"]);
+    assert!(rt.repo(&key).unwrap().file_history_has_working());
+    repo.write("áfter.txt", "1\n2\n3\n4\n5\n");
+    settle(&mut rt, &key);
+    working_stats(&mut rt, &key, Some((1, 0)));
+    let row = rt.repo(&key).unwrap().file_history_working().unwrap();
+    assert_eq!(row.code, "R");
+    assert_eq!(row.original_path, Some(PathBuf::from("before.txt")));
 }

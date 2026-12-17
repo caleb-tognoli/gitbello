@@ -1,11 +1,13 @@
 extends SmokeTest
 ## The Shelves band's actions on a repository it builds in the fixtures
 ## folder: Move to branch ▸ in a chip's menu (the current and recently checked
-## out branches, then Other branch…), the palette's move pick list, a drop on
-## another row, each with Undo; Undo on the rename-branch toast; Clean up
-## shelves… (the ticks, the count, one-step discard and Undo, a deleted
-## branch's row, nothing to clean); Restore's ▾ and Restore in new worktree
-## (the prefilled form, the shelf restored there, Undo putting it back).
+## out branches, then Other branch…) with its toast's Undo, a drop on another
+## row and the palette's move pick list; Undo on the rename-branch toast; Clean
+## up shelves… (a deleted branch's row, the ticks, the count, a one-step
+## discard, nothing to clean); Restore's ▾ and Restore in new worktree (the
+## prefilled form, a base no ref points at, the shelf restored there). Undo of
+## a cleanup and of a restore in a new worktree is core's (`shelf_ops`,
+## `worktrees`).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -68,7 +70,13 @@ func _move(session: RepoSession, view: ChangesView, band: ShelfBand, toasts: Toa
 	expect(toasts.press_fix("Undo", "Moved “Login form”"), "its Undo is offered")
 	expect(await wait_until(func() -> bool: return _branch(session, "Login form") == "main"), "Undo moves it back")
 
-	# The palette: Move shelf to branch… opens the branch list to pick.
+	# A chip dropped on another row moves too.
+	await wait_until(func() -> bool: return band.row_control("other") != null)
+	var shelf: Dictionary = _shelf(session, "Login form")
+	band.drop_on("other", {"kind": "shelf", "shelf": shelf})
+	expect(await wait_until(func() -> bool: return _branch(session, "Login form") == "other"), "a drop on other's row")
+
+	# The palette: Move shelf to branch… opens the branch list to pick: main.
 	band.select_shelf(_oid(session, "Login form"))
 	expect_eq(Actions.get_action(&"shelf.move_other").label, "Move shelf to branch…", "the palette's name")
 	expect(Actions.run_action(&"shelf.move_other"), "Move shelf to branch… runs")
@@ -77,23 +85,13 @@ func _move(session: RepoSession, view: ChangesView, band: ShelfBand, toasts: Toa
 	if popover == null:
 		return
 	expect_eq(popover.header_text(), "Move “Login form” to", "saying what moves")
-	expect(not "main" in popover.row_names(), "not to the shelf's own branch: %s" % [popover.row_names()])
-	expect("other" in popover.row_names() and "topic" in popover.row_names(), "every other local branch")
+	expect(not "other" in popover.row_names(), "not to the shelf's own branch: %s" % [popover.row_names()])
+	expect("main" in popover.row_names() and "topic" in popover.row_names(), "every other local branch")
 	expect(not "origin/main" in popover.row_names(), "no remote branches")
-	popover.set_filter("other")
+	popover.set_filter("main")
 	press("Enter", popover)
-	expect(await wait_until(func() -> bool: return _branch(session, "Login form") == "other"), "the pick moves it")
+	expect(await wait_until(func() -> bool: return _branch(session, "Login form") == "main"), "the pick moves it")
 	expect(not popover.visible, "and closes the list")
-	expect(toasts.press_fix("Undo", "Moved “Login form”"), "with Undo")
-	expect(await wait_until(func() -> bool: return _branch(session, "Login form") == "main"), "back on main")
-
-	# A chip dropped on another row moves too.
-	await wait_until(func() -> bool: return band.row_control("topic") != null)
-	var shelf: Dictionary = _shelf(session, "Login form")
-	band.drop_on("topic", {"kind": "shelf", "shelf": shelf})
-	expect(await wait_until(func() -> bool: return _branch(session, "Login form") == "topic"), "a drop on topic's row")
-	expect(toasts.press_fix("Undo", "Moved “Login form”"), "with Undo")
-	expect(await wait_until(func() -> bool: return _branch(session, "Login form") == "main"), "back on main")
 
 
 # --- Rename branch's Undo ---------------------------------------------------------
@@ -114,6 +112,23 @@ func _rename_branch(session: RepoSession, ops: RepoOps, form: FormDialog, toasts
 
 func _cleanup(session: RepoSession, view: ChangesView, band: ShelfBand, ops: RepoOps, form: FormDialog,
 		toasts: Toasts) -> void:
+	# A deleted branch's row: Clean up these shelves…, that branch's only.
+	await wait_until(func() -> bool: return band.row_control("dead") != null)
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_RIGHT
+	click.pressed = true
+	band.row_control("dead").get_child(0).gui_input.emit(click)
+	expect_eq(view.context_menu().action_ids(), [&"shelf.cleanup_branch"] as Array[StringName],
+			"a deleted branch's row has Clean up these shelves…")
+	expect(view.context_menu().press_id(&"shelf.cleanup_branch"), "run it")
+	expect(await wait_until(func() -> bool: return form.visible), "the form opens")
+	expect_eq(form.item_texts(), PackedStringArray(["Dead work"]), "listing that branch's shelves only")
+	form.hide()
+	view.context_menu().hide()
+	band.row_control("main").get_child(0).gui_input.emit(click)
+	expect(not view.context_menu().visible, "an existing branch's row has no menu")
+
+	# Clean up shelves…: the ticks, the count and a one-step discard.
 	band.more_button().pressed.emit()
 	expect(&"shelf.cleanup" in view.context_menu().action_ids(), "⋯ has Clean up…")
 	view.context_menu().hide()
@@ -136,24 +151,8 @@ func _cleanup(session: RepoSession, view: ChangesView, band: ShelfBand, ops: Rep
 	expect(form.submit(), "Discard")
 	expect(await wait_until(func() -> bool: return session.shelves().size() == before - 1), "one shelf discarded")
 	expect(_shelf(session, "Dead work").is_empty(), "the ticked one")
-	expect(toasts.press_fix("Undo", "Discarded 1 shelf"), "the toast offers Undo: %s" % [toasts.toast_texts()])
-	expect(await wait_until(func() -> bool: return not _shelf(session, "Dead work").is_empty()), "Undo brings it back")
-
-	# A deleted branch's row: Clean up these shelves…, that branch's only.
-	await wait_until(func() -> bool: return band.row_control("dead") != null)
-	var click: InputEventMouseButton = InputEventMouseButton.new()
-	click.button_index = MOUSE_BUTTON_RIGHT
-	click.pressed = true
-	band.row_control("dead").get_child(0).gui_input.emit(click)
-	expect_eq(view.context_menu().action_ids(), [&"shelf.cleanup_branch"] as Array[StringName],
-			"a deleted branch's row has Clean up these shelves…")
-	expect(view.context_menu().press_id(&"shelf.cleanup_branch"), "run it")
-	expect(await wait_until(func() -> bool: return form.visible), "the form opens")
-	expect_eq(form.item_texts(), PackedStringArray(["Dead work"]), "listing that branch's shelves only")
-	form.hide()
-	view.context_menu().hide()
-	band.row_control("main").get_child(0).gui_input.emit(click)
-	expect(not view.context_menu().visible, "an existing branch's row has no menu")
+	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("Discarded 1 shelf")),
+			"a toast says so: %s" % [toasts.toast_texts()])
 
 	# Nothing to clean: a toast instead of the form.
 	ops.cleanup_shelves("main")
@@ -192,30 +191,13 @@ func _restore_in_new_worktree(repo: String, session: RepoSession, view: ChangesV
 		folder = folder.get_parent() as Control
 	var folder_label: Control = folder.get_parent().get_child(folder.get_index() - 1) as Control if folder != null else null
 	expect(folder_label != null and not folder_label.visible, "the hidden folder field's label is hidden")
-	expect(form.submit(), "Create")
-	expect(await wait_until(func() -> bool: return _shelf(session, "Login form").is_empty(), 20_000),
-			"the shelf was restored there and dropped")
-	var path: String = _worktree_of(repo, prefix + "login-form")
-	expect(not path.is_empty(), "the worktree exists")
-	expect_eq(read_file(path.path_join("a.txt")), "login\n", "with the shelf's edit")
-	expect_eq(read_file(path.path_join("form.txt")), "untracked\n", "and its untracked file")
-	expect_eq(read_file(repo.path_join("a.txt")), "a\n", "the main worktree is left alone")
-	var created: String = "New worktree %s  ·  restored “Login form”" % path.get_file()
-	expect(await wait_until(func() -> bool: return toasts.toast_texts().has(created)),
-			"the toast says the shelf was restored: %s" % [toasts.toast_texts()])
-	expect(toasts.press_fix("Undo", "New worktree"), "with Undo")
-	expect(await wait_until(func() -> bool: return not _shelf(session, "Login form").is_empty(), 20_000),
-			"Undo puts the shelf back")
-	expect(await wait_until(func() -> bool: return not DirAccess.dir_exists_absolute(path)),
-			"and removes the worktree")
-	expect(await wait_until(func() -> bool: return not _has_branch(session, prefix + "login-form")), "and its branch")
+	form.hide()
 
 	# A base no branch or tag points at any more: its subject, the hash muted.
 	for line: String in _git(repo, ["for-each-ref", "--format=%(refname:short)", "refs/heads"]).split("\n"):
 		if line != "main":
 			_git(repo, ["branch", "-q", "-D", line])
 	_git(repo, ["commit", "-q", "--allow-empty", "-m", "Later work"])
-	shelf = _shelf(session, "Login form")
 	# Wait for the refs to show main moved off the base too, or From names it.
 	expect(await wait_until(func() -> bool:
 		return not _has_branch(session, "other") and not _ref_at(session, String(shelf["base"])) \
@@ -232,7 +214,17 @@ func _restore_in_new_worktree(repo: String, session: RepoSession, view: ChangesV
 	ops.base_popover().base_chosen.emit("main")
 	expect_eq(ops.base_text(), "main", "a branch picked from the list replaces it")
 	expect(ops.base_button().get_node_or_null(^"Commit") == null, "the commit's parts gone")
-	form.hide()
+	expect(form.submit(), "Create")
+	expect(await wait_until(func() -> bool: return _shelf(session, "Login form").is_empty(), 20_000),
+			"the shelf was restored there and dropped")
+	var path: String = _worktree_of(repo, prefix + "login-form")
+	expect(not path.is_empty(), "the worktree exists")
+	expect_eq(read_file(path.path_join("a.txt")), "login\n", "with the shelf's edit")
+	expect_eq(read_file(path.path_join("form.txt")), "untracked\n", "and its untracked file")
+	expect_eq(read_file(repo.path_join("a.txt")), "a\n", "the main worktree is left alone")
+	var created: String = "New worktree %s  ·  restored “Login form”" % path.get_file()
+	expect(await wait_until(func() -> bool: return toasts.toast_texts().has(created)),
+			"the toast says the shelf was restored: %s" % [toasts.toast_texts()])
 
 
 # --- Helpers ----------------------------------------------------------------------

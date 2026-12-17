@@ -83,18 +83,53 @@ fn code(lines: usize) -> String {
 }
 
 #[test]
-fn edits_show_in_the_diff_and_save_as_git_diffs_them() {
+fn drafts_load_edit_save_and_follow_the_disk() {
     let repo = TestRepo::init();
-    repo.commit("src/main.rs", &code(60), "base");
+    let mut b = repo.build();
+    // A `text` attribute: git stores LF and compares the file as LF.
+    b.commit(".gitattributes", "win.txt text\n", "attributes");
+    b.commit("win.txt", "a\nb\nc\nd\n", "win");
+    b.commit("src/main.rs", &code(60), "main");
+    b.commit("a.txt", "one\ntwo\n", "a");
+    b.commit("b.txt", "one\n", "b");
+    b.commit("c.txt", "one\n", "c");
+    b.commit("bin.dat", "a\0b", "bin");
+    b.finish();
     repo.write(
         "src/main.rs",
         &code(60).replace("compute(10)", "compute(10) * 2"),
     );
+    repo.write("a.txt", "one\ntwo\nthree\n");
+    fs::write(repo.path().join("win.txt"), "a\r\nB\r\nc\r\nd\r\n").expect("test fixture");
+    repo.write("b.txt", "one\ntwo\n");
+    repo.write("c.txt", "one\ntwo\n");
+    fs::write(repo.path().join("bin.dat"), b"a\0c").expect("test fixture");
+    repo.write("new.txt", "hello\n");
     let (mut rt, key) = open(&repo);
+
+    // Edits made while the draft loads wait for it.
+    rt.select_change(&key, Path::new("a.txt"), false);
+    poll_until(&mut rt, |rt, _| {
+        let s = status(rt, &key);
+        s.loading || s.ready
+    });
+    let queued = !status(&rt, &key).ready;
+    let caret = rt.edit_draft(&key, typed("!", (0, 3)));
+    poll_until(&mut rt, |rt, _| status(rt, &key).ready);
+    assert_eq!(caret.is_none(), queued, "loading");
+    assert_eq!(status(&rt, &key).caret, Some((0, 4)), "loading");
+    assert!(status(&rt, &key).dirty, "loading");
+    let text = rt
+        .repo(&key)
+        .and_then(|s| s.draft())
+        .map(|d| d.file_bytes());
+    assert_eq!(text.as_deref(), Some(&b"one!\ntwo\nthree\n"[..]), "loading");
+    rt.discard_draft(&key);
+
+    // Edits show in the diff and save as git diffs them.
     edit(&mut rt, &key, "src/main.rs");
     let s = status(&rt, &key);
-    assert!(s.matches_git && !s.dirty);
-
+    assert!(s.matches_git && !s.dirty, "main.rs");
     // Type a line, delete a word, move it, indent it.
     let caret = rt
         .edit_draft(&key, typed("\n    extra();", (20, 28)))
@@ -129,7 +164,6 @@ fn edits_show_in_the_diff_and_save_as_git_diffs_them() {
     assert!(status(&rt, &key).dirty);
     let draft_diff = shown(&rt, &key);
     assert!(draft_diff.hunks.len() >= 2);
-
     save(&mut rt, &key);
     let on_disk = fs::read_to_string(repo.path().join("src/main.rs")).expect("test fixture");
     assert!(
@@ -138,48 +172,16 @@ fn edits_show_in_the_diff_and_save_as_git_diffs_them() {
     );
     assert_eq!(
         lines_of(git_diff(&mut rt, &key, "src/main.rs")),
-        lines_of(draft_diff)
+        lines_of(draft_diff),
+        "main.rs"
     );
-}
+    rt.discard_draft(&key);
 
-#[test]
-fn edits_made_while_the_draft_loads_wait_for_it() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "one\ntwo\n", "base");
-    repo.write("a.txt", "one\ntwo\nthree\n");
-    let (mut rt, key) = open(&repo);
-    rt.select_change(&key, Path::new("a.txt"), false);
-    poll_until(&mut rt, |rt, _| {
-        let s = status(rt, &key);
-        s.loading || s.ready
-    });
-    let queued = !status(&rt, &key).ready;
-    let caret = rt.edit_draft(&key, typed("!", (0, 3)));
-    poll_until(&mut rt, |rt, _| status(rt, &key).ready);
-    assert_eq!(caret.is_none(), queued);
-    assert_eq!(status(&rt, &key).caret, Some((0, 4)));
-    assert!(status(&rt, &key).dirty);
-    let text = rt
-        .repo(&key)
-        .and_then(|s| s.draft())
-        .map(|d| d.file_bytes());
-    assert_eq!(text.as_deref(), Some(&b"one!\ntwo\nthree\n"[..]));
-}
-
-#[test]
-fn crlf_files_git_converts_diff_as_git_does() {
-    let repo = TestRepo::init();
-    // A `text` attribute: git stores LF and compares the file as LF.
-    fs::write(repo.path().join(".gitattributes"), "*.txt text\n").expect("test fixture");
-    fs::write(repo.path().join("win.txt"), "a\r\nb\r\nc\r\nd\r\n").expect("test fixture");
-    repo.git(&["add", "-A"]);
-    repo.git(&["commit", "-q", "-m", "base"]);
-    fs::write(repo.path().join("win.txt"), "a\r\nB\r\nc\r\nd\r\n").expect("test fixture");
-    let (mut rt, key) = open(&repo);
+    // A CRLF file git converts diffs as git does.
     edit(&mut rt, &key, "win.txt");
-    assert!(status(&rt, &key).matches_git);
+    assert!(status(&rt, &key).matches_git, "crlf");
     // git compares the file as LF: only the edited line shows.
-    assert_eq!(shown(&rt, &key).deletions, 1);
+    assert_eq!(shown(&rt, &key).deletions, 1, "crlf");
     rt.edit_draft(&key, typed("\nnew", (2, 1)));
     let draft_diff = shown(&rt, &key);
     save(&mut rt, &key);
@@ -187,21 +189,17 @@ fn crlf_files_git_converts_diff_as_git_does() {
     assert_eq!(on_disk, b"a\r\nB\r\nc\r\nnew\r\nd\r\n");
     assert_eq!(
         lines_of(git_diff(&mut rt, &key, "win.txt")),
-        lines_of(draft_diff)
+        lines_of(draft_diff),
+        "crlf"
     );
-}
+    rt.discard_draft(&key);
 
-#[test]
-fn undoing_a_save_restores_the_file_and_keeps_the_edits() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "one\n", "base");
-    repo.write("a.txt", "one\ntwo\n");
-    let (mut rt, key) = open(&repo);
-    edit(&mut rt, &key, "a.txt");
+    // Undoing a save restores the file and keeps the edits.
+    edit(&mut rt, &key, "b.txt");
     rt.edit_draft(&key, typed("!", (1, 3)));
     save(&mut rt, &key);
     assert_eq!(
-        fs::read(repo.path().join("a.txt")).expect("test fixture"),
+        fs::read(repo.path().join("b.txt")).expect("test fixture"),
         b"one\ntwo!\n"
     );
     assert_eq!(
@@ -212,81 +210,66 @@ fn undoing_a_save_restores_the_file_and_keeps_the_edits() {
     succeed(&mut rt, &key, job);
     poll_until(&mut rt, |rt, _| status(rt, &key).dirty);
     assert_eq!(
-        fs::read(repo.path().join("a.txt")).expect("test fixture"),
-        b"one\ntwo\n"
+        fs::read(repo.path().join("b.txt")).expect("test fixture"),
+        b"one\ntwo\n",
+        "undo save"
     );
     // Ctrl+Z still walks back the typing.
     rt.edit_draft(&key, DraftOp::Undo);
-    assert!(!status(&rt, &key).dirty);
-}
+    assert!(!status(&rt, &key).dirty, "undo save");
+    rt.discard_draft(&key);
 
-#[test]
-fn the_draft_follows_the_disk_and_keeps_unsaved_edits_as_a_conflict() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "one\n", "base");
-    repo.write("a.txt", "one\ntwo\n");
-    let (mut rt, key) = open(&repo);
-    edit(&mut rt, &key, "a.txt");
-
-    // No unsaved edits: the draft takes the new text.
-    repo.write("a.txt", "one\ntwo\nthree\n");
+    // The draft follows the disk. No unsaved edits: it takes the new text.
+    edit(&mut rt, &key, "c.txt");
+    repo.write("c.txt", "one\ntwo\nthree\n");
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
             .and_then(|s| s.draft())
             .is_some_and(|d| d.file_bytes() == b"one\ntwo\nthree\n")
     });
-    assert!(!status(&rt, &key).dirty);
-
+    assert!(!status(&rt, &key).dirty, "disk");
     // Unsaved edits: kept, and saving needs Overwrite.
     rt.edit_draft(&key, typed("!", (0, 3)));
-    repo.write("a.txt", "outside\n");
+    repo.write("c.txt", "outside\n");
     poll_until(&mut rt, |rt, _| status(rt, &key).conflict);
     let job = rt.save_draft(&key, false);
     succeed(&mut rt, &key, job);
     assert_eq!(
-        fs::read(repo.path().join("a.txt")).expect("test fixture"),
+        fs::read(repo.path().join("c.txt")).expect("test fixture"),
         b"outside\n"
     );
-    assert!(status(&rt, &key).conflict);
+    assert!(status(&rt, &key).conflict, "disk");
     let job = rt.save_draft(&key, true);
     succeed(&mut rt, &key, job);
     poll_until(&mut rt, |rt, _| {
         !status(rt, &key).conflict && !status(rt, &key).dirty
     });
     assert_eq!(
-        fs::read(repo.path().join("a.txt")).expect("test fixture"),
+        fs::read(repo.path().join("c.txt")).expect("test fixture"),
         b"one!\ntwo\nthree\n"
     );
-
     // Reload drops unsaved edits; Ctrl+Z brings them back.
     rt.edit_draft(&key, typed("?", (0, 4)));
-    repo.write("a.txt", "changed\n");
+    repo.write("c.txt", "changed\n");
     poll_until(&mut rt, |rt, _| status(rt, &key).conflict);
     assert!(rt.reload_draft(&key));
     poll_until(&mut rt, |rt, _| !status(rt, &key).conflict);
     let draft = rt.repo(&key).and_then(|s| s.draft()).expect("draft");
-    assert_eq!(draft.file_bytes(), b"changed\n");
+    assert_eq!(draft.file_bytes(), b"changed\n", "reload");
     rt.edit_draft(&key, DraftOp::Undo);
     let draft = rt.repo(&key).and_then(|s| s.draft()).expect("draft");
-    assert_eq!(draft.file_bytes(), b"one!?\ntwo\nthree\n");
-}
+    assert_eq!(draft.file_bytes(), b"one!?\ntwo\nthree\n", "reload");
+    rt.discard_draft(&key);
 
-#[test]
-fn binary_and_untracked_files() {
-    let repo = TestRepo::init();
-    repo.commit("bin.dat", "a\0b", "base");
-    fs::write(repo.path().join("bin.dat"), b"a\0c").expect("test fixture");
-    repo.write("new.txt", "hello\n");
-    let (mut rt, key) = open(&repo);
+    // A binary file has no draft; an untracked one edits.
     rt.select_change(&key, Path::new("bin.dat"), false);
     poll_until(&mut rt, |rt, _| status(rt, &key).error.is_some());
-    assert!(!status(&rt, &key).ready);
-    assert_eq!(rt.edit_draft(&key, typed("x", (0, 0))), None);
-
+    assert!(!status(&rt, &key).ready, "binary");
+    assert_eq!(rt.edit_draft(&key, typed("x", (0, 0))), None, "binary");
     edit(&mut rt, &key, "new.txt");
     rt.edit_draft(&key, typed(" world", (0, 5)));
     let diff = shown(&rt, &key);
-    assert_eq!(diff.additions, 1);
+    assert_eq!(diff.additions, 1, "untracked");
     save(&mut rt, &key);
     assert_eq!(
         fs::read(repo.path().join("new.txt")).expect("test fixture"),

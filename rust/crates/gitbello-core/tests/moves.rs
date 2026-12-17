@@ -78,45 +78,59 @@ fn wait_for(rt: &mut Runtime, key: &Path, wanted: &[(&str, &str)]) {
     });
 }
 
+/// One uncommitted move walked as cases: it pairs with its source (read
+/// only, the same from the cache), its diff is its edit, a discard puts the
+/// file back and Undo moves it again, shelving takes both paths (and
+/// restoring brings the move back), and committing it commits a rename.
 #[test]
-fn a_moved_file_pairs_with_its_source() {
+fn an_uncommitted_move_pairs_diffs_discards_shelves_and_commits() {
     let repo = moved();
+    let all = [("?", "notes.txt"), ("D", "gone.txt"), ("R", "lib/util.rs")];
+    let rest = [("?", "notes.txt"), ("D", "gone.txt")];
+
+    // Pairing.
     let status = paired(&repo);
     let moved = find(&status, "lib/util.rs").expect("moved file listed");
-    assert!(is_worktree_move(moved));
-    assert_eq!(change_code(moved), "R");
-    assert_eq!(moved.original_path, Some(PathBuf::from("src/util.rs")));
-    assert!(moved.score.is_some_and(|s| s >= 90), "{:?}", moved.score);
+    assert!(is_worktree_move(moved), "pair");
+    assert_eq!(change_code(moved), "R", "pair");
+    assert_eq!(
+        moved.original_path,
+        Some(PathBuf::from("src/util.rs")),
+        "pair"
+    );
+    assert!(
+        moved.score.is_some_and(|s| s >= 90),
+        "pair: {:?}",
+        moved.score
+    );
     assert!(
         find(&status, "src/util.rs").is_none(),
-        "the source is folded in"
+        "pair: the source is folded in"
     );
-    assert_eq!(change_code(find(&status, "gone.txt").expect("listed")), "D");
+    assert_eq!(
+        change_code(find(&status, "gone.txt").expect("listed")),
+        "D",
+        "pair"
+    );
     assert_eq!(
         change_code(find(&status, "notes.txt").expect("listed")),
-        "?"
+        "?",
+        "pair"
     );
     // Read-only: the real index has no trace of the scratch one.
-    assert_eq!(repo.git(&["ls-files"]), "gone.txt\nsrc/util.rs");
+    assert_eq!(repo.git(&["ls-files"]), "gone.txt\nsrc/util.rs", "pair");
     let leftovers: Vec<_> = fs::read_dir(repo.path().join(".git"))
         .expect("file operation")
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("gitbello-"))
         .collect();
-    assert!(leftovers.is_empty(), "{leftovers:?}");
+    assert!(leftovers.is_empty(), "pair: {leftovers:?}");
     // The same files pair the same way from the cache.
-    assert_eq!(paired(&repo), status);
-}
+    assert_eq!(paired(&repo), status, "pair: from the cache");
 
-#[test]
-fn the_diff_of_a_move_is_its_edit() {
-    let repo = moved();
+    // The diff of a move is its edit.
     let (mut rt, key) = open(&repo);
-    wait_for(
-        &mut rt,
-        &key,
-        &[("?", "notes.txt"), ("D", "gone.txt"), ("R", "lib/util.rs")],
-    );
+    wait_for(&mut rt, &key, &all);
     rt.select_change(&key, Path::new("lib/util.rs"), false);
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
@@ -126,12 +140,13 @@ fn the_diff_of_a_move_is_its_edit() {
     let state = rt.repo(&key).and_then(|s| s.diff()).expect("diff state");
     assert_eq!(
         state.target().original_path,
-        Some(PathBuf::from("src/util.rs"))
+        Some(PathBuf::from("src/util.rs")),
+        "diff"
     );
     let diff = state.diff().expect("diff");
-    assert_eq!(diff.content, DiffContent::Text);
-    assert_eq!(diff.header.change(), DiffChange::Renamed);
-    assert_eq!((diff.additions, diff.deletions), (1, 1));
+    assert_eq!(diff.content, DiffContent::Text, "diff");
+    assert_eq!(diff.header.change(), DiffChange::Renamed, "diff");
+    assert_eq!((diff.additions, diff.deletions), (1, 1), "diff");
     let texts: Vec<(LineKind, String)> = (0..diff.line_count())
         .filter_map(|i| diff.line(i))
         .filter(|l| l.kind != LineKind::Context && l.kind != LineKind::Hunk)
@@ -142,19 +157,46 @@ fn the_diff_of_a_move_is_its_edit() {
         [
             (LineKind::Removed, "line 20".to_owned()),
             (LineKind::Added, "line twenty".to_owned())
-        ]
+        ],
+        "diff"
     );
-}
 
-#[test]
-fn committing_a_move_commits_a_rename() {
-    let repo = moved();
-    let (mut rt, key) = open(&repo);
-    wait_for(
-        &mut rt,
-        &key,
-        &[("?", "notes.txt"), ("D", "gone.txt"), ("R", "lib/util.rs")],
+    // Discard, then Undo.
+    let job = rt.discard_files(&key, vec![PathBuf::from("lib/util.rs")]);
+    succeed(&mut rt, &key, job);
+    assert!(!repo.path().join("lib/util.rs").exists(), "discard");
+    assert_eq!(
+        fs::read_to_string(repo.path().join("src/util.rs")).expect("file operation"),
+        lines(40),
+        "discard: the source is back"
     );
+    wait_for(&mut rt, &key, &rest);
+    let job = rt.undo_discard(&key);
+    succeed(&mut rt, &key, job);
+    assert!(
+        !repo.path().join("src/util.rs").exists(),
+        "undo removes the source again"
+    );
+    assert!(
+        fs::read_to_string(repo.path().join("lib/util.rs"))
+            .expect("file operation")
+            .contains("line twenty"),
+        "undo"
+    );
+    wait_for(&mut rt, &key, &all);
+
+    // Shelving takes both paths; restoring brings the move back.
+    let job = rt.shelve(&key, vec![PathBuf::from("lib/util.rs")], "move");
+    succeed(&mut rt, &key, job);
+    assert!(repo.path().join("src/util.rs").exists(), "shelve");
+    assert!(!repo.path().join("lib/util.rs").exists(), "shelve");
+    wait_for(&mut rt, &key, &rest);
+    let oid = rt.repo(&key).expect("open").shelves()[0].oid.clone();
+    let job = rt.restore_shelf(&key, &oid);
+    succeed(&mut rt, &key, job);
+    wait_for(&mut rt, &key, &all);
+
+    // Committing a move commits a rename.
     rt.pick_all(&key, false);
     rt.pick_files(&key, &[PathBuf::from("lib/util.rs")], true);
     poll_until(&mut rt, |rt, _| {
@@ -165,61 +207,14 @@ fn committing_a_move_commits_a_rename() {
     let names = repo.git(&["show", "-M", "--name-status", "--format=", "HEAD"]);
     assert!(
         names.starts_with("R0") || names.starts_with("R1"),
-        "{names}"
+        "commit: {names}"
     );
-    assert!(names.contains("src/util.rs\tlib/util.rs"), "{names}");
-    assert!(!names.contains("gone.txt"), "{names}");
-    wait_for(&mut rt, &key, &[("?", "notes.txt"), ("D", "gone.txt")]);
-}
-
-#[test]
-fn discarding_a_move_puts_the_file_back_and_undo_moves_it_again() {
-    let repo = moved();
-    let (mut rt, key) = open(&repo);
-    wait_for(
-        &mut rt,
-        &key,
-        &[("?", "notes.txt"), ("D", "gone.txt"), ("R", "lib/util.rs")],
-    );
-    let job = rt.discard_files(&key, vec![PathBuf::from("lib/util.rs")]);
-    succeed(&mut rt, &key, job);
-    assert!(!repo.path().join("lib/util.rs").exists());
-    assert_eq!(
-        fs::read_to_string(repo.path().join("src/util.rs")).expect("file operation"),
-        lines(40)
-    );
-    wait_for(&mut rt, &key, &[("?", "notes.txt"), ("D", "gone.txt")]);
-
-    let job = rt.undo_discard(&key);
-    succeed(&mut rt, &key, job);
     assert!(
-        !repo.path().join("src/util.rs").exists(),
-        "undo removes the source again"
+        names.contains("src/util.rs\tlib/util.rs"),
+        "commit: {names}"
     );
-    assert!(fs::read_to_string(repo.path().join("lib/util.rs"))
-        .expect("file operation")
-        .contains("line twenty"));
-    wait_for(
-        &mut rt,
-        &key,
-        &[("?", "notes.txt"), ("D", "gone.txt"), ("R", "lib/util.rs")],
-    );
-}
-
-#[test]
-fn shelving_a_move_takes_both_paths() {
-    let repo = moved();
-    let (mut rt, key) = open(&repo);
-    wait_for(
-        &mut rt,
-        &key,
-        &[("?", "notes.txt"), ("D", "gone.txt"), ("R", "lib/util.rs")],
-    );
-    let job = rt.shelve(&key, vec![PathBuf::from("lib/util.rs")], "move");
-    succeed(&mut rt, &key, job);
-    assert!(repo.path().join("src/util.rs").exists());
-    assert!(!repo.path().join("lib/util.rs").exists());
-    wait_for(&mut rt, &key, &[("?", "notes.txt"), ("D", "gone.txt")]);
+    assert!(!names.contains("gone.txt"), "commit: {names}");
+    wait_for(&mut rt, &key, &rest);
 }
 
 fn begin_amend(rt: &mut Runtime, key: &Path) {

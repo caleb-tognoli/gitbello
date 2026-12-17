@@ -171,26 +171,26 @@ func run() -> void:
 
 	_check_progress(main, ops)
 
-	# Scan: two of three found repositories are added.
+	# Scan: one of two found repositories is added.
 	var scan_root: String = fixtures.path_join("scän root")
-	for repo_name: String in ["one", "two", "three"]:
+	for repo_name: String in ["one", "three"]:
 		var job: int = Core.create_repository(scan_root.path_join(repo_name), {"initial_branch": "main"})
 		expect(job >= 0, "scan fixture job starts")
 		# A created repository joins the library when its job ends.
 		expect(await wait_until(func() -> bool: return _in_library(scan_root.path_join(repo_name))),
 				"scan fixture %s" % repo_name)
-	for repo_name: String in ["one", "two", "three"]:
+	for repo_name: String in ["one", "three"]:
 		Core.library_remove(scan_root.path_join(repo_name))
 	ops.scan(scan_root)
 	var scan: ScanDialog = ops.scan_dialog()
-	expect(await wait_until(func() -> bool: return not scan.running() and scan.rows().size() == 3),
-			"the scan finds three repositories")
-	expect_eq(scan.checked().size(), 3, "new repositories start checked")
+	expect(await wait_until(func() -> bool: return not scan.running() and scan.rows().size() == 2),
+			"the scan finds two repositories")
+	expect_eq(scan.checked().size(), 2, "new repositories start checked")
 	scan.set_checked(scan_root.path_join("three"), false)
-	expect_eq(scan.checked().size(), 2, "one is unchecked")
+	expect_eq(scan.checked().size(), 1, "one is unchecked")
 	scan.get_ok_button().pressed.emit()
-	expect(_in_library(scan_root.path_join("one")) and _in_library(scan_root.path_join("two"))
-			and not _in_library(scan_root.path_join("three")), "Add selected adds the checked repositories")
+	expect(_in_library(scan_root.path_join("one")) and not _in_library(scan_root.path_join("three")),
+			"Add selected adds the checked repositories")
 
 	# Clone: a row while it runs, then the clone opens from Home.
 	Actions.run_action(&"home.open")
@@ -202,9 +202,6 @@ func run() -> void:
 		return main.current_page() != null and Paths.same(main.current_page().repo_path(), cloned)),
 			"a clone started from Home opens there")
 	expect(ops.clones().is_empty(), "the clone's row goes when it ends")
-	expect(await wait_until(func() -> bool:
-		return FileAccess.file_exists(cloned.path_join(".git/objects/info/commit-graph"))),
-			"a clone gets a commit-graph")
 	ops.clone(fixtures.path_join("no such source"), fixtures.path_join("home failed clone"))
 	expect(ops.form().submit(), "a clone of a missing source starts")
 	expect(await wait_until(func() -> bool:

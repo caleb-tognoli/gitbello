@@ -38,12 +38,26 @@ fn changes_diff(rt: &mut Runtime, key: &Path, file: &str) -> FileDiff {
         .expect("the diff")
 }
 
+/// One repository walks the reads and the scan: a converted file's marker
+/// row, a commit that converts a file and drops its final newline, the scan
+/// of the files whose only changes are endings and its filter, then
+/// restoring them all.
 #[test]
-fn a_converted_file_shows_only_its_endings_changed() {
+fn converted_files_show_their_endings_and_the_scan_finds_them() {
     let repo = TestRepo::init();
     repo.commit("crlf.txt", "a\r\nb\r\nc\r\n", "base");
+    repo.commit("nonl.txt", "one\ntwo", "nonl");
+    repo.commit("both.txt", "p\r\nq", "both");
+    repo.commit("real.txt", "r\ns\n", "real");
+    repo.commit("notes.txt", "one\ntwo\n", "notes");
+    let converted = repo.commit("notes.txt", "one\r\ntwo", "convert");
     repo.write("crlf.txt", "a\nb\nc\n");
+    repo.write("nonl.txt", "one\ntwo\n");
+    repo.write("both.txt", "p\nq\n");
+    repo.write("real.txt", "r\r\nS\r\n");
     let (mut rt, key) = open(&repo);
+
+    // A converted file shows only its endings changed.
     let diff = changes_diff(&mut rt, &key, "crlf.txt");
     let summary = diff.endings();
     assert_eq!(summary.changed, Some((Endings::Crlf, Endings::Lf)));
@@ -68,14 +82,8 @@ fn a_converted_file_shows_only_its_endings_changed() {
             lines: 3
         })]
     );
-}
 
-#[test]
-fn a_commit_that_converts_a_file_and_drops_its_final_newline() {
-    let repo = TestRepo::init();
-    repo.commit("notes.txt", "one\ntwo\n", "base");
-    let converted = repo.commit("notes.txt", "one\r\ntwo", "convert");
-    let (mut rt, key) = open(&repo);
+    // A commit that converts a file and drops its final newline.
     rt.load_commit(&key, &converted);
     poll_until(&mut rt, |_, ev| {
         ev.iter()
@@ -94,81 +102,8 @@ fn a_commit_that_converts_a_file_and_drops_its_final_newline() {
     assert_eq!(summary.lines, 1);
     assert_eq!(summary.final_newline.map(|f| f.id()), Some("removed"));
     assert!(summary.only);
-}
 
-#[test]
-fn normalized_endings_show_no_markers() {
-    let repo = TestRepo::init();
-    repo.write(".gitattributes", "* text=auto\n");
-    repo.commit("f.txt", "a\nb\n", "base");
-    // git converts CRLF to LF before comparing: only b → B shows.
-    repo.write("f.txt", "a\r\nB\r\n");
-    let (mut rt, key) = open(&repo);
-    let diff = changes_diff(&mut rt, &key, "f.txt");
-    assert_eq!((diff.additions, diff.deletions), (1, 1));
-    assert!(diff.markers().is_empty());
-    assert_eq!(diff.endings().changed, None);
-    assert!(!diff.endings().only);
-}
-
-#[test]
-fn restoring_line_endings_keeps_the_text_and_can_be_undone() {
-    let repo = TestRepo::init();
-    repo.commit("crlf.txt", "a\r\nb\r\nc\r\n", "base");
-    repo.commit("edit.txt", "x\ny\n", "edit");
-    repo.commit("dossier é/notes ü.txt", "1\r\n2\r\n", "unicode");
-    repo.write("crlf.txt", "a\nb\nc\n");
-    repo.write("edit.txt", "x\r\nY\r\n");
-    repo.write("dossier é/notes ü.txt", "1\n2");
-    repo.write("new.txt", "n\r\n");
-    let (mut rt, key) = open(&repo);
-    let files = ["crlf.txt", "edit.txt", "dossier é/notes ü.txt", "new.txt"];
-    let job = rt.restore_line_endings(&key, paths(&files));
-    succeed(&mut rt, &key, job);
-    assert_eq!(bytes(&repo, "crlf.txt"), b"a\r\nb\r\nc\r\n");
-    assert_eq!(bytes(&repo, "edit.txt"), b"x\nY\n", "Y stays");
-    assert_eq!(bytes(&repo, "dossier é/notes ü.txt"), b"1\r\n2\r\n");
-    assert_eq!(
-        bytes(&repo, "new.txt"),
-        b"n\r\n",
-        "untracked files are left alone"
-    );
-    assert_eq!(
-        repo.git(&["status", "--porcelain"]),
-        "M edit.txt\n?? new.txt"
-    );
-
-    let job = rt.undo_discard(&key);
-    succeed(&mut rt, &key, job);
-    assert_eq!(bytes(&repo, "crlf.txt"), b"a\nb\nc\n");
-    assert_eq!(bytes(&repo, "edit.txt"), b"x\r\nY\r\n");
-    assert_eq!(bytes(&repo, "dossier é/notes ü.txt"), b"1\n2");
-}
-
-#[test]
-fn nothing_to_restore_starts_no_job_and_staged_changes_stay() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "a\r\n", "base");
-    repo.write("f.txt", "a\n");
-    repo.git(&["add", "f.txt"]);
-    let (rt, key) = open(&repo);
-    // Staged only: the working copy matches the index.
-    assert_eq!(rt.restore_line_endings(&key, paths(&["f.txt"])), None);
-    assert_eq!(bytes(&repo, "f.txt"), b"a\n");
-}
-
-#[test]
-fn the_scan_finds_the_files_whose_only_changes_are_endings() {
-    let repo = TestRepo::init();
-    repo.commit("crlf.txt", "a\r\nb\r\n", "base");
-    repo.commit("nonl.txt", "one\ntwo", "nonl");
-    repo.commit("both.txt", "p\r\nq", "both");
-    repo.commit("real.txt", "r\ns\n", "real");
-    repo.write("crlf.txt", "a\nb\n");
-    repo.write("nonl.txt", "one\ntwo\n");
-    repo.write("both.txt", "p\nq\n");
-    repo.write("real.txt", "r\r\nS\r\n");
-    let (mut rt, key) = open(&repo);
+    // The scan finds the files whose only changes are endings.
     let wanted = ["both.txt", "crlf.txt", "nonl.txt"];
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
@@ -221,16 +156,24 @@ fn the_scan_finds_the_files_whose_only_changes_are_endings() {
     assert_eq!(repo.git(&["status", "--porcelain"]), "M real.txt");
 }
 
+/// `.gitattributes` on one repository: `text=auto` normalizes a file's
+/// endings before comparing, and `text` set after a CRLF commit makes the
+/// same bytes differ from the index in endings alone.
 #[test]
-fn the_scan_finds_endings_a_conversion_changes_without_an_edit() {
+fn attributes_normalize_endings_or_make_a_conversion_without_an_edit() {
     let repo = TestRepo::init();
     repo.commit("crlf.txt", "a\r\nb\r\n", "base");
     repo.commit("plain.txt", "p\r\n", "plain");
-    // `text` now converts crlf.txt's endings as git reads it: the same bytes
-    // differ from the index once git looks at the file again.
-    repo.commit(".gitattributes", "crlf.txt text\n", "normalize");
+    repo.commit(
+        ".gitattributes",
+        "crlf.txt text\nf.txt text=auto\n",
+        "normalize",
+    );
+    repo.commit("f.txt", "a\nb\n", "f");
     repo.write("crlf.txt", "a\r\nb\r\n");
     repo.write("plain.txt", "P\r\n");
+    // git converts CRLF to LF before comparing: only b → B shows.
+    repo.write("f.txt", "a\r\nB\r\n");
     let (mut rt, key) = open(&repo);
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
@@ -238,6 +181,52 @@ fn the_scan_finds_endings_a_conversion_changes_without_an_edit() {
     });
     let state = rt.repo(&key).expect("state");
     assert!(!state.is_endings_only(Path::new("plain.txt")));
+
+    let diff = changes_diff(&mut rt, &key, "f.txt");
+    assert_eq!((diff.additions, diff.deletions), (1, 1));
+    assert!(diff.markers().is_empty());
+    assert_eq!(diff.endings().changed, None);
+    assert!(!diff.endings().only);
+}
+
+#[test]
+fn restoring_line_endings_keeps_the_text_and_can_be_undone() {
+    let repo = TestRepo::init();
+    repo.commit("crlf.txt", "a\r\nb\r\nc\r\n", "base");
+    repo.commit("edit.txt", "x\ny\n", "edit");
+    repo.commit("dossier é/notes ü.txt", "1\r\n2\r\n", "unicode");
+    repo.commit("staged.txt", "a\r\n", "staged");
+    repo.write("crlf.txt", "a\nb\nc\n");
+    repo.write("edit.txt", "x\r\nY\r\n");
+    repo.write("dossier é/notes ü.txt", "1\n2");
+    repo.write("new.txt", "n\r\n");
+    repo.write("staged.txt", "a\n");
+    repo.git(&["add", "staged.txt"]);
+    let (mut rt, key) = open(&repo);
+    // Staged only: the working copy matches the index, no job.
+    assert_eq!(rt.restore_line_endings(&key, paths(&["staged.txt"])), None);
+    assert_eq!(bytes(&repo, "staged.txt"), b"a\n");
+    let files = ["crlf.txt", "edit.txt", "dossier é/notes ü.txt", "new.txt"];
+    let job = rt.restore_line_endings(&key, paths(&files));
+    succeed(&mut rt, &key, job);
+    assert_eq!(bytes(&repo, "crlf.txt"), b"a\r\nb\r\nc\r\n");
+    assert_eq!(bytes(&repo, "edit.txt"), b"x\nY\n", "Y stays");
+    assert_eq!(bytes(&repo, "dossier é/notes ü.txt"), b"1\r\n2\r\n");
+    assert_eq!(
+        bytes(&repo, "new.txt"),
+        b"n\r\n",
+        "untracked files are left alone"
+    );
+    assert_eq!(
+        repo.git(&["status", "--porcelain"]),
+        "M edit.txt\nM  staged.txt\n?? new.txt"
+    );
+
+    let job = rt.undo_discard(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(bytes(&repo, "crlf.txt"), b"a\nb\nc\n");
+    assert_eq!(bytes(&repo, "edit.txt"), b"x\r\nY\r\n");
+    assert_eq!(bytes(&repo, "dossier é/notes ü.txt"), b"1\n2");
 }
 
 #[cfg(unix)]

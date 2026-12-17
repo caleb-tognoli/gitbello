@@ -72,9 +72,13 @@ fn lists(repo: &TestRepo) -> Vec<(Side, String)> {
 }
 
 #[test]
-fn diff_of_unstaged_staged_and_untracked_files() {
+fn diffs_of_every_kind_of_change() {
     let repo = TestRepo::init();
-    repo.commit("app.txt", "one\ntwo\nthree\n", "base");
+    let mut builder = repo.build();
+    builder.commit("app.txt", "one\ntwo\nthree\n", "base");
+    builder.commit("old.txt", "same\ncontent\nhere\n", "old");
+    builder.commit("img.bin", "\0\u{1}\u{2}\u{3}", "binary");
+    builder.finish();
     repo.write("app.txt", "one\n2\nthree\nfour\n");
     let b = backend(&repo);
 
@@ -139,17 +143,9 @@ fn diff_of_unstaged_staged_and_untracked_files() {
         DiffContent::TooLarge { bytes: 4 }
     ));
     assert!(limited.header.new_file);
-}
 
-#[test]
-fn diff_handles_renames_binary_and_large_files() {
-    let repo = TestRepo::init();
-    repo.commit("old.txt", "same\ncontent\nhere\n", "base");
-    fs::write(repo.path().join("img.bin"), [0u8, 1, 2, 3]).unwrap();
-    repo.git(&["add", "img.bin"]);
-    repo.git(&["commit", "-q", "-m", "binary"]);
+    // Renames, binary and large files.
     repo.git(&["mv", "old.txt", "new.txt"]);
-    let b = backend(&repo);
 
     let renamed = b
         .diff(
@@ -208,8 +204,24 @@ fn diff_handles_renames_binary_and_large_files() {
 }
 
 #[test]
-fn stage_and_unstage_files_including_odd_names() {
+fn stage_unstage_and_commit_from_an_unborn_branch_on() {
     let repo = TestRepo::init();
+    let b = backend(&repo);
+    // Unstaging works on an unborn branch.
+    repo.write("first.txt", "1\n");
+    repo.write("second.txt", "2\n");
+    b.stage(repo.path(), None, &no_cancel()).unwrap();
+    b.unstage(repo.path(), Some(&paths(&["first.txt"])), &no_cancel())
+        .unwrap();
+    let listed = lists(&repo);
+    assert!(listed.contains(&(Side::Untracked, "first.txt".into())));
+    assert!(listed.contains(&(Side::Staged, "second.txt".into())));
+    b.unstage(repo.path(), None, &no_cancel()).unwrap();
+    assert!(lists(&repo).iter().all(|(g, _)| *g == Side::Untracked));
+    fs::remove_file(repo.path().join("first.txt")).unwrap();
+    fs::remove_file(repo.path().join("second.txt")).unwrap();
+
+    // Staging and unstaging files, odd names included.
     repo.commit("keep.txt", "keep\n", "base");
     repo.commit("gone.txt", "bye\n", "to delete");
     repo.write("keep.txt", "changed\n");
@@ -217,7 +229,6 @@ fn stage_and_unstage_files_including_odd_names() {
     repo.write("a.txt", "matched by the glob\n");
     repo.write("dir/spaced ünï.txt", "u\n");
     fs::remove_file(repo.path().join("gone.txt")).unwrap();
-    let b = backend(&repo);
 
     let all = paths(&[
         "keep.txt",
@@ -260,28 +271,8 @@ fn stage_and_unstage_files_including_odd_names() {
     assert!(lists(&repo).iter().all(|(g, _)| *g != Side::Staged));
     b.stage(repo.path(), None, &no_cancel()).unwrap();
     assert!(lists(&repo).iter().all(|(g, _)| *g == Side::Staged));
-}
 
-#[test]
-fn unstage_works_on_an_unborn_branch() {
-    let repo = TestRepo::init();
-    repo.write("first.txt", "1\n");
-    repo.write("second.txt", "2\n");
-    let b = backend(&repo);
-    b.stage(repo.path(), None, &no_cancel()).unwrap();
-    b.unstage(repo.path(), Some(&paths(&["first.txt"])), &no_cancel())
-        .unwrap();
-    let listed = lists(&repo);
-    assert!(listed.contains(&(Side::Untracked, "first.txt".into())));
-    assert!(listed.contains(&(Side::Staged, "second.txt".into())));
-    b.unstage(repo.path(), None, &no_cancel()).unwrap();
-    assert!(lists(&repo).iter().all(|(g, _)| *g == Side::Untracked));
-}
-
-#[test]
-fn commit_amend_and_hook_failures() {
-    let repo = TestRepo::init();
-    let b = backend(&repo);
+    // Commit, amend and hook failures.
     repo.write("a.txt", "a\n");
     b.stage(repo.path(), None, &no_cancel()).unwrap();
     b.commit(repo.path(), "First\n\nWith a body.\n", false, &no_cancel())
@@ -297,7 +288,7 @@ fn commit_amend_and_hook_failures() {
 
     b.commit(repo.path(), "First, reworded\n", true, &no_cancel())
         .unwrap();
-    assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(repo.git(&["rev-list", "--count", "HEAD"]), "3", "amend");
     assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "First, reworded");
 
     let err = b
@@ -456,7 +447,7 @@ fn shown(rt: &Runtime, key: &Path) -> Vec<String> {
 }
 
 #[test]
-fn runtime_filters_changes_and_checks_only_the_shown_files() {
+fn runtime_filters_changes_and_reports_worktree_badges() {
     let repo = TestRepo::init();
     repo.commit(
         "src/app.rs",
@@ -479,6 +470,9 @@ fn runtime_filters_changes_and_checks_only_the_shown_files() {
         "n
 ",
     );
+    let linked = repo.add_worktree("feature", "linked wörktree");
+    fs::write(linked.join("a.txt"), "changed\n").unwrap();
+    fs::write(linked.join("new.txt"), "new\n").unwrap();
     let (mut rt, key) = open(&repo);
     assert_eq!(shown(&rt, &key).len(), 3);
 
@@ -533,16 +527,8 @@ fn runtime_filters_changes_and_checks_only_the_shown_files() {
     assert_eq!(shown(&rt, &key), ["src/more.rs"]);
     rt.set_change_filter(&key, ChangeFilter::default());
     assert_eq!(shown(&rt, &key).len(), 4);
-}
 
-#[test]
-fn runtime_reports_worktree_badges() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    let linked = repo.add_worktree("feature", "linked wörktree");
-    fs::write(linked.join("a.txt"), "changed\n").unwrap();
-    fs::write(linked.join("new.txt"), "new\n").unwrap();
-    let (mut rt, key) = open(&repo);
+    // Worktree badges.
     let listed = poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
             .and_then(|s| s.worktrees())

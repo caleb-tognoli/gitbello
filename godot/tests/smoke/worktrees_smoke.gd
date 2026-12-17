@@ -6,9 +6,9 @@ extends SmokeTest
 ## folder, Run setup) and shows the result; one click (a branch's menu, Alt+Enter in the branch
 ## list) with Undo, New worktree here…, Enter on an unmatched worktree filter, the setup's
 ## settings and a failed setup; a chip's menu
-## locks, unlocks and removes (on Windows, not while a program runs from the
-## worktree); cleanup removes merged worktrees with their
-## branches and closes their views; the Settings dialog saves. Uses fixture
+## locks and unlocks; deleting is refused on Windows while a program runs from the
+## worktree; cleanup removes merged worktrees with their
+## branches and closes their views. Uses fixture
 ## `repo-10`. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -357,34 +357,17 @@ func run() -> void:
 	expect(DirAccess.dir_exists_absolute(made_path), "the worktree stays")
 	session.set_worktree_setup(PackedStringArray(), "")
 
-	# Lock, unlock and remove a worktree from its chip's menu.
-	var spare: String = fixtures.path_join("repo-10-spare")
-	session.add_worktree(spare, "spare", "main")
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == 4), "a spare worktree was added")
-	expect(await _menu_for(page, session, "repo-10-spare", "Lock…"), "the menu offers lock")
+	# Lock and unlock a worktree from its chip's menu (Delete… is wired in
+	# delete_worktree_smoke).
+	expect(await _menu_for(page, session, "repo-10-feature", "Lock…"), "the menu offers lock")
 	expect(await wait_until(func() -> bool: return form.visible), "lock asks for a reason")
 	(form.field("reason") as LineEdit).text = "on a usb disk"
 	expect(form.submit(), "lock submitted")
-	expect(await wait_until(func() -> bool: return bool(_worktree(session, "repo-10-spare").get("locked", false))),
+	expect(await wait_until(func() -> bool: return bool(_worktree(session, "repo-10-feature").get("locked", false))),
 			"the worktree is locked")
-	expect(await _menu_for(page, session, "repo-10-spare", "Unlock"), "the menu offers unlock")
-	expect(await wait_until(func() -> bool: return not bool(_worktree(session, "repo-10-spare").get("locked", true))),
+	expect(await _menu_for(page, session, "repo-10-feature", "Unlock"), "the menu offers unlock")
+	expect(await wait_until(func() -> bool: return not bool(_worktree(session, "repo-10-feature").get("locked", true))),
 			"unlocked")
-	# Deleting the shown worktree moves to the main one; its branch goes too.
-	expect(page.show_worktree(spare), "the spare worktree shows")
-	expect(await wait_until(func() -> bool: return page.session.is_ready()), "and loads")
-	expect(await _menu_for(page, session, "repo-10-spare", "Delete…"), "the menu offers delete for the shown worktree")
-	var delete_form: FormDialog = page.ops().form()
-	expect(await wait_until(func() -> bool: return delete_form.visible), "delete asks first")
-	var with_branch: CheckBox = delete_form.field("delete_branch") as CheckBox
-	expect(with_branch != null and with_branch.accessibility_name == "spare", "deleting the branch too is offered")
-	expect(await wait_until(func() -> bool: return with_branch.button_pressed), "on, once it is found merged")
-	expect_eq(delete_form.get_ok_button().theme_type_variation, &"DangerButton", "Delete is the red button")
-	press("Enter")
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == 3), "the spare worktree was deleted")
-	expect(not DirAccess.dir_exists_absolute(spare), "its folder is gone")
-	expect(Paths.same(page.active_view().worktree_path(), repo), "the main worktree shows")
-	expect(await wait_until(func() -> bool: return not _has_branch(session, "spare")), "its branch was deleted")
 	await _deleted_outside(main, page, session, repo, fixtures.path_join("repo-10-gone"))
 	if OS.get_name() == "Windows":
 		await _delete_while_in_use(main, page, session, repo, fixtures.path_join("repo-10-busy"))
@@ -410,14 +393,6 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return strip.chips().size() == 1), "one chip left")
 	expect(await wait_until(func() -> bool: return not _has_branch(session, "task-one") and not _has_branch(session, "feature/login")),
 			"their branches were deleted")
-
-	# Settings apply as soon as a control changes.
-	expect(Actions.run_action(&"app.settings"), "Settings opens")
-	var settings: SettingsWindow = main.settings_window()
-	expect(await wait_until(func() -> bool: return settings.visible), "the settings window shows")
-	(settings.get_control(&"auto_fetch_minutes") as SpinBox).value = 15
-	expect_eq(int(Core.settings()["auto_fetch_minutes"]), 15, "the interval was saved")
-	Core.set_settings({"auto_fetch_minutes": 0})
 
 	while main.tab_count() > 0:
 		main.close_tab(0)

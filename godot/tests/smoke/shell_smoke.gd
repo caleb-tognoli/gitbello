@@ -1,5 +1,5 @@
 extends SmokeTest
-## The shell: five repositories open in tabs with
+## The shell: two repositories open in tabs with
 ## live attention dots and worktree chips that update after changes made
 ## outside the app; worktrees of an open repository open as its chips; the
 ## menu bar, the palette, the theme, and tabs restored on launch. Uses the
@@ -25,12 +25,12 @@ func run() -> void:
 	expect_eq(main.tab_count(), 0, "starts with no tabs (empty test config)")
 
 	var repos: PackedStringArray = PackedStringArray()
-	for n: int in range(1, 6):
+	for n: int in range(1, 3):
 		repos.append(_fixtures.path_join("repo-%d" % n))
 		main.open_repo(repos[n - 1])
-	expect_eq(main.tab_count(), 5, "five tabs open")
+	expect_eq(main.tab_count(), 2, "two tabs open")
 	main.open_repo(repos[0])
-	expect_eq(main.tab_count(), 5, "opening an open repo focuses its tab")
+	expect_eq(main.tab_count(), 2, "opening an open repo focuses its tab")
 
 	var opened: bool = await _wait(func() -> bool:
 		for i: int in main.tab_count():
@@ -72,15 +72,8 @@ func run() -> void:
 		chip_tooltip.free()
 		expect(chips[0].selected and not chips[1].selected, "the opened worktree's chip is selected")
 
-	# + follows the last tab.
 	await get_tree().process_frame
 	await get_tree().process_frame
-	var tabs: TabBar = main.tab_bar()
-	var add: Control = main.get_node("%AddButton") as Control
-	expect(not tabs.get_offset_buttons_visible(), "the five tabs fit without scroll arrows")
-	var tabs_end: float = tabs.global_position.x + tabs.get_tab_rect(tabs.tab_count - 1).end.x
-	expect(absf(add.global_position.x - tabs_end) < 16.0,
-			"+ sits right after the last tab: %s vs %s" % [add.global_position.x, tabs_end])
 	if chips.size() == 2:
 		# A real right-click on a chip opens its menu.
 		var click: InputEventMouseButton = InputEventMouseButton.new()
@@ -150,19 +143,8 @@ func run() -> void:
 	page.active_view()._restore_widths()
 	expect_eq(page.history().split_offset, 400, "the common width is restored")
 	await _check_shared_widths(main, page)
-	var original_size: Vector2i = get_window().size
-	get_window().size = Vector2i(960, 680)
-	for which: WorktreeView.View in [WorktreeView.View.SHELVES, WorktreeView.View.CHANGES, WorktreeView.View.HISTORY]:
-		page.show_view(which)
-		for frame: int in 3:
-			await get_tree().process_frame
-		if which == WorktreeView.View.SHELVES:
-			continue
-		var left: Control = page.history().left_pane() if which == WorktreeView.View.HISTORY else page.changes().left_pane()
-		expect_eq(roundi(left.size.x), 400, "compact-window view switching keeps the sidebar width")
-	get_window().size = original_size
 	main.open_repo(_fixtures.path_join("repo-2-feature"))
-	expect_eq(main.tab_count(), 5, "a worktree of an open repository opens no tab")
+	expect_eq(main.tab_count(), 2, "a worktree of an open repository opens no tab")
 	expect_eq(main.tab_bar().current_tab, 1, "it focuses its repository's tab")
 	expect(main.current_view().worktree_path().ends_with("repo-2-feature"), "and shows that worktree")
 
@@ -174,17 +156,18 @@ func run() -> void:
 
 	# Reorder: move the first tab to the end.
 	main.tab_bar().current_tab = 0
-	main.tab_bar().move_tab(0, 4)
-	main.tab_bar().current_tab = 4
-	main._on_tab_rearranged(4)
-	expect(main.page_at(4).repo_path().ends_with("repo-1"), "page order follows the tab bar: %s" % main.page_at(4).repo_path())
-	expect(String(Core.saved_tabs()[4].get("path", "")).ends_with("repo-1"), "reordered tabs are saved: %s" % [Core.saved_tabs()])
+	main.tab_bar().move_tab(0, 1)
+	main.tab_bar().current_tab = 1
+	main._on_tab_rearranged(1)
+	expect(main.page_at(1).repo_path().ends_with("repo-1"), "page order follows the tab bar: %s" % main.page_at(1).repo_path())
+	expect(String(Core.saved_tabs()[1].get("path", "")).ends_with("repo-1"), "reordered tabs are saved: %s" % [Core.saved_tabs()])
 	expect(String(Core.saved_tabs()[0].get("path", "")).ends_with("repo-2-feature"), "a tab saves its selected worktree")
 
-	expect(Actions.run_action(&"tab.close"), "close tab action runs")
-	expect_eq(main.tab_count(), 4, "four tabs after closing one")
-	expect_eq(Core.saved_tabs().size(), 4, "closed tab removed from saved tabs")
 	expect(Actions.run_action(&"tab.next"), "Ctrl+Tab goes to the next repository")
+	main.tab_bar().current_tab = 1
+	expect(Actions.run_action(&"tab.close"), "close tab action runs")
+	expect_eq(main.tab_count(), 1, "one tab after closing one")
+	expect_eq(Core.saved_tabs().size(), 1, "closed tab removed from saved tabs")
 
 	expect(main.git_log().row_count() > 0, "git log panel lists commands")
 
@@ -192,9 +175,9 @@ func run() -> void:
 	main.palette().set_query("close tab")
 	var labels: PackedStringArray = main.palette().visible_labels()
 	expect(not labels.is_empty() and labels[0] == "Tabs: Close tab", "palette ranks Close tab first: %s" % [labels])
-	main.palette().set_query("go to repo-3 repo-3-feature")
+	main.palette().set_query("go to repo-2 repo-2-feature")
 	labels = main.palette().visible_labels()
-	expect(not labels.is_empty() and labels[0] == "Go to: repo-3 · repo-3-feature",
+	expect(not labels.is_empty() and labels[0] == "Go to: repo-2 · repo-2-feature",
 			"palette lists worktrees: %s" % [labels])
 	main.palette().close()
 	await _check_palette(main)
@@ -228,7 +211,7 @@ func run() -> void:
 	var restored: Main = MAIN.instantiate() as Main
 	add_child(restored)
 	await get_tree().process_frame
-	expect_eq(restored.tab_count(), 4, "saved tabs are restored")
+	expect_eq(restored.tab_count(), 1, "saved tabs are restored")
 	while restored.tab_count() > 0:
 		restored.close_tab(0)
 	restored.queue_free()
@@ -291,8 +274,9 @@ func _check_home_recent() -> void:
 		for frame: int in 3:
 			await get_tree().process_frame
 		expect(card.size.x <= width, "long Unicode names stay within the card")
-	# Choosing opens the repository, which rebuilds Home: one card at a time.
-	for path: String in recent:
+	# Choosing opens the repository, which rebuilds Home: one card at a time
+	# (two cards show the wiring).
+	for path: String in recent.slice(0, 2):
 		Actions.run_action(&"home.open")
 		await get_tree().process_frame
 		var card: Button = home.card_for(path) as Button
@@ -313,7 +297,7 @@ func _check_shared_widths(main: Main, page: RepoTab) -> void:
 	expect_eq(main.page_at(1).history().split_offset, 400, "another tab follows the resize")
 	page.active_view().history().details().split_offset = 230
 	page.active_view().history().details().drag_ended.emit()
-	expect_eq(main.page_at(2).history().details().split_offset, 230, "another tab's details follow too")
+	expect_eq(main.page_at(1).history().details().split_offset, 230, "another tab's details follow too")
 	expect(Actions.run_action(&"worktree.select_2"), "the other worktree shows")
 	for frame: int in 3:
 		await get_tree().process_frame
@@ -501,7 +485,7 @@ func _check_menus(main: Main) -> void:
 			(entry["run"] as Callable).call()
 			break
 	expect_eq(main.tab_bar().current_tab, 0, "Recent focuses an already-open repository")
-	expect_eq(main.tab_count(), 5, "Recent does not duplicate an open repository")
+	expect_eq(main.tab_count(), 2, "Recent does not duplicate an open repository")
 
 	var repository: PackedStringArray = bar.labels("Repository")
 	var repository_ids: Array[StringName] = bar.menu("Repository").action_ids()

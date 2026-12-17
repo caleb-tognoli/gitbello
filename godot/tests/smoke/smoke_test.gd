@@ -2,6 +2,8 @@ class_name SmokeTest
 extends Node
 ## Base class for headless smoke tests run by `smoke_runner.gd`.
 ## Override `run()` and record problems with the `expect*` helpers.
+## A smoke test checks wiring only (CONTRIBUTING, "Tests"): the scene loads,
+## an action calls the right core code, the key states show.
 
 ## The apps Open in ▸ lists while a test runs (`Core.use_fake_apps`, set by
 ## the runner before each test): every type's default is "Default app", so

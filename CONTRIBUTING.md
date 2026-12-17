@@ -71,13 +71,35 @@ cargo xtask check            # fmt --check + clippy -D warnings + every test
 cargo xtask smoke            # every headless Godot smoke test, sharded, + the compile pass
 cargo xtask smoke --only <text>      # the smoke tests whose file name contains <text>
 cargo xtask smoke --tests <a_smoke.gd,b_smoke.gd>   # exactly these, in order, in one process
-cargo xtask smoke --shards <n>       # split over <n> Godot processes (default min(4, cores / 2))
+                                     # (with --shards <n>: split as a full run is)
+cargo xtask smoke --shards <n>       # split over <n> Godot processes (default min(8, cores / 2))
 cargo xtask smoke --compile-only     # load every script and run no test
+cargo xtask test-times       # each core test alone: its time and git calls, in
+                             # target/core-times.tsv (--only <text>, --jobs <n>)
 cargo xtask bench-graph <repo> [--ui] [--record]   # graph load + scroll benchmark (read-only)
 cargo xtask bless-highlight  # rewrite the syntax samples' expected tokens (review the diff)
 ```
 
 `cargo xtask help` lists every task.
+
+### Worktrees: a seeded target
+
+In a git worktree whose `rust/target` has never built gitbello-core, the first xtask
+command that builds debug (anything but `help`, `bench-graph` and
+`--release`) copies the main checkout's third-party artifacts from its
+`rust/target/debug` (the main checkout is the first entry of `git worktree list`),
+so cargo compiles only the workspace crates. It leaves out incremental files and
+the workspace crates' own files: cargo judges those by file times, and a copy
+keeps the main checkout's. It prints what it copied (a few GB, seconds) and
+writes `rust/target/debug/.seeded`; `docs/perf.md` has the times it saves.
+
+It does nothing in the main checkout, in CI, with `CARGO_TARGET_DIR` set, when
+the main checkout has no debug target or built it with another rustc or host
+(windows-gnu and msvc don't mix), and while cargo builds there (the next command
+tries again). A second command waits for a seed in progress. Set
+`GITBELLO_SEED_TARGET=0` to turn it off. To undo a seed that went wrong, delete
+the worktree's `rust/target` (or `cargo clean` it): the next command seeds
+again, or builds cold with `GITBELLO_SEED_TARGET=0`.
 
 ### Which check when
 
@@ -90,6 +112,8 @@ cargo xtask bless-highlight  # rewrite the syntax samples' expected tokens (revi
 - **Before calling a change done, and again if the code changes before it merges:**
   `cargo xtask check` and `cargo xtask smoke`, the full suites. `quick` picks tests by
   names and can miss a test that a change breaks from afar.
+- **Before and after pruning tests or changing test fixtures:** `cargo xtask test-times`
+  (or `--only <module>::`), to show what the change saved.
 - **CI** runs `check` and `smoke` on Linux, Windows and macOS.
 
 Don't run two full suites (`check`, `smoke`) side by side, from two worktrees say:
@@ -112,15 +136,31 @@ folder; a gdext function picks the smoke tests of the scripts that call it;
 
 ### Tests
 
-- **Core:** every core feature gets tests against real temporary repositories built with
-  the fixture helpers in `rust/crates/gitbello-core/tests/support`. Parsers get unit tests
-  with captured git output. Never run state-changing git commands on a real repository
-  (this one included) outside a temp dir; read-only commands are fine.
+- **Core:** every core feature gets tests, and the suite stays lean:
+  - Integration tests (`rust/crates/gitbello-core/tests/<module>.rs`, one `core` test
+    binary) run against real temporary repositories built with the fixture helpers in
+    `rust/crates/gitbello-core/tests/support`. Tests that build the same repository
+    are one test that walks its cases, so the setup's git calls are paid once. Exact
+    repeats go. A setup of several commits and branches goes through
+    `repo.build()` (`support/builder.rs`): one `git fast-import` and one
+    `git read-tree` for the whole history, the same commits hash for hash.
+  - Logic that needs no real git (parsing, planning, naming) gets unit tests next to
+    the code, with captured git output.
+  - A core test runs ~5 s at most on a quiet machine, so libtest's threads stay
+    busy. A test that merges several cases may run up to ~15 s when the merge cuts
+    the total time or git calls (show both in the change); split or slim one past
+    that. libtest starts tests in name order, so a long test late in the order ends
+    up as the run's tail.
+  - Never run state-changing git commands on a real repository (this one included)
+    outside a temp dir; read-only commands are fine.
 - **`gitbello-cli`:** a headless harness over the core, handy for checking logic without
   the UI, for example `gitbello-cli status <path>` or `gitbello-cli graph <path> --rows 0..50`.
   `gitbello-cli fixture <dir>` builds throwaway fixture repositories.
 - **Smoke tests:** `godot/tests/smoke/*_smoke.gd` instantiate scenes, drive them with a
-  fixture repository and assert on node state. `cargo xtask smoke` builds the library,
+  fixture repository and check the wiring only: the scene loads, an action calls the
+  right core code, the key states show. What git ends up with, edge cases and timing
+  are tested in core; a check a core test already covers doesn't belong in a smoke
+  test. `cargo xtask smoke` builds the library,
   imports the project headless, builds throwaway fixtures once and copies them with a
   scratch config (`GITBELLO_CONFIG`) into each shard, and runs them in a few Godot
   processes beside a compile pass that loads every script. Add one for each UI feature.
@@ -129,6 +169,20 @@ folder; a gdext function picks the smoke tests of the scripts that call it;
   says what it expects; [AGENTS.md](AGENTS.md) lists them all with their arguments.
   Run them on throwaway fixtures with `GITBELLO_CONFIG` set to a scratch file, never your
   real config. Attach the screenshots to UI pull requests.
+- **Removing or merging tests:** the change carries a mapping table in its pull request
+  (or review summary): each removed or merged core test or smoke check beside what still
+  covers it, a test name or "wiring only, dropped by rule".
+- **Per-test times:** `cargo xtask test-times` runs each core integration test alone
+  in its own process (four at once; `--jobs <n>`, `--only <text>`; run it alone, like a full
+  suite), and writes `target/core-times.tsv`: a header row, then one row per
+  test sorted by name, tab-separated: `test`, `ms` (the process's wall time, process
+  start included), `git_calls`, `git_ms` (time in git), `result` (`ok`, `FAIL` or
+  `timeout`, after 5 minutes) and `module`. A run with `--only` replaces only its
+  tests' rows. It counts git calls through `GITBELLO_GIT_TALLY`: when that names a
+  file, `GitRunner` adds a line to it for each git process it starts. It prints Markdown
+  tables for `docs/perf.md`: the slowest tests, those with the most git calls, those
+  over 5 s (each one a merge that pays for itself, or a test to slim) and every
+  module's totals. Smoke keeps its times in `target/smoke-times.tsv`.
 - **Performance claims need numbers:** log timings and memory and put them in the pull
   request. `docs/perf.md` keeps the recorded benchmarks.
 

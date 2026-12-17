@@ -14,6 +14,7 @@ use super::cancel::CancelToken;
 use super::error::{GitError, GitErrorKind};
 use super::log::{CommandLog, CommandOutcome};
 use super::progress::{LineSplitter, Progress};
+use super::tally::Tally;
 use super::version::{GitVersion, MIN_GIT_VERSION};
 
 /// Environment variables that would redirect git away from the repository we
@@ -52,6 +53,8 @@ pub struct GitRunner {
     log: CommandLog,
     /// Extra environment for every command (tests pin identity and config).
     env: Arc<[(OsString, OsString)]>,
+    /// Where each git process is counted (`GITBELLO_GIT_TALLY`), if anywhere.
+    tally: Tally,
 }
 
 impl GitRunner {
@@ -90,10 +93,14 @@ impl GitRunner {
     /// Uses a specific git executable and checks its version.
     pub fn with_executable(git: impl Into<PathBuf>) -> Result<Self, GitError> {
         let git = git.into();
+        let tally = Tally::from_env();
+        let started = Instant::now();
         let output = base_command(&git, Access::Read)
             .arg("--version")
             .output()
             .map_err(|err| spawn_error("--version", err))?;
+        // The one git process that never reaches the command log; still counted.
+        tally.note("--version", started.elapsed());
         let text = String::from_utf8_lossy(&output.stdout);
         let version = GitVersion::parse(&text).ok_or_else(|| {
             GitError::new(
@@ -114,6 +121,7 @@ impl GitRunner {
             version,
             log: CommandLog::default(),
             env: Arc::new([]),
+            tally,
         })
     }
 
@@ -163,6 +171,7 @@ impl GitRunner {
             cancel: None,
             progress: None,
             log: self.log.clone(),
+            tally: self.tally.clone(),
         }
     }
 }
@@ -252,6 +261,40 @@ mod tests {
 
         assert_eq!(candidates, vec![second.join(&git), usual.join(&git)]);
     }
+
+    #[test]
+    fn a_tally_file_gets_one_line_per_git_process_run_or_streamed() {
+        let dir = env::temp_dir().join(format!("gitbello-runner-tally-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tally = dir.join("tally.txt");
+        let mut runner = GitRunner::discover().expect("git");
+
+        // No tally file: nothing is written.
+        runner.read(&dir).arg("--version").run().unwrap();
+        assert!(!tally.exists());
+
+        runner.tally = Tally::to(&tally);
+        runner.read(&dir).arg("--version").run().unwrap();
+        let mut stream = runner.read(&dir).args(["help", "-a"]).stream().unwrap();
+        let _ = io::copy(&mut stream, &mut io::sink());
+        stream.finish().unwrap();
+        // A stream dropped unfinished counts too.
+        drop(runner.read(&dir).args(["help", "-a"]).stream().unwrap());
+        // A failing call is still a process.
+        assert!(runner.read(&dir).arg("no-such-command").run().is_err());
+
+        let text = std::fs::read_to_string(&tally).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let commands: Vec<&str> = text
+            .lines()
+            .map(|line| line.split_once('\t').expect("two fields").1)
+            .collect();
+        assert_eq!(
+            commands,
+            ["--version", "help -a", "help -a", "no-such-command"]
+        );
+    }
 }
 
 type ProgressFn = Box<dyn FnMut(Progress) + Send>;
@@ -265,6 +308,7 @@ pub struct GitCommand {
     cancel: Option<CancelToken>,
     progress: Option<ProgressFn>,
     log: CommandLog,
+    tally: Tally,
 }
 
 impl fmt::Debug for GitCommand {
@@ -348,6 +392,7 @@ impl GitCommand {
         let started = Instant::now();
         let result = self.execute(&display);
         let duration = started.elapsed();
+        self.tally.note(&display, duration);
         let (exit_code, outcome) = match &result {
             Ok(_) => (Some(0), CommandOutcome::Succeeded),
             Err(err) if err.kind == GitErrorKind::Cancelled => (None, CommandOutcome::Cancelled),
@@ -526,6 +571,7 @@ impl GitCommand {
             display,
             repo: self.repo,
             log: self.log,
+            tally: self.tally,
             started_at,
             started: Instant::now(),
             killed: false,
@@ -606,6 +652,7 @@ pub struct GitStream {
     display: String,
     repo: PathBuf,
     log: CommandLog,
+    tally: Tally,
     started_at: SystemTime,
     started: Instant,
     killed: bool,
@@ -663,12 +710,15 @@ impl GitStream {
         result
     }
 
+    /// Runs once per stream, from `finish` or, for one dropped unfinished, `drop`.
     fn record(&self, (exit_code, outcome): (Option<i32>, CommandOutcome)) {
+        let duration = self.started.elapsed();
+        self.tally.note(&self.display, duration);
         self.log.push(
             self.repo.clone(),
             self.display.clone(),
             self.started_at,
-            self.started.elapsed(),
+            duration,
             exit_code,
             outcome,
         );

@@ -116,12 +116,18 @@ fn shelve_files_untracked_included_then_restore() {
     assert!(shelves(&rt, &key).is_empty(), "a restored shelf is dropped");
 }
 
+/// Shelves of one file found by their commit, walked as cases: renaming
+/// the only shelf keeps its contents and commit, stashes made elsewhere
+/// push a shelf down without losing it, renaming the newest shelf leaves
+/// older ones alone, and a discard comes back with Undo.
 #[test]
-fn rename_the_only_shelf_keeps_its_contents_and_identity() {
+fn shelves_are_found_by_commit_through_renames_and_discards() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "base\n", "base");
     repo.write("a.txt", "saved\n");
     let (mut rt, key) = open(&repo);
+
+    // The only shelf, renamed.
     let job = rt.shelve(&key, Vec::new(), "original");
     succeed(&mut rt, &key, job);
     let shelf = named(&rt, &key, "original");
@@ -130,37 +136,178 @@ fn rename_the_only_shelf_keeps_its_contents_and_identity() {
     });
     assert!(
         error.is_none(),
-        "{error:?}; stash list: {}",
+        "only: {error:?}; stash list: {}",
         repo.git(&["stash", "list"])
     );
-    assert_eq!(shelves(&rt, &key).len(), 1);
-    assert_eq!(named(&rt, &key, "renamed").oid, shelf.oid);
-    assert!(repo
-        .git(&["for-each-ref", "refs/gitbello/rename-shelf/"])
-        .is_empty());
+    assert_eq!(shelves(&rt, &key).len(), 1, "only");
+    assert_eq!(
+        named(&rt, &key, "renamed").oid,
+        shelf.oid,
+        "only: same commit"
+    );
+    assert!(
+        repo.git(&["for-each-ref", "refs/gitbello/rename-shelf/"])
+            .is_empty(),
+        "only: no refs left"
+    );
     let job = rt.restore_shelf(&key, &shelf.oid);
     succeed(&mut rt, &key, job);
-    assert_eq!(read(&repo, "a.txt").as_deref(), Some("saved\n"));
-}
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("saved\n"), "only");
 
-#[test]
-fn rename_the_newest_shelf_leaves_older_shelves_alone() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "base\n", "base");
-    repo.write("a.txt", "older\n");
-    repo.git(&["stash", "push", "-q", "-m", "older"]);
+    // Stashes made elsewhere push it down; dropping one shifts it again.
+    repo.write("a.txt", "mine\n");
+    settle(&mut rt, &key);
+    let job = rt.shelve(&key, Vec::new(), "mine");
+    succeed(&mut rt, &key, job);
+    let mine = named(&rt, &key, "mine");
+    repo.write("a.txt", "other\n");
+    repo.git(&["stash", "push", "-q", "-m", "other work"]);
+    repo.write("a.txt", "third\n");
+    repo.git(&["stash", "push", "-q"]);
+    repo.git(&["stash", "drop", "-q", "stash@{0}"]);
+    refresh_stashes(&mut rt, &key);
+    let other = named(&rt, &key, "other work");
+    assert!(
+        !other.made_here && other.branch.as_deref() == Some("main"),
+        "found: made elsewhere, on main"
+    );
+    let job = rt.rename_shelf(&key, &mine.oid, "renamed");
+    succeed(&mut rt, &key, job);
+    assert_eq!(
+        named(&rt, &key, "renamed").oid,
+        mine.oid,
+        "found: a rename keeps the commit"
+    );
+    assert_eq!(shelves(&rt, &key).len(), 2, "found: the old entry is gone");
+    let job = rt.restore_shelf(&key, &mine.oid);
+    succeed(&mut rt, &key, job);
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("mine\n"), "found");
+    let left = shelves(&rt, &key);
+    assert_eq!(left.len(), 1, "found");
+    assert_eq!(
+        left[0].oid, other.oid,
+        "found: the other stash is untouched"
+    );
+
+    // The newest shelf renamed: the older one stays as it was.
     repo.write("a.txt", "newer\n");
-    let (mut rt, key) = open(&repo);
-    let older = named(&rt, &key, "older");
+    settle(&mut rt, &key);
     let job = rt.shelve(&key, Vec::new(), "newer");
     succeed(&mut rt, &key, job);
     let newer = named(&rt, &key, "newer");
-    let job = rt.rename_shelf(&key, &newer.oid, "renamed");
+    let job = rt.rename_shelf(&key, &newer.oid, "renamed newest");
     succeed(&mut rt, &key, job);
-    assert_eq!(shelves(&rt, &key).len(), 2);
-    assert_eq!(named(&rt, &key, "older").oid, older.oid);
-    assert_eq!(named(&rt, &key, "renamed").oid, newer.oid);
-    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert_eq!(shelves(&rt, &key).len(), 2, "newest");
+    assert_eq!(
+        named(&rt, &key, "other work").oid,
+        other.oid,
+        "newest: older untouched"
+    );
+    assert_eq!(named(&rt, &key, "renamed newest").oid, newer.oid, "newest");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "", "newest");
+
+    // Discard, then Undo.
+    let job = rt.discard_shelf(&key, &newer.oid);
+    succeed(&mut rt, &key, job);
+    assert_eq!(shelves(&rt, &key).len(), 1, "discard");
+    assert!(
+        rt.repo(&key).expect("open").can_undo_shelf_discard(),
+        "discard"
+    );
+    let job = rt.undo_shelf_discard(&key);
+    succeed(&mut rt, &key, job);
+    let back = named(&rt, &key, "renamed newest");
+    assert_eq!(
+        (back.oid, back.branch.as_deref()),
+        (newer.oid, Some("main")),
+        "discard undone"
+    );
+    assert!(
+        !rt.repo(&key).expect("open").can_undo_shelf_discard(),
+        "discard undone"
+    );
+}
+
+/// Leave changes on a switch (a failed switch puts them back), restore them
+/// on the way back, then a restore that conflicts with a commit made
+/// meanwhile keeps its shelf.
+#[test]
+fn leave_changes_on_switch_then_a_conflicting_restore_keeps_the_shelf() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "base");
+    repo.branch("feature");
+    repo.write("a.txt", "work on main\n");
+    repo.write("new.txt", "n\n");
+    let (mut rt, key) = open(&repo);
+
+    // A switch that fails puts the changes back.
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.checkout(
+            &key,
+            CheckoutTarget::Branch("no-such-branch".into()),
+            CheckoutChanges::Leave,
+        )
+    });
+    assert!(err.is_some(), "failed switch");
+    assert_eq!(
+        read(&repo, "a.txt").as_deref(),
+        Some("work on main\n"),
+        "failed switch"
+    );
+    assert!(shelves(&rt, &key).is_empty(), "failed switch");
+
+    let job = rt.checkout(
+        &key,
+        CheckoutTarget::Branch("feature".into()),
+        CheckoutChanges::Leave,
+    );
+    succeed(&mut rt, &key, job);
+    assert_eq!(repo.git(&["branch", "--show-current"]), "feature", "leave");
+    assert_eq!(status(&repo), "", "leave: the changes stayed behind");
+    let left = shelves(&rt, &key);
+    assert_eq!(left.len(), 1, "leave");
+    assert_eq!(
+        (
+            left[0].branch.as_deref(),
+            left[0].auto,
+            left[0].name.as_str()
+        ),
+        (Some("main"), true, "Left when switching to feature"),
+        "leave"
+    );
+    let job = rt.checkout(
+        &key,
+        CheckoutTarget::Branch("main".into()),
+        CheckoutChanges::Keep,
+    );
+    succeed(&mut rt, &key, job);
+    let job = rt.restore_shelf(&key, &left[0].oid);
+    succeed(&mut rt, &key, job);
+    assert_eq!(read(&repo, "new.txt").as_deref(), Some("n\n"), "back");
+    assert_eq!(
+        read(&repo, "a.txt").as_deref(),
+        Some("work on main\n"),
+        "back"
+    );
+
+    // A commit made meanwhile: the restore conflicts and the shelf stays.
+    let job = rt.shelve(&key, vec![PathBuf::from("a.txt")], "clash");
+    succeed(&mut rt, &key, job);
+    let shelf = named(&rt, &key, "clash");
+    repo.commit("a.txt", "committed meanwhile\n", "meanwhile");
+    settle(&mut rt, &key);
+    let err = outcome(&mut rt, &key, |rt| rt.restore_shelf(&key, &shelf.oid)).expect("conflict");
+    assert_ne!(err.kind, GitErrorKind::Stale, "conflict");
+    assert!(
+        status(&repo).contains("UU a.txt"),
+        "conflict: {}",
+        status(&repo)
+    );
+    assert_eq!(
+        named(&rt, &key, "clash").oid,
+        shelf.oid,
+        "conflict: the shelf stays"
+    );
 }
 
 #[test]
@@ -234,40 +381,6 @@ fn shelves_carry_their_file_count_and_whether_their_branch_exists() {
 }
 
 #[test]
-fn shelves_are_found_by_commit_after_other_stashes_move() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    repo.write("a.txt", "mine\n");
-    let (mut rt, key) = open(&repo);
-    let job = rt.shelve(&key, Vec::new(), "mine");
-    succeed(&mut rt, &key, job);
-    let mine = named(&rt, &key, "mine");
-
-    // Stashes made elsewhere push it down; dropping one shifts it again.
-    repo.write("a.txt", "other\n");
-    repo.git(&["stash", "push", "-q", "-m", "other work"]);
-    repo.write("a.txt", "third\n");
-    repo.git(&["stash", "push", "-q"]);
-    repo.git(&["stash", "drop", "-q", "stash@{0}"]);
-    refresh_stashes(&mut rt, &key);
-    let other = named(&rt, &key, "other work");
-    assert!(!other.made_here && other.branch.as_deref() == Some("main"));
-
-    let job = rt.rename_shelf(&key, &mine.oid, "renamed");
-    succeed(&mut rt, &key, job);
-    let renamed = named(&rt, &key, "renamed");
-    assert_eq!(renamed.oid, mine.oid, "a rename keeps the commit");
-    assert_eq!(shelves(&rt, &key).len(), 2, "the old entry is gone");
-
-    let job = rt.restore_shelf(&key, &mine.oid);
-    succeed(&mut rt, &key, job);
-    assert_eq!(read(&repo, "a.txt").as_deref(), Some("mine\n"));
-    let left = shelves(&rt, &key);
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].oid, other.oid, "the other stash is untouched");
-}
-
-#[test]
 fn a_shelf_shows_in_another_worktree_on_its_branch() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "base");
@@ -300,99 +413,4 @@ fn a_shelf_shows_in_another_worktree_on_its_branch() {
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key).is_some_and(|s| s.shelves().is_empty())
     });
-}
-
-#[test]
-fn a_conflicting_restore_keeps_the_shelf() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    repo.write("a.txt", "shelved\n");
-    let (mut rt, key) = open(&repo);
-    let job = rt.shelve(&key, Vec::new(), "clash");
-    succeed(&mut rt, &key, job);
-    let shelf = named(&rt, &key, "clash");
-    repo.commit("a.txt", "committed meanwhile\n", "meanwhile");
-    settle(&mut rt, &key);
-
-    let err = outcome(&mut rt, &key, |rt| rt.restore_shelf(&key, &shelf.oid)).expect("conflict");
-    assert_ne!(err.kind, GitErrorKind::Stale);
-    assert!(status(&repo).contains("UU a.txt"), "{}", status(&repo));
-    assert_eq!(named(&rt, &key, "clash").oid, shelf.oid, "the shelf stays");
-}
-
-#[test]
-fn discard_and_undo() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    repo.write("a.txt", "keep me\n");
-    let (mut rt, key) = open(&repo);
-    let job = rt.shelve(&key, Vec::new(), "precious");
-    succeed(&mut rt, &key, job);
-    let shelf = named(&rt, &key, "precious");
-
-    let job = rt.discard_shelf(&key, &shelf.oid);
-    succeed(&mut rt, &key, job);
-    assert!(shelves(&rt, &key).is_empty());
-    assert!(rt.repo(&key).expect("open").can_undo_shelf_discard());
-
-    let job = rt.undo_shelf_discard(&key);
-    succeed(&mut rt, &key, job);
-    let back = named(&rt, &key, "precious");
-    assert_eq!(
-        (back.oid, back.branch.as_deref()),
-        (shelf.oid, Some("main"))
-    );
-    assert!(!rt.repo(&key).expect("open").can_undo_shelf_discard());
-}
-
-#[test]
-fn leave_changes_on_switch() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    repo.branch("feature");
-    repo.write("a.txt", "work on main\n");
-    repo.write("new.txt", "n\n");
-    let (mut rt, key) = open(&repo);
-
-    // A switch that fails puts the changes back.
-    let err = outcome(&mut rt, &key, |rt| {
-        rt.checkout(
-            &key,
-            CheckoutTarget::Branch("no-such-branch".into()),
-            CheckoutChanges::Leave,
-        )
-    });
-    assert!(err.is_some());
-    assert_eq!(read(&repo, "a.txt").as_deref(), Some("work on main\n"));
-    assert!(shelves(&rt, &key).is_empty());
-
-    let job = rt.checkout(
-        &key,
-        CheckoutTarget::Branch("feature".into()),
-        CheckoutChanges::Leave,
-    );
-    succeed(&mut rt, &key, job);
-    assert_eq!(repo.git(&["branch", "--show-current"]), "feature");
-    assert_eq!(status(&repo), "", "the changes stayed behind");
-    let left = shelves(&rt, &key);
-    assert_eq!(left.len(), 1);
-    assert_eq!(
-        (
-            left[0].branch.as_deref(),
-            left[0].auto,
-            left[0].name.as_str()
-        ),
-        (Some("main"), true, "Left when switching to feature")
-    );
-
-    let job = rt.checkout(
-        &key,
-        CheckoutTarget::Branch("main".into()),
-        CheckoutChanges::Keep,
-    );
-    succeed(&mut rt, &key, job);
-    let job = rt.restore_shelf(&key, &left[0].oid);
-    succeed(&mut rt, &key, job);
-    assert_eq!(read(&repo, "new.txt").as_deref(), Some("n\n"));
-    assert_eq!(read(&repo, "a.txt").as_deref(), Some("work on main\n"));
 }

@@ -4,8 +4,7 @@ extends SmokeTest
 ## identity in its local config: `main › feat-a › feat-b › +1 › feat-c` with
 ## the commits each adds and the fork's card, only in History and Changes;
 ## Stack ▸ in a member's menu, Stack on… alone in another branch's, none in
-## the base's; ⋯; Push stack publishing the stack without asking, then
-## asking before a force push (Cancel pushes nothing); the amber mark when feat-a moves on; Restack
+## the base's; ⋯; the amber mark when feat-a moves on; Restack
 ## greyed by local changes in a worktree of the stack but not in another;
 ## Stack on… and Remove from stack; the merged strip with × remembered; and
 ## "Restack paused at feat-b" with Show in the other worktree while a
@@ -74,17 +73,6 @@ func run() -> void:
 	view.context_menu().hide()
 	await get_tree().process_frame
 
-	# Push stack publishes feat-b, feat-c and feat-x.
-	expect(Actions.is_enabled(&"stack.push"), "Push stack is enabled with unpublished branches")
-	Actions.run_action(&"stack.push")
-	var published: Callable = func() -> bool:
-		var heads: String = _git(repo, ["ls-remote", "--heads", "origin"])
-		return heads.contains("refs/heads/feat-b") and heads.contains("refs/heads/feat-c") \
-				and heads.contains("refs/heads/feat-x")
-	expect(await wait_until(published), "Push stack publishes the stack")
-	expect(await wait_until(func() -> bool: return not Actions.is_enabled(&"stack.push")), "then has nothing to push")
-	expect_eq(Actions.disabled_reason(&"stack.push"), "Nothing to push", "and says so")
-
 	# feat-a moves on: feat-b is out of date.
 	write_file(wt_a.path_join("a2.txt"), "a2\n")
 	_git(wt_a, ["add", "a2.txt"])
@@ -111,25 +99,6 @@ func run() -> void:
 	_git(wt_a, ["checkout", "--", "a.txt"])
 	session.refresh()
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.restack")), "Restack is back")
-
-	# feat-a rewritten: Push stack asks before the force push.
-	_git(wt_a, ["reset", "-q", "--hard", "main"])
-	write_file(wt_a.path_join("a3.txt"), "a3\n")
-	_git(wt_a, ["add", "a3.txt"])
-	_git(wt_a, ["commit", "-q", "-m", "a3"])
-	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.push")), "feat-a has something to push")
-	var before: String = _git(repo, ["rev-parse", "refs/remotes/origin/feat-a"])
-	Actions.run_action(&"stack.push")
-	var flows: StackFlows = page.ops().stack_flows()
-	expect(await wait_until(func() -> bool: return flows.push_form.visible), "the push confirmation opens")
-	var lines: PackedStringArray = flows.push_lines()
-	expect(lines.size() == 2 and lines[0].begins_with("feat-a: Force push · 1 (Replaces origin/feat-a as last fetched"),
-			"it marks feat-a's force push against the remote branch as last fetched")
-	expect(flows.push_form.menu_labels().has("Push without force pushes"), "the ▾ pushes without it")
-	flows.push_form.hide()
-	await get_tree().process_frame
-	expect_eq(_git(repo, ["ls-remote", "origin", "refs/heads/feat-a"]).get_slice("\t", 0), before,
-			"Cancel pushes nothing")
 
 	# Stack on… and Remove from stack.
 	view.open_stack_picker("feat-a")

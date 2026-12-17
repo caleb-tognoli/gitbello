@@ -110,39 +110,71 @@ fn push_as_bob(repo: &TestRepo, dir: &Path, branch: &str, file: &str) {
     run(&["push", "--quiet", "origin", branch]);
 }
 
+/// The runtime plans and publishes a stack; then a commit on top is a plain
+/// push, a rewrite a force push leased on where the remote branch was, and
+/// a non-ASCII branch is published and pushed.
 #[test]
 fn publishes_pushes_and_force_pushes_a_rewrite_with_a_pinned_lease() {
     let (repo, remote) = stacked();
-    let first = plan(&repo, "feat-b");
-    assert_eq!(item(&first, "feat-a").action, PushAction::Publish);
-    assert_eq!(item(&first, "feat-a").remote, "origin");
-    assert_eq!(item(&first, "feat-b").action, PushAction::Publish);
-    assert!(first.skipped.is_empty(), "{first:#?}");
-    assert!(!first.needs_confirmation());
-    let result = push(&repo, &first).expect("publish");
-    assert_eq!(result.pushed.len(), 2);
+
+    // Case: the runtime plans and publishes both.
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+    let job = rt.load_stack_push_plan(&key, "feat-b");
+    succeed(&mut rt, &key, job);
+    let first = rt
+        .repo(&key)
+        .and_then(|s| s.stack_push_plan())
+        .cloned()
+        .expect("a plan");
+    assert_eq!(first.items.len(), 2, "publish: {first:#?}");
+    assert_eq!(
+        item(&first, "feat-a").action,
+        PushAction::Publish,
+        "publish"
+    );
+    assert_eq!(item(&first, "feat-a").remote, "origin", "publish");
+    assert_eq!(
+        item(&first, "feat-b").action,
+        PushAction::Publish,
+        "publish"
+    );
+    assert!(first.skipped.is_empty(), "publish: {first:#?}");
+    assert!(!first.needs_confirmation(), "publish: nothing to confirm");
+    let job = rt.push_stack(&key, first);
+    succeed(&mut rt, &key, job);
+    let pushed = rt
+        .repo(&key)
+        .and_then(|s| s.stack_pushed(job.expect("a push job")))
+        .cloned()
+        .expect("the push's result");
+    assert_eq!(pushed.pushed.len(), 2, "publish");
     assert_eq!(
         on_remote(&repo, &remote, "feat-a"),
-        Some(repo.git(&["rev-parse", "feat-a"]))
+        Some(repo.git(&["rev-parse", "feat-a"])),
+        "publish"
     );
     assert_eq!(on_remote(&repo, &remote, "feat-b"), Some(repo.head()));
     assert_eq!(
         repo.git(&["rev-parse", "--abbrev-ref", "feat-b@{upstream}"]),
-        "origin/feat-b"
+        "origin/feat-b",
+        "publish: upstream set"
     );
+    assert_eq!(rt.push_stack(&key, StackPushPlan::default()), None);
+    drop(rt);
 
-    // A commit on top: feat-a is up to date, feat-b a plain push.
+    // Case: a commit on top: feat-a is up to date, feat-b a plain push.
     repo.commit("b.txt", "b\nmore\n", "b2");
     let second = plan(&repo, "feat-a");
-    assert_eq!(second.branch, "feat-a");
-    assert_eq!(skipped(&second, "feat-a"), PushSkipReason::UpToDate);
-    assert_eq!(item(&second, "feat-b").action, PushAction::Push);
-    assert_eq!(item(&second, "feat-b").commits, 1);
+    assert_eq!(second.branch, "feat-a", "push");
+    assert_eq!(skipped(&second, "feat-a"), PushSkipReason::UpToDate, "push");
+    assert_eq!(item(&second, "feat-b").action, PushAction::Push, "push");
+    assert_eq!(item(&second, "feat-b").commits, 1, "push");
     push(&repo, &second).expect("push");
     assert_eq!(on_remote(&repo, &remote, "feat-b"), Some(repo.head()));
 
-    // feat-a's pushed commit amended: yours, so force pushed, leased on
-    // where origin/feat-a was.
+    // Case: feat-a's pushed commit amended: yours, so force pushed, leased
+    // on where origin/feat-a was.
     let pushed_a = repo.git(&["rev-parse", "origin/feat-a"]);
     repo.git(&["switch", "--quiet", "feat-a"]);
     repo.git(&["commit", "--amend", "--quiet", "-m", "a1, amended"]);
@@ -151,13 +183,50 @@ fn publishes_pushes_and_force_pushes_a_rewrite_with_a_pinned_lease() {
         item(&third, "feat-a").action,
         PushAction::Force {
             expected: pushed_a.clone()
-        }
+        },
+        "force"
     );
-    assert_eq!(skipped(&third, "feat-b"), PushSkipReason::UpToDate);
-    assert!(third.needs_confirmation());
-    assert_eq!(third.force_list().len(), 1);
+    assert_eq!(skipped(&third, "feat-b"), PushSkipReason::UpToDate, "force");
+    assert!(third.needs_confirmation(), "force: asks first");
+    assert_eq!(third.force_list().len(), 1, "force");
     push(&repo, &third).expect("force push");
     assert_eq!(on_remote(&repo, &remote, "feat-a"), Some(repo.head()));
+
+    // Case: a non-ASCII branch, published then pushed.
+    repo.git(&["switch", "--quiet", "-c", "fé/ü"]);
+    repo.commit("u.txt", "u\n", "u1");
+    record(&repo);
+    let first = plan(&repo, "fé/ü");
+    assert_eq!(
+        item(&first, "fé/ü").action,
+        PushAction::Publish,
+        "non-ASCII"
+    );
+    push(&repo, &first).expect("publish");
+    assert_eq!(on_remote(&repo, &remote, "fé/ü"), Some(repo.head()));
+    repo.commit("u.txt", "u\nmore\n", "u2");
+    let second = plan(&repo, "fé/ü");
+    assert_eq!(item(&second, "fé/ü").action, PushAction::Push, "non-ASCII");
+    push(&repo, &second).expect("push");
+    assert_eq!(on_remote(&repo, &remote, "fé/ü"), Some(repo.head()));
+}
+
+/// A base has no plan; without a remote, every branch is left out.
+#[test]
+fn without_a_stack_or_a_remote_nothing_is_pushed() {
+    let repo = TestRepo::init();
+    repo.commit("base.txt", "base\n", "base");
+    let err = plan_stack_push(&backend(&repo), repo.path(), "main", &CancelToken::new())
+        .expect_err("main is a base");
+    assert!(err.to_string().contains("not in a stack"), "base: {err}");
+    repo.git(&["switch", "--quiet", "-c", "feat-a"]);
+    repo.commit("a.txt", "a\n", "a1");
+    repo.git(&["switch", "--quiet", "-c", "feat-b"]);
+    repo.commit("b.txt", "b\n", "b1");
+    let plan = plan(&repo, "feat-a");
+    assert!(plan.items.is_empty(), "no remote: {plan:#?}");
+    assert_eq!(skipped(&plan, "feat-a"), PushSkipReason::NoRemote);
+    assert_eq!(skipped(&plan, "feat-b"), PushSkipReason::NoRemote);
 }
 
 #[test]
@@ -278,69 +347,4 @@ fn a_squash_merged_branch_whose_remote_branch_was_deleted_is_not_published_again
         on_remote(&repo, &remote, "feat-b"),
         Some(repo.git(&["rev-parse", "feat-b"]))
     );
-}
-
-#[test]
-fn non_ascii_branch_names_are_published_and_pushed() {
-    let (repo, remote) = stacked();
-    repo.git(&["switch", "--quiet", "-c", "fé/ü"]);
-    repo.commit("u.txt", "u\n", "u1");
-    record(&repo);
-    let first = plan(&repo, "fé/ü");
-    assert_eq!(item(&first, "fé/ü").action, PushAction::Publish);
-    push(&repo, &first).expect("publish");
-    assert_eq!(on_remote(&repo, &remote, "fé/ü"), Some(repo.head()));
-    repo.commit("u.txt", "u\nmore\n", "u2");
-    let second = plan(&repo, "fé/ü");
-    assert_eq!(item(&second, "fé/ü").action, PushAction::Push);
-    push(&repo, &second).expect("push");
-    assert_eq!(on_remote(&repo, &remote, "fé/ü"), Some(repo.head()));
-}
-
-#[test]
-fn without_a_remote_every_branch_is_left_out() {
-    let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    repo.git(&["switch", "--quiet", "-c", "feat-a"]);
-    repo.commit("a.txt", "a\n", "a1");
-    repo.git(&["switch", "--quiet", "-c", "feat-b"]);
-    repo.commit("b.txt", "b\n", "b1");
-    let plan = plan(&repo, "feat-a");
-    assert!(plan.items.is_empty(), "{plan:#?}");
-    assert_eq!(skipped(&plan, "feat-a"), PushSkipReason::NoRemote);
-    assert_eq!(skipped(&plan, "feat-b"), PushSkipReason::NoRemote);
-}
-
-#[test]
-fn a_branch_outside_any_stack_has_no_plan() {
-    let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
-    let err = plan_stack_push(&backend(&repo), repo.path(), "main", &CancelToken::new())
-        .expect_err("main is a base");
-    assert!(err.to_string().contains("not in a stack"), "{err}");
-}
-
-#[test]
-fn the_runtime_plans_and_pushes_a_stack() {
-    let (repo, remote) = stacked();
-    let (mut rt, key) = open(&repo);
-    settle(&mut rt, &key);
-    let job = rt.load_stack_push_plan(&key, "feat-b");
-    succeed(&mut rt, &key, job);
-    let plan = rt
-        .repo(&key)
-        .and_then(|s| s.stack_push_plan())
-        .cloned()
-        .expect("a plan");
-    assert_eq!(plan.items.len(), 2, "{plan:#?}");
-    let job = rt.push_stack(&key, plan);
-    succeed(&mut rt, &key, job);
-    let pushed = rt
-        .repo(&key)
-        .and_then(|s| s.stack_pushed(job.expect("a push job")))
-        .cloned()
-        .expect("the push's result");
-    assert_eq!(pushed.pushed.len(), 2);
-    assert_eq!(on_remote(&repo, &remote, "feat-b"), Some(repo.head()));
-    assert_eq!(rt.push_stack(&key, StackPushPlan::default()), None);
 }

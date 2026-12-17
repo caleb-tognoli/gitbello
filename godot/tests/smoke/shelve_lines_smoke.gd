@@ -1,7 +1,8 @@
 extends SmokeTest
 ## Shelving lines: Shelve… on the checked files takes only the ticked lines of a partly
 ## ticked file, and "Shelve lines…" in the Changes diff's menu shelves the
-## lines the selection touches; restoring puts them back onto the lines left.
+## lines the selection touches; a new file's lines cannot be shelved alone.
+## Restoring them onto the lines left is core's (`shelf_lines`).
 ## Builds its own repository in the fixtures folder. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -61,13 +62,6 @@ func run() -> void:
 			"the last lines were shelved")
 	expect_eq(read_file(repo.path_join("f.txt")), BASE, "f.txt is back to the last commit")
 
-	# Restore both: the older one goes onto the lines the newer one brought back.
-	for shelf_name: String in ["Lines of f.txt", "ticked"]:
-		var job: int = ops.restore_shelf(_shelf(session, shelf_name))
-		expect(await _job_ok(session, job), "restoring %s works" % shelf_name)
-	expect_eq(read_file(repo.path_join("f.txt")), EDITED, "every line is back")
-	expect_eq(read_file(repo.path_join("g.txt")), "g2\n", "g.txt is back")
-
 	# A new file's lines cannot be shelved on their own.
 	write_file(repo.path_join("new.txt"), "one\ntwo\n")
 	expect(await wait_until(func() -> bool: return session.change_index("new.txt") >= 0), "new.txt shows")
@@ -114,27 +108,6 @@ static func _lines(diff: DiffView, texts: Array[String]) -> PackedInt32Array:
 		if found.y >= 0:
 			out.append(found.y)
 	return out
-
-
-func _shelf(session: RepoSession, shelf_name: String) -> Dictionary:
-	for shelf: Dictionary in session.shelves():
-		if String(shelf.get("name", "")) == shelf_name:
-			return shelf
-	return {}
-
-
-func _job_ok(session: RepoSession, job: int) -> bool:
-	if job < 0:
-		return false
-	var done: Array[bool] = [false, false]
-	var on_finished: Callable = func(id: int, _label: String, ok: bool, _error: Dictionary) -> void:
-		if id == job:
-			done[0] = true
-			done[1] = ok
-	session.job_finished.connect(on_finished)
-	await wait_until(func() -> bool: return done[0])
-	session.job_finished.disconnect(on_finished)
-	return done[1]
 
 
 static func _git(repo: String, args: PackedStringArray) -> String:

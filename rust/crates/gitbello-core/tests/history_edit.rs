@@ -18,13 +18,19 @@ use support::TestRepo;
 /// (one file each) and is checked out.
 fn branch() -> TestRepo {
     let repo = TestRepo::init();
-    repo.commit("base.txt", "base\n", "base");
+    // Built, not committed: the merges some tests build on it need a
+    // history made by builders.
+    let mut b = repo.build();
+    b.commit("base.txt", "base\n", "base");
+    b.finish();
     repo.add_remote();
-    repo.branch("feat");
-    repo.checkout("feat");
-    repo.commit("a.txt", "a\n", "add a");
-    repo.commit("b.txt", "b\n", "add b");
-    repo.commit("c.txt", "c\n", "add c");
+    let mut b = repo.build();
+    b.branch("feat");
+    b.switch("feat");
+    b.commit("a.txt", "a\n", "add a");
+    b.commit("b.txt", "b\n", "add b");
+    b.commit("c.txt", "c\n", "add c");
+    b.finish();
     repo
 }
 
@@ -64,35 +70,47 @@ fn read(repo: &TestRepo, file: &str) -> Option<String> {
         .map(|t| t.replace("\r\n", "\n"))
 }
 
-#[test]
-fn lists_the_branch_own_commits() {
-    let repo = branch();
-    let (mut rt, key) = open(&repo);
-    ready(&mut rt, &key, &repo);
-    let state = rt.repo(&key).unwrap();
-    let list = state.rewritable().unwrap();
-    let subjects: Vec<&str> = list.commits.iter().map(|c| c.subject.as_str()).collect();
-    assert_eq!(subjects, ["add c", "add b", "add a"]);
-    assert_eq!(list.stop, RewriteStop::Base);
-    assert!(list.commits.iter().all(|c| !c.pushed));
-    let base = oid(&repo, "main");
-    assert_eq!(
-        state.rewrite_reach(&base, &RewriteAction::Drop),
-        Err(RewriteBlock::OnBase)
-    );
-    let a = oid(&repo, "HEAD~2");
-    assert_eq!(state.rewrite_reach(&a, &RewriteAction::Drop), Ok((3, 0)));
-    assert_eq!(
-        state.rewrite_reach(&a, &RewriteAction::Fixup),
-        Err(RewriteBlock::NoParent)
-    );
+/// Back to `before` with nothing left over, for the next case.
+fn reset_to(rt: &mut Runtime, key: &Path, repo: &TestRepo, before: &str) {
+    repo.git(&["reset", "--quiet", "--hard", before]);
+    settle(rt, key);
 }
 
+/// The branch's own commits and what each action reaches; Reword and its
+/// undo; Move up and down; and a Drop that conflicts, left for the banner.
 #[test]
-fn rewords_and_undoes() {
+fn lists_rewords_moves_and_leaves_conflicts_for_the_banner() {
     let repo = branch();
     let before = repo.head();
     let (mut rt, key) = open(&repo);
+
+    // Case: the list and what each action reaches.
+    ready(&mut rt, &key, &repo);
+    let state = rt.repo(&key).unwrap();
+    let list = state.rewritable().unwrap();
+    let listed: Vec<&str> = list.commits.iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(listed, ["add c", "add b", "add a"], "list");
+    assert_eq!(list.stop, RewriteStop::Base, "list");
+    assert!(list.commits.iter().all(|c| !c.pushed), "list: none pushed");
+    let base = oid(&repo, "main");
+    assert_eq!(
+        state.rewrite_reach(&base, &RewriteAction::Drop),
+        Err(RewriteBlock::OnBase),
+        "list: the base"
+    );
+    let a = oid(&repo, "HEAD~2");
+    assert_eq!(
+        state.rewrite_reach(&a, &RewriteAction::Drop),
+        Ok((3, 0)),
+        "list"
+    );
+    assert_eq!(
+        state.rewrite_reach(&a, &RewriteAction::Fixup),
+        Err(RewriteBlock::NoParent),
+        "list: no parent to fix up"
+    );
+
+    // Case: Reword, and its undo.
     edit(
         &mut rt,
         &key,
@@ -100,12 +118,17 @@ fn rewords_and_undoes() {
         "HEAD~1",
         RewriteAction::Reword("Add b, reworded\n\nWith a body".into()),
     );
-    assert_eq!(subjects(&repo), ["add c", "Add b, reworded", "add a"]);
+    assert_eq!(
+        subjects(&repo),
+        ["add c", "Add b, reworded", "add a"],
+        "reword"
+    );
     assert_eq!(
         repo.git(&["log", "-1", "--format=%b", "HEAD~1"]).trim(),
-        "With a body"
+        "With a body",
+        "reword"
     );
-    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\n"));
+    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\n"), "reword");
     // The undo strip offers the edit.
     let after = repo.head();
     poll_until(&mut rt, |rt, _| {
@@ -114,22 +137,83 @@ fn rewords_and_undoes() {
     let undo = rt.repo(&key).unwrap().rebase_undo().cloned().unwrap();
     assert_eq!(
         (undo.before.as_str(), undo.after.as_str()),
-        (before.as_str(), after.as_str())
+        (before.as_str(), after.as_str()),
+        "reword: undo"
     );
     let done = undo.rewrite.expect("a history edit");
-    assert_eq!(done.kind, RewriteKind::Reword);
-    assert_eq!(done.subject, "Add b, reworded");
+    assert_eq!(done.kind, RewriteKind::Reword, "reword: undo");
+    assert_eq!(done.subject, "Add b, reworded", "reword: undo");
     // The reworded commit, still one below HEAD, for History to select.
-    assert_eq!(done.oid, Some(oid(&repo, "HEAD~1")));
+    assert_eq!(done.oid, Some(oid(&repo, "HEAD~1")), "reword: undo");
     ok(&mut rt, &key, |rt| rt.undo_rebase(&key));
-    assert_eq!(repo.head(), before);
+    assert_eq!(repo.head(), before, "reword: undone");
     assert!(!repo.path().join(".git/gitbello-rewrite").exists());
+
+    // Case: Move up, Move down, and none past HEAD.
+    edit(&mut rt, &key, &repo, "HEAD~2", RewriteAction::MoveUp);
+    assert_eq!(subjects(&repo), ["add c", "add a", "add b"], "move up");
+    edit(&mut rt, &key, &repo, "HEAD", RewriteAction::MoveDown);
+    assert_eq!(subjects(&repo), ["add a", "add c", "add b"], "move down");
+    ready(&mut rt, &key, &repo);
+    let head = repo.head();
+    assert_eq!(
+        rt.repo(&key)
+            .unwrap()
+            .rewrite_reach(&head, &RewriteAction::MoveUp),
+        Err(RewriteBlock::AtHead),
+        "move: at HEAD"
+    );
+
+    // Case: without "add a", "change a" has nothing to change: the drop
+    // conflicts and the rebase waits for the banner.
+    reset_to(&mut rt, &key, &repo, &before);
+    repo.commit("a.txt", "a\nmore\n", "change a");
+    ready(&mut rt, &key, &repo);
+    let add_a = oid(&repo, "HEAD~3");
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.rewrite_history(&key, &add_a, RewriteAction::Drop)
+    })
+    .expect("conflicts");
+    assert_eq!(err.kind, GitErrorKind::Conflict, "conflict: {err}");
+    settle(&mut rt, &key);
+    let state = rt.repo(&key).unwrap();
+    assert!(
+        matches!(
+            state.operation(),
+            Some(Operation::Rebase { interactive: true })
+        ),
+        "conflict: the rebase waits"
+    );
+    assert!(state.rebase_undo().is_none(), "conflict: no undo");
+    assert!(
+        state.rewritable().is_none(),
+        "no edits while one is in progress"
+    );
+    repo.git(&["rebase", "--abort"]);
 }
 
+/// A Drop keeps local changes; then Squash, Fixup and Drop in turn.
 #[test]
-fn squashes_fixes_up_and_drops() {
+fn keeps_local_changes_squashes_fixes_up_and_drops() {
     let repo = branch();
+    let before = repo.head();
+    repo.write("c.txt", "c\nlocal\n");
+    repo.write("new.txt", "untracked\n");
     let (mut rt, key) = open(&repo);
+
+    // Case: local changes kept around a Drop.
+    edit(&mut rt, &key, &repo, "HEAD~2", RewriteAction::Drop);
+    assert_eq!(subjects(&repo), ["add c", "add b"], "local changes");
+    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\nlocal\n"));
+    assert_eq!(read(&repo, "new.txt").as_deref(), Some("untracked\n"));
+    assert!(
+        repo.git(&["stash", "list"]).trim().is_empty(),
+        "local changes: no shelf left"
+    );
+    fs::remove_file(repo.path().join("new.txt")).expect("remove");
+    reset_to(&mut rt, &key, &repo, &before);
+
+    // Case: Squash.
     edit(
         &mut rt,
         &key,
@@ -137,63 +221,37 @@ fn squashes_fixes_up_and_drops() {
         "HEAD~1",
         RewriteAction::Squash("Add a and b".into()),
     );
-    assert_eq!(subjects(&repo), ["add c", "Add a and b"]);
+    assert_eq!(subjects(&repo), ["add c", "Add a and b"], "squash");
     assert_eq!(
         repo.git(&["show", "--format=", "--name-only", "HEAD~1"])
             .trim(),
-        "a.txt\nb.txt"
+        "a.txt\nb.txt",
+        "squash"
     );
 
+    // Case: Fixup.
     edit(&mut rt, &key, &repo, "HEAD", RewriteAction::Fixup);
-    assert_eq!(subjects(&repo), ["Add a and b"]);
-    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\n"));
+    assert_eq!(subjects(&repo), ["Add a and b"], "fixup");
+    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\n"), "fixup");
 
+    // Case: Drop.
     repo.commit("d.txt", "d\n", "add d");
     edit(&mut rt, &key, &repo, "HEAD~1", RewriteAction::Drop);
-    assert_eq!(subjects(&repo), ["add d"]);
-    assert_eq!(read(&repo, "a.txt"), None);
-    assert_eq!(read(&repo, "d.txt").as_deref(), Some("d\n"));
-}
-
-#[test]
-fn moves_commits() {
-    let repo = branch();
-    let (mut rt, key) = open(&repo);
-    edit(&mut rt, &key, &repo, "HEAD~2", RewriteAction::MoveUp);
-    assert_eq!(subjects(&repo), ["add c", "add a", "add b"]);
-    edit(&mut rt, &key, &repo, "HEAD", RewriteAction::MoveDown);
-    assert_eq!(subjects(&repo), ["add a", "add c", "add b"]);
-    ready(&mut rt, &key, &repo);
-    let head = repo.head();
-    assert_eq!(
-        rt.repo(&key)
-            .unwrap()
-            .rewrite_reach(&head, &RewriteAction::MoveUp),
-        Err(RewriteBlock::AtHead)
-    );
-}
-
-#[test]
-fn keeps_local_changes() {
-    let repo = branch();
-    repo.write("c.txt", "c\nlocal\n");
-    repo.write("new.txt", "untracked\n");
-    let (mut rt, key) = open(&repo);
-    edit(&mut rt, &key, &repo, "HEAD~2", RewriteAction::Drop);
-    assert_eq!(subjects(&repo), ["add c", "add b"]);
-    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\nlocal\n"));
-    assert_eq!(read(&repo, "new.txt").as_deref(), Some("untracked\n"));
-    assert!(repo.git(&["stash", "list"]).trim().is_empty());
+    assert_eq!(subjects(&repo), ["add d"], "drop");
+    assert_eq!(read(&repo, "a.txt"), None, "drop");
+    assert_eq!(read(&repo, "d.txt").as_deref(), Some("d\n"), "drop");
 }
 
 #[test]
 fn stops_at_merges() {
     let repo = branch();
-    repo.checkout("main");
-    repo.commit("m.txt", "m\n", "on main");
-    repo.checkout("feat");
-    repo.merge("main", "merge main");
-    repo.commit("d.txt", "d\n", "add d");
+    let mut b = repo.build();
+    b.switch("main");
+    b.commit("m.txt", "m\n", "on main");
+    b.switch("feat");
+    b.merge("main", "merge main", &[]);
+    b.commit("d.txt", "d\n", "add d");
+    b.finish();
     let (mut rt, key) = open(&repo);
     ready(&mut rt, &key, &repo);
     let state = rt.repo(&key).unwrap();
@@ -216,8 +274,10 @@ fn stops_at_merges() {
 #[test]
 fn edits_pushed_commits_on_the_default_branch() {
     let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "first");
-    repo.commit("b.txt", "b\n", "second");
+    let mut b = repo.build();
+    b.commit("a.txt", "a\n", "first");
+    b.commit("b.txt", "b\n", "second");
+    b.finish();
     repo.add_remote();
     repo.commit("c.txt", "c\n", "third");
     let (mut rt, key) = open(&repo);
@@ -250,35 +310,4 @@ fn edits_pushed_commits_on_the_default_branch() {
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
     });
-}
-
-#[test]
-fn conflicts_leave_the_rebase_for_the_banner() {
-    let repo = branch();
-    repo.commit(
-        "a.txt", "a
-more
-", "change a",
-    );
-    let (mut rt, key) = open(&repo);
-    ready(&mut rt, &key, &repo);
-    // Without "add a", "change a" has nothing to change.
-    let add_a = oid(&repo, "HEAD~3");
-    let err = outcome(&mut rt, &key, |rt| {
-        rt.rewrite_history(&key, &add_a, RewriteAction::Drop)
-    })
-    .expect("conflicts");
-    assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
-    settle(&mut rt, &key);
-    let state = rt.repo(&key).unwrap();
-    assert!(matches!(
-        state.operation(),
-        Some(Operation::Rebase { interactive: true })
-    ));
-    assert!(state.rebase_undo().is_none());
-    assert!(
-        state.rewritable().is_none(),
-        "no edits while one is in progress"
-    );
-    repo.git(&["rebase", "--abort"]);
 }

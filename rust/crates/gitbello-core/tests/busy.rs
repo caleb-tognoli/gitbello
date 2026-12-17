@@ -49,7 +49,7 @@ fn diff_shows(rt: &Runtime, key: &Path, text: &str) -> bool {
 }
 
 #[test]
-fn an_unchanged_status_sends_no_events_and_keeps_the_diff() {
+fn an_unchanged_status_is_reported_sends_no_events_and_keeps_the_diff() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "one\n", "first");
     repo.write("a.txt", "one\ntwo\n");
@@ -58,6 +58,12 @@ fn an_unchanged_status_sends_no_events_and_keeps_the_diff() {
     poll_until(&mut rt, |rt, _| diff_shows(rt, &key, "two"));
 
     let events = refresh_status(&mut rt, &key);
+    // A status refresh is reported while it runs.
+    let reports = events
+        .iter()
+        .filter(|e| matches!(e, RuntimeEvent::Refreshing { repo } if *repo == key))
+        .count();
+    assert!(reports >= 2, "started and ended: {events:#?}");
     let noisy: Vec<&RuntimeEvent> = events
         .iter()
         .filter(|e| {
@@ -97,6 +103,12 @@ fn a_hidden_history_waits_and_a_shown_one_reloads_behind_its_rows() {
             .and_then(|s| s.status())
             .is_some_and(|s| s.oid.as_deref() == Some(second.as_str()))
     });
+    // A hidden history still reads HEAD for the undo strip.
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.undoable_commit())
+            .is_some_and(|c| c.oid == second)
+    });
     // Well past the reload delay: still the old rows, marked stale.
     let events = poll_until(&mut rt, |rt, _| {
         rt.repo(&key)
@@ -130,32 +142,4 @@ fn a_hidden_history_waits_and_a_shown_one_reloads_behind_its_rows() {
         .filter(|e| matches!(e, RuntimeEvent::GraphReset { .. }))
         .count();
     assert_eq!(resets, 1);
-}
-
-#[test]
-fn a_status_refresh_is_reported_while_it_runs() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "1\n", "first");
-    let (mut rt, key) = open(&repo);
-    let events = refresh_status(&mut rt, &key);
-    let reports = events
-        .iter()
-        .filter(|e| matches!(e, RuntimeEvent::Refreshing { repo } if *repo == key))
-        .count();
-    assert!(reports >= 2, "started and ended: {events:#?}");
-}
-
-#[test]
-fn a_hidden_history_still_reads_head_for_the_undo_strip() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "1\n", "first");
-    let (mut rt, key) = open(&repo);
-    rt.set_history_visible(&key, false);
-    let second = repo.commit("a.txt", "2\n", "second");
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .and_then(|s| s.undoable_commit())
-            .is_some_and(|c| c.oid == second)
-    });
-    assert!(rt.repo(&key).is_some_and(|s| s.graph_stale()));
 }

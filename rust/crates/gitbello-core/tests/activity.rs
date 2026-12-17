@@ -62,9 +62,31 @@ fn commit_dated(
 #[test]
 fn lists_your_commits_and_branches_of_the_week_only() {
     let repo = TestRepo::init();
+    // An empty repository and a missing folder read without errors.
+    let empty = read(&repo, this_week());
+    assert!(empty.error.is_none() && !empty.missing, "{:?}", empty.error);
+    assert!(empty.events.is_empty() && empty.left.is_empty());
+    let backend = CliBackend::new(repo.app_runner());
+    let gone = read_activity(
+        &backend,
+        &repo.sibling("gone"),
+        this_week(),
+        NOW,
+        &CancelToken::new(),
+    );
+    assert!(gone.missing && gone.error.is_none());
+
     repo.commit("a.txt", "a\n", "Start");
     commit_as(&repo, "bob@example.com", None, "Bob's change");
     commit_as(&repo, "ADA@example.com", None, "Case does not matter");
+    // An old commit rebased this week counts by its author date.
+    commit_dated(
+        &repo,
+        "ada@example.com",
+        Some(NOW - 3 * WEEK),
+        None,
+        "Long ago",
+    );
     repo.git(&["checkout", "--quiet", "-b", "feature/ä"]);
     repo.commit("b.txt", "b\n", "Add b");
     repo.checkout("main");
@@ -105,27 +127,6 @@ fn lists_your_commits_and_branches_of_the_week_only() {
     assert!(
         read(&repo, this_week() - WEEK).events.is_empty(),
         "last week is empty"
-    );
-}
-
-#[test]
-fn an_old_commit_rebased_this_week_counts_by_its_author_date() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "Start");
-    commit_dated(
-        &repo,
-        "ada@example.com",
-        Some(NOW - 3 * WEEK),
-        None,
-        "Long ago",
-    );
-    let week = read(&repo, this_week());
-    assert_eq!(
-        events(&week)
-            .iter()
-            .map(|e| e.2.as_str())
-            .collect::<Vec<_>>(),
-        ["Start"]
     );
     let then = read(&repo, week_start(NOW - 3 * WEEK, 0));
     assert_eq!(
@@ -286,24 +287,6 @@ fn a_past_week_keeps_the_loose_ends_dated_in_it() {
         all.len(),
         "the current week shows everything still open"
     );
-}
-
-#[test]
-fn a_missing_folder_or_an_empty_repository_reads_without_errors() {
-    let repo = TestRepo::init();
-    let empty = read(&repo, this_week());
-    assert!(empty.error.is_none() && !empty.missing, "{:?}", empty.error);
-    assert!(empty.events.is_empty() && empty.left.is_empty());
-
-    let backend = CliBackend::new(repo.app_runner());
-    let gone = read_activity(
-        &backend,
-        &repo.sibling("gone"),
-        this_week(),
-        NOW,
-        &CancelToken::new(),
-    );
-    assert!(gone.missing && gone.error.is_none());
 }
 
 #[test]

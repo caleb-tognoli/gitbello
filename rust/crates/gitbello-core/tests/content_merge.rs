@@ -82,16 +82,41 @@ fn worktree_info(rt: &mut Runtime, key: &Path, path: &Path) -> WorktreeDeleteInf
         .expect("info")
 }
 
+/// The content check on one repository: a rebased branch (whole and
+/// half), a branch before and after its squash, work after a squash, the
+/// search limited to the newest base commits and the delete dialog's info.
 #[test]
-fn a_squashed_branch_is_merged() {
+fn squashed_and_rebased_branches_are_merged_by_content() {
     let repo = repo_with_topic();
+
+    // Case: rebased onto main commit by commit; a branch with one of the
+    // two commits picked misses only the other.
+    repo.git(&["switch", "--quiet", "-c", "side", "main~1"]);
+    repo.commit("s.txt", "1\n", "side 1");
+    repo.commit("v.txt", "2\n", "side 2");
+    repo.git(&["switch", "--quiet", "main"]);
+    repo.git(&["cherry-pick", "--quiet", "main..side"]);
+    assert_eq!(content(&repo, "side"), ContentMerge::default(), "rebased");
+    repo.git(&["switch", "--quiet", "-c", "half", "side~1"]);
+    repo.commit("h.txt", "h\n", "half only");
+    repo.git(&["switch", "--quiet", "main"]);
+    assert_eq!(content(&repo, "half").missing, 1, "half");
+
+    // Case: before the squash, both commits are missing.
     assert_eq!(
         content(&repo, "topic"),
         ContentMerge {
             missing: 2,
             squashed: false
-        }
+        },
+        "before the squash"
     );
+    repo.git(&["branch", "--quiet", "later", "topic"]);
+    repo.git(&["switch", "--quiet", "later"]);
+    repo.commit("t.txt", "fix\n", "forgot this");
+    repo.git(&["switch", "--quiet", "main"]);
+
+    // Case: squashed.
     squash_into_main(&repo, "topic");
     repo.commit("m.txt", "later\n", "after the squash");
     assert_eq!(
@@ -99,49 +124,30 @@ fn a_squashed_branch_is_merged() {
         ContentMerge {
             missing: 0,
             squashed: true
-        }
+        },
+        "squashed"
     );
 
-    let (mut rt, key) = open(&repo);
-    let info = delete_info(&mut rt, &key, "topic");
-    assert!(info.checked);
-    assert!(info.squashed);
-    assert_eq!(info.not_in_base, 0);
-}
-
-#[test]
-fn a_rebased_branch_is_merged_commit_by_commit() {
-    let repo = repo_with_topic();
-    repo.git(&["cherry-pick", "--quiet", "main..topic"]);
-    assert_eq!(content(&repo, "topic"), ContentMerge::default());
-    // One commit picked, the other not: only that one is missing.
-    repo.git(&["switch", "--quiet", "-c", "half", "topic~1"]);
-    repo.commit("h.txt", "h\n", "half only");
-    repo.git(&["switch", "--quiet", "main"]);
-    assert_eq!(content(&repo, "half").missing, 1);
-}
-
-#[test]
-fn work_after_a_squash_is_plainly_not_merged() {
-    let repo = repo_with_topic();
-    squash_into_main(&repo, "topic");
-    repo.git(&["switch", "--quiet", "topic"]);
-    repo.commit("t.txt", "fix\n", "forgot this");
-    repo.git(&["switch", "--quiet", "main"]);
+    // Case: work after a squash is plainly not merged.
     assert_eq!(
-        content(&repo, "topic"),
+        content(&repo, "later"),
         ContentMerge {
             missing: 3,
             squashed: false
-        }
+        },
+        "work after the squash"
     );
-}
 
-#[test]
-fn only_the_newest_base_commits_are_searched() {
-    let repo = repo_with_topic();
-    squash_into_main(&repo, "topic");
-    for i in 0..3 {
+    // Case: the delete dialog's info.
+    let (mut rt, key) = open(&repo);
+    let info = delete_info(&mut rt, &key, "topic");
+    assert!(info.checked, "delete info");
+    assert!(info.squashed, "delete info");
+    assert_eq!(info.not_in_base, 0, "delete info");
+    drop(rt);
+
+    // Case: only the newest base commits are searched.
+    for i in 0..2 {
         repo.commit("m.txt", &format!("{i}\n"), "later");
     }
     let backend = CliBackend::new(repo.runner().clone());
@@ -154,7 +160,7 @@ fn only_the_newest_base_commits_are_searched() {
             &CancelToken::new(),
         )
         .unwrap();
-    assert_eq!(found[0].missing, 2);
+    assert_eq!(found[0].missing, 2, "newest only");
 }
 
 #[test]
@@ -183,9 +189,25 @@ fn cleanup_offers_squashed_branches() {
     assert_eq!(found, [("topic".to_owned(), CleanupReason::Squashed)]);
 }
 
+/// The worktree delete dialog's info: a rebasing worktree names its
+/// branch; a detached worktree's commits are kept as a branch.
 #[test]
-fn a_detached_worktree_keeps_its_commits_as_a_branch() {
+fn rebasing_and_detached_worktrees_tell_the_delete_dialog() {
     let repo = repo_with_topic();
+
+    // Setup: a worktree on topic stopped in a rebase (both change a.txt).
+    let rebasing = repo.sibling("rebasing");
+    repo.git(&["worktree", "add", "--quiet", &path_arg(&rebasing), "topic"]);
+    std::fs::write(rebasing.join("a.txt"), "topic\n").unwrap();
+    repo.command_in(&rebasing)
+        .args(["commit", "--quiet", "-am", "topic a"])
+        .run()
+        .unwrap();
+    repo.commit("a.txt", "main\n", "main a");
+    let stopped = repo.command_in(&rebasing).args(["rebase", "main"]).run();
+    assert!(stopped.is_err(), "the rebase should stop on a conflict");
+
+    // Setup: a detached worktree with a commit on no branch.
     let wt = repo.sibling("détached");
     repo.git(&[
         "worktree",
@@ -203,37 +225,27 @@ fn a_detached_worktree_keeps_its_commits_as_a_branch() {
     let (mut rt, key) = open(&repo);
     settle(&mut rt, &key);
 
-    let info = worktree_info(&mut rt, &key, &wt);
-    assert_eq!(info.unreferenced, 1);
-    assert_eq!(info.operation, None);
-    assert_eq!(info.branch, None);
-    assert_eq!(info.head.as_deref(), Some(head.as_str()));
+    // Case: rebasing.
+    let info = worktree_info(&mut rt, &key, &rebasing);
+    assert!(
+        matches!(info.operation, Some(Operation::Rebase { .. })),
+        "rebasing"
+    );
+    assert_eq!(info.branch.as_deref(), Some("topic"), "rebasing");
+    assert_eq!(info.unreferenced, 0, "rebasing");
 
+    // Case: detached, kept as a branch.
+    let info = worktree_info(&mut rt, &key, &wt);
+    assert_eq!(info.unreferenced, 1, "detached");
+    assert_eq!(info.operation, None, "detached");
+    assert_eq!(info.branch, None, "detached");
+    assert_eq!(info.head.as_deref(), Some(head.as_str()), "detached");
     let job = rt.remove_worktree_keeping(&key, wt.clone(), false, "rescued".into(), head.clone());
     succeed(&mut rt, &key, job);
-    assert!(!wt.exists());
-    assert_eq!(repo.git(&["rev-parse", "refs/heads/rescued"]), head);
-}
-
-#[test]
-fn a_rebasing_worktree_names_its_branch() {
-    let repo = repo_with_topic();
-    let wt = repo.sibling("rebasing");
-    repo.git(&["worktree", "add", "--quiet", &path_arg(&wt), "topic"]);
-    // topic changes a.txt; main changes it too: the rebase stops.
-    std::fs::write(wt.join("a.txt"), "topic\n").unwrap();
-    repo.command_in(&wt)
-        .args(["commit", "--quiet", "-am", "topic a"])
-        .run()
-        .unwrap();
-    repo.commit("a.txt", "main\n", "main a");
-    let stopped = repo.command_in(&wt).args(["rebase", "main"]).run();
-    assert!(stopped.is_err(), "the rebase should stop on a conflict");
-    let (mut rt, key) = open(&repo);
-    settle(&mut rt, &key);
-
-    let info = worktree_info(&mut rt, &key, &wt);
-    assert!(matches!(info.operation, Some(Operation::Rebase { .. })));
-    assert_eq!(info.branch.as_deref(), Some("topic"));
-    assert_eq!(info.unreferenced, 0);
+    assert!(!wt.exists(), "detached: removed");
+    assert_eq!(
+        repo.git(&["rev-parse", "refs/heads/rescued"]),
+        head,
+        "detached: kept"
+    );
 }

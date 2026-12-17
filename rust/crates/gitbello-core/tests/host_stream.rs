@@ -135,10 +135,15 @@ fn wait_counted(rt: &mut Runtime, key: &Path, host: StreamHost) {
     });
 }
 
+/// One topic repository walks Compare's All files mode: the cards follow
+/// the list and its filter, Find and F7 cross files, a focused commit shows
+/// its own files, then the working copy side reloads a card that changed.
 #[test]
-fn compare_cards_follow_the_list_and_its_filter() {
-    let (repo, _) = topic_repo();
+fn compare_cards_find_a_focused_commit_and_the_working_copy() {
+    let (repo, second) = topic_repo();
     let (mut rt, key) = compare_on(&repo, request("main", rev("topic")));
+
+    // The cards follow the list and its filter.
     assert_eq!(entries(&rt, &key, C), ["a.txt", "b.txt", "c.txt"]);
     let generation = rt.repo(&key).unwrap().stream_generation(C);
 
@@ -170,38 +175,8 @@ fn compare_cards_follow_the_list_and_its_filter() {
 
     // History's stream is another host: it stays off.
     assert!(!rt.repo(&key).unwrap().stream_on(StreamHost::Commit));
-}
 
-#[test]
-fn a_focused_commit_shows_its_own_files_and_back() {
-    let (repo, second) = topic_repo();
-    let (mut rt, key) = compare_on(&repo, request("main", rev("topic")));
-    let generation = |rt: &Runtime| rt.repo(&key).unwrap().stream_generation(C);
-    let before = generation(&rt);
-    rt.set_stream_collapsed(&key, C, 0, true);
-
-    rt.focus_compare_commit(&key, Some(&second));
-    assert_eq!(rt.repo(&key).unwrap().stream_entry_count(C), 0, "loading");
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key).unwrap().stream_entry_count(C) > 0
-    });
-    assert_eq!(entries(&rt, &key, C), ["b.txt", "c.txt"]);
-    assert!(generation(&rt) > before);
-
-    let during = generation(&rt);
-    rt.focus_compare_commit(&key, None);
-    assert_eq!(
-        entries(&rt, &key, C),
-        ["a.txt (collapsed)", "b.txt", "c.txt"],
-        "kept by comparison"
-    );
-    assert!(generation(&rt) > during);
-}
-
-#[test]
-fn compare_find_and_f7_cross_files() {
-    let (repo, _) = topic_repo();
-    let (mut rt, key) = compare_on(&repo, request("main", rev("topic")));
+    // Find and F7 cross files.
     rt.set_stream_find(&key, C, query("needle"));
     wait_counted(&mut rt, &key, C);
     let info = rt.repo(&key).unwrap().stream_find_info(C).unwrap();
@@ -230,6 +205,64 @@ fn compare_find_and_f7_cross_files() {
         .unwrap();
     assert_eq!(change.file, b);
     assert!(matches!(change.to, ChangeStop::Row(_)));
+
+    // A focused commit shows its own files, and back.
+    let generation = |rt: &Runtime| rt.repo(&key).unwrap().stream_generation(C);
+    let before = generation(&rt);
+    rt.set_stream_collapsed(&key, C, 0, true);
+
+    rt.focus_compare_commit(&key, Some(&second));
+    assert_eq!(rt.repo(&key).unwrap().stream_entry_count(C), 0, "loading");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).unwrap().stream_entry_count(C) > 0
+    });
+    assert_eq!(entries(&rt, &key, C), ["b.txt", "c.txt"]);
+    assert!(generation(&rt) > before);
+
+    let during = generation(&rt);
+    rt.focus_compare_commit(&key, None);
+    assert_eq!(
+        entries(&rt, &key, C),
+        ["a.txt (collapsed)", "b.txt", "c.txt"],
+        "kept by comparison"
+    );
+    assert!(generation(&rt) > during);
+
+    // Against the working copy, a card loads again when its file changes.
+    repo.write("a.txt", "a 1 edited\na 2\n");
+    rt.open_compare(&key, request("topic", CompareSide::WorkingCopy));
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| {
+            s.compare().is_some_and(|c| !c.is_loading()) && s.stream_entry_count(C) == 1
+        })
+    });
+    assert_eq!(entries(&rt, &key, C), ["a.txt"]);
+    load_all(&mut rt, &key, C);
+    let a = file_of(&rt, &key, C, "a.txt");
+    let text = |rt: &Runtime| {
+        let diff = rt.repo(&key).unwrap().diff_in(slot(C, a)).unwrap();
+        diff.diff()
+            .map(|d| {
+                d.lines(0, usize::MAX)
+                    .map(|l| String::from_utf8_lossy(l.text).into_owned())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    };
+    assert!(text(&rt).contains("edited"));
+    let generation = rt.repo(&key).unwrap().stream_generation(C);
+
+    repo.write("a.txt", "a 1 changed again\na 2\n");
+    rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Status));
+    poll_until(&mut rt, |rt, _| {
+        loaded(rt, &key, C, a) && text(rt).contains("changed again")
+    });
+    assert_eq!(
+        rt.repo(&key).unwrap().stream_generation(C),
+        generation,
+        "the same files keep their cards"
+    );
 }
 
 #[test]
@@ -261,40 +294,6 @@ fn compare_groups_hide_their_cards_until_find_reveals_them() {
         "opened in the list too, the card open"
     );
     assert!(rt.repo(&key).unwrap().compare().unwrap().rows().groups()[0].open);
-}
-
-#[test]
-fn working_copy_cards_load_again_when_their_file_changes() {
-    let (repo, _) = topic_repo();
-    repo.write("a.txt", "a 1 edited\na 2\n");
-    let (mut rt, key) = compare_on(&repo, request("topic", CompareSide::WorkingCopy));
-    assert_eq!(entries(&rt, &key, C), ["a.txt"]);
-    load_all(&mut rt, &key, C);
-    let a = file_of(&rt, &key, C, "a.txt");
-    let text = |rt: &Runtime| {
-        let diff = rt.repo(&key).unwrap().diff_in(slot(C, a)).unwrap();
-        diff.diff()
-            .map(|d| {
-                d.lines(0, usize::MAX)
-                    .map(|l| String::from_utf8_lossy(l.text).into_owned())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default()
-    };
-    assert!(text(&rt).contains("edited"));
-    let generation = rt.repo(&key).unwrap().stream_generation(C);
-
-    repo.write("a.txt", "a 1 changed again\na 2\n");
-    rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Status));
-    poll_until(&mut rt, |rt, _| {
-        loaded(rt, &key, C, a) && text(rt).contains("changed again")
-    });
-    assert_eq!(
-        rt.repo(&key).unwrap().stream_generation(C),
-        generation,
-        "the same files keep their cards"
-    );
 }
 
 #[test]

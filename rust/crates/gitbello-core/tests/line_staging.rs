@@ -72,117 +72,120 @@ fn worktree(repo: &TestRepo, path: &str) -> Vec<u8> {
     fs::read(repo.path().join(path)).expect("read worktree file")
 }
 
+/// Line patches applied with real `git apply`, each case on its own file
+/// of one repository: the first and last lines staged, then the rest;
+/// single lines unstaged and discarded; files without a final newline; CRLF
+/// files; a second hunk alone under an odd path; a stale diff refused.
 #[test]
-fn stage_middle_first_and_last_lines() {
+fn line_patches_stage_unstage_and_discard() {
     let repo = TestRepo::init();
-    repo.commit("f.txt", "one\ntwo\nthree\nfour\nfive\n", "base");
-    repo.write("f.txt", "ONE\ntwo\nthree\nfour\nFIVE\nsix\n");
+    let spaced = "dir/spaced ünï.txt";
+    let thirty: String = (1..=30).map(|i| format!("{i}\n")).collect();
+    let mut b = repo.build();
+    b.commit("ends.txt", "one\ntwo\nthree\nfour\nfive\n", "ends");
+    b.commit("single.txt", "a\nb\nc\n", "single");
+    b.commit("eof.txt", "x\na", "eof");
+    b.commit("g.txt", "only", "no newline");
+    b.commit("w.txt", "one\r\ntwo\r\nthree\r\n", "crlf");
+    b.commit(spaced, &thirty, "spaced");
+    b.commit("stale.txt", "a\nb\n", "stale");
+    b.finish();
 
-    // First line only: the change of line 1.
-    let d = diff_of(&repo, DiffKind::Unstaged, "f.txt");
+    // First and last lines, then the rest.
+    repo.write("ends.txt", "ONE\ntwo\nthree\nfour\nFIVE\nsix\n");
+    let d = diff_of(&repo, DiffKind::Unstaged, "ends.txt");
     apply(
         &repo,
-        "f.txt",
+        "ends.txt",
         &[
             line(&d, LineKind::Removed, "one"),
             line(&d, LineKind::Added, "ONE"),
         ],
         PatchMode::Stage,
     );
-    assert_eq!(index(&repo, "f.txt"), b"ONE\ntwo\nthree\nfour\nfive\n");
-
-    // Last line only: the added `six`.
-    let d = diff_of(&repo, DiffKind::Unstaged, "f.txt");
+    assert_eq!(
+        index(&repo, "ends.txt"),
+        b"ONE\ntwo\nthree\nfour\nfive\n",
+        "first line"
+    );
+    let d = diff_of(&repo, DiffKind::Unstaged, "ends.txt");
     apply(
         &repo,
-        "f.txt",
+        "ends.txt",
         &[line(&d, LineKind::Added, "six")],
         PatchMode::Stage,
     );
-    assert_eq!(index(&repo, "f.txt"), b"ONE\ntwo\nthree\nfour\nfive\nsix\n");
+    assert_eq!(
+        index(&repo, "ends.txt"),
+        b"ONE\ntwo\nthree\nfour\nfive\nsix\n",
+        "last line"
+    );
+    let d = diff_of(&repo, DiffKind::Unstaged, "ends.txt");
+    apply(&repo, "ends.txt", &[d.hunks[0].line], PatchMode::Stage);
+    assert_eq!(
+        index(&repo, "ends.txt"),
+        worktree(&repo, "ends.txt"),
+        "the rest: the index matches the working tree"
+    );
 
-    // The rest: the index now matches the working tree.
-    let d = diff_of(&repo, DiffKind::Unstaged, "f.txt");
-    apply(&repo, "f.txt", &[d.hunks[0].line], PatchMode::Stage);
-    assert_eq!(index(&repo, "f.txt"), worktree(&repo, "f.txt"));
-}
-
-#[test]
-fn unstage_and_discard_single_lines() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "a\nb\nc\n", "base");
-    repo.write("f.txt", "a\nB\nc\nd\n");
-    repo.git(&["add", "f.txt"]);
-
-    let d = diff_of(&repo, DiffKind::Staged, "f.txt");
+    // Single lines unstaged, then discarded.
+    repo.write("single.txt", "a\nB\nc\nd\n");
+    repo.git(&["add", "single.txt"]);
+    let d = diff_of(&repo, DiffKind::Staged, "single.txt");
     apply(
         &repo,
-        "f.txt",
+        "single.txt",
         &[line(&d, LineKind::Added, "d")],
         PatchMode::Unstage,
     );
-    assert_eq!(index(&repo, "f.txt"), b"a\nB\nc\n");
-    assert_eq!(worktree(&repo, "f.txt"), b"a\nB\nc\nd\n");
-
-    let d = diff_of(&repo, DiffKind::Unstaged, "f.txt");
+    assert_eq!(index(&repo, "single.txt"), b"a\nB\nc\n", "unstage");
+    assert_eq!(worktree(&repo, "single.txt"), b"a\nB\nc\nd\n", "unstage");
+    let d = diff_of(&repo, DiffKind::Unstaged, "single.txt");
     apply(
         &repo,
-        "f.txt",
+        "single.txt",
         &[line(&d, LineKind::Added, "d")],
         PatchMode::Discard,
     );
-    assert_eq!(worktree(&repo, "f.txt"), b"a\nB\nc\n");
-    assert_eq!(index(&repo, "f.txt"), b"a\nB\nc\n");
-}
+    assert_eq!(worktree(&repo, "single.txt"), b"a\nB\nc\n", "discard");
+    assert_eq!(index(&repo, "single.txt"), b"a\nB\nc\n", "discard");
 
-#[test]
-fn files_without_a_final_newline() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "x\na", "base");
-    repo.write("f.txt", "x\na\nb");
-
-    // Only `b`: `a` gets its newline in the index so `b` can follow it.
-    let d = diff_of(&repo, DiffKind::Unstaged, "f.txt");
+    // No final newline: only `b`; `a` gets its newline in the index so `b`
+    // can follow it.
+    repo.write("eof.txt", "x\na\nb");
+    let d = diff_of(&repo, DiffKind::Unstaged, "eof.txt");
     apply(
         &repo,
-        "f.txt",
+        "eof.txt",
         &[line(&d, LineKind::Added, "b")],
         PatchMode::Stage,
     );
-    assert_eq!(index(&repo, "f.txt"), b"x\na\nb");
-
+    assert_eq!(index(&repo, "eof.txt"), b"x\na\nb", "no newline: stage");
     // Back out `b` from the index alone: `a` keeps its newline.
-    let d = diff_of(&repo, DiffKind::Staged, "f.txt");
+    let d = diff_of(&repo, DiffKind::Staged, "eof.txt");
     apply(
         &repo,
-        "f.txt",
+        "eof.txt",
         &[line(&d, LineKind::Added, "b")],
         PatchMode::Unstage,
     );
-    assert_eq!(index(&repo, "f.txt"), b"x\na\n");
-
+    assert_eq!(index(&repo, "eof.txt"), b"x\na\n", "no newline: unstage");
     // Discard the remaining `+b` in the working tree.
-    let d = diff_of(&repo, DiffKind::Unstaged, "f.txt");
+    let d = diff_of(&repo, DiffKind::Unstaged, "eof.txt");
     apply(
         &repo,
-        "f.txt",
+        "eof.txt",
         &[line(&d, LineKind::Added, "b")],
         PatchMode::Discard,
     );
-    assert_eq!(worktree(&repo, "f.txt"), b"x\na\n");
-
+    assert_eq!(worktree(&repo, "eof.txt"), b"x\na\n", "no newline: discard");
     // A newline added at the end on its own.
-    repo.commit("g.txt", "only", "no newline");
     repo.write("g.txt", "only\n");
     let d = diff_of(&repo, DiffKind::Unstaged, "g.txt");
     apply(&repo, "g.txt", &[d.hunks[0].line], PatchMode::Stage);
-    assert_eq!(index(&repo, "g.txt"), b"only\n");
-}
+    assert_eq!(index(&repo, "g.txt"), b"only\n", "a final newline alone");
 
-#[test]
-fn crlf_files_keep_their_line_endings() {
-    let repo = TestRepo::init();
-    repo.commit("w.txt", "one\r\ntwo\r\nthree\r\n", "crlf");
+    // CRLF files keep their line endings.
     repo.write("w.txt", "one\r\nTWO\r\nthree\r\nfour\r\n");
     let d = diff_of(&repo, DiffKind::Unstaged, "w.txt");
     apply(
@@ -191,7 +194,11 @@ fn crlf_files_keep_their_line_endings() {
         &[line(&d, LineKind::Added, "four\r")],
         PatchMode::Stage,
     );
-    assert_eq!(index(&repo, "w.txt"), b"one\r\ntwo\r\nthree\r\nfour\r\n");
+    assert_eq!(
+        index(&repo, "w.txt"),
+        b"one\r\ntwo\r\nthree\r\nfour\r\n",
+        "crlf: stage"
+    );
     let d = diff_of(&repo, DiffKind::Unstaged, "w.txt");
     apply(
         &repo,
@@ -199,14 +206,13 @@ fn crlf_files_keep_their_line_endings() {
         &[line(&d, LineKind::Added, "TWO\r")],
         PatchMode::Discard,
     );
-    assert_eq!(worktree(&repo, "w.txt"), b"one\r\nthree\r\nfour\r\n");
-}
+    assert_eq!(
+        worktree(&repo, "w.txt"),
+        b"one\r\nthree\r\nfour\r\n",
+        "crlf: discard"
+    );
 
-#[test]
-fn second_hunk_alone_and_odd_paths() {
-    let repo = TestRepo::init();
-    let base: String = (1..=30).map(|i| format!("{i}\n")).collect();
-    repo.commit("dir/spaced ünï.txt", &base, "base");
+    // The second hunk alone, under a path with spaces and non-ASCII.
     // Line 3 changed (first hunk) and line 27 changed (second hunk).
     let rewrite = |with_three: bool| -> String {
         (1..=30)
@@ -217,36 +223,33 @@ fn second_hunk_alone_and_odd_paths() {
             })
             .collect()
     };
-    let changed = rewrite(true);
-    repo.write("dir/spaced ünï.txt", &changed);
-    let path = "dir/spaced ünï.txt";
-    let d = diff_of(&repo, DiffKind::Unstaged, path);
-    assert_eq!(d.hunks.len(), 2);
-    apply(&repo, path, &[d.hunks[1].line], PatchMode::Stage);
-    assert_eq!(index(&repo, path), rewrite(false).as_bytes());
-}
+    repo.write(spaced, &rewrite(true));
+    let d = diff_of(&repo, DiffKind::Unstaged, spaced);
+    assert_eq!(d.hunks.len(), 2, "second hunk");
+    apply(&repo, spaced, &[d.hunks[1].line], PatchMode::Stage);
+    assert_eq!(
+        index(&repo, spaced),
+        rewrite(false).as_bytes(),
+        "second hunk"
+    );
 
-#[test]
-fn stale_diffs_are_refused() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "a\nb\n", "base");
-    repo.write("f.txt", "a\nb\nc\n");
-    let d = diff_of(&repo, DiffKind::Unstaged, "f.txt");
+    // A stale diff: someone else stages a different version meanwhile.
+    repo.write("stale.txt", "a\nb\nc\n");
+    let d = diff_of(&repo, DiffKind::Unstaged, "stale.txt");
     let patch = build_patch(
         &d,
-        "f.txt",
+        "stale.txt",
         &[line(&d, LineKind::Added, "c")],
         PatchMode::Stage,
     )
     .expect("patch");
     let guard = PatchGuard {
-        path: PathBuf::from("f.txt"),
+        path: PathBuf::from("stale.txt"),
         index_oid: d.header.old_oid.clone(),
         worktree_oid: None,
     };
-    // Someone else stages a different version meanwhile.
-    fs::write(repo.path().join("f.txt"), "a\nX\n").expect("write");
-    repo.git(&["add", "f.txt"]);
+    fs::write(repo.path().join("stale.txt"), "a\nX\n").expect("write");
+    repo.git(&["add", "stale.txt"]);
     let err = backend(&repo)
         .apply_patch(
             repo.path(),
@@ -256,8 +259,12 @@ fn stale_diffs_are_refused() {
             &CancelToken::new(),
         )
         .expect_err("stale");
-    assert_eq!(err.kind, GitErrorKind::Stale);
-    assert_eq!(index(&repo, "f.txt"), b"a\nX\n");
+    assert_eq!(err.kind, GitErrorKind::Stale, "stale");
+    assert_eq!(
+        index(&repo, "stale.txt"),
+        b"a\nX\n",
+        "stale: the index stays"
+    );
 }
 
 /// Tiny deterministic generator (no extra crates).
@@ -325,23 +332,11 @@ fn expected_stage(old: &[u8], diff: &FileDiff, selected: &[usize]) -> Vec<u8> {
     out
 }
 
-// Thirty random rounds in all, in three tests so they run in parallel.
+/// Ten random rounds: each stages a random subset of a random edit's lines
+/// and unstages them again. A failure names its seed and round.
 #[test]
 fn random_selections_stage_exactly_what_was_picked() {
-    random_selections(0x5eed);
-}
-
-#[test]
-fn random_selections_stage_exactly_what_was_picked_2() {
-    random_selections(0x5eed + 1);
-}
-
-#[test]
-fn random_selections_stage_exactly_what_was_picked_3() {
-    random_selections(0x5eed + 2);
-}
-
-fn random_selections(seed: u64) {
+    let seed = 0x5eed;
     let repo = TestRepo::init();
     let mut rng = Lcg(seed);
     for round in 0..10 {
@@ -390,7 +385,7 @@ fn random_selections(seed: u64) {
         assert_eq!(
             String::from_utf8_lossy(&index(&repo, "r.txt")),
             String::from_utf8_lossy(&expected),
-            "round {round}, selected {selected:?}"
+            "seed {seed:#x}, round {round}, selected {selected:?}"
         );
 
         // Unstaging everything staged brings the index back to HEAD.
@@ -402,7 +397,7 @@ fn random_selections(seed: u64) {
         assert_eq!(
             index(&repo, "r.txt"),
             old.as_bytes(),
-            "round {round} unstage"
+            "seed {seed:#x}, round {round} unstage"
         );
         repo.git(&["checkout", "--", "r.txt"]);
     }

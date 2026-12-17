@@ -122,30 +122,41 @@ fn with_remote_tags() -> TestRepo {
 }
 
 #[test]
-fn states_follow_the_remote_once_fetched_and_remote_only_tags_are_listed() {
+fn remote_states_follow_fetches_pushes_and_deletes() {
     let repo = with_remote_tags();
     let (mut rt, key) = open(&repo);
     settle(&mut rt, &key);
-    let before = rows(&mut rt, &key);
-    assert!(before.iter().all(|r| r.state == TagState::Unknown));
-    assert_eq!(names(&before), ["pushed", "moved", "local", "local2"]);
 
+    // Before a fetch: no states, and Push all has nothing to go on.
+    let before = rows(&mut rt, &key);
+    assert!(
+        before.iter().all(|r| r.state == TagState::Unknown),
+        "before a fetch"
+    );
+    assert_eq!(names(&before), ["pushed", "moved", "local", "local2"]);
+    assert_eq!(
+        rt.push_tags(&key, &["local".to_owned()]),
+        None,
+        "not before the remote's tags are known"
+    );
+
+    // Fetched: states follow the remote, remote-only tags are listed.
     ok(&mut rt, &key, |rt| rt.fetch(&key));
-    let rows = rows(&mut rt, &key);
-    assert_eq!(row(&rows, "pushed").state, TagState::Pushed, "peeled");
-    assert_eq!(row(&rows, "local").state, TagState::Local);
-    assert_eq!(row(&rows, "local2").state, TagState::Local);
-    assert_eq!(row(&rows, "moved").state, TagState::Differs);
-    let gone = row(&rows, "gone");
-    assert_eq!(gone.state, TagState::RemoteOnly);
+    let rows_now = rows(&mut rt, &key);
+    assert_eq!(row(&rows_now, "pushed").state, TagState::Pushed, "peeled");
+    assert_eq!(row(&rows_now, "local").state, TagState::Local);
+    assert_eq!(row(&rows_now, "local2").state, TagState::Local);
+    assert_eq!(row(&rows_now, "moved").state, TagState::Differs);
+    let gone = row(&rows_now, "gone");
+    assert_eq!(gone.state, TagState::RemoteOnly, "remote only");
     assert_eq!(gone.subject, "Newer commit", "its commit is here");
     assert!(gone.date.is_some());
     // `far`'s commit is on no branch: the fetch did not bring it.
-    let far = row(&rows, "far");
-    assert_eq!(far.state, TagState::RemoteOnly);
+    let far = row(&rows_now, "far");
+    assert_eq!(far.state, TagState::RemoteOnly, "remote only, far");
     assert!(far.subject.is_empty() && far.date.is_none(), "{far:?}");
     assert_eq!(
-        rows.last().map(|r| r.name.as_str()),
+        rows_now.last().map(|r| r.name.as_str()),
         Some("far"),
         "undated last"
     );
@@ -155,74 +166,58 @@ fn states_follow_the_remote_once_fetched_and_remote_only_tags_are_listed() {
         state.local_only_tags(),
         Some(vec!["local".to_owned(), "local2".to_owned()])
     );
-}
 
-#[test]
-fn fetching_one_tag_brings_only_it() {
-    let repo = with_remote_tags();
-    let (mut rt, key) = open(&repo);
-    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    // Fetching one tag brings only it.
     ok(&mut rt, &key, |rt| rt.fetch_tag(&key, "far"));
-    assert!(repo.git(&["tag", "--list"]).contains("far"));
+    assert!(repo.git(&["tag", "--list"]).contains("far"), "fetch one");
     assert!(
         !repo.git(&["tag", "--list"]).contains("gone"),
-        "only the one"
+        "fetch one: only the one"
     );
-    let rows = rows(&mut rt, &key);
-    let far = row(&rows, "far");
-    assert_eq!(far.state, TagState::Pushed);
-    assert_eq!(far.subject, "Far commit");
-    assert_eq!(row(&rows, "gone").state, TagState::RemoteOnly);
-}
+    let rows_now = rows(&mut rt, &key);
+    let far = row(&rows_now, "far");
+    assert_eq!(far.state, TagState::Pushed, "fetch one");
+    assert_eq!(far.subject, "Far commit", "fetch one");
+    assert_eq!(row(&rows_now, "gone").state, TagState::RemoteOnly);
 
-#[test]
-fn push_all_pushes_local_tags_in_one_push_and_skips_differing_ones() {
-    let repo = with_remote_tags();
-    let (mut rt, key) = open(&repo);
-    assert_eq!(
-        rt.push_tags(&key, &["local".to_owned()]),
-        None,
-        "not before the remote's tags are known"
-    );
-    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    // Push all pushes the local tags in one push and never forces one that
+    // differs.
     let moved_there = repo.git(&["ls-remote", "origin", "refs/tags/moved"]);
     let wanted = ["local", "local2", "moved", "pushed"].map(str::to_owned);
     ok(&mut rt, &key, |rt| rt.push_tags(&key, &wanted));
     let there = remote_tags(&repo);
-    assert!(there.contains("refs/tags/local\n") || there.contains("refs/tags/local\r"));
-    assert!(there.contains("refs/tags/local2"));
+    assert!(
+        there.contains("refs/tags/local\n") || there.contains("refs/tags/local\r"),
+        "push all: {there}"
+    );
+    assert!(there.contains("refs/tags/local2"), "push all: {there}");
     assert_eq!(
         repo.git(&["ls-remote", "origin", "refs/tags/moved"]),
         moved_there,
         "never forced"
     );
-    let rows = rows(&mut rt, &key);
-    assert_eq!(row(&rows, "local").state, TagState::Pushed);
-    assert_eq!(row(&rows, "local2").state, TagState::Pushed);
-    assert_eq!(row(&rows, "moved").state, TagState::Differs);
+    let rows_now = rows(&mut rt, &key);
+    assert_eq!(row(&rows_now, "local").state, TagState::Pushed, "push all");
+    assert_eq!(row(&rows_now, "local2").state, TagState::Pushed, "push all");
+    assert_eq!(row(&rows_now, "moved").state, TagState::Differs, "push all");
     assert_eq!(rt.repo(&key).expect("open").local_only_tags(), Some(vec![]));
     assert_eq!(
         rt.push_tags(&key, &["moved".to_owned()]),
         None,
         "nothing left"
     );
-}
 
-#[test]
-fn deleting_on_the_remote_only_keeps_the_local_tag() {
-    let repo = with_remote_tags();
-    let (mut rt, key) = open(&repo);
-    ok(&mut rt, &key, |rt| rt.fetch(&key));
+    // Deleting on the remote only keeps the local tag.
     ok(&mut rt, &key, |rt| rt.delete_remote_tag(&key, "gone"));
     ok(&mut rt, &key, |rt| rt.delete_remote_tag(&key, "pushed"));
     let there = remote_tags(&repo);
-    assert!(!there.contains("refs/tags/gone"), "{there}");
-    assert!(!there.contains("refs/tags/pushed"), "{there}");
+    assert!(!there.contains("refs/tags/gone"), "delete: {there}");
+    assert!(!there.contains("refs/tags/pushed"), "delete: {there}");
     assert!(
         repo.git(&["tag", "--list"]).contains("pushed"),
-        "local kept"
+        "delete: local kept"
     );
-    let rows = rows(&mut rt, &key);
-    assert!(!names(&rows).contains(&"gone"));
-    assert_eq!(row(&rows, "pushed").state, TagState::Local);
+    let rows_now = rows(&mut rt, &key);
+    assert!(!names(&rows_now).contains(&"gone"), "delete");
+    assert_eq!(row(&rows_now, "pushed").state, TagState::Local, "delete");
 }

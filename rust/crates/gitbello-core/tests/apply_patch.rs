@@ -69,8 +69,10 @@ fn read(repo: &TestRepo, file: &str) -> String {
     fs::read_to_string(repo.path().join(file)).unwrap_or_default()
 }
 
+/// A plain diff applies to the working copy and undoes; a file that is not
+/// a patch and a patch that does not fit are refused.
 #[test]
-fn a_plain_diff_applies_to_the_working_copy_and_undoes() {
+fn a_plain_diff_applies_and_undoes_and_misfits_are_refused() {
     let repo = repo_with_topic();
     let patch = plain_diff(&repo, "topic.diff");
     let (mut rt, key) = open(&repo);
@@ -110,64 +112,121 @@ fn a_plain_diff_applies_to_the_working_copy_and_undoes() {
         "the added file is gone"
     );
     assert_eq!(repo.git(&["status", "--porcelain=v1", "-uall"]), "");
+
+    // Case: not a patch.
+    let notes = repo.sibling("notes.txt");
+    fs::write(&notes, "just text\n").expect("write");
+    assert!(!is_patch_file(&notes), "not a patch");
+    assert!(!is_patch_file(&repo.sibling("missing.patch")), "missing");
+    check(&mut rt, &key, &[notes]);
+    let state = rt.repo(&key).expect("the repository");
+    assert_eq!(
+        state.patch_check_error(),
+        Some("Not a patch"),
+        "not a patch"
+    );
+    assert!(state.patch_check().is_none(), "not a patch");
+
+    // Case: a patch from elsewhere that does not fit.
+    let other = repo.sibling("other.diff");
+    fs::write(
+        &other,
+        "diff --git a/f.txt b/f.txt\nindex 1234567..89abcde 100644\n--- a/f.txt\n+++ b/f.txt\n\
+@@ -1,2 +1,2 @@\n-uno\n+UNO\n dos\n",
+    )
+    .expect("write");
+    check(&mut rt, &key, &[other]);
+    let checked = rt
+        .repo(&key)
+        .and_then(|s| s.patch_check())
+        .expect("the check");
+    assert!(!checked.check.applies(), "elsewhere: {:?}", checked.check);
+    assert_eq!(
+        rt.apply_patch_file(&key, ApplyHow::Changes),
+        None,
+        "elsewhere"
+    );
 }
 
+/// A mailbox: blocked by uncommitted changes, applied as changes only,
+/// as commits undone as one run, and as a folder of files in name order.
 #[test]
-fn a_mailbox_becomes_commits_undone_as_one_run() {
+fn a_mailbox_applies_as_changes_or_as_commits_in_name_order() {
     let repo = repo_with_topic();
     let patch = mailbox(&repo, "series.mbox");
     let before = repo.head();
     let (mut rt, key) = open(&repo);
+
+    // Case: uncommitted changes block commits.
+    repo.write("f.txt", "a\nb\nc\nlocal\n");
+    settle(&mut rt, &key);
+    check(&mut rt, &key, std::slice::from_ref(&patch));
+    let state = rt.repo(&key).expect("the repository");
+    assert_eq!(
+        state.patch_commits_block(),
+        Some(CommitsBlock::EditedFiles(vec![PathBuf::from("f.txt")])),
+        "edited"
+    );
+    assert_eq!(rt.apply_patch_file(&key, ApplyHow::Commits), None, "edited");
+    repo.git(&["checkout", "--", "f.txt"]);
+    repo.write("other.txt", "staged\n");
+    repo.git(&["add", "other.txt"]);
+    settle(&mut rt, &key);
+    assert_eq!(
+        rt.repo(&key).and_then(|s| s.patch_commits_block()),
+        Some(CommitsBlock::StagedChanges),
+        "staged"
+    );
+    repo.git(&["reset", "--hard", "--quiet"]);
+    settle(&mut rt, &key);
+
+    // Case: changes only.
+    check(&mut rt, &key, std::slice::from_ref(&patch));
+    ok(&mut rt, &key, |rt| {
+        rt.apply_patch_file(&key, ApplyHow::Changes)
+    });
+    assert_eq!(repo.head(), before, "changes: no commit");
+    assert_eq!(read(&repo, "f.txt"), "a\nB\nc\n", "changes");
+    assert_eq!(read(&repo, "g.txt"), "new\n", "changes");
+    repo.git(&["reset", "--hard", "--quiet"]);
+    repo.git(&["clean", "-fdq"]);
+    settle(&mut rt, &key);
+
+    // Case: commits, undone as one run.
     check(&mut rt, &key, &[patch]);
     let checked = rt
         .repo(&key)
         .and_then(|s| s.patch_check())
         .expect("the check");
-    assert_eq!(checked.patch.format, PatchFormat::Mailbox);
+    assert_eq!(checked.patch.format, PatchFormat::Mailbox, "commits");
     let subjects: Vec<&str> = checked
         .patch
         .commits
         .iter()
         .map(|c| c.subject.as_str())
         .collect();
-    assert_eq!(subjects, ["Change b", "Add g"]);
-
+    assert_eq!(subjects, ["Change b", "Add g"], "commits");
     ok(&mut rt, &key, |rt| {
         rt.apply_patch_file(&key, ApplyHow::Commits)
     });
     assert_eq!(
         repo.git(&["log", "--format=%s", "-2"]),
         "Add g\nChange b",
-        "both commits, in order"
+        "commits: both, in order"
     );
-    assert_eq!(repo.git(&["status", "--porcelain=v1"]), "");
+    assert_eq!(repo.git(&["status", "--porcelain=v1"]), "", "commits");
     let undo = wait_run_undo(&mut rt, &key);
     let run = undo.run.expect("a run");
-    assert_eq!((run.operation, run.count), (Operation::ApplyMailbox, 2));
-    assert_eq!(undo.before, before);
-
+    assert_eq!(
+        (run.operation, run.count),
+        (Operation::ApplyMailbox, 2),
+        "commits"
+    );
+    assert_eq!(undo.before, before, "commits");
     ok(&mut rt, &key, |rt| rt.undo_rebase(&key));
-    assert_eq!(repo.head(), before);
-}
+    assert_eq!(repo.head(), before, "commits: undone");
 
-#[test]
-fn a_mailbox_can_apply_as_changes_only() {
-    let repo = repo_with_topic();
-    let patch = mailbox(&repo, "series.mbox");
-    let before = repo.head();
-    let (mut rt, key) = open(&repo);
-    check(&mut rt, &key, &[patch]);
-    ok(&mut rt, &key, |rt| {
-        rt.apply_patch_file(&key, ApplyHow::Changes)
-    });
-    assert_eq!(repo.head(), before, "no commit");
-    assert_eq!(read(&repo, "f.txt"), "a\nB\nc\n");
-    assert_eq!(read(&repo, "g.txt"), "new\n");
-}
-
-#[test]
-fn several_files_apply_in_name_order() {
-    let repo = repo_with_topic();
+    // Case: several files apply in name order.
     let dir = repo.sibling("series");
     fs::create_dir_all(&dir).expect("create the folder");
     repo.git(&[
@@ -182,21 +241,27 @@ fn several_files_apply_in_name_order() {
         .map(|e| e.expect("entry").path())
         .collect();
     files.reverse();
-    assert_eq!(files.len(), 2);
-    assert!(files.iter().all(|f| is_patch_file(f)));
-    let (mut rt, key) = open(&repo);
+    assert_eq!(files.len(), 2, "series");
+    assert!(files.iter().all(|f| is_patch_file(f)), "series");
     check(&mut rt, &key, &files);
     let checked = rt
         .repo(&key)
         .and_then(|s| s.patch_check())
         .expect("the check");
-    assert_eq!(checked.patch.commits.len(), 2);
-    assert_eq!(checked.patch.commits[0].subject, "Change b");
-    assert!(checked.sources[0].ends_with("0001-Change-b.patch"));
+    assert_eq!(checked.patch.commits.len(), 2, "series");
+    assert_eq!(checked.patch.commits[0].subject, "Change b", "series");
+    assert!(
+        checked.sources[0].ends_with("0001-Change-b.patch"),
+        "series"
+    );
     ok(&mut rt, &key, |rt| {
         rt.apply_patch_file(&key, ApplyHow::Commits)
     });
-    assert_eq!(repo.git(&["log", "--format=%s", "-2"]), "Add g\nChange b");
+    assert_eq!(
+        repo.git(&["log", "--format=%s", "-2"]),
+        "Add g\nChange b",
+        "series"
+    );
 }
 
 #[test]
@@ -251,55 +316,13 @@ fn a_mismatch_applies_three_way_with_conflicts_and_undoes() {
     );
 }
 
+/// `git am` stopping shows its patch and finishes as one run; then a merge
+/// in progress blocks applying.
 #[test]
-fn a_patch_from_elsewhere_that_does_not_fit_is_refused() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "one\ntwo\n", "Base");
-    let patch = repo.sibling("other.diff");
-    fs::write(
-        &patch,
-        "diff --git a/f.txt b/f.txt\nindex 1234567..89abcde 100644\n--- a/f.txt\n+++ b/f.txt\n\
-@@ -1,2 +1,2 @@\n-uno\n+UNO\n dos\n",
-    )
-    .expect("write");
-    let (mut rt, key) = open(&repo);
-    check(&mut rt, &key, &[patch]);
-    let checked = rt
-        .repo(&key)
-        .and_then(|s| s.patch_check())
-        .expect("the check");
-    assert!(!checked.check.applies(), "{:?}", checked.check);
-    assert_eq!(rt.apply_patch_file(&key, ApplyHow::Changes), None);
-}
-
-#[test]
-fn uncommitted_changes_block_commits() {
+fn git_am_stopping_finishes_as_one_run_and_an_operation_blocks_applying() {
     let repo = repo_with_topic();
     let patch = mailbox(&repo, "series.mbox");
-    repo.write("f.txt", "a\nb\nc\nlocal\n");
-    let (mut rt, key) = open(&repo);
-    check(&mut rt, &key, &[patch]);
-    let state = rt.repo(&key).expect("the repository");
-    assert_eq!(
-        state.patch_commits_block(),
-        Some(CommitsBlock::EditedFiles(vec![PathBuf::from("f.txt")]))
-    );
-    assert_eq!(rt.apply_patch_file(&key, ApplyHow::Commits), None);
-
-    repo.git(&["checkout", "--", "f.txt"]);
-    repo.write("other.txt", "staged\n");
-    repo.git(&["add", "other.txt"]);
-    settle(&mut rt, &key);
-    assert_eq!(
-        rt.repo(&key).and_then(|s| s.patch_commits_block()),
-        Some(CommitsBlock::StagedChanges)
-    );
-}
-
-#[test]
-fn git_am_stopping_shows_its_patch_and_finishes_as_one_run() {
-    let repo = repo_with_topic();
-    let patch = mailbox(&repo, "series.mbox");
+    let diff = plain_diff(&repo, "topic.diff");
     repo.commit("f.txt", "a\nX\nc\n", "Change b differently");
     let before = repo.head();
     let (mut rt, key) = open(&repo);
@@ -322,31 +345,18 @@ fn git_am_stopping_shows_its_patch_and_finishes_as_one_run() {
     let undo = wait_run_undo(&mut rt, &key);
     assert_eq!(undo.run.map(|r| r.count), Some(2));
     assert_eq!(undo.before, before);
-}
 
-#[test]
-fn other_files_are_not_patches() {
-    let repo = TestRepo::init();
-    repo.commit("f.txt", "one\n", "Base");
-    let notes = repo.sibling("notes.txt");
-    fs::write(&notes, "just text\n").expect("write");
-    assert!(!is_patch_file(&notes));
-    assert!(!is_patch_file(&repo.sibling("missing.patch")));
-    let (mut rt, key) = open(&repo);
-    check(&mut rt, &key, &[notes]);
-    let state = rt.repo(&key).expect("the repository");
-    assert_eq!(state.patch_check_error(), Some("Not a patch"));
-    assert!(state.patch_check().is_none());
-}
-
-#[test]
-fn an_operation_in_progress_blocks_applying() {
-    let repo = repo_with_topic();
-    let patch = plain_diff(&repo, "topic.diff");
+    // Case: an operation in progress blocks applying.
     repo.start_conflicting_merge("f.txt");
-    let (mut rt, key) = open(&repo);
     settle(&mut rt, &key);
-    assert!(rt.repo(&key).and_then(|s| s.apply_patch_block()).is_some());
-    check(&mut rt, &key, &[patch]);
-    assert_eq!(rt.apply_patch_file(&key, ApplyHow::Changes), None);
+    assert!(
+        rt.repo(&key).and_then(|s| s.apply_patch_block()).is_some(),
+        "operation"
+    );
+    check(&mut rt, &key, &[diff]);
+    assert_eq!(
+        rt.apply_patch_file(&key, ApplyHow::Changes),
+        None,
+        "operation"
+    );
 }

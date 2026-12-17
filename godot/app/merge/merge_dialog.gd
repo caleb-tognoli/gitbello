@@ -839,13 +839,17 @@ func _compare() -> void:
 
 # --- Move branches above ---------------------------------------------------------
 
-## How many other branches of the current branch's stack Restack would move
-## with it, when it sits directly on the stack's base and is rebased onto
-## that base (or what Restack goes onto); 0 otherwise (no box).
 func _stack_above() -> int:
 	if session == null:
 		return 0
-	var stack: Dictionary = session.stack()
+	return stack_above_of(session.stack(), _target, _stack_check)
+
+
+## How many other branches of `stack` (`RepoSession.stack`) Restack would
+## move with its current branch, when that branch sits directly on the
+## stack's base and is rebased onto `target`, the base (or what Restack goes
+## onto); 0 otherwise (no box). `check`, once loaded, counts what moves.
+static func stack_above_of(stack: Dictionary, target: String, check: Dictionary) -> int:
 	if stack.is_empty():
 		return 0
 	var on_base: bool = false
@@ -853,11 +857,11 @@ func _stack_above() -> int:
 		if bool(member["current"]):
 			on_base = String(member["parent"]) == String(stack["base"]) and not bool(member["parent_gone"]) \
 					and String(member["merged"]).is_empty()
-	var shown: String = _target.trim_prefix("refs/heads/").trim_prefix("refs/remotes/")
+	var shown: String = target.trim_prefix("refs/heads/").trim_prefix("refs/remotes/")
 	if not on_base or not (shown == String(stack["base"]) or shown == String(stack["onto"])):
 		return 0
-	if not _stack_check.is_empty():
-		return maxi(0, StackFlows.moving_count(_stack_check) - 1)
+	if not check.is_empty():
+		return maxi(0, StackFlows.moving_count(check) - 1)
 	return (stack["members"] as PackedStringArray).size() - 1
 
 

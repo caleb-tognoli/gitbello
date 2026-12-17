@@ -55,31 +55,29 @@ fn identity(rt: &Runtime, key: &Path) -> Option<(String, String, IdentitySource)
 }
 
 #[test]
-fn without_a_name_and_email_commit_asks_for_them() {
+fn says_where_the_identity_is_set_and_changes_it() {
     let repo = TestRepo::init();
     let dir = TempDir::new("identity");
     // Without it git may guess an email from the machine's name.
     let global = global_config(&dir, "[user]\n\tuseConfigOnly = true\n");
     let mut rt = runtime(&global);
     let key = open_with_identity(&mut rt, repo.path());
+
+    // Without a name and email, commit asks for them.
     let state = rt.repo(&key).unwrap();
     assert!(state.identity_missing());
     assert_eq!(
         state.commit_block_reason(false),
         Some(IDENTITY_MISSING_REASON)
     );
-}
 
-#[test]
-fn says_where_the_identity_is_set_and_changes_it() {
-    let repo = TestRepo::init();
-    let dir = TempDir::new("identity");
-    let global = global_config(
-        &dir,
-        "[user]\n\tname = Sam Lee\n\temail = sam@home.example\n",
-    );
-    let mut rt = runtime(&global);
-    let key = open_with_identity(&mut rt, repo.path());
+    // Edit name and email… globally: the worktree reads it again.
+    let job = rt
+        .set_identity(&key, "Sam Lee", "sam@home.example", IdentityScope::Global)
+        .expect("set");
+    poll_until(&mut rt, |rt, events| {
+        result(events, job).is_some() && identity(rt, &key).is_some()
+    });
     assert_eq!(
         identity(&rt, &key),
         Some((
@@ -88,6 +86,7 @@ fn says_where_the_identity_is_set_and_changes_it() {
             IdentitySource::Global
         ))
     );
+    assert!(!rt.repo(&key).unwrap().identity_missing());
 
     // Edit name and email… for this repository.
     let job = rt
@@ -133,7 +132,41 @@ fn says_where_the_identity_is_set_and_changes_it() {
     });
     assert_eq!(identity(&rt, &key).unwrap().2, IdentitySource::Repository);
 
-    // Edit name and email… globally.
+    // An included file is named; picking the global identity there writes
+    // one of its own, since the include would still win.
+    let other = TestRepo::init();
+    let include = dir.path().join("work.inc");
+    fs::write(&include, "[user]\n\temail = sam@work.example\n").unwrap();
+    // `gitdir:<worktree>/` matches the `.git` inside it (git adds `**`).
+    let gitdir = other.path().to_string_lossy().replace('\\', "/");
+    let include_path = include.to_string_lossy().replace('\\', "/");
+    let mut text = fs::read_to_string(&global).unwrap();
+    text.push_str(&format!(
+        "[includeIf \"gitdir/i:{gitdir}/\"]\n\tpath = {include_path}\n"
+    ));
+    fs::write(&global, text).unwrap();
+    let other_key = open_with_identity(&mut rt, other.path());
+    assert_eq!(
+        identity(&rt, &other_key),
+        Some((
+            "Sam Lee".into(),
+            "sam@work.example".into(),
+            IdentitySource::Include("work.inc".into())
+        ))
+    );
+    let job = rt
+        .use_identity(&other_key, "Sam Lee", "sam@home.example", true)
+        .expect("use");
+    poll_until(&mut rt, |rt, events| {
+        result(events, job).is_some()
+            && identity(rt, &other_key).is_some_and(|i| i.1 == "sam@home.example")
+    });
+    assert_eq!(
+        identity(&rt, &other_key).unwrap().2,
+        IdentitySource::Repository
+    );
+
+    // Edit name and email… globally rewrites the global file; an empty name is refused.
     let job = rt
         .set_identity(&key, "Sam Q. Lee", "sam@new.example", IdentityScope::Global)
         .expect("set");
@@ -146,43 +179,6 @@ fn says_where_the_identity_is_set_and_changes_it() {
     assert!(rt
         .set_identity(&key, "", "x@example.com", IdentityScope::Global)
         .is_none());
-}
-
-#[test]
-fn names_an_included_file_and_picking_global_keeps_the_include_out() {
-    let repo = TestRepo::init();
-    let dir = TempDir::new("identity");
-    let include = dir.path().join("work.inc");
-    fs::write(&include, "[user]\n\temail = sam@work.example\n").unwrap();
-    // `gitdir:<worktree>/` matches the `.git` inside it (git adds `**`).
-    let gitdir = repo.path().to_string_lossy().replace('\\', "/");
-    let include_path = include.to_string_lossy().replace('\\', "/");
-    let global = global_config(
-        &dir,
-        &format!(
-            "[user]\n\tname = Sam Lee\n\temail = sam@home.example\n\
-             [includeIf \"gitdir/i:{gitdir}/\"]\n\tpath = {include_path}\n"
-        ),
-    );
-    let mut rt = runtime(&global);
-    let key = open_with_identity(&mut rt, repo.path());
-    assert_eq!(
-        identity(&rt, &key),
-        Some((
-            "Sam Lee".into(),
-            "sam@work.example".into(),
-            IdentitySource::Include("work.inc".into())
-        ))
-    );
-    // The include still wins without a setting of its own: one is written.
-    let job = rt
-        .use_identity(&key, "Sam Lee", "sam@home.example", true)
-        .expect("use");
-    poll_until(&mut rt, |rt, events| {
-        result(events, job).is_some()
-            && identity(rt, &key).is_some_and(|i| i.1 == "sam@home.example")
-    });
-    assert_eq!(identity(&rt, &key).unwrap().2, IdentitySource::Repository);
 }
 
 #[test]
