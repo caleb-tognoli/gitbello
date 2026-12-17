@@ -811,6 +811,8 @@ pub struct ConflictState {
     /// A conflict without blocks shows the changed side's diff (in the
     /// Changes diff slot) instead of its card.
     changes: bool,
+    /// The repository's `writes_done` when the running load started.
+    writes_seen: u64,
 }
 
 impl ConflictState {
@@ -831,6 +833,7 @@ impl ConflictState {
             states: None,
             states_job: None,
             changes: false,
+            writes_seen: 0,
         }
     }
 
@@ -1008,6 +1011,9 @@ pub struct RepoState {
     conflict_undo: Vec<ConflictUndo>,
     /// The block choices of each conflicted file (see [`ChoiceHistory`]).
     choices: HashMap<PathBuf, ChoiceHistory>,
+    /// How many write jobs of the repository have ended: a conflicted
+    /// file's read that one ended beside may hold the file from before it.
+    writes_done: u64,
     merge_preview: Option<MergePreview>,
     merge_preview_requested: Option<String>,
     rebase_check: Option<RebaseCheck>,
@@ -1161,6 +1167,7 @@ impl RepoState {
             resolved: Vec::new(),
             conflict_undo: Vec::new(),
             choices: HashMap::new(),
+            writes_done: 0,
             merge_preview: None,
             merge_preview_requested: None,
             rebase_check: None,
@@ -5489,7 +5496,13 @@ impl Runtime {
             repo,
             label,
             kind,
+            wrote,
         } = event;
+        if wrote {
+            if let Some(state) = self.repos.get_mut(&repo) {
+                state.writes_done += 1;
+            }
+        }
         let Some(kind) = apply_avatar(self, &label, kind, out) else {
             return;
         };
@@ -6995,6 +7008,7 @@ fn submit_conflict(
     let Some(toplevel) = state.toplevel.clone() else {
         return;
     };
+    let writes_done = state.writes_done;
     let Some(conflict) = state.conflict_in_mut(slot) else {
         return;
     };
@@ -7003,6 +7017,7 @@ fn submit_conflict(
     }
     conflict.generation = generation;
     conflict.loading = true;
+    conflict.writes_seen = writes_done;
     let (path, kind) = (conflict.path.clone(), conflict.kind);
     let job = scheduler.submit(JobSpec::read(&key, CONFLICT_JOB_LABEL, move |ctx| {
         let file = ctx
@@ -7055,12 +7070,20 @@ fn apply_conflict(
             file,
             images,
         })) => {
+            let writes_done = state.writes_done;
             let Some(conflict) = state
                 .conflict_in_mut(slot)
                 .filter(|c| c.generation == generation && c.path == file.path)
             else {
                 return;
             };
+            if conflict.writes_seen != writes_done {
+                // A write (a save, a block choice) ended while it read: the
+                // file may have changed after it was read, so it is read
+                // again rather than shown over what the write left.
+                submit_conflict(scheduler, state, slot, generation);
+                return;
+            }
             conflict.job = None;
             conflict.loading = false;
             conflict.error = None;

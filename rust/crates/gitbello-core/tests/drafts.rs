@@ -7,9 +7,11 @@ use crate::support;
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use gitbello_core::diff::FileDiff;
 use gitbello_core::draft::EditKind;
+use gitbello_core::jobs::{RefreshKind, RefreshSet};
 use gitbello_core::merge::BlockChoice;
 use gitbello_core::runtime::{DraftOp, DraftStatus, Runtime};
 use support::rt::{ok, open, poll_until, succeed};
@@ -418,4 +420,76 @@ fn the_resolver_edits_lines_outside_blocks_and_chosen_ones() {
     let state = rt.repo(&key).expect("repo");
     assert!(state.conflict().is_none());
     assert!(state.is_resolved(Path::new("f.txt")));
+}
+
+#[test]
+fn a_resolver_read_a_save_overtakes_is_read_again() {
+    let repo = TestRepo::init();
+    repo.commit("f.txt", &numbered(&[]), "base");
+    repo.branch("other");
+    repo.commit("f.txt", &numbered(&[(2, "ours 2")]), "ours");
+    repo.checkout("other");
+    repo.commit("f.txt", &numbered(&[(2, "theirs 2")]), "theirs");
+    repo.checkout("main");
+    repo.try_git(&["merge", "--no-edit", "other"])
+        .expect_err("merge should conflict");
+    let (mut rt, key) = open(&repo);
+    edit_conflict(&mut rt, &key, "f.txt");
+    let between = resolver(&rt, &key).1[0].1 + 2;
+    let on_disk = || {
+        fs::read_to_string(repo.path().join("f.txt"))
+            .expect("test fixture")
+            .replace("\r\n", "\n")
+    };
+
+    // Each round the status refresh has the resolver read its file again,
+    // and typing is saved while that read runs: a read that ends after the
+    // save holds the file from before it. It is read again rather than
+    // shown: the resolver never loses the saved typing (a block choice made
+    // then would work from the old text and be refused as stale).
+    for round in 1..=20 {
+        let typing = "X".repeat(round);
+        assert!(rt.edit_draft(&key, typed("X", (between, 0))).is_some());
+        rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Status));
+        // Saved once the read is asked for, a little later each round so
+        // some saves run beside the read (a read too quick to catch just
+        // makes a round without the race).
+        let until = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < until {
+            rt.poll();
+            let reading = rt
+                .repo(&key)
+                .and_then(|s| s.conflict())
+                .is_some_and(|c| c.is_loading());
+            if reading {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        std::thread::sleep(Duration::from_millis(5 * (round as u64 % 5)));
+        assert!(rt.save_draft(&key, false).is_some());
+        poll_until(&mut rt, |rt, _| {
+            let shown = resolver(rt, &key).0;
+            assert!(shown.contains(&typing), "round {round}: {shown}");
+            let read = rt
+                .repo(&key)
+                .and_then(|s| s.conflict())
+                .is_some_and(|c| !c.is_loading() && c.file().is_some());
+            read && !status(rt, &key).saving && rt.pending_jobs() == 0
+        });
+        let text = on_disk();
+        assert!(text.contains(&typing), "round {round}: {text}");
+        assert_eq!(resolver(&rt, &key).0, text, "round {round}");
+        assert!(!status(&rt, &key).dirty, "round {round}");
+    }
+
+    // A block choice then works from the saved text.
+    ok(&mut rt, &key, |rt| {
+        rt.resolve_block(&key, Path::new("f.txt"), 0, BlockChoice::Theirs)
+    });
+    let text = on_disk();
+    assert!(
+        text.contains("\ntheirs 2\n") && text.contains(&"X".repeat(20)),
+        "{text}"
+    );
 }

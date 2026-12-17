@@ -148,6 +148,13 @@ func run() -> void:
 	card_a = stream.panel_of_file(a)
 	expect_eq(card_a.view().row_block(card_a.view().cursor), 0, "the cursor on the block left")
 
+	# A choice core refuses (a block the file no longer has) says so.
+	view.resolve_block(5, "ours", card_a)
+	var refused: String = tr("%s changed since its conflicts were shown; check them and try again") % "a.txt"
+	expect(main.toasts().toast_messages().has(refused), "a refused choice toasts: %s" % [main.toasts().toast_messages()])
+	expect(_blocks(session, stream, a) == 1, "the block still there")
+	main.toasts().close_all()
+
 	# b.txt's only block: the cursor goes on to the next conflicted card.
 	var card_b: DiffPanel = await _card(stream, b)
 	card_b.view().grab_focus()
@@ -238,8 +245,19 @@ func run() -> void:
 	expect(text_a.begins_with("a 1!\n") and text_a.contains("a 10 main\na 10 feat\n"), "saved, then both sides: %s" % text_a)
 	expect(not unsaved.is_dirty(), "nothing unsaved")
 
+	# Whatever failed above, nothing is left to the tests after this one: no
+	# question open, no unsaved typing, All files off, the tab closed (its
+	# session goes with it).
+	if unsaved.open_dialog() != null:
+		unsaved.answer("cancel")
+	if unsaved.is_dirty():
+		unsaved.discard()
 	Actions.run_action(&"changes.all_files")
 	expect(not Core.changes_all_files(), "All files off, saved")
+	if Core.changes_all_files():
+		Actions.run_action(&"changes.all_files")
+	while main.tab_count() > 0:
+		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
 

@@ -460,6 +460,9 @@ pub struct Event {
     pub repo: PathBuf,
     pub label: String,
     pub kind: EventKind,
+    /// The final event of a write job that ran: the repository may have
+    /// changed under reads that ran beside it.
+    pub wrote: bool,
 }
 
 /// How urgently a job should start. The scheduler starts the most urgent
@@ -524,6 +527,7 @@ impl JobContext {
                 repo: repo.clone(),
                 label: label.clone(),
                 kind: EventKind::Progress(progress),
+                wrote: false,
             });
         }
     }
@@ -645,11 +649,16 @@ impl Inner {
     }
 
     fn send(&self, job: JobId, repo: &Path, label: &str, kind: EventKind) {
+        self.send_event(job, repo, label, kind, false);
+    }
+
+    fn send_event(&self, job: JobId, repo: &Path, label: &str, kind: EventKind, wrote: bool) {
         let _ = self.events.send(Event {
             job,
             repo: repo.to_path_buf(),
             label: label.to_owned(),
             kind,
+            wrote,
         });
     }
 
@@ -1108,7 +1117,7 @@ fn worker(inner: &Inner) {
 
         // The final event goes out before the refreshes this job triggers can
         // start, so listeners see a write finish before its follow-up reads.
-        inner.send(id, &repo, &label, kind);
+        inner.send_event(id, &repo, &label, kind, access == JobAccess::Write);
         {
             let mut state = inner.lock();
             state.running.remove(&id);

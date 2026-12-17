@@ -575,6 +575,7 @@ keys,en,it
 "Cannot read %s: %s","Cannot read %s: %s","Impossibile leggere %s: %s"
 "Cannot write %s: %s","Cannot write %s: %s","Impossibile scrivere %s: %s"
 "Cannot watch %s: %s","Cannot watch %s: %s","Impossibile osservare %s: %s"
+"%s changed since its conflicts were shown; check them and try again","%s changed since its conflicts were shown; check them and try again","%s è cambiato da quando sono stati mostrati i suoi conflitti; controllali e riprova"
 "Cannot resolve %s: %s","Cannot resolve %s: %s","Impossibile risolvere %s: %s"
 "Invalid TOML: %s","Invalid TOML: %s","TOML non valido: %s"
 "`%s` must be %s","`%s` must be %s","`%s` deve essere %s"

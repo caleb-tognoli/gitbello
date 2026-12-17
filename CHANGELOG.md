@@ -112,6 +112,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   across the conflicted cards, a card's last choice moves on to the next one, and Open
   resolver stays in All files. Block choices stay with the file when switching between
   One file and All files.
+- A block choice made in the card you typed in (Save and proceed) is no longer sometimes
+  dropped: the resolver no longer shows a read of the file from before the save. A choice
+  that can't be applied says so in a toast instead of doing nothing, and Undo choice
+  brings its card into view even when the list reorders it.
 
 ### All files in Compare and shelves
 - Compare and a shelf's files have History's All files mode: every file as a card in one

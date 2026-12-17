@@ -857,6 +857,12 @@ func _restore_anchor(anchor: Vector2) -> void:
 		_offset = clampf(_offset, 0.0, max_scroll_offset())
 		return
 	_offset = clampf(_tops[index] + minf(anchor.y, maxf(0.0, entry_height(index) - 1.0)), 0.0, max_scroll_offset())
+	# The top card moved past the scroll's end (the list reordered under
+	# it): it keeps being asked for where it moves next, as a card scrolled
+	# to past the end is (Undo choice's card, resolved, then conflicted
+	# again).
+	if is_file_entry(index) and _tops[index] > max_scroll_offset() + 0.5:
+		_wanted_entry = index
 
 
 func _recompute_tops() -> void:

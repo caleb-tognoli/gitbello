@@ -1634,7 +1634,26 @@ func resolve_block(block: int, choice: String, panel: DiffPanel = null) -> void:
 		var rows: PackedInt32Array = _choice_rows.get(path, PackedInt32Array())
 		rows.append(header)
 		_choice_rows[path] = rows
-	ops.resolve_block(path, block, choice)
+	if ops.resolve_block(path, block, choice) < 0:
+		_choice_refused(path, panel)
+
+
+## A block choice core refused (the file no longer holds what its resolver
+## showed): no strip or cursor move waits for it, and an error says so, as
+## when the write finds the file changed.
+func _choice_refused(path: String, panel: DiffPanel) -> void:
+	if panel == _diff_panel:
+		_jump_to_block = false
+		_choice = []
+	else:
+		_card_choices.erase(path)
+		var rows: PackedInt32Array = _choice_rows.get(path, PackedInt32Array())
+		if not rows.is_empty():
+			rows.resize(rows.size() - 1)
+			_choice_rows[path] = rows
+	if feedback != null and feedback.toasts != null:
+		feedback.toasts.show_toast("%s: %s" % [session.repo_path().get_file(), tr("the file changed since it was shown")],
+				tr("%s changed since its conflicts were shown; check them and try again") % path)
 
 
 ## Moves the cursor to the next (or previous) conflict block: in All files
