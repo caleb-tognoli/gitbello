@@ -63,7 +63,7 @@ func run() -> void:
 	await get_tree().process_frame
 	var activity: ActivityPage = main.activity()
 	expect(main.has_page_tab(&"activity"), "Activity opens as a tab")
-	expect(main.shown_node() == activity and activity.is_visible_in_tree(), "the Activity tab is shown")
+	expect(main.shown_node() == activity.get_parent() and activity.is_visible_in_tree(), "the Activity tab is shown")
 	expect_eq(main.tab_bar().tab_count, 1, "Activity alone is one tab")
 	expect(not main.home_shown(), "Home is not shown under Activity")
 	expect(await wait_until(func() -> bool: return _grid_row(activity, repo) != {}),
@@ -184,7 +184,7 @@ func run() -> void:
 	main.close_tab(main.tab_bar().current_tab)
 	await get_tree().process_frame
 	expect_eq(main.tab_count(), 0, "the repository tab closed")
-	expect(main.has_page_tab(&"activity") and main.shown_node() == activity, "Activity alone stays a tab")
+	expect(main.has_page_tab(&"activity") and main.shown_node() == activity.get_parent(), "Activity alone stays a tab")
 	expect(Actions.run_action(&"view.activity"), "View → Activity runs again")
 	expect_eq(main.tab_bar().tab_count, 1, "Activity is never opened twice")
 	main.close_tab(main.tab_bar().current_tab)

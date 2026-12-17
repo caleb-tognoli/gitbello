@@ -77,6 +77,7 @@ cargo xtask smoke --compile-only     # load every script and run no test
 cargo xtask test-times       # each core test alone: its time and git calls, in
                              # target/core-times.tsv (--only <text>, --jobs <n>)
 cargo xtask bench-graph <repo> [--ui] [--record]   # graph load + scroll benchmark (read-only)
+cargo xtask bench-startup [--export] [--record]     # launch time to the shell and the first tab
 cargo xtask bless-highlight  # rewrite the syntax samples' expected tokens (review the diff)
 ```
 

@@ -1802,3 +1802,28 @@ Failures, all outside the code these runs changed:
   `encoding_smoke`, normally 3.6 s), and the next run's split gave such tests
   shards of their own (one 10-shard run had two shards of one test each). Since
   `bdff141`, smoke records only passing tests' times.
+
+## Startup
+
+Measured 2026-12-17 with `cargo xtask bench-startup --export` (docs/STARTUP.md):
+an exported build (release library, Godot 4.7.1), median of 5 launches after a
+warm-up, ms since the engine started. Three saved tabs of tiny fixture
+repositories, the second shown on Changes; before is the build without the
+loading shell, pending tabs or lazy dialogs (`--project`), run the same hour.
+
+| Mark | Before | After |
+|---|---|---|
+| Autoloads ready | 781 | 811 |
+| First frame (wall clock) | 3203: the window | 953: the loading shell |
+| `main.tscn` loaded (scripts compiled) | 2298 | 2123 |
+| Window drawn | 3186 | 2159 |
+| Shown tab's status drawn | 3222 | 2375 |
+| Every tab open | 3186 (all before the first frame) | 2925 (after, one by one) |
+
+With no saved tabs the first frame went from 2707 to 951 ms and the window from
+2689 to 2155 ms. `--chains` on the editor binary: `main.tscn` loaded 134 scripts
+in 3210 ms before Main's windows and Activity loaded on first use, 113 in 2460 ms
+after (an exported build compiles about 0.4x as long; measured, the lazy windows
+saved about 0.15 s of it). Most of what is left is the repository tab's views,
+one cycle of about 100 scripts (about 2.1 s on the editor binary, 0.85 s
+exported): the target of under 2 s to a usable tab needs those untangled.

@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Startup
+- The app opens faster: the window appears at once in the theme's colour with the menu
+  titles, the saved tabs and a loading line where the real window has them, instead of
+  the icon on a dark splash. The shown tab opens first and the other saved tabs open one
+  by one after it, each with its spinner meanwhile; choosing or closing one early works.
+- Settings, Activity and the Repository menu's windows load the first time they open,
+  and Settings → Keyboard builds its rows only when shown.
+- `cargo xtask bench-startup` times launches (exported with `--export`) and
+  `--chains` lists the scripts that cost the most to load.
+
 ### Syntax highlighting
 - A regex with a quote inside a template's `${…}` (JavaScript, TypeScript) or a string's
   `#{…}` (Ruby), as in `` `"${a.replace(/"/g, '\\"')}"` ``, no longer turns the rest of

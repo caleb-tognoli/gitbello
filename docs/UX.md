@@ -29,7 +29,7 @@ One tab per repo, never per worktree; the title is the repo name. Besides reposi
 - Hovering a tab shows a card: the repository's name (bold), its folder (dim, wrapped between folders past about 280 px), then a row per worktree in the strip's order, at most 8 ("N more" after): the chip's name with its marker (the main worktree its home icon and branch), the branch (dim; none on the main row), then in a column right after the branches the operation in progress (merging, rebasing, …, in the conflict colour) or ↑ahead ↓behind.
 - The selected tab is square with a straight accent line along its top.
 - The tab-strip **+** opens Home in a Home tab.
-- Every tab can be dragged anywhere; a new repository tab opens last, or before a Home tab that sits last. Open tabs (pages included) are saved in their order with the selected one and restored at launch; Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab work on every tab.
+- Every tab can be dragged anywhere; a new repository tab opens last, or before a Home tab that sits last. Open tabs (pages included) are saved in their order with the selected one and restored at launch: the window opens at once with them in place, each repository tab spinning until it opens, the selected one first and the others one by one after it (choosing or closing one early works; docs/STARTUP.md); Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab work on every tab.
 - Opening a linked worktree's path (open dialog, recent list, command line, drag and drop, restored tabs) focuses its repo's tab and selects that worktree's chip.
 - In code a page kind is a `TabPage` (kind, title, icon, node) registered with `Main.add_page_kind` and opened with `Main.open_page(kind)`; the config's `open_tabs` saves it as `page:<kind>`.
 

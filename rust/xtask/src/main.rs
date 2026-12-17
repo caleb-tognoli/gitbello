@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+mod bench_startup;
 mod fixture_copy;
 mod quick;
 mod quick_run;
@@ -56,6 +57,16 @@ commands:
   bench-graph <path> [--ui] [--record]
                           time a graph load of <path> (read-only); --ui adds the
                           windowed scroll benchmark; --record appends to docs/perf.md
+  bench-startup [--export] [--runs <n>] [--tabs <n>] [--project <dir>] [--record]
+                          time app launches (windowed, off screen) with <n> saved
+                          fixture tabs (default 3) and none, <n> runs each
+                          (default 5); --export times an exported build (needs
+                          the export template); --project times another copy
+                          of godot/ (a before build); --record appends to docs/perf.md
+  bench-startup --chains [--after <res path>] [--project <dir>] [--record]
+                          time loading each script alone, slowest first (the
+                          load chains behind main.tscn's load); --after loads
+                          that script first in each process, uncounted
 
 environment:
   GODOT                   path to the Godot executable (default: `godot` on PATH)
@@ -94,6 +105,7 @@ fn main() -> Result<()> {
         "smoke" => smoke(rest),
         "test-times" => test_times::test_times(rest),
         "bench-graph" => bench_graph(rest),
+        "bench-startup" => bench_startup::bench_startup(rest),
         "help" | "--help" | "-h" => {
             println!("{USAGE}");
             Ok(())
@@ -979,28 +991,36 @@ scroll benchmark (Godot ",
     }
 
     if record {
-        let perf = repo_dir().join("docs").join("perf.md");
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&perf)
-            .with_context(|| format!("failed to open {}", perf.display()))?;
-        let threads = thread::available_parallelism().map_or(0, usize::from);
-        let cpu = env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
-        writeln!(
-            file,
-            "
+        append_perf(&report)?;
+    }
+    Ok(())
+}
+
+/// Appends a benchmark's report to docs/perf.md under today's date and the
+/// machine.
+fn append_perf(report: &str) -> Result<()> {
+    let perf = repo_dir().join("docs").join("perf.md");
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&perf)
+        .with_context(|| format!("failed to open {}", perf.display()))?;
+    let threads = thread::available_parallelism().map_or(0, usize::from);
+    let cpu = env::var("PROCESSOR_IDENTIFIER").unwrap_or_default();
+    writeln!(
+        file,
+        "
 ### {} · {} {} · {threads} threads {cpu}
 
 ```text
-{report}
+{}
 ```",
-            today(),
-            env::consts::OS,
-            env::consts::ARCH,
-        )?;
-        eprintln!("appended to {}", perf.display());
-    }
+        today(),
+        env::consts::OS,
+        env::consts::ARCH,
+        report.trim_end(),
+    )?;
+    eprintln!("appended to {}", perf.display());
     Ok(())
 }
 
@@ -1053,18 +1073,20 @@ fn today() -> String {
 
 /// Runs a headless editor import so the class cache and extension list exist.
 fn import(godot: &Path) -> Result<()> {
+    import_at(godot, &godot_project_dir())
+}
+
+/// As `import`, for the project in `project`.
+fn import_at(godot: &Path, project: &Path) -> Result<()> {
     let import_cmd = || {
         let mut cmd = Command::new(godot);
         cmd.arg("--headless")
             .arg("--path")
-            .arg(godot_project_dir())
+            .arg(project)
             .arg("--import");
         cmd
     };
-    let first_import = !godot_project_dir()
-        .join(".godot")
-        .join("extension_list.cfg")
-        .exists();
+    let first_import = !project.join(".godot").join("extension_list.cfg").exists();
     let mut output = run_captured(import_cmd(), SMOKE_TIMEOUT)?;
     if first_import {
         // A first import is noisy for reasons outside the project: Godot 4.7.1

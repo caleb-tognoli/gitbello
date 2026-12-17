@@ -9,8 +9,11 @@ func run() -> void:
 	expect_eq(ProjectSettings.get_setting("debug/gdscript/warnings/untyped_declaration"), 2,
 			"untyped-declaration warning is an error")
 
-	var main_path: String = ProjectSettings.get_setting("application/run/main_scene")
-	var packed: PackedScene = load(main_path) as PackedScene
+	# A launch starts on the loading shell, which hands the window to main.tscn
+	# (docs/STARTUP.md; startup_smoke checks the shell).
+	expect_eq(ProjectSettings.get_setting("application/run/main_scene"), "res://app/main/boot.tscn",
+			"a launch starts on the loading shell")
+	var packed: PackedScene = load(Boot.MAIN_SCENE) as PackedScene
 	expect(packed != null, "main scene loads")
 	if packed == null:
 		return

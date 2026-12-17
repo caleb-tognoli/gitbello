@@ -538,6 +538,10 @@ var _overrides: Dictionary[StringName, String] = {}
 var _parsed: Dictionary[StringName, Array] = {}
 
 
+func _init() -> void:
+	StartupTrace.mark("autoloads")
+
+
 func _ready() -> void:
 	var bindings: Dictionary = Core.keybindings()
 	for id: Variant in bindings:

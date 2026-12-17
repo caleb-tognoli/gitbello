@@ -6,6 +6,9 @@ extends RefCounted
 ## §3.7), and applies the theme `AppTheme` builds from them.
 
 const BASE_DPI: float = 96.0
+## Read by Godot at launch (`project.godot`'s
+## `application/config/project_settings_override`): the splash's colour.
+const SPLASH_FILE: String = "user://startup.cfg"
 
 ## Whether the theme applied last is the light one.
 static var light: bool = false
@@ -130,8 +133,26 @@ static func apply(root: Node) -> void:
 	# What Windows fills newly exposed window area with until the next frame
 	# (while the border is dragged), instead of Godot's default grey.
 	RenderingServer.set_default_clear_color(AppTheme.palette(light, accent).background)
+	if OS.get_environment("GITBELLO_CONFIG").is_empty():
+		save_splash(SPLASH_FILE, AppTheme.palette(light, accent).background)
 	root.get_tree().root.propagate_notification(Control.NOTIFICATION_THEME_CHANGED)
 	previous.clear()
+
+
+## Makes the next launch's window open in `background` (the theme's), before
+## any script runs: `path` overrides the boot splash's colour
+## (`application/config/project_settings_override`). Written only when the
+## colour changed, and only for the real settings (not a `GITBELLO_CONFIG`
+## scratch file: tests and scripts share Godot's user folder with the app).
+## Returns an error, or an empty string.
+static func save_splash(path: String, background: Color) -> String:
+	var file: ConfigFile = ConfigFile.new()
+	if file.load(path) == OK and file.get_value("application", "boot_splash/bg_color", Color.TRANSPARENT) == background:
+		return ""
+	file.clear()
+	file.set_value("application", "boot_splash/bg_color", background)
+	var error: Error = file.save(path)
+	return "" if error == OK else error_string(error)
 
 
 ## Keeps rounded corners round on the nodes the theme alone cannot fix, now

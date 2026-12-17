@@ -171,16 +171,18 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   resizes and, through `Main`'s `NOTIFICATION_WM_POSITION_CHANGED`, on moves) and whether it
   was maximized when the app quits (app-wide UI state `gitbello:window`) and restores
   them at launch, before the UI scale is worked out; a rect whose top edge is on no
-  screen opens centred on the primary screen. Only a `Main` that is the tree's current
+  screen opens centred on the primary screen. At launch the loading shell (`Boot`)
+  restores it and hands it to `Main`; otherwise only a `Main` that is the tree's current
   scene uses it, so smoke tests and screenshot scripts keep their windows where they
   put them.
+- **Launch:** the main scene is `Boot`, a loading shell drawn at once while `main.tscn` loads on a thread; saved repository tabs come back pending and open one by one, the shown one first, and Main's windows and Activity load on first use ([STARTUP.md](STARTUP.md)).
 - **Shell:** `Main` holds the tab strip (repo tabs plus at most one Home tab, always last) and the menu bar. A `RepoTab` holds the worktree strip (hidden without linked worktrees) and one `WorktreeView` per opened worktree (its Changes, History, Shelves, Compare and File history views). Two tabs found to be one repository merge. Jobs report to `Feedback` through `RepoOps`, with the control that started the flow (see UX.md, Feedback).
 - **Custom controls** (in `godot/ui/`):
   - **`VirtualList`:** draws only visible rows with `_draw()`, handles selection, keyboard navigation, multi-select and context menus, and rows of other heights (`row_top`, `row_extent`, `row_at_offset`). It is the base for the commit list, file lists, the diff and the blame.
   - **`GraphView`:** draws lanes and nodes for visible rows from the lane data supplied by core, inside the commit list.
   - **`DiffView`:** unified and side-by-side views with hunk and line selection gutters, intra-line highlights, syntax colours per background and a core-rendered minimap in place of its scroll bar ([DIFF_VIEW.md](DIFF_VIEW.md)). `BlameView` is a `DiffView` with a leading gutter.
   - **`ImageDiffView`:** the image viewer ([DIFF_VIEW.md](DIFF_VIEW.md#image-viewer)).
-  - **`LoadingIndicator`:** one smooth spinner in the accent colour over any panel. While nothing can be shown it sits in the middle with a short caption; while shown content reloads, a thin accent line slides along the top edge instead. It never takes the mouse, appears after 0.2 s, and has no seconds counter.
+  - **`LoadingIndicator`:** one smooth spinner in the accent colour over any panel. While nothing can be shown it sits in the middle with a short caption; while shown content reloads, a thin accent line slides along the top edge instead. It never takes the mouse, appears after 0.2 s (or at once, going on from a given start: the loading shell's line carries on in the window and its pending tabs), and has no seconds counter.
   - **`EmptyState`:** what a panel shows with nothing in it. The big form (title, hint, suggested actions) is "No local changes"; the compact form (`create_compact`: a muted icon, a terse title and at most one small button) is used for nothing selected ("No file selected"), nothing there ("No commits yet", "No differences") and filters matching nothing ("No matches" with Clear filter). Empty states show only once a load has finished; errors keep their own messages.
   - **`AutoScroll`:** browser-style middle-click autoscroll in every window for every `VirtualList`, `ScrollContainer`, `Tree`, `ItemList`, multi-line `TextEdit` and scrolling `RichTextLabel`, without opting in ([DIFF_VIEW.md](DIFF_VIEW.md#middle-click-autoscroll)).
   - Smaller shared pieces: `FilterField`, `OptionsPopover` / `SegmentedControl` / `ToggleChip`, `RefChip`, `AvatarPainter`, `RelativeDate`, `MarkStrip`, `PathLabel`, `ChipFlow`, `TooltipCard`, `FormDialog`.
@@ -285,7 +287,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - **Windows:** a zip plus an Inno Setup installer (`packaging/windows/installer.iss`, current user, offers to download Git for Windows pinned by URL and SHA-256 when git is missing or older than 2.40).
 - **Linux:** a `.tar.gz` with `install.sh` (as spritesheetbelli).
 - **macOS:** an `.app` zip, ad-hoc signed, with the unsigned-app steps in the README.
-- **Branding:** `themes/branding/logo.svg` (a shared-stem "gb" drawn as a branch along the squircle's diagonal, off-white on steel blue with muted amber commit dots) and a heavier `logo_small.svg` for 24 px and below; `tools/export_branding.gd` draws `icon.png` (window icon, boot splash), `icon.ico` (Windows) and `icon_macos.png` (1024 px on the system icon grid, made into an `.icns` by the macOS export).
+- **Branding:** `themes/branding/logo.svg` (a shared-stem "gb" drawn as a branch along the squircle's diagonal, off-white on steel blue with muted amber commit dots) and a heavier `logo_small.svg` for 24 px and below; `tools/export_branding.gd` draws `icon.png` (window icon; the boot splash shows no image, docs/STARTUP.md), `icon.ico` (Windows) and `icon_macos.png` (1024 px on the system icon grid, made into an `.icns` by the macOS export).
 
 ---
 
@@ -328,4 +330,5 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [OPERATION_LOG.md](OPERATION_LOG.md): the log of ref changes per repository and Restore.
 - [STACKS.md](STACKS.md): stacked branches: links, the stack bar, Restack, Push stack and the merge dialog's Move branches above.
 - [APPLY_PATCH.md](APPLY_PATCH.md): applying patch and mailbox files, as changes or commits.
+- [STARTUP.md](STARTUP.md): what a launch shows until the window can be used (the loading shell, pending tabs, what loads on first use) and how it is measured.
 - [perf.md](perf.md): measured timings.

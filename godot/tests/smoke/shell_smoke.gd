@@ -211,7 +211,8 @@ func run() -> void:
 	var restored: Main = MAIN.instantiate() as Main
 	add_child(restored)
 	await get_tree().process_frame
-	expect_eq(restored.tab_count(), 1, "saved tabs are restored")
+	expect_eq(restored.tab_bar().tab_count, 1, "saved tabs are back in the bar at once")
+	expect(await _wait(func() -> bool: return restored.tab_count() == 1), "saved tabs are restored")
 	while restored.tab_count() > 0:
 		restored.close_tab(0)
 	restored.queue_free()

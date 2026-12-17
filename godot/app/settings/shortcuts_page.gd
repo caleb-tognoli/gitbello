@@ -40,6 +40,10 @@ var _key_mode: bool = false
 var _key_query: String = ""
 var _capturing: bool = false
 var _refresh_queued: bool = false
+## Rows are built only while the page shows (hidden at launch, it would
+## build a row per action before the first frame); set when they are out of
+## date.
+var _stale: bool = true
 var _built_ids: Array[StringName] = []
 
 
@@ -87,15 +91,31 @@ func _ready() -> void:
 			_key_query = ""
 		_filter())
 	_translate()
-	_rebuild()
+	_rebuild_when_shown()
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
 		_translate()
-		_rebuild()
+		_stale = true
+		_rebuild_when_shown()
 	elif what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
 		cancel()
+	elif what == NOTIFICATION_VISIBILITY_CHANGED and is_node_ready():
+		_rebuild_when_shown()
+
+
+## Builds the rows if they are out of date and the page shows.
+func _rebuild_when_shown() -> void:
+	if _stale and is_visible_in_tree():
+		_rebuild()
+
+
+## Builds the rows now if they are out of date (tests, and calls that need
+## them while the page is hidden).
+func _ensure_built() -> void:
+	if _stale:
+		_rebuild()
 
 
 ## Shows the page from the top with no filter.
@@ -120,11 +140,12 @@ func cancel() -> void:
 	_update_capturing()
 
 
-## How many actions match `query` the way the filter field matches them.
+## How many actions match `query` the way the filter field matches them
+## (the rows need not be built).
 func count_matches(query: String) -> int:
 	var count: int = 0
-	for id: StringName in _rows:
-		if _matches_text(id, query.strip_edges().to_lower()):
+	for action: ActionRegistry.Action in Actions.with_shortcuts():
+		if _matches_text(action.id, query.strip_edges().to_lower()):
 			count += 1
 	return count
 
@@ -196,6 +217,7 @@ func reassign() -> void:
 
 
 func row(id: StringName) -> Dictionary:
+	_ensure_built()
 	return _rows.get(id, {})
 
 
@@ -209,6 +231,7 @@ func pending() -> Dictionary:
 
 ## Whether `id`'s row shows with the current filters.
 func is_row_shown(id: StringName) -> bool:
+	_ensure_built()
 	return _rows.has(id) and (_rows[id].panel as Control).visible
 
 
@@ -254,6 +277,9 @@ func _input(event: InputEvent) -> void:
 
 
 func _queue_refresh() -> void:
+	if not is_visible_in_tree():
+		_stale = true
+		return
 	if not _refresh_queued:
 		_refresh_queued = true
 		_refresh.call_deferred()
@@ -261,6 +287,9 @@ func _queue_refresh() -> void:
 
 func _refresh() -> void:
 	_refresh_queued = false
+	if _stale:
+		_rebuild()
+		return
 	var ids: Array[StringName] = []
 	for action: ActionRegistry.Action in Actions.with_shortcuts():
 		ids.append(action.id)
@@ -273,6 +302,7 @@ func _refresh() -> void:
 
 
 func _rebuild() -> void:
+	_stale = false
 	_refresh_queued = false
 	for child: Node in _list.get_children():
 		_list.remove_child(child)

@@ -38,14 +38,21 @@ func _init() -> void:
 
 ## Starts showing a load: `blocking` when there is nothing to show meanwhile.
 ## Calling it again while active only updates the caption and the case.
-func show_loading(blocking: bool, caption: String = "") -> void:
+## With `shown_since` (msec ticks), it shows at once and goes on from there
+## (the loading line a launch started in `Boot`).
+func show_loading(blocking: bool, caption: String = "", shown_since: int = -1) -> void:
 	_caption = caption
 	_blocking = blocking
 	if not _active:
 		_active = true
-		_started_msec = Time.get_ticks_msec()
-		visible = false
-		_tick.start(SHOW_DELAY)
+		if shown_since >= 0:
+			_started_msec = shown_since
+			visible = true
+			_tick.start(1.0 / FPS)
+		else:
+			_started_msec = Time.get_ticks_msec()
+			visible = false
+			_tick.start(SHOW_DELAY)
 	queue_redraw()
 
 

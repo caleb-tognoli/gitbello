@@ -8,9 +8,27 @@ extends PanelContainer
 const MIN_WINDOW_SIZE: Vector2i = Vector2i(960, 600)
 const REPO_ARG: String = "--repo="
 const REPO_TAB: PackedScene = preload("res://app/repo_tab/repo_tab.tscn")
-const ACTIVITY_PAGE: PackedScene = preload("res://app/activity/activity_page.tscn")
+## The windows and pages that load on first use (docs/STARTUP.md): named
+## here only by path, so loading this script does not compile theirs (about
+## 0.4 s of an exported build's launch). Their accessors return them untyped.
+const LATER: Dictionary[StringName, String] = {
+	&"settings": "res://app/settings/settings_window.gd",
+	&"remotes": "res://app/manage/remotes_dialog.gd",
+	&"tags": "res://app/manage/tags_dialog.gd",
+	&"operation_log": "res://app/manage/operation_log_dialog.gd",
+	&"ignore_rules": "res://app/manage/ignore_rules_dialog.gd",
+	&"folded_files": "res://app/manage/folded_files_dialog.gd",
+	&"fold_file": "res://app/manage/fold_file_form.gd",
+	&"profiles": "res://app/profiles/commit_profiles_dialog.gd",
+	&"profile_toasts": "res://app/profiles/profile_undo_toasts.gd",
+	&"about": "res://app/main/about_dialog.gd",
+	&"activity": "res://app/activity/activity_page.tscn",
+}
 ## How long a row chosen on Activity waits for a tab that is still opening.
 const ACTIVITY_OPEN_WAIT_MSEC: int = 5000
+## At launch, how long a restored tab may take to show its status (and
+## history) before the next saved tab opens anyway.
+const READY_WAIT_SEC: float = 3.0
 ## Worktree chips Ctrl+1 … Ctrl+9 select.
 const CHIP_SHORTCUTS: int = 9
 ## Alt+1 … Alt+5 show the switch's first … fifth view.
@@ -38,7 +56,6 @@ var _current: int = -1
 ## merging, a switch taken back): no unsaved edits question.
 var _quiet_tabs: bool = false
 var _feedback: Feedback = Feedback.new()
-var _settings_window: SettingsWindow = SettingsWindow.new()
 ## The window's place and size across launches; null when another scene
 ## holds this Main (tests, screenshot scripts).
 var _window_memory: WindowMemory = null
@@ -47,16 +64,19 @@ var _library: LibraryOps = LibraryOps.new()
 var _kinds: Dictionary[StringName, TabPage] = {}
 ## Set while saved tabs open: they keep their saved order and are saved once.
 var _restoring: bool = false
-var _remotes_dialog: RemotesDialog = RemotesDialog.new()
-var _tags_dialog: TagsDialog = TagsDialog.new()
-var _operation_log_dialog: OperationLogDialog = OperationLogDialog.new()
-var _ignore_rules_dialog: IgnoreRulesDialog = IgnoreRulesDialog.new()
-var _folded_files_dialog: FoldedFilesDialog = FoldedFilesDialog.new()
-var _fold_file_form: FoldFileForm = FoldFileForm.new()
-var _profiles_dialog: CommitProfilesDialog = CommitProfilesDialog.new()
-var _profile_toasts: ProfileUndoToasts = ProfileUndoToasts.new()
-var _about: AboutDialog = AboutDialog.new()
-var _activity: ActivityPage = ACTIVITY_PAGE.instantiate() as ActivityPage
+## Saved repository tabs not opened yet (`PendingTab`), in tab order.
+var _pending: Array[PendingTab] = []
+var _pending_queued: bool = false
+## Whether the first pending tab has opened: until then, choosing one waits
+## for the window's first frame like the rest.
+var _pending_started: bool = false
+## Whether the shown pending tab (opened first) has been traced
+## (`StartupTrace`).
+var _traced_tab: bool = false
+## `LATER`'s nodes made so far, by id (`_later`).
+var _made: Dictionary[StringName, Node] = {}
+## The Activity tab's page until Activity loads into it (`activity`).
+var _activity_host: Control = Control.new()
 ## Spins the busy tabs' icons.
 var _spinner: Timer = Timer.new()
 var _spin_frame: int = 0
@@ -78,16 +98,23 @@ var _fit_queued: bool = false
 
 func _ready() -> void:
 	var window: Window = get_window()
+	StartupTrace.mark("main_start")
 	# Closing the window asks about unsaved edits first (`request_quit`).
 	get_tree().auto_accept_quit = false
 	window.min_size = MIN_WINDOW_SIZE
-	if get_tree().current_scene == self:
+	# Launched through `Boot`, the window is placed and the theme built.
+	var launched: WindowMemory = Boot.take_window_memory()
+	if launched != null:
+		_window_memory = launched
+	elif get_tree().current_scene == self:
 		_window_memory = WindowMemory.new()
 		_window_memory.restore(window)
+		StartupTrace.hide_window(window)
 	window.content_scale_factor = ThemeManager.ui_scale(window)
 	ThemeManager.min_window = MIN_WINDOW_SIZE
 	ThemeManager.fit_min_size(window)
-	ThemeManager.apply(self)
+	if not Boot.take_themed():
+		ThemeManager.apply(self)
 	ThemeManager.install_rounded_corners(get_tree())
 	TooltipCard.install(get_tree())
 	AutoScroll.install(get_tree())
@@ -100,15 +127,6 @@ func _ready() -> void:
 	_feedback.toasts = _toasts
 	_feedback.busy_changed.connect(func(_session: RepoSession) -> void: _update_tab_icons())
 	add_child(_feedback)
-	for dialog: Window in [_remotes_dialog, _tags_dialog, _operation_log_dialog, _ignore_rules_dialog, _folded_files_dialog, _about]:
-		add_child(dialog)
-	add_child(_fold_file_form)
-	add_child(_profiles_dialog)
-	_profile_toasts.toasts = _toasts
-	add_child(_profile_toasts)
-	_profiles_dialog.undoable.connect(_profile_toasts.track)
-	_fold_file_form.failed.connect(func(error: String) -> void:
-		_toasts.show_toast("Cannot save Folded files", error))
 	_library.name = "Library"
 	_library.toasts = _toasts
 	_library.is_open = func(path: String) -> bool: return page_for(path) != null
@@ -132,7 +150,6 @@ func _ready() -> void:
 	_palette.dynamic_entries = _palette_entries
 	_palette.file_entries = _palette_file_entries
 	_palette.recent_file_entries = _palette_recent_files
-	add_child(_settings_window)
 	_toasts.fix_provider = _error_fixes
 	_toasts.message_provider = _error_message
 	_toasts.error_filter = _error_handled_elsewhere
@@ -141,11 +158,11 @@ func _ready() -> void:
 	home_page.fills_window = true
 	home_page.shown = _home.focus_filter
 	add_page_kind(home_page)
-	_content.add_child(_activity)
-	_activity.open_requested.connect(_open_activity_target)
-	_activity.copied.connect(func() -> void: _toasts.show_success(tr("Copied")))
-	var activity_page: TabPage = TabPage.new(&"activity", "Activity", &"Clock", _activity)
-	activity_page.shown = _activity.on_shown
+	_activity_host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_activity_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_content.add_child(_activity_host)
+	var activity_page: TabPage = TabPage.new(&"activity", "Activity", &"Clock", _activity_host)
+	activity_page.shown = func() -> void: activity().on_shown()
 	activity_page.tile = true
 	add_page_kind(activity_page)
 	_home.view_chosen.connect(open_page)
@@ -217,6 +234,44 @@ func _ready() -> void:
 	if not repo.is_empty():
 		open_repo(repo)
 	_update_view()
+	_trace_startup()
+
+
+## Marks the launch's steps for `cargo xtask bench-startup` (`StartupTrace`):
+## the window's first frame; the shown tab's (`_trace_tab`) and every tab
+## opened (`tabs_loaded`) follow.
+func _trace_startup() -> void:
+	if not StartupTrace.enabled():
+		return
+	StartupTrace.mark("main_ready")
+	StartupTrace.mark_drawn("window_frame")
+	var expected: Array[String] = ["window_frame"]
+	var shown: PendingTab = _node_at(_tabs.current_tab) as PendingTab
+	if shown != null:
+		expected.append_array(["tab_status", "tab_ready"])
+	StartupTrace.expect(expected)
+	if _pending.is_empty():
+		StartupTrace.mark("tabs_loaded")
+
+
+## Marks `page`'s first status and, when it shows History, its first rows,
+## and `tab_ready` once both are drawn.
+func _trace_tab(page: RepoTab) -> void:
+	if _traced_tab or not StartupTrace.enabled() or page == null or page.session == null:
+		return
+	_traced_tab = true
+	var waits: Array[String] = ["tab_status"]
+	if page.view == WorktreeView.View.HISTORY:
+		waits.append("tab_history")
+		StartupTrace.expect(["tab_history"])
+	var arrived: Callable = func(label: String) -> void:
+		waits.erase(label)
+		StartupTrace.mark_drawn(label)
+		if waits.is_empty():
+			StartupTrace.mark_drawn("tab_ready")
+	page.session.status_changed.connect(arrived.bind("tab_status"), CONNECT_ONE_SHOT)
+	page.session.graph_loaded.connect(func(_rows: int, _error: String) -> void:
+		arrived.call("tab_history"), CONNECT_ONE_SHOT)
 
 
 func _exit_tree() -> void:
@@ -359,6 +414,11 @@ func _collapse_tabs() -> void:
 ## tab stays shown: an open repository is left as it is, and Home filling the
 ## window becomes the Home tab.
 func open_repo(path: String, background: bool = false, at: int = -1) -> RepoTab:
+	for pending: PendingTab in _pending:
+		if Paths.same(pending.path, path):
+			if not background:
+				_tabs.current_tab = _tab_of(pending)
+			return _open_pending(pending)
 	for open: RepoTab in _pages:
 		if open.has_worktree(path):
 			if not background:
@@ -387,7 +447,7 @@ func open_repo(path: String, background: bool = false, at: int = -1) -> RepoTab:
 		# Home filling the window gets its tab first, so it stays on screen.
 		if _tabs.tab_count == 0:
 			_add_page_tab(_kinds[&"home"])
-		_insert_tab(page, page.title(), null, _new_tab_index())
+		_insert_tab(page, page.title(), null, at if at >= 0 else _new_tab_index())
 		_current = _tabs.current_tab
 	else:
 		_insert_tab(page, page.title(), null, at if at >= 0 else _new_tab_index())
@@ -427,8 +487,41 @@ func home() -> Home:
 	return _home
 
 
-func activity() -> ActivityPage:
-	return _activity
+## The Activity page (an `ActivityPage`), loaded the first time it is asked
+## for, into its tab's page.
+func activity() -> Variant:
+	return _later(&"activity")
+
+
+## `LATER`'s node `id`, made (and set up) the first time it is asked for.
+func _later(id: StringName) -> Node:
+	if _made.has(id):
+		return _made[id]
+	var loaded: Resource = load(LATER[id])
+	var node: Node = (loaded as PackedScene).instantiate() if loaded is PackedScene else (loaded as Script).new() as Node
+	_made[id] = node
+	match id:
+		&"activity":
+			_activity_host.add_child(node)
+			node.connect(&"open_requested", _open_activity_target)
+			node.connect(&"copied", func() -> void: _toasts.show_success(tr("Copied")))
+			return node
+		&"profiles":
+			var undo_toasts: Node = _later(&"profile_toasts")
+			node.connect(&"undoable", Callable(undo_toasts, &"track"))
+		&"profile_toasts":
+			node.set(&"toasts", _toasts)
+		&"fold_file":
+			node.connect(&"failed", func(error: String) -> void:
+				_toasts.show_toast("Cannot save Folded files", error))
+	add_child(node)
+	return node
+
+
+## `LATER`'s node `id` if it is made, else null (what asks about it without
+## needing it: an action's state).
+func _made_or_null(id: StringName) -> Node:
+	return _made.get(id, null)
 
 
 ## A row chosen on Activity opens where it lives: a commit on History, in a
@@ -524,6 +617,10 @@ func close_tab(index: int) -> void:
 			return
 		page.close_all()
 		page.queue_free()
+	var pending: PendingTab = node as PendingTab
+	if pending != null:
+		_pending.erase(pending)
+		pending.queue_free()
 	_remove_tab(index)
 	_collapse_tabs()
 	_current = _tabs.current_tab if _tabs.tab_count > 0 else -1
@@ -569,8 +666,8 @@ func toasts() -> Toasts:
 	return _toasts
 
 
-func about_dialog() -> AboutDialog:
-	return _about
+func about_dialog() -> Variant:
+	return _later(&"about")
 
 
 func feedback() -> Feedback:
@@ -581,36 +678,36 @@ func palette() -> CommandPalette:
 	return _palette
 
 
-func remotes_dialog() -> RemotesDialog:
-	return _remotes_dialog
+func remotes_dialog() -> Variant:
+	return _later(&"remotes")
 
 
-func tags_dialog() -> TagsDialog:
-	return _tags_dialog
+func tags_dialog() -> Variant:
+	return _later(&"tags")
 
 
-func operation_log_dialog() -> OperationLogDialog:
-	return _operation_log_dialog
+func operation_log_dialog() -> Variant:
+	return _later(&"operation_log")
 
 
-func ignore_rules_dialog() -> IgnoreRulesDialog:
-	return _ignore_rules_dialog
+func ignore_rules_dialog() -> Variant:
+	return _later(&"ignore_rules")
 
 
-func folded_files_dialog() -> FoldedFilesDialog:
-	return _folded_files_dialog
+func folded_files_dialog() -> Variant:
+	return _later(&"folded_files")
 
 
-func fold_file_form() -> FoldFileForm:
-	return _fold_file_form
+func fold_file_form() -> Variant:
+	return _later(&"fold_file")
 
 
-func profiles_dialog() -> CommitProfilesDialog:
-	return _profiles_dialog
+func profiles_dialog() -> Variant:
+	return _later(&"profiles")
 
 
-func profile_toasts() -> ProfileUndoToasts:
-	return _profile_toasts
+func profile_toasts() -> Variant:
+	return _later(&"profile_toasts")
 
 
 ## The tab of repository or worktree `repo_path` (a session key), or null.
@@ -622,10 +719,13 @@ func page_for(repo_path: String) -> RepoTab:
 
 
 ## Saved tabs are, in order, the selected worktree of each repository and the
-## app's own pages by kind; tabs saved by older versions may be several
+## app's own pages by kind. A repository's tab opens after the window's first
+## frame (`PendingTab`), the shown one first; tabs saved by older versions may be several
 ## worktrees of one repository, which open as chips of one tab (see
 ## `_merge_duplicates`).
 func _restore_tabs() -> void:
+	_pending_started = false
+	var line_started: int = Boot.take_line_started()
 	var saved: Array[Dictionary] = Core.saved_tabs()
 	var active: int = Core.saved_active_tab()
 	var shown: Control = null
@@ -639,7 +739,7 @@ func _restore_tabs() -> void:
 				_add_page_tab(page)
 				node = page.node
 		elif DirAccess.dir_exists_absolute(String(entry.get("path", ""))):
-			node = open_repo(String(entry["path"]))
+			node = _add_pending(String(entry["path"]), line_started)
 		if i == active:
 			shown = node
 	_restoring = false
@@ -647,7 +747,87 @@ func _restore_tabs() -> void:
 	if shown != null and _tab_of(shown) >= 0:
 		_tabs.current_tab = _tab_of(shown)
 	_current = _tabs.current_tab if _tabs.tab_count > 0 else -1
+	_update_view()
+	_update_tab_icons()
 	_save_tabs()
+	_open_pending_later()
+
+
+## A saved repository's tab, opened later (`_open_next_pending`).
+func _add_pending(path: String, line_started: int) -> PendingTab:
+	var pending: PendingTab = PendingTab.new(path, line_started)
+	pending.visible = false
+	_content.add_child(pending)
+	_pending.append(pending)
+	_insert_tab(pending, pending.title(), null, _new_tab_index())
+	_tabs.set_tab_tooltip(_tab_of(pending), path)
+	return pending
+
+
+## Opens the next pending tab once the frame being built now is drawn: at the
+## next frame's start (headless Godot draws nothing, but frames go on).
+func _open_pending_later() -> void:
+	if _pending.is_empty() or _pending_queued:
+		return
+	_pending_queued = true
+	get_tree().process_frame.connect(_open_next_pending, CONNECT_ONE_SHOT)
+
+
+## Opens the shown pending tab, else the first; the next one follows once
+## this one is ready (`READY_WAIT_SEC` at most), so the shown tab gets the
+## machine first and the others never stall the window for long.
+func _open_next_pending() -> void:
+	_pending_queued = false
+	_pending_started = true
+	if _pending.is_empty():
+		return
+	var next: PendingTab = _node_at(_tabs.current_tab) as PendingTab
+	if next == null:
+		next = _pending[0]
+	var page: RepoTab = _open_pending(next)
+	if _pending.is_empty():
+		return
+	if page == null or page.session == null:
+		_open_pending_later()
+		return
+	var done: Array[bool] = [false]
+	var then: Callable = func() -> void:
+		if not done[0]:
+			done[0] = true
+			_open_pending_later()
+	var waits: Array[bool] = [false, not (page.visible and page.view == WorktreeView.View.HISTORY)]
+	var arrived: Callable = func(which: int) -> void:
+		waits[which] = true
+		if waits[0] and waits[1]:
+			then.call()
+	page.session.status_changed.connect(arrived.bind(0), CONNECT_ONE_SHOT)
+	page.session.graph_loaded.connect(func(_rows: int, _error: String) -> void: arrived.call(1), CONNECT_ONE_SHOT)
+	get_tree().create_timer(READY_WAIT_SEC).timeout.connect(then)
+
+
+## Opens `pending` in its tab's place (shown if it was).
+func _open_pending(pending: PendingTab) -> RepoTab:
+	if not _pending.has(pending):
+		return null
+	_pending.erase(pending)
+	var index: int = _tab_of(pending)
+	var page: RepoTab = null
+	if index >= 0:
+		var shown: bool = index == _tabs.current_tab
+		page = open_repo(pending.path, not shown, index)
+		if shown:
+			_trace_tab(page)
+	index = _tab_of(pending)
+	if index >= 0:
+		_remove_tab(index)
+	pending.queue_free()
+	_current = _tabs.current_tab if _tabs.tab_count > 0 else -1
+	_update_view()
+	_update_tab_icons()
+	_save_tabs()
+	if _pending.is_empty():
+		StartupTrace.mark("tabs_loaded")
+	return page
 
 
 func _save_tabs() -> void:
@@ -659,7 +839,9 @@ func _save_tabs() -> void:
 		var node: Control = _node_at(i)
 		var page: RepoTab = node as RepoTab
 		var kind: TabPage = _kind_of(node) if page == null else null
-		if page != null and not page.has_error() and not page.repo_path().is_empty():
+		if node is PendingTab:
+			tabs.append({"path": (node as PendingTab).path})
+		elif page != null and not page.has_error() and not page.repo_path().is_empty():
 			tabs.append({"path": page.repo_path()})
 		elif kind != null:
 			tabs.append({"page": String(kind.kind)})
@@ -677,11 +859,15 @@ func _update_view() -> void:
 	_tab_strip.visible = _tabs.tab_count > 0
 	for page: RepoTab in _pages:
 		page.visible = page == shown
+	for pending: PendingTab in _pending:
+		pending.visible = pending == shown
 	for kind: TabPage in _kinds.values():
 		kind.node.visible = kind.node == shown or (kind.fills_window and _tabs.tab_count == 0)
 	var page: RepoTab = shown as RepoTab
 	var kind: TabPage = _kind_of(shown) if page == null else null
 	var context: String = page.title() if page != null else tr(kind.title if kind != null else "Home")
+	if shown is PendingTab:
+		context = (shown as PendingTab).title()
 	get_window().title = "%s - gitbello %s" % [context, Core.core_version()]
 	_queue_fit_tabs()
 
@@ -756,6 +942,10 @@ func _on_tab_changed(index: int) -> void:
 	_current = index
 	_update_view()
 	_save_tabs()
+	var pending: PendingTab = _node_at(index) as PendingTab
+	if pending != null and _pending_started:
+		# Chosen before its turn: it opens next, now.
+		_open_pending.call_deferred(pending)
 	var active: RepoTab = current_page()
 	if active != null:
 		active.show_shared_view()
@@ -828,6 +1018,9 @@ func _update_tab_icons() -> void:
 		spinning = spinning or busy
 		_tabs.set_marker(i, page.marker())
 		_tabs.set_spinner(i, AppTheme.spinner(_spin_frame, ThemeManager.light) if busy else null)
+	for pending: PendingTab in _pending:
+		spinning = true
+		_tabs.set_spinner(_tab_of(pending), AppTheme.spinner(_spin_frame, ThemeManager.light))
 	if spinning and _spinner.is_stopped():
 		_spinner.start()
 	elif not spinning and not _spinner.is_stopped():
@@ -909,7 +1102,7 @@ func _register_actions() -> void:
 	Actions.register(&"app.command_palette", "Command palette", "App",
 			_palette.open, PackedStringArray(["Ctrl+Shift+P", "Ctrl+K"]))
 	Actions.register(&"app.keyboard_shortcuts", "Keyboard shortcuts…", "App",
-			_settings_window.open_shortcuts, PackedStringArray(["Ctrl+Slash"]))
+			func() -> void: settings_window().open_shortcuts(), PackedStringArray(["Ctrl+Slash"]))
 	Actions.register(&"app.quit", "Quit", "App",
 			request_quit, PackedStringArray(["Ctrl+Q"]))
 	Actions.register(&"app.about", "About gitbello", "App", _show_about)
@@ -1594,7 +1787,7 @@ func _register_change_actions() -> void:
 		return page.session if page != null else null
 	var has_profiles_dir: Callable = func() -> bool: return not Core.profiles_dir().is_empty()
 	Actions.register(&"changes.commit_profiles", "Commit profiles…", "Changes",
-			func() -> void: _profiles_dialog.open(page_session.call()), PackedStringArray(),
+			func() -> void: profiles_dialog().open(page_session.call()), PackedStringArray(),
 			has_profiles_dir, _says("Profiles need a config file"))
 	var absorb_reason: Callable = func() -> String:
 		var page: RepoTab = current_page()
@@ -1702,9 +1895,9 @@ func _register_sync_actions() -> void:
 	Actions.register(&"repo.show_in_file_manager", "Show in file manager", "Repository",
 			func() -> void: ops.call().show_in_file_manager(), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.remotes", "Remotes…", "Repository",
-			func() -> void: _remotes_dialog.open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
+			func() -> void: remotes_dialog().open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.tags", "Tags…", "Repository",
-			func() -> void: _tags_dialog.open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
+			func() -> void: tags_dialog().open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
 	var patch_block: Callable = func() -> String:
 		var block: String = _repo_block()
 		return block if not block.is_empty() else String(session.call().apply_patch_block())
@@ -1712,20 +1905,26 @@ func _register_sync_actions() -> void:
 			func() -> void: ops.call().apply_patch(), PackedStringArray(),
 			func() -> bool: return patch_block.call().is_empty(), patch_block)
 	Actions.register(&"repo.ignore_rules", "Ignore rules…", "Repository",
-			func() -> void: _ignore_rules_dialog.open(current_page().changes().ignore_ops()), PackedStringArray(),
+			func() -> void: ignore_rules_dialog().open(current_page().changes().ignore_ops()), PackedStringArray(),
 			is_ready, not_ready)
 	Actions.register(&"edit.operation_log", "Operation log…", "Edit",
-			func() -> void: _operation_log_dialog.open(ops.call()), PackedStringArray(), is_ready, not_ready)
+			func() -> void: operation_log_dialog().open(ops.call()), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"oplog.restore", "Restore to before this…", "Edit",
-			func() -> void: _operation_log_dialog.restore_selected(), PackedStringArray(),
-			func() -> bool: return _operation_log_dialog.restore_block().is_empty(),
-			func() -> String: return _operation_log_dialog.restore_block())
-	Actions.set_visible(&"oplog.restore", func() -> bool: return _operation_log_dialog.visible)
+			func() -> void: operation_log_dialog().restore_selected(), PackedStringArray(),
+			func() -> bool:
+				var oplog: Node = _made_or_null(&"operation_log")
+				return oplog != null and String(oplog.call(&"restore_block")).is_empty(),
+			func() -> String:
+				var oplog: Node = _made_or_null(&"operation_log")
+				return String(oplog.call(&"restore_block")) if oplog != null else "Open the operation log")
+	Actions.set_visible(&"oplog.restore", func() -> bool:
+		var oplog: Window = _made_or_null(&"operation_log") as Window
+		return oplog != null and oplog.visible)
 	Actions.register(&"repo.folded_files", "Folded files…", "Repository",
-			func() -> void: _folded_files_dialog.open(current_page().session), PackedStringArray(),
+			func() -> void: folded_files_dialog().open(current_page().session), PackedStringArray(),
 			is_ready, not_ready)
 	var fold_file: ActionRegistry.Action = Actions.register(&"folded.fold_file", "Fold file…", "Repository",
-			func() -> void: _fold_file_form.open(current_page().session, fold_paths()), PackedStringArray(),
+			func() -> void: fold_file_form().open(current_page().session, fold_paths()), PackedStringArray(),
 			func() -> bool: return is_ready.call() and not fold_paths().is_empty(),
 			_says("Select a file that isn't conflicted"))
 	fold_file.dynamic_label = func() -> String:
@@ -1865,7 +2064,9 @@ func _register_branch_actions() -> void:
 	# window closes), and a tag only the remote has (`remote_tag`).
 	var show_tag: ActionRegistry.Action = Actions.register(&"tag.show_in_history", "Show in History", "Tags",
 			func() -> void:
-				_tags_dialog.hide()
+				var tags: Window = _made_or_null(&"tags") as Window
+				if tags != null:
+					tags.hide()
 				current_page().active_view().show_in_history(String(ref.call()["commit"]), false),
 			PackedStringArray(), func() -> bool: return ref_is.call("tag"), _says("Select a tag in Tags…"))
 	show_tag.hidden = true
@@ -2504,11 +2705,11 @@ func _update_localized_actions() -> void:
 
 
 func _open_settings() -> void:
-	_settings_window.open()
+	settings_window().open()
 
 
-func settings_window() -> SettingsWindow:
-	return _settings_window
+func settings_window() -> Variant:
+	return _later(&"settings")
 
 
 ## Where a new branch or tag starts: `[commit-ish, label]` from the menu's
@@ -3028,7 +3229,7 @@ func _on_system_theme_changed() -> void:
 
 
 func _show_about() -> void:
-	_about.show_about()
+	about_dialog().show_about()
 
 
 ## File → Open recent: opening an already-open repository focuses its tab.
