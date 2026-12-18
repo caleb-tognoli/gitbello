@@ -58,6 +58,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"diff.find": &"Search",
 	&"diff.find_next": &"ChevronDown",
 	&"diff.find_previous": &"ChevronUp",
+	&"diff.replace": &"Replace",
+	&"diff.replace_all": &"ReplaceAll",
 	&"view.toggle_git_log": &"Terminal",
 	&"view.manage": &"More",
 	&"view.toggle_pin": &"Pin",
@@ -299,6 +301,8 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"diff.find": "Find in file",
 	&"diff.find_next": "Next match",
 	&"diff.find_previous": "Previous match",
+	&"diff.replace": "Replace in file",
+	&"diff.replace_all": "Replace all",
 	&"diff.cycle_mode": "Next mode",
 	&"diff.toggle_whole_file": "Whole file",
 	&"diff.toggle_minimap": "Minimap",
@@ -438,6 +442,8 @@ const CONTEXT_IDS: Dictionary[StringName, StringName] = {
 	# The find bar's keys work over the diff's context while it is open.
 	&"diff.find_next": &"Find",
 	&"diff.find_previous": &"Find",
+	# Ctrl+Alt+Enter is Absorb elsewhere in Changes.
+	&"diff.replace_all": &"Find",
 }
 ## Contexts shown inside others: the diff sits in Changes, History and
 ## Shelves. The resolver replaces the diff, so it overlaps only `GLOBAL`.

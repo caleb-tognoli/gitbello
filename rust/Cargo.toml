@@ -19,6 +19,8 @@ notify = "8.2"
 toml = { version = "1.1", default-features = false, features = ["std", "serde", "parse", "display"] }
 # SHA-256 of emails for Gravatar and Libravatar (avatars).
 sha2 = { version = "0.10", default-features = false }
+# Regex in Find in file (diff::find): linear-time matching of a line's text.
+regex = "1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1439,6 +1439,18 @@ func _register_change_actions() -> void:
 	# F3 and Shift+F3 step while one is open, before History's and Search's.
 	Actions.register(&"diff.find", "Find in file", "Edit", func() -> void: _shown_find().open(),
 			PackedStringArray(), func() -> bool: return _shown_find() != null, _says("Select a file"))
+	# Ctrl+H: the find bar with its replace row, where the diff's file can
+	# be typed in (Changes' One file).
+	Actions.register(&"diff.replace", "Replace in file", "Edit", func() -> void: _replace_find().open_replace(),
+			PackedStringArray(["Ctrl+H"]), func() -> bool: return _replace_find() != null,
+			_says("Only in a changed file's diff")).in_text_fields = true
+	var replacing: Callable = func() -> bool:
+		return _open_find() != null and _open_find().is_replacing()
+	var replace_all: ActionRegistry.Action = Actions.register(&"diff.replace_all", "Replace all in file", "Edit",
+			func() -> void: _open_find().replace_all(), PackedStringArray(["Ctrl+Alt+Enter"]),
+			func() -> bool: return bool(replacing.call()) and _open_find().match_count() > 0, _says("No matches"))
+	replace_all.visible = replacing
+	replace_all.in_text_fields = true
 	var finding: Callable = func() -> bool:
 		return _open_find() != null and _open_find().match_count() > 0
 	var find_open: Callable = func() -> bool: return _open_find() != null
@@ -1799,7 +1811,8 @@ func _register_change_actions() -> void:
 		return why
 	var absorb: ActionRegistry.Action = Actions.register(&"changes.absorb", "Absorb changes…", "Changes",
 			func() -> void: current_page().ops().absorb(), PackedStringArray(["Ctrl+Alt+Enter"]),
-			func() -> bool: return in_changes.call() and String(absorb_reason.call()).is_empty(),
+			func() -> bool:
+				return in_changes.call() and String(absorb_reason.call()).is_empty() and not _in_replace_field(),
 			func() -> String:
 				return "Switch to Changes" if String(absorb_reason.call()).is_empty() else String(absorb_reason.call()))
 	absorb.in_text_fields = true
@@ -2874,6 +2887,21 @@ func _open_find() -> DiffFind:
 		if find.is_open() and find.is_visible_in_tree() and not _in_card(find):
 			return find
 	return null
+
+
+## The find bar Replace in file opens: the one Find in file opens, when its
+## file can be typed in; null otherwise.
+func _replace_find() -> DiffFind:
+	var find: DiffFind = _shown_find()
+	return find if find != null and find.can_replace() else null
+
+
+## Whether the focus is in a find bar's replace field, where Ctrl+Alt+Enter
+## is Replace all rather than Absorb.
+func _in_replace_field() -> bool:
+	var find: DiffFind = _focused_find()
+	return find != null and find.is_replacing() \
+			and find.replace_field().text_box() == get_viewport().gui_get_focus_owner()
 
 
 ## The find bar Find in file opens: the focused one, an open one, else the

@@ -16,6 +16,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - `cargo xtask bench-startup` times launches (exported with `--export`) and
   `--chains` lists the scripts that cost the most to load.
 
+### Find in file
+- Find in file has a **Regex** option: patterns match within each line, and one that
+  doesn't compile shows why under the field. No match shows a red "0/0", and the
+  previous and next buttons sit closer together.
+- Find matches a line's real text: a tab is found by a tab (`\t` with Regex), no longer
+  by four spaces.
+- **Ctrl+H** in the Changes diff (Edit → Replace in file) adds a replace row to the
+  find bar: Enter replaces the current match, Ctrl+Alt+Enter replaces every match in the
+  file as one undo step and says how many in a toast. With Regex, `$1` and `\n` work in
+  the replacement. Replacing is an unsaved edit, like typing.
+
 ### Syntax highlighting
 - A regex with a quote inside a template's `${…}` (JavaScript, TypeScript) or a string's
   `#{…}` (Ruby), as in `` `"${a.replace(/"/g, '\\"')}"` ``, no longer turns the rest of

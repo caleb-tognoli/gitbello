@@ -2703,6 +2703,35 @@ impl RepoSession {
         })
     }
 
+    /// Replaces the draft's Find matches with `text` (with Regex, its
+    /// groups and `\n` expanded): every one in the file's lines when `all`,
+    /// else the one on draft line `line` between display columns `start`
+    /// and `end`. One undo step. Returns `{replaced, skipped, caret}`:
+    /// `skipped` counts Replace all's matches on removed lines, `caret` is
+    /// after the last replacement (`(-1, -1)` when nothing changed).
+    #[func]
+    fn draft_replace_found(
+        &self,
+        text: GString,
+        all: bool,
+        line: i64,
+        start: i64,
+        end: i64,
+        caret: Vector2i,
+    ) -> VarDictionary {
+        let column = |n: i64| u32::try_from(n).unwrap_or(0);
+        let at = (!all).then(|| (index_in(line), column(start), column(end)));
+        let outcome = runtime_cell::with(|rt| {
+            rt.replace_found(&self.key, &text.to_string(), at, caret_in(caret))
+        })
+        .flatten();
+        vdict! {
+            "replaced" => to_i64(outcome.map_or(0, |o| o.replaced)),
+            "skipped" => to_i64(outcome.map_or(0, |o| o.skipped)),
+            "caret" => caret_out(outcome.and_then(|o| o.caret)),
+        }
+    }
+
     /// Takes back (or, `redo`, makes again) the last edit (Ctrl+Z, Ctrl+Y).
     #[func]
     fn draft_undo(&self, redo: bool) -> Vector2i {
@@ -3032,21 +3061,18 @@ impl RepoSession {
     }
 
     /// Sets what `slot` (`changes`, `commit`, `compare` or `blame`)
-    /// finds: `text`, with `options` `{match_case, whole_word}` (bools); ""
-    /// stops finding. Its rows then carry `found`, the `[start, end)` pairs
-    /// of the matches in each line, and a diff reads its old file to search
-    /// between the hunks (the diff's changed signal follows).
+    /// finds: `text`, with `options` `{match_case, whole_word, regex}`
+    /// (bools); "" stops finding. Its rows then carry `found`, the `[start,
+    /// end)` pairs of the matches in each line, and a diff reads its old
+    /// file to search between the hunks (the diff's changed signal follows).
+    /// Returns why a regex does not compile ("" when it does); it then finds
+    /// nothing.
     #[func]
-    fn set_find(&self, slot: GString, text: GString, options: VarDictionary) {
-        let flag = |key: &str| {
-            options
-                .get(key)
-                .and_then(|v| v.try_to::<bool>().ok())
-                .unwrap_or(false)
-        };
-        let query = FindQuery::new(&text.to_string(), flag("match_case"), flag("whole_word"));
+    fn set_find(&self, slot: GString, text: GString, options: VarDictionary) -> GString {
+        let (query, error) = find_query(&text, &options);
         let slot = self.find_slot(&slot);
         runtime_cell::with(|rt| rt.set_find(&self.key, slot, query));
+        GString::from(error.as_str())
     }
 
     /// The matches of `slot`'s find (`split`: its diff side by side):
@@ -4414,20 +4440,15 @@ impl RepoSession {
     /// Sets what every card finds (`text` with `options` as `set_find`
     /// takes them; "" stops). The count over the list's files runs in the
     /// background (`stream_find_changed` as it goes); the cards' rows carry
-    /// `found` as with `set_find`.
+    /// `found` as with `set_find`. Returns a regex's error as `set_find`.
     #[func]
-    fn set_stream_find(&self, host: GString, text: GString, options: VarDictionary) {
+    fn set_stream_find(&self, host: GString, text: GString, options: VarDictionary) -> GString {
         let Some(host) = parse_host(&host) else {
-            return;
+            return GString::new();
         };
-        let flag = |key: &str| {
-            options
-                .get(key)
-                .and_then(|v| v.try_to::<bool>().ok())
-                .unwrap_or(false)
-        };
-        let query = FindQuery::new(&text.to_string(), flag("match_case"), flag("whole_word"));
+        let (query, error) = find_query(&text, &options);
         runtime_cell::with(|rt| rt.set_stream_find(&self.key, host, query));
+        GString::from(error.as_str())
     }
 
     /// The stream's Find count: `{total, files, counted, done, capped,
@@ -6559,5 +6580,25 @@ fn moved_dict(moved: &gitbello_core::runtime::MovedWorktree) -> VarDictionary {
     vdict! {
         "from" => &path_str(&moved.from),
         "to" => &path_str(&moved.to),
+    }
+}
+
+/// A find's query from the bar's `text` and `options` (`{match_case,
+/// whole_word, regex}`), and why a regex does not compile ("" otherwise).
+fn find_query(text: &GString, options: &VarDictionary) -> (Option<FindQuery>, String) {
+    let flag = |key: &str| {
+        options
+            .get(key)
+            .and_then(|v| v.try_to::<bool>().ok())
+            .unwrap_or(false)
+    };
+    let text = text.to_string();
+    let (case, word) = (flag("match_case"), flag("whole_word"));
+    if !flag("regex") {
+        return (FindQuery::new(&text, case, word), String::new());
+    }
+    match FindQuery::regex(&text, case, word) {
+        Ok(query) => (query, String::new()),
+        Err(error) => (None, error.0),
     }
 }

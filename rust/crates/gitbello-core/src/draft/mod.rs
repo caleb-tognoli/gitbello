@@ -19,6 +19,7 @@ mod xhistogram;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::diff::find::FindQuery;
 use crate::diff::{looks_binary, parse_diff, DiffHeader, FileDiff, TAB_WIDTH};
 
 /// Files larger than this stay read-only.
@@ -149,6 +150,8 @@ pub struct Draft {
     redo: Vec<Step>,
     /// The last undo step can take more typing or deleting.
     group_open: bool,
+    /// Matches the last [`Draft::replace_found`] replaced.
+    last_replaced: usize,
 }
 
 /// The text of `bytes` as lines, with whether it starts with a BOM.
@@ -295,6 +298,7 @@ impl Draft {
             undo: Vec::new(),
             redo: Vec::new(),
             group_open: false,
+            last_replaced: 0,
         };
         if git.is_some() && algorithm.is_none() {
             draft.matches_git = false;
@@ -780,6 +784,103 @@ impl Draft {
         after
     }
 
+    /// Replaces `query`'s matches with `template` (see
+    /// [`FindQuery::replace_in`]): the one on `at`'s line between its
+    /// display columns, or every one in the file's lines. One undo step;
+    /// a replacement may break its line in two (`\n` in a regex's). Returns
+    /// how many it replaced and the caret after the last one (`caret` when
+    /// none).
+    pub fn replace_found(
+        &mut self,
+        query: &FindQuery,
+        template: &str,
+        at: Option<(usize, u32, u32)>,
+        caret: Caret,
+        now: Instant,
+    ) -> (usize, Caret) {
+        let (count, after) = self.replace_matches(query, template, at, caret, now);
+        self.last_replaced = count;
+        (count, after)
+    }
+
+    /// Matches the last [`Draft::replace_found`] replaced.
+    pub fn last_replaced(&self) -> usize {
+        self.last_replaced
+    }
+
+    fn replace_matches(
+        &mut self,
+        query: &FindQuery,
+        template: &str,
+        at: Option<(usize, u32, u32)>,
+        caret: Caret,
+        now: Instant,
+    ) -> (usize, Caret) {
+        if let Some((line, start, end)) = at {
+            let Some(text) = self.lines.get(line).map(|l| l.text.clone()) else {
+                return (0, caret);
+            };
+            let Some(done) = query.replace_in(&text, template, Some((start, end))) else {
+                return (0, caret);
+            };
+            let replacement = &done.text[done.first..done.last];
+            let from = (line, start as usize);
+            let to = (line, end as usize);
+            let after = self.edit(from, to, replacement, EditKind::Other, now, caret);
+            return (1, after);
+        }
+        let shown = self.line_count();
+        let mut first = None;
+        let mut last = 0;
+        let mut count = 0;
+        let mut changed: Vec<(usize, crate::diff::find::Replaced)> = Vec::new();
+        for (index, line) in self.lines.iter().enumerate().take(shown) {
+            if let Some(done) = query.replace_in(&line.text, template, None) {
+                first.get_or_insert(index);
+                last = index;
+                count += done.count;
+                changed.push((index, done));
+            }
+        }
+        let Some(first) = first else {
+            return (0, caret);
+        };
+        let mut lines = Vec::with_capacity(last - first + 1);
+        let mut next = changed.iter().peekable();
+        let mut after = caret;
+        for index in first..=last {
+            let old = &self.lines[index];
+            let Some((_, done)) = next.next_if(|(i, _)| *i == index) else {
+                lines.push(old.clone());
+                continue;
+            };
+            let pieces: Vec<&str> = done.text.split('\n').collect();
+            let end = pieces.len() - 1;
+            // The last replacement's end, counted in the line it lands on.
+            let mut at = done.last;
+            let mut row = lines.len();
+            for piece in &pieces[..end] {
+                if at <= piece.len() {
+                    break;
+                }
+                at -= piece.len() + 1;
+                row += 1;
+            }
+            for (i, piece) in pieces.iter().enumerate() {
+                lines.push(Line {
+                    text: (*piece).to_owned(),
+                    ending: if i == end { old.ending } else { self.eol },
+                });
+            }
+            let text = &lines[row].text;
+            after = (first + row, display_width(&text[..at.min(text.len())]));
+        }
+        let newline = lines.len() != last - first + 1;
+        let edit = self.splice(first, last, lines);
+        self.record(EditKind::Other, edit, caret, after, now, newline);
+        (count, after)
+    }
+
     /// Takes back the last step; the caret it leaves.
     pub fn undo(&mut self) -> Option<Caret> {
         let step = self.undo.pop()?;
@@ -923,6 +1024,55 @@ mod tests {
         // A fixed origin far enough back for any offset.
         static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
         *ORIGIN.get_or_init(Instant::now) + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn find_replaces_one_match_or_all_in_one_step() {
+        let plain = FindQuery::new("foo", false, false).unwrap();
+        let mut d = draft("", "foo x\n\tFoo foo\r\nbar\n");
+        // One: the match between its display columns (a tab before it).
+        let (n, c) = d.replace_found(&plain, "quux", Some((1, 4, 7)), (1, 4), at(0));
+        assert_eq!((n, c), (1, (1, 8)));
+        assert_eq!(text(&d), "foo x\n\tquux foo\r\nbar\n");
+        // No match there: nothing changes.
+        assert_eq!(
+            d.replace_found(&plain, "z", Some((2, 0, 3)), (2, 0), at(10))
+                .0,
+            0
+        );
+        // All: every line, its ending kept, one undo step.
+        let (n, c) = d.replace_found(&plain, "z", None, (0, 0), at(20));
+        assert_eq!((n, c), (2, (1, 10)));
+        assert_eq!(text(&d), "z x\n\tquux z\r\nbar\n");
+        assert_eq!(d.last_replaced(), 2);
+        assert_eq!(d.undo(), Some((0, 0)));
+        assert_eq!(text(&d), "foo x\n\tquux foo\r\nbar\n");
+        assert_eq!(d.replace_found(&plain, "z", None, (0, 0), at(30)).0, 2);
+        assert_eq!(d.replace_found(&plain, "z", None, (0, 0), at(40)).0, 0);
+    }
+
+    #[test]
+    fn regex_replacements_expand_groups_and_break_lines() {
+        let re = |p: &str| FindQuery::regex(p, true, false).unwrap().unwrap();
+        let mut d = draft("", "let a = f(1);\nlet b = f(22);\n");
+        let (n, c) = d.replace_found(&re(r"f\((\d+)\)"), "g($1, $$x)", None, (0, 0), at(0));
+        assert_eq!((n, c), (2, (1, 17)));
+        assert_eq!(text(&d), "let a = g(1, $x);\nlet b = g(22, $x);\n");
+        // `\n` breaks the line: the new line takes the file's ending, the
+        // caret lands after the last replacement on its own line.
+        let (n, c) = d.replace_found(&re(r"; *$"), r";\n\t// ${0}end", None, (0, 0), at(10));
+        assert_eq!((n, c), (2, (3, 11)));
+        assert_eq!(
+            text(&d),
+            "let a = g(1, $x);\n\t// ;end\nlet b = g(22, $x);\n\t// ;end\n"
+        );
+        assert_eq!(d.line_count(), 4);
+        d.undo();
+        assert_eq!(text(&d), "let a = g(1, $x);\nlet b = g(22, $x);\n");
+        // Plain text is taken as typed.
+        let plain = FindQuery::new("x", true, false).unwrap();
+        d.replace_found(&plain, r"$1\n", None, (0, 0), at(20));
+        assert_eq!(text(&d), "let a = g(1, $$1\\n);\nlet b = g(22, $$1\\n);\n");
     }
 
     #[test]

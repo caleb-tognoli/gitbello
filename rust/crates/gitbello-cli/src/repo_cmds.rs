@@ -932,30 +932,41 @@ pub fn search(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// `find <root> <file> <text> [--staged] [--case] [--word] [--split]
-/// [--time]`: Find in file over one file's working-copy diff, the old file
-/// read for its collapsed gaps: the count, the first 20 matches and, with
-/// `--time`, the time of each step.
+/// `find <root> <file> <text> [--staged] [--case] [--word] [--regex]
+/// [--split] [--replace <text>] [--time]`: Find in file over one file's
+/// working-copy diff, the old file read for its collapsed gaps: the count,
+/// the first 20 matches and, with `--time`, the time of each step. With
+/// `--replace`, Replace all on a draft of the working file (not saved): how
+/// many it replaced, and its time and the re-diff's.
 pub fn find(args: &[String]) -> Result<()> {
     use gitbello_core::diff::find::{FindAnchor, FindQuery, FindResults};
     use gitbello_core::diff::OldFile;
     let mut positional = Vec::new();
-    let (mut kind, mut case, mut word, mut split, mut time) =
-        (DiffKind::Head, false, false, false, false);
-    for arg in args {
+    let (mut kind, mut case, mut word, mut split, mut time, mut regex) =
+        (DiffKind::Head, false, false, false, false, false);
+    let mut replace: Option<String> = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--staged" => kind = DiffKind::Staged,
             "--case" => case = true,
             "--word" => word = true,
+            "--regex" => regex = true,
             "--split" => split = true,
             "--time" => time = true,
+            "--replace" => replace = args.next().cloned(),
             other => positional.push(other),
         }
     }
     let [root, file, text] = positional[..] else {
         bail!("find needs a worktree root, a file path and the text");
     };
-    let Some(query) = FindQuery::new(text, case, word) else {
+    let query = if regex {
+        FindQuery::regex(text, case, word).map_err(|e| anyhow::anyhow!("invalid regex: {e}"))?
+    } else {
+        FindQuery::new(text, case, word)
+    };
+    let Some(query) = query else {
         bail!("nothing to find");
     };
     let backend = backend()?;
@@ -1005,6 +1016,37 @@ pub fn find(args: &[String]) -> Result<()> {
             "# diff {diffed:?}, old file {read:?} ({} lines), find {finding:?}",
             old.as_ref().map_or(0, OldFile::line_count)
         );
+    }
+    if let Some(template) = replace {
+        let working = std::fs::read(Path::new(root).join(file))?;
+        let base = old.as_ref().map_or(&[][..], OldFile::bytes);
+        let mut draft = gitbello_core::draft::Draft::new(
+            Path::new(file),
+            diff.header.clone(),
+            base,
+            &working,
+            None,
+            None,
+        )
+        .map_err(|e| anyhow::anyhow!("{}", e.message()))?;
+        let started = std::time::Instant::now();
+        let (count, caret) =
+            draft.replace_found(&query, &template, None, (0, 0), std::time::Instant::now());
+        let replaced = started.elapsed();
+        let started = std::time::Instant::now();
+        let rediff = draft.diff();
+        let diffed = started.elapsed();
+        println!(
+            "replaced {count} · caret {}:{} · {} lines after · +{} -{}",
+            caret.0,
+            caret.1,
+            draft.line_count(),
+            rediff.additions,
+            rediff.deletions
+        );
+        if time {
+            println!("# replace all {replaced:?}, re-diff {diffed:?}");
+        }
     }
     Ok(())
 }

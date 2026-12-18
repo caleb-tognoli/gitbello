@@ -133,6 +133,40 @@ fn the_matches_follow_an_edit_of_the_file() {
             .is_some_and(|d| !d.is_loading() && d.diff().is_some_and(|f| f.hunks.len() == 3))
     });
     assert_eq!(count(&rt, &key, false), (2, false));
+
+    // Replace edits the draft: the match on line 35 (index 34), then every
+    // regex match in the file's lines, the removed lines' left and counted.
+    // The draft is read again with the diff: wait for the 101-line file.
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| {
+            s.draft_status().ready && s.draft().is_some_and(|d| d.line_count() == 101)
+        })
+    });
+    let one = rt.replace_found(&key, "m35", Some((34, 0, 3)), (34, 0));
+    assert_eq!(one.map(|o| (o.replaced, o.caret)), Some((1, Some((34, 3)))));
+    rt.set_find(
+        &key,
+        CHANGES,
+        FindQuery::regex(r"^l([16]0)$", false, false).unwrap(),
+    );
+    let all = rt
+        .replace_found(&key, "x$1", None, (0, 0))
+        .expect("replaced");
+    assert_eq!((all.replaced, all.skipped), (2, 2));
+    let job = rt.save_draft(&key, false);
+    support::rt::succeed(&mut rt, &key, job);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| {
+            let status = s.draft_status();
+            !status.saving && !status.dirty
+        })
+    });
+    let saved = std::fs::read_to_string(repo.path().join("f.txt")).expect("saved");
+    let saved: Vec<&str> = saved.lines().collect();
+    assert_eq!(
+        (saved[9], saved[34], saved[59], saved[100]),
+        ("x10", "m35", "x60", "l35")
+    );
 }
 
 #[test]

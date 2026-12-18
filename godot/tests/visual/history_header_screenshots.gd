@@ -17,6 +17,7 @@ var _step: int = 0
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var repo: String = ""
 	var empty: String = ""
 	for arg: String in OS.get_cmdline_user_args():

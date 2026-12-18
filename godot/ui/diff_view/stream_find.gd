@@ -107,6 +107,8 @@ func close() -> void:
 		_stream.cancel_pending()
 		_stream.strip().finding = false
 		_stream.strip().find_position = -1.0
+	_pattern_error = ""
+	_error_label.hide()
 	var target: RepoSession = session()
 	if target != null:
 		target.set_stream_find(_stream.host, "", {})
@@ -178,7 +180,7 @@ func _apply(reload: bool) -> void:
 	var options: Dictionary = {}
 	for id: String in _field.options():
 		options[id] = true
-	target.set_stream_find(_stream.host, _field.text(), options)
+	_pattern_error = target.set_stream_find(_stream.host, _field.text(), options)
 	_stream.cancel_pending()
 	_clear_current()
 	_stream.strip().finding = not _field.text().is_empty()
@@ -307,12 +309,12 @@ func _recount() -> void:
 
 
 func _show_count() -> void:
-	if not is_node_ready():
+	if not is_node_ready() or _show_pattern_error():
 		return
 	if _field.text().is_empty() or _count < 0:
 		_field.set_count("")
 	elif _count == 0 and not _partial:
-		_field.set_count(tr("No matches"), true)
+		_show_no_matches()
 	else:
 		var more: String = "+" if _partial or _capped else ""
 		var at: String = str(_ordinal + 1) if _file >= 0 and _ordinal >= 0 else "–"

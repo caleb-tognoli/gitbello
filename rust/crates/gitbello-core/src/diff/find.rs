@@ -1,8 +1,11 @@
-//! Find in file: the matches of a text in a diff or a blamed file, over the
-//! whole file and not only the rows shown (docs/DIFF_VIEW.md § Find).
+//! Find in file: the matches of a text or a regular expression in a diff or
+//! a blamed file, over the whole file and not only the rows shown
+//! (docs/DIFF_VIEW.md § Find).
 //!
-//! Matches are found in the text as the view shows it ([`display_text`]:
-//! tabs expanded, long lines cut), so their columns are the view's. A diff's
+//! Each line is searched as its file holds it (tabs as tabs), one line at a
+//! time, and its matches are given in the columns the view shows
+//! ([`super::display_text`]: tabs expanded, long lines cut; a match past the
+//! cut is left out). A diff's
 //! matches cover its lines and, once the old file is read, the unchanged
 //! lines its collapsed gaps hide; they are listed in the order of the whole
 //! file and placed in the rows shown with [`FindResults::locate`].
@@ -11,22 +14,50 @@ use std::cmp::Ordering;
 
 use super::layout::{DiffLayout, Expansion, LayoutRow, Located, OldFile};
 use super::minimap::StripMap;
-use super::{display_text, FileDiff, LineKind};
+use super::{FileDiff, LineKind, MAX_DISPLAY_CHARS, TAB_WIDTH};
 
 /// Matches kept at most; past this the count says "more".
 pub const MAX_MATCHES: usize = 100_000;
 
-/// What to find: the text, and whether case and word ends matter.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What to find: the text (or a regular expression), and whether case and
+/// word ends matter. A line is searched as its file holds it (tabs as tabs,
+/// a trailing `\r` and a leading byte order mark left out), one line at a
+/// time; matches are given in the columns the line shows in.
+#[derive(Debug, Clone)]
 pub struct FindQuery {
     text: String,
     match_case: bool,
     whole_word: bool,
-    /// The text's characters, folded as lines are compared.
-    folded: Vec<char>,
-    /// Bytes every raw line with a match contains (`None`: no quick test).
-    probe: Option<Vec<u8>>,
+    matcher: Matcher,
 }
+
+#[derive(Debug, Clone)]
+enum Matcher {
+    Plain {
+        /// The text's characters, folded as lines are compared.
+        folded: Vec<char>,
+        /// Bytes every raw line with a match contains (`None`: no quick
+        /// test).
+        probe: Option<Vec<u8>>,
+    },
+    Regex(regex::Regex),
+}
+
+impl PartialEq for FindQuery {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.match_case == other.match_case
+            && self.whole_word == other.whole_word
+            && self.is_regex() == other.is_regex()
+    }
+}
+
+impl Eq for FindQuery {}
+
+/// A regular expression that does not compile.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct PatternError(pub String);
 
 impl FindQuery {
     /// `None` for an empty text.
@@ -35,22 +66,42 @@ impl FindQuery {
             return None;
         }
         let folded: Vec<char> = text.chars().map(|c| fold(c, match_case)).collect();
-        // Tabs show as spaces: a text with a space may match a tab, so it
-        // has no quick test; nor has a non-ASCII text when case is ignored.
-        let probe = if text.contains(' ') || (!match_case && !text.is_ascii()) {
-            None
-        } else if match_case {
+        // A non-ASCII text whose case is ignored has no quick test.
+        let probe = if match_case {
             Some(text.as_bytes().to_vec())
-        } else {
+        } else if text.is_ascii() {
             Some(text.to_ascii_lowercase().into_bytes())
+        } else {
+            None
         };
         Some(Self {
             text: text.to_owned(),
             match_case,
             whole_word,
-            folded,
-            probe,
+            matcher: Matcher::Plain { folded, probe },
         })
+    }
+
+    /// A regular expression (the `regex` crate's syntax), matched within
+    /// each line; `None` for an empty pattern.
+    pub fn regex(
+        pattern: &str,
+        match_case: bool,
+        whole_word: bool,
+    ) -> Result<Option<Self>, PatternError> {
+        if pattern.is_empty() {
+            return Ok(None);
+        }
+        let regex = regex::RegexBuilder::new(pattern)
+            .case_insensitive(!match_case)
+            .build()
+            .map_err(|e| PatternError(pattern_message(&e)))?;
+        Ok(Some(Self {
+            text: pattern.to_owned(),
+            match_case,
+            whole_word,
+            matcher: Matcher::Regex(regex),
+        }))
     }
 
     pub fn text(&self) -> &str {
@@ -65,28 +116,62 @@ impl FindQuery {
         self.whole_word
     }
 
-    /// The matches `[start, end)` in characters of `line` as shown, left to
-    /// right, not overlapping.
-    pub fn ranges(&self, line: &str) -> Vec<(u32, u32)> {
-        let chars: Vec<char> = line.chars().map(|c| fold(c, self.match_case)).collect();
-        let n = self.folded.len();
-        let mut out = Vec::new();
-        if n == 0 || chars.len() < n {
-            return out;
+    pub fn is_regex(&self) -> bool {
+        matches!(self.matcher, Matcher::Regex(_))
+    }
+
+    /// The compiled expression of a regex query.
+    pub fn compiled(&self) -> Option<&regex::Regex> {
+        match &self.matcher {
+            Matcher::Regex(regex) => Some(regex),
+            Matcher::Plain { .. } => None,
         }
-        let first_word = self.folded.first().is_some_and(|c| is_word(*c));
-        let last_word = self.folded.last().is_some_and(|c| is_word(*c));
-        let mut at = 0;
-        while at + n <= chars.len() {
-            let hit = chars[at..at + n] == self.folded[..]
-                && !(self.whole_word
-                    && ((first_word && at > 0 && is_word(chars[at - 1]))
-                        || (last_word && chars.get(at + n).is_some_and(|c| is_word(*c)))));
-            if hit {
-                out.push((to_u32(at), to_u32(at + n)));
-                at += n;
-            } else {
-                at += 1;
+    }
+
+    /// The matches in `text` (a line as its file holds it, without its
+    /// ending) as `[start, end)` byte offsets, left to right, not
+    /// overlapping and not empty.
+    pub fn byte_ranges(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        match &self.matcher {
+            Matcher::Plain { folded, .. } => {
+                let chars: Vec<(usize, char)> = text.char_indices().collect();
+                let n = folded.len();
+                if n == 0 || chars.len() < n {
+                    return out;
+                }
+                let first_word = folded.first().is_some_and(|c| is_word(*c));
+                let last_word = folded.last().is_some_and(|c| is_word(*c));
+                let mut at = 0;
+                while at + n <= chars.len() {
+                    let same = chars[at..at + n]
+                        .iter()
+                        .zip(folded)
+                        .all(|(&(_, c), &f)| fold(c, self.match_case) == f);
+                    let hit = same
+                        && !(self.whole_word
+                            && ((first_word && at > 0 && is_word(chars[at - 1].1))
+                                || (last_word
+                                    && chars.get(at + n).is_some_and(|&(_, c)| is_word(c)))));
+                    if hit {
+                        let end = chars.get(at + n).map_or(text.len(), |&(i, _)| i);
+                        out.push((chars[at].0, end));
+                        at += n;
+                    } else {
+                        at += 1;
+                    }
+                }
+            }
+            Matcher::Regex(regex) => {
+                for m in regex.find_iter(text) {
+                    if m.is_empty() {
+                        continue;
+                    }
+                    if self.whole_word && !word_ends(text, m.start(), m.end()) {
+                        continue;
+                    }
+                    out.push((m.start(), m.end()));
+                }
             }
         }
         out
@@ -97,12 +182,92 @@ impl FindQuery {
         if !self.might_match(raw) {
             return Vec::new();
         }
-        self.ranges(&display_text(raw))
+        let text = String::from_utf8_lossy(line_body(raw));
+        let ranges = self.byte_ranges(&text);
+        shown_columns(&text, &ranges)
+    }
+
+    /// The matches in a line as a row shows it (`shown`, its tabs expanded,
+    /// a tab starting at each column of `tabs`), in its columns.
+    pub fn shown_ranges(&self, shown: &str, tabs: &[u32]) -> Vec<(u32, u32)> {
+        let text = unexpand(shown, tabs);
+        let ranges = self.byte_ranges(&text);
+        shown_columns(&text, &ranges)
+    }
+
+    /// The matches in `text` (a line as its file holds it) that show: those
+    /// [`FindQuery::line_ranges`] counts, as byte offsets.
+    fn shown_byte_ranges(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut ranges = self.byte_ranges(text);
+        let shown = shown_columns(text, &ranges).len();
+        ranges.truncate(shown);
+        ranges
+    }
+
+    /// `text` with its matches replaced by `template` (a regex's groups
+    /// expanded, see [`FindQuery::expand`]), only the one at display
+    /// columns `only` when given; `None` when nothing matched. Also gives
+    /// how many were replaced and where the first replacement starts and
+    /// the last ends, in bytes of the new text.
+    pub fn replace_in(
+        &self,
+        text: &str,
+        template: &str,
+        only: Option<(u32, u32)>,
+    ) -> Option<Replaced> {
+        let mut ranges = self.shown_byte_ranges(text);
+        if let Some(only) = only {
+            let columns = shown_columns(text, &ranges);
+            let at = columns.iter().position(|&c| c == only)?;
+            ranges = vec![ranges[at]];
+        }
+        if ranges.is_empty() {
+            return None;
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut done = 0;
+        let mut first = 0;
+        let mut last = 0;
+        for (i, &(start, end)) in ranges.iter().enumerate() {
+            out.push_str(&text[done..start]);
+            if i == 0 {
+                first = out.len();
+            }
+            out.push_str(&self.expand(text, start, template));
+            last = out.len();
+            done = end;
+        }
+        out.push_str(&text[done..]);
+        Some(Replaced {
+            text: out,
+            count: ranges.len(),
+            first,
+            last,
+        })
+    }
+
+    /// What the match at byte `start` of `text` is replaced with: `template`
+    /// as typed, or with a regex its groups expanded (`$1`, `${name}`, `$$`
+    /// for a dollar) and `\n`, `\t` and `\\` turned into a line break, a
+    /// tab and a backslash.
+    fn expand(&self, text: &str, start: usize, template: &str) -> String {
+        let Matcher::Regex(regex) = &self.matcher else {
+            return template.to_owned();
+        };
+        let Some(captures) = regex.captures_at(text, start) else {
+            return template.to_owned();
+        };
+        let mut out = String::new();
+        captures.expand(&unescape(template), &mut out);
+        out
     }
 
     /// Whether `raw` can hold a match (false only when it surely cannot).
     fn might_match(&self, raw: &[u8]) -> bool {
-        let Some(probe) = &self.probe else {
+        let Matcher::Plain {
+            probe: Some(probe), ..
+        } = &self.matcher
+        else {
             return true;
         };
         if raw.len() < probe.len() {
@@ -115,6 +280,161 @@ impl FindQuery {
                 .any(|w| w.eq_ignore_ascii_case(probe))
         }
     }
+}
+
+/// A line after [`FindQuery::replace_in`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replaced {
+    pub text: String,
+    pub count: usize,
+    /// Where the first replacement starts in `text` (bytes).
+    pub first: usize,
+    /// Where the last replacement ends.
+    pub last: usize,
+}
+
+/// A regex replacement's `\n`, `\t` and `\\` as the characters they
+/// name; any other backslash stays.
+fn unescape(template: &str) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut chars = template.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.peek() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('\\') => out.push('\\'),
+            _ => {
+                out.push('\\');
+                continue;
+            }
+        }
+        chars.next();
+    }
+    out
+}
+
+/// A regex error as one short line: the parser's last line names the
+/// problem (`error: unclosed group`).
+fn pattern_message(error: &regex::Error) -> String {
+    let text = error.to_string();
+    let last = text
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("");
+    let last = last.trim();
+    last.strip_prefix("error: ").unwrap_or(last).to_owned()
+}
+
+/// Whether a match at `[start, end)` of `text` stands as whole words: no
+/// word character joins a word character at either end.
+fn word_ends(text: &str, start: usize, end: usize) -> bool {
+    let first = text[start..].chars().next();
+    let last = text[..end].chars().next_back();
+    let before = text[..start].chars().next_back();
+    let after = text[end..].chars().next();
+    let joined = |inner: Option<char>, outer: Option<char>| {
+        inner.is_some_and(is_word) && outer.is_some_and(is_word)
+    };
+    !joined(first, before) && !joined(last, after)
+}
+
+/// A raw line without a trailing `\r` and a leading byte order mark.
+pub fn line_body(raw: &[u8]) -> &[u8] {
+    super::strip_bom(raw.strip_suffix(b"\r").unwrap_or(raw))
+}
+
+/// The display columns where a line's tabs start (as [`super::display_text`]
+/// expands them), up to where it is cut.
+pub fn tab_columns(raw: &[u8]) -> Vec<u32> {
+    let body = line_body(raw);
+    if !body.contains(&b'\t') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut column = 0;
+    for ch in String::from_utf8_lossy(body).chars() {
+        if column >= MAX_DISPLAY_CHARS {
+            break;
+        }
+        if ch == '\t' {
+            out.push(to_u32(column));
+        }
+        column += char_width(ch, column);
+    }
+    out
+}
+
+/// The line a row shows (`shown`) with its tabs back: the spaces each tab
+/// at a column of `tabs` expanded to.
+fn unexpand(shown: &str, tabs: &[u32]) -> String {
+    if tabs.is_empty() {
+        return shown.to_owned();
+    }
+    let mut out = String::with_capacity(shown.len());
+    let mut column = 0;
+    let mut skip = 0;
+    let mut next = tabs.iter().peekable();
+    for ch in shown.chars() {
+        if skip > 0 {
+            skip -= 1;
+            column += 1;
+            continue;
+        }
+        if next.peek().is_some_and(|&&t| t as usize == column) {
+            next.next();
+            out.push('\t');
+            let width = TAB_WIDTH - column % TAB_WIDTH;
+            skip = width - 1;
+            column += 1;
+            continue;
+        }
+        out.push(ch);
+        column += 1;
+    }
+    out
+}
+
+/// How many columns `ch` takes at `column`.
+fn char_width(ch: char, column: usize) -> usize {
+    if ch == '\t' {
+        TAB_WIDTH - column % TAB_WIDTH
+    } else {
+        1
+    }
+}
+
+/// `ranges` (byte offsets in `text`) as display columns; a match reaching
+/// past where the line is cut is left out.
+fn shown_columns(text: &str, ranges: &[(usize, usize)]) -> Vec<(u32, u32)> {
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(ranges.len());
+    let mut chars = text.char_indices().peekable();
+    let mut column = 0;
+    for &(start, end) in ranges {
+        while chars.peek().is_some_and(|&(i, _)| i < start) {
+            let (_, ch) = chars.next().unwrap_or((0, ' '));
+            column += char_width(ch, column);
+        }
+        let first = column;
+        let mut last_start = column;
+        while chars.peek().is_some_and(|&(i, _)| i < end) {
+            let (_, ch) = chars.next().unwrap_or((0, ' '));
+            last_start = column;
+            column += char_width(ch, column);
+        }
+        if last_start >= MAX_DISPLAY_CHARS {
+            break;
+        }
+        out.push((to_u32(first), to_u32(column)));
+    }
+    out
 }
 
 fn fold(c: char, match_case: bool) -> char {
@@ -445,11 +765,19 @@ mod tests {
         assert!(FindQuery::new("", false, false).is_none());
     }
 
+    fn ranges(query: &FindQuery, line: &str) -> Vec<(u32, u32)> {
+        query.shown_ranges(line, &[])
+    }
+
+    fn regex(pattern: &str) -> FindQuery {
+        FindQuery::regex(pattern, false, false).unwrap().unwrap()
+    }
+
     #[test]
     fn matches_ignore_case_unless_asked() {
-        assert_eq!(query("ab").ranges("xAbyab"), [(1, 3), (4, 6)]);
+        assert_eq!(ranges(&query("ab"), "xAbyab"), [(1, 3), (4, 6)]);
         let exact = FindQuery::new("ab", true, false).unwrap();
-        assert_eq!(exact.ranges("xAbyab"), [(4, 6)]);
+        assert_eq!(ranges(&exact, "xAbyab"), [(4, 6)]);
     }
 
     #[test]
@@ -463,19 +791,21 @@ mod tests {
 
     #[test]
     fn matches_do_not_overlap() {
-        assert_eq!(query("aa").ranges("aaaa"), [(0, 2), (2, 4)]);
+        assert_eq!(ranges(&query("aa"), "aaaa"), [(0, 2), (2, 4)]);
     }
 
     #[test]
     fn whole_words_need_word_ends() {
         let word = FindQuery::new("name", false, true).unwrap();
         assert_eq!(
-            word.ranges("name names rename name_x (name)"),
+            ranges(&word, "name names rename name_x (name)"),
             [(0, 4), (26, 30)]
         );
         // A text ending in a non-word character needs no end after it.
         let call = FindQuery::new("f(", false, true).unwrap();
-        assert_eq!(call.ranges("f(x) gf(y)"), [(0, 2)]);
+        assert_eq!(ranges(&call, "f(x) gf(y)"), [(0, 2)]);
+        let word = FindQuery::regex(r"na\w+", false, true).unwrap().unwrap();
+        assert_eq!(ranges(&word, "names rename name_x"), [(0, 5), (13, 19)]);
     }
 
     #[test]
@@ -484,8 +814,22 @@ mod tests {
         assert_eq!(query("café").line_ranges("ça café".as_bytes()), [(3, 7)]);
         assert_eq!(query("Ü").line_ranges("aüb".as_bytes()), [(1, 2)]);
         assert_eq!(query("x").line_ranges(b"\tx"), [(4, 5)]);
-        // "a" then a tab to column 4.
-        assert_eq!(query("a   b").line_ranges(b"a\tb"), [(0, 5)]);
+        // A tab matches a tab, as wide as it shows; spaces don't match it.
+        assert_eq!(query("a\tb").line_ranges(b"a\tb"), [(0, 5)]);
+        assert!(query("a   b").line_ranges(b"a\tb").is_empty());
+        assert_eq!(regex(r"^\t+").line_ranges(b"\t\tx"), [(0, 8)]);
+        assert_eq!(regex(r"\s+").line_ranges(b"x \ty"), [(1, 4)]);
+    }
+
+    #[test]
+    fn a_row_gives_its_tabs_back() {
+        let raw = b"a\tb  \tc";
+        let shown = crate::diff::display_text(raw);
+        let tabs = tab_columns(raw);
+        assert_eq!(tabs, [1, 7]);
+        for q in [query("\t"), query("b  "), regex(r"\t\w"), query("  ")] {
+            assert_eq!(q.shown_ranges(&shown, &tabs), q.line_ranges(raw));
+        }
     }
 
     #[test]
@@ -497,6 +841,23 @@ mod tests {
             query("a").line_ranges(line.as_bytes()).len(),
             crate::diff::MAX_DISPLAY_CHARS
         );
+        // A match running past the cut is left out.
+        assert!(regex("a+z").line_ranges(line.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn regexes_match_within_a_line() {
+        assert_eq!(ranges(&regex(r"l\d+"), "l1 = L22"), [(0, 2), (5, 8)]);
+        let exact = FindQuery::regex(r"l\d", true, false).unwrap().unwrap();
+        assert_eq!(ranges(&exact, "l1 L2"), [(0, 2)]);
+        // Empty matches are skipped; anchors are the line's ends.
+        assert!(ranges(&regex("x*"), "abc").is_empty());
+        assert_eq!(ranges(&regex("c$"), "abc c"), [(4, 5)]);
+        assert_eq!(regex(r"(\w+)").text(), r"(\w+)");
+        assert!(FindQuery::regex("", false, false).unwrap().is_none());
+        let bad = FindQuery::regex("(a", false, false).unwrap_err();
+        assert_eq!(bad.0, "unclosed group");
+        assert_ne!(regex("a"), query("a"));
     }
 
     /// Old file `l1`..`l40`; `l5` and `l30` changed.

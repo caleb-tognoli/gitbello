@@ -11,6 +11,7 @@
 //! included) change.
 
 use super::*;
+use crate::diff::find::FindQuery;
 use crate::diff::DiffHeader;
 use crate::draft::{Caret, DiskChange, Draft, DraftError, EditKind, MAX_DRAFT_BYTES};
 
@@ -51,6 +52,14 @@ pub enum DraftOp {
         caret: Caret,
         text: String,
     },
+    /// Find's matches replaced (see [`Draft::replace_found`]): the one on
+    /// `at`'s line between its display columns, or every one.
+    ReplaceFound {
+        query: FindQuery,
+        template: String,
+        at: Option<(usize, u32, u32)>,
+        caret: Caret,
+    },
     Undo,
     Redo,
 }
@@ -85,6 +94,8 @@ impl DraftOp {
             }
             Self::Indent { first, last, .. } => Some((*first.min(last), *first.max(last))),
             Self::PasteLines { caret, .. } => Some((caret.0, caret.0)),
+            Self::ReplaceFound { at: Some(at), .. } => Some((at.0, at.0)),
+            Self::ReplaceFound { at: None, .. } => Some((0, usize::MAX)),
             Self::Undo | Self::Redo => None,
         }
     }
@@ -142,10 +153,38 @@ impl DraftOp {
                 Some((caret.0, (caret.1 as isize + shift).max(0) as usize))
             }
             Self::PasteLines { caret, text } => Some(draft.paste_lines(caret, &text, now)),
+            Self::ReplaceFound {
+                query,
+                template,
+                at,
+                caret,
+            } => {
+                let (count, after) = draft.replace_found(&query, &template, at, caret, now);
+                (count > 0).then_some(after)
+            }
             Self::Undo => draft.undo(),
             Self::Redo => draft.redo(),
         }
     }
+}
+
+/// What [`Runtime::replace_found`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplaceOutcome {
+    pub replaced: usize,
+    /// Matches on removed lines, left (Replace all only).
+    pub skipped: usize,
+    /// The caret after the last replacement (`None` when nothing changed,
+    /// or the edit waits for the draft to load).
+    pub caret: Option<Caret>,
+}
+
+/// How many of `query`'s matches sit on `diff`'s removed lines.
+fn removed_matches(diff: &FileDiff, query: &FindQuery) -> usize {
+    diff.lines(0, diff.line_count())
+        .filter(|line| line.kind == LineKind::Removed)
+        .map(|line| query.line_ranges(line.text).len())
+        .sum()
 }
 
 /// The draft of the Changes diff's file, while that file is shown, or of
@@ -1094,6 +1133,46 @@ impl Runtime {
             slot: target,
         });
         caret
+    }
+
+    /// Replaces the draft's find matches (the query on the slot the draft
+    /// shows in) with `template`: the match on `at`'s line between its
+    /// display columns, or every one in the file's lines (one undo step).
+    /// Matches on removed lines are not the file's: Replace all counts them
+    /// as `skipped`. `None` without a draft or a query.
+    pub fn replace_found(
+        &mut self,
+        key: &Path,
+        template: &str,
+        at: Option<(usize, u32, u32)>,
+        caret: Caret,
+    ) -> Option<ReplaceOutcome> {
+        let state = self.repos.get(key)?;
+        let target = state.draft.as_ref()?.target;
+        let query = state.find_query(FindSlot::Diff(target))?.clone();
+        let skipped = if at.is_none() {
+            state
+                .diff_in(target)
+                .and_then(DiffState::diff)
+                .map_or(0, |diff| removed_matches(diff, &query))
+        } else {
+            0
+        };
+        let op = DraftOp::ReplaceFound {
+            query,
+            template: template.to_owned(),
+            at,
+            caret,
+        };
+        let caret = self.edit_draft(key, op);
+        let replaced = caret
+            .and_then(|_| self.repos.get(key)?.draft.as_ref()?.draft.as_ref())
+            .map_or(0, Draft::last_replaced);
+        Some(ReplaceOutcome {
+            replaced,
+            skipped,
+            caret,
+        })
     }
 
     /// Writes the draft to its file (a write job, so it runs before any

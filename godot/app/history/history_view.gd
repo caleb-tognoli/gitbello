@@ -144,6 +144,7 @@ func _ready() -> void:
 	_details.label_menu_requested.connect(label_menu_requested.emit)
 	for entry: Array in [[&"ChevronUp", false], [&"ChevronDown", true]]:
 		var button: Button = _search.add_button(entry[0], _match_tip(entry[1]))
+		button.theme_type_variation = &"FilterFieldStep"
 		button.pressed.connect(step_match.bind(entry[1]))
 		button.hide()
 		_match_buttons.append(button)

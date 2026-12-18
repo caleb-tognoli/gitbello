@@ -113,10 +113,11 @@ commands:
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
   blame <root> <file> [--rev <rev>] [-w] [-M|-C] [--ignore-rev <oid>]... [--lines a..b] [--time]
-  find <root> <file> <text> [--staged] [--case] [--word] [--split] [--time]
+  find <root> <file> <text> [--staged] [--case] [--word] [--regex] [--split] [--replace <text>] [--time]
                                    Find in file over a file's diff, its
                                    collapsed gaps included: the count and
-                                   the first matches
+                                   the first matches; --replace runs Replace
+                                   all on a draft of the file (not saved)
   stream <root> (<rev> [--compare <left> | --shelf] | --changes) [--rows a..b] [--find <text>] [--case]
          [--word] [--steps N] [--time]
                                    All files mode over a commit, a comparison,

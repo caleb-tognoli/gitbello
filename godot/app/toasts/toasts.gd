@@ -146,10 +146,10 @@ func show_toast(title: String, message: String, details: String = "", fixes: Arr
 
 ## Shows a short success message, pausing its remaining lifetime while
 ## hovered or focused. `undo` adds an Undo button (or a `label` one, such as
-## Open) and a longer lifetime.
+## Open) and a longer lifetime; `message` a muted line under the text.
 func show_success(text: String, undo: Callable = Callable(), label: String = "Undo",
-		names: Array[Dictionary] = []) -> PanelContainer:
-	var panel: PanelContainer = _panel(&"SuccessToastPanel", text, "", true, names)
+		names: Array[Dictionary] = [], message: String = "") -> PanelContainer:
+	var panel: PanelContainer = _panel(&"SuccessToastPanel", text, message, true, names)
 	var actions: Array[Dictionary] = []
 	if undo.is_valid():
 		actions.append({"label": label, "run": undo})
@@ -256,6 +256,16 @@ func toast_names() -> PackedStringArray:
 		for row: Dictionary in child.get_meta(&"names", []):
 			texts.append(String(row["text"]))
 		out.append(", ".join(texts))
+	return out
+
+
+## Every toast's muted line under its title, oldest first (for tests).
+func toast_notes() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for child: Node in _stack.get_children():
+		var message: Label = child.find_child("Message", true, false) as Label
+		if message != null and not child.is_queued_for_deletion():
+			out.append(message.text)
 	return out
 
 

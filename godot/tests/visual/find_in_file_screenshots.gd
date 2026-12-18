@@ -2,10 +2,12 @@ extends Node
 ## Find in file in numbered shots, dark then light: the bar over the Changes
 ## diff with its count (a 2x crop of the bar), a match in a folded gap and
 ## the gap opened by F3, the minimap's marks (a 3x crop of the strip), the
-## options popover with Match case, no match, side by side, the Blame, a
-## History commit, and the caret left at the match after Escape. Each shot
-## prints the count and the current match. Pass --repo=<CLI fixture repo>
-## --out=<directory> and set GITBELLO_CONFIG to a scratch config before
+## options popover with Match case, no match, side by side, the caret left at
+## the match after Escape, Regex (the popover with it on, a regex's matches,
+## an invalid pattern and its error line), Ctrl+H's replace row, a replaced
+## match and Replace all's toast (a 2x crop; the draft then discarded), the Blame and a History commit.
+## Each shot prints the count and the current match. Pass --repo=<CLI fixture
+## repo> --out=<directory> and set GITBELLO_CONFIG to a scratch config before
 ## launching windowed. It writes and commits find.txt and saves the text
 ## mode: throwaway fixtures only.
 
@@ -111,6 +113,8 @@ func _ready() -> void:
 		find.field().text_box().grab_focus()
 		find.close()
 		await _shot("closed-caret-at-match-" + theme, null, "")
+		if not await _regex_and_replace(session, find, theme):
+			return
 
 		# The Blame of the working copy.
 		page.active_view().open_file_history(FILE)
@@ -148,6 +152,65 @@ func _ready() -> void:
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## Regex (the options with Regex on, a regex's matches, an invalid one),
+## then Ctrl+H's replace row, a match replaced and Replace all's toast. The
+## draft is discarded after, the bar closed with Regex off.
+func _regex_and_replace(session: RepoSession, find: DiffFind, theme: String) -> bool:
+	_diff.grab_focus()
+	Actions.run_action(&"view.find")
+	find.field().set_option("match_case", true)
+	find.field().set_option("regex", true)
+	find.field().set_text("^L[16]0$")
+	if not await _wait(func() -> bool: return find.match_count() == 2 and find.current_index() >= 0):
+		return false
+	find.field().open_options()
+	var button: Button = find.field().options_button()
+	await _shot("options-regex-" + theme, find, "", find.field().options_popover(),
+			button.get_global_rect().position + Vector2(0, button.size.y + 4))
+	find.field().options_popover().hide()
+	await _shot("regex-" + theme, find, "bar")
+	find.field().set_text("l3(")
+	if not await _wait(func() -> bool: return not find.pattern_error().is_empty()):
+		return false
+	await _shot("invalid-regex-" + theme, find, "bar")
+	print("  error line: ", find.pattern_error_label().text)
+
+	_diff.grab_focus()
+	Actions.run_action(&"diff.replace")
+	find.field().set_text("l3(\\d)")
+	find.replace_field().set_text("m3$1")
+	if not await _wait(func() -> bool: return find.is_replacing() and find.match_count() == 10):
+		return false
+	Actions.run_action(&"diff.find_next")
+	if not await _wait(func() -> bool: return _diff.find_current.x >= 0):
+		return false
+	await _shot("replace-row-" + theme, find, "bar")
+	# A replaced unchanged line turns into a removed and an added one: the
+	# removed line keeps its match, so the count stays at 10.
+	find.replace_one()
+	if not await _wait(func() -> bool: return _rows_starting("m3") == 1 and _diff.find_current.x >= 0):
+		return false
+	await _shot("replaced-one-" + theme, find, "bar")
+	find.replace_all()
+	if not await _wait(func() -> bool: return _rows_starting("m3") == 10):
+		return false
+	await _shot("replace-all-toast-" + theme, find, "toast")
+	session.discard_draft()
+	find.field().set_option("regex", false)
+	find.field().set_option("match_case", false)
+	find.close()
+	return await _wait(func() -> bool: return not bool(session.draft_status().get("dirty", false)))
+
+
+## How many of the diff's rows start with `prefix` (the replaced lines).
+func _rows_starting(prefix: String) -> int:
+	var n: int = 0
+	for row: int in _diff.row_count():
+		if _diff.line_text(row).begins_with(prefix):
+			n += 1
+	return n
 
 
 func _has_change(page: RepoTab, path: String) -> bool:
@@ -207,6 +270,12 @@ func _shot(file_name: String, find: DiffFind, crop: String, popup: Window = null
 		var view: Rect2 = find.get_parent_control().get_global_rect()
 		var area: Rect2 = Rect2(Vector2(bar.position.x - 360, bar.position.y - 8), Vector2(bar.size.x + 376, 220))
 		_save_crop(image, area.intersection(view), scale, 2, stem + "-bar.png")
+	elif crop == "toast":
+		var window: Vector2 = get_viewport().get_visible_rect().size
+		_save_crop(image, Rect2(window - Vector2(420, 110), Vector2(420, 110)), scale, 2, stem + "-toast.png")
+		for child: Node in get_children():
+			if child is Main:
+				print("  toast: %s | %s" % [(child as Main).toasts().toast_texts(), (child as Main).toasts().toast_notes()])
 	elif find != null and crop == "strip":
 		var minimap: DiffMinimap = (find.get_parent() as DiffView).minimap()
 		var strip: Rect2 = minimap.strip_rect()

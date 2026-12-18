@@ -127,8 +127,8 @@ pub use compare::{
 };
 use draft::{apply_draft, git_diff_shown, sync_conflict_draft, sync_draft, DraftSlot, SaveUndo};
 pub use draft::{
-    DraftOp, DraftOutput, DraftStatus, SaveOutcome, DRAFT_JOB_LABEL, SAVE_DRAFT_JOB_LABEL,
-    UNDO_SAVE_JOB_LABEL,
+    DraftOp, DraftOutput, DraftStatus, ReplaceOutcome, SaveOutcome, DRAFT_JOB_LABEL,
+    SAVE_DRAFT_JOB_LABEL, UNDO_SAVE_JOB_LABEL,
 };
 use fast_forward::FastForwardState;
 pub use fast_forward::{

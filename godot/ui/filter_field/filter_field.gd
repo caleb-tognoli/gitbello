@@ -34,6 +34,8 @@ const THEME_TYPE: StringName = &"FilterField"
 
 ## Escape emits `cancelled` and keeps the text (a find bar closes on it).
 var escape_cancels: bool = false
+## The search icon before the text (a find bar's replace field has none).
+var show_icon: bool = true
 
 ## `func(key: InputEventKey) -> bool`: sees each key pressed in the text
 ## first; true when it handled it (the field then ignores it).
@@ -66,6 +68,7 @@ func _ready() -> void:
 		if mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_LEFT:
 			_text.grab_focus())
 	_search_icon.texture = AppTheme.icon(&"Search")
+	_search_icon.visible = show_icon
 	_divider.hide()
 	_apply_theme()
 

@@ -4,7 +4,9 @@ extends SmokeTest
 ## gaps included, and lands on the first from the caret; Enter opens the gap
 ## a match sits in and shows it, F3 and Shift+F3 step and wrap, an option
 ## narrows the matches, another file is searched with the bar still open,
-## and Escape leaves the caret (editing) at the match. Then the Blame:
+## and Escape leaves the caret (editing) at the match. Regex finds, a bad
+## pattern says so, and Ctrl+H's replace row replaces one match and all of
+## them through the draft (`_check_regex_and_replace`). Then the Blame:
 ## Ctrl+F finds in its lines. First the code and interface sizes
 ## (`_check_code_size`). Counting, the options and side by side are core's
 ## (`find_in_file`, `diff::find`). Fixture `repo-22`; GDScript
@@ -141,6 +143,8 @@ func run() -> void:
 	expect(find.is_open() and find.field().text() == "l35", "Ctrl+F opens it with the last text")
 	press("Escape")
 	await get_tree().process_frame
+
+	await _check_regex_and_replace(main, session, find)
 
 	# The blame: Ctrl+F finds in its lines.
 	page.active_view().open_file_history("find.txt")
@@ -291,6 +295,82 @@ func _check_code_size(main: Main, page: RepoTab) -> void:
 	popup.queue_free()
 	settings.hide()
 	Core.set_settings({"code_size": default_size, "interface_size": 100})
+
+
+## Regex in the bar (a bad pattern says so), then Ctrl+H's replace row:
+## Enter replaces a match through the draft, Ctrl+Alt+Enter replaces all and
+## toasts how many, with those left on removed lines. Leaves the bar closed
+## with Match case alone on, as it found it, and the draft discarded.
+## Matching and replacing are core's (`diff::find`, `draft`, `find_in_file`).
+func _check_regex_and_replace(main: Main, session: RepoSession, find: DiffFind) -> void:
+	expect(Actions.conflicts(&"diff.replace", "Ctrl+H").is_empty(), "Ctrl+H clashes with nothing")
+	expect(Actions.conflicts(&"diff.replace_all", "Ctrl+Alt+Enter").is_empty(),
+			"Replace all's Ctrl+Alt+Enter leaves Absorb's alone")
+	_diff.grab_focus()
+	await get_tree().process_frame
+	press("Ctrl+F")
+	await get_tree().process_frame
+	find.field().set_option("regex", true)
+	find.field().set_text("^L[16]0$")
+	expect(await wait_until(func() -> bool: return find.match_count() == 2), "a regex finds L10 and L60: %d" % find.match_count())
+	find.field().set_text("(")
+	expect(await wait_until(func() -> bool: return find.pattern_error_label().visible),
+			"a bad regex says why under the field")
+	expect(not find.pattern_error().is_empty() and find.count_text().is_empty(), "with no count")
+	find.field().set_text("^L[16]0$")
+	expect(await wait_until(func() -> bool: return find.match_count() == 2 and not find.pattern_error_label().visible),
+			"a good one hides the line again")
+	find.field().set_text("^nothing$")
+	expect(await wait_until(func() -> bool: return find.count_text() == "0/0"), "no match: %s" % find.count_text())
+
+	# Ctrl+H: the replace row, its field focused.
+	_diff.grab_focus()
+	await get_tree().process_frame
+	expect(Actions.is_enabled(&"diff.replace"), "Replace in file runs on the Changes diff")
+	press("Ctrl+H")
+	await get_tree().process_frame
+	expect(find.is_replacing(), "Ctrl+H shows the replace row")
+	expect(find.replace_field().text_box().has_focus(), "with its field focused")
+	find.field().set_option("regex", false)
+	find.field().set_text("l35")
+	expect(await wait_until(func() -> bool: return find.match_count() == 1), "l35 once")
+	find.replace_field().set_text("m35")
+	find.replace_field().text_box().grab_focus()
+	# Its gap is open from the start: Enter replaces it; the old line, now a
+	# removed one, keeps the match.
+	press("Enter")
+	expect(await wait_until(func() -> bool: return _shows_line("m35")), "Enter replaces it")
+	expect(bool(session.draft_status().get("dirty", false)), "as an unsaved edit")
+	expect(await wait_until(func() -> bool: return find.match_count() == 1),
+			"the removed l35 still matches: %d" % find.match_count())
+
+	# Replace all: L10 and L60 are the file's; l10 and l60 removed lines.
+	find.field().set_option("match_case", false)
+	find.field().set_option("regex", true)
+	find.field().set_text("^l([16]0)$")
+	expect(await wait_until(func() -> bool: return find.match_count() == 4), "four matches: %d" % find.match_count())
+	find.replace_field().set_text("x$1")
+	find.replace_field().text_box().grab_focus()
+	press("Ctrl+Alt+Enter")
+	expect(await wait_until(func() -> bool: return main.toasts().toast_texts().has("2 matches replaced")),
+			"Ctrl+Alt+Enter replaces all and says so: %s" % [main.toasts().toast_texts()])
+	expect(main.toasts().toast_notes().has("2 more only in removed lines"),
+			"with the removed lines' matches under it: %s" % [main.toasts().toast_notes()])
+	expect(await wait_until(func() -> bool: return find.match_count() == 2), "the removed lines' are left: %d" % find.match_count())
+
+	session.discard_draft()
+	find.field().set_option("regex", false)
+	find.field().set_option("match_case", true)
+	press("Escape")
+	await get_tree().process_frame
+	expect(not find.is_open() and not find.is_replacing(), "Escape closes the bar and its replace row")
+
+
+func _shows_line(text: String) -> bool:
+	for row: int in _diff.row_count():
+		if _diff.line_text(row) == text:
+			return true
+	return false
 
 
 func _found_row(view: DiffView) -> int:

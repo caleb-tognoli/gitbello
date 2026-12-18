@@ -9,7 +9,7 @@ use gitbello_core::compare::{
 };
 use gitbello_core::diff::encoding::{BomChange, Encoding};
 use gitbello_core::diff::eol::{FinalNewline, Marker};
-use gitbello_core::diff::find::FindQuery;
+use gitbello_core::diff::find::{tab_columns, FindQuery};
 use gitbello_core::diff::image::{ImageSides, SideImage};
 use gitbello_core::diff::markdown::{
     self, BlockKind, Content, LinkTarget, ListMarker, MarkdownDiff, PreviewLayout, PreviewRow,
@@ -1985,6 +1985,7 @@ pub fn diff_line(
         "hl" => &hl,
         "syntax" => &syntax,
     };
+    mark_tabs(&mut out, line.text);
     if let Some(moved) = moved {
         out.set("moved", moved.direction);
         out.set("moved_first", moved.first);
@@ -2053,7 +2054,7 @@ fn plain_line(
     state: LineState,
 ) -> VarDictionary {
     let text = display_text(raw);
-    vdict! {
+    let mut out = vdict! {
         "index" => -1,
         "kind" => kind,
         "old" => i64::from(old),
@@ -2062,6 +2063,21 @@ fn plain_line(
         "no_newline" => false,
         "hl" => &PackedInt32Array::new(),
         "syntax" => &syntax_of(syntax, raw, state),
+    };
+    mark_tabs(&mut out, raw);
+    out
+}
+
+/// Gives a line with tabs `tabs`, the columns where they start in its
+/// shown `text`, so a find matches the tabs ([`mark_found`]).
+fn mark_tabs(line: &mut VarDictionary, raw: &[u8]) {
+    let tabs = tab_columns(raw);
+    if !tabs.is_empty() {
+        let tabs: PackedInt32Array = tabs
+            .iter()
+            .map(|&n| i32::try_from(n).unwrap_or(i32::MAX))
+            .collect();
+        line.set("tabs", &tabs);
     }
 }
 
@@ -2398,7 +2414,17 @@ pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split:
         let Some(text) = line.get("text").and_then(|v| v.try_to::<GString>().ok()) else {
             return;
         };
-        let ranges = query.ranges(&text.to_string());
+        let tabs: Vec<u32> = line
+            .get("tabs")
+            .and_then(|v| v.try_to::<PackedInt32Array>().ok())
+            .map(|t| {
+                t.as_slice()
+                    .iter()
+                    .map(|&n| u32::try_from(n).unwrap_or(0))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let ranges = query.shown_ranges(&text.to_string(), &tabs);
         if ranges.is_empty() {
             return;
         }

@@ -765,6 +765,12 @@ func _open_gap(line: int) -> void:
 
 
 ## The row showing draft line `line`, or -1 when no row does.
+## The row showing draft line `line`, or -1 when no row does (in a folded
+## gap, or a conflict block's).
+func row_of(line: int) -> int:
+	return _row_of(line)
+
+
 func _row_of(line: int) -> int:
 	if line < 0:
 		return -1

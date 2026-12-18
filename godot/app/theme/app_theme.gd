@@ -2041,6 +2041,12 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_font_size(&"font_size", &"FilterFieldCount", 12)
 	_variation(theme, &"FilterFieldCountError", &"FilterFieldCount")
 	theme.set_color(&"font_color", &"FilterFieldCountError", p.error)
+	# A find bar's regex error, on its own line under the field.
+	_variation(theme, &"FindError", &"FilterFieldCountError")
+	var error_pad: StyleBoxEmpty = StyleBoxEmpty.new()
+	error_pad.content_margin_left = 8
+	error_pad.content_margin_bottom = 2
+	theme.set_stylebox(&"normal", &"FindError", error_pad)
 	_variation(theme, &"FilterFieldDivider", &"VSeparator")
 	theme.set_constant(&"separation", &"FilterFieldDivider", 5)
 	var divider: StyleBoxLine = StyleBoxLine.new()
@@ -2058,6 +2064,14 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"pressed", &"FilterFieldButton", _box(Color(p.accent, 0.25), 4, in_field))
 	theme.set_stylebox(&"hover_pressed", &"FilterFieldButton", _box(Color(p.accent, 0.35), 4, in_field))
 	theme.set_stylebox(&"disabled", &"FilterFieldButton", _box(Color.TRANSPARENT, 4, in_field))
+	# Previous / Next match: narrower sides, so the pair sits close together.
+	_variation(theme, &"FilterFieldStep", &"FilterFieldButton")
+	var step: Vector4 = Vector4(3, 7, 3, 7)
+	theme.set_stylebox(&"normal", &"FilterFieldStep", _box(Color.TRANSPARENT, 4, step))
+	theme.set_stylebox(&"hover", &"FilterFieldStep", _box(p.hover, 4, step))
+	theme.set_stylebox(&"pressed", &"FilterFieldStep", _box(Color(p.accent, 0.25), 4, step))
+	theme.set_stylebox(&"hover_pressed", &"FilterFieldStep", _box(Color(p.accent, 0.35), 4, step))
+	theme.set_stylebox(&"disabled", &"FilterFieldStep", _box(Color.TRANSPARENT, 4, step))
 	# The options button: on (accent icon, badge in the accent) while filters are.
 	_variation(theme, &"FilterFieldOptions", &"FilterFieldButton")
 	_variation(theme, &"CountBadgeAccent", &"CountBadge")

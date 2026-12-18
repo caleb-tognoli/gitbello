@@ -236,8 +236,11 @@ func _ready() -> void:
 	_diff_view.gui_input.connect(_on_diff_key)
 	_diff_view.editor = DiffEditing.new(_diff_view)
 	_diff_view.editor.session = session
-	_diff_view.enable_find(func() -> RepoSession: return session, "changes",
+	var find: DiffFind = _diff_view.enable_find(func() -> RepoSession: return session, "changes",
 			func() -> bool: return not _is_conflict_info(session.diff_info()))
+	find.replace_toast = func(text: String, note: String) -> void:
+		if feedback != null:
+			feedback.toasts.show_success(text, Callable(), "Undo", [], note)
 	_diff_view.context_menu_requested.connect(_show_menu.bind(_diff_view))
 	_diff_view.block_action.connect(_on_block_action)
 	_diff_panel.card_action.connect(func(id: String) -> void:
