@@ -14,7 +14,7 @@ use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::file_tree::TreeList;
 use gitbello_core::git::{CommandOutcome, GitErrorKind};
-use gitbello_core::graph::{split_text, HistoryFilter};
+use gitbello_core::graph::{split_text, split_text_keys, HistoryFilter, PATH_KEYS};
 use gitbello_core::jobs::RefreshKind;
 use gitbello_core::launch;
 use gitbello_core::library::{self, RepoSummary};
@@ -39,6 +39,15 @@ const PATCH_FOLDER_KEY: &str = "patch_folder";
 const COMMIT_DRAFT_KEY: &str = "commit_draft";
 /// UI state list holding a repository's last search in files (one entry).
 const SEARCH_QUERY_KEY: &str = "search_query";
+/// UI state list of the path chips of a repository's last search in files.
+const SEARCH_PATHS_KEY: &str = "search_paths";
+/// UI state list of the commit a repository's last search in files
+/// searched: `[oid, subject]`, none for the working copy.
+const SEARCH_SCOPE_KEY: &str = "search_scope";
+/// UI state list holding the text of History's search (one entry).
+const HISTORY_QUERY_KEY: &str = "history_query";
+/// UI state list of the filter chips of History's search.
+const HISTORY_FILTERS_KEY: &str = "history_filters";
 /// The app-wide UI list holding the view shown last (one id).
 const LAST_VIEW_KEY: &str = "last_view";
 /// The UI state list of a repository's linked worktrees in the strip's order.
@@ -1047,6 +1056,16 @@ impl AppCore {
         vdict! { "filters" => &tokens, "text" => &gstr(&rest) }
     }
 
+    /// The path chips in `text` typed or pasted into Search's field
+    /// (`path:src/`, `-path:tests/`) as `{filters, text}`: their tokens and
+    /// the text left (what is searched).
+    #[func]
+    fn search_split_text(&self, text: GString) -> VarDictionary {
+        let (filters, rest) = split_text_keys(&text.to_string(), &PATH_KEYS);
+        let tokens: PackedStringArray = filters.iter().map(|f| gstr(&f.token())).collect();
+        vdict! { "filters" => &tokens, "text" => &gstr(&rest) }
+    }
+
     /// Monday 00:00 of the week holding `time` (Unix seconds), in a local
     /// time `offset` seconds east of UTC (docs/ACTIVITY.md).
     #[func]
@@ -1870,33 +1889,101 @@ impl AppCore {
         .unwrap_or(false)
     }
 
-    /// The text last searched in files in repository `repo`, or "".
+    /// The last search in files in repository `repo`: `{text, filters,
+    /// scope}`, its text, its path chips' tokens and the commit searched
+    /// (`{oid, subject}`, `{}` for the working copy).
     #[func]
-    fn search_query(&self, repo: GString) -> GString {
-        let list = self
+    fn search_state(&self, repo: GString) -> VarDictionary {
+        let repo = PathBuf::from(repo.to_string());
+        let text = self.ui_state.list(&repo, SEARCH_QUERY_KEY);
+        let filters: PackedStringArray = self
             .ui_state
-            .list(Path::new(&repo.to_string()), SEARCH_QUERY_KEY);
-        gstr(list.first().map_or("", String::as_str))
+            .list(&repo, SEARCH_PATHS_KEY)
+            .iter()
+            .map(|t| gstr(t))
+            .collect();
+        let scope = match self.ui_state.list(&repo, SEARCH_SCOPE_KEY).as_slice() {
+            [oid, subject, ..] => vdict! { "oid" => &gstr(oid), "subject" => &gstr(subject) },
+            [oid] => vdict! { "oid" => &gstr(oid), "subject" => "" },
+            [] => VarDictionary::new(),
+        };
+        vdict! {
+            "text" => &gstr(text.first().map_or("", String::as_str)),
+            "filters" => &filters,
+            "scope" => &scope,
+        }
     }
 
-    /// Remembers `text` as `repo`'s last search in files; "" forgets it.
-    /// Returns an error message, or an empty string.
+    /// Remembers `repo`'s last search in files: its `text`, its path chips'
+    /// `filters` and the commit `scope` searched (`{oid, subject}`, `{}`
+    /// for the working copy). Returns an error message, or an empty string.
     #[func]
-    fn set_search_query(&mut self, repo: GString, text: GString) -> GString {
+    fn set_search_state(
+        &mut self,
+        repo: GString,
+        text: GString,
+        filters: PackedStringArray,
+        scope: VarDictionary,
+    ) -> GString {
         let repo = PathBuf::from(repo.to_string());
-        let text = text.to_string();
-        let saved = self.ui_state.list(&repo, SEARCH_QUERY_KEY);
-        if saved.first().map_or("", String::as_str) == text {
-            return GString::new();
-        }
-        let result = if text.is_empty() {
-            self.ui_state.remove_list(&repo, SEARCH_QUERY_KEY)
-        } else {
-            self.ui_state.set_list(&repo, SEARCH_QUERY_KEY, vec![text])
+        let field = |name: &str| {
+            scope
+                .get(name)
+                .and_then(|v| v.try_to::<GString>().ok())
+                .map(|s| s.to_string())
+                .unwrap_or_default()
         };
-        result
-            .err()
-            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+        let oid = field("oid");
+        let scope = if oid.is_empty() {
+            Vec::new()
+        } else {
+            vec![oid, field("subject")]
+        };
+        self.save_lists(
+            &repo,
+            &[
+                (SEARCH_QUERY_KEY, one(text)),
+                (SEARCH_PATHS_KEY, strings(&filters)),
+                (SEARCH_SCOPE_KEY, scope),
+            ],
+        )
+    }
+
+    /// History's last search in repository `repo`: `{text, filters}`, its
+    /// text and its filter chips' tokens (dates as typed: `since:week`).
+    #[func]
+    fn history_state(&self, repo: GString) -> VarDictionary {
+        let repo = PathBuf::from(repo.to_string());
+        let text = self.ui_state.list(&repo, HISTORY_QUERY_KEY);
+        let filters: PackedStringArray = self
+            .ui_state
+            .list(&repo, HISTORY_FILTERS_KEY)
+            .iter()
+            .map(|t| gstr(t))
+            .collect();
+        vdict! {
+            "text" => &gstr(text.first().map_or("", String::as_str)),
+            "filters" => &filters,
+        }
+    }
+
+    /// Remembers History's search in `repo`: its `text` and its filter
+    /// chips' `filters`. Returns an error message, or an empty string.
+    #[func]
+    fn set_history_state(
+        &mut self,
+        repo: GString,
+        text: GString,
+        filters: PackedStringArray,
+    ) -> GString {
+        let repo = PathBuf::from(repo.to_string());
+        self.save_lists(
+            &repo,
+            &[
+                (HISTORY_QUERY_KEY, one(text)),
+                (HISTORY_FILTERS_KEY, strings(&filters)),
+            ],
+        )
     }
 
     /// Whether blame skips changes that only touched whitespace (saved in
@@ -2586,4 +2673,40 @@ fn provider_names(value: &Variant) -> Option<Providers> {
 /// A count list (Settings → Diff) as Godot strings.
 fn pattern_list(patterns: &[String]) -> PackedStringArray {
     patterns.iter().map(|p| gstr(p)).collect()
+}
+
+impl AppCore {
+    /// Sets each of `repo`'s UI state lists that changed (an empty one is
+    /// removed); an error message, or an empty string.
+    fn save_lists(&mut self, repo: &Path, lists: &[(&str, Vec<String>)]) -> GString {
+        for (name, items) in lists {
+            if self.ui_state.list(repo, name) == *items {
+                continue;
+            }
+            let result = if items.is_empty() {
+                self.ui_state.remove_list(repo, name)
+            } else {
+                self.ui_state.set_list(repo, name, items.clone())
+            };
+            if let Err(error) = result {
+                return gstr(&error.to_string());
+            }
+        }
+        GString::new()
+    }
+}
+
+/// `text` as a one-entry list, none when it is empty.
+fn one(text: GString) -> Vec<String> {
+    let text = text.to_string();
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![text]
+    }
+}
+
+/// The strings of `array`.
+fn strings(array: &PackedStringArray) -> Vec<String> {
+    array.as_slice().iter().map(ToString::to_string).collect()
 }

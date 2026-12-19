@@ -1,12 +1,13 @@
 class_name FilterChips
 extends MarginContainer
-## History's search filters in a row under its field, wrapping onto a second
-## line and scrolling past it: one chip per qualifier (`author:`, `since:`,
-## `until:`, `on:`, `merges:`) or path, with its icon, its key muted and its
-## value, then a + that asks for the kinds menu. Hidden without chips. A
-## click on a chip's body asks to edit it (it goes back into the field); its
-## × removes it. Filters are tokens (`author:Max`, `path:src/`), as
-## `Core.history_filter` reads them.
+## History's and Search's filters in a row under their field, wrapping onto a
+## second line and scrolling past it: one chip per qualifier (`author:`,
+## `since:`, `until:`, `on:`, `merges:`) or path (`path:`, or `-path:` with a
+## muted "not"), with its icon, its key muted and its value, then a + that
+## asks for the kinds menu. Search's commit scope comes first, when set: the
+## commit's subject. Hidden without chips. A click on a chip's body asks to
+## edit it (it goes back into the field); its × removes it. Filters are
+## tokens (`author:Max`, `path:src/`), as `Core.history_filter` reads them.
 
 ## The filters changed through a chip's ×.
 signal filters_changed(tokens: PackedStringArray)
@@ -14,6 +15,8 @@ signal filters_changed(tokens: PackedStringArray)
 signal edit_requested(token: String)
 ## The + was clicked; `at_position` is on the screen, under it.
 signal add_requested(at_position: Vector2)
+## The scope chip's × was clicked (the scope is cleared first).
+signal scope_removed
 
 ## Lines shown before the row scrolls.
 const LINES: int = 2
@@ -31,7 +34,11 @@ const ICONS: Dictionary = {
 ## Answers what an `on:` chip's value names (`tag`, `remote`, "" for a
 ## branch), for its icon; unset, every one shows as a branch.
 var ref_kind: Callable = Callable()
+## The tooltip of the + button: its action's label and shortcut.
+var add_tooltip: Callable = func() -> String:
+	return TooltipCard.text_for(tr("Add filter"), Actions.shortcut_text(&"history.add_filter"))
 var _tokens: PackedStringArray = PackedStringArray()
+var _scope: Dictionary = {}
 var _flow: ChipFlow = ChipFlow.new()
 var _add: Button = Button.new()
 
@@ -59,6 +66,26 @@ func _notification(what: int) -> void:
 ## The filters, in the order added.
 func filters() -> PackedStringArray:
 	return _tokens.duplicate()
+
+
+## Shows the commit `value` (`{oid, subject}`) as the first chip, or none
+## when it is empty (no signal).
+func set_scope(value: Dictionary) -> void:
+	_scope = value.duplicate()
+	_update()
+
+
+## The commit shown first (`{oid, subject}`), or `{}`.
+func scope() -> Dictionary:
+	return _scope.duplicate()
+
+
+## The scope's chip, or null, for tests.
+func scope_chip() -> PanelContainer:
+	for chip: PanelContainer in chips():
+		if chip.has_meta(&"scope"):
+			return chip
+	return null
 
 
 ## The paths among the filters.
@@ -94,7 +121,7 @@ func remove_last() -> bool:
 	return true
 
 
-## The chips, one per filter, for tests.
+## The chips, the scope's first and then one per filter, for tests.
 func chips() -> Array[PanelContainer]:
 	var out: Array[PanelContainer] = []
 	for child: Node in _flow.content().get_children():
@@ -113,7 +140,8 @@ func add_button() -> Button:
 	return _add
 
 
-## A chip's shown key and value (`"author Max"`, `"src/"`), for tests.
+## A chip's shown key and value (`"author Max"`, `"src/"`, `"not tests/"`),
+## for tests.
 static func chip_text(chip: PanelContainer) -> String:
 	var parts: PackedStringArray = PackedStringArray()
 	for child: Node in chip.get_child(0).get_children():
@@ -146,6 +174,17 @@ const DATE_NAMES: Dictionary = {
 }
 
 
+## The key a chip shows muted before its value: a left-out path's "not",
+## none for a path or `merges:`, else the key.
+static func key_text(key: String) -> String:
+	match key:
+		"-path":
+			return String(TranslationServer.translate("not"))
+		"path", "merges":
+			return ""
+	return key
+
+
 ## A key's icon; a path's depends on whether it is a folder, an `on:`
 ## value's on its `kind` (`tag`, `remote`, else a branch).
 static func icon_for(key: String, value: String, kind: String = "") -> StringName:
@@ -153,7 +192,7 @@ static func icon_for(key: String, value: String, kind: String = "") -> StringNam
 		return &"GitTag"
 	if key == "on" and kind == "remote":
 		return &"GitRemote"
-	if key == "path":
+	if key == "path" or key == "-path":
 		if value.ends_with("/"):
 			return &"Folder"
 		return &"TextFile"
@@ -163,24 +202,28 @@ static func icon_for(key: String, value: String, kind: String = "") -> StringNam
 func _update() -> void:
 	if _add.get_parent() == null:
 		return  # Not set up yet (a theme change during `_ready`).
-	visible = not _tokens.is_empty()
+	visible = not _tokens.is_empty() or not _scope.is_empty()
 	for chip: PanelContainer in chips():
 		_flow.content().remove_child(chip)
 		chip.queue_free()
+	if not _scope.is_empty():
+		_flow.content().add_child(_scope_chip())
 	for token: String in _tokens:
 		_flow.content().add_child(_chip(token))
 	_flow.content().move_child(_add, -1)
 	_add.icon = AppTheme.tintable_icon(&"Add")
-	_add.tooltip_text = TooltipCard.text_for(tr("Add filter"), Actions.shortcut_text(&"history.add_filter"))
+	_add.tooltip_text = String(add_tooltip.call())
 
 
 func _chip(token: String) -> PanelContainer:
 	var colon: int = token.find(":")
 	var key: String = token.left(colon)
 	var value: String = token.substr(colon + 1)
-	var chip: PanelContainer = PanelContainer.new()
-	chip.theme_type_variation = &"FilterChip"
-	chip.mouse_filter = Control.MOUSE_FILTER_STOP
+	var kind: String = String(ref_kind.call(value)) if key == "on" and ref_kind.is_valid() else ""
+	var shown: String = value_text(key, value)
+	var chip: PanelContainer = _make_chip(icon_for(key, value, kind), key_text(key),
+			shown if shown.length() <= MAX_CHARS else "…" + shown.right(MAX_CHARS - 1),
+			tr("Remove %s") % token, _remove.bind(token))
 	chip.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	chip.tooltip_text = TooltipCard.text_for(tr("Edit %s") % token, "")
 	chip.gui_input.connect(func(event: InputEvent) -> void:
@@ -188,13 +231,38 @@ func _chip(token: String) -> PanelContainer:
 		if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
 			chip.accept_event()
 			_edit(token))
+	return chip
+
+
+## The commit scope's chip: the subject (its end elided), the subject and
+## hash in the tooltip, × back to the working copy.
+func _scope_chip() -> PanelContainer:
+	var subject: String = String(_scope.get("subject", ""))
+	var oid: String = String(_scope.get("oid", ""))
+	var shown: String = subject if not subject.is_empty() else ShortHash.of(oid)
+	if shown.length() > MAX_CHARS:
+		shown = shown.left(MAX_CHARS - 1) + "…"
+	var chip: PanelContainer = _make_chip(&"GitCommit", "", shown, tr("Search the working copy instead"),
+			func() -> void:
+				_scope = {}
+				_update()
+				scope_removed.emit())
+	chip.set_meta(&"scope", true)
+	chip.tooltip_text = TooltipCard.text_for(subject, ShortHash.of(oid))
+	return chip
+
+
+func _make_chip(icon_name: StringName, key: String, value: String, remove_tip: String,
+		on_remove: Callable) -> PanelContainer:
+	var chip: PanelContainer = PanelContainer.new()
+	chip.theme_type_variation = &"FilterChip"
+	chip.mouse_filter = Control.MOUSE_FILTER_STOP
 	var row: HBoxContainer = HBoxContainer.new()
 	row.theme_type_variation = &"FilterChipRow"
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	chip.add_child(row)
 	var icon: TextureRect = TextureRect.new()
-	var kind: String = String(ref_kind.call(value)) if key == "on" and ref_kind.is_valid() else ""
-	icon.texture = AppTheme.icon(icon_for(key, value, kind))
+	icon.texture = AppTheme.icon(icon_name)
 	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -205,13 +273,12 @@ func _chip(token: String) -> PanelContainer:
 	var key_label: Label = Label.new()
 	key_label.theme_type_variation = &"FilterChipKey"
 	key_label.text = key
-	key_label.visible = key != "path" and key != "merges"
+	key_label.visible = not key.is_empty()
 	key_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(key_label)
 	var value_label: Label = Label.new()
 	value_label.theme_type_variation = &"FilterChipValue"
-	var shown: String = value_text(key, value)
-	value_label.text = shown if shown.length() <= MAX_CHARS else "…" + shown.right(MAX_CHARS - 1)
+	value_label.text = value
 	value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(value_label)
 	var remove: Button = Button.new()
@@ -219,8 +286,8 @@ func _chip(token: String) -> PanelContainer:
 	remove.icon = AppTheme.tintable_icon(&"Close")
 	remove.focus_mode = Control.FOCUS_NONE
 	remove.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	remove.tooltip_text = tr("Remove %s") % token
-	remove.pressed.connect(_remove.bind(token))
+	remove.tooltip_text = remove_tip
+	remove.pressed.connect(on_remove)
 	row.add_child(remove)
 	return chip
 

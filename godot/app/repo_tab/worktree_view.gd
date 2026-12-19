@@ -526,6 +526,14 @@ func open_search(text: String = "", scope: Variant = null) -> void:
 	_search.focus_field()
 
 
+## Shows Search and opens its kinds of filter (`search.add_filter`).
+func ask_search_filter() -> void:
+	if session == null:
+		return
+	open_search()
+	_search.open_filter_menu()
+
+
 func close_search() -> void:
 	_search.close()
 

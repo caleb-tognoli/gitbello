@@ -860,7 +860,11 @@ pub fn search(args: &[String]) -> Result<()> {
                 let n = iter.next().context("--context needs a number of lines")?;
                 query.context = n.parse().context("--context needs a number of lines")?;
             }
-            "--paths" => query.paths = iter.next().context("--paths needs a filter")?.clone(),
+            "--paths" => {
+                query.paths = gitbello_core::search::PathFilter::parse_list(
+                    iter.next().context("--paths needs a filter")?,
+                );
+            }
             "--lines" => {
                 let spec = iter.next().context("--lines needs a range like 0..50")?;
                 lines = crate::parse_range(spec)?;

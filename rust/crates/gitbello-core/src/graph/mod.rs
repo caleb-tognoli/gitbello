@@ -17,8 +17,8 @@ pub use loader::{
 };
 pub use log::{LogParseError, LogRecord, RecordSplitter, ALL_REFS_ARGS, LOG_ARGS};
 pub use qualifiers::{
-    filter_completions, split_text, CompletionSource, DateSpec, FilterCompletion, HistoryFilter,
-    DATE_PRESETS, FILTER_KEYS, MERGES_VALUES,
+    exclude_pathspec, filter_completions, split_text, split_text_keys, CompletionSource, DateSpec,
+    FilterCompletion, HistoryFilter, DATE_PRESETS, FILTER_KEYS, MERGES_VALUES, PATH_KEYS,
 };
 pub(crate) use search::{contains_folded, named_commits, HashQuery};
 pub use search::{

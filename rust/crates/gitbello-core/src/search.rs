@@ -98,13 +98,71 @@ pub struct SearchQuery {
     pub ignored: bool,
     /// Lines shown above and below each match (at most [`MAX_CONTEXT`]).
     pub context: u32,
-    /// Which files: comma- or space-separated pathspecs, `!` before one
-    /// leaves its files out (`*.rs, !tests/`).
-    pub paths: String,
+    /// Which files: the path chips, each a pathspec in or left out.
+    pub paths: Vec<PathFilter>,
     /// The commit whose tree is searched; `None` for the working copy.
     pub rev: Option<String>,
     /// Also the files whose path matches the text (not with `regex`).
     pub names: bool,
+}
+
+/// One of Search's path chips: a pathspec (globs allowed, from the top of
+/// the worktree), the files it names searched or left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PathFilter {
+    pub path: String,
+    pub exclude: bool,
+}
+
+impl PathFilter {
+    /// Reads a chip's token, `path:src/` or `-path:tests/` (any case, `\`
+    /// as `/`); `None` for another token or an empty path.
+    pub fn from_token(token: &str) -> Option<Self> {
+        match crate::graph::HistoryFilter::parse(token)? {
+            crate::graph::HistoryFilter::Path(path) => Some(Self {
+                path,
+                exclude: false,
+            }),
+            crate::graph::HistoryFilter::NotPath(path) => Some(Self {
+                path,
+                exclude: true,
+            }),
+            _ => None,
+        }
+    }
+
+    /// The token [`PathFilter::from_token`] reads back.
+    pub fn token(&self) -> String {
+        format!("{}path:{}", if self.exclude { "-" } else { "" }, self.path)
+    }
+
+    /// Reads the CLI's `--paths` text: comma- or space-separated pathspecs,
+    /// `!` before one leaves it out (`*.rs, !tests/`).
+    pub fn parse_list(text: &str) -> Vec<Self> {
+        text.split(|c: char| c == ',' || c.is_whitespace())
+            .map(str::trim)
+            .filter(|word| !word.is_empty() && *word != "!")
+            .map(|word| match word.strip_prefix('!') {
+                Some(rest) => Self {
+                    path: rest.to_owned(),
+                    exclude: true,
+                },
+                None => Self {
+                    path: word.to_owned(),
+                    exclude: false,
+                },
+            })
+            .collect()
+    }
+
+    /// The pathspec git reads.
+    pub fn pathspec(&self) -> String {
+        if self.exclude {
+            format!(":(exclude){}", self.path)
+        } else {
+            self.path.clone()
+        }
+    }
 }
 
 impl SearchQuery {
@@ -126,18 +184,10 @@ impl SearchQuery {
         }
     }
 
-    /// The path filter as pathspecs: each word as git reads it, `!word` as
-    /// `:(exclude)word`.
+    /// The path filter as pathspecs: each path as git reads it, one left
+    /// out as `:(exclude)path`.
     pub fn pathspecs(&self) -> Vec<String> {
-        self.paths
-            .split(|c: char| c == ',' || c.is_whitespace())
-            .map(str::trim)
-            .filter(|word| !word.is_empty() && *word != "!")
-            .map(|word| match word.strip_prefix('!') {
-                Some(rest) => format!(":(exclude){rest}"),
-                None => word.to_owned(),
-            })
-            .collect()
+        self.paths.iter().map(PathFilter::pathspec).collect()
     }
 
     /// The options after [`GREP_ARGS`]: case, pattern kind, words, the
@@ -1391,13 +1441,23 @@ mod tests {
     #[test]
     fn reads_the_path_filter() {
         let query = SearchQuery {
-            paths: "*.rs, !tests/ src/ui ,!".to_owned(),
+            paths: PathFilter::parse_list("*.rs, !tests/ src/ui ,!"),
             ..SearchQuery::default()
         };
         assert_eq!(
             query.pathspecs(),
             vec!["*.rs", ":(exclude)tests/", "src/ui"]
         );
+        for (token, back) in [
+            ("path:src\\ui/", "path:src/ui/"),
+            ("-Path: tests/", "-path:tests/"),
+        ] {
+            let filter = PathFilter::from_token(token).unwrap_or_else(|| panic!("{token}"));
+            assert_eq!(filter.token(), back);
+            assert_eq!(PathFilter::from_token(&filter.token()), Some(filter));
+        }
+        assert_eq!(PathFilter::from_token("author:max"), None);
+        assert_eq!(PathFilter::from_token("path: "), None);
     }
 
     #[test]

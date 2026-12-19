@@ -1,9 +1,9 @@
 class_name FilterCompletionList
 extends PanelContainer
-## What completes the word typed in History's field, in a list under it:
-## qualifier keys (`author:`), their values (people, branches and tags,
-## dates) and tracked paths, each with its icon
-## (`RepoSession.history_filter_completions`). It never takes the focus:
+## What completes the word typed in History's or Search's field, in a list
+## under it: qualifier keys (`author:`), their values (people, branches and
+## tags, dates) and tracked paths, each with its icon
+## (`RepoSession.history_filter_completions`, `search_filter_completions`). It never takes the focus:
 ## the field passes it Up, Down, Tab and Escape (`handle_key`), and a click
 ## on a row picks it. One row is current (the first when it opens). Enter
 ## is left to the field.
@@ -56,13 +56,16 @@ func show_for(field: Control, found: Array[Dictionary]) -> void:
 	show()
 
 
-## A row's text: a key as `author:`, a path as itself, a value with its key
-## muted before it is left to the chip; here `Max Rossi`, `This week`.
+## A row's text: a key as `author:`, a path as itself (a left-out one after
+## "not"), a value with its key muted before it is left to the chip; here
+## `Max Rossi`, `This week`.
 static func row_text(entry: Dictionary) -> String:
 	var key: String = String(entry["key"])
 	var value: String = String(entry["value"])
 	if value.is_empty():
 		return String(entry["token"])
+	if key == "-path":
+		return "%s %s" % [FilterChips.key_text(key), value]
 	return FilterChips.value_text(key, value)
 
 

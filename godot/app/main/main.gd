@@ -3584,6 +3584,9 @@ func _register_search_actions() -> void:
 			func() -> void: search.call().fold_all(false), PackedStringArray(),
 			func() -> bool: return shown.call() and search.call().has_fold(true),
 			func() -> String: return _or(not_shown.call(), "Every file is expanded"))
+	Actions.register(&"search.add_filter", "Add file filter…", "Search",
+			func() -> void: current_view().ask_search_filter(), PackedStringArray(), is_ready,
+			func() -> String: return _repo_block())
 	Actions.register(&"search.clear_options", "Clear search options", "Search",
 			func() -> void: search.call().field().clear_options(), PackedStringArray(),
 			func() -> bool: return shown.call() and search.call().has_options(),

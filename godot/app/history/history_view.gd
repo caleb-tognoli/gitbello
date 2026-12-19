@@ -275,6 +275,7 @@ const KINDS: Array[Dictionary] = [
 	{"key": "on", "label": "Branch or tag"},
 	{"key": "merges", "label": "Merges (filter)"},
 	{"key": "path", "label": "File or folder"},
+	{"key": "-path", "label": "Leave out file or folder"},
 ]
 
 
@@ -298,10 +299,13 @@ func filter_menu() -> PopupMenu:
 	return _kinds_menu
 
 
-## Starts typing a filter of `key` in the field (`author:`) and lists its
-## values.
-func start_filter(key: String) -> void:
-	var text: String = _text_before_word()
+## Starts typing a filter of `key` in the field (`author:`) after its text
+## (`replace_word`: in place of the word being typed, a key picked from the
+## completions) and lists its values.
+func start_filter(key: String, replace_word: bool = false) -> void:
+	var text: String = _text_before_word() if replace_word else _search.text()
+	if not text.is_empty() and not text.ends_with(" "):
+		text += " "
 	_set_field(text + key + ":")
 	_search.focus_text()
 	_search.text_box().deselect()
@@ -340,9 +344,9 @@ func filter_chips() -> FilterChips:
 
 
 ## Keys in the search text before the field's own: the completion list's,
-## Tab (the typed filters, else the text as a path), Enter on typed
-## filters, Backspace in an empty field (the last chip) and Escape in an
-## empty field (the chips).
+## Tab (the typed filters; History of…'s path), Enter on typed filters,
+## Backspace in an empty field (the last chip) and Escape in an empty field
+## (the chips).
 func _on_search_key(key: InputEventKey) -> bool:
 	if _completion.handle_key(key):
 		_update_header()  # Escape may have closed the list.
@@ -352,9 +356,12 @@ func _on_search_key(key: InputEventKey) -> bool:
 		KEY_TAB:
 			if empty or key.shift_pressed:
 				return false
-			if not _convert_typed():
+			if _convert_typed():
+				return true
+			if _path_entry:
 				add_path(_search.text())
-			return true
+				return true
+			return false
 		KEY_ENTER, KEY_KP_ENTER:
 			return not key.shift_pressed and _convert_typed()
 		KEY_BACKSPACE:
@@ -404,7 +411,7 @@ func _pick(entry: Dictionary) -> void:
 	if entry.is_empty():
 		return
 	if String(entry["value"]).is_empty():
-		start_filter(String(entry["key"]))
+		start_filter(String(entry["key"]), true)
 		return
 	_completion.hide()
 	_set_field(_text_before_word().strip_edges())
@@ -536,6 +543,8 @@ func _on_option(id: String, value: Variant) -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _loading.get_parent() == null:
 		_loading.free()  # Never added: freed without ever being ready.
+	if what == NOTIFICATION_EXIT_TREE or what == NOTIFICATION_WM_CLOSE_REQUEST:
+		save_search()
 	if not is_node_ready():
 		return
 	if what == NOTIFICATION_THEME_CHANGED:
@@ -568,6 +577,7 @@ func set_session(value: RepoSession) -> void:
 	_restore_oid = ""
 	_head_pending = false
 	_follow_head = false
+	save_search()
 	if session != null:
 		session.set_history_visible(false)
 		session.graph_reloading_changed.disconnect(_update_loading)
@@ -592,12 +602,35 @@ func set_session(value: RepoSession) -> void:
 		var saved: Dictionary = Core.repo_ui_state(session.repo_path())
 		session.set_history_all_branches(int(saved.get("history_all_branches", 0)) == 1)
 		if is_node_ready():
+			_restore_search()
 			_search_now()
 	_commit_list.session = session
 	_details.session = session
 	_load_error = ""
 	_update_header()
 	_update_loading()
+
+
+## Saves the search's text and chips as the repository's last History
+## search (none forgets it).
+func save_search() -> void:
+	if session == null or _filters == null or not is_instance_valid(session):
+		return
+	var error: String = Core.set_history_state(session.repo_path(), _searched_text(), _filters.filters())
+	if not error.is_empty():
+		push_warning("Could not save History's search: %s" % error)
+
+
+## An empty field and no chips take the repository's last History search.
+func _restore_search() -> void:
+	if not _search.text().is_empty() or not _filters.filters().is_empty():
+		return
+	var saved: Dictionary = Core.history_state(session.repo_path())
+	_filters.set_filters(saved["filters"] as PackedStringArray)
+	_set_field(String(saved["text"]))
+	_commit_list.set_search(_searched_text(), _searching())
+	_details.header().highlight = _searched_text()
+	_update_match_buttons()
 
 
 func set_all_branches(all: bool) -> void:

@@ -8,8 +8,8 @@ use std::fmt::Write as _;
 use std::time::{Duration, Instant};
 
 use gitbello_core::graph::{
-    CommitMatcher, CommitSearch, GraphLoader, HistoryFilter, HistoryQuery, HistoryScope,
-    SegmentKind, SEARCH_CHUNK_ROWS,
+    exclude_pathspec, CommitMatcher, CommitSearch, GraphLoader, HistoryFilter, HistoryQuery,
+    HistoryScope, SegmentKind, SEARCH_CHUNK_ROWS,
 };
 use gitbello_core::runtime::{Runtime, RuntimeEvent};
 use support::rt::{open, poll_until};
@@ -295,6 +295,14 @@ fn paths_match_the_commits_that_touched_them() {
     // Spaces, non-ASCII and backslashes.
     assert_eq!(search(&repo, &loader, "", &["a b/ü.txt"]), [6]);
     assert_eq!(search(&repo, &loader, "", &["a b\\"]), [6], "backslashes");
+    // `-path:` chips leave paths out, beside paths or alone.
+    let not_app = exclude_pathspec("src/app/");
+    assert_eq!(search(&repo, &loader, "", &["src", &not_app]), [1]);
+    assert_eq!(
+        search(&repo, &loader, "", &[&exclude_pathspec("docs")]),
+        [1, 2, 4, 5, 6],
+        "everything but docs"
+    );
 }
 
 fn only_matches_shown(rt: &Runtime, key: &std::path::Path) -> Option<Vec<String>> {

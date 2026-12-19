@@ -112,7 +112,8 @@ func _check_view_memory(main: Main, fixtures: String) -> void:
 ## Views come back after a restart, per worktree: the views open on demand
 ## (Shelves closed by hand stays closed), what Compare, File history and
 ## Search showed with the selection in them, and the view shown last; a
-## request gone stale comes back empty; closing the tab forgets them.
+## request gone stale comes back empty (Search's gone commit: the working
+## copy); closing the tab forgets them.
 func _check_view_restore(main: Main, fixtures: String) -> void:
 	var repo: String = fixtures.path_join("repo-2")
 
@@ -222,11 +223,14 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 		return compare.blank_state().visible and not compare.has_comparison()), "a gone side: Compare is empty")
 	expect(await wait_until(func() -> bool:
 		return file_view.blank_state().visible and not file_view.has_history()), "a gone start: File history is empty")
-	expect(await wait_until(func() -> bool: return not search.is_open() and search.field().text().is_empty()),
-			"a gone commit: Search is empty")
+	expect(await wait_until(func() -> bool:
+		return search.is_open() and search.searched_rev().is_empty() and search.field().text() == "e"),
+			"a gone commit: Search falls back to the working copy")
 	view.save_views()
 	saved = Core.saved_views(view.session.repo_path())
-	expect((saved.get("views", {}) as Dictionary).is_empty(), "nothing stale is saved again: %s" % [saved])
+	var views: Dictionary = saved.get("views", {})
+	expect(not views.has("compare") and not views.has("file_history"), "nothing stale is saved again: %s" % [saved])
+	expect_eq(String((views.get("search", {}) as Dictionary).get("rev", "-")), "", "Search saved on the working copy")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	await get_tree().process_frame

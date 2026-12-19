@@ -5,7 +5,8 @@ extends Node
 ## with Show on All, then Matches picked; only matches (the badge on the
 ## options button); a path being typed with the completion list; the path's chip
 ## under the field and its commits linked by dotted edges (with a 3x crop of
-## the graph); two paths, a chip each; paths with text; Show All with paths;
+## the graph); two paths, a chip each; a path left out (`-path:`, its chip
+## reading "not"); paths with text; Show All with paths;
 ## qualifiers: `au` offering the author key, the people after `author:`, the
 ## chips (author, since, no merges) listing their commits, the branches
 ## after `on:`, the + kinds menu, chips wrapping onto two lines; History of ▸ in the Changes list's menu (the file, then its
@@ -15,7 +16,7 @@ extends Node
 ## folder typed and added); a tag's name matching (marked in its chips),
 ## `HEAD~2`, a branch only on another branch ("On another branch") and the
 ## All branches Enter shows with its commit selected, a commit on no branch;
-## then the light theme (with the options on Matches, the people after
+## then the light theme (with the options on Matches, the left-out path, the people after
 ## `author:`, the chips, the tag's name and "On another branch"). Each shot
 ## prints the field's count, Show, the badge, the filters and the rows
 ## (match, dotted edges). Builds its
@@ -109,12 +110,13 @@ func _ready() -> void:
 		return
 	await _shot(history, "path-chip-dotted-edges", true)
 
-	# Two paths, a chip each.
-	field.set_text("docs/")
-	_key(KEY_TAB)
+	# Two paths, a chip each (the second pasted as a filter).
+	field.set_text("path:docs/")
 	if not await _wait(func() -> bool: return history.paths().size() == 2 and list.row_count() == 7):
 		return
 	await _shot(history, "two-paths")
+	if not await _left_out_shot(history, list, "left-out-path"):
+		return
 
 	# Paths and text.
 	field.set_text("panel")
@@ -233,6 +235,8 @@ func _ready() -> void:
 	if not await _wait(func() -> bool: return list.row_count() == 7):
 		return
 	await _shot(history, "light-two-paths")
+	if not await _left_out_shot(history, list, "light-left-out-path"):
+		return
 	history.set_paths(PackedStringArray())
 	if not await _filter_shots(history, "light-"):
 		return
@@ -249,6 +253,21 @@ func _ready() -> void:
 ## `au` offering the author key, Tab, the people, the chips of an author,
 ## a date and No merges listing Grace's commits, `on:` offering the
 ## branches; shot names start with `prefix`. False when a wait timed out.
+## A file left out beside the two paths (`-path:docs/panel.md`), shot as
+## `file_name`; the paths alone again after. False when a wait timed out.
+func _left_out_shot(history: HistoryView, list: CommitList, file_name: String) -> bool:
+	var before: PackedStringArray = history.filters()
+	var rows: int = list.row_count()
+	history.add_filter("-path:docs/panel.md")
+	var session: RepoSession = history.session
+	if not await _wait(func() -> bool: return list.row_count() < rows \
+			and not bool(session.search_info().get("pending", true))):
+		return false
+	await _shot(history, file_name)
+	history.set_filters(before)
+	return await _wait(func() -> bool: return list.row_count() == rows)
+
+
 func _filter_shots(history: HistoryView, prefix: String) -> bool:
 	var session: RepoSession = history.session
 	var list: CommitList = history.commit_list()

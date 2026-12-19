@@ -31,7 +31,7 @@ use gitbello_core::runtime::{
     BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
     FileSelection, FindSlot, RepoState, StreamEntry, StreamFrom, StreamHost,
 };
-use gitbello_core::search::{ResultsText, SearchQuery};
+use gitbello_core::search::{PathFilter, ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
 use gitbello_core::worktree_setup::WorktreeSetup;
 use gitbello_core::worktrees::{worktree_path, CleanupReason};
@@ -3624,8 +3624,8 @@ impl RepoSession {
     /// (a commit whose tree to search, "" for the working copy), match_case,
     /// regex, whole_word, ignored (ignored files too; untracked ones are
     /// always searched), context (lines shown around each match, 0 to
-    /// `MAX_CONTEXT`), paths (the path filter: comma- or
-    /// space-separated pathspecs, `!` to leave out)}`. An empty text clears
+    /// `MAX_CONTEXT`), paths (the path chips' tokens, `path:src/` or
+    /// `-path:tests/`)}`. An empty text clears
     /// the results; the same search again does nothing. `repo_search_changed`
     /// follows, again as lines arrive.
     #[func]
@@ -3651,7 +3651,17 @@ impl RepoSession {
                 .and_then(|v| v.try_to::<i64>().ok())
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0),
-            paths: string("paths"),
+            paths: options
+                .get("paths")
+                .and_then(|v| v.try_to::<PackedStringArray>().ok())
+                .map(|tokens| {
+                    tokens
+                        .as_slice()
+                        .iter()
+                        .filter_map(|t| PathFilter::from_token(&t.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default(),
             rev: (!rev.is_empty()).then_some(rev),
             names: flag("names"),
         };
@@ -6044,22 +6054,18 @@ impl RepoSession {
     #[func]
     fn history_filter_completions(&self, typed: GString, limit: i64) -> Array<VarDictionary> {
         let limit = usize::try_from(limit).unwrap_or(0);
-        self.read(|state| {
-            state
-                .history_filter_completions(&typed.to_string(), limit)
-                .iter()
-                .map(|c| {
-                    vdict! {
-                        "token" => &gstr(&c.token),
-                        "key" => c.key,
-                        "value" => &gstr(&c.value),
-                        "detail" => &gstr(&c.detail),
-                        "kind" => c.kind,
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+        self.read(|state| completions(&state.history_filter_completions(&typed.to_string(), limit)))
+            .unwrap_or_default()
+    }
+
+    /// At most `limit` completions for the word typed in Search's field, as
+    /// `history_filter_completions` gives them: `path:` and `-path:` with
+    /// the tracked paths (once `load_history_paths` listed them).
+    #[func]
+    fn search_filter_completions(&self, typed: GString, limit: i64) -> Array<VarDictionary> {
+        let limit = usize::try_from(limit).unwrap_or(0);
+        self.read(|state| completions(&state.search_filter_completions(&typed.to_string(), limit)))
+            .unwrap_or_default()
     }
 
     /// The command palette's best `limit` files for `query` as `{path,
@@ -6689,4 +6695,21 @@ fn find_query(text: &GString, options: &VarDictionary) -> (Option<FindQuery>, St
         Ok(query) => (query, String::new()),
         Err(error) => (None, error.0),
     }
+}
+
+/// History's or Search's field completions as `{token, key, value, detail,
+/// kind}`.
+fn completions(found: &[gitbello_core::graph::FilterCompletion]) -> Array<VarDictionary> {
+    found
+        .iter()
+        .map(|c| {
+            vdict! {
+                "token" => &gstr(&c.token),
+                "key" => c.key,
+                "value" => &gstr(&c.value),
+                "detail" => &gstr(&c.detail),
+                "kind" => c.kind,
+            }
+        })
+        .collect()
 }

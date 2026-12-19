@@ -16,6 +16,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - The worktree list's changed-file counts and push/pull pills follow each row's text,
   and the list is only as wide as its widest row.
 
+### Search and History filters
+- Search's Files filter is now **path chips** under the field, as History's: type
+  `path:src/` (completed from the tracked files) or pick File or folder from the chips' +.
+- **Leave paths out** with `-path:tests/` (a chip reading *not tests/*), in Search and in
+  History alike.
+- Searching a commit shows its **subject** as the first chip, with × back to the working
+  copy; the preview's header names the file alone, without the source.
+- Search brings back its last text, path chips and commit after a restart; History brings
+  back its text and filter chips.
+- Tab no longer turns plain text in History's field into a path chip; it converts typed
+  filters only (History of… still takes a path).
+
 ### Replace in Search
 - **Ctrl+H** in Search (Edit → Replace in files) opens a replace row under the field:
   every match shows struck through with its replacement after it, in the results and the

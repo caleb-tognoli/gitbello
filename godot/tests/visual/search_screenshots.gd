@@ -5,8 +5,10 @@ extends Node
 ## results narrow, files matching by name (`session`'s name on top of its
 ## lines, `lgn` matching login.rs by name only with its file previewed from
 ## the top, Whole word `auth` taking a folder, each with a 2x crop of the
-## list), the options popover with File names and the Files filter, Include
-## ignored finding the build log, a filtered search, Settings → Interface
+## list), the options popover with File names, Include ignored finding the
+## build log, path chips (a folder searched and a file left out, with a 2x
+## crop of the field and chips), the completion list after `src`, the chips'
+## + menu, Settings → Interface
 ## with Search context lines at 2 and the results with them (with a 2x crop
 ## of the list), a folded file, F3 into another
 ## file, a long minified line, a match's menu, Copy results' toast, a regex,
@@ -16,10 +18,12 @@ extends Node
 ## and a hovered file's Replace button (2x crops), Replace in file's toast
 ## (then undone), a regex replacement with `$1`, the capped search and Replace
 ## all's toast with the rest listed (then undone); History's commit menu with
-## Search in this commit… and that commit's search with its chip and the
-## greyed replace row; then the results, a name-only match (2x crop), Context
-## lines, the options, the cap, the replace shots (but the regex and the cap)
-## and the commit's search in the light theme. Each shot prints what the field
+## Search in this commit… and that commit's search with its subject's chip
+## and the greyed replace row, then with a path chip beside it (2x crops of
+## the field and chips and of the preview's header); then the results, a
+## name-only match (2x crop), Context lines, the options, the path chips, the
+## cap, the replace shots (but the regex and the cap) and the commit's search
+## (with its crops) in the light theme. Chip shots print the chips. Each shot prints what the field
 ## counts and the selected match, and the file rows with their status codes;
 ## with the replace row open, its text and the first lines with their struck
 ## and inserted columns.
@@ -89,13 +93,20 @@ func _ready() -> void:
 	_search.field().set_option("ignored", false)
 	if not await _settled():
 		return
-	_search.field().options_popover().set_value("paths", "src/, !src/auth/login.rs")
-	_search.field().options_popover().changed.emit("paths", "src/, !src/auth/login.rs")
-	if not await _settled():
+	if not await _path_chip_shots(""):
 		return
-	await _shot("files-filter")
-	_search.field().clear_options()
-	if not await _settled():
+	_search.field().focus_text()
+	_search.field().set_text("token src")
+	await _wait(func() -> bool: return _search.filter_completion().visible)
+	print("  COMPLETION %s" % _search.filter_completion().tokens())
+	await _shot("path-completion")
+	_search.filter_completion().hide()
+	var add: Control = _search.filter_chips().add_button()
+	add.pressed.emit()
+	await _shot("chips-kinds-menu", _search.filter_menu(), add.get_global_rect().position + Vector2(0.0, add.size.y))
+	_search.filter_menu().hide()
+	_search.filter_chips().set_filters(PackedStringArray())
+	if not await _query("token"):
 		return
 	await _context_shots("", list)
 	# The first file folded from the keyboard, the cursor on its header.
@@ -176,6 +187,8 @@ func _ready() -> void:
 		return
 	await _shot("commit-search")
 	print("  REPLACE greyed: %s" % Actions.disabled_reason(&"search.replace"))
+	if not await _commit_chip_shots(""):
+		return
 
 	Actions.run_action(&"view.theme_light")
 	_search.set_scope({})
@@ -193,6 +206,9 @@ func _ready() -> void:
 	_search.field().open_options()
 	await _shot("options-light", _search.field().options_popover())
 	_search.field().options_popover().hide()
+	if not await _path_chip_shots("-light"):
+		return
+	_search.filter_chips().set_filters(PackedStringArray())
 	if not await _query("item"):
 		return
 	await _shot("capped-light")
@@ -204,6 +220,8 @@ func _ready() -> void:
 	if not await _query("seen"):
 		return
 	await _shot("commit-search-light")
+	if not await _commit_chip_shots("-light"):
+		return
 	Actions.run_action(&"view.theme_dark")
 	Actions.run_action(&"search.close")
 	while main.tab_count() > 0:
@@ -215,6 +233,49 @@ func _ready() -> void:
 func _query(text: String) -> bool:
 	_search.field().set_text(text)
 	return await _settled()
+
+
+## A folder searched and a file left out as chips, pasted with the text,
+## and a 2x crop of the field with its chips.
+func _path_chip_shots(suffix: String) -> bool:
+	_search.field().set_text("token path:src/ -path:src/auth/login.rs")
+	if not await _settled():
+		return false
+	_print_chips()
+	await _shot("path-chips" + suffix)
+	await _chips_crop("path-chips-crop" + suffix)
+	return true
+
+
+## The commit's chip with a path chip beside it, and 2x crops of the field
+## with its chips and of the preview's header (the file alone); the path
+## chip goes again.
+func _commit_chip_shots(suffix: String) -> bool:
+	_search.add_filter("path:src/")
+	if not await _settled():
+		return false
+	_print_chips()
+	await _shot("commit-search-path-chip" + suffix)
+	await _chips_crop("commit-search-chips-crop" + suffix)
+	var bar: Control = _search.preview_bar()
+	await _crop("commit-search-header-crop" + suffix, bar.get_global_rect(), 2)
+	_search.filter_chips().set_filters(PackedStringArray())
+	return await _settled()
+
+
+## The field with the chips under it, at 2x.
+func _chips_crop(file_name: String) -> void:
+	var top: Rect2 = _search.field().get_global_rect()
+	var chips: Rect2 = _search.filter_chips().get_global_rect()
+	await _crop(file_name, Rect2(top.position - Vector2(4, 4),
+			Vector2(maxf(top.size.x, chips.size.x) + 8, chips.end.y - top.position.y + 8)), 2)
+
+
+func _print_chips() -> void:
+	var shown: PackedStringArray = PackedStringArray()
+	for chip: PanelContainer in _search.filter_chips().chips():
+		shown.append(FilterChips.chip_text(chip))
+	print("  CHIPS %s" % shown)
 
 
 func _settled() -> bool:

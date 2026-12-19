@@ -11,8 +11,8 @@ use gitbello_core::git::GitErrorKind;
 use gitbello_core::jobs::JobId;
 use gitbello_core::runtime::{ReplaceScope, ReplaceSummary, Runtime, RuntimeEvent, SearchRow};
 use gitbello_core::search::{
-    PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader, SearchQuery,
-    SearchStop, MAX_MATCHES, MAX_NAME_MATCHES,
+    PathFilter, PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader,
+    SearchQuery, SearchStop, MAX_MATCHES, MAX_NAME_MATCHES,
 };
 use gitbello_core::undo_order::UndoKind;
 use support::rt::{open, poll_until, settle};
@@ -119,7 +119,7 @@ fn the_backend_finds_lines_with_options_trees_and_untracked_files() {
     // A fixed string is never a pattern.
     assert!(found(&search(&repo, &query("needle[s]?$"))).is_empty());
     let paths = SearchQuery {
-        paths: "*.rs, !tests/".to_owned(),
+        paths: PathFilter::parse_list("*.rs, !tests/"),
         ..query("needle")
     };
     assert_eq!(found(&search(&repo, &paths)), ["src/main.rs:2"]);
@@ -144,7 +144,7 @@ fn the_backend_finds_lines_with_options_trees_and_untracked_files() {
     assert_eq!(lazy.results().lines()[0].ranges, vec![(0, 2)]);
     let paths = SearchQuery {
         regex: true,
-        paths: "*.rs, !tests/".to_owned(),
+        paths: PathFilter::parse_list("*.rs, !tests/"),
         ..query("need.e")
     };
     assert_eq!(found(&search(&repo, &paths)), ["src/main.rs:2"]);
@@ -726,7 +726,7 @@ fn files_matching_by_name_in_the_runtime_and_the_backend() {
         .all(|p| !p.ends_with('*')));
     // The Files filter narrows names as it narrows lines.
     let filtered = SearchQuery {
-        paths: "*.rs, !src/needle.rs".to_owned(),
+        paths: PathFilter::parse_list("*.rs, !src/needle.rs"),
         ..names_query("needle")
     };
     let found = listed(&search(&repo, &filtered));
@@ -747,7 +747,7 @@ fn files_matching_by_name_in_the_runtime_and_the_backend() {
     );
     let filtered = SearchQuery {
         rev: Some(before),
-        paths: "!src/".to_owned(),
+        paths: PathFilter::parse_list("!src/"),
         ..names_query("needle")
     };
     assert!(listed(&search(&repo, &filtered))

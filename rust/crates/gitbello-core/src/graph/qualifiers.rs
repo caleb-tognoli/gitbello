@@ -1,6 +1,6 @@
 //! History's search qualifiers (docs/HISTORY.md, Search): the chips beside
 //! the free text, written `key:value` — `author:`, `since:`, `until:`, `on:`,
-//! `merges:` and `path:`. [`HistoryFilter::parse`] reads one, [`split_text`]
+//! `merges:`, `path:` and `-path:` (a path left out). [`HistoryFilter::parse`] reads one, [`split_text`]
 //! the known ones out of pasted text, [`HistoryQuery::with_filters`] turns
 //! them into a query, and [`filter_completions`] offers keys and values for
 //! what is typed.
@@ -15,7 +15,10 @@ use crate::repo::{Ref, RefKind};
 
 /// The qualifiers' keys, in the order the kinds menu and the completion
 /// list show them.
-pub const FILTER_KEYS: [&str; 6] = ["author", "since", "until", "on", "merges", "path"];
+pub const FILTER_KEYS: [&str; 7] = ["author", "since", "until", "on", "merges", "path", "-path"];
+
+/// The keys Search's field reads: paths in and paths left out.
+pub const PATH_KEYS: [&str; 2] = ["path", "-path"];
 
 /// The date values the completion list offers for `since:` and `until:`.
 pub const DATE_PRESETS: [&str; 6] = ["today", "yesterday", "week", "2w", "month", "year"];
@@ -182,6 +185,8 @@ pub enum HistoryFilter {
     Merges(bool),
     /// Touched this path (from the top of the worktree; globs allowed).
     Path(String),
+    /// Leaves this path out (`-path:`): as git reads an excluding pathspec.
+    NotPath(String),
 }
 
 impl HistoryFilter {
@@ -205,6 +210,7 @@ impl HistoryFilter {
                 _ => None,
             },
             "path" => Some(Self::Path(value.replace('\\', "/"))),
+            "-path" => Some(Self::NotPath(value.replace('\\', "/"))),
             _ => None,
         }
     }
@@ -217,13 +223,16 @@ impl HistoryFilter {
             Self::On(_) => "on",
             Self::Merges(_) => "merges",
             Self::Path(_) => "path",
+            Self::NotPath(_) => "-path",
         }
     }
 
     /// The value as the chip shows it (`week` for This week, `only`).
     pub fn value(&self) -> String {
         match self {
-            Self::Author(text) | Self::On(text) | Self::Path(text) => text.clone(),
+            Self::Author(text) | Self::On(text) | Self::Path(text) | Self::NotPath(text) => {
+                text.clone()
+            }
             Self::Since(date) | Self::Until(date) => date.value(),
             Self::Merges(only) => MERGES_VALUES[usize::from(!only)].into(),
         }
@@ -254,6 +263,12 @@ fn ref_like(value: &str) -> bool {
 /// joined by single spaces. `fix: crash` keeps its text (no such key);
 /// `since:soon` too (no such date).
 pub fn split_text(text: &str) -> (Vec<HistoryFilter>, String) {
+    split_text_keys(text, &FILTER_KEYS)
+}
+
+/// [`split_text`] reading only the qualifiers of `keys` (Search's field:
+/// [`PATH_KEYS`]); the others stay in the text.
+pub fn split_text_keys(text: &str, keys: &[&str]) -> (Vec<HistoryFilter>, String) {
     let mut filters = Vec::new();
     let mut rest: Vec<&str> = Vec::new();
     let mut at = text;
@@ -264,8 +279,7 @@ pub fn split_text(text: &str) -> (Vec<HistoryFilter>, String) {
         }
         let word_end = at.find(char::is_whitespace).unwrap_or(at.len());
         let colon = at[..word_end].find(':');
-        let known =
-            colon.is_some_and(|c| FILTER_KEYS.contains(&at[..c].to_ascii_lowercase().as_str()));
+        let known = colon.is_some_and(|c| keys.contains(&at[..c].to_ascii_lowercase().as_str()));
         if let (true, Some(colon)) = (known, colon) {
             let after = &at[colon + 1..];
             let end = if let Some(quoted) = after.strip_prefix('"') {
@@ -320,6 +334,12 @@ impl HistoryQuery {
                         query.paths.push(path.clone());
                     }
                 }
+                HistoryFilter::NotPath(path) => {
+                    let spec = exclude_pathspec(path);
+                    if !query.paths.contains(&spec) {
+                        query.paths.push(spec);
+                    }
+                }
             }
         }
         // Both chips widen to every commit, as if neither were there.
@@ -330,6 +350,11 @@ impl HistoryQuery {
         };
         query
     }
+}
+
+/// `path` as a pathspec git reads as left out, from the top of the worktree.
+pub fn exclude_pathspec(path: &str) -> String {
+    format!(":(top,exclude){}", path.trim().replace('\\', "/"))
 }
 
 /// One row of the completion list under History's field.
@@ -381,17 +406,20 @@ pub struct CompletionSource<'a> {
 }
 
 /// At most `limit` completions for `typed`, the word being typed in
-/// History's field: with a known key (`author:ma`), its values; otherwise
-/// the keys it starts, then the tracked paths it completes (`path:` chips).
+/// History's or Search's field, among the qualifiers of `keys`
+/// ([`FILTER_KEYS`], [`PATH_KEYS`]): with a known key (`author:ma`), its
+/// values; otherwise the keys it starts, then the tracked paths it
+/// completes (`path:` chips).
 pub fn filter_completions(
     typed: &str,
+    keys: &[&'static str],
     source: &CompletionSource<'_>,
     limit: usize,
 ) -> Vec<FilterCompletion> {
     let typed = typed.trim_start();
     if let Some((key, value)) = typed.split_once(':') {
         let lower = key.to_ascii_lowercase();
-        if let Some(&key) = FILTER_KEYS.iter().find(|k| **k == lower) {
+        if let Some(&key) = keys.iter().find(|k| **k == lower) {
             let mut out = value_completions(key, unquote(value.trim()), source, limit);
             out.truncate(limit);
             return out;
@@ -401,8 +429,7 @@ pub fn filter_completions(
     if !typed.is_empty() {
         let lower = typed.to_ascii_lowercase();
         out.extend(
-            FILTER_KEYS
-                .iter()
+            keys.iter()
                 .filter(|key| key.starts_with(&lower) && **key != "path")
                 .map(|&key| FilterCompletion::key(key)),
         );
@@ -452,7 +479,7 @@ fn value_completions(
         _ if value.is_empty() => Vec::new(),
         _ => (source.paths)(value, limit)
             .iter()
-            .map(|path| FilterCompletion::value("path", path, String::new()))
+            .map(|path| FilterCompletion::value(key, path, String::new()))
             .collect(),
     }
 }
@@ -570,6 +597,7 @@ mod tests {
             ("merges:only", "merges:only"),
             ("merges:no", "merges:none"),
             ("path:src\\audio/", "path:src/audio/"),
+            ("-PATH:tests/", "-path:tests/"),
         ] {
             let filter = HistoryFilter::parse(token).unwrap_or_else(|| panic!("{token}"));
             assert_eq!(filter.token(), back, "{token}");
@@ -603,6 +631,16 @@ mod tests {
         assert_eq!(filters, [HistoryFilter::Author("Max Rossi".into())]);
         assert_eq!(rest, "crash");
         assert_eq!(split_text("  "), (Vec::new(), String::new()));
+        // Search's field reads paths alone: the rest is what it searches.
+        let (filters, rest) = split_text_keys("author:max seen -path:tests/ path:src/", &PATH_KEYS);
+        assert_eq!(
+            filters,
+            [
+                HistoryFilter::NotPath("tests/".into()),
+                HistoryFilter::Path("src/".into())
+            ]
+        );
+        assert_eq!(rest, "author:max seen");
     }
 
     #[test]
@@ -656,6 +694,7 @@ mod tests {
             "until:2w",
             "on:main",
             "path:src/",
+            "-path:src/gen/",
         ]
         .iter()
         .filter_map(|t| HistoryFilter::parse(t))
@@ -666,7 +705,7 @@ mod tests {
         assert_eq!(query.since, Some(NOW - 14 * DAY), "the earlier since");
         assert_eq!(query.until, Some(NOW - 14 * DAY));
         assert_eq!(query.refs, ["main"]);
-        assert_eq!(query.paths, ["src/"]);
+        assert_eq!(query.paths, ["src/", ":(top,exclude)src/gen/"]);
         assert_eq!(query.merges, None);
         let both = [
             HistoryFilter::Merges(true),
@@ -695,7 +734,7 @@ mod tests {
             paths: &paths,
         };
         let tokens = |typed: &str| {
-            filter_completions(typed, &source, 8)
+            filter_completions(typed, &FILTER_KEYS, &source, 8)
                 .into_iter()
                 .map(|c| c.token)
                 .collect::<Vec<_>>()
@@ -725,5 +764,17 @@ mod tests {
         assert_eq!(tokens("merges:"), ["merges:only", "merges:none"]);
         assert_eq!(tokens("path:auth"), ["path:src/auth.rs"]);
         assert_eq!(tokens("fix: a"), Vec::<String>::new());
+        assert_eq!(tokens("-"), ["-path:"]);
+        assert_eq!(tokens("-path:auth"), ["-path:src/auth.rs"]);
+        // Search's keys: paths alone.
+        let search = |typed: &str| {
+            filter_completions(typed, &PATH_KEYS, &source, 8)
+                .into_iter()
+                .map(|c| c.token)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(search("au"), ["path:src/audio/", "path:src/auth.rs"]);
+        assert_eq!(search("author:"), Vec::<String>::new());
+        assert_eq!(search("-p"), ["-path:"]);
     }
 }

@@ -281,6 +281,25 @@ impl RepoState {
         typed: &str,
         limit: usize,
     ) -> Vec<crate::graph::FilterCompletion> {
+        self.filter_completions(typed, &crate::graph::FILTER_KEYS, limit)
+    }
+
+    /// At most `limit` completions for the word typed in Search's field:
+    /// `path:` and `-path:` with the tracked paths.
+    pub fn search_filter_completions(
+        &self,
+        typed: &str,
+        limit: usize,
+    ) -> Vec<crate::graph::FilterCompletion> {
+        self.filter_completions(typed, &crate::graph::PATH_KEYS, limit)
+    }
+
+    fn filter_completions(
+        &self,
+        typed: &str,
+        keys: &[&'static str],
+        limit: usize,
+    ) -> Vec<crate::graph::FilterCompletion> {
         let index = self.graph().map(|graph| graph.index());
         let paths =
             |typed: &str, limit: usize| complete(&self.history_filter.tracked, typed, limit);
@@ -289,7 +308,7 @@ impl RepoState {
             refs: self.refs().unwrap_or_default(),
             paths: &paths,
         };
-        crate::graph::filter_completions(typed, &source, limit)
+        crate::graph::filter_completions(typed, keys, &source, limit)
     }
 
     /// The best `limit` files for the command palette's `query`, among the

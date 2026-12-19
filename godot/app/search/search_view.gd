@@ -3,14 +3,16 @@ extends VBoxContainer
 ## Search in repo (SEARCH.md): the text of every file of the working copy,
 ## or of one commit's tree, searched with `git grep` as you type (the
 ## working copy's untracked files included). On the left a field (with Match
-## case, Regex, Whole word, Include ignored and a Files filter in its
-## options; a commit's chip before it while it searches that commit) over
+## case, Regex, Whole word and Include ignored in its options) over its
+## chips, as History's: the commit searched (its subject; × goes back to the
+## working copy) and the paths searched (`path:`) or left out (`-path:`),
+## typed in the field with History's completions or added from the +; then
 ## the results, grouped by file, with Settings' context lines around the
-## matches; on the right the
-## selected match's file, as the searched source has it, every match tinted.
-## A search of the working copy runs again when the files change, keeping
-## the selected match; a commit's never does. Its options (not the Files
-## filter) and each repository's last query outlive a restart.
+## matches. On the right the selected match's file, as the searched source
+## has it, every match tinted. A search of the working copy runs again when
+## the files change, keeping the selected match; a commit's never does. Its
+## options and each repository's last search (text, paths, commit) outlive
+## a restart.
 ##
 ## In the working copy, Ctrl+H opens a replace row under the field
 ## (`open_replace`): every match then shows struck through with what it
@@ -38,11 +40,15 @@ const OPTION_CHIPS: Array[Dictionary] = [
 	{"id": "names", "icon": "TextFile", "label": "File names", "default": true, "value": true,
 		"tooltip": "Also list the files whose name matches, first"},
 ]
-## The options kept across restarts (`Core.search_options`): the chips, not
-## the Files filter.
+## The options kept across restarts (`Core.search_options`).
 const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "ignored", "names"]
 ## The options that only apply to the working copy (greyed for a commit).
 const WORKING_COPY_OPTIONS: Array[String] = ["ignored"]
+## The kinds of filter, in the kinds menu's order (as History's paths).
+const KINDS: Array[Dictionary] = [
+	{"key": "path", "label": "File or folder"},
+	{"key": "-path", "label": "Leave out file or folder"},
+]
 
 var session: RepoSession = null:
 	set = set_session
@@ -58,6 +64,9 @@ var _open: bool = false
 ## saved, so it saves the same until then.
 var _restoring: bool = false
 var _restored: Dictionary = {}
+## The commit searched came back with the last search (`open`) until its
+## search ends: a commit that is gone gives way to the working copy.
+var _scope_restored: bool = false
 ## The commit searched (`{oid, subject}`), or empty for the working copy.
 var _scope: Dictionary = {}
 ## `RepoSession.repo_search_info()` as last shown.
@@ -88,7 +97,18 @@ var _replace_jobs: Dictionary[int, String] = {}
 
 var _split: HSplitContainer = HSplitContainer.new()
 var _left: VBoxContainer = VBoxContainer.new()
-var _scope_chip: Button = Button.new()
+## The commit searched and the path filters, under the field (made in
+## `_build_field`).
+var _filters: FilterChips = null
+## What completes the word typed: `path:` and `-path:` with the tracked paths.
+var _completion: FilterCompletionList = null
+## The kinds of filter, from the + and `search.add_filter`.
+var _kinds_menu: PopupMenu = null
+## The field's text when it last changed, to tell a paste.
+var _last_text: String = ""
+## The completion list found nothing: asks again when the tracked paths
+## arrive (they are listed when the field takes the focus).
+var _completion_waiting: bool = false
 var _field: FilterField = FileView.FILTER_FIELD.instantiate() as FilterField
 var _options: OptionsPopover = null
 var _replace_field: FilterField = FileView.FILTER_FIELD.instantiate() as FilterField
@@ -104,7 +124,6 @@ var _capped: Label = Label.new()
 var _right: VBoxContainer = VBoxContainer.new()
 var _bar: PanelContainer = PanelContainer.new()
 var _path: PathLabel = PathLabel.new()
-var _where: Label = Label.new()
 var _preview_area: Control = Control.new()
 var _preview: SearchPreview = SearchPreview.new()
 var _preview_loading: LoadingIndicator = LoadingIndicator.new()
@@ -211,28 +230,37 @@ func _build_field() -> void:
 	var row: HBoxContainer = HBoxContainer.new()
 	row.theme_type_variation = &"SearchFieldRow"
 	column.add_child(row)
-	_scope_chip.theme_type_variation = &"ToggleChip"
-	_scope_chip.focus_mode = Control.FOCUS_NONE
-	_scope_chip.icon = AppTheme.tintable_icon(&"GitCommit")
-	_scope_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_scope_chip.pressed.connect(func() -> void: set_scope({}))
-	_scope_chip.hide()
-	row.add_child(_scope_chip)
 	_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_field.placeholder = tr("Search files")
 	row.add_child(_field)
-	_field.changed.connect(func() -> void:
-		_update_names_chip()
-		_debounce.start())
+	_field.changed.connect(_on_field_changed)
 	_field.submitted.connect(func(backwards: bool) -> void: step(not backwards))
 	_field.done.connect(func() -> void: _list.grab_focus())
+	_field.key_handler = _on_field_key
+	_field.text_box().focus_entered.connect(func() -> void:
+		if session != null:
+			session.load_history_paths())
+	_field.text_box().focus_exited.connect(func() -> void:
+		# A click on a row lands before the focus leaves.
+		(func() -> void: _completion.hide()).call_deferred())
 	_options = _field.add_options()
 	_options.add_section("Search", &"search.clear_options", &"Search")
 	var chips: Array[Dictionary] = []
 	chips.assign(OPTION_CHIPS)
 	_options.add_chips("", chips)
-	_options.add_text("paths", "Files", "e.g. *.rs, src/, !tests/",
-			"Globs or folders, separated by commas; ! leaves out")
+	_filters = FilterChips.new()
+	_filters.add_tooltip = func() -> String:
+		return TooltipCard.text_for(tr("Add filter"), Actions.shortcut_text(&"search.add_filter"))
+	_filters.filters_changed.connect(func(_now: PackedStringArray) -> void: _on_filters_changed())
+	_filters.edit_requested.connect(_edit_filter)
+	_filters.add_requested.connect(open_filter_menu)
+	_filters.scope_removed.connect(func() -> void: set_scope({}))
+	_completion = FilterCompletionList.new()
+	add_child(_completion)
+	_completion.picked.connect(_pick)
+	_kinds_menu = PopupMenu.new()
+	add_child(_kinds_menu)
+	_kinds_menu.id_pressed.connect(func(id: int) -> void: start_filter(String(KINDS[id]["key"])))
 	# The replace row, as Find in file's.
 	_replace_field.show_icon = false
 	_replace_field.escape_cancels = true
@@ -247,6 +275,8 @@ func _build_field() -> void:
 	_replace_field.submitted.connect(func(_backwards: bool) -> void: replace_selected())
 	_replace_field.cancelled.connect(close_replace)
 	_replace_field.done.connect(func() -> void: _list.grab_focus())
+	# The chips go last, under the replace row (which belongs to the text).
+	column.add_child(_filters)
 	_update_replace_tooltips()
 
 
@@ -258,9 +288,6 @@ func _build_bar() -> void:
 	_bar.add_child(row)
 	_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_path)
-	_where.theme_type_variation = &"DimLabel"
-	_where.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	row.add_child(_where)
 
 
 func _notification(what: int) -> void:
@@ -282,6 +309,7 @@ func _notification(what: int) -> void:
 
 func set_session(value: RepoSession) -> void:
 	if session != null:
+		session.search_changed.disconnect(_on_paths_maybe_listed)
 		session.repo_search_changed.disconnect(_on_search_changed)
 		session.repo_search_preview_changed.disconnect(_show_preview)
 		session.job_finished.disconnect(_on_job_finished)
@@ -291,6 +319,7 @@ func set_session(value: RepoSession) -> void:
 	session = value
 	_list.session = session
 	if session != null:
+		session.search_changed.connect(_on_paths_maybe_listed)
 		session.repo_search_changed.connect(_on_search_changed)
 		session.repo_search_preview_changed.connect(_show_preview)
 		session.job_finished.connect(_on_job_finished)
@@ -305,8 +334,13 @@ func open(text: String = "", scope: Variant = null) -> void:
 	_open = true
 	if session != null and _query_repo != session.repo_path():
 		_query_repo = session.repo_path()
-		if text.is_empty() and _field.text().is_empty():
-			text = Core.search_query(_query_repo)
+		if text.is_empty() and _field.text().is_empty() and _filters.filters().is_empty():
+			var saved: Dictionary = Core.search_state(_query_repo)
+			text = String(saved["text"])
+			_filters.set_filters(saved["filters"] as PackedStringArray)
+			if scope == null and _scope.is_empty():
+				scope = saved["scope"]
+				_scope_restored = not (scope as Dictionary).is_empty()
 	if scope is Dictionary:
 		_scope = (scope as Dictionary).duplicate()
 		_update_scope()
@@ -331,13 +365,15 @@ func close() -> void:
 func reset() -> void:
 	_scope = {}
 	_update_scope()
-	_field.text_box().text = ""
+	_filters.set_filters(PackedStringArray())
+	_set_field("")
 	_end()
 
 
 func _end() -> void:
 	_open = false
 	_restoring = false
+	_scope_restored = false
 	_debounce.stop()
 	if session != null:
 		session.close_repo_search()
@@ -351,24 +387,26 @@ func _end() -> void:
 ## What a restart brings back (text values): the text, the commit searched
 ## and the match selected; empty without a search.
 func saved_state() -> Dictionary:
-	if not _open or _field.text().is_empty():
+	if not _open or _searched_text().is_empty():
 		return {}
 	if _restoring:
 		return _restored.duplicate()
 	var found: Dictionary = selected_match()
-	return {"text": _field.text(), "rev": searched_rev(), "subject": searched_subject(),
+	return {"text": _searched_text(), "rev": searched_rev(), "subject": searched_subject(),
+		"paths": "\n".join(_filters.filters()),
 		"path": String(found.get("path", "")), "line": str(int(found.get("number", 0)))}
 
 
 ## Searches what `state` describes (`saved_state`), with today's options,
 ## and selects its match once listed (else the first one). A commit that is
-## gone leaves the empty state.
+## gone gives way to the working copy.
 func restore_state(state: Dictionary) -> void:
 	var text: String = String(state.get("text", ""))
 	if session == null or text.is_empty():
 		return
 	_restored = state.duplicate()
 	_restoring = true
+	_filters.set_filters(String(state.get("paths", "")).split("\n", false))
 	var rev: String = String(state.get("rev", ""))
 	open(text, {"oid": rev, "subject": String(state.get("subject", ""))} if not rev.is_empty() else {})
 	var path: String = String(state.get("path", ""))
@@ -398,12 +436,203 @@ func set_scope(scope: Dictionary) -> void:
 	_run()
 
 
+## Opens the kinds of filter at `at_position` (on the screen), or under the
+## field's end.
+func open_filter_menu(at_position: Vector2 = Vector2.INF) -> void:
+	_kinds_menu.clear()
+	for i: int in KINDS.size():
+		var kind: Dictionary = KINDS[i]
+		_kinds_menu.add_icon_item(AppTheme.icon(FilterChips.icon_for(String(kind["key"]), "")),
+				tr(String(kind["label"])), i)
+	var at: Vector2 = at_position
+	if at == Vector2.INF:
+		at = _field.get_screen_transform() * Vector2(0.0, _field.size.y)
+	_kinds_menu.reset_size()
+	_kinds_menu.popup(Rect2i(Vector2i(at), Vector2i.ZERO))
+
+
+## Starts typing a filter of `key` in the field (`path:`) after its text
+## (`replace_word`: in place of the word being typed, a key picked from the
+## completions) and lists its values.
+func start_filter(key: String, replace_word: bool = false) -> void:
+	var text: String = _text_before_word() if replace_word else _field.text()
+	if not text.is_empty() and not text.ends_with(" "):
+		text += " "
+	_set_field(text + key + ":")
+	_field.focus_text()
+	_field.text_box().deselect()
+	_field.text_box().caret_column = _field.text().length()
+	_on_text_changed()
+
+
+## Adds the path filter `token` (`path:src/`, `-path:tests/`) to the chips
+## and searches; false when it is no path filter.
+func add_filter(token: String) -> bool:
+	var filter: Dictionary = Core.history_filter(token)
+	if filter.is_empty() or not String(filter["key"]) in ["path", "-path"]:
+		return false
+	_filters.add(String(filter["token"]))
+	_on_filters_changed()
+	return true
+
+
+## The path filters searched, as tokens (`path:src/`, `-path:tests/`).
+func filters() -> PackedStringArray:
+	return _filters.filters()
+
+
+## Keys in the field before its own: the completion list's, Tab (typed
+## path filters), Enter on typed path filters, Backspace in an empty field
+## (the last chip) and Escape in an empty field (the chips), as History's.
+func _on_field_key(key: InputEventKey) -> bool:
+	if _completion.handle_key(key):
+		return true
+	var empty: bool = _field.text().is_empty()
+	match key.keycode:
+		KEY_TAB:
+			return not empty and not key.shift_pressed and _convert_typed()
+		KEY_ENTER, KEY_KP_ENTER:
+			return not key.shift_pressed and _convert_typed()
+		KEY_BACKSPACE:
+			if empty and _filters.remove_last():
+				_on_filters_changed()
+				return true
+		KEY_ESCAPE:
+			if empty and not _filters.filters().is_empty():
+				_filters.set_filters(PackedStringArray())
+				_on_filters_changed()
+				return true
+	return false
+
+
+## Turns the typed `path:` and `-path:` words into chips, keeping the rest
+## as text; false when there are none.
+func _convert_typed() -> bool:
+	var split: Dictionary = Core.search_split_text(_field.text())
+	var tokens: PackedStringArray = split["filters"]
+	if tokens.is_empty():
+		return false
+	for token: String in tokens:
+		_filters.add(token)
+	_completion.hide()
+	_set_field(String(split["text"]))
+	_on_filters_changed()
+	return true
+
+
+## Sets the field's text, as no paste (no search: the caller runs it).
+func _set_field(text: String) -> void:
+	_last_text = text
+	_field.set_text(text)
+
+
+func _on_field_changed() -> void:
+	var text: String = _field.text()
+	var pasted: bool = text.length() - _last_text.length() > 1 and text.contains("path:")
+	_last_text = text
+	if pasted and _convert_typed():
+		return
+	_on_text_changed()
+
+
+func _on_text_changed() -> void:
+	_last_text = _field.text()
+	_update_names_chip()
+	_update_completion()
+	_debounce.start()
+
+
+## A chip came or went: search again at once.
+func _on_filters_changed() -> void:
+	_run()
+
+
+## A completion was picked: a key waits for its value in the field, a
+## path becomes a chip in place of the word typed.
+func _pick(entry: Dictionary) -> void:
+	if entry.is_empty():
+		return
+	if String(entry["value"]).is_empty():
+		start_filter(String(entry["key"]), true)
+		return
+	_completion.hide()
+	_set_field(_text_before_word().strip_edges())
+	_filters.add(String(entry["token"]))
+	_on_filters_changed()
+
+
+## A chip's body was clicked: its token goes back into the field.
+func _edit_filter(token: String) -> void:
+	var text: String = _field.text().strip_edges()
+	_set_field((text + " " if not text.is_empty() else "") + token)
+	_field.focus_text()
+	_field.text_box().deselect()
+	_field.text_box().caret_column = _field.text().length()
+	_on_filters_changed()
+	_update_completion()
+
+
+## The word being typed: the text after its last space.
+func _typed_word() -> String:
+	var text: String = _field.text()
+	return text.substr(text.rfind(" ") + 1)
+
+
+## The text before the word being typed.
+func _text_before_word() -> String:
+	var text: String = _field.text()
+	return text.left(text.rfind(" ") + 1)
+
+
+## Whether `word` is a path filter being typed (`path:`, `-path:src`).
+static func _is_filter_word(word: String) -> bool:
+	var colon: int = word.find(":")
+	return colon > 0 and word.left(colon).to_lower() in ["path", "-path"]
+
+
+## The text searched: the field's, less a path filter being typed.
+func _searched_text() -> String:
+	var text: String = _field.text()
+	if _is_filter_word(_typed_word()):
+		text = _text_before_word().trim_suffix(" ")
+	return text
+
+
+## Offers what completes the word typed: `path:`, `-path:` and tracked
+## paths, as History's field does.
+func _update_completion() -> void:
+	var typed: String = _typed_word().strip_edges()
+	_completion_waiting = false
+	if session == null or typed.is_empty() or not _field.text_box().has_focus():
+		_completion.hide()
+		return
+	var found: Array[Dictionary] = session.search_filter_completions(typed, 8)
+	var whole: String = _field.text().strip_edges()
+	if found.is_empty() and whole != typed and not _is_filter_word(typed):
+		found = session.search_filter_completions(whole, 8)
+		typed = whole
+	var keep: Array[Dictionary] = []
+	for entry: Dictionary in found:
+		if String(entry["key"]) == "path" and not typed.contains(":"):
+			var path: String = String(entry["value"])
+			if not path.to_lower().begins_with(typed.to_lower()) and not typed.contains("/"):
+				continue
+		keep.append(entry)
+	_completion_waiting = keep.is_empty()
+	_completion.show_for(_field, keep)
+
+
+## History's search changed, which says when the tracked paths arrive.
+func _on_paths_maybe_listed() -> void:
+	if _completion.visible or _completion_waiting:
+		_update_completion()
+
+
 func _update_scope() -> void:
+	if _filters == null:
+		return  # Not built yet: `_ready` shows it.
 	var oid: String = String(_scope.get("oid", ""))
-	_scope_chip.visible = not oid.is_empty()
-	_scope_chip.text = ShortHash.of(oid)
-	_scope_chip.tooltip_text = "%s\n%s" % [String(_scope.get("subject", "")), tr("Search the working copy instead")] \
-			if not oid.is_empty() else ""
+	_filters.set_scope(_scope if not oid.is_empty() else {})
 	for id: String in WORKING_COPY_OPTIONS:
 		(_options.control(id) as ToggleChip).disabled = not oid.is_empty()
 	_apply_replace()
@@ -422,7 +651,7 @@ func has_options() -> bool:
 
 ## The search the field and options ask for: `[text, options]`.
 func query() -> Array:
-	var options: Dictionary = {"rev": String(_scope.get("oid", "")), "paths": String(_options.value("paths"))}
+	var options: Dictionary = {"rev": String(_scope.get("oid", "")), "paths": _filters.filters()}
 	for chip: Dictionary in OPTION_CHIPS:
 		var id: String = String(chip["id"])
 		options[id] = bool(_options.value(id))
@@ -430,15 +659,15 @@ func query() -> Array:
 	if not String(options["rev"]).is_empty():
 		for id: String in WORKING_COPY_OPTIONS:
 			options[id] = false
-	return [_field.text(), options]
+	return [_searched_text(), options]
 
 
-## Saves the field's text as the repository's last query ("" forgets it),
-## once the view opened on it.
+## Saves the search (text, paths, commit) as the repository's last one
+## (none forgets it), once the view opened on it.
 func save_query() -> void:
 	if _query_repo.is_empty() or not is_node_ready():
 		return
-	var error: String = Core.set_search_query(_query_repo, _field.text())
+	var error: String = Core.set_search_state(_query_repo, _searched_text(), _filters.filters(), _scope)
 	if not error.is_empty():
 		push_warning("Could not save the last search: %s" % error)
 
@@ -452,7 +681,7 @@ func _run() -> void:
 		_saved_options = options
 		Core.set_search_options(options)
 	# Shown with nothing open (a pinned Search after Close), typing opens it.
-	if session == null or not (_open or is_visible_in_tree() and not _field.text().is_empty()):
+	if session == null or not (_open or is_visible_in_tree() and not _searched_text().is_empty()):
 		return
 	_open = true
 	var asked: Array = query()
@@ -472,14 +701,19 @@ func _on_search_changed() -> void:
 	var previous_line: int = int(_info.get("selected", -1))
 	var previous_name: int = int(_info.get("selected_name", -1))
 	_info = session.repo_search_info()
-	if _restoring:
+	if _restoring or _scope_restored:
 		match String(_info.get("state", "")):
 			"error":
-				# Restored at launch, but the commit searched is gone.
-				reset()
-				return
+				_restoring = false
+				_scope_restored = false
+				if not _scope.is_empty():
+					# Brought back, but the commit searched is gone: the
+					# working copy instead.
+					set_scope({})
+					return
 			"done":
 				_restoring = false
+				_scope_restored = false
 	_list.reload(int(_info.get("rows", 0)))
 	var header_row: int = session.repo_search_row_of_file(int(_header["file"])) if not _header.is_empty() else -1
 	if header_row >= 0 and _list.path_at(header_row) == String(_header["path"]):
@@ -548,7 +782,7 @@ func _show_results() -> void:
 	if state == "error":
 		_message.text = _error_text(error)
 		_message.show()
-	elif state == "idle" or _field.text().is_empty():
+	elif state == "idle" or _searched_text().is_empty():
 		_empty.show_compact(&"Search", "Search the files")
 		_empty.show()
 	elif state == "done" and rows == 0:
@@ -558,7 +792,7 @@ func _show_results() -> void:
 			_empty.show_compact(&"Search", "No matches", "Clear options",
 					func() -> void: Actions.run_action(&"search.clear_options"), &"Clear")
 		_empty.show()
-	if state in ["idle", "error"] or _field.text().is_empty():
+	if state in ["idle", "error"] or _searched_text().is_empty():
 		_field.set_count("")
 	elif capped:
 		_field.set_count("%s+" % thousands(matches), true)
@@ -799,7 +1033,6 @@ func _show_preview() -> void:
 	var path: String = String(shown.get("path", ""))
 	var rev: String = String(shown.get("rev", ""))
 	_path.path = path
-	_where.text = ShortHash.of(rev) if not rev.is_empty() else tr("Working copy")
 	var key: String = path + "|" + rev
 	if state == "loading":
 		if key != _preview_key:
@@ -989,8 +1222,24 @@ func message_text() -> String:
 	return _message.text if _message.visible else ""
 
 
-func scope_chip() -> Button:
-	return _scope_chip
+## The preview's bar (its file and source), for tests.
+func preview_bar() -> Control:
+	return _bar
+
+
+## The commit's and paths' chips under the field.
+func filter_chips() -> FilterChips:
+	return _filters
+
+
+## The completion list under the field.
+func filter_completion() -> FilterCompletionList:
+	return _completion
+
+
+## The kinds of filter (the +'s menu).
+func filter_menu() -> PopupMenu:
+	return _kinds_menu
 
 
 func capped_label() -> Label:
@@ -1000,11 +1249,6 @@ func capped_label() -> Label:
 ## The results' and preview's context menu.
 func menu() -> ActionMenu:
 	return _menu
-
-
-## What the preview's bar says after the path (the commit, or Working copy).
-func where_text() -> String:
-	return _where.text
 
 
 ## Runs the search typed now, without waiting for the pause.

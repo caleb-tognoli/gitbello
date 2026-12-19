@@ -3,7 +3,8 @@ extends SmokeTest
 ## match in the body), the options' Show Matches (`history.show_matches`)
 ## lists only the matches linked by dotted edges with the options badge on
 ## while searching, paths are chips under the field added with Tab (from
-## the completion list or as typed), qualifiers (`author:`, `merges:`,
+## the completion list) or pasted (Tab leaves plain text alone), a `-path:`
+## chip leaves a folder out, qualifiers (`author:`, `merges:`,
 ## `since:`) are completed, picked, typed with Enter or pasted, a chip's body
 ## goes back into the field, the + and Add search filter… open the kinds menu,
 ## Backspace and Escape remove chips, History of ▸ lists the
@@ -92,10 +93,16 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return list.row_count() == 2), "the two commits in src/app/ are listed: %d" % list.row_count())
 	expect(_has_gap(session, 0, 2), "the edge over the hidden commits is dotted")
 
-	# A path as typed (no completion), then Backspace and Escape.
-	field.set_text("README.md")
+	# Tab leaves plain text alone; a pasted path filter becomes a chip; then
+	# Backspace and Escape.
+	field.set_text("zz")
 	press("Tab")
-	expect_eq(history.paths().size(), 2, "the typed path is added")
+	expect_eq(history.paths().size(), 1, "Tab leaves plain text alone")
+	expect_eq(field.text(), "zz", "the text is kept")
+	field.focus_text()
+	field.set_text("")
+	field.set_text("path:README.md")
+	expect_eq(history.paths().size(), 2, "the pasted path is added")
 	expect_eq(chips.chips().size(), 2, "each path has its chip")
 	expect_eq(FilterChips.chip_text(chips.chips()[1]), "README.md", "the typed path")
 	expect(await wait_until(func() -> bool: return list.row_count() == 3), "either path's commits are listed: %d" % list.row_count())
@@ -104,6 +111,13 @@ func run() -> void:
 	press("Escape")
 	expect(history.paths().is_empty(), "Escape in the empty field clears the paths")
 	expect(not chips.visible, "the chip row hides")
+	# A path left out: the commits that touched anything else.
+	field.set_text("-path:src/")
+	expect_eq(history.filters(), PackedStringArray(["-path:src/"]), "a left-out path becomes a chip")
+	expect_eq(FilterChips.chip_text(chips.chips()[0]), "not src/", "it reads not before the path")
+	expect(await wait_until(func() -> bool: return list.row_count() == 2), "Readme and the guide are listed: %d" % list.row_count())
+	press("Escape")
+	expect(history.filters().is_empty(), "Escape clears it")
 
 	# Qualifiers: a key from the list, then its value (people by commits).
 	field.focus_text()
@@ -155,7 +169,7 @@ func run() -> void:
 	# The + and Add search filter… open the kinds menu; a kind types its key.
 	chips.add_button().pressed.emit()
 	expect(history.filter_menu().visible, "the + opens the kinds menu")
-	expect_eq(history.filter_menu().item_count, 6, "six kinds")
+	expect_eq(history.filter_menu().item_count, 7, "seven kinds, Leave out file or folder last")
 	history.filter_menu().hide()
 	expect(Actions.get_action(&"history.add_filter") != null, "Add search filter… is an action")
 	expect(Actions.run_action(&"history.add_filter"), "it runs")
