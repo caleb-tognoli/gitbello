@@ -3,10 +3,13 @@ extends Node
 ## part of the smoke run): the strip in both themes, hovered chips with their
 ## tooltip cards, the hovered worktree icon and the worktree list: open,
 ## filtered, matching nothing, a hovered footer action and in the light theme
-## (Prune shows in its footer when one of the worktrees' folders is missing).
+## (Prune shows in its footer when one of the worktrees' folders is missing);
+## then the last chip dragged before the first linked one (in flight, with its
+## drop bar, then dropped) in each theme, printing the chips' order.
 ## Usage: godot --path godot res://tests/visual/worktree_row_screenshots.tscn --
 ##        --repo=<worktree of a throwaway repo with several worktrees> --out=<dir>
-## Run with GITBELLO_CONFIG pointing at a scratch config file. Read-only.
+## Run with GITBELLO_CONFIG pointing at a scratch config file (the drag saves
+## the chips' order there). Read-only on the repository.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -78,6 +81,7 @@ func _ready() -> void:
 	await _shot(out, "%02d-worktree-list-hover-cleanup" % step)
 	step += 1
 	list.hide()
+	step = await _drag_shots(strip, out, step, "dark")
 	Actions.run_action(&"view.theme_light")
 	# Back to the first lines, which the hovers above scrolled away from.
 	strip.flow().scroll_vertical = 0
@@ -85,11 +89,76 @@ func _ready() -> void:
 	step += 1
 	_open_list(strip)
 	await _shot(out, "%02d-worktree-list-light" % step)
+	step += 1
 	list.hide()
+	step = await _drag_shots(strip, out, step, "light")
 	Actions.run_action(&"view.theme_dark")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## Drags the last chip before the first linked chip with pushed mouse
+## events: a shot while it is in flight (the drop bar) and one once dropped.
+## Returns the next step.
+func _drag_shots(strip: WorktreeStrip, out: String, step: int, theme_name: String) -> int:
+	strip.flow().scroll_vertical = 0
+	await _settle()
+	var chips: Array[WorktreeChip] = strip.chips()
+	if chips.size() < 3:
+		print("DRAG skipped: fewer than two linked worktrees")
+		return step
+	print("ORDER before ", _names(strip))
+	var dragged: WorktreeChip = chips[chips.size() - 1]
+	strip.flow().reveal(dragged)
+	await _settle()
+	var from: Vector2 = dragged.get_global_rect().get_center()
+	# The off-screen window never has the OS mouse over it: say it has, so
+	# pushed motion finds the drop targets under it.
+	get_tree().root.notify_mouse_entered()
+	_move_mouse(from)
+	_mouse_button(from, true)
+	await _settle()
+	var target: Rect2 = strip.chips()[1].get_global_rect()
+	var to: Vector2 = Vector2(target.position.x + target.size.x * 0.25, target.get_center().y)
+	for i: int in range(1, 13):
+		_move_mouse(from.lerp(to, float(i) / 12.0), true, (to - from) / 12.0)
+		await get_tree().process_frame
+	var data: Variant = get_viewport().gui_get_drag_data()
+	print("DRAGGING ", get_viewport().gui_is_dragging(), " ", (data as Dictionary).get("path", "") if data is Dictionary else "")
+	# Drop targets get the OS cursor's place, far from this off-screen window:
+	# hover and drop where the pointer is drawn, in the chips' own coordinates.
+	var local: Vector2 = strip.chips()[1].get_rect().position + strip.chips()[1].size * Vector2(0.25, 0.5)
+	strip._can_drop_on_flow(local, data)
+	await _shot(out, "%02d-drag-%s" % [step, theme_name])
+	print("DROP BAR ", strip.drop_bar())
+	strip._drop_on_flow(local, data)
+	# Ends the real drag over nothing.
+	_move_mouse(Vector2(640, 600), true)
+	_mouse_button(Vector2(640, 600), false)
+	await get_tree().process_frame
+	_move_mouse(Vector2(640, 600))
+	await _shot(out, "%02d-dropped-%s" % [step + 1, theme_name])
+	print("ORDER after ", _names(strip))
+	return step + 2
+
+
+static func _names(strip: WorktreeStrip) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for chip: WorktreeChip in strip.chips():
+		out.append(String(chip.texts()["name"]))
+	return out
+
+
+func _mouse_button(at: Vector2, pressed: bool) -> void:
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = pressed
+	if pressed:
+		click.button_mask = MOUSE_BUTTON_MASK_LEFT
+	click.position = at
+	click.global_position = at
+	get_viewport().push_input(click, true)
 
 
 ## Opens the worktree list under the icon (embedded here, so in viewport
@@ -109,11 +178,14 @@ func _hover(control: Control) -> void:
 		await get_tree().process_frame
 
 
-func _move_mouse(at: Vector2) -> void:
+func _move_mouse(at: Vector2, held: bool = false, relative: Vector2 = Vector2.ZERO) -> void:
 	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.relative = relative
+	if held:
+		motion.button_mask = MOUSE_BUTTON_MASK_LEFT
 	motion.position = at
 	motion.global_position = at
-	get_viewport().push_input(motion)
+	get_viewport().push_input(motion, true)
 
 
 func _settle() -> void:

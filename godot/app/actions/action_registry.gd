@@ -250,6 +250,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"commit.new_worktree": &"GitWorktree",
 	&"worktree.setup": &"Tools",
 	&"worktree.open": &"GitWorktree",
+	&"worktree.list": &"GitWorktree",
+	&"worktree.previous": &"Swap",
 	&"worktree.cleanup": &"Clear",
 	&"worktree.prune": &"Scissors",
 	&"worktree.remove": &"Remove",

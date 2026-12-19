@@ -23,8 +23,9 @@ func run() -> void:
 	await get_tree().process_frame
 	var page: RepoTab = main.open_repo(repo)
 	var session: RepoSession = page.session
-	expect(await wait_until(func() -> bool: return session.is_ready() and session.change_index("src/app/main.gd") >= 0),
-			"the repository loads")
+	# The worktree list too: until it lands, the key is the path as opened.
+	expect(await wait_until(func() -> bool: return session.is_ready() and session.change_index("src/app/main.gd") >= 0 \
+			and not session.main_worktree().is_empty()), "the repository loads")
 	var view: WorktreeView = page.active_view()
 	var palette: CommandPalette = main.palette()
 	var key_prefix: String = "file:%s:" % page.key()

@@ -1640,6 +1640,8 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"WorktreeStrip", &"PanelContainer")
 	# Close to the view bar under it, which keeps the room below
 	theme.set_stylebox(&"panel", &"WorktreeStrip", _box(p.surface, 0, Vector4(8, 6, 8, 2)))
+	# The bar where a dragged chip would drop.
+	theme.set_color(&"drop_color", &"WorktreeStrip", p.accent)
 	_variation(theme, &"ChipRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"ChipRow", 2)
 	# Chips that wrap (`ChipFlow`): the gaps between chips and between lines

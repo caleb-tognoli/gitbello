@@ -93,7 +93,7 @@ func _fill(title: String, path: String, worktrees: Array[Dictionary]) -> void:
 	_grid.theme_type_variation = &"RepoTabCardGrid"
 	_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_grid)
-	var ordered: Array[Dictionary] = WorktreeStrip._ordered(worktrees)
+	var ordered: Array[Dictionary] = WorktreeStrip._ordered(worktrees, path)
 	for wt: Dictionary in ordered.slice(0, MAX_ROWS):
 		_row(wt)
 	if ordered.size() > MAX_ROWS:

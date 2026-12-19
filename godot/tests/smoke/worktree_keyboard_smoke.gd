@@ -15,6 +15,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return page.strip().chips().size() == 2 and page.session.is_ready()),
 			"two worktree chips are ready")
 	var strip: WorktreeStrip = page.strip()
+	expect_eq(strip.order_key, page.key(), "the strip keeps its order under the repository's key")
 	var first: WorktreeChip = strip.chips()[0]
 	var second: WorktreeChip = strip.chips()[1]
 	first.grab_focus()
@@ -58,6 +59,15 @@ func run() -> void:
 	expect(second.selected, "Ctrl+2 still selects the second worktree")
 	press("Ctrl+1")
 	expect(first.selected, "Ctrl+1 still selects the first worktree")
+	press("Ctrl+QuoteLeft")
+	expect(await wait_until(func() -> bool: return second.selected), "Ctrl+` shows the previous worktree")
+	press("Ctrl+QuoteLeft")
+	expect(await wait_until(func() -> bool: return first.selected), "Ctrl+` again flips back")
+	press("Ctrl+Shift+W")
+	await get_tree().process_frame
+	expect(strip.all_list().visible and strip.all_list().filter_field().text_box().has_focus(),
+			"Ctrl+Shift+W opens the worktree list with the filter focused")
+	await _popup_key("Escape", strip.all_list())
 	# The worktree actions are in the list's footer.
 	strip.list_button().grab_focus()
 	press("Enter")
@@ -70,6 +80,7 @@ func run() -> void:
 	expect(not all_list.visible, "and closes the list")
 	page.ops().form().hide()
 	await _overflow(strip)
+	await _reorder(strip)
 	main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
@@ -146,6 +157,52 @@ func _overflow(source: WorktreeStrip) -> void:
 	expect(not strip.overflows() and all.visible and all.has_focus(), "resizing away overflow keeps the worktree icon and its focus")
 	strip.queue_free()
 	await get_tree().process_frame
+
+
+## Alt+Left/Right moves a focused linked chip, the order is kept under the
+## repository's key and a new worktree goes last.
+func _reorder(source: WorktreeStrip) -> void:
+	var template: Dictionary = source.chips()[0].worktree.duplicate()
+	var worktrees: Array[Dictionary] = []
+	for folder: String in ["main", "a", "b", "c"]:
+		var wt: Dictionary = template.duplicate()
+		wt["path"] = "/reorder/" + folder
+		wt["name"] = folder
+		wt["is_main"] = folder == "main"
+		worktrees.append(wt)
+	var strip: WorktreeStrip = WorktreeStrip.new()
+	strip.order_key = "/reorder/main"
+	add_child(strip)
+	strip.show_worktrees(worktrees, "/reorder/main")
+	expect_eq(_names(strip), ["main", "a", "b", "c"], "chips start in folder order")
+	strip.chips()[1].grab_focus()
+	press("Alt+Right")
+	expect_eq(_names(strip), ["main", "b", "a", "c"], "Alt+Right moves the focused chip on")
+	var focused: WorktreeChip = get_viewport().gui_get_focus_owner() as WorktreeChip
+	expect(focused != null and focused.path() == "/reorder/a", "the moved chip keeps the focus")
+	press("Alt+Left")
+	press("Alt+Left")
+	expect_eq(_names(strip), ["main", "a", "b", "c"], "Alt+Left stops after the main worktree")
+	strip.chips()[0].grab_focus()
+	press("Alt+Right")
+	expect_eq(_names(strip), ["main", "a", "b", "c"], "the main worktree's chip doesn't move")
+	expect(strip.move_chip("/reorder/c", 0), "a chip moves to a place")
+	var added: Dictionary = template.duplicate()
+	added["path"] = "/reorder/0-new"
+	added["name"] = "0-new"
+	added["is_main"] = false
+	worktrees.append(added)
+	strip.show_worktrees(worktrees, "/reorder/main")
+	expect_eq(_names(strip), ["main", "c", "a", "b", "0-new"], "the order is kept and a new worktree goes last")
+	strip.queue_free()
+	await get_tree().process_frame
+
+
+static func _names(strip: WorktreeStrip) -> Array[String]:
+	var out: Array[String] = []
+	for chip: WorktreeChip in strip.chips():
+		out.append(String(chip.worktree["name"]))
+	return out
 
 
 func _popup_key(shortcut: String, popup: Window) -> void:

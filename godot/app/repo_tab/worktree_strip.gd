@@ -3,9 +3,11 @@ extends PanelContainer
 ## The row of worktree chips at the top of a repository tab (UX.md): a
 ## worktree icon that opens the worktree list (a filter, every worktree and
 ## the worktree actions), then the chips: the main worktree first (a home
-## icon and its branch), then the linked ones by folder name. The icon stays
-## at the start of the first line; the chips wrap beside it, and past two
-## lines they scroll vertically (`ChipFlow`).
+## icon and its branch), then the linked ones in the repository's saved order
+## (a new worktree goes last; see `_ordered`). Dragging a linked chip, or
+## Alt+Left/Right on a focused one, moves it. The icon stays at the start of
+## the first line; the chips wrap beside it, and past two lines they scroll
+## vertically (`ChipFlow`).
 
 ## A chip was activated: show worktree `path`.
 signal worktree_chosen(path: String)
@@ -18,9 +20,16 @@ signal new_worktree_requested(branch: String)
 ## A chip was middle-clicked: show its folder.
 signal worktree_reveal_requested(worktree: Dictionary)
 
+## Drag data's kind for a dragged chip.
+const DRAG_KIND: String = "worktree_chip"
+
 var _row: HBoxContainer = HBoxContainer.new()
 ## Lines of chips shown before the strip scrolls.
 const MAX_LINES: int = 2
+
+## The repository's key (its main worktree), under which the chips' order is
+## saved; "" keeps the default order.
+var order_key: String = ""
 
 var _flow: ChipFlow = ChipFlow.new()
 ## The worktrees' chips, which wrap.
@@ -29,7 +38,14 @@ var _chips: HFlowContainer = _flow.content()
 var _list_button: Button = Button.new()
 var _all_list: WorktreeListPopover = WorktreeListPopover.new()
 var _worktrees: Array[Dictionary] = []
+## The rows as `show_worktrees` got them, to show again after a move.
+var _given: Array[Dictionary] = []
 var _selected: String = ""
+## Where a dragged chip would drop, in `_chips`' coordinates (a thin
+## upright bar between two chips); empty when nothing drops.
+var _drop_bar: Rect2 = Rect2()
+## The linked chip the shown drop bar stands before (`_drop_spot`), or -1.
+var _drop_before: int = -1
 var _reveal_pending: bool = false
 var _revealed_path: String = ""
 var _revealed_layout: Array[Rect2] = []
@@ -42,6 +58,8 @@ func _ready() -> void:
 	_flow.resized.connect(_queue_reveal)
 	_flow.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_chips.sort_children.connect(_queue_reveal)
+	_chips.draw.connect(_draw_drop_bar)
+	_chips.set_drag_forwarding(Callable(), _can_drop_on_flow, _drop_on_flow)
 	_list_button.icon = AppTheme.icon(&"GitWorktree")
 	_list_button.theme_type_variation = &"WorktreeRowIcon"
 	_list_button.focus_mode = Control.FOCUS_ALL
@@ -59,7 +77,9 @@ func _ready() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
+	if what == NOTIFICATION_DRAG_END:
+		_set_drop_bar(Rect2())
+	elif what == NOTIFICATION_TRANSLATION_CHANGED and is_node_ready():
 		_update_tooltips()
 		if _all_list.visible:
 			_open_all_menu()
@@ -74,7 +94,8 @@ func _update_tooltips() -> void:
 func show_worktrees(worktrees: Array[Dictionary], selected_path: String) -> void:
 	var focused: WorktreeChip = get_viewport().gui_get_focus_owner() as WorktreeChip
 	var focused_path: String = focused.path() if focused != null and focused.get_parent() == _chips else ""
-	_worktrees = _ordered(worktrees)
+	_given = worktrees
+	_worktrees = _ordered(worktrees, order_key)
 	_selected = selected_path
 	var existing: Array[WorktreeChip] = chips()
 	var restore: WorktreeChip = null
@@ -87,6 +108,8 @@ func show_worktrees(worktrees: Array[Dictionary], selected_path: String) -> void
 			chip.menu_requested.connect(func(at: Vector2) -> void:
 				worktree_menu_requested.emit(chip.worktree, at))
 			chip.reveal_requested.connect(func() -> void: worktree_reveal_requested.emit(chip.worktree))
+			chip.move_requested.connect(func(step: int) -> void: _step_chip(chip, step))
+			chip.set_drag_forwarding(_drag_chip.bind(chip), _can_drop_on_chip.bind(chip), _drop_on_chip.bind(chip))
 		if chip.get_parent() == null:
 			_chips.add_child(chip)
 		_chips.move_child(chip, i)
@@ -150,9 +173,31 @@ static func needed(worktrees: Array[Dictionary]) -> bool:
 	return false
 
 
+## The main worktree first, then the linked ones: in the order saved under
+## `key` (a repository's main worktree; `AppCore.worktree_order`, which
+## keeps a worktree seen once in its place and puts new ones last), else by
+## folder name, finished ones last.
+static func _ordered(worktrees: Array[Dictionary], key: String = "") -> Array[Dictionary]:
+	var out: Array[Dictionary] = _default_order(worktrees)
+	if key.is_empty() or out.size() < 2:
+		return out
+	var linked: PackedStringArray = _linked_paths(out)
+	var by_path: Dictionary[String, Dictionary] = {}
+	for wt: Dictionary in out:
+		by_path[String(wt["path"])] = wt
+	var ordered: Array[Dictionary] = []
+	for wt: Dictionary in out:
+		if bool(wt["is_main"]):
+			ordered.append(wt)
+	for path: String in Core.worktree_order(key, linked):
+		if by_path.has(path):
+			ordered.append(by_path[path])
+	return ordered if ordered.size() == out.size() else out
+
+
 ## The main worktree first, then the linked ones by folder name, finished
-## ones last.
-static func _ordered(worktrees: Array[Dictionary]) -> Array[Dictionary]:
+## ones last (the order a repository's worktrees are first seen in).
+static func _default_order(worktrees: Array[Dictionary]) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for wt: Dictionary in worktrees:
 		if not bool(wt["bare"]):
@@ -165,6 +210,154 @@ static func _ordered(worktrees: Array[Dictionary]) -> Array[Dictionary]:
 			return StatusMarker.is_finished(b)
 		return String(a["name"]).naturalnocasecmp_to(String(b["name"])) < 0)
 	return out
+
+
+static func _linked_paths(worktrees: Array[Dictionary]) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for wt: Dictionary in worktrees:
+		if not bool(wt["is_main"]):
+			out.append(String(wt["path"]))
+	return out
+
+
+# --- Moving chips ---------------------------------------------------------------
+
+## Moves linked worktree `path` to place `index` among the linked chips and
+## shows the strip again in the new order. Returns whether it moved.
+func move_chip(path: String, index: int) -> bool:
+	var linked: Array[WorktreeChip] = _linked_chips()
+	var from: int = -1
+	for i: int in linked.size():
+		if Paths.same(linked[i].path(), path):
+			from = i
+	if from < 0 or order_key.is_empty():
+		return false
+	var to: int = clampi(index, 0, linked.size() - 1)
+	if to == from:
+		return false
+	Core.move_in_worktree_order(order_key, _linked_paths(_default_order(_given)), path, to)
+	show_worktrees(_given, _selected)
+	return true
+
+
+## Alt+Left/Right on `chip`: one place back or on among the linked chips.
+func _step_chip(chip: WorktreeChip, step: int) -> void:
+	var linked: Array[WorktreeChip] = _linked_chips()
+	var at: int = linked.find(chip)
+	if at >= 0:
+		move_chip(chip.path(), at + step)
+
+
+## The chips of the linked worktrees, in strip order (the main worktree's
+## chip never moves).
+func _linked_chips() -> Array[WorktreeChip]:
+	var out: Array[WorktreeChip] = []
+	for chip: WorktreeChip in chips():
+		if not bool(chip.worktree.get("is_main", false)):
+			out.append(chip)
+	return out
+
+
+## Drag data for moving `chip` (a linked worktree's): `{kind, path,
+## strip}`; a copy of the chip follows the pointer. The main worktree's
+## chip doesn't move.
+func _drag_chip(_at: Vector2, chip: WorktreeChip) -> Variant:
+	if bool(chip.worktree.get("is_main", true)) or order_key.is_empty():
+		return null
+	chip.set_drag_preview(chip.drag_preview())
+	return {"kind": DRAG_KIND, "path": chip.path(), "strip": self}
+
+
+func _dragged_path(data: Variant) -> String:
+	var drag: Dictionary = data as Dictionary if data is Dictionary else {}
+	if String(drag.get("kind", "")) != DRAG_KIND or drag.get("strip") != self:
+		return ""
+	return String(drag.get("path", ""))
+
+
+func _can_drop_on_chip(at: Vector2, data: Variant, chip: WorktreeChip) -> bool:
+	return _can_drop_on_flow(chip.position + at, data)
+
+
+func _drop_on_chip(at: Vector2, data: Variant, chip: WorktreeChip) -> void:
+	_drop_on_flow(chip.position + at, data)
+
+
+func _can_drop_on_flow(at: Vector2, data: Variant) -> bool:
+	if _dragged_path(data).is_empty():
+		return false
+	var spot: Array = _drop_spot(at)
+	_drop_before = int(spot[0])
+	_set_drop_bar(spot[1] as Rect2)
+	return true
+
+
+func _drop_on_flow(at: Vector2, data: Variant) -> void:
+	var path: String = _dragged_path(data)
+	# The chip lands where the bar showed it would.
+	var before: int = _drop_before if _drop_bar.has_area() else int(_drop_spot(at)[0])
+	_set_drop_bar(Rect2())
+	if path.is_empty():
+		return
+	var linked: Array[WorktreeChip] = _linked_chips()
+	var from: int = -1
+	for i: int in linked.size():
+		if Paths.same(linked[i].path(), path):
+			from = i
+	if from < 0:
+		return
+	# Dropping before a chip after it lands one place earlier, once the
+	# dragged chip has left its place.
+	move_chip(path, before - 1 if before > from else before)
+
+
+## Where a drop at `at` (in `_chips`) goes: `[index, bar]`, `index` being the
+## linked chip it goes before (the count of linked chips for the end) and
+## `bar` the rect of the bar drawn there. The line of chips under the pointer
+## (else the nearest) is used; nothing goes before the main worktree.
+func _drop_spot(at: Vector2) -> Array:
+	var linked: Array[WorktreeChip] = _linked_chips()
+	if linked.is_empty():
+		return [0, Rect2()]
+	var gap: float = float(_chips.get_theme_constant(&"h_separation"))
+	var line_top: float = INF
+	var best: float = INF
+	for chip: WorktreeChip in linked:
+		var r: Rect2 = chip.get_rect()
+		var distance: float = 0.0 if at.y >= r.position.y and at.y <= r.end.y \
+				else minf(absf(at.y - r.position.y), absf(at.y - r.end.y))
+		if distance < best:
+			best = distance
+			line_top = r.position.y
+	var last_on_line: int = -1
+	for i: int in linked.size():
+		var r: Rect2 = linked[i].get_rect()
+		if not is_equal_approx(r.position.y, line_top):
+			continue
+		last_on_line = i
+		if at.x < r.get_center().x:
+			return [i, Rect2(r.position.x - gap * 0.5 - 1.0, r.position.y, 2.0, r.size.y)]
+	var end: Rect2 = linked[last_on_line].get_rect()
+	return [last_on_line + 1, Rect2(end.end.x + gap * 0.5 - 1.0, end.position.y, 2.0, end.size.y)]
+
+
+func _set_drop_bar(bar: Rect2) -> void:
+	if not bar.has_area():
+		_drop_before = -1
+	if bar == _drop_bar:
+		return
+	_drop_bar = bar
+	_chips.queue_redraw()
+
+
+func _draw_drop_bar() -> void:
+	if _drop_bar.has_area():
+		_chips.draw_rect(_drop_bar, get_theme_color(&"drop_color", &"WorktreeStrip"))
+
+
+## The drop bar being drawn (for tests): empty when nothing drops.
+func drop_bar() -> Rect2:
+	return _drop_bar
 
 
 func _queue_reveal() -> void:
@@ -193,6 +386,11 @@ func _queue_reveal() -> void:
 
 func _open_all_menu() -> void:
 	_all_list.open_below(_list_button, _worktrees, _selected)
+
+
+## Opens the worktree list with the focus in its filter (Worktree list).
+func open_list() -> void:
+	_open_all_menu()
 
 
 ## The list of every worktree (for tests).

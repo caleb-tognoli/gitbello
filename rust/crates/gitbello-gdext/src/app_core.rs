@@ -41,7 +41,11 @@ const COMMIT_DRAFT_KEY: &str = "commit_draft";
 const SEARCH_QUERY_KEY: &str = "search_query";
 /// The app-wide UI list holding the view shown last (one id).
 const LAST_VIEW_KEY: &str = "last_view";
-use gitbello_core::worktrees::{free_worktree_path, new_worktree_path_error};
+/// The UI state list of a repository's linked worktrees in the strip's order.
+const WORKTREE_ORDER_KEY: &str = "worktree_order";
+use gitbello_core::worktrees::{
+    arrange_order, free_worktree_path, new_worktree_path_error, place_in_order, rename_in_order,
+};
 use godot::prelude::*;
 
 use crate::convert::{self, gstr, path_str, to_i64};
@@ -931,6 +935,69 @@ impl AppCore {
             .rename(&old, &new)
             .err()
             .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// The linked worktrees `linked` (paths in the default order) of
+    /// repository `repo` (its main worktree) in the strip's order
+    /// (`worktrees::arrange_order`): the saved order first, new ones last.
+    /// The order is saved when it changed, so a worktree seen once keeps
+    /// its place.
+    #[func]
+    fn worktree_order(&mut self, repo: GString, linked: PackedStringArray) -> PackedStringArray {
+        let repo = PathBuf::from(repo.to_string());
+        let current: Vec<String> = linked.as_slice().iter().map(|p| p.to_string()).collect();
+        let saved = self.ui_state.list(&repo, WORKTREE_ORDER_KEY);
+        let order = arrange_order(&saved, &current);
+        self.save_worktree_order(&repo, &saved, &order);
+        order.iter().map(|p| gstr(p)).collect()
+    }
+
+    /// Moves linked worktree `path` of `repo` to place `index` among
+    /// `linked` (the default order) and saves the strip's order. Returns the
+    /// new order.
+    #[func]
+    fn move_in_worktree_order(
+        &mut self,
+        repo: GString,
+        linked: PackedStringArray,
+        path: GString,
+        index: i64,
+    ) -> PackedStringArray {
+        let repo = PathBuf::from(repo.to_string());
+        let current: Vec<String> = linked.as_slice().iter().map(|p| p.to_string()).collect();
+        let saved = self.ui_state.list(&repo, WORKTREE_ORDER_KEY);
+        let order = place_in_order(
+            &arrange_order(&saved, &current),
+            &path.to_string(),
+            usize::try_from(index).unwrap_or(0),
+        );
+        self.save_worktree_order(&repo, &saved, &order);
+        order.iter().map(|p| gstr(p)).collect()
+    }
+
+    /// Linked worktree `old` of `repo` moved to `new`: its chip keeps its
+    /// place.
+    #[func]
+    fn rename_in_worktree_order(&mut self, repo: GString, old: GString, new: GString) {
+        let repo = PathBuf::from(repo.to_string());
+        let saved = self.ui_state.list(&repo, WORKTREE_ORDER_KEY);
+        let order = rename_in_order(&saved, &old.to_string(), &new.to_string());
+        self.save_worktree_order(&repo, &saved, &order);
+    }
+
+    fn save_worktree_order(&mut self, repo: &Path, saved: &[String], order: &[String]) {
+        if order == saved {
+            return;
+        }
+        let result = if order.is_empty() {
+            self.ui_state.remove_list(repo, WORKTREE_ORDER_KEY)
+        } else {
+            self.ui_state
+                .set_list(repo, WORKTREE_ORDER_KEY, order.to_vec())
+        };
+        if let Err(e) = result {
+            godot_warn!("{e}");
+        }
     }
 
     /// Reads the summaries of library entries `paths` in the background

@@ -34,6 +34,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - The Ignore dialog lists every changed file a pattern hides (and the tracked files it
   matches) and shows what a pattern's parts do.
 
+### Worktrees
+- Drag a worktree chip to put it where you want, or press Alt+Left/Right on a focused
+  chip. Each repository keeps its order: a new worktree goes last instead of sorting in
+  by name, so Ctrl+2…9 stay on the same worktrees. Finished worktrees keep their place.
+- **Previous worktree** (Ctrl+`) flips back to the worktree you were just in, and
+  **Worktree list…** (Ctrl+Shift+W) opens the worktree list from the keyboard; both are
+  in the command palette.
+
 ### Startup
 - The app opens faster: the window appears at once in the theme's colour with the menu
   titles, the saved tabs and a loading line where the real window has them, instead of

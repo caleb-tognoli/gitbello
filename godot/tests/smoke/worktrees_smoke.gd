@@ -40,7 +40,7 @@ func run() -> void:
 	expect(all_list.footer_button(&"worktree.prune") == null, "Prune is in the Repository menu, not the footer")
 	var cleanup: Button = all_list.footer_button(&"worktree.cleanup")
 	expect(cleanup.visible and not cleanup.disabled and cleanup.text.is_empty(), "Clean up is an icon in the footer")
-	expect_eq(all_list.footer_button(&"task.new").text, "New worktree…", "the footer's New worktree is labelled")
+	expect_eq(all_list.footer_button(&"task.new").text, "New", "the footer's New worktree is labelled New")
 	var right_click: InputEventMouseButton = InputEventMouseButton.new()
 	right_click.button_index = MOUSE_BUTTON_RIGHT
 	right_click.pressed = true
@@ -633,7 +633,7 @@ func _overflow_presentation() -> void:
 	if listed.size() == 7:
 		expect_eq([listed[0]["name"], listed[0]["branch"], listed[0]["changes"], listed[0]["marker"]],
 				["main", "main", "", ""], "main remains first with no changes and no marker")
-		expect_eq(listed[3]["marker"], "dot", "changed files: the changes dot after the name")
+		expect_eq(listed[3]["marker"], "dot", "changed files: the changes dot before the name")
 		expect_eq([listed[6]["name"], listed[6]["marker"]], ["a-done", "GitMerge"],
 				"a finished worktree comes last, with the merge marker")
 		expect(String(listed[6]["tooltip"]).contains("Merged into origin/main"), "and says what it is merged into")
@@ -659,7 +659,7 @@ func _overflow_presentation() -> void:
 		expect(list.rows().size() == 1 and list.rows()[0]["name"] == "detached", "the filter matches what the branch column says")
 		list.set_filter("no such worktree")
 		expect(list.rows().is_empty() and list.target_index() == -1, "nothing matches")
-		expect_eq(list.empty_text(), "No match · Enter: new worktree", "and the list offers a new one")
+		expect_eq(list.empty_text(), "No match\nCreate “no-such-worktree”", "and the list offers a new one by name")
 		list.set_filter("")
 		expect_eq(list.rows().size(), 7, "clearing the filter shows every worktree")
 	list.hide()
@@ -756,8 +756,12 @@ func _test_chip_tooltips() -> void:
 	expect_eq(chip.texts()["name"], "repo-login", "without a short name the folder is shown")
 	wt.merge({"is_main": true, "prunable": false}, true)
 	chip.set_worktree(wt)
-	expect_eq(chip.texts(), {"name": "abcdef1", "home": true, "marker": "dot"},
-			"the main worktree: a home icon and, detached, its commit")
+	expect_eq(chip.texts(), {"name": "abcdef1", "home": false, "marker": "dot"},
+			"the main worktree, detached: its commit after its marker, which takes the home icon's place")
+	wt["changed"] = 0
+	chip.set_worktree(wt)
+	expect_eq(chip.texts(), {"name": "abcdef1", "home": true, "marker": ""},
+			"without a marker the main worktree's chip has its home icon")
 	wt.merge({"detached": false}, true)
 	chip.set_worktree(wt)
 	expect_eq(chip.texts()["name"], "main", "else its branch")

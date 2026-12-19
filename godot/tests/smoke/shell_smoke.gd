@@ -60,8 +60,8 @@ func run() -> void:
 	var chips: Array[WorktreeChip] = strip.chips()
 	expect_eq(chips.size(), 2, "two worktree chips")
 	if chips.size() == 2:
-		expect_eq(chips[0].texts(), {"name": "main", "home": true, "marker": "dot"},
-				"the main worktree's chip: a home icon, its branch and a changes dot")
+		expect_eq(chips[0].texts(), {"name": "main", "home": false, "marker": "dot"},
+				"the main worktree's chip: its branch after a changes dot, which takes the home icon's place")
 		expect_eq(chips[1].texts()["name"], "feature", "the linked chip leaves out the repository's name")
 		expect(chips[0].tooltip_text.contains("2 changed files"), "the chip explains its live changed count")
 		expect(chips[0].tooltip_text.contains("1 commit ahead"), "the tooltip has the live ahead count")

@@ -7,6 +7,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::profiles::same_path;
 use crate::repo::{Ref, RefKind, Worktree};
 use crate::sidebar::Badge;
 
@@ -296,10 +297,109 @@ pub fn cleanup_candidates(
         .collect()
 }
 
+/// The linked worktrees in the strip's order (UX.md): the paths of `saved`
+/// (the order last kept) that are still among `current`, in their saved
+/// place, then the rest of `current` (the linked worktrees in the default
+/// order: by folder name, finished ones last) as they come, so a new
+/// worktree lands at the end. Paths are written as `current` has them; one
+/// that is gone drops out.
+pub fn arrange_order(saved: &[String], current: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(current.len());
+    for path in saved {
+        if let Some(found) = current.iter().find(|c| same_path(c, path)) {
+            if !out.iter().any(|o| same_path(o, found)) {
+                out.push(found.clone());
+            }
+        }
+    }
+    for path in current {
+        if !out.iter().any(|o| same_path(o, path)) {
+            out.push(path.clone());
+        }
+    }
+    out
+}
+
+/// `order` with `path` moved to place `index` (clamped to the end); `order`
+/// as it is when `path` is not in it.
+pub fn place_in_order(order: &[String], path: &str, index: usize) -> Vec<String> {
+    let Some(from) = order.iter().position(|o| same_path(o, path)) else {
+        return order.to_vec();
+    };
+    let mut out = order.to_vec();
+    let moved = out.remove(from);
+    out.insert(index.min(out.len()), moved);
+    out
+}
+
+/// `order` with `from` renamed to `to` in its place (a worktree moved or
+/// found at another folder keeps its chip's place).
+pub fn rename_in_order(order: &[String], from: &str, to: &str) -> Vec<String> {
+    order
+        .iter()
+        .map(|o| {
+            if same_path(o, from) {
+                to.to_owned()
+            } else {
+                o.clone()
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::repo::Tracking;
+
+    fn paths(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_strip_order_keeps_places_and_appends_new_worktrees() {
+        // First sight: the default order is kept.
+        let current = paths(&["/r/a", "/r/b", "/r/c"]);
+        assert_eq!(arrange_order(&[], &current), current);
+        // A saved order wins; a new worktree goes last, even if its name
+        // sorts first.
+        let saved = paths(&["/r/c", "/r/a", "/r/b"]);
+        let current = paths(&["/r/0-new", "/r/a", "/r/b", "/r/c"]);
+        assert_eq!(
+            arrange_order(&saved, &current),
+            paths(&["/r/c", "/r/a", "/r/b", "/r/0-new"])
+        );
+        // A deleted worktree drops out; the others keep their order.
+        let current = paths(&["/r/a", "/r/c"]);
+        assert_eq!(arrange_order(&saved, &current), paths(&["/r/c", "/r/a"]));
+        // Written as git lists them; repeats in the saved list count once.
+        let saved = paths(&["\\r\\b\\", "/r/b", "/r/a"]);
+        let current = paths(&["/r/a", "/r/b"]);
+        assert_eq!(arrange_order(&saved, &current), paths(&["/r/b", "/r/a"]));
+    }
+
+    #[test]
+    fn placing_and_renaming_keep_the_rest_in_order() {
+        let order = paths(&["/r/a", "/r/b", "/r/c"]);
+        assert_eq!(
+            place_in_order(&order, "/r/c", 0),
+            paths(&["/r/c", "/r/a", "/r/b"])
+        );
+        assert_eq!(
+            place_in_order(&order, "/r/a", 1),
+            paths(&["/r/b", "/r/a", "/r/c"])
+        );
+        assert_eq!(
+            place_in_order(&order, "/r/a", 9),
+            paths(&["/r/b", "/r/c", "/r/a"])
+        );
+        assert_eq!(place_in_order(&order, "/r/x", 0), order);
+        assert_eq!(
+            rename_in_order(&order, "/r/b/", "/s/b"),
+            paths(&["/r/a", "/s/b", "/r/c"])
+        );
+        assert_eq!(rename_in_order(&order, "/r/x", "/s/x"), order);
+    }
 
     #[test]
     fn slugs_keep_one_folder_name() {

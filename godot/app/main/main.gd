@@ -1196,6 +1196,14 @@ func _register_actions() -> void:
 				func() -> bool: return current_page() != null and not current_page().strip().path_at(index).is_empty(),
 				func() -> String: return "No repository" if current_page() == null else "No such worktree")
 		action.hidden = true
+	Actions.register(&"worktree.list", "Worktree list…", "Worktrees",
+			func() -> void: current_page().strip().open_list(), PackedStringArray(["Ctrl+Shift+W"]),
+			func() -> bool: return current_page() != null and current_page().strip().visible,
+			func() -> String: return "No repository" if current_page() == null else "No other worktrees")
+	Actions.register(&"worktree.previous", "Previous worktree", "Worktrees",
+			func() -> void: current_page().show_previous_worktree(), PackedStringArray(["Ctrl+QuoteLeft"]),
+			func() -> bool: return current_page() != null and not current_page().previous_worktree().is_empty(),
+			func() -> String: return "No repository" if current_page() == null else "No previous worktree")
 	_register_change_actions()
 	_register_sync_actions()
 	_register_branch_actions()

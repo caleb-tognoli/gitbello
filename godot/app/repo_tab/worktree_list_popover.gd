@@ -1,9 +1,10 @@
 class_name WorktreeListPopover
 extends PopupPanel
 ## The strip's list of every worktree (its worktree icon), like the branch
-## list: a filter, then one row each with its folder and `StatusMarker`, its
-## branch, the changed files and the commits to push and pull in pills
-## (`SyncCounts`), finished worktrees last, the shown worktree's row
+## list: a filter, then one row each with its `StatusMarker` and what its
+## chip says (the main worktree's home icon when it has no marker), its
+## branch when that differs, the changed files and the commits to push and pull in pills
+## (`SyncCounts`), in the strip's order, the shown worktree's row
 ## highlighted, then the worktree actions: New worktree and Clean up, which
 ## counts the finished worktrees ("2 merged · Clean up…") when there are any
 ## (a missing folder's row offers Locate… and Delete… in its menu; Prune is in
@@ -24,9 +25,10 @@ signal new_requested(branch: String)
 
 const THEME_TYPE: StringName = &"WorktreeList"
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
-## The footer's actions: `[id, icon, with its label]`.
-const FOOTER: Array[Array] = [[&"task.new", &"Add", true], [&"", &"", false],
-[&"worktree.cleanup", &"Clear", false]]
+## The footer's actions: `[id, icon, label]` (the label's translation key, ""
+## for an icon alone).
+const FOOTER: Array[Array] = [[&"task.new", &"Add", "New (worktree list)"], [&"", &"", ""],
+[&"worktree.cleanup", &"Clear", ""]]
 
 var _box: VBoxContainer = VBoxContainer.new()
 var _filter: FilterField = FILTER_FIELD.instantiate() as FilterField
@@ -59,7 +61,7 @@ func _ready() -> void:
 		if _target != null:
 			_target.pressed.emit()
 		elif not _filter.text().strip_edges().is_empty():
-			var branch: String = _filter.text().strip_edges().replace(" ", "-")
+			var branch: String = _new_branch()
 			_chose = true
 			hide()
 			new_requested.emit(branch))
@@ -95,7 +97,7 @@ func _ready() -> void:
 		button.theme_type_variation = &"ToolbarButton"
 		button.focus_mode = Control.FOCUS_ALL
 		button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		button.set_meta(&"labelled", entry[2])
+		button.set_meta(&"label", entry[2])
 		button.pressed.connect(func() -> void: _run(id))
 		_footer.add_child(button)
 		_footer_buttons[id] = button
@@ -149,6 +151,10 @@ func fill(worktrees: Array[Dictionary], selected_path: String) -> Button:
 			_finished += 1
 		var row: Button = _row(wt, Paths.same(String(wt["path"]), selected_path))
 		_rows.add_child(row)
+		# Tinted like the name, now that the row has the theme.
+		var home: TextureRect = row.find_child("Home", true, false) as TextureRect
+		if home != null:
+			home.modulate = (row.find_child("Name", true, false) as Label).get_theme_color(&"font_color")
 		if first == null:
 			first = row
 		if row.button_pressed:
@@ -229,7 +235,7 @@ func _apply_filter() -> void:
 		var row: Button = node as Button
 		var wt: Dictionary = row.get_meta(&"worktree") as Dictionary
 		row.visible = query.is_empty() or String(wt["name"]).to_lower().contains(query) \
-				or _branch_text(wt).to_lower().contains(query)
+				or WorktreeChip.text_of(wt).to_lower().contains(query) or _branch_text(wt).to_lower().contains(query)
 		if row.visible and _target == null and not query.is_empty():
 			_target = row
 	if query.is_empty():
@@ -240,12 +246,18 @@ func _apply_filter() -> void:
 		row.theme_type_variation = &"WorktreeListRowTarget" if row == _target and not query.is_empty() \
 				else &"WorktreeListRow"
 	_empty.text = tr("No matching worktrees") if query.is_empty() \
-			else tr("No match · %s: new worktree") % Shortcuts.display("Enter")
+			else tr("No match\nCreate “%s”") % _new_branch()
 	_empty.visible = _target == null
 	_scroll.visible = not _empty.visible
 	if _target != null:
 		_reveal.call_deferred(_target)
 	_fit()
+
+
+## The branch Enter on a filter matching nothing makes a worktree for: the
+## typed text, spaces as dashes.
+func _new_branch() -> String:
+	return _filter.text().strip_edges().replace(" ", "-")
 
 
 ## Scrolls `row` into view unless a refill has dropped it meanwhile.
@@ -281,7 +293,7 @@ func _update_texts() -> void:
 			continue
 		var enabled: bool = action.is_enabled()
 		if not counted:
-			button.text = action.label if bool(button.get_meta(&"labelled")) else ""
+			button.text = tr(String(button.get_meta(&"label")))
 		button.tooltip_text = Actions.tooltip(id)
 		button.disabled = not enabled
 
@@ -311,13 +323,22 @@ func _row(wt: Dictionary, selected: bool) -> Button:
 	line.theme_type_variation = &"WorktreeListLine"
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(line)
-	var name_label: Label = _label("Name", String(wt["name"]), &"")
-	line.add_child(name_label)
+	# The marker leads the name, as on the chip, and takes the main
+	# worktree's home icon's place.
 	var marker: StringName = StatusMarker.of_worktree(wt)
 	row.set_meta(&"marker", String(marker))
-	StatusMarker.make(marker, line)
+	var name_label: Label = _label("Name", WorktreeChip.text_of(wt), &"")
+	if marker != &"":
+		StatusMarker.make(marker, line)
+	elif bool(wt["is_main"]):
+		line.add_child(_home_icon())
+	line.add_child(name_label)
+	# The branch when the name doesn't already say it.
 	var branch: Label = _label("Branch", _branch_text(wt), &"DimLabel")
+	branch.visible = not branch.text.is_empty() and branch.text != name_label.text
 	branch.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if not branch.visible:
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	# A long branch name is cut short; the tooltip has the folder's path.
 	var widest: float = float(get_theme_constant(&"branch_width", THEME_TYPE))
 	if branch.get_minimum_size().x > widest:
@@ -361,6 +382,20 @@ func _on_row_input(row: Button, event: InputEvent) -> void:
 		if not shown.is_empty() and shown[0] == row:
 			_filter.focus_text()
 			row.accept_event()
+
+
+## The main worktree's home icon (tinted like the name once in the list).
+func _home_icon() -> TextureRect:
+	var home: TextureRect = TextureRect.new()
+	home.name = "Home"
+	home.texture = AppTheme.tintable_icon(&"Home")
+	home.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	home.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	home.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	home.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var side: float = float(get_theme_constant(&"icon_size", WorktreeChip.THEME_TYPE))
+	home.custom_minimum_size = Vector2(side, side)
+	return home
 
 
 func _label(node_name: String, text: String, variation: StringName) -> Label:

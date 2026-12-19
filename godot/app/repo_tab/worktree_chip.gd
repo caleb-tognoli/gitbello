@@ -1,18 +1,22 @@
 class_name WorktreeChip
 extends PanelContainer
-## One worktree in a repository tab's strip (UX.md): its short folder name
-## (the repository's name left out), or for the main worktree a home icon and
-## the branch checked out there (the folder is the tab's name); then its
-## `StatusMarker` (missing, conflict, lock, changed files, finished). The
+## One worktree in a repository tab's strip (UX.md): its `StatusMarker`
+## (missing, conflict, lock, changed files, finished), then its short folder
+## name (the repository's name left out), or for the main worktree the branch
+## checked out there (the folder is the tab's name) after a home icon, which
+## the marker replaces when there is one. The
 ## folder, branch, path and counts are in its tooltip card. Click or Enter/Space shows the
 ## worktree, middle-click its folder; right-click or the context-menu key
-## opens its menu.
+## opens its menu; Alt+Left/Right asks to move it (`WorktreeStrip`, which
+## also drags it).
 
 signal chosen()
 ## `at_position` is on the screen.
 signal menu_requested(at_position: Vector2)
 ## Middle-click: show the worktree's folder in the file manager.
 signal reveal_requested()
+## Alt+Left (`step` -1) or Alt+Right (1): move the chip one place.
+signal move_requested(step: int)
 
 const THEME_TYPE: StringName = &"WorktreeChip"
 
@@ -50,7 +54,8 @@ func _ready() -> void:
 	_home.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_home.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_home.hide()
-	for node: Control in [_home, _name, _marker]:
+	# The marker leads the name, as on repository tabs.
+	for node: Control in [_home, _marker, _name]:
 		node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_row.add_child(node)
 	mouse_entered.connect(func() -> void:
@@ -90,10 +95,11 @@ func _notification(what: int) -> void:
 func _show() -> void:
 	if worktree.is_empty():
 		return
-	_home.visible = _is_main()
-	_name.text = _main_label() if _home.visible else String(worktree.get("short_name", worktree["name"]))
 	_marker_name = StatusMarker.of_worktree(worktree)
 	StatusMarker.show_in(_marker, _marker_name)
+	# The main worktree's home icon gives way to its marker.
+	_home.visible = _is_main() and _marker_name == &""
+	_name.text = text_of(worktree)
 	var icon_side: float = float(get_theme_constant(&"icon_size", THEME_TYPE))
 	_home.custom_minimum_size = Vector2(icon_side, icon_side)
 	_update_name_style()
@@ -146,12 +152,17 @@ func _is_main() -> bool:
 	return bool(worktree.get("is_main", false))
 
 
-## The main worktree's label: its branch, else the commit it is detached at.
-func _main_label() -> String:
-	if bool(worktree["detached"]):
-		var head: String = String(worktree["head"])
-		return ShortHash.of(head) if not head.is_empty() else tr("No branch yet")
-	return _branch_text()
+## What the chip of `wt` (a row of `RepoSession.worktrees()`) says: its
+## short folder name, or for the main worktree its branch, else the commit
+## it is detached at (the worktree list's rows say the same).
+static func text_of(wt: Dictionary) -> String:
+	if not bool(wt.get("is_main", false)):
+		return String(wt.get("short_name", wt["name"]))
+	if bool(wt["detached"]):
+		var head: String = String(wt["head"])
+		return ShortHash.of(head) if not head.is_empty() else String(TranslationServer.translate("No branch yet"))
+	var branch: String = String(wt["branch"])
+	return branch if not branch.is_empty() else String(TranslationServer.translate("No branch yet"))
 
 
 func _branch_text() -> String:
@@ -252,6 +263,18 @@ func _update_name_style() -> void:
 	_name.custom_minimum_size.x = ceilf(minf(natural, widest))
 
 
+## A copy of the chip, selected, to follow the pointer while it is dragged.
+func drag_preview() -> Control:
+	var preview: PanelContainer = PanelContainer.new()
+	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview.theme_type_variation = &"WorktreeChipSelected"
+	var label: Label = Label.new()
+	label.theme_type_variation = &"WorktreeChipNameSelected"
+	label.text = _name.text
+	preview.add_child(label)
+	return preview
+
+
 func _draw() -> void:
 	if has_focus():
 		draw_style_box(get_theme_stylebox(&"focus"), Rect2(Vector2.ZERO, size))
@@ -262,7 +285,11 @@ func _gui_input(event: InputEvent) -> void:
 	if key != null:
 		if not key.pressed or key.echo:
 			return
-		if key.is_action_pressed("ui_accept", false, true):
+		if key.alt_pressed and not key.ctrl_pressed and not key.shift_pressed and not key.meta_pressed \
+				and key.keycode in [KEY_LEFT, KEY_RIGHT]:
+			accept_event()
+			move_requested.emit(-1 if key.keycode == KEY_LEFT else 1)
+		elif key.is_action_pressed("ui_accept", false, true):
 			accept_event()
 			chosen.emit()
 		elif key.keycode == KEY_MENU or (key.keycode == KEY_F10 and key.shift_pressed):

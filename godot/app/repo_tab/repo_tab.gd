@@ -33,6 +33,9 @@ var _pending_move: Dictionary = {}
 ## The missing worktree whose chip was chosen (a `worktrees()` entry): the
 ## missing panel shows instead of a view, with Locate… and Delete…; else {}.
 var _missing: Dictionary = {}
+## The worktree shown before the one shown now (Previous worktree), or "";
+## kept for this run only.
+var _previous: String = ""
 var _missing_panel: CenterContainer = CenterContainer.new()
 var _missing_label: Label = Label.new()
 var _locate_button: Button = Button.new()
@@ -157,6 +160,7 @@ func _show_missing(wt: Dictionary) -> void:
 	if _active.has_unsaved_edits():
 		_active.leave_edits(_show_missing.bind(wt), _refresh_strip)
 		return
+	_remember_previous(String(wt["path"]))
 	_missing = wt
 	for v: WorktreeView in _views:
 		v.visible = false
@@ -326,9 +330,37 @@ func marker() -> StringName:
 ## is a `RepoTabCard`).
 func summary() -> String:
 	var lines: PackedStringArray = PackedStringArray()
-	for wt: Dictionary in WorktreeStrip._ordered(worktrees()):
+	for wt: Dictionary in WorktreeStrip._ordered(worktrees(), key()):
 		lines.append("%s · %s" % [String(wt["name"]), String(wt["branch"])])
 	return "\n".join(lines) if not lines.is_empty() else repo_path()
+
+
+## The worktree shown: the missing one whose panel shows, else the selected
+## worktree's path ("" before one is selected).
+func shown_path() -> String:
+	if not _missing.is_empty():
+		return String(_missing["path"])
+	return _active.worktree_path() if _active != null else ""
+
+
+## The worktree shown before this one, while it is still one of the
+## repository's worktrees; else "".
+func previous_worktree() -> String:
+	if _previous.is_empty() or Paths.same(_previous, shown_path()) or _listed(_previous).is_empty():
+		return ""
+	return _previous
+
+
+## Shows the worktree shown before this one (Previous worktree).
+func show_previous_worktree() -> bool:
+	var path: String = previous_worktree()
+	return not path.is_empty() and show_worktree(path)
+
+
+func _remember_previous(next: String) -> void:
+	var was: String = shown_path()
+	if not was.is_empty() and not Paths.same(was, next):
+		_previous = was
 
 
 ## Shows chip `index` (0-based) of the strip.
@@ -469,6 +501,7 @@ func _activate(v: WorktreeView) -> void:
 	if _active != null and _active != v and _active.has_unsaved_edits() and _views.has(_active):
 		_active.leave_edits(_activate.bind(v), _refresh_strip)
 		return
+	_remember_previous(v.worktree_path())
 	_missing = {}
 	_missing_panel.hide()
 	_active = v
@@ -548,6 +581,7 @@ func _run_pending_move() -> void:
 func _after_move(moved: Dictionary, pending: Dictionary) -> void:
 	if not moved.is_empty():
 		Core.move_ui_state(String(moved["from"]), String(moved["to"]))
+		Core.rename_in_worktree_order(key(), String(moved["from"]), String(moved["to"]))
 		if bool(pending["shown"]):
 			show_worktree(String(moved["to"]))
 	elif bool(pending["shown"]):
@@ -558,6 +592,7 @@ func _after_move(moved: Dictionary, pending: Dictionary) -> void:
 ## missing panel shows it at its new folder.
 func _on_worktree_located(from: String, to: String) -> void:
 	Core.move_ui_state(from, to)
+	Core.rename_in_worktree_order(key(), from, to)
 	if not _missing.is_empty() and Paths.same(String(_missing["path"]), from):
 		_hide_missing()
 		show_worktree(to)
@@ -584,6 +619,7 @@ func _refresh_strip() -> void:
 		list.append({"path": _active.worktree_path(), "name": _active.worktree_path().replace("\\", "/").get_file(),
 			"branch": session.current_branch(), "head": "", "detached": false, "bare": false, "locked": false,
 			"lock_reason": "", "prunable": false, "is_main": true, "is_current": true, "changed": -1})
+	_strip.order_key = "" if unread else key()
 	_strip.show_worktrees(list, String(_missing["path"]) if not _missing.is_empty() else _active.worktree_path())
 
 
