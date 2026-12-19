@@ -110,8 +110,9 @@ impl RepoState {
 
     /// Calls `f` with the matches of the query on `slot` and the rows they
     /// are placed in (`split`: the diff side by side). `None` without a
-    /// query, or while `slot` shows nothing to search: no diff text, or the
-    /// resolver in Changes.
+    /// query, or while `slot` shows nothing to search: no diff text, or a
+    /// resolver card of a conflict without text. The resolver's matches are
+    /// those of the rows it shows (see [`FindResults::in_conflict`]).
     pub fn with_found<R>(
         &self,
         slot: FindSlot,
@@ -129,8 +130,12 @@ impl RepoState {
                 Some(f(&found, FindRows::Lines))
             }
             FindSlot::Diff(diff_slot) => {
-                if self.resolver_in(diff_slot).is_some() {
-                    return None;
+                if let Some(conflict) = self.resolver_in(diff_slot) {
+                    let file = conflict.file().filter(|f| f.kind.is_text())?;
+                    let found = conflict.found.get_or(query, split, 0, || {
+                        FindResults::in_conflict(file, conflict.layout(), split, query)
+                    });
+                    return Some(f(&found, FindRows::Lines));
                 }
                 let state = self.diff_in(diff_slot)?;
                 let diff = state.diff()?;

@@ -8,13 +8,16 @@
 //! cut is left out). A diff's
 //! matches cover its lines and, once the old file is read, the unchanged
 //! lines its collapsed gaps hide; they are listed in the order of the whole
-//! file and placed in the rows shown with [`FindResults::locate`].
+//! file and placed in the rows shown with [`FindResults::locate`]. The
+//! conflict resolver's matches cover the rows it shows
+//! ([`FindResults::in_conflict`]).
 
 use std::cmp::Ordering;
 
 use super::layout::{DiffLayout, Expansion, LayoutRow, Located, OldFile};
 use super::minimap::StripMap;
 use super::{FileDiff, LineKind, MAX_DISPLAY_CHARS, TAB_WIDTH};
+use crate::merge::{ConflictFile, ConflictLayout, ConflictRow, ConflictRowKind};
 
 /// Matches kept at most; past this the count says "more".
 pub const MAX_MATCHES: usize = 100_000;
@@ -246,6 +249,13 @@ impl FindQuery {
         })
     }
 
+    /// What the match starting at byte `start` of `text` (a line as its file
+    /// holds it) becomes under `template`: [`FindQuery::replace_in`]'s rules
+    /// for one match, for callers that place the matches themselves.
+    pub fn replacement(&self, text: &str, start: usize, template: &str) -> String {
+        self.expand(text, start, template)
+    }
+
     /// What the match at byte `start` of `text` is replaced with: `template`
     /// as typed, or with a regex its groups expanded (`$1`, `${name}`, `$$`
     /// for a dollar) and `\n`, `\t` and `\\` turned into a line break, a
@@ -457,7 +467,8 @@ fn to_u32(n: usize) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindAnchor {
     /// Line `n`: of a unified diff (an index into its lines) or of a
-    /// blamed file.
+    /// blamed file; row `n` of the conflict resolver (unified or side by
+    /// side, as it was searched).
     Line(usize),
     /// Side-by-side row `n` of a diff.
     Split(usize),
@@ -495,7 +506,7 @@ impl Placed {
 }
 
 /// The rows the matches are placed in: a diff's layout, or a blamed file's
-/// lines (a row each).
+/// lines or the conflict resolver's rows (a row each).
 #[derive(Clone, Copy)]
 pub enum FindRows<'a> {
     Diff { layout: &'a DiffLayout, split: bool },
@@ -591,6 +602,51 @@ impl FindResults {
                     }
                 }
                 LayoutRow::Header(_) | LayoutRow::End | LayoutRow::Marker(_) => {}
+            }
+        }
+        out
+    }
+
+    /// The matches of `query` in the rows the conflict resolver shows of
+    /// `file` (`layout`, side by side when `split`): both sides of each
+    /// block, its base when shown, and the lines between the blocks (those
+    /// a choice wrote included). Block headers never match; side by side, a
+    /// row on both sides (a line between blocks, a base line) is found
+    /// once, on the right. Anchored at [`FindAnchor::Line`] by row, placed
+    /// with [`FindRows::Lines`].
+    pub fn in_conflict(
+        file: &ConflictFile,
+        layout: &ConflictLayout,
+        split: bool,
+        query: &FindQuery,
+    ) -> Self {
+        let mut out = Self::default();
+        let ranges = |row: &ConflictRow| match (row.kind, row.line) {
+            (ConflictRowKind::Header, _) | (_, None) => Vec::new(),
+            (_, Some(line)) => file
+                .line(line)
+                .map_or_else(Vec::new, |text| query.line_ranges(text)),
+        };
+        if split {
+            for (index, (left, right)) in layout.split.iter().enumerate() {
+                if out.capped {
+                    break;
+                }
+                if left != right {
+                    if let Some(row) = left {
+                        out.push(FindAnchor::Line(index), 0, ranges(row));
+                    }
+                }
+                if let Some(row) = right {
+                    out.push(FindAnchor::Line(index), 1, ranges(row));
+                }
+            }
+        } else {
+            for (index, row) in layout.unified.iter().enumerate() {
+                if out.capped {
+                    break;
+                }
+                out.push(FindAnchor::Line(index), 0, ranges(row));
             }
         }
         out
@@ -1002,6 +1058,45 @@ index 1111111..2222222 100644
             ]
         );
         assert_eq!(found.nearest(FindRows::Lines, 1, 0, None, true), Some(1));
+    }
+
+    #[test]
+    fn the_resolver_finds_in_the_rows_it_shows() {
+        let text = "a x\n<<<<<<< ours\nx ours\n||||||| base\nx base\n=======\nx theirs\nx2\n>>>>>>> theirs\nz x\n";
+        let file = ConflictFile::new(
+            "f".into(),
+            crate::merge::ConflictKind::Content,
+            Some(text.as_bytes().to_vec()),
+        );
+        let x = query("x");
+        let count = |show_base: bool, split: bool| {
+            let layout = ConflictLayout::build(&file, show_base);
+            FindResults::in_conflict(&file, &layout, split, &x).len()
+        };
+        // a x, ours, theirs (two lines), z x; the header never.
+        assert_eq!(count(false, false), 5);
+        assert_eq!(count(true, false), 6);
+        // Side by side, the lines between blocks and the base count once.
+        assert_eq!(count(false, true), 5);
+        assert_eq!(count(true, true), 6);
+        let layout = ConflictLayout::build(&file, true);
+        let split = FindResults::in_conflict(&file, &layout, true, &x);
+        let sides: Vec<(FindAnchor, u8)> =
+            split.matches.iter().map(|m| (m.anchor, m.side)).collect();
+        // Row 0 `a x` (right), header row 1, base row 2 (right), then
+        // ours | theirs on row 3, theirs' second line on row 4, `z x` row 5.
+        assert_eq!(
+            sides,
+            [
+                (FindAnchor::Line(0), 1),
+                (FindAnchor::Line(2), 1),
+                (FindAnchor::Line(3), 0),
+                (FindAnchor::Line(3), 1),
+                (FindAnchor::Line(4), 1),
+                (FindAnchor::Line(5), 1),
+            ]
+        );
+        assert_eq!(split.locate(FindRows::Lines, 4).map(|p| p.row), Some(4));
     }
 
     #[test]

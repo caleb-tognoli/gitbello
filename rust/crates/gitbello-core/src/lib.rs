@@ -51,6 +51,7 @@ pub mod restack;
 pub mod runtime;
 pub mod scan;
 pub mod search;
+pub mod search_files;
 pub mod sidebar;
 pub mod stack;
 pub mod ui_state;

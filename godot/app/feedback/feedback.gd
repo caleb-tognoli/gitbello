@@ -236,6 +236,13 @@ func _forget(session: RepoSession) -> void:
 				toasts.finish_progress(item.toast)
 
 
+## Closes `panel`, a success toast with Undo shown for `session`'s job
+## `job`, once that job's undo entry is gone (Edit → Undo took it back).
+func tie_undo(session: RepoSession, job: int, panel: PanelContainer) -> void:
+	if panel != null and session != null and session.undo_live(job):
+		_undo_toasts.append({"panel": panel, "session": session, "job": job})
+
+
 ## Closes the Undo toasts whose undo entry is gone, and forgets toasts
 ## already closed. Any session's job can take an entry back: a worktree move
 ## is undone from whichever worktree is shown.

@@ -12,7 +12,8 @@ extends SmokeTest
 ## b.txt's (git's default markers);
 ## typing in a resolver card (F8 into another card asks), a choice in
 ## another card asking nothing, Both ▾ saving the card typed in first, and
-## both text files resolved in the one scroll. Skipped without `--fixtures`.
+## both text files resolved in the one scroll; Find across files counting
+## the resolver cards' rows. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -78,6 +79,16 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return stream.panel_of_file(a).conflict_legend_shown()), "the legend back")
 	view.split_offset = offset
 	get_window().size = window
+	# (After the narrow check: once every card has loaded, the cards no
+	# longer narrow to 480 px.)
+	# Find across files counts the resolvers' rows: theirs in a.txt's two
+	# blocks and in b.txt's.
+	session.set_stream_find("changes", "feat", {})
+	expect(await wait_until(func() -> bool:
+		var info: Dictionary = session.stream_find_info("changes")
+		return bool(info.get("done", false)) and int(info.get("total", 0)) == 3),
+			"Find counts the resolver cards: %s" % session.stream_find_info("changes"))
+	session.set_stream_find("changes", "", {})
 	card_a = stream.panel_of_file(a)
 
 	# Open resolver: the first block, still in All files.

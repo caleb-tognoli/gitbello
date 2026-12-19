@@ -1405,6 +1405,15 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"context_number_color", &"SearchResults", Color(p.text_muted, 0.6))
 	theme.set_color(&"gap_color", &"SearchResults", Color(p.text_muted, 0.35))
 	theme.set_color(&"match_bg", &"SearchResults", Color(p.modified, 0.4))
+	# With the replace row open: each match struck through on the removed
+	# colour, its replacement after it on the added one (the preview too),
+	# and the hovered row's Replace button.
+	theme.set_color(&"replace_old_bg", &"SearchResults", Color(p.removed, 0.3))
+	theme.set_color(&"replace_new_bg", &"SearchResults", Color(p.added, 0.3))
+	theme.set_color(&"strike_color", &"SearchResults", Color(p.text, 0.8))
+	theme.set_color(&"button_color", &"SearchResults", p.text)
+	theme.set_color(&"button_hover_bg", &"SearchResults", Color(p.text, 0.12))
+	theme.set_constant(&"button_size", &"SearchResults", 16)
 	theme.set_font_size(&"font_size", &"SearchResults", 12)
 	theme.set_constant(&"padding", &"SearchResults", 8)
 	theme.set_constant(&"indent", &"SearchResults", 6)

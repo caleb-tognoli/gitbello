@@ -14,10 +14,12 @@ extends SmokeTest
 ## (a name-only row with its marks, selected first and previewed from the
 ## top, Enter opening Blame, Whole word, File names off and Clear options,
 ## greyed under Regex, F3 from a name to a line), the tab's ×, and the
-## options and last query a new view starts with. On CLI fixture `repo-21`
+## options and last query a new view starts with, Replace (Ctrl+H, the
+## struck matches and their replacements, Enter, Undo, Replace all's toast,
+## greyed in a commit). On CLI fixture `repo-21`
 ## (README.md `# repo 21`, app.txt `local edit` over `v2`, untracked
-## notes.txt); it edits app.txt, adds an ignored hidden.log and an untracked
-## ctx.txt (deleted again) and saves Search's options (put back at the end).
+## notes.txt); it edits app.txt, adds an ignored hidden.log and untracked
+## rep.txt and ctx.txt (deleted again) and saves Search's options (put back at the end).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -73,7 +75,8 @@ func run() -> void:
 	expect_eq(int(line["number"]), 1, "the match is on line 1")
 	expect_eq(Array(line["ranges"] as PackedInt32Array), [2, 6], "and the match sits after `# `")
 	expect_eq(SearchResultsList.shown_text({"text": "    a b", "ranges": PackedInt32Array([4, 5])}),
-			{"text": "a b", "ranges": PackedInt32Array([0, 1])}, "leading blanks are dropped from the rows")
+			{"text": "a b", "ranges": PackedInt32Array([0, 1]), "new_ranges": PackedInt32Array()},
+			"leading blanks are dropped from the rows")
 	expect_eq(search.field().count_text(), "1", "the field counts the matches")
 	expect(await wait_until(func() -> bool: return int(search.info()["selected"]) == 0), "the first match is selected")
 	expect(await wait_until(func() -> bool:
@@ -296,6 +299,68 @@ func run() -> void:
 	expect(int(search.info()["selected"]) >= 0, "a match stays selected")
 	search.field().set_option("whole_word", true)
 	await _settle(search)
+
+	# Replace (Ctrl+H): the row, each match struck with its replacement in
+	# the list and the preview, Enter on a match, Edit → Undo, Replace all's
+	# toast and its Undo, greyed on a commit's search.
+	var rep: String = repo.path_join("rep.txt")
+	write_file(rep, "foo one\nfoo two\n")
+	await _search(search, "foo")
+	expect_eq(int(search.info()["matches"]), 2, "two foos")
+	expect_eq(ActionRegistry.context_for(&"diff.replace"), &"Changes", "Find's Ctrl+H types in Changes only")
+	expect(Actions.is_enabled(&"search.replace"), "Replace in files is offered on the working copy")
+	expect(not Actions.is_enabled(&"search.replace_all"), "Replace all waits for the row")
+	press("Ctrl+H")
+	expect(search.is_replacing() and search.replace_field().visible, "Ctrl+H opens the replace row")
+	await get_tree().process_frame
+	expect(search.replace_field().text_box().has_focus(), "with its field focused")
+	search.replace_field().set_text("bar")
+	expect(await wait_until(func() -> bool:
+		return Array(list.row_data(1).get("new_ranges", PackedInt32Array()) as PackedInt32Array) == [3, 6]),
+			"bar shows after foo: %s" % list.row_data(1))
+	expect_eq(String(list.row_data(1)["text"]), "foobar one", "in the line's text")
+	expect(list.replacing, "the list strikes the matches")
+	expect(await wait_until(func() -> bool:
+		search.preview().invalidate()
+		return Array(search.preview().row_data(0).get("inserted", PackedInt32Array()) as PackedInt32Array) == [3, 6]),
+			"and the preview: %s" % search.preview().row_data(0))
+	expect(Actions.is_enabled(&"search.replace_all"), "Replace all is offered")
+	list.grab_focus()
+	list.put_cursor(1)
+	press("Enter")
+	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "bar one\nfoo two\n"),
+			"Enter replaced that line only")
+	expect(await wait_until(func() -> bool: return session.newest_undo() == "search_replace"), "Edit → Undo can take it back")
+	expect(not Array(main.toasts().toast_texts()).any(func(text: String) -> bool: return text.begins_with("Replaced")),
+			"one line replaced quietly: %s" % [main.toasts().toast_texts()])
+	expect(Actions.run_action(&"edit.undo"), "Undo runs")
+	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "foo one\nfoo two\n"),
+			"the line is back")
+	Actions.run_action(&"repo.refresh")
+	expect(await wait_until(func() -> bool: return int(search.info()["matches"]) == 2), "both foos listed again")
+	expect(Actions.run_action(&"search.replace_all"), "Replace all runs")
+	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "bar one\nbar two\n"),
+			"every foo replaced")
+	var title: String = tr("Replaced %s in 1 file") % "2"
+	expect(await wait_until(func() -> bool: return main.toasts().toast_texts().has(title)),
+			"a toast says so: %s" % [main.toasts().toast_texts()])
+	search.undo_replace()
+	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "foo one\nfoo two\n"),
+			"its Undo puts the file back")
+	expect(await wait_until(func() -> bool: return not main.toasts().toast_texts().has(title)),
+			"and the toast goes with the undo")
+	worktree.open_search("foo", {"oid": head, "subject": "Improve app"})
+	await _settle(search)
+	expect(not Actions.is_enabled(&"search.replace"), "no replace in a commit")
+	expect_eq(Actions.disabled_reason(&"search.replace"), tr("Searched a commit"), "and it says why")
+	expect(search.replace_buttons()[1].disabled, "the row's buttons grey")
+	search.scope_chip().pressed.emit()
+	await _settle(search)
+	search.replace_field().cancelled.emit()
+	expect(not search.is_replacing() and not search.replace_field().visible, "Escape closes the row")
+	expect(not list.replacing, "the matches show as found again")
+	DirAccess.remove_absolute(rep)
+	Actions.run_action(&"repo.refresh")
 
 	# Context lines: muted rows around the matches, a gap between groups.
 	write_file(repo.path_join("ctx.txt"), "alpha\nneedle one\ngamma\ndelta\nepsilon\nzeta\nneedle two\neta\n")

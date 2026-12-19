@@ -2,7 +2,8 @@ extends SmokeTest
 ## Typing in the conflict resolver: lines outside the blocks take the caret
 ## and keys, a block's own lines (ours, theirs, its header) do not and the
 ## arrows step over them, a block choice asks to save unsaved edits first,
-## and the lines a choice wrote are ordinary lines afterwards.
+## and the lines a choice wrote are ordinary lines afterwards; the find bar
+## opens in the resolver, its count follows a choice, and it can replace.
 ## Builds its own repository (a merge stopped on two conflict blocks) in the
 ## fixtures folder. Skipped without `--fixtures`.
 
@@ -77,6 +78,14 @@ func run() -> void:
 	expect_eq(_session.draft_line_text(below), text, "Backspace does not join a line to a block")
 	expect_eq(_diff.block_count, 2, "the block keeps its markers")
 
+	# The find bar opens in the resolver over both blocks' sides.
+	var find: DiffFind = _diff.find
+	find.open()
+	expect(find.is_open(), "the find bar opens in the resolver")
+	expect(find.can_replace(), "and can replace through the draft")
+	find.field().set_text("ours")
+	expect(await wait_until(func() -> bool: return find.match_count() == 2), "ours of both blocks: %d" % find.match_count())
+
 	# A choice asks to save first; Save and proceed saves, then resolves.
 	view.resolve_block(0, "theirs")
 	expect(_unsaved.open_dialog() != null and _unsaved.open_dialog().get_ok_button().text == "Save and proceed",
@@ -88,6 +97,8 @@ func run() -> void:
 			"saved, then theirs taken: %s" % read_file(file).c_escape())
 	expect(await wait_until(func() -> bool: return _diff.block_count == 1, 10_000), "one block is left")
 	expect(not _unsaved.is_dirty() and not panel.is_unsaved_shown(), "no unsaved edits")
+	expect(await wait_until(func() -> bool: return find.match_count() == 1), "the count follows the choice: %d" % find.match_count())
+	find.close()
 
 	# The chosen line is an ordinary line now.
 	expect(await wait_until(func() -> bool: return _diff.editable_line(_row_of("theirs 2")) == 2, 5000),

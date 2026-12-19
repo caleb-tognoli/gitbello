@@ -11,6 +11,15 @@ extends VBoxContainer
 ## A search of the working copy runs again when the files change, keeping
 ## the selected match; a commit's never does. Its options (not the Files
 ## filter) and each repository's last query outlive a restart.
+##
+## In the working copy, Ctrl+H opens a replace row under the field
+## (`open_replace`): every match then shows struck through with what it
+## becomes, in the results and the preview. Enter there or on a match
+## replaces the selected match and moves to the next, a hovered row's button
+## its line or its file's matches, Replace all (Ctrl+Alt+Enter) every listed
+## match. A file or all says what it did in a toast with Undo (Edit → Undo
+## too); a file typed in Changes asks to save its edits first. The row
+## starts closed after a restart.
 
 ## The user closed the view.
 signal closed()
@@ -22,7 +31,7 @@ const DEBOUNCE_MSEC: int = 250
 ## The options' chips: id, icon, label.
 const OPTION_CHIPS: Array[Dictionary] = [
 	{"id": "match_case", "icon": "TextFile", "label": "Match case"},
-	{"id": "regex", "icon": "Search", "label": "Regex", "tooltip": "Regular expression (extended)"},
+	{"id": "regex", "icon": "Regex", "label": "Regex", "tooltip": "Regular expression"},
 	{"id": "whole_word", "icon": "SelectAll", "label": "Whole word"},
 	{"id": "ignored", "icon": "GitIgnore", "label": "Include ignored",
 		"tooltip": "Also search the files .gitignore hides (build output, dependencies); can be slow"},
@@ -39,6 +48,9 @@ var session: RepoSession = null:
 	set = set_session
 ## Shows toasts; set by the worktree view.
 var feedback: Feedback = null
+## The unsaved edits typed in Changes, asked about before a replace writes
+## their file; set by the worktree view.
+var unsaved: UnsavedEdits = null
 
 ## Whether the view is open (its button shows).
 var _open: bool = false
@@ -68,12 +80,20 @@ var _header: Dictionary = {}
 ## The line (1-based) a double-click or Enter in the results activated,
 ## while its action runs; 0 otherwise.
 var _activated_number: int = 0
+## Whether the replace row is open.
+var _replacing: bool = false
+## Replace and undo jobs running, to what each replaced ("all", "file",
+## "line" or "undo").
+var _replace_jobs: Dictionary[int, String] = {}
 
 var _split: HSplitContainer = HSplitContainer.new()
 var _left: VBoxContainer = VBoxContainer.new()
 var _scope_chip: Button = Button.new()
 var _field: FilterField = FileView.FILTER_FIELD.instantiate() as FilterField
 var _options: OptionsPopover = null
+var _replace_field: FilterField = FileView.FILTER_FIELD.instantiate() as FilterField
+## Replace (the selected match) and Replace all, in the replace field.
+var _replace_buttons: Array[Button] = []
 var _list_area: Control = Control.new()
 var _list: SearchResultsList = SearchResultsList.new()
 var _loading: LoadingIndicator = LoadingIndicator.new()
@@ -129,6 +149,11 @@ func _ready() -> void:
 		Actions.run_action(&"file_history.open", _list)
 		_activated_number = 0)
 	_list.context_menu_requested.connect(_show_menu)
+	_list.replace_requested.connect(func(scope: String, index: int, path: String) -> void:
+		if scope == "file":
+			replace_file(index, path)
+		else:
+			replace_line(index, path))
 	_list_area.add_child(_loading)
 	for label: Label in [_message, _preview_message]:
 		label.theme_type_variation = &"DimLabel"
@@ -180,9 +205,12 @@ func _build_field() -> void:
 	var filter_bar: PanelContainer = PanelContainer.new()
 	filter_bar.theme_type_variation = &"FilterBar"
 	_left.add_child(filter_bar)
+	var column: VBoxContainer = VBoxContainer.new()
+	column.add_theme_constant_override(&"separation", 2)
+	filter_bar.add_child(column)
 	var row: HBoxContainer = HBoxContainer.new()
 	row.theme_type_variation = &"SearchFieldRow"
-	filter_bar.add_child(row)
+	column.add_child(row)
 	_scope_chip.theme_type_variation = &"ToggleChip"
 	_scope_chip.focus_mode = Control.FOCUS_NONE
 	_scope_chip.icon = AppTheme.tintable_icon(&"GitCommit")
@@ -205,6 +233,21 @@ func _build_field() -> void:
 	_options.add_chips("", chips)
 	_options.add_text("paths", "Files", "e.g. *.rs, src/, !tests/",
 			"Globs or folders, separated by commas; ! leaves out")
+	# The replace row, as Find in file's.
+	_replace_field.show_icon = false
+	_replace_field.escape_cancels = true
+	_replace_field.placeholder = "Replace"
+	_replace_field.visible = false
+	column.add_child(_replace_field)
+	for entry: Array in [[&"Replace", false], [&"ReplaceAll", true]]:
+		var button: Button = _replace_field.add_button(entry[0], "")
+		button.pressed.connect(replace_all if bool(entry[1]) else replace_selected)
+		_replace_buttons.append(button)
+	_replace_field.changed.connect(_apply_replace)
+	_replace_field.submitted.connect(func(_backwards: bool) -> void: replace_selected())
+	_replace_field.cancelled.connect(close_replace)
+	_replace_field.done.connect(func() -> void: _list.grab_focus())
+	_update_replace_tooltips()
 
 
 func _build_bar() -> void:
@@ -231,6 +274,7 @@ func _notification(what: int) -> void:
 		return
 	if what == NOTIFICATION_TRANSLATION_CHANGED:
 		_field.placeholder = tr("Search files")
+		_update_replace_tooltips()
 		_update_scope()
 		_show_results()
 		_show_preview()
@@ -240,13 +284,16 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.repo_search_changed.disconnect(_on_search_changed)
 		session.repo_search_preview_changed.disconnect(_show_preview)
+		session.job_finished.disconnect(_on_job_finished)
 	save_query()
 	_query_repo = ""
+	_replace_jobs.clear()
 	session = value
 	_list.session = session
 	if session != null:
 		session.repo_search_changed.connect(_on_search_changed)
 		session.repo_search_preview_changed.connect(_show_preview)
+		session.job_finished.connect(_on_job_finished)
 
 
 # --- Opening and closing --------------------------------------------------------
@@ -275,6 +322,7 @@ func is_open() -> bool:
 ## Ends the search and closes the view.
 func close() -> void:
 	save_query()
+	close_replace()
 	_end()
 	closed.emit()
 
@@ -358,6 +406,7 @@ func _update_scope() -> void:
 			if not oid.is_empty() else ""
 	for id: String in WORKING_COPY_OPTIONS:
 		(_options.control(id) as ToggleChip).disabled = not oid.is_empty()
+	_apply_replace()
 
 
 ## File names is greyed while Regex is on: a pattern never matches names.
@@ -409,6 +458,9 @@ func _run() -> void:
 	var asked: Array = query()
 	_header = {}
 	session.search_repo(String(asked[0]), asked[1] as Dictionary)
+	# A search closed and opened again starts without the replacement.
+	if _replacing:
+		session.repo_search_set_replace(_replace_field.text(), searched_rev().is_empty())
 	_on_search_changed()
 
 
@@ -514,6 +566,7 @@ func _show_results() -> void:
 		_field.set_count(thousands(matches) if state == "done" or matches > 0 else "")
 	_capped.text = tr("Stopped at %s matches. Narrow the search.") % thousands(matches)
 	_capped.visible = capped and state == "done"
+	_update_replace_buttons()
 
 
 func _error_text(error: Dictionary) -> String:
@@ -529,6 +582,201 @@ static func thousands(value: int) -> String:
 		out = "," + digits.right(3) + out
 		digits = digits.left(digits.length() - 3)
 	return ("-" if value < 0 else "") + digits + out
+
+
+# --- Replace --------------------------------------------------------------------
+
+## Opens the replace row (Ctrl+H), its field focused; a working copy's
+## search only.
+func open_replace() -> void:
+	if not can_replace():
+		return
+	_replacing = true
+	_replace_field.show()
+	_apply_replace()
+	_replace_field.focus_text()
+
+
+## Closes the replace row; the matches show as found again.
+func close_replace() -> void:
+	if not _replacing:
+		return
+	var focused: bool = _replace_field.text_box().has_focus()
+	_replacing = false
+	_replace_field.hide()
+	_apply_replace()
+	if focused:
+		_field.focus_text()
+
+
+## Whether the replace row is open.
+func is_replacing() -> bool:
+	return _replacing
+
+
+## Whether the search can replace: open, of the working copy.
+func can_replace() -> bool:
+	return session != null and _open and searched_rev().is_empty()
+
+
+## Why Replace is greyed (a key), or "" when it is not.
+func replace_reason() -> String:
+	return "Searched a commit" if not searched_rev().is_empty() else ""
+
+
+## Whether there are matching lines to replace (not only names).
+func has_lines() -> bool:
+	return int(_info.get("lines", 0)) > 0
+
+
+## What the replacement is (the replace field's text).
+func replacement() -> String:
+	return _replace_field.text()
+
+
+## Shows the replacement in the results and the preview while the row is
+## open on a working copy's search, and stops otherwise.
+func _apply_replace() -> void:
+	var on: bool = _replacing and searched_rev().is_empty()
+	_list.replacing = on
+	_preview.replacing = on
+	if session != null:
+		session.repo_search_set_replace(_replace_field.text(), on)
+	_preview.invalidate()
+	_update_replace_buttons()
+
+
+func _update_replace_buttons() -> void:
+	var reason: String = replace_reason()
+	for i: int in _replace_buttons.size():
+		var button: Button = _replace_buttons[i]
+		button.disabled = not reason.is_empty() or not has_lines()
+	_replace_field.text_box().editable = reason.is_empty()
+	_replace_field.tooltip_text = tr(reason) if not reason.is_empty() else ""
+
+
+func _update_replace_tooltips() -> void:
+	if _replace_buttons.size() < 2:
+		return
+	_replace_buttons[0].tooltip_text = TooltipCard.text_for(tr("Replace"), "Enter")
+	# The key is the action's (registered after the view is made: read on open).
+	_replace_buttons[1].tooltip_text = TooltipCard.text_for(tr("Replace all"),
+			Actions.shortcut_text(&"search.replace_all"))
+
+
+## Replaces the selected match's line and moves to the next match (Enter
+## in the replace field); without one, selects the first.
+func replace_selected() -> void:
+	var line: int = int(_info.get("selected", -1))
+	if line < 0:
+		step(true)
+		return
+	replace_line(line, String(selected_match().get("path", "")))
+
+
+## Replaces the matches of listed line `line` (in `path`) and moves to the
+## next match. Quiet unless the line was left.
+func replace_line(line: int, path: String) -> void:
+	if line < 0 or not _replacing or not can_replace():
+		return
+	_saved_first(PackedStringArray([path]), func() -> void:
+		_start_replace("line", line)
+		step(true))
+
+
+## Replaces every listed match of file `file` (at `path`).
+func replace_file(file: int, path: String) -> void:
+	if file < 0 or not _replacing or not can_replace():
+		return
+	_saved_first(PackedStringArray([path]), func() -> void: _start_replace("file", file))
+
+
+## Replaces every listed match (Ctrl+Alt+Enter); a capped search's rerun
+## lists the rest.
+func replace_all() -> void:
+	if not _replacing or not can_replace() or not has_lines():
+		return
+	var paths: PackedStringArray = PackedStringArray()
+	if unsaved != null and unsaved.is_dirty():
+		paths = String(session.repo_search_text("paths").get("text", "")).split("\n", false)
+	_saved_first(paths, func() -> void: _start_replace("all", 0))
+
+
+## Takes back the newest replace (Edit → Undo, the toast's Undo).
+func undo_replace() -> void:
+	if session == null:
+		return
+	var job: int = session.undo_search_replace()
+	if job >= 0:
+		_replace_jobs[job] = "undo"
+
+
+## Runs `run`, after Changes' Save / Discard / Cancel question when its
+## unsaved edits are to one of `paths`.
+func _saved_first(paths: PackedStringArray, run: Callable) -> void:
+	if unsaved != null and unsaved.is_dirty() and paths.has(unsaved.path()):
+		unsaved.leave(run)
+	else:
+		run.call()
+
+
+func _start_replace(scope: String, index: int) -> void:
+	if session == null:
+		return
+	var job: int = session.repo_search_replace(scope, index, _replace_field.text())
+	if job >= 0:
+		_replace_jobs[job] = scope
+
+
+func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> void:
+	if not _replace_jobs.has(job):
+		return
+	var scope: String = _replace_jobs[job]
+	_replace_jobs.erase(job)
+	if feedback == null or feedback.toasts == null:
+		return
+	if not ok:
+		feedback.toasts.show_toast(tr("Replace failed") if scope != "undo" else tr("Undo failed"),
+				String(error.get("message", "")))
+		return
+	var done: Dictionary = session.search_replaced(job)
+	if String(done.get("kind", "")) == "undone":
+		var left: PackedStringArray = done.get("left", PackedStringArray())
+		if not left.is_empty():
+			feedback.toasts.show_toast(tr("Undid replace"), tr("Edited since, left: %s") % _names(left))
+		return
+	var replaced: int = int(done.get("replaced", 0))
+	var files: int = int(done.get("files", 0))
+	var notes: PackedStringArray = []
+	var changed: PackedStringArray = done.get("changed", PackedStringArray())
+	var not_text: PackedStringArray = done.get("not_text", PackedStringArray())
+	if not changed.is_empty():
+		notes.append(tr("Edited since, left: %s") % _names(changed))
+	if not not_text.is_empty():
+		notes.append(tr("Not UTF-8, left: %s") % _names(not_text))
+	var note: String = "  ·  ".join(notes)
+	if replaced == 0:
+		if not note.is_empty():
+			feedback.toasts.show_toast(tr("Nothing replaced"), note)
+		return
+	# A single line is quiet: its Undo is Edit → Undo.
+	if scope == "line" and note.is_empty():
+		return
+	var title: String = tr("Replaced %s in 1 file") % thousands(replaced) if files == 1 \
+			else tr("Replaced %s in %s files") % [thousands(replaced), thousands(files)]
+	var panel: PanelContainer = feedback.toasts.show_success(title, undo_replace, "Undo", [], note)
+	feedback.tie_undo(session, job, panel)
+
+
+## File names for a toast: the first three, then how many more.
+static func _names(paths: PackedStringArray) -> String:
+	var shown: PackedStringArray = []
+	for i: int in mini(3, paths.size()):
+		shown.append(paths[i].get_file())
+	var out: String = ", ".join(shown)
+	if paths.size() > 3:
+		out += " " + TranslationServer.translate("+%d more") % (paths.size() - 3)
+	return out
 
 
 # --- Preview --------------------------------------------------------------------
@@ -706,6 +954,15 @@ func files_split() -> HSplitContainer:
 
 func field() -> FilterField:
 	return _field
+
+
+func replace_field() -> FilterField:
+	return _replace_field
+
+
+## Replace and Replace all in the replace field.
+func replace_buttons() -> Array[Button]:
+	return _replace_buttons
 
 
 func results() -> SearchResultsList:

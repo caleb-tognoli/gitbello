@@ -18,6 +18,7 @@ use crate::search::{
     PreviewLoad, PreviewLoader, PreviewText, ResultLine, SearchLoad, SearchLoader, SearchQuery,
     SearchResults, SearchStop,
 };
+use crate::search_files::Replacer;
 
 pub use crate::search::{SEARCH_JOB_LABEL as REPO_SEARCH_JOB_LABEL, SEARCH_PREVIEW_JOB_LABEL};
 
@@ -102,9 +103,27 @@ pub struct RepoSearch {
     /// without the file, the first line once the results are read.
     wanted: Option<(PathBuf, u32)>,
     preview: Option<SearchPreview>,
+    /// The replacement typed while the replace row is open.
+    replace: Option<String>,
+    /// What each match becomes under `replace` (a working copy's search
+    /// whose pattern compiles).
+    replacer: Option<Replacer>,
 }
 
 impl RepoSearch {
+    /// What the matches become while the replace row is open: `None` when
+    /// it is closed, or for a commit's search.
+    pub fn replacer(&self) -> Option<&Replacer> {
+        self.replacer.as_ref()
+    }
+
+    fn refresh_replacer(&mut self) {
+        self.replacer = match (&self.replace, &self.query.rev) {
+            (Some(template), None) => Replacer::new(&self.query, template).ok(),
+            _ => None,
+        };
+    }
+
     pub fn query(&self) -> &SearchQuery {
         &self.query
     }
@@ -354,6 +373,7 @@ impl Runtime {
         search.loader = (!query.is_empty())
             .then(|| SearchLoader::submit(&self.scheduler, key, toplevel, query.clone()).0);
         search.query = query;
+        search.refresh_replacer();
         search.swaps += 1;
         search.selected = None;
         search.wanted = None;
@@ -361,6 +381,22 @@ impl Runtime {
             search.preview = None;
         }
         search.refresh_rows();
+        self.pending.push(RuntimeEvent::RepoSearchChanged {
+            repo: key.to_path_buf(),
+        });
+    }
+
+    /// Shows what each match becomes under `template` (the replace row is
+    /// open), or stops (`None`); the rows and the preview read it.
+    pub fn set_search_replace(&mut self, key: &Path, template: Option<String>) {
+        let Some(search) = self.repos.get_mut(key).and_then(|s| s.repo_search.as_mut()) else {
+            return;
+        };
+        if search.replace == template {
+            return;
+        }
+        search.replace = template;
+        search.refresh_replacer();
         self.pending.push(RuntimeEvent::RepoSearchChanged {
             repo: key.to_path_buf(),
         });

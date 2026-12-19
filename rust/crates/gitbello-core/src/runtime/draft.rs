@@ -95,7 +95,8 @@ impl DraftOp {
             Self::Indent { first, last, .. } => Some((*first.min(last), *first.max(last))),
             Self::PasteLines { caret, .. } => Some((caret.0, caret.0)),
             Self::ReplaceFound { at: Some(at), .. } => Some((at.0, at.0)),
-            Self::ReplaceFound { at: None, .. } => Some((0, usize::MAX)),
+            // Replacing every match leaves the blocks' lines (see `apply`).
+            Self::ReplaceFound { at: None, .. } => None,
             Self::Undo | Self::Redo => None,
         }
     }
@@ -111,7 +112,8 @@ impl DraftOp {
     }
 
     /// Applies the edit; the caret it leaves (`None` when nothing changed).
-    fn apply(self, draft: &mut Draft, now: Instant) -> Option<Caret> {
+    /// Replacing every match leaves `blocks`' lines as they are.
+    fn apply(self, draft: &mut Draft, now: Instant, blocks: &[(usize, usize)]) -> Option<Caret> {
         match self {
             Self::Replace {
                 from,
@@ -159,7 +161,8 @@ impl DraftOp {
                 at,
                 caret,
             } => {
-                let (count, after) = draft.replace_found(&query, &template, at, caret, now);
+                let (count, after) =
+                    draft.replace_found_outside(&query, &template, at, caret, now, blocks);
                 (count > 0).then_some(after)
             }
             Self::Undo => draft.undo(),
@@ -172,11 +175,28 @@ impl DraftOp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReplaceOutcome {
     pub replaced: usize,
-    /// Matches on removed lines, left (Replace all only).
+    /// Matches left (Replace all only): on removed lines, or in the
+    /// conflict resolver on the open blocks' sides.
     pub skipped: usize,
     /// The caret after the last replacement (`None` when nothing changed,
     /// or the edit waits for the draft to load).
     pub caret: Option<Caret>,
+}
+
+/// How many of `query`'s matches the resolver shows in its open blocks
+/// (ours, theirs, and the base when shown).
+fn block_matches(conflict: &ConflictState, query: &FindQuery) -> usize {
+    let Some(file) = conflict.file() else {
+        return 0;
+    };
+    conflict
+        .layout()
+        .unified
+        .iter()
+        .filter(|row| row.block.is_some())
+        .filter_map(|row| file.line(row.line?))
+        .map(|text| query.line_ranges(text).len())
+        .sum()
 }
 
 /// How many of `query`'s matches sit on `diff`'s removed lines.
@@ -600,7 +620,10 @@ pub(super) fn draft_card_changed(
     let Some(file) = state.draft_card() else {
         return;
     };
-    if recount_draft_card(state, file) {
+    let slot = DiffSlot::Stream(StreamHost::Changes, file);
+    if state.resolver_in(slot).is_some() {
+        conflict_card_changed(state, slot, repo, out);
+    } else if recount_draft_card(state, file) {
         out.push(RuntimeEvent::StreamFindChanged {
             repo: repo.to_path_buf(),
             host: StreamHost::Changes,
@@ -917,7 +940,7 @@ pub(super) fn apply_draft(
                             if op.touches(&draft, &blocks) {
                                 continue;
                             }
-                            if let Some(caret) = op.apply(&mut draft, at) {
+                            if let Some(caret) = op.apply(&mut draft, at, &blocks) {
                                 slot.caret = Some(caret);
                             }
                         }
@@ -1118,7 +1141,7 @@ impl Runtime {
         if op.touches(draft, &blocks) {
             return None;
         }
-        let caret = op.apply(draft, now);
+        let caret = op.apply(draft, now, &blocks);
         if caret.is_some() {
             slot.caret = caret;
         }
@@ -1148,15 +1171,17 @@ impl Runtime {
         caret: Caret,
     ) -> Option<ReplaceOutcome> {
         let state = self.repos.get(key)?;
-        let target = state.draft.as_ref()?.target;
+        let slot = state.draft.as_ref()?;
+        let target = slot.target;
         let query = state.find_query(FindSlot::Diff(target))?.clone();
-        let skipped = if at.is_none() {
-            state
+        let resolver = state.resolver_in(target).filter(|_| slot.conflict);
+        let skipped = match (at, resolver) {
+            (Some(_), _) => 0,
+            (None, Some(conflict)) => block_matches(conflict, &query),
+            (None, None) => state
                 .diff_in(target)
                 .and_then(DiffState::diff)
-                .map_or(0, |diff| removed_matches(diff, &query))
-        } else {
-            0
+                .map_or(0, |diff| removed_matches(diff, &query)),
         };
         let op = DraftOp::ReplaceFound {
             query,

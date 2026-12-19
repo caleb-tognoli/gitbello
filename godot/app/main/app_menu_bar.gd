@@ -17,7 +17,7 @@ const MENUS: Array[Array] = [
 		&"repo.init", &"", &"tab.close", &"", &"app.settings", &"", &"app.quit"]],
 	["Edit", [&"edit.undo", &"edit.operation_log", &"", &"diff.copy", &"diff.select_all", &"",
 		&"view.find", &"diff.find", &"diff.replace", &"diff.replace_all", &"diff.find_next", &"diff.find_previous",
-		&"search.open",
+		&"search.open", &"search.replace", &"search.replace_all",
 		&"history.next_match", &"history.previous_match", &"search.next_match", &"search.previous_match"]],
 	["View", [&"view.changes", &"view.history", &"view.shelves", &"view.compare", &"view.file_history",
 		&"view.search", &"", &"view.manage", &"view.toggle_pin", &"view.close", &"", &"view.activity", &"",

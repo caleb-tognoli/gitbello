@@ -237,7 +237,7 @@ func _ready() -> void:
 	_diff_view.editor = DiffEditing.new(_diff_view)
 	_diff_view.editor.session = session
 	var find: DiffFind = _diff_view.enable_find(func() -> RepoSession: return session, "changes",
-			func() -> bool: return not _is_conflict_info(session.diff_info()))
+			func() -> bool: return not session.diff_info().has("conflict_bar"))
 	find.replace_toast = func(text: String, note: String) -> void:
 		if feedback != null:
 			feedback.toasts.show_success(text, Callable(), "Undo", [], note)

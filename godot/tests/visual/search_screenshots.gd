@@ -11,15 +11,23 @@ extends Node
 ## of the list), a folded file, F3 into another
 ## file, a long minified line, a match's menu, Copy results' toast, a regex,
 ## a failed regex, no match with an option on, the 10,000-match cap,
-## History's commit menu with Search in this commit… and that commit's search
-## with its chip; then the results, a name-only match (2x crop), Context
-## lines, the options, the cap and the commit's search in the light theme. Each shot prints what the field
-## counts and the selected match, and the file rows with their status codes.
+## Replace (Ctrl+H): the row open with the matches struck and their
+## replacements (2x crops of the list and of the preview), a hovered line's
+## and a hovered file's Replace button (2x crops), Replace in file's toast
+## (then undone), a regex replacement with `$1`, the capped search and Replace
+## all's toast with the rest listed (then undone); History's commit menu with
+## Search in this commit… and that commit's search with its chip and the
+## greyed replace row; then the results, a name-only match (2x crop), Context
+## lines, the options, the cap, the replace shots (but the regex and the cap)
+## and the commit's search in the light theme. Each shot prints what the field
+## counts and the selected match, and the file rows with their status codes;
+## with the replace row open, its text and the first lines with their struck
+## and inserted columns.
 ## Pass --repo=<repository built by tests/visual/search_prep.sh>
 ## --out=<directory> and set GITBELLO_CONFIG to a scratch config before
-## launching windowed (read-only on the repository; it saves Search's options,
-## the context lines setting and the last query, and copies nothing to the
-## clipboard).
+## launching windowed (it replaces in the repository's files and undoes each
+## replace; it saves Search's options, the context lines setting and the last
+## query, and copies nothing to the clipboard).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -150,6 +158,7 @@ func _ready() -> void:
 	if not await _query("item"):
 		return
 	await _shot("capped")
+	await _replace_shots("", list)
 
 	# History's commit menu, then that commit's tree.
 	page.show_view(WorktreeView.View.HISTORY)
@@ -166,6 +175,7 @@ func _ready() -> void:
 	if not await _query("seen"):
 		return
 	await _shot("commit-search")
+	print("  REPLACE greyed: %s" % Actions.disabled_reason(&"search.replace"))
 
 	Actions.run_action(&"view.theme_light")
 	_search.set_scope({})
@@ -186,6 +196,7 @@ func _ready() -> void:
 	if not await _query("item"):
 		return
 	await _shot("capped-light")
+	await _replace_shots("-light", list)
 	page.show_view(WorktreeView.View.HISTORY)
 	await get_tree().process_frame
 	if not Actions.run_action(&"commit.search"):
@@ -276,6 +287,16 @@ func _shot(file_name: String, popup: Window = null, anchor: Vector2 = Vector2(-1
 					" (name only)" if bool(data.get("name_only", false)) else ""])
 	if not rows.is_empty():
 		print("  FILES " + " | ".join(rows))
+	if _search.is_replacing():
+		var lines: PackedStringArray = PackedStringArray()
+		for row: int in mini(list.row_count(), 40):
+			var data: Dictionary = list.row_data(row)
+			if String(data.get("kind", "")) == "line" and lines.size() < 3:
+				lines.append("%s:%s %s old%s new%s" % [data.get("path", ""), data.get("number", 0),
+						String(data.get("text", "")).strip_edges().left(70), Array(data.get("ranges", [])),
+						Array(data.get("new_ranges", []))])
+		print("  REPLACE '%s' buttons %s | %s" % [_search.replacement(),
+				"off" if _search.replace_buttons()[1].disabled else "on", " | ".join(lines)])
 
 
 ## Files matching by name: `session` (its name above its lines), `lgn`
@@ -337,3 +358,95 @@ func _crop(file_name: String, rect: Rect2, scale: int) -> void:
 	_step += 1
 	cropped.save_png(path)
 	print("SHOT %s" % path)
+
+
+## Replace: the row open on `token` → `credential` (2x crops of the list and
+## of the preview's selected line), a hovered line's and file's button (2x
+## crops), Replace in file's toast, undone; in the dark theme also a regex
+## replacement and Replace all on the capped search, undone.
+func _replace_shots(suffix: String, list: SearchResultsList) -> void:
+	_main.toasts().close_all()
+	if not await _query("token"):
+		return
+	Actions.run_action(&"search.replace")
+	_search.replace_field().set_text("credential")
+	if not await _wait(func() -> bool: return _first_inserted(list)):
+		return
+	_search.preview().invalidate()
+	await _shot("replace-row" + suffix)
+	await _crop("replace-row-crop" + suffix, Rect2(_search.field().get_global_rect().position,
+			Vector2(list.size.x, 300.0)), 2)
+	# Around the selected match's line.
+	var preview: Rect2 = _search.preview().get_global_rect()
+	var line: int = maxi(1, int(_session.repo_search_preview_info().get("line", 1)))
+	var top: float = (line - 1) * _search.preview().row_height() - _search.preview().scroll_offset()
+	await _crop("replace-preview-crop" + suffix, Rect2(preview.position + Vector2(0.0, maxf(0.0, top - 50.0)),
+			Vector2(minf(preview.size.x, 700.0), 120.0)), 2)
+	var line_row: int = 1
+	while line_row < list.row_count() and String(list.row_data(line_row).get("kind", "")) != "line":
+		line_row += 1
+	for entry: Array in [[line_row, "replace-hover-line"], [0, "replace-hover-file"]]:
+		var row: int = int(entry[0])
+		var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+		motion.position = list.replace_button_rect(row).get_center()
+		list._gui_input(motion)
+		await _shot(String(entry[1]) + suffix)
+		await _crop(String(entry[1]) + "-crop" + suffix, Rect2(list.get_global_rect().position
+				+ Vector2(0.0, maxf(0.0, list.row_top(row) - list.scroll_offset() - 40.0)), Vector2(list.size.x, 120.0)), 2)
+	var leave: InputEventMouseMotion = InputEventMouseMotion.new()
+	leave.position = Vector2(-10.0, -10.0)
+	list._gui_input(leave)
+	_search.replace_file(int(list.row_data(0).get("file", 0)), list.path_at(0))
+	if await _wait(func() -> bool: return _toast_shown()):
+		await _shot("replace-file-toast" + suffix)
+	await _undo()
+	if not suffix.is_empty():
+		return
+	_search.field().set_option("regex", true)
+	_search.replace_field().set_text("pub $1: Box<str>")
+	if not await _query("pub (\\w+): String"):
+		return
+	await _wait(func() -> bool: return _first_inserted(list))
+	_search.preview().invalidate()
+	await _shot("replace-regex")
+	await _crop("replace-regex-crop", Rect2(_search.field().get_global_rect().position, Vector2(list.size.x, 200.0)), 2)
+	_search.field().set_option("regex", false)
+	_search.replace_field().set_text("entry")
+	if not await _query("item"):
+		return
+	await _wait(func() -> bool: return _first_inserted(list))
+	await _shot("replace-capped")
+	_main.toasts().close_all()
+	Actions.run_action(&"search.replace_all")
+	if await _wait(func() -> bool: return _toast_shown()):
+		Actions.run_action(&"repo.refresh")
+		await _wait(func() -> bool:
+			return String(_search.info().get("state", "")) == "done" and not bool(_search.info().get("capped", true)))
+		# The preview reads the file again: its second line replaced.
+		await _wait(func() -> bool:
+			_search.preview().invalidate()
+			return String(_search.preview().row_data(1).get("text", "")).begins_with("entry"))
+		await _shot("replace-all-capped-toast")
+	await _undo()
+	_search.replace_field().set_text("credential")
+
+
+func _first_inserted(list: SearchResultsList) -> bool:
+	for row: int in mini(list.row_count(), 20):
+		if not (list.row_data(row).get("new_ranges", PackedInt32Array()) as PackedInt32Array).is_empty():
+			return true
+	return false
+
+
+func _toast_shown() -> bool:
+	return Array(_main.toasts().toast_texts()).any(func(text: String) -> bool: return text.begins_with("Replaced"))
+
+
+## Takes the newest replace back and waits for the search to list the
+## files as they were.
+func _undo() -> void:
+	_search.undo_replace()
+	await _wait(func() -> bool: return _session.newest_undo() != "search_replace")
+	_main.toasts().close_all()
+	Actions.run_action(&"repo.refresh")
+	await _settled()

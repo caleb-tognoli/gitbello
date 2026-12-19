@@ -395,6 +395,7 @@ func setup(value: RepoSession) -> void:
 	_file_view.date_format = _history.commit_list().date_text
 	_search.session = session
 	_search.feedback = feedback
+	_search.unsaved = _changes.unsaved()
 	_changes.feedback = feedback
 	_changes.ops = _ops
 	_ops.session = session

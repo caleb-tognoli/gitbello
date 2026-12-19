@@ -798,7 +798,22 @@ impl Draft {
         caret: Caret,
         now: Instant,
     ) -> (usize, Caret) {
-        let (count, after) = self.replace_matches(query, template, at, caret, now);
+        self.replace_found_outside(query, template, at, caret, now, &[])
+    }
+
+    /// [`Draft::replace_found`] leaving the lines of `keep` (first and
+    /// last line of each range) as they are: replacing every match skips
+    /// them (a conflict's blocks).
+    pub fn replace_found_outside(
+        &mut self,
+        query: &FindQuery,
+        template: &str,
+        at: Option<(usize, u32, u32)>,
+        caret: Caret,
+        now: Instant,
+        keep: &[(usize, usize)],
+    ) -> (usize, Caret) {
+        let (count, after) = self.replace_matches(query, template, at, caret, now, keep);
         self.last_replaced = count;
         (count, after)
     }
@@ -815,6 +830,7 @@ impl Draft {
         at: Option<(usize, u32, u32)>,
         caret: Caret,
         now: Instant,
+        keep: &[(usize, usize)],
     ) -> (usize, Caret) {
         if let Some((line, start, end)) = at {
             let Some(text) = self.lines.get(line).map(|l| l.text.clone()) else {
@@ -835,6 +851,9 @@ impl Draft {
         let mut count = 0;
         let mut changed: Vec<(usize, crate::diff::find::Replaced)> = Vec::new();
         for (index, line) in self.lines.iter().enumerate().take(shown) {
+            if keep.iter().any(|&(s, e)| s <= index && index <= e) {
+                continue;
+            }
             if let Some(done) = query.replace_in(&line.text, template, None) {
                 first.get_or_insert(index);
                 last = index;

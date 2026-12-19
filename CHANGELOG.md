@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Replace in Search
+- **Ctrl+H** in Search (Edit → Replace in files) opens a replace row under the field:
+  every match shows struck through with its replacement after it, in the results and the
+  preview. Enter replaces the selected match and moves on, a hovered row's button replaces
+  its line or its file's matches, and Ctrl+Alt+Enter replaces every listed match. A toast
+  says how many with Undo (Edit → Undo too); files edited since or not UTF-8 are left and
+  named. Working copy only.
+- Search's **Regex** uses Find in file's syntax (`\d`, `\b`, lazy `*?`, named groups),
+  so the matches shown are the ones replaced; a bad pattern says why.
+
 ### History graph
 - Settings → Interface → Graph lanes sets how many lanes History's graph draws (12 by
   default, was a fixed 24). Lanes past it fold into one grey dashed lane instead of
@@ -58,6 +68,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   find bar: Enter replaces the current match, Ctrl+Alt+Enter replaces every match in the
   file as one undo step and says how many in a toast. With Regex, `$1` and `\n` work in
   the replacement. Replacing is an unsaved edit, like typing.
+- Find works in the conflict resolver, in One file and in All files' cards: it searches
+  both sides of each block (the base with Show base) and the lines between them, and its
+  count follows each choice. Replace writes the lines between the blocks and the chosen
+  ones, and Replace all's toast counts the matches it left in the blocks.
 
 ### Syntax highlighting
 - A regex with a quote inside a template's `${…}` (JavaScript, TypeScript) or a string's

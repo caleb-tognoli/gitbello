@@ -2559,16 +2559,23 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 			func() -> void: current_page().ops().undo_worktree_move(), PackedStringArray(),
 			func() -> bool: return is_ready.call() and not session.call().newest_worktree_move().is_empty(),
 			_says("No moved worktree"))
+	# A replace in Search's files, undone from any view.
+	Actions.register(&"search.undo_replace", "Undo replace in files", "Search",
+			func() -> void: current_view().search().undo_replace(), PackedStringArray(),
+			func() -> bool: return is_ready.call() and session.call().newest_undo() == "search_replace",
+			_says("No replace to undo"))
 	var kinds: Dictionary[String, StringName] = {
 		"discard": &"changes.undo_discard", "apply_patch": &"changes.undo_discard",
 		"ignore_rule": &"changes.undo_ignore",
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
-		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move"}
+		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move",
+		"search_replace": &"search.undo_replace"}
 	var labels: Dictionary[String, String] = {
 		"discard": "Undo discard", "apply_patch": "Undo apply patch",
 		"ignore_rule": "Undo ignore rule", "save": "Undo save",
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
-		"hide": "Undo hide edits", "show": "Undo show edits", "worktree_move": "Undo move worktree"}
+		"hide": "Undo hide edits", "show": "Undo show edits", "worktree_move": "Undo move worktree",
+		"search_replace": "Undo replace in files"}
 	var newest: Callable = func() -> String:
 		return String(session.call().newest_undo()) if is_ready.call() else ""
 	# The ignore stack also holds hidden and shown edits: name what Undo takes back.
@@ -3560,6 +3567,26 @@ func _register_search_actions() -> void:
 			func() -> void: search.call().field().clear_options(), PackedStringArray(),
 			func() -> bool: return shown.call() and search.call().has_options(),
 			func() -> String: return _or(not_shown.call(), "No options on"))
+	# Replace (SEARCH.md): Ctrl+H opens the replace row of a working copy's
+	# search; Ctrl+Alt+Enter replaces every listed match.
+	var can_replace: Callable = func() -> bool: return shown.call() and search.call().can_replace()
+	var no_replace: Callable = func() -> String:
+		var why: String = not_shown.call()
+		return why if not why.is_empty() else String(search.call().replace_reason())
+	Actions.register(&"search.replace", "Replace in files", "Search",
+			func() -> void: search.call().open_replace(), PackedStringArray(["Ctrl+H"]), can_replace,
+			no_replace).in_text_fields = true
+	var replacing: Callable = func() -> bool: return can_replace.call() and search.call().is_replacing()
+	var replace_all: ActionRegistry.Action = Actions.register(&"search.replace_all", "Replace all in files",
+			"Search", func() -> void: search.call().replace_all(), PackedStringArray(["Ctrl+Alt+Enter"]),
+			func() -> bool: return replacing.call() and search.call().has_lines(),
+			func() -> String:
+				var why: String = no_replace.call()
+				if not why.is_empty():
+					return why
+				return "Open the replace row" if not search.call().is_replacing() else "No matches")
+	replace_all.visible = replacing
+	replace_all.in_text_fields = true
 	var has_target: Callable = func() -> bool: return shown.call() and not search.call().target_path().is_empty()
 	var no_target: Callable = func() -> String: return _or(not_shown.call(), "Select a match")
 	# The working copy's file: a commit's is not on disk.

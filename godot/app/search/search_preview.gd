@@ -4,7 +4,13 @@ extends DiffView
 ## (`RepoSession.repo_search_preview_lines`): the diff view's unchanged lines
 ## with one number column, every match tinted and the selected match's line
 ## more strongly (`marks`, `current`). Read-only; text selects and copies as
-## in any diff.
+## in any diff. With Search's replace row open, a line's matches are struck
+## through with their replacement after each (`inserted`), as the results
+## show them.
+
+## Whether rows show replacements (the replace row is open), so a line whose
+## matches are all replaced by "" still shows them struck through.
+var replacing: bool = false
 
 
 func _init() -> void:
@@ -37,3 +43,38 @@ func go_to_line(line_index: int) -> void:
 func shows_line(line_index: int) -> bool:
 	var top: float = line_index * row_height()
 	return top >= scroll_offset() and top + row_height() <= scroll_offset() + size.y
+
+
+func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, rect: Rect2, baseline: float,
+		bg: Color) -> void:
+	var inserted: PackedInt32Array = data.get("inserted", PackedInt32Array())
+	var marks: PackedInt32Array = data.get("marks", PackedInt32Array())
+	if inserted.is_empty() and not _replacing(data):
+		super(data, kind, row, side, left, rect, baseline, bg)
+		return
+	# The matches and their replacements tinted here, under the text; the
+	# view's own match tint left out.
+	var skip: int = int(_h_scroll.value / _char_width) if _char_width > 0.0 else 0
+	var column_x: Callable = func(column: int) -> float: return left + (column - skip) * _char_width
+	var middle: float = roundf(baseline - _font.get_ascent(_font_size) * 0.3) + 0.5
+	for pair: Array in [[marks, &"replace_old_bg"], [inserted, &"replace_new_bg"]]:
+		var ranges: PackedInt32Array = pair[0]
+		var color: Color = get_theme_color(pair[1], SearchResultsList.RESULTS_THEME_TYPE)
+		for i: int in range(0, ranges.size() - 1, 2):
+			var from: float = maxf(column_x.call(ranges[i]), left)
+			var to: float = minf(column_x.call(ranges[i + 1]), rect.end.x)
+			if to > from:
+				draw_rect(Rect2(from, rect.position.y, to - from, rect.size.y), color)
+	var shown: Dictionary = data.duplicate()
+	shown["marks"] = PackedInt32Array()
+	super(shown, kind, row, side, left, rect, baseline, bg)
+	var strike: Color = get_theme_color(&"strike_color", SearchResultsList.RESULTS_THEME_TYPE)
+	for i: int in range(0, marks.size() - 1, 2):
+		var from: float = maxf(column_x.call(marks[i]), left)
+		var to: float = minf(column_x.call(marks[i + 1]), rect.end.x)
+		if to > from:
+			draw_line(Vector2(from, middle), Vector2(to, middle), strike, 1.0)
+
+
+func _replacing(data: Dictionary) -> bool:
+	return replacing and not (data.get("marks", PackedInt32Array()) as PackedInt32Array).is_empty()

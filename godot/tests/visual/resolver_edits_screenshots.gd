@@ -6,9 +6,15 @@ extends Node
 ## before a block choice (2x crop), the line the choice wrote typed, the same
 ## side by side (the right side), and the file saved with one block left.
 ## Each shot prints the caret's line, the blocks left and the unsaved state.
+## Then Find in the resolver, in a repository of its own (diff3 markers, two
+## blocks): the bar over both blocks' sides and the lines between, Show base
+## counting the bases, a choice, a typed line counted, Ctrl+H's replace row,
+## Replace all's toast with the matches left in the open block, and side by
+## side; each with a 2x crop of the bar, printing its count.
 ## Pass --work=<empty directory> --out=<directory>, with GITBELLO_CONFIG set
-## to a scratch file (it saves the diff's text mode). It builds a repository
-## per theme in <work> (a merge stopped on two conflicts) and edits there.
+## to a scratch file (it saves the diff's text mode and Show base). It
+## builds two repositories per theme in <work> (merges stopped on
+## conflicts) and edits there.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const FILE: String = "player.gd"
@@ -95,7 +101,111 @@ func _ready() -> void:
 		_session.discard_draft()
 		_main.close_tab(0)
 		await get_tree().process_frame
+		if not await _walk_find(theme):
+			return
 	get_tree().quit(0)
+
+
+## Find and Replace in the resolver of a merge stopped on two blocks whose
+## sides and bases name `health`.
+func _walk_find(theme: String) -> bool:
+	var repo: String = _work.path_join(theme + "-find")
+	_build_find_repo(repo)
+	var page: RepoTab = _main.open_repo(repo)
+	_session = page.session
+	if not await _wait(func() -> bool: return _session.is_ready() and _session.change_count() >= 1):
+		return false
+	page.show_view(WorktreeView.View.CHANGES)
+	_changes = page.changes()
+	_unsaved = _changes.unsaved()
+	_diff = _changes.diff_view()
+	_panel = _changes.diff_panel()
+	_panel.choose_mode("unified")
+	_list = _changes.list()
+	_list.grab_focus()
+	_list.select_only(_session.change_index(FILE))
+	if not await _wait(func() -> bool:
+		return _changes.has_conflict_blocks() and bool(_session.draft_status().get("ready", false))):
+		return false
+	var find: DiffFind = _diff.find
+	_diff.grab_focus()
+	find.open()
+	find.field().set_text("health")
+	# Both blocks' sides and the line between them: 2 + 3 + 1.
+	if not await _wait(func() -> bool: return find.match_count() == 6):
+		return false
+	await _shot_find("find-in-the-resolver", theme, find)
+	_session.show_conflict_base(true)
+	if not await _wait(func() -> bool: return find.match_count() == 8):
+		return false
+	await _shot_find("find-with-show-base", theme, find)
+	_session.show_conflict_base(false)
+	if not await _wait(func() -> bool: return find.match_count() == 6):
+		return false
+	_changes.resolve_block(0, "ours")
+	if not await _wait(func() -> bool: return _diff.block_count == 1 and find.match_count() == 5):
+		return false
+	await _shot_find("find-after-a-choice", theme, find)
+	_type_at_end("	if health", "  # no health left")
+	if not await _wait(func() -> bool: return _unsaved.is_dirty() and find.match_count() == 6):
+		return false
+	await _shot_find("find-counts-a-typed-line", theme, find)
+	_diff.grab_focus()
+	find.open_replace()
+	find.replace_field().set_text("hp")
+	if not await _wait(func() -> bool: return find.is_replacing()):
+		return false
+	await _shot_find("replace-row-in-the-resolver", theme, find)
+	find.replace_all()
+	if not await _wait(func() -> bool: return find.match_count() == 3):
+		return false
+	await _shot_find("replace-all-leaves-the-open-block", theme, find)
+	_panel.choose_mode("split")
+	if not await _wait(func() -> bool: return _diff.side_by_side and find.match_count() == 3):
+		return false
+	await _shot_find("find-side-by-side", theme, find)
+	_panel.choose_mode("unified")
+	find.close()
+	var text: String = ""
+	for row: int in _diff.row_count():
+		text += String(_diff.row_data(row).get("text", "")) + "\n"
+	print("REPLACED rows: hp=%d health=%d blocks=%d" % [text.count("hp"), text.count("health"), _diff.block_count])
+	_main.toasts().close_all()
+	_session.discard_draft()
+	_main.close_tab(0)
+	await get_tree().process_frame
+	return true
+
+
+func _build_find_repo(repo: String) -> void:
+	DirAccess.make_dir_recursive_absolute(repo)
+	_git(repo, ["init", "-q", "-b", "main"])
+	_write(repo, BASE)
+	_git(repo, ["add", "."])
+	_commit(repo, "Add the player")
+	_git(repo, ["branch", "topic"])
+	_write(repo, BASE.replace("health: int = 3", "health: int = 5") \
+			.replace("	health -= amount\n", "	health = maxi(health - amount, 0)\n"))
+	_commit(repo, "More health")
+	_git(repo, ["checkout", "-q", "topic"])
+	_write(repo, BASE.replace("health: int = 3", "health: int = 4") \
+			.replace("	health -= amount\n", "	health -= amount * 2\n"))
+	_commit(repo, "Harder game")
+	_git(repo, ["checkout", "-q", "main"])
+	_git(repo, ["-c", "user.name=Shots", "-c", "user.email=shots@example.com", "-c", "merge.conflictStyle=diff3",
+			"merge", "-q", "--no-edit", "topic"])
+
+
+## The window with a 2x crop of the find bar; prints the count.
+func _shot_find(file_name: String, theme: String, find: DiffFind) -> void:
+	for frame: int in 30:
+		await get_tree().process_frame
+	var image: Image = get_viewport().get_texture().get_image()
+	var stem: String = _next_stem(file_name, theme)
+	image.save_png(_out.path_join(stem + ".png"))
+	_save_crop(image, find.get_global_rect().grow(8), 2, _out.path_join(stem + "-bar.png"))
+	print("SHOT %s  count=%s matches=%d blocks=%d dirty=%s replacing=%s" % [_out.path_join(stem + ".png"),
+			find.count_text(), find.match_count(), _diff.block_count, _unsaved.is_dirty(), find.is_replacing()])
 
 
 func _walk(theme: String) -> bool:

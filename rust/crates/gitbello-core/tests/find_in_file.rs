@@ -1,6 +1,7 @@
 //! Find in file (docs/DIFF_VIEW.md § Find) through the runtime on real
 //! temporary repositories: the whole file is searched once the old file is
-//! read, a match in a collapsed gap opens it, and the blame is searched too.
+//! read, a match in a collapsed gap opens it, and the blame is searched too;
+//! the conflict resolver finds in the rows it shows.
 
 use crate::support;
 
@@ -9,10 +10,12 @@ use std::path::{Path, PathBuf};
 use gitbello_core::blame::{BlameLoad, BlameOptions};
 use gitbello_core::diff::find::{FindQuery, Placed};
 use gitbello_core::diff::LayoutRow;
+use gitbello_core::draft::EditKind;
+use gitbello_core::merge::BlockChoice;
 use gitbello_core::runtime::{
-    DiffSlot, FileHistoryRequest, FileSelection, FindSlot, Runtime, RuntimeEvent,
+    DiffSlot, DraftOp, FileHistoryRequest, FileSelection, FindSlot, Runtime, RuntimeEvent,
 };
-use support::rt::{open, poll_until};
+use support::rt::{ok, open, poll_until};
 use support::TestRepo;
 
 const CHANGES: FindSlot = FindSlot::Diff(DiffSlot::Changes);
@@ -226,4 +229,142 @@ fn the_blame_is_searched_line_by_line() {
         })
         .expect("blame found");
     assert_eq!(rows, [0, 1]);
+}
+
+/// Lines `l0`..`l19`, `l8` reading `x between`, with `changes` as given.
+fn conflict_text(changes: &[(usize, &str)]) -> String {
+    (0..20)
+        .map(|i| match changes.iter().find(|(at, _)| *at == i) {
+            Some((_, text)) => format!("{text}\n"),
+            None if i == 8 => "x between\n".to_owned(),
+            None => format!("l{i}\n"),
+        })
+        .collect()
+}
+
+/// The resolver's blocks, `(start, end)`.
+fn blocks(rt: &Runtime, key: &Path) -> Vec<(usize, usize)> {
+    rt.repo(key)
+        .and_then(|s| s.conflict())
+        .and_then(|c| c.file())
+        .map(|f| f.blocks.iter().map(|b| (b.start, b.end)).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn the_resolver_finds_in_the_rows_it_shows() {
+    let repo = TestRepo::init();
+    repo.commit(
+        "f.txt",
+        &conflict_text(&[(2, "base x 2"), (15, "base x 15")]),
+        "base",
+    );
+    repo.branch("other");
+    repo.commit(
+        "f.txt",
+        &conflict_text(&[(2, "ours x 2"), (15, "ours x 15")]),
+        "ours",
+    );
+    repo.checkout("other");
+    repo.commit(
+        "f.txt",
+        &conflict_text(&[(2, "theirs x 2"), (15, "theirs x 15")]),
+        "theirs",
+    );
+    repo.checkout("main");
+    repo.try_git(&[
+        "-c",
+        "merge.conflictStyle=diff3",
+        "merge",
+        "--no-edit",
+        "other",
+    ])
+    .expect_err("merge should conflict");
+    let (mut rt, key) = open(&repo);
+    rt.select_change(&key, Path::new("f.txt"), false);
+    poll_until(&mut rt, |rt, _| {
+        let s = rt.repo(&key);
+        let loaded = s
+            .and_then(|s| s.conflict())
+            .is_some_and(|c| !c.is_loading() && c.file().is_some());
+        loaded && s.is_some_and(|s| s.draft_status().ready)
+    });
+    assert_eq!(blocks(&rt, &key).len(), 2);
+    let found = |rt: &Runtime, split: bool| {
+        rt.repo(&key)
+            .and_then(|s| s.with_found(CHANGES, split, |found, _| found.len()))
+            .expect("the resolver's matches")
+    };
+    rt.set_find(&key, CHANGES, FindQuery::new("x", false, false));
+    // `x between`, and ours and theirs of both blocks; the base hidden.
+    assert_eq!(found(&rt, false), 5);
+    assert_eq!(found(&rt, true), 5);
+
+    // A choice: its block's other side goes, its chosen line stays.
+    ok(&mut rt, &key, |rt| {
+        rt.resolve_block(&key, Path::new("f.txt"), 0, BlockChoice::Theirs)
+    });
+    assert_eq!(found(&rt, false), 4);
+
+    // Typed between the blocks: the count follows the draft.
+    let at = blocks(&rt, &key)[0].0 - 1;
+    let typed = DraftOp::Replace {
+        from: (at, 0),
+        to: (at, 0),
+        text: "x".to_owned(),
+        kind: EditKind::Type,
+    };
+    assert!(rt.edit_draft(&key, typed).is_some());
+    assert_eq!(found(&rt, false), 5);
+
+    // Show base: the open block's base line counts too, once side by side.
+    rt.show_conflict_base(&key, true);
+    assert_eq!(found(&rt, false), 6);
+    assert_eq!(found(&rt, true), 6);
+    rt.show_conflict_base(&key, false);
+    assert_eq!(found(&rt, false), 5);
+
+    // Replace all writes the typable lines only, in one undo step; the
+    // open block's sides are counted as skipped.
+    let before = text(&rt, &key);
+    let all = rt.replace_found(&key, "y", None, (0, 0)).expect("replaced");
+    assert_eq!((all.replaced, all.skipped), (3, 2));
+    let after = text(&rt, &key);
+    assert!(
+        after.contains("theirs y 2\n") && after.contains("y between\n"),
+        "{after}"
+    );
+    assert!(
+        after.contains("ours x 15\n") && after.contains("theirs x 15\n"),
+        "{after}"
+    );
+    assert_eq!(blocks(&rt, &key).len(), 1);
+    assert_eq!(found(&rt, false), 2);
+    assert!(rt.edit_draft(&key, DraftOp::Undo).is_some());
+    assert_eq!(text(&rt, &key), before);
+    assert_eq!(found(&rt, false), 5);
+
+    // One match: on a typable line it is replaced, in a block it is not.
+    let line_of = |rt: &Runtime, wanted: &str| {
+        text(rt, &key)
+            .lines()
+            .position(|l| l == wanted)
+            .expect("the line")
+    };
+    let between = line_of(&rt, "x between");
+    let one = rt.replace_found(&key, "z", Some((between, 0, 1)), (between, 0));
+    assert_eq!(one.map(|o| (o.replaced, o.skipped)), Some((1, 0)));
+    let ours = line_of(&rt, "ours x 15");
+    let none = rt.replace_found(&key, "z", Some((ours, 5, 6)), (ours, 5));
+    assert_eq!(none.map(|o| o.replaced), Some(0));
+    assert_eq!(found(&rt, false), 4);
+}
+
+/// The resolver's file as it shows it (the draft's text).
+fn text(rt: &Runtime, key: &Path) -> String {
+    rt.repo(key)
+        .and_then(|s| s.conflict())
+        .and_then(|c| c.file())
+        .map(|f| String::from_utf8_lossy(&f.content).replace("\r\n", "\n"))
+        .unwrap_or_default()
 }

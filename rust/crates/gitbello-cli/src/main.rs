@@ -131,9 +131,11 @@ commands:
                                    --fold adds a Folded files group,
                                    --close closes a folder, --time times
                                    the tree's build
-  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--no-names] [--context N] [--paths <filter>] [--lines a..b] [--time]
-                                   who last changed each line (the working
-                                   copy without --rev; default lines 0..50)
+  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--no-names] [--context N] [--paths <filter>] [--lines a..b] [--time] [--replace <text> [--dry-run]]
+                                   Search's matches (the working copy
+                                   without --rev; default lines 0..50);
+                                   --replace previews and runs Replace all
+                                   (--dry-run: only the preview)
   palette-files <root> <query> [--limit N] [--time]
                                    the files the command palette lists for
                                    a query, with their scores (read-only)

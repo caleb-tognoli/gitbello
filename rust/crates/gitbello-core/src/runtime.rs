@@ -94,6 +94,7 @@ mod remotes;
 mod repo_search;
 mod reset;
 mod restack;
+mod search_replace;
 mod shelf_ops;
 mod shelve_lines;
 mod stack;
@@ -181,6 +182,10 @@ pub use restack::{
     CONTINUE_RESTACK_JOB_LABEL, READ_RESTACK_JOB_LABEL, RESTACK_CHECK_JOB_LABEL, RESTACK_JOB_LABEL,
     UNDO_RESTACK_JOB_LABEL,
 };
+pub use search_replace::{
+    ReplaceScope, ReplaceSummary, MAX_REPLACE_UNDO_BYTES, SEARCH_REPLACE_JOB_LABEL,
+    UNDO_SEARCH_REPLACE_JOB_LABEL,
+};
 pub use shelf_ops::{
     cleanup_scan, drop_shelves, move_branch_shelves, move_one_shelf, moved_message, BranchRename,
     DroppedShelf, MovedShelf, ShelfCandidate, DISCARD_SHELVES_JOB_LABEL, MAX_SHELF_OPS_UNDO,
@@ -198,8 +203,8 @@ pub use stack::{
 };
 use stream::{
     advance_changes_stream, apply_stream_diff, apply_stream_find, apply_stream_stats,
-    recount_draft_card, recount_file, refresh_card_picks, refresh_stream_picks, refresh_streams,
-    streams_after_status, Streams,
+    conflict_card_changed, recount_conflicted, recount_draft_card, recount_file,
+    refresh_card_picks, refresh_stream_picks, refresh_streams, streams_after_status, Streams,
 };
 pub use stream::{
     CardRows, ChangeStop, FileFound, StreamChange, StreamEntry, StreamFile, StreamFindInfo,
@@ -819,6 +824,8 @@ pub struct ConflictState {
     changes: bool,
     /// The repository's `writes_done` when the running load started.
     writes_seen: u64,
+    /// Find's last matches in its rows (cleared on each relayout).
+    found: FoundCache,
 }
 
 impl ConflictState {
@@ -840,6 +847,7 @@ impl ConflictState {
             states_job: None,
             changes: false,
             writes_seen: 0,
+            found: FoundCache::default(),
         }
     }
 
@@ -942,6 +950,7 @@ impl ConflictState {
     }
 
     fn relayout(&mut self, show_base: bool) {
+        self.found.clear();
         self.layout = self
             .file
             .as_ref()
@@ -1143,6 +1152,8 @@ pub struct RepoState {
     new_worktree: NewWorktreeState,
     shelf_ops: ShelfOpsState,
     fast_forward: FastForwardState,
+    /// Search's replace undos and finished replaces' summaries.
+    search_replace: search_replace::SearchReplaceState,
     stack: StackState,
     restack: RestackRepoState,
     /// The status plus the ignored paths, while the Ignored files chip is lit.
@@ -1249,6 +1260,7 @@ impl RepoState {
             new_worktree: NewWorktreeState::default(),
             shelf_ops: ShelfOpsState::default(),
             fast_forward: FastForwardState::default(),
+            search_replace: search_replace::SearchReplaceState::default(),
             stack: StackState::default(),
             restack: RestackRepoState::default(),
             listed: None,
@@ -2120,6 +2132,7 @@ impl RepoState {
             UndoKind::ShelfDiscard => self.dropped_shelves.len(),
             UndoKind::ConflictChoice => self.conflict_undo.len(),
             UndoKind::Save => self.save_undo.len(),
+            UndoKind::SearchReplace => self.search_replace.undo_len(),
         }
     }
 
@@ -4968,6 +4981,7 @@ impl Runtime {
                 repo: key.to_path_buf(),
                 slot,
             });
+            conflict_card_changed(state, slot, key, &mut self.pending);
         }
         let path = path.to_path_buf();
         let op = ConflictOp::Write {
@@ -5108,6 +5122,13 @@ impl Runtime {
             return;
         };
         state.conflict_show_base = show;
+        if state.streams.query(StreamHost::Changes).is_some() {
+            recount_conflicted(&self.scheduler, state, StreamHost::Changes);
+            self.pending.push(RuntimeEvent::StreamFindChanged {
+                repo: key.to_path_buf(),
+                host: StreamHost::Changes,
+            });
+        }
         for slot in state.conflict_slots() {
             if let Some(conflict) = state.conflict_in_mut(slot) {
                 conflict.relayout(show);
@@ -6034,6 +6055,7 @@ impl Runtime {
         };
         Self::apply_new_worktree_event(state, job, &label, &kind);
         Self::apply_fast_forward_event(state, job, &kind);
+        Self::apply_search_replace_event(state, job, &kind);
         if label == MERGE_PREVIEW_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::MergePreview(mut preview))) = kind {
                 if state.merge_preview_requested.as_deref() != Some(preview.target.as_str()) {
@@ -6712,6 +6734,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::LineStates(_)
         | JobOutput::Draft(_)
         | JobOutput::Saved(_)
+        | JobOutput::SearchReplaced(_)
+        | JobOutput::SearchReplaceUndone(_)
         | JobOutput::HeadMessage(_)
         | JobOutput::CommitTemplate(_)
         | JobOutput::Amend(_)
@@ -7124,6 +7148,7 @@ fn apply_conflict(
         repo: repo.to_path_buf(),
         slot,
     });
+    conflict_card_changed(state, slot, repo, out);
 }
 
 /// Drops the block choices of files no longer unmerged whose choices can

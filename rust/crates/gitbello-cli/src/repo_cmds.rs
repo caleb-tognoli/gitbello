@@ -815,6 +815,8 @@ pub fn search(args: &[String]) -> Result<()> {
     };
     let mut lines = 0..50;
     let mut time = false;
+    let mut replace: Option<String> = None;
+    let mut dry_run = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -834,6 +836,14 @@ pub fn search(args: &[String]) -> Result<()> {
                 lines = crate::parse_range(spec)?;
             }
             "--time" => time = true,
+            "--replace" => {
+                replace = Some(
+                    iter.next()
+                        .context("--replace needs the replacement")?
+                        .clone(),
+                );
+            }
+            "--dry-run" => dry_run = true,
             other => positional.push(other),
         }
     }
@@ -928,6 +938,90 @@ pub fn search(args: &[String]) -> Result<()> {
             ms(progress.first_line),
             ms(progress.total)
         );
+    }
+    if let Some(template) = replace {
+        replace_results(&loader, Path::new(root), &template, dry_run)?;
+    }
+    Ok(())
+}
+
+/// `search … --replace <text> [--dry-run]`: each listed match with what it
+/// becomes (`[old→new]`), then, unless a dry run, Replace all as Search
+/// does it, with what it wrote, what it left and its time.
+fn replace_results(
+    loader: &gitbello_core::search::SearchLoader,
+    root: &Path,
+    template: &str,
+    dry_run: bool,
+) -> Result<()> {
+    use gitbello_core::git::CancelToken;
+    use gitbello_core::search_files::{
+        edits_of, preview_replace, replace_files, ReplaceScope, Replacer,
+    };
+    let query = loader.query();
+    if query.rev.is_some() {
+        bail!("--replace works on the working copy only");
+    }
+    let replacer = Replacer::new(query, template).context("bad pattern")?;
+    let began = std::time::Instant::now();
+    let edits = {
+        let results = loader.results();
+        for line in results.lines() {
+            let path = results
+                .file(line.file)
+                .map(|f| f.path.display().to_string())
+                .unwrap_or_default();
+            let preview = preview_replace(&line.text, &line.shown_ranges(), &replacer);
+            let chars: Vec<char> = preview.text.chars().collect();
+            let mut shown = String::new();
+            let mut at = 0usize;
+            // A replacement shows right after its match (none for "").
+            for &(from, to) in &preview.old {
+                let end = preview.new.iter().find(|n| n.0 == to).map_or(to, |n| n.1);
+                let (from, to, end) = (from as usize, to as usize, end as usize);
+                shown.extend(&chars[at..from]);
+                shown.push('[');
+                shown.extend(&chars[from..to]);
+                shown.push('→');
+                shown.extend(&chars[to..end]);
+                shown.push(']');
+                at = end;
+            }
+            shown.extend(&chars[at..]);
+            println!("{path}:{}: {shown}", line.number);
+        }
+        edits_of(&results, ReplaceScope::All)
+    };
+    let planned = began.elapsed();
+    let matches: usize = edits
+        .iter()
+        .flat_map(|f| &f.lines)
+        .map(|l| l.ranges.len())
+        .sum();
+    eprintln!(
+        "replace: {matches} matches in {} files (listed in {:.1} ms)",
+        edits.len(),
+        planned.as_secs_f64() * 1e3
+    );
+    if dry_run {
+        return Ok(());
+    }
+    let began = std::time::Instant::now();
+    let outcome = replace_files(root, &edits, &replacer, &CancelToken::new())?;
+    let took = began.elapsed();
+    let bytes: usize = outcome.written.iter().map(|f| f.before.len()).sum();
+    eprintln!(
+        "replaced {} in {} files in {:.1} ms · undo holds {} bytes",
+        outcome.replaced,
+        outcome.written.len(),
+        took.as_secs_f64() * 1e3,
+        bytes
+    );
+    for path in &outcome.changed {
+        eprintln!("left (changed since): {}", path.display());
+    }
+    for path in &outcome.not_text {
+        eprintln!("left (not UTF-8): {}", path.display());
     }
     Ok(())
 }

@@ -38,7 +38,7 @@ use crate::backend::{ChunkDiff, ALONE_UNMATCHED};
 use crate::diff::find::{FindQuery, FindResults, FindRows};
 use crate::diff::minimap::{overview, ConflictMinimap, DiffMinimap, MinimapSource, StripMap};
 use crate::folded::{FoldList, FoldedRows, ListRow};
-use crate::merge::ConflictRowKind;
+use crate::merge::{ConflictFile, ConflictKind, ConflictLayout, ConflictRowKind};
 
 /// Label of a stream file's diff load.
 pub const STREAM_DIFF_JOB_LABEL: &str = "load commit file diff";
@@ -922,10 +922,30 @@ impl RepoState {
             .map(|l| l.order.as_slice())
             .unwrap_or_default();
         let counted = order.iter().filter_map(|&f| find.found.get(f)?.as_ref());
+        // A loaded resolver counts its rows as they are now.
+        let live = |f: usize| {
+            self.stream_resolver(host, f)?;
+            self.stream_live_count(host, f, false)
+        };
+        let total = order
+            .iter()
+            .map(|&f| {
+                live(f).unwrap_or_else(|| {
+                    find.found
+                        .get(f)
+                        .and_then(Option::as_ref)
+                        .map_or(0, |c| c.count)
+                })
+            })
+            .sum();
+        let counted_files = order
+            .iter()
+            .filter(|&&f| find.found.get(f).is_some_and(Option::is_some) || live(f).is_some())
+            .count();
         Some(StreamFindInfo {
-            total: counted.clone().map(|f| f.count).sum(),
+            total,
             files: order.len(),
-            counted: counted.clone().count(),
+            counted: counted_files,
             done: find.jobs.is_empty(),
             capped: counted.clone().any(|f| f.capped),
             too_large: counted.filter(|f| f.too_large).count(),
@@ -952,8 +972,26 @@ impl RepoState {
             .filter(|d| d.diff.is_some() && !d.loading)
     }
 
-    /// Matches in file `file`: as counted, else in its loaded diff.
+    /// The loaded resolver of conflicted card `file`, when it shows text
+    /// (its rows are what Find searches).
+    fn stream_resolver(&self, host: StreamHost, file: usize) -> Option<&ConflictState> {
+        self.resolver_in(DiffSlot::Stream(host, u32::try_from(file).ok()?))
+            .filter(|c| !c.loading && c.file().is_some_and(|f| f.kind.is_text()))
+    }
+
+    /// Whether card `file` shows rows Find can place matches in: a loaded
+    /// diff, or a loaded resolver.
+    fn stream_searchable(&self, host: StreamHost, file: usize) -> bool {
+        self.stream_loaded(host, file).is_some() || self.stream_resolver(host, file).is_some()
+    }
+
+    /// Matches in file `file`: a loaded resolver's (they change as blocks
+    /// are chosen and lines typed), else as counted, else in its loaded
+    /// diff.
     fn stream_file_count(&self, host: StreamHost, file: usize, split: bool) -> usize {
+        if self.stream_resolver(host, file).is_some() {
+            return self.stream_live_count(host, file, split).unwrap_or(0);
+        }
         if let Some(found) = self.stream_file_found(host, file) {
             return found.count;
         }
@@ -961,7 +999,9 @@ impl RepoState {
     }
 
     fn stream_live_count(&self, host: StreamHost, file: usize, split: bool) -> Option<usize> {
-        self.stream_loaded(host, file)?;
+        if !self.stream_searchable(host, file) {
+            return None;
+        }
         let slot = FindSlot::Diff(DiffSlot::Stream(host, u32::try_from(file).ok()?));
         self.with_found(slot, split, |found, _| found.len())
     }
@@ -984,7 +1024,9 @@ impl RepoState {
         let order = self.stream_order(host);
         let pos = order.iter().position(|&f| f == file)?;
         let within = |row: Option<usize>| {
-            self.stream_loaded(host, file)?;
+            if !self.stream_searchable(host, file) {
+                return None;
+            }
             let slot = FindSlot::Diff(DiffSlot::Stream(host, u32::try_from(file).ok()?));
             self.with_found(slot, split, |found, rows| {
                 found.nearest_within(rows, row, side, column, forward)
@@ -1002,7 +1044,7 @@ impl RepoState {
                 index: Some(index),
             });
         }
-        if from == StreamFrom::Arrive && self.stream_loaded(host, file).is_none() {
+        if from == StreamFrom::Arrive && !self.stream_searchable(host, file) {
             return Some(StreamFindStep { file, index: None });
         }
         let len = order.len();
@@ -1402,7 +1444,7 @@ impl RepoState {
         height: f64,
         mut mark: impl FnMut(f64),
     ) -> bool {
-        if self.stream_loaded(host, file).is_none() {
+        if !self.stream_searchable(host, file) {
             return false;
         }
         let Ok(slot) = u32::try_from(file) else {
@@ -2190,6 +2232,8 @@ pub(super) fn streams_after_status(
 /// list (none without a query).
 fn start_find(scheduler: &JobScheduler, config: &Config, state: &mut RepoState, host: StreamHost) {
     let order = state.stream_order(host);
+    let conflicted = conflicted_files(state, host, &order);
+    let show_base = state.conflict_show_base;
     let targets: Vec<(u32, DiffTarget, bool)> = match state.streams.get(host) {
         Some(stream) => match stream.list.as_ref() {
             Some(list) => order
@@ -2256,10 +2300,180 @@ fn start_find(scheduler: &JobScheduler, config: &Config, state: &mut RepoState, 
             ));
         }
     }
+    if !conflicted.is_empty() {
+        find.jobs.push(submit_conflict_find(
+            scheduler, &key, &toplevel, conflicted, show_base, &query, generation,
+        ));
+    }
     if find.jobs.is_empty() {
         find.took = Some(Duration::ZERO);
     }
     stream.find = Some(find);
+}
+
+/// The conflicted files of `host`'s list among `order`, with their kind
+/// and whether they are counted whole (Load anyway).
+fn conflicted_files(
+    state: &RepoState,
+    host: StreamHost,
+    order: &[usize],
+) -> Vec<(u32, PathBuf, ConflictKind, bool)> {
+    let Some(stream) = state.streams.get(host) else {
+        return Vec::new();
+    };
+    let Some(list) = stream.list.as_ref() else {
+        return Vec::new();
+    };
+    order
+        .iter()
+        .filter_map(|&f| {
+            let info = list.files.get(f).filter(|i| i.conflicted)?;
+            let file = u32::try_from(f).ok()?;
+            let kind = state.conflict_kind(&info.path)?;
+            Some((file, info.path.clone(), kind, stream.full.contains(&file)))
+        })
+        .collect()
+}
+
+/// A resolver card's rows changed (a choice, typing, a read): with a Find
+/// query its count changes with them.
+pub(super) fn conflict_card_changed(
+    state: &RepoState,
+    slot: DiffSlot,
+    repo: &Path,
+    out: &mut Vec<RuntimeEvent>,
+) {
+    if let DiffSlot::Stream(host, _) = slot {
+        if state.streams.query(host).is_some() {
+            out.push(RuntimeEvent::StreamFindChanged {
+                repo: repo.to_path_buf(),
+                host,
+            });
+        }
+    }
+}
+
+/// Counts the conflicted files of `host`'s list again (Show base changed):
+/// their resolvers' rows changed.
+pub(super) fn recount_conflicted(
+    scheduler: &JobScheduler,
+    state: &mut RepoState,
+    host: StreamHost,
+) {
+    let order = state.stream_order(host);
+    let conflicted = conflicted_files(state, host, &order);
+    let show_base = state.conflict_show_base;
+    let (key, Some(toplevel)) = (state.key.clone(), state.toplevel.clone()) else {
+        return;
+    };
+    let Some(stream) = state.streams.get_mut(host) else {
+        return;
+    };
+    let Some(query) = stream.query.clone() else {
+        return;
+    };
+    let Some(find) = stream.find.as_mut() else {
+        return;
+    };
+    if conflicted.is_empty() {
+        return;
+    }
+    for (file, ..) in &conflicted {
+        if let Some(slot) = usize::try_from(*file)
+            .ok()
+            .and_then(|f| find.found.get_mut(f))
+        {
+            *slot = None;
+        }
+    }
+    find.took = None;
+    find.jobs.push(submit_conflict_find(
+        scheduler,
+        &key,
+        &toplevel,
+        conflicted,
+        show_base,
+        &query,
+        find.generation,
+    ));
+}
+
+/// Counts `query` in conflicted files as the resolver shows their rows
+/// (`show_base`), read from the working copy: no git process. A file over
+/// [`LARGE_DIFF_BYTES`] is too large unless counted whole.
+fn submit_conflict_find(
+    scheduler: &JobScheduler,
+    key: &Path,
+    toplevel: &Path,
+    files: Vec<(u32, PathBuf, ConflictKind, bool)>,
+    show_base: bool,
+    query: &FindQuery,
+    generation: u64,
+) -> JobId {
+    let (toplevel, query) = (toplevel.to_path_buf(), query.clone());
+    scheduler.submit(JobSpec::read(key, STREAM_FIND_JOB_LABEL, move |ctx| {
+        let mut found = Vec::with_capacity(files.len());
+        for (file, path, kind, whole) in files {
+            if ctx.cancel_token().is_cancelled() {
+                return Err(GitError::new(
+                    STREAM_FIND_JOB_LABEL,
+                    GitErrorKind::Cancelled,
+                    "",
+                ));
+            }
+            let full = toplevel.join(&path);
+            let large = fs::metadata(&full).is_ok_and(|m| m.len() > LARGE_DIFF_BYTES as u64);
+            if large && !whole {
+                found.push((
+                    file,
+                    FileFound {
+                        count: 0,
+                        positions: Vec::new(),
+                        too_large: true,
+                        capped: false,
+                    },
+                ));
+                continue;
+            }
+            let content = fs::read(&full).ok();
+            let conflict = ConflictFile::new(path, kind, content);
+            found.push((file, count_conflict(&conflict, show_base, &query)));
+        }
+        Ok(JobOutput::StreamFind(Box::new(StreamFindOutput {
+            generation,
+            found,
+            fallbacks: Vec::new(),
+            processes: 0,
+        })))
+    }))
+}
+
+/// `query`'s matches in the rows the resolver shows of `file`, with their
+/// places on its whole-file strip.
+fn count_conflict(file: &ConflictFile, show_base: bool, query: &FindQuery) -> FileFound {
+    let mut found = FileFound {
+        count: 0,
+        positions: Vec::new(),
+        too_large: false,
+        capped: false,
+    };
+    if !file.kind.is_text() {
+        return found;
+    }
+    let layout = ConflictLayout::build(file, show_base);
+    let results = FindResults::in_conflict(file, &layout, false, query);
+    found.count = results.len();
+    found.capped = results.is_capped();
+    if results.is_empty() {
+        return found;
+    }
+    let mini = ConflictMinimap::new(file, &layout, &[], false, Syntax::plain(), None);
+    let strip = StripMap::new(&mini, true);
+    found.positions = (0..results.len().min(MAX_FILE_POSITIONS))
+        .filter_map(|i| results.strip_position(FindRows::Lines, &strip, i))
+        .map(|p| (p * POSITION_SCALE) as u32)
+        .collect();
+    found
 }
 
 /// `targets` split into runs one chunk read can cover: the same kind,

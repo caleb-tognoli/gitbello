@@ -161,6 +161,9 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"search.copy_results": &"ActionCopy",
 	&"search.copy_paths": &"ActionCopy",
 	&"search.clear_options": &"Clear",
+	&"search.replace": &"Replace",
+	&"search.replace_all": &"ReplaceAll",
+	&"search.undo_replace": &"Undo",
 	&"commit.search": &"Search",
 	&"file_history.open": &"FileHistory",
 	&"file_history.close": &"Close",
@@ -444,6 +447,9 @@ const CONTEXT_IDS: Dictionary[StringName, StringName] = {
 	&"diff.find_previous": &"Find",
 	# Ctrl+Alt+Enter is Absorb elsewhere in Changes.
 	&"diff.replace_all": &"Find",
+	# Replace in file types in Changes' diff only: Ctrl+H is Search's replace
+	# row there.
+	&"diff.replace": &"Changes",
 }
 ## Contexts shown inside others: the diff sits in Changes, History and
 ## Shelves. The resolver replaces the diff, so it overlaps only `GLOBAL`.

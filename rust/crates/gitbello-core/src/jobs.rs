@@ -216,6 +216,10 @@ pub enum JobOutput {
     Draft(Box<crate::runtime::DraftOutput>),
     /// An edited file saved, or a save taken back.
     Saved(Box<crate::runtime::SaveOutcome>),
+    /// Search's matches replaced in files.
+    SearchReplaced(Box<crate::search_files::ReplaceOutcome>),
+    /// A replace in files taken back.
+    SearchReplaceUndone(Box<crate::search_files::UndoReplaceOutcome>),
     /// The HEAD commit's message.
     HeadMessage(String),
     /// The commit message template, cleaned (`None`: none).

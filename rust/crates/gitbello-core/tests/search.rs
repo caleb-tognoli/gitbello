@@ -8,11 +8,13 @@ use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::CliBackend;
 use gitbello_core::git::GitErrorKind;
-use gitbello_core::runtime::{Runtime, RuntimeEvent, SearchRow};
+use gitbello_core::jobs::JobId;
+use gitbello_core::runtime::{ReplaceScope, ReplaceSummary, Runtime, RuntimeEvent, SearchRow};
 use gitbello_core::search::{
     PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader, SearchQuery,
     SearchStop, MAX_MATCHES, MAX_NAME_MATCHES,
 };
+use gitbello_core::undo_order::UndoKind;
 use support::rt::{open, poll_until, settle};
 use support::TestRepo;
 
@@ -121,14 +123,40 @@ fn the_backend_finds_lines_with_options_trees_and_untracked_files() {
         ..query("needle")
     };
     assert_eq!(found(&search(&repo, &paths)), ["src/main.rs:2"]);
+    // Regexes are Rust's: classes, lazy repeats, the Files filter.
+    let digits = search(
+        &repo,
+        &SearchQuery {
+            regex: true,
+            ..query(r"needle = \d")
+        },
+    );
+    assert_eq!(found(&digits), ["src/main.rs:2"]);
+    assert_eq!(digits.results().lines()[0].ranges, vec![(8, 18)]);
+    let lazy = search(
+        &repo,
+        &SearchQuery {
+            regex: true,
+            ..query("n.*?e")
+        },
+    );
+    // "Needle in a haystack": the shortest, not up to the last "e".
+    assert_eq!(lazy.results().lines()[0].ranges, vec![(0, 2)]);
+    let paths = SearchQuery {
+        regex: true,
+        paths: "*.rs, !tests/".to_owned(),
+        ..query("need.e")
+    };
+    assert_eq!(found(&search(&repo, &paths)), ["src/main.rs:2"]);
 
-    // A bad pattern is git's error, no match is none, a flag is refused.
+    // A bad pattern is the matcher's one-line error, no match is none, a
+    // flag is refused.
     let bad = SearchQuery {
         regex: true,
         ..query("(")
     };
     match search(&repo, &bad).state() {
-        SearchLoad::Failed(err) => assert!(err.stderr.contains('('), "{err:?}"),
+        SearchLoad::Failed(err) => assert_eq!(err.stderr, "unclosed group", "{err:?}"),
         other => panic!("expected a failure, got {other:?}"),
     }
     let none = search(&repo, &query("nothing like this"));
@@ -200,6 +228,53 @@ fn the_backend_finds_lines_with_options_trees_and_untracked_files() {
         found(&search(&repo, &ignored)),
         ["ignored.txt:1", "new.txt:1"]
     );
+    // The same files with Regex.
+    let untracked = SearchQuery {
+        regex: true,
+        ..query(r"a need\w+")
+    };
+    assert_eq!(found(&search(&repo, &untracked)), ["new.txt:1"]);
+    let ignored = SearchQuery {
+        ignored: true,
+        ..untracked.clone()
+    };
+    assert_eq!(
+        found(&search(&repo, &ignored)),
+        ["ignored.txt:1", "new.txt:1"]
+    );
+
+    // Non-ASCII words, in the working copy and in a commit (no PCRE
+    // prefilter for \w; one for a plain pattern with case on).
+    repo.write("uni.txt", "über café\n");
+    let word = SearchQuery {
+        regex: true,
+        ..query(r"caf\w\b")
+    };
+    let loader = search(&repo, &word);
+    assert_eq!(found(&loader), ["uni.txt:1"]);
+    assert_eq!(loader.results().lines()[0].ranges, vec![(5, 9)]);
+    repo.git(&["add", "uni.txt"]);
+    repo.git(&["commit", "-m", "Unicode"]);
+    let head = repo.head();
+    for text in [r"caf\w\b", "über", "(b|c)af"] {
+        let committed = SearchQuery {
+            regex: true,
+            match_case: true,
+            rev: Some(head.clone()),
+            ..query(text)
+        };
+        assert_eq!(found(&search(&repo, &committed)), ["uni.txt:1"], "{text}");
+    }
+    let prefiltered = SearchQuery {
+        regex: true,
+        match_case: true,
+        rev: Some(head),
+        context: 1,
+        ..query("let needle")
+    };
+    let loader = search(&repo, &prefiltered);
+    assert_eq!(found(&loader), ["src/main.rs:2"]);
+    assert_eq!(loader.results().context_line_count(), 2);
 }
 
 /// Context lines, from the backend and in the runtime's rows, and the caps
@@ -700,4 +775,156 @@ fn files_matching_by_name_in_the_runtime_and_the_backend() {
     };
     let found = listed(&search(&repo, &ignored));
     assert!(found.contains(&"build/needle.o*".to_owned()), "{found:?}");
+}
+
+// --- Replace ---------------------------------------------------------------
+
+/// Waits for replace (or undo) job `job`, then for the search it reran.
+fn replace_done(rt: &mut Runtime, key: &Path, job: Option<JobId>) -> ReplaceSummary {
+    let job = job.expect("a replace job");
+    poll_until(rt, |rt, _| {
+        rt.repo(key)
+            .is_some_and(|s| s.search_replaced(job).is_some())
+    });
+    settle(rt, key);
+    wait_search(rt, key);
+    rt.repo(key)
+        .and_then(|s| s.search_replaced(job).cloned())
+        .expect("summary")
+}
+
+fn read(repo: &TestRepo, path: &str) -> Vec<u8> {
+    std::fs::read(repo.path().join(path)).expect("read")
+}
+
+/// The line index of `path:number` among the results shown.
+fn line_index(rt: &Runtime, key: &Path, path: &str, number: u32) -> usize {
+    let search = rt.repo(key).and_then(|s| s.repo_search()).expect("search");
+    let results = search.results().expect("results");
+    let file = results.file_index(Path::new(path)).expect("file");
+    results
+        .file(file)
+        .expect("file")
+        .lines
+        .clone()
+        .find(|&at| results.lines()[at].number == number)
+        .expect("line")
+}
+
+fn file_index(rt: &Runtime, key: &Path, path: &str) -> usize {
+    let search = rt.repo(key).and_then(|s| s.repo_search()).expect("search");
+    let results = search.results().expect("results");
+    results.file_index(Path::new(path)).expect("file")
+}
+
+/// Replace in one repository: a line, a file with a line changed since (CRLF
+/// and a byte order mark kept), all of a capped search with a file that is
+/// not UTF-8, the rest once it reran, then undo and undo after an edit.
+#[test]
+fn replace_in_files_line_file_all_and_undo() {
+    let repo = TestRepo::init();
+    let many = MAX_MATCHES + 10;
+    repo.write("a.txt", "one x\ntwo x x\n");
+    std::fs::write(repo.path().join("bin.txt"), b"x \xe9\n").expect("write");
+    std::fs::write(repo.path().join("crlf.txt"), "\u{feff}x one\r\nx two\r\n").expect("write");
+    repo.write("many.txt", &"x\n".repeat(many));
+    let (mut rt, key) = open(&repo);
+    let x = SearchQuery {
+        match_case: true,
+        ..query("x")
+    };
+    rt.search_repo(&key, x);
+    wait_search(&mut rt, &key);
+
+    // One line.
+    let line = line_index(&rt, &key, "a.txt", 1);
+    let job = rt.replace_search(&key, ReplaceScope::Line(line), "y");
+    let summary = replace_done(&mut rt, &key, job);
+    assert_eq!(
+        summary,
+        ReplaceSummary::Replaced {
+            replaced: 1,
+            files: 1,
+            changed: Vec::new(),
+            not_text: Vec::new()
+        }
+    );
+    assert_eq!(read(&repo, "a.txt"), b"one y\ntwo x x\n");
+    assert_eq!(
+        rt.repo(&key).and_then(|s| s.newest_undo()),
+        Some(UndoKind::SearchReplace)
+    );
+
+    // A file whose second line changed since it was listed: only the first.
+    let crlf = file_index(&rt, &key, "crlf.txt");
+    std::fs::write(repo.path().join("crlf.txt"), "\u{feff}x one\r\nx two!\r\n").expect("write");
+    let job = rt.replace_search(&key, ReplaceScope::File(crlf), "y");
+    let summary = replace_done(&mut rt, &key, job);
+    assert!(
+        matches!(&summary, ReplaceSummary::Replaced { replaced: 1, changed, .. } if changed == &[PathBuf::from("crlf.txt")]),
+        "{summary:?}"
+    );
+    assert_eq!(
+        read(&repo, "crlf.txt"),
+        "\u{feff}y one\r\nx two!\r\n".as_bytes()
+    );
+
+    // All, capped: the listed matches only; a file that is not UTF-8 is left.
+    let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    assert!(search.results().expect("results").is_capped());
+    let job = rt.replace_search(&key, ReplaceScope::All, "y");
+    let summary = replace_done(&mut rt, &key, job);
+    let ReplaceSummary::Replaced {
+        replaced,
+        files,
+        not_text,
+        ..
+    } = summary
+    else {
+        panic!("{summary:?}");
+    };
+    assert_eq!(not_text, [PathBuf::from("bin.txt")]);
+    assert_eq!(files, 3, "a.txt, crlf.txt and many.txt");
+    // Listed before many.txt: a.txt's two, bin.txt's and crlf.txt's.
+    let left = MAX_MATCHES - 4;
+    assert_eq!(replaced, 2 + 1 + left);
+    // The search ran again: the rest of many.txt and the binary-ish file.
+    let search = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    let results = search.results().expect("results");
+    assert!(!results.is_capped());
+    assert_eq!(results.match_count(), 1 + (many - left));
+    drop(results);
+    let job = rt.replace_search(&key, ReplaceScope::All, "y");
+    replace_done(&mut rt, &key, job);
+    assert_eq!(read(&repo, "many.txt"), "y\n".repeat(many).into_bytes());
+
+    // Undo puts the last replace's files back.
+    let job = rt.undo_search_replace(&key);
+    let summary = replace_done(&mut rt, &key, job);
+    assert_eq!(
+        summary,
+        ReplaceSummary::Undone {
+            restored: 1,
+            left: Vec::new()
+        }
+    );
+    let tail = format!("{}{}", "y\n".repeat(left), "x\n".repeat(many - left));
+    assert_eq!(read(&repo, "many.txt"), tail.into_bytes());
+
+    // A file edited since is left; the others go back.
+    repo.write("many.txt", "edited\n");
+    let job = rt.undo_search_replace(&key);
+    let summary = replace_done(&mut rt, &key, job);
+    assert_eq!(
+        summary,
+        ReplaceSummary::Undone {
+            restored: 2,
+            left: vec![PathBuf::from("many.txt")]
+        }
+    );
+    assert_eq!(read(&repo, "a.txt"), b"one y\ntwo x x\n");
+    assert_eq!(
+        read(&repo, "crlf.txt"),
+        "\u{feff}y one\r\nx two!\r\n".as_bytes()
+    );
 }

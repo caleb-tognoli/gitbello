@@ -14,7 +14,8 @@ extends Node
 ## the caret crossed into the card above after Save, side by side, a file
 ## reverted outside kept as a card with the changed-on-disk strip (2x crop)
 ## and its file-only menu (drawn in), conflicts in cards (the resolver
-## cards with a 2x crop of a bar, Open resolver, F8 into the next card and
+## cards with a 2x crop of a bar, Find across files counting their rows and
+## F3 into the next resolver card, Open resolver, F8 into the next card and
 ## onto a card without blocks, a binary image's card, a choice's strip,
 ## the last choice moving on, Undo bringing the card back, Show changes,
 ## Show base with a base beside a card without one (git's default markers,
@@ -266,6 +267,26 @@ func _conflicts(conflicted: String, prefix: String) -> bool:
 	a = _stream.panel_of_file(_stream.file_of_path("a.txt"))
 	_crop(image, Rect2(a.global_position, Vector2(a.size.x, _stream.header_height() + 4.0 * _stream.row_height())), 2,
 			"%02d-%sconflict-card-bar-2x.png" % [_step, prefix])
+
+	# Find across files counts the resolver cards' rows: theirs in a.txt's
+	# two blocks and in b.txt's.
+	a.view().grab_focus()
+	Actions.run_action(&"diff.find")
+	var bar: StreamFind = _stream.find_bar()
+	bar.field().set_text("feat")
+	if not await _wait(func() -> bool: return bar.count_text() == "1/3"):
+		return false
+	await _shot(prefix + "find-in-resolver-cards")
+	print("FIND %s in %s" % [bar.count_text(), _stream.entry(_stream.entry_of_file(bar.current_file())).get("path", "-")])
+	Actions.run_action(&"diff.find_next")
+	Actions.run_action(&"diff.find_next")
+	if not await _wait(func() -> bool:
+		return bar.count_text() == "3/3" and bar.current_file() == _stream.file_of_path("b.txt") and not _stream.has_pending()):
+		return false
+	await _shot(prefix + "find-f3-into-the-next-resolver-card")
+	print("FIND %s in %s" % [bar.count_text(), _stream.entry(_stream.entry_of_file(bar.current_file())).get("path", "-")])
+	bar.close()
+	_stream.scroll_to_entry(0)
 
 	Actions.run_action(&"operation.open_resolver")
 	await _wait(func() -> bool: return _cursor_block("a.txt") == 0)

@@ -22,7 +22,10 @@ extends PanelContainer
 ## (Enter in it) replaces the current match through the draft and goes on to
 ## the next, stepping over matches on removed lines; Replace all
 ## (Ctrl+Alt+Enter) replaces every match in the file's lines as one undo
-## step and says how many in a toast, with those left on removed lines.
+## step and says how many in a toast, with those left on removed lines. In
+## the conflict resolver the file's lines are those between the blocks and
+## the chosen ones: matches in an open block's sides are stepped over and
+## left, and the toast counts them.
 
 const THEME_TYPE: StringName = &"DiffFindBar"
 const GROUP: StringName = &"diff_finds"
@@ -43,11 +46,12 @@ var session_source: Callable = Callable()
 ## `compare`, `file` or `blame`).
 var slot: String = ""
 ## `() -> bool`: whether the view shows something to find in now (Changes'
-## resolver does not); always when unset.
+## changed side of a conflict without blocks does not); always when unset.
 var available: Callable = Callable()
 
 ## `func(text: String, note: String) -> void`: shows Replace all's result
-## (`note`, muted, names the matches only on removed lines). Set where the
+## (`note`, muted, names the matches only on removed lines, or left in the
+## resolver's open blocks). Set where the
 ## view's file can be typed in (Changes): only then can the bar replace.
 var replace_toast: Callable = Callable()
 
@@ -250,7 +254,8 @@ func replace_one() -> void:
 
 
 ## Replaces every match in the file's lines (one undo step) and says how
-## many in a toast, with those left on removed lines.
+## many in a toast, with those left on removed lines (in the resolver, in
+## its open blocks).
 func replace_all() -> void:
 	if not is_replacing() or not can_replace() or _count <= 0:
 		return
@@ -265,7 +270,11 @@ func replace_all() -> void:
 	if caret_after.x >= 0:
 		_after_replace = caret_after
 	var title: String = tr("1 match replaced") if replaced == 1 else tr("%d matches replaced") % replaced
-	replace_toast.call(title, tr("%d more only in removed lines") % skipped if skipped > 0 else "")
+	var note: String = ""
+	if skipped > 0:
+		var resolver: bool = String(session().diff_info().get("kind", "")) == "conflict"
+		note = (tr("%d more in conflict blocks") if resolver else tr("%d more only in removed lines")) % skipped
+	replace_toast.call(title, note)
 
 
 ## The draft line the current match is on, or -1: none shown, in a folded

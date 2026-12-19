@@ -772,12 +772,36 @@ fn resolves_blocks_in_two_conflicted_cards() {
     let repo = conflicts();
     let (mut rt, key) = open(&repo);
     stream_on(&mut rt, &key);
+    // Find counts the resolvers' rows, read from the files before any
+    // card loads: "main" is ours in a.txt's two blocks and b.txt's.
+    let total = |rt: &mut Runtime, want: usize| {
+        poll_until(rt, |rt, _| {
+            rt.repo(&key)
+                .and_then(|s| s.stream_find_info(H))
+                .is_some_and(|i| i.done && i.total == want)
+        });
+    };
+    rt.set_stream_find(&key, H, FindQuery::new("main", false, false));
+    total(&mut rt, 3);
     load_all(&mut rt, &key);
     let (a, b, gone) = (
         file_of(&rt, &key, "a.txt"),
         file_of(&rt, &key, "b.txt"),
         file_of(&rt, &key, "gone.txt"),
     );
+    let next = rt
+        .repo(&key)
+        .unwrap()
+        .stream_find_step(H, a, StreamFrom::Row(usize::MAX - 1), 0, None, false, true)
+        .expect("the next");
+    assert_eq!(next.file, b, "F3 from a.txt's last match goes on to b.txt");
+    // a.txt's first block, ours and theirs (its base with Show base).
+    rt.set_stream_find(&key, H, FindQuery::new("a 2", false, false));
+    total(&mut rt, 2);
+    rt.show_conflict_base(&key, true);
+    total(&mut rt, 3);
+    rt.show_conflict_base(&key, false);
+    total(&mut rt, 2);
     assert_eq!((blocks(&rt, &key, a), blocks(&rt, &key, b)), (2, 1));
     let state = rt.repo(&key).unwrap();
     assert_eq!(
@@ -787,12 +811,20 @@ fn resolves_blocks_in_two_conflicted_cards() {
         })
     );
 
+    // F3 steps into a resolver card's matches.
+    let step = state
+        .stream_find_step(H, a, StreamFrom::Top, 0, None, false, true)
+        .expect("a match");
+    assert_eq!((step.file, step.index), (a, Some(0)));
+
     // A block of a.txt, then b.txt's only block: each card follows its file.
     ok(&mut rt, &key, |rt| {
         rt.resolve_block(&key, Path::new("a.txt"), 0, BlockChoice::Ours)
     });
     load_all(&mut rt, &key);
     assert_eq!(blocks(&rt, &key, a), 1);
+    // The card counts its rows as they are now: the chosen line only.
+    total(&mut rt, 1);
     assert!(!marks(&rt, &key, a).is_empty(), "the choice is marked");
     assert!(
         rt.repo(&key).unwrap().conflict().is_none(),
@@ -1069,30 +1101,6 @@ fn f8_steps_through_the_conflicted_cards_and_wraps() {
             .any(|&f| f & gitbello_core::diff::minimap::OVERVIEW_CONFLICT != 0),
         "conflict blocks on the strip"
     );
-}
-
-#[test]
-fn find_skips_the_conflicted_cards() {
-    let repo = conflicts();
-    repo.write("z.txt", "z edited main\n");
-    let (mut rt, key) = open(&repo);
-    stream_on(&mut rt, &key);
-    load_all(&mut rt, &key);
-    // "main" is in a.txt's and b.txt's blocks too: only z.txt counts.
-    rt.set_stream_find(&key, H, FindQuery::new("main", false, false));
-    poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .and_then(|s| s.stream_find_info(H))
-            .is_some_and(|i| i.done)
-    });
-    let info = rt.repo(&key).unwrap().stream_find_info(H).unwrap();
-    assert_eq!(info.total, 1, "z.txt's match alone");
-    let (a, z) = (file_of(&rt, &key, "a.txt"), file_of(&rt, &key, "z.txt"));
-    let state = rt.repo(&key).unwrap();
-    let first = state
-        .stream_find_step(H, a, StreamFrom::Top, 0, None, false, true)
-        .expect("a match");
-    assert_eq!(first.file, z, "F3 from a.txt goes on to z.txt");
 }
 
 #[test]

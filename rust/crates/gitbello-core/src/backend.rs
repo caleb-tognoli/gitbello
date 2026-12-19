@@ -1371,6 +1371,19 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<(), GitError> {
         Err(unsupported("search in repo"))
     }
+    /// Search in repo with Regex, over a commit: the files of `query.rev`'s
+    /// tree that `query` names (a git-side prefilter may leave out files
+    /// that surely hold no match), each `(path, bytes)` handed to `sink` in
+    /// path order; `sink` returns false to stop reading.
+    fn search_blobs(
+        &self,
+        _toplevel: &Path,
+        _query: &crate::search::SearchQuery,
+        _cancel: &CancelToken,
+        _sink: &mut dyn FnMut(String, Vec<u8>) -> bool,
+    ) -> Result<(), GitError> {
+        Err(unsupported("search in repo"))
+    }
     /// Search in repo's name pass: the paths of the files `query` names
     /// (the working copy's tracked and untracked files, or `query.rev`'s),
     /// `/`-separated, in no set order.
@@ -4312,6 +4325,16 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Vec<String>, GitError> {
         CliBackend::list_search_paths(self, toplevel, query, cancel)
+    }
+
+    fn search_blobs(
+        &self,
+        toplevel: &Path,
+        query: &crate::search::SearchQuery,
+        cancel: &CancelToken,
+        sink: &mut dyn FnMut(String, Vec<u8>) -> bool,
+    ) -> Result<(), GitError> {
+        self.stream_search_blobs(toplevel, query, cancel, sink)
     }
 
     fn blame_source(

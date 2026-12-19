@@ -36,11 +36,13 @@ use gitbello_core::repo::{
     Change, CommitDetails, CommitFile, Conflict, FileChange, FileState, Head, Operation, Ref,
     RefKind, RepoStatus, Shelf, ShelfFile, StashEntry, Worktree,
 };
+use gitbello_core::runtime::ReplaceSummary;
 use gitbello_core::runtime::{
     BlameState, CompareState, ConflictState, DiffState, FileHistoryState, FileSelection,
     RepoSearch, RepoState, SearchRow, TagRow, WorkingVersion,
 };
 use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
+use gitbello_core::search_files::preview_replace;
 use gitbello_core::sidebar::{operation_label, Badge, BranchNode, LabelKind, RefLabel};
 use gitbello_core::worktrees::{CleanupReason, FinishedWorktree};
 use godot::prelude::*;
@@ -2401,8 +2403,9 @@ pub fn blame_info(blame: Option<&BlameState>) -> VarDictionary {
 /// lines copied from another file; else "").
 /// Adds `found`, the `[start, end)` pairs `query` matches, to each text line
 /// of `rows` (side by side, to the sides of `{left, right}` rows that core
-/// counts: an unchanged line's right side only): a find
-/// in a diff or the blame (`FindResults` gives the matches' order).
+/// counts: an unchanged line's right side only, and in the resolver a base
+/// line's): a find in a diff, the resolver or the blame (`FindResults`
+/// gives the matches' order).
 pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split: bool) {
     let Some(query) = query else {
         return;
@@ -2444,7 +2447,11 @@ pub fn mark_found(rows: &Array<VarDictionary>, query: Option<&FindQuery>, split:
                     // An unchanged line shows on both sides: tinted on the
                     // right only, where core counts it (`FindResults::in_diff`).
                     let context = line.get("kind").and_then(|v| v.try_to::<i64>().ok()) == Some(1);
-                    if side == "left" && context {
+                    let base = line
+                        .get("side")
+                        .and_then(|v| v.try_to::<GString>().ok())
+                        .is_some_and(|s| s == "base");
+                    if side == "left" && (context || base) {
                         continue;
                     }
                     mark(&mut line);
@@ -2624,8 +2631,10 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
 /// `original_path` as the Changes list has them, "" for a file without
 /// local changes and in a commit's search), a matching line `{kind "line",
 /// line, file, path, number, text, ranges (the matches in `text`, as
-/// `[start, end)` pairs of columns), clipped (characters cut before
-/// `text`), cut_end, selected, gap}`, or a context line around matches
+/// `[start, end)` pairs of columns), new_ranges (with the replace row on:
+/// each match's replacement, shown in `text` right after it), clipped
+/// (characters cut before `text`), cut_end, selected, gap}`, or a context
+/// line around matches
 /// `{kind "context", line (the match it goes with), file, path, number,
 /// text, cut_end, gap}`. `gap`: the row starts a group of lines that does
 /// not follow the row above (context lines on).
@@ -2706,15 +2715,27 @@ pub fn search_rows(
                     .file(line.file)
                     .map(|f| path_str(&f.path))
                     .unwrap_or_default();
-                let ranges = display_ranges(&line.text, &line.shown_ranges());
+                let (text, ranges, new_ranges) = match search.replacer() {
+                    Some(replacer) => {
+                        let p = preview_replace(&line.text, &line.shown_ranges(), replacer);
+                        let old = display_ranges(&p.text, &p.old);
+                        let new = display_ranges(&p.text, &p.new);
+                        (p.text, old, new)
+                    }
+                    None => {
+                        let ranges = display_ranges(&line.text, &line.shown_ranges());
+                        (line.text.clone(), ranges, Vec::new())
+                    }
+                };
                 vdict! {
                     "kind" => "line",
                     "line" => to_i64(index),
                     "file" => to_i64(line.file),
                     "path" => &path,
                     "number" => i64::from(line.number),
-                    "text" => &gstr(&display_text(line.text.as_bytes())),
+                    "text" => &gstr(&display_text(text.as_bytes())),
                     "ranges" => &ranges_array(&ranges),
+                    "new_ranges" => &ranges_array(&new_ranges),
                     "clipped" => line.clip > 0,
                     "cut_end" => line.cut_end,
                     "selected" => selected == Some(index),
@@ -2779,8 +2800,9 @@ fn selected_number_in(search: &RepoSearch, path: &Path) -> u32 {
 
 /// Lines `start..start + count` of the previewed file, shaped as the diff
 /// view's unchanged lines (`kind` 1, the number as `old` and `new`, `text`,
-/// `syntax`) plus `marks` (the matches, as `[start, end)` column pairs) and
-/// `current` (the selected line).
+/// `syntax`) plus `marks` (the matches, as `[start, end)` column pairs),
+/// `inserted` (with the replace row on: each match's replacement, shown in
+/// `text` right after it) and `current` (the selected line).
 pub fn search_preview_lines(
     search: &RepoSearch,
     start: usize,
@@ -2796,27 +2818,65 @@ pub fn search_preview_lines(
     let file = results.as_ref().and_then(|r| r.file_index(preview.path()));
     let text = preview.text();
     let syntax = text.syntax();
+    let replacer = search.replacer();
     let end = start.saturating_add(count).min(text.line_count());
     for line in start.min(end)..end {
         let number = u32::try_from(line + 1).unwrap_or(u32::MAX);
         let raw = text.line_text(line);
-        let mut row = plain_line(1, number, number, raw, &syntax, text.line_state(line));
-        let marks = match (&results, file) {
-            (Some(results), Some(file)) => {
-                let ranges = results.ranges_of(file, number);
-                if ranges.is_empty() {
+        let state = text.line_state(line);
+        let ranges = match (&results, file) {
+            (Some(results), Some(file)) => results.ranges_of(file, number),
+            _ => &[],
+        };
+        let (mut row, marks, inserted) = match replacer {
+            Some(replacer) if !ranges.is_empty() => {
+                let p = preview_replace(&String::from_utf8_lossy(raw), ranges, replacer);
+                let row = plain_line(1, number, number, p.text.as_bytes(), &syntax, state);
+                let marks = display_ranges(&p.text, &p.old);
+                (row, marks, display_ranges(&p.text, &p.new))
+            }
+            _ => {
+                let row = plain_line(1, number, number, raw, &syntax, state);
+                let marks = if ranges.is_empty() {
                     Vec::new()
                 } else {
                     display_ranges(&String::from_utf8_lossy(raw), ranges)
-                }
+                };
+                (row, marks, Vec::new())
             }
-            _ => Vec::new(),
         };
         row.set("marks", &ranges_array(&marks));
+        row.set("inserted", &ranges_array(&inserted));
         row.set("current", current == number);
         out.push(&row);
     }
     out
+}
+
+/// A finished replace or undo for its toast (see
+/// `RepoSession.search_replaced`).
+pub fn replace_summary(summary: &ReplaceSummary) -> VarDictionary {
+    let paths =
+        |paths: &[PathBuf]| -> PackedStringArray { paths.iter().map(|p| path_str(p)).collect() };
+    match summary {
+        ReplaceSummary::Replaced {
+            replaced,
+            files,
+            changed,
+            not_text,
+        } => vdict! {
+            "kind" => "replaced",
+            "replaced" => to_i64(*replaced),
+            "files" => to_i64(*files),
+            "changed" => &paths(changed),
+            "not_text" => &paths(not_text),
+        },
+        ReplaceSummary::Undone { restored, left } => vdict! {
+            "kind" => "undone",
+            "restored" => to_i64(*restored),
+            "left" => &paths(left),
+        },
+    }
 }
 
 /// A worktree's checkout for GDScript: `{branch}` (full ref) or `{detached}`

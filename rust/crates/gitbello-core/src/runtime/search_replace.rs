@@ -1,0 +1,193 @@
+//! Replace in Search's results (docs/SEARCH.md § Replace): the listed
+//! matches of a working copy's search replaced on disk, all of them, a
+//! file's or one line's, as a write job that re-reads each file and
+//! replaces only lines that still read as listed
+//! ([`crate::search_files::replace_files`]). Each replace that wrote files
+//! is one Edit → Undo step ([`UndoKind::SearchReplace`]); its undo leaves
+//! files edited since. The status refresh after the job runs the search
+//! again, which lists what is left (a capped search's next matches).
+
+use super::*;
+use crate::search_files::{
+    edits_of, replace_files, undo_replace, ReplaceOutcome, Replacer, UndoFile, UndoReplaceOutcome,
+};
+
+pub use crate::search_files::ReplaceScope;
+
+/// Label of the jobs that replace in files.
+pub const SEARCH_REPLACE_JOB_LABEL: &str = "replace in files";
+/// Label of the jobs that undo a replace.
+pub const UNDO_SEARCH_REPLACE_JOB_LABEL: &str = "undo replace in files";
+
+/// Replaces Edit → Undo keeps at most.
+const MAX_REPLACE_UNDO: usize = 20;
+/// The old bytes the kept replaces hold at most; past this the oldest go
+/// (the newest always stays).
+pub const MAX_REPLACE_UNDO_BYTES: usize = 256 << 20;
+/// Finished replaces whose summary is kept for their toast.
+const MAX_REPLACE_SUMMARIES: usize = 20;
+
+/// What a finished replace or undo did, for its toast.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplaceSummary {
+    Replaced {
+        replaced: usize,
+        files: usize,
+        /// Files with lines left because they changed since the search.
+        changed: Vec<PathBuf>,
+        /// Files left because they are not UTF-8 text.
+        not_text: Vec<PathBuf>,
+    },
+    Undone {
+        restored: usize,
+        /// Files edited since the replace, left as they are.
+        left: Vec<PathBuf>,
+    },
+}
+
+/// A repository's replace undos and the summaries of finished replaces.
+#[derive(Debug, Default)]
+pub(super) struct SearchReplaceState {
+    /// Oldest first: the files each replace wrote.
+    undo: Vec<Vec<UndoFile>>,
+    done: Vec<(JobId, ReplaceSummary)>,
+}
+
+impl SearchReplaceState {
+    pub(super) fn undo_len(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Keeps the newest undos within [`MAX_REPLACE_UNDO`] and
+    /// [`MAX_REPLACE_UNDO_BYTES`].
+    fn trim(&mut self) {
+        let bytes = |undo: &[Vec<UndoFile>]| -> usize {
+            undo.iter().flatten().map(|f| f.before.len()).sum()
+        };
+        while self.undo.len() > MAX_REPLACE_UNDO
+            || (self.undo.len() > 1 && bytes(&self.undo) > MAX_REPLACE_UNDO_BYTES)
+        {
+            self.undo.remove(0);
+        }
+    }
+
+    fn finished(&mut self, job: JobId, summary: ReplaceSummary) {
+        self.done.push((job, summary));
+        let excess = self.done.len().saturating_sub(MAX_REPLACE_SUMMARIES);
+        self.done.drain(..excess);
+    }
+}
+
+impl RepoState {
+    /// What replace (or undo) job `job` did, once it finished.
+    pub fn search_replaced(&self, job: JobId) -> Option<&ReplaceSummary> {
+        self.search_replace
+            .done
+            .iter()
+            .find(|(id, _)| *id == job)
+            .map(|(_, s)| s)
+    }
+
+    /// The old bytes the kept replace undos hold.
+    pub fn search_replace_undo_bytes(&self) -> usize {
+        self.search_replace
+            .undo
+            .iter()
+            .flatten()
+            .map(|f| f.before.len())
+            .sum()
+    }
+}
+
+impl Runtime {
+    /// Replaces the listed matches `scope` names with `template` (Find in
+    /// file's rules), in a working copy's search; `None` for a commit's
+    /// search, without results or matches. The summary is
+    /// [`RepoState::search_replaced`]. Label [`SEARCH_REPLACE_JOB_LABEL`].
+    pub fn replace_search(
+        &mut self,
+        key: &Path,
+        scope: ReplaceScope,
+        template: &str,
+    ) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let state = self.repos.get(key).filter(|s| s.is_ready())?;
+        let search = state.repo_search.as_ref()?;
+        let query = search.query();
+        if query.rev.is_some() {
+            return None;
+        }
+        let replacer = Replacer::new(query, template).ok()?;
+        let edits = edits_of(&*search.results()?, scope);
+        if edits.is_empty() {
+            return None;
+        }
+        Some(self.scheduler.submit(JobSpec::write(
+            key,
+            SEARCH_REPLACE_JOB_LABEL,
+            RefreshSet::EMPTY.with(RefreshKind::Status),
+            move |ctx| {
+                replace_files(&toplevel, &edits, &replacer, ctx.cancel_token())
+                    .map(|outcome| JobOutput::SearchReplaced(Box::new(outcome)))
+            },
+        )))
+    }
+
+    /// Takes back the newest replace (Edit → Undo): each file it wrote gets
+    /// its bytes back unless edited since. Label
+    /// [`UNDO_SEARCH_REPLACE_JOB_LABEL`].
+    pub fn undo_search_replace(&mut self, key: &Path) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let state = self.repos.get_mut(key)?;
+        let files = state.search_replace.undo.pop()?;
+        state.undo_popped(UndoKind::SearchReplace);
+        Some(self.scheduler.submit(JobSpec::write(
+            key,
+            UNDO_SEARCH_REPLACE_JOB_LABEL,
+            RefreshSet::EMPTY.with(RefreshKind::Status),
+            move |_ctx| {
+                undo_replace(&toplevel, &files)
+                    .map(|outcome| JobOutput::SearchReplaceUndone(Box::new(outcome)))
+            },
+        )))
+    }
+
+    /// Keeps a finished replace's undo and summary, and an undo's summary.
+    pub(super) fn apply_search_replace_event(state: &mut RepoState, job: JobId, kind: &EventKind) {
+        match kind {
+            EventKind::Finished(Ok(JobOutput::SearchReplaced(outcome))) => {
+                let ReplaceOutcome {
+                    replaced,
+                    written,
+                    changed,
+                    not_text,
+                } = outcome.as_ref();
+                state.search_replace.finished(
+                    job,
+                    ReplaceSummary::Replaced {
+                        replaced: *replaced,
+                        files: written.len(),
+                        changed: changed.clone(),
+                        not_text: not_text.clone(),
+                    },
+                );
+                if !written.is_empty() {
+                    state.search_replace.undo.push(written.clone());
+                    state.search_replace.trim();
+                    state.undo_pushed(UndoKind::SearchReplace, job);
+                }
+            }
+            EventKind::Finished(Ok(JobOutput::SearchReplaceUndone(outcome))) => {
+                let UndoReplaceOutcome { restored, left } = outcome.as_ref();
+                state.search_replace.finished(
+                    job,
+                    ReplaceSummary::Undone {
+                        restored: restored.len(),
+                        left: left.clone(),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+}

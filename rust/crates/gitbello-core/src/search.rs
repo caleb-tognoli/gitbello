@@ -14,6 +14,9 @@
 //! [`MAX_NAME_MATCHES`] whose path matches the text as the command palette
 //! ranks files ([`crate::palette::match_names`]); those files come first.
 //!
+//! With Regex on, the lines come from Rust instead, matched with Find in
+//! file's matcher ([`crate::search_files`]), as the same records.
+//!
 //! A [`SearchLoader`] reads that stream on a job into a [`SearchResults`]
 //! table, the files matching by name first, then the others in git's order,
 //! each with its lines in order (the context lines apart from the matches),
@@ -84,7 +87,9 @@ pub struct SearchQuery {
     /// The text, as typed.
     pub text: String,
     pub match_case: bool,
-    /// `text` is an extended regular expression; otherwise a fixed string.
+    /// `text` is a regular expression (the `regex` crate's syntax, matched
+    /// in Rust as Find in file matches: [`crate::search_files`]); otherwise
+    /// a fixed string (`git grep -F`).
     pub regex: bool,
     /// Only matches that are whole words.
     pub whole_word: bool,
@@ -161,6 +166,38 @@ impl SearchQuery {
         args.push(self.text.clone());
         args
     }
+}
+
+/// Whether `git grep -P` finds every file the Rust matcher would match
+/// `query`'s pattern in, so it can narrow a commit's files: an ASCII
+/// pattern with case on, without the classes, dot or negated sets PCRE may
+/// read as ASCII or bytes where Rust reads Unicode (`\w`, `\b`, `.`, `[^…]`)
+/// and without inline flags. Whole word is left to Rust (`-P` finds more).
+pub fn pcre_prefilter_safe(query: &SearchQuery) -> bool {
+    let text = &query.text;
+    if !query.regex || !query.match_case || text.is_empty() || !text.is_ascii() {
+        return false;
+    }
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            // An escape: only of punctuation (a letter may be a class).
+            b'\\' => match bytes.get(at + 1) {
+                Some(next) if next.is_ascii_alphanumeric() => return false,
+                Some(_) => at += 1,
+                None => return false,
+            },
+            b'.' => return false,
+            b'[' if bytes.get(at + 1) == Some(&b'^') => return false,
+            b'(' if bytes.get(at + 1) == Some(&b'?') && bytes.get(at + 2) != Some(&b':') => {
+                return false
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    true
 }
 
 /// One line as git printed it: a matching line, or a context line around
@@ -395,10 +432,14 @@ pub struct SearchLine {
     pub cut_end: bool,
     /// The matches, as `[start, end)` character offsets in the whole line.
     pub ranges: Vec<(u32, u32)>,
+    /// [`crate::search_files::line_hash`] of the whole line, as read: a
+    /// replace only touches a line that still reads the same.
+    pub hash: u64,
 }
 
 impl SearchLine {
     fn new(file: usize, record: GrepRecord) -> Self {
+        let hash = crate::search_files::line_hash(&record.text);
         let length = record.text.chars().count();
         if length <= LINE_CHARS {
             return Self {
@@ -408,6 +449,7 @@ impl SearchLine {
                 clip: 0,
                 cut_end: false,
                 ranges: record.ranges,
+                hash,
             };
         }
         let first = record.ranges.first().map_or(0, |r| r.0 as usize);
@@ -420,6 +462,7 @@ impl SearchLine {
             clip: u32::try_from(start).unwrap_or(u32::MAX),
             cut_end: start + LINE_CHARS < length,
             ranges: record.ranges,
+            hash,
         }
     }
 
@@ -966,7 +1009,7 @@ fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &
             .unwrap_or_else(PoisonError::into_inner)
             .is_capped()
     };
-    let result = backend.grep(toplevel, query, &shared.cancel, &mut |record| {
+    let mut sink = |record: GrepRecord| {
         let mut results = shared
             .results
             .write()
@@ -981,7 +1024,12 @@ fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &
         drop(status);
         shared.bump();
         !stop
-    });
+    };
+    let result = if query.regex {
+        crate::search_files::grep_regex(backend, toplevel, query, &shared.cancel, &mut sink)
+    } else {
+        backend.grep(toplevel, query, &shared.cancel, &mut sink)
+    };
     let state = match result {
         Ok(()) if shared.cancel.is_cancelled() => SearchLoad::Cancelled,
         Ok(()) => SearchLoad::Done,
@@ -1512,6 +1560,30 @@ mod tests {
         });
         assert_eq!(results.files().len(), 1);
         assert!(results.context_line(0).is_none());
+    }
+
+    #[test]
+    fn the_pcre_prefilter_takes_only_patterns_it_cannot_narrow_wrongly() {
+        let safe = |text: &str, case: bool| {
+            pcre_prefilter_safe(&SearchQuery {
+                text: text.to_owned(),
+                regex: true,
+                match_case: case,
+                ..SearchQuery::default()
+            })
+        };
+        assert!(safe("fn (foo|bar)\\(", true));
+        assert!(safe("a+b*[0-9]{2}(?:x)", true));
+        assert!(!safe("fn (foo|bar)", false), "case folding differs");
+        for unsafe_pattern in [r"\w+", r"\bx", r"a\d", "a.b", "[^x]", "(?i)x", "é", r"x\"] {
+            assert!(!safe(unsafe_pattern, true), "{unsafe_pattern}");
+        }
+        // Not a regex: git grep -F runs, no prefilter.
+        assert!(!pcre_prefilter_safe(&SearchQuery {
+            text: "x".to_owned(),
+            match_case: true,
+            ..SearchQuery::default()
+        }));
     }
 
     #[test]

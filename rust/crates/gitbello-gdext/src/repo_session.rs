@@ -26,6 +26,7 @@ use gitbello_core::ops::{
 };
 use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
+use gitbello_core::runtime::ReplaceScope;
 use gitbello_core::runtime::{
     BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
     FileSelection, FindSlot, RepoState, StreamEntry, StreamFrom, StreamHost,
@@ -2869,7 +2870,15 @@ impl RepoSession {
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             if let Some(conflict) = s.conflict() {
-                return Some(convert::conflict_rows(conflict, false, start, count));
+                let rows = convert::conflict_rows(conflict, false, start, count);
+                if s.resolver_in(DiffSlot::Changes).is_some() {
+                    convert::mark_found(
+                        &rows,
+                        s.find_query(FindSlot::Diff(DiffSlot::Changes)),
+                        false,
+                    );
+                }
+                return Some(rows);
             }
             let lines = convert::diff_rows(s.diff()?, false, start, count);
             for mut line in lines.iter_shared() {
@@ -2896,7 +2905,9 @@ impl RepoSession {
         let slot = self.slot(&slot);
         self.read(|s| {
             if let Some(conflict) = s.resolver_in(slot) {
-                return Some(convert::conflict_rows(conflict, true, start, count));
+                let rows = convert::conflict_rows(conflict, true, start, count);
+                convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), true);
+                return Some(rows);
             }
             let state = slot_diff(s, slot)?;
             let rows = convert::diff_rows(state, true, start, count);
@@ -3801,6 +3812,52 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
+    /// Shows each listed match with what `text` replaces it with (Find in
+    /// file's rules) beside it, in the rows and the preview (`on`), or
+    /// stops (`on` false). The rows read it when fetched again.
+    #[func]
+    fn repo_search_set_replace(&self, text: GString, on: bool) {
+        let text = on.then(|| text.to_string());
+        runtime_cell::with(|rt| rt.set_search_replace(&self.key, text));
+    }
+
+    /// Replaces the listed matches of a working copy's search with `text`:
+    /// `scope` "all", "file" (file `index`) or "line" (matching line
+    /// `index`). Label `replace in files`; -1 when there is nothing to
+    /// replace or the search is of a commit. `search_replaced(job)` says
+    /// what it did once it finished.
+    #[func]
+    fn repo_search_replace(&self, scope: GString, index: i64, text: GString) -> i64 {
+        let index = usize::try_from(index).unwrap_or(0);
+        let scope = match scope.to_string().as_str() {
+            "file" => ReplaceScope::File(index),
+            "line" => ReplaceScope::Line(index),
+            _ => ReplaceScope::All,
+        };
+        let text = text.to_string();
+        job_id(runtime_cell::with(|rt| rt.replace_search(&self.key, scope, &text)).flatten())
+    }
+
+    /// Takes back the newest replace (Edit → Undo). Label `undo replace in
+    /// files`; -1 when there is none.
+    #[func]
+    fn undo_search_replace(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.undo_search_replace(&self.key)).flatten())
+    }
+
+    /// What replace or undo job `job` did: `{kind "replaced", replaced,
+    /// files, changed, not_text}` (paths of the files left) or `{kind
+    /// "undone", restored, left}`; empty until it finished.
+    #[func]
+    fn search_replaced(&self, job: i64) -> VarDictionary {
+        let Ok(job) = u64::try_from(job) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| s.search_replaced(job).map(convert::replace_summary))
+            .flatten()
+            .unwrap_or_default()
+    }
+
     // --- Blame --------------------------------------------------------
 
     /// Blames the open file history's file as version `oid` has it (the
@@ -3954,7 +4011,9 @@ impl RepoSession {
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             if let Some(conflict) = s.resolver_in(slot) {
-                return Some(convert::conflict_rows(conflict, false, start, count));
+                let rows = convert::conflict_rows(conflict, false, start, count);
+                convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), false);
+                return Some(rows);
             }
             let rows = convert::diff_rows(slot_diff(s, slot)?, false, start, count);
             convert::mark_found(&rows, s.find_query(FindSlot::Diff(slot)), false);
