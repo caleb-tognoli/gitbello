@@ -22,6 +22,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   vanishing, so busy branches stay connected; a commit in a folded lane is a small
   hollow dot on it, and hovering the lane says how many lanes it holds.
 
+### Title row
+- On Windows the menus move into the window's title row, beside the minimize, maximize
+  and close buttons, giving the content back a row. The row's empty part works as the
+  title bar (drag to move and snap, double-click to maximize, right-click for the window
+  menu). Settings → Interface → Use the system title bar brings
+  back the system's title bar.
+
 ### Ignore rules
 - Repository → Ignore rules… lists Global setting and My computer before the
   repository's `.gitignore` files and opens on the root `.gitignore`.

@@ -9,6 +9,7 @@ mod profiles;
 mod repo_session;
 mod runtime_cell;
 mod stack;
+mod title_frame;
 
 // gdext requires an `unsafe impl` for the extension entry point. It lives in its
 // own module so the `unsafe_code` allowance stays this narrow.

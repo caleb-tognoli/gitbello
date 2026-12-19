@@ -28,12 +28,27 @@ func restore(window: Window) -> void:
 		rect = fit(rect, _screens(), DisplayServer.screen_get_usable_rect(DisplayServer.get_primary_screen()),
 				window.min_size)
 		window.mode = Window.MODE_WINDOWED
-		window.size = rect.size
-		window.position = rect.position
+		_place(window, rect)
 		if int(saved.get("maximized", 0)) != 0:
 			window.mode = Window.MODE_MAXIMIZED
 	_windowed = Rect2i(window.position, window.size)
 	window.size_changed.connect(follow)
+
+
+## Gives `window` the client size and place of `rect`. Godot places a window
+## by its system frame; with the title row's frame hook (`TitleRow`) the
+## client also covers the caption, so the first try lands off by its height:
+## the second takes that back.
+static func _place(window: Window, rect: Rect2i) -> void:
+	var id: int = window.get_window_id()
+	window.size = rect.size
+	var grown: Vector2i = DisplayServer.window_get_size(id) - rect.size
+	if grown != Vector2i.ZERO:
+		window.size = rect.size - grown
+	window.position = rect.position
+	var moved: Vector2i = DisplayServer.window_get_position(id) - rect.position
+	if moved != Vector2i.ZERO:
+		window.position = rect.position - moved
 
 
 ## Saves the window's state (on quit).

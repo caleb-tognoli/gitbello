@@ -301,6 +301,9 @@ pub struct Config {
     /// Save a file's unsaved edits before an action on it (ticking lines,
     /// Commit, Stage, Shelve, Discard) without asking first.
     pub save_without_asking: bool,
+    /// Keep the operating system's title bar, with the menus in a row of
+    /// their own under it, instead of gitbello's title row (Windows).
+    pub system_title_bar: bool,
     /// Cherry-picks made here add git's "(cherry picked from commit …)"
     /// line to each message (`-x`).
     pub cherry_pick_record_origin: bool,
@@ -427,6 +430,7 @@ impl Default for Config {
             search_context: 0,
             ignore_hint: true,
             save_without_asking: false,
+            system_title_bar: false,
             cherry_pick_record_origin: false,
             avatars: true,
             avatar_providers: Providers::ALL,
@@ -578,6 +582,7 @@ const KEYS: &[&str] = &[
     "search_context",
     "ignore_hint",
     "save_without_asking",
+    "system_title_bar",
     "cherry_pick_record_origin",
     "avatars",
     "avatar_providers",
@@ -721,6 +726,7 @@ impl Config {
                 .min(crate::search::MAX_CONTEXT),
             ignore_hint: take_bool(&mut table, "ignore_hint")?.unwrap_or(true),
             save_without_asking: take_bool(&mut table, "save_without_asking")?.unwrap_or(false),
+            system_title_bar: take_bool(&mut table, "system_title_bar")?.unwrap_or(false),
             cherry_pick_record_origin: take_bool(&mut table, "cherry_pick_record_origin")?
                 .unwrap_or(false),
             avatars: take_bool(&mut table, "avatars")?.unwrap_or(true),
@@ -879,6 +885,10 @@ impl Config {
         table.insert(
             "save_without_asking".into(),
             Value::Boolean(self.save_without_asking),
+        );
+        table.insert(
+            "system_title_bar".into(),
+            Value::Boolean(self.system_title_bar),
         );
         table.insert(
             "cherry_pick_record_origin".into(),
@@ -1303,6 +1313,7 @@ mod tests {
             search_context: 3,
             ignore_hint: false,
             save_without_asking: true,
+            system_title_bar: true,
             cherry_pick_record_origin: true,
             avatars: false,
             avatar_providers: Providers::ALL.with(crate::avatars::Provider::Gravatar, false),

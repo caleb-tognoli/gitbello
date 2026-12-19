@@ -24,8 +24,9 @@ status at about 2.4 s (perf.md, Startup).
    changes. Only the real settings write it: with `GITBELLO_CONFIG` set (tests,
    scripts) nothing is written, since they share Godot's user folder with the app.
 2. **The loading shell** (`app/main/boot.tscn`, the main scene) restores the
-   window's size and place (`WindowMemory`), builds the theme and draws the menu
-   titles and the saved tabs (folder names, the spinner in each repository tab's
+   window's size and place (`WindowMemory`, after hooking its frame for the
+   title row on Windows), builds the theme and draws the menu titles in their
+   title row (with its window buttons) and the saved tabs (folder names, the spinner in each repository tab's
    marker place) where the real window has them, with the loading line in the
    content area. It takes nothing a click could open. It uses only scripts that
    load on their own in a few milliseconds; its copies of the menu titles, the

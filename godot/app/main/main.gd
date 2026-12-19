@@ -84,6 +84,7 @@ var _fit_queued: bool = false
 
 @onready var _menu_strip: Control = %MenuStrip
 @onready var _menu_bar: AppMenuBar = %MenuBar
+@onready var _title_row: TitleRow = %TitleRow
 @onready var _tab_strip: Control = %TabStrip
 @onready var _tab_row: HBoxContainer = %TabRow
 @onready var _tabs: RepoTabBar = %Tabs
@@ -107,9 +108,13 @@ func _ready() -> void:
 	if launched != null:
 		_window_memory = launched
 	elif get_tree().current_scene == self:
+		# The frame hooked first: `WindowMemory` corrects its place for it.
+		TitleRow.apply_border(window)
 		_window_memory = WindowMemory.new()
 		_window_memory.restore(window)
 		StartupTrace.hide_window(window)
+	# The title row changes the window's border only in the app's own window.
+	TitleRow.owns_window = _window_memory != null
 	window.content_scale_factor = ThemeManager.ui_scale(window)
 	ThemeManager.min_window = MIN_WINDOW_SIZE
 	ThemeManager.fit_min_size(window)
@@ -218,6 +223,7 @@ func _ready() -> void:
 			&"operation.skip"]:
 		Actions.set_visible(id, func() -> bool: return Actions.is_enabled(&"operation.abort"))
 	_menu_strip.visible = not _menu_bar.is_native_menu()
+	_title_row.close_requested.connect(request_quit)
 
 	if not L10n.runtime_error(Core.start_error()).is_empty():
 		_toasts.show_toast("gitbello cannot run git", L10n.runtime_error(Core.start_error()))
@@ -656,6 +662,10 @@ func tab_bar() -> RepoTabBar:
 
 func menu_bar() -> AppMenuBar:
 	return _menu_bar
+
+
+func title_row() -> TitleRow:
+	return _title_row
 
 
 func git_log() -> GitLogPanel:

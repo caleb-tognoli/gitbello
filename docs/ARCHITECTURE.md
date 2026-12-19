@@ -167,6 +167,18 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   `min_size` is in screen pixels, so `ThemeManager.fit_min_size` sets it to the minimum
   times the scale, capped to the screen's usable area, at launch and on each change,
   growing a smaller window.
+- **Title row:** on Windows `TitleRow` (the menu strip's row) draws the menus, a drag area
+  and the window buttons where the system's title bar was. The window keeps its Windows
+  frame; gdext's `title_frame` subclasses its window procedure (hand-written Win32
+  bindings, like `live_resize`): `WM_NCCALCSIZE` gives the caption's rows to the client
+  (inset by the sizing border when maximized) and `WM_NCHITTEST` answers a thin band along
+  the top as the top sizing border and the drag area (`Core.set_title_caption`, in client
+  pixels) as the caption, so Windows keeps snapping, Win+arrows, the work area, the window
+  menu, the outline, rounded corners and shadow. The `system_title_bar` setting releases
+  the hook at once (UX.md, Title row). The hook goes on before `WindowMemory` restores the
+  window (which corrects Godot's placing for the frame it no longer shows) and only from
+  the scene that placed the app's window (`TitleRow.owns_window`: `Boot`, or a `Main` that
+  is the current scene).
 - **Window memory:** `WindowMemory` saves the window's last windowed rect (followed on
   resizes and, through `Main`'s `NOTIFICATION_WM_POSITION_CHANGED`, on moves) and whether it
   was maximized when the app quits (app-wide UI state `gitbello:window`) and restores

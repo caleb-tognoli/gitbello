@@ -21,6 +21,16 @@ File  Edit  View  Repository  Branch  Commit  Worktree  Help
 
 Built from the action registry with `ActionMenu` (see [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md)): disabled items are greyed with the reason as their tooltip, and every item shows its shortcut. The top row uses compact 13 px text; dropdowns stay at 14 px. F10 opens File on Windows/Linux, and Alt plus the localized menu's initial opens a menu (unique letters per language); native macOS menus keep platform behaviour. The menus are File · Edit · View · Repository · Worktree · Branch · Commit · Help.
 
+### Title row (Windows)
+
+On Windows the menu bar is the window's title row (`TitleRow`): gitbello draws the row where the system's title bar was, giving the content that row back. The window keeps its Windows frame, so Windows still snaps it, moves it with Win+arrows, maximizes it to the work area and draws its outline, rounded corners and shadow.
+- **Layout:** the menus from the left edge, then an empty drag area, then the minimize, maximize and close buttons as Windows 11 draws them (46 px wide, the row's full height; Close turns red under the mouse). The tabs keep their own row under it.
+- **Window:** the empty area is the title bar: dragging it moves the window (snapping included), double-clicking maximizes or restores, right-clicking (or Alt+Space) opens the window menu. Maximized, Maximize shows Restore down and the window's top-right pixel is on Close. The edges resize the window as usual; along the top, a thin band of the row does.
+- **Focus:** while another app has the focus the menus and buttons dim.
+- **Not there:** the snap layouts that show when hovering a system Maximize (Win+Z still opens them).
+- **Settings → Interface → Use the system title bar** (Windows only, off by default) gives the window back the system's title bar with the menus in a row of their own under it, at once. Linux keeps the system's title bar and the menu row; macOS uses the global menu.
+- Only the app's own window changes its frame: tests and screenshot scripts that show `Main` in their own scene keep their window's title bar, but show the row.
+
 ## Repo tabs
 
 One tab per repo, never per worktree; the title is the repo name. Besides repositories a tab can hold one of the app's own pages (Home, Activity: docs/ACTIVITY.md), each open at most once, with its icon and name.

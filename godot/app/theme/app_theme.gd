@@ -1630,6 +1630,38 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"MenuStrip", &"PanelContainer")
 	theme.set_stylebox(&"panel", &"MenuStrip", _box(p.background, 0, Vector4(4, 2, 4, 0)))
+	# The menu strip as the window's title row (`TitleRow`, Windows): the
+	# window buttons reach the top and right edges, so a maximized window's
+	# corner pixel is on Close.
+	_variation(theme, &"TitleStrip", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"TitleStrip", _box(p.background, 0, Vector4(4, 0, 0, 0)))
+	# Its minimize, maximize and close buttons, as Windows 11 draws them
+	# (`width` x `height` each); Close turns red under the mouse.
+	var icon_grey: Color = LIGHT_ICON_GREY if p.light else DARK_ICON_GREY
+	for type: StringName in [&"CaptionButton", &"CaptionCloseButton"]:
+		_variation(theme, type, &"Button")
+		theme.set_constant(&"width", type, 46)
+		theme.set_constant(&"height", type, 32)
+		theme.set_stylebox(&"normal", type, _box(Color.TRANSPARENT))
+		theme.set_stylebox(&"disabled", type, _box(Color.TRANSPARENT))
+		theme.set_stylebox(&"focus", type, StyleBoxEmpty.new())
+	theme.set_stylebox(&"hover", &"CaptionButton", _box(p.hover))
+	theme.set_stylebox(&"pressed", &"CaptionButton", _box(Color(p.text, 0.16)))
+	theme.set_stylebox(&"hover_pressed", &"CaptionButton", _box(Color(p.text, 0.16)))
+	var close_red: Color = Color("c42b1c")
+	theme.set_stylebox(&"hover", &"CaptionCloseButton", _box(close_red))
+	theme.set_stylebox(&"pressed", &"CaptionCloseButton", _box(close_red.lightened(0.12)))
+	theme.set_stylebox(&"hover_pressed", &"CaptionCloseButton", _box(close_red.lightened(0.12)))
+	# Its icon is white (`tintable_icon`): grey until the red shows.
+	theme.set_color(&"icon_normal_color", &"CaptionCloseButton", icon_grey)
+	theme.set_color(&"icon_focus_color", &"CaptionCloseButton", icon_grey)
+	theme.set_color(&"icon_disabled_color", &"CaptionCloseButton", Color(icon_grey, 0.4))
+	for color: StringName in [&"icon_hover_color", &"icon_pressed_color", &"icon_hover_pressed_color"]:
+		theme.set_color(color, &"CaptionCloseButton", Color.WHITE)
+	# How much the title row's menus and buttons keep while the app has no focus.
+	theme.set_constant(&"unfocused_percent", &"TitleStrip", 55)
+	_variation(theme, &"TitleRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"TitleRow", 0)
 	# The status markers after a repo tab's, chip's or Home row's name
 	# (StatusMarker, UX.md Status markers)
 	theme.set_color(&"conflict_color", &"StatusMarker", p.error)

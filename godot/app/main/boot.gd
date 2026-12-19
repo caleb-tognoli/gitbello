@@ -1,8 +1,8 @@
 class_name Boot
 extends PanelContainer
 ## The scene a launch starts on (docs/STARTUP.md). It draws the shell at once
-## (the menu titles and the saved tabs in their places, the loading line
-## below) in the saved theme, while `main.tscn` (most of the app's scripts)
+## (the menu titles in their title row and the saved tabs in their places,
+## the loading line below) in the saved theme, while `main.tscn` (most of the app's scripts)
 ## loads on a thread, then hands the window to `Main`. Uses only scripts that
 ## load on their own in a few milliseconds (`cargo xtask bench-startup
 ## --chains`): nothing here may name `Main`, `AppMenuBar` or a view.
@@ -40,6 +40,10 @@ func _ready() -> void:
 	var window: Window = get_window()
 	get_tree().auto_accept_quit = false
 	window.min_size = MIN_WINDOW_SIZE
+	# The frame hooked before the saved place, which `WindowMemory`
+	# corrects for the title bar no longer shown (`TitleRow`).
+	TitleRow.owns_window = true
+	TitleRow.apply_border(window)
 	_window_memory = WindowMemory.new()
 	_window_memory.restore(window)
 	StartupTrace.hide_window(window)
@@ -77,11 +81,15 @@ func _process(_delta: float) -> void:
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST:
-		if _requested:
-			_quit_when_loaded = true
-			get_window().hide()
-		else:
-			get_tree().quit()
+		_close()
+
+
+func _close() -> void:
+	if _requested:
+		_quit_when_loaded = true
+		get_window().hide()
+	else:
+		get_tree().quit()
 
 
 ## The window memory that restored the window at launch, once; null after
@@ -152,7 +160,10 @@ func _build() -> void:
 	# Nothing to open until the real menus are in.
 	_menu_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_menu_bar.focus_mode = Control.FOCUS_NONE
-	menu_strip.add_child(_menu_bar)
+	var title_row: TitleRow = TitleRow.new()
+	title_row.close_requested.connect(_close)
+	title_row.add_child(_menu_bar)
+	menu_strip.add_child(title_row)
 	for i: int in MENU_TITLES.size():
 		var popup: PopupMenu = PopupMenu.new()
 		popup.name = MENU_TITLES[i]

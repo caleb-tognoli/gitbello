@@ -1590,6 +1590,32 @@ impl AppCore {
         .unwrap_or(false)
     }
 
+    /// Makes the window `hwnd` (`DisplayServer.window_get_native_handle`)
+    /// draw its title bar itself (`on`), or gives it back the system's, on
+    /// Windows (`title_frame`); whether its frame is hooked after. Elsewhere
+    /// always false.
+    #[func]
+    fn set_title_frame(&self, hwnd: i64, on: bool) -> bool {
+        crate::title_frame::enable(hwnd as isize, on)
+    }
+
+    /// The hooked window's drag area (dragged and double-clicked as its title
+    /// bar), in client pixels.
+    #[func]
+    fn set_title_caption(&self, hwnd: i64, rect: Rect2i) {
+        let end = rect.end();
+        crate::title_frame::set_caption(
+            hwnd as isize,
+            [rect.position.x, rect.position.y, end.x, end.y],
+        );
+    }
+
+    /// Whether the window `hwnd`'s frame is hooked (`set_title_frame`).
+    #[func]
+    fn title_frame_active(&self, hwnd: i64) -> bool {
+        crate::title_frame::active(hwnd as isize)
+    }
+
     /// Whether diffs show the minimap (saved in the config); without it
     /// only the strip of change marks is shown.
     #[func]
@@ -2014,7 +2040,7 @@ impl AppCore {
     /// auto_fetch_minutes, auto_fetch_on_metered, terminal_command,
     /// worktree_template, branch_prefix, language, accent, added_color,
     /// removed_color, code_size, interface_size, clone_folder, diff_minimap, ignore_hint,
-    /// save_without_asking, cherry_pick_record_origin, search_context, graph_lanes,
+    /// save_without_asking, system_title_bar, cherry_pick_record_origin, search_context, graph_lanes,
     /// avatars, avatar_providers, count_lines, count_words, count_chars}`
     /// (search_context: the lines Search shows around each match, 0 to
     /// `search::MAX_CONTEXT`; graph_lanes: the lanes History's graph draws
@@ -2047,6 +2073,7 @@ impl AppCore {
                 "diff_minimap" => c.diff_minimap,
                 "ignore_hint" => c.ignore_hint,
                 "save_without_asking" => c.save_without_asking,
+                "system_title_bar" => c.system_title_bar,
                 "cherry_pick_record_origin" => c.cherry_pick_record_origin,
                 "search_context" => i64::from(c.search_context),
                 "graph_lanes" => i64::from(c.graph_lanes),
@@ -2188,6 +2215,13 @@ impl AppCore {
                 Err(_) => return gstr("Save without asking must be true or false."),
             },
         };
+        let system_title_bar = match settings.get("system_title_bar") {
+            None => None,
+            Some(value) => match value.try_to::<bool>() {
+                Ok(on) => Some(on),
+                Err(_) => return gstr("Use the system title bar must be true or false."),
+            },
+        };
         let record_origin = match settings.get("cherry_pick_record_origin") {
             None => None,
             Some(value) => match value.try_to::<bool>() {
@@ -2276,6 +2310,9 @@ impl AppCore {
             }
             if let Some(on) = save_without_asking {
                 config.save_without_asking = on;
+            }
+            if let Some(on) = system_title_bar {
+                config.system_title_bar = on;
             }
             if let Some(on) = record_origin {
                 config.cherry_pick_record_origin = on;

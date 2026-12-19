@@ -41,6 +41,7 @@ const CATEGORIES: Array = [
 			[&"accent", "Accent colour", &"color"],
 			[&"interface_size", "Interface size", &"option", ["90%", "100%", "110%", "125%", "150%"],
 				[90, 100, 110, 125, 150]],
+			[&"system_title_bar", "Use the system title bar", &"check"],
 			[&"search_context", "Search context lines", &"spin", [0, 10, 1, ""]],
 			[&"graph_lanes", "Graph lanes", &"spin", [2, 64, 1, ""]],
 			[&"avatars", "Show profile pictures", &"check"],
@@ -60,6 +61,8 @@ const CATEGORIES: Array = [
 		],
 	],
 ]
+## Settings shown only on one platform: key -> `OS.get_name()`.
+const PLATFORM_ONLY: Dictionary[StringName, String] = {&"system_title_bar": "Windows"}
 const DETAILS: Dictionary = {
 	&"pull_mode": "How Pull integrates the remote branch into the current branch",
 	&"auto_fetch_minutes": "Minutes between automatic fetches; 0 turns auto-fetch off",
@@ -78,6 +81,7 @@ const DETAILS: Dictionary = {
 	&"ignore_hint": "Offers to ignore a folder such as node_modules/ when it fills Changes",
 	&"save_without_asking": "Ticking lines, Commit, Stage, Shelve or Discard on a file you are editing saves it first instead of asking",
 	&"cherry_pick_record_origin": "Every cherry-pick made here adds a line naming the commit it came from: (cherry picked from commit …)",
+	&"system_title_bar": "The window's own title bar, with the menus in a row under it. Off, the menus share gitbello's title row with the window buttons.",
 	&"diff_minimap": "A small picture of the whole diff beside it. Off, only the strip of change marks shows.",
 	&"search_context": "Lines Search shows above and below each match",
 	&"count_lines": "Files whose diff header counts the lines added and removed. Patterns as in .gitignore.",
@@ -106,6 +110,7 @@ const DEFAULTS: Dictionary = {
 	&"interface_size": 100,
 	&"code_size": 13,
 	&"diff_minimap": true,
+	&"system_title_bar": false,
 	&"ignore_hint": true,
 	&"save_without_asking": false,
 	&"cherry_pick_record_origin": false,
@@ -248,6 +253,7 @@ func reset_to_defaults() -> void:
 		_show_error(&"", error)
 		return
 	get_tree().call_group(DiffPanel.GROUP, &"set_minimap_enabled", bool(DEFAULTS[&"diff_minimap"]))
+	get_tree().call_group(TitleRow.GROUP, &"refresh")
 	get_tree().call_group(CommitList.GROUP, &"graph_lanes_changed")
 	AvatarPictures.shared().set_enabled(bool(DEFAULTS[&"avatars"]))
 	AvatarPictures.shared().reset()
@@ -270,7 +276,9 @@ func _build() -> void:
 		_list.add_child(header)
 		_headers.append(header)
 		for row: Array in category[1]:
-			_add_row(category_name, row)
+			var platform: String = PLATFORM_ONLY.get(row[0], "")
+			if platform.is_empty() or platform == OS.get_name() or platform == TitleRow.platform_override:
+				_add_row(category_name, row)
 	categories.add_item(KEYBOARD)
 	categories.set_item_metadata(categories.item_count - 1, KEYBOARD)
 	# While searching: how many shortcuts match, opening them on Keyboard.
@@ -506,6 +514,8 @@ func _set_value(key: StringName, value: Variant) -> bool:
 				ThemeManager.apply_scale(get_tree().root)
 			elif error.is_empty() and key == &"diff_minimap":
 				get_tree().call_group(DiffPanel.GROUP, &"set_minimap_enabled", bool(value))
+			elif error.is_empty() and key == &"system_title_bar":
+				get_tree().call_group(TitleRow.GROUP, &"refresh")
 			elif error.is_empty() and key == &"search_context":
 				get_tree().call_group(SearchView.GROUP, &"context_lines_changed")
 			elif error.is_empty() and key == &"graph_lanes":

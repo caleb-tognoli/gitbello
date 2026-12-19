@@ -2341,3 +2341,8 @@ keys,en,it
 "Words: +%d −%d","Words: +%d −%d","Parole: +%d −%d"
 "Characters: +%d −%d","Characters: +%d −%d","Caratteri: +%d −%d"
 "~ Estimated: part of the change was too large to compare word by word","~ Estimated: part of the change was too large to compare word by word","~ Stima: parte della modifica era troppo grande per confrontarla parola per parola"
+"Minimize","Minimize","Riduci a icona"
+"Maximize","Maximize","Ingrandisci"
+"Restore down","Restore down","Ripristina giù"
+"Use the system title bar","Use the system title bar","Usa la barra del titolo di sistema"
+"The window's own title bar, with the menus in a row under it. Off, the menus share gitbello's title row with the window buttons.","The window's own title bar, with the menus in a row under it. Off, the menus share gitbello's title row with the window buttons.","La barra del titolo della finestra, con i menu in una riga sotto. Spenta, i menu condividono la riga del titolo di gitbello con i pulsanti della finestra."
