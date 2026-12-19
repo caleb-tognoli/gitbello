@@ -66,12 +66,16 @@ func run() -> void:
 	var dialog: IgnoreRulesDialog = main.ignore_rules_dialog()
 	expect(dialog.visible, "the viewer opens")
 	expect(await wait_until(func() -> bool: return dialog.sources().size() >= 3), "the sources load")
+	expect(await wait_until(func() -> bool: return not dialog.loading() and dialog.sources()[2] == ".gitignore  2"),
+			"the counts follow and the loading line stops: %s" % [dialog.sources()])
 	var sources: PackedStringArray = dialog.sources()
-	expect_eq(sources[0], ".gitignore  2", "the root file hides a.log and build/")
-	expect_eq(sources[1], "src/.gitignore  1", "the nested one hides src/t.tmp")
-	expect(sources[2].begins_with("My computer"), "info/exclude: %s" % sources[2])
+	var root: int = _root_chip(sources)
+	expect(root == 2 and sources[0].begins_with("Global setting") and sources[1].begins_with("My computer"),
+			"the global file and My computer come first: %s" % [sources])
+	expect_eq(sources[root], ".gitignore  2", "the root file hides a.log and build/")
+	expect_eq(sources[root + 1], "src/.gitignore  1", "the nested one hides src/t.tmp")
 	if scratch_global:
-		expect_eq(sources[3], "Global setting  1", "the global file hides z.bak")
+		expect_eq(sources[0], "Global setting  1", "the global file hides z.bak")
 	var chips: ChipFlow = dialog.chip_row()
 	expect(chips.max_lines == IgnoreRulesDialog.CHIP_LINES and not chips.overflows(),
 			"the source chips wrap onto %d lines at most; these fit" % IgnoreRulesDialog.CHIP_LINES)
@@ -105,7 +109,7 @@ func run() -> void:
 
 	# Remove rule, then Undo.
 	expect(await wait_until(func() -> bool: return dialog.select_line_text("unused/")), "the unused line is listed")
-	dialog.chip(0).menu_requested.emit(Vector2(8, 8))
+	dialog.chip(root).menu_requested.emit(Vector2(8, 8))
 	var chip_menu: PopupMenu = dialog.chip_menu()
 	expect(chip_menu.visible and chip_menu.get_item_text(0) == "Open file", "a chip's menu opens its file")
 	chip_menu.hide()
@@ -125,13 +129,23 @@ func run() -> void:
 	expect(form.visible, "Add opens the form")
 	expect(not form.field("rule").visible, "with no rule choice")
 	form.hide()
-	var add: PopupMenu = dialog.add_menu()
-	expect_eq(add.get_item_text(0), "Templates", "the ▾ menu lists the templates")
-	var godot: int = _item(add, "Godot")
-	expect(godot >= 0 and not add.is_item_disabled(godot), "the Godot template has rules to add")
-	add.id_pressed.emit(add.get_item_id(godot))
+	dialog.press("add_more")
+	var add: GitignoreTemplatePopover = dialog.add_popover()
+	expect(add.visible, "the ▾ lists the templates")
+	add.set_filter("godot")
+	expect_eq(add.row_labels(), PackedStringArray(["Languages and tools", "Godot"]), "filtered: %s" % [add.row_labels()])
+	add.set_filter("")
+	var rows: PackedStringArray = add.row_labels()
+	expect(rows[0] == "Suggested" and rows.has("Languages and tools") and rows.has("Editors and systems"),
+			"in sections: %s" % [rows.slice(0, 4)])
+	expect(add.choose("Godot"), "the Godot template has rules to add")
 	expect(form.visible, "the Ignore dialog opens on the template's rules")
 	expect(String(ops.rule()["pattern"]).contains(".godot/"), "with the missing lines: %s" % ops.rule()["pattern"])
+	expect_eq(String(ops.rule()["target"]), "shared", "for the root .gitignore")
+	form.hide()
+	dialog.press("add_more")
+	expect(add.choose("macOS"), "an editor's or a system's template")
+	expect_eq(String(ops.rule()["target"]), "global", "goes to the global file")
 	form.hide()
 	dialog.hide()
 	expect(await wait_until(func() -> bool: return not session.has_ignore_rules()), "closing lets the rules go")
@@ -213,8 +227,9 @@ static func _git(repo: String, args: PackedStringArray) -> String:
 	return String(output[0]).strip_edges() if not output.is_empty() else ""
 
 
-static func _item(menu: PopupMenu, text: String) -> int:
-	for i: int in menu.item_count:
-		if menu.get_item_text(i) == text:
+## The root `.gitignore`'s chip in `sources` (-1 when missing).
+func _root_chip(sources: PackedStringArray) -> int:
+	for i: int in sources.size():
+		if sources[i].begins_with(".gitignore"):
 			return i
 	return -1

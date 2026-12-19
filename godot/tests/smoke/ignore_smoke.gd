@@ -101,6 +101,8 @@ func run() -> void:
 	expect_eq(String(ops.rule()["pattern"]), "/build/", "choosing a rule sets its pattern")
 	expect(await wait_until(func() -> bool: return int(ops.preview().get("hidden_count", 0)) == 2),
 			"the preview counts both build files: %s" % ops.preview())
+	expect_eq(ops.hidden_rows().size(), 2, "and lists them: %s" % [ops.hidden_rows()])
+	expect(form.field("syntax").visible, "the syntax row shows under the pattern")
 	var pattern: TextEdit = form.field("pattern") as TextEdit
 	pattern.text = "/build/*.o"
 	pattern.text_changed.emit()

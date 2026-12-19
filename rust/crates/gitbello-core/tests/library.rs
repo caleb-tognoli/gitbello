@@ -338,7 +338,8 @@ fn creates_a_repository_or_initializes_a_folder() {
     assert_eq!(git(&["ls-files"]), ".gitignore\nREADME.md");
     assert!(fs::read_to_string(target.join(".gitignore"))
         .unwrap()
-        .contains("target/"));
+        .lines()
+        .any(|l| l == "target"));
     assert_eq!(
         fs::read_to_string(target.join("README.md")).unwrap(),
         "# new répo\n"

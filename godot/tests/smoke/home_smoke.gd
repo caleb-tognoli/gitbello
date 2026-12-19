@@ -144,11 +144,13 @@ func run() -> void:
 	var form: FormDialog = ops.form()
 	_set_line(form, "name", "home created")
 	_set_line(form, "location", fixtures)
-	var templates: OptionButton = form.field("gitignore") as OptionButton
-	for i: int in templates.item_count:
-		if templates.get_item_text(i) == "Rust":
-			templates.select(i)
-			templates.item_selected.emit(i)
+	ops.template_button().pressed.emit()
+	var templates: GitignoreTemplatePopover = ops.template_popover()
+	expect(templates.visible and templates.row_labels()[0] == "No .gitignore",
+			"the .gitignore button lists the templates after None: %s" % [templates.row_labels().slice(0, 3)])
+	templates.set_filter("rust")
+	expect(templates.choose("Rust"), "a template is picked")
+	expect_eq(ops.template_button().text, "Rust", "and named on the button")
 	expect(form.submit(), "create starts")
 	var created: String = fixtures.path_join("home created")
 	expect(await wait_until(func() -> bool:

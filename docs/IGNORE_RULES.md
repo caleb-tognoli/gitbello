@@ -80,7 +80,8 @@ Quick entries write to the shared root `.gitignore`. If the rule matches tracked
 
 - A list of options (the table above) and an editable **Pattern** field.
 - **Where:** *Shared with everyone (.gitignore)* / *Only on this computer (all worktrees)*. Under Shared, a choice of which `.gitignore` when there are nested ones: the root one by default, or the nearest existing one, with the pattern rewritten relative to it.
-- **Live preview:** "Hides 14 changed files" with the first few paths, and "3 tracked files match" with the untrack checkbox and its warning. The preview runs as a read job with only the candidate pattern, rewritten in the root-relative form that `git ls-files -x` matches correctly (§4.1 `match_form`).
+- **Pattern help:** under Pattern, one row of what a pattern's parts do: `*` any name, `**/` any folder, `dir/` a folder, `!` keep.
+- **Live preview:** "Hides 14 changed files" over a list of those files (the first 50, then "and N more"), and "3 tracked files match" with the untrack checkbox, its warning and the same list of the tracked files. The preview runs as a read job with only the candidate pattern, rewritten in the root-relative form that `git ls-files -x` matches correctly (§4.1 `match_form`).
 - If the rule already exists in the target file, the preview says so and the button reads "Already ignored".
 - **Ignore** writes the rule, untracks when chosen, refreshes status, and shows a toast with **Undo**.
 
@@ -88,7 +89,8 @@ Quick entries write to the shared root `.gitignore`. If the rule matches tracked
 
 A dialog like Remotes… and Tags… (`godot/app/manage/`):
 
-- **Top:** a chip per source: root `.gitignore`, nested `.gitignore` files, `info/exclude` ("This computer"), and the global file ("All your repositories", read-only by default). Each shows how many paths it hides. The chips wrap onto three lines at most and scroll past them (`ChipFlow`); the chosen one scrolls into view.
+- **Top:** a chip per source, the widest first: the global file ("Global setting"), `info/exclude` ("My computer"), the root `.gitignore`, then the nested `.gitignore` files. The window opens on the root `.gitignore`. Each shows how many paths it hides.
+- **Loading:** the files and their lines draw as soon as they are read; what each line decides (the counts, Unused, the tracked warnings, the right pane) follows once git has checked them, with the loading line along the top meanwhile. A reload (each status refresh while open) keeps the last counts until the new ones arrive. The chips wrap onto three lines at most and scroll past them (`ChipFlow`); the chosen one scrolls into view.
 - **Middle:** the lines of the chosen source. Comments are dimmed, `!` negations are marked, each rule shows a count ("hides 2 folders, 31 files"), and rules that match nothing are flagged as unused. Tracked files that match a rule appear as a warning chip on that line ("4 tracked files match"), with **Stop tracking…**.
 - **Right:** what the selected line hides, as a virtual list fetched in slices (golden rule 6). Folders stay collapsed.
 - **Actions:** Remove rule (undoable), Open file in editor, Copy pattern. Lines are not edited in place.
@@ -96,7 +98,7 @@ A dialog like Remotes… and Tags… (`godot/app/manage/`):
 ### Additions (1–3 built)
 
 1. **Ignored files**, a chip of the Changes filter (off at first). It lists ignored files greyed out, each with the rule that hides it ("ignored by .gitignore:12 `*.log`"). This makes "Why isn't my file showing up?" answerable. Right-clicking one offers **Stop ignoring**: remove the line when it matches exactly that path, otherwise add a `!` negation, with the parent-folder warning.
-2. **Ignore templates** in the viewer: "Add rules for Godot / Rust / Node / macOS…" from the same templates Create repository already uses (`library_ops.gd`), showing only the lines that are missing.
+2. **Ignore templates** in the viewer: Add ▾ opens a filtered list of every bundled template (github/gitignore's project and `Global/` templates, the ones Create repository offers), in sections: Suggested (the templates the repository's top-level files point to, `Cargo.toml` → Rust, `project.godot` → Godot, …, then this system's), Languages and tools, and Editors and systems. A template whose lines its file already has is greyed. A pick opens the Ignore dialog with only the missing lines: Where starts on Global setting for an editor's or a system's template and on This repository otherwise, File lists every `.gitignore`, and the lines follow the chosen file.
 3. **Home or status hint.** When many untracked files sit under one folder (`node_modules/`, `target/`, `.godot/`), the Changes empty or offer bar suggests "Ignore folder `target/`?". Cheap, and it covers the most common first-day annoyance.
 4. **Hide my edits** (skip-worktree, "keep tracked, ignore my local edits"): see "Hide my edits" below.
 
@@ -268,7 +270,7 @@ UI: `godot/app/changes/ignore_ops.gd` (`IgnoreOps`: quick rules, the dialog on `
 
 The interface as designed; "As built (b)" below lists what changed.
 
-- `load_ignore_rules(key) -> JobId`, then event `IgnoreRulesLoaded`.
+- `load_ignore_rules(key) -> JobId`, then events `IgnoreLinesLoaded` (the files and their lines) and `IgnoreRulesLoaded` (what each line decides), both naming that job.
 - `ignore_sources(key)`: `{kind: root|nested|local|global, path, writable, hidden_count}`.
 - `ignore_lines(key, source)`: `{number, text, kind: rule|negation|comment|blank, hidden_files, hidden_folders, tracked_count, unused}`.
 - `ignore_hidden(key, source, line, start, count)`: slices of `{path, is_dir}`.
@@ -287,13 +289,14 @@ Differences from §4.5:
 - Sources carry `exists` instead of `writable`: every source is writable, and a global file that is not created yet is listed as "not created yet". When `core.excludesFile` is unset the global file is git's default (`$XDG_CONFIG_HOME/git/ignore`, else `~/.config/git/ignore`).
 - `ignore_hidden` rows add `tracked`, and tracked matches come first. `ignore_lines` rows add `reincluded` (what a `!` line brings back).
 - The rules load once (`load_ignore_rules`) or are kept up to date by `watch_ignore_rules(open)`: while the viewer is open, or the Ignored files chip is lit, each status refresh reloads them. Closing the viewer drops them.
-- New bindings: `untrack_ignored(source, line)` (Stop tracking… for every tracked file a line matches), `stop_ignoring(path)` and `stop_ignoring_plan(path)`, `ignore_template_lines(name)`, `ignore_hint()`, `shown_ignored_count()`. All writes share the undo stack of (a).
+- A load is two read jobs: `read ignore files` reads the sources and their contents (`IgnoreRules::lines_only`, `checked` off: no counts) and sends `IgnoreLinesLoaded`; it then starts `load ignore rules` on those contents, which runs git's checks and sends `IgnoreRulesLoaded`. `RepoState::ignore_view` (what the viewer's bindings read) is the last checked rules, else the unchecked lines; `ignore_rules` (the Ignored files chip, Stop ignoring) only ever the checked ones. `ignore_rules_loading()` says a step runs. Signals `ignore_lines_ready` and `ignore_rules_ready`; source rows carry `checked`.
+- New bindings: `untrack_ignored(source, line)` (Stop tracking… for every tracked file a line matches), `stop_ignoring(path)` and `stop_ignoring_plan(path)`, `ignore_template_lines(name, rule)` (the lines the file of `rule`'s target lacks), `ignore_hint()`, `shown_ignored_count()`. `Core.gitignore_templates()` lists `{name, global}`; `Core.gitignore_suggestions(folder)` reads the folder's top-level names (`new_repo::suggested_templates`, a table of marker files). All writes share the undo stack of (a).
 - Stop ignoring removes the line when it is anchored and names exactly that path; otherwise it adds `!/<path>` to the same file. For a rule in the global file the negation goes to `info/exclude`, so other repositories keep the rule.
 - Remove rule checks the line's text before writing and keeps the file's BOM and line endings; Undo refuses (`stale`) when the file changed after the removal.
 - A write to the global file refreshes every open repository; a write to `info/exclude` refreshes the repository's other worktrees.
 - The Ignored files chip is the `ignored` option of the change filter. Ignored rows come last, muted, without a checkbox (they are never committed, discarded, shelved or ignored again), with "Ignored by <file>, line <n>: <pattern>" as their tooltip. An ignored folder is one row (`build/`) and shows no diff. A path that is also a change (a file just untracked, or one Stop ignoring brought back before the rules reload) is listed once, as the change.
 - The viewer: a row of chips, one per source, styled like the worktree strip (icon, short name, how many paths it hides, a warning when a rule matches tracked files); middle-click opens the file, right-click offers Open file and Show in file manager. Under a divider, the toolbar (Add with its ▾, Remove, and Stop tracking… only for a rule matching tracked files) above the numbered lines, and beside them what the selected rule hides: a one-line recap with icons ("2 files · 1 tracked") over the paths. Nothing shows without a rule selected. What a line does is in its tooltip. The viewer is not exclusive, so the Ignore dialog and the Stop tracking confirmation open over it.
-- Add opens the Ignore form on an empty pattern; its ▾ (one button with a divider, a `SplitButton`; Alt+Down opens it too) lists the templates under "Templates", and one opens the form with the lines the root `.gitignore` lacks.
+- Add opens the Ignore form on an empty pattern; its ▾ (one button with a divider, a `SplitButton`; Alt+Down opens it too) opens `GitignoreTemplatePopover` (see Additions 2), and a pick opens the form with the lines its file lacks (`IgnoreOps.open_template`).
 - An edit in the Ignore form drops the preview still loading for the text before it (it used to land as current and could disable Ignore).
 - Names: the Ignore dialog's Where and the viewer's chips say "This repository" / "My computer" / "Global setting" (`.gitignore`, `info/exclude`, the global file; icons `GitIgnore`, `User`, `Tools`), with the full meaning in tooltips. The Where choice "Global setting" hides the file choice and leaves untrack off. The preview says nothing while it loads or when no changed file matches.
 - The folder hint is one button above the Changes list ("Ignore node_modules/", what the folder holds in its tooltip) and a close button whose menu offers "Don't suggest node_modules/ again" (per repository and folder: `ignore_hint_kept/<folder hash>` = 1 in `Core.repo_ui_state`, which stores ints) or "Never suggest folders to ignore" (the `ignore_hint` setting, back on in Settings → General). It shows for a known output folder (`.godot`, `node_modules`, `target`, `build`, `bin`, `obj`, `dist`, …), or for any folder holding at least 50 new files and more than half of the changes.

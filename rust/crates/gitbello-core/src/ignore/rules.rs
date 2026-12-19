@@ -165,23 +165,39 @@ impl IgnoreMatch {
 /// [`crate::runtime::Runtime::load_ignore_rules`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct IgnoreRules {
-    /// The root `.gitignore` (listed even when missing), the nested ones by
-    /// path, `info/exclude`, then the global file when git has one.
+    /// The global file when git has one, `info/exclude`, the root
+    /// `.gitignore` (listed even when missing), then the nested ones by path:
+    /// the widest first.
     pub sources: Vec<IgnoreSource>,
     /// Every untracked path git ignores, sorted, with the source and line
     /// (indices) that ignore it.
     pub ignored: Vec<(HiddenPath, Option<(usize, usize)>)>,
+    /// git worked out what each line decides; `false` for the files and
+    /// lines alone ([`Self::lines_only`]), whose counts mean nothing yet.
+    pub checked: bool,
     by_path: HashMap<PathBuf, usize>,
 }
 
+/// Ignore files with their contents (`None` for a missing file).
+pub type SourceContents = Vec<(IgnoreSource, Option<Vec<u8>>)>;
+
 impl IgnoreRules {
+    /// The files and their lines before git's checks: nothing hidden or
+    /// matched, `checked` off.
+    pub fn lines_only(sources: SourceContents) -> Self {
+        Self {
+            checked: false,
+            ..Self::build(sources, &[], &[], &[])
+        }
+    }
+
     /// Builds the model. `sources` come with their contents (`None` for a
     /// missing file); `ignored` is `ls-files -o -i --directory` (folders with
     /// a trailing `/`); `matches` holds `check-ignore -v` for the ignored
     /// paths, the tracked files that match a rule, and the untracked files
     /// (for negations); `tracked` lists the tracked ones.
     pub fn build(
-        sources: Vec<(IgnoreSource, Option<Vec<u8>>)>,
+        sources: SourceContents,
         ignored: &[PathBuf],
         matches: &[IgnoreMatch],
         tracked: &[PathBuf],
@@ -195,6 +211,7 @@ impl IgnoreRules {
                     source
                 })
                 .collect(),
+            checked: true,
             ..Self::default()
         };
         let by_path: HashMap<String, &IgnoreMatch> =
@@ -616,6 +633,21 @@ mod tests {
         assert_eq!(rules.ignored_by(Path::new("mix/2.bak")), Some((3, 0)));
         assert_eq!(rules.ignored_by(Path::new("build")), Some((0, 2)));
         assert_eq!(rules.status_rows().count(), 6);
+        assert!(rules.checked);
+    }
+
+    #[test]
+    fn lines_alone_are_unchecked() {
+        let rules = IgnoreRules::lines_only(vec![
+            source(SourceKind::Root, "", ".gitignore", "*.log\n# c\n"),
+            source(SourceKind::Local, "", "info/exclude", "docs/\n"),
+        ]);
+        assert!(!rules.checked);
+        assert_eq!(rules.sources[0].lines.len(), 2);
+        assert_eq!(rules.sources[0].lines[1].kind, LineKind::Comment);
+        assert_eq!(rules.sources[1].lines[0].text, "docs/");
+        assert!(rules.ignored.is_empty());
+        assert_eq!(rules.sources[0].hidden_count(), 0);
     }
 
     #[test]

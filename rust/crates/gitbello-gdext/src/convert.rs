@@ -2263,14 +2263,16 @@ pub fn ignore_sources(rules: &IgnoreRules) -> Array<VarDictionary> {
                 "hidden_count" => to_i64(s.hidden_count()),
                 "tracked_count" => to_i64(s.tracked_count()),
                 "rule_count" => to_i64(rule_count),
+                "checked" => rules.checked,
             }
         })
         .collect()
 }
 
 /// A source's lines: `{number, text, kind: rule|negation|comment|blank,
-/// hidden_files, hidden_folders, tracked_count, reincluded, unused}`.
-pub fn ignore_lines(lines: &[IgnoreLine]) -> Array<VarDictionary> {
+/// hidden_files, hidden_folders, tracked_count, reincluded, unused}`; before
+/// git's checks (`checked` off) the counts are zero and no line is unused.
+pub fn ignore_lines(lines: &[IgnoreLine], checked: bool) -> Array<VarDictionary> {
     lines
         .iter()
         .map(|l| {
@@ -2282,7 +2284,7 @@ pub fn ignore_lines(lines: &[IgnoreLine]) -> Array<VarDictionary> {
                 "hidden_folders" => to_i64(l.hidden_folders()),
                 "tracked_count" => to_i64(l.tracked.len()),
                 "reincluded" => to_i64(l.reincluded),
-                "unused" => l.unused(),
+                "unused" => checked && l.unused(),
             }
         })
         .collect()

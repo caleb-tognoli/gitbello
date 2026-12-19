@@ -1,7 +1,9 @@
 extends Node
 ## Saves screenshots of Home (UX.md Home) for visual review: an empty
 ## library, a full one (dark and light), folder groups, a missing folder, a
-## clone running and failing, the Home tab, the Add menu, the forms and a scan.
+## clone running and failing, the Home tab, the Add menu, the forms (the
+## .gitignore template popover on Create, and on Initialize with the folder's
+## files suggesting templates, filtered and picked) and a scan.
 ## Usage: godot --path godot res://tests/visual/home_screenshots.tscn --
 ##        --repos=<a>;<b>;... --scan=<folder with repositories> --work=<dir> --out=<dir>
 ## Run with GITBELLO_CONFIG pointing at a scratch config file in an empty
@@ -13,6 +15,7 @@ const WAIT_MS: int = 30_000
 
 
 func _ready() -> void:
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	var repos: PackedStringArray = PackedStringArray()
 	var out: String = ""
 	var scan_root: String = ""
@@ -34,6 +37,8 @@ func _ready() -> void:
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	await get_tree().process_frame
+	# The shell may place the window: off the screen again.
+	DisplayServer.window_set_position(Vector2i(-10000, -10000))
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	var home: Home = main.home()
@@ -105,6 +110,31 @@ func _ready() -> void:
 	ops.form().hide()
 	ops.init_folder(work)
 	await _shot_window(ops.form(), out, "14-initialize_form")
+	ops.form().hide()
+	# The .gitignore popover: on Create (no files to go by), then on a folder
+	# whose Cargo.toml and package.json suggest templates.
+	ops.create()
+	await _settle()
+	ops.template_button().pressed.emit()
+	print("CREATE TEMPLATES ", ops.template_popover().row_labels().slice(0, 6))
+	await _shot_window(ops.template_popover(), out, "14b-create_templates")
+	ops.template_popover().hide()
+	ops.form().hide()
+	var starter: String = work.path_join("starter")
+	DirAccess.make_dir_recursive_absolute(starter)
+	for file: String in ["Cargo.toml", "package.json"]:
+		FileAccess.open(starter.path_join(file), FileAccess.WRITE).close()
+	ops.init_folder(starter)
+	await _settle()
+	ops.template_button().pressed.emit()
+	print("SUGGESTED TEMPLATES ", ops.template_popover().row_labels().slice(0, 8))
+	await _shot_window(ops.template_popover(), out, "14c-initialize_templates_suggested")
+	ops.template_popover().set_filter("py")
+	print("FILTERED TEMPLATES ", ops.template_popover().row_labels())
+	await _shot_window(ops.template_popover(), out, "14d-initialize_templates_filtered")
+	ops.template_popover().set_filter("")
+	ops.template_popover().choose("Rust")
+	await _shot_window(ops.form(), out, "14e-initialize_form_rust")
 	ops.form().hide()
 
 	if not scan_root.is_empty():

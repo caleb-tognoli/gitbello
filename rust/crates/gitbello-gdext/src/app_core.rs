@@ -413,6 +413,12 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("ignore_preview_ready", &[job.to_variant()]);
             }
         }
+        RuntimeEvent::IgnoreLinesLoaded { repo, job } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let job = i64::try_from(job).unwrap_or(i64::MAX);
+                session.emit_signal("ignore_lines_ready", &[job.to_variant()]);
+            }
+        }
         RuntimeEvent::IgnoreRulesLoaded { repo, job } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let job = i64::try_from(job).unwrap_or(i64::MAX);
@@ -1125,12 +1131,24 @@ impl AppCore {
             .unwrap_or_default()
     }
 
-    /// Names of the bundled `.gitignore` templates.
+    /// The bundled `.gitignore` templates, `{name, global}` (`global`: an
+    /// editor's or a system's files), the projects' first, each by name.
     #[func]
-    fn gitignore_templates(&self) -> PackedStringArray {
+    fn gitignore_templates(&self) -> Array<VarDictionary> {
         GITIGNORE_TEMPLATES
             .iter()
-            .map(|(name, _)| gstr(name))
+            .map(|t| vdict! { "name" => &gstr(t.name), "global" => t.global })
+            .collect()
+    }
+
+    /// The templates that suit `folder` from the files at its top (none when
+    /// it is missing or empty), then this system's.
+    #[func]
+    fn gitignore_suggestions(&self, folder: GString) -> PackedStringArray {
+        let entries = gitbello_core::new_repo::folder_entries(Path::new(&folder.to_string()));
+        gitbello_core::new_repo::suggested_templates(&entries, std::env::consts::OS)
+            .into_iter()
+            .map(gstr)
             .collect()
     }
 

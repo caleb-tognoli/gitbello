@@ -103,8 +103,10 @@ func _show() -> void:
 	_warning.custom_minimum_size = Vector2(side, side)
 	_warning.modulate = get_theme_color(&"tracked_color", IgnoreRulesDialog.THEME_TYPE)
 	_name.text = label(source)
-	_count.text = str(int(source["hidden_count"])) if exists else ""
-	_count.visible = exists
+	# No count until git has checked the lines.
+	var checked: bool = bool(source.get("checked", true))
+	_count.text = str(int(source["hidden_count"])) if exists and checked else ""
+	_count.visible = exists and checked
 	_count.theme_type_variation = &"DimLabel"
 	_warning.visible = int(source["tracked_count"]) > 0
 	var lines: PackedStringArray = PackedStringArray([String(source["path"])])
@@ -113,7 +115,7 @@ func _show() -> void:
 			tr("1 file") if int(source["hidden_count"]) == 1 else tr("%d files") % int(source["hidden_count"])])
 	elif not exists:
 		lines.append(tr("Not created yet"))
-	else:
+	elif checked:
 		lines.append(IgnoreRulesDialog.hides_text(int(source["hidden_count"]), int(source["tracked_count"])))
 	tooltip_text = "\n".join(lines)
 	_update_style()

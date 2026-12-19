@@ -263,6 +263,10 @@ impl RepoSession {
     /// (`ignore_preview`).
     #[signal]
     fn ignore_preview_ready(job: i64);
+    /// The ignore files and their lines of load `job` arrived, before git's
+    /// checks (`ignore_sources` rows say `checked: false`).
+    #[signal]
+    fn ignore_lines_ready(job: i64);
     /// The ignore rules arrived (`load_ignore_rules`, and again after each
     /// status while the viewer or the Ignored files chip shows them).
     #[signal]
@@ -5398,10 +5402,16 @@ impl RepoSession {
         self.read(|s| s.ignore_rules().is_some()).unwrap_or(false)
     }
 
+    /// A rules load runs: reading the ignore files, or git's checks.
+    #[func]
+    fn ignore_rules_loading(&self) -> bool {
+        self.read(|s| s.ignore_rules_loading()).unwrap_or(false)
+    }
+
     /// See `convert::ignore_sources`; empty until the rules arrived.
     #[func]
     fn ignore_sources(&self) -> Array<VarDictionary> {
-        self.read(|s| s.ignore_rules().map(convert::ignore_sources))
+        self.read(|s| s.ignore_view().map(convert::ignore_sources))
             .flatten()
             .unwrap_or_default()
     }
@@ -5412,8 +5422,9 @@ impl RepoSession {
     fn ignore_lines(&self, source: i64) -> Array<VarDictionary> {
         let source = usize::try_from(source).unwrap_or(usize::MAX);
         self.read(|s| {
-            let src = s.ignore_rules()?.source(source)?;
-            Some(convert::ignore_lines(&src.lines))
+            let rules = s.ignore_view()?;
+            let src = rules.source(source)?;
+            Some(convert::ignore_lines(&src.lines, rules.checked))
         })
         .flatten()
         .unwrap_or_default()
@@ -5424,7 +5435,7 @@ impl RepoSession {
     fn ignore_hidden_count(&self, source: i64, line: i64) -> i64 {
         let (source, line) = (index(source), index(line));
         self.read(|s| {
-            let line = s.ignore_rules()?.line(source, line)?;
+            let line = s.ignore_view()?.line(source, line)?;
             Some(to_i64(line.tracked.len() + line.hidden.len()))
         })
         .flatten()
@@ -5444,7 +5455,7 @@ impl RepoSession {
         let (source, line) = (index(source), index(line));
         let (start, count) = (index(start), index(count));
         self.read(|s| {
-            let line = s.ignore_rules()?.line(source, line)?;
+            let line = s.ignore_view()?.line(source, line)?;
             Some(convert::ignore_hidden(line, start, count))
         })
         .flatten()
@@ -5566,11 +5577,15 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// The rule lines of template `name` the root `.gitignore` lacks, one
-    /// per line ("" when it has them all, or before the rules arrived).
+    /// The rule lines of template `name` the file of `rule`'s target lacks
+    /// (`{target, dir}` as `add_ignore_rule` takes), one per line ("" when it
+    /// has them all, or before the files were read).
     #[func]
-    fn ignore_template_lines(&self, name: GString) -> GString {
-        runtime_cell::with(|rt| rt.ignore_template_lines(&self.key, &name.to_string()))
+    fn ignore_template_lines(&self, name: GString, rule: VarDictionary) -> GString {
+        let Some(target) = convert::ignore_rule(&rule).map(|r| r.target) else {
+            return GString::new();
+        };
+        runtime_cell::with(|rt| rt.ignore_template_lines(&self.key, &name.to_string(), &target))
             .flatten()
             .map(|s| gstr(&s))
             .unwrap_or_default()

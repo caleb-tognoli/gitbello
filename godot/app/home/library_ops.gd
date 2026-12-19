@@ -13,7 +13,7 @@ signal clones_changed()
 signal clone_finished(path: String)
 
 const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
-## `.gitignore` choice meaning none.
+## The `.gitignore` button's text without a template.
 const NO_TEMPLATE: String = "None"
 ## Label of the job that writes a new clone's commit-graph (silent unless it fails).
 const COMMIT_GRAPH_LABEL: String = "write commit-graph"
@@ -26,6 +26,13 @@ var is_open: Callable = Callable()
 var close_repo: Callable = Callable()
 
 var _form: FormDialog = FORM.instantiate() as FormDialog
+## Create's and Initialize folder's `.gitignore` template ("" for none), its
+## button and the popover that picks it.
+var _template: String = ""
+var _template_button: Button = null
+var _template_popover: GitignoreTemplatePopover = GitignoreTemplatePopover.new()
+## The form initializes a folder that has files (else it creates one).
+var _existing: bool = false
 ## The yes/no questions (see `_question`).
 var _confirm: FormDialog = FORM.instantiate() as FormDialog
 var _scan: ScanDialog = ScanDialog.new()
@@ -54,6 +61,8 @@ func _ready() -> void:
 	add_child(_form)
 	add_child(_confirm)
 	add_child(_scan)
+	_form.add_child(_template_popover)
+	_template_popover.chosen.connect(_on_template_chosen)
 	_form.field_changed.connect(_on_field_changed)
 	_form.canceled.connect(_on_form_canceled)
 	Core.repository_job_progress.connect(_on_job_progress)
@@ -186,6 +195,7 @@ func _start_clone(fields: Dictionary) -> void:
 # --- Create and Initialize folder -------------------------------------------
 
 func create() -> void:
+	_existing = false
 	_form.begin("Create repository", "Create repository", _start_create.bind(false))
 	_form.hide_on_submit = false
 	_form.add_line("name", "Name")
@@ -200,6 +210,7 @@ func create() -> void:
 
 ## Initializes a folder that has files (`path`, or one chosen in the form).
 func init_folder(path: String = "") -> void:
+	_existing = true
 	_form.begin("Initialize folder", "Initialize", _start_create.bind(true))
 	_form.hide_on_submit = false
 	_form.add_folder("location", "Folder", path)
@@ -240,10 +251,37 @@ func job_status() -> String:
 
 
 func _add_starter_fields() -> void:
-	var templates: PackedStringArray = PackedStringArray([tr(NO_TEMPLATE)])
-	templates.append_array(Core.gitignore_templates())
-	_form.add_choice("gitignore", ".gitignore", templates)
+	_template = ""
+	_template_button = Button.new()
+	_template_button.icon = AppTheme.ARROW_DOWN
+	_template_button.icon_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_template_button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_template_button.text = tr(NO_TEMPLATE)
+	_template_button.pressed.connect(_open_templates)
+	_form.add_control("gitignore", ".gitignore", _template_button)
 	_form.add_check("readme", "Add a README")
+
+
+## The `.gitignore` templates under their button, those the folder's files
+## suggest first.
+func _open_templates() -> void:
+	var folder: String = _create_path(_form.values(), _existing)
+	_template_popover.open_below(_template_button, Core.gitignore_suggestions(folder), _template, true)
+
+
+func _on_template_chosen(template: String) -> void:
+	_template = template
+	if _template_button != null:
+		_template_button.text = template if not template.is_empty() else tr(NO_TEMPLATE)
+
+
+## The `.gitignore` button and its popover (for tests).
+func template_button() -> Button:
+	return _template_button
+
+
+func template_popover() -> GitignoreTemplatePopover:
+	return _template_popover
 
 
 func _add_status() -> void:
@@ -280,12 +318,11 @@ func _validate_create(fields: Dictionary, existing: bool) -> String:
 func _start_create(fields: Dictionary, existing: bool) -> void:
 	if running():
 		return
-	var template: String = String(fields["gitignore"])
-	var none: bool = template == tr(NO_TEMPLATE)
+	var none: bool = _template.is_empty()
 	var readme: bool = bool(fields["readme"])
 	var options: Dictionary = {
 		"initial_branch": String(fields["branch"]),
-		"gitignore": "" if none else template,
+		"gitignore": _template,
 		"readme": readme,
 		"first_commit": bool(fields["first_commit"]) if existing else (readme or not none),
 		"existing": existing,

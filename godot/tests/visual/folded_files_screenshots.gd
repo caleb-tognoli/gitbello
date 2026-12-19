@@ -163,8 +163,7 @@ func _walk(main: Main, page: RepoTab) -> void:
 	_save_crop("ignore-rules-add", _screen_rect(ignore.button("add")).grow(24), 3)
 	ignore.press("add_more")
 	await _shot("ignore-rules-add-menu")
-	for menu: Node in ignore.find_children("*", "PopupMenu", true, false):
-		(menu as PopupMenu).hide()
+	ignore.add_popover().hide()
 	main.ignore_rules_dialog().hide()
 
 

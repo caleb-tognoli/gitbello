@@ -1,9 +1,10 @@
 class_name IgnoreRulesDialog
 extends AcceptDialog
 ## Repository → Ignore rules… (docs/IGNORE_RULES.md §2): a chip per
-## file git reads ignore rules from (the root and nested `.gitignore` files,
-## `info/exclude` as "My computer" and the global file as "Global setting")
-## with how many paths each hides; under it, the chosen file's lines (comments
+## file git reads ignore rules from, the widest first (the global file as
+## "Global setting", `info/exclude` as "My computer", then the root and nested
+## `.gitignore` files; it opens on the root one) with how many paths each
+## hides; under it, the chosen file's lines (comments
 ## dimmed, `!` lines marked, unused rules muted, rules matching tracked files
 ## with a warning) and, beside them, what the selected line hides: a short
 ## recap and the paths. Add (one rule, or what a template lacks), Remove
@@ -12,7 +13,9 @@ extends AcceptDialog
 ## After the sources, an "Edits hidden" chip lists the tracked files whose
 ## local edits are hidden (skip-worktree), with Show edits again; it only
 ## shows while there are some. While it is open the rules reload with every
-## status change.
+## status change. A load draws the files and their lines first; the counts
+## follow once git has checked them, with the loading line along the top
+## meanwhile (a reload keeps the old counts until then).
 
 const THEME_TYPE: StringName = &"IgnoreRulesDialog"
 ## The toolbar's buttons: id, label, icon, tooltip. Add is a `SplitButton`
@@ -39,8 +42,8 @@ var _lines: Tree = Tree.new()
 var _recap: HBoxContainer = HBoxContainer.new()
 var _hidden: IgnoreHiddenList = IgnoreHiddenList.new()
 var _buttons: Dictionary[String, Button] = {}
-## Add's ▾ menu.
-var _add_menu: ActionMenu = ActionMenu.new()
+## Add's ▾: the templates.
+var _add_popover: GitignoreTemplatePopover = GitignoreTemplatePopover.new()
 var _source_rows: Array[Dictionary] = []
 var _line_rows: Array[Dictionary] = []
 var _source: int = -1
@@ -52,6 +55,8 @@ var _mono_size: int = 0
 ## The files whose local edits are hidden, and their chip (null without any).
 var _edits: PackedStringArray = PackedStringArray()
 var _edits_chip: IgnoreSourceChip = null
+## The loading line while git works out what the lines decide.
+var _loading: LoadingIndicator = LoadingIndicator.new()
 
 
 func _ready() -> void:
@@ -59,8 +64,12 @@ func _ready() -> void:
 	exclusive = false
 	title = tr("Ignore rules")
 	ok_button_text = tr("Close")
+	# The loading line draws over the whole content.
+	var stack: MarginContainer = MarginContainer.new()
+	add_child(stack)
 	var box: VBoxContainer = VBoxContainer.new()
-	add_child(box)
+	stack.add_child(box)
+	stack.add_child(_loading)
 	_chip_row.max_lines = CHIP_LINES
 	box.add_child(_chip_row)
 	box.add_child(HSeparator.new())
@@ -82,7 +91,8 @@ func _ready() -> void:
 	var add: SplitButton = _buttons["add"] as SplitButton
 	add.menu_tooltip = "Rules from a template"
 	add.menu_requested.connect(press.bind("add_more"))
-	add_child(_add_menu)
+	_add_popover.chosen.connect(_on_add)
+	add_child(_add_popover)
 	_lines.hide_root = true
 	_lines.columns = 2
 	_lines.set_column_expand(0, false)
@@ -144,11 +154,17 @@ func _apply_theme() -> void:
 func open(ops: IgnoreOps) -> void:
 	if _session != null and _session.ignore_rules_ready.is_connected(_on_rules_ready):
 		_session.ignore_rules_ready.disconnect(_on_rules_ready)
+		_session.ignore_lines_ready.disconnect(_on_rules_ready)
+		_session.job_finished.disconnect(_on_job_finished)
+		_session.job_cancelled.disconnect(_on_job_cancelled)
 		_session.watch_ignore_rules(false)
 	_ops = ops
 	_session = ops.session
 	_hidden.session = _session
 	_session.ignore_rules_ready.connect(_on_rules_ready)
+	_session.ignore_lines_ready.connect(_on_rules_ready)
+	_session.job_finished.connect(_on_job_finished)
+	_session.job_cancelled.connect(_on_job_cancelled)
 	_source = -1
 	_line = -1
 	_session.watch_ignore_rules(true)
@@ -162,6 +178,27 @@ func open(ops: IgnoreOps) -> void:
 func _on_rules_ready(_job: int) -> void:
 	if visible:
 		_rebuild()
+
+
+# A load that failed or was dropped sends no rules: the loading line stops.
+func _on_job_finished(_job: int, _label: String, _ok: bool, _error: Dictionary) -> void:
+	_update_loading()
+
+
+func _on_job_cancelled(_job: int, _label: String) -> void:
+	_update_loading()
+
+
+func _update_loading() -> void:
+	if visible and _session != null and _session.ignore_rules_loading():
+		_loading.show_loading(false)
+	else:
+		_loading.hide_loading()
+
+
+## Whether the loading line runs (for tests; it shows after a short delay).
+func loading() -> bool:
+	return _session != null and _session.ignore_rules_loading()
 
 
 ## `name  hides` per source chip (for tests).
@@ -210,10 +247,9 @@ func button(id: String) -> Button:
 	return _buttons.get(id, null)
 
 
-## Add's ▾ menu, filled (for tests).
-func add_menu() -> ActionMenu:
-	_fill_add_menu()
-	return _add_menu
+## Add's ▾ templates (for tests).
+func add_popover() -> GitignoreTemplatePopover:
+	return _add_popover
 
 
 func chip(index: int) -> IgnoreSourceChip:
@@ -263,9 +299,9 @@ func press(id: String) -> void:
 			if _ops != null:
 				_ops.open_pattern("")
 		"add_more":
-			_fill_add_menu()
-			var under: Button = _buttons["add"]
-			_add_menu.open_at(under.get_screen_position() + Vector2(0.0, under.size.y))
+			if _session != null:
+				_add_popover.open_below(_buttons["add"], Core.gitignore_suggestions(_session.repo_path()), "",
+						false, _template_complete)
 		"remove":
 			if _is_rule(line):
 				_ops.remove_rule(_source, _line, String(line["text"]))
@@ -295,10 +331,16 @@ func _rebuild() -> void:
 	var chosen: String = String(_source_rows[_source]["name"]) if _source >= 0 and _source < _source_rows.size() else ""
 	_source_rows = _session.ignore_sources()
 	_edits = _session.edits_hidden() if not _source_rows.is_empty() else PackedStringArray()
-	var selected: int = 0
+	# The chosen source again, else the root `.gitignore` (the sources list
+	# the global file and My computer before it).
+	var selected: int = -1
 	for i: int in _source_rows.size():
 		if String(_source_rows[i]["name"]) == chosen:
 			selected = i
+	for i: int in _source_rows.size():
+		if selected < 0 and String(_source_rows[i]["kind"]) == "root":
+			selected = i
+	selected = maxi(selected, 0)
 	for child: Node in _chips.get_children():
 		_chips.remove_child(child)
 		child.queue_free()
@@ -321,10 +363,12 @@ func _rebuild() -> void:
 	if _source == EDITS and _edits_chip != null:
 		_update_chips()
 		_fill_lines()
+		_update_loading()
 		return
 	_source = selected if not _source_rows.is_empty() else -1
 	_update_chips()
 	_fill_lines()
+	_update_loading()
 
 
 func _choose_source(index: int) -> void:
@@ -341,10 +385,17 @@ func _update_chips() -> void:
 	for i: int in chips.size():
 		chips[i].selected = i == _source or (chips[i] == _edits_chip and _source == EDITS)
 	# Once the row is laid out.
+	_reveal_selected.call_deferred()
+
+
+# Looks the chip up when it runs: the lines' chips go when the checked
+# rules replace them.
+func _reveal_selected() -> void:
+	var chips: Array[IgnoreSourceChip] = _chip_nodes()
 	if _source == EDITS and _edits_chip != null:
-		_chip_row.reveal.call_deferred(_edits_chip)
+		_chip_row.reveal(_edits_chip)
 	elif _source >= 0 and _source < chips.size():
-		_chip_row.reveal.call_deferred(chips[_source])
+		_chip_row.reveal(chips[_source])
 
 
 func _open_chip_menu(at_position: Vector2, index: int) -> void:
@@ -543,20 +594,15 @@ func _fill_recap(line: Dictionary) -> void:
 		_recap.add_child(label)
 
 
-## Add's ▾ menu: the templates, one whose rules are all in the root
-## `.gitignore` disabled.
-func _fill_add_menu() -> void:
-	var entries: Array = [ActionMenu.title(tr("Templates"))]
-	for template: String in Core.gitignore_templates():
-		var complete: bool = _session == null or _session.ignore_template_lines(template).is_empty()
-		entries.append(ActionMenu.item(template, _on_add.bind(template), &"FileList", complete,
-			tr("The root .gitignore has every rule of this template.") if complete else ""))
-	_add_menu.fill(entries)
+## Whether the file a template goes to by default (the global file for an
+## editor's or a system's, else the root `.gitignore`) has all its rules.
+func _template_complete(template: String) -> bool:
+	if _session == null or _source_rows.is_empty():
+		return false
+	var rule: Dictionary = {"target": "global" if IgnoreOps.is_global_template(template) else "shared", "dir": ""}
+	return _session.ignore_template_lines(template, rule).is_empty()
 
 
 func _on_add(template: String) -> void:
-	if _ops == null:
-		return
-	var missing: String = _session.ignore_template_lines(template)
-	if not missing.is_empty():
-		_ops.open_pattern(missing, "Add template rules")
+	if _ops != null:
+		_ops.open_template(template)

@@ -385,6 +385,9 @@ pub enum JobOutput {
     IgnorePreview(Box<crate::ignore::IgnorePreview>),
     /// The rules viewer's model (`Runtime::load_ignore_rules`).
     IgnoreRules(Box<crate::ignore::IgnoreRules>),
+    /// The ignore files with their contents (`None` when missing), the first
+    /// step of `Runtime::load_ignore_rules`.
+    IgnoreSources(Box<crate::ignore::SourceContents>),
     /// An ignore rule was written; `None` when there was nothing to write.
     Ignored(Option<Box<crate::ignore::IgnoreUndo>>),
     /// A conflicted file loaded; `generation` as for diffs.

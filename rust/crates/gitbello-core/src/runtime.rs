@@ -658,6 +658,12 @@ pub enum RuntimeEvent {
         repo: PathBuf,
         job: JobId,
     },
+    /// The ignore files and their lines of load `job`, before git's checks
+    /// ([`Runtime::load_ignore_rules`]).
+    IgnoreLinesLoaded {
+        repo: PathBuf,
+        job: JobId,
+    },
     /// The ignore rules of job `job`, from [`Runtime::load_ignore_rules`]
     /// (and reloaded with each status while something shows them).
     IgnoreRulesLoaded {
@@ -5986,7 +5992,7 @@ impl Runtime {
             }
             return;
         }
-        if Self::apply_ignore_event(state, job, &label, &kind, &repo, out) {
+        if Self::apply_ignore_event(&self.scheduler, state, job, &label, &kind, &repo, out) {
             return;
         }
         if Self::apply_absorb_event(state, &label, &kind, &repo, out) {
@@ -6760,6 +6766,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::CommitUndone(_)
         | JobOutput::IgnorePreview(_)
         | JobOutput::IgnoreRules(_)
+        | JobOutput::IgnoreSources(_)
         | JobOutput::Ignored(_)
         | JobOutput::BranchDeleteInfo(_)
         | JobOutput::WorktreeDeleteInfo(_)

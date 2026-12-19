@@ -1,13 +1,18 @@
 extends Node
 ## The ignore rules viewer, "Ignored files", templates and the folder hint, one numbered screenshot per
 ## step, actions included: the folder hint, its close menu and what Ignore
-## does; Repository → Ignore rules… on each file (chips), a chip's menu, the
-## Add form, its ▾ templates and template rules before and after adding, Stop tracking
+## does; Repository → Ignore rules… on each file (chips: Global, My computer,
+## .gitignore, nested), a chip's menu, the Add form, its ▾ template popover
+## (Suggested from the project's files, filtered, light) and template rules before
+## and after adding, a Global template's form (Where: Global), Stop tracking
 ## asked and done, a rule removed, the light theme; the filter's "Ignored
 ## files" chip lit over the rows it lists (light, dark), the rows, their menu and Stop ignoring; Hide my edits on a tracked file (the Ignore ▸
 ## submenu, the toast, its muted row and menu, the viewer's "Edits hidden"
 ## chip, dark and light, and the toast of a switch they block); the Ignore
-## dialog's Where choices and a rule added to the global file. Pass --work=<empty directory> --out=<dir> and launch
+## dialog's Where choices and a rule added to the global file; then a second
+## repository with 30,000 ignored files, whose first opening shows the rules
+## before git has checked them (no counts, the loading line), dark then light,
+## and once checked. Pass --work=<empty directory> --out=<dir> and launch
 ## windowed with GITBELLO_CONFIG and GIT_CONFIG_GLOBAL set to scratch files:
 ## it builds a repository in <work> and sets `core.excludesFile` in that
 ## global config (it quits without one).
@@ -65,38 +70,46 @@ func _ready() -> void:
 	# The viewer: each file as a chip, what a line hides beside the lines.
 	Actions.run_action(&"repo.ignore_rules")
 	var dialog: IgnoreRulesDialog = main.ignore_rules_dialog()
-	await _wait(func() -> bool: return dialog.sources().size() >= 4)
+	await _wait(func() -> bool: return dialog.sources().size() >= 4 and not dialog.loading())
 	dialog.select_line_text("*.log")
 	await _shot("viewer-root-rule")
 	dialog.select_line_text("/build/")
 	await _shot("viewer-folder-rule")
-	for entry: Array in [[1, "viewer-nested"], [2, "viewer-my-computer"], [3, "viewer-global"]]:
+	for entry: Array in [[3, "viewer-nested"], [1, "viewer-my-computer"], [0, "viewer-global"]]:
 		dialog.select_source(int(entry[0]))
 		await _shot(String(entry[1]))
-	var chip: IgnoreSourceChip = dialog.chip(3)
+	var chip: IgnoreSourceChip = dialog.chip(0)
 	chip.menu_requested.emit(chip.get_screen_position() + Vector2(12.0, chip.size.y))
 	await _shot("chip-menu")
 	dialog.chip_menu().hide()
 
 	# Add: the form, the ▾ templates, a template's missing lines, then added.
-	dialog.select_source(0)
+	dialog.select_source(2)
 	var form: FormDialog = ops.form()
 	dialog.press("add")
 	await _wait(func() -> bool: return form.visible)
 	await _shot("add-form")
 	form.hide()
 	dialog.press("add_more")
+	print("TEMPLATES ", dialog.add_popover().row_labels().slice(0, 8))
 	await _shot("add-templates")
-	var add: PopupMenu = dialog.add_menu()
-	add.hide()
-	for i: int in add.item_count:
-		if add.get_item_text(i) == "Godot":
-			add.id_pressed.emit(add.get_item_id(i))
+	dialog.add_popover().set_filter("vis")
+	print("FILTERED ", dialog.add_popover().row_labels())
+	await _shot("add-templates-filtered")
+	dialog.add_popover().set_filter("")
+	dialog.add_popover().choose("Godot")
 	await _wait(func() -> bool: return form.visible and not ops.preview().is_empty())
 	await _shot("add-template-form")
 	form.submit()
 	await _wait(func() -> bool: return _read(gitignore).contains(".godot/") and dialog.lines().size() > 8)
 	await _shot("template-added")
+	# A template from GitHub's Global folder: Where starts on Global.
+	dialog.press("add_more")
+	dialog.add_popover().choose("macOS")
+	await _wait(func() -> bool: return form.visible and not ops.preview().is_empty())
+	print("WHERE ", (form.field("where") as OptionButton).get_item_text((form.field("where") as OptionButton).selected))
+	await _shot("add-global-template-form")
+	form.hide()
 
 	# Stop tracking: asked, then done.
 	dialog.select_line_text("*.log")
@@ -115,6 +128,9 @@ func _ready() -> void:
 	Actions.run_action(&"view.theme_light")
 	dialog.select_line_text("*.log")
 	await _shot("viewer-light")
+	dialog.press("add_more")
+	await _shot("add-templates-light")
+	dialog.add_popover().hide()
 	Actions.run_action(&"view.theme_dark")
 	dialog.hide()
 
@@ -208,6 +224,29 @@ func _ready() -> void:
 	ops.form().submit()
 	await _wait(func() -> bool: return _read(global_file).contains("notes.txt") and session.change_index("notes.txt") < 0)
 	await _shot("global-added")
+	ops.form().hide()
+
+	# A repository with many ignored files: its first opening lists the lines
+	# before git has checked them, the counts blank under the loading line.
+	var big: String = work.path_join("big")
+	_build_big(big)
+	var big_page: RepoTab = main.open_repo(big)
+	if not await _wait(func() -> bool: return big_page.session.is_ready()):
+		get_tree().quit(4)
+		return
+	var big_session: RepoSession = big_page.session
+	var started: int = Time.get_ticks_msec()
+	Actions.run_action(&"repo.ignore_rules")
+	await _wait(func() -> bool: return dialog.visible and big_session.ignore_sources().size() >= 3)
+	await get_tree().create_timer(0.25).timeout
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		print("LOADING ", theme, " ", dialog.loading(), " ", Time.get_ticks_msec() - started, " ms")
+		await _shot("viewer-loading-" + theme, 2)
+	await _wait(func() -> bool: return not big_session.ignore_rules_loading())
+	print("CHECKED after ", Time.get_ticks_msec() - started, " ms")
+	await _shot("viewer-checked-light")
+	Actions.run_action(&"view.theme_dark")
 	get_tree().quit(0)
 
 
@@ -221,8 +260,9 @@ func _build_repo(repo: String, global_file: String) -> void:
 	_write(repo, ".gitignore", "# Logs\n*.log\n!keep.log\n\n# Build output\n/build/\nunused/\n")
 	_write(repo, "src/.gitignore", "*.tmp\n")
 	_write(repo, "src/main.gd", "extends Node\n")
+	_write(repo, "project.godot", "config_version=5\n")
 	_write(repo, "tracked.log", "t\n")
-	_git(repo, ["add", ".gitignore", "src"])
+	_git(repo, ["add", ".gitignore", "src", "project.godot"])
 	_git(repo, ["add", "-f", "tracked.log"])
 	_git(repo, ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "-m", "Start"])
 	# A tracked settings file, changed on branch `settings`, edited here.
@@ -245,6 +285,24 @@ func _build_repo(repo: String, global_file: String) -> void:
 		_write(repo, file, "x\n")
 	for i: int in 6:
 		_write(repo, "node_modules/pkg-%d/index.js" % i, "x\n")
+
+
+## 200 folders of 150 ignored logs each, beside a file that keeps each
+## folder from showing as one ignored entry.
+func _build_big(repo: String) -> void:
+	DirAccess.make_dir_recursive_absolute(repo)
+	_git(repo, ["init", "-q", "-b", "main"])
+	_write(repo, ".gitignore", "# Logs\n*.log\n\n# Build output\n/build/\n")
+	_git(repo, ["add", ".gitignore"])
+	_git(repo, ["-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "-m", "Start"])
+	for folder: int in 200:
+		var dir: String = repo.path_join("runs/%03d" % folder)
+		DirAccess.make_dir_recursive_absolute(dir)
+		_write(repo, "runs/%03d/notes.md" % folder, "x\n")
+		for file: int in 150:
+			var handle: FileAccess = FileAccess.open(dir.path_join("%03d.log" % file), FileAccess.WRITE)
+			handle.store_string("x\n")
+			handle.close()
 
 
 func _write(repo: String, file: String, text: String) -> void:

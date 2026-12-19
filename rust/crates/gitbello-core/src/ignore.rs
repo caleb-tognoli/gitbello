@@ -14,8 +14,8 @@ mod rules;
 
 pub use rules::{
     folder_hint, parse_check_ignore, parse_lines, template_missing, unignore, HiddenPath,
-    IgnoreLine, IgnoreMatch, IgnoreRules, IgnoreSource, LineKind, SourceKind, Unignore,
-    HINT_MIN_FILES,
+    IgnoreLine, IgnoreMatch, IgnoreRules, IgnoreSource, LineKind, SourceContents, SourceKind,
+    Unignore, HINT_MIN_FILES,
 };
 
 /// Where a rule is written.

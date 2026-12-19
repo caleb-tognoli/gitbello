@@ -24,8 +24,15 @@ const WHERE: Array[Array] = [
 	[&"User", "Only you, every worktree (.git/info/exclude)"],
 	[&"Tools", "Every repository here (global ignore file)"],
 ]
-## Paths listed in the preview note.
-const SAMPLE: int = 3
+## Rows the lists of matched files show before they scroll.
+const LIST_ROWS: int = 6
+## The syntax row under Pattern: what each part of a pattern does.
+const SYNTAX: Array[Array] = [
+	["*", "any name"],
+	["**/", "any folder"],
+	["dir/", "a folder"],
+	["!", "keep"],
+]
 
 var session: RepoSession = null:
 	set = set_session
@@ -48,10 +55,19 @@ var _preview: Dictionary = {}
 var _quick: Dictionary[int, Dictionary] = {}
 var _preview_note: Label = null
 var _untrack_note: Label = null
+## The changed files the rule hides, and the tracked files it matches
+## (the preview's samples, "and N more" after them).
+var _hidden_rows: VBoxContainer = null
+var _tracked_rows: VBoxContainer = null
 ## Fields are being set by code: their changes are not the user's.
 var _setting: bool = false
 ## Asks before stopping tracking from the rules viewer.
 var _confirm: FormDialog = null
+## Template name -> an editor's or a system's (see `is_global_template`).
+static var _global_templates: Dictionary[String, bool] = {}
+## The template whose missing lines the dialog adds ("" otherwise): its
+## pattern follows the chosen file.
+var _template: String = ""
 
 
 func _ready() -> void:
@@ -143,22 +159,55 @@ func open(paths: PackedStringArray, kind: String = "") -> void:
 	if session == null or paths.is_empty():
 		return
 	_paths = paths
+	_template = ""
 	_files = session.ignore_files(paths)
 	var where: int = clampi(int(Core.repo_ui_state(session.repo_path()).get(TARGET_STATE, SHARED)), SHARED, GLOBAL)
 	_build("Ignore files", where, kind)
 
 
-## Opens the Ignore dialog on `pattern` (several lines, such as the rules a
-## template adds), for the root `.gitignore`.
+## Opens the Ignore dialog on `pattern` (several lines), for the root
+## `.gitignore`.
 func open_pattern(pattern: String, title: String = "Add ignore rules") -> void:
 	if session == null:
 		return
 	_paths = PackedStringArray()
+	_template = ""
 	_files = PackedStringArray([""])
 	_build(title, SHARED, "")
 	_set_pattern(pattern)
 	(_form.field("rule") as OptionButton).selected = _suggestions.size()
 	_load_preview()
+
+
+## Opens the Ignore dialog on the rules of template `template` that the
+## chosen file lacks: the global file for an editor's or a system's
+## template, else the root `.gitignore`; any `.gitignore` can be chosen.
+func open_template(template: String) -> void:
+	if session == null:
+		return
+	_paths = PackedStringArray()
+	_template = template
+	_files = PackedStringArray([""])
+	for row: Dictionary in session.ignore_sources():
+		if String(row["kind"]) == "nested":
+			_files.append(String(row["dir"]).replace("\\", "/"))
+	_build("Add template rules", GLOBAL if is_global_template(template) else SHARED, "")
+	_set_template_pattern()
+	_load_preview()
+
+
+## Whether `template` holds an editor's or a system's files.
+static func is_global_template(template: String) -> bool:
+	if _global_templates.is_empty():
+		for row: Dictionary in Core.gitignore_templates():
+			_global_templates[String(row["name"])] = bool(row["global"])
+	return bool(_global_templates.get(template, false))
+
+
+## The template's lines the chosen file lacks, as the pattern.
+func _set_template_pattern() -> void:
+	_set_pattern(session.ignore_template_lines(_template, rule()))
+	(_form.field("rule") as OptionButton).selected = _suggestions.size()
 
 
 func _build(title: String, where: int, kind: String) -> void:
@@ -177,9 +226,14 @@ func _build(title: String, where: int, kind: String) -> void:
 	_form.add_choice("file", "File", files)
 	_form.add_choice("rule", "Ignore", PackedStringArray())
 	_form.add_text("pattern", "Pattern")
+	_form.add_control("syntax", "", _syntax_row())
 	_preview_note = _form.add_note("")
+	_hidden_rows = VBoxContainer.new()
+	_form.add_list("hidden", "", _hidden_rows).set_meta(&"max_rows", LIST_ROWS)
 	_form.add_check("untrack", "Also stop tracking the files that match", where == SHARED)
 	_untrack_note = _form.add_note("They stay on your disk. Once you commit and push, git deletes them from the disk of everyone who pulls.")
+	_tracked_rows = VBoxContainer.new()
+	_form.add_list("tracked", "", _tracked_rows).set_meta(&"max_rows", LIST_ROWS)
 	_form.validator = _validate
 	_fill_rules(kind)
 	_setting = false
@@ -273,6 +327,8 @@ func _on_field(key: String) -> void:
 			if key == "where":
 				(_form.field("untrack") as CheckBox).button_pressed = _choice("where") == SHARED
 			_fill_rules("")
+			if not _template.is_empty():
+				_set_template_pattern()
 			_update_fields()
 		"rule":
 			var index: int = _choice("rule")
@@ -324,7 +380,71 @@ func _update_fields() -> void:
 	_show_note(_untrack_note, tracked > 0 and untrack.button_pressed)
 	_preview_note.text = _preview_text()
 	_show_note(_preview_note, not _preview_note.text.is_empty())
+	var hidden: int = 0 if bool(_preview.get("exists", false)) else int(_preview.get("hidden_count", 0))
+	var shown: bool = _fill_paths(_hidden_rows, _preview.get("hidden_sample", PackedStringArray()), hidden)
+	shown = _fill_paths(_tracked_rows, _preview.get("tracked_sample", PackedStringArray()), tracked) or shown
+	_form.set_field_visible("hidden", hidden > 0)
+	_form.set_field_visible("tracked", tracked > 0)
+	if shown and _form.visible:
+		_form.fit()
 	_form.revalidate()
+
+
+## Lists `sample` in `rows`, with "and N more" when `count` is larger;
+## whether the rows changed.
+func _fill_paths(rows: VBoxContainer, sample: PackedStringArray, count: int) -> bool:
+	var texts: PackedStringArray = sample.slice(0, count)
+	if count > texts.size():
+		texts.append(tr("and %d more") % (count - texts.size()))
+	if texts == _row_texts(rows):
+		return false
+	for child: Node in rows.get_children():
+		rows.remove_child(child)
+		child.queue_free()
+	for i: int in texts.size():
+		if i < sample.size() and i < count:
+			var path: PathLabel = PathLabel.new()
+			path.path = texts[i]
+			path.tooltip_text = texts[i]
+			rows.add_child(path)
+		else:
+			var more: Label = Label.new()
+			more.text = texts[i]
+			more.theme_type_variation = &"DimLabel"
+			rows.add_child(more)
+	return true
+
+
+static func _row_texts(rows: VBoxContainer) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for child: Node in rows.get_children():
+		if child.is_queued_for_deletion():
+			continue
+		out.append((child as PathLabel).path if child is PathLabel else (child as Label).text)
+	return out
+
+
+## The changed files the dialog's rule hides, then "and N more", as listed
+## (for tests).
+func hidden_rows() -> PackedStringArray:
+	return _row_texts(_hidden_rows) if _hidden_rows != null else PackedStringArray()
+
+
+## `*` any name · `**/` any folder · `dir/` a folder · `!` keep: each part
+## in the diff font, what it does muted.
+func _syntax_row() -> HFlowContainer:
+	var row: HFlowContainer = HFlowContainer.new()
+	var mono: Font = row.get_theme_font(&"font", &"DiffView")
+	for part: Array in SYNTAX:
+		var code: Label = Label.new()
+		code.text = String(part[0])
+		code.add_theme_font_override(&"font", mono)
+		row.add_child(code)
+		var what: Label = Label.new()
+		what.text = tr(String(part[1]))
+		what.theme_type_variation = &"DimLabel"
+		row.add_child(what)
+	return row
 
 
 ## Shows or hides a note with the empty label cell beside it.
@@ -348,10 +468,7 @@ func _preview_text() -> String:
 	if bool(_preview["exists"]):
 		lines.append(tr("This rule is already in the file."))
 	elif hidden > 0:
-		var sample: PackedStringArray = (_preview["hidden_sample"] as PackedStringArray).slice(0, SAMPLE)
-		var more: String = "…" if hidden > sample.size() else ""
-		var text: String = tr("Hides 1 changed file: %s") if hidden == 1 else tr("Hides %d changed files: %s")
-		lines.append(text % ([sample[0]] if hidden == 1 else [hidden, ", ".join(sample) + more]))
+		lines.append(tr("Hides 1 changed file") if hidden == 1 else tr("Hides %d changed files") % hidden)
 	match String(_preview["warning"]):
 		"matches_everything":
 			lines.append(tr("This rule ignores everything in its folder."))

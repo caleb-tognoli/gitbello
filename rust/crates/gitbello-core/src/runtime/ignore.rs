@@ -7,8 +7,8 @@ use crate::changes::IndexEntry;
 use crate::ignore::{
     append_lines, can_hide_edits, check, match_form, missing_lines, overwritten_files,
     remove_lines, template_missing, unignore, HiddenPath, IgnoreLine, IgnorePreview, IgnoreRule,
-    IgnoreRules, IgnoreSource, IgnoreTarget, IgnoreUndo, LineKind, SourceKind, Unignore, Untrack,
-    PREVIEW_SAMPLE,
+    IgnoreRules, IgnoreSource, IgnoreTarget, IgnoreUndo, LineKind, SourceContents, SourceKind,
+    Unignore, Untrack, PREVIEW_SAMPLE,
 };
 use crate::new_repo::gitignore_template;
 
@@ -16,6 +16,8 @@ pub const IGNORE_PREVIEW_JOB_LABEL: &str = "preview ignore rule";
 pub const IGNORE_JOB_LABEL: &str = "ignore";
 pub const UNDO_IGNORE_JOB_LABEL: &str = "undo ignore";
 pub const IGNORE_RULES_JOB_LABEL: &str = "load ignore rules";
+/// The first step of a rules load: the ignore files and their lines.
+pub const IGNORE_SOURCES_JOB_LABEL: &str = "read ignore files";
 pub const REMOVE_IGNORE_RULE_JOB_LABEL: &str = "remove ignore rule";
 pub const UNTRACK_IGNORED_JOB_LABEL: &str = "stop tracking ignored files";
 pub const STOP_IGNORING_JOB_LABEL: &str = "stop ignoring";
@@ -45,7 +47,15 @@ pub(super) struct IgnoreState {
     /// Paths to include in the commit when the next status arrives.
     pub(super) picks: Vec<PathBuf>,
     pub(super) rules: Option<IgnoreRules>,
+    /// The ignore files and their lines, read before git works out what each
+    /// line decides (shown until `rules` arrives; see [`IgnoreRules::checked`]).
+    pub(super) lines: Option<IgnoreRules>,
+    /// The step of the current load that runs: reading the files, then
+    /// git's checks.
     pub(super) rules_job: Option<JobId>,
+    /// The job [`Runtime::load_ignore_rules`] returned for the current load;
+    /// both of its events carry it.
+    pub(super) rules_load: Option<JobId>,
     /// The rules viewer is open: reload the rules with every status.
     pub(super) watching: bool,
     /// Write jobs on the global excludes file, which every repository reads.
@@ -71,6 +81,17 @@ impl RepoState {
     /// The model of [`Runtime::load_ignore_rules`], once it arrived.
     pub fn ignore_rules(&self) -> Option<&IgnoreRules> {
         self.ignore.rules.as_ref()
+    }
+
+    /// What the rules viewer shows: the last checked rules, else the files
+    /// and lines read so far (unchecked).
+    pub fn ignore_view(&self) -> Option<&IgnoreRules> {
+        self.ignore.rules.as_ref().or(self.ignore.lines.as_ref())
+    }
+
+    /// A rules load runs (reading the files or git's checks).
+    pub fn ignore_rules_loading(&self) -> bool {
+        self.ignore.rules_job.is_some()
     }
 
     /// Whether `path` is an ignored folder listed by the Ignored files chip.
@@ -257,8 +278,10 @@ impl Runtime {
     }
 
     /// Works out every ignore file of the worktree, its lines and what each
-    /// decides, replacing (and cancelling) the previous load. It arrives as
-    /// [`RuntimeEvent::IgnoreRulesLoaded`].
+    /// decides, replacing (and cancelling) the previous load. The files and
+    /// their lines arrive first, as [`RuntimeEvent::IgnoreLinesLoaded`]
+    /// ([`RepoState::ignore_view`]); what each line decides follows, as
+    /// [`RuntimeEvent::IgnoreRulesLoaded`]. Both name the returned job.
     pub fn load_ignore_rules(&mut self, key: &Path) -> Option<JobId> {
         let state = self.repos.get_mut(key)?;
         submit_ignore_rules(&self.scheduler, state)
@@ -505,12 +528,27 @@ impl Runtime {
     }
 
     /// The rule lines of the bundled `.gitignore` template `name` that the
-    /// root `.gitignore` lacks, one per line (empty when it has them all);
-    /// `None` before the rules are loaded or for an unknown template.
-    pub fn ignore_template_lines(&self, key: &Path, name: &str) -> Option<String> {
+    /// file `target` writes lacks, one per line (empty when it has them all);
+    /// `None` before the files are read or for an unknown template.
+    pub fn ignore_template_lines(
+        &self,
+        key: &Path,
+        name: &str,
+        target: &IgnoreTarget,
+    ) -> Option<String> {
         let template = gitignore_template(name)?;
-        let root = self.ignore_rules(key)?.root()?;
-        let contents: Vec<&str> = root.lines.iter().map(|l| l.text.as_str()).collect();
+        let view = self.repos.get(key)?.ignore_view()?;
+        let source = view.sources.iter().find(|s| match target {
+            IgnoreTarget::Shared { dir } if dir.as_os_str().is_empty() => {
+                s.kind == SourceKind::Root
+            }
+            IgnoreTarget::Shared { dir } => s.kind == SourceKind::Nested && s.dir == *dir,
+            IgnoreTarget::Local => s.kind == SourceKind::Local,
+            IgnoreTarget::Global => s.kind == SourceKind::Global,
+        });
+        let contents: Vec<&str> = source
+            .map(|s| s.lines.iter().map(|l| l.text.as_str()).collect())
+            .unwrap_or_default();
         Some(template_missing(template, contents.join("\n").as_bytes()))
     }
 
@@ -533,6 +571,7 @@ impl Runtime {
     /// Handles the ignore jobs' results. Returns whether `label` was one
     /// that needs nothing else.
     pub(super) fn apply_ignore_event(
+        scheduler: &JobScheduler,
         state: &mut RepoState,
         job: JobId,
         label: &str,
@@ -553,6 +592,30 @@ impl Runtime {
             }
             return false;
         }
+        if label == IGNORE_SOURCES_JOB_LABEL {
+            if state.ignore.rules_job != Some(job) {
+                return matches!(kind, EventKind::Finished(Ok(_)) | EventKind::Cancelled);
+            }
+            match kind {
+                EventKind::Finished(Ok(JobOutput::IgnoreSources(sources))) => {
+                    state.ignore.lines = Some(IgnoreRules::lines_only(sources.as_ref().clone()));
+                    out.push(RuntimeEvent::IgnoreLinesLoaded {
+                        repo: repo.to_owned(),
+                        job: state.ignore.rules_load.unwrap_or(job),
+                    });
+                    state.ignore.rules_job = None;
+                    submit_ignore_checks(scheduler, state, sources.as_ref().clone());
+                    return true;
+                }
+                EventKind::Finished(Err(_)) => state.ignore.rules_job = None,
+                EventKind::Cancelled => {
+                    state.ignore.rules_job = None;
+                    return true;
+                }
+                _ => {}
+            }
+            return false;
+        }
         if label == IGNORE_RULES_JOB_LABEL {
             if state.ignore.rules_job != Some(job) {
                 return matches!(kind, EventKind::Finished(Ok(_)) | EventKind::Cancelled);
@@ -561,10 +624,11 @@ impl Runtime {
                 EventKind::Finished(Ok(JobOutput::IgnoreRules(rules))) => {
                     state.ignore.rules_job = None;
                     state.ignore.rules = Some(rules.as_ref().clone());
+                    state.ignore.lines = None;
                     state.rebuild_changes();
                     out.push(RuntimeEvent::IgnoreRulesLoaded {
                         repo: repo.to_owned(),
-                        job,
+                        job: state.ignore.rules_load.unwrap_or(job),
                     });
                     return true;
                 }
@@ -608,25 +672,46 @@ pub(super) fn reload_ignore_rules(scheduler: &JobScheduler, state: &mut RepoStat
     }
 }
 
+/// Starts a rules load: the ignore files and their lines first (cheap file
+/// reads), then git's checks ([`submit_ignore_checks`]), so the viewer can
+/// draw the lines before it knows what they decide.
 fn submit_ignore_rules(scheduler: &JobScheduler, state: &mut RepoState) -> Option<JobId> {
     let toplevel = state.toplevel.clone().filter(|_| state.is_ready())?;
     let common = state.paths.as_ref()?.common_dir.clone();
-    let untracked = state
-        .status
-        .as_ref()
-        .map(untracked_paths)
-        .unwrap_or_default();
     if let Some(old) = state.ignore.rules_job.take() {
         scheduler.cancel(old);
     }
     let job = scheduler.submit(JobSpec::read(
         &state.key,
+        IGNORE_SOURCES_JOB_LABEL,
+        move |ctx| {
+            let sources = read_sources(ctx.backend(), &toplevel, &common, ctx.cancel_token())?;
+            Ok(JobOutput::IgnoreSources(Box::new(sources)))
+        },
+    ));
+    state.ignore.rules_job = Some(job);
+    state.ignore.rules_load = Some(job);
+    Some(job)
+}
+
+/// The second step of a rules load: what each line of `sources` decides.
+fn submit_ignore_checks(scheduler: &JobScheduler, state: &mut RepoState, sources: SourceContents) {
+    let Some(toplevel) = state.toplevel.clone().filter(|_| state.is_ready()) else {
+        return;
+    };
+    let untracked = state
+        .status
+        .as_ref()
+        .map(untracked_paths)
+        .unwrap_or_default();
+    let job = scheduler.submit(JobSpec::read(
+        &state.key,
         IGNORE_RULES_JOB_LABEL,
         move |ctx| {
-            let rules = load_rules(
+            let rules = check_rules(
                 ctx.backend(),
                 &toplevel,
-                &common,
+                sources,
                 &untracked,
                 ctx.cancel_token(),
             )?;
@@ -634,13 +719,14 @@ fn submit_ignore_rules(scheduler: &JobScheduler, state: &mut RepoState) -> Optio
         },
     ));
     state.ignore.rules_job = Some(job);
-    Some(job)
 }
 
 fn drop_ignore_rules(scheduler: &JobScheduler, state: &mut RepoState) {
     if let Some(old) = state.ignore.rules_job.take() {
         scheduler.cancel(old);
     }
+    state.ignore.rules_load = None;
+    state.ignore.lines = None;
     if state.ignore.rules.take().is_some() {
         state.rebuild_changes();
     }
@@ -686,19 +772,37 @@ fn target_file(
         })
 }
 
-fn load_rules(
+/// Every ignore file of the worktree with its contents (`None` when
+/// missing), the widest first: the global file, `info/exclude`, the root
+/// `.gitignore` (listed even when missing), then the nested ones by path.
+fn read_sources(
     backend: &dyn GitBackend,
     toplevel: &Path,
     common: &Path,
-    untracked: &[PathBuf],
     cancel: &CancelToken,
-) -> Result<IgnoreRules, GitError> {
-    let mut sources = vec![IgnoreSource::new(
+) -> Result<SourceContents, GitError> {
+    let mut sources = Vec::new();
+    if let Some(global) = backend.global_excludes_file(toplevel, cancel)? {
+        let name = global.to_string_lossy().replace('\\', "/");
+        sources.push(IgnoreSource::new(
+            SourceKind::Global,
+            PathBuf::new(),
+            global,
+            name,
+        ));
+    }
+    sources.push(IgnoreSource::new(
+        SourceKind::Local,
+        PathBuf::new(),
+        common.join("info").join("exclude"),
+        "info/exclude".into(),
+    ));
+    sources.push(IgnoreSource::new(
         SourceKind::Root,
         PathBuf::new(),
         toplevel.join(".gitignore"),
         ".gitignore".into(),
-    )];
+    ));
     for file in backend.ignore_files(toplevel, cancel)? {
         let name = file.to_string_lossy().replace('\\', "/");
         let Some(dir) = name.strip_suffix("/.gitignore") else {
@@ -711,26 +815,23 @@ fn load_rules(
             name.clone(),
         ));
     }
-    sources.push(IgnoreSource::new(
-        SourceKind::Local,
-        PathBuf::new(),
-        common.join("info").join("exclude"),
-        "info/exclude".into(),
-    ));
-    if let Some(global) = backend.global_excludes_file(toplevel, cancel)? {
-        let name = global.to_string_lossy().replace('\\', "/");
-        sources.push(IgnoreSource::new(
-            SourceKind::Global,
-            PathBuf::new(),
-            global,
-            name,
-        ));
-    }
     let mut with_contents = Vec::with_capacity(sources.len());
     for source in sources {
         let contents = read_optional(&source.file)?;
         with_contents.push((source, contents));
     }
+    Ok(with_contents)
+}
+
+/// What each line of `with_contents` decides: what it hides, the tracked
+/// files it matches and what it brings back.
+fn check_rules(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    with_contents: SourceContents,
+    untracked: &[PathBuf],
+    cancel: &CancelToken,
+) -> Result<IgnoreRules, GitError> {
     let negations = with_contents.iter().any(|(_, contents)| {
         contents.as_deref().is_some_and(|c| {
             String::from_utf8_lossy(c)

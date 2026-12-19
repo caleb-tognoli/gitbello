@@ -115,21 +115,43 @@ fn project() -> (TestRepo, PathBuf) {
 fn the_rules_viewer_lists_removes_untracks_and_stops_ignoring() {
     let (repo, global) = project();
     let (mut rt, key) = open(&repo);
+    // A load sends the files and their lines first, then what each line
+    // decides; a load replaced before either arrived sends neither.
+    {
+        let old = rt.load_ignore_rules(&key).expect("the rules load");
+        let job = rt.load_ignore_rules(&key).expect("the rules load");
+        let named = |e: &RuntimeEvent, id: u64| match e {
+            RuntimeEvent::IgnoreLinesLoaded { job, .. } => (*job == id).then_some("lines"),
+            RuntimeEvent::IgnoreRulesLoaded { job, .. } => (*job == id).then_some("rules"),
+            _ => None,
+        };
+        let seen = poll_until(&mut rt, |_, ev| {
+            ev.iter().any(|e| named(e, job) == Some("rules"))
+        });
+        let steps: Vec<&str> = seen.iter().filter_map(|e| named(e, job)).collect();
+        assert_eq!(steps, ["lines", "rules"]);
+        assert!(seen.iter().all(|e| named(e, old).is_none()), "{seen:#?}");
+        assert!(rt.ignore_rules(&key).expect("rules").checked);
+    }
     // Every source and what each line decides.
     {
         let rules = rules(&mut rt, &key);
         let kinds: Vec<&str> = rules.sources.iter().map(|s| s.kind.id()).collect();
-        assert_eq!(kinds, ["root", "nested", "local", "global"]);
-        assert_eq!(rules.sources[1].name, "src/.gitignore");
-        assert_eq!(rules.sources[2].name, "info/exclude");
         assert_eq!(
-            PathBuf::from(&rules.sources[3].name),
+            kinds,
+            ["global", "local", "root", "nested"],
+            "the widest first"
+        );
+        assert_eq!(rules.sources[3].name, "src/.gitignore");
+        assert_eq!(rules.sources[1].name, "info/exclude");
+        assert_eq!(
+            PathBuf::from(&rules.sources[0].name),
             global,
             "{:?}",
             names(&rules)
         );
 
-        let root = &rules.sources[0];
+        let root = &rules.sources[2];
         let log = &root.lines[0];
         assert_eq!(
             slashed(log.hidden.iter().map(|h| h.path.clone())),
@@ -145,9 +167,9 @@ fn the_rules_viewer_lists_removes_untracks_and_stops_ignoring() {
         assert_eq!(root.lines[3].reincluded, 1, "keep.log is brought back");
         assert!(root.lines[4].unused());
         assert!(!root.lines[0].unused());
-        assert_eq!(rules.sources[1].hidden_count(), 1);
-        assert_eq!(rules.sources[2].hidden_count(), 1, "docs/ in info/exclude");
-        assert_eq!(rules.sources[3].hidden_count(), 2, "z.bak and mix/2.bak");
+        assert_eq!(rules.sources[3].hidden_count(), 1);
+        assert_eq!(rules.sources[1].hidden_count(), 1, "docs/ in info/exclude");
+        assert_eq!(rules.sources[0].hidden_count(), 2, "z.bak and mix/2.bak");
         // `mix/` is listed by `--directory` but no line ignores it as a folder.
         assert!(rules
             .ignored
@@ -430,13 +452,16 @@ fn template_lines_and_the_global_file_created_where_git_reads_it() {
     ]);
     repo.write("x.swp", "s\n");
     let (mut rt, key) = open(&repo);
+    let root_file = IgnoreTarget::Shared {
+        dir: PathBuf::new(),
+    };
     assert_eq!(
-        rt.ignore_template_lines(&key, "Godot"),
+        rt.ignore_template_lines(&key, "Godot", &root_file),
         None,
         "template: before the rules load"
     );
     let rules = rules(&mut rt, &key);
-    let missing = rt.ignore_template_lines(&key, "Godot").unwrap();
+    let missing = rt.ignore_template_lines(&key, "Godot", &root_file).unwrap();
     assert!(!missing.is_empty(), "template");
     assert!(
         missing
@@ -444,7 +469,16 @@ fn template_lines_and_the_global_file_created_where_git_reads_it() {
             .all(|l| l != ".godot/" && !l.starts_with('#')),
         "template: {missing}"
     );
-    assert_eq!(rt.ignore_template_lines(&key, "Cobol"), None, "template");
+    assert_eq!(
+        rt.ignore_template_lines(&key, "Cobol", &root_file),
+        None,
+        "template"
+    );
+    // Against My computer, which has none of them, every rule is missing.
+    let local = rt
+        .ignore_template_lines(&key, "Godot", &IgnoreTarget::Local)
+        .unwrap();
+    assert!(local.lines().any(|l| l == ".godot/"), "template: {local}");
 
     let src = rules
         .sources

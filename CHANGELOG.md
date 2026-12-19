@@ -6,6 +6,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Ignore rules
+- Repository → Ignore rules… lists Global setting and My computer before the
+  repository's `.gitignore` files and opens on the root `.gitignore`.
+- The window draws the files and their lines at once; the counts follow once git has
+  checked them, with the loading line meanwhile.
+- Every template of github/gitignore (about 240) is bundled. Add ▾, Create repository and
+  Initialize folder pick one from a filtered list, with the templates the folder's files
+  suggest first; an editor's or a system's template goes to the global file, and a
+  template can go to any `.gitignore`.
+- The Ignore dialog lists every changed file a pattern hides (and the tracked files it
+  matches) and shows what a pattern's parts do.
+
 ### Startup
 - The app opens faster: the window appears at once in the theme's colour with the menu
   titles, the saved tabs and a loading line where the real window has them, instead of
