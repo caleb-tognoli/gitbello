@@ -135,7 +135,7 @@ func _ready() -> void:
 	_commits.include_toggled.connect(func() -> void: Actions.run_action(&"compare.full_difference"))
 	_commits.context_menu_requested.connect(_on_commit_context)
 	_commits.refs_requested.connect(func(_row: int, at: Vector2, labels: Array) -> void:
-		_refs_popover.open_at(labels, _commits.get_screen_transform() * at))
+		_refs_popover.open_at(labels, _commits.get_screen_transform() * at, _commits.search_query()))
 	add_child(_refs_popover)
 	_refs_popover.menu_requested.connect(label_menu_requested.emit)
 	_details.size_flags_horizontal = Control.SIZE_EXPAND_FILL

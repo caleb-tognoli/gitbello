@@ -283,6 +283,8 @@ func _check_chips(list: CommitList, history: HistoryView, page: RepoTab) -> void
 	long["name"] = "feature/" + "very-long-branch-name-".repeat(6)
 	expect(RefChip.shape(probe, long).size.x <= float(probe.get_theme_constant(&"max_width", RefChip.THEME_TYPE)) + 0.5,
 			"a long name is cut to the chip's width")
+	expect(RefChip.names_match(counted, "FI") and not RefChip.names_match(counted, "nope")
+			and not RefChip.names_match(counted, ""), "a counted chip knows when a search matches one of its refs")
 	probe.queue_free()
 
 	# Drawn chips: the newest row of repo-5 carries main.
@@ -304,14 +306,21 @@ func _check_chips(list: CommitList, history: HistoryView, page: RepoTab) -> void
 		if over == popover:
 			asked.append(label)
 	history.label_menu_requested.connect(on_menu)
-	popover.open_at([long, TOPIC, ONLY_REMOTE, TAG], Vector2(100, 100))
+	popover.open_at([long, TOPIC, ONLY_REMOTE, TAG], Vector2(100, 100), "fix")
 	expect(popover.visible, "a counted chip opens the popover")
 	expect_eq(popover.names(), PackedStringArray([long["name"], "topic", "origin/fix", "v1.0"]), "it lists every ref")
-	var theme_width: float = float(popover.chip(0).get_theme_constant(&"max_width", RefChip.THEME_TYPE))
+	expect(popover.line(2).prefix_string == "origin/" and popover.line(2).name_string == "fix"
+			and popover.line(0).prefix_string == "feature/", "the folder or remote before the last / is apart (muted)")
+	expect_eq(popover.line(2).marked, "fix", "the search's text goes to the rows to mark")
+	var other_named: Dictionary = TOPIC.duplicate()
+	other_named["remotes"] = ["origin/topic", "upstream/old-topic"]
+	expect_eq(RefsPopover.other_remotes(other_named), PackedStringArray(["upstream/old-topic"]),
+			"a remote branch of the same name goes unsaid, one of another name is listed")
+	var chip_width: float = float(popover.get_theme_constant(&"max_width", RefChip.THEME_TYPE))
 	var half: float = popover.get_parent().get_viewport().get_visible_rect().size.x * RefsPopover.MAX_WIDTH_SHARE
-	var long_width: float = popover.chip(0).get_combined_minimum_size().x
-	expect(long_width > theme_width and long_width <= half + 0.5,
-			"a long name is cut only at half the window: %.0f (chip %.0f, half %.0f)" % [long_width, theme_width, half])
+	var long_width: float = popover.line(0).get_combined_minimum_size().x
+	expect(long_width > chip_width and long_width <= half + 0.5,
+			"a long name is cut only at half the window: %.0f (chip %.0f, half %.0f)" % [long_width, chip_width, half])
 	await get_tree().process_frame
 	expect(popover.row_button(0).has_focus() and not popover.row_button(0).has_focus(true),
 			"the first row has the keys but shows no outline")

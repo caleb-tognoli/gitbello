@@ -708,7 +708,7 @@ func _show_refs(refs: Array) -> void:
 				chip.accept_event()
 				var under: Vector2 = chip.get_screen_transform() * Vector2(0.0, chip.size.y)
 				if item.has("labels"):
-					_refs_popover.open_at(item["labels"], under)
+					_refs_popover.open_at(item["labels"], under, highlight)
 				else:
 					label_menu_requested.emit(RefChip.ref_target(item["label"]), under, null))
 		chip.highlight = highlight

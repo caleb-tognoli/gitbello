@@ -812,6 +812,26 @@ static func _add_menus(theme: Theme, p: Palette) -> void:
 	# The first match of the worktree list's filter, which Enter chooses
 	_variation(theme, &"WorktreeListRowTarget", &"WorktreeListRow")
 	theme.set_stylebox(&"normal", &"WorktreeListRowTarget", _box(Color(p.accent, 0.3), 4, list_row))
+	# A counted ref chip's list of refs (`RefsPopover`): the hover background
+	# for the mouse, a bar down the left edge for the keys, so the two never
+	# look alike
+	_variation(theme, &"RefListRow", &"Button")
+	theme.set_stylebox(&"normal", &"RefListRow", _box(Color.TRANSPARENT, 4, list_row))
+	theme.set_stylebox(&"hover", &"RefListRow", _box(p.hover, 4, list_row))
+	theme.set_stylebox(&"pressed", &"RefListRow", _box(p.hover, 4, list_row))
+	theme.set_stylebox(&"hover_pressed", &"RefListRow", _box(p.hover, 4, list_row))
+	var key_bar: StyleBoxFlat = _box(Color(p.accent, 0.16), 0, Vector4.ZERO)
+	key_bar.border_color = p.accent
+	key_bar.border_width_left = 3
+	theme.set_stylebox(&"focus", &"RefListRow", key_bar)
+	theme.set_color(&"text_color", &"RefList", p.text)
+	theme.set_color(&"prefix_color", &"RefList", p.text_muted)
+	theme.set_color(&"icon_color", &"RefList", p.text_muted)
+	theme.set_color(&"head_icon_color", &"RefList", p.accent_text)
+	theme.set_color(&"match_color", &"RefList", Color(p.modified, 0.4))
+	theme.set_constant(&"icon_size", &"RefList", 16)
+	theme.set_constant(&"icon_gap", &"RefList", 6)
+	theme.set_constant(&"also_gap", &"RefList", 8)
 	_variation(theme, &"WorktreeListChanges", &"Label")
 	theme.set_color(&"font_color", &"WorktreeListChanges", p.modified)
 	theme.set_font_size(&"font_size", &"WorktreeListChanges", 12)

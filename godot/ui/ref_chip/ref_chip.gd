@@ -58,6 +58,9 @@ class Shaped:
 	## The strings `prefix` and `text` show ("" for a count).
 	var prefix_string: String = ""
 	var text_string: String = ""
+	## The names an icon-only chip stands for: a search matching one marks
+	## the chip's count (or its icon, for one ref).
+	var names: PackedStringArray = PackedStringArray()
 
 
 func _ready() -> void:
@@ -139,6 +142,8 @@ static func shape(control: Control, ref_label: Dictionary, width: float = -1.0) 
 ## many there are.
 static func shape_icons(control: Control, group: Array) -> Shaped:
 	var chip: Shaped = Shaped.new()
+	for ref_label: Dictionary in group:
+		chip.names.append(String(ref_label.get("name", "")))
 	var first: Dictionary = group[0]
 	var kind: String = String(first.get("kind", "branch"))
 	chip.style = STYLES["head"] if bool(first.get("is_head", false)) else STYLES.get(kind, STYLES["branch"])
@@ -161,7 +166,8 @@ static func shape_icons(control: Control, group: Array) -> Shaped:
 
 ## Draws `chip` on `canvas` (in its `_draw`) with its top-left at `at`,
 ## using `control`'s theme; `marked` (a search's text) is marked in the
-## name wherever it appears first, ignoring case.
+## name wherever it appears first, ignoring case, and on an icon-only chip
+## behind its count (or its icon) when one of its refs' names has it.
 static func paint(canvas: CanvasItem, control: Control, chip: Shaped, at: Vector2,
 		marked: String = "") -> void:
 	var box: StyleBox = control.get_theme_stylebox(chip.style, THEME_TYPE)
@@ -170,12 +176,16 @@ static func paint(canvas: CanvasItem, control: Control, chip: Shaped, at: Vector
 	var rid: RID = canvas.get_canvas_item()
 	var center_y: float = at.y + chip.size.y * 0.5
 	var x: float = at.x + box.get_margin(SIDE_LEFT)
+	var mark_color: Color = control.get_theme_color(&"match_color", THEME_TYPE)
+	var group_marked: bool = RefChip.names_match(chip, marked)
 	if not chip.icon.is_empty():
 		var icon_size: float = float(control.get_theme_constant(&"icon_size", THEME_TYPE))
+		if group_marked and chip.text == null:
+			canvas.draw_rect(Rect2(x - 1.0, center_y - icon_size * 0.5 - 1.0, icon_size + 2.0, icon_size + 2.0),
+					mark_color)
 		canvas.draw_texture_rect(AppTheme.tintable_icon(chip.icon),
 				Rect2(x, center_y - icon_size * 0.5, icon_size, icon_size), false, color)
 		x += icon_size + float(control.get_theme_constant(&"icon_gap", THEME_TYPE))
-	var mark_color: Color = control.get_theme_color(&"match_color", THEME_TYPE)
 	var at_match: int = (chip.prefix_string + chip.text_string).findn(marked) if not marked.is_empty() else -1
 	var match_end: int = at_match + marked.length()
 	var prefix_length: int = chip.prefix_string.length()
@@ -190,7 +200,20 @@ static func paint(canvas: CanvasItem, control: Control, chip: Shaped, at: Vector
 		if at_match >= 0 and match_end > prefix_length and not chip.text_string.is_empty():
 			_mark(canvas, chip.text, origin, maxi(0, at_match - prefix_length), match_end - prefix_length,
 					mark_color)
+		elif group_marked:
+			_mark(canvas, chip.text, origin, 0, str(chip.names.size()).length(), mark_color)
 		chip.text.draw(rid, origin, color)
+
+
+## Whether `marked` (a search's text) is in one of the names an icon-only
+## chip stands for.
+static func names_match(chip: Shaped, marked: String) -> bool:
+	if marked.is_empty():
+		return false
+	for ref_name: String in chip.names:
+		if ref_name.findn(marked) >= 0:
+			return true
+	return false
 
 
 ## Fills characters `from`..`to` of `line` drawn at `origin` with `color`,

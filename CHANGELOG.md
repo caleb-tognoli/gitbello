@@ -16,6 +16,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - `cargo xtask bench-startup` times launches (exported with `--export`) and
   `--chains` lists the scripts that cost the most to load.
 
+### Refs of a commit
+- A counted ref chip ("+3") opens a plain list of the commit's refs instead of a stack of
+  chips: each ref's icon and name, its folder or remote muted, and a remote branch at the
+  same commit after it only when its name differs. The row under the mouse and the row
+  the keys are on look different (an accent bar marks the keys').
+- When History's search matches a ref folded into a counted chip, the chip's count is
+  marked as a matching name is, and the list marks it in that ref's name.
+
 ### Find in file
 - Find in file has a **Regex** option: patterns match within each line, and one that
   doesn't compile shows why under the field. No match shows a red "0/0", and the

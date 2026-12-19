@@ -137,7 +137,7 @@ func _ready() -> void:
 	_refs_popover = RefsPopover.new()
 	add_child(_refs_popover)
 	_commit_list.refs_requested.connect(func(_row: int, at: Vector2, labels: Array) -> void:
-		_refs_popover.open_at(labels, _commit_list.get_screen_transform() * at))
+		_refs_popover.open_at(labels, _commit_list.get_screen_transform() * at, _commit_list.search_query()))
 	_refs_popover.menu_requested.connect(label_menu_requested.emit)
 	_details.file_list().gui_input.connect(_on_files_key)
 	_details.parent_requested.connect(_on_parent_requested)
