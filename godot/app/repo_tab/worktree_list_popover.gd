@@ -129,7 +129,8 @@ func open_below(anchor: Control, worktrees: Array[Dictionary], selected_path: St
 	_update_texts()
 	_scale = anchor.get_window().content_scale_factor
 	var at: Vector2 = anchor.get_screen_transform() * Vector2(0.0, anchor.size.y)
-	# The width fits every row, so filtering does not change it.
+	# As wide as the widest row (the theme's `width` is the floor the filter
+	# and the footer need), so filtering does not change it.
 	_box.custom_minimum_size.x = maxf(float(get_theme_constant(&"width", THEME_TYPE)),
 			_rows.get_combined_minimum_size().x)
 	popup(Rect2i(Vector2i(at), Vector2i.ZERO))
@@ -151,6 +152,7 @@ func fill(worktrees: Array[Dictionary], selected_path: String) -> Button:
 			_finished += 1
 		var row: Button = _row(wt, Paths.same(String(wt["path"]), selected_path))
 		_rows.add_child(row)
+		_fit_row(row)
 		# Tinted like the name, now that the row has the theme.
 		var home: TextureRect = row.find_child("Home", true, false) as TextureRect
 		if home != null:
@@ -333,17 +335,10 @@ func _row(wt: Dictionary, selected: bool) -> Button:
 	elif bool(wt["is_main"]):
 		line.add_child(_home_icon())
 	line.add_child(name_label)
-	# The branch when the name doesn't already say it.
+	# The branch when the name doesn't already say it; nothing expands, so the
+	# changed files and the pills follow right after the text.
 	var branch: Label = _label("Branch", _branch_text(wt), &"DimLabel")
 	branch.visible = not branch.text.is_empty() and branch.text != name_label.text
-	branch.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	if not branch.visible:
-		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	# A long branch name is cut short; the tooltip has the folder's path.
-	var widest: float = float(get_theme_constant(&"branch_width", THEME_TYPE))
-	if branch.get_minimum_size().x > widest:
-		branch.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		branch.custom_minimum_size.x = widest
 	line.add_child(branch)
 	var changed: int = int(wt["changed"])
 	line.add_child(_label("Changes", str(changed) if changed > 0 else "", &"WorktreeListChanges"))
@@ -352,7 +347,19 @@ func _row(wt: Dictionary, selected: bool) -> Button:
 	counts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	counts.set_counts(int(wt.get("ahead", 0)), int(wt.get("behind", 0)))
 	line.add_child(counts)
-	# A button's children don't size it: make room for the line.
+	return row
+
+
+## Sizes `row` with the theme it has in the list: a long branch name cut
+## short (the tooltip has the folder's path), and room for its line (a
+## button's children don't size it).
+func _fit_row(row: Button) -> void:
+	var branch: Label = row.find_child("Branch", true, false) as Label
+	var widest: float = float(get_theme_constant(&"branch_width", THEME_TYPE))
+	if branch.get_minimum_size().x > widest:
+		branch.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		branch.custom_minimum_size.x = widest
+	var line: HBoxContainer = row.get_child(0) as HBoxContainer
 	var style: StyleBox = row.get_theme_stylebox(&"normal")
 	line.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	line.offset_left = style.get_margin(SIDE_LEFT)
@@ -360,7 +367,6 @@ func _row(wt: Dictionary, selected: bool) -> Button:
 	line.offset_right = -style.get_margin(SIDE_RIGHT)
 	line.offset_bottom = -style.get_margin(SIDE_BOTTOM)
 	row.custom_minimum_size = line.get_combined_minimum_size() + style.get_minimum_size()
-	return row
 
 
 ## Up on the first row goes back to the filter; right-click or the menu key

@@ -6,6 +6,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Worktree list
+- The worktree list's changed-file counts and push/pull pills follow each row's text,
+  and the list is only as wide as its widest row.
+
 ### Replace in Search
 - **Ctrl+H** in Search (Edit → Replace in files) opens a replace row under the field:
   every match shows struck through with its replacement after it, in the results and the
