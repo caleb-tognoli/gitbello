@@ -1139,10 +1139,11 @@ static func _add_history(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"node_outline", &"GraphView", p.background)
 	theme.set_constant(&"lane_width", &"GraphView", 14)
 	theme.set_constant(&"line_width", &"GraphView", 2)
-	theme.set_constant(&"max_lanes", &"GraphView", 24)
 	theme.set_constant(&"node_radius", &"GraphView", 4)
 	# Dash length of an edge that skips commits hidden by only-matches.
 	theme.set_constant(&"gap_dash", &"GraphView", 3)
+	# The lane that lanes past Settings' Graph lanes fold into: grey, faded, dashed.
+	theme.set_color(&"overflow", &"GraphView", Color(p.text_muted, 0.6))
 	# MergeSketch: a strategy's result in its hover card (lanes and nodes
 	# from GraphView), the result's new commits as rings in the accent.
 	theme.set_constant(&"step", &"MergeSketch", 18)

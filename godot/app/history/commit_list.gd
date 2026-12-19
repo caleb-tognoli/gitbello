@@ -21,6 +21,8 @@ extends VirtualList
 ## selected one stronger); clicking it scrolls there.
 
 const LIST_THEME_TYPE: StringName = &"CommitList"
+## Every commit list: Settings calls `graph_lanes_changed` on it.
+const GROUP: StringName = &"commit_lists"
 ## Rows fetched beyond each edge of the visible range.
 const FETCH_MARGIN: int = 64
 ## Height of the tallest letters (b, d, l) above the baseline, in ems of the
@@ -129,7 +131,22 @@ func _ready() -> void:
 		set_scroll_offset(fraction * row_count() * row_height() - size.y / 2.0))
 	add_child(_strip, false, Node.INTERNAL_MODE_FRONT)
 	AvatarPictures.shared().changed.connect(func(_email: String) -> void: queue_redraw())
+	add_to_group(GROUP)
+	_graph.max_lanes = _graph_lanes_setting()
 	_update_theme()
+
+
+## Settings → Interface → Graph lanes changed: redraw the graph with it.
+func graph_lanes_changed() -> void:
+	_graph.max_lanes = _graph_lanes_setting()
+	_geometry.clear()
+	_text.clear()
+	_text_layout_width = -1.0
+	queue_redraw()
+
+
+static func _graph_lanes_setting() -> int:
+	return maxi(1, int(Core.settings().get("graph_lanes", 12)))
 
 
 func _notification(what: int) -> void:
@@ -249,6 +266,11 @@ func _get_tooltip(at_position: Vector2) -> String:
 	var data: Dictionary = row_data(row)
 	if data.is_empty() or session == null:
 		return ""
+	if show_graph:
+		var geometry: GraphView.RowGeometry = _geometry.get(row)
+		var span: Vector2 = _graph.overflow_span()
+		if geometry != null and geometry.folded > 0 and at_position.x >= span.x and at_position.x < span.y:
+			return tr("1 lane folded") if geometry.folded == 1 else tr("%d lanes folded") % geometry.folded
 	if (_meta_rects.get(row, Rect2()) as Rect2).has_point(at_position):
 		return people_text(data)
 	var item: Dictionary = _chip_item_at(row, at_position)
@@ -420,7 +442,7 @@ func _prepare_rows(first: int, count: int) -> void:
 	for data: Dictionary in fetched:
 		var row: int = data["row"]
 		_rows[row] = data
-		_graph_lanes = mini(maxi(_graph_lanes, int(data.get("width", 1))), _graph.max_lanes)
+		_graph_lanes = maxi(_graph_lanes, int(data.get("width", 1)))
 	_window_end = _window_start + fetched.size()
 	last_fetch_usec = Time.get_ticks_usec() - started
 

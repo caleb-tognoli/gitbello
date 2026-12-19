@@ -46,6 +46,7 @@ const CATEGORIES: Array = [
 			[&"code_size", "Code size", &"spin", [9, 24, 1, " px"]],
 			[&"diff_minimap", "Show minimap", &"check"],
 			[&"search_context", "Search context lines", &"spin", [0, 10, 1, ""]],
+			[&"graph_lanes", "Graph lanes", &"spin", [2, 64, 1, ""]],
 			[&"avatars", "Show profile pictures", &"check"],
 			[&"avatar_providers", "Picture sources", &"providers"],
 		],
@@ -71,6 +72,7 @@ const DETAILS: Dictionary = {
 	&"cherry_pick_record_origin": "Every cherry-pick made here adds a line naming the commit it came from: (cherry picked from commit …)",
 	&"diff_minimap": "A small picture of the whole diff beside it. Off, only the strip of change marks shows.",
 	&"search_context": "Lines Search shows above and below each match",
+	&"graph_lanes": "Lanes History's graph draws; lanes past them share one grey lane",
 	&"avatars": "Looks up authors' pictures by email on GitHub, GitLab, Gravatar and Libravatar. Off, avatars show initials.",
 	&"avatar_providers": "Which services are asked for profile pictures. GitHub and GitLab get the email; Gravatar and Libravatar a hash of it.",
 }
@@ -94,6 +96,7 @@ const DEFAULTS: Dictionary = {
 	&"save_without_asking": false,
 	&"cherry_pick_record_origin": false,
 	&"search_context": 0,
+	&"graph_lanes": 12,
 	&"avatars": true,
 	&"avatar_providers": AvatarPictures.PROVIDERS,
 }
@@ -228,6 +231,7 @@ func reset_to_defaults() -> void:
 		_show_error(&"", error)
 		return
 	get_tree().call_group(DiffPanel.GROUP, &"set_minimap_enabled", bool(DEFAULTS[&"diff_minimap"]))
+	get_tree().call_group(CommitList.GROUP, &"graph_lanes_changed")
 	AvatarPictures.shared().set_enabled(bool(DEFAULTS[&"avatars"]))
 	AvatarPictures.shared().reset()
 	Core.set_theme_choice(String(DEFAULTS[&"theme"]))
@@ -465,6 +469,8 @@ func _set_value(key: StringName, value: Variant) -> bool:
 				get_tree().call_group(DiffPanel.GROUP, &"set_minimap_enabled", bool(value))
 			elif error.is_empty() and key == &"search_context":
 				get_tree().call_group(SearchView.GROUP, &"context_lines_changed")
+			elif error.is_empty() and key == &"graph_lanes":
+				get_tree().call_group(CommitList.GROUP, &"graph_lanes_changed")
 			elif error.is_empty() and key == &"avatars":
 				AvatarPictures.shared().set_enabled(bool(value))
 				_refresh(&"avatar_providers")

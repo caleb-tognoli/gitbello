@@ -1947,9 +1947,11 @@ impl AppCore {
     /// auto_fetch_minutes, auto_fetch_on_metered, terminal_command,
     /// worktree_template, branch_prefix, language, accent, added_color,
     /// removed_color, code_size, interface_size, clone_folder, diff_minimap, ignore_hint,
-    /// save_without_asking, cherry_pick_record_origin, search_context, avatars,
-    /// avatar_providers}` (search_context: the lines Search shows around
-    /// each match, 0 to `search::MAX_CONTEXT`) (provider names: github, gitlab, gravatar,
+    /// save_without_asking, cherry_pick_record_origin, search_context, graph_lanes,
+    /// avatars, avatar_providers}` (search_context: the lines Search shows around
+    /// each match, 0 to `search::MAX_CONTEXT`; graph_lanes: the lanes History's
+    /// graph draws before folding the rest, within `config::MIN_GRAPH_LANES`..=
+    /// `MAX_GRAPH_LANES`) (provider names: github, gitlab, gravatar,
     /// libravatar); an empty terminal command
     /// means the platform's, an empty colour the theme's (else `#rrggbb`), an
     /// empty clone folder the last one used; code_size in pixels at 100%
@@ -1977,6 +1979,7 @@ impl AppCore {
                 "save_without_asking" => c.save_without_asking,
                 "cherry_pick_record_origin" => c.cherry_pick_record_origin,
                 "search_context" => i64::from(c.search_context),
+                "graph_lanes" => i64::from(c.graph_lanes),
                 "avatars" => c.avatars,
                 "avatar_providers" => &c
                     .avatar_providers
@@ -2071,6 +2074,22 @@ impl AppCore {
                 ))
             }
         };
+        let graph_lanes = match whole("graph_lanes") {
+            Ok(lanes)
+                if lanes.is_none_or(|n| {
+                    (config::MIN_GRAPH_LANES..=config::MAX_GRAPH_LANES).contains(&n)
+                }) =>
+            {
+                lanes
+            }
+            _ => {
+                return gstr(&format!(
+                    "Graph lanes must be a whole number from {} to {}.",
+                    config::MIN_GRAPH_LANES,
+                    config::MAX_GRAPH_LANES
+                ))
+            }
+        };
         let interface_size = match whole("interface_size") {
             Ok(size) if size.is_none_or(|n| config::INTERFACE_SIZES.contains(&n)) => size,
             _ => return gstr("Interface size must be 90, 100, 110, 125 or 150."),
@@ -2158,6 +2177,9 @@ impl AppCore {
             }
             if let Some(lines) = search_context {
                 config.search_context = lines;
+            }
+            if let Some(lanes) = graph_lanes {
+                config.graph_lanes = lanes;
             }
             if let Some(mode) = pull_mode {
                 config.pull_mode = mode;

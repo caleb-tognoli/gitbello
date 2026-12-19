@@ -113,6 +113,37 @@ func run() -> void:
 	await get_tree().process_frame
 
 
+## Settings → Interface → Graph lanes reaches the graph, which folds the
+## lanes past it into one overflow lane with a tooltip counting them.
+func _check_graph_lanes(main: Main, list: CommitList) -> void:
+	expect_eq(list._graph.max_lanes, 12, "the graph draws 12 lanes by default")
+	expect(Actions.run_action(&"app.settings"), "Settings opens")
+	var settings: SettingsWindow = main.settings_window()
+	settings.show_category("Interface")
+	(settings.get_control(&"graph_lanes") as SpinBox).value = 2
+	expect_eq(int(Core.settings()["graph_lanes"]), 2, "Graph lanes saves")
+	expect_eq(list._graph.max_lanes, 2, "and reaches the graph")
+	# Four lanes passing through, the commit on the fourth: two fold.
+	var segments: PackedInt32Array = PackedInt32Array()
+	for lane: int in 4:
+		segments.append_array([GraphView.SegmentKind.PASS, lane, lane, lane])
+	var geometry: GraphView.RowGeometry = list._graph.build({"segments": segments, "column": 3, "color": 3}, 40.0)
+	var span: Vector2 = list._graph.overflow_span()
+	expect_eq(geometry.folded, 2, "two lanes fold")
+	expect(geometry.hollow and is_equal_approx(geometry.node.x, (span.x + span.y) / 2.0),
+			"the commit is a hollow dot on the overflow lane")
+	expect_eq(geometry.points.size(), 4, "the two lanes under the cap draw solid")
+	expect_eq(geometry.gap_points.size(), 2, "the folded lanes draw once, on the overflow lane")
+	expect_eq(list._graph.width_for(4), span.y, "the graph is the cap plus the overflow lane wide")
+	list._geometry[0] = geometry
+	list.set_scroll_offset(0.0)
+	var at: Vector2 = Vector2((span.x + span.y) / 2.0, list.row_height() / 2.0)
+	expect_eq(list._get_tooltip(at), "2 lanes folded", "the overflow lane's tooltip counts them")
+	settings.get_revert_button(&"graph_lanes").pressed.emit()
+	expect_eq(list._graph.max_lanes, 12, "revert brings 12 lanes back")
+	settings.hide()
+
+
 ## The two-line rows (initials, dates, the author line, ref chips, the
 ## details' people and refs), then Compact rows and Show graph, on the
 ## History of `repo-5` before anything changes it.
@@ -176,6 +207,7 @@ func _check_rows(main: Main, page: RepoTab, fixtures: String) -> void:
 	Actions.run_action(&"history.toggle_graph")
 	expect(list.show_graph and Core.history_graph(), "the action brings the graph back")
 	expect(bool(options.value("graph")), "and the chip follows")
+	_check_graph_lanes(main, list)
 	expect(list.row_height() < tall, "compact rows are shorter")
 	# Compact rows: the ref icons and the author's avatar on the right.
 	await get_tree().process_frame

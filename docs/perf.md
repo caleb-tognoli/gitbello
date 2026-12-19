@@ -19,7 +19,7 @@ Other numbers: a 50-row slice (lanes replayed from the nearest checkpoint plus c
 
 **First screen without a commit-graph.** `git log --topo-order` has to walk the whole history before it prints the first commit unless `.git/objects/info/commit-graph` exists. A fresh `git clone` doesn't write one, but `git gc`, `git maintenance` and `fetch.writeCommitGraph` do. gitbello can't make git stream sooner; writing a commit-graph after clone is an idea on the board.
 
-**Lane width.** git/git's `--all` history keeps up to 164 lanes open at once: maint and seen merges of topics forked from old bases. That's the real topology. The UI draws at most `GraphView/constants/max_lanes` (24) and clips the rest.
+**Lane width.** git/git's `--all` history keeps up to 164 lanes open at once: maint and seen merges of topics forked from old bases. That's the real topology. The UI draws at most Settings' Graph lanes (12 by default) and folds the rest into one overflow lane.
 
 ## Raw runs
 

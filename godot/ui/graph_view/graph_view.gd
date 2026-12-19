@@ -6,6 +6,9 @@ extends RefCounted
 ## Geometry is built once per row and cached by the caller; drawing a row is
 ## one `draw_multiline_colors` call plus a circle. An edge that skips commits
 ## hidden by History's only-matches (segment kind + `GAP`) is drawn dashed.
+## Lanes from `max_lanes` on (Settings → Interface → Graph lanes) fold into
+## one overflow lane after them, drawn dashed in the theme's faded grey, with
+## a small hollow dot for a commit in a folded lane.
 
 const THEME_TYPE: StringName = &"GraphView"
 const PALETTE_SIZE: int = 8
@@ -26,17 +29,21 @@ class RowGeometry:
 	var gap_colors: PackedColorArray = PackedColorArray()
 	var node: Vector2 = Vector2.ZERO
 	var node_color: Color = Color.WHITE
-	## True when lanes beyond `max_lanes` were left out.
-	var clipped: bool = false
+	## How many lanes from `max_lanes` on this row folds into the overflow lane.
+	var folded: int = 0
+	## The commit sits in a folded lane: a small hollow dot on the overflow lane.
+	var hollow: bool = false
 
 
 var lane_width: float = 1.0
 var line_width: float = 1.0
 var node_radius: float = 1.0
 var gap_dash: float = 1.0
-var max_lanes: int = 1
+## Lanes drawn before the overflow lane; set from the Graph lanes setting.
+var max_lanes: int = 12
 var _palette: PackedColorArray = PackedColorArray()
 var _node_outline: Color = Color.BLACK
+var _overflow: Color = Color.GRAY
 
 
 ## Reads sizes and colors from `control`'s theme. Call again on theme changes.
@@ -45,16 +52,22 @@ func update_theme(control: Control) -> void:
 	line_width = float(control.get_theme_constant(&"line_width", THEME_TYPE))
 	node_radius = float(control.get_theme_constant(&"node_radius", THEME_TYPE))
 	gap_dash = float(control.get_theme_constant(&"gap_dash", THEME_TYPE))
-	max_lanes = maxi(1, control.get_theme_constant(&"max_lanes", THEME_TYPE))
+	_overflow = control.get_theme_color(&"overflow", THEME_TYPE)
 	_node_outline = control.get_theme_color(&"node_outline", THEME_TYPE)
 	_palette.clear()
 	for i: int in PALETTE_SIZE:
 		_palette.append(control.get_theme_color(StringName("lane_%d" % i), THEME_TYPE))
 
 
-## Pixel width of the graph area for rows using `lanes` columns.
+## Pixel width of the graph area for rows using `lanes` columns: at most
+## `max_lanes`, plus the overflow lane when more are needed.
 func width_for(lanes: int) -> float:
-	return clampi(lanes, 1, max_lanes) * lane_width
+	return (clampi(lanes, 1, max_lanes) + (1 if lanes > max_lanes else 0)) * lane_width
+
+
+## The overflow lane's span along x, in row-local coordinates.
+func overflow_span() -> Vector2:
+	return Vector2(max_lanes * lane_width, (max_lanes + 1) * lane_width)
 
 
 func color(index: int) -> Color:
@@ -66,28 +79,44 @@ func build(row: Dictionary, height: float) -> RowGeometry:
 	var geometry: RowGeometry = RowGeometry.new()
 	var segments: PackedInt32Array = row.get("segments", PackedInt32Array())
 	var center: float = height * 0.5
+	var folded: Dictionary[int, bool] = {}
+	# Folded lanes share a column: their segments often coincide, and
+	# overlapping faded dashes would darken, so each is drawn once.
+	var overflow_drawn: Dictionary[Vector4, bool] = {}
 	for i: int in range(0, segments.size() - 3, 4):
 		var from: int = segments[i + 1]
 		var to: int = segments[i + 2]
-		if from >= max_lanes or to >= max_lanes:
-			geometry.clipped = true
-			continue
 		var kind: int = segments[i] & ~GAP
-		var start_y: float = center if kind == SegmentKind.OUT else 0.0
-		var end_y: float = center if kind == SegmentKind.IN else height
+		var start: Vector2 = Vector2(_x(mini(from, max_lanes)), center if kind == SegmentKind.OUT else 0.0)
+		var end: Vector2 = Vector2(_x(mini(to, max_lanes)), center if kind == SegmentKind.IN else height)
+		if from >= max_lanes or to >= max_lanes:
+			if from >= max_lanes:
+				folded[from] = true
+			if to >= max_lanes:
+				folded[to] = true
+			var key: Vector4 = Vector4(start.x, start.y, end.x, end.y)
+			if not overflow_drawn.has(key):
+				overflow_drawn[key] = true
+				geometry.gap_points.append(start)
+				geometry.gap_points.append(end)
+				geometry.gap_colors.append(_overflow)
+			continue
 		var gap: bool = segments[i] & GAP != 0
-		var points: PackedVector2Array = geometry.gap_points if gap else geometry.points
-		points.append(Vector2(_x(from), start_y))
-		points.append(Vector2(_x(to), end_y))
 		if gap:
-			geometry.gap_points = points
+			geometry.gap_points.append(start)
+			geometry.gap_points.append(end)
 			geometry.gap_colors.append(color(segments[i + 3]))
 		else:
-			geometry.points = points
+			geometry.points.append(start)
+			geometry.points.append(end)
 			geometry.colors.append(color(segments[i + 3]))
-	var column: int = mini(int(row.get("column", 0)), max_lanes - 1)
-	geometry.node = Vector2(_x(column), center)
-	geometry.node_color = color(int(row.get("color", 0)))
+	var column: int = int(row.get("column", 0))
+	if column >= max_lanes:
+		folded[column] = true
+		geometry.hollow = true
+	geometry.folded = folded.size()
+	geometry.node = Vector2(_x(mini(column, max_lanes)), center)
+	geometry.node_color = _overflow if geometry.hollow else color(int(row.get("color", 0)))
 	return geometry
 
 
@@ -99,9 +128,14 @@ func draw(canvas: CanvasItem, geometry: RowGeometry, origin: Vector2, node_alpha
 	for i: int in geometry.gap_colors.size():
 		canvas.draw_dashed_line(geometry.gap_points[i * 2], geometry.gap_points[i * 2 + 1], geometry.gap_colors[i],
 				line_width, gap_dash, false, true)
-	canvas.draw_circle(geometry.node, node_radius + 1.0, _node_outline, true, -1.0, true)
-	canvas.draw_circle(geometry.node, node_radius, Color(geometry.node_color, geometry.node_color.a * node_alpha),
-			true, -1.0, true)
+	var node_color: Color = Color(geometry.node_color, geometry.node_color.a * node_alpha)
+	if geometry.hollow:
+		var radius: float = node_radius * 0.75
+		canvas.draw_circle(geometry.node, radius + line_width * 0.5, _node_outline, true, -1.0, true)
+		canvas.draw_circle(geometry.node, radius, node_color, false, line_width * 0.75, true)
+	else:
+		canvas.draw_circle(geometry.node, node_radius + 1.0, _node_outline, true, -1.0, true)
+		canvas.draw_circle(geometry.node, node_radius, node_color, true, -1.0, true)
 	canvas.draw_set_transform(Vector2.ZERO)
 
 

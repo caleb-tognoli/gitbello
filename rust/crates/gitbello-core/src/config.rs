@@ -28,6 +28,12 @@ pub const DEFAULT_CODE_SIZE: u32 = 13;
 pub const MIN_CODE_SIZE: u32 = 9;
 pub const MAX_CODE_SIZE: u32 = 24;
 
+/// How many lanes History's graph draws before folding the rest into one
+/// overflow lane: the default and the range Settings offers.
+pub const DEFAULT_GRAPH_LANES: u32 = 12;
+pub const MIN_GRAPH_LANES: u32 = 2;
+pub const MAX_GRAPH_LANES: u32 = 64;
+
 /// The interface sizes offered, in percent of the automatic (DPI) scale.
 pub const INTERFACE_SIZES: [u32; 5] = [90, 100, 110, 125, 150];
 pub const DEFAULT_INTERFACE_SIZE: u32 = 100;
@@ -237,6 +243,9 @@ pub struct Config {
     pub changes_all_files: bool,
     /// Draw the commit graph beside History's rows.
     pub history_graph: bool,
+    /// Lanes History's graph draws; lanes past them share one overflow
+    /// lane (within [`MIN_GRAPH_LANES`]..=[`MAX_GRAPH_LANES`]).
+    pub graph_lanes: u32,
     /// History's search shows only the matching commits (else highlights
     /// them among the rest).
     pub history_only_matches: bool,
@@ -373,6 +382,7 @@ impl Default for Config {
             shelf_all_files: false,
             changes_all_files: false,
             history_graph: true,
+            graph_lanes: DEFAULT_GRAPH_LANES,
             history_only_matches: false,
             blame_ignore_whitespace: false,
             blame_follow: BlameFollow::Off,
@@ -518,6 +528,7 @@ const KEYS: &[&str] = &[
     "shelf_all_files",
     "changes_all_files",
     "history_graph",
+    "graph_lanes",
     "history_only_matches",
     "blame_ignore_whitespace",
     "blame_follow",
@@ -655,6 +666,9 @@ impl Config {
             shelf_all_files: take_bool(&mut table, "shelf_all_files")?.unwrap_or(false),
             changes_all_files: take_bool(&mut table, "changes_all_files")?.unwrap_or(false),
             history_graph: take_bool(&mut table, "history_graph")?.unwrap_or(true),
+            graph_lanes: take_u32(&mut table, "graph_lanes")?
+                .unwrap_or(DEFAULT_GRAPH_LANES)
+                .clamp(MIN_GRAPH_LANES, MAX_GRAPH_LANES),
             history_only_matches: take_bool(&mut table, "history_only_matches")?.unwrap_or(false),
             blame_ignore_whitespace: take_bool(&mut table, "blame_ignore_whitespace")?
                 .unwrap_or(false),
@@ -758,6 +772,7 @@ impl Config {
         for (key, size) in [
             ("code_size", self.code_size),
             ("interface_size", self.interface_size),
+            ("graph_lanes", self.graph_lanes),
         ] {
             table.insert(key.into(), Value::Integer(i64::from(size)));
         }
@@ -1055,6 +1070,11 @@ mod tests {
         assert_eq!(snap_interface_size(105), 100);
         assert_eq!(snap_interface_size(0), 90);
         assert!(Config::parse("code_size = \"big\"\n").is_err());
+        assert_eq!(config.graph_lanes, DEFAULT_GRAPH_LANES);
+        let lanes = Config::parse("graph_lanes = 1\n").unwrap();
+        assert_eq!(lanes.graph_lanes, MIN_GRAPH_LANES);
+        let lanes = Config::parse("graph_lanes = 99\n").unwrap();
+        assert_eq!(lanes.graph_lanes, MAX_GRAPH_LANES);
     }
 
     #[test]
@@ -1207,6 +1227,7 @@ mod tests {
             shelf_all_files: true,
             changes_all_files: true,
             history_graph: false,
+            graph_lanes: 7,
             history_only_matches: true,
             blame_ignore_whitespace: true,
             blame_follow: BlameFollow::AcrossFiles,

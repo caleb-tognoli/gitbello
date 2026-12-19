@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### History graph
+- Settings → Interface → Graph lanes sets how many lanes History's graph draws (12 by
+  default, was a fixed 24). Lanes past it fold into one grey dashed lane instead of
+  vanishing, so busy branches stay connected; a commit in a folded lane is a small
+  hollow dot on it, and hovering the lane says how many lanes it holds.
+
 ### Ignore rules
 - Repository → Ignore rules… lists Global setting and My computer before the
   repository's `.gitignore` files and opens on the root `.gitignore`.
