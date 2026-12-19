@@ -868,7 +868,10 @@ func _update_view() -> void:
 	var context: String = page.title() if page != null else tr(kind.title if kind != null else "Home")
 	if shown is PendingTab:
 		context = (shown as PendingTab).title()
-	get_window().title = "%s - gitbello %s" % [context, Core.core_version()]
+	# The window is shared: a Main freed after the next one started (smoke
+	# tests; a deferred language change still reaches it) must not retitle it.
+	if not is_queued_for_deletion():
+		get_window().title = "%s - gitbello %s" % [context, Core.core_version()]
 	_queue_fit_tabs()
 
 
