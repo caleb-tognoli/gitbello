@@ -1247,10 +1247,10 @@ func _undo_branch_delete(id: String, kind: String, names: Array[Dictionary]) -> 
 	_track(session.undo_branch_delete(id), RESTORING[kind], RESTORED[kind], Callable(), null, Callable(), "", names)
 
 
-## A toast's row for remote branch `remote_ref`: "feature on origin".
+## A toast's row for remote branch `remote_ref`, named as git names it:
+## "origin/feature".
 func remote_name_row(remote_ref: String) -> Dictionary:
-	var remote: String = _remote_of(remote_ref)
-	return {"icon": &"GitRemote", "text": tr("%s on %s") % [remote_ref.trim_prefix(remote + "/"), remote]}
+	return {"icon": &"GitRemote", "text": remote_ref}
 
 
 ## Asks before deleting remote branch `remote_ref` (`origin/x`), offering

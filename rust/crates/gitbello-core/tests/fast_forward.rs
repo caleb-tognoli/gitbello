@@ -216,12 +216,11 @@ fn fast_forwards_branches_only_behind_and_undoes() {
     assert_eq!(read(&s.wt.join("a.txt")), "edited\n", "local edits");
     assert_eq!(s.repo.git(&["status", "--porcelain"]), "A  notes.txt");
     undo(&mut rt, &key, job);
-    // Undo puts main back with `reset --keep`, which resets the index: the
-    // staged new file stays, unstaged.
+    // Undo moves main back as a checkout would: the new file stays staged.
     assert_eq!(
         s.repo.git(&["status", "--porcelain"]),
-        "?? notes.txt",
-        "local edits: undone, the new file kept"
+        "A  notes.txt",
+        "local edits: undone, the new file still staged"
     );
     assert_eq!(
         read(&s.repo.path().join("notes.txt")),

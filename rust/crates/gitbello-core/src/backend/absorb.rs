@@ -538,13 +538,9 @@ impl CliBackend {
                 self.rewrite_history_impl(toplevel, &plan, cancel)?;
                 let finish = CancelToken::new();
                 if self.tree_of(toplevel, "HEAD", &finish)? != expected {
-                    // Local changes were stashed around the rebase: `--keep`
-                    // refuses rather than touch them.
-                    self.runner
-                        .write(toplevel)
-                        .args(["reset", "-q", "--keep", &list.head])
-                        .cancel_token(&finish)
-                        .run()?;
+                    // Local changes were stashed around the rebase: the move
+                    // refuses rather than touch them, and keeps the index.
+                    self.reset_keep_impl(toplevel, &list.head, &finish)?;
                     return Err(GitError::new(
                         "absorb",
                         GitErrorKind::UnexpectedOutput,

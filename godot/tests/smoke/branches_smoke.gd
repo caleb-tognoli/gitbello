@@ -221,6 +221,24 @@ func run() -> void:
 	session.undo_branch_delete("renamed")
 	expect(await wait_until(func() -> bool: return _has_branch(session, "renamed")), "Undo brought renamed back")
 
+	# Deleted again before the form's check ends: the check stops with the
+	# delete instead of failing on the deleted branch.
+	var failed: Array[String] = []
+	var on_failed: Callable = func(_job: int, label: String, ok: bool, error: Dictionary) -> void:
+		if not ok and String(error.get("kind", "")) != "cancelled":
+			failed.append(label)
+	session.job_finished.connect(on_failed)
+	ops.delete_branch("renamed")
+	expect(await wait_until(func() -> bool: return form.visible), "delete asks again")
+	press("Enter", form)
+	expect(await wait_until(func() -> bool: return session.can_undo_branch_delete("renamed")),
+			"renamed was deleted before its check ended")
+	await wait_until(func() -> bool: return not failed.is_empty(), 1000)
+	session.job_finished.disconnect(on_failed)
+	expect(failed.is_empty(), "no job failed after the delete: %s" % [failed])
+	session.undo_branch_delete("renamed")
+	expect(await wait_until(func() -> bool: return _has_branch(session, "renamed")), "Undo brought renamed back again")
+
 	# A tag on the selected commit from its context menu, then deleted again.
 	list.grab_focus()
 	list.select_only(0)

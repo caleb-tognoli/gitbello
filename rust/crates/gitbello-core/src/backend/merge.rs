@@ -467,12 +467,7 @@ impl CliBackend {
                 "HEAD moved since the rebase; refresh and try again",
             ));
         }
-        self.runner
-            .write(toplevel)
-            .args(["reset", "-q", "--keep", before])
-            .cancel_token(cancel)
-            .run()
-            .map(drop)
+        self.reset_keep_impl(toplevel, before, cancel)
     }
 
     pub(super) fn rewrite_history_impl(
@@ -1086,7 +1081,9 @@ impl CliBackend {
         };
         match (first_parent, mode) {
             (Some(parent), UndoMode::KeepChanges) => git(&["reset", "-q", "--mixed", &parent])?,
-            (Some(parent), UndoMode::RemoveMerge) => git(&["reset", "-q", "--keep", &parent])?,
+            (Some(parent), UndoMode::RemoveMerge) => {
+                self.reset_keep_impl(toplevel, &parent, cancel)?;
+            }
             (None, _) => {
                 // The first commit: the branch becomes unborn again, the
                 // files stay in the index as new files.

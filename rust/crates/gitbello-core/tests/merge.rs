@@ -618,11 +618,22 @@ fn undoes_a_merge_commit_either_way() {
         let merge = repo.head();
         wait_undoable(&mut rt, &key, &merge);
         assert!(rt.repo(&key).unwrap().undoable_commit().unwrap().is_merge());
+        if mode == UndoMode::RemoveMerge {
+            // Staged before Remove merge: it stays staged.
+            repo.git(&["add", "local.txt"]);
+        }
         ok(&mut rt, &key, |rt| rt.undo_commit(&key, &merge, mode));
         assert_eq!(repo.head(), before);
         assert_eq!(read(&repo, "local.txt"), "local\n");
         let merged_file = repo.path().join("new.txt").exists();
         assert_eq!(merged_file, mode == UndoMode::KeepChanges, "{mode:?}");
+        if mode == UndoMode::RemoveMerge {
+            assert_eq!(
+                repo.git(&["status", "--porcelain", "--", "local.txt"]),
+                "A  local.txt",
+                "remove merge keeps what is staged"
+            );
+        }
     }
 }
 
@@ -741,9 +752,16 @@ fn rebases_and_undoes_the_rebase() {
         (before.as_str(), after.as_str())
     );
 
+    // The local edit, staged before the undo, stays staged.
+    repo.git(&["add", "new.txt"]);
     ok(&mut rt, &key, |rt| rt.undo_rebase(&key));
     assert_eq!(repo.head(), before);
     assert_eq!(read(&repo, "new.txt"), "new\nlocal\n");
+    assert_eq!(
+        repo.git(&["status", "--porcelain", "--", "new.txt"]),
+        "M  new.txt",
+        "undo rebase keeps what is staged"
+    );
     settle(&mut rt, &key);
     assert!(rt.repo(&key).unwrap().rebase_undo().is_none());
 }

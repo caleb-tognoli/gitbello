@@ -771,8 +771,9 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<(), GitError> {
         Err(unsupported("restore checkouts"))
     }
-    /// `reset --keep oid` in `worktree`: moves its branch, keeping local
-    /// changes (refusing when they clash).
+    /// Moves `worktree`'s branch (or detached HEAD) to `oid` as a checkout
+    /// would: local changes and what is staged stay, and it refuses when
+    /// they clash with the move (unlike `reset --keep`, the index is kept).
     fn reset_keep(
         &self,
         _worktree: &Path,
@@ -901,8 +902,8 @@ pub trait GitBackend: Send + Sync {
     /// (zdiff3). Conflicts fail with [`GitErrorKind::Conflict`] and leave
     /// the rebase in progress.
     fn rebase(&self, toplevel: &Path, target: &str, cancel: &CancelToken) -> Result<(), GitError>;
-    /// Moves the branch back to `before` (`reset --keep`), if HEAD is still
-    /// `after`.
+    /// Moves the branch back to `before` as a checkout would (local changes
+    /// and what is staged stay), if HEAD is still `after`.
     fn undo_rebase(
         &self,
         toplevel: &Path,
@@ -3923,12 +3924,16 @@ impl GitBackend for CliBackend {
                 "HEAD moved since the reset; refresh and try again",
             ));
         }
-        self.runner
-            .write(toplevel)
-            .args(["reset", "-q", mode.undo_flag(), before])
-            .cancel_token(cancel)
-            .run()
-            .map(drop)
+        match mode.undo_flag() {
+            Some(flag) => self
+                .runner
+                .write(toplevel)
+                .args(["reset", "-q", flag, before])
+                .cancel_token(cancel)
+                .run()
+                .map(drop),
+            None => self.reset_keep_impl(toplevel, before, cancel),
+        }
     }
 
     fn rewrite_history(

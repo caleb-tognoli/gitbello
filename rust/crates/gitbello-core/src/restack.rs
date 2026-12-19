@@ -10,9 +10,10 @@
 //!   many pushed commits it rewrites, which worktrees move and what blocks.
 //! - **Apply.** Replayed again for real (author and message kept, you as
 //!   committer); branches checked out nowhere move in one guarded ref
-//!   update, a branch checked out in a clean worktree with `reset --keep`
-//!   there. A branch whose replay conflicts is rebased in its worktree (or
-//!   in the worktree Restack started from, switched to it) after the
+//!   update, a branch checked out in a clean worktree as a checkout moves
+//!   it there ([`crate::backend::GitBackend::reset_keep`]). A branch whose
+//!   replay conflicts is rebased in its worktree (or in the worktree
+//!   Restack started from, switched to it) after the
 //!   branches below it moved; [`RestackState`] under the git dir lets
 //!   Continue carry on with the branches above it.
 //! - **Undo.** All or nothing: every branch goes back while each is still

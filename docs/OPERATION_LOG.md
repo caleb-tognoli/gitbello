@@ -65,8 +65,9 @@ local only: remotes and remote-tracking branches are never touched or recorded.
   another worktree has checked out.
 - **How it applies** (`oplog::apply`): one atomic `update-ref --stdin` for the refs no
   worktree has checked out, `switch` (or `switch --detach`) for each HEAD, a second batch
-  for refs those switches freed, then `reset --keep` in each worktree whose checked-out
-  branch moves, so local changes are carried.
+  for refs those switches freed, then in each worktree whose checked-out branch moves,
+  a move as a checkout makes it (`read-tree -m -u` and a guarded `update-ref`), so local
+  changes and what is staged are carried.
 - **Undo:** the restore is itself an entry ("Restore"), and its toast offers Undo
   (`undo_restore`: restores to before the newest entry when it is that restore).
 

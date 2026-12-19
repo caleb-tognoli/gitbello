@@ -41,16 +41,17 @@ impl ResetMode {
         }
     }
 
-    /// The flag that takes HEAD back after this reset with what is local
-    /// now intact: `--soft` keeps the staged changes, `--mixed` brings back
-    /// the left commits' tree as the index (local edits stay), and after a
-    /// discard (a clean tree, the changes on a shelf) `--keep` moves the
-    /// files too.
-    pub fn undo_flag(self) -> &'static str {
+    /// The `reset` flag that takes HEAD back after this reset with what is
+    /// local now intact: `--soft` keeps the staged changes and `--mixed`
+    /// brings back the left commits' tree as the index (local edits stay).
+    /// `None` after a discard (a clean tree, the changes on a shelf): HEAD
+    /// moves back as a checkout would, files too, keeping what was staged
+    /// since (`GitBackend::reset_keep`).
+    pub fn undo_flag(self) -> Option<&'static str> {
         match self {
-            Self::KeepStaged => "--soft",
-            Self::KeepChanges => "--mixed",
-            Self::Discard => "--keep",
+            Self::KeepStaged => Some("--soft"),
+            Self::KeepChanges => Some("--mixed"),
+            Self::Discard => None,
         }
     }
 }
@@ -128,7 +129,8 @@ mod tests {
         assert_eq!(ResetMode::KeepStaged.flag(), "--soft");
         assert_eq!(ResetMode::KeepChanges.flag(), "--mixed");
         assert_eq!(ResetMode::Discard.flag(), "--hard");
-        assert_eq!(ResetMode::Discard.undo_flag(), "--keep");
+        assert_eq!(ResetMode::KeepStaged.undo_flag(), Some("--soft"));
+        assert_eq!(ResetMode::Discard.undo_flag(), None);
     }
 
     const OID: &str = "0123456789abcdef0123456789abcdef01234567";

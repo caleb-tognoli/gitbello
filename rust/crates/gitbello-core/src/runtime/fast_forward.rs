@@ -175,9 +175,9 @@ impl Runtime {
     }
 
     /// Puts back what fast-forward job `job` moved: each branch still where
-    /// it left it goes back (checked-out ones with `reset --keep` in their
-    /// worktree, which refuses when changes clash); one already back is
-    /// fine. Fails naming the branches that moved since. Label
+    /// it left it goes back (checked-out ones in their worktree, as a
+    /// checkout moves them, which keeps the index and refuses when changes
+    /// clash); one already back is fine. Fails naming the branches that moved since. Label
     /// [`UNDO_FAST_FORWARD_JOB_LABEL`].
     pub fn undo_fast_forward(&self, key: &Path, job: JobId) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;

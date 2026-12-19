@@ -8,8 +8,10 @@ use crate::support;
 use std::path::Path;
 
 use gitbello_core::git::GitErrorKind;
-use gitbello_core::runtime::{BranchDelete, BranchDeleteInfo, RemoteBranch, Runtime, RuntimeEvent};
-use support::rt::{finish, ok, open, poll_until};
+use gitbello_core::runtime::{
+    BranchDelete, BranchDeleteInfo, JobState, RemoteBranch, Runtime, RuntimeEvent,
+};
+use support::rt::{finish, ok, open, poll_until, result};
 use support::{path_arg, TestRepo};
 
 fn has_ref(rt: &Runtime, key: &Path, name: &str) -> bool {
@@ -239,9 +241,30 @@ fn tells_what_is_lost_deletes_worktrees_and_never_overwrites_on_undo() {
     assert!(!has_ref(&rt, &key, "refs/heads/merged"), "cleanup");
     assert_eq!(remote_has(&repo, &remote, "merged"), None, "cleanup");
 
+    // Case: the form's check of unmerged `topic`, still running when the
+    // delete starts, is cancelled rather than failing on the deleted branch.
+    let check = rt.load_branch_delete_info(&key, "topic").expect("check");
+    let delete = rt.delete_branch(&key, both("topic"));
+    let events = poll_until(&mut rt, |_, events| {
+        let ended = |job: u64| {
+            events.iter().any(|e| {
+                matches!(e, RuntimeEvent::Job { job: j, state: JobState::Finished(_) | JobState::Cancelled, .. } if *j == job)
+            })
+        };
+        ended(check) && ended(delete.expect("delete"))
+    });
+    assert_eq!(
+        result(&events, delete.unwrap()),
+        Some(None),
+        "check cancelled: delete"
+    );
+    if let Some(Some(err)) = result(&events, check) {
+        assert_eq!(err.kind, GitErrorKind::Cancelled, "check cancelled: {err}");
+    }
+    support::rt::settle(&mut rt, &key);
+
     // Case: someone pushes another `topic` after the delete and a local
     // `topic` is made too: undo is refused.
-    ok(&mut rt, &key, |rt| rt.delete_branch(&key, both("topic")));
     let other = repo.clone_remote(&remote, "other");
     repo.command_in(&other)
         .args(["switch", "--quiet", "-c", "topic"])

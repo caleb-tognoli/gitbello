@@ -187,10 +187,23 @@ impl CliBackend {
         oid: &str,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
-        self.runner
-            .write(worktree)
-            .args(["reset", "-q", "--keep", oid])
-            .cancel_token(cancel)
+        // As `merge --ff-only` and `checkout` move: a two-way merge of the
+        // index, which keeps what is staged where the move leaves the path
+        // alone (`reset --keep` puts the whole index back) and refuses where
+        // a staged or edited file clashes with it. Plumbing reads the index's
+        // stat data as it is, so it is refreshed first.
+        let git = || self.runner.write(worktree).cancel_token(cancel);
+        let head = git()
+            .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .run()?
+            .stdout_text()
+            .trim()
+            .to_owned();
+        git().args(["update-index", "-q", "--refresh"]).run()?;
+        git().args(["read-tree", "-m", "-u", &head, oid]).run()?;
+        let message = format!("reset: moving to {oid}");
+        git()
+            .args(["update-ref", "-m", &message, "HEAD", oid, &head])
             .run()
             .map(drop)
     }

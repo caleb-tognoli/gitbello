@@ -311,6 +311,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Alt+click in the branch list opens the branch in a new worktree, like Alt+Enter.
 - Delete toasts say what goes ("Deleting worktree and branch") and name each thing on a
   row of its own, since a worktree and its branch often share a name.
+- A delete toast names the remote branch as git does (`origin/topic`, was "topic on
+  origin").
+- Deleting a branch with unmerged commits no longer shows a "git failed · bad revision"
+  toast after it: the delete form's check of that branch stops when the delete starts.
+- Undo of a fast-forward, a rebase, a cherry-pick or revert run, applied patches, Remove
+  merge and Discard everything, Restack's moves and their Undo, Absorb's put-back and
+  Operation log's Restore move a checked-out branch as a checkout does: what you had
+  staged stays staged (it came back unstaged).
 
 ### Watching
 - Tools that rewrite many tracked files no longer fail partway with "a user-mapped

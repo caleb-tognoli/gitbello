@@ -111,7 +111,8 @@ arrives, or after 0.2 s with a spinner row.
 - **Conflict-free:** the commits are replayed again for real (author and
   message kept, you as committer). Branches checked out nowhere move in one
   guarded `update-ref --stdin`; a branch checked out in a clean worktree moves
-  there with `reset --keep`, so its files follow.
+  there as a checkout moves it (`read-tree -m -u`), so its files follow and what is
+  staged stays staged.
 - **Changed since the check:** the apply checks again first. A worktree that
   changed meanwhile stops it before anything moves: the error toast names it
   ("Nothing moved: wt-b has local changes") and the dialog opens again with the
@@ -140,8 +141,8 @@ arrives, or after 0.2 s with a spinner row.
 
 ### Undo
 
-**Undo** on the strip puts every branch back (`reset --keep` in its worktree
-when checked out) while each is still where Restack left it, all or nothing; a
+**Undo** on the strip puts every branch back (in its worktree when checked
+out, keeping local changes and what is staged) while each is still where Restack left it, all or nothing; a
 branch that moved since is named and nothing moves. The toast reads "Put back 3
 branches". **Delete feat-a** runs the usual delete flow: when the merged branch
 is checked out in a linked worktree, Delete worktree for that worktree with the

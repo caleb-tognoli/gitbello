@@ -729,8 +729,9 @@ fn link_edit(plan: &RestackPlan, item: &PlanItem, parent_tip: Option<&str>) -> O
     }
 }
 
-/// Moves `moves` (branch, from, to): `reset --keep` where checked out (a
-/// failure puts back the ones done), one guarded ref update for the rest.
+/// Moves `moves` (branch, from, to): `GitBackend::reset_keep` where checked
+/// out (a failure puts back the ones done), one guarded ref update for the
+/// rest.
 fn move_branches(
     backend: &dyn GitBackend,
     toplevel: &Path,

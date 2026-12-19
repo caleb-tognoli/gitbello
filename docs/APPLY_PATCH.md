@@ -70,7 +70,7 @@ A write job (`apply patch`), refreshing everything after:
   the first conflicted file.
 - **As commits:** `git am --3way` with the messages and authors from the mails. Several
   commits that land cleanly are one run: the undo strip reads "Applied 3 patches" and
-  Undo moves the branch back to before them (`reset --keep`, as after cherry-picking a
+  Undo moves the branch back to before them (as a checkout would, as after cherry-picking a
   run; UX.md, Undo commit strip). One commit undoes as HEAD's own commit.
 - **When `git am` stops** on a commit that conflicts, the operation banner reads
   "Applying patches 2 / 3 <subject> · 1 file to resolve" with **Skip** (Skip this commit,

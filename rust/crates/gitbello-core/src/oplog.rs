@@ -584,8 +584,8 @@ pub struct PlannedRef {
     pub from: Option<String>,
     /// Where it will point.
     pub to: Option<String>,
-    /// The worktree that has it checked out (it moves there with `reset
-    /// --keep`, or is kept).
+    /// The worktree that has it checked out (it moves there as a checkout
+    /// would, keeping the index, or is kept).
     pub worktree: Option<PathBuf>,
     /// A local branch whose upstream has commits `to` lacks and `from` has:
     /// the next push needs force.
@@ -1324,7 +1324,8 @@ fn apply(
             },
             _ => continue,
         };
-        // Checked out where it stays checked out: reset --keep there.
+        // Checked out where it stays checked out: moved there, keeping
+        // local changes and the index (`GitBackend::reset_keep`).
         let current = plan
             .heads
             .iter()

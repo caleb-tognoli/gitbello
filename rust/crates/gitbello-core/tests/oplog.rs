@@ -282,8 +282,14 @@ fn moves_a_branch_in_another_worktree_and_keeps_its_changes() {
     ok(&mut rt, &other_key, |rt| {
         rt.commit(&other_key, "on side".into(), false)
     });
-    // A local edit in that worktree to a file the restore does not touch.
+    // A local edit in that worktree to a file the restore does not touch,
+    // and a new file staged there.
     fs::write(other.join("base.txt"), "edited\n").expect("write");
+    fs::write(other.join("staged.txt"), "staged\n").expect("write");
+    repo.command_in(&other)
+        .args(["add", "staged.txt"])
+        .run()
+        .expect("add");
     let entries = log(&mut rt, &key);
     assert_eq!(labels(&entries), ["commit"]);
 
@@ -295,6 +301,15 @@ fn moves_a_branch_in_another_worktree_and_keeps_its_changes() {
     assert_eq!(
         fs::read_to_string(other.join("base.txt")).expect("read"),
         "edited\n"
+    );
+    let status = repo
+        .command_in(&other)
+        .args(["status", "--porcelain"])
+        .run();
+    assert_eq!(
+        status.expect("status").stdout_text().trim_end(),
+        " M base.txt\nA  staged.txt",
+        "the staged file stays staged"
     );
 }
 

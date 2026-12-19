@@ -347,6 +347,14 @@ impl Runtime {
     pub fn delete_branch(&self, key: &Path, delete: BranchDelete) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
+        // The delete form's check of this branch would read it after it is
+        // gone and fail: it is not wanted any more.
+        let checking = state.branch_delete.info.as_ref().map(|i| i.branch.as_str());
+        if let Some(job) = state.branch_delete.info_job {
+            if checking.is_some() && checking == delete.branch.as_deref() {
+                self.scheduler.cancel(job);
+            }
+        }
         let upstream = delete
             .branch
             .as_deref()

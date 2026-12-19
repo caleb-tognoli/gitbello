@@ -206,6 +206,7 @@ impl GitErrorKind {
         {
             Self::Conflict
         } else if has("would be overwritten by")
+            || has("not uptodate. Cannot merge")
             || has("Please commit your changes or stash them")
             || has("You have unstaged changes")
             || has("Your index contains uncommitted changes")
@@ -294,6 +295,11 @@ mod tests {
             (
                 "",
                 "error: The following untracked working tree files would be overwritten by checkout:\n\tnew.txt\n",
+                GitErrorKind::LocalChanges,
+            ),
+            (
+                "",
+                "error: Entry 'app.txt' not uptodate. Cannot merge.\n",
                 GitErrorKind::LocalChanges,
             ),
             (
