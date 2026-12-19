@@ -2261,6 +2261,21 @@ static func _add_markdown(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"table_border", t, p.border)
 	theme.set_color(&"table_header_bg", t, p.background.blend(Color(p.text, 0.04)))
 	theme.set_color(&"changed_mark", t, p.modified)
+	# Each changed block's tint behind its mark: softer than the text diff's
+	# lines (a block is a whole paragraph), from the chosen change colours;
+	# a removed block's content faded (and its text struck through).
+	theme.set_color(&"added_block_bg", t, p.background.blend(Color(p.added, 0.1)))
+	theme.set_color(&"removed_block_bg", t, p.background.blend(Color(p.removed, 0.1)))
+	theme.set_color(&"changed_block_bg", t, p.background.blend(Color(p.modified, 0.07)))
+	theme.set_color(&"removed_tint", t, Color(1.0, 1.0, 1.0, 0.6))
+	# A gap row's buttons, like the text diff's expanders: flat (the view
+	# sets their boxes: the text diff's hover background under the mouse).
+	_variation(theme, &"MarkdownGapButton", &"Button")
+	for entry: Array in [[&"font_color", p.text_muted], [&"font_hover_color", p.text],
+			[&"font_pressed_color", p.text], [&"font_hover_pressed_color", p.text],
+			[&"icon_normal_color", p.text_muted], [&"icon_hover_color", p.text],
+			[&"icon_pressed_color", p.text], [&"icon_hover_pressed_color", p.text]]:
+		theme.set_color(entry[0], &"MarkdownGapButton", entry[1])
 	theme.set_constant(&"max_width", t, 880)
 	theme.set_constant(&"margin", t, 16)
 	theme.set_constant(&"gap", t, 8)

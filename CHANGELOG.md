@@ -24,6 +24,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - When History's search matches a ref folded into a counted chip, the chip's count is
   marked as a matching name is, and the list marks it in that ref's name.
 
+### Markdown preview
+- Hidden blocks' rows look and click like the text diff's: a band across the preview with
+  wide expand buttons at its start, and a row with one button is one button end to end.
+- Every changed block has a soft tint behind its mark (changed blocks had none), and a
+  removed block reads as gone: faded, its text struck through.
+
 ### Find in file
 - Find in file has a **Regex** option: patterns match within each line, and one that
   doesn't compile shows why under the field. No match shows a red "0/0", and the

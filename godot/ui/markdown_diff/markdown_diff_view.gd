@@ -6,11 +6,11 @@ extends ScrollContainer
 ## markdown_blocks` of the panel's slot) in slices and are built within a
 ## frame budget, so a long document never stalls a frame.
 ##
-## An added block has the added background and a mark down its left edge, a
-## removed one the removed background; a changed block has a mark in the
-## modified colour, with its removed words struck through on the removed
-## background and its added words on the added one (code lines and table
-## rows the same). Quotes draw a bar per depth, list items their bullet,
+## Every changed block has a soft tint behind a mark down its left edge:
+## added green, removed red, changed in the modified colour. A removed
+## block's content is faded and its text struck through; a changed block has
+## its removed words struck through on the removed background and its added
+## words on the added one (code lines and table rows the same). Quotes draw a bar per depth, list items their bullet,
 ## number or check box in the indent; code blocks are coloured by the
 ## syntax system (each line by its side's tokens, `convert::markdown_blocks`).
 ## Pictures in the repository come from `image_source` once core read them
@@ -25,7 +25,9 @@ extends ScrollContainer
 ## Core folds the unchanged blocks far from a change into gap rows (`kind`
 ## `gap`, see `convert::markdown_blocks`): each says how many blocks it
 ## hides and has buttons (`expand`: `up`, `down`, `both` or `all`) that call
-## `expander` with its `gap`. A link to a heading inside a gap opens that gap
+## `expander` with its `gap`. It is laid out as the text diff's hunk rows: a
+## band across the column, each button as wide as the text diff's at its
+## start; a gap with one button is that button across the whole row. A link to a heading inside a gap opens that gap
 ## and scrolls there once the rows come back.
 
 ## A link to a repository file was clicked: its path and the heading after
@@ -509,13 +511,13 @@ func _block_box(change: String, top: float, bottom: float) -> StyleBoxFlat:
 	box.border_width_left = mark
 	match change:
 		"added":
-			box.bg_color = _diff_color(&"added_bg")
+			box.bg_color = get_theme_color(&"added_block_bg", THEME_TYPE)
 			box.border_color = _diff_color(&"added_mark")
 		"removed":
-			box.bg_color = _diff_color(&"removed_bg")
+			box.bg_color = get_theme_color(&"removed_block_bg", THEME_TYPE)
 			box.border_color = _diff_color(&"removed_mark")
 		"changed":
-			box.bg_color = Color.TRANSPARENT
+			box.bg_color = get_theme_color(&"changed_block_bg", THEME_TYPE)
 			box.border_color = get_theme_color(&"changed_mark", THEME_TYPE)
 		_:
 			box.bg_color = Color.TRANSPARENT
@@ -540,7 +542,8 @@ func _make_block(block: Dictionary) -> Control:
 		top += gap
 	var panel: PanelContainer = PanelContainer.new()
 	panel.mouse_filter = Control.MOUSE_FILTER_PASS
-	var box: StyleBoxFlat = _block_box(String(block.get("change", "same")), top, gap / 2.0)
+	var change: String = String(block.get("change", "same"))
+	var box: StyleBoxFlat = _block_box(change, top, gap / 2.0)
 	panel.add_theme_stylebox_override(&"panel", box)
 	var row: HBoxContainer = HBoxContainer.new()
 	row.add_theme_constant_override(&"separation", 0)
@@ -557,17 +560,22 @@ func _make_block(block: Dictionary) -> Control:
 		if marker != null:
 			marker.position.x = float(quote * quote_width + (indent - 1) * indent_width)
 			gutter.add_child(marker)
-	var content: Control = _make_content(block, kind, level)
+	var removed: bool = change == "removed"
+	var content: Control = _make_content(block, kind, level, removed)
 	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(content)
+	if removed:
+		row.modulate = get_theme_color(&"removed_tint", THEME_TYPE)
 	var underline: bool = kind == "heading" and level <= 2
 	if quote > 0 or underline:
 		panel.draw.connect(_draw_block_marks.bind(panel, quote, underline, box))
 	return panel
 
 
-## A gap row: its expander buttons and how many blocks it hides, on the
-## text diff's hunk header background.
+## A gap row, as the text diff's hunk rows: a band across the column on the
+## hunk background, its expander buttons at its start, each as wide as the
+## text diff's, then how many blocks it hides; with one button, that button
+## spans the row, the count after its icon.
 func _make_gap(row: Dictionary) -> Control:
 	var half: int = roundi(float(get_theme_constant(&"gap", THEME_TYPE)) / 2.0)
 	var wrapper: MarginContainer = MarginContainer.new()
@@ -578,33 +586,80 @@ func _make_gap(row: Dictionary) -> Control:
 	panel.mouse_filter = Control.MOUSE_FILTER_PASS
 	var box: StyleBoxFlat = StyleBoxFlat.new()
 	box.bg_color = _diff_color(&"hunk_bg")
-	box.set_corner_radius_all(4)
-	box.content_margin_left = 4.0
-	box.content_margin_right = 10.0
-	box.content_margin_top = 2.0
-	box.content_margin_bottom = 2.0
 	panel.add_theme_stylebox_override(&"panel", box)
 	wrapper.add_child(panel)
 	var line: HBoxContainer = HBoxContainer.new()
-	line.add_theme_constant_override(&"separation", 2)
+	line.add_theme_constant_override(&"separation", 0)
 	panel.add_child(line)
+	var height: float = float(get_theme_constant(&"row_height", DiffView.DIFF_THEME_TYPE))
+	var slot: float = roundf(height * DiffView.EXPANDER_WIDTH)
+	var icon_side: float = minf(16.0, height - 4.0)
+	var padding: float = float(get_theme_constant(&"padding", DiffView.DIFF_THEME_TYPE))
 	var gap_index: int = int(row.get("gap", -1))
-	if expander.is_valid():
-		for how: String in EXPANDERS.get(String(row.get("expand", "")), []):
-			var button: Button = Button.new()
-			button.theme_type_variation = &"DetailsIconButton"
-			button.icon = AppTheme.icon(EXPANDER_ICONS[how])
-			button.focus_mode = Control.FOCUS_NONE
-			button.tooltip_text = tr(EXPANDER_TIPS[how])
-			button.pressed.connect(func() -> void: expander.call(gap_index, how))
-			line.add_child(button)
+	var hows: Array = EXPANDERS.get(String(row.get("expand", "")), []) if expander.is_valid() else []
+	var text: String = _hidden_text(int(row.get("hidden", 0)))
+	if hows.size() == 1:
+		var button: Button = _gap_button(String(hows[0]), gap_index, slot, icon_side, height)
+		button.text = text
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.add_theme_constant_override(&"h_separation", roundi((slot - icon_side) / 2.0 + padding * 0.5))
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		line.add_child(button)
+		return wrapper
 	var label: Label = Label.new()
-	label.text = _hidden_text(int(row.get("hidden", 0)))
-	label.add_theme_color_override(&"font_color", _diff_color(&"hunk_color"))
+	label.text = text
+	label.add_theme_color_override(&"font_color", _diff_color(&"expander_color"))
 	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if hows.is_empty():
+		var lead: Control = Control.new()
+		lead.custom_minimum_size.x = padding
+		line.add_child(lead)
+	else:
+		var lead_gap: Control = Control.new()
+		lead_gap.custom_minimum_size.x = roundf(padding * 0.25)
+		line.add_child(lead_gap)
+	for how: String in hows:
+		var button: Button = _gap_button(how, gap_index, slot, icon_side, height)
+		button.custom_minimum_size.x = slot
+		# As in the text diff, the count lights up with a button under the mouse.
+		button.mouse_entered.connect(func() -> void:
+			label.add_theme_color_override(&"font_color", _diff_color(&"expander_hover_color")))
+		button.mouse_exited.connect(func() -> void:
+			label.add_theme_color_override(&"font_color", _diff_color(&"expander_color")))
+		line.add_child(button)
+	var space: Control = Control.new()
+	space.custom_minimum_size.x = roundf(padding * 0.5)
+	line.add_child(space)
 	line.add_child(label)
 	return wrapper
+
+
+## One expander of a gap row: its icon centred in the first `slot` pixels.
+func _gap_button(how: String, gap_index: int, slot: float, icon_side: float, height: float) -> Button:
+	var button: Button = Button.new()
+	button.theme_type_variation = &"MarkdownGapButton"
+	button.icon = AppTheme.icon(EXPANDER_ICONS[how])
+	button.expand_icon = true
+	button.add_theme_constant_override(&"icon_max_width", roundi(icon_side))
+	button.focus_mode = Control.FOCUS_NONE
+	button.tooltip_text = tr(EXPANDER_TIPS[how])
+	button.custom_minimum_size.y = height
+	var margin: StyleBoxEmpty = StyleBoxEmpty.new()
+	margin.content_margin_left = roundf((slot - icon_side) / 2.0)
+	margin.content_margin_right = margin.content_margin_left
+	for state: StringName in [&"normal", &"pressed", &"focus"]:
+		button.add_theme_stylebox_override(state, margin)
+	for state: StringName in [&"hover", &"hover_pressed"]:
+		var hover: StyleBoxFlat = StyleBoxFlat.new()
+		hover.bg_color = _diff_color(&"expander_hover_bg")
+		hover.content_margin_left = margin.content_margin_left
+		hover.content_margin_right = margin.content_margin_right
+		hover.content_margin_top = 1.0
+		hover.content_margin_bottom = 1.0
+		button.add_theme_stylebox_override(state, hover)
+	button.pressed.connect(func() -> void: expander.call(gap_index, how))
+	return button
 
 
 ## A quote's bars down the whole block (so a quote's blocks join up) and the
@@ -650,12 +705,14 @@ func _line_height() -> float:
 	return font.get_height(get_theme_font_size(&"normal_font_size", TEXT_TYPE))
 
 
-func _make_content(block: Dictionary, kind: String, level: int) -> Control:
+## A block's content; `struck` (a removed block) strikes its text through
+## (not a code block's).
+func _make_content(block: Dictionary, kind: String, level: int, struck: bool) -> Control:
 	match kind:
 		"code":
 			return _make_code(block)
 		"table":
-			return _make_table(block)
+			return _make_table(block, struck)
 		"rule":
 			var rule: Control = Control.new()
 			rule.custom_minimum_size.y = float(get_theme_constant(&"gap", THEME_TYPE)) + 2.0
@@ -665,6 +722,8 @@ func _make_content(block: Dictionary, kind: String, level: int) -> Control:
 			return rule
 	var label: RichTextLabel = _rich()
 	var spans: Array = block.get("spans", [])
+	if struck:
+		label.push_strikethrough(get_theme_color(&"default_color", TEXT_TYPE))
 	if kind == "heading":
 		label.push_font_size(get_theme_font_size(StringName("h%d_font_size" % clampi(level, 1, 6)), THEME_TYPE))
 		label.push_bold()
@@ -673,6 +732,8 @@ func _make_content(block: Dictionary, kind: String, level: int) -> Control:
 		label.pop()
 	else:
 		_add_spans(label, spans, false)
+	if struck:
+		label.pop()
 	return label
 
 
@@ -899,7 +960,7 @@ func _make_code(block: Dictionary) -> Control:
 	return frame
 
 
-func _make_table(block: Dictionary) -> Control:
+func _make_table(block: Dictionary, struck: bool) -> Control:
 	var label: RichTextLabel = _rich()
 	var aligns: PackedStringArray = block.get("aligns", PackedStringArray())
 	var rows: Array = block.get("rows", [])
@@ -929,8 +990,12 @@ func _make_table(block: Dictionary) -> Control:
 					else HORIZONTAL_ALIGNMENT_RIGHT if align == "right" else HORIZONTAL_ALIGNMENT_LEFT)
 			if r == 0:
 				label.push_bold()
+			if struck:
+				label.push_strikethrough(get_theme_color(&"default_color", TEXT_TYPE))
 			var spans: Array = cells[c] if c < cells.size() else []
 			_add_spans(label, spans, r == 0)
+			if struck:
+				label.pop()
 			if r == 0:
 				label.pop()
 			label.pop()
