@@ -1340,6 +1340,15 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 		theme.set_color(&"font_color", entry[0], entry[1])
 	_variation(theme, &"StatRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"StatRow", 4)
+	# Between a diff header's line, word and character counts
+	_variation(theme, &"CountDivider", &"VSeparator")
+	theme.set_constant(&"separation", &"CountDivider", 9)
+	var count_divider: StyleBoxLine = StyleBoxLine.new()
+	count_divider.color = p.border
+	count_divider.vertical = true
+	count_divider.grow_begin = -4.0
+	count_divider.grow_end = -4.0
+	theme.set_stylebox(&"separator", &"CountDivider", count_divider)
 	theme.set_constant(&"files_width", &"ChangesView", 360)
 	theme.set_constant(&"separation", &"ChangesView", 6)
 	theme.set_constant(&"body_height", &"CommitBox", 96)

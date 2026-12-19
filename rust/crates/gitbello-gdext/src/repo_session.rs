@@ -6283,6 +6283,7 @@ fn stream_file_row(
     row.set("file", to_i64(file));
     row.set("slot", &stream_slot(host, s.stream_generation(host), file));
     row.set("folded", folded);
+    row.set("count_lines", s.counts_lines(&info.path));
     row.set("collapsed", collapsed);
     let state = usize::try_from(shape.state)
         .ok()

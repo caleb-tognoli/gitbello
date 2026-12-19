@@ -1072,6 +1072,7 @@ func _fill(panel: DiffPanel, index: int) -> void:
 		info = {"state": "loading", "kind": "commit", "path": data.get("path", ""),
 			"original_path": data.get("original_path", ""), "code": data.get("code", ""),
 			"additions": data.get("additions", 0), "deletions": data.get("deletions", 0),
+			"count_lines": data.get("count_lines", true),
 			"message": data.get("message", false)}
 	if info_hook.is_valid():
 		info = info_hook.call(panel, info)

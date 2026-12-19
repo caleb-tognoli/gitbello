@@ -107,6 +107,27 @@ func run() -> void:
 	theme.select(2)
 	theme.item_selected.emit(2)
 
+	# Diff: the count lists as pattern chips; each edit saves at once.
+	settings.show_category("Diff")
+	expect(settings.get_control(&"code_size").is_visible_in_tree(), "Code size moved to Diff")
+	var words: PatternChips = settings.get_control(&"count_words") as PatternChips
+	expect(words != null and words.is_visible_in_tree(), "Count words in shows as chips")
+	expect_eq(words.pattern_texts(), PackedStringArray(["*.md", "*.markdown", "*.txt", "*.rst", "*.adoc", "*.tex"]),
+			"prose files by default")
+	expect_eq((settings.get_control(&"count_chars") as PatternChips).chip_count(), 0, "no characters by default")
+	words.start_pattern()
+	words.pattern_field().text = "docs/"
+	words.pattern_field().text_submitted.emit("docs/")
+	expect(PackedStringArray(Core.settings()["count_words"]).has("docs/"), "an added pattern saves")
+	expect(words.pattern_texts().has("docs/"), "and shows as a chip")
+	expect(words.pattern_field().visible, "the field stays open for the next one")
+	expect(settings.get_revert_button(&"count_words").visible, "a changed list can be reverted")
+	words.remove_button(0).pressed.emit()
+	expect(not PackedStringArray(Core.settings()["count_words"]).has("*.md"), "× removes a pattern")
+	settings.get_revert_button(&"count_words").pressed.emit()
+	expect_eq(PackedStringArray(Core.settings()["count_words"]).size(), 6, "revert restores the prose list")
+	expect_eq(words.chip_count(), 6, "and its chips")
+
 	minutes.value = 20
 	settings.custom_action.emit(&"reset")
 	expect(settings._reset.visible, "Reset All asks for confirmation")

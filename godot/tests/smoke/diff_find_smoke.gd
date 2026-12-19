@@ -259,7 +259,7 @@ func _check_code_size(main: Main, page: RepoTab) -> void:
 	expect(Actions.run_action(&"app.settings"), "Settings opens")
 	var settings: SettingsWindow = main.settings_window()
 	expect(await wait_until(func() -> bool: return settings.visible), "the settings window shows")
-	settings.show_category("Interface")
+	settings.show_category("Diff")
 	var code: SpinBox = settings.get_control(&"code_size") as SpinBox
 	expect_eq(code.value, float(default_size), "the Code size row shows the size")
 	_wheel(diff, MOUSE_BUTTON_WHEEL_UP)

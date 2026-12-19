@@ -72,9 +72,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/backend/stash_counts.rs", &["shelves"]),
     ("src/backend/shelf_worktree.rs", &["worktrees"]),
     ("src/blame_skips.rs", &["blame"]),
+    ("src/diff/counts.rs", &["change_counts"]),
     ("src/diff/encoding.rs", &["encoding", "line_endings"]),
     ("src/diff/eol.rs", &["line_endings", "encoding"]),
-    ("src/diff/markdown/", &["markdown_diffs"]),
+    ("src/diff/markdown/", &["markdown_diffs", "change_counts"]),
     ("src/diff/moved.rs", &["moved_code", "minimap"]),
     ("src/folded/attributes.rs", &["folded"]),
     (
@@ -990,6 +991,7 @@ mod tests {
         assert_eq!(
             core_names(&s),
             [
+                "change_counts",
                 "encoding",
                 "highlight",
                 "line_endings",

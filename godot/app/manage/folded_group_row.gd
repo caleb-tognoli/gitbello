@@ -28,11 +28,9 @@ var is_fixed: bool = false
 var _switch: CheckBox = CheckBox.new()
 var _name: LineEdit = LineEdit.new()
 var _badges: HBoxContainer = HBoxContainer.new()
-var _chips: HFlowContainer = HFlowContainer.new()
+var _chips: PatternChips = PatternChips.new()
 ## Holds the chips, moved down so their first line centres on the name.
 var _chips_box: MarginContainer = MarginContainer.new()
-var _add: Button = Button.new()
-var _field: LineEdit = LineEdit.new()
 var _more: MenuButton = MenuButton.new()
 
 
@@ -80,11 +78,10 @@ func setup(data: Dictionary, global: bool, on_here: bool, fixed: bool = false) -
 	_badge(tr("%d changed files") % count if count != 1 else tr("1 changed file"), tr("Changed files it folds here"))
 	_chips_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	add_child(_chips_box)
-	_chips.add_theme_constant_override(&"h_separation", 4)
-	_chips.add_theme_constant_override(&"v_separation", 4)
-	var patterns: PackedStringArray = PackedStringArray(data.get("patterns", PackedStringArray()))
-	for i: int in patterns.size():
-		_chips.add_child(_chip(patterns[i], i, not fixed))
+	_chips.show_patterns(PackedStringArray(data.get("patterns", PackedStringArray())), not fixed)
+	_chips.set_field("*.lock", float(get_theme_constant(&"field_width", THEME_TYPE)))
+	_chips.pattern_added.connect(func(pattern: String) -> void: pattern_added.emit(pattern))
+	_chips.pattern_removed.connect(func(index: int) -> void: pattern_removed.emit(index))
 	if fixed:
 		var column: VBoxContainer = VBoxContainer.new()
 		column.add_theme_constant_override(&"separation", 4)
@@ -97,9 +94,8 @@ func setup(data: Dictionary, global: bool, on_here: bool, fixed: bool = false) -
 		column.add_child(note)
 	else:
 		_chips_box.add_child(_chips)
-	_add_field()
-	# A fixed row keeps them, hidden, so the row is laid out the same.
-	_add.visible = not fixed
+	# A fixed row keeps the +, hidden, so the row is laid out the same.
+	_chips.add_pattern_button().visible = not fixed
 	_more.icon = AppTheme.icon(&"More")
 	_more.flat = true
 	_more.tooltip_text = tr("More")
@@ -110,23 +106,6 @@ func setup(data: Dictionary, global: bool, on_here: bool, fixed: bool = false) -
 	_align()
 
 
-## The + after the chips and the field it opens.
-func _add_field() -> void:
-	_add.icon = AppTheme.icon(&"Add")
-	_add.theme_type_variation = &"FoldedPatternAdd"
-	_add.tooltip_text = tr("Add pattern")
-	_add.pressed.connect(start_pattern)
-	_chips.add_child(_add)
-	_field.placeholder_text = "*.lock"
-	_field.theme_type_variation = &"FoldedPatternField"
-	_field.custom_minimum_size.x = float(get_theme_constant(&"field_width", THEME_TYPE))
-	_field.visible = false
-	_field.text_submitted.connect(func(_text: String) -> void: _commit_pattern(true))
-	_field.focus_exited.connect(func() -> void: _commit_pattern(false))
-	_field.gui_input.connect(_on_field_input)
-	_chips.add_child(_field)
-
-
 ## Puts the check box, the name, the first line of chips and ⋯ on one line:
 ## the name is as tall as the tallest of them, the chips centred on it.
 func _align() -> void:
@@ -135,8 +114,8 @@ func _align() -> void:
 	_name.custom_minimum_size.y = line
 	_switch.custom_minimum_size.y = line
 	_more.custom_minimum_size.y = line
-	var chip: float = _field.get_combined_minimum_size().y
-	if _chips.get_child_count() > 2:
+	var chip: float = _chips.pattern_field().get_combined_minimum_size().y
+	if _chips.chip_count() > 0:
 		chip = maxf(chip, (_chips.get_child(0) as Control).get_combined_minimum_size().y)
 	_chips_box.add_theme_constant_override(&"margin_top", maxi(0, roundi((line - chip) / 2.0)))
 
@@ -147,10 +126,7 @@ func group_name() -> String:
 
 ## Starts typing a new pattern.
 func start_pattern() -> void:
-	_add.visible = false
-	_field.visible = true
-	_field.text = ""
-	_field.grab_focus()
+	_chips.start_pattern()
 
 
 ## Starts typing over the name.
@@ -161,7 +137,7 @@ func start_rename() -> void:
 
 ## Whether one of the row's fields is being typed in.
 func is_typing() -> bool:
-	return _name.has_focus() or _field.has_focus()
+	return _name.has_focus() or _chips.is_typing()
 
 
 ## The ⋯ menu's items (for tests).
@@ -201,17 +177,16 @@ func name_field() -> LineEdit:
 
 
 func pattern_field() -> LineEdit:
-	return _field
+	return _chips.pattern_field()
 
 
 func add_pattern_button() -> Button:
-	return _add
+	return _chips.add_pattern_button()
 
 
 ## The × of pattern `index` (for tests).
 func remove_button(index: int) -> Button:
-	var chip: Control = _chips.get_child(index) as Control
-	return chip.find_child("Remove", true, false) as Button
+	return _chips.remove_button(index)
 
 
 func _badge(text: String, tip: String) -> void:
@@ -221,30 +196,6 @@ func _badge(text: String, tip: String) -> void:
 	badge.mouse_filter = Control.MOUSE_FILTER_PASS
 	badge.theme_type_variation = &"FoldedGroupBadge"
 	_badges.add_child(badge)
-
-
-func _chip(pattern: String, index: int, removable: bool) -> PanelContainer:
-	var chip: PanelContainer = PanelContainer.new()
-	chip.theme_type_variation = &"FoldedPatternChip"
-	var row: HBoxContainer = HBoxContainer.new()
-	row.add_theme_constant_override(&"separation", 2)
-	chip.add_child(row)
-	var label: Label = Label.new()
-	label.text = pattern
-	label.theme_type_variation = &"FoldedPatternText"
-	row.add_child(label)
-	if not removable:
-		return chip
-	var remove: Button = Button.new()
-	remove.name = "Remove"
-	remove.icon = AppTheme.icon(&"Close")
-	remove.flat = true
-	remove.theme_type_variation = &"FoldedPatternRemove"
-	remove.tooltip_text = tr("Remove pattern")
-	remove.focus_mode = Control.FOCUS_NONE
-	remove.pressed.connect(func() -> void: pattern_removed.emit(index))
-	row.add_child(remove)
-	return chip
 
 
 func _commit_name() -> void:
@@ -260,25 +211,6 @@ func _on_name_input(event: InputEvent) -> void:
 		_name.text = group_name()
 		_name.release_focus()
 		_name.accept_event()
-
-
-func _commit_pattern(keep_typing: bool) -> void:
-	if not _field.visible:
-		return
-	var text: String = _field.text.strip_edges()
-	_field.text = ""
-	if not keep_typing or text.is_empty():
-		_field.visible = false
-		_add.visible = true
-	if not text.is_empty():
-		pattern_added.emit(text)
-
-
-func _on_field_input(event: InputEvent) -> void:
-	if event.is_action_pressed(&"ui_cancel"):
-		_field.text = ""
-		_field.release_focus()
-		_field.accept_event()
 
 
 func _fill_menu() -> void:

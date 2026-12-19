@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::repo::{Change, ParseError};
 
+pub mod counts;
 pub mod encoding;
 pub mod eol;
 pub mod find;
@@ -300,6 +301,9 @@ pub struct FileDiff {
     /// Read with `-w` and every change was whitespace: nothing is left to
     /// show.
     pub whitespace_only: bool,
+    /// What its header counts ([`counts`]): set once the diff is read, by
+    /// the count rules of the file's path.
+    pub counts: counts::TextCounts,
 }
 
 /// No line (in [`FileDiff`]'s pairing tables).

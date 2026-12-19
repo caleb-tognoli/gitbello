@@ -50,6 +50,7 @@ Gitignore syntax, matched by gitbello's own matcher (`gitbello_core::folded`) ag
 - A trailing `/` matches folders only, so a file below one matches through its folder: `.godot/` folds `.godot/editor/cache.cfg`.
 - `!pattern` takes files back out; the last pattern of a group that matches decides.
 - A file goes to the first group with a matching pattern. A group that is off, or has no patterns, folds nothing.
+- The diff header's count lists (Settings → Diff, [DIFF_VIEW.md](DIFF_VIEW.md#counts)) use the same matcher (`folded::PatternList`) and the same chips (`PatternChips`).
 
 ## 5. Generated
 

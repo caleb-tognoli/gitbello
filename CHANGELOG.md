@@ -44,6 +44,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - `cargo xtask bench-startup` times launches (exported with `--export`) and
   `--chains` lists the scripts that cost the most to load.
 
+### Diff counts
+- The diff header can count words and characters beside lines: a reworded paragraph in
+  Markdown reads `+1 −1 lines | +12 −3 words` instead of only `+1 −1`. A paragraph
+  re-wrapped around one edit counts that edit, not every line it moved. A `~` marks a
+  count estimated on a very large change.
+- Settings has a **Diff** category: Code size, Show minimap and the added and removed
+  colours moved there from Interface, beside three lists of `.gitignore`-style patterns
+  picking the files that count lines (every file), words (Markdown and other prose) and
+  characters (none, until you add some).
+
 ### Refs of a commit
 - A counted ref chip ("+3") opens a plain list of the commit's refs instead of a stack of
   chips: each ref's icon and name, its folder or remote muted, and a remote branch at the

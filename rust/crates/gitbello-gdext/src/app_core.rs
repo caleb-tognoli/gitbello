@@ -1948,10 +1948,13 @@ impl AppCore {
     /// worktree_template, branch_prefix, language, accent, added_color,
     /// removed_color, code_size, interface_size, clone_folder, diff_minimap, ignore_hint,
     /// save_without_asking, cherry_pick_record_origin, search_context, graph_lanes,
-    /// avatars, avatar_providers}` (search_context: the lines Search shows around
-    /// each match, 0 to `search::MAX_CONTEXT`; graph_lanes: the lanes History's
-    /// graph draws before folding the rest, within `config::MIN_GRAPH_LANES`..=
-    /// `MAX_GRAPH_LANES`) (provider names: github, gitlab, gravatar,
+    /// avatars, avatar_providers, count_lines, count_words, count_chars}`
+    /// (search_context: the lines Search shows around each match, 0 to
+    /// `search::MAX_CONTEXT`; graph_lanes: the lanes History's graph draws
+    /// before folding the rest, within `config::MIN_GRAPH_LANES`..=
+    /// `MAX_GRAPH_LANES`; the count lists: `.gitignore`-style patterns picking
+    /// the files whose diff headers count lines, words and characters)
+    /// (provider names: github, gitlab, gravatar,
     /// libravatar); an empty terminal command
     /// means the platform's, an empty colour the theme's (else `#rrggbb`), an
     /// empty clone folder the last one used; code_size in pixels at 100%
@@ -1980,6 +1983,9 @@ impl AppCore {
                 "cherry_pick_record_origin" => c.cherry_pick_record_origin,
                 "search_context" => i64::from(c.search_context),
                 "graph_lanes" => i64::from(c.graph_lanes),
+                "count_lines" => &pattern_list(&c.change_counts.lines),
+                "count_words" => &pattern_list(&c.change_counts.words),
+                "count_chars" => &pattern_list(&c.change_counts.chars),
                 "avatars" => c.avatars,
                 "avatar_providers" => &c
                     .avatar_providers
@@ -2155,9 +2161,41 @@ impl AppCore {
                 }
             },
         };
+        let list = |key: &str| -> Result<Option<Vec<String>>, ()> {
+            match settings.get(key) {
+                None => Ok(None),
+                Some(value) => string_list(&value)
+                    .map(|items| {
+                        Some(
+                            items
+                                .iter()
+                                .map(|p| p.trim().to_owned())
+                                .filter(|p| !p.is_empty())
+                                .collect(),
+                        )
+                    })
+                    .ok_or(()),
+            }
+        };
+        let (Ok(count_lines), Ok(count_words), Ok(count_chars)) = (
+            list("count_lines"),
+            list("count_words"),
+            list("count_chars"),
+        ) else {
+            return gstr("Count lists must be lists of patterns.");
+        };
         runtime_cell::with(|rt| {
             if let Some(shown) = avatars {
                 rt.set_avatars_enabled(shown);
+            }
+            if count_lines.is_some() || count_words.is_some() || count_chars.is_some() {
+                let mut counts = rt.config().change_counts.clone();
+                counts.lines = count_lines.unwrap_or(counts.lines);
+                counts.words = count_words.unwrap_or(counts.words);
+                counts.chars = count_chars.unwrap_or(counts.chars);
+                if let Err(e) = rt.set_change_counts(counts) {
+                    return gstr(&e.to_string());
+                }
             }
             if let Some(providers) = providers {
                 rt.set_avatar_providers(providers);
@@ -2418,20 +2456,30 @@ fn summary_dict(summary: &RepoSummary) -> VarDictionary {
     }
 }
 
-/// The providers a list of names (`PackedStringArray` or `Array`) names, or
-/// `None` when one is not a provider.
-fn provider_names(value: &Variant) -> Option<Providers> {
-    let names: Vec<String> = match value.try_to::<PackedStringArray>() {
-        Ok(names) => names.as_slice().iter().map(GString::to_string).collect(),
+/// A list of strings sent as a `PackedStringArray` or an `Array` of strings.
+fn string_list(value: &Variant) -> Option<Vec<String>> {
+    match value.try_to::<PackedStringArray>() {
+        Ok(items) => Some(items.as_slice().iter().map(GString::to_string).collect()),
         Err(_) => value
             .try_to::<VarArray>()
             .ok()?
             .iter_shared()
             .map(|v| v.try_to::<GString>().map(|s| s.to_string()).ok())
-            .collect::<Option<_>>()?,
-    };
+            .collect(),
+    }
+}
+
+/// The providers a list of names (`PackedStringArray` or `Array`) names, or
+/// `None` when one is not a provider.
+fn provider_names(value: &Variant) -> Option<Providers> {
+    let names = string_list(value)?;
     if names.iter().any(|n| Provider::parse(n).is_none()) {
         return None;
     }
     Some(Providers::from_names(names.iter().map(String::as_str)))
+}
+
+/// A count list (Settings → Diff) as Godot strings.
+fn pattern_list(patterns: &[String]) -> PackedStringArray {
+    patterns.iter().map(|p| gstr(p)).collect()
 }

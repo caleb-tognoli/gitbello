@@ -1,5 +1,6 @@
 //! A shortest edit script between two sequences (Myers' O(ND) algorithm),
-//! used for the blocks, words, code lines and table rows of a Markdown diff.
+//! used for the blocks, words, code lines and table rows of a Markdown diff
+//! and for the diff header's word and character counts.
 
 /// One step of an edit script, by index into the old (`a`) and new (`b`)
 /// sequences.
@@ -17,6 +18,14 @@ pub const MAX_EDITS: usize = 1000;
 /// The edits turning `a` into `b`: equal runs and, between them, deletions
 /// before insertions.
 pub fn diff<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Edit> {
+    diff_capped(a, b, usize::MAX).0
+}
+
+/// [`diff`], and whether the script is the shortest: past [`MAX_EDITS`]
+/// differences, or when the part between the common start and end holds
+/// more than `max_middle` items in all (Myers' cost grows with it), that
+/// part reads as deleted, then inserted, and the second value is `false`.
+pub fn diff_capped<T: PartialEq>(a: &[T], b: &[T], max_middle: usize) -> (Vec<Edit>, bool) {
     let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
     let suffix = a[prefix..]
         .iter()
@@ -26,7 +35,13 @@ pub fn diff<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Edit> {
         .count();
     let mut out: Vec<Edit> = (0..prefix).map(|i| Edit::Equal(i, i)).collect();
     let (a_mid, b_mid) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
-    match myers(a_mid, b_mid) {
+    let middle = if a_mid.len() + b_mid.len() > max_middle {
+        None
+    } else {
+        myers(a_mid, b_mid)
+    };
+    let exact = middle.is_some();
+    match middle {
         Some(middle) => out.extend(middle.into_iter().map(|edit| match edit {
             Edit::Equal(i, j) => Edit::Equal(i + prefix, j + prefix),
             Edit::Delete(i) => Edit::Delete(i + prefix),
@@ -39,7 +54,7 @@ pub fn diff<T: PartialEq>(a: &[T], b: &[T]) -> Vec<Edit> {
     }
     let (a_end, b_end) = (a.len() - suffix, b.len() - suffix);
     out.extend((0..suffix).map(|k| Edit::Equal(a_end + k, b_end + k)));
-    reorder(out)
+    (reorder(out), exact)
 }
 
 /// Within each run of changes, deletions come before insertions.
@@ -201,5 +216,23 @@ mod tests {
         assert_eq!(edits.len(), 6000);
         assert!(matches!(edits[0], Edit::Delete(0)));
         assert!(matches!(edits[3000], Edit::Insert(0)));
+        assert!(!diff_capped(&a, &b, usize::MAX).1);
+        // A middle past the cap is not searched: deleted, then inserted.
+        assert!(diff_capped(&['a', 'x', 'b'], &['a', 'y', 'b'], 2).1);
+        let (edits, exact) = diff_capped(&['a', 'x', 'y', 'b'], &['a', 'x', 'b'], 2);
+        assert!(exact, "the common start and end leave one item");
+        let (edits_capped, exact) = diff_capped(&['a', 'x', 'y', 'b'], &['a', 'z', 'b'], 2);
+        assert!(!exact);
+        assert_eq!(edits.len(), 4);
+        assert_eq!(
+            edits_capped,
+            vec![
+                Edit::Equal(0, 0),
+                Edit::Delete(1),
+                Edit::Delete(2),
+                Edit::Insert(1),
+                Edit::Equal(3, 2)
+            ]
+        );
     }
 }

@@ -117,6 +117,21 @@ signal card_bar_toggled()
 @onready var _stats: Label = %DiffStats
 @onready var _added: Label = %DiffAdded
 @onready var _removed: Label = %DiffRemoved
+@onready var _counts: HBoxContainer = %Counts
+## The units counted after the lines, in order.
+const COUNT_UNITS: Array[StringName] = [&"words", &"chars"]
+## After the line counts when words or characters show beside them.
+var _lines_unit: Label = Label.new()
+## The word and character groups, each after a divider: `{unit: {divider,
+## added, removed, unit}}`, built in `_ready`.
+var _count_groups: Dictionary[StringName, Dictionary] = {}
+## The counts after the first group with whether each would show: they give
+## way when the header has no room for them (`_fit_counts`).
+var _count_extras: Dictionary[Control, bool] = {}
+## Whether the header has room for the counts after the first group.
+var _count_room: bool = true
+## The path's narrowest width before the counts after the first give way.
+const PATH_ROOM: float = 96.0
 @onready var _layout_gap: Control = %LayoutGap
 @onready var _view: DiffView = %DiffView
 @onready var _message: Control = %DiffMessage
@@ -266,6 +281,7 @@ func _ready() -> void:
 	_base_button.hide()
 	_whole_button.add_sibling(_base_button)
 	_build_options()
+	_build_count_groups()
 	_build_conflict_bar()
 	_same_pixels.theme_type_variation = &"SamePixelsChip"
 	_same_pixels.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -289,7 +305,9 @@ func _ready() -> void:
 	_message_label.add_sibling(_card_table)
 	_build_image_views()
 	# The path's folders are cut to the header's width.
-	_path.resized.connect(func() -> void: _show_path(_path_shown[0], _path_shown[1], _path_shown[2]))
+	_path.resized.connect(func() -> void:
+		_show_path(_path_shown[0], _path_shown[1], _path_shown[2])
+		_fit_counts())
 	# The file or a folder of the path opens its history (History of).
 	_path.meta_underlined = false
 	_path.meta_clicked.connect(func(meta: Variant) -> void: FolderHistory.request(String(meta)))
@@ -1168,7 +1186,7 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	_show_code("")
 	_show_path("", "", -1)
 	_stats.text = ""
-	show_counts(_added, _removed, 0, 0)
+	_show_header_counts({})
 	_show_whole_button(false, false)
 	_options_button.hide()
 	_base_button.hide()
@@ -1223,7 +1241,7 @@ func show_info(info: Dictionary) -> void:
 	for note: String in notes:
 		translated_notes.append(tr(note))
 	_stats.text = "  ·  ".join(translated_notes)
-	show_counts(_added, _removed, int(info.get("additions", 0)), int(info.get("deletions", 0)))
+	_show_header_counts(info)
 	_retry.hide()
 	# A diff still loading keeps the picker it had (no flicker between files).
 	if info.has("modes"):
@@ -1422,7 +1440,7 @@ func _show_images(image: Dictionary, keep: bool, notes: PackedStringArray) -> vo
 	_view.show_lines(0, 0, false)
 	_view.hide()
 	_show_whole_button(false, false)
-	show_counts(_added, _removed, 0, 0)
+	_show_header_counts({})
 	_image_info = image
 	_image_notes = notes
 	_update_image_stats()
@@ -1827,7 +1845,7 @@ func show_placeholder_card(info: Dictionary, text: String, buttons: Array) -> vo
 	_show_code(code)
 	_show_path(String(info.get("path", "")), String(info.get("original_path", "")), -1)
 	_stats.text = ""
-	show_counts(_added, _removed, 0, 0)
+	_show_header_counts({})
 	_retry.hide()
 	_set_offered("none", PackedStringArray())
 	_show_whole_button(false, false)
@@ -2026,9 +2044,129 @@ static func shown_counts(added: Label, removed: Label) -> String:
 	return " ".join(parts)
 
 
-## The `+` and `−` counts shown, as `+12 −3`, `+12` or "".
+## The counts shown: `+12 −3` (lines alone), `+1 −1 lines | +12 −3 words`,
+## `~+40 −12 words`, or "".
 func counts_text() -> String:
-	return shown_counts(_added, _removed)
+	var parts: PackedStringArray = PackedStringArray()
+	var lines: String = shown_counts(_added, _removed)
+	if not lines.is_empty():
+		parts.append(lines + (" " + _lines_unit.text if _lines_unit.visible else ""))
+	for unit: StringName in COUNT_UNITS:
+		var group: Dictionary = _count_groups[unit]
+		var labels: Array[Label] = [group.added, group.removed, group.unit]
+		var shown: PackedStringArray = PackedStringArray()
+		for label: Label in labels:
+			if label.visible:
+				shown.append(label.text)
+		if not shown.is_empty():
+			parts.append(" ".join(shown))
+	return " | ".join(parts)
+
+
+## Adds the unit after the line counts and, for words and characters, a
+## divider and their `+N −M unit` labels to the header's counts.
+func _build_count_groups() -> void:
+	_lines_unit.theme_type_variation = &"DimLabel"
+	_lines_unit.hide()
+	_counts.add_child(_lines_unit)
+	_counts.mouse_filter = Control.MOUSE_FILTER_PASS
+	for unit: StringName in COUNT_UNITS:
+		var divider: VSeparator = VSeparator.new()
+		divider.theme_type_variation = &"CountDivider"
+		var added: Label = Label.new()
+		added.theme_type_variation = &"StatAdded"
+		var removed: Label = Label.new()
+		removed.theme_type_variation = &"StatRemoved"
+		var unit_label: Label = Label.new()
+		unit_label.theme_type_variation = &"DimLabel"
+		for node: Control in [divider, added, removed, unit_label]:
+			node.hide()
+			_counts.add_child(node)
+		_count_groups[unit] = {"divider": divider, "added": added, "removed": removed, "unit": unit_label}
+
+
+## The header's counts from `info`: its lines when `count_lines` (unit-less
+## alone, `lines` beside other counts), then its `words` and `chars`
+## (`{added, removed, estimate}`) when counted, each after a divider; an
+## estimate starts with `~`. The tooltip spells them out.
+func _show_header_counts(info: Dictionary) -> void:
+	var lines_on: bool = bool(info.get("count_lines", true))
+	var additions: int = int(info.get("additions", 0)) if lines_on else 0
+	var deletions: int = int(info.get("deletions", 0)) if lines_on else 0
+	show_counts(_added, _removed, additions, deletions)
+	var lines_shown: bool = additions > 0 or deletions > 0
+	var tips: PackedStringArray = PackedStringArray()
+	if lines_shown:
+		tips.append(tr("Lines: +%d −%d") % [additions, deletions])
+	var before: bool = lines_shown
+	var others: bool = false
+	var estimate: bool = false
+	for unit: StringName in COUNT_UNITS:
+		var group: Dictionary = _count_groups[unit]
+		var count: Dictionary = info.get(String(unit), {})
+		var shown: bool = not count.is_empty()
+		var added: int = int(count.get("added", 0))
+		var removed: int = int(count.get("removed", 0))
+		var rough: bool = bool(count.get("estimate", false))
+		var added_label: Label = group.added
+		var removed_label: Label = group.removed
+		var unit_label: Label = group.unit
+		(group.divider as Control).visible = shown and before
+		added_label.text = ("~" if rough else "") + "+%d" % added
+		removed_label.text = ("~" if rough and added == 0 else "") + "−%d" % removed
+		added_label.visible = shown and (added > 0 or removed == 0)
+		removed_label.visible = shown and removed > 0
+		if added == 0 and removed == 0:
+			added_label.text = "0"
+		unit_label.text = tr("words") if unit == &"words" else tr("chars")
+		unit_label.visible = shown
+		if shown:
+			before = true
+			others = true
+			estimate = estimate or rough
+			var line: String = tr("Words: +%d −%d") if unit == &"words" else tr("Characters: +%d −%d")
+			tips.append(line % [added, removed])
+	_lines_unit.text = tr("lines")
+	_lines_unit.visible = lines_shown and others
+	_counts.visible = before
+	if estimate:
+		tips.append(tr("~ Estimated: part of the change was too large to compare word by word"))
+	_counts.tooltip_text = "\n".join(tips)
+	# The first group stays; the unit after the lines and the groups after
+	# the first give way when the header is narrow.
+	_count_extras.clear()
+	var first: bool = not lines_shown
+	for unit: StringName in COUNT_UNITS:
+		var group: Dictionary = _count_groups[unit]
+		if not (group.unit as Control).visible:
+			continue
+		if first:
+			first = false
+			continue
+		for key: String in ["divider", "added", "removed", "unit"]:
+			var node: Control = group[key]
+			_count_extras[node] = node.visible
+	if _lines_unit.visible:
+		_count_extras[_lines_unit] = true
+	_fit_counts()
+
+
+## Hides the counts after the first group while the path has less than
+## `PATH_ROOM` left (as when the header is wider than its pane), and shows
+## them again once they fit with that room to spare.
+func _fit_counts() -> void:
+	var width: float = 0.0
+	var gap: float = float(_counts.get_theme_constant(&"separation"))
+	for node: Control in _count_extras:
+		if _count_extras[node]:
+			width += node.get_combined_minimum_size().x + gap
+	var laid_out: bool = _path.size.x > 0.0 or (_path.get_parent() as Control).size.x > 0.0
+	if laid_out and _count_room and width > 0.0 and _path.size.x < PATH_ROOM:
+		_count_room = false
+	elif not _count_room and _path.size.x >= width + PATH_ROOM:
+		_count_room = true
+	for node: Control in _count_extras:
+		node.visible = _count_extras[node] and _count_room
 
 
 ## The header's path as shown, such as `docs/a.md → docs/b.md`.

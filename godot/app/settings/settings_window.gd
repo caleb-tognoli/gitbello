@@ -39,16 +39,24 @@ const CATEGORIES: Array = [
 			[&"language", "Language", &"option", ["System", "English", "Italian"],
 				["system", "en", "it"]],
 			[&"accent", "Accent colour", &"color"],
-			[&"added_color", "Added colour", &"change_color"],
-			[&"removed_color", "Removed colour", &"change_color"],
 			[&"interface_size", "Interface size", &"option", ["90%", "100%", "110%", "125%", "150%"],
 				[90, 100, 110, 125, 150]],
-			[&"code_size", "Code size", &"spin", [9, 24, 1, " px"]],
-			[&"diff_minimap", "Show minimap", &"check"],
 			[&"search_context", "Search context lines", &"spin", [0, 10, 1, ""]],
 			[&"graph_lanes", "Graph lanes", &"spin", [2, 64, 1, ""]],
 			[&"avatars", "Show profile pictures", &"check"],
 			[&"avatar_providers", "Picture sources", &"providers"],
+		],
+	],
+	[
+		"Diff",
+		[
+			[&"code_size", "Code size", &"spin", [9, 24, 1, " px"]],
+			[&"diff_minimap", "Show minimap", &"check"],
+			[&"added_color", "Added colour", &"change_color"],
+			[&"removed_color", "Removed colour", &"change_color"],
+			[&"count_lines", "Count lines in", &"patterns", "*"],
+			[&"count_words", "Count words in", &"patterns", "*.md"],
+			[&"count_chars", "Count characters in", &"patterns", "*.txt"],
 		],
 	],
 ]
@@ -72,10 +80,16 @@ const DETAILS: Dictionary = {
 	&"cherry_pick_record_origin": "Every cherry-pick made here adds a line naming the commit it came from: (cherry picked from commit …)",
 	&"diff_minimap": "A small picture of the whole diff beside it. Off, only the strip of change marks shows.",
 	&"search_context": "Lines Search shows above and below each match",
+	&"count_lines": "Files whose diff header counts the lines added and removed. Patterns as in .gitignore.",
+	&"count_words": "Files whose diff header counts the words added and removed: runs of letters and digits, whatever the line breaks",
+	&"count_chars": "Files whose diff header counts every character added and removed, spaces and line breaks included",
 	&"graph_lanes": "Lanes History's graph draws; lanes past them share one grey lane",
 	&"avatars": "Looks up authors' pictures by email on GitHub, GitLab, Gravatar and Libravatar. Off, avatars show initials.",
 	&"avatar_providers": "Which services are asked for profile pictures. GitHub and GitLab get the email; Gravatar and Libravatar a hash of it.",
 }
+## The settings that hold lists of patterns (Array in DEFAULTS and
+## `_current_value`, so they compare).
+const PATTERN_KEYS: Array[StringName] = [&"count_lines", &"count_words", &"count_chars"]
 const DEFAULTS: Dictionary = {
 	&"pull_mode": "ff-only",
 	&"auto_fetch_minutes": 10,
@@ -96,6 +110,9 @@ const DEFAULTS: Dictionary = {
 	&"save_without_asking": false,
 	&"cherry_pick_record_origin": false,
 	&"search_context": 0,
+	&"count_lines": ["*"],
+	&"count_words": ["*.md", "*.markdown", "*.txt", "*.rst", "*.adoc", "*.tex"],
+	&"count_chars": [],
 	&"graph_lanes": 12,
 	&"avatars": true,
 	&"avatar_providers": AvatarPictures.PROVIDERS,
@@ -339,6 +356,8 @@ func _create_control(key: StringName, kind: StringName, options: Array) -> Contr
 			return _create_change_color_control(key)
 		&"providers":
 			return _create_providers_control(key)
+		&"patterns":
+			return _create_patterns_control(key, String(options[0]))
 		&"check":
 			var check: CheckBox = CheckBox.new()
 			check.toggled.connect(func(on: bool) -> void: _set_value(key, on))
@@ -415,6 +434,26 @@ func _create_providers_control(key: StringName) -> Control:
 			toggles[i].set_pressed_no_signal(AvatarPictures.PROVIDERS[i] in chosen)
 			toggles[i].disabled = not shown
 	return row
+
+
+## A count list's patterns as chips with × and a + for the next one; every
+## edit saves at once.
+func _create_patterns_control(key: StringName, placeholder: String) -> Control:
+	var chips: PatternChips = PatternChips.new()
+	chips.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	chips.set_field(placeholder, 120.0)
+	chips.pattern_added.connect(func(pattern: String) -> void:
+		var patterns: Array = _current_value(key)
+		if pattern not in patterns:
+			patterns.append(pattern)
+			_set_value(key, patterns))
+	chips.pattern_removed.connect(func(index: int) -> void:
+		var patterns: Array = _current_value(key)
+		patterns.remove_at(index)
+		_set_value(key, patterns))
+	chips.set_meta(&"editor", chips)
+	_refreshers[key] = func() -> void: chips.show_patterns(PackedStringArray(_current_value(key) as Array))
+	return chips
 
 
 ## A picker for the colour of added or removed lines; it shows the theme's
@@ -495,7 +534,7 @@ func _validation_error(key: StringName, value: Variant) -> String:
 func _current_value(key: StringName) -> Variant:
 	if key == &"theme":
 		return Core.theme_choice()
-	if key == &"avatar_providers":
+	if key == &"avatar_providers" or key in PATTERN_KEYS:
 		return Array(Core.settings().get(key, PackedStringArray()) as PackedStringArray)
 	return Core.settings().get(key, DEFAULTS[key])
 

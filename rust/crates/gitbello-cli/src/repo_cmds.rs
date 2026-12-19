@@ -256,11 +256,13 @@ pub fn diff(args: &[String]) -> Result<()> {
     let mut positional = Vec::new();
     let mut kind = DiffKind::Unstaged;
     let mut full = false;
+    let mut counts = false;
     for arg in args {
         match arg.as_str() {
             "--staged" => kind = DiffKind::Staged,
             "--untracked" => kind = DiffKind::Untracked,
             "--full" => full = true,
+            "--counts" => counts = true,
             other => positional.push(other),
         }
     }
@@ -293,6 +295,34 @@ pub fn diff(args: &[String]) -> Result<()> {
         }
         DiffContent::TooLarge { bytes } => println!("# too large: over {bytes} bytes (--full)"),
         DiffContent::Text | DiffContent::Combined => {}
+    }
+    if counts {
+        // Every count, whatever the lists say: words and characters of any
+        // text diff, timed.
+        let rules = gitbello_core::diff::counts::CountRules::new(&["*"], &["*"], &["*"]);
+        let started = std::time::Instant::now();
+        let shown = rules.counts(&target.path, &diff);
+        let counted = started.elapsed();
+        println!("lines +{} -{}", diff.additions, diff.deletions);
+        for (unit, count) in [("words", shown.words), ("chars", shown.chars)] {
+            match count {
+                Some(c) => println!(
+                    "{unit} {}+{} -{}",
+                    if c.estimate { "~" } else { "" },
+                    c.added,
+                    c.removed
+                ),
+                None => println!("{unit} not counted (not a text diff)"),
+            }
+        }
+        eprintln!(
+            "{} lines, loaded and parsed in {:.1} ms, counted in {:.1} ms",
+            diff.line_count(),
+            elapsed.as_secs_f64() * 1e3,
+            counted.as_secs_f64() * 1e3
+        );
+        print_command_log(&backend);
+        return Ok(());
     }
     let number = |n: Option<u32>| n.map_or_else(String::new, |n| n.to_string());
     for line in diff.lines(0, usize::MAX) {

@@ -55,8 +55,9 @@ commands:
   shelf-drop <root> <oid>...       drops several shelves in one step
   rename-branch <root> <old> <new> renames a branch; its shelves follow
                                    (these three write: throwaway repos only)
-  diff <root> <file> [--staged|--untracked] [--full]
-                                   one file's diff (root = worktree root)
+  diff <root> <file> [--staged|--untracked] [--full] [--counts]
+                                   one file's diff (root = worktree root); --counts: its
+                                   line, word and character counts and their time
   preview <root> <file> [--staged|--untracked] [--time]
                                    a Markdown file's preview: its blocks, changes marked
   compare <root> <left> <right|--working> [--fork|--exact] [--file <path>]

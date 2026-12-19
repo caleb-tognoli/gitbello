@@ -303,10 +303,16 @@ impl Draft {
         if git.is_some() && algorithm.is_none() {
             draft.matches_git = false;
         } else if let Some(git) = git {
-            draft.matches_git = draft.diff() == *git;
+            // The counts are the runtime's, set on git's diff alone.
+            let same = |draft: &Draft| {
+                let mut diff = draft.diff();
+                diff.counts = git.counts;
+                diff == *git
+            };
+            draft.matches_git = same(&draft);
             if !draft.matches_git && draft.lines.iter().any(|l| l.ending == Ending::CrLf) {
                 draft.clean_crlf = true;
-                draft.matches_git = draft.diff() == *git;
+                draft.matches_git = same(&draft);
                 if !draft.matches_git {
                     draft.clean_crlf = false;
                 }

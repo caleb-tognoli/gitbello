@@ -13,9 +13,37 @@ use toml::{Table, Value};
 
 use crate::avatars::Providers;
 use crate::blame::BlameFollow;
+use crate::diff::counts::{self, CountRules};
 use crate::diff::viewer::{DiffMode, Viewer};
 use crate::folded::FoldGroup;
 use crate::ops::PullMode;
+
+/// The three lists of patterns that pick a diff header's counts (see
+/// [`counts`]): Settings → Diff edits them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangeCounts {
+    pub lines: Vec<String>,
+    pub words: Vec<String>,
+    pub chars: Vec<String>,
+}
+
+impl Default for ChangeCounts {
+    fn default() -> Self {
+        let list = |patterns: &[&str]| patterns.iter().map(|p| (*p).to_owned()).collect();
+        Self {
+            lines: list(counts::DEFAULT_LINES),
+            words: list(counts::DEFAULT_WORDS),
+            chars: list(counts::DEFAULT_CHARS),
+        }
+    }
+}
+
+impl ChangeCounts {
+    /// The lists, compiled.
+    pub fn rules(&self) -> CountRules {
+        CountRules::new(&self.lines, &self.words, &self.chars)
+    }
+}
 
 /// ARCHITECTURE D15: worktrees go in the repository's locally ignored `.worktrees` folder.
 pub const DEFAULT_WORKTREE_TEMPLATE: &str = ".worktrees/{branch_slug}";
@@ -284,6 +312,10 @@ pub struct Config {
     pub keybindings: BTreeMap<String, String>,
     /// Folded files groups for every repository (docs/FOLDED_FILES.md).
     pub folded_files: Vec<FoldGroup>,
+    /// The `.gitignore`-style patterns whose files' diff headers count
+    /// lines, words and characters (`count_lines`, `count_words`,
+    /// `count_chars`; see `diff::counts`).
+    pub change_counts: ChangeCounts,
     /// Which file lists show as a folder tree (`changes_tree`,
     /// `commit_tree`, `compare_tree`, `shelf_tree`; off: a flat list).
     pub file_tree: crate::file_tree::TreeModes,
@@ -400,6 +432,7 @@ impl Default for Config {
             avatar_providers: Providers::ALL,
             keybindings: BTreeMap::new(),
             folded_files: Vec::new(),
+            change_counts: ChangeCounts::default(),
             profiles: Vec::new(),
             file_tree: crate::file_tree::TreeModes::default(),
             views: ViewLayout::default(),
@@ -550,6 +583,9 @@ const KEYS: &[&str] = &[
     "avatar_providers",
     "keybindings",
     "folded_files",
+    "count_lines",
+    "count_words",
+    "count_chars",
     "profiles",
     "changes_tree",
     "commit_tree",
@@ -691,6 +727,11 @@ impl Config {
             avatar_providers: take_providers(&mut table, "avatar_providers")?,
             keybindings: migrate_keybindings(take_string_map(&mut table, "keybindings")?),
             folded_files: crate::folded::parse_groups(table.remove("folded_files")),
+            change_counts: ChangeCounts {
+                lines: take_list_or(&mut table, "count_lines", counts::DEFAULT_LINES)?,
+                words: take_list_or(&mut table, "count_words", counts::DEFAULT_WORDS)?,
+                chars: take_list_or(&mut table, "count_chars", counts::DEFAULT_CHARS)?,
+            },
             profiles: crate::profiles::parse_profiles(table.remove("profiles")),
             file_tree: crate::file_tree::TreeModes {
                 changes: take_bool(&mut table, "changes_tree")?.unwrap_or(false),
@@ -867,6 +908,14 @@ impl Config {
                 crate::folded::groups_value(&self.folded_files),
             );
         }
+        for (key, patterns) in [
+            ("count_lines", &self.change_counts.lines),
+            ("count_words", &self.change_counts.words),
+            ("count_chars", &self.change_counts.chars),
+        ] {
+            let items = patterns.iter().map(|p| Value::String(p.clone())).collect();
+            table.insert(key.into(), Value::Array(items));
+        }
         if !self.profiles.is_empty() {
             table.insert(
                 "profiles".into(),
@@ -936,6 +985,20 @@ fn take_string(table: &mut Table, key: &'static str) -> Result<Option<String>, C
             key,
             expected: "a string",
         }),
+    }
+}
+
+/// The strings at `key`, or `default` when the key is missing (an empty
+/// array stays empty).
+fn take_list_or(
+    table: &mut Table,
+    key: &'static str,
+    default: &[&str],
+) -> Result<Vec<String>, ConfigError> {
+    if table.contains_key(key) {
+        take_strings(table, key)
+    } else {
+        Ok(default.iter().map(|p| (*p).to_owned()).collect())
     }
 }
 
@@ -1245,6 +1308,11 @@ mod tests {
             avatar_providers: Providers::ALL.with(crate::avatars::Provider::Gravatar, false),
             keybindings: [("palette".to_owned(), "Ctrl+Shift+K".to_owned())].into(),
             folded_files: vec![crate::folded::FoldGroup::new("Lockfiles", &["*.lock"])],
+            change_counts: ChangeCounts {
+                lines: vec!["*".into(), "!*.lock".into()],
+                words: vec!["docs/".into()],
+                chars: Vec::new(),
+            },
             profiles: vec![crate::profiles::Profile {
                 id: "work".into(),
                 label: "Wörk".into(),

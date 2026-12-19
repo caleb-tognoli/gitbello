@@ -112,7 +112,7 @@ impl FoldRules {
             // A name shared by a repository group and a global one stays one
             // group in the lists: the first (the repository's) wins.
             .filter(|g| names.insert(g.name.clone()))
-            .filter(|g| !g.patterns.is_empty())
+            .filter(|g| !g.list.is_empty())
             .collect();
         Self { groups }
     }
@@ -144,7 +144,7 @@ impl FoldRules {
 /// preview: the group on its own, whatever the other groups take).
 pub fn count_matches<'a>(group: &FoldGroup, paths: impl IntoIterator<Item = &'a Path>) -> usize {
     let compiled = Compiled::new(group);
-    if compiled.patterns.is_empty() {
+    if compiled.list.is_empty() {
         return 0;
     }
     paths
@@ -159,7 +159,7 @@ pub fn count_generated<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
 ) -> usize {
     let compiled = Compiled::generated(generated);
-    if compiled.patterns.is_empty() {
+    if compiled.list.is_empty() {
         return 0;
     }
     paths
@@ -427,49 +427,81 @@ fn slash_path(path: &Path) -> String {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Compiled {
-    name: String,
+/// A list of `.gitignore` lines matched as Folded files matches a group's
+/// (§4 of docs/FOLDED_FILES.md): the last pattern matching a path decides.
+/// Other features that pick files by pattern (the diff's change counts)
+/// share it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PatternList {
     patterns: Vec<Pattern>,
     /// Matched as `.gitattributes` patterns: the file itself, never
     /// through a folder it is in (the Generated group).
     files_only: bool,
 }
 
+impl PatternList {
+    /// The list of `lines`; blank lines and `#` comments are skipped.
+    pub fn new<S: AsRef<str>>(lines: &[S]) -> Self {
+        Self {
+            patterns: lines
+                .iter()
+                .filter_map(|line| Pattern::parse(line.as_ref()))
+                .collect(),
+            files_only: false,
+        }
+    }
+
+    /// Whether `path` (repository-relative, `/` or the platform's
+    /// separators) matches.
+    pub fn matches(&self, path: &Path) -> bool {
+        self.matches_slashed(&slash_path(path))
+    }
+
+    /// No pattern: matches nothing.
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    /// The last pattern matching `path` (with `/` separators) decides; none
+    /// matching: no match.
+    fn matches_slashed(&self, path: &str) -> bool {
+        let mut matched = false;
+        for pattern in &self.patterns {
+            if pattern.negated == matched && pattern.matches(path, self.files_only) {
+                matched = !pattern.negated;
+            }
+        }
+        matched
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Compiled {
+    name: String,
+    list: PatternList,
+}
+
 impl Compiled {
     fn new(group: &FoldGroup) -> Self {
         Self {
             name: group.name.clone(),
-            patterns: group
-                .patterns
-                .iter()
-                .filter_map(|line| Pattern::parse(line))
-                .collect(),
-            files_only: false,
+            list: PatternList::new(&group.patterns),
         }
     }
 
     fn generated(generated: &Generated) -> Self {
         Self {
             name: GENERATED_GROUP.to_owned(),
-            patterns: generated
-                .patterns
-                .iter()
-                .filter_map(|line| Pattern::parse(line))
-                .collect(),
-            files_only: true,
+            list: PatternList {
+                files_only: true,
+                ..PatternList::new(&generated.patterns)
+            },
         }
     }
 
-    /// The last pattern matching `path` decides; none matching: not folded.
+    /// Whether the group folds `path` (with `/` separators).
     fn matches(&self, path: &str) -> bool {
-        let mut folded = false;
-        for pattern in &self.patterns {
-            if pattern.negated == folded && pattern.matches(path, self.files_only) {
-                folded = !pattern.negated;
-            }
-        }
-        folded
+        self.list.matches_slashed(path)
     }
 }
 

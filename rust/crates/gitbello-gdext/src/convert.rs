@@ -1520,6 +1520,26 @@ fn diff_content_id(content: DiffContent) -> &'static str {
     }
 }
 
+/// A diff's header counts: `count_lines` (false: its line counts are not
+/// shown), and `words` and `chars` (`{added, removed, estimate}`) when the
+/// file's lists count them.
+fn set_counts(info: &mut VarDictionary, counts: &gitbello_core::diff::counts::TextCounts) {
+    let count = |c: &gitbello_core::diff::counts::Count| {
+        vdict! {
+            "added" => i64::from(c.added),
+            "removed" => i64::from(c.removed),
+            "estimate" => c.estimate,
+        }
+    };
+    info.set("count_lines", counts.lines);
+    if let Some(words) = &counts.words {
+        info.set("words", &count(words));
+    }
+    if let Some(chars) = &counts.chars {
+        info.set("chars", &count(chars));
+    }
+}
+
 /// `{state, path, kind, content, code, original_path, similarity, notes,
 /// additions, deletions, line_count, split_count, max_line, can_expand,
 /// whole, old_size, new_size, bytes, viewer, modes, error}`; `state` is
@@ -1606,6 +1626,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
             info.set("notes", &notes);
             info.set("additions", i64::from(diff.additions));
             info.set("deletions", i64::from(diff.deletions));
+            set_counts(&mut info, &diff.counts);
             let layout = state.layout();
             info.set("line_count", to_i64(layout.row_count(false)));
             info.set("split_count", to_i64(layout.row_count(true)));

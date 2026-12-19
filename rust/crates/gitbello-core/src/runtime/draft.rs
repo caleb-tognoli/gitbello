@@ -463,7 +463,8 @@ impl RepoState {
             return shown;
         }
         let start = Instant::now();
-        let new = draft.diff();
+        let mut new = draft.diff();
+        new.counts = self.counts.counts(&slot.path, &new);
         slot.diff_us = u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX);
         slot.showing = true;
         if diff.diff.as_ref() == Some(&new) && diff.error.is_none() {

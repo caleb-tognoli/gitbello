@@ -14,6 +14,7 @@ mod blame;
 mod branch_delete;
 mod branches;
 mod busy;
+mod change_counts;
 mod changes;
 mod changes_stream;
 mod commit_details;

@@ -18,7 +18,7 @@ use crate::backend::{
     CliBackend, CommitOptions, GitBackend, IndexWrite, PatchGuard, ShelfChange, CONTENT_MERGE_LIMIT,
 };
 use crate::changes::{self, ChangeFilter, ChangeList, FilePick, PickState, PickSummary, Selection};
-use crate::config::{Config, ConfigError};
+use crate::config::{ChangeCounts, Config, ConfigError};
 use crate::diff::image::{self, ImageSides, MAX_IMAGE_BYTES};
 use crate::diff::markdown::{self, Folds, ImageRef, MarkdownDiff, MarkdownImage, PreviewLayout};
 use crate::diff::version::{self, VersionSide};
@@ -1051,6 +1051,8 @@ pub struct RepoState {
     change_filter: ChangeFilter,
     /// The Folded files groups of this repository (see [`folded`]).
     fold: Arc<crate::folded::FoldRules>,
+    /// Which counts each file's diff header shows (`config.change_counts`).
+    counts: Arc<crate::diff::counts::CountRules>,
     /// The files the working copy's attributes mark generated.
     generated: Arc<crate::folded::Generated>,
     /// What the last attributes read saw (see [`folded::generated_inputs`]).
@@ -1200,6 +1202,7 @@ impl RepoState {
             changes: ChangeList::default(),
             change_filter: ChangeFilter::default(),
             fold: Arc::default(),
+            counts: Arc::default(),
             generated: Arc::default(),
             generated_inputs: None,
             fold_open: crate::folded::OpenGroups::default(),
@@ -2064,6 +2067,12 @@ impl RepoState {
     /// The diff shown in `slot`, to change.
     fn diff_mut(&mut self, slot: DiffSlot) -> Option<&mut DiffState> {
         self.slot_mut(slot)?.as_mut()
+    }
+
+    /// Whether the diff header of the file at `path` shows its line counts
+    /// (`config.change_counts`), for a header shown before its diff is read.
+    pub fn counts_lines(&self, path: &Path) -> bool {
+        self.counts.counts_lines(path)
     }
 
     /// Every slot with a diff kept: the fixed ones, then the stream's files.
@@ -3384,6 +3393,39 @@ impl Runtime {
         *current = Some(next);
         self.diff_generation += 1;
         submit_diff(&self.scheduler, state, slot, self.diff_generation);
+    }
+
+    /// Saves the lists of patterns that pick each diff header's counts and
+    /// counts the diffs shown again; [`RuntimeEvent::DiffChanged`] follows
+    /// for each. Counting runs here: the lists change only from Settings,
+    /// and a block's count is capped ([`crate::diff::counts`]).
+    pub fn set_change_counts(&mut self, counts: ChangeCounts) -> Result<(), ConfigError> {
+        if self.config.change_counts == counts {
+            return Ok(());
+        }
+        let rules = Arc::new(counts.rules());
+        self.config.change_counts = counts;
+        for (key, state) in &mut self.repos {
+            state.counts = Arc::clone(&rules);
+            for slot in state.diff_slots() {
+                let Some(shown) = state.diff_mut(slot) else {
+                    continue;
+                };
+                let path = shown.target.path.clone();
+                let Some(diff) = shown.diff.as_mut() else {
+                    continue;
+                };
+                let counts = rules.counts(&path, diff);
+                if diff.counts != counts {
+                    diff.counts = counts;
+                    self.pending.push(RuntimeEvent::DiffChanged {
+                        repo: key.clone(),
+                        slot,
+                    });
+                }
+            }
+        }
+        self.save_config()
     }
 
     /// Whether read-only diffs leave out whitespace changes (saved in the
@@ -5697,6 +5739,7 @@ impl Runtime {
                     state.toplevel = Some(toplevel);
                     state.paths = Some(paths);
                     state.fold = Arc::new(fold_rules(&self.config, &self.library, state));
+                    state.counts = Arc::new(self.config.change_counts.rules());
                     self.scheduler.request_refresh(&repo, RefreshSet::all());
                     folded::submit_generated_scan(&self.scheduler, state);
                     submit_head_info(&self.scheduler, &repo);
@@ -7618,6 +7661,7 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
     let key = state.key.clone();
     let toplevel = state.toplevel.clone();
     let as_staged = state.as_staged_in(slot);
+    let counts = Arc::clone(&state.counts);
     let shown = state.diff_in(slot).map(|d| d.target.clone());
     let inputs = match (slot, shown) {
         (DiffSlot::Changes | DiffSlot::Stream(StreamHost::Changes, _), Some(target)) => {
@@ -7662,7 +7706,8 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
     *job = Some(
         scheduler.submit(JobSpec::read(&key, slot.label(), move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
-            let diff = backend.diff(&toplevel, &target, limit, cancel)?;
+            let mut diff = backend.diff(&toplevel, &target, limit, cancel)?;
+            diff.counts = counts.counts(&target.path, &diff);
             let markdown = markdown::read_sides(backend, &toplevel, &target, &diff, cancel)?;
             let staged = if as_staged {
                 let staged = DiffTarget {

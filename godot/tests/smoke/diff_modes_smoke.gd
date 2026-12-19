@@ -43,9 +43,21 @@ func run() -> void:
 	expect(Actions.is_enabled(&"diff.cycle_mode"), "the cycle action is enabled")
 
 	# A new text file offers unified only: no picker, no saving.
-	expect_eq(panel.counts_text(), "+1 −1", "both counts show when both are non-zero")
+	# Prose (.txt, .md by default) counts its words beside its lines.
+	expect_eq(panel.counts_text(), "+1 −1 lines | +2 −1 words", "both counts show when both are non-zero")
+	var counts: Control = panel.find_child("Counts", true, false) as Control
+	expect(counts.get_children().any(func(n: Node) -> bool: return n is VSeparator and (n as Control).visible),
+			"a divider before the words")
+	expect(counts.tooltip_text.contains("Words: +2 −1"), "the tooltip spells the counts out")
+	# The lists come from Settings → Diff: characters on, lines off here.
+	expect_eq(Core.set_settings({"count_chars": PackedStringArray(["app.txt"]),
+			"count_lines": PackedStringArray(["*", "!app.txt"])}), "", "the count lists save")
+	expect(await wait_until(func() -> bool: return panel.counts_text() == "+2 −1 words | +10 −2 chars"),
+			"the diff shown counts again: %s" % panel.counts_text())
+	expect_eq(Core.set_settings({"count_chars": PackedStringArray(), "count_lines": PackedStringArray(["*"])}),
+			"", "the default lists save")
 	expect(await _select(changes, session, "notes.txt"), "notes.txt's diff loads")
-	expect_eq(panel.counts_text(), "+1", "a zero count is left out")
+	expect_eq(panel.counts_text(), "+1 lines | +1 words", "a zero count is left out")
 	expect_eq(panel.modes(), PackedStringArray(["unified"]), "a new text file offers unified only")
 	expect(not panel.picker_visible() and panel.mode_button("unified") == null, "a new text file shows no picker")
 	expect(panel.mode() == "unified" and not panel.view().side_by_side, "a new text file falls back to unified")
@@ -55,7 +67,7 @@ func run() -> void:
 	expect_eq(Core.diff_mode("text"), "split", "Ctrl+Shift+D does nothing for a new text file")
 	# A deleted Markdown file offers unified and its preview, not split.
 	expect(await _select(changes, session, "README.md"), "README.md's diff loads")
-	expect_eq(panel.counts_text(), "−1", "only the removed count")
+	expect_eq(panel.counts_text(), "−1 lines | −2 words", "only the removed counts")
 	expect_eq(panel.viewer(), "markdown", "Markdown has its own viewer")
 	expect_eq(panel.modes(), PackedStringArray(["unified", "preview"]), "a deleted Markdown file offers unified and preview")
 	expect(panel.mode() == "unified" and not panel.view().side_by_side, "it opens unified")
