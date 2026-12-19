@@ -294,9 +294,13 @@ func main_worktree() -> String:
 
 
 ## What identifies the repository: its main worktree, else the selected path.
+## On Windows with forward slashes, as git prints the main worktree, so the
+## key reads the same before the worktrees are read (the selected path is
+## `C:\...`) and after (the palette's recent picks are saved under it).
 func key() -> String:
 	var main: String = main_worktree()
-	return main if not main.is_empty() else repo_path()
+	var path: String = main if not main.is_empty() else repo_path()
+	return path.replace("\\", "/") if OS.has_feature("windows") else path
 
 
 ## The selected worktree's session key (as opened).
