@@ -2316,6 +2316,7 @@ keys,en,it
 "Edited since, left: %s","Edited since, left: %s","Modificati nel frattempo, lasciati: %s"
 "Not UTF-8, left: %s","Not UTF-8, left: %s","Non UTF-8, lasciati: %s"
 "Nothing replaced","Nothing replaced","Niente sostituito"
+"Not all counted: Replace all again for the rest","Not all counted: Replace all again for the rest","Non tutte contate: Sostituisci tutto di nuovo per le altre"
 "Replaced %s in 1 file","Replaced %s in 1 file","Sostituite %s occorrenze in 1 file"
 "Replaced %s in %s files","Replaced %s in %s files","Sostituite %s occorrenze in %s file"
 "Language, tool or editor","Language, tool or editor","Linguaggio, strumento o editor"

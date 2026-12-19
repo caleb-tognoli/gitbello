@@ -4,7 +4,9 @@ extends Node
 ## (2x crops of its header's box and of its gutter), a group row's box (2x
 ## crop), a rename's and an image's cards with their file's box only,
 ## beside ticked ones, a card header's menu and a card's diff menu (drawn
-## in), Find across two cards and F3 into the other, a refresh adding a
+## in), Find across two cards and F3 into the other, Ctrl+H's replace row
+## (2x crop of the bar), a Replace in a card (its draft's dot and the next
+## match), Replace all's toast (then undone), a refresh adding a
 ## card above and below the top one and dropping one (before, after), a
 ## commit of the top card's file and the one above it, the view moving
 ## onto the next card (before, after), View → Changes (drawn in), the
@@ -169,6 +171,31 @@ func _walk(repo: String, conflicted: String, prefix: String) -> bool:
 	Actions.run_action(&"diff.find_next")
 	await _wait(func() -> bool: return bar.count_text() == "2/2" and not _stream.has_pending())
 	await _shot(prefix + "find-f3-into-the-other-card")
+	# Ctrl+H: the replace row; Replace in a card, then Replace all.
+	Actions.run_action(&"diff.replace")
+	bar.replace_field().set_text("tweaked")
+	await _shot(prefix + "replace-row")
+	var bar_box: Rect2 = bar.get_global_rect().grow(6.0)
+	_crop(get_viewport().get_texture().get_image(), bar_box, 2, "%02d-%sreplace-row-2x.png" % [_step, prefix])
+	bar.replace_one()
+	if not await _wait(func() -> bool:
+			return bool(_session.draft_status().get("dirty", false)) and bar.count_text().ends_with("/1") \
+					and not _stream.has_pending()):
+		return false
+	await _settle()
+	await _shot(prefix + "replace-one-in-a-card")
+	_session.discard_draft()
+	if not await _wait(func() -> bool: return bar.count_text().ends_with("/2") and not _stream.has_pending()):
+		return false
+	bar.replace_all()
+	var app_path: String = repo.path_join("src/app.gd")
+	if not await _wait(func() -> bool: return FileAccess.get_file_as_string(app_path).contains("tweaked")):
+		return false
+	await _settle()
+	await _shot(prefix + "replace-all-toast")
+	_session.undo_search_replace()
+	if not await _wait(func() -> bool: return FileAccess.get_file_as_string(app_path).contains("tuned")):
+		return false
 	bar.close()
 
 	# A refresh adds a card above and below the top one, then drops one.

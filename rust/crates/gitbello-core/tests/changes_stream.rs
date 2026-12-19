@@ -18,8 +18,10 @@ use gitbello_core::folded::FoldGroup;
 use gitbello_core::highlight::StatesStatus;
 use gitbello_core::merge::{BlockChoice, ConflictKind};
 use gitbello_core::runtime::{
-    ChangeStop, DiffSlot, DraftOp, Runtime, RuntimeEvent, StreamEntry, StreamFrom, StreamHost,
+    ChangeStop, DiffSlot, DraftOp, ReplaceSummary, Runtime, RuntimeEvent, StreamEntry, StreamFrom,
+    StreamHost,
 };
+use gitbello_core::undo_order::UndoKind;
 use support::rt::{ok, open, poll_until, settle, succeed};
 use support::TestRepo;
 
@@ -654,6 +656,88 @@ fn find_counts_a_cards_unsaved_text() {
 
     rt.discard_draft(&key);
     poll_until(&mut rt, |rt, _| total(rt) == Some(3));
+}
+
+/// Replace all over the cards: a match on a kept line and one on a removed
+/// line, a deleted file's, an untracked file's two and a conflicted file's
+/// (one between the blocks, one in each side); refused while a card has
+/// unsaved typing; one Edit → Undo step.
+#[test]
+fn replace_all_writes_every_cards_file() {
+    let repo = TestRepo::init();
+    repo.commit("both.txt", "k needle\nbase\n", "Base");
+    repo.branch("conflict");
+    repo.commit("both.txt", "k needle\nours needle\n", "Ours");
+    repo.checkout("conflict");
+    repo.commit("both.txt", "k needle\ntheirs needle\n", "Theirs");
+    repo.checkout("main");
+    repo.commit("a.txt", "keep needle\nold needle\nplain\n", "A");
+    repo.commit("gone.txt", "needle\n", "Gone");
+    repo.try_git(&["merge", "--no-edit", "conflict"])
+        .expect_err("the merge stops on both.txt");
+    repo.write("a.txt", "keep needle\nplain\nnew\n");
+    std::fs::remove_file(repo.path().join("gone.txt")).expect("delete");
+    repo.write("new.txt", "needle and needle\n");
+    let (mut rt, key) = open(&repo);
+    stream_on(&mut rt, &key);
+    load_all(&mut rt, &key);
+    rt.set_stream_find(&key, H, FindQuery::new("needle", false, false));
+    let total = |rt: &Runtime| {
+        rt.repo(&key)
+            .and_then(|s| s.stream_find_info(H))
+            .filter(|i| i.done)
+            .map(|i| i.total)
+    };
+    poll_until(&mut rt, |rt, _| total(rt) == Some(8));
+
+    // Unsaved typing in a card: saved or discarded first.
+    let new = file_of(&rt, &key, "new.txt");
+    begin(&mut rt, &key, new);
+    rt.edit_draft(&key, typed("x", (0, 0)));
+    assert!(rt.replace_stream_find(&key, "pin").is_none());
+    rt.discard_draft(&key);
+    // Counted again without the typing.
+    poll_until(&mut rt, |rt, _| {
+        !draft(rt, &key).dirty && total(rt) == Some(8)
+    });
+
+    let job = rt.replace_stream_find(&key, "pin").expect("a replace job");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .is_some_and(|s| s.search_replaced(job).is_some())
+    });
+    let summary = rt.repo(&key).and_then(|s| s.search_replaced(job).cloned());
+    assert_eq!(
+        summary,
+        Some(ReplaceSummary::Replaced {
+            replaced: 4,
+            files: 3,
+            changed: Vec::new(),
+            not_text: Vec::new(),
+            removed: 2,
+            in_blocks: 2,
+        })
+    );
+    let read = |path: &str| std::fs::read_to_string(repo.path().join(path)).expect("read");
+    assert_eq!(read("a.txt"), "keep pin\nplain\nnew\n");
+    assert_eq!(read("new.txt"), "pin and pin\n");
+    let both = read("both.txt");
+    assert!(both.starts_with("k pin\n<<<<<<<"), "{both}");
+    assert_eq!(
+        both.matches("needle").count(),
+        2,
+        "the blocks are left: {both}"
+    );
+    assert_eq!(
+        rt.repo(&key).and_then(|s| s.newest_undo()),
+        Some(UndoKind::SearchReplace)
+    );
+
+    let undo = rt.undo_search_replace(&key);
+    succeed(&mut rt, &key, undo);
+    assert_eq!(read("a.txt"), "keep needle\nplain\nnew\n");
+    assert_eq!(read("new.txt"), "needle and needle\n");
+    assert!(read("both.txt").starts_with("k needle\n"));
 }
 
 #[test]

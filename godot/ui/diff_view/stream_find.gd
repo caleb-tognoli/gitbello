@@ -16,6 +16,17 @@ extends DiffFind
 ## shown as Preview is one stop at its top, counted at its first match.
 ## Escape (or ✕) closes it; another commit, One file mode or hiding the
 ## stream closes it too.
+##
+## In Changes' cards (`replace_toast` set, cards that take typing), Ctrl+H
+## shows the replace row: Replace replaces the current match through its
+## card's draft (the draft moves to that card, asking about another card's
+## unsaved typing first) and goes on to the next, stepping over matches on
+## removed lines and in open conflict blocks; Replace all
+## (`RepoSession.stream_replace_all`) writes every match counted so far in
+## the cards' files on disk, as one Edit → Undo step, after the unsaved
+## typing question, and says in a toast how many it replaced in how many
+## files, with those left on removed lines and in conflict blocks (and, while
+## the count was not done or capped, that more may be left).
 
 var _stream: DiffStream = null
 ## The current match's file (-1: none) and its place across the commit.
@@ -29,6 +40,20 @@ var _preview_stop: bool = false
 var _from: Vector4i = Vector4i(-1, -1, 0, -1)
 ## A step is landing (or has landed) since the text changed.
 var _landed: bool = false
+## `func(job: int, partial: bool) -> void`: shows what Replace all's `job`
+## did (`RepoSession.search_replaced`; `partial`: the count it took was not
+## done or capped).
+var replaced_all: Callable = Callable()
+## After a Replace: the card's file and the draft position the next match
+## is looked for from, once its rows show the edit; file -1 for none.
+var _replaced_at: Vector3i = Vector3i(-1, 0, 0)
+## The Replace all job running (-1: none), and whether the count it took
+## was not done or capped.
+var _replace_job: int = -1
+var _replace_partial: bool = false
+
+## How long Replace waits for a card's draft to be read, at most.
+const DRAFT_WAIT_MS: int = 3000
 
 
 func setup_stream(stream: DiffStream) -> void:
@@ -41,6 +66,12 @@ func session() -> RepoSession:
 
 func can_open() -> bool:
 	return _stream != null and _stream.is_visible_in_tree() and _stream.entry_count() > 0 and session() != null
+
+
+## Whether the cards' files take replacing: Changes' cards, which take
+## typing.
+func can_replace() -> bool:
+	return replace_toast.is_valid() and _stream != null and _stream.typeable_cards and can_open()
 
 
 ## The current match's file, or -1.
@@ -99,6 +130,8 @@ func close() -> void:
 	if not visible:
 		return
 	hide()
+	_replace_row.hide()
+	_replaced_at = Vector3i(-1, 0, 0)
 	var file: int = _file
 	var current: Vector4i = _current
 	_clear_current()
@@ -139,6 +172,135 @@ func step(forward: bool) -> void:
 				_current.z + 1 if forward else _current.z, split, forward)
 	# Into another card while one has unsaved typing: asked first.
 	_stream.guard_card(int(found.get("file", -1)), func() -> void: _go(found, forward, 0))
+
+
+## Replaces the current match through its card's draft and goes on to the
+## next; a match not on a file's lines (a removed line, an open conflict
+## block, a Markdown preview), or none shown yet, is stepped over first.
+func replace_one() -> void:
+	if not is_replacing() or not can_replace() or _count <= 0:
+		return
+	var panel: DiffPanel = _stream.panel_of_file(_file) if _file >= 0 and not _preview_stop else null
+	var line: int = -1
+	if panel != null and panel.view().editor != null and _current.x >= 0 \
+			and _current.y == panel.view().edit_side():
+		line = panel.view().editable_line(_current.x)
+	if line < 0:
+		_step_to_file_line()
+		return
+	var file: int = _file
+	var at: Vector4i = _current
+	var view: DiffView = panel.view()
+	var template: String = _replace_field.text()
+	view.editor.claim(func() -> void: _replace_in(file, view, line, at, template))
+
+
+## Replaces match `at` (on draft line `line`) of file `file`'s card once its
+## draft is read, then waits for its rows to show the edit.
+func _replace_in(file: int, view: DiffView, line: int, at: Vector4i, template: String) -> void:
+	var target: RepoSession = session()
+	var deadline: int = Time.get_ticks_msec() + DRAFT_WAIT_MS
+	while target != null and not bool(target.draft_status().get("ready", false)):
+		if Time.get_ticks_msec() > deadline or not is_replacing() or not is_inside_tree():
+			return
+		await get_tree().process_frame
+	if target == null or target != session() or file != _file or at != _current:
+		return
+	var result: Dictionary = target.draft_replace_found(template, false, line, at.z, at.w, Vector2i(line, at.z))
+	if int(result.get("replaced", 0)) <= 0:
+		step(true)
+		return
+	var caret: Vector2i = result["caret"]
+	_replaced_at = Vector3i(file, caret.x, caret.y)
+	view.lines_shown.connect(func(_keep: bool) -> void: _go_on_after_replace(), CONNECT_ONE_SHOT)
+	# The rows may not reload (the text came out the same): go on anyway.
+	get_tree().create_timer(DiffEditing.ROWS_WAIT_SEC).timeout.connect(_go_on_after_replace)
+
+
+## A Replace landed: on to the next match after the replacement.
+func _go_on_after_replace() -> void:
+	if _replaced_at.x < 0 or not visible or session() == null:
+		_replaced_at = Vector3i(-1, 0, 0)
+		return
+	var file: int = _replaced_at.x
+	var panel: DiffPanel = _stream.panel_of_file(file)
+	var row: int = -1
+	if panel != null and panel.view().editor != null:
+		row = panel.view().editor.row_of(_replaced_at.y)
+	var from: Vector4i = Vector4i(file, row, panel.view().edit_side(), _replaced_at.z) if row >= 0 \
+			else Vector4i(file, _current.x, _current.y, _current.w)
+	_replaced_at = Vector3i(-1, 0, 0)
+	_recount()
+	if _count <= 0:
+		_clear_current()
+		_show_count()
+		return
+	_go(session().stream_find_step(_stream.host, _stream.stream_generation(), from.x, from.y, from.z, from.w,
+			_split(), true), true, 0)
+
+
+## Steps on to the next match on a file's lines, as long as the steps land
+## at once (one into a card not loaded yet, or asking about unsaved typing,
+## stops there).
+func _step_to_file_line() -> void:
+	for i: int in _count:
+		var was: Vector2i = Vector2i(_file, _index)
+		step(true)
+		if Vector2i(_file, _index) == was or _on_file_line():
+			return
+
+
+## Whether the current match is on its card's file's lines.
+func _on_file_line() -> bool:
+	var panel: DiffPanel = _stream.panel_of_file(_file) if _file >= 0 and not _preview_stop else null
+	return panel != null and _current.x >= 0 and _current.y == panel.view().edit_side() \
+			and panel.view().editable_line(_current.x) >= 0
+
+
+## Replaces every match counted so far in the cards' files, on disk (one
+## Edit → Undo step), after the question about unsaved typing.
+func replace_all() -> void:
+	if not is_replacing() or not can_replace() or _count <= 0 or _replace_job >= 0:
+		return
+	if _stream.ask_leave.is_valid():
+		_stream.ask_leave.call(_start_replace_all, Callable())
+	else:
+		_start_replace_all()
+
+
+func _start_replace_all() -> void:
+	var target: RepoSession = session()
+	if target == null or not visible:
+		return
+	# A count still running (a discarded card counted again) is waited for
+	# a moment, so its files are not left out.
+	var deadline: int = Time.get_ticks_msec() + DRAFT_WAIT_MS
+	while not bool(target.stream_find_info(_stream.host).get("done", true)) and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+		if target != session() or not is_replacing():
+			return
+	_recount()
+	var job: int = target.stream_replace_all(_replace_field.text())
+	if job < 0:
+		return
+	_replace_job = job
+	_replace_partial = _partial or _capped
+	if not target.job_finished.is_connected(_on_job_finished):
+		target.job_finished.connect(_on_job_finished)
+
+
+func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> void:
+	if job != _replace_job:
+		return
+	_replace_job = -1
+	var target: RepoSession = session()
+	if not replace_toast.is_valid() or target == null:
+		return
+	if not ok:
+		replace_toast.call(tr("Replace failed"), String(error.get("message", "")))
+		return
+	if replaced_all.is_valid():
+		replaced_all.call(job, _replace_partial)
 
 
 func count_changed() -> void:
@@ -324,6 +486,7 @@ func _show_count() -> void:
 				else tr("%d files over 2 MB not searched") % _too_large
 	for button: Button in _match_buttons:
 		button.disabled = _count <= 0
+	_update_replace_buttons()
 
 
 ## The tooltip the count has now ("" for none), for tests.
@@ -372,5 +535,6 @@ func _layout() -> void:
 	var strip: float = _stream.strip().column_width() if _stream.strip().visible else 0.0
 	var room: float = _stream.size.x - strip - margin * 2.0
 	width = clampf(width, minf(room, 120.0), maxf(room, 120.0))
+	_replace_spacer.custom_minimum_size.x = _close.get_combined_minimum_size().x
 	size = Vector2(width, get_combined_minimum_size().y)
 	position = Vector2(maxf(margin, _stream.size.x - strip - margin - width), _stream.header_height() + margin)

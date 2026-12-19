@@ -39,6 +39,7 @@ use crate::diff::find::{FindQuery, FindResults, FindRows};
 use crate::diff::minimap::{overview, ConflictMinimap, DiffMinimap, MinimapSource, StripMap};
 use crate::folded::{FoldList, FoldedRows, ListRow};
 use crate::merge::{ConflictFile, ConflictKind, ConflictLayout, ConflictRowKind};
+use crate::search_files::WholeFileEdit;
 
 /// Label of a stream file's diff load.
 pub const STREAM_DIFF_JOB_LABEL: &str = "load commit file diff";
@@ -953,6 +954,28 @@ impl RepoState {
             processes: find.processes,
             took: find.took,
         })
+    }
+
+    /// The Changes stream's files with Find matches counted (in the order
+    /// Find steps through them), for Replace all: each one's path, whether
+    /// it is conflicted and its count.
+    pub(super) fn stream_replace_files(&self) -> Vec<WholeFileEdit> {
+        let host = StreamHost::Changes;
+        let Some(list) = self.stream_list(host) else {
+            return Vec::new();
+        };
+        list.order
+            .iter()
+            .filter_map(|&f| {
+                let counted = self.stream_file_count(host, f, false);
+                let file = list.files.get(f)?;
+                (counted > 0).then(|| WholeFileEdit {
+                    path: file.path.clone(),
+                    conflicted: file.conflicted,
+                    counted,
+                })
+            })
+            .collect()
     }
 
     /// File `file`'s matches as counted (none until counted).

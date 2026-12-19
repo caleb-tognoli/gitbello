@@ -2885,12 +2885,16 @@ pub fn replace_summary(summary: &ReplaceSummary) -> VarDictionary {
             files,
             changed,
             not_text,
+            removed,
+            in_blocks,
         } => vdict! {
             "kind" => "replaced",
             "replaced" => to_i64(*replaced),
             "files" => to_i64(*files),
             "changed" => &paths(changed),
             "not_text" => &paths(not_text),
+            "removed" => to_i64(*removed),
+            "in_blocks" => to_i64(*in_blocks),
         },
         ReplaceSummary::Undone { restored, left } => vdict! {
             "kind" => "undone",

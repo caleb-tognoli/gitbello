@@ -474,6 +474,11 @@ pub struct ReplaceOutcome {
     pub changed: Vec<PathBuf>,
     /// Files that are not UTF-8 text: left whole.
     pub not_text: Vec<PathBuf>,
+    /// All files mode: counted matches left because they are not on a
+    /// file's lines (removed lines, a deleted file).
+    pub removed: usize,
+    /// All files mode: counted matches left inside conflict blocks.
+    pub in_blocks: usize,
 }
 
 /// What an undone replace did.
@@ -606,6 +611,129 @@ pub fn replace_files(
                     after: bytes_hash(&bytes),
                 });
             }
+        }
+    }
+    Ok(outcome)
+}
+
+/// A file Replace all in All files mode takes: its path, whether it is
+/// conflicted (the lines inside its conflict markers are left) and how many
+/// matches Find counted in its card (those not on the file's lines are
+/// counted as left).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeFileEdit {
+    pub path: PathBuf,
+    pub conflicted: bool,
+    pub counted: usize,
+}
+
+/// A file's bytes with every match of `query` replaced by `template` (Find
+/// in file's rules for each line, its ending and a byte order mark kept, a
+/// line break in a replacement written as the line's own ending), and how
+/// many it replaced; with `skip_blocks`, the lines from a `<<<<<<<` marker to
+/// its `>>>>>>>` are left. `None` when the bytes are not UTF-8 text.
+pub fn replace_all_bytes(
+    bytes: &[u8],
+    query: &FindQuery,
+    template: &str,
+    skip_blocks: bool,
+) -> Option<(Vec<u8>, usize)> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut out = String::with_capacity(text.len() + 64);
+    let mut count = 0;
+    let mut in_block = false;
+    for (index, segment) in text.split_inclusive('\n').enumerate() {
+        let (body, ending) = if let Some(body) = segment.strip_suffix("\r\n") {
+            (body, "\r\n")
+        } else if let Some(body) = segment.strip_suffix('\n') {
+            (body, "\n")
+        } else {
+            (segment, "")
+        };
+        let (bom, body) = match body.strip_prefix('\u{feff}') {
+            Some(rest) if index == 0 => ("\u{feff}", rest),
+            _ => ("", body),
+        };
+        if skip_blocks {
+            if is_marker(body, '<') {
+                in_block = true;
+            }
+            if in_block {
+                in_block = !is_marker(body, '>');
+                out.push_str(segment);
+                continue;
+            }
+        }
+        let Some(replaced) = query.replace_in(body, template, None) else {
+            out.push_str(segment);
+            continue;
+        };
+        count += replaced.count;
+        out.push_str(bom);
+        if ending == "\r\n" {
+            out.push_str(&replaced.text.replace("\r\n", "\n").replace('\n', "\r\n"));
+        } else {
+            out.push_str(&replaced.text);
+        }
+        out.push_str(ending);
+    }
+    Some((out.into_bytes(), count))
+}
+
+/// Whether `line` is a conflict marker made of seven `c`s (alone, or
+/// followed by a space and a label).
+fn is_marker(line: &str, c: char) -> bool {
+    let mut chars = line.chars();
+    (0..7).all(|_| chars.next() == Some(c)) && matches!(chars.next(), None | Some(' '))
+}
+
+/// Replaces every match of `query` in `files` under `toplevel` with
+/// `template`, writing each file that changed. A missing file (deleted)
+/// leaves its counted matches, as do matches Find counted that are not on
+/// the file's lines: `removed` counts them, or `in_blocks` in a conflicted
+/// file. Stops before the next file once `cancel` is set.
+pub fn replace_all_in_files(
+    toplevel: &Path,
+    files: &[WholeFileEdit],
+    query: &FindQuery,
+    template: &str,
+    cancel: &CancelToken,
+) -> Result<ReplaceOutcome, GitError> {
+    let mut outcome = ReplaceOutcome::default();
+    for edit in files {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let file = toplevel.join(&edit.path);
+        let mut count = 0;
+        if let Ok(before) = std::fs::read(&file) {
+            match replace_all_bytes(&before, query, template, edit.conflicted) {
+                None => outcome.not_text.push(edit.path.clone()),
+                Some((bytes, replaced)) => {
+                    count = replaced;
+                    if bytes != before {
+                        std::fs::write(&file, &bytes).map_err(|err| {
+                            GitError::new(
+                                format!("replace in {}", edit.path.display()),
+                                GitErrorKind::Io,
+                                err.to_string(),
+                            )
+                        })?;
+                        outcome.replaced += replaced;
+                        outcome.written.push(UndoFile {
+                            path: edit.path.clone(),
+                            before,
+                            after: bytes_hash(&bytes),
+                        });
+                    }
+                }
+            }
+        }
+        let left = edit.counted.saturating_sub(count);
+        if edit.conflicted {
+            outcome.in_blocks += left;
+        } else {
+            outcome.removed += left;
         }
     }
     Ok(outcome)
@@ -794,5 +922,36 @@ mod tests {
         assert_eq!(parallel(items.clone(), |n| n * 2), {
             items.iter().map(|n| n * 2).collect::<Vec<_>>()
         });
+    }
+
+    #[test]
+    fn replace_all_bytes_keeps_endings_and_leaves_conflict_blocks() {
+        let plain = FindQuery::new("x", true, false).unwrap();
+        // Endings, a byte order mark and a line break in the replacement.
+        let (out, count) = replace_all_bytes(
+            "\u{feff}x one\r\ntwo x x\nx".as_bytes(),
+            &plain,
+            "a\nb",
+            false,
+        )
+        .unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "\u{feff}a\r\nb one\r\ntwo a\nb a\nb\na\nb"
+        );
+        // Conflict blocks (diff3's base included) are left, the lines
+        // between them replaced; a marker needs seven characters.
+        let text = "x\n<<<<<<< ours\nx\n||||||| base\nx\n=======\nx\n>>>>>>> theirs\nx\n<<<<<< x\n";
+        let (out, count) = replace_all_bytes(text.as_bytes(), &plain, "y", true).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "y\n<<<<<<< ours\nx\n||||||| base\nx\n=======\nx\n>>>>>>> theirs\ny\n<<<<<< y\n"
+        );
+        // A regex's groups; bytes that are not UTF-8.
+        let (out, _) = replace_all_bytes(b"ab-cd\n", &regex("(\\w)(\\w)"), "$2$1", false).unwrap();
+        assert_eq!(out, b"ba-dc\n");
+        assert!(replace_all_bytes(&[0xff, b'x'], &plain, "y", false).is_none());
     }
 }

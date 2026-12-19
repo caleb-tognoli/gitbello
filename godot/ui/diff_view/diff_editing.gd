@@ -181,6 +181,12 @@ func reveal() -> void:
 	_show()
 
 
+## Runs `then` once this card's file holds the draft (Find's Replace in a
+## card), asking about another card's unsaved edits first.
+func claim(then: Callable) -> void:
+	_take(then)
+
+
 ## Runs `then` once this card's file holds the draft: at once when it does
 ## or can take it, else after the question about another card's unsaved
 ## edits is answered Save or Discard (nothing on Cancel).

@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Replace in All files mode
+- **Ctrl+H** in Changes' All files mode opens the replace row on Find across files:
+  Replace edits the current match's card, and Replace all writes every counted match in
+  the cards' files as one undo step (conflict blocks and removed lines are left and
+  counted on the toast).
+
 ### Worktree list
 - The worktree list's changed-file counts and push/pull pills follow each row's text,
   and the list is only as wide as its widest row.

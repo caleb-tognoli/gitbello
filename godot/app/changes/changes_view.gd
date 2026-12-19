@@ -974,6 +974,38 @@ func _on_shelf_stream_top(index: int) -> void:
 
 # --- Changes' All files mode ----------------------------------------------------
 
+## Replace all across the cards finished: how many it replaced in how many
+## files, with Undo, and on a muted line the matches it left.
+func _on_stream_replaced(job: int, partial: bool) -> void:
+	var done: Dictionary = session.search_replaced(job) if session != null else {}
+	if feedback == null or done.is_empty():
+		return
+	var replaced: int = int(done.get("replaced", 0))
+	var files: int = int(done.get("files", 0))
+	var notes: PackedStringArray = []
+	var removed: int = int(done.get("removed", 0))
+	if removed > 0:
+		notes.append(tr("%d more only in removed lines") % removed)
+	var in_blocks: int = int(done.get("in_blocks", 0))
+	if in_blocks > 0:
+		notes.append(tr("%d more in conflict blocks") % in_blocks)
+	var not_text: PackedStringArray = done.get("not_text", PackedStringArray())
+	if not not_text.is_empty():
+		notes.append(tr("Not UTF-8, left: %s") % SearchView._names(not_text))
+	if partial:
+		notes.append(tr("Not all counted: Replace all again for the rest"))
+	var note: String = "  ·  ".join(notes)
+	if replaced <= 0:
+		feedback.toasts.show_toast(tr("Nothing replaced"), note)
+		return
+	var title: String = tr("Replaced %s in 1 file") % SearchView.thousands(replaced) if files == 1 \
+			else tr("Replaced %s in %s files") % [SearchView.thousands(replaced), SearchView.thousands(files)]
+	var panel: PanelContainer = feedback.toasts.show_success(title, func() -> void:
+		if session != null:
+			session.undo_search_replace(), "Undo", [], note)
+	feedback.tie_undo(session, job, panel)
+
+
 func _build_changes_stream() -> void:
 	_changes_stream.name = "ChangesStream"
 	_changes_stream.host = "changes"
@@ -981,6 +1013,13 @@ func _build_changes_stream() -> void:
 	_changes_stream.typeable_cards = true
 	_changes_stream.ask_leave = func(proceed: Callable, cancelled: Callable) -> void:
 		_unsaved.leave(proceed, cancelled)
+	# Find across the cards replaces too (Ctrl+H): Replace through a card's
+	# draft, Replace all in the files on disk.
+	var stream_find: StreamFind = _changes_stream.find_bar()
+	stream_find.replace_toast = func(text: String, note: String) -> void:
+		if feedback != null:
+			feedback.toasts.show_toast(text, note)
+	stream_find.replaced_all = _on_stream_replaced
 	_changes_stream.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_changes_stream.hide()
 	_diff_area.add_child(_changes_stream)

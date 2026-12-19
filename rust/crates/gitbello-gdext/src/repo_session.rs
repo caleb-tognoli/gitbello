@@ -3838,6 +3838,17 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.replace_search(&self.key, scope, &text)).flatten())
     }
 
+    /// Replace all in Changes' All files mode: every match the stream's
+    /// Find counted so far replaced with `text` in its cards' files, on
+    /// disk (lines inside conflict markers left), as one Edit → Undo step.
+    /// Label `replace in files`; -1 without counted matches or while a
+    /// draft has unsaved edits. `search_replaced(job)` says what it did.
+    #[func]
+    fn stream_replace_all(&self, text: GString) -> i64 {
+        let text = text.to_string();
+        job_id(runtime_cell::with(|rt| rt.replace_stream_find(&self.key, &text)).flatten())
+    }
+
     /// Takes back the newest replace (Edit → Undo). Label `undo replace in
     /// files`; -1 when there is none.
     #[func]
@@ -3846,8 +3857,10 @@ impl RepoSession {
     }
 
     /// What replace or undo job `job` did: `{kind "replaced", replaced,
-    /// files, changed, not_text}` (paths of the files left) or `{kind
-    /// "undone", restored, left}`; empty until it finished.
+    /// files, changed, not_text, removed, in_blocks}` (paths of the files
+    /// left; All files mode's matches left on removed lines and in conflict
+    /// blocks) or `{kind "undone", restored, left}`; empty until it
+    /// finished.
     #[func]
     fn search_replaced(&self, job: i64) -> VarDictionary {
         let Ok(job) = u64::try_from(job) else {

@@ -53,6 +53,8 @@ signal undo_choice_requested()
 signal edge_crossed(forward: bool)
 ## The sideways bar showed or hid (the lines got wider or narrower than the view).
 signal sideways_bar_toggled(shown: bool)
+## The rows were read again (`show_lines`; `keep`: the same file).
+signal lines_shown(keep: bool)
 
 const DIFF_THEME_TYPE: StringName = &"DiffView"
 const FETCH_MARGIN: int = 128
@@ -311,6 +313,7 @@ func show_lines(line_count: int, max_line_number: int, keep_scroll: bool, split_
 	_reloading = false
 	if find != null:
 		find.rows_changed(keep_scroll)
+	lines_shown.emit(keep_scroll)
 
 
 ## Drops the fetched rows so they are read again (their picks changed).

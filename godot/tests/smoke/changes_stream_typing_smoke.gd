@@ -5,7 +5,9 @@ extends SmokeTest
 ## caret crosses into the next card that takes typing (skipping an image)
 ## both ways at its column; Save's Edit → Undo; Ctrl+S; ticking, leaving
 ## Changes and turning the mode off ask; F3 into another card asks; Find
-## counts the unsaved text; keys pressed while a card's draft is read
+## counts the unsaved text; Ctrl+H's replace row over the cards (Replace all
+## asks about the unsaved typing, writes the files as one undo step; Replace
+## edits the current match's card's draft); keys pressed while a card's draft is read
 ## land in order; a filter or a closed group that would hide the card asks
 ## once; a file reverted outside keeps its card (no box, a
 ## file-only menu) with the changed-on-disk strip, Overwrite making it a
@@ -157,6 +159,29 @@ func run() -> void:
 	_unsaved.answer("cancel")
 	await get_tree().process_frame
 	expect(bar.count_text() == count and bar.current_file() == current, "Cancel leaves Find where it was")
+	# Ctrl+H: the replace row; Replace all asks about the typing first.
+	Actions.run_action(&"diff.replace")
+	expect(bar.is_replacing(), "Ctrl+H shows the replace row over the cards")
+	bar.replace_field().set_text("pin")
+	bar.replace_all()
+	expect(_dialog_says("|Save|Discard|b.txt"), "Replace all asks about b.txt's typing: %s" % _dialog_text())
+	_unsaved.answer("discard")
+	var read: Callable = func(path: String) -> String: return FileAccess.get_file_as_string(repo.path_join(path))
+	expect(await wait_until(func() -> bool: return String(read.call("d.txt")).contains("pin"), 10_000),
+			"Replace all writes d.txt")
+	expect(String(read.call("a.txt")).contains("a line 10 pin"), "and a.txt")
+	expect(await wait_until(func() -> bool: return _session.newest_undo() == "search_replace"),
+			"one Edit → Undo step: %s" % _session.newest_undo())
+	_session.undo_search_replace()
+	expect(await wait_until(func() -> bool: return String(read.call("d.txt")).contains("needle"), 10_000),
+			"its Undo puts the needles back")
+	# Replace: through the current match's card's draft.
+	expect(await wait_until(func() -> bool: return bar.count_text().ends_with("/2") and not _stream.has_pending()),
+			"the needles counted again: %s" % bar.count_text())
+	Actions.run_action(&"diff.find_next")
+	expect(await wait_until(func() -> bool: return bar.current_file() >= 0 and not _stream.has_pending()), "on a match")
+	bar.replace_one()
+	expect(await wait_until(func() -> bool: return _unsaved.is_dirty()), "Replace edits the card's draft")
 	bar.close()
 	_session.discard_draft()
 	expect(await wait_until(func() -> bool: return not _unsaved.is_dirty()), "the typing dropped")

@@ -9,7 +9,8 @@
 
 use super::*;
 use crate::search_files::{
-    edits_of, replace_files, undo_replace, ReplaceOutcome, Replacer, UndoFile, UndoReplaceOutcome,
+    edits_of, replace_all_in_files, replace_files, undo_replace, ReplaceOutcome, Replacer,
+    UndoFile, UndoReplaceOutcome,
 };
 
 pub use crate::search_files::ReplaceScope;
@@ -37,6 +38,10 @@ pub enum ReplaceSummary {
         changed: Vec<PathBuf>,
         /// Files left because they are not UTF-8 text.
         not_text: Vec<PathBuf>,
+        /// All files mode: matches left on removed lines (or deleted files).
+        removed: usize,
+        /// All files mode: matches left inside conflict blocks.
+        in_blocks: usize,
     },
     Undone {
         restored: usize,
@@ -133,6 +138,36 @@ impl Runtime {
         )))
     }
 
+    /// Replace all in Changes' All files mode: every match of the stream's
+    /// Find counted so far replaced with `template` in the files of its
+    /// cards, on disk, as one Edit → Undo step shared with Search's
+    /// replaces (the same summary, [`RepoState::search_replaced`]); lines
+    /// inside a conflicted file's markers are left. `None` without a query
+    /// or counted matches, or while a card's draft has unsaved edits (they
+    /// are saved or discarded first). Label [`SEARCH_REPLACE_JOB_LABEL`].
+    pub fn replace_stream_find(&mut self, key: &Path, template: &str) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let state = self.repos.get(key).filter(|s| s.is_ready())?;
+        if state.draft_status().dirty {
+            return None;
+        }
+        let query = state.streams.query(StreamHost::Changes)?.clone();
+        let files = state.stream_replace_files();
+        if files.is_empty() {
+            return None;
+        }
+        let template = template.to_owned();
+        Some(self.scheduler.submit(JobSpec::write(
+            key,
+            SEARCH_REPLACE_JOB_LABEL,
+            RefreshSet::EMPTY.with(RefreshKind::Status),
+            move |ctx| {
+                replace_all_in_files(&toplevel, &files, &query, &template, ctx.cancel_token())
+                    .map(|outcome| JobOutput::SearchReplaced(Box::new(outcome)))
+            },
+        )))
+    }
+
     /// Takes back the newest replace (Edit → Undo): each file it wrote gets
     /// its bytes back unless edited since. Label
     /// [`UNDO_SEARCH_REPLACE_JOB_LABEL`].
@@ -161,6 +196,8 @@ impl Runtime {
                     written,
                     changed,
                     not_text,
+                    removed,
+                    in_blocks,
                 } = outcome.as_ref();
                 state.search_replace.finished(
                     job,
@@ -169,6 +206,8 @@ impl Runtime {
                         files: written.len(),
                         changed: changed.clone(),
                         not_text: not_text.clone(),
+                        removed: *removed,
+                        in_blocks: *in_blocks,
                     },
                 );
                 if !written.is_empty() {
