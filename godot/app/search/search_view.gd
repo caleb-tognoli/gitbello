@@ -20,8 +20,15 @@ extends VBoxContainer
 ## replaces the selected match and moves to the next, a hovered row's button
 ## its line or its file's matches, Replace all (Ctrl+Alt+Enter) every listed
 ## match. A file or all says what it did in a toast with Undo (Edit → Undo
-## too); a file typed in Changes asks to save its edits first. The row
+## too); a file with unsaved typing asks to save its edits first. The row
 ## starts closed after a restart.
+##
+## In the working copy the preview takes typing as the Changes diff does
+## (DIFF_VIEW.md "Typing in the diff", through the worktree's one draft):
+## its matches and its file's results follow the typing, a dot after its
+## path marks unsaved edits, Ctrl+S saves. While they are unsaved the
+## preview stays on its file; picking a match of another file, a commit to
+## search or closing the view asks Save / Discard / Cancel first.
 
 ## The user closed the view.
 signal closed()
@@ -54,8 +61,9 @@ var session: RepoSession = null:
 	set = set_session
 ## Shows toasts; set by the worktree view.
 var feedback: Feedback = null
-## The unsaved edits typed in Changes, asked about before a replace writes
-## their file; set by the worktree view.
+## The worktree's unsaved typing (Changes' or the preview's), asked about
+## before a replace writes its file or the preview leaves it; set by the
+## worktree view.
 var unsaved: UnsavedEdits = null
 
 ## Whether the view is open (its button shows).
@@ -94,6 +102,8 @@ var _replacing: bool = false
 ## Replace and undo jobs running, to what each replaced ("all", "file",
 ## "line" or "undo").
 var _replace_jobs: Dictionary[int, String] = {}
+## The question about the preview's unsaved edits is open.
+var _asking: bool = false
 
 var _split: HSplitContainer = HSplitContainer.new()
 var _left: VBoxContainer = VBoxContainer.new()
@@ -124,6 +134,13 @@ var _capped: Label = Label.new()
 var _right: VBoxContainer = VBoxContainer.new()
 var _bar: PanelContainer = PanelContainer.new()
 var _path: PathLabel = PathLabel.new()
+## The unsaved dot drawn after the path (`PathLabel.mark`), and whether it shows.
+var _dot: Texture2D = null
+var _dot_shown: bool = false
+## Under the path: the file changed on disk under the unsaved edits.
+var _disk_bar: PanelContainer = PanelContainer.new()
+var _disk_icon: TextureRect = TextureRect.new()
+var _disk_buttons: Array[Button] = []
 var _preview_area: Control = Control.new()
 var _preview: SearchPreview = SearchPreview.new()
 var _preview_loading: LoadingIndicator = LoadingIndicator.new()
@@ -148,12 +165,14 @@ func _ready() -> void:
 	_list.line_selected.connect(func(line: int) -> void:
 		_header = {}
 		if session != null:
-			session.repo_search_select(line))
+			session.repo_search_select(line)
+			_check_edits_left())
 	_list.header_selected.connect(func(file: int, path: String) -> void: _header = {"file": file, "path": path})
 	_list.name_selected.connect(func(file: int) -> void:
 		_header = {}
 		if session != null:
-			session.repo_search_select_name(file))
+			session.repo_search_select_name(file)
+			_check_edits_left())
 	_list.name_activated.connect(func(_file: int) -> void:
 		# A file matching only by name: File history opens on its first line.
 		_activated_number = 1
@@ -200,6 +219,12 @@ func _ready() -> void:
 		return session.repo_search_preview_lines(start, count) if session != null else []
 	_preview.context_menu_requested.connect(func(_row: int, at_position: Vector2) -> void:
 		_popup_menu(Menus.search_preview(), _preview.get_screen_position() + at_position))
+	_preview.editor = DiffEditing.new(_preview)
+	_preview.editor.slot = "search"
+	_preview.editor.session = session
+	_preview.editor.ask_leave = func(proceed: Callable, cancelled: Callable) -> void:
+		if unsaved != null:
+			unsaved.leave(proceed, cancelled)
 	_preview.hide()
 	_preview_area.add_child(_preview)
 	_preview_area.add_child(_preview_loading)
@@ -288,6 +313,39 @@ func _build_bar() -> void:
 	_bar.add_child(row)
 	_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_path)
+	# The changed-on-disk strip, as the Changes diff's.
+	_disk_bar.theme_type_variation = &"DiskChangedBar"
+	_right.add_child(_disk_bar)
+	var disk_row: HBoxContainer = HBoxContainer.new()
+	disk_row.theme_type_variation = &"DiffHeaderRow"
+	_disk_bar.add_child(disk_row)
+	_disk_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_disk_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_disk_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	disk_row.add_child(_disk_icon)
+	var disk_text: Label = Label.new()
+	disk_text.text = "Changed on disk since you started editing"
+	disk_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	disk_text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	disk_text.clip_text = true
+	disk_text.mouse_filter = Control.MOUSE_FILTER_PASS
+	disk_text.tooltip_text = "Reload drops your edits (Ctrl+Z brings them back); Overwrite saves them over the file"
+	disk_row.add_child(disk_text)
+	for entry: Array in [["reload", "Reload"], ["overwrite", "Overwrite"]]:
+		var button: Button = Button.new()
+		button.text = String(entry[1])
+		button.focus_mode = Control.FOCUS_NONE
+		var id: String = String(entry[0])
+		button.pressed.connect(func() -> void:
+			if session == null:
+				return
+			if id == "reload":
+				session.reload_draft()
+			else:
+				session.save_draft(true))
+		disk_row.add_child(button)
+		_disk_buttons.append(button)
+	_disk_bar.hide()
 
 
 func _notification(what: int) -> void:
@@ -299,6 +357,8 @@ func _notification(what: int) -> void:
 				node.free()
 	if not is_node_ready():
 		return
+	if what == NOTIFICATION_THEME_CHANGED:
+		_apply_theme()
 	if what == NOTIFICATION_TRANSLATION_CHANGED:
 		_field.placeholder = tr("Search files")
 		_update_replace_tooltips()
@@ -318,6 +378,8 @@ func set_session(value: RepoSession) -> void:
 	_replace_jobs.clear()
 	session = value
 	_list.session = session
+	if _preview.editor != null:
+		_preview.editor.session = session
 	if session != null:
 		session.search_changed.connect(_on_paths_maybe_listed)
 		session.repo_search_changed.connect(_on_search_changed)
@@ -331,6 +393,10 @@ func set_session(value: RepoSession) -> void:
 ## is not empty, else the last search's text. `scope` (`{oid, subject}`)
 ## searches that commit, an empty one the working copy; null keeps the scope.
 func open(text: String = "", scope: Variant = null) -> void:
+	# A commit's search shows no file typed in: its edits are saved first.
+	if scope is Dictionary and not (scope as Dictionary).is_empty() and has_unsaved_edits():
+		unsaved.leave(open.bind(text, scope))
+		return
 	_open = true
 	if session != null and _query_repo != session.repo_path():
 		_query_repo = session.repo_path()
@@ -353,8 +419,12 @@ func is_open() -> bool:
 	return _open
 
 
-## Ends the search and closes the view.
+## Ends the search and closes the view (asking about the preview's unsaved
+## edits first).
 func close() -> void:
+	if has_unsaved_edits():
+		unsaved.leave(close)
+		return
 	save_query()
 	close_replace()
 	_end()
@@ -363,6 +433,9 @@ func close() -> void:
 
 ## Ends the search and shows the empty state; the view stays open.
 func reset() -> void:
+	if has_unsaved_edits():
+		unsaved.leave(reset)
+		return
 	_scope = {}
 	_update_scope()
 	_filters.set_filters(PackedStringArray())
@@ -431,6 +504,10 @@ func focus_files() -> void:
 ## Searches the commit `scope` names (`{oid, subject}`), or the working copy
 ## when it is empty.
 func set_scope(scope: Dictionary) -> void:
+	# A commit's search shows no file typed in: its edits are saved first.
+	if not scope.is_empty() and has_unsaved_edits():
+		unsaved.leave(set_scope.bind(scope))
+		return
 	_scope = scope.duplicate()
 	_update_scope()
 	_run()
@@ -742,6 +819,7 @@ func step(forward: bool) -> void:
 		_header = {}
 		_on_search_changed()
 		_list.scroll_to_row(row)
+		_check_edits_left()
 
 
 ## Whether the search has matches to step through: lines, or files
@@ -1023,6 +1101,7 @@ func _show_preview() -> void:
 	_preview_message.hide()
 	_preview_empty.hide()
 	_bar.visible = has_preview
+	_show_draft_state(shown if has_preview and state == "text" else {})
 	if not has_preview:
 		_preview_key = ""
 		_preview.hide()
@@ -1057,12 +1136,16 @@ func _show_preview() -> void:
 	_preview.show()
 	_preview.show_lines(_preview_lines, _preview_lines, same)
 	_scroll_preview(not same)
+	_show_draft_state(shown)
 
 
 ## Brings the selected match's line into view: always when `force` (another
 ## file), else when the selected line changed or is off screen.
 func _scroll_preview(force: bool) -> void:
 	if session == null or not _preview.visible or _preview_key.is_empty():
+		return
+	# Typing keeps the caret's line in view, not the selected match's.
+	if not force and _preview.is_editing():
 		return
 	var line: int = int(session.repo_search_preview_info().get("line", 0))
 	# A file selected by its name shows from the top.
@@ -1076,6 +1159,95 @@ func _scroll_preview(force: bool) -> void:
 			_preview.go_to_line(line - 1)
 		else:
 			_preview.go_to_line.call_deferred(line - 1)
+
+
+## The dot after the path and the changed-on-disk strip, from the preview's
+## `preview_info` (`repo_search_preview_info`; empty: no file shown).
+func _show_draft_state(preview_info: Dictionary) -> void:
+	var dirty: bool = bool(preview_info.get("dirty", false))
+	_dot_shown = dirty
+	_path.mark = _dot if dirty else null
+	_path.tooltip_text = tr("Unsaved edits") if dirty else ""
+	var status: Dictionary = session.draft_status() if session != null and dirty else {}
+	_disk_bar.visible = dirty and String(status.get("slot", "")) == "search" and bool(status.get("conflict", false))
+
+
+func _apply_theme() -> void:
+	var font_size: int = get_theme_font_size(&"font_size", &"Label")
+	var dot: float = FileRowPainter.unsaved_dot_size(font_size)
+	_dot = AppTheme.dot(get_theme_color(&"unsaved_color", FileRowPainter.THEME_TYPE))
+	_path.mark_size = Vector2(dot * 1.5, dot * 2.0)
+	if _dot_shown:
+		_path.mark = _dot
+	var side: float = float(font_size) + 2.0
+	_disk_icon.custom_minimum_size = Vector2(side, side)
+	_disk_icon.texture = AppTheme.icon(&"StatusWarning")
+	_disk_icon.self_modulate = get_theme_color(&"warning_color", &"DiskChangedBar")
+	for i: int in _disk_buttons.size():
+		_disk_buttons[i].icon = AppTheme.icon(&"Reload" if i == 0 else &"Save")
+
+
+# --- Typing in the preview -----------------------------------------------------
+
+## Whether the preview's file has unsaved typing.
+func has_unsaved_edits() -> bool:
+	return session != null and unsaved != null and unsaved.is_dirty() \
+			and String(session.draft_status().get("slot", "")) == "search"
+
+
+## After the selection moved: when it left the file with unsaved typing,
+## asks Save / Discard / Cancel. Save or Discard previews the selected
+## match's file; Cancel selects the edited file again, at the caret.
+func _check_edits_left() -> void:
+	if _asking or not has_unsaved_edits():
+		return
+	var edited: String = unsaved.path()
+	var target: String = _selected_path()
+	if target.is_empty() or target == edited:
+		return
+	_asking = true
+	unsaved.leave(func() -> void:
+		_asking = false
+		_reselect(), func() -> void:
+		_asking = false
+		if session == null:
+			return
+		var caret: Vector2i = session.draft_status().get("caret", Vector2i(-1, -1))
+		session.repo_search_select(-1)
+		session.repo_search_select_match(edited, maxi(caret.x, 0) + 1))
+
+
+## The path of the selected match or name, as the core has it now.
+func _selected_path() -> String:
+	if session == null:
+		return ""
+	var row: int = int(session.repo_search_info().get("selected_row", -1))
+	if row < 0:
+		return ""
+	var rows: Array = session.repo_search_rows(row, 1)
+	return String((rows[0] as Dictionary).get("path", "")) if not rows.is_empty() else ""
+
+
+## Selects the selection again, so the preview shows its file (once the
+## unsaved edits it stayed on are saved or dropped).
+func _reselect() -> void:
+	if session == null:
+		return
+	var shown: Dictionary = session.repo_search_info()
+	if int(shown.get("selected_name", -1)) >= 0:
+		session.repo_search_select_name(int(shown["selected_name"]))
+	elif int(shown.get("selected", -1)) >= 0:
+		session.repo_search_select(int(shown["selected"]))
+
+
+## Whether the dot after the preview's path shows (for tests).
+func unsaved_dot_shown() -> bool:
+	return _dot_shown
+
+
+## The changed-on-disk strip shows, for tests.
+func disk_bar_shown() -> bool:
+	return _disk_bar.visible
 
 
 # --- Menus and the selected match -------------------------------------------------

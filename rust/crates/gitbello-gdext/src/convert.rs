@@ -2756,6 +2756,7 @@ pub fn search_rows(
         })
         .collect();
     let mut changes = state.search_file_changes(&headers).into_iter();
+    let dirty = state.search_draft_dirty();
     let file_path = |file: usize| {
         results
             .file(file)
@@ -2783,8 +2784,9 @@ pub fn search_rows(
                     "code" => change.as_ref().map_or("", |c| c.code),
                     "original_path" => &original,
                     "name_ranges" => &ranges_array(&file.name_ranges),
-                    "name_only" => file.lines.is_empty(),
+                    "name_only" => file.lines.is_empty() && !file.name_ranges.is_empty(),
                     "selected" => selected_name == Some(index),
+                    "dirty" => dirty == Some(file.path.as_path()),
                 }
             }
             SearchRow::Context(index) => {
@@ -2847,8 +2849,10 @@ pub fn search_rows(
 /// The previewed file: `{open}` without one, else `{open, state (loading,
 /// text, binary, too_large, missing, error), error, path, rev, lines,
 /// bytes (too_large), line (the selected line's number, 0 for none, when
-/// it is in this file)}`.
-pub fn search_preview_info(search: Option<&RepoSearch>) -> VarDictionary {
+/// it is in this file), editable (it can be typed in), dirty (it has
+/// unsaved edits)}`.
+pub fn search_preview_info(repo: Option<&RepoState>) -> VarDictionary {
+    let search = repo.and_then(RepoState::repo_search);
     let Some(preview) = search.and_then(RepoSearch::preview) else {
         return vdict! { "open" => false };
     };
@@ -2870,15 +2874,25 @@ pub fn search_preview_info(search: Option<&RepoSearch>) -> VarDictionary {
         _ => 0,
     };
     let line = search.map_or(0, |s| selected_number_in(s, preview.path()));
+    let draft = repo
+        .and_then(RepoState::search_draft)
+        .filter(|(path, _)| *path == preview.path());
+    let lines = match draft {
+        Some((_, draft)) => draft.line_count(),
+        None => preview.text().line_count(),
+    };
+    let dirty = repo.and_then(RepoState::search_draft_dirty) == Some(preview.path());
     vdict! {
         "open" => true,
         "state" => state,
         "error" => &error,
         "path" => &path_str(preview.path()),
         "rev" => &gstr(preview.rev().unwrap_or_default()),
-        "lines" => to_i64(preview.text().line_count()),
+        "lines" => to_i64(lines),
         "bytes" => bytes,
         "line" => i64::from(line),
+        "editable" => repo.is_some_and(RepoState::search_editable),
+        "dirty" => dirty,
     }
 }
 
@@ -2898,8 +2912,10 @@ fn selected_number_in(search: &RepoSearch, path: &Path) -> u32 {
 /// view's unchanged lines (`kind` 1, the number as `old` and `new`, `text`,
 /// `syntax`) plus `marks` (the matches, as `[start, end)` column pairs),
 /// `inserted` (with the replace row on: each match's replacement, shown in
-/// `text` right after it) and `current` (the selected line).
+/// `text` right after it) and `current` (the selected line). A file typed
+/// in shows the draft's lines.
 pub fn search_preview_lines(
+    state: &RepoState,
     search: &RepoSearch,
     start: usize,
     count: usize,
@@ -2908,6 +2924,10 @@ pub fn search_preview_lines(
     let Some(preview) = search.preview() else {
         return out;
     };
+    let draft = state
+        .search_draft()
+        .filter(|(path, _)| *path == preview.path())
+        .map(|(_, draft)| draft);
     // Before the results' guard: it reads them too.
     let current = selected_number_in(search, preview.path());
     let results = search.results();
@@ -2915,11 +2935,20 @@ pub fn search_preview_lines(
     let text = preview.text();
     let syntax = text.syntax();
     let replacer = search.replacer();
-    let end = start.saturating_add(count).min(text.line_count());
+    let total = draft.map_or_else(|| text.line_count(), |d| d.line_count());
+    let end = start.saturating_add(count).min(total);
     for line in start.min(end)..end {
         let number = u32::try_from(line + 1).unwrap_or(u32::MAX);
-        let raw = text.line_text(line);
-        let state = text.line_state(line);
+        let raw = match draft {
+            Some(draft) => draft.line_text(line).as_bytes(),
+            None => text.line_text(line),
+        };
+        // States from the text last coloured (the draft's lands soon).
+        let state = if line < text.line_count() {
+            text.line_state(line)
+        } else {
+            Default::default()
+        };
         let ranges = match (&results, file) {
             (Some(results), Some(file)) => results.ranges_of(file, number),
             _ => &[],

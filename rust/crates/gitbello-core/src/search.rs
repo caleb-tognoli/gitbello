@@ -638,6 +638,57 @@ impl SearchResults {
         }
     }
 
+    /// Replaces the lines and context lines of the file at `path` with
+    /// `records` (its lines as the text typed in it has them, in line
+    /// order): the file keeps its place and its name's match, listed even
+    /// with none of its lines left; a file not listed yet goes last. The
+    /// cap is not applied to them.
+    pub fn replace_file(&mut self, path: &Path, records: Vec<GrepRecord>) {
+        let file = match self.file_index(path) {
+            Some(file) => file,
+            None => {
+                self.files.push(SearchFile {
+                    path: path.to_path_buf(),
+                    name_ranges: Vec::new(),
+                    lines: self.lines.len()..self.lines.len(),
+                    matches: 0,
+                    context: self.context.len()..self.context.len(),
+                });
+                self.files.len() - 1
+            }
+        };
+        let mut lines = Vec::new();
+        let mut context = Vec::new();
+        let mut matches = 0;
+        for record in records {
+            if record.context {
+                context.push(ContextLine::new(file, record));
+            } else {
+                matches += record.ranges.len().max(1);
+                lines.push(SearchLine::new(file, record));
+            }
+        }
+        let entry = &self.files[file];
+        let named = usize::from(!entry.name_ranges.is_empty());
+        let old_matches = entry.matches.saturating_sub(named);
+        let old_lines = entry.lines.clone();
+        let old_context = entry.context.clone();
+        let new_lines = splice_ranges(&mut self.lines, old_lines.clone(), lines);
+        let new_context = splice_ranges(&mut self.context, old_context.clone(), context);
+        for (index, entry) in self.files.iter_mut().enumerate() {
+            if index == file {
+                entry.lines = new_lines.clone();
+                entry.context = new_context.clone();
+                entry.matches = matches + named;
+            } else {
+                entry.lines = shifted(&entry.lines, &old_lines, &new_lines);
+                entry.context = shifted(&entry.context, &old_context, &new_context);
+            }
+        }
+        self.matches = self.matches - old_matches + matches;
+        self.current = None;
+    }
+
     /// The first of [`Self::stops`].
     pub fn first_stop(&self) -> Option<SearchStop> {
         let file = self
@@ -815,6 +866,29 @@ impl SearchResults {
     }
 }
 
+/// Puts `items` in place of `items[old]` (at the end when `old` is empty)
+/// and returns where they are.
+fn splice_ranges<T>(list: &mut Vec<T>, old: Range<usize>, items: Vec<T>) -> Range<usize> {
+    let count = items.len();
+    if old.is_empty() {
+        let start = list.len();
+        list.extend(items);
+        return start..start + count;
+    }
+    let start = old.start;
+    list.splice(old, items);
+    start..start + count
+}
+
+/// `range` after `old` became `new` in its list: moved when it comes after.
+fn shifted(range: &Range<usize>, old: &Range<usize>, new: &Range<usize>) -> Range<usize> {
+    if range.is_empty() || old.is_empty() || range.start < old.end {
+        return range.clone();
+    }
+    let start = range.start - old.len() + new.len();
+    start..start + range.len()
+}
+
 /// Where a search stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchLoad {
@@ -939,6 +1013,23 @@ impl SearchLoader {
     /// Changes whenever the results or the state do.
     pub fn version(&self) -> u64 {
         self.shared.version.load(Ordering::Acquire)
+    }
+
+    /// Changes the results of a finished search (see
+    /// [`SearchResults::replace_file`]); false while it runs.
+    pub fn edit_results(&self, edit: impl FnOnce(&mut SearchResults)) -> bool {
+        if self.is_loading() {
+            return false;
+        }
+        edit(
+            &mut self
+                .shared
+                .results
+                .write()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.shared.bump();
+        true
     }
 
     pub fn state(&self) -> SearchLoad {
@@ -1201,6 +1292,24 @@ impl PreviewLoader {
         let shared = Arc::clone(&loader.shared);
         let spec = JobSpec::read(key, SEARCH_PREVIEW_JOB_LABEL, move |ctx| {
             preview(ctx.backend(), &toplevel, rev.as_deref(), &path, &shared);
+            Ok(JobOutput::Done)
+        })
+        .with_cancel(loader.shared.cancel.clone());
+        scheduler.submit(spec);
+        loader
+    }
+
+    /// Colours `text`, the file at `path` as typed in, as a read job on
+    /// `scheduler` (its lines' states).
+    pub fn submit_text(scheduler: &JobScheduler, key: &Path, path: PathBuf, text: Vec<u8>) -> Self {
+        let loader = Self::unstarted();
+        let shared = Arc::clone(&loader.shared);
+        let spec = JobSpec::read(key, SEARCH_PREVIEW_JOB_LABEL, move |_ctx| {
+            let cancel = &shared.cancel;
+            let text = PreviewText::new(&path, text, || cancel.is_cancelled());
+            *shared.text.write().unwrap_or_else(PoisonError::into_inner) = text;
+            *shared.state.lock().unwrap_or_else(PoisonError::into_inner) = PreviewLoad::Text;
+            shared.version.fetch_add(1, Ordering::AcqRel);
             Ok(JobOutput::Done)
         })
         .with_cancel(loader.shared.cancel.clone());

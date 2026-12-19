@@ -9,6 +9,11 @@
 //! would touch a conflict block (its markers, ours, the base or theirs) are
 //! refused, so only lines outside the blocks (those a block choice wrote
 //! included) change.
+//!
+//! Search's preview of a working-copy file has one too
+//! ([`DiffSlot::Search`]): a draft of the file alone, never diffed, whose
+//! text the preview and the file's results read
+//! ([`super::repo_search`]).
 
 use super::*;
 use crate::diff::find::FindQuery;
@@ -216,7 +221,7 @@ pub(super) struct DraftSlot {
     /// ([`DiffSlot::Stream`] of [`StreamHost::Changes`]).
     pub(super) target: DiffSlot,
     /// `None` until the first read lands.
-    draft: Option<Draft>,
+    pub(super) draft: Option<Draft>,
     /// Why the file cannot be edited.
     error: Option<DraftError>,
     /// The read (first load, or a re-read after the diff reloaded).
@@ -226,7 +231,7 @@ pub(super) struct DraftSlot {
     /// Where the caret ended after the last edit.
     caret: Option<Caret>,
     /// Saves running: the bytes each writes.
-    saves: Vec<(JobId, Vec<u8>)>,
+    pub(super) saves: Vec<(JobId, Vec<u8>)>,
     /// A save landed whose result git's diff has not shown yet.
     saved_unseen: bool,
     /// Microseconds the last re-diff took.
@@ -389,6 +394,9 @@ impl RepoState {
     /// Changes card) can take a draft: a working-copy text diff of a file
     /// still there, not decoded from another encoding.
     pub fn draft_editable_in(&self, slot: DiffSlot) -> bool {
+        if slot == DiffSlot::Search {
+            return self.search_editable();
+        }
         if self.conflict_editable_in(slot) {
             return true;
         }
@@ -441,6 +449,14 @@ impl RepoState {
     /// keeps showing it when it diffs as git does (the same diff), else asks
     /// for git's again.
     pub(super) fn show_draft(&mut self, scheduler: &JobScheduler) -> Shown {
+        // Search's preview reads the draft itself.
+        if self
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.target == DiffSlot::Search)
+        {
+            return Shown::default();
+        }
         if self.draft.as_ref().is_some_and(|d| d.conflict) {
             return self.show_conflict_draft(scheduler);
         }
@@ -603,6 +619,7 @@ fn target_diff_ref<'a>(
 fn refresh_target_picks(state: &mut RepoState, target: DiffSlot) {
     match target {
         DiffSlot::Stream(StreamHost::Changes, file) => refresh_card_picks(state, file),
+        DiffSlot::Search => {}
         _ => refresh_diff_picks(state),
     }
 }
@@ -818,6 +835,49 @@ pub(super) fn sync_draft(scheduler: &JobScheduler, state: &mut RepoState, slot: 
     );
 }
 
+/// Reads the file of Search's draft: the draft itself on its first read,
+/// else what the file holds now (unsaved edits stay, as a conflict when it
+/// changed under them).
+pub(super) fn sync_search_draft(scheduler: &JobScheduler, state: &mut RepoState) {
+    let Some(toplevel) = state.toplevel.clone() else {
+        return;
+    };
+    let Some(slot) = state
+        .draft
+        .as_mut()
+        .filter(|d| d.target == DiffSlot::Search)
+    else {
+        return;
+    };
+    if let Some(job) = slot.job.take() {
+        scheduler.cancel(job);
+    }
+    let first = slot.draft.is_none();
+    slot.error = None;
+    let file = toplevel.join(&slot.path);
+    let draft_path = slot.path.clone();
+    slot.job = Some(
+        scheduler.submit(JobSpec::read(&state.key, DRAFT_JOB_LABEL, move |_ctx| {
+            let working = read_working(&file);
+            // The preview's draft is never diffed.
+            let draft = first.then(|| match &working {
+                Some(Ok(bytes)) => {
+                    Draft::new(&draft_path, DiffHeader::default(), &[], bytes, None, None)
+                        .map(Box::new)
+                }
+                Some(Err(err)) => Err(*err),
+                None => Err(DraftError::NotText),
+            });
+            Ok(JobOutput::Draft(Box::new(DraftOutput {
+                path: draft_path,
+                working,
+                base: None,
+                draft,
+            })))
+        })),
+    );
+}
+
 /// After the resolver's file in `target` was read: One file's starts a
 /// draft of it (not while the Changes stream is on: a card's draft starts
 /// with [`Runtime::begin_draft`]), and a draft of the file in `target`
@@ -981,6 +1041,14 @@ pub(super) fn apply_draft(
                     }
                 }
             }
+            if target == DiffSlot::Search {
+                search_draft_changed(scheduler, state);
+                out.push(RuntimeEvent::DiffChanged {
+                    repo: repo.to_path_buf(),
+                    slot: target,
+                });
+                return true;
+            }
             let shown = state.show_draft(scheduler);
             if shown.changed || shown.reload_git || state.draft_status().visible() != before {
                 refresh_target_picks(state, target);
@@ -1079,7 +1147,12 @@ impl Runtime {
         }
         // A card's resolver: the draft is of its conflicted file.
         let conflict = state.conflict_editable_in(slot);
-        let path = if conflict {
+        let path = if slot == DiffSlot::Search {
+            state
+                .repo_search()
+                .and_then(RepoSearch::preview)
+                .map(|p| p.path().to_path_buf())
+        } else if conflict {
             state.conflict_in(slot).map(|c| c.path.clone())
         } else {
             state.diff_in(slot).map(|d| d.target.path.clone())
@@ -1105,7 +1178,9 @@ impl Runtime {
             }
         }
         state.draft = Some(DraftSlot::new(path, slot, conflict));
-        if conflict {
+        if slot == DiffSlot::Search {
+            sync_search_draft(&self.scheduler, state);
+        } else if conflict {
             sync_conflict_draft(&self.scheduler, state, slot);
         } else {
             sync_draft(&self.scheduler, state, slot);
@@ -1145,6 +1220,14 @@ impl Runtime {
         let caret = op.apply(draft, now, &blocks);
         if caret.is_some() {
             slot.caret = caret;
+        }
+        if target == DiffSlot::Search {
+            search_draft_changed(&self.scheduler, state);
+            self.pending.push(RuntimeEvent::DiffChanged {
+                repo: key.to_path_buf(),
+                slot: target,
+            });
+            return caret;
         }
         if state.show_draft(&self.scheduler).reload_git {
             self.diff_generation += 1;
@@ -1252,7 +1335,9 @@ impl Runtime {
             return false;
         };
         slot.reload = true;
-        if slot.conflict {
+        if slot.target == DiffSlot::Search {
+            sync_search_draft(&self.scheduler, state);
+        } else if slot.conflict {
             // The resolver reads its file again; the draft takes it then.
             let target = slot.target;
             self.diff_generation += 1;
@@ -1275,6 +1360,14 @@ impl Runtime {
         };
         if let Some(job) = slot.job {
             self.scheduler.cancel(job);
+        }
+        if slot.target == DiffSlot::Search {
+            search_draft_dropped(&self.scheduler, state);
+            self.pending.push(RuntimeEvent::DiffChanged {
+                repo: key.to_path_buf(),
+                slot: DiffSlot::Search,
+            });
+            return;
         }
         self.diff_generation += 1;
         if !slot.conflict {

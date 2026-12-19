@@ -16,10 +16,12 @@ extends SmokeTest
 ## greyed under Regex, F3 from a name to a line), the tab's ×, and the
 ## options and last search (text, path chips, commit) a new view starts with, Replace (Ctrl+H, the
 ## struck matches and their replacements, Enter, Undo, Replace all's toast,
-## greyed in a commit). On CLI fixture `repo-21`
+## greyed in a commit), typing in the preview (the draft, the dots, a match
+## in another file asking, Save file, the replacements' columns, a commit's
+## preview read-only). On CLI fixture `repo-21`
 ## (README.md `# repo 21`, app.txt `local edit` over `v2`, untracked
 ## notes.txt); it edits app.txt, adds an ignored hidden.log and untracked
-## rep.txt and ctx.txt (deleted again) and saves Search's options (put back at the end).
+## rep.txt, typed.txt, other.txt and ctx.txt (deleted again) and saves Search's options (put back at the end).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -389,6 +391,67 @@ func run() -> void:
 	DirAccess.remove_absolute(rep)
 	Actions.run_action(&"repo.refresh")
 
+	# Typing in the preview: the draft takes the working copy's file, the
+	# typed match is listed, the dots; a match in another file asks (Cancel
+	# stays); Save file saves; the replacements are not the file's columns;
+	# a commit's preview takes no typing.
+	var typed: String = repo.path_join("typed.txt")
+	var other: String = repo.path_join("other.txt")
+	write_file(typed, "alpha one\n")
+	write_file(other, "alpha two\n")
+	await _search(search, "alpha")
+	var unsaved: UnsavedEdits = worktree.changes().unsaved()
+	var typed_row: int = _row_of_path(list, "typed.txt", "line")
+	session.repo_search_select(int(list.row_data(typed_row)["line"]))
+	expect(await wait_until(func() -> bool:
+		var previewed: Dictionary = session.repo_search_preview_info()
+		return String(previewed.get("path", "")) == "typed.txt" and String(previewed.get("state", "")) == "text"),
+			"typed.txt is previewed")
+	expect(bool(session.repo_search_preview_info().get("editable", false)), "the working copy's file can be typed in")
+	var preview: SearchPreview = search.preview()
+	expect(preview.editor != null and preview.editor.slot == "search", "the preview has an editor")
+	expect(session.draft_begin("search"), "the preview takes the draft")
+	expect(await wait_until(func() -> bool: return bool(session.draft_status().get("ready", false))), "its file is read")
+	preview.editor.place(Vector2i(0, 0))
+	preview.grab_focus()
+	type_text("alpha ")
+	expect(await wait_until(func() -> bool: return int(search.info()["matches"]) == 3),
+			"the typed match is listed: %s" % search.info())
+	expect(await wait_until(func() -> bool: return search.unsaved_dot_shown()), "a dot after the preview's path")
+	expect(bool(list.row_data(_row_of_path(list, "typed.txt", "file")).get("dirty", false)), "and on its header")
+	expect(Actions.is_enabled(&"changes.save_file"), "Save file is offered in Search")
+	list.line_selected.emit(int(list.row_data(_row_of_path(list, "other.txt", "line"))["line"]))
+	expect(await wait_until(func() -> bool: return unsaved.open_dialog() != null), "a match in other.txt asks")
+	unsaved.answer("cancel")
+	expect(await wait_until(func() -> bool:
+		return _selected_path(session) == "typed.txt"), "Cancel selects typed.txt again")
+	expect_eq(String(session.repo_search_preview_info().get("path", "")), "typed.txt", "the preview stays on it")
+	expect(Actions.run_action(&"changes.save_file"), "Save file runs")
+	expect(await wait_until(func() -> bool: return read_file(typed) == "alpha alpha one\n"), "Ctrl+S saved typed.txt")
+	expect(await wait_until(func() -> bool: return not search.unsaved_dot_shown()), "the dot goes")
+	press("Ctrl+H")
+	search.replace_field().set_text("beta")
+	expect(await wait_until(func() -> bool:
+		preview.invalidate()
+		return (preview.row_data(0).get("inserted", PackedInt32Array()) as PackedInt32Array).size() == 4),
+			"the preview shows both replacements: %s" % preview.row_data(0))
+	var ghost: PackedInt32Array = preview.row_data(0)["inserted"]
+	expect_eq(preview.text_column(0, 5), ghost[1], "a caret at a match's end shows after its replacement")
+	expect_eq(preview.file_column(0, ghost[0] + 2), 5, "a click in a replacement lands at the match's end")
+	expect_eq(preview.text_column(0, 6), ghost[1] + 1, "the text after it moves past it")
+	search.replace_field().cancelled.emit()
+	worktree.open_search("v2", {"oid": head, "subject": "Improve app"})
+	await _settle(search)
+	expect(await wait_until(func() -> bool:
+		return String(session.repo_search_preview_info().get("state", "")) == "text"), "a commit's file is previewed")
+	expect(not bool(session.repo_search_preview_info().get("editable", true)), "a commit's preview takes no typing")
+	expect(not session.draft_editable("search"), "nor the draft")
+	_remove_scope(search)
+	await _settle(search)
+	DirAccess.remove_absolute(typed)
+	DirAccess.remove_absolute(other)
+	Actions.run_action(&"repo.refresh")
+
 	# Context lines: muted rows around the matches, a gap between groups.
 	write_file(repo.path_join("ctx.txt"), "alpha\nneedle one\ngamma\ndelta\nepsilon\nzeta\nneedle two\neta\n")
 	await _search(search, "needle")
@@ -474,6 +537,24 @@ func run() -> void:
 	Core.set_settings({"search_context": 0})
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## The first row of `path` of `kind` (`file` or `line`), or -1.
+func _row_of_path(list: SearchResultsList, path: String, kind: String) -> int:
+	for row: int in list.row_count():
+		var data: Dictionary = list.row_data(row)
+		if String(data.get("path", "")) == path and String(data.get("kind", "")) == kind:
+			return row
+	return -1
+
+
+## The path of the match or name the core has selected.
+func _selected_path(session: RepoSession) -> String:
+	var row: int = int(session.repo_search_info().get("selected_row", -1))
+	if row < 0:
+		return ""
+	var rows: Array = session.repo_search_rows(row, 1)
+	return String((rows[0] as Dictionary).get("path", "")) if not rows.is_empty() else ""
 
 
 ## Types `text` into the field and waits for its search to end.

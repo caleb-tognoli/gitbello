@@ -97,6 +97,7 @@ impl RepoState {
             DiffSlot::Commit => self.commit_diff.as_ref(),
             DiffSlot::Compare => self.compare_diff.as_ref(),
             DiffSlot::Stream(host, file) => self.streams.file(host, file),
+            DiffSlot::Search => None,
         }
     }
 

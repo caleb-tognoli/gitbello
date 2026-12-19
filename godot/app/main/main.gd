@@ -1651,10 +1651,16 @@ func _register_change_actions() -> void:
 	Actions.get_action(&"changes.undo_discard").palette_dynamic = true
 	# Typing in the diff (DIFF_VIEW.md): Ctrl+S saves; Edit → Undo takes a
 	# save back (the file as before it; the edits stay, unsaved again).
+	# Search's preview takes typing too (the same draft).
+	var in_search: Callable = func() -> bool:
+		var page: RepoTab = current_page()
+		return page != null and page.session != null and page.session.is_ready() \
+				and page.view == WorktreeView.View.SEARCH
 	var save_file: ActionRegistry.Action = Actions.register(&"changes.save_file", "Save file", "Changes",
 			func() -> void: changes.call().save_file(), PackedStringArray(["Ctrl+S"]),
-			func() -> bool: return in_changes.call() and current_page().changes().can_save_file(),
-			func() -> String: return _or(_view_block(WorktreeView.View.CHANGES), "No unsaved edits"))
+			func() -> bool: return (in_changes.call() or in_search.call()) and current_page().changes().can_save_file(),
+			func() -> String:
+				return "No unsaved edits" if in_search.call() else _or(_view_block(WorktreeView.View.CHANGES), "No unsaved edits"))
 	save_file.in_text_fields = true
 	Actions.register(&"changes.undo_save", "Undo save", "Changes",
 			func() -> void: changes.call().undo_save(), PackedStringArray(),

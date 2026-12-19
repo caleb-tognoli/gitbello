@@ -1273,9 +1273,10 @@ func _sync_explanation(id: StringName) -> String:
 
 ## Switches the panes and focuses them (the changes view focuses its files).
 ## In the shown worktree it also becomes the shared view. Leaving Changes
-## with unsaved edits in its diff asks first (Save / Discard / Cancel).
+## with unsaved edits in its diff, or Search with unsaved edits in its
+## preview, asks first (Save / Discard / Cancel).
 func show_view(which: View) -> void:
-	if view == View.CHANGES and which != View.CHANGES and has_unsaved_edits():
+	if view in [View.CHANGES, View.SEARCH] and which != view and has_unsaved_edits():
 		leave_edits(show_view.bind(which), func() -> void: _apply_view(view))
 		return
 	if view == View.HISTORY and which != View.HISTORY and _history.reword_dirty():

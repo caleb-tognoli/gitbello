@@ -3,10 +3,12 @@ extends DiffView
 ## The file of Search's selected match, as the searched source has it
 ## (`RepoSession.repo_search_preview_lines`): the diff view's unchanged lines
 ## with one number column, every match tinted and the selected match's line
-## more strongly (`marks`, `current`). Read-only; text selects and copies as
-## in any diff. With Search's replace row open, a line's matches are struck
-## through with their replacement after each (`inserted`), as the results
-## show them.
+## more strongly (`marks`, `current`). Text selects and copies as in any
+## diff; a working copy's file takes typing (`editor`, set by `SearchView`).
+## With Search's replace row open, a line's matches are struck through with
+## their replacement after each (`inserted`), as the results show them: the
+## replacements are not the file's text, so the caret steps over them
+## (`text_column`, `file_column`) and copying leaves them out.
 
 ## Whether rows show replacements (the replace row is open), so a line whose
 ## matches are all replaced by "" still shows them struck through.
@@ -17,6 +19,32 @@ func _init() -> void:
 	super()
 	number_columns = 1
 	reveals_selection = false
+
+
+## Draft column `column` of `row`'s line as a column of its text: past
+## each replacement shown before it (a caret at a match's end shows after
+## its replacement, where typed text goes).
+func text_column(row: int, column: int) -> int:
+	var inserted: PackedInt32Array = row_data(row).get("inserted", PackedInt32Array())
+	var at: int = column
+	for i: int in range(0, inserted.size() - 1, 2):
+		if inserted[i] > at:
+			break
+		at += inserted[i + 1] - inserted[i]
+	return at
+
+
+## Column `column` of `row`'s text as a column of its line: the
+## replacements before it left out (one inside a replacement is where it
+## starts, the match's end).
+func file_column(row: int, column: int) -> int:
+	var inserted: PackedInt32Array = row_data(row).get("inserted", PackedInt32Array())
+	var at: int = column
+	for i: int in range(0, inserted.size() - 1, 2):
+		if column <= inserted[i]:
+			break
+		at -= mini(column, inserted[i + 1]) - inserted[i]
+	return at
 
 
 ## Puts the caret on line `line_index` (0-based) and brings it to the middle.

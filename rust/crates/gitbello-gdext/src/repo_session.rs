@@ -3806,7 +3806,7 @@ impl RepoSession {
     /// See `convert::search_preview_info`.
     #[func]
     fn repo_search_preview_info(&self) -> VarDictionary {
-        self.read(|s| convert::search_preview_info(s.repo_search()))
+        self.read(|s| convert::search_preview_info(Some(s)))
             .unwrap_or_else(|| convert::search_preview_info(None))
     }
 
@@ -3817,6 +3817,7 @@ impl RepoSession {
         let count = usize::try_from(count).unwrap_or(0);
         self.read(|s| {
             Some(convert::search_preview_lines(
+                s,
                 s.repo_search()?,
                 start,
                 count,
@@ -6227,7 +6228,7 @@ fn parse_find_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> Find
 /// reads as (nothing).
 const NO_STREAM_FILE: u32 = u32::MAX;
 
-/// The diff slot `id` names: `changes`, `commit`, `compare`, or
+/// The diff slot `id` names: `changes`, `commit`, `compare`, `search`, or
 /// an All files card's `<host>#<generation>:<file>`, which names its file
 /// only while the host's stream is at `generation(host)`.
 fn parse_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> DiffSlot {
@@ -6235,6 +6236,8 @@ fn parse_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> DiffSlot 
         return DiffSlot::Commit;
     } else if *id == "compare" {
         return DiffSlot::Compare;
+    } else if *id == "search" {
+        return DiffSlot::Search;
     }
     let text = id.to_string();
     let Some((host, card)) = text.split_once('#') else {
@@ -6259,6 +6262,7 @@ fn draft_slot_id(s: &RepoState, target: Option<DiffSlot>) -> GString {
             s.stream_generation(host),
             usize::try_from(file).unwrap_or(usize::MAX),
         ),
+        Some(DiffSlot::Search) => gstr("search"),
         Some(_) => gstr("changes"),
     }
 }

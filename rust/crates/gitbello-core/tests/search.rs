@@ -7,15 +7,18 @@ use crate::support;
 use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::CliBackend;
+use gitbello_core::draft::EditKind;
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::jobs::JobId;
-use gitbello_core::runtime::{ReplaceScope, ReplaceSummary, Runtime, RuntimeEvent, SearchRow};
+use gitbello_core::runtime::{
+    DiffSlot, DraftOp, ReplaceScope, ReplaceSummary, Runtime, RuntimeEvent, SearchRow,
+};
 use gitbello_core::search::{
     PathFilter, PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader,
     SearchQuery, SearchStop, MAX_MATCHES, MAX_NAME_MATCHES,
 };
 use gitbello_core::undo_order::UndoKind;
-use support::rt::{open, poll_until, settle};
+use support::rt::{open, poll_until, settle, succeed};
 use support::TestRepo;
 
 const SPACED: &str = "docs/a file è.txt";
@@ -929,4 +932,149 @@ fn replace_in_files_line_file_all_and_undo() {
         read(&repo, "crlf.txt"),
         "\u{feff}y one\r\nx two!\r\n".as_bytes()
     );
+}
+
+// --- Typing in the preview -----------------------------------------------
+
+/// `(line number, match count)` of each listed line of `path`, and whether
+/// the file is listed.
+fn file_lines(rt: &Runtime, key: &Path, path: &str) -> Option<Vec<(u32, usize)>> {
+    let search = rt.repo(key)?.repo_search()?;
+    let results = search.results()?;
+    let file = results.file_index(Path::new(path))?;
+    let entry = results.file(file)?;
+    Some(
+        entry
+            .lines
+            .clone()
+            .map(|at| (results.lines()[at].number, results.lines()[at].ranges.len()))
+            .collect(),
+    )
+}
+
+fn preview_path(rt: &Runtime, key: &Path) -> Option<PathBuf> {
+    let preview = rt.repo(key)?.repo_search()?.preview()?;
+    Some(preview.path().to_path_buf())
+}
+
+fn wait_preview(rt: &mut Runtime, key: &Path, path: &str) {
+    poll_until(rt, |rt, _| {
+        rt.repo(key)
+            .and_then(|s| s.repo_search())
+            .and_then(|s| s.preview())
+            .is_some_and(|p| p.path() == Path::new(path) && p.load() == PreviewLoad::Text)
+    });
+}
+
+fn draft_ready(rt: &mut Runtime, key: &Path) {
+    poll_until(rt, |rt, _| {
+        rt.repo(key).is_some_and(|s| {
+            let status = s.draft_status();
+            status.ready && status.target == Some(DiffSlot::Search) && !status.loading
+        })
+    });
+}
+
+fn replaced(from: (usize, usize), to: (usize, usize), text: &str) -> DraftOp {
+    DraftOp::Replace {
+        from,
+        to,
+        text: text.to_owned(),
+        kind: EditKind::Type,
+    }
+}
+
+/// Typing in Search's preview on one sample: the draft takes the previewed
+/// working-copy file, its results follow the typing (kept listed with no
+/// match left, and through a search that does not find it), Discard and
+/// Save hand back to the file on disk, and a commit's preview stays
+/// read-only.
+#[test]
+fn typing_in_the_preview_finds_its_file_again() {
+    let repo = sample();
+    let (mut rt, key) = open(&repo);
+    rt.search_repo(&key, query("needle"));
+    wait_search(&mut rt, &key);
+    rt.select_search_line(&key, Some(line_index(&rt, &key, "src/main.rs", 2)));
+    wait_preview(&mut rt, &key, "src/main.rs");
+    let state = rt.repo(&key).expect("repo");
+    assert!(state.draft_editable_in(DiffSlot::Search));
+    assert!(rt.begin_draft(&key, DiffSlot::Search));
+    draft_ready(&mut rt, &key);
+
+    // A typed line with two matches above the match: both listed at once.
+    rt.edit_draft(&key, replaced((0, 0), (0, 0), "needle needle\n"));
+    assert_eq!(
+        file_lines(&rt, &key, "src/main.rs"),
+        Some(vec![(1, 2), (3, 1)])
+    );
+    // The files after it keep their lines.
+    assert_eq!(file_lines(&rt, &key, "tests/t.rs"), Some(vec![(1, 1)]));
+    let state = rt.repo(&key).expect("repo");
+    assert_eq!(state.search_draft_dirty(), Some(Path::new("src/main.rs")));
+    let (_, draft) = state.search_draft().expect("draft");
+    assert_eq!(draft.line_text(0), "needle needle");
+    let search = state.repo_search().expect("search");
+    assert_eq!(search.results().expect("results").match_count(), 3 + 1 + 2);
+    // Every match typed away: the file stays listed with none.
+    rt.edit_draft(&key, replaced((0, 0), (2, 19), ""));
+    assert_eq!(file_lines(&rt, &key, "src/main.rs"), Some(vec![]));
+    // A search that does not find it keeps it listed and previewed.
+    rt.search_repo(&key, query("haystack"));
+    wait_search(&mut rt, &key);
+    rt.poll();
+    assert_eq!(file_lines(&rt, &key, "src/main.rs"), Some(vec![]));
+    assert_eq!(preview_path(&rt, &key), Some(PathBuf::from("src/main.rs")));
+    // Picking a line of another file leaves the preview on the edits.
+    rt.select_search_line(&key, Some(0));
+    assert_eq!(preview_path(&rt, &key), Some(PathBuf::from("src/main.rs")));
+    // Discard: the search reads the disk again, and the preview moves on.
+    rt.discard_draft(&key);
+    wait_search(&mut rt, &key);
+    rt.poll();
+    assert_eq!(file_lines(&rt, &key, "src/main.rs"), None);
+    assert!(rt.repo(&key).and_then(|s| s.search_draft()).is_none());
+    assert_eq!(
+        read(&repo, "src/main.rs"),
+        b"fn main() {\n    let needle = 1;\n}\n"
+    );
+
+    // Save writes the file; the rerun lists it from disk, the draft clean.
+    rt.search_repo(&key, query("needle"));
+    wait_search(&mut rt, &key);
+    rt.select_search_line(&key, Some(line_index(&rt, &key, "src/main.rs", 2)));
+    wait_preview(&mut rt, &key, "src/main.rs");
+    assert!(rt.begin_draft(&key, DiffSlot::Search));
+    draft_ready(&mut rt, &key);
+    rt.edit_draft(&key, replaced((0, 0), (0, 0), "// needle\n"));
+    let job = rt.save_draft(&key, false);
+    succeed(&mut rt, &key, job);
+    settle(&mut rt, &key);
+    wait_search(&mut rt, &key);
+    assert_eq!(
+        read(&repo, "src/main.rs"),
+        b"// needle\nfn main() {\n    let needle = 1;\n}\n"
+    );
+    assert_eq!(
+        file_lines(&rt, &key, "src/main.rs"),
+        Some(vec![(1, 1), (3, 1)])
+    );
+    let state = rt.repo(&key).expect("repo");
+    assert!(state.search_draft().is_some());
+    assert!(state.search_draft_dirty().is_none());
+
+    // A commit's preview takes no typing.
+    rt.search_repo(
+        &key,
+        SearchQuery {
+            rev: Some(repo.head()),
+            ..query("needle")
+        },
+    );
+    wait_search(&mut rt, &key);
+    wait_preview(&mut rt, &key, SPACED);
+    let state = rt.repo(&key).expect("repo");
+    assert!(state.search_draft().is_none());
+    assert!(!state.draft_editable_in(DiffSlot::Search));
+    assert!(!rt.begin_draft(&key, DiffSlot::Search));
 }

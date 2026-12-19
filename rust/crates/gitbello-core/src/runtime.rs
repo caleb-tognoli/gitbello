@@ -127,7 +127,10 @@ pub use compare::{
     CompareState, COMPARE_COMMIT_JOB_LABEL, COMPARE_DIFF_JOB_LABEL, COMPARE_JOB_LABEL,
     RESTORE_FROM_JOB_LABEL,
 };
-use draft::{apply_draft, git_diff_shown, sync_conflict_draft, sync_draft, DraftSlot, SaveUndo};
+use draft::{
+    apply_draft, git_diff_shown, sync_conflict_draft, sync_draft, sync_search_draft, DraftSlot,
+    SaveUndo,
+};
 pub use draft::{
     DraftOp, DraftOutput, DraftStatus, ReplaceOutcome, SaveOutcome, DRAFT_JOB_LABEL,
     SAVE_DRAFT_JOB_LABEL, UNDO_SAVE_JOB_LABEL,
@@ -172,7 +175,7 @@ pub use oplog::{
 };
 pub use profiles::{PROFILES_WRITE_JOB_LABEL, PROFILE_LINK_JOB_LABEL, SIGNING_KEYS_JOB_LABEL};
 pub use remotes::ADD_REMOTE_JOB_LABEL;
-use repo_search::repo_search_after_status;
+use repo_search::{repo_search_after_status, search_draft_changed, search_draft_dropped};
 pub use repo_search::{
     RepoSearch, SearchFileChange, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL,
     SEARCH_PREVIEW_JOB_LABEL,
@@ -2072,6 +2075,7 @@ impl RepoState {
             DiffSlot::Commit => Some(&mut self.commit_diff),
             DiffSlot::Compare => Some(&mut self.compare_diff),
             DiffSlot::Stream(host, file) => self.streams.file_slot(host, file),
+            DiffSlot::Search => None,
         }
     }
 
@@ -2362,7 +2366,8 @@ impl RepoState {
 }
 
 /// Which of a repository's diffs: the changes panel's, the commit details
-/// panel's, Compare's or an All files card's.
+/// panel's, Compare's or an All files card's; or Search's preview, which
+/// shows a file (no diff) and only takes a draft.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiffSlot {
     Changes,
@@ -2371,6 +2376,8 @@ pub enum DiffSlot {
     /// A file of a host's All files mode, by its index in the stream's
     /// [`StreamList::files`].
     Stream(StreamHost, u32),
+    /// Search's preview of a working-copy file ([`RepoSearch::preview`]).
+    Search,
 }
 
 impl DiffSlot {
@@ -2380,6 +2387,7 @@ impl DiffSlot {
             Self::Commit => COMMIT_DIFF_JOB_LABEL,
             Self::Compare => COMPARE_DIFF_JOB_LABEL,
             Self::Stream(..) => STREAM_DIFF_JOB_LABEL,
+            Self::Search => SEARCH_PREVIEW_JOB_LABEL,
         }
     }
 }

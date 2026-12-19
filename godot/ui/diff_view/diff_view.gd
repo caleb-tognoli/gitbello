@@ -864,6 +864,19 @@ func editable_line(row: int) -> int:
 	return int(data.get("new", 0)) - 1
 
 
+## The column of `row`'s text that column `column` of the file's line it
+## shows is drawn at: the same, unless the row shows text that is not the
+## file's (Search's replacements: `SearchPreview`).
+func text_column(_row: int, column: int) -> int:
+	return column
+
+
+## The file's column that column `column` of `row`'s text stands for (one
+## in text that is not the file's: where that text starts).
+func file_column(_row: int, column: int) -> int:
+	return column
+
+
 ## The gap a header or end row opens, or -1.
 func row_gap(row: int) -> int:
 	return int(_side_line(row, 0).get("gap", -1))

@@ -248,7 +248,7 @@ func _draw_file(data: Dictionary, rect: Rect2, row: int) -> void:
 	var file_rect: Rect2 = Rect2(start, rect.position.y, right - start + _file_padding, rect.size.y)
 	_painter.draw(self, file_rect, {"path": data.get("path", ""), "original_path": data.get("original_path", ""),
 			"code": data.get("code", ""), "marks": data.get("name_ranges", PackedInt32Array()),
-			"mark_color": _colors[&"match_bg"]})
+			"mark_color": _colors[&"match_bg"], "unsaved": bool(data.get("dirty", false))})
 
 
 ## The dashed line above a group of lines that does not follow the one

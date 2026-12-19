@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Typing in Search's preview
+- In a search of the working copy, **the preview is the file itself**: click in it and
+  type, then Save file (Ctrl+S). The file's matches are found again as you type, in the
+  preview and in the results, and a dot marks it until it is saved. Picking a match in
+  another file, a commit's search or leaving Search asks Save / Discard / Cancel. With
+  the replace row open, the replacements show after their matches as text you can't
+  edit, and follow the typing.
+
 ### Line history
 - **Line history** (Ctrl+Alt+H, in the blame's menu and first in a diff's History of ▸)
   lists the commits that changed the selected lines, or the caret's, each with its change

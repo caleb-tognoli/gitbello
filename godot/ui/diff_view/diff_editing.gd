@@ -122,10 +122,11 @@ func editable() -> bool:
 			and String(status.get("error", "")).is_empty()
 
 
-## Whether keys would edit this card's file once it takes the draft (an All
-## files card that can be typed in, the draft elsewhere or nowhere).
+## Whether keys would edit this slot's file once it takes the draft (an All
+## files card or Search's preview that can be typed in, or the Changes diff
+## after either held it; the draft elsewhere or nowhere).
 func can_take() -> bool:
-	return session != null and slot != "changes" and not editable() and session.draft_editable(slot)
+	return session != null and not editable() and session.draft_editable(slot)
 
 
 ## Whether another card's unsaved edits are being asked about before this
@@ -247,18 +248,18 @@ func pointer_selected() -> void:
 	if line < 0:
 		_active = false
 		return
-	_caret = Vector2i(line, _snap(line, to.y))
+	_caret = Vector2i(line, _snap(line, _view.file_column(to.x, to.y)))
 	if from == to:
 		_anchor = _caret
 	else:
 		var from_line: int = _view.editable_line(from.x)
 		if from_line >= 0:
-			_anchor = Vector2i(from_line, _snap(from_line, from.y))
+			_anchor = Vector2i(from_line, _snap(from_line, _view.file_column(from.x, from.y)))
 		else:
 			_anchor = _nearest_line(from.x, from.x < to.x)
 	_active = true
 	_goal = -1
-	_view.place_caret(_caret.y)
+	_view.place_caret(_view.text_column(to.x, _caret.y))
 
 
 ## The view's rows were read again (`keep`: the same file).
@@ -721,17 +722,17 @@ func _show() -> void:
 		_open_gap(_caret.x)
 		return
 	_opening = -1
-	var from: Vector2i = Vector2i(row, _caret.y)
+	var from: Vector2i = Vector2i(row, _view.text_column(row, _caret.y))
 	if _anchor != _caret:
 		var anchor_row: int = row if _anchor.x == _caret.x else _row_of(_anchor.x)
 		if anchor_row >= 0:
-			from = Vector2i(anchor_row, _anchor.y)
+			from = Vector2i(anchor_row, _view.text_column(anchor_row, _anchor.y))
 		elif _anchor.x < _caret.x:
 			from = Vector2i(_next_editable(_lower_row(_anchor.x)), 0)
 		else:
 			from = Vector2i(_prev_editable(_lower_row(_anchor.x) - 1), 1 << 20)
 	_own = true
-	_view.set_text_selection(from, Vector2i(row, _caret.y), _scroll)
+	_view.set_text_selection(from, Vector2i(row, _view.text_column(row, _caret.y)), _scroll)
 	_own = false
 	_scroll = false
 

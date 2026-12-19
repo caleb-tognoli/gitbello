@@ -5,7 +5,8 @@ extends Control
 ## first (`src/compo…/file.rs`), then the name. Colours come from the
 ## `ChangeList` theme type. With `path_links`, a click on a folder of a path
 ## drawn whole emits `path_clicked` with that folder (`src/app/`), and a
-## click on the file name with the whole path.
+## click on the file name with the whole path. A `mark` (the unsaved dot)
+## follows the path, the path cut to leave it room.
 
 ## The file name or a folder (ending in `/`) of the path was clicked (with
 ## `path_links`).
@@ -20,6 +21,16 @@ var path_links: bool = false
 ## The link under the mouse, and the tooltip it replaced.
 var _hovered: String = ""
 var _saved_tip: String = ""
+
+## Drawn right after the path at `mark_size` (null: none).
+var mark: Texture2D = null:
+	set(value):
+		mark = value
+		queue_redraw()
+var mark_size: Vector2 = Vector2.ZERO:
+	set(value):
+		mark_size = value
+		queue_redraw()
 
 ## The path, `/`-separated.
 var path: String = "":
@@ -101,7 +112,16 @@ func full_width() -> float:
 
 ## Whether the path is drawn in full (not cut).
 func fits() -> bool:
-	return full_width() <= size.x
+	return full_width() <= _room()
+
+
+## The width the path may take: the mark and its gap left out.
+func _room() -> float:
+	return size.x - (_mark_width() if mark != null else 0.0)
+
+
+func _mark_width() -> float:
+	return mark_size.x + mark_size.y * 0.5
 
 
 func _draw() -> void:
@@ -117,15 +137,22 @@ func _draw() -> void:
 	var name_width: float = font.get_string_size(file, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 	var separator: float = font.get_string_size("/", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 	var ellipsis: float = font.get_string_size("…", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var folder_room: float = size.x - name_width - separator
+	var room: float = _room()
+	var folder_room: float = room - name_width - separator
+	var end: float = 0.0
 	if folder.is_empty() or folder_room < ellipsis * 3.0:
-		_line(file, font, font_size, size.x).draw(get_canvas_item(), Vector2(0.0, top), name_color)
-		return
-	var lead: TextLine = _line(folder, font, font_size, folder_room)
-	lead.draw(get_canvas_item(), Vector2(0.0, top), dir_color)
-	var x: float = minf(lead.get_line_width(), folder_room)
-	_line("/", font, font_size, separator).draw(get_canvas_item(), Vector2(x, top), dir_color)
-	_line(file, font, font_size, name_width).draw(get_canvas_item(), Vector2(x + separator, top), name_color)
+		var whole: TextLine = _line(file, font, font_size, room)
+		whole.draw(get_canvas_item(), Vector2(0.0, top), name_color)
+		end = minf(whole.get_line_width(), room)
+	else:
+		var lead: TextLine = _line(folder, font, font_size, folder_room)
+		lead.draw(get_canvas_item(), Vector2(0.0, top), dir_color)
+		var x: float = minf(lead.get_line_width(), folder_room)
+		_line("/", font, font_size, separator).draw(get_canvas_item(), Vector2(x, top), dir_color)
+		_line(file, font, font_size, name_width).draw(get_canvas_item(), Vector2(x + separator, top), name_color)
+		end = x + separator + name_width
+	if mark != null:
+		draw_texture_rect(mark, Rect2(Vector2(end + mark_size.y * 0.5, (size.y - mark_size.y) * 0.5), mark_size), false)
 
 
 func _line(text: String, font: Font, font_size: int, width: float) -> TextLine:

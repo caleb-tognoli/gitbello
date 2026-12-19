@@ -267,6 +267,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     DiffSlot::Changes => "diff_changed",
                     DiffSlot::Commit => "commit_diff_changed",
                     DiffSlot::Compare => "compare_diff_changed",
+                    // The preview's lines and its file's results.
+                    DiffSlot::Search => {
+                        session.emit_signal("repo_search_changed", &[]);
+                        "repo_search_preview_changed"
+                    }
                     DiffSlot::Stream(host, file) => {
                         session.emit_signal(
                             "stream_changed",

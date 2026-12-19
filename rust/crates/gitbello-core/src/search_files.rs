@@ -41,6 +41,17 @@ pub fn regex_query(query: &SearchQuery) -> Result<Option<FindQuery>, GitError> {
         .map_err(|err| GitError::new("search", GitErrorKind::Other, err.0))
 }
 
+/// The matcher of `query` in Rust, for a file's text typed in: its Regex,
+/// or its fixed string as `git grep -F` matches it; `None` for an empty
+/// text or a pattern that does not compile.
+pub fn query_matcher(query: &SearchQuery) -> Option<FindQuery> {
+    if query.regex {
+        regex_query(query).ok().flatten()
+    } else {
+        FindQuery::new(&query.text, query.match_case, query.whole_word)
+    }
+}
+
 /// Searches the files `query` names with its Regex, handing each line to
 /// `sink` as `git grep` would ([`GitBackend::grep`]'s contract); `sink`
 /// returns false to stop.
