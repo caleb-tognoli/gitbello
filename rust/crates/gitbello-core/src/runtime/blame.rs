@@ -84,7 +84,7 @@ impl RepoState {
 }
 
 /// The repository's common dir, where its blame skips are saved.
-fn common_dir(state: &RepoState) -> Option<PathBuf> {
+pub(super) fn common_dir(state: &RepoState) -> Option<PathBuf> {
     let paths = state.paths.as_ref()?;
     Some(if paths.common_dir.is_absolute() {
         paths.common_dir.clone()

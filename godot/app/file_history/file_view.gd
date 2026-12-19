@@ -47,9 +47,13 @@ const VERSION_MENU_ACTIONS: Array[StringName] = [&"file_history.compare_versions
 ## The blame's slot for the minimap and the next and previous change.
 const BLAME_SLOT: String = "blame"
 ## A blamed line's context menu.
-const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"blame.toggle_skip", &"",
+const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"line_history.open",
+	&"blame.toggle_skip", &"",
 	&"file_history.show_in_history", &"file_history.copy_hash", &"", &"diff.copy", &"diff.select_all", &"",
 	&"file_history.open_version"]
+## A Line history row's menu.
+const LINE_MENU_ACTIONS: Array[StringName] = [&"line_history.show_changes", &"line_history.show_in_history",
+	&"line_history.copy_hash"]
 ## The blame options' chips: id, icon, label and action.
 const BLAME_OPTIONS: Array[Dictionary] = [
 	{"id": "ignore_whitespace", "icon": "TextFile", "label": "Ignore whitespace",
@@ -93,6 +97,9 @@ var _pending_version: String = ""
 ## A history brought back at launch (`restore_state`) until it reads: as
 ## saved, so it saves the same until then.
 var _restoring: bool = false
+## The blame's caret line a restart brings back (0-based), put there once
+## the restored version is selected; -1 for none.
+var _restore_line: int = -1
 var _restored: Dictionary = {}
 ## The line Blame before was asked on, kept until its version is found (the
 ## blame still showing must not use it up); -1 for none.
@@ -158,6 +165,12 @@ var _blame_menu: ActionMenu = ActionMenu.new()
 ## Shown with no history open (File history pinned, or opened from the ⋯
 ## popover): Choose file… picks one in the palette.
 var _blank: EmptyState = EmptyState.create_compact()
+var _line_popover: LineHistoryPopover = LineHistoryPopover.new()
+## The Line history row whose menu is open (a `line_history_info` row).
+var _line_row: Dictionary = {}
+## Line history asked for before the blame showed its lines: `{path,
+## source, from, to}`; the popover opens under them once it does.
+var _pending_lines: Dictionary = {}
 
 
 func _ready() -> void:
@@ -195,6 +208,17 @@ func _ready() -> void:
 	_build_blame()
 	for menu: ActionMenu in [_version_menu, _blame_menu]:
 		add_child(menu)
+	add_child(_line_popover)
+	_line_popover.chosen.connect(_on_line_chosen)
+	_line_popover.menu_requested.connect(func(row: Dictionary, at: Vector2) -> void:
+		_line_row = row
+		_line_popover.menu().open(LINE_MENU_ACTIONS, at))
+	# What a row's menu runs leaves the popover.
+	_line_popover.menu().chosen.connect(func(_id: StringName) -> void: _line_popover.hide.call_deferred())
+	_line_popover.popup_hide.connect(func() -> void:
+		_pending_lines = {}
+		if session != null:
+			session.close_line_history())
 	# Compact rows follow History's setting.
 	add_to_group(HistoryView.GROUP)
 	add_to_group(GROUP)
@@ -388,7 +412,9 @@ func set_session(value: RepoSession) -> void:
 		session.refs_changed.disconnect(_on_refs_changed)
 		session.blame_version_found.disconnect(_on_blame_version)
 		session.status_changed.disconnect(_update_start)
+		session.line_history_changed.disconnect(_on_line_history_changed)
 	session = value
+	_line_popover.session = session
 	_picker.session = session
 	_list.session = session
 	_details_header.session = session
@@ -404,6 +430,7 @@ func set_session(value: RepoSession) -> void:
 		session.blame_changed.connect(_on_blame_changed)
 		session.refs_changed.connect(_on_refs_changed)
 		session.blame_version_found.connect(_on_blame_version)
+		session.line_history_changed.connect(_on_line_history_changed)
 		# The chip names the current branch, which a switch changes.
 		session.status_changed.connect(_update_start)
 
@@ -475,6 +502,7 @@ func reset() -> void:
 	_info = {}
 	_selected = ""
 	_restoring = false
+	_restore_line = -1
 	_reset_blame()
 	_list.show_history({}, "")
 	_list.marked = ""
@@ -482,14 +510,18 @@ func reset() -> void:
 
 
 ## What a restart brings back (text values): the file, where its history is
-## read from and the version selected; empty without a history.
+## read from, the version selected and the blame's caret line (0-based;
+## absent without one); empty without a history.
 func saved_state() -> Dictionary:
 	if _request.is_empty():
 		return {}
 	if _restoring:
 		return _restored.duplicate()
-	return {"path": String(_request["path"]), "start": String(_request["start"]),
+	var state: Dictionary = {"path": String(_request["path"]), "start": String(_request["start"]),
 		"start_name": String(_request["start_name"]), "version": _selected}
+	if _blame_view.visible and _blame_view.cursor >= 0:
+		state["line"] = str(_blame_view.cursor)
+	return state
 
 
 ## Opens the history `state` describes (`saved_state`) and, once listed,
@@ -507,6 +539,7 @@ func restore_state(state: Dictionary) -> void:
 	_restored = state.duplicate()
 	_restoring = true
 	_pending_version = String(state.get("version", ""))
+	_restore_line = int(String(state.get("line", "-1")))
 	_on_history_changed()
 
 
@@ -555,6 +588,14 @@ func _on_history_changed() -> void:
 		var found: int = _list.row_of(_pending_version)
 		if found >= 0 or not loading:
 			_pending_version = ""
+			# A restored caret goes on the restored version's blame (or the
+			# one shown, when the version is gone).
+			if _restore_line >= 0:
+				if found < 0 or found == _list.cursor:
+					go_to_line(_restore_line)
+				else:
+					_pending_line = _restore_line
+				_restore_line = -1
 		if found >= 0:
 			_list.select_only(found)
 			_list.scroll_to_row(found)
@@ -768,6 +809,9 @@ func _reset_blame() -> void:
 	_pending_version = ""
 	_pending_line = -1
 	_before_line = -1
+	_pending_lines = {}
+	if _line_popover.visible:
+		_line_popover.hide()
 	_blame_view.hide()
 	_blame_message.hide()
 	_blame_empty.hide()
@@ -858,6 +902,7 @@ func _on_blame_changed() -> void:
 		if _pending_line >= 0:
 			_blame_view.go_to_line(_pending_line)
 			_pending_line = -1
+		_open_line_popover.call_deferred()
 	if state == "done" and lines > 0 and not String(info.get("focus", "")).is_empty() \
 			and not bool(info.get("focus_lines", false)):
 		# This version has no line of the focused commit: let go of it.
@@ -1023,6 +1068,112 @@ func _on_blame_version(oid: String) -> void:
 	if is_filtered():
 		_filter.set_text("")
 		_on_filter()
+
+
+# --- Line history -----------------------------------------------------------------
+
+## The lines Line history reads from the blame: the selection's, else the
+## caret's line, in the blamed version: `{path, source ("" the working copy,
+## else the version's commit), from, to (numbered from 1)}`; empty without a
+## line.
+func line_history_lines() -> Dictionary:
+	if session == null or not has_history() or not _blame_view.visible or _selected.is_empty():
+		return {}
+	var rows: PackedInt32Array = _blame_view.selected_rows()
+	if rows.is_empty():
+		var row: int = blame_target_row()
+		if row < 0:
+			return {}
+		rows.append(row)
+	return {"path": String(_blame_info.get("path", "")), "source": "" if _selected == "working" else _selected,
+		"from": rows[0] + 1, "to": rows[rows.size() - 1] + 1}
+
+
+func can_open_line_history() -> bool:
+	return not line_history_lines().is_empty()
+
+
+## Opens Line history on the blame's selected lines (or the caret's).
+func open_line_history() -> void:
+	show_line_history(line_history_lines())
+
+
+## Reads Line history of `lines` (`line_history_lines`' shape) and opens its
+## popover under them once the blame shows them.
+func show_line_history(lines: Dictionary) -> void:
+	if session == null or lines.is_empty():
+		return
+	session.open_line_history(String(lines["path"]), String(lines["source"]), int(lines["from"]), int(lines["to"]))
+	_pending_lines = lines.duplicate()
+	_open_line_popover()
+
+
+## The popover, under the last of the pending lines, once the blame has rows.
+func _open_line_popover() -> void:
+	if _pending_lines.is_empty() or session == null or not _blame_view.is_visible_in_tree() \
+			or _blame_view.row_count() == 0:
+		return
+	var last: int = clampi(int(_pending_lines["to"]), 1, _blame_view.row_count())
+	_pending_lines = {}
+	var height: float = _blame_view.row_height()
+	var y: float = clampf(last * height - _blame_view.scroll_offset(), height, _blame_view.size.y)
+	var at: Vector2 = _blame_view.get_screen_transform() * Vector2(_blame_view.gutter_width(), y)
+	_line_popover.open_at(session.line_history_info(), at)
+
+
+func _on_line_history_changed() -> void:
+	if session != null and _line_popover.visible:
+		_line_popover.show_info(session.line_history_info())
+
+
+## A row was picked: blames its version (the working copy for the
+## uncommitted changes), the caret on the lines as git carried them there.
+func _on_line_chosen(row: Dictionary) -> void:
+	_line_popover.hide()
+	var line: int = int(row["from"]) - 1
+	var oid: String = String(row["oid"])
+	var which: String = "working" if oid.is_empty() else oid
+	if which == _selected:
+		go_to_line(line)
+		return
+	if which == "working":
+		var working: int = _list.row_of("working")
+		if working >= 0:
+			_pending_line = line
+			_list.select_only(working)
+			_list.scroll_to_row(working)
+		return
+	_before_line = line
+	_on_blame_version(oid)
+
+
+## The popover (for tests).
+func line_popover() -> LineHistoryPopover:
+	return _line_popover
+
+
+## The Line history row whose menu opened last; empty before one did.
+func line_menu_row() -> Dictionary:
+	return _line_row
+
+
+## The commit of the row whose menu is open ("" for the uncommitted changes).
+func line_menu_commit() -> String:
+	return String(line_menu_row().get("oid", ""))
+
+
+## History on the row's commit, its file selected (as that commit names it).
+func show_line_changes() -> void:
+	var oid: String = line_menu_commit()
+	if not oid.is_empty():
+		history_requested.emit(oid, String(_request.get("start", "")).is_empty(), String(_line_row.get("path", "")))
+
+
+## History on the row's commit.
+func show_line_in_history() -> void:
+	var oid: String = line_menu_commit()
+	if not oid.is_empty():
+		history_requested.emit(oid, String(_request.get("start", "")).is_empty(), "")
 
 
 ## Whether the blamed line has a commit to show the changes of.

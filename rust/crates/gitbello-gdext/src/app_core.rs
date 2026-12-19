@@ -316,6 +316,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("repo_search_preview_changed", &[]);
             }
         }
+        RuntimeEvent::LineHistoryChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("line_history_changed", &[]);
+            }
+        }
         RuntimeEvent::BlameVersionFound { repo, oid } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let oid = gstr(oid.as_deref().unwrap_or_default());

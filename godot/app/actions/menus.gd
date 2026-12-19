@@ -188,7 +188,7 @@ static func folded_group() -> Array:
 static func diff(extra: Array = [], file_history: bool = true, show: StringName = &"") -> Array:
 	var out: Array = [&"diff.copy", &"diff.select_all", &"diff.go_to_moved", &"", open_file(show)]
 	if file_history:
-		out.append_array([&"file_history.open", FolderHistory.submenu()])
+		out.append_array([&"file_history.open", FolderHistory.submenu(true)])
 	out.append(&"")
 	out.append_array(extra)
 	return out
@@ -210,7 +210,7 @@ static func search_match() -> Array:
 
 ## Search's preview menu.
 static func search_preview() -> Array:
-	return [&"diff.copy", &"diff.select_all", &"", &"file_history.open",
+	return [&"diff.copy", &"diff.select_all", &"", &"file_history.open", &"line_history.open",
 		open_file(&"search.show_file", &"search.open_file", &"")]
 
 

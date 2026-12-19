@@ -275,6 +275,8 @@ pub enum JobOutput {
     },
     /// The version of a file a blamed line came from (`Runtime::blame_before`).
     BlamedVersion(Option<String>),
+    /// The commits that changed some lines (`Runtime::open_line_history`).
+    LineHistory(Box<crate::line_log::LineHistory>),
     /// The files of shelf `oid`.
     ShelfFiles(String, Vec<ShelfFile>),
     /// Shelf `oid` was dropped; storing it again with `subject` undoes it.

@@ -601,11 +601,13 @@ fn skipped_commits_from_the_runtime_the_choices_the_file_and_the_config() {
         [&reformat],
         "resolved to the full hash"
     );
-    // A file git's config names counts too (git reads it as well, and
-    // fails on a name that is no commit, as it does outside gitbello).
+    // A file git's config names counts too; a name in it that is no
+    // commit and a configured file that is missing are left out, where
+    // git's own blame would fail on them.
     std::fs::remove_file(repo.path().join(".git-blame-ignore-revs")).expect("remove");
-    repo.write("revs.txt", &format!("{reformat}\n"));
+    repo.write("revs.txt", &format!("{reformat}\nnot-a-commit\n"));
     repo.git(&["config", "blame.ignoreRevsFile", "revs.txt"]);
+    repo.git(&["config", "--add", "blame.ignoreRevsFile", "missing.txt"]);
     let configured = blame_skipping(&repo, &[]);
     assert_eq!(
         subjects(&configured),

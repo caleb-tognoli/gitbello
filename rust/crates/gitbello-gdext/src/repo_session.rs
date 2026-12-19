@@ -164,6 +164,10 @@ impl RepoSession {
     /// file's history has none.
     #[signal]
     fn blame_version_found(oid: GString);
+    /// The line history `open_line_history` asked for started, was read,
+    /// failed or was cancelled (`line_history_info`).
+    #[signal]
+    fn line_history_changed();
     /// The search has more lines, ended, failed or ran again, or its
     /// selection or folded files changed (`repo_search_info`, `repo_search_rows`).
     #[signal]
@@ -3919,6 +3923,44 @@ impl RepoSession {
     #[func]
     fn clear_blame_skips(&self) -> i64 {
         job_id(runtime_cell::with(|rt| rt.clear_blame_skips(&self.key)).flatten())
+    }
+
+    /// Reads the commits that changed lines `from` to `to` (numbered from
+    /// 1, both included) of `path` as `source` has them: "" the working
+    /// copy (its uncommitted changes to them first), ":index" the index
+    /// (carried to the working copy's lines first), else a commit's full
+    /// hash (the file's name there). Merges and the commits blame skips are
+    /// left out. `line_history_changed` follows; false when nothing was
+    /// asked (bad lines, or the same lines already read).
+    #[func]
+    fn open_line_history(&self, path: GString, source: GString, from: i64, to: i64) -> bool {
+        use gitbello_core::line_log::{LineRange, LineSource};
+        let line = |n: i64| u32::try_from(n).unwrap_or(0);
+        let Some(range) = LineRange::new(line(from), line(to)) else {
+            return false;
+        };
+        let source = match source.to_string().as_str() {
+            "" => LineSource::Working,
+            ":index" => LineSource::Index,
+            oid => LineSource::Commit(oid.to_owned()),
+        };
+        let path = PathBuf::from(path.to_string());
+        runtime_cell::with(|rt| rt.open_line_history(&self.key, path, source, range))
+            .flatten()
+            .is_some()
+    }
+
+    /// Ends the line history; its read is cancelled.
+    #[func]
+    fn close_line_history(&self) {
+        runtime_cell::with(|rt| rt.close_line_history(&self.key));
+    }
+
+    /// See `convert::line_history_info`.
+    #[func]
+    fn line_history_info(&self) -> VarDictionary {
+        self.read(|s| convert::line_history_info(s.line_history()))
+            .unwrap_or_else(|| convert::line_history_info(None))
     }
 
     #[func]

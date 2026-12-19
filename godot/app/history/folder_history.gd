@@ -12,6 +12,11 @@ static var opener: Callable = Callable()
 ## file a file menu acts on), or "". Set by the main window.
 static var file_source: Callable = Callable()
 
+## `func() -> Dictionary`: the lines a diff's History of ▸ offers Line
+## history on (`WorktreeView.line_history_target`: `from`, `to`), or `{}`.
+## Set by the main window.
+static var lines_source: Callable = Callable()
+
 
 ## Shows the history of `path`, a file (`src/app/main.gd`) or a folder
 ## (`src/app/`), from the top of the worktree.
@@ -33,16 +38,34 @@ static func parents(path: String) -> PackedStringArray:
 
 ## History of ▸ for a file's menu: the file the menu acts on
 ## (`file_source`), then its folders innermost first; greyed without a file.
-static func submenu() -> Dictionary:
+## With `lines` (a diff's menu), Line history first, named after the lines
+## (`lines_source`), above a divider.
+static func submenu(lines: bool = false) -> Dictionary:
 	return ActionMenu.dynamic(TranslationServer.translate("History of"), func() -> Array:
 		var out: Array = []
 		var path: String = String(file_source.call()) if file_source.is_valid() else ""
 		if path.is_empty() or path.ends_with("/"):
 			return out
+		if lines:
+			var target: Dictionary = lines_source.call() if lines_source.is_valid() else {}
+			out.append({"action": &"line_history.open", "label": lines_label(target)})
+			out.append({})
 		out.append({"label": path.get_file(), "run": FolderHistory.request.bind(path), "icon": &"TextFile"})
 		for folder: String in FolderHistory.parents(path):
 			out.append({"label": folder, "run": FolderHistory.request.bind(folder), "icon": &"Folder"})
 		return out, &"History")
+
+
+## Line history's label in History of ▸: "Line 18", "Lines 18–22", or
+## "Lines" without lines (the item is greyed then, with the reason).
+static func lines_label(target: Dictionary) -> String:
+	if not target.has("from"):
+		return TranslationServer.translate("Lines")
+	var from: int = int(target["from"])
+	var to: int = int(target["to"])
+	if from == to:
+		return TranslationServer.translate("Line %d") % from
+	return TranslationServer.translate("Lines %d–%d") % [from, to]
 
 
 ## History of ▸ for a folder row's menu: the folder `folder` (from the top

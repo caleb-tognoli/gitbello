@@ -655,6 +655,114 @@ func file_history_target() -> Dictionary:
 	return {"path": path, "start": start, "start_name": start_name, "line": line}
 
 
+## What Line history reads in the current view: File history's target
+## (`file_history_target`) plus the lines, `{path, start, start_name, line,
+## lines_path (the file's name in the lines' version), source ("" the
+## working copy, ":index", or a commit), from, to (from 1)}`; `{reason}`
+## when the focused file or lines have none. The File history view reads
+## the blame's lines; a diff its selected lines (else the caret's): their
+## new side, or the old side's when only removed lines are picked.
+func line_history_target() -> Dictionary:
+	if session == null or not session.is_ready():
+		return {}
+	if view == View.FILE:
+		var blamed: Dictionary = _file_view.line_history_lines()
+		if blamed.is_empty():
+			return {"reason": "Select a blame line"}
+		blamed["lines_path"] = blamed["path"]
+		return blamed
+	var file: Dictionary = file_history_target()
+	if not file.has("path"):
+		return file
+	if view == View.SEARCH:
+		var preview: DiffView = _search.preview()
+		var picked: PackedInt32Array = preview.selected_picked()
+		if picked.is_empty() and int(file["line"]) >= 0:
+			picked.append(int(file["line"]))
+		if picked.is_empty():
+			return {"reason": "Select a line"}
+		file.merge({"lines_path": file["path"], "source": String(file["start"]),
+			"from": picked[0] + 1, "to": picked[picked.size() - 1] + 1})
+		return file
+	var diff: DiffView = _focused_diff()
+	var panel: DiffPanel = DiffPanel.of(diff)
+	if diff == null or panel == null or not diff.is_visible_in_tree():
+		return {"reason": "Select a line"}
+	var info: Dictionary = panel.diff_info()
+	if String(info.get("content", "")) != "text" or bool(info.get("interdiff", false)):
+		return {"reason": "Text diffs only"}
+	var news: PackedInt32Array = PackedInt32Array()
+	var olds: PackedInt32Array = PackedInt32Array()
+	var rows: PackedInt32Array = diff.selected_rows()
+	if rows.is_empty() and diff.cursor >= 0:
+		rows.append(diff.cursor)
+	for row: int in rows:
+		var shown: Dictionary = diff.line(row)
+		if int(shown.get("new", 0)) > 0:
+			news.append(int(shown["new"]))
+		elif int(shown.get("old", 0)) > 0:
+			olds.append(int(shown["old"]))
+	if news.is_empty() and olds.is_empty():
+		return {"reason": "Select a line"}
+	var kind: String = String(info.get("kind", ""))
+	var old_side: bool = news.is_empty()
+	var source: String = ""
+	if not old_side:
+		if kind == "untracked" or String(info.get("code", "")) == "A":
+			return {"reason": "No history yet"}
+		match kind:
+			"staged":
+				source = ":index"
+			"commit":
+				source = String(info.get("oid", ""))
+	else:
+		match kind:
+			"unstaged":
+				source = ":index"
+			"staged", "head", "amend":
+				source = String(session.status().get("oid", ""))
+			_:
+				source = String(info.get("parent", ""))
+		if source.is_empty():
+			return {"reason": "No history yet"}
+	var numbers: PackedInt32Array = olds if old_side else news
+	numbers.sort()
+	file.merge({"lines_path": String(info.get("old_path" if old_side else "path", file["path"])),
+		"source": source, "from": numbers[0], "to": numbers[numbers.size() - 1]})
+	return file
+
+
+## Opens File history on `target` (`line_history_target`) with Line
+## history's popover on its lines.
+func open_line_history(target: Dictionary) -> void:
+	if session == null or not target.has("from"):
+		return
+	if view != View.FILE:
+		open_file_history(String(target["path"]), String(target["start"]), String(target["start_name"]),
+				int(target["from"]) - 1)
+	_file_view.show_line_history({"path": String(target["lines_path"]), "source": String(target["source"]),
+		"from": int(target["from"]), "to": int(target["to"])})
+
+
+## The diff the current view has in focus (Changes' diff or focused card,
+## History's, Compare's, the blame), or null.
+func _focused_diff() -> DiffView:
+	match view:
+		View.CHANGES:
+			var panel: DiffPanel = _changes.shown_diff_panel()
+			return panel.view() if panel != null else null
+		View.FILE:
+			return _file_view.blame_view()
+		View.HISTORY:
+			return _history.details().shown_view()
+		View.COMPARE:
+			return _compare.shown_view()
+		View.SHELVES:
+			var shelf: DiffPanel = _changes.shown_diff_panel()
+			return shelf.view() if shelf != null else null
+	return null
+
+
 ## Shows commit `oid` in History, selected and revealed. `in_head`: the
 ## current branch has it; otherwise History lists all branches when its
 ## scope does not have the commit. `file` (a path in the commit) is the file

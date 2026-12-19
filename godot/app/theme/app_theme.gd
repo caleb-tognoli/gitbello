@@ -832,6 +832,23 @@ static func _add_menus(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"icon_size", &"RefList", 16)
 	theme.set_constant(&"icon_gap", &"RefList", 6)
 	theme.set_constant(&"also_gap", &"RefList", 8)
+	# Line history's popover (`LineHistoryPopover`): a row per commit, its
+	# change to the lines under its subject in the diff's font and colours
+	_variation(theme, &"LineHistoryRow", &"RefListRow")
+	_variation(theme, &"LineHistoryLines", &"VBoxContainer")
+	theme.set_constant(&"separation", &"LineHistoryLines", 0)
+	_variation(theme, &"LineHistoryRowBox", &"VBoxContainer")
+	theme.set_constant(&"separation", &"LineHistoryRowBox", 3)
+	for entry: Array in [[&"LineHistoryAdded", p.added], [&"LineHistoryRemoved", p.removed]]:
+		var change_type: StringName = entry[0]
+		_variation(theme, change_type, &"Label")
+		theme.set_font(&"font", change_type, mono_font())
+		theme.set_font_size(&"font_size", change_type, 12)
+		theme.set_color(&"font_color", change_type, p.text)
+		theme.set_stylebox(&"normal", change_type,
+				_box(p.surface.blend(Color(entry[1] as Color, 0.18)), 0, Vector4(6, 0, 6, 0)))
+	_variation(theme, &"LineHistoryMore", &"DimLabel")
+	theme.set_font_size(&"font_size", &"LineHistoryMore", 12)
 	_variation(theme, &"WorktreeListChanges", &"Label")
 	theme.set_color(&"font_color", &"WorktreeListChanges", p.modified)
 	theme.set_font_size(&"font_size", &"WorktreeListChanges", 12)

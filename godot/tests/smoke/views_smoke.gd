@@ -141,6 +141,11 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 	versions.select_only(add_app)
 	expect_eq(String(file_view.current_version().get("oid", "")), _oid(view, "HEAD~1"),
 			"Add app is selected (row %d of %d: %s)" % [add_app, versions.row_count(), versions.row_data(add_app)])
+	# Its blame's caret on its last line.
+	expect(await wait_until(func() -> bool:
+		return file_view.blame_view().visible and file_view.blame_view().row_count() > 0), "Add app's blame shows")
+	var caret: int = file_view.blame_view().row_count() - 1
+	file_view.go_to_line(caret)
 	# Search: the untracked file's match selected.
 	view.open_search("e")
 	var search: SearchView = view.search()
@@ -181,6 +186,9 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 				(saved.get("views", {}) as Dictionary).get("file_history", {}), file_view.current_version().get("oid", ""),
 				file_view.version_list().row_count(), file_view.is_loading()])
 	expect_eq(file_view.shown_path(), "app.txt", "the same file")
+	expect(await wait_until(func() -> bool:
+		return file_view.blame_view().visible and file_view.blame_view().cursor == caret),
+			"the blame's caret is back on line %d (on %d)" % [caret, file_view.blame_view().cursor])
 	compare = view.compare()
 	expect(not compare.has_comparison(), "Compare loads only once it shows")
 	view.show_view(COMPARE)

@@ -728,6 +728,94 @@ pub fn file_history(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `line-history <root> <file> --lines a..b [--rev <rev> | --index] [--time]`:
+/// the commits that changed lines a to b (numbered from 1) as Line history
+/// lists them; the working copy's lines without `--rev`, the index's with
+/// `--index` (read-only).
+pub fn line_history(args: &[String]) -> Result<()> {
+    use gitbello_core::line_log::{read_line_history, LineHistoryRequest, LineRange, LineSource};
+
+    let mut positional = Vec::new();
+    let mut source = LineSource::Working;
+    let mut lines = None;
+    let mut time = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--rev" => {
+                source = LineSource::Commit(iter.next().context("--rev needs a revision")?.clone())
+            }
+            "--index" => source = LineSource::Index,
+            "--lines" => {
+                let spec = iter.next().context("--lines needs a range like 10..12")?;
+                let range = crate::parse_range(spec)?;
+                let line = |n: usize| u32::try_from(n).unwrap_or(0);
+                lines = LineRange::new(line(range.start), line(range.end));
+            }
+            "--time" => time = true,
+            other => positional.push(other),
+        }
+    }
+    let [root, file] = positional[..] else {
+        bail!("line-history needs a worktree root and a file (relative to it)");
+    };
+    let range = lines.context("--lines a..b (from 1, both included) is required")?;
+    let backend = backend()?;
+    let paths = backend
+        .repo_paths(Path::new(root), &CancelToken::new())
+        .context("not a repository")?;
+    let request = LineHistoryRequest {
+        path: PathBuf::from(file),
+        source,
+        range,
+        skips_from: Some(Path::new(root).join(paths.common_dir)),
+    };
+    let started = std::time::Instant::now();
+    let history = read_line_history(&backend, Path::new(root), &request, &CancelToken::new())
+        .context("line history failed")?;
+    let elapsed = started.elapsed();
+    for entry in &history.entries {
+        let lines = entry.lines.map_or_else(
+            || "deleted".to_owned(),
+            |r| format!("{}-{}", r.start, r.end),
+        );
+        if entry.is_uncommitted() {
+            println!(
+                "{:7} (uncommitted)  {}  [{lines}]",
+                "",
+                entry.path.display()
+            );
+        } else {
+            println!(
+                "{:.7} {} · {}  {}  [{lines}]",
+                entry.oid,
+                entry.subject,
+                entry.author,
+                entry.path.display()
+            );
+        }
+        for change in &entry.change {
+            println!(
+                "        {}{}",
+                if change.added { '+' } else { '-' },
+                change.text
+            );
+        }
+        if entry.more > 0 {
+            println!("        +{} more", entry.more);
+        }
+    }
+    eprintln!(
+        "{} rows · {} skipped",
+        history.entries.len(),
+        history.skipped
+    );
+    if time {
+        eprintln!("read in {:.1} ms", elapsed.as_secs_f64() * 1000.0);
+    }
+    Ok(())
+}
+
 /// `blame <root> <file> [--rev <rev>] [-w] [-M|-C] [--ignore-rev <oid>]…
 /// [--lines a..b] [--time]`: the commit each line was last changed by,
 /// skipping what the app skips (the repository's ignore files and saved

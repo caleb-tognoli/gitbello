@@ -4,7 +4,7 @@
 //! Two sources make the set:
 //! - **Listed:** the repository's `.git-blame-ignore-revs` at the worktree
 //!   root and every `blame.ignoreRevsFile` of git's config, read by
-//!   gitbello (blame runs with `--ignore-revs-file=` so git reads none
+//!   gitbello (blame runs with `--no-ignore-revs-file` so git reads none
 //!   itself) and resolved to full commit hashes.
 //! - **Choices:** the user's own, in `<common dir>/gitbello/blame-skips`
 //!   (shared by every worktree, never committed): `skip <oid>` lines add a

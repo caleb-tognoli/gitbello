@@ -114,6 +114,11 @@ commands:
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
   blame <root> <file> [--rev <rev>] [-w] [-M|-C] [--ignore-rev <oid>]... [--lines a..b] [--time]
+  line-history <root> <file> --lines a..b [--rev <rev> | --index] [--time]
+                                   the commits that changed lines a to b
+                                   (from 1) with their changes, as Line
+                                   history lists them (working copy's lines
+                                   without --rev)
   find <root> <file> <text> [--staged] [--case] [--word] [--regex] [--split] [--replace <text>] [--time]
                                    Find in file over a file's diff, its
                                    collapsed gaps included: the count and
@@ -220,6 +225,7 @@ fn main() -> Result<()> {
         Some("restack") => restack_cmd::run(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
+        Some("line-history") => repo_cmds::line_history(rest),
         Some("search") => repo_cmds::search(rest),
         Some("palette-files") => repo_cmds::palette_files(rest),
         Some("op-state") => repo_cmds::op_state(rest),

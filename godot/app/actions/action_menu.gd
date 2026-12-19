@@ -394,6 +394,13 @@ func _add_entry(entry: Dictionary) -> void:
 				if row.is_empty():
 					child._add_separator()
 					continue
+				if row.has("action"):
+					# An action under its own label: shortcut, state and reason kept.
+					var before: int = child.item_count
+					child._add_action(StringName(row["action"]))
+					if child.item_count > before and row.has("label"):
+						child.set_item_text(child.item_count - 1, String(row["label"]))
+					continue
 				var item_id: int = child._next_id(&"", row["run"] as Callable)
 				child.add_item(String(row["label"]), item_id)
 				child._set_icon(child.item_count - 1, row.get("icon", &""))

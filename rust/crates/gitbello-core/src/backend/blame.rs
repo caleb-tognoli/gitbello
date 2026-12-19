@@ -127,15 +127,20 @@ impl CliBackend {
         cancel: &CancelToken,
         sink: &mut dyn FnMut(BlameBlock),
     ) -> Result<(), GitError> {
-        // gitbello reads the ignore files itself: an empty name clears
-        // the ones git's config names.
+        // gitbello reads the ignore files itself: `--no-ignore-revs-file`
+        // drops the ones git's config names before git opens them (an
+        // empty `--ignore-revs-file=` doesn't: git sorts its list, so the
+        // empty name comes first and clears nothing, and a missing or
+        // broken configured file fails the blame). The line diff is the
+        // one the app's diffs run, so a line's blame agrees with its hunk.
         let mut cmd = self
             .runner
             .read(toplevel)
             .env("GIT_LITERAL_PATHSPECS", "1")
             .args(BLAME_ARGS)
             .args(options.args())
-            .arg("--ignore-revs-file=");
+            .args(self.algorithm(toplevel, cancel).arg())
+            .arg("--no-ignore-revs-file");
         let mut _skip_file = None;
         if skip.len() > SKIP_ARGS_MAX {
             let file = SkipFile::write(skip)?;

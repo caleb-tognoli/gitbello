@@ -84,6 +84,7 @@ mod folded;
 mod history_filter;
 mod identity;
 mod ignore;
+mod line_history;
 mod merged_branch;
 mod new_worktree;
 mod open_with;
@@ -158,6 +159,8 @@ pub use ignore::{
     IGNORE_WRITE_LABELS, MAX_IGNORE_UNDO, REMOVE_IGNORE_RULE_JOB_LABEL, SHOW_EDITS_JOB_LABEL,
     STOP_IGNORING_JOB_LABEL, UNDO_IGNORE_JOB_LABEL, UNTRACK_IGNORED_JOB_LABEL,
 };
+use line_history::apply_line_history;
+pub use line_history::{LineHistoryState, LINE_HISTORY_JOB_LABEL};
 pub use merged_branch::MergedBranch;
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, RestoredShelf, StaleBase, FETCH_TIMEOUT};
@@ -418,6 +421,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | COMPARE_DIFF_JOB_LABEL
         | FILE_COMMIT_JOB_LABEL
         | BLAME_COMMIT_JOB_LABEL
+        | LINE_HISTORY_JOB_LABEL
         | COMMIT_DETAILS_JOB_LABEL
         | MERGE_PREVIEW_JOB_LABEL
         | REBASE_CHECK_JOB_LABEL
@@ -562,6 +566,11 @@ pub enum RuntimeEvent {
     },
     /// The file previewed beside the search results was read (again).
     RepoSearchPreviewChanged {
+        repo: PathBuf,
+    },
+    /// The line history opened with [`Runtime::open_line_history`] started,
+    /// was read, failed or was cancelled.
+    LineHistoryChanged {
         repo: PathBuf,
     },
     /// What [`Runtime::blame_before`] found: the version of the file the
@@ -1088,6 +1097,7 @@ pub struct RepoState {
     compare: Option<CompareState>,
     compare_diff: Option<DiffState>,
     file_history: Option<FileHistoryState>,
+    line_history: Option<LineHistoryState>,
     blame: Option<BlameState>,
     /// What each diff and the blame find (see [`find`]).
     finds: Finds,
@@ -1225,6 +1235,7 @@ impl RepoState {
             compare: None,
             compare_diff: None,
             file_history: None,
+            line_history: None,
             blame: None,
             finds: Finds::default(),
             repo_search: None,
@@ -5870,6 +5881,10 @@ impl Runtime {
             apply_blamed_version(kind, &repo, out);
             return;
         }
+        if label == LINE_HISTORY_JOB_LABEL {
+            apply_line_history(state, job, kind, &repo, out);
+            return;
+        }
         if label == COMPARE_JOB_LABEL || label == COMPARE_COMMIT_JOB_LABEL {
             apply_compare(state, &label, kind, &repo, out);
             refresh_streams(
@@ -6796,6 +6811,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::WorkingStats { .. }
         | JobOutput::FileVersionsNamed { .. }
         | JobOutput::BlamedVersion(_)
+        | JobOutput::LineHistory(_)
         | JobOutput::ShelfFiles(..)
         | JobOutput::ShelfDropped { .. }
         | JobOutput::ShelfMoved(_)

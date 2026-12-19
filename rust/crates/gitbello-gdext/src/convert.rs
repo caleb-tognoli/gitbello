@@ -1542,7 +1542,8 @@ fn set_counts(info: &mut VarDictionary, counts: &gitbello_core::diff::counts::Te
 
 /// `{state, path, kind, content, code, original_path, similarity, notes,
 /// additions, deletions, line_count, split_count, max_line, can_expand,
-/// whole, old_size, new_size, bytes, viewer, modes, error}`; `state` is
+/// whole, old_size, new_size, bytes, viewer, modes, error, oid, parent,
+/// old_path}`; `state` is
 /// `none`, `loading`, `error` or `ready`. `viewer` (`text`, `image`, `none`)
 /// and `modes` (ids in cycle order, see `diff::viewer`) come with the diff,
 /// or with `image` while an image's diff loads (its sides read without it).
@@ -1578,6 +1579,18 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
         "interdiff" => target.kind == DiffKind::Interdiff,
         "message" => target.kind == DiffKind::Interdiff
             && gitbello_core::range_diff::is_message(&target.path),
+        // A commit diff's commit and the parent it is compared with ("" for
+        // none): where Line history reads its lines from.
+        "oid" => &target.commit.as_ref().map_or_else(GString::new, |c| gstr(&c.oid)),
+        "parent" => &target
+            .commit
+            .as_ref()
+            .and_then(|c| c.parent.as_deref())
+            .map_or_else(GString::new, gstr),
+        "old_path" => &target
+            .original_path
+            .as_ref()
+            .map_or_else(|| path_str(&target.path), |p| path_str(p)),
     };
     let size = |s: Option<u64>| s.map_or(-1, |s| i64::try_from(s).unwrap_or(i64::MAX));
     match (state.diff(), state.error()) {
@@ -2570,6 +2583,68 @@ pub fn blame_line(blame: &BlameState, line: usize) -> VarDictionary {
         "orig_line" => table.orig_line(line).map_or(0, i64::from),
         "previous" => &previous,
         "previous_path" => &previous_path,
+    }
+}
+
+// --- Line history ---------------------------------------------------------
+
+/// The worktree's line history: `{open}` without one, else `{open, loading,
+/// error (error_dict, empty without one), path, source ("" the working
+/// copy, ":index", or a commit's hash), from, to (the lines asked for, from
+/// 1), skipped (commits left out because blame skips them), rows}`. Each
+/// row: `{oid ("" for the uncommitted changes), author, email, time,
+/// subject, path (the file's name in that version), from, to (where the
+/// lines are there; 0 when it deleted them), change (`{added, text}`, at
+/// most six), more (changed lines left out)}`.
+pub fn line_history_info(
+    state: Option<&gitbello_core::runtime::LineHistoryState>,
+) -> VarDictionary {
+    use gitbello_core::line_log::LineSource;
+    let Some(state) = state else {
+        return vdict! { "open" => false };
+    };
+    let request = state.request();
+    let source = match &request.source {
+        LineSource::Working => GString::new(),
+        LineSource::Index => GString::from(":index"),
+        LineSource::Commit(oid) => gstr(oid),
+    };
+    let mut rows = Array::<VarDictionary>::new();
+    let mut skipped = 0;
+    if let Some(history) = state.history() {
+        skipped = history.skipped;
+        for entry in &history.entries {
+            let mut change = Array::<VarDictionary>::new();
+            for line in &entry.change {
+                change.push(&vdict! {
+                    "added" => line.added,
+                    "text" => &gstr(&gitbello_core::diff::display_text(line.text.as_bytes())),
+                });
+            }
+            rows.push(&vdict! {
+                "oid" => &gstr(&entry.oid),
+                "author" => &gstr(&entry.author),
+                "email" => &gstr(&entry.email),
+                "time" => entry.time,
+                "subject" => &gstr(&entry.subject),
+                "path" => &path_str(&entry.path),
+                "from" => entry.lines.map_or(0, |r| i64::from(r.start)),
+                "to" => entry.lines.map_or(0, |r| i64::from(r.end)),
+                "change" => &change,
+                "more" => i64::try_from(entry.more).unwrap_or(i64::MAX),
+            });
+        }
+    }
+    vdict! {
+        "open" => true,
+        "loading" => state.is_loading(),
+        "error" => &state.error().map(error_dict).unwrap_or_default(),
+        "path" => &path_str(&request.path),
+        "source" => &source,
+        "from" => i64::from(request.range.start),
+        "to" => i64::from(request.range.end),
+        "skipped" => i64::try_from(skipped).unwrap_or(i64::MAX),
+        "rows" => &rows,
     }
 }
 

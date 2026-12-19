@@ -288,6 +288,8 @@ func _exit_tree() -> void:
 		FolderHistory.opener = Callable()
 	if FolderHistory.file_source.get_object() == self:
 		FolderHistory.file_source = Callable()
+	if FolderHistory.lines_source.get_object() == self:
+		FolderHistory.lines_source = Callable()
 	if OpenWith.target.get_object() == self:
 		OpenWith.target = Callable()
 		OpenWith.launcher = Callable()
@@ -1567,6 +1569,8 @@ func _register_change_actions() -> void:
 			current_view().show_folder_history(path)
 	FolderHistory.file_source = func() -> String:
 		return String(current_view().file_history_target().get("path", "")) if view_ready.call() else ""
+	FolderHistory.lines_source = func() -> Dictionary:
+		return current_view().line_history_target() if view_ready.call() else {}
 	OpenWith.target = func() -> String:
 		var path: String = String(FolderHistory.file_source.call())
 		return current_view().session.toplevel().path_join(path) if not path.is_empty() else ""
@@ -3481,6 +3485,27 @@ func _register_file_history_actions() -> void:
 			func() -> bool: return blaming.call() and page.call().file_view().can_show_blame_changes(),
 			func() -> String:
 				return page.call().file_view().show_blame_changes_reason() if blaming.call() else tr("No blame open"))
+	# Line history: the blame's selected lines, or a diff's (File history
+	# opens on them first).
+	var lines: Callable = func() -> Dictionary:
+		return page.call().line_history_target() if is_ready.call() else {}
+	Actions.register(&"line_history.open", "Line history", "File history",
+			func() -> void: page.call().open_line_history(lines.call()),
+			PackedStringArray(["Ctrl+Alt+H"]),
+			func() -> bool: return lines.call().has("from"),
+			func() -> String: return tr(String(lines.call().get("reason", "Select a line"))))
+	var line_commit: Callable = func() -> String:
+		return page.call().file_view().line_menu_commit() if shown.call() else ""
+	var uncommitted: Callable = _says("Not committed yet")
+	Actions.register(&"line_history.show_changes", "Show changes", "File history",
+			func() -> void: page.call().file_view().show_line_changes(), PackedStringArray(),
+			func() -> bool: return not line_commit.call().is_empty(), uncommitted)
+	Actions.register(&"line_history.show_in_history", "Open in History", "File history",
+			func() -> void: page.call().file_view().show_line_in_history(), PackedStringArray(),
+			func() -> bool: return not line_commit.call().is_empty(), uncommitted)
+	Actions.register(&"line_history.copy_hash", "Copy commit hash", "File history",
+			func() -> void: page.call().ops().copy_hash(line_commit.call()), PackedStringArray(),
+			func() -> bool: return not line_commit.call().is_empty(), uncommitted)
 	Actions.register(&"blame.toggle_ignore_whitespace", "Ignore whitespace in blame", "Blame",
 			func() -> void:
 				Core.set_blame_ignore_whitespace(not Core.blame_ignore_whitespace())

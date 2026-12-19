@@ -940,6 +940,19 @@ func _update_layout_tooltips() -> void:
 		button.tooltip_text = tip
 
 
+
+## The diff info shown (`RepoSession.diff_info`'s shape), or empty.
+func diff_info() -> Dictionary:
+	return _info
+
+
+## The panel `diff` is the view of, or null.
+static func of(diff: DiffView) -> DiffPanel:
+	var node: Node = diff
+	while node != null and not node is DiffPanel:
+		node = node.get_parent()
+	return node as DiffPanel
+
 func view() -> DiffView:
 	return _view
 

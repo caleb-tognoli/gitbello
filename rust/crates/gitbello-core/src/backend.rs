@@ -21,6 +21,7 @@ use crate::git::{
     CancelToken, GitCommand, GitError, GitErrorKind, GitOutput, GitRunner, GitStream, Progress,
 };
 use crate::ignore::IgnoreMatch;
+use crate::line_log::{LineCommit, LineRange};
 use crate::merge::{
     ConflictFile, ConflictKind, ConflictOp, HeadInfo, MergeMode, MergePreview, OperationDetails,
     PickCheck, RebaseCheck, UndoMode,
@@ -48,6 +49,7 @@ mod decoded;
 mod grep;
 mod identity;
 mod ignore;
+mod line_log;
 mod merge;
 mod merged;
 mod moves;
@@ -1333,6 +1335,23 @@ pub trait GitBackend: Send + Sync {
         _sink: &mut dyn FnMut(PathCommit),
     ) -> Result<(), GitError> {
         Err(unsupported("path logs"))
+    }
+    /// The history of lines `range` of `path` (relative to `toplevel`) as
+    /// `start` has it (`git log -L`, merges left out): the commits that
+    /// changed them, newest first, each handed to `sink` as it is read with
+    /// its patch limited to them. git follows the lines through edits
+    /// around them and renames. An unborn `start` has none. A cancel ends
+    /// it with [`GitErrorKind::Cancelled`].
+    fn line_log(
+        &self,
+        _toplevel: &Path,
+        _start: &str,
+        _path: &Path,
+        _range: LineRange,
+        _cancel: &CancelToken,
+        _sink: &mut dyn FnMut(LineCommit),
+    ) -> Result<(), GitError> {
+        Err(unsupported("line logs"))
     }
     /// The name `path` had before `commit` when that commit renamed it
     /// (its tree diff against `parent`, with rename detection).
@@ -4154,6 +4173,18 @@ impl GitBackend for CliBackend {
         sink: &mut dyn FnMut(PathCommit),
     ) -> Result<(), GitError> {
         self.stream_path_log(toplevel, start, paths, cancel, sink)
+    }
+
+    fn line_log(
+        &self,
+        toplevel: &Path,
+        start: &str,
+        path: &Path,
+        range: LineRange,
+        cancel: &CancelToken,
+        sink: &mut dyn FnMut(LineCommit),
+    ) -> Result<(), GitError> {
+        self.stream_line_log(toplevel, start, path, range, cancel, sink)
     }
 
     fn rename_source(
