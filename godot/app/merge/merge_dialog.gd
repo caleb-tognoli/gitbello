@@ -14,7 +14,10 @@ extends ConfirmationDialog
 ## a failed preview leaves the chips, one line and Close. Rebase checks its
 ## commits one by one when it is picked. Compare, at the footer's left,
 ## closes the dialog to read the merge's two sides in Compare, whose
-## Merge… opens it again with the strategy that was picked.
+## Merge… opens it again with the strategy that was picked. Each strategy's
+## segment has a hover card with what it makes of the history (a
+## `MergeSketch` of this merge's branches and counts); a greyed one keeps its
+## reason.
 
 ## Cherry-pick `oids` (oldest first) onto the current branch, shown as
 ## `shown`; `no_commit` leaves the result in Changes, `shelve` puts the local
@@ -29,6 +32,15 @@ signal compare_requested(target: String)
 ## Rebase with Move branches above on: Restack the current branch's stack as
 ## the box's check found (docs/STACKS.md).
 signal restack_requested()
+
+## A strategy segment whose hover card `make` builds (null: its plain
+## tooltip, the reason a greyed one has).
+class StrategyButton extends Button:
+	var make: Callable
+
+	func _make_custom_tooltip(_for_text: String) -> Object:
+		return make.call() if make.is_valid() else null
+
 
 const THEME_TYPE: StringName = &"MergeDialog"
 const BADGE: StringName = &"SummaryBadge"
@@ -216,7 +228,8 @@ func _ready() -> void:
 	var group: ButtonGroup = ButtonGroup.new()
 	for entry: Array in STRATEGIES + PICK_STRATEGIES:
 		var id: String = entry[0]
-		var button: Button = Button.new()
+		var button: StrategyButton = StrategyButton.new()
+		button.make = func() -> TooltipCard: return strategy_card(id)
 		button.theme_type_variation = &"ViewTab"
 		button.toggle_mode = true
 		button.button_group = group
@@ -362,6 +375,11 @@ func strategy_reason(id: String) -> String:
 	return _segments[id].tooltip_text if _segments.has(id) else ""
 
 
+## Strategy `id`'s segment (for visual scripts: where its card shows).
+func strategy_button(id: String) -> Button:
+	return _segments.get(id, null)
+
+
 ## The badges' texts in order, or the checking or final line (for tests).
 func summary_texts() -> PackedStringArray:
 	var out: PackedStringArray = PackedStringArray()
@@ -476,6 +494,87 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 
 ## Lays the dialog out for the preview and the strategy.
 func _render() -> void:
+	_render_rows()
+	# Enabled segments show their card once there is something to draw.
+	var known: bool = not _pick.is_empty() if is_picking() else not _preview.is_empty()
+	for id: String in _segments:
+		var button: Button = _segments[id]
+		if known and button.visible and not button.disabled:
+			button.tooltip_text = _card_title(id)
+
+
+## The hover card of strategy `id`'s segment, or null while it is greyed or
+## nothing is known yet.
+func strategy_card(id: String) -> TooltipCard:
+	if not _segments.has(id) or _segments[id].disabled or not _segments[id].visible:
+		return null
+	var own: int = 0
+	var incoming: int = 0
+	var source: String = _shown
+	if is_picking():
+		if _pick.is_empty():
+			return null
+		incoming = _pick_count()
+		source = ""
+	else:
+		if _preview.is_empty():
+			return null
+		own = int(_preview.get("own_count", 0)) + int(_preview.get("own_merges", 0))
+		incoming = int(_preview.get("commit_count", 0))
+	var card: TooltipCard = TooltipCard.new().title(_card_title(id)).fact(_card_fact(id))
+	card.add_child(MergeSketch.new().show_strategy(id, _here(), source, own, incoming))
+	return card
+
+
+## How many commits the cherry-pick check found to pick.
+func _pick_count() -> int:
+	var to_pick: PackedStringArray = _pick.get("to_pick", PackedStringArray())
+	return to_pick.size()
+
+
+## A strategy card's title: what the strategy does, as its button says it.
+func _card_title(id: String) -> String:
+	var into: String = MergeSketch.short_name(_here())
+	var picks: int = _pick_count()
+	match id:
+		"merge":
+			return tr("Create merge commit")
+		"squash":
+			return tr("Squash %s") % _commits_text(int(_preview.get("commit_count", 0)))
+		"ff":
+			return tr("Fast-forward %s") % into
+		"rebase":
+			return tr("Rebase %s") % into
+		"pick":
+			return tr("Cherry-pick") if picks == 1 else tr("Cherry-pick %d commits") % picks
+		"changes":
+			return tr("Bring into Changes") if picks == 1 else tr("Bring %d commits into Changes") % picks
+	return ""
+
+
+## A strategy card's line under the title: what happens to the history.
+func _card_fact(id: String) -> String:
+	var into: String = MergeSketch.short_name(_here())
+	var picks: int = _pick_count()
+	var source: String = MergeSketch.short_name(_shown)
+	match id:
+		"merge":
+			return tr("A merge commit joins %s into %s") % [source, into]
+		"squash":
+			return tr("%s's changes become one new commit on %s") % [source, into]
+		"ff":
+			return tr("%s moves to %s") % [into, source]
+		"rebase":
+			return tr("%s's commits are replayed on %s") % [into, source]
+		"pick":
+			return tr("Copied onto %s as a new commit") % into if picks == 1 \
+					else tr("Copied onto %s as new commits") % into
+		"changes":
+			return tr("The changes are left uncommitted on %s") % into
+	return ""
+
+
+func _render_rows() -> void:
 	var picking: bool = not _picks.is_empty()
 	_source_button.visible = not picking
 	_pick_chip.visible = picking

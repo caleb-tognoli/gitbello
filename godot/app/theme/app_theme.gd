@@ -1143,6 +1143,16 @@ static func _add_history(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"node_radius", &"GraphView", 4)
 	# Dash length of an edge that skips commits hidden by only-matches.
 	theme.set_constant(&"gap_dash", &"GraphView", 3)
+	# MergeSketch: a strategy's result in its hover card (lanes and nodes
+	# from GraphView), the result's new commits as rings in the accent.
+	theme.set_constant(&"step", &"MergeSketch", 18)
+	theme.set_constant(&"lane_gap", &"MergeSketch", 22)
+	theme.set_constant(&"label_gap", &"MergeSketch", 6)
+	theme.set_constant(&"dim_percent", &"MergeSketch", 40)
+	theme.set_color(&"result_color", &"MergeSketch", p.accent)
+	theme.set_color(&"label_color", &"MergeSketch", p.text_muted)
+	theme.set_color(&"background_color", &"MergeSketch", p.raised)
+	theme.set_font_size(&"font_size", &"MergeSketch", 12)
 	theme.set_color(&"subject_color", &"CommitList", p.text)
 	# History search: rows it does not match fade, the query is highlighted
 	theme.set_color(&"dim_subject_color", &"CommitList", Color(p.text, 0.4))

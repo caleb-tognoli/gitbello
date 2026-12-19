@@ -274,6 +274,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   "cherry picked from commit" line (off by default).
 - Commit anyway also finishes a merge, cherry-pick or revert whose commit a hook rejected.
 - Commits in the merge dialog are listed by subject, without hashes.
+- Hovering a strategy in the merge dialog (Merge, Squash, Fast-forward, Rebase, and
+  cherry-pick's Commit and Leave in Changes) shows a card with a small sketch of what it
+  makes of the history, drawn with this merge's branch names and commit counts.
 
 ### Stacked branches
 - Restack… checks the whole stack first: a row per branch with the commits it moves,

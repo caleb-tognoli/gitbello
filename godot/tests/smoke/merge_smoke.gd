@@ -73,6 +73,16 @@ func run() -> void:
 	expect_eq(dialog.strategy(), "merge", "a diverged branch merges by default")
 	expect(not dialog.strategy_enabled("ff"), "it cannot fast-forward")
 	expect_eq(dialog.strategy_reason("ff"), "main has commits topic doesn't", "the reason shows")
+	# Each enabled strategy's hover card sketches its result; a greyed one
+	# keeps its reason.
+	var card: TooltipCard = dialog.strategy_card("squash")
+	expect(card != null and card.texts()[0] == "Squash 2 commits", "Squash's card says what it does")
+	var sketch: MergeSketch = card.get_child(card.get_child_count() - 1) as MergeSketch if card != null else null
+	expect(sketch != null and sketch.summary().contains("topic: 2 dimmed"),
+			"with a sketch of topic's commits: %s" % (sketch.summary() if sketch != null else ""))
+	if card != null:
+		card.free()
+	expect(dialog.strategy_card("ff") == null, "a greyed strategy has no card")
 	expect(dialog.message_edit().visible and dialog.message_edit().text == "Merge branch 'topic'",
 			"the message shows git's: %s" % dialog.message_edit().text)
 	expect(dialog.set_strategy("squash"), "Squash can be picked")

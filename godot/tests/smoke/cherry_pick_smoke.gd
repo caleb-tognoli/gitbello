@@ -58,6 +58,11 @@ func run() -> void:
 	expect(not dialog.compare_button().visible and not dialog.message_edit().visible, "no Compare, no message")
 	expect(dialog.set_strategy("changes"), "Leave in Changes can be picked")
 	expect_eq(ok.text, "Bring into Changes", "the button says where it goes")
+	var card: TooltipCard = dialog.strategy_card("changes")
+	expect(card != null and card.texts() == PackedStringArray(["Bring into Changes", "The changes are left uncommitted on main", ""]),
+			"Leave in Changes' hover card: %s" % (card.texts() if card != null else PackedStringArray()))
+	if card != null:
+		card.free()
 	var head: String = _tip(session, "main")
 	ok.pressed.emit()
 	expect(await wait_until(func() -> bool: return session.change_index("topic.txt") >= 0), "topic.txt arrives in Changes")

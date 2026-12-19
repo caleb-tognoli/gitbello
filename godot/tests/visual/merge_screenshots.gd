@@ -8,7 +8,11 @@ extends Node
 ## Rebase (a check that stops on a conflict, a clean one with pushed commits and
 ## a merge, the undo strip and Undo), the dialog's Compare with Compare's
 ## Merge… that opens it again, and Cherry-pick (one commit, two stopping on a
-## conflict, commits main has, local edits, Leave in Changes and Commit). Keys
+## conflict, commits main has, local edits, Leave in Changes and Commit). Each
+## strategy's hover card is drawn in under its segment (`card-*`, with a 2x
+## crop; the sketch's summary printed): Merge with a long source name, Merge
+## and Squash, Fast-forward, Rebase, Merge with `--long`'s many commits,
+## cherry-pick's Commit and Leave in Changes, then light. Keys
 ## go through the viewport like a user's. Pass --repo=<repo built by
 ## tests/visual/merge_prep.sh> --out=<directory>, set GITBELLO_CONFIG to a
 ## scratch config and launch windowed; --long also shoots the scrolling commit
@@ -93,6 +97,7 @@ func _ready() -> void:
 	ops.merge_into_current(long_name, long_name)
 	await _wait(shown)
 	await _shot("dialog-long-name")
+	await _card_shot(dialog, "merge", "card-merge-long-name")
 	dialog.hide()
 	ops.merge_into_current(picked, picked)
 	await _wait(shown)
@@ -171,6 +176,8 @@ func _ready() -> void:
 	ops.merge_into_current("clean", "clean")
 	await _wait(shown)
 	await _shot("dialog-clean")
+	await _card_shot(dialog, "merge", "card-merge")
+	await _card_shot(dialog, "squash", "card-squash")
 	dialog.set_strategy("squash")
 	await _shot("dialog-clean-squash")
 	# Compare: the two sides in Compare, whose Merge… opens the dialog again.
@@ -187,6 +194,7 @@ func _ready() -> void:
 	ops.merge_into_current("ahead", "ahead")
 	await _wait(shown)
 	await _shot("dialog-fast-forward")
+	await _card_shot(dialog, "ff", "card-fast-forward")
 	dialog.set_strategy("merge")
 	await _shot("dialog-fast-forward-as-merge")
 	dialog.hide()
@@ -196,6 +204,7 @@ func _ready() -> void:
 		ops.merge_into_current("long", "long")
 		await _wait(shown)
 		await _shot("dialog-long-list")
+		await _card_shot(dialog, "merge", "card-merge-long-list")
 		var list: ScrollContainer = dialog.commits_section().scroll()
 		list.scroll_vertical = int(list.get_v_scroll_bar().max_value)
 		await _shot("dialog-long-list-end")
@@ -238,6 +247,8 @@ func _ready() -> void:
 	ops.merge_into_current("topic", "topic")
 	await _wait(shown)
 	await _shot("dialog-conflicts-light")
+	await _card_shot(dialog, "merge", "card-merge-light")
+	await _card_shot(dialog, "squash", "card-squash-light")
 	dialog.compare_button().pressed.emit()
 	await _wait(func() -> bool: return view.compare().has_comparison() and view.compare().bar_button("merge").visible)
 	await _shot("compare-from-dialog-light", 30)
@@ -283,6 +294,7 @@ func _ready() -> void:
 	await _shot("rebase-checking", 2)
 	await _wait(func() -> bool: return dialog.summary_texts().has("No conflicts"))
 	await _shot("rebase-clean")
+	await _card_shot(dialog, "rebase", "card-rebase")
 	dialog.hide()
 	Actions.run_action(&"view.theme_light")
 	ops.merge_into_current("refs/heads/main", "main")
@@ -290,6 +302,7 @@ func _ready() -> void:
 	dialog.set_strategy("rebase")
 	await _wait(func() -> bool: return dialog.summary_texts().has("No conflicts"))
 	await _shot("rebase-clean-light")
+	await _card_shot(dialog, "rebase", "card-rebase-light")
 	dialog.hide()
 	Actions.run_action(&"view.theme_dark")
 	ops.merge_into_current("refs/heads/main", "main")
@@ -324,6 +337,8 @@ func _ready() -> void:
 	ops.cherry_pick(picks["topic"], "Add the topic notes")
 	await _wait(checked)
 	await _shot("pick-one")
+	await _card_shot(dialog, "pick", "card-pick")
+	await _card_shot(dialog, "changes", "card-leave-in-changes")
 	dialog.set_strategy("changes")
 	await _shot("pick-one-leave-in-changes")
 	dialog.hide()
@@ -384,6 +399,7 @@ func _ready() -> void:
 	await _wait(checked)
 	dialog.set_strategy("changes")
 	await _shot("pick-one-leave-in-changes-light")
+	await _card_shot(dialog, "pick", "card-pick-light")
 	dialog.hide()
 	ops.cherry_pick_commits(PackedStringArray([picks["rework~1"], picks["rework"]]))
 	await _wait(checked)
@@ -452,6 +468,43 @@ func _wait(condition: Callable, timeout_ms: int = 30_000) -> bool:
 		await get_tree().process_frame
 	print("TIMEOUT at step ", _step + 1)
 	return bool(condition.call())
+
+
+## The dialog with strategy `id`'s hover card drawn in under its segment, as
+## the tooltip shows it, and a 2x crop of the segment and the card; prints
+## the card's lines and the sketch's summary.
+func _card_shot(dialog: MergeDialog, id: String, step: String) -> void:
+	var segment: Button = dialog.strategy_button(id)
+	var card: TooltipCard = dialog.strategy_card(id)
+	if segment == null or card == null:
+		printerr("merge_screenshots: %s: no card for %s" % [step, id])
+		return
+	var panel: PanelContainer = PanelContainer.new()
+	panel.theme_type_variation = &"TooltipPanel"
+	# Out of the segment's layout, over the dialog, where the tooltip shows.
+	panel.top_level = true
+	panel.add_child(card)
+	segment.add_child(panel)
+	for frame: int in 2:
+		await get_tree().process_frame
+	var at: Rect2 = segment.get_global_rect()
+	panel.size = panel.get_combined_minimum_size()
+	# Where the tooltip would show, kept inside the dialog (a real tooltip is
+	# its own window; a drawn-in one is cut at the dialog's edge).
+	var x: float = minf(at.position.x + at.size.x / 2.0, float(dialog.size.x) - panel.size.x - 8.0)
+	panel.global_position = Vector2(maxf(8.0, x), at.end.y + 6.0)
+	var sketch: MergeSketch = card.get_child(card.get_child_count() - 1) as MergeSketch
+	print("  card %s: %s · %s" % [step, card.texts(), sketch.summary() if sketch != null else "(no sketch)"])
+	await _shot(step)
+	var image: Image = get_viewport().get_texture().get_image()
+	var area: Rect2 = at.merge(panel.get_global_rect()).grow(12.0)
+	area.position += Vector2(dialog.position)
+	var crop: Rect2i = Rect2i(area).intersection(Rect2i(Vector2i.ZERO, image.get_size()))
+	var big: Image = image.get_region(crop)
+	big.resize(crop.size.x * 2, crop.size.y * 2, Image.INTERPOLATE_NEAREST)
+	big.save_png(_out.path_join("%02d-%s-2x.png" % [_step, step]))
+	panel.queue_free()
+	await get_tree().process_frame
 
 
 ## Saves `NN-<name>.png` after the frame settles.
