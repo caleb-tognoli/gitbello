@@ -628,6 +628,15 @@ impl RepoSession {
             .unwrap_or_default()
     }
 
+    /// How this worktree learns about changes: `watched`, `remote` (a
+    /// network or remote file system, polled) or `unavailable` (its folders
+    /// could not be watched, polled).
+    #[func]
+    fn watch_mode(&self) -> GString {
+        let key = self.key.clone();
+        gstr(runtime_cell::with(|rt| rt.watch_mode(&key).name()).unwrap_or("watched"))
+    }
+
     #[func]
     fn can_fetch(&self) -> bool {
         self.read(RepoState::can_fetch).unwrap_or(false)

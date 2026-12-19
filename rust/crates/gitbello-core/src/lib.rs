@@ -46,6 +46,7 @@ pub mod paths;
 pub mod png;
 pub mod profiles;
 pub mod range_diff;
+pub mod remote_fs;
 pub mod repo;
 pub mod reset;
 pub mod restack;

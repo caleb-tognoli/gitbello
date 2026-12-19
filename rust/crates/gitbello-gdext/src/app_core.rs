@@ -26,8 +26,8 @@ use gitbello_core::palette;
 use gitbello_core::patch;
 use gitbello_core::paths;
 use gitbello_core::runtime::{
-    DiffSlot, JobState, Runtime, RuntimeEvent, FALLBACK_DEFAULT_BRANCH, PROFILES_WRITE_JOB_LABEL,
-    REPOSITORY_JOB_LABELS,
+    DiffSlot, JobState, Runtime, RuntimeEvent, WatchMode, FALLBACK_DEFAULT_BRANCH,
+    PROFILES_WRITE_JOB_LABEL, REPOSITORY_JOB_LABELS,
 };
 use gitbello_core::ui_state::{self, UiState};
 
@@ -838,6 +838,24 @@ impl AppCore {
     fn focus_in(&self, session: Gd<RepoSession>) {
         let key = session.bind().key().to_path_buf();
         runtime_cell::with(|rt| rt.on_focus(&key));
+    }
+
+    /// The worktree on screen while the window has focus, null while it is
+    /// in the background: polled worktrees refresh often only while shown.
+    #[func]
+    fn set_foreground(&self, session: Option<Gd<RepoSession>>) {
+        let key = session.map(|s| s.bind().key().to_path_buf());
+        runtime_cell::with(|rt| rt.set_foreground(key.as_deref()));
+    }
+
+    /// Makes every worktree `watched`, `remote` or `unavailable` (not
+    /// watched at all), as `RepoSession.watch_mode()` names them; "" goes
+    /// back to what their folders say for those opened next. For smoke tests
+    /// and visual scripts.
+    #[func]
+    fn force_watch_mode(&self, mode: GString) {
+        let mode = WatchMode::from_name(&mode.to_string());
+        runtime_cell::with(|rt| rt.force_watch_mode(mode));
     }
 
     /// Why the repository library could not be read (it starts empty and

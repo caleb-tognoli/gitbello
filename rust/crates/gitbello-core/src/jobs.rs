@@ -419,6 +419,8 @@ pub enum JobOutput {
     Opened {
         toplevel: PathBuf,
         paths: RepoPaths,
+        /// On a network or remote file system (see [`crate::remote_fs`]).
+        remote: bool,
     },
     /// What Home shows of a repository without a tab.
     Summary(Box<RepoSummary>),

@@ -3,7 +3,8 @@ extends Node
 ## hovers (pushed mouse moves) over the view switch, the branch and Sync
 ## buttons, the commit button (greyed, with why), a diff's mode and whole-file
 ## buttons, History's next-match button and a worktree chip, the repository
-## tab's card of worktrees (drawn in); the palette's
+## tab's card of worktrees (drawn in), also for a network folder and for
+## a worktree that cannot be watched (forced: `Core.force_watch_mode`); the palette's
 ## disabled reasons; then the light theme. Each shot prints the card's lines
 ## (a palette shot its rows and hints). Pass --repo=<CLI fixture repo-1>
 ## --out=<directory>, with GITBELLO_CONFIG set to a scratch config, windowed
@@ -66,6 +67,7 @@ func _ready() -> void:
 	if not chips.is_empty():
 		await _hover_shot("worktree-chip", chips[0])
 	await _hover_tab_shot("repo-tab")
+	await _watch_mode_shots("")
 
 	page.show_view(WorktreeView.View.HISTORY)
 	await _settle(30)
@@ -87,11 +89,23 @@ func _ready() -> void:
 	await _hover_shot("sync-button-light", view._sync_button)
 	await _hover_shot("commit-button-light", changes.commit_box()._commit_button)
 	await _hover_tab_shot("repo-tab-light")
+	await _watch_mode_shots("-light")
 	await _palette_shot("shelf", "palette-shelf-light")
 
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
 	get_tree().quit(0)
+
+
+## The tab card of a polled worktree: a network folder's, then one that
+## cannot be watched; then back to watched.
+func _watch_mode_shots(suffix: String) -> void:
+	Core.force_watch_mode("remote")
+	await _hover_tab_shot("repo-tab-network" + suffix)
+	Core.force_watch_mode("unavailable")
+	await _hover_tab_shot("repo-tab-unwatched" + suffix)
+	Core.force_watch_mode("watched")
+	Core.force_watch_mode("")
 
 
 ## The shown repository tab's card, drawn in under the tab: a tab's tooltip

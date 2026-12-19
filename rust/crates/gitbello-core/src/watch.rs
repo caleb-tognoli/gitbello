@@ -43,6 +43,11 @@ pub const BUSY_HOLD: Duration = Duration::from_secs(30);
 /// burst simply counts as a status change.
 const MAX_PATHS_PER_BURST: usize = 512;
 
+/// A burst of at least this many events gets a full refresh once reported:
+/// bursts this big are what overflow the OS's event buffer, and on Windows
+/// notify drops the events of a full buffer without saying so.
+pub const BIG_BURST: usize = 1000;
+
 #[derive(Debug, Error)]
 pub enum WatchError {
     #[error("cannot watch {path}: {source}")]
@@ -105,6 +110,139 @@ impl WatchTarget {
         }
         roots
     }
+
+    /// Directories to watch recursively. Watching folder by folder, only
+    /// the git dirs: the worktree's folders are watched one by one.
+    fn recursive_roots(&self, per_folder: bool) -> Vec<PathBuf> {
+        if !per_folder {
+            return self.roots();
+        }
+        let mut roots = vec![self.common_dir.clone()];
+        if !self.git_dir.starts_with(&self.common_dir) {
+            roots.push(self.git_dir.clone());
+        }
+        roots
+    }
+}
+
+/// The worktree folders watched one by one, per repository key, and how many
+/// repositories need each (linked worktrees can nest).
+#[derive(Default)]
+struct Folders {
+    by_repo: HashMap<PathBuf, HashSet<PathBuf>>,
+    needed: HashMap<PathBuf, usize>,
+}
+
+impl Folders {
+    /// Records `dir` for `repo`; whether it needs a watch of its own now.
+    fn add(&mut self, repo: &Path, dir: &Path) -> bool {
+        if !self
+            .by_repo
+            .entry(repo.to_path_buf())
+            .or_default()
+            .insert(dir.to_path_buf())
+        {
+            return false;
+        }
+        let needed = self.needed.entry(dir.to_path_buf()).or_insert(0);
+        *needed += 1;
+        *needed == 1
+    }
+
+    /// Forgets `repo`'s folders; those no repository needs any more.
+    fn remove_repo(&mut self, repo: &Path) -> Vec<PathBuf> {
+        let mut unneeded = Vec::new();
+        for dir in self.by_repo.remove(repo).unwrap_or_default() {
+            if let Some(needed) = self.needed.get_mut(&dir) {
+                *needed -= 1;
+                if *needed == 0 {
+                    self.needed.remove(&dir);
+                    unneeded.push(dir);
+                }
+            }
+        }
+        unneeded
+    }
+}
+
+/// What watching folder by folder shares between the watcher and its thread.
+struct PerFolder {
+    watcher: Arc<Mutex<RecommendedWatcher>>,
+    targets: Arc<Mutex<Vec<WatchTarget>>>,
+    folders: Arc<Mutex<Folders>>,
+    /// Repositories whose folders could not all be watched (inotify's limit
+    /// reached, say): they refresh by polling instead.
+    degraded: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+impl PerFolder {
+    /// Watches `starts` and the folders below them in `target`'s worktree,
+    /// skipping `.git` and the folders git ignores. Gives up on the first
+    /// folder that cannot be watched and marks the repository degraded.
+    fn walk(&self, backend: &dyn GitBackend, target: &WatchTarget, starts: Vec<PathBuf>) {
+        let skip: HashSet<PathBuf> = backend
+            .ignored_entries(&target.worktree, &CancelToken::new())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|path| {
+                let text = slash(&path);
+                let dir = text.strip_suffix('/')?;
+                Some(target.worktree.join(dir))
+            })
+            .collect();
+        let mut stack = starts;
+        while let Some(dir) = stack.pop() {
+            if skip.contains(&dir) || dir.file_name().is_some_and(|name| name == ".git") {
+                continue;
+            }
+            if !dir.starts_with(&target.worktree) {
+                continue;
+            }
+            // Closed meanwhile: stop.
+            if !self
+                .targets
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|t| t.repo == target.repo)
+            {
+                return;
+            }
+            let fresh = self
+                .folders
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .add(&target.repo, &dir);
+            if fresh {
+                let watched = self
+                    .watcher
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .watch(&dir, RecursiveMode::NonRecursive);
+                match watched {
+                    Ok(()) => {}
+                    // Deleted since it was listed.
+                    Err(_) if !dir.is_dir() => continue,
+                    Err(_) => {
+                        self.degraded
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(target.repo.clone());
+                        return;
+                    }
+                }
+            }
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                // Symbolic links are not followed.
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    stack.push(entry.path());
+                }
+            }
+        }
+    }
 }
 
 /// How a changed path affects a repository.
@@ -166,6 +304,10 @@ struct Burst {
     refresh: RefreshSet,
     files: HashSet<PathBuf>,
     overflow: bool,
+    /// Changes recorded, ignored files' included (see [`BIG_BURST`]).
+    events: usize,
+    /// Folders made or moved into the worktree (watching folder by folder).
+    new_folders: HashSet<PathBuf>,
     first: Instant,
     last: Instant,
     /// The last git-dir change (a refresh other than a file's status).
@@ -238,13 +380,23 @@ fn due_early(burst: &Burst, now: Instant, debounce: Duration) -> Option<RefreshS
 
 enum Message {
     Fs(notify::Result<notify::Event>),
+    /// Watch a newly opened worktree's folders (watching folder by folder).
+    Walk(PathBuf),
     Stop,
 }
 
+/// Whether worktrees are watched folder by folder by default: on Linux, where
+/// a recursive watch puts an inotify watch on every folder, ignored ones
+/// (`node_modules`, `target`) included, and runs out of them.
+pub const PER_FOLDER: bool = cfg!(target_os = "linux");
+
 /// Watches open worktrees and reports which refreshes they need.
 pub struct RepoWatcher {
-    watcher: Mutex<RecommendedWatcher>,
+    watcher: Arc<Mutex<RecommendedWatcher>>,
     targets: Arc<Mutex<Vec<WatchTarget>>>,
+    folders: Arc<Mutex<Folders>>,
+    degraded: Arc<Mutex<Vec<PathBuf>>>,
+    per_folder: bool,
     held: Held,
     tx: Sender<Message>,
     thread: Option<JoinHandle<()>>,
@@ -258,6 +410,17 @@ impl RepoWatcher {
         debounce: Duration,
         on_change: impl Fn(&Path, RefreshSet) + Send + 'static,
     ) -> Result<Self, WatchError> {
+        Self::with_mode(backend, debounce, PER_FOLDER, on_change)
+    }
+
+    /// [`RepoWatcher::new`], watching worktrees folder by folder or not
+    /// (tests run both on every platform).
+    pub fn with_mode(
+        backend: Arc<dyn GitBackend>,
+        debounce: Duration,
+        per_folder: bool,
+        on_change: impl Fn(&Path, RefreshSet) + Send + 'static,
+    ) -> Result<Self, WatchError> {
         let (tx, rx) = mpsc::channel::<Message>();
         let fs_tx = tx.clone();
         let watcher = notify::recommended_watcher(move |event| {
@@ -267,10 +430,19 @@ impl RepoWatcher {
             path: PathBuf::new(),
             source,
         })?;
+        let watcher = Arc::new(Mutex::new(watcher));
         let targets = Arc::new(Mutex::new(Vec::new()));
+        let folders: Arc<Mutex<Folders>> = Arc::default();
+        let degraded: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
         let held: Held = Arc::default();
         let thread_targets = Arc::clone(&targets);
         let thread_held = Arc::clone(&held);
+        let walker = per_folder.then(|| PerFolder {
+            watcher: Arc::clone(&watcher),
+            targets: Arc::clone(&targets),
+            folders: Arc::clone(&folders),
+            degraded: Arc::clone(&degraded),
+        });
         let on_change: OnChange = Box::new(on_change);
         let thread = thread::Builder::new()
             .name("gitbello-watch".into())
@@ -279,6 +451,7 @@ impl RepoWatcher {
                     &rx,
                     &thread_targets,
                     &thread_held,
+                    walker.as_ref(),
                     backend.as_ref(),
                     debounce,
                     &on_change,
@@ -286,12 +459,34 @@ impl RepoWatcher {
             })
             .ok();
         Ok(Self {
-            watcher: Mutex::new(watcher),
+            watcher,
             targets,
+            folders,
+            degraded,
+            per_folder,
             held,
             tx,
             thread,
         })
+    }
+
+    /// The repositories whose folders could not all be watched since the
+    /// last call (watching folder by folder): they need polling.
+    pub fn take_degraded(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut *self.degraded.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The worktree folders of `repo` watched one by one (none when not
+    /// watching folder by folder).
+    pub fn watched_folders(&self, repo: &Path) -> Vec<PathBuf> {
+        let folders = self.folders.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut dirs: Vec<PathBuf> = folders
+            .by_repo
+            .get(repo)
+            .map(|dirs| dirs.iter().cloned().collect())
+            .unwrap_or_default();
+        dirs.sort();
+        dirs
     }
 
     pub fn watch(&self, target: &WatchTarget) -> Result<(), WatchError> {
@@ -301,8 +496,12 @@ impl RepoWatcher {
         if targets.iter().any(|t| t.repo == target.repo) {
             return Ok(());
         }
-        let watched: HashSet<PathBuf> = targets.iter().flat_map(WatchTarget::roots).collect();
-        for root in target.roots() {
+        let per_folder = self.per_folder;
+        let watched: HashSet<PathBuf> = targets
+            .iter()
+            .flat_map(|t| t.recursive_roots(per_folder))
+            .collect();
+        for root in target.recursive_roots(per_folder) {
             if watched.iter().any(|w| root.starts_with(w)) {
                 continue;
             }
@@ -313,7 +512,12 @@ impl RepoWatcher {
                     source,
                 })?;
         }
+        let repo = target.repo.clone();
         targets.push(target);
+        if per_folder {
+            // The walk asks git which folders are ignored: off this thread.
+            let _ = self.tx.send(Message::Walk(repo));
+        }
         Ok(())
     }
 
@@ -335,11 +539,23 @@ impl RepoWatcher {
         };
         let removed = targets.remove(pos);
         set_held(&self.held, repo, None);
-        let still_needed: HashSet<PathBuf> = targets.iter().flat_map(WatchTarget::roots).collect();
-        for root in removed.roots() {
+        let per_folder = self.per_folder;
+        let still_needed: HashSet<PathBuf> = targets
+            .iter()
+            .flat_map(|t| t.recursive_roots(per_folder))
+            .collect();
+        for root in removed.recursive_roots(per_folder) {
             if !still_needed.iter().any(|w| root.starts_with(w)) {
                 let _ = watcher.unwatch(&root);
             }
+        }
+        let unneeded = self
+            .folders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove_repo(repo);
+        for dir in unneeded {
+            let _ = watcher.unwatch(&dir);
         }
     }
 }
@@ -357,6 +573,7 @@ fn debounce_loop(
     rx: &Receiver<Message>,
     targets: &Mutex<Vec<WatchTarget>>,
     held: &Mutex<HashMap<PathBuf, PathBuf>>,
+    walker: Option<&PerFolder>,
     backend: &dyn GitBackend,
     debounce: Duration,
     on_change: &OnChange,
@@ -365,6 +582,13 @@ fn debounce_loop(
     loop {
         match rx.recv_timeout(debounce / 4) {
             Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Message::Walk(repo)) => {
+                let target = targets_now(targets).into_iter().find(|t| t.repo == repo);
+                if let (Some(walker), Some(target)) = (walker, target) {
+                    let start = target.worktree.clone();
+                    walker.walk(backend, &target, vec![start]);
+                }
+            }
             // The OS dropped events (inotify overflow, FSEvents rescan) or the
             // watcher failed: anything may have changed.
             Ok(Message::Fs(Ok(event))) if event.need_rescan() => {
@@ -376,9 +600,18 @@ fn debounce_loop(
             Ok(Message::Fs(Ok(event))) if !changes_content(&event.kind) => {}
             Ok(Message::Fs(Ok(event))) => {
                 let targets = targets.lock().unwrap_or_else(PoisonError::into_inner);
+                let new_folder = walker.is_some() && may_add_folder(&event.kind);
                 for path in &event.paths {
+                    let folder = new_folder && path.is_dir();
                     for target in targets.iter() {
-                        record(&mut bursts, target, classify(target, path));
+                        let change = classify(target, path);
+                        let in_worktree = matches!(change, Change::WorktreeFile(_));
+                        record(&mut bursts, target, change);
+                        if folder && in_worktree {
+                            if let Some(burst) = bursts.get_mut(&target.repo) {
+                                burst.new_folders.insert(path.clone());
+                            }
+                        }
                     }
                 }
             }
@@ -418,7 +651,17 @@ fn debounce_loop(
             let Some(burst) = bursts.remove(&repo) else {
                 continue;
             };
+            // Watch the burst's new folders before the refresh reads them, so
+            // what is written there next is not missed.
+            if let Some(walker) = walker.filter(|_| !burst.new_folders.is_empty()) {
+                if let Some(target) = targets_now(targets).into_iter().find(|t| t.repo == repo) {
+                    walker.walk(backend, &target, burst.new_folders.into_iter().collect());
+                }
+            }
             let mut refresh = burst.refresh;
+            if burst.events >= BIG_BURST {
+                refresh = RefreshSet::all();
+            }
             if burst.hold.is_some() {
                 set_held(held, &repo, None);
             }
@@ -489,7 +732,7 @@ fn targets_now(targets: &Mutex<Vec<WatchTarget>>) -> Vec<WatchTarget> {
 /// The targets that may have missed events at `paths` (from a rescan flag or a
 /// watcher error): those whose watched roots hold one of them, or every target
 /// when the OS gave no paths. Each then needs a full refresh. Windows reports no
-/// overflow through notify, so there the focus-in refresh is the only fallback.
+/// overflow through notify: there a [`BIG_BURST`] gets one instead.
 fn missed_targets<'a>(targets: &'a [WatchTarget], paths: &[PathBuf]) -> Vec<&'a WatchTarget> {
     targets
         .iter()
@@ -508,6 +751,18 @@ fn record_missed(bursts: &mut HashMap<PathBuf, Burst>, targets: &[WatchTarget], 
     for target in missed_targets(targets, paths) {
         record(bursts, target, Change::Refresh(RefreshSet::all()));
     }
+}
+
+/// Whether an event can put a new folder in the tree (made, or moved in).
+fn may_add_folder(kind: &EventKind) -> bool {
+    use notify::event::{CreateKind, ModifyKind, RenameMode};
+    matches!(
+        kind,
+        EventKind::Create(CreateKind::Folder | CreateKind::Any)
+            | EventKind::Modify(ModifyKind::Name(
+                RenameMode::To | RenameMode::Both | RenameMode::Any
+            ))
+    )
 }
 
 /// Whether an event can mean changed content. inotify also reports reads
@@ -530,12 +785,15 @@ fn record(bursts: &mut HashMap<PathBuf, Burst>, target: &WatchTarget, change: Ch
         refresh: RefreshSet::EMPTY,
         files: HashSet::new(),
         overflow: false,
+        events: 0,
+        new_folders: HashSet::new(),
         first: now,
         last: now,
         git_last: now,
         hold: None,
     });
     burst.last = now;
+    burst.events += 1;
     match change {
         Change::Refresh(set) => {
             burst.refresh = burst.refresh.union(set);
@@ -648,6 +906,8 @@ mod tests {
             refresh: RefreshSet::EMPTY,
             files,
             overflow: false,
+            events: 0,
+            new_folders: HashSet::new(),
             first,
             last,
             git_last: first,

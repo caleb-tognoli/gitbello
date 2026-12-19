@@ -90,6 +90,7 @@ mod new_worktree;
 mod open_with;
 mod oplog;
 mod patch;
+mod polling;
 mod profiles;
 mod remotes;
 mod repo_search;
@@ -173,6 +174,8 @@ use oplog::OpLogState;
 pub use oplog::{
     OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
 };
+use polling::{Poll, Polling};
+pub use polling::{WatchMode, POLL_BACKGROUND, POLL_FOREGROUND};
 pub use profiles::{PROFILES_WRITE_JOB_LABEL, PROFILE_LINK_JOB_LABEL, SIGNING_KEYS_JOB_LABEL};
 pub use remotes::ADD_REMOTE_JOB_LABEL;
 use repo_search::{repo_search_after_status, search_draft_changed, search_draft_dropped};
@@ -1140,6 +1143,8 @@ pub struct RepoState {
     /// the same delay as the graph, even while the history is hidden (the
     /// undo strip and amend use it).
     head_info_stale: bool,
+    /// How it learns about changes, and its polling (see [`polling`]).
+    poll: Poll,
     /// The history search's query (empty for none) and its search of `graph`.
     search_query: HistoryQuery,
     search: Option<CommitSearch>,
@@ -1257,6 +1262,7 @@ impl RepoState {
             loaded: RefreshSet::EMPTY,
             graph_dirty_since: None,
             head_info_stale: false,
+            poll: Poll::default(),
             search_query: HistoryQuery::default(),
             search: None,
             search_reported: (0, false),
@@ -2753,6 +2759,7 @@ pub struct Runtime {
     avatars: AvatarBook,
     /// Open in ▸'s apps, by file type.
     apps: AppBook,
+    polling: Polling,
 }
 
 impl Runtime {
@@ -2838,6 +2845,7 @@ impl Runtime {
             remote_tags_dir: crate::paths::cache_dir().map(|dir| dir.join("remote-tags")),
             avatars: AvatarBook::from_env(),
             apps: AppBook::system(),
+            polling: Polling::default(),
         }
     }
 
@@ -3269,7 +3277,14 @@ impl Runtime {
                 } else {
                     backend.toplevel(repo, cancel)?
                 };
-                Ok(JobOutput::Opened { toplevel, paths })
+                // Read here: on macOS it runs `mount`.
+                let remote = crate::remote_fs::is_remote(&toplevel)
+                    || crate::remote_fs::is_remote(&paths.common_dir);
+                Ok(JobOutput::Opened {
+                    toplevel,
+                    paths,
+                    remote,
+                })
             }));
     }
 
@@ -5554,6 +5569,7 @@ impl Runtime {
         self.advance_repo_searches(&mut out);
         self.share_with_siblings();
         self.run_auto_fetch(&mut out);
+        self.run_polls();
         self.advance_stacks();
         self.advance_apps(&mut out);
         let latest = self.runner.log().latest_seq();
@@ -5744,13 +5760,26 @@ impl Runtime {
         }
         if label == OPEN_JOB_LABEL {
             match kind {
-                EventKind::Finished(Ok(JobOutput::Opened { toplevel, paths })) => {
-                    if let Some(watcher) = &self.watcher {
-                        let target = WatchTarget::new(&repo, &toplevel, &paths);
-                        if let Err(err) = watcher.watch(&target) {
-                            self.watch_error = Some(err.to_string());
+                EventKind::Finished(Ok(JobOutput::Opened {
+                    toplevel,
+                    paths,
+                    remote,
+                })) => {
+                    // A forced `unavailable` (tests, visual scripts) watches nothing.
+                    let unwatched = self.polling.forced == Some(WatchMode::Unavailable);
+                    let watched = match &self.watcher {
+                        Some(_) if unwatched => false,
+                        Some(watcher) => {
+                            let target = WatchTarget::new(&repo, &toplevel, &paths);
+                            let watched = watcher.watch(&target);
+                            if let Err(err) = &watched {
+                                self.watch_error = Some(err.to_string());
+                            }
+                            watched.is_ok()
                         }
-                    }
+                        None => false,
+                    };
+                    state.poll.opened(self.polling.forced, remote, watched);
                     let root = library_root(&toplevel, &paths);
                     self.library.touch(&root, crate::library::now());
                     let error = self.library.save().err().map(|e| e.to_string());
@@ -6213,6 +6242,11 @@ impl Runtime {
             return;
         }
         if let Some(refresh) = RefreshKind::from_label(&label) {
+            if refresh == RefreshKind::Status
+                && matches!(kind, EventKind::Finished(_) | EventKind::Cancelled)
+            {
+                state.poll.status_landed();
+            }
             match kind {
                 // Nothing changed: no event, so the UI does no work. A file
                 // can still change without its status changing.
@@ -8620,7 +8654,9 @@ fn scan_progress(folders: usize, found: usize) -> Progress {
 }
 
 /// Absolute, symlink-resolved path without Windows' `\\?\` prefix (git and
-/// users expect `C:\...`). Falls back to the input when it does not exist.
+/// users expect `C:\...` and `\\server\share\...`). A folder opened through
+/// a mapped network drive keeps its drive letter rather than the share it
+/// resolves to. Falls back to the input when it does not exist.
 pub fn normalize(path: &Path) -> PathBuf {
     let Ok(canonical) = fs::canonicalize(path) else {
         return path.to_path_buf();
@@ -8628,11 +8664,13 @@ pub fn normalize(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let text = canonical.to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\") {
-            // Only plain drive paths; leave `\\?\UNC\...` alone.
-            if rest.as_bytes().get(1) == Some(&b':') {
-                return PathBuf::from(rest);
+        if text.starts_with(r"\\?\UNC\") && crate::library::has_drive_letter(path) {
+            if let Ok(absolute) = std::path::absolute(path) {
+                return absolute;
             }
+        }
+        if let Some(plain) = crate::library::without_verbatim(&text) {
+            return PathBuf::from(plain);
         }
     }
     canonical

@@ -308,6 +308,9 @@ func _notification(what: int) -> void:
 		var active: RepoTab = current_page()
 		if active != null and active.session != null:
 			Core.focus_in(active.session)
+		_sync_foreground()
+	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_sync_foreground()
 		if Core.theme_choice() == "system":
 			ThemeManager.refresh(self)
 	elif what == NOTIFICATION_THEME_CHANGED and is_node_ready():
@@ -887,6 +890,15 @@ func _update_view() -> void:
 	_queue_fit_tabs()
 
 
+## Tells the core which worktree is on screen while the window has focus:
+## worktrees it polls (network folders, folders it cannot watch) refresh often
+## only while shown (ARCHITECTURE §3.6).
+func _sync_foreground() -> void:
+	var active: RepoTab = current_page()
+	var shown: RepoSession = active.session if active != null and get_window().has_focus() else null
+	Core.set_foreground(shown)
+
+
 func _queue_fit_tabs() -> void:
 	if not _fit_queued:
 		_fit_queued = true
@@ -964,6 +976,7 @@ func _on_tab_changed(index: int) -> void:
 	var active: RepoTab = current_page()
 	if active != null:
 		active.show_shared_view()
+	_sync_foreground()
 	var kind: TabPage = _kind_of(_node_at(index))
 	if kind != null and kind.shown.is_valid():
 		kind.shown.call()
@@ -989,6 +1002,8 @@ func _on_page_state(page: RepoTab) -> void:
 	if index == _tabs.current_tab:
 		_update_view()
 		_save_tabs()
+		# The shown worktree may have changed.
+		_sync_foreground()
 
 
 ## Two tabs of one repository (known once its worktrees are read) become one:
@@ -1049,7 +1064,8 @@ func _tab_card(index: int) -> Control:
 	if page == null:
 		return null
 	var path: String = page.main_worktree()
-	return RepoTabCard.build(page.title(), path if not path.is_empty() else page.repo_path(), page.worktrees())
+	var mode: String = page.session.watch_mode() if page.session != null else "watched"
+	return RepoTabCard.build(page.title(), path if not path.is_empty() else page.repo_path(), page.worktrees(), mode)
 
 
 ## The app's own pages' tab titles and icons, after a language or theme change.

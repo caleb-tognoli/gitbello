@@ -82,7 +82,10 @@ impl RepoEntry {
             return None;
         };
         let path = match table.remove("path") {
-            Some(Value::String(path)) if !path.is_empty() => PathBuf::from(path),
+            // Shares were once saved as `\\?\UNC\…`.
+            Some(Value::String(path)) if !path.is_empty() => {
+                PathBuf::from(without_verbatim(&path).unwrap_or(path))
+            }
             _ => return None,
         };
         let text = |table: &mut Table, key: &str| match table.remove(key) {
@@ -632,6 +635,23 @@ pub fn path_key(path: &Path) -> String {
     }
 }
 
+/// A Windows path without its `\\?\` prefix: `\\?\C:\x` → `C:\x`,
+/// `\\?\UNC\srv\share\x` → `\\srv\share\x`. `None` for any other path.
+pub fn without_verbatim(text: &str) -> Option<String> {
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    let rest = text.strip_prefix(r"\\?\")?;
+    (rest.as_bytes().get(1) == Some(&b':')).then(|| rest.to_owned())
+}
+
+/// Whether `path` starts with a drive letter (`Z:`), as a folder opened
+/// through a mapped drive does.
+pub fn has_drive_letter(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
 /// Unix seconds now.
 pub fn now() -> i64 {
     SystemTime::now()
@@ -845,5 +865,24 @@ mod tests {
             library_root(Path::new("/r/a/sub"), &submodule),
             Path::new("/r/a/sub")
         );
+    }
+
+    #[test]
+    fn spells_shares_without_the_verbatim_prefix() {
+        assert_eq!(
+            without_verbatim(r"\\?\UNC\nas\projects\site").as_deref(),
+            Some(r"\\nas\projects\site")
+        );
+        assert_eq!(without_verbatim(r"\\?\C:\r\a").as_deref(), Some(r"C:\r\a"));
+        assert_eq!(without_verbatim(r"\\nas\projects"), None);
+        assert_eq!(without_verbatim("/r/a"), None);
+        assert!(has_drive_letter(Path::new(r"Z:\site")));
+        assert!(has_drive_letter(Path::new("z:/site")));
+        assert!(!has_drive_letter(Path::new(r"\\nas\projects")));
+        assert!(!has_drive_letter(Path::new("/r/a")));
+
+        // A share saved by an older version loads without the prefix.
+        let (entries, _) = parse("[[repo]]\npath = '\\\\?\\UNC\\nas\\projects\\site'\n").unwrap();
+        assert_eq!(entries[0].path, Path::new(r"\\nas\projects\site"));
     }
 }

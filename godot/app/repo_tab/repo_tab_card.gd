@@ -1,7 +1,9 @@
 class_name RepoTabCard
 extends VBoxContainer
 ## A repo tab's tooltip card (UX.md Repo tabs): the repository's name and its
-## path (wrapped past the theme's `path_width`), then one row per worktree in
+## path (wrapped past the theme's `path_width`), "Network folder" after a
+## globe or "File watching unavailable" when the shown worktree is
+## polled (ARCHITECTURE §3.6), then one row per worktree in
 ## the strip's order: the chip's label (the main worktree's branch after a
 ## home icon, else its folder) with its `StatusMarker`, the branch dimmed, and
 ## in a column after it the operation in progress or the commits to push and
@@ -43,11 +45,23 @@ func _ready() -> void:
 
 
 ## The card of repository `title` at `path` with `worktrees`
-## (`RepoSession.worktrees()` rows).
-static func build(title: String, path: String, worktrees: Array[Dictionary]) -> RepoTabCard:
+## (`RepoSession.worktrees()` rows); `watch_mode` is the shown worktree's
+## (`RepoSession.watch_mode()`).
+static func build(title: String, path: String, worktrees: Array[Dictionary],
+		watch_mode: String = "watched") -> RepoTabCard:
 	var card: RepoTabCard = RepoTabCard.new()
-	card._fill(title, path, worktrees)
+	card._fill(title, path, worktrees, watch_mode)
 	return card
+
+
+## The card's line for a worktree's watch mode, "" when it is watched.
+static func watch_note(watch_mode: String) -> String:
+	match watch_mode:
+		"remote":
+			return "Network folder"
+		"unavailable":
+			return "File watching unavailable"
+	return ""
 
 
 ## What the card shows, for tests: the title, the path, then a line per row
@@ -58,6 +72,8 @@ func texts() -> PackedStringArray:
 	for child: Node in get_children():
 		if child is Label and child.name != "More":
 			out.append((child as Label).text.replace("\n", ""))
+		elif child.name == "Watch":
+			out.append((child.get_node(^"Text") as Label).text)
 	var cells: Array[Node] = _grid.get_children()
 	for i: int in range(0, cells.size(), 3):
 		var name_box: HBoxContainer = cells[i] as HBoxContainer
@@ -84,11 +100,28 @@ func texts() -> PackedStringArray:
 	return out
 
 
-func _fill(title: String, path: String, worktrees: Array[Dictionary]) -> void:
+func _fill(title: String, path: String, worktrees: Array[Dictionary], watch_mode: String) -> void:
 	add_child(_label(title, &"RepoTabCardTitle"))
 	_path = _label(path, &"RepoTabCardDim")
 	_path.name = "Path"
 	add_child(_path)
+	var note: String = watch_note(watch_mode)
+	if not note.is_empty():
+		var watch: HBoxContainer = HBoxContainer.new()
+		watch.name = "Watch"
+		watch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		watch.theme_type_variation = &"RepoTabCardName"
+		if watch_mode == "remote":
+			var icon: TextureRect = TextureRect.new()
+			icon.name = "Icon"
+			icon.texture = AppTheme.icon(&"Globe")
+			icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+			icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			watch.add_child(icon)
+		var text: Label = _label(tr(note), &"RepoTabCardDim")
+		text.name = "Text"
+		watch.add_child(text)
+		add_child(watch)
 	_grid.columns = 3
 	_grid.theme_type_variation = &"RepoTabCardGrid"
 	_grid.mouse_filter = Control.MOUSE_FILTER_IGNORE

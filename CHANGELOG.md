@@ -6,6 +6,21 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Network folders and file watching
+- Repositories on network shares, mapped drives, `\\wsl$` and network or FUSE mounts
+  (NFS, SMB, sshfs) refresh on their own: gitbello checks them every few seconds while
+  they are on screen, every minute otherwise, since edits made on another machine send
+  no file events. The repository tab's card says "Network folder".
+- A share's path shows as `\\server\share\…` (no longer `\\?\UNC\…`), and a
+  repository opened through a mapped drive keeps its drive letter.
+- When a folder can't be watched, gitbello no longer goes quiet until the window
+  regains focus: it checks for changes on a timer, and the tab's card says "File
+  watching unavailable".
+- Linux: worktrees are watched folder by folder, skipping the folders git ignores
+  (`node_modules`, `target`), so large projects no longer use up inotify's watches.
+- A burst of changes too big for the system to report (a checkout, `npm install`) gets
+  a full refresh once it settles, so nothing it changed is missed on Windows.
+
 ### Typing in Search's preview
 - In a search of the working copy, **the preview is the file itself**: click in it and
   type, then Save file (Ctrl+S). The file's matches are found again as you type, in the

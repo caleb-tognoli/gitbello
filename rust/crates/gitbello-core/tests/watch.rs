@@ -25,12 +25,18 @@ struct Harness {
 }
 
 fn watch(repo: &TestRepo, dirs: &[&Path]) -> Harness {
+    watch_with(repo, dirs, false)
+}
+
+/// Watches `dirs`, worktrees folder by folder or recursively.
+fn watch_with(repo: &TestRepo, dirs: &[&Path], per_folder: bool) -> Harness {
     let backend = Arc::new(CliBackend::new(repo.runner().clone()));
     let (tx, changes) = mpsc::channel();
-    let watcher = RepoWatcher::new(backend.clone(), DEBOUNCE, move |repo, set| {
-        let _ = tx.send((repo.to_path_buf(), set));
-    })
-    .expect("create watcher");
+    let watcher =
+        RepoWatcher::with_mode(backend.clone(), DEBOUNCE, per_folder, move |repo, set| {
+            let _ = tx.send((repo.to_path_buf(), set));
+        })
+        .expect("create watcher");
     for dir in dirs {
         let paths = backend
             .repo_paths(dir, &CancelToken::new())
@@ -250,4 +256,71 @@ fn tracked_lists_the_paths_the_index_has() {
         .tracked(repo.path(), &paths[..1], &CancelToken::new())
         .expect("tracked");
     assert_eq!(tracked, [PathBuf::from("a.txt")]);
+}
+
+/// Watching folder by folder (Linux's way, run here on every platform): the
+/// folders git ignores get no watch, a new folder is watched before its
+/// burst is reported (so a file written in it next is seen), and a burst
+/// big enough to overflow the OS's event buffer asks for every refresh.
+#[test]
+fn folder_by_folder_skips_ignored_folders_and_follows_new_ones() {
+    let repo = TestRepo::init();
+    repo.commit(".gitignore", "target/\n*.tmp\n", "ignore");
+    repo.write("src/deep/a.rs", "a\n");
+    repo.write("target/debug/build/x.o", "x");
+    let h = watch_with(&repo, &[repo.path()], true);
+    let root = std::fs::canonicalize(repo.path()).unwrap();
+    let folders = |extra: &[&str]| {
+        let mut want: Vec<PathBuf> = ["", "src", "src/deep"]
+            .iter()
+            .chain(extra)
+            .map(|dir| {
+                if dir.is_empty() {
+                    root.clone()
+                } else {
+                    root.join(dir)
+                }
+            })
+            .collect();
+        want.sort();
+        want
+    };
+    let deadline = Instant::now() + WAIT;
+    while h.watcher.watched_folders(repo.path()) != folders(&[]) {
+        assert!(
+            Instant::now() < deadline,
+            "watched {:?}",
+            h.watcher.watched_folders(repo.path())
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.expect_quiet();
+
+    repo.write("src/deep/a.rs", "edited\n");
+    h.expect(repo.path(), RefreshKind::Status);
+    h.expect_quiet();
+
+    // A new folder with one inside: both watched once the burst reports.
+    std::fs::create_dir_all(root.join("new/inner")).unwrap();
+    h.expect(repo.path(), RefreshKind::Status);
+    assert_eq!(
+        h.watcher.watched_folders(repo.path()),
+        folders(&["new", "new/inner"])
+    );
+    h.expect_quiet();
+    repo.write("new/inner/b.rs", "b\n");
+    h.expect(repo.path(), RefreshKind::Status);
+    // The new file's folder reports itself changed too, a burst later.
+    std::thread::sleep(QUIET);
+    h.expect_quiet();
+
+    // Ignored files alone ask for nothing (at the root: on Windows a new file
+    // also reports its folder as changed), unless there are enough of them to
+    // overflow the buffer: then everything is refreshed.
+    repo.write("a.tmp", "x");
+    h.assert_nothing("an ignored file");
+    for n in 0..1200 {
+        std::fs::write(root.join(format!("src/deep/{n}.tmp")), "x").unwrap();
+    }
+    h.expect(repo.path(), RefreshKind::Stashes);
 }

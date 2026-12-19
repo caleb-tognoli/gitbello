@@ -55,6 +55,18 @@ func run() -> void:
 			expect_eq(lines[2], "main [dot] ·  · ↑1", "the main worktree's row: branch, marker, the push pill")
 			expect(lines[3].begins_with("feature"), "the linked worktree's row: %s" % lines[3])
 		card.free()
+	# A polled worktree (a network folder) says so under the path.
+	expect_eq(main.page_at(0).session.watch_mode(), "watched", "a local fixture is watched")
+	Core.force_watch_mode("remote")
+	card = main._tab_card(0) as RepoTabCard
+	if card != null:
+		expect_eq(card.texts()[2], "Network folder", "a network folder's card says so under its path")
+		var icon: TextureRect = card.get_node_or_null(^"Watch/Icon") as TextureRect
+		expect(icon != null and icon.texture == AppTheme.icon(&"Globe"), "after a globe")
+		card.free()
+	# Back as it was, for the tests after this one.
+	Core.force_watch_mode("watched")
+	Core.force_watch_mode("")
 
 	var strip: WorktreeStrip = main.page_at(0).strip()
 	var chips: Array[WorktreeChip] = strip.chips()
