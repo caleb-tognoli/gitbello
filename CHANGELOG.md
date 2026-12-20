@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Remote errors with fixes
+- A fetch, pull or push that cannot reach the remote's host says "Can't reach github.com"
+  with **Try again**, and Sync's card says it until the remote answers again; auto-fetch
+  stays quiet while offline instead of showing an error for each repository.
+- A missing remote repository offers **Change URL…**; a failed sign-in offers **Open
+  terminal** with the failed command copied, so the credential helper can ask there.
+- A rejected push offers **Pull and merge** / **Pull and rebase** that push again after
+  the pull (or **Pull and push**), as Sync does, instead of a bare Pull.
+
 ### Pull requests and pushing any branch
 - **Create pull request** (Create merge request on GitLab) in a branch's menu, Sync ▾ and
   Compare's bar opens the host's new pull request page: into the branch's stack parent,

@@ -413,6 +413,7 @@ func setup(value: RepoSession) -> void:
 	session.diff_changed.connect(_update_banner)
 	# Whether a diverged branch was rewritten (Force push) arrives with HEAD's info.
 	session.head_changed.connect(_update_header)
+	session.reach_changed.connect(_update_header)
 	if not Core.auto_fetch_paused_changed.is_connected(_on_auto_fetch_paused):
 		Core.auto_fetch_paused_changed.connect(_on_auto_fetch_paused)
 	session.open_failed.connect(_on_open_failed)
@@ -2044,6 +2045,10 @@ func _update_header() -> void:
 					else tr("Replaces %d rewritten commits on %s") % [behind, upstream])
 		"fetch":
 			facts.append(tr("From %s") % remote)
+	var unreachable: Variant = session.unreachable_host()
+	if unreachable != null:
+		var host: String = String(unreachable)
+		facts.append(tr("Can't reach %s") % host if not host.is_empty() else tr("Can't reach the remote"))
 	if feedback != null:
 		var seconds: int = feedback.seconds_since_fetch(session.repo_path())
 		if seconds >= 0:

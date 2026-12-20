@@ -303,6 +303,7 @@ fn auto_fetch_runs_on_its_interval_and_reports_failures_once() {
     });
 
     // Break the remote: the failure is reported once, not every interval.
+    let url = repo.git(&["remote", "get-url", "origin"]);
     repo.git(&["remote", "set-url", "origin", "../no such remote.git"]);
     let failures = |events: &[RuntimeEvent]| {
         events
@@ -324,6 +325,46 @@ fn auto_fetch_runs_on_its_interval_and_reports_failures_once() {
     };
     let events = poll_until(&mut rt, |_, ev| started(ev) >= 3);
     assert_eq!(failures(&events), 1, "{events:#?}");
+    assert_eq!(rt.repo(&key).unwrap().unreachable_host(), None, "not found");
+
+    // A host that does not resolve: never reported, the repository is
+    // marked unreachable instead (once).
+    let reach = |events: &[RuntimeEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e, RuntimeEvent::RemoteReach { repo } if *repo == key))
+            .count()
+    };
+    repo.git(&[
+        "remote",
+        "set-url",
+        "origin",
+        "https://gitbello.invalid/x.git",
+    ]);
+    let events = poll_until(&mut rt, |_, ev| started(ev) >= 3);
+    assert_eq!(failures(&events), 0, "offline: {events:#?}");
+    assert_eq!(reach(&events), 1, "offline");
+    let host = rt.repo(&key).unwrap().unreachable_host().map(str::to_owned);
+    assert_eq!(host.as_deref(), Some("gitbello.invalid"));
+
+    // A fetch the user starts says so (auto-fetch off, so it is not
+    // handed the dropped auto-fetch).
+    rt.set_auto_fetch_interval(None);
+    poll_until(&mut rt, |rt, _| !rt.repo(&key).unwrap().is_fetching());
+    let job = rt.fetch(&key);
+    let err = finish(&mut rt, &key, job).expect("offline");
+    assert_eq!(err.kind, GitErrorKind::Offline, "{err}");
+    assert_eq!(err.remote_host().as_deref(), Some("gitbello.invalid"));
+
+    // Reaching the remote again clears it.
+    repo.git(&["remote", "set-url", "origin", &url]);
+    let job = rt.fetch(&key);
+    succeed(&mut rt, &key, job);
+    assert_eq!(
+        rt.repo(&key).unwrap().unreachable_host(),
+        None,
+        "reached again"
+    );
 }
 
 /// When each auto-fetch of `events` started, as the poll loop saw it.

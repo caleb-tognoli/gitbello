@@ -1,7 +1,10 @@
 extends Node
 ## Drives the toast rules through the real app and saves one screenshot per
 ## step: a commit (no toast), a discard (Undo toast), Copy hash, a fetch from
-## the palette (progress), an error with a fix and Details, the light theme,
+## the palette (progress), a rejected push with its pull-then-push fixes and
+## Details, remote failures (a host that does not resolve with Try again, a
+## refused SSH key with Open terminal, a missing repository with Change
+## URL…, then the unreachable host light), the light theme,
 ## a burst in a small window, two discards whose Undo toasts close as Edit →
 ## Undo takes each back, and a long fetch ending in the background (it logs
 ## the attention request instead of flashing the taskbar). Commits, discards
@@ -77,11 +80,54 @@ func _run() -> void:
 	await _until(func() -> bool: return toasts.toast_count() == 0)
 	await _shot("fetch-done-no-toast", "toasts after the fetch: %d" % toasts.toast_count())
 
-	# An error with a fix and Details.
+	# A rejected push (the remote has a commit main lacks): its fixes pull,
+	# then push again.
+	page.ops().push()
+	await _until(func() -> bool: return toasts.fix_labels().has("Pull and rebase"))
+	await _shot("error-toast", "toasts: %s, fixes: %s" % [toasts.toast_texts(), toasts.fix_labels()])
+	_clear(toasts)
+
+	# Remote failures, each with its fix.
+	var url: String = _git(repo, ["remote", "get-url", "origin"])
+	_git(repo, ["remote", "set-url", "origin", "https://gitbello.invalid/team/app.git"])
+	page.ops().fetch()
+	await _until(func() -> bool: return toasts.fix_labels().has("Try again"))
+	await _shot("unreachable-toast", "toasts: %s / %s, fixes: %s, Sync card: %s" % [toasts.toast_texts(),
+			toasts.toast_messages(), toasts.fix_labels(), page.active_view().sync_button().tooltip_text])
+	_clear(toasts)
+	var stub: String = OS.get_temp_dir().path_join("gitbello-ssh-refused.sh")
+	_write(stub, "echo 'git@gitbello.test: Permission denied (publickey).' >&2\nexit 255\n")
+	_git(repo, ["config", "core.sshCommand", "sh '%s'" % stub])
+	_git(repo, ["remote", "set-url", "origin", "git@gitbello.test:team/app.git"])
+	page.ops().fetch()
+	await _until(func() -> bool: return toasts.fix_labels().has("Open terminal"))
+	await _shot("auth-failed-toast", "toasts: %s / %s, fixes: %s" % [toasts.toast_texts(),
+			toasts.toast_messages(), toasts.fix_labels()])
+	_clear(toasts)
+	_git(repo, ["config", "--unset", "core.sshCommand"])
+	_git(repo, ["remote", "set-url", "origin", "../moved-away.git"])
+	page.ops().fetch()
+	await _until(func() -> bool: return toasts.fix_labels().has("Change URL…"))
+	await _shot("not-found-toast", "toasts: %s / %s, fixes: %s" % [toasts.toast_texts(),
+			toasts.toast_messages(), toasts.fix_labels()])
+	_clear(toasts)
+	Actions.run_action(&"view.theme_light")
+	_git(repo, ["remote", "set-url", "origin", "https://gitbello.invalid/team/app.git"])
+	# A push this time: the same fetch toast would be a repeat.
+	page.ops().push()
+	await _until(func() -> bool: return toasts.fix_labels().has("Try again"))
+	await _shot("unreachable-toast-light", "toasts: %s / %s" % [toasts.toast_texts(), toasts.toast_messages()])
+	_clear(toasts)
+	Actions.run_action(&"view.theme_dark")
+	_git(repo, ["remote", "set-url", "origin", url])
+	page.ops().fetch()
+	await _until(func() -> bool: return not page.active_view().sync_button().tooltip_text.contains("Can't reach"))
+	await _until(func() -> bool: return toasts.toast_count() == 0)
+	print("SYNC CARD after reaching the remote: %s" % page.active_view().sync_button().tooltip_text)
 	Core.git_error.emit(repo, {"kind": "non_fast_forward", "title": "Push rejected",
 		"message": "The remote has commits this branch does not have. Pull them, then push again.",
-		"command": "push origin main", "stderr": "! [rejected] main -> main (fetch first)"})
-	await _shot("error-toast", "toasts: %s" % [toasts.toast_texts()])
+		"command": "push --progress origin refs/heads/main:refs/heads/main",
+		"stderr": "! [rejected] main -> main (fetch first)"})
 
 	# The same in the light theme, with a success below the error.
 	Actions.run_action(&"view.theme_light")
@@ -135,6 +181,15 @@ func _run() -> void:
 	await _until(func() -> bool: return toasts.toast_count() == 0)
 	print("ATTENTION after a focused fetch: %d" % asked[0])
 	get_tree().quit(0)
+
+
+## Runs git in `repo` and returns its trimmed output.
+func _git(repo: String, args: PackedStringArray) -> String:
+	var output: Array = []
+	var full: PackedStringArray = PackedStringArray(["-C", repo])
+	full.append_array(args)
+	OS.execute("git", full, output, true)
+	return String(output[0]).strip_edges() if not output.is_empty() else ""
 
 
 func _has_change(session: RepoSession) -> bool:

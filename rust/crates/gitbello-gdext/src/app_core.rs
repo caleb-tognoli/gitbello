@@ -195,6 +195,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::OpenWithFailed { error } => {
             core.emit_signal("open_with_failed", &[gstr(&error).to_variant()]);
         }
+        RuntimeEvent::RemoteReach { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("reach_changed", &[]);
+            }
+        }
         RuntimeEvent::Opened { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("opened", &[]);
@@ -611,7 +616,7 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
 #[godot_api]
 impl AppCore {
     /// A git command failed in a way the user should see (toast).
-    /// `error`: `{kind, title, message, command, stderr, exit_code}`.
+    /// `error`: `{kind, title, message, command, stderr, exit_code, host}`.
     #[signal]
     fn git_error(repo_path: GString, error: VarDictionary);
 

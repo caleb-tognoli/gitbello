@@ -86,6 +86,10 @@ impl RepoSession {
     /// Changed-file count, ahead/behind or operation may have changed.
     #[signal]
     fn badge_changed();
+    /// A fetch, pull or push found the remote unreachable, or reached it
+    /// again (`unreachable_host`).
+    #[signal]
+    fn reach_changed();
     /// A new graph load replaced the previous one; row data must be refetched.
     #[signal]
     fn graph_reset();
@@ -674,6 +678,15 @@ impl RepoSession {
     #[func]
     fn can_push(&self) -> bool {
         self.read(RepoState::can_push).unwrap_or(false)
+    }
+
+    /// The host the last fetch, pull or push could not reach (`github.com`,
+    /// "" when git named none), or null when it reached the remote.
+    #[func]
+    fn unreachable_host(&self) -> Variant {
+        self.read(|s| s.unreachable_host().map(gstr))
+            .flatten()
+            .map_or(Variant::nil(), |h| h.to_variant())
     }
 
     /// Whether a fetch (manual or automatic) is running or queued.

@@ -70,6 +70,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         &["remotes", "backend", "worktrees"],
     ),
     ("src/backend/stack.rs", &["stack", "stack_push", "restack"]),
+    ("src/runtime/remote_reach.rs", &["sync"]),
     ("src/backend/stash_counts.rs", &["shelves"]),
     ("src/backend/shelf_worktree.rs", &["worktrees"]),
     ("src/blame_skips.rs", &["blame"]),

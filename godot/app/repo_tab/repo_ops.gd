@@ -485,19 +485,32 @@ func sync() -> void:
 			if mode != "ff-only" and not rewritten:
 				_pull_then_push(mode, origin)
 				return
-			var fixes: Array[Dictionary] = [
-				{"label": "Pull and merge", "run": func() -> void: _pull_then_push("merge", origin)},
-				{"label": "Pull and rebase", "run": func() -> void: _pull_then_push("rebase", origin)},
-			]
 			var branch: String = session.current_branch()
 			var title: String = tr("%s has diverged from its upstream") % branch
 			var text: String = tr("Both sides have new commits, so a fast-forward is not possible. Merge or rebase, then push.")
 			if rewritten:
-				fixes.append({"label": "Force push…", "run": force_push})
 				title = tr("You rewrote pushed commits on %s") % branch
 				text = tr("Force push replaces them on %s, and others who pulled them must reset. Merging or rebasing brings the old ones back.") % upstream_name()
 			if feedback != null and feedback.toasts != null:
-				feedback.toasts.show_toast(title, text, "", fixes)
+				feedback.toasts.show_toast(title, text, "", diverged_fixes(origin))
+
+
+## The ways on when the current branch and its upstream both have new
+## commits (Sync's question, a rejected push's toast): pull with merge or
+## rebase, then push (one Pull and push when the pull mode already merges or
+## rebases), and Force push… when you rewrote pushed commits.
+func diverged_fixes(origin: Control = null) -> Array[Dictionary]:
+	var fixes: Array[Dictionary] = []
+	var rewritten: bool = not session.upstream_rewrite().is_empty()
+	var mode: String = Core.pull_mode()
+	if mode != "ff-only" and not rewritten:
+		fixes.append({"label": "Pull and push", "run": func() -> void: _pull_then_push(mode, origin)})
+	else:
+		fixes.append({"label": "Pull and merge", "run": func() -> void: _pull_then_push("merge", origin)})
+		fixes.append({"label": "Pull and rebase", "run": func() -> void: _pull_then_push("rebase", origin)})
+	if rewritten:
+		fixes.append({"label": "Force push…", "run": force_push})
+	return fixes
 
 
 func _pull_then_push(mode: String, origin: Control) -> void:

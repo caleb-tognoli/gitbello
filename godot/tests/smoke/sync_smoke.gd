@@ -3,7 +3,10 @@ extends SmokeTest
 ## commit `repo-8` has not fetched, so after a fetch `main` has diverged:
 ## Sync (with the default ff-only pulls) offers merge or rebase on a toast,
 ## the rebase choice pulls then pushes, showing its progress on the button,
-## and ends without a success toast (the button shows the result). Also: a
+## and ends without a success toast (the button shows the result); a push
+## rejected meanwhile offers the same choices. Remote failures: a remote
+## that cannot be reached says so on the toast (Try again) and Sync's card,
+## the other kinds get their fixes. Also: a
 ## fetch from the keyboard shows a progress toast, branches in the palette,
 ## a missing terminal reported as a toast, and Push tag offered for a tag the
 ## remote lacks, not once it is pushed; Commit and push from the commit
@@ -47,6 +50,16 @@ func run() -> void:
 			"Sync ▾ offers Compare versions")
 	expect_eq(page.active_view().ops().versions_sides(), {"old": "main", "new": "origin/main"},
 			"from the branch to the upstream")
+
+	# A push the remote rejects offers the same choices, not a bare Pull.
+	page.active_view().ops().push()
+	expect(await wait_until(func() -> bool: return "Pull and rebase" in toasts.fix_labels()),
+			"a rejected push offers merge or rebase: %s" % [toasts.fix_labels()])
+	expect("Pull and merge" in toasts.fix_labels() and not "Pull" in toasts.fix_labels(),
+			"each pulls then pushes: %s" % [toasts.fix_labels()])
+	toasts.close_all()
+	await get_tree().process_frame
+	expect(await wait_until(func() -> bool: return toasts.fix_labels().is_empty()), "the rejected push's toast is gone")
 
 	# Sync on diverged branches with ff-only pulls: merge or rebase, then push.
 	expect(Actions.run_action(&"sync.sync", button), "Sync runs")
@@ -147,10 +160,48 @@ func run() -> void:
 	expect(not &"tag.push" in page.menu_ids(), "a pushed tag offers no push: %s" % [page.menu_ids()])
 	page.close_menu()
 
+	await _remote_failures(main, page, session, button)
+
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## A host that does not resolve: the fetch's toast says which and offers Try
+## again, and Sync's card says it until a fetch reaches the remote again.
+## The other remote failures' fixes, from their error kinds.
+func _remote_failures(main: Main, page: RepoTab, session: RepoSession, button: BigButton) -> void:
+	var repo: String = session.repo_path()
+	var toasts: Toasts = main.toasts()
+	toasts.close_all()
+	await get_tree().process_frame
+	var url: String = _git(repo, ["remote", "get-url", "origin"])
+	_git(repo, ["remote", "set-url", "origin", "https://gitbello.invalid/x.git"])
+	page.active_view().ops().fetch()
+	expect(await wait_until(func() -> bool: return "Try again" in toasts.fix_labels()),
+			"an unreachable remote offers Try again: %s" % [toasts.fix_labels()])
+	expect(toasts.toast_messages().has("Can't reach gitbello.invalid"), "and names the host: %s" % [toasts.toast_messages()])
+	expect(await wait_until(func() -> bool: return button.tooltip_text.contains("Can't reach gitbello.invalid")),
+			"Sync's card says it: %s" % button.tooltip_text)
+	toasts.close_all()
+	await get_tree().process_frame
+	_git(repo, ["remote", "set-url", "origin", url])
+	page.active_view().ops().fetch()
+	expect(await wait_until(func() -> bool: return not button.tooltip_text.contains("Can't reach")),
+			"a fetch that reaches the remote clears it: %s" % button.tooltip_text)
+
+	var labels: Callable = func(kind: String, command: String) -> Array:
+		return main._error_fixes(repo, {"kind": kind, "command": command, "host": "github.com"}).map(
+				func(fix: Dictionary) -> String: return String(fix["label"]))
+	expect_eq(labels.call("remote_not_found", "push --progress origin refs/heads/main:refs/heads/main"),
+			["Change URL…"], "a missing repository offers Change URL")
+	expect_eq(labels.call("auth_failed", "fetch --progress --prune --all"), ["Open terminal"],
+			"a failed sign-in offers a terminal")
+	expect_eq(labels.call("non_fast_forward", "push --progress origin refs/heads/other:refs/heads/other"), [],
+			"another branch's rejected push offers no pull")
+	expect_eq(main._error_message(repo, {"kind": "auth_failed", "host": "github.com"}, ""),
+			"Sign in to github.com in a terminal, then try again", "the sign-in toast names the host")
 
 
 ## Commit and push: the commit button's ▾ offers it (opening above the

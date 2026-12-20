@@ -153,6 +153,8 @@ pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
         GitErrorKind::NotARepository => "not_a_repository",
         GitErrorKind::AuthFailed => "auth_failed",
         GitErrorKind::NonFastForward => "non_fast_forward",
+        GitErrorKind::Offline => "offline",
+        GitErrorKind::RemoteNotFound => "remote_not_found",
         GitErrorKind::Conflict => "conflict",
         GitErrorKind::LockExists => "lock_exists",
         GitErrorKind::Cancelled => "cancelled",
@@ -178,9 +180,10 @@ pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
     }
 }
 
-/// `{kind, title, message, command, stderr, exit_code}`; `message` is the
-/// first `fatal:` or `error:` line of stderr (else its first line that is
-/// not a hint or progress), `title` the human-readable kind.
+/// `{kind, title, message, command, stderr, exit_code, host}`; `message` is
+/// the first `fatal:` or `error:` line of stderr (else its first line that
+/// is not a hint or progress), `title` the human-readable kind, `host` the
+/// remote host stderr names (`GitError::remote_host`), else "".
 pub fn error_dict(error: &GitError) -> VarDictionary {
     let lines = || {
         error
@@ -209,6 +212,7 @@ pub fn error_dict(error: &GitError) -> VarDictionary {
         "command" => &gstr(&error.command),
         "stderr" => &gstr(&error.stderr),
         "exit_code" => error.exit_code.map_or(-1, i64::from),
+        "host" => &gstr(&error.remote_host().unwrap_or_default()),
     }
 }
 

@@ -3133,11 +3133,23 @@ func _start_point(ref: Dictionary, commit: Dictionary) -> Array:
 
 
 ## The text of a toast about `error` in `repo_path` (`Toasts.message_provider`):
-## git's, unless files whose edits are hidden are what is in the way.
+## git's, unless files whose edits are hidden are what is in the way, or a
+## remote could not be reached, found or signed in to.
 func _error_message(repo_path: String, error: Dictionary, message: String) -> String:
-	# Locate…'s refusals are the core's own sentences.
-	if String(error.get("kind", "")) == "wrong_worktree":
-		return tr(message)
+	var host: String = String(error.get("host", ""))
+	match String(error.get("kind", "")):
+		# Locate…'s refusals are the core's own sentences.
+		"wrong_worktree":
+			return tr(message)
+		"offline":
+			return tr("Can't reach %s") % host if not host.is_empty() else tr("Can't reach the remote")
+		"auth_failed":
+			return tr("Sign in to %s in a terminal, then try again") % host if not host.is_empty() \
+					else tr("Sign in in a terminal, then try again")
+		"remote_not_found":
+			var remote: String = _command_remote(repo_path, String(error.get("command", "")))
+			if not remote.is_empty():
+				return tr("Check the URL of %s, or that you have access") % remote
 	if String(error.get("kind", "")) != "local_changes":
 		return message
 	var page: RepoTab = page_for(repo_path)
@@ -3171,7 +3183,31 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 				fixes.append({"label": "Show edits again", "run": func() -> void:
 					view.changes().ignore_ops().show_edits(blocking)})
 		"non_fast_forward":
-			fixes.append({"label": "Pull", "run": func() -> void: ops.pull()})
+			# Only a push of the current branch: pulling pulls that one.
+			var branch: String = view.session.current_branch()
+			if command.begins_with("push ") and not branch.is_empty() \
+					and command.contains("refs/heads/%s:" % branch):
+				fixes.assign(ops.diverged_fixes())
+		"offline":
+			var again: Callable = _sync_retry(ops, command)
+			if again.is_valid():
+				fixes.append({"label": "Try again", "run": again})
+		"remote_not_found":
+			var remote: String = _command_remote(repo_path, command)
+			if remote in view.session.remotes():
+				fixes.append({"label": "Change URL…", "run": func() -> void: ops.edit_remote_url(remote)})
+		"auth_failed":
+			# git never prompts here; in a terminal the credential helper or
+			# ssh-agent can.
+			var args: PackedStringArray = PackedStringArray(["git"])
+			for arg: String in command.split(" ", false):
+				if arg != "--progress":
+					args.append(arg)
+			var line: String = " ".join(args)
+			fixes.append({"label": "Open terminal", "run": func() -> void:
+				DisplayServer.clipboard_set(line)
+				ops.open_terminal()
+				_toasts.show_success(tr("Copied %s") % line)})
 		"diverged":
 			fixes.append({"label": "Pull and merge", "run": func() -> void: ops.pull("merge")})
 			fixes.append({"label": "Pull and rebase", "run": func() -> void: ops.pull("rebase")})
@@ -3191,9 +3227,39 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 				fixes.append({"label": "Try again", "run": func() -> void: ops.retry_worktree_move(error)})
 	# A fetch of one remote (Add… fetches the new one): its URL may be wrong.
 	var fetched: String = command.get_slice(" ", command.get_slice_count(" ") - 1)
-	if command.begins_with("fetch ") and fetched in view.session.remotes():
+	if command.begins_with("fetch ") and fetched in view.session.remotes() \
+			and not fixes.any(func(fix: Dictionary) -> bool: return fix["label"] == "Change URL…"):
 		fixes.append({"label": "Change URL…", "run": func() -> void: ops.edit_remote_url(fetched)})
 	return fixes
+
+
+## The remote a fetch, pull or push `command` talked to: the one it names,
+## else the repository's default remote; "" for other commands.
+func _command_remote(repo_path: String, command: String) -> String:
+	var args: PackedStringArray = command.split(" ", false)
+	if args.is_empty() or not args[0] in ["fetch", "pull", "push"]:
+		return ""
+	var dashes: int = args.find("--")
+	if dashes >= 0 and dashes + 1 < args.size():
+		return args[dashes + 1]
+	for i: int in range(1, args.size()):
+		if not args[i].begins_with("-"):
+			return args[i]
+	var page: RepoTab = page_for(repo_path)
+	var view: WorktreeView = page.view_for(repo_path) if page != null else null
+	return view.session.default_remote() if view != null else ""
+
+
+## Runs fetch, pull or push `command` again, as Sync would; invalid for
+## other commands.
+func _sync_retry(ops: RepoOps, command: String) -> Callable:
+	if command.begins_with("fetch "):
+		return func() -> void: ops.fetch()
+	if command.begins_with("pull "):
+		return func() -> void: ops.pull()
+	if command.begins_with("push "):
+		return func() -> void: ops.push()
+	return Callable()
 
 
 ## Errors a dialog follows up need no toast (`Toasts.error_filter`).

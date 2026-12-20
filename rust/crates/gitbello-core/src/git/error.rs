@@ -30,6 +30,15 @@ pub enum GitErrorKind {
     AuthFailed,
     #[error("rejected: not a fast-forward")]
     NonFastForward,
+    /// The remote's host could not be reached: no network, a name that does
+    /// not resolve, a refused or timed-out connection
+    /// ([`GitError::remote_host`] names the host).
+    #[error("connection failed")]
+    Offline,
+    /// The remote answered, but has no repository at that URL (or hides it
+    /// from this account).
+    #[error("repository not found")]
+    RemoteNotFound,
     #[error("conflict")]
     Conflict,
     #[error("another git process holds a lock")]
@@ -91,6 +100,17 @@ pub enum GitErrorKind {
     #[error("git failed")]
     Other,
 }
+
+/// What git, curl and ssh say when the remote's host cannot be reached.
+const OFFLINE: [&str; 7] = [
+    "Could not resolve host",
+    "Failed to connect to ",
+    "Connection timed out",
+    "Operation timed out",
+    "Network is unreachable",
+    "No route to host",
+    "unable to look up ",
+];
 
 /// Whether git says it could not sign a commit: gpg's own words, or a
 /// commit object it could not write with a signing tool named beside it.
@@ -155,6 +175,45 @@ impl GitError {
             .filter(|v| !v.is_empty())
     }
 
+    /// The remote host a fetch, pull or push talked to (`github.com`,
+    /// `git.example.com:2222`), as git, curl or ssh name it in stderr;
+    /// `None` when stderr names none (a local remote, say).
+    pub fn remote_host(&self) -> Option<String> {
+        let text = self.stderr.as_str();
+        let after = |prefix: &str, end: &[char]| -> Option<String> {
+            let at = text.find(prefix)? + prefix.len();
+            let rest = &text[at..];
+            let host = rest[..rest.find(end).unwrap_or(rest.len())].trim();
+            (!host.is_empty()).then(|| host.to_ascii_lowercase())
+        };
+        // A URL git quotes: `unable to access '…'`, `repository '…' not
+        // found`, `could not read Username for '…'`, `Authentication failed
+        // for '…'`.
+        let quoted_url = || {
+            ["unable to access '", "repository '", " for '"]
+                .iter()
+                .find_map(|prefix| {
+                    let at = text.find(prefix)? + prefix.len();
+                    let rest = &text[at..];
+                    let url = &rest[..rest.find('\'')?];
+                    crate::web_links::split_remote_url(url).map(|(_, host, _)| host)
+                })
+        };
+        after("Could not resolve hostname ", &[':', '\n'])
+            .or_else(|| after("Could not resolve host: ", &['\n', ' ', ';']))
+            .or_else(|| after("Failed to connect to ", &[' ', '\n']))
+            .or_else(|| after("connect to host ", &[' ', '\n']))
+            .or_else(|| after("unable to look up ", &[' ', '\n']))
+            .or_else(quoted_url)
+            .or_else(|| {
+                // `git@github.com: Permission denied (publickey).`
+                let line = text.lines().find(|l| l.contains(": Permission denied"))?;
+                let login = line.split(": Permission denied").next()?.trim();
+                let host = login.rsplit('@').next()?;
+                (!host.is_empty() && !host.contains(' ')).then(|| host.to_ascii_lowercase())
+            })
+    }
+
     /// Builds the error for a git process that exited unsuccessfully.
     pub fn from_exit(
         command: impl Into<String>,
@@ -198,6 +257,16 @@ impl GitErrorKind {
             || has("Permission denied (publickey")
         {
             Self::AuthFailed
+        } else if OFFLINE.iter().any(|needle| has(needle))
+            || (has("connect to host") && has("Connection refused"))
+        {
+            Self::Offline
+        } else if has("Repository not found")
+            || has("does not appear to be a git repository")
+            || (has("fatal: repository '") && has("' not found"))
+            || has("The project you were looking for could not be found")
+        {
+            Self::RemoteNotFound
         } else if has("[rejected]") && (has("non-fast-forward") || has("fetch first")) {
             Self::NonFastForward
         } else if has("CONFLICT")
@@ -352,6 +421,16 @@ mod tests {
             ("", WINDOWS_DUBIOUS, GitErrorKind::UnsafeRepository),
             ("", LINUX_DUBIOUS, GitErrorKind::UnsafeRepository),
             ("", NO_IDENTITY, GitErrorKind::IdentityUnknown),
+            ("", HTTPS_NO_HOST, GitErrorKind::Offline),
+            ("", SSH_NO_HOST, GitErrorKind::Offline),
+            ("", HTTPS_REFUSED, GitErrorKind::Offline),
+            ("", SSH_TIMED_OUT, GitErrorKind::Offline),
+            ("", SSH_REFUSED, GitErrorKind::Offline),
+            ("", GITHUB_HTTPS_NOT_FOUND, GitErrorKind::RemoteNotFound),
+            ("", GITHUB_SSH_NOT_FOUND, GitErrorKind::RemoteNotFound),
+            ("", GITLAB_NOT_FOUND, GitErrorKind::RemoteNotFound),
+            ("", LOCAL_NOT_FOUND, GitErrorKind::RemoteNotFound),
+            ("", GITHUB_BAD_TOKEN, GitErrorKind::AuthFailed),
             (
                 "",
                 "fatal: empty ident name (for <sam@example.com>) not allowed\n",
@@ -399,6 +478,50 @@ Omit --global to set the identity only in this repository.
 
 fatal: unable to auto-detect email address (got 'sam@PC.(none)')
 ";
+
+    // Captured from git 2.5x (Windows and Linux) against real hosts.
+    const HTTPS_NO_HOST: &str = "fatal: unable to access 'https://github.com/sam/tools.git/': Could not resolve host: github.com\n";
+    const SSH_NO_HOST: &str = "ssh: Could not resolve hostname gitlab.com: Name or service not known\r\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n";
+    const HTTPS_REFUSED: &str = "fatal: unable to access 'https://git.example.com:8443/team/app.git/': Failed to connect to git.example.com port 8443 after 2031 ms: Couldn't connect to server\n";
+    const SSH_TIMED_OUT: &str = "ssh: connect to host git.example.com port 22: Connection timed out\r\nfatal: Could not read from remote repository.\n";
+    const SSH_REFUSED: &str = "ssh: connect to host 10.0.0.7 port 2222: Connection refused\r\nfatal: Could not read from remote repository.\n";
+    const GITHUB_HTTPS_NOT_FOUND: &str = "remote: Repository not found.\nfatal: repository 'https://github.com/sam/gone.git/' not found\n";
+    const GITHUB_SSH_NOT_FOUND: &str = "ERROR: Repository not found.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n";
+    const GITLAB_NOT_FOUND: &str = "remote: The project you were looking for could not be found or you don't have permission to view it.\nfatal: repository 'https://gitlab.com/sam/gone.git/' not found\n";
+    const LOCAL_NOT_FOUND: &str = "fatal: '../moved.git' does not appear to be a git repository\nfatal: Could not read from remote repository.\n";
+    const GITHUB_BAD_TOKEN: &str = "remote: Invalid username or token. Password authentication is not supported for Git operations.\nfatal: Authentication failed for 'https://github.com/sam/tools.git/'\n";
+
+    #[test]
+    fn remote_host_is_the_host_stderr_names() {
+        let cases = [
+            (HTTPS_NO_HOST, Some("github.com")),
+            (SSH_NO_HOST, Some("gitlab.com")),
+            (HTTPS_REFUSED, Some("git.example.com")),
+            (SSH_TIMED_OUT, Some("git.example.com")),
+            (SSH_REFUSED, Some("10.0.0.7")),
+            (GITHUB_HTTPS_NOT_FOUND, Some("github.com")),
+            (GITLAB_NOT_FOUND, Some("gitlab.com")),
+            (GITHUB_BAD_TOKEN, Some("github.com")),
+            (
+                "fatal: could not read Username for 'https://Codeberg.org': terminal prompts disabled\n",
+                Some("codeberg.org"),
+            ),
+            (
+                "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+                Some("github.com"),
+            ),
+            (
+                "fatal: unable to look up example.org (port 9418) (Name or service not known)\n",
+                Some("example.org"),
+            ),
+            (GITHUB_SSH_NOT_FOUND, None),
+            (LOCAL_NOT_FOUND, None),
+        ];
+        for (stderr, expected) in cases {
+            let err = GitError::from_exit("fetch origin", Some(128), b"", stderr.as_bytes());
+            assert_eq!(err.remote_host().as_deref(), expected, "{stderr}");
+        }
+    }
 
     #[test]
     fn safe_directory_is_the_value_git_suggests() {

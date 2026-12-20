@@ -93,6 +93,7 @@ mod patch;
 mod polling;
 mod profiles;
 mod push_branches;
+mod remote_reach;
 mod remotes;
 mod repo_search;
 mod reset;
@@ -735,6 +736,11 @@ pub enum RuntimeEvent {
     },
     /// New entries in the git command log.
     CommandsLogged,
+    /// A fetch, pull or push found the remote unreachable, or reached it
+    /// again ([`RepoState::unreachable_host`]).
+    RemoteReach {
+        repo: PathBuf,
+    },
     /// Auto-fetch started or stopped waiting for a metered connection to
     /// end ([`Runtime::auto_fetch_paused`]).
     AutoFetchPaused {
@@ -1163,6 +1169,9 @@ pub struct RepoState {
     next_auto_fetch: Option<Instant>,
     /// The last auto-fetch failed; further failures are not reported again.
     auto_fetch_failed: bool,
+    /// The host the last fetch, pull or push could not reach
+    /// ([`RepoState::unreachable_host`]).
+    unreachable: Option<String>,
     /// The worktree folder disappeared.
     missing: bool,
     cleanup: Option<Vec<CleanupCandidate>>,
@@ -1277,6 +1286,7 @@ impl RepoState {
             fetch_job: None,
             next_auto_fetch: None,
             auto_fetch_failed: false,
+            unreachable: None,
             missing: false,
             cleanup: None,
             finished: Vec::new(),
@@ -6153,6 +6163,7 @@ impl Runtime {
         }
         self.apply_stack_event(job, &label, &kind, &repo);
         self.apply_restack_event(job, &label, &kind, &repo);
+        self.apply_reach_event(&label, &kind, &repo, out);
         let Some(state) = self.repos.get_mut(&repo) else {
             return;
         };
@@ -6395,6 +6406,12 @@ impl Runtime {
             }
             match &kind {
                 EventKind::Finished(Ok(_)) => state.auto_fetch_failed = false,
+                // Offline, Sync's card says so instead (`remote_reach`).
+                EventKind::Finished(Err(err))
+                    if label == AUTO_FETCH_JOB_LABEL && err.kind == GitErrorKind::Offline =>
+                {
+                    return;
+                }
                 // Report a failing auto-fetch once, not every interval.
                 EventKind::Finished(Err(err))
                     if label == AUTO_FETCH_JOB_LABEL && err.kind != GitErrorKind::Cancelled =>
