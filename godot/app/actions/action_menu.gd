@@ -348,7 +348,7 @@ func _add_entry(entry: Dictionary) -> void:
 			_add_separator(String(entry["text"]))
 		"item":
 			var item_id: int = _next_id(&"", entry["run"] as Callable)
-			add_item(String(entry["text"]), item_id)
+			_add_plain(String(entry["text"]), item_id, entry)
 			_set_icon(item_count - 1, entry.get("icon", &""))
 			set_item_disabled(item_count - 1, bool(entry.get("disabled", false)))
 			set_item_tooltip(item_count - 1, String(entry.get("tooltip", "")))
@@ -402,7 +402,7 @@ func _add_entry(entry: Dictionary) -> void:
 						child.set_item_text(child.item_count - 1, String(row["label"]))
 					continue
 				var item_id: int = child._next_id(&"", row["run"] as Callable)
-				child.add_item(String(row["label"]), item_id)
+				child._add_plain(String(row["label"]), item_id, row)
 				child._set_icon(child.item_count - 1, row.get("icon", &""))
 				child.set_item_tooltip(child.item_count - 1, String(row.get("tooltip", "")))
 				child.set_item_disabled(child.item_count - 1, bool(row.get("disabled", false)))
@@ -411,6 +411,16 @@ func _add_entry(entry: Dictionary) -> void:
 			set_item_disabled(item_count - 1, child.item_count == 0)
 			if child.item_count == 0:
 				set_item_tooltip(item_count - 1, String(entry.get("empty_tooltip", "")))
+
+
+## Adds an item running a callable: a radio item when `entry` has
+## `checked` (one of a choice, the current one checked).
+func _add_plain(text: String, item_id: int, entry: Dictionary) -> void:
+	if entry.has("checked"):
+		add_radio_check_item(text, item_id)
+		set_item_checked(item_count - 1, bool(entry["checked"]))
+	else:
+		add_item(text, item_id)
 
 
 ## The label `entry` gives itself inside a family (`Action.family_label`), or "".

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
+use crate::commit_groups::SavedGroups;
 use crate::config::ConfigError;
 use crate::runtime::normalize;
 
@@ -19,6 +20,8 @@ const APP_TABLE: &str = "*";
 
 /// The key of a worktree's saved views inside its table.
 const VIEWS_KEY: &str = "views";
+/// The key of a worktree's commit groups inside its table.
+const GROUPS_KEY: &str = "commit_groups";
 /// The key of the open views' ids inside [`VIEWS_KEY`].
 const OPEN_KEY: &str = "open";
 
@@ -87,6 +90,8 @@ pub struct UiState {
     lists: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     /// The views each worktree was left with.
     views: BTreeMap<String, SavedViews>,
+    /// The commit groups planned in each worktree (two or more).
+    groups: BTreeMap<String, SavedGroups>,
 }
 
 impl UiState {
@@ -101,6 +106,7 @@ impl UiState {
         let mut repos = BTreeMap::new();
         let mut lists = BTreeMap::new();
         let mut views = BTreeMap::new();
+        let mut groups = BTreeMap::new();
         for (repo, values) in table {
             let Value::Table(values) = values else {
                 continue;
@@ -122,6 +128,9 @@ impl UiState {
                     Value::Table(table) if name == VIEWS_KEY => {
                         views.insert(repo.clone(), SavedViews::from_table(&table));
                     }
+                    Value::Table(table) if name == GROUPS_KEY => {
+                        groups.insert(repo.clone(), SavedGroups::from_table(&table));
+                    }
                     _ => {}
                 }
             }
@@ -137,7 +146,31 @@ impl UiState {
             repos,
             lists,
             views,
+            groups,
         }
+    }
+
+    /// The commit groups saved for `worktree`.
+    pub fn commit_groups(&self, worktree: &Path) -> Option<SavedGroups> {
+        self.groups.get(&key(worktree)).cloned()
+    }
+
+    /// Saves the commit groups of `worktree`, or removes them (`None`: back
+    /// to one group); nothing is written when they did not change.
+    pub fn set_commit_groups(
+        &mut self,
+        worktree: &Path,
+        groups: Option<SavedGroups>,
+    ) -> Result<(), ConfigError> {
+        let key = key(worktree);
+        if self.groups.get(&key) == groups.as_ref() {
+            return Ok(());
+        }
+        match groups {
+            Some(groups) => self.groups.insert(key, groups),
+            None => self.groups.remove(&key),
+        };
+        self.save()
     }
 
     /// The views `worktree` was left with, or `None` when nothing is saved
@@ -164,12 +197,14 @@ impl UiState {
         if self.repos == snapshot.repos
             && self.lists == snapshot.lists
             && self.views == snapshot.views
+            && self.groups == snapshot.groups
         {
             return Ok(false);
         }
         self.repos = snapshot.repos.clone();
         self.lists = snapshot.lists.clone();
         self.views = snapshot.views.clone();
+        self.groups = snapshot.groups.clone();
         self.save().map(|()| true)
     }
 
@@ -269,8 +304,12 @@ impl UiState {
         let values = self.repos.remove(&key(old));
         let lists = self.lists.remove(&key(old));
         let views = self.views.remove(&key(old));
-        if values.is_none() && lists.is_none() && views.is_none() {
+        let groups = self.groups.remove(&key(old));
+        if values.is_none() && lists.is_none() && views.is_none() && groups.is_none() {
             return Ok(());
+        }
+        if let Some(groups) = groups {
+            self.groups.entry(key(new)).or_insert(groups);
         }
         if let Some(views) = views {
             self.views.entry(key(new)).or_insert(views);
@@ -322,6 +361,14 @@ impl UiState {
                 .or_insert_with(|| Value::Table(Table::new()));
             if let Value::Table(values) = entry {
                 values.insert(VIEWS_KEY.to_owned(), Value::Table(views.to_table()));
+            }
+        }
+        for (repo, groups) in &self.groups {
+            let entry = table
+                .entry(repo.clone())
+                .or_insert_with(|| Value::Table(Table::new()));
+            if let Value::Table(values) = entry {
+                values.insert(GROUPS_KEY.to_owned(), Value::Table(groups.to_table()));
             }
         }
         let tmp = path.with_extension("toml.tmp");

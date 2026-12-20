@@ -1391,6 +1391,21 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 		var counted: StyleBox = summary.duplicate() as StyleBox
 		counted.content_margin_right += count_room
 		theme.set_stylebox(state, &"CommitSummaryCounted", counted)
+	# The fields while the Ungrouped chip is picked: dimmer than read-only,
+	# flat, and never focused (CommitBox makes them unfocusable).
+	var greyed: StyleBoxFlat = theme.get_stylebox(&"read_only", &"LineEdit").duplicate() as StyleBoxFlat
+	greyed.bg_color = Color(p.raised, 0.25)
+	greyed.border_color = Color(p.border, 0.5)
+	_variation(theme, &"CommitBodyGreyed", &"TextEdit")
+	theme.set_stylebox(&"read_only", &"CommitBodyGreyed", greyed)
+	theme.set_color(&"font_readonly_color", &"CommitBodyGreyed", Color(p.text_muted, 0.6))
+	theme.set_color(&"font_placeholder_color", &"CommitBodyGreyed", Color(p.text_muted, 0.4))
+	var greyed_summary: StyleBoxFlat = greyed.duplicate() as StyleBoxFlat
+	greyed_summary.content_margin_left += identity_room
+	_variation(theme, &"CommitSummaryGreyed", &"CommitSummary")
+	theme.set_stylebox(&"read_only", &"CommitSummaryGreyed", greyed_summary)
+	theme.set_color(&"font_uneditable_color", &"CommitSummaryGreyed", Color(p.text_muted, 0.6))
+	theme.set_color(&"font_placeholder_color", &"CommitSummaryGreyed", Color(p.text_muted, 0.4))
 	_variation(theme, &"CommitSummaryCount", &"Label")
 	theme.set_color(&"font_color", &"CommitSummaryCount", p.text_muted)
 	theme.set_font_size(&"font_size", &"CommitSummaryCount", 11)
@@ -1961,6 +1976,14 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"fill_color", &"PickBox", p.accent)
 	theme.set_color(&"mark_color", &"PickBox", readable_text([p.accent], DARK_TEXT))
 	theme.set_constant(&"dim_percent", &"PickBox", 40)
+	# With commit groups the boxes become number buttons: the group's number
+	# on a chip badge's fill, a muted dash for ungrouped lines.
+	theme.set_color(&"group_fill_color", &"PickBox", p.border)
+	theme.set_color(&"group_hover_color", &"PickBox", p.border.lerp(p.text_muted, 0.35))
+	theme.set_color(&"group_text_color", &"PickBox", p.text)
+	theme.set_color(&"group_dash_color", &"PickBox", p.text_muted)
+	theme.set_font_size(&"group_font_size", &"PickBox", 11)
+	theme.set_font(&"group_font", &"PickBox", bold_font())
 	# The line above every list (changed files, commits, a commit's files):
 	# one height and one text style, with or without the check-all box. A
 	# tinted band with a divider, so it stays apart from a selected first row.
@@ -2291,6 +2314,7 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"ShelfChipAge", &"Label")
 	theme.set_color(&"font_color", &"ShelfChipAge", p.text_muted)
 	theme.set_font_size(&"font_size", &"ShelfChipAge", 12)
+	_add_commit_group_chips(theme, p, shelf_chip)
 	# Renaming in the chip: a field no taller than the name
 	_variation(theme, &"ShelfChipNameEdit", &"LineEdit")
 	var chip_field: Vector4 = Vector4(3, 0, 3, 0)
@@ -3105,6 +3129,45 @@ static func inner_box(outer: StyleBoxFlat, color: Color, inset: int = 0) -> Styl
 	box.content_margin_right = maxi(box.corner_radius_top_right, box.corner_radius_bottom_right)
 	box.anti_aliasing = outer.anti_aliasing
 	return box
+
+
+## Commit group chips over the Changes list (`CommitGroupChips`): shelf
+## chips' fills, a round number badge (accent-filled on the selected chip),
+## the muted Ungrouped chip outlined, the failed group's warning icon.
+static func _add_commit_group_chips(theme: Theme, p: Palette, margins: Vector4) -> void:
+	_variation(theme, &"CommitGroupChips", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CommitGroupChips", _box(Color.TRANSPARENT, 0, Vector4(6, 6, 6, 2)))
+	theme.set_constant(&"max_lines", &"CommitGroupChips", 2)
+	theme.set_color(&"drop_color", &"CommitGroupChips", p.accent)
+	for entry: Array in [[&"CommitGroupChip", p.hover.lerp(p.surface, 0.5)], [&"CommitGroupChipHover", p.hover],
+			[&"CommitGroupChipSelected", Color(p.accent, 0.25)]]:
+		_variation(theme, entry[0], &"PanelContainer")
+		theme.set_stylebox(&"panel", entry[0], _box(entry[1], 6, margins))
+	var outline: Vector4 = margins - Vector4.ONE
+	_variation(theme, &"CommitGroupChipUngrouped", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CommitGroupChipUngrouped", _box(Color.TRANSPARENT, 6, outline, p.border, 1))
+	_variation(theme, &"CommitGroupChipUngroupedHover", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CommitGroupChipUngroupedHover", _box(p.hover, 6, outline, p.border, 1))
+	_variation(theme, &"CommitGroupChipUngroupedSelected", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CommitGroupChipUngroupedSelected",
+			_box(Color(p.accent, 0.25), 6, outline, Color(p.accent, 0.5), 1))
+	theme.set_stylebox(&"focus", &"CommitGroupChip", _box(Color.TRANSPARENT, 6, Vector4.ZERO, p.accent, 2))
+	theme.set_constant(&"max_width", &"CommitGroupChip", 220)
+	theme.set_constant(&"separation", &"CommitGroupChip", 6)
+	theme.set_constant(&"icon_size", &"CommitGroupChip", 14)
+	theme.set_color(&"warning_color", &"CommitGroupChip", p.modified)
+	for entry: Array in [[&"CommitGroupChipName", p.text], [&"CommitGroupChipNameMuted", p.text_muted]]:
+		_variation(theme, entry[0], &"Label")
+		theme.set_color(&"font_color", entry[0], entry[1])
+	var badge: Vector4 = Vector4(5, 0, 5, 0)
+	for entry: Array in [[&"CommitGroupBadge", p.border], [&"CommitGroupBadgeSelected", p.accent]]:
+		_variation(theme, entry[0], &"PanelContainer")
+		theme.set_stylebox(&"panel", entry[0], _box(entry[1], 8, badge))
+	for entry: Array in [[&"CommitGroupBadgeLabel", p.text], [&"CommitGroupBadgeLabelSelected", p.selected_text]]:
+		_variation(theme, entry[0], &"Label")
+		theme.set_color(&"font_color", entry[0], entry[1])
+		theme.set_font_size(&"font_size", entry[0], 11)
+		theme.set_font(&"font", entry[0], bold_font())
 
 
 static func _box(color: Color, radius: int = 0, margins: Vector4 = Vector4.ZERO,

@@ -5,6 +5,7 @@
 use super::*;
 use crate::backend::{ShelfPart, ShelfSelection};
 use crate::changes::LineKey;
+use crate::commit_groups::GroupView;
 
 /// A file a shelf takes lines of.
 struct LinePart {
@@ -67,7 +68,29 @@ impl Runtime {
         let status = state.status()?;
         let mut whole = Vec::new();
         let mut parts = Vec::new();
+        // Ungrouped's view shelves the lines no group holds; the selected
+        // group's pick stays. A group's view is the selected group's.
+        let ungrouped = state.group_view() == Some(GroupView::Ungrouped);
         for path in paths {
+            if ungrouped {
+                match state.selection.view_keys(GroupView::Ungrouped, &path) {
+                    Some(keys) if can_shelve_part(status, &path) => parts.push(LinePart {
+                        target: changes::diff_target(status, &path),
+                        keys,
+                        after: state
+                            .selection
+                            .pick(&path)
+                            .cloned()
+                            .unwrap_or(FilePick::Excluded),
+                    }),
+                    Some(_) => {}
+                    None if state.selection.view_holds(GroupView::Ungrouped, &path) => {
+                        whole.push(path);
+                    }
+                    None => {}
+                }
+                continue;
+            }
             match state.selection.pick(&path) {
                 Some(FilePick::Lines(keys)) if can_shelve_part(status, &path) => {
                     parts.push(LinePart {
@@ -107,9 +130,9 @@ impl Runtime {
             .repos
             .get(key)
             .filter(|s| s.can_shelve_lines_in(slot))?;
-        let diff_state = state.diff_in(slot)?;
-        let diff = diff_state.diff.as_ref()?;
-        let keys = changes::keys_of(diff, lines);
+        // A view's rows shelve as the full diff's.
+        let (diff_state, diff, lines) = state.full_lines(slot, lines)?;
+        let keys = changes::keys_of(diff, &lines);
         if keys.is_empty() {
             return None;
         }

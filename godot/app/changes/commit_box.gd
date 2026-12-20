@@ -19,11 +19,20 @@ extends VBoxContainer
 ## unsigned commits this once without signing. An empty box starts with
 ## `commit.template` (an untouched template counts as empty), and the unsent
 ## message is kept per worktree across restarts (`Core.commit_draft`).
+## With commit groups (two or more chips), the box holds the selected
+## group's message (typing goes into the group, picking another chip swaps
+## it; greyed and empty while Ungrouped is picked), the button commits the
+## groups as one run ("Commit 3 groups to main"), its ▾ adds Commit this
+## group only, a run stopped by a hook shows that group's output with Commit
+## anyway, and the undo strip takes back the whole run ("Committed 3
+## groups", "Committed 1 of 3 groups").
 
 ## A commit or amend finished successfully.
 signal committed()
 ## A commit started by Commit and push succeeded: push the branch now.
 signal push_requested()
+## The selected commit group's message was typed (its chip shows it).
+signal group_message_changed()
 
 ## The undo strip after a history edit made here (`%s`: the commit's subject).
 const REWRITE_DONE: Dictionary[String, String] = {
@@ -109,6 +118,24 @@ var _push_after: bool = false
 ## The ▾ joined to the commit button, and its menu (Commit and push).
 var _more_button: Button = null
 var _more_menu: ActionMenu = null
+## The Ungrouped chip is picked: the box is greyed and empty.
+var ungrouped: bool = false:
+	set(value):
+		ungrouped = value
+		update_state()
+## The selected commit group while the chips show, else -1.
+var _group_id: int = -1
+## The group whose message is in the box (-2: emptied for Ungrouped).
+var _box_holds: int = -1
+## Putting a group's message in the box (not typing).
+var _loading_message: bool = false
+## After a run stopped: 1 until the status refresh after it starts, 2
+## until it ends (continuing sooner would fail: HEAD moved).
+var _run_wait: int = 0
+## Whether the message fields are greyed (`_set_greyed`).
+var _greyed: bool = false
+## The group Commit this group only commits (Commit anyway keeps it), or -1.
+var _only_group: int = -1
 
 @onready var _summary: LineEdit = %Summary
 @onready var _body: TextEdit = %Body
@@ -130,10 +157,12 @@ func _ready() -> void:
 	_apply_theme()
 	_commit_button.icon = Actions.icon(&"changes.commit")
 	_summary.text_changed.connect(func(_t: String) -> void:
+		_on_message_typed()
 		update_state()
 		_draft_timer.start())
 	_summary.text_submitted.connect(func(_t: String) -> void: _body.grab_focus())
 	_body.text_changed.connect(func() -> void:
+		_on_message_typed()
 		update_state()
 		_draft_timer.start())
 	_draft_timer.one_shot = true
@@ -238,7 +267,12 @@ func set_session(value: RepoSession) -> void:
 		session.head_changed.disconnect(update_state)
 		session.commit_undone.disconnect(suggest_message)
 		session.identity_changed.disconnect(update_state)
+		session.refreshing_changed.disconnect(_on_refreshing_changed)
 	session = value
+	_group_id = -1
+	_box_holds = -1
+	_run_wait = 0
+	_only_group = -1
 	_identity_picker.session = value
 	_identity_avatar.session = value
 	if session != null:
@@ -252,6 +286,7 @@ func set_session(value: RepoSession) -> void:
 		session.head_changed.connect(update_state)
 		session.commit_undone.connect(suggest_message)
 		session.identity_changed.connect(update_state)
+		session.refreshing_changed.connect(_on_refreshing_changed)
 	_restore_draft()
 	if session != null and session.is_ready():
 		_load_template()
@@ -331,7 +366,8 @@ func save_draft() -> void:
 		body_text = _draft_body
 	elif session != null and session.commit_mode() in ["merge", "cherry_pick"]:
 		return
-	elif is_blank():
+	elif is_blank() or _grouped():
+		# With groups, their messages are saved with them.
 		summary_text = ""
 		body_text = ""
 	var error: String = Core.set_commit_draft(_draft_key, summary_text, body_text)
@@ -479,6 +515,8 @@ func block_reason() -> String:
 			return tr("Loading the commit message")
 		if not session.operation().is_empty():
 			return tr("Finish the operation in progress first")
+	if _grouped():
+		return _run_block_reason()
 	var reason: String = session.commit_block_reason(_amending)
 	if reason == "Resolve conflicts first":
 		return _resolve_reason()
@@ -501,6 +539,11 @@ func button_text(with_branch: bool = true) -> String:
 		return tr("Commit merge into %s") % into if with_branch and not into.is_empty() else tr("Commit merge")
 	if mode == "cherry_pick":
 		return tr("Commit cherry-pick") if session.operation() == "cherry_pick" else tr("Commit revert")
+	if _grouped():
+		var count: int = session.commit_run_count()
+		var groups: String = tr("1 group") if count == 1 else tr("%d groups") % count
+		var to: String = session.current_branch() if with_branch else ""
+		return tr("Commit %s") % groups if to.is_empty() else tr("Commit %s to %s") % [groups, to]
 	var counts: Dictionary = session.pick_summary() if session != null else {}
 	if _amending:
 		var parts: PackedStringArray = _count_parts(counts)
@@ -586,6 +629,8 @@ func _resolve_reason() -> String:
 
 
 func focus_summary() -> void:
+	if _greyed:
+		return
 	_summary.grab_focus()
 	_summary.caret_column = _summary.text.length()
 
@@ -598,6 +643,7 @@ func update_state() -> void:
 			or _amend_head != String(session.status().get("oid", ""))):
 		cancel_amend()
 		return
+	_sync_group()
 	_amend_header.visible = _amending
 	_amend_hint.visible = _amending
 	_amend_hint.text = tr("Unchecked changes will remain uncommitted. Cancel keeps your file edits.")
@@ -607,9 +653,10 @@ func update_state() -> void:
 	_amend_title.tooltip_text = _amend_title.text
 	_cancel_amend.text = tr("Cancel")
 	_cancel_amend.disabled = is_busy()
-	var editable: bool = not is_busy() and not (_amending and _message_job >= 0)
+	var editable: bool = not is_busy() and not (_amending and _message_job >= 0) and not (ungrouped and _grouped())
 	_summary.editable = editable
 	_body.editable = editable
+	_set_greyed(ungrouped and _grouped())
 	_fill_operation_message(mode)
 	_update_summary_count()
 	_update_undo_strip()
@@ -641,6 +688,177 @@ func update_state() -> void:
 			PackedStringArray([fact]))
 	_reason.text = why
 	_reason.visible = not why.is_empty() and mode in ["merge", "cherry_pick"]
+
+
+# --- Commit groups --------------------------------------------------------------
+
+## Whether the box speaks for commit groups now: the chips show.
+func _grouped() -> bool:
+	return _group_id >= 0 and session != null and not _amending and not session.commit_groups_hidden()
+
+
+## Greys the message fields while the Ungrouped chip is picked: dim, not
+## focusable (the focus moves off them).
+func _set_greyed(value: bool) -> void:
+	if value == _greyed:
+		return
+	_greyed = value
+	for field: Control in [_summary, _body]:
+		if value and field.has_focus():
+			field.release_focus()
+		field.focus_mode = Control.FOCUS_NONE if value else Control.FOCUS_ALL
+	_body.theme_type_variation = &"CommitBodyGreyed" if value else &""
+	_update_summary_count()
+
+
+## Follows the selected group: its message goes in the box when another is
+## picked (empty while Ungrouped is picked); back to one commit, the box
+## keeps the group left's message.
+func _sync_group() -> void:
+	if session == null or not session.is_ready() or session.commit_groups_hidden() or _amending:
+		return
+	var group: Dictionary = session.selected_commit_group()
+	if not session.commit_groups().is_empty():
+		_group_id = int(group.get("id", -1))
+		var want: int = -2 if ungrouped else _group_id
+		if _box_holds != want:
+			_box_holds = want
+			if ungrouped:
+				_load_message("", "")
+			else:
+				_load_message(String(group.get("summary", "")), String(group.get("body", "")))
+	elif _group_id >= 0:
+		_group_id = -1
+		_box_holds = -1
+		var summary_text: String = String(group.get("summary", ""))
+		var body_text: String = String(group.get("body", ""))
+		if summary_text.is_empty() and body_text.is_empty():
+			_load_message(_template[0], _template[1])
+		else:
+			_load_message(summary_text, body_text)
+
+
+func _load_message(summary_text: String, body_text: String) -> void:
+	_loading_message = true
+	_summary.text = summary_text
+	_body.text = body_text
+	_loading_message = false
+	_update_summary_count()
+
+
+func _on_message_typed() -> void:
+	if _loading_message or not _grouped() or ungrouped:
+		return
+	session.set_commit_group_message(_group_id, _summary.text, _body.text)
+	group_message_changed.emit()
+
+
+## Writes the box's message into the selected group (also with one group:
+## New commit group keeps it with group 1).
+func store_group_message() -> void:
+	if session == null or _amending or (ungrouped and _grouped()):
+		return
+	var group: Dictionary = session.selected_commit_group()
+	if group.is_empty():
+		return
+	var blank: bool = is_blank()
+	session.set_commit_group_message(int(group["id"]), "" if blank else _summary.text, "" if blank else _body.text)
+
+
+## The message the commit takes: the box's, or with Ungrouped picked the
+## selected group's own.
+func _message() -> PackedStringArray:
+	if _grouped() and ungrouped:
+		var group: Dictionary = session.selected_commit_group()
+		return PackedStringArray([String(group.get("summary", "")), String(group.get("body", ""))])
+	return PackedStringArray([_summary.text, _body.text])
+
+
+## Why the groups cannot be committed as a run, or "".
+func _run_block_reason() -> String:
+	if _run_wait > 0:
+		return tr("Reading the changes")
+	var reason: String = session.commit_block_reason(false)
+	if not reason.is_empty() and reason != "Nothing included":
+		return tr(reason)
+	var message: PackedStringArray = _message()
+	var block: Dictionary = session.commit_run_block(message[0], message[1])
+	match String(block.get("kind", "")):
+		"nothing":
+			return tr("Nothing included")
+		"no_message":
+			return tr("Write a summary for group %d") % _group_number(int(block["group"]))
+	return ""
+
+
+func _group_number(id: int) -> int:
+	for group: Dictionary in session.commit_groups():
+		if int(group["id"]) == id:
+			return int(group["number"])
+	return 0
+
+
+## Commits group `id` alone (Commit this group only). Returns whether it
+## started.
+func commit_group_only(id: int, origin: Control = null) -> bool:
+	if needs_identity():
+		open_identity()
+		return false
+	_only_group = id
+	_push_after = false
+	if not can_commit_group_only():
+		_only_group = -1
+		return false
+	return _submit_commit(origin)
+
+
+## Whether Commit this group only can commit `group` (a row of
+## `RepoSession.commit_groups()`; empty: the one `_only_group` names, else
+## the selected one).
+func can_commit_group_only(group: Dictionary = {}) -> bool:
+	return session != null and _job < 0 and _grouped() and not needs_identity() \
+			and group_only_block_reason(group).is_empty()
+
+
+## Why Commit this group only cannot commit the group it acts on (the one
+## `_only_group` names, else the selected one), or "".
+func group_only_block_reason(group: Dictionary = {}) -> String:
+	if session == null:
+		return tr("No repository")
+	if _run_wait > 0:
+		return tr("Reading the changes")
+	var reason: String = session.commit_block_reason(false)
+	if not reason.is_empty() and reason != "Nothing included":
+		return tr(reason)
+	var id: int = int(group.get("id", _only_group if _only_group >= 0 else _group_id))
+	if id == _group_id:
+		if _message()[0].strip_edges().is_empty():
+			return tr("Write a summary")
+		return ""
+	for row: Dictionary in session.commit_groups():
+		if int(row["id"]) == id and String(row["summary"]).strip_edges().is_empty():
+			return tr("Write a summary for group %d") % int(row["number"])
+	return ""
+
+
+func _wait_for_refresh() -> void:
+	_run_wait = 2 if session.status_refreshing() else 1
+	# Never stuck: a refresh that never comes ends the wait.
+	get_tree().create_timer(3.0).timeout.connect(func() -> void:
+		if _run_wait > 0:
+			_run_wait = 0
+			update_state())
+
+
+func _on_refreshing_changed() -> void:
+	if _run_wait == 0 or session == null:
+		return
+	var refreshing: bool = session.status_refreshing()
+	if _run_wait == 1 and refreshing:
+		_run_wait = 2
+	elif _run_wait == 2 and not refreshing:
+		_run_wait = 0
+		update_state()
 
 
 # --- Commit identity ------------------------------------------------------------
@@ -766,6 +984,7 @@ func commit(origin: Control = null, push: bool = false) -> bool:
 		return false
 	if not can_commit() or (push and not can_commit_push()):
 		return false
+	_only_group = -1
 	_push_after = push
 	if _commits_unsaved():
 		unsaved.before_action(func() -> void: commit(origin, push))
@@ -815,7 +1034,8 @@ func _show_more_button(shown: bool) -> void:
 
 ## Opens the ▾'s menu above the commit button, right-aligned with the ▾.
 func open_more_menu() -> void:
-	if _more_menu.fill([&"changes.commit_push"]) == 0:
+	var ids: Array = [&"changes.commit_group_only", &"changes.commit_push"] if _grouped() else [&"changes.commit_push"]
+	if _more_menu.fill(ids) == 0:
 		return
 	_more_menu.reset_size()
 	var right: Vector2 = _more_button.get_screen_position() + Vector2(_more_button.size.x, 0.0)
@@ -844,18 +1064,25 @@ func _commits_unsaved() -> bool:
 
 
 func _submit_commit(origin: Control = null, skip_hooks: bool = false, unsigned: bool = false) -> bool:
-	if not can_commit() or (_amending and not session.is_amending()):
+	# A group picked a moment ago: its message, not the one the box still
+	# shows until `selection_changed` arrives.
+	_sync_group()
+	var can: bool = can_commit() if _only_group < 0 else can_commit_group_only()
+	if not can or (_amending and not session.is_amending()):
 		return false
 	_output.hide()
 	_commit_anyway.hide()
 	_commit_unsigned.hide()
 	_skipped_hooks = skip_hooks
-	if unsigned:
-		_job = session.commit_unsigned(_summary.text, _body.text, skip_hooks)
+	var message: PackedStringArray = _message()
+	if _only_group >= 0:
+		_job = session.commit_group_only(_only_group, message[0], message[1], skip_hooks, unsigned)
+	elif unsigned:
+		_job = session.commit_unsigned(message[0], message[1], skip_hooks)
 	elif skip_hooks:
-		_job = session.commit_skipping_hooks(_summary.text, _body.text, _amending)
+		_job = session.commit_skipping_hooks(message[0], message[1], _amending)
 	else:
-		_job = session.commit(_summary.text, _body.text, _amending)
+		_job = session.commit(message[0], message[1], _amending)
 	if feedback != null:
 		feedback.track(session, _job, "Amending" if _amending else "Committing", "",
 				origin if origin != null else _commit_button, func(_ok: bool) -> void: update_state())
@@ -901,6 +1128,8 @@ func _update_summary_count() -> void:
 	var shown: bool = length > SUMMARY_COUNT_FROM
 	_summary_count.visible = shown
 	var field: StringName = &"CommitSummaryCounted" if shown else &"CommitSummary"
+	if _greyed:
+		field = &"CommitSummaryGreyed"
 	if _summary.theme_type_variation != field:
 		_summary.theme_type_variation = field
 	if not shown:
@@ -934,17 +1163,27 @@ func _update_undo_strip() -> void:
 			_undo_label.tooltip_text = _undo_label.text
 			_compare_button.visible = false
 		return
+	var run: Dictionary = session.group_run_undo()
+	if not run.is_empty():
+		_undo_icon.texture = AppTheme.icon(&"GitCommit")
+		var landed: int = int(run["landed"])
+		_undo_label.text = tr("Committed %d groups") % landed if int(run["stopped"]) < 0 \
+				else tr("Committed %d of %d groups") % [landed, int(run["total"])]
+		_undo_label.tooltip_text = _undo_label.text
+		_undo_button.tooltip_text = Actions.tooltip(&"commit.undo")
+		_compare_button.visible = false
+		return
 	var merge: bool = bool(commit_info.get("merge", false))
 	var onto: String = String(commit_info.get("rebase_onto", ""))
 	var rewrite: String = String(commit_info.get("rewrite", ""))
 	_undo_icon.texture = AppTheme.icon(&"GitRebase" if not onto.is_empty() else &"GitMerge" if merge else &"GitCommit")
 	var reset: bool = not String(commit_info.get("reset", "")).is_empty()
-	var run: String = String(commit_info.get("run", ""))
-	if not run.is_empty():
+	var run_kind: String = String(commit_info.get("run", ""))
+	if not run_kind.is_empty():
 		var run_icons: Dictionary[String, StringName] = {"revert": &"GitRevert", "am": &"Load"}
 		var run_texts: Dictionary[String, String] = {"revert": "Reverted %d commits", "am": "Applied %d patches"}
-		_undo_icon.texture = AppTheme.icon(run_icons.get(run, &"GitCherryPick"))
-		_undo_label.text = tr(run_texts.get(run, "Cherry-picked %d commits")) % int(commit_info.get("run_count", 0))
+		_undo_icon.texture = AppTheme.icon(run_icons.get(run_kind, &"GitCherryPick"))
+		_undo_label.text = tr(run_texts.get(run_kind, "Cherry-picked %d commits")) % int(commit_info.get("run_count", 0))
 	elif reset:
 		_undo_icon.texture = AppTheme.icon(&"GitReset")
 		var head: String = session.current_branch()
@@ -1012,6 +1251,7 @@ func _on_job_finished(job: int, label: String, ok: bool, error: Dictionary) -> v
 		return
 	_job = -1
 	if ok:
+		_only_group = -1
 		if _amending:
 			cancel_amend()
 		else:
@@ -1023,6 +1263,8 @@ func _on_job_finished(job: int, label: String, ok: bool, error: Dictionary) -> v
 			push_requested.emit()
 	else:
 		_show_error(error)
+		if _grouped() or _only_group >= 0:
+			_wait_for_refresh()
 	update_state()
 
 

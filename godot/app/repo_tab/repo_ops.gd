@@ -2037,6 +2037,10 @@ func undo_commit() -> void:
 	var commit: Dictionary = session.undoable_commit()
 	if commit.is_empty():
 		return
+	# A run of commit groups goes back whole, its groups as they were.
+	if not session.group_run_undo().is_empty():
+		_track(session.undo_commit_groups(), "Undoing the commits", "", Callable(), Actions.origin())
+		return
 	var run: String = String(commit.get("run", ""))
 	if not String(commit.get("rebase_onto", "")).is_empty() or not run.is_empty():
 		var doing: String = "Undoing the rebase"
@@ -3271,6 +3275,10 @@ static func removed_worktree(error: Dictionary) -> String:
 
 
 func prune_worktrees() -> int:
+	# Missing worktrees leave with their commit groups.
+	for wt: Dictionary in session.worktrees():
+		if bool(wt.get("prunable", false)):
+			Core.forget_commit_groups(String(wt["path"]))
 	return _track(session.prune_worktrees(), "Pruning worktrees")
 
 
@@ -3350,6 +3358,7 @@ func _run_cleanup(values: Dictionary) -> void:
 			continue
 		var item: Dictionary = _cleanup_list[i]
 		close_requested.emit(String(item["path"]))
+		Core.forget_commit_groups(String(item["path"]))
 		_worktree_deletes[String(item["path"]).replace("\\", "/")] = {
 			"force": int(item["changed"]) > 0 or bool(item["locked"]),
 			"branch": String(item["branch"]) if bool(values["delete_branches"]) else "",

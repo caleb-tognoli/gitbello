@@ -43,7 +43,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ),
     (
         "src/backend/commit_chunk.rs",
-        &["commit_stream", "host_stream"],
+        &["commit_stream", "host_stream", "commit_groups"],
     ),
     (
         "src/runtime/stream.rs",
@@ -74,6 +74,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/backend/stash_counts.rs", &["shelves"]),
     ("src/backend/shelf_worktree.rs", &["worktrees"]),
     ("src/blame_skips.rs", &["blame"]),
+    ("src/backend/commit_run.rs", &["commit_groups"]),
+    ("src/changes.rs", &["changes", "selection", "commit_groups"]),
+    ("src/commit_groups.rs", &["commit_groups", "selection"]),
+    ("src/commit_groups/", &["commit_groups", "selection"]),
     ("src/diff/counts.rs", &["change_counts"]),
     ("src/diff/encoding.rs", &["encoding", "line_endings"]),
     ("src/diff/eol.rs", &["line_endings", "encoding"]),
@@ -121,6 +125,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/repo/trailers.rs", &["graph_load", "commit_details"]),
     ("src/repo/worktree.rs", &["worktrees"]),
     ("src/runtime/amend.rs", &["selection", "moves", "changes"]),
+    ("src/runtime/commit_groups.rs", &["commit_groups"]),
     ("src/runtime/finished.rs", &["worktrees"]),
     (
         "src/runtime/history_filter.rs",
@@ -137,7 +142,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/search_files.rs", &["search"]),
     ("src/sidebar.rs", &["runtime", "library"]),
     ("src/stack.rs", &["stack", "stack_push", "restack"]),
-    ("src/ui_state.rs", &["library"]),
+    ("src/ui_state.rs", &["library", "commit_groups"]),
     ("src/undo_order.rs", &["ignore", "reset"]),
     ("src/web_links.rs", &["remotes", "push_branches"]),
     ("src/window_caption.rs", &[]),

@@ -487,6 +487,8 @@ impl RepoState {
             return shown;
         }
         diff.diff = Some(new);
+        // A view's rows are now the draft's: they map back once saved.
+        diff.view_live = false;
         diff.error = None;
         diff.relayout();
         shown.changed = true;
@@ -604,7 +606,7 @@ fn target_diff<'a>(
 }
 
 /// [`target_diff`], to read.
-fn target_diff_ref<'a>(
+pub(super) fn target_diff_ref<'a>(
     diff: &'a Option<DiffState>,
     streams: &'a Streams,
     target: DiffSlot,
@@ -1291,12 +1293,14 @@ impl Runtime {
     pub fn save_draft(&mut self, key: &Path, force: bool) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
+        let viewing = state.group_view();
         let slot = state.draft.as_mut()?;
         let draft = slot.draft.as_ref()?;
         if !draft.is_dirty() && !force {
             return None;
         }
         let path = slot.path.clone();
+        let path_hint = path.clone();
         let bytes = draft.file_bytes();
         let expected = draft.disk_bytes().to_vec();
         let file = toplevel.join(&path);
@@ -1322,6 +1326,11 @@ impl Runtime {
             },
         ));
         slot.saves.push((job, bytes));
+        // Lines typed in a group's view join it by the view's rule when the
+        // saved file is checked.
+        if let Some(crate::commit_groups::GroupView::Group(id)) = viewing {
+            state.selection.typed_in(&path_hint, id);
+        }
         Some(job)
     }
 

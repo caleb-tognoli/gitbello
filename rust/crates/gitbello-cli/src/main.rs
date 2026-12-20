@@ -6,6 +6,7 @@ mod encoding_fixture;
 mod eol_fixture;
 mod fast_forward_cmd;
 mod fixture;
+mod group_view_cmd;
 mod highlight_cmds;
 mod history_fixture;
 mod image_fixture;
@@ -180,6 +181,15 @@ commands:
                                    (icons written, then reused); --open opens
                                    with app n (0 is the default), --other
                                    shows Other app...
+  group-view --work <empty dir> [--whole N]
+                                   builds a repository with a ~4 MB file
+                                   split over three commit groups and N
+                                   whole files (20), and times through the
+                                   runtime: the diff's load with one group
+                                   and in a view, a view switch, a key typed
+                                   in each, and the line counts' refresh
+                                   (nothing changed, then N files edited)
+                                   with the git calls each made
   avatar <email> [--repo <path>] [--github <owner/repo> --commit <oid>] [--gitlab <url>] [--out <file>]
                                    looks up a profile picture (network; no
                                    cache) and prints where it came from;
@@ -235,6 +245,7 @@ fn main() -> Result<()> {
         Some("home-bench") => repo_cmds::home_bench(rest),
         Some("activity") => repo_cmds::activity(rest),
         Some("busy-bench") => busy_bench::run(rest),
+        Some("group-view") => group_view_cmd::run(rest),
         Some("write-race") => write_race::run(rest),
         Some("in-use") => in_use(rest),
         Some("open-with") => open_with_cmd::run(rest),

@@ -54,10 +54,21 @@ var feedback: Feedback = null:
 	set(value):
 		feedback = value
 		_ignore.feedback = value
+		_groups.feedback = value
 		if is_node_ready():
 			_commit_box.feedback = value
 ## Runs the shelf flows (forms, confirmations); set by the worktree view.
 var ops: RepoOps = null
+
+## Commit groups (ARCHITECTURE §3.10): the chips above the filter and what
+## their actions do.
+var _group_chips: CommitGroupChips = CommitGroupChips.new()
+var _groups: CommitGroupOps = CommitGroupOps.new()
+## The commit group view's number buttons' label (`PickPainter.draw_group`),
+## "" without groups.
+var _group_label: String = ""
+## The open menu is the diff's: a move to a group takes its lines.
+var _menu_on_diff: bool = false
 
 ## The diff's unsaved edits and the questions that guard them.
 var _unsaved: UnsavedEdits = UnsavedEdits.new()
@@ -175,6 +186,9 @@ func _ready() -> void:
 	_no_match.hide()
 	_list.add_child(_loading)
 	_list.pick_toggled.connect(func(paths: PackedStringArray, include: bool) -> void:
+		if not _group_label.is_empty():
+			_open_group_menu({"paths": paths}, _list)
+			return
 		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
 	_list.current_changed.connect(_on_current_changed)
 	_list.context_menu_requested.connect(_show_menu.bind(_list))
@@ -232,6 +246,9 @@ func _ready() -> void:
 		return session.diff_moved_target("changes", split, row, side) if session != null else {})
 	_diff_view.row_activated.connect(func(_row: int) -> void: toggle_diff_lines())
 	_diff_view.pick_clicked.connect(func(lines: PackedInt32Array, include: bool) -> void:
+		if not _group_label.is_empty():
+			_open_group_menu({"slot": "changes", "lines": lines}, _diff_view)
+			return
 		_unsaved.before_action(func() -> void: session.pick_lines(lines, include)))
 	_diff_view.gui_input.connect(_on_diff_key)
 	_diff_view.editor = DiffEditing.new(_diff_view)
@@ -288,6 +305,7 @@ func _ready() -> void:
 	_build_held_bar()
 	_build_shelf_stream()
 	_build_changes_stream()
+	_build_group_chips()
 
 
 func set_session(value: RepoSession) -> void:
@@ -337,6 +355,8 @@ func set_session(value: RepoSession) -> void:
 	if session != null and _shelf_all_files:
 		session.set_stream("shelf", true)
 		session.set_stream_shelf(_shelf_oid)
+	_group_chips.session = session
+	_groups.session = session
 	_list.session = session
 	_list.before_close = _before_list_close
 	_shelf_files.session = session
@@ -347,6 +367,63 @@ func set_session(value: RepoSession) -> void:
 		_remember_filter()
 	reload()
 	reload_shelves()
+
+
+## The commit group chips over the list.
+func group_chips() -> CommitGroupChips:
+	return _group_chips
+
+
+## What the commit group actions do here.
+func groups() -> CommitGroupOps:
+	return _groups
+
+
+func _build_group_chips() -> void:
+	_files.add_child(_group_chips)
+	_files.move_child(_group_chips, _filter_bar.get_index())
+	add_child(_groups)
+	_groups.chips = _group_chips
+	_groups.box = _commit_box
+	_groups.feedback = feedback
+	_groups.move_targets = group_move_targets
+	_groups.before_action = _unsaved.before_action
+	_group_chips.menu_requested.connect(_groups.open_menu)
+	_group_chips.ungrouped_changed.connect(func(picked: bool) -> void: _commit_box.ungrouped = picked)
+	_group_chips.group_picked.connect(_commit_box.update_state)
+	_commit_box.group_message_changed.connect(_group_chips.refresh)
+
+
+## What a move to a commit group takes: the diff's selected lines (from the
+## diff's menu, or with the diff or a card focused when run by its
+## shortcut) as `{slot, lines}`, else the highlighted files as `{paths}`;
+## empty when there is nothing to move.
+func group_move_targets() -> Dictionary:
+	if session == null:
+		return {}
+	var on_diff: bool = _menu_on_diff if _scope != &"" else (Actions.by_shortcut() and _diff_has_focus())
+	if on_diff:
+		var card: DiffPanel = _focused_card()
+		if card != null:
+			var card_lines: PackedInt32Array = card.view().selected_or_cursor()
+			return {} if card_lines.is_empty() else {"slot": _changes_stream.slot_of(card), "lines": card_lines}
+		if shows_changes_stream() or not session.can_pick_lines():
+			return {}
+		var lines: PackedInt32Array = _diff_view.selected_or_cursor()
+		return {} if lines.is_empty() else {"slot": "changes", "lines": lines}
+	var rows: PackedInt32Array = _list.highlighted_rows()
+	for index: int in rows:
+		if bool(_list.row(index).get("conflicted", false)):
+			return {}
+	var paths: PackedStringArray = _list.paths(rows)
+	return {} if paths.is_empty() else {"paths": paths}
+
+
+func _diff_has_focus() -> bool:
+	if not is_inside_tree():
+		return false
+	var focus: Control = get_viewport().gui_get_focus_owner()
+	return focus != null and (_diff_panel.is_ancestor_of(focus) or _focused_card() != null)
 
 
 func list() -> ChangeList:
@@ -1060,12 +1137,21 @@ func _build_changes_stream() -> void:
 		if session != null:
 			DiffPanel.show_linked_file(_list, session.toplevel(), path))
 	_changes_stream.pick_toggled.connect(func(paths: PackedStringArray, include: bool) -> void:
+		if not _group_label.is_empty():
+			_open_group_menu({"paths": paths}, _changes_stream)
+			return
 		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
 	_changes_stream.group_pick_toggled.connect(func(group: String, include: bool) -> void:
 		var paths: PackedStringArray = _list.group_paths(group)
+		if not _group_label.is_empty():
+			_open_group_menu({"paths": paths}, _changes_stream)
+			return
 		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
 	_changes_stream.lines_picked.connect(func(slot: String, lines: PackedInt32Array, include: bool) -> void:
 		var paths: PackedStringArray = PackedStringArray([_changes_stream.path_of_file(_changes_stream.file_of_slot(slot))])
+		if not _group_label.is_empty():
+			_open_group_menu({"slot": slot, "lines": lines}, _changes_stream, paths)
+			return
 		_unsaved.before_action(func() -> void: session.pick_slot_lines(slot, lines, include), paths))
 	_changes_stream.lines_activated.connect(func(panel: DiffPanel) -> void: toggle_card_lines(panel))
 	_changes_stream.card_action.connect(_on_changes_card_action)
@@ -1188,7 +1274,10 @@ func toggle_card_lines(panel: DiffPanel) -> void:
 	if session == null or slot.is_empty() or not session.can_pick_slot_lines(slot):
 		return
 	var lines: PackedInt32Array = panel.view().selected_or_cursor()
-	if not lines.is_empty():
+	if not lines.is_empty() and not _group_label.is_empty():
+		_open_group_menu({"slot": slot, "lines": lines}, panel.view(),
+				PackedStringArray([_changes_stream.path_of(panel)]))
+	elif not lines.is_empty():
 		var include: bool = not panel.view().selection_fully_picked()
 		_unsaved.before_action(func() -> void: session.pick_slot_lines(slot, lines, include),
 				PackedStringArray([_changes_stream.path_of(panel)]))
@@ -1234,6 +1323,7 @@ func reload() -> void:
 	if not is_node_ready():
 		return
 	var had_focus: bool = _list.has_focus()
+	_update_group_mode()
 	_reload_list()
 	# A last-shelf restore can remove the shelf before the status refresh
 	# brings files back. Select the first arriving file without stealing focus.
@@ -1341,6 +1431,9 @@ func toggle_diff_lines() -> bool:
 	var lines: PackedInt32Array = _diff_view.selected_or_cursor()
 	if lines.is_empty():
 		return false
+	if not _group_label.is_empty():
+		_open_group_menu({"slot": "changes", "lines": lines}, _diff_view)
+		return true
 	if _unsaved.blocks():
 		_unsaved.before_action(toggle_diff_lines)
 		return false
@@ -1348,8 +1441,66 @@ func toggle_diff_lines() -> bool:
 
 
 func pick_all(include: bool) -> void:
-	if session != null:
-		_unsaved.before_action(func() -> void: session.pick_all(include))
+	if session == null:
+		return
+	if not _group_label.is_empty():
+		var paths: PackedStringArray = session.change_paths(0, session.shown_change_count())
+		if not paths.is_empty():
+			_open_group_menu({"paths": paths}, _list_header.check())
+		return
+	_unsaved.before_action(func() -> void: session.pick_all(include))
+
+
+## A number button's Move to group menu for `targets` (`{paths}` or `{slot,
+## lines}`), at the pointer for a click, else under `source`'s cursor row
+## (Space, Enter). Unsaved typing in the files moved is saved (or not) first.
+func _open_group_menu(targets: Dictionary, source: Control, paths: PackedStringArray = PackedStringArray()) -> void:
+	var at: Vector2 = _menu_point(source)
+	var touched: PackedStringArray = paths if not paths.is_empty() \
+			else targets.get("paths", PackedStringArray([current_path()])) as PackedStringArray
+	_unsaved.before_action(func() -> void: _groups.open_row_move_menu(targets, at), touched)
+
+
+func _menu_point(source: Control) -> Vector2:
+	var mouse: Vector2 = source.get_local_mouse_position()
+	if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and Rect2(Vector2.ZERO, source.size).has_point(mouse):
+		return source.get_screen_transform() * mouse
+	var y: float = source.size.y
+	var rows: VirtualList = source as VirtualList
+	if rows != null and rows.cursor >= 0:
+		y = rows.row_top(rows.cursor) - rows.scroll_offset() + rows.row_height()
+	return source.get_screen_transform() * Vector2(0.0, clampf(y, 0.0, source.size.y))
+
+
+## The commit group view's number buttons on the list, its header, the diff
+## and the cards: the view's group number, a dash in Ungrouped's, check
+## boxes without groups; the pick filters are greyed while groups are.
+func _update_group_mode() -> void:
+	var view: Dictionary = session.commit_group_view() if session != null else {}
+	var label: String = ""
+	if not view.is_empty():
+		label = PickPainter.UNGROUPED if bool(view["ungrouped"]) else str(int(view["number"]))
+	if label == _group_label:
+		return
+	var grouped: bool = not label.is_empty()
+	var was_grouped: bool = not _group_label.is_empty()
+	_group_label = label
+	_list.group_label = label
+	_list_header.check().group_label = label
+	_diff_view.group_label = label
+	_changes_stream.group_label = label
+	if grouped != was_grouped:
+		var popover: OptionsPopover = _filter.options_popover()
+		for id: String in ["included", "excluded"]:
+			popover.set_disabled(id, "Not with commit groups" if grouped else "")
+
+
+## The group view shows nothing (its lines all moved): say so, with Show
+## ungrouped while some lines are.
+func _show_empty_group() -> void:
+	var ungrouped: bool = session.ungrouped_count() > 0 and not bool(session.commit_group_view().get("ungrouped", false))
+	_no_match.show_compact(&"GitCommit", "No changes in this group", "Show ungrouped" if ungrouped else "",
+			func() -> void: _group_chips.pick(-1), &"")
 
 
 ## The highlighted file's path (worktree-relative), or "".
@@ -1866,7 +2017,8 @@ func _update_header() -> void:
 	var count: int = session.change_count() if session != null else 0
 	var ignored: int = session.shown_ignored_count() if session != null else 0
 	var shown: int = _list.row_count() - ignored
-	var filtered: bool = _filter_hides()
+	# A commit group view lists its own files: counted as a filter would.
+	var filtered: bool = _filter_hides() or not _group_label.is_empty()
 	_filter_bar.visible = (count > 0 or _filter.is_active()) and not _shelves_mode
 	_list_header.visible = count > 0 and not _shelves_mode
 	var text: String = ListHeader.count_text(count, "changed file")
@@ -1875,11 +2027,19 @@ func _update_header() -> void:
 		header = tr("%s, %d ignored") % [header, ignored]
 	_list_header.set_text(header)
 	_no_match.visible = count > 0 and shown + ignored == 0
+	if _no_match.visible:
+		if not _group_label.is_empty() and not _filter_hides():
+			_show_empty_group()
+		else:
+			_no_match.show_no_match(func() -> void: _filter.clear_filters())
 	var state: String = session.selection_state() if session != null else "none"
 	var what: String = tr("every shown file") if filtered else tr("every file")
 	var locked: bool = session != null and session.commit_mode() in ["merge", "cherry_pick"]
-	_list_header.show_check(state, tr("The commit takes every merged change") if locked
-			else (tr("Leave out ") if state == "all" else tr("Include ")) + what)
+	var tip: String = tr("The commit takes every merged change") if locked \
+			else (tr("Leave out ") if state == "all" else tr("Include ")) + what
+	if not _group_label.is_empty():
+		tip = tr("Move to group")
+	_list_header.show_check(state, tip)
 	_list_header.check().dim = locked
 	_update_conflict_status()
 
@@ -2045,6 +2205,7 @@ func _update_empty() -> void:
 ## A merge or other operation started or ended: the list's order, locked
 ## checkboxes and header follow it.
 func _on_operation_changed() -> void:
+	_update_group_mode()
 	_reload_list()
 	_update_header()
 
@@ -2052,8 +2213,12 @@ func _on_operation_changed() -> void:
 func _on_selection_changed() -> void:
 	# With "Included" or "Excluded" off, a toggled file may leave the list; a
 	# file found resolved moves among the conflicts, one found changing only
-	# its line endings moves from Modified to Line endings.
-	if _filter_uses_picks() or not session.operation_info().is_empty() or _filter_splits_endings():
+	# its line endings moves from Modified to Line endings; a commit group
+	# view lists the files it holds lines of.
+	var viewed: bool = not _group_label.is_empty()
+	_update_group_mode()
+	viewed = viewed or not _group_label.is_empty()
+	if viewed or _filter_uses_picks() or not session.operation_info().is_empty() or _filter_splits_endings():
 		_reload_list()
 	else:
 		_list.reload_picks()
@@ -2068,10 +2233,15 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	# The files' menu acts on the highlighted file: open it, resolve it, ignore
 	# it, then shelve or discard it (the header's Shelve… and Discard… take
 	# the checked files).
+	_menu_on_diff = source is DiffView
 	var ids: Array = Menus.changed_file(_ignore_menu())
+	ids.insert(ids.find(&"changes.shelve"), &"")
+	ids.insert(ids.find(&"changes.shelve") - 1, &"changes.move_to_new_group")
+	ids.insert(ids.find(&"changes.shelve") - 1, _groups.move_menu())
 	if source is DiffView:
-		ids = Menus.diff([&"changes.restore_line_endings", &"changes.restore_bom", &"changes.shelve_lines", &"changes.discard",
-				&"changes.undo_discard"], true, &"changes.show_file")
+		ids = Menus.diff([&"changes.move_to_new_group", _groups.move_menu(), &"", &"changes.restore_line_endings",
+				&"changes.restore_bom", &"changes.shelve_lines", &"changes.discard", &"changes.undo_discard"], true,
+				&"changes.show_file")
 		if has_conflict_blocks():
 			ids = Menus.conflict_block()
 	elif _list.is_group_row(_list.cursor):

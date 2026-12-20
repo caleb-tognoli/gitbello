@@ -471,7 +471,7 @@ func _check_app(repo: String) -> void:
 	var header_label: Control = view.list_header().get_node("%Label") as Control
 	_click_at(header_label.get_global_rect().get_center(), MOUSE_BUTTON_RIGHT)
 	expect(view.context_menu().visible, "right-clicking the changed-file count opens its menu")
-	expect_eq(view.menu_labels(), PackedStringArray(["Absorb changes…", "Shelve all…", "Discard all…"]),
+	expect_eq(view.menu_labels(), PackedStringArray(["New commit group", "Absorb changes…", "Shelve all…", "Discard all…"]),
 			"the header offers Shelve and Discard of the checked files, all of them here")
 	view.context_menu().hide()
 	expect(Actions.run_action(&"changes.shelve"), "Shelve… runs on the checked files")

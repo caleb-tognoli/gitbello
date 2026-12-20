@@ -1517,6 +1517,51 @@ impl AppCore {
             .map_or_else(GString::new, |e| gstr(&e.to_string()))
     }
 
+    /// Puts back the commit groups saved for `session`'s worktree, once per
+    /// open session and after its first status (until then nothing is
+    /// saved). Returns whether the session's groups are restored.
+    #[func]
+    fn restore_commit_groups(&mut self, mut session: Gd<RepoSession>) -> bool {
+        if session.bind().groups_restored() {
+            return true;
+        }
+        let saved = self.ui_state.commit_groups(session.bind().key());
+        session.bind_mut().restore_groups(saved.as_ref())
+    }
+
+    /// Saves `session`'s commit groups for its worktree (with one group, it
+    /// removes them); nothing before they were restored. Returns an error
+    /// message, or an empty string.
+    #[func]
+    fn save_commit_groups(&mut self, session: Gd<RepoSession>) -> GString {
+        let session = session.bind();
+        let Some(groups) = session.groups_to_save() else {
+            return GString::new();
+        };
+        self.ui_state
+            .set_commit_groups(session.key(), groups)
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// Forgets the commit groups saved for worktree `worktree` (deleted or
+    /// pruned). Returns an error message, or an empty string.
+    #[func]
+    fn forget_commit_groups(&mut self, worktree: GString) -> GString {
+        self.ui_state
+            .set_commit_groups(Path::new(&worktree.to_string()), None)
+            .err()
+            .map_or_else(GString::new, |e| gstr(&e.to_string()))
+    }
+
+    /// Whether commit groups are saved for worktree `worktree` (for tests).
+    #[func]
+    fn has_saved_commit_groups(&self, worktree: GString) -> bool {
+        self.ui_state
+            .commit_groups(Path::new(&worktree.to_string()))
+            .is_some()
+    }
+
     /// The folder a patch was last saved to, or "".
     #[func]
     fn last_patch_folder(&self) -> GString {

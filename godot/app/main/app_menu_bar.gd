@@ -47,7 +47,7 @@ const MENUS: Array[Array] = [
 		&"worktree.cleanup", &"worktree.remove"]],
 	["Branch", [&"branch.switch", &"branch.new", &"", &"branch.merge", &"branch.compare", &"", &"branch.rename",
 		&"branch.set_upstream"]],
-	["Commit", [&"changes.commit", &"changes.commit_push", &"commit.amend", &"changes.absorb", &"commit.undo", &"changes.commit_identity", &"changes.commit_profiles", &"", &"commit.cherry_pick", &"commit.revert",
+	["Commit", [&"changes.commit", &"changes.commit_push", &"commit.amend", &"changes.absorb", &"changes.new_group", &"commit.undo", &"changes.commit_identity", &"changes.commit_profiles", &"", &"commit.cherry_pick", &"commit.revert",
 		&"commit.reset", &"commit.checkout", &"", &"tag.new", &"", ["Copy", [&"commit.copy_hash", &"commit.copy_short_hash", &"commit.copy_subject",
 			&"commit.copy_message"], {&"commit.copy_hash": "Hash", &"commit.copy_short_hash": "Short hash",
 			&"commit.copy_subject": "Subject", &"commit.copy_message": "Message"}], &"commit.open_web"]],

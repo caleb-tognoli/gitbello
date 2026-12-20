@@ -26,7 +26,8 @@ extends VirtualList
 ## lines the gap hides (`hidden`); the end row is one button.
 ## With `pickable`, a gutter of commit checkboxes comes first, from each
 ## line's `picked` (`all`, `none`, `partial`, or empty for no box); clicking
-## one emits `pick_clicked`.
+## one emits `pick_clicked`. With a `group_label` (commit groups) the boxes
+## are number buttons (`PickPainter.draw_group`) and emit the same.
 ## Conflicted files (the resolver) use the same rows: ours as removed lines,
 ## theirs as added ones, the base as kind 4, and a header per conflict block
 ## (`block` >= 0) with buttons that emit `block_action`. Their `side` (`ours`,
@@ -149,6 +150,13 @@ var pickable: bool = false:
 			pickable = value
 			queue_redraw()
 			_update_h_range()
+## With commit groups, the checkboxes' label as number buttons (the view's
+## group number, `PickPainter.UNGROUPED`); "" draws checkboxes.
+var group_label: String = "":
+	set(value):
+		if value != group_label:
+			group_label = value
+			queue_redraw()
 ## Typing edits the file's lines (see `DiffEditing`); null for a read-only
 ## diff.
 var editor: DiffEditing = null
@@ -1142,8 +1150,13 @@ func _lead_width() -> float:
 func _draw_lead(index: int, _data: Dictionary, rect: Rect2) -> void:
 	draw_rect(rect, _colors[&"gutter_bg"])
 	var state: String = row_pick(index)
-	if not state.is_empty():
-		_picks.draw(self, _picks.box_rect(rect, rect.position.x + _padding * 0.5), state)
+	if state.is_empty():
+		return
+	var box: Rect2 = _picks.box_rect(rect, rect.position.x + _padding * 0.5)
+	if group_label.is_empty():
+		_picks.draw(self, box, state)
+	else:
+		_picks.draw_group(self, box, group_label)
 
 
 ## The leading gutter of `row` was clicked.

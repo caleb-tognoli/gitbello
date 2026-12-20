@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::commit_groups::{Group, GroupId, GroupView, Known};
 use crate::diff::{build_patch, DiffKind, DiffTarget, FileDiff, LineKind, PatchMode};
 use crate::file_tree::FileTree;
 use crate::folded::{FoldRules, FoldedRows};
@@ -51,6 +52,20 @@ impl ChangeList {
         resolved: &[PathBuf],
         endings_only: &HashSet<PathBuf>,
     ) -> Self {
+        Self::viewed(status, selection, filter, resolved, endings_only, None)
+    }
+
+    /// [`Self::grouped`] in commit group view `view`: of the files with
+    /// changes, only those the view holds lines of (conflicted, resolved and
+    /// ignored files show as without a view).
+    pub fn viewed(
+        status: &RepoStatus,
+        selection: &Selection,
+        filter: &ChangeFilter,
+        resolved: &[PathBuf],
+        endings_only: &HashSet<PathBuf>,
+        view: Option<GroupView>,
+    ) -> Self {
         let total = status
             .changes
             .iter()
@@ -61,7 +76,10 @@ impl ChangeList {
                 let change = &status.changes[i];
                 let in_conflicts = is_conflicted(change) || resolved.contains(&change.path);
                 let endings = endings_only.contains(&change.path);
-                filter.matches(change, selection, in_conflicts, endings)
+                let viewed = in_conflicts
+                    || change.state == FileState::Ignored
+                    || view.is_none_or(|v| selection.view_holds(v, &change.path));
+                viewed && filter.matches(change, selection, in_conflicts, endings)
             })
             .collect();
         // Conflicted (and resolved) files, the other changes, then ignored ones.
@@ -234,8 +252,11 @@ impl ChangeFilter {
         if in_conflicts {
             return true;
         }
+        // While there are commit groups the pick chips do nothing.
         let included = selection.state(&change.path) != PickState::None;
-        if (included && self.hide_included) || (!included && self.hide_excluded) {
+        if !selection.has_groups()
+            && ((included && self.hide_included) || (!included && self.hide_excluded))
+        {
             return false;
         }
         match change_code(change) {
@@ -468,20 +489,64 @@ impl PickState {
 }
 
 #[derive(Debug, Clone)]
-struct Entry {
-    pick: FilePick,
+pub(crate) struct Entry {
+    /// One pick per commit group, in the groups' order (one while there is
+    /// a single group). Each line is picked by at most one group.
+    pub(crate) picks: Vec<FilePick>,
+    /// The keys of the file's diff when its lines were last split between
+    /// groups (see [`crate::commit_groups`]); `None` while no group has a
+    /// line pick of it.
+    pub(crate) known: Option<Known>,
     /// The index blob when the pick was seeded or last checked.
-    seen_index: Option<String>,
+    pub(crate) seen_index: Option<String>,
     /// Keep the pick through the next index change (gitbello made it).
-    keep: bool,
+    pub(crate) keep: bool,
+    /// Lines were typed and saved in this group's view: the next check of
+    /// the file's diff puts its new blocks by the view's rule
+    /// ([`crate::commit_groups`]).
+    pub(crate) typed: Option<GroupId>,
+}
+
+impl Entry {
+    pub(crate) fn new(picks: Vec<FilePick>, seen_index: Option<String>) -> Self {
+        Self {
+            picks,
+            known: None,
+            seen_index,
+            keep: false,
+            typed: None,
+        }
+    }
 }
 
 /// The commit selection of one worktree (ARCHITECTURE §3.10). Conflicted files have
-/// no entry: they cannot be committed until resolved.
-#[derive(Debug, Clone, Default)]
+/// no entry: they cannot be committed until resolved. It holds one or more
+/// commit groups ([`crate::commit_groups`]); every method below that does
+/// not name a group reads or changes the selected one, so with one group it
+/// is the single commit of the Changes view.
+#[derive(Debug, Clone)]
 pub struct Selection {
-    files: HashMap<PathBuf, Entry>,
-    seeded: bool,
+    pub(crate) files: HashMap<PathBuf, Entry>,
+    pub(crate) seeded: bool,
+    pub(crate) groups: Vec<Group>,
+    /// The selected group's index in `groups`.
+    pub(crate) active: usize,
+    pub(crate) next_id: GroupId,
+    /// HEAD at the last status (what the line keys anchor to).
+    pub(crate) head: Option<String>,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            files: HashMap::new(),
+            seeded: false,
+            groups: vec![Group::new(1)],
+            active: 0,
+            next_id: 2,
+            head: None,
+        }
+    }
 }
 
 impl Selection {
@@ -489,33 +554,41 @@ impl Selection {
     /// seeds it: the staged files when anything is staged, else everything.
     /// Later, new files start picked (or as staged), files that went away
     /// are dropped, and a file whose index blob changed (staged or unstaged
-    /// outside gitbello) is seeded again from the index.
+    /// outside gitbello) is seeded again from the index. With several
+    /// commit groups the rules differ ([`crate::commit_groups`]).
     pub fn reconcile(&mut self, status: &RepoStatus) {
+        if self.groups.len() > 1 {
+            self.reconcile_groups(status);
+            return;
+        }
         let first = !self.seeded;
         self.seeded = true;
+        self.head = status.oid.clone();
         let staged_only = first && status.changes.iter().any(FileChange::is_staged);
         let mut files = HashMap::new();
         for change in &status.changes {
             if matches!(change.state, FileState::Ignored | FileState::Unmerged(_)) {
                 continue;
             }
-            let pick = match self.files.remove(&change.path) {
-                Some(entry) if entry.keep || entry.seen_index == change.index_oid => entry.pick,
-                _ if staged_only && !change.is_staged() => FilePick::Excluded,
-                _ => seed(change),
+            let (pick, known) = match self.files.remove(&change.path) {
+                Some(mut entry) if entry.keep || entry.seen_index == change.index_oid => {
+                    // Line keys anchored to an old HEAD are matched again
+                    // only after a commit gitbello made (kept).
+                    let known = entry.known.filter(|k| entry.keep || k.head == status.oid);
+                    (entry.picks.swap_remove(0), known)
+                }
+                _ if staged_only && !change.is_staged() => (FilePick::Excluded, None),
+                _ => (seed(change), None),
             };
-            let entry = Entry {
-                pick,
-                seen_index: change.index_oid.clone(),
-                keep: false,
-            };
+            let mut entry = Entry::new(vec![pick], change.index_oid.clone());
+            entry.known = known;
             files.insert(change.path.clone(), entry);
         }
         self.files = files;
     }
 
     pub fn pick(&self, path: &Path) -> Option<&FilePick> {
-        self.files.get(path).map(|e| &e.pick)
+        self.files.get(path).map(|e| &e.picks[self.active])
     }
 
     /// The checkbox of `path` (`None` for files without an entry).
@@ -526,7 +599,7 @@ impl Selection {
     /// The check-all box: `All` when every file is included whole, `None`
     /// when none is picked (or there are no files), else `Partial`.
     pub fn overall_state(&self) -> PickState {
-        combined(self.files.values().map(|e| e.pick.state()))
+        combined(self.files.values().map(|e| e.picks[self.active].state()))
     }
 
     /// The check-all box over `paths` only (files without a checkbox, such
@@ -535,7 +608,7 @@ impl Selection {
         combined(
             paths
                 .into_iter()
-                .filter_map(|path| self.files.get(path).map(|e| e.pick.state())),
+                .filter_map(|path| self.pick(path).map(FilePick::state)),
         )
     }
 
@@ -543,19 +616,28 @@ impl Selection {
     pub fn picked_count(&self) -> usize {
         self.files
             .values()
-            .filter(|e| e.pick != FilePick::Excluded)
+            .filter(|e| e.picks[self.active] != FilePick::Excluded)
             .count()
     }
 
     /// What the next commit takes, for the commit button. `shown` says
     /// whether the Changes filter shows a path.
-    pub fn summary(&self, mut shown: impl FnMut(&Path) -> bool) -> PickSummary {
+    pub fn summary(&self, shown: impl FnMut(&Path) -> bool) -> PickSummary {
+        self.summary_of(self.active, shown)
+    }
+
+    /// [`Self::summary`] of the group at `index`.
+    pub(crate) fn summary_of(
+        &self,
+        index: usize,
+        mut shown: impl FnMut(&Path) -> bool,
+    ) -> PickSummary {
         let mut summary = PickSummary {
             total: self.files.len(),
             ..PickSummary::default()
         };
         for (path, entry) in &self.files {
-            match entry.pick.state() {
+            match entry.picks[index].state() {
                 PickState::None => continue,
                 PickState::Partial => summary.partly += 1,
                 PickState::All => {}
@@ -569,11 +651,14 @@ impl Selection {
     }
 
     /// Includes or excludes whole files. Returns whether any had an entry.
+    /// Including a file takes it from every other group.
     pub fn pick_files(&mut self, paths: &[PathBuf], include: bool) -> bool {
+        let active = self.active;
         let mut any = false;
         for path in paths {
             if let Some(entry) = self.files.get_mut(path) {
-                entry.pick = whole(include);
+                entry.picks[active] = whole(include);
+                settle(entry, active);
                 any = true;
             }
         }
@@ -583,22 +668,30 @@ impl Selection {
     /// Sets the pick of `path` after gitbello changed its index entry
     /// (shelving lines resets it to HEAD), kept through that change.
     pub fn set_after_index_change(&mut self, path: &Path, pick: FilePick) {
+        let active = self.active;
         if let Some(entry) = self.files.get_mut(path) {
-            entry.pick = pick;
+            entry.picks[active] = pick;
             entry.keep = true;
+            settle(entry, active);
         }
     }
 
+    /// Includes or excludes every file (including takes them from every
+    /// other group).
     pub fn pick_all(&mut self, include: bool) {
+        let active = self.active;
         for entry in self.files.values_mut() {
-            entry.pick = whole(include);
+            entry.picks[active] = whole(include);
+            settle(entry, active);
         }
     }
 
     /// Picks or unpicks `lines` (indices into `diff`, the file's diff
     /// against HEAD; a hunk header stands for its whole hunk). All lines
-    /// picked makes the file included, none excluded. Returns false when
-    /// the file has no entry or the diff no changed lines.
+    /// picked makes the file included, none excluded; picking takes the
+    /// lines from the other groups. Returns false when the file has no
+    /// entry, the diff no changed lines, or another group holds the file as
+    /// staged (it moves only whole).
     pub fn pick_lines(
         &mut self,
         path: &Path,
@@ -606,25 +699,65 @@ impl Selection {
         lines: &[usize],
         include: bool,
     ) -> bool {
+        let keys = line_keys(diff);
+        let changed: Vec<LineKey> = expand_hunks(diff, lines)
+            .into_iter()
+            .filter_map(|i| keys.get(i).cloned().flatten())
+            .collect();
+        self.pick_keys(self.active, path, &keys, &changed, include)
+    }
+
+    /// Picks or unpicks `changed` (keys of `keys`, one diff's) in the group
+    /// at `index`; see [`Self::pick_lines`].
+    pub(crate) fn pick_keys(
+        &mut self,
+        index: usize,
+        path: &Path,
+        keys: &[Option<LineKey>],
+        changed: &[LineKey],
+        include: bool,
+    ) -> bool {
+        let head = self.head.clone();
         let Some(entry) = self.files.get_mut(path) else {
             return false;
         };
-        let keys = line_keys(diff);
         let total = keys.iter().flatten().count();
         if total == 0 {
             return false;
         }
-        let mut picked: HashSet<LineKey> = picked_keys(&entry.pick, &keys);
-        for i in expand_hunks(diff, lines) {
-            if let Some(Some(key)) = keys.get(i) {
-                if include {
-                    picked.insert(key.clone());
-                } else {
-                    picked.remove(key);
+        let others_staged = entry
+            .picks
+            .iter()
+            .enumerate()
+            .any(|(g, p)| g != index && *p == FilePick::AsStaged);
+        if include && others_staged {
+            return false;
+        }
+        let mut picked: HashSet<LineKey> = picked_keys(&entry.picks[index], keys);
+        for key in changed {
+            if include {
+                picked.insert(key.clone());
+            } else {
+                picked.remove(key);
+            }
+        }
+        if include {
+            let taken: HashSet<&LineKey> = changed.iter().collect();
+            for (g, pick) in entry.picks.iter_mut().enumerate() {
+                if g != index {
+                    *pick = without_keys(pick, keys, &taken);
                 }
             }
         }
-        entry.pick = from_keys(picked, total);
+        entry.picks[index] = from_keys(picked, total);
+        settle(entry, index);
+        if entry.known.is_none() && entry.picks.iter().any(|p| matches!(p, FilePick::Lines(_))) {
+            entry.known = Some(Known {
+                head,
+                keys: keys.iter().flatten().cloned().collect(),
+                stamp: None,
+            });
+        }
         true
     }
 
@@ -666,15 +799,15 @@ impl Selection {
         states
     }
 
-    /// Turns an [`FilePick::AsStaged`] file into a line pick when every line
-    /// the index changes (`staged`, HEAD against the index) is a line of
-    /// `head` (HEAD against the working tree). Returns whether it did.
+    /// Turns an [`FilePick::AsStaged`] file (in whichever group holds it)
+    /// into a line pick when every line the index changes (`staged`, HEAD
+    /// against the index) is a line of `head` (HEAD against the working
+    /// tree). Returns whether it did.
     pub fn resolve_as_staged(&mut self, path: &Path, head: &FileDiff, staged: &FileDiff) -> bool {
-        let Some(entry) = self
-            .files
-            .get_mut(path)
-            .filter(|e| e.pick == FilePick::AsStaged)
-        else {
+        let Some(entry) = self.files.get_mut(path) else {
+            return false;
+        };
+        let Some(index) = entry.picks.iter().position(|p| *p == FilePick::AsStaged) else {
             return false;
         };
         let head_keys: HashSet<LineKey> = line_keys(head).into_iter().flatten().collect();
@@ -682,17 +815,36 @@ impl Selection {
         if staged_keys.is_empty() || !staged_keys.is_subset(&head_keys) {
             return false;
         }
-        entry.pick = from_keys(staged_keys, head_keys.len());
+        entry.picks[index] = from_keys(staged_keys, head_keys.len());
+        if entry.known.is_none() && matches!(entry.picks[index], FilePick::Lines(_)) {
+            entry.known = Some(Known {
+                head: self.head.clone(),
+                keys: line_keys(head).into_iter().flatten().collect(),
+                stamp: None,
+            });
+        }
         true
     }
 
     /// What committing the selection writes, for the files in `status`.
     pub fn plan(&self, status: &RepoStatus) -> CommitPlan {
+        let active = self.active;
+        self.plan_with(status, |entry| Some(entry.picks[active].clone()))
+    }
+
+    /// What committing writes for the files in `status`, each taking
+    /// `pick_of` its entry.
+    pub(crate) fn plan_with(
+        &self,
+        status: &RepoStatus,
+        pick_of: impl Fn(&Entry) -> Option<FilePick>,
+    ) -> CommitPlan {
         let mut plan = CommitPlan::default();
         for change in &status.changes {
-            let Some(pick) = self.pick(&change.path) else {
+            let Some(pick) = self.files.get(&change.path).and_then(&pick_of) else {
                 continue;
             };
+            let pick = &pick;
             let source = change.original_path.clone().filter(|_| is_rename(change));
             match pick {
                 FilePick::Excluded => {}
@@ -753,6 +905,57 @@ fn seed(change: &FileChange) -> FilePick {
     }
 }
 
+/// Keeps one group's whole file whole: when the group at `index` includes
+/// it, no other group holds any of it; and forgets the known keys once no
+/// group splits the file.
+pub(crate) fn settle(entry: &mut Entry, index: usize) {
+    if entry.picks[index] == FilePick::Included {
+        for (g, pick) in entry.picks.iter_mut().enumerate() {
+            if g != index {
+                *pick = FilePick::Excluded;
+            }
+        }
+    }
+    if !entry.picks.iter().any(|p| matches!(p, FilePick::Lines(_))) {
+        entry.known = None;
+    }
+}
+
+/// `pick` without the `taken` keys (of `keys`, one diff's). An as-staged
+/// pick is left as it is.
+pub(crate) fn without_keys(
+    pick: &FilePick,
+    keys: &[Option<LineKey>],
+    taken: &HashSet<&LineKey>,
+) -> FilePick {
+    match pick {
+        FilePick::Included => {
+            let left: HashSet<LineKey> = keys
+                .iter()
+                .flatten()
+                .filter(|k| !taken.contains(k))
+                .cloned()
+                .collect();
+            let total = keys.iter().flatten().count();
+            from_keys(left, total)
+        }
+        FilePick::Lines(picked) => {
+            let mut left: Vec<LineKey> = picked
+                .iter()
+                .filter(|k| !taken.contains(k))
+                .cloned()
+                .collect();
+            if left.is_empty() {
+                FilePick::Excluded
+            } else {
+                left.sort();
+                FilePick::Lines(left)
+            }
+        }
+        FilePick::Excluded | FilePick::AsStaged => pick.clone(),
+    }
+}
+
 fn whole(include: bool) -> FilePick {
     if include {
         FilePick::Included
@@ -762,7 +965,7 @@ fn whole(include: bool) -> FilePick {
 }
 
 /// The keys of `keys` (one diff's) that `pick` takes.
-fn picked_keys(pick: &FilePick, keys: &[Option<LineKey>]) -> HashSet<LineKey> {
+pub(crate) fn picked_keys(pick: &FilePick, keys: &[Option<LineKey>]) -> HashSet<LineKey> {
     match pick {
         FilePick::Included => keys.iter().flatten().cloned().collect(),
         FilePick::Lines(picked) => {
@@ -777,7 +980,7 @@ fn picked_keys(pick: &FilePick, keys: &[Option<LineKey>]) -> HashSet<LineKey> {
     }
 }
 
-fn from_keys(picked: HashSet<LineKey>, total: usize) -> FilePick {
+pub(crate) fn from_keys(picked: HashSet<LineKey>, total: usize) -> FilePick {
     if picked.is_empty() {
         FilePick::Excluded
     } else if picked.len() >= total {
@@ -857,7 +1060,7 @@ fn key_lines(diff: &FileDiff, keys: &[LineKey]) -> Option<Vec<usize>> {
 }
 
 /// `lines` with each hunk header replaced by its hunk's lines.
-fn expand_hunks(diff: &FileDiff, lines: &[usize]) -> Vec<usize> {
+pub(crate) fn expand_hunks(diff: &FileDiff, lines: &[usize]) -> Vec<usize> {
     let mut out = Vec::new();
     for &line in lines {
         match diff.hunks.iter().position(|h| h.line == line) {

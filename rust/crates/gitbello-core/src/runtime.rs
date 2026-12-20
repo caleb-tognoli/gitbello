@@ -73,6 +73,7 @@ mod apply_patch;
 mod avatars;
 mod blame;
 mod branch_delete;
+mod commit_groups;
 mod compare;
 mod draft;
 mod fast_forward;
@@ -125,6 +126,7 @@ pub use branch_delete::{
     BRANCH_DELETE_INFO_JOB_LABEL, DELETE_BRANCH_JOB_LABEL, DELETE_REMOTE_BRANCH_JOB_LABEL,
     MAX_BRANCH_UNDO, UNDO_BRANCH_DELETE_JOB_LABEL, WORKTREE_DELETE_INFO_JOB_LABEL,
 };
+pub use commit_groups::{GroupRun, LandedGroup, UNDO_COMMIT_GROUPS_JOB_LABEL};
 use compare::{apply_compare, compare_after_refs, compare_after_status};
 pub use compare::{
     CompareState, COMPARE_COMMIT_JOB_LABEL, COMPARE_DIFF_JOB_LABEL, COMPARE_JOB_LABEL,
@@ -1134,6 +1136,12 @@ pub struct RepoState {
     whitespace_shown: HashSet<DiffTarget>,
     /// What the last line-endings scan read (see [`endings_inputs`]).
     endings_inputs: Option<u64>,
+    /// The commit groups' diff check in flight (see [`commit_groups`]).
+    group_diffs_job: Option<JobId>,
+    /// The commit group view shown, line counts and deleted groups.
+    group_views: commit_groups::Views,
+    /// Runs of commit groups made here, for their undo.
+    group_runs: commit_groups::GroupRuns,
     history_scope: crate::graph::HistoryScope,
     graph: Option<GraphLoader>,
     /// A reload running while `graph` stays shown; it replaces `graph` once
@@ -1268,6 +1276,9 @@ impl RepoState {
             endings_only: HashSet::new(),
             whitespace_shown: HashSet::new(),
             endings_inputs: None,
+            group_diffs_job: None,
+            group_views: commit_groups::Views::default(),
+            group_runs: commit_groups::GroupRuns::default(),
             history_scope: crate::graph::HistoryScope::default(),
             graph: None,
             next_graph: None,
@@ -1902,6 +1913,7 @@ impl RepoState {
     }
 
     fn rebuild_changes(&mut self) {
+        self.settle_group_view();
         self.streams.changes_dirty = true;
         self.listed = None;
         if self.change_filter.ignored && self.amend.is_none() {
@@ -1935,12 +1947,13 @@ impl RepoState {
         };
         let in_flow = self.operation.is_some() || status.has_conflicts();
         let resolved: &[PathBuf] = if in_flow { &self.resolved } else { &[] };
-        let mut changes = ChangeList::grouped(
+        let mut changes = ChangeList::viewed(
             status,
             &self.selection,
             &self.change_filter,
             resolved,
             &self.endings_only,
+            self.group_view(),
         );
         changes.fold(
             status,
@@ -2180,6 +2193,7 @@ impl RepoState {
             UndoKind::ConflictChoice => self.conflict_undo.len(),
             UndoKind::Save => self.save_undo.len(),
             UndoKind::SearchReplace => self.search_replace.undo_len(),
+            UndoKind::DeleteGroup => self.group_views.deleted_len(),
         }
     }
 
@@ -2384,7 +2398,7 @@ impl RepoState {
         if amend {
             return status.oid.is_none().then_some("No commits yet");
         }
-        (self.selection.picked_count() == 0).then_some("Nothing included")
+        (self.selection.picked_count() == 0).then_some(commit_groups::NOTHING_INCLUDED_REASON)
     }
 }
 
@@ -2477,6 +2491,14 @@ pub struct DiffState {
     /// The last Find in file matches, until the diff or its old file
     /// changes.
     found: FoundCache,
+    /// The commit group view the diff shows of its file, when it shows part
+    /// of its changes; its rows map back to the full diff's.
+    view: Option<Arc<crate::commit_groups::LoadedView>>,
+    /// `diff` holds `view`'s rows (not a draft's diff of them).
+    view_live: bool,
+    /// The view and picks the last load or rebuild was for (`None` without
+    /// commit groups).
+    view_spec: Option<crate::commit_groups::ViewSpec>,
 }
 
 impl DiffState {
@@ -2511,7 +2533,16 @@ impl DiffState {
             states_job: None,
             states_read_old: false,
             found: FoundCache::default(),
+            view: None,
+            view_live: false,
+            view_spec: None,
         }
+    }
+
+    /// The commit group view the diff shows, when it shows part of its
+    /// file's changes.
+    pub fn group_view(&self) -> Option<&crate::commit_groups::LoadedView> {
+        self.view.as_deref()
     }
 
     pub fn target(&self) -> &DiffTarget {
@@ -3783,19 +3814,15 @@ impl Runtime {
         else {
             return false;
         };
-        let diff = match slot {
-            DiffSlot::Stream(host, file) => state.streams.file(host, file),
-            _ => state.diff.as_ref(),
-        };
-        let changed = match diff {
-            Some(DiffState {
-                target,
-                diff: Some(diff),
-                ..
-            }) => state
-                .selection
-                .pick_lines(&target.path, diff, lines, include),
-            _ => false,
+        // A view's rows are picked as the full diff's.
+        let diff = draft::target_diff_ref(&state.diff, &state.streams, slot);
+        let changed = match diff.and_then(|d| Some((d, d.full_lines(lines)?))) {
+            Some((diff, (full, rows))) => {
+                state
+                    .selection
+                    .pick_lines(&diff.target.path, full, &rows, include)
+            }
+            None => false,
         };
         self.selection_changed(key, changed)
     }
@@ -3805,9 +3832,10 @@ impl Runtime {
             if let Some(state) = self.repos.get_mut(key) {
                 refresh_diff_picks(state);
                 refresh_stream_picks(state);
-                if state.change_filter.uses_picks() {
+                if state.change_filter.uses_picks() || state.group_view_changes() {
                     state.rebuild_changes();
                 }
+                commit_groups::refresh_views(&self.scheduler, state, &mut self.diff_generation);
             }
             self.pending.push(RuntimeEvent::SelectionChanged {
                 repo: key.to_path_buf(),
@@ -3872,11 +3900,12 @@ impl Runtime {
             return None;
         }
         let toplevel = self.toplevel_of(key)?;
-        let diff_state = state.diff_in(slot)?;
-        let diff = diff_state.diff.as_ref()?;
+        // A view's rows apply as the full diff's (its header has the real
+        // blob ids).
+        let (diff_state, diff, lines) = state.full_lines(slot, lines)?;
         let path = diff_state.target.path.clone();
         let git_path = path.to_string_lossy().replace('\\', "/");
-        let patch = build_patch(diff, &git_path, lines, mode)?;
+        let patch = build_patch(diff, &git_path, &lines, mode)?;
         let real = |oid: &Option<String>| {
             oid.as_ref()
                 .filter(|o| !o.chars().all(|c| c == '0'))
@@ -3935,11 +3964,38 @@ impl Runtime {
 
     /// Restores `paths` to HEAD (index and working tree; untracked files
     /// are deleted, a staged rename takes its source along), after backing
-    /// up their current content for [`Runtime::undo_discard`].
+    /// up their current content for [`Runtime::undo_discard`]. In a commit
+    /// group view a file split by lines loses only the view's lines.
     pub fn discard_files(&self, key: &Path, paths: Vec<PathBuf>) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
-        let status = self.repos.get(key)?.status()?;
+        let state = self.repos.get(key)?;
+        let status = state.status()?;
         if paths.is_empty() {
+            return None;
+        }
+        // In a commit group view a file it holds in part loses only the
+        // view's lines (`git apply -R` on the working tree: a new file's
+        // too).
+        let mut parts: Vec<(DiffTarget, Vec<changes::LineKey>)> = Vec::new();
+        let paths: Vec<PathBuf> = match state.group_view() {
+            None => paths,
+            Some(view) => paths
+                .into_iter()
+                .filter(|path| match state.selection.view_keys(view, path) {
+                    None => true,
+                    Some(keys) => {
+                        let target = changes::diff_target(status, path);
+                        if matches!(target.kind, DiffKind::Head | DiffKind::Untracked)
+                            && target.original_path.is_none()
+                        {
+                            parts.push((target, keys));
+                        }
+                        false
+                    }
+                })
+                .collect(),
+        };
+        if paths.is_empty() && parts.is_empty() {
             return None;
         }
         let all = changes::with_rename_sources(status, &paths);
@@ -3954,14 +4010,24 @@ impl Runtime {
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
-                let mut backups = backend.backup(&toplevel, &paths, cancel)?;
+                let backed: Vec<PathBuf> = paths
+                    .iter()
+                    .cloned()
+                    .chain(parts.iter().map(|(t, _)| t.path.clone()))
+                    .collect();
+                let mut backups = backend.backup(&toplevel, &backed, cancel)?;
                 backups.extend(
                     sources
                         .into_iter()
                         .filter(|source| !toplevel.join(source).exists())
                         .map(|source| (source, String::new())),
                 );
-                backend.discard(&toplevel, &tracked, &untracked, cancel)?;
+                if !tracked.is_empty() || !untracked.is_empty() {
+                    backend.discard(&toplevel, &tracked, &untracked, cancel)?;
+                }
+                for (target, keys) in &parts {
+                    discard_keys(backend, &toplevel, target, keys, cancel)?;
+                }
                 Ok(JobOutput::Discarded(backups))
             },
         )))
@@ -4083,6 +4149,9 @@ impl Runtime {
         options: CommitOptions,
     ) -> Option<JobId> {
         let amend = options.amend;
+        if !amend && self.repos.get(key).is_some_and(|s| s.run_ready()) {
+            return self.commit_groups(key, &message, options);
+        }
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.can_commit(amend))?;
         if state.commit_mode().locks_picks() {
@@ -5843,6 +5912,19 @@ impl Runtime {
             }
             return;
         }
+        let picks_job = matches!(
+            label.as_ref(),
+            COMMIT_JOB_LABEL | UNDO_COMMIT_JOB_LABEL | commit_groups::UNDO_COMMIT_GROUPS_JOB_LABEL
+        );
+        let kind = commit_groups::apply_commit_run(state, &label, job, kind, &repo, out);
+        if commit_groups::apply_group_diffs(state, &label, job, &kind, &repo, out) {
+            // Lines that moved between groups move between views.
+            commit_groups::refresh_views(&self.scheduler, state, &mut self.diff_generation);
+            return;
+        }
+        if picks_job {
+            commit_groups::refresh_views(&self.scheduler, state, &mut self.diff_generation);
+        }
         if apply_amend(state, &label, job, &kind, &repo, out) {
             return;
         }
@@ -6276,6 +6358,7 @@ impl Runtime {
                     if refresh == RefreshKind::Status {
                         state.streams.changes_reload = true;
                         submit_endings_scan(&self.scheduler, state);
+                        commit_groups::submit_group_diffs(&self.scheduler, state);
                         folded::submit_generated_scan(&self.scheduler, state);
                         // These read more than the status shows (ignored
                         // files, the amend's files); they run only while
@@ -6317,6 +6400,7 @@ impl Runtime {
                         state.streams.changes_reload = true;
                         state.streams.changes_count = true;
                         submit_endings_scan(&self.scheduler, state);
+                        commit_groups::submit_group_diffs(&self.scheduler, state);
                         folded::submit_generated_scan(&self.scheduler, state);
                         refresh_amend(&self.scheduler, state);
                         reload_ignore_rules(&self.scheduler, state);
@@ -6875,6 +6959,8 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::PatchApplied(_)
         | JobOutput::ShelvedLines(_)
         | JobOutput::EndingsOnly(_)
+        | JobOutput::GroupDiffs(_)
+        | JobOutput::CommitRun(_)
         | JobOutput::Generated(_)
         | JobOutput::WorkingStats { .. }
         | JobOutput::FileVersionsNamed { .. }
@@ -7748,11 +7834,11 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
     let as_staged = state.as_staged_in(slot);
     let counts = Arc::clone(&state.counts);
     let shown = state.diff_in(slot).map(|d| d.target.clone());
-    let inputs = match (slot, shown) {
+    let (inputs, view) = match (slot, shown) {
         (DiffSlot::Changes | DiffSlot::Stream(StreamHost::Changes, _), Some(target)) => {
-            diff_inputs(state, &target)
+            (diff_inputs(state, &target), state.view_spec(&target))
         }
-        _ => None,
+        _ => (None, None),
     };
     let (Some(diff), Some(toplevel)) = (state.diff_mut(slot), toplevel) else {
         return;
@@ -7761,6 +7847,7 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
     diff.loading = true;
     diff.rerun = false;
     diff.inputs = inputs;
+    diff.view_spec = view.clone();
     let target = diff.target.clone();
     let limit = (!diff.full).then_some(LARGE_DIFF_BYTES);
     let image_limit = (!diff.full).then_some(MAX_IMAGE_BYTES);
@@ -7792,8 +7879,22 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
         scheduler.submit(JobSpec::read(&key, slot.label(), move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
             let mut diff = backend.diff(&toplevel, &target, limit, cancel)?;
+            let syntax = diff_syntax(backend, &toplevel, &target, &diff, cancel);
+            let view = match view {
+                Some(spec) => commit_groups::load_view(backend, &toplevel, spec, &diff, cancel)?,
+                None => None,
+            };
+            let view = view.map(|(shown, view)| {
+                diff = shown;
+                view
+            });
             diff.counts = counts.counts(&target.path, &diff);
-            let markdown = markdown::read_sides(backend, &toplevel, &target, &diff, cancel)?;
+            let markdown = match &view {
+                Some(view) => {
+                    markdown::read_sides_over(&toplevel, &target, &diff, Some(view.old.bytes()))?
+                }
+                None => markdown::read_sides(backend, &toplevel, &target, &diff, cancel)?,
+            };
             let staged = if as_staged {
                 let staged = DiffTarget {
                     kind: if target.kind == DiffKind::Amend {
@@ -7807,13 +7908,13 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
             } else {
                 None
             };
-            let syntax = diff_syntax(backend, &toplevel, &target, &diff, cancel);
             Ok(JobOutput::Diff {
                 generation,
                 diff: Box::new(diff),
                 staged,
                 markdown,
                 syntax,
+                view,
             })
         })),
     );
@@ -8571,7 +8672,11 @@ fn changes_slot(slot: DiffSlot) -> bool {
 
 /// Recomputes [`RepoState::diff_picks`] after the diff or the selection changed.
 fn refresh_diff_picks(state: &mut RepoState) {
-    state.diff_picks = if state.can_pick_lines() {
+    state.diff_picks = if !state.can_pick_lines() {
+        Vec::new()
+    } else if let Some(states) = commit_groups::view_line_states(state, DiffSlot::Changes) {
+        states
+    } else {
         match &state.diff {
             Some(DiffState {
                 target,
@@ -8580,9 +8685,41 @@ fn refresh_diff_picks(state: &mut RepoState) {
             }) => state.selection.line_states(&target.path, diff),
             _ => Vec::new(),
         }
-    } else {
-        Vec::new()
     };
+}
+
+/// Takes the `keys` lines of `target`'s file (a diff against HEAD) out of
+/// the working tree: the rest of its changes stay.
+fn discard_keys(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    target: &DiffTarget,
+    keys: &[changes::LineKey],
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
+    let diff = backend.diff(toplevel, target, None, cancel)?;
+    let git_path = target.path.to_string_lossy().replace('\\', "/");
+    let stale = || {
+        GitError::new(
+            format!("discard {}", target.path.display()),
+            GitErrorKind::Stale,
+            format!(
+                "{} changed since its lines were shown; check them and discard again",
+                target.path.display()
+            ),
+        )
+    };
+    let (_, remove) = changes::shelf_patches(&diff, &git_path, keys).ok_or_else(stale)?;
+    let guard = PatchGuard {
+        path: target.path.clone(),
+        index_oid: None,
+        worktree_oid: diff
+            .header
+            .new_oid
+            .clone()
+            .filter(|o| !o.is_empty() && !o.chars().all(|c| c == '0')),
+    };
+    backend.apply_patch(toplevel, &remove, PatchMode::Discard, &guard, cancel)
 }
 
 /// The commit job's error when picked lines no longer match their file.
@@ -8616,8 +8753,15 @@ fn apply_diff(
             staged,
             markdown,
             syntax,
+            view,
         })) if generation == current.generation => {
             current.loading = false;
+            // A view's old side is its own text, never a blob to read.
+            if let Some(view) = &view {
+                current.old = Some(Arc::clone(&view.old));
+            }
+            current.view_live = view.is_some();
+            current.view = view;
             let colour = syntax.language.is_some()
                 && diff.content == DiffContent::Text
                 && diff.line_count() > 0;

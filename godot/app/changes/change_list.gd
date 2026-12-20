@@ -12,6 +12,9 @@ extends FoldingFileList
 ## a time (it drives the diff and the context menu). Clicking a checkbox
 ## highlights its row and toggles its file; Space, Enter or a double-click
 ## toggles the highlighted file.
+## With commit groups (`group_label`), the boxes are number buttons: the
+## same clicks and keys emit `pick_toggled`, and the view opens Move to
+## group for those files instead.
 
 ## The user toggled the checkboxes of `paths`.
 signal pick_toggled(paths: PackedStringArray, include: bool)
@@ -23,6 +26,13 @@ const MAX_KEPT_SELECTION: int = 500
 ## The file typed in the diff while it has unsaved edits: its row ends with
 ## a dot.
 var unsaved_path: String = ""
+## The number buttons' label (`FileRowPainter.group_label`), "" for boxes.
+var group_label: String = "":
+	set(value):
+		if value != group_label:
+			group_label = value
+			_painter.group_label = value
+			queue_redraw()
 
 ## Highlighted paths and cursor path, recorded when the user changes the
 ## highlight (while rows and status still agree).
@@ -231,6 +241,9 @@ func _get_tooltip(at_position: Vector2) -> String:
 	var data: Dictionary = row(row_at(at_position))
 	if data.is_empty():
 		return ""
+	if not group_label.is_empty() and _painter.is_on_pick(Rect2(0.0, 0.0, content_width(), row_height()), at_position) \
+			and not bool(data.get("conflicted", false)) and not bool(data.get("ignored", false)):
+		return tr("Move to group")
 	if is_group(data):
 		return tr("Folded files: %s") % String(data["name"])
 	if is_folder(data):

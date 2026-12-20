@@ -18,6 +18,7 @@ mod change_counts;
 mod changes;
 mod changes_stream;
 mod commit_details;
+mod commit_groups;
 mod commit_message;
 mod commit_stream;
 mod compare;

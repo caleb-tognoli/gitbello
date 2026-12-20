@@ -1914,6 +1914,8 @@ func _restore_shown() -> void:
 ## views open on demand and what Compare, File history and Search show,
 ## with what is selected in them.
 func save_views() -> void:
+	# Commit groups a moment from being saved are saved now.
+	_changes.group_chips().save_now()
 	if session == null:
 		return
 	var open: PackedStringArray = PackedStringArray()

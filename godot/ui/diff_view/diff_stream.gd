@@ -93,6 +93,19 @@ var pickable_cards: bool = false:
 	set(value):
 		pickable_cards = value
 		_painter.show_picks = value
+## With commit groups, the cards' and group rows' boxes are number buttons
+## with this label (`PickPainter.draw_group`); "" draws check boxes.
+var group_label: String = "":
+	set(value):
+		if value == group_label:
+			return
+		group_label = value
+		_painter.group_label = value
+		for index: int in _shown:
+			_shown[index].view().group_label = value
+			if _shown[index].card_check() != null:
+				_shown[index].card_check().group_label = value
+		queue_redraw()
 ## Whether the cards take typing as Changes' One file diff does (the
 ## `changes` host): each card's panel has a `DiffEditing` on its slot, the
 ## session's one draft edits one card at a time, and the card it edits
@@ -1103,6 +1116,9 @@ func _show_pick(panel: DiffPanel, data: Dictionary, info: Dictionary) -> void:
 	if not pickable_cards:
 		return
 	panel.view().pickable = bool(info.get("pickable", false))
+	panel.view().group_label = group_label
+	if panel.card_check() != null:
+		panel.card_check().group_label = group_label
 	if bool(data.get("ignored", false)) or bool(data.get("orphan", false)):
 		panel.show_card_pick("")
 		return

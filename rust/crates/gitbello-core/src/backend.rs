@@ -44,6 +44,7 @@ mod amend;
 mod apply;
 mod blame;
 mod commit_chunk;
+mod commit_run;
 mod compare;
 mod decoded;
 mod grep;
@@ -213,8 +214,9 @@ pub trait GitBackend: Send + Sync {
         cancel: &CancelToken,
     ) -> Result<FileDiff, GitError>;
     /// The diffs of several files of one commit (`targets`: commit diffs of
-    /// one commit, all with the same whitespace setting), read with one
-    /// `git diff-tree` and split per file, in `targets`' order. A file whose
+    /// one commit, all with the same whitespace setting; or working-tree
+    /// diffs against HEAD, without moves), read with one `git diff-tree`
+    /// (`git diff HEAD`) and split per file, in `targets`' order. A file whose
     /// diff passes `limit` bytes is [`FileDiff::too_large`], as [`Self::diff`]
     /// makes it; past `cap` bytes in all, every file is read alone. A file
     /// read alone ([`ChunkDiff::Alone`]) is left to [`Self::diff`].
@@ -1101,6 +1103,34 @@ pub trait GitBackend: Send + Sync {
         mode: UndoMode,
         cancel: &CancelToken,
     ) -> Result<String, GitError>;
+    /// Takes back a run of commits (commit groups) whose last commit HEAD
+    /// must still be: back to `start` (`None`: the branch was unborn) as
+    /// [`Self::undo_commit`] with [`UndoMode::KeepChanges`] goes back to a
+    /// parent, the commits' changes left as local changes.
+    fn undo_commit_run(
+        &self,
+        _toplevel: &Path,
+        _last: &str,
+        _start: Option<&str>,
+        _cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        Err(unsupported("commit runs"))
+    }
+    /// The index entries `git add -A` gives `paths` on top of `base` (a tree,
+    /// or `--empty`), their blobs written; a path it leaves out comes back
+    /// with mode `0` and a zero oid `zero_len` long (a removal). Read once
+    /// before a run of commit groups, so all of its commits take the same
+    /// files.
+    fn snapshot_files(
+        &self,
+        _toplevel: &Path,
+        _base: &str,
+        _paths: &[PathBuf],
+        _zero_len: usize,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<IndexEntry>, GitError> {
+        Err(unsupported("commit runs"))
+    }
 
     /// The untracked files among `paths` that `patterns` (in the
     /// `ls-files -x` form of [`crate::ignore::match_form`]) match.
@@ -4453,6 +4483,27 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<String, GitError> {
         self.undo_commit_impl(toplevel, oid, mode, cancel)
+    }
+
+    fn undo_commit_run(
+        &self,
+        toplevel: &Path,
+        last: &str,
+        start: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        self.undo_commits_to(toplevel, last, start, UndoMode::KeepChanges, cancel)
+    }
+
+    fn snapshot_files(
+        &self,
+        toplevel: &Path,
+        base: &str,
+        paths: &[PathBuf],
+        zero_len: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<IndexEntry>, GitError> {
+        self.snapshot_files_impl(toplevel, base, paths, zero_len, cancel)
     }
 
     fn untracked_matching(

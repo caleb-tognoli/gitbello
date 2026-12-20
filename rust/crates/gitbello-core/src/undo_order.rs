@@ -1,6 +1,7 @@
 //! Which file-level undo is the newest: Edit → Undo (Ctrl+Z) takes
 //! back the latest of a discard, an ignore rule, a shelf discard, a
-//! conflict choice, a save of an edited file and a replace in Search. Each kind keeps its own stack in the repository's state;
+//! conflict choice, a save of an edited file, a replace in Search and a
+//! deleted commit group. Each kind keeps its own stack in the repository's state;
 //! this records the order the entries were pushed in, and the job whose
 //! result pushed each one (a toast's Undo closes once its entry is gone).
 
@@ -15,16 +16,19 @@ pub enum UndoKind {
     ConflictChoice,
     Save,
     SearchReplace,
+    /// A commit group deleted.
+    DeleteGroup,
 }
 
 impl UndoKind {
-    pub const ALL: [UndoKind; 6] = [
+    pub const ALL: [UndoKind; 7] = [
         UndoKind::Discard,
         UndoKind::IgnoreRule,
         UndoKind::ShelfDiscard,
         UndoKind::ConflictChoice,
         UndoKind::Save,
         UndoKind::SearchReplace,
+        UndoKind::DeleteGroup,
     ];
 
     /// The id GDScript maps to the kind's action.
@@ -36,6 +40,7 @@ impl UndoKind {
             UndoKind::ConflictChoice => "conflict_choice",
             UndoKind::Save => "save",
             UndoKind::SearchReplace => "search_replace",
+            UndoKind::DeleteGroup => "delete_group",
         }
     }
 
@@ -47,6 +52,7 @@ impl UndoKind {
             UndoKind::ConflictChoice => 3,
             UndoKind::Save => 4,
             UndoKind::SearchReplace => 5,
+            UndoKind::DeleteGroup => 6,
         }
     }
 }

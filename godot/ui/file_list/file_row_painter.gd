@@ -82,6 +82,9 @@ var _guide_color: Color = Color.WHITE
 var _indent: float = 0.0
 ## Draw the commit-selection checkbox before each row.
 var show_picks: bool = false
+## With commit groups, the boxes are number buttons showing this (the view's
+## group number, `PickPainter.UNGROUPED`); "" draws boxes.
+var group_label: String = ""
 var _picks: PickPainter = PickPainter.new()
 
 
@@ -122,7 +125,10 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var ignored: bool = bool(data.get("ignored", false))
 	if show_picks:
 		var conflicted: bool = bool(data.get("conflicted", false))
-		if kind == "folder":
+		if not group_label.is_empty():
+			if kind == "folder" or not (ignored or conflicted):
+				_picks.draw_group(canvas, _picks.box_rect(rect, x), group_label)
+		elif kind == "folder":
 			_picks.draw(canvas, _picks.box_rect(rect, x), String(data.get("pick", "none")), false)
 		elif not ignored:
 			_picks.draw(canvas, _picks.box_rect(rect, x), "none" if conflicted else String(data.get("pick", "none")),
@@ -247,7 +253,10 @@ func _draw_guides(canvas: CanvasItem, rect: Rect2, x: float, depth: int) -> void
 func _draw_group(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	var x: float = rect.position.x + _padding
 	if show_picks:
-		_picks.draw(canvas, _picks.box_rect(rect, x), String(data.get("pick", "none")), false)
+		if group_label.is_empty():
+			_picks.draw(canvas, _picks.box_rect(rect, x), String(data.get("pick", "none")), false)
+		else:
+			_picks.draw_group(canvas, _picks.box_rect(rect, x), group_label)
 		x += pick_width()
 	var top: float = rect.position.y + (rect.size.y - _icon_size) / 2.0
 	var arrow: Texture2D = AppTheme.icon(&"GuiTreeArrowDown" if bool(data.get("open", false)) else &"GuiTreeArrowRight")

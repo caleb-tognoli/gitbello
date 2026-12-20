@@ -2,6 +2,7 @@
 //! belongs in `gitbello-core`.
 
 mod app_core;
+mod commit_groups;
 mod convert;
 mod live_resize;
 mod open_with;

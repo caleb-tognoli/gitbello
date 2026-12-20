@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Commit groups
+- **New commit group** (Ctrl+G) splits the local changes into several commits: chips over
+  the Changes list, one per group, each with its own message; **Commit 3 groups to main**
+  commits them in order, and one Undo takes the run back.
+- Picking a chip shows only that group's files and lines; the check boxes become the
+  group's number, which opens **Move to group** (each group, New group, Ungrouped).
+- A hook that rejects one group stops the run there with Commit anyway; **Commit this group
+  only**, reordering by drag, Delete group with Undo, and groups kept per worktree across
+  restarts.
+
 ### Remote errors with fixes
 - A fetch, pull or push that cannot reach the remote's host says "Can't reach github.com"
   with **Try again**, and Sync's card says it until the remote answers again; auto-fetch

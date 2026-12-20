@@ -265,7 +265,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.picked_count() == 1), "only notes.txt is checked")
 	expect_eq(list.selected_rows(), PackedInt32Array([0]), "while app.txt is highlighted")
 	view.list_header().context_menu_requested.emit(Vector2.ZERO)
-	expect_eq(view.menu_labels(), PackedStringArray(["Absorb changes…", "Shelve 1 file…", "Discard 1 file…"]),
+	expect_eq(view.menu_labels(), PackedStringArray(["New commit group", "Absorb changes…", "Shelve 1 file…", "Discard 1 file…"]),
 			"the header's menu counts the checked files")
 	view.context_menu().hide()
 	var palette: CommandPalette = _main.palette()
@@ -307,7 +307,7 @@ func run() -> void:
 	session.pick_all(false)
 	expect(await wait_until(func() -> bool: return session.picked_count() == 0), "nothing is checked")
 	view.list_header().context_menu_requested.emit(Vector2.ZERO)
-	expect_eq(view.menu_labels(), PackedStringArray(["Absorb changes…", "Shelve all…", "Discard all…"]),
+	expect_eq(view.menu_labels(), PackedStringArray(["New commit group", "Absorb changes…", "Shelve all…", "Discard all…"]),
 			"with nothing checked they take every listed file")
 	view.context_menu().hide()
 	palette.open()

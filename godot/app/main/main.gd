@@ -1463,6 +1463,7 @@ func _register_actions() -> void:
 	_register_branch_actions()
 	_register_remote_actions()
 	StackActions.register(self)
+	CommitGroupActions.register(self)
 	_register_merge_actions()
 	_register_worktree_actions()
 	_register_compare_actions()
@@ -2955,13 +2956,13 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 		"ignore_rule": &"changes.undo_ignore",
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
 		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move",
-		"search_replace": &"search.undo_replace"}
+		"search_replace": &"search.undo_replace", "delete_group": &"changes.undo_delete_group"}
 	var labels: Dictionary[String, String] = {
 		"discard": "Undo discard", "apply_patch": "Undo apply patch",
 		"ignore_rule": "Undo ignore rule", "save": "Undo save",
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
 		"hide": "Undo hide edits", "show": "Undo show edits", "worktree_move": "Undo move worktree",
-		"search_replace": "Undo replace in files"}
+		"search_replace": "Undo replace in files", "delete_group": "Undo delete group"}
 	var newest: Callable = func() -> String:
 		return String(session.call().newest_undo()) if is_ready.call() else ""
 	# The ignore stack also holds hidden and shown edits: name what Undo takes back.

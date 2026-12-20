@@ -47,6 +47,9 @@ impl CliBackend {
         if first.kind == DiffKind::Interdiff {
             return self.read_interdiff_chunk(toplevel, targets, limit, cancel);
         }
+        if first.kind == DiffKind::Head {
+            return self.read_head_chunk(toplevel, targets, limit, cap, cancel);
+        }
         let Some(side) = first.commit.as_ref() else {
             return Ok(alone(targets.len(), ALONE_NOT_COMMIT));
         };
@@ -74,6 +77,46 @@ impl CliBackend {
         if ignore_whitespace {
             cmd = cmd.arg("-w");
         }
+        self.read_sections(cmd, targets, limit, cap, ignore_whitespace, cancel)
+    }
+
+    /// The diffs of tracked files against HEAD in the working tree (not
+    /// moves, whose new path git does not see): one `git diff HEAD`.
+    fn read_head_chunk(
+        &self,
+        toplevel: &Path,
+        targets: &[DiffTarget],
+        limit: usize,
+        cap: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<ChunkDiff>, GitError> {
+        let plain = |t: &DiffTarget| {
+            t.kind == DiffKind::Head && t.original_path.is_none() && !t.ignore_whitespace
+        };
+        if !targets.iter().all(plain) {
+            return Ok(alone(targets.len(), ALONE_NOT_COMMIT));
+        }
+        let algorithm = self.algorithm(toplevel, cancel).arg();
+        let cmd = self
+            .runner
+            .read(toplevel)
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(super::DIFF_ARGS)
+            .args(algorithm)
+            .arg("HEAD");
+        self.read_sections(cmd, targets, limit, cap, false, cancel)
+    }
+
+    /// Runs `cmd` over `targets`' paths and splits its output per file.
+    fn read_sections(
+        &self,
+        mut cmd: crate::git::GitCommand,
+        targets: &[DiffTarget],
+        limit: usize,
+        cap: usize,
+        ignore_whitespace: bool,
+        cancel: &CancelToken,
+    ) -> Result<Vec<ChunkDiff>, GitError> {
         cmd = cmd.arg("--");
         for target in targets {
             if let Some(original) = &target.original_path {

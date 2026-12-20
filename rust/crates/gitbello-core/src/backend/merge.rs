@@ -1071,6 +1071,42 @@ impl CliBackend {
             .split_whitespace()
             .nth(1)
             .map(str::to_owned);
+        self.reset_back_to(toplevel, oid, first_parent.as_deref(), mode, cancel)?;
+        Ok(message.stdout_text())
+    }
+
+    /// Takes back the commits from `target` (`None`: the branch was
+    /// unborn) to HEAD, which must still be `head` (a run of commit groups).
+    pub(super) fn undo_commits_to(
+        &self,
+        toplevel: &Path,
+        head: &str,
+        target: Option<&str>,
+        mode: UndoMode,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
+        use super::GitBackend;
+        if self.resolve(toplevel, "HEAD", cancel)?.as_deref() != Some(head) {
+            return Err(GitError::new(
+                "undo commit",
+                GitErrorKind::Stale,
+                "HEAD moved since the commits were made; refresh and try again",
+            ));
+        }
+        self.reset_back_to(toplevel, head, target, mode, cancel)
+    }
+
+    /// Moves the branch from `head` back to `target` with `mode`; with no
+    /// `target` the branch becomes unborn again, the files staying in the
+    /// index as new files.
+    fn reset_back_to(
+        &self,
+        toplevel: &Path,
+        head: &str,
+        target: Option<&str>,
+        mode: UndoMode,
+        cancel: &CancelToken,
+    ) -> Result<(), GitError> {
         let git = |args: &[&str]| {
             self.runner
                 .write(toplevel)
@@ -1079,18 +1115,13 @@ impl CliBackend {
                 .run()
                 .map(drop)
         };
-        match (first_parent, mode) {
-            (Some(parent), UndoMode::KeepChanges) => git(&["reset", "-q", "--mixed", &parent])?,
-            (Some(parent), UndoMode::RemoveMerge) => {
-                self.reset_keep_impl(toplevel, &parent, cancel)?;
-            }
+        match (target, mode) {
+            (Some(parent), UndoMode::KeepChanges) => git(&["reset", "-q", "--mixed", parent]),
+            (Some(parent), UndoMode::RemoveMerge) => self.reset_keep_impl(toplevel, parent, cancel),
             (None, _) => {
-                // The first commit: the branch becomes unborn again, the
-                // files stay in the index as new files.
                 let branch = self.read(toplevel, &["symbolic-ref", "-q", "HEAD"], cancel)?;
-                git(&["update-ref", "-d", branch.stdout_text().trim(), oid])?;
+                git(&["update-ref", "-d", branch.stdout_text().trim(), head])
             }
         }
-        Ok(message.stdout_text())
     }
 }

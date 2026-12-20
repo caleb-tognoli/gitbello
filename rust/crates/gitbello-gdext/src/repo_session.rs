@@ -51,6 +51,8 @@ pub struct RepoSession {
     key: PathBuf,
     reported_rows: usize,
     graph_done: bool,
+    /// Commit groups' restore flag and Delete group's undo (`commit_groups.rs`).
+    pub(crate) groups: crate::commit_groups::SessionGroups,
 }
 
 #[godot_api]
@@ -61,6 +63,7 @@ impl INode for RepoSession {
             key: PathBuf::new(),
             reported_rows: 0,
             graph_done: false,
+            groups: Default::default(),
         }
     }
 }
@@ -6560,7 +6563,7 @@ impl RepoSession {
     }
 
     /// The diff slot `id` names now (see `parse_slot`).
-    fn slot(&self, id: &GString) -> DiffSlot {
+    pub(crate) fn slot(&self, id: &GString) -> DiffSlot {
         self.read(|s| parse_slot(id, |h| s.stream_generation(h)))
             .unwrap_or_else(|| parse_slot(id, |_| 0))
     }

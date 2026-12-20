@@ -61,7 +61,7 @@ const GUESSED_ROWS: u32 = 12;
 /// from its size).
 type FileStats = (Option<(u32, u32)>, Option<u32>);
 /// Bytes a line of a new file is guessed to take, for its card's height.
-const BYTES_PER_LINE: u64 = 40;
+pub(super) const BYTES_PER_LINE: u64 = 40;
 /// Files a Find count job reads with one git process.
 pub const FIND_CHUNK_FILES: usize = 25;
 /// Bytes of one chunk's output past which its files are read alone.
@@ -2194,7 +2194,11 @@ pub(super) fn apply_stream_stats(state: &mut RepoState, job: JobId, kind: EventK
 /// cannot be picked).
 pub(super) fn refresh_card_picks(state: &mut RepoState, file: u32) {
     let slot = DiffSlot::Stream(StreamHost::Changes, file);
-    let picks = if state.can_pick_lines_in(slot) {
+    let picks = if !state.can_pick_lines_in(slot) {
+        Vec::new()
+    } else if let Some(states) = commit_groups::view_line_states(state, slot) {
+        states
+    } else {
         match state.diff_in(slot) {
             Some(DiffState {
                 target,
@@ -2203,8 +2207,6 @@ pub(super) fn refresh_card_picks(state: &mut RepoState, file: u32) {
             }) => state.selection.line_states(&target.path, diff),
             _ => Vec::new(),
         }
-    } else {
-        Vec::new()
     };
     if let Some(stream) = state.streams.get_mut(StreamHost::Changes) {
         if picks.is_empty() {

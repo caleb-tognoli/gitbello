@@ -129,12 +129,13 @@ static func compare_files_header() -> Array:
 	return files_header(Core.compare_all_files(), &"compare", "compare")
 
 
-## Changes' files header menu: Absorb, Shelve… and Discard… (on the checked
-## files), the cards' Collapse all and Expand all in All files mode, then
-## the tree's folder items.
+## Changes' files header menu: New commit group and Absorb, Shelve… and
+## Discard… (on the checked files), the cards' Collapse all and Expand all
+## in All files mode, then the tree's folder items.
 static func changes_files_header() -> Array:
 	var cards: Array = [&"changes.collapse_all", &"changes.expand_all"] if Core.changes_all_files() else []
-	return joined([[&"changes.absorb"], [&"changes.shelve", &"changes.discard"], cards, tree_items("changes")])
+	return joined([[&"changes.new_group", &"changes.absorb"], [&"changes.shelve", &"changes.discard"], cards,
+		tree_items("changes")])
 
 
 ## A shelf's files header menu (as `commit_files_header`).

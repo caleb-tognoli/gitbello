@@ -3,6 +3,8 @@ extends Control
 ## A checkbox with a partial state (`all`, `partial`, `none`), drawn like the
 ## file rows' boxes. Clicking it asks to include everything unless
 ## everything already is; a `dim` box shows a state that cannot be changed.
+## With a `group_label` (commit groups) it draws a number button instead
+## (`PickPainter.draw_group`); a click still emits `toggled_to`.
 
 ## The user clicked: `include` is true unless the box showed `all`.
 signal toggled_to(include: bool)
@@ -10,6 +12,11 @@ signal toggled_to(include: bool)
 var state: String = "none":
 	set(value):
 		state = value
+		queue_redraw()
+## The commit group's number, `PickPainter.UNGROUPED` or "" for the box.
+var group_label: String = "":
+	set(value):
+		group_label = value
 		queue_redraw()
 var dim: bool = false:
 	set(value):
@@ -35,7 +42,11 @@ func _notification(what: int) -> void:
 
 
 func _draw() -> void:
-	_painter.draw(self, _painter.box_rect(Rect2(Vector2.ZERO, size), 0.0), state, dim)
+	var box: Rect2 = _painter.box_rect(Rect2(Vector2.ZERO, size), 0.0)
+	if not group_label.is_empty():
+		_painter.draw_group(self, box, group_label, false, dim)
+	else:
+		_painter.draw(self, box, state, dim)
 
 
 func _gui_input(event: InputEvent) -> void:

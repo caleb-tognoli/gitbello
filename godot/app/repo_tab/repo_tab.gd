@@ -226,6 +226,7 @@ func unsaved_view() -> WorktreeView:
 ## Closes every worktree (the tab closes); their saved views are forgotten.
 func close_all() -> void:
 	for v: WorktreeView in _views:
+		v.changes().group_chips().save_now()
 		v.forget_views()
 		Core.close_session(v.session)
 	_views.clear()
@@ -521,7 +522,14 @@ func _on_worktree_missing(path: String, v: WorktreeView) -> void:
 	if main.is_empty() or Paths.same(main, path):
 		v.show_missing()
 		return
-	forget_worktree.call_deferred(path)
+	_drop_worktree.call_deferred(path)
+
+
+## Closes deleted worktree `path` and forgets what was saved for it (views,
+## commit groups).
+func _drop_worktree(path: String) -> void:
+	forget_worktree(path)
+	Core.forget_commit_groups(path)
 
 
 func _on_view_state(v: WorktreeView) -> void:
@@ -536,7 +544,7 @@ func _on_view_state(v: WorktreeView) -> void:
 ## empty) from another worktree: its own view closes first, showing the main
 ## worktree if it was the one shown.
 func _delete_worktree(path: String, force: bool, branch: String, remote: String, keep: Dictionary) -> void:
-	forget_worktree(path)
+	_drop_worktree(path)
 	_pending_delete = {"path": path, "force": force, "branch": branch, "remote": remote, "keep": keep}
 	_run_pending_delete()
 

@@ -173,6 +173,18 @@ pub fn unified(old: &[&[u8]], new: &[&[u8]], options: &Options) -> Vec<u8> {
     emit(old, new, &changes, options)
 }
 
+/// The hunks of `old` against `new` as `git diff` prints them, for
+/// `changes` found elsewhere (in order, apart by at least one equal record):
+/// git's grouping, context and function lines.
+pub fn unified_changes(
+    old: &[&[u8]],
+    new: &[&[u8]],
+    changes: &[Change],
+    options: &Options,
+) -> Vec<u8> {
+    emit(old, new, changes, options)
+}
+
 /// git's `xdl_fall_back_diff` for histogram: a Myers diff of one part of
 /// the files, as if the part were the whole files, marking its changed
 /// records in `changed1` and `changed2`.

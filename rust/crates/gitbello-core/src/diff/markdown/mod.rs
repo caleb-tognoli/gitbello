@@ -417,6 +417,43 @@ pub fn read_sides(
     ))))
 }
 
+/// [`read_sides`] with the old side given (a commit group view's own old
+/// side, no blob): `old` is its text, the new side the working file.
+pub fn read_sides_over(
+    toplevel: &Path,
+    target: &DiffTarget,
+    diff: &FileDiff,
+    old: Option<&[u8]>,
+) -> Result<Option<Arc<MarkdownDiff>>, GitError> {
+    if !previews(diff, &target.path) || !new_side_on_disk(target.kind) {
+        return Ok(None);
+    }
+    let old = match old {
+        Some(bytes) if bytes.len() > MAX_MARKDOWN_BYTES => Side::TooLarge,
+        Some(bytes) => Side::Text(bytes.to_vec()),
+        None => Side::Missing,
+    };
+    let new = if diff.header.deleted_file {
+        Side::Missing
+    } else {
+        read_file(&toplevel.join(&target.path))
+    };
+    let (old, new) = match (old, new) {
+        (Side::TooLarge, _) | (_, Side::TooLarge) => {
+            return Ok(Some(Arc::new(MarkdownDiff {
+                too_large: true,
+                ..MarkdownDiff::default()
+            })))
+        }
+        (old, new) => (old.text(), new.text()),
+    };
+    Ok(Some(Arc::new(diff_document(
+        &target.path,
+        old.as_deref(),
+        new.as_deref(),
+    ))))
+}
+
 enum Side {
     Missing,
     TooLarge,

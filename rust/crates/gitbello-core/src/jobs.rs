@@ -187,6 +187,9 @@ pub enum JobOutput {
         markdown: Option<std::sync::Arc<crate::diff::markdown::MarkdownDiff>>,
         /// How the diff's text is coloured.
         syntax: crate::highlight::Syntax,
+        /// The commit group view `diff` shows of the file, when it shows
+        /// part of its changes ([`crate::commit_groups::LoadedView`]).
+        view: Option<std::sync::Arc<crate::commit_groups::LoadedView>>,
     },
     /// Both sides of an image diff, for diff `generation` of `slot`: read
     /// before the diff when `early` (see
@@ -258,6 +261,12 @@ pub enum JobOutput {
     /// The modified files whose only unstaged changes are line endings or
     /// the final newline.
     EndingsOnly(Vec<PathBuf>),
+    /// Split files' diffs against HEAD for the commit groups, each with the
+    /// stamp its file had, and whole files' line counts
+    /// (`crate::commit_groups`).
+    GroupDiffs(Box<crate::commit_groups::GroupReads>),
+    /// A run of commit groups: what landed and where it stopped.
+    CommitRun(Box<crate::commit_groups::RunOutcome>),
     /// The files the repository's attributes mark `linguist-generated`.
     Generated(crate::folded::Generated),
     /// Lines the uncommitted changes add to and remove from `path` (a file
@@ -868,6 +877,14 @@ impl JobScheduler {
         self.inner.lock().policy = Some(policy);
     }
 
+    /// A job id no job takes: for an undo entry made without a job (the
+    /// order of Edit → Undo's entries goes by these ids).
+    pub fn reserve_id(&self) -> JobId {
+        let mut state = self.inner.lock();
+        state.next_id += 1;
+        state.next_id
+    }
+
     pub fn submit(&self, mut spec: JobSpec) -> JobId {
         let mut state = self.inner.lock();
         let defaults = spec.priority == JobPriority::Normal && !spec.supersede;
@@ -1106,7 +1123,8 @@ fn worker(inner: &Inner) {
         let succeeded = result.is_ok();
         // A shelf swap completes without cancellation once it starts writing.
         // Deliver that committed result (including Undo) even if cancellation
-        // was requested during its final steps.
+        // was requested during its final steps; and a run of commit groups'
+        // outcome, which says which commits landed before it stopped.
         let committed_shelf = matches!(
             &result,
             Ok(JobOutput::ShelfChanged { .. }
@@ -1117,7 +1135,8 @@ fn worker(inner: &Inner) {
                 | JobOutput::ShelfDropsUndone(_)
                 | JobOutput::BranchRenamed(_)
                 | JobOutput::BranchRenameUndone(_)
-                | JobOutput::RemoteRenamed { .. })
+                | JobOutput::RemoteRenamed { .. }
+                | JobOutput::CommitRun(_))
         );
         let cancelled = !committed_shelf
             && (cancel.is_cancelled()

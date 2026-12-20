@@ -11,6 +11,7 @@ pub mod backend;
 pub mod blame;
 pub mod blame_skips;
 pub mod changes;
+pub mod commit_groups;
 pub mod commit_message;
 pub mod compare;
 pub mod config;

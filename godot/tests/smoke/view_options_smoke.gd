@@ -55,13 +55,13 @@ func run() -> void:
 	# The Changes list header's menu: no toggle, the folders' actions while it is a tree.
 	view.list_header().context_menu_requested.emit(Vector2(10, 10))
 	var ids: Array[StringName] = view.context_menu().action_ids()
-	expect_eq(ids, [&"changes.absorb", &"changes.shelve", &"changes.discard"] as Array[StringName], "List")
+	expect_eq(ids, [&"changes.new_group", &"changes.absorb", &"changes.shelve", &"changes.discard"] as Array[StringName], "List")
 	_expect_edges(view.context_menu(), "Changes as a list")
 	view.context_menu().hide()
 	expect(Core.set_list_tree("changes", true), "Tree again")
 	view.list_header().context_menu_requested.emit(Vector2(10, 10))
 	ids = view.context_menu().action_ids()
-	expect_eq(ids, [&"changes.absorb", &"changes.shelve", &"changes.discard", &"tree.collapse_folders",
+	expect_eq(ids, [&"changes.new_group", &"changes.absorb", &"changes.shelve", &"changes.discard", &"tree.collapse_folders",
 			&"tree.expand_folders"] as Array[StringName], "Tree: the folders' actions")
 	_expect_edges(view.context_menu(), "Changes as a tree")
 	view.context_menu().hide()
