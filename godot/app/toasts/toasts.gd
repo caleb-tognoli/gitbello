@@ -490,6 +490,10 @@ func _run_action(run: Callable, panel: Control) -> void:
 func _on_git_error(repo_path: String, error: Dictionary) -> void:
 	if String(error.get("kind", "")) == "cancelled":
 		return
+	# A poll that can't reach an SSH host: the tab's disconnected strip says
+	# so, and polls retry on their own (docs/SSH.md).
+	if String(error.get("kind", "")) == "ssh_connect":
+		return
 	if error_filter.is_valid() and bool(error_filter.call(repo_path, error)):
 		return
 	var key: String = repo_path + "|" + String(error.get("kind", "")) + "|" + String(error.get("command", ""))

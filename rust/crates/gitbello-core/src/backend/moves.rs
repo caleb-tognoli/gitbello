@@ -3,7 +3,6 @@
 //! detection pairs them with the deleted files.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -26,8 +25,7 @@ pub(super) struct ScratchIndex(pub(super) PathBuf);
 
 impl Drop for ScratchIndex {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-        let _ = fs::remove_file(self.0.with_extension("lock"));
+        super::remove_scratch_index(&self.0);
     }
 }
 
@@ -59,7 +57,7 @@ impl CliBackend {
                 let out = self
                     .runner
                     .read(&toplevel)
-                    .env("GIT_INDEX_FILE", &index.0)
+                    .env("GIT_INDEX_FILE", crate::files::host_path(&index.0))
                     .args(args)
                     .cancel_token(cancel)
                     .run()?;
@@ -109,24 +107,20 @@ impl CliBackend {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
-        let git_path = |name: &str| -> Result<PathBuf, GitError> {
-            let out = self.read(
-                toplevel,
-                &["rev-parse", "--path-format=absolute", "--git-path", name],
-                cancel,
-            )?;
-            Ok(PathBuf::from(out.stdout_text().trim()))
+        let index = ScratchIndex(self.git_file(toplevel, &name, cancel)?);
+        let real = self.git_file(toplevel, "index", cancel)?;
+        let io = |err: std::io::Error| {
+            GitError::new(
+                format!("copy {}", real.display()),
+                GitErrorKind::Io,
+                err.to_string(),
+            )
         };
-        let index = ScratchIndex(git_path(&name)?);
-        let real = git_path("index")?;
-        if real.is_file() {
-            fs::copy(&real, &index.0).map_err(|err| {
-                GitError::new(
-                    format!("copy {}", real.display()),
-                    GitErrorKind::Io,
-                    err.to_string(),
-                )
-            })?;
+        match crate::files::copy(&real, &index.0) {
+            Ok(()) => {}
+            // No index yet (nothing staged before the first commit).
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(io(err)),
         }
         self.mark_intent_to_add(toplevel, &index.0, paths, cancel)?;
         Ok(index)
@@ -142,7 +136,7 @@ impl CliBackend {
     ) -> Result<(), GitError> {
         self.runner
             .write(toplevel)
-            .env("GIT_INDEX_FILE", index)
+            .env("GIT_INDEX_FILE", crate::files::host_path(index))
             .env("GIT_LITERAL_PATHSPECS", "1")
             .args(["add", "--intent-to-add"])
             .args(PATHSPEC_STDIN)

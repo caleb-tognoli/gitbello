@@ -40,6 +40,8 @@ var _missing_panel: CenterContainer = CenterContainer.new()
 var _missing_label: Label = Label.new()
 var _locate_button: Button = Button.new()
 var _missing_delete_button: Button = Button.new()
+## Under the worktree row while an SSH tab's host can't be reached.
+var _disconnected: DisconnectedBar = DisconnectedBar.new()
 
 @onready var _strip: WorktreeStrip = %Strip
 @onready var _pages: Control = %Pages
@@ -57,6 +59,15 @@ func _ready() -> void:
 		if _active != null and not bool(wt["prunable"]):
 			_active.ops().show_in_file_manager(String(wt["path"])))
 	_build_missing_panel()
+	_disconnected.name = "Disconnected"
+	_disconnected.session_source = func() -> RepoSession: return session
+	_disconnected.reconnected.connect(func() -> void:
+		for v: WorktreeView in _views:
+			if v.session != null:
+				v.session.refresh())
+	_disconnected.changed.connect(func() -> void: state_changed.emit())
+	_strip.get_parent().add_child(_disconnected)
+	_strip.get_parent().move_child(_disconnected, _strip.get_index() + 1)
 
 
 ## The panel a missing worktree's chip shows: its folder, that it no longer
@@ -308,6 +319,26 @@ func key() -> String:
 	return path.replace("\\", "/") if OS.has_feature("windows") else path
 
 
+## Whether the repository is on an SSH host (docs/SSH.md).
+func is_ssh() -> bool:
+	return session != null and session.is_ssh()
+
+
+## The host's name for the tab's host chip, "" for a local repository.
+func host_name() -> String:
+	return String(Core.ssh_location(repo_path()).get("name", ""))
+
+
+## The SSH host while it can't be reached, else "".
+func disconnected_host() -> String:
+	return _disconnected.host_down()
+
+
+## The disconnected strip (tests and visual scripts).
+func disconnected_bar() -> DisconnectedBar:
+	return _disconnected
+
+
 ## The selected worktree's session key (as opened).
 func repo_path() -> String:
 	return _active.repo_path() if _active != null else ""
@@ -510,6 +541,7 @@ func _activate(v: WorktreeView) -> void:
 		other.visible = other == v
 	_refresh_strip()
 	v.show_shared_view()
+	_disconnected.watch(is_ssh())
 	state_changed.emit()
 
 

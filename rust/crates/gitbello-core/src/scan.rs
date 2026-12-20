@@ -7,7 +7,7 @@
 //! skips hidden folders and [`SKIPPED`].
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs; // fs: local (scanning folders on this computer)
 use std::path::{Path, PathBuf};
 
 use crate::git::CancelToken;
@@ -68,11 +68,13 @@ pub fn scan(
         if level >= depth {
             continue;
         }
+        // fs: local (scanning folders on this computer)
         let Ok(children) = fs::read_dir(&dir) else {
             continue;
         };
         let mut subdirs: Vec<PathBuf> = children
             .filter_map(Result::ok)
+            // fs: local (scanning folders on this computer)
             .filter(|child| child.file_type().is_ok_and(|t| t.is_dir()))
             .filter(|child| {
                 let name = child.file_name();
@@ -112,8 +114,11 @@ enum Found {
 fn classify(dir: &Path) -> Option<Found> {
     let dot_git = dir.join(".git");
     // `DirEntry::file_type` above does not follow links; neither does this.
+    // fs: local (scanning is for folders on this computer)
     match fs::symlink_metadata(&dot_git) {
+        // fs: local (scanning folders on this computer)
         Ok(meta) if meta.is_dir() => return Some(Found::Repo { bare: false }),
+        // fs: local (scanning folders on this computer)
         Ok(meta) if meta.is_file() => {
             let git_dir = read_git_file(&dot_git)?;
             return Some(match worktree_main(&git_dir) {
@@ -125,7 +130,7 @@ fn classify(dir: &Path) -> Option<Found> {
         _ => {}
     }
     let is_bare =
-        dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir();
+        dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir(); // fs: local (scanning folders on this computer)
     is_bare.then_some(Found::Repo { bare: true })
 }
 
@@ -133,7 +138,7 @@ fn classify(dir: &Path) -> Option<Found> {
 /// points (a linked worktree's `<common>/worktrees/<name>`).
 pub(crate) fn worktree_git_dir(worktree: &Path) -> Option<PathBuf> {
     let dot_git = worktree.join(".git");
-    if dot_git.is_dir() {
+    if crate::files::metadata(&dot_git).ok()?.is_folder() {
         Some(dot_git)
     } else {
         read_git_file(&dot_git)
@@ -143,8 +148,16 @@ pub(crate) fn worktree_git_dir(worktree: &Path) -> Option<PathBuf> {
 /// The git dir a `.git` file points at (`gitdir: <path>`, relative to the
 /// file's folder when not absolute).
 fn read_git_file(file: &Path) -> Option<PathBuf> {
-    let text = fs::read_to_string(file).ok()?;
+    let text = crate::files::read_to_string(file).ok()?;
     let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    if crate::files::is_remote(file) {
+        // A host path is absolute when it starts with `/`.
+        return Some(if target.starts_with('/') {
+            crate::ssh::on_host_of(file, PathBuf::from(target))
+        } else {
+            file.parent()?.join(target)
+        });
+    }
     let target = PathBuf::from(target);
     Some(if target.is_absolute() {
         target

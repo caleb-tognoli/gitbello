@@ -6,7 +6,7 @@
 //! new session, and Edit → Undo there still takes the move back.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs; // fs: local (only on lines marked so)
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -109,7 +109,7 @@ impl Runtime {
             UNDO_MOVE_WORKTREE_JOB_LABEL,
             worktree_refresh(),
             move |ctx| {
-                let result = if moved.from.exists() {
+                let result = if crate::files::exists(&moved.from) {
                     Err(GitError::new(
                         move_command(&moved.to),
                         GitErrorKind::AlreadyExists,
@@ -267,11 +267,11 @@ fn run_move(
     }
     // An empty folder picked as the place is the worktree's folder itself
     // (git would move the worktree into it).
-    if fs::read_dir(to).is_ok_and(|mut entries| entries.next().is_none()) {
-        let _ = fs::remove_dir(to);
+    if crate::files::read_dir(to).is_ok_and(|entries| entries.is_empty()) {
+        let _ = crate::files::remove_dir_all(to);
     }
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(|err| {
+        crate::files::create_dir_all(parent).map_err(|err| {
             GitError::new(
                 move_command(from),
                 GitErrorKind::Io,
@@ -290,8 +290,8 @@ fn run_move(
         match backend.worktree_op(repo, &op, cancel) {
             Err(err)
                 if err.stderr.contains("failed to move")
-                    && from.exists()
-                    && !to.exists()
+                    && crate::files::exists(from)
+                    && !crate::files::exists(to)
                     && started.elapsed() < MOVE_RETRY
                     && !cancel.is_cancelled() =>
             {
@@ -319,11 +319,15 @@ fn worktree_text(path: &Path) -> String {
 /// Why folder `picked` is not linked worktree `old` of the repository whose
 /// common dir is `common`, or `None` when it is (its `.git` file names this
 /// repository's `worktrees/<id>`, whose `gitdir` names `old`).
+///
+/// Local only: Locate… picks a folder on this computer.
 pub fn located_error(old: &Path, picked: &Path, common: &Path) -> Option<&'static str> {
     let dot_git = picked.join(".git");
+    // fs: local (Locate… picks a folder on this computer)
     if dot_git.is_dir() {
         return Some("This folder is a repository, not a worktree");
     }
+    // fs: local (Locate… picks a folder on this computer)
     let admin = fs::read_to_string(&dot_git).ok().and_then(|text| {
         let line = text
             .lines()
@@ -350,6 +354,7 @@ pub fn located_error(old: &Path, picked: &Path, common: &Path) -> Option<&'stati
     if !in_repo {
         return Some("This folder is a worktree of another repository");
     }
+    // fs: local (Locate… picks a folder on this computer)
     let points_at = fs::read_to_string(admin.join("gitdir"))
         .ok()
         .map(|text| PathBuf::from(text.trim()));

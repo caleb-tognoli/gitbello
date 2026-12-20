@@ -18,9 +18,8 @@
 //! - **Retention.** The newest [`KEEP_ENTRIES`] entries and every entry of
 //!   the last [`KEEP_DAYS`] days are kept, whichever keeps more.
 
+use crate::files;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -481,7 +480,7 @@ impl LogFiles {
 
     /// Every entry, oldest first (none when there is no log yet).
     pub fn entries(&self) -> Result<Vec<OpEntry>, GitError> {
-        match fs::read(self.log_path()) {
+        match files::read(self.log_path()) {
             Ok(bytes) => Ok(parse_entries(&String::from_utf8_lossy(&bytes))),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(err) => Err(io_error("read", &self.log_path(), err)),
@@ -491,7 +490,7 @@ impl LogFiles {
     /// The last recorded state and the next entry id; `None` before the
     /// first capture.
     pub fn state(&self) -> Result<Option<(RefSnapshot, u64)>, GitError> {
-        match fs::read(self.state_path()) {
+        match files::read(self.state_path()) {
             Ok(bytes) => Ok(Some(parse_state(&String::from_utf8_lossy(&bytes)))),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(io_error("read", &self.state_path(), err)),
@@ -503,24 +502,20 @@ impl LogFiles {
     }
 
     fn append(&self, entry: &OpEntry) -> Result<(), GitError> {
-        fs::create_dir_all(&self.dir).map_err(|e| io_error("create", &self.dir, e))?;
+        files::create_dir_all(&self.dir).map_err(|e| io_error("create", &self.dir, e))?;
         let path = self.log_path();
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| io_error("open", &path, e))?;
-        file.write_all(encode_entry(entry).as_bytes())
+        // One append of the whole entry (on a host, sent whole first).
+        files::append(&path, encode_entry(entry).as_bytes())
             .map_err(|e| io_error("write", &path, e))
     }
 
     /// Writes `path` through a temporary file, so a crash never leaves it
     /// half written.
     fn replace(&self, path: &Path, bytes: &[u8]) -> Result<(), GitError> {
-        fs::create_dir_all(&self.dir).map_err(|e| io_error("create", &self.dir, e))?;
+        files::create_dir_all(&self.dir).map_err(|e| io_error("create", &self.dir, e))?;
         let tmp = path.with_extension("tmp");
-        fs::write(&tmp, bytes).map_err(|e| io_error("write", &tmp, e))?;
-        fs::rename(&tmp, path).map_err(|e| io_error("write", path, e))
+        files::write(&tmp, bytes).map_err(|e| io_error("write", &tmp, e))?;
+        files::rename(&tmp, path).map_err(|e| io_error("write", path, e))
     }
 
     fn rewrite(&self, entries: &[OpEntry]) -> Result<(), GitError> {
@@ -819,7 +814,7 @@ impl OpLog {
             Some(common) => common,
             None => {
                 let paths = backend.repo_paths(repo, cancel)?;
-                let common = if paths.common_dir.is_absolute() {
+                let common = if crate::files::is_absolute(&paths.common_dir) {
                     paths.common_dir
                 } else {
                     repo.join(paths.common_dir)

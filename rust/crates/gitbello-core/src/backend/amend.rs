@@ -20,8 +20,7 @@ pub(super) struct AmendIndex(pub(super) PathBuf);
 
 impl Drop for AmendIndex {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-        let _ = std::fs::remove_file(self.0.with_extension("lock"));
+        super::remove_scratch_index(&self.0);
     }
 }
 
@@ -35,19 +34,10 @@ impl CliBackend {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("gitbello-amend-read-{}-{id}", std::process::id());
-        let path = PathBuf::from(
-            self.read(
-                repo,
-                &["rev-parse", "--path-format=absolute", "--git-path", &name],
-                cancel,
-            )?
-            .stdout_text()
-            .trim(),
-        );
-        let index = AmendIndex(path);
+        let index = AmendIndex(self.git_file(repo, &name, cancel)?);
         self.runner
             .write(repo)
-            .env("GIT_INDEX_FILE", &index.0)
+            .env("GIT_INDEX_FILE", crate::files::host_path(&index.0))
             .args(["read-tree", tree])
             .cancel_token(cancel)
             .run()?;
@@ -67,26 +57,13 @@ impl CliBackend {
             Some(parent) => parent.clone(),
             None => self.empty_tree(repo, cancel)?,
         };
-        let index = PathBuf::from(
-            self.read(
-                repo,
-                &[
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-path",
-                    "gitbello-amend-index",
-                ],
-                cancel,
-            )?
-            .stdout_text()
-            .trim(),
-        );
+        let index = self.git_file(repo, "gitbello-amend-index", cancel)?;
         let result = (|| {
             self.write_selection_index(repo, &index, head, write, cancel)?;
             let tree = self
                 .runner
                 .write(repo)
-                .env("GIT_INDEX_FILE", &index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(&index))
                 .args(["write-tree"])
                 .cancel_token(cancel)
                 .run()?
@@ -110,8 +87,7 @@ impl CliBackend {
             self.check_amend_head(repo, head, cancel)?;
             Ok(snapshot)
         })();
-        let _ = std::fs::remove_file(&index);
-        let _ = std::fs::remove_file(index.with_extension("lock"));
+        super::remove_scratch_index(&index);
         result
     }
 
@@ -162,7 +138,7 @@ impl CliBackend {
             args.push("--");
             self.runner
                 .read(repo)
-                .env("GIT_INDEX_FILE", index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(index))
                 .args(&args)
                 .cancel_token(cancel)
                 .run()
@@ -175,7 +151,7 @@ impl CliBackend {
             let out = self
                 .runner
                 .read(repo)
-                .env("GIT_INDEX_FILE", index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(index))
                 .args(["ls-files", "--others", "--exclude-standard", "-z"])
                 .cancel_token(cancel)
                 .run()?;
@@ -274,7 +250,7 @@ impl CliBackend {
         let out = self
             .runner
             .read(repo)
-            .env("GIT_INDEX_FILE", base_index)
+            .env("GIT_INDEX_FILE", crate::files::host_path(base_index))
             .args([
                 "diff",
                 "-z",

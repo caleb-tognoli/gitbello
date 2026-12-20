@@ -6,6 +6,7 @@
 //! [`library_root`]. Paths are stored normalised and compare by [`path_key`],
 //! so `C:\a` and `C:/a/` are one entry.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ use crate::folded::FoldGroup;
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::repo::{FileState, Head, RepoPaths};
 use crate::runtime::normalize;
+use crate::ssh::{self, ConnectError, Host, HostConfig, Location};
 use crate::worktree_setup::WorktreeSetup;
 
 /// File name inside the data dir.
@@ -188,11 +190,21 @@ impl RepoEntry {
     }
 }
 
+/// What the library keeps for an SSH host (`[hosts."<key>"]`, keyed by
+/// [`Host::key`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+struct HostEntry {
+    config: HostConfig,
+    extra: Table,
+}
+
 #[derive(Debug, Default)]
 pub struct RepoLibrary {
     /// `None` keeps the library in memory only.
     path: Option<PathBuf>,
     entries: Vec<RepoEntry>,
+    /// Per-host settings, by [`Host::key`].
+    hosts: BTreeMap<String, HostEntry>,
     /// Top-level keys this version does not know.
     extra: Table,
     /// Removed entries with their index, newest last.
@@ -227,14 +239,46 @@ impl RepoLibrary {
             Err(source) => return (library, Some(ConfigError::Read { path, source })),
         };
         match parse(&text) {
-            Ok((entries, extra)) => {
+            Ok((entries, mut extra)) => {
                 library.entries = entries;
+                library.hosts = parse_hosts(extra.remove("hosts"));
                 library.extra = extra;
+                library.apply_hosts();
                 (library, None)
             }
             Err(error) => {
                 let _ = fs::rename(&path, path.with_extension("toml.broken"));
                 (library, Some(error))
+            }
+        }
+    }
+
+    /// `host`'s settings as the library keeps them (the defaults when
+    /// none are kept).
+    pub fn host_config(&self, host: &Host) -> HostConfig {
+        self.hosts
+            .get(&host.key())
+            .map(|h| h.config)
+            .unwrap_or_default()
+    }
+
+    /// Sets whether ssh forwards the local agent to `host`; the pool takes
+    /// it at once (its open sessions reconnect). Returns whether it changed.
+    pub fn set_forward_agent(&mut self, host: &Host, forward: bool) -> bool {
+        let entry = self.hosts.entry(host.key()).or_default();
+        if entry.config.forward_agent == forward {
+            return false;
+        }
+        entry.config.forward_agent = forward;
+        ssh::configure_host(host, entry.config);
+        true
+    }
+
+    /// Hands every kept host's settings to the ssh pool.
+    fn apply_hosts(&self) {
+        for (key, entry) in &self.hosts {
+            if let Some(host) = Host::parse(key) {
+                ssh::configure_host(&host, entry.config);
             }
         }
     }
@@ -447,6 +491,18 @@ impl RepoLibrary {
             "repo".into(),
             Value::Array(self.entries.iter().map(RepoEntry::to_value).collect()),
         );
+        let mut hosts = Table::new();
+        for (key, entry) in &self.hosts {
+            let mut table = entry.extra.clone();
+            table.insert(
+                "forward_agent".into(),
+                Value::Boolean(entry.config.forward_agent),
+            );
+            hosts.insert(key.clone(), Value::Table(table));
+        }
+        if !hosts.is_empty() {
+            table.insert("hosts".into(), Value::Table(hosts));
+        }
         for (key, value) in &self.extra {
             table.entry(key.clone()).or_insert_with(|| value.clone());
         }
@@ -466,6 +522,30 @@ impl RepoLibrary {
         let key = path_key(&normalize(path));
         self.entries.iter().position(|e| path_key(&e.path) == key)
     }
+}
+
+/// The `[hosts]` table: host keys that do not parse are dropped.
+fn parse_hosts(value: Option<Value>) -> BTreeMap<String, HostEntry> {
+    let Some(Value::Table(table)) = value else {
+        return BTreeMap::new();
+    };
+    table
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let host = Host::parse(&key)?;
+            let Value::Table(mut extra) = value else {
+                return None;
+            };
+            let forward_agent = matches!(extra.remove("forward_agent"), Some(Value::Boolean(true)));
+            Some((
+                host.key(),
+                HostEntry {
+                    config: HostConfig { forward_agent },
+                    extra,
+                },
+            ))
+        })
+        .collect()
 }
 
 fn parse(text: &str) -> Result<(Vec<RepoEntry>, Table), ConfigError> {
@@ -521,28 +601,47 @@ pub struct RepoSummary {
     pub ahead: u32,
     pub behind: u32,
     pub root_commit: Option<String>,
+    /// An SSH repository's host could not be reached or refused gitbello.
+    pub connect_error: Option<ConnectError>,
 }
 
-/// Reads the summary of `path`; `root` also reads its root commit.
+/// Reads the summary of `path`; `root` also reads its root commit. An SSH
+/// repository's host gets [`ssh::QUICK_CONNECT_TIMEOUT`] to answer.
 pub fn read_summary(
     backend: &dyn GitBackend,
     path: &Path,
     root: bool,
     cancel: &CancelToken,
 ) -> RepoSummary {
-    if !path.is_dir() {
-        return RepoSummary {
-            missing: true,
-            ..RepoSummary::default()
-        };
+    let location = Location::parse(path);
+    match reach(path) {
+        Reach::Ready => {}
+        Reach::Missing => {
+            return RepoSummary {
+                missing: true,
+                ..RepoSummary::default()
+            }
+        }
+        Reach::Unreachable(error) => {
+            return RepoSummary {
+                connect_error: Some(error),
+                ..RepoSummary::default()
+            }
+        }
     }
     let status = match backend.status(path, cancel) {
         Ok(status) => status,
         Err(error) => {
+            // The connection dropped after the connect: say why.
+            let connect_error = match (&location, error.kind) {
+                (Some(location), GitErrorKind::SshConnect) => host_error(&location.host),
+                _ => None,
+            };
             return RepoSummary {
-                error: Some(error),
+                error: connect_error.is_none().then_some(error),
+                connect_error,
                 ..RepoSummary::default()
-            }
+            };
         }
     };
     let (branch, detached) = match &status.head {
@@ -569,7 +668,49 @@ pub fn read_summary(
         } else {
             None
         },
+        connect_error: None,
     }
+}
+
+/// Why `host` is not connected, if its last connect failed.
+pub fn host_error(host: &Host) -> Option<ConnectError> {
+    match ssh::state(host) {
+        ssh::ConnState::Reconnecting { error } | ssh::ConnState::Disconnected { error, .. } => {
+            Some(error)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a library entry can be read now ([`reach`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    Ready,
+    /// A local folder that is gone.
+    Missing,
+    /// An SSH host that did not answer in [`ssh::QUICK_CONNECT_TIMEOUT`],
+    /// or refused gitbello.
+    Unreachable(ConnectError),
+}
+
+/// Checks that `path` can be read before Home or Activity read it: a local
+/// folder must exist, an SSH host must connect quickly (an open session
+/// answers at once; a host waiting out its backoff fails at once).
+pub fn reach(path: &Path) -> Reach {
+    match Location::parse(path) {
+        Some(location) => match ssh::connect(&location.host, ssh::QUICK_CONNECT_TIMEOUT) {
+            Ok(_) => Reach::Ready,
+            Err(error) => Reach::Unreachable(error),
+        },
+        None if path.is_dir() => Reach::Ready,
+        None => Reach::Missing,
+    }
+}
+
+/// Whether `path` names a local folder that is gone. A host's folders are
+/// never missing here: an unreachable host is not a deleted folder.
+pub fn folder_missing(path: &Path) -> bool {
+    !Location::is_ssh(path) && !path.is_dir()
 }
 
 /// Where a folder chosen for Add existing folder or Change location leads.
@@ -620,7 +761,11 @@ pub fn check_location(
 
 /// How paths compare: forward slashes, no trailing slash, and on Windows
 /// in any case. No file system access (stored paths are normalised already).
+/// An `ssh://` path's key lowercases only the host (`ssh::Location::path_key`).
 pub fn path_key(path: &Path) -> String {
+    if let Some(location) = crate::ssh::Location::parse(path) {
+        return location.path_key();
+    }
     let text = path.to_string_lossy().replace('\\', "/");
     let trimmed = text.trim_end_matches('/');
     let key = if trimmed.is_empty() {

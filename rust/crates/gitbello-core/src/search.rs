@@ -1109,7 +1109,16 @@ fn name_pass(
         options,
         MAX_NAME_MATCHES * 2,
     );
-    found.retain(|name| toplevel.join(&name.path).is_file());
+    // One round trip on an SSH host.
+    let full: Vec<PathBuf> = found.iter().map(|name| toplevel.join(&name.path)).collect();
+    let mut kinds = crate::files::metadata_many(&full)
+        .map_err(|err| GitError::new("search", GitErrorKind::Io, err.to_string()))?
+        .into_iter();
+    found.retain(|_| {
+        kinds
+            .next()
+            .is_some_and(|meta| meta.is_ok_and(|m| m.is_regular_file()))
+    });
     found.truncate(MAX_NAME_MATCHES);
     Ok((found, paths.len()))
 }

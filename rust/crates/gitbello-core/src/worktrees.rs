@@ -3,7 +3,6 @@
 //! worktrees cleanup offers to remove.
 
 use std::collections::HashMap;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -67,13 +66,14 @@ pub fn new_worktree_path_error(path: &Path) -> Option<&'static str> {
     if path.as_os_str().is_empty() {
         return Some("Enter a folder.");
     }
-    match fs::read_dir(path) {
-        Ok(mut entries) => entries
-            .next()
-            .is_some()
-            .then_some("That folder already exists and is not empty."),
+    match crate::files::read_dir(path) {
+        Ok(entries) => {
+            (!entries.is_empty()).then_some("That folder already exists and is not empty.")
+        }
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-        Err(_) if path.exists() => Some("Something that is not an empty folder is there."),
+        Err(_) if crate::files::try_exists(path).unwrap_or(false) => {
+            Some("Something that is not an empty folder is there.")
+        }
         Err(_) => Some("That folder cannot be used."),
     }
 }
@@ -351,6 +351,7 @@ pub fn rename_in_order(order: &[String], from: &str, to: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::repo::Tracking;
+    use std::fs;
 
     fn paths(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()

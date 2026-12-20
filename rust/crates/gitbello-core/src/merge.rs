@@ -387,6 +387,9 @@ pub struct OperationDetails {
     pub step: Option<(u32, u32)>,
 }
 
+/// The most read of one marker file (a merge message is the longest).
+const MAX_MARKER_BYTES: u64 = 1 << 20;
+
 /// Reads [`OperationDetails`] for `kind` from the marker files in `git_dir`.
 /// `subject` names a commit (for cherry-picks).
 pub fn read_operation_details(
@@ -394,7 +397,37 @@ pub fn read_operation_details(
     kind: Operation,
     subject: impl Fn(&str) -> Option<String>,
 ) -> OperationDetails {
-    let read = |name: &str| std::fs::read(git_dir.join(name)).ok().map(|b| text(&b));
+    // Every file it may read, in one round trip on an SSH host.
+    const FILES: [&str; 16] = [
+        "MERGE_MSG",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_START",
+        "rebase-merge/head-name",
+        "rebase-merge/onto",
+        "rebase-merge/msgnum",
+        "rebase-merge/end",
+        "rebase-apply/head-name",
+        "rebase-apply/onto",
+        "rebase-apply/next",
+        "rebase-apply/last",
+        "rebase-apply/final-commit",
+        "rebase-apply/msg",
+        "rebase-merge/done",
+    ];
+    let paths: Vec<std::path::PathBuf> = FILES.iter().map(|f| git_dir.join(f)).collect();
+    let contents: std::collections::HashMap<&str, String> =
+        crate::files::read_many(&paths, MAX_MARKER_BYTES)
+            .map(|read| {
+                FILES
+                    .iter()
+                    .zip(read)
+                    .filter_map(|(name, r)| r.ok().map(|(bytes, _)| (*name, text(&bytes))))
+                    .collect()
+            })
+            .unwrap_or_default();
+    let read = |name: &str| contents.get(name).cloned();
     let line = |name: &str| {
         read(name)
             .map(|t| t.trim().to_owned())
@@ -432,7 +465,9 @@ pub fn read_operation_details(
             details.other_name = details.other_oid.as_deref().and_then(subject);
         }
         Operation::Rebase { .. } => {
-            let dir = if git_dir.join("rebase-merge").is_dir() {
+            let dir = if contents.contains_key("rebase-merge/head-name")
+                || contents.contains_key("rebase-merge/done")
+            {
                 "rebase-merge"
             } else {
                 "rebase-apply"

@@ -1479,6 +1479,8 @@ impl AppCore {
     /// another's settings). Returns whether anything changed.
     #[func]
     fn restore_settings(&mut self) -> bool {
+        // Stand-in hosts a test took down answer again.
+        gitbello_core::ssh::reset_stand_in();
         let Some((config, ui)) = &self.settings_snapshot else {
             return false;
         };
@@ -2164,13 +2166,23 @@ impl AppCore {
         runtime_cell::with(|rt| gstr(rt.config().pull_mode.as_str())).unwrap_or_default()
     }
 
-    /// Opens the configured (or the platform's) terminal in `path`.
+    /// Opens the configured (or the platform's) terminal in `path`; on an
+    /// SSH host, a local terminal running ssh into it (docs/SSH.md).
     /// Returns an error message, or an empty string.
     #[func]
     fn open_terminal(&self, path: GString) -> GString {
         let template = runtime_cell::with(|rt| rt.config().terminal_command.clone()).flatten();
         let dir = PathBuf::from(path.to_string());
-        launch::launch_terminal(template.as_deref(), &dir)
+        let result = match gitbello_core::ssh::Location::parse(&dir) {
+            Some(location) => {
+                let forward =
+                    runtime_cell::with(|rt| rt.library().host_config(&location.host).forward_agent)
+                        .unwrap_or(false);
+                launch::launch_ssh_terminal(template.as_deref(), &location, forward)
+            }
+            None => launch::launch_terminal(template.as_deref(), &dir),
+        };
+        result
             .err()
             .map_or_else(GString::new, |e| gstr(&e.to_string()))
     }
@@ -2719,6 +2731,7 @@ fn activity_dict(read: &RepoActivity) -> VarDictionary {
         "left_read" => read.left_read,
         "missing" => read.missing,
         "error" => &read.error.as_ref().map(convert::error_dict).unwrap_or_default(),
+        "connect" => &crate::ssh_hosts::connect_error_dict(read.connect_error.as_ref()),
         "email" => &gstr(read.email.as_deref().unwrap_or_default()),
         "events" => &events,
         "left" => &left,
@@ -2736,6 +2749,7 @@ fn summary_dict(summary: &RepoSummary) -> VarDictionary {
         "upstream" => summary.upstream,
         "ahead" => i64::from(summary.ahead),
         "behind" => i64::from(summary.behind),
+        "connect" => &crate::ssh_hosts::connect_error_dict(summary.connect_error.as_ref()),
     }
 }
 

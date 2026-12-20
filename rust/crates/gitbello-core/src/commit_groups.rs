@@ -85,10 +85,10 @@ pub struct FileStamp {
 impl FileStamp {
     /// The stamp of the file at `path`, `None` when it cannot be read.
     pub fn of(path: &Path) -> Option<Self> {
-        let meta = std::fs::metadata(path).ok()?;
+        let meta = crate::files::metadata(path).ok()?;
         Some(Self {
-            modified: meta.modified().ok(),
-            len: meta.len(),
+            modified: meta.modified,
+            len: meta.len,
         })
     }
 }

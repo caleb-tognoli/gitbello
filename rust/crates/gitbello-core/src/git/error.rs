@@ -97,6 +97,10 @@ pub enum GitErrorKind {
     /// git has no name or email to commit with.
     #[error("no name and email to commit with")]
     IdentityUnknown,
+    /// An SSH repository's host could not be reached, refused gitbello,
+    /// or dropped the connection (`crate::ssh::state` says why).
+    #[error("could not reach the SSH host")]
+    SshConnect,
     #[error("git failed")]
     Other,
 }

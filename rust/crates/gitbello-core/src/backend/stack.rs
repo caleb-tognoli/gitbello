@@ -6,8 +6,6 @@
 //! link writes.
 
 use std::collections::HashMap;
-use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use super::CliBackend;
@@ -46,18 +44,36 @@ impl CliBackend {
         renames: bool,
         cancel: &CancelToken,
     ) -> Result<StackReflogs, GitError> {
-        if common.join("reftable").is_dir() {
+        if crate::files::metadata(common.join("reftable")).is_ok_and(|m| m.is_folder()) {
             return self.reftable_reflogs(repo, renames, cancel);
         }
         let mut out = StackReflogs::default();
         let logs = common.join("logs").join("refs").join("heads");
-        for branch in branches {
-            let path = branch.split('/').fold(logs.clone(), |p, part| p.join(part));
-            if let Some(first) = first_line(&path) {
+        let paths: Vec<std::path::PathBuf> = branches
+            .iter()
+            .map(|branch| branch.split('/').fold(logs.clone(), |p, part| p.join(part)))
+            .collect();
+        // Every branch's reflog in one round trip on an SSH host: whole
+        // when renames are wanted, else enough for the first line.
+        let cap = if renames { REFLOG_MAX } else { FIRST_LINE_MAX };
+        let read = crate::files::read_many(&paths, cap).map_err(|err| {
+            GitError::new(
+                "read reflogs",
+                crate::git::GitErrorKind::Io,
+                err.to_string(),
+            )
+        })?;
+        for (branch, bytes) in branches.iter().zip(read) {
+            let Ok((bytes, _)) = bytes else {
+                continue;
+            };
+            let text = String::from_utf8_lossy(&bytes);
+            let mut lines = text.lines();
+            if let Some(first) = lines.next().and_then(parse_reflog_line) {
                 out.created.insert(branch.clone(), first);
             }
             if renames {
-                for line in all_lines(&path) {
+                for line in text.lines().filter_map(parse_reflog_line) {
                     if let Some(pair) = renamed(&line.subject) {
                         out.renames.push(pair);
                     }
@@ -65,12 +81,14 @@ impl CliBackend {
             }
         }
         let mut heads = vec![common.join("logs").join("HEAD")];
-        if let Ok(entries) = fs::read_dir(common.join("worktrees")) {
-            heads.extend(
-                entries
-                    .flatten()
-                    .map(|e| e.path().join("logs").join("HEAD")),
-            );
+        if let Ok(entries) = crate::files::read_dir(common.join("worktrees")) {
+            heads.extend(entries.into_iter().map(|e| {
+                common
+                    .join("worktrees")
+                    .join(e.name)
+                    .join("logs")
+                    .join("HEAD")
+            }));
         }
         for head in heads {
             let Some(tail) = read_tail(&head, HEAD_REFLOG_TAIL) else {
@@ -239,31 +257,11 @@ impl CliBackend {
     }
 }
 
-/// A reflog file's first entry.
-fn first_line(path: &Path) -> Option<ReflogLine> {
-    let file = fs::File::open(path).ok()?;
-    let mut line = String::new();
-    BufReader::new(file).read_line(&mut line).ok()?;
-    parse_reflog_line(&line)
-}
-
-fn all_lines(path: &Path) -> Vec<ReflogLine> {
-    fs::read(path)
-        .map(|bytes| {
-            String::from_utf8_lossy(&bytes)
-                .lines()
-                .filter_map(parse_reflog_line)
-                .collect()
-        })
-        .unwrap_or_default()
-}
+/// The most of a branch's reflog read for its renames.
+const REFLOG_MAX: u64 = 16 << 20;
+/// Enough of a reflog for its first entry.
+const FIRST_LINE_MAX: u64 = 4096;
 
 fn read_tail(path: &Path, max: u64) -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    crate::files::read_tail(path, max).ok()
 }

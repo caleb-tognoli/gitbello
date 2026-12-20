@@ -549,6 +549,11 @@ func _show_hidden() -> void:
 	_fill_recap(line if _is_rule(line) else {})
 	_buttons["remove"].disabled = not _is_rule(line)
 	_buttons["untrack"].visible = int(line.get("tracked_count", 0)) > 0
+	# Ignore files on an SSH host are read-only (docs/SSH.md).
+	if _session != null and _session.is_ssh():
+		for id: String in ["add", "remove"]:
+			_buttons[id].disabled = true
+			_buttons[id].tooltip_text = tr("On an SSH host")
 
 
 ## The selected rule's recap, icon and count per part: files and folders it

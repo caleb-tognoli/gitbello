@@ -249,7 +249,8 @@ static func open_file(show: StringName = &"", open: StringName = &"diff.open_fil
 ## A Home row's menu.
 static func home_row() -> Array:
 	return [&"home.row_open", &"home.row_pin", &"home.row_unpin", &"home.row_rename", &"home.row_relocate", &"",
-		_open(&"home.row_terminal", &"home.row_show"), &"home.row_copy_path", &"", &"home.row_remove"]
+		_open(&"home.row_terminal", &"home.row_show"), &"home.row_copy_path", &"home.row_forward_agent", &"",
+		&"home.row_remove"]
 
 
 ## A tab's menu (a page's shows the close items alone).

@@ -49,6 +49,11 @@ fn stamp(path: &Path) -> Stamp {
 /// `repo`'s `.git`, or `None` when `repo` is not a worktree's top level (a
 /// subfolder, a bare repository, a missing folder): those are not cached.
 fn dot_git(repo: &Path) -> Option<DotGit> {
+    // On an SSH host each stamp would cost a round trip, as much as the git
+    // call the cache saves: those repositories are not cached.
+    if crate::files::is_remote(repo) {
+        return None;
+    }
     let path = repo.join(".git");
     let meta = fs::symlink_metadata(&path).ok()?;
     if meta.is_dir() {
@@ -102,6 +107,9 @@ impl ReadCache {
         paths: &RepoPaths,
         read: impl FnOnce() -> Result<Vec<Remote>, E>,
     ) -> Result<Vec<Remote>, E> {
+        if crate::files::is_remote(&paths.common_dir) {
+            return read();
+        }
         let stamps = config_stamps(paths);
         if let Some(found) = self.0.lock().ok().and_then(|e| {
             e.remotes
@@ -126,7 +134,8 @@ impl ReadCache {
 /// read from its loose refs and `packed-refs`; `None` when the files cannot
 /// answer (a reftable repository, an unreadable file): ask git.
 pub(super) fn remote_refs_on_disk(common_dir: &Path) -> Option<bool> {
-    if common_dir.join("reftable").exists() {
+    // On an SSH host, git answers in one round trip.
+    if crate::files::is_remote(common_dir) || common_dir.join("reftable").exists() {
         return None;
     }
     if has_loose_ref(&common_dir.join("refs").join("remotes"))? {

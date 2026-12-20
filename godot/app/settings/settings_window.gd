@@ -67,7 +67,7 @@ const DETAILS: Dictionary = {
 	&"pull_mode": "How Pull integrates the remote branch into the current branch",
 	&"auto_fetch_minutes": "Minutes between automatic fetches; 0 turns auto-fetch off",
 	&"auto_fetch_on_metered": "Off, auto-fetch waits while the connection is metered (a phone hotspot, a capped plan)",
-	&"terminal_command": "The command for Open terminal here; {path} is replaced by the folder. Leave empty for the platform's terminal.",
+	&"terminal_command": "The command for Open terminal here; {path} is replaced by the folder. On an SSH host, {command} is replaced by the ssh command (without it the platform's terminal opens). Leave empty for the platform's terminal.",
 	&"clone_folder": "Where Clone puts repositories. Empty uses the folder of the last clone.",
 	&"worktree_template": "Relative paths start at the repository root. {repo_parent}, {repo_name}, {repo}, {branch_slug} and {branch} are filled in.",
 	&"branch_prefix": "Starts the name of new worktrees' branches, for example caleb/",

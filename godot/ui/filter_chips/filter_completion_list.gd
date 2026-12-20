@@ -8,8 +8,9 @@ extends PanelContainer
 ## on a row picks it. One row is current (the first when it opens). Enter
 ## is left to the field.
 
-## The row of `completion` (`{token, key, value, detail}`) was picked (Tab
-## or a click).
+## The row of `completion` (`{token, key, value, detail}`, and optionally
+## `text` and `icon` shown in place of the key's) was picked (Tab or a
+## click).
 signal picked(completion: Dictionary)
 
 var _rows_data: Array[Dictionary] = []
@@ -42,11 +43,12 @@ func show_for(field: Control, found: Array[Dictionary]) -> void:
 		row.toggle_mode = true
 		row.focus_mode = Control.FOCUS_NONE
 		row.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		row.text = row_text(entry)
+		row.text = String(entry["text"]) if entry.has("text") else row_text(entry)
 		var detail: String = String(entry.get("detail", ""))
 		row.tooltip_text = detail
-		row.icon = AppTheme.icon(FilterChips.icon_for(String(entry["key"]), String(entry["value"]),
-				String(entry.get("kind", ""))))
+		row.icon = AppTheme.icon(StringName(entry["icon"])) if entry.has("icon") \
+				else AppTheme.icon(FilterChips.icon_for(String(entry["key"]), String(entry["value"]),
+						String(entry.get("kind", ""))))
 		row.pressed.connect(func() -> void: picked.emit(entry))
 		_rows.add_child(row)
 	_highlight()

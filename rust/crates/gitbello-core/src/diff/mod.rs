@@ -309,7 +309,53 @@ pub struct FileDiff {
 /// No line (in [`FileDiff`]'s pairing tables).
 const NONE: u32 = u32::MAX;
 
+/// Feeds `value`'s `Debug` text to `hasher` without building the string.
+pub(crate) fn hash_debug(hasher: &mut impl std::hash::Hasher, value: &impl std::fmt::Debug) {
+    struct Feed<'a, H>(&'a mut H);
+    impl<H: std::hash::Hasher> std::fmt::Write for Feed<'_, H> {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let _ = std::fmt::Write::write_fmt(&mut Feed(hasher), format_args!("{value:?}"));
+}
+
 impl FileDiff {
+    /// Feeds everything the diff holds to `hasher`: two diffs that feed the
+    /// same are the same diff (a reload compares these, not the diffs).
+    pub fn fingerprint(&self, hasher: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        hasher.write(&self.text);
+        self.partners.hash(hasher);
+        self.moved.hash(hasher);
+        self.split.hash(hasher);
+        hash_debug(
+            hasher,
+            &(
+                &self.header,
+                &self.content,
+                self.additions,
+                self.deletions,
+                &self.hunks,
+                &self.lines,
+            ),
+        );
+        hash_debug(
+            hasher,
+            &(
+                &self.moved_runs,
+                &self.markers,
+                &self.split_markers,
+                &self.endings,
+                &self.bom,
+                &self.decoded,
+                self.whitespace_only,
+                &self.counts,
+            ),
+        );
+    }
+
     /// About how many bytes the diff holds on the heap (its text and line
     /// tables), for caches that keep many diffs under a budget.
     pub fn heap_bytes(&self) -> usize {

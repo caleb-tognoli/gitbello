@@ -34,7 +34,7 @@ impl CliBackend {
         let git = || {
             self.runner
                 .write(repo)
-                .env("GIT_INDEX_FILE", &index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(&index))
                 .cancel_token(cancel)
         };
         let write_tree = || -> Result<String, GitError> {

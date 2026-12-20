@@ -3,7 +3,7 @@
 //! commit into the working tree under another name, and the line counts of
 //! a file's uncommitted changes.
 
-use std::fs;
+use crate::files;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -223,15 +223,11 @@ impl CliBackend {
             )
         };
         if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(io)?;
+            files::create_dir_all(parent).map_err(io)?;
         }
-        fs::write(&target, &content.stdout).map_err(io)?;
-        #[cfg(unix)]
+        files::write(&target, &content.stdout).map_err(io)?;
         if mode == "100755" {
-            use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(&target).map_err(io)?.permissions();
-            perms.set_mode(perms.mode() | 0o111);
-            fs::set_permissions(&target, perms).map_err(io)?;
+            files::set_executable(&target, true).map_err(io)?;
         }
         Ok(backups)
     }

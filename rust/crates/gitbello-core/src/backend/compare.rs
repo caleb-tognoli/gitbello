@@ -2,7 +2,6 @@
 //! and counts, and the files that differ with their line counts.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use std::collections::HashSet;
@@ -228,7 +227,7 @@ impl CliBackend {
         run_with_paths(cmd, Some(&present), cancel)?;
         for path in &absent {
             let target = toplevel.join(path);
-            match fs::remove_file(&target) {
+            match crate::files::remove_file(&target) {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                     return Err(GitError::new(
                         format!("delete {}", target.display()),
@@ -413,9 +412,9 @@ impl CliBackend {
 /// Lines of an untracked file as added lines; `None` when binary, too large
 /// or unreadable.
 pub(super) fn untracked_stats(path: &Path) -> Option<(u32, u32)> {
-    let size = fs::metadata(path).ok()?.len();
-    if size > UNTRACKED_COUNT_LIMIT {
+    let (bytes, longer) = crate::files::read_limited(path, UNTRACKED_COUNT_LIMIT).ok()?;
+    if longer {
         return None;
     }
-    count_untracked_lines(&fs::read(path).ok()?).map(|lines| (lines, 0))
+    count_untracked_lines(&bytes).map(|lines| (lines, 0))
 }

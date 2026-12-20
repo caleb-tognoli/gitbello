@@ -12,8 +12,8 @@
 //!
 //! The skipped set is the listed commits not kept, plus the skipped ones.
 
+use crate::files;
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::git::{GitError, GitErrorKind};
@@ -149,7 +149,7 @@ fn io_error(what: &str, path: &Path, err: std::io::Error) -> GitError {
 /// `common_dir` (none when nothing is saved).
 pub fn read_choices(common_dir: &Path) -> Result<SkipChoices, GitError> {
     let path = choices_path(common_dir);
-    match fs::read_to_string(&path) {
+    match files::read_to_string(&path) {
         Ok(text) => Ok(SkipChoices::parse(&text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(SkipChoices::default()),
         Err(err) => Err(io_error("read", &path, err)),
@@ -160,7 +160,7 @@ pub fn read_choices(common_dir: &Path) -> Result<SkipChoices, GitError> {
 pub fn write_choices(common_dir: &Path, choices: &SkipChoices) -> Result<(), GitError> {
     let path = choices_path(common_dir);
     if choices.is_empty() {
-        return match fs::remove_file(&path) {
+        return match files::remove_file(&path) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                 Err(io_error("remove", &path, err))
             }
@@ -168,10 +168,10 @@ pub fn write_choices(common_dir: &Path, choices: &SkipChoices) -> Result<(), Git
         };
     }
     let dir = common_dir.join(DIR);
-    fs::create_dir_all(&dir).map_err(|err| io_error("create", &dir, err))?;
+    files::create_dir_all(&dir).map_err(|err| io_error("create", &dir, err))?;
     let temp = dir.join(format!("{CHOICES_FILE}.tmp"));
-    fs::write(&temp, choices.encode()).map_err(|err| io_error("write", &temp, err))?;
-    fs::rename(&temp, &path).map_err(|err| io_error("write", &path, err))
+    files::write(&temp, choices.encode()).map_err(|err| io_error("write", &temp, err))?;
+    files::rename(&temp, &path).map_err(|err| io_error("write", &path, err))
 }
 
 /// Skips commit `oid` in every blame of the repository, or takes it back
@@ -198,6 +198,7 @@ pub fn clear(common_dir: &Path) -> Result<(), GitError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     const A: &str = "fc1bac6b57a99cefe2c0febbe57bd19bd3e03ab9";
     const B: &str = "c50fbb2dd225e7e82abba4380423ae105089f4d7";

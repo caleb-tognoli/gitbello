@@ -258,7 +258,7 @@ pub(super) fn submit_group_diffs(scheduler: &JobScheduler, state: &mut RepoState
                         true,
                     ),
                     _ => (
-                        fs::read(toplevel.join(&check.path))
+                        crate::files::read(toplevel.join(&check.path))
                             .ok()
                             .and_then(|bytes| count_untracked_lines(&bytes))
                             .unwrap_or(0),
@@ -1124,6 +1124,7 @@ fn submit_view_rebuild(
                 markdown,
                 syntax,
                 view,
+                fingerprint: None,
             })
         })),
     );

@@ -75,8 +75,15 @@ fn generated_inputs(state: &RepoState, toplevel: &Path, common: &Path) -> u64 {
     }
     files.sort();
     files.dedup();
+    // On an SSH host only the paths count: this runs on the main thread,
+    // which never waits on the network.
+    let remote = crate::files::is_remote(toplevel);
     for file in files {
         file.hash(&mut hasher);
+        if remote {
+            continue;
+        }
+        // fs: local (SSH hosts skip the stamps above)
         if let Ok(meta) = fs::metadata(&file) {
             meta.len().hash(&mut hasher);
             meta.modified().ok().hash(&mut hasher);
@@ -150,7 +157,7 @@ fn read_generated(
     ));
     Ok(Generated::build(files.into_iter().filter_map(
         |(source, dir)| {
-            let text = fs::read(&source.file).ok()?;
+            let text = crate::files::read(&source.file).ok()?;
             let text = String::from_utf8_lossy(&text).into_owned();
             Some((source, dir, text))
         },

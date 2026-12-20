@@ -2,7 +2,6 @@
 //! (with a working tree's untracked files added intent-to-add to a scratch
 //! index, so they come out as new files) and `git format-patch --stdout`.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{CliBackend, GitBackend, DIFF_ARGS};
@@ -45,7 +44,7 @@ impl CliBackend {
             }
             PatchSource::Commits(oids) => self.commit_patches(toplevel, oids, cancel)?,
         };
-        fs::write(out, &text).map_err(|err| {
+        crate::files::write(out, &text).map_err(|err| {
             GitError::new(
                 format!("write {}", out.display()),
                 GitErrorKind::Io,
@@ -96,7 +95,7 @@ impl CliBackend {
             .args(args)
             .args(paths);
         if let Some(index) = &index {
-            cmd = cmd.env("GIT_INDEX_FILE", &index.0);
+            cmd = cmd.env("GIT_INDEX_FILE", crate::files::host_path(&index.0));
         }
         Ok(cmd.cancel_token(cancel).run()?.stdout)
     }

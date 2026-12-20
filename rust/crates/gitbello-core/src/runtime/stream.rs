@@ -2132,16 +2132,21 @@ fn submit_stats(scheduler: &JobScheduler, state: &mut RepoState) {
                 ctx.backend()
                     .working_numstat(&toplevel, base.as_deref(), ctx.cancel_token())?;
             let mut sizes = Vec::with_capacity(new.len());
-            for path in new {
-                if ctx.cancel_token().is_cancelled() {
-                    return Err(GitError::new(
-                        STREAM_STATS_JOB_LABEL,
-                        GitErrorKind::Cancelled,
-                        "",
-                    ));
-                }
-                if let Ok(meta) = fs::metadata(toplevel.join(&path)) {
-                    sizes.push((path, meta.len()));
+            if ctx.cancel_token().is_cancelled() {
+                return Err(GitError::new(
+                    STREAM_STATS_JOB_LABEL,
+                    GitErrorKind::Cancelled,
+                    "",
+                ));
+            }
+            // One round trip on an SSH host.
+            let full: Vec<PathBuf> = new.iter().map(|path| toplevel.join(path)).collect();
+            let metas = crate::files::metadata_many(&full).map_err(|err| {
+                GitError::new(STREAM_STATS_JOB_LABEL, GitErrorKind::Io, err.to_string())
+            })?;
+            for (path, meta) in new.into_iter().zip(metas) {
+                if let Ok(meta) = meta {
+                    sizes.push((path, meta.len));
                 }
             }
             Ok(JobOutput::StreamStats(Box::new(StreamStatsOutput {
@@ -2447,7 +2452,8 @@ fn submit_conflict_find(
                 ));
             }
             let full = toplevel.join(&path);
-            let large = fs::metadata(&full).is_ok_and(|m| m.len() > LARGE_DIFF_BYTES as u64);
+            let large =
+                crate::files::metadata(&full).is_ok_and(|m| m.len > LARGE_DIFF_BYTES as u64);
             if large && !whole {
                 found.push((
                     file,
@@ -2460,7 +2466,7 @@ fn submit_conflict_find(
                 ));
                 continue;
             }
-            let content = fs::read(&full).ok();
+            let content = crate::files::read(&full).ok();
             let conflict = ConflictFile::new(path, kind, content);
             found.push((file, count_conflict(&conflict, show_base, &query)));
         }

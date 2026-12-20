@@ -87,6 +87,9 @@ pub fn quick(args: &[String]) -> Result<()> {
     run_cargo_checked(fmt, "cargo fmt --check failed")?;
     steps.push(("fmt", at.elapsed()));
     let at = Instant::now();
+    crate::fs_access::run(&crate::workspace_dir())?;
+    steps.push(("fs-access", at.elapsed()));
+    let at = Instant::now();
     build_with(Profile::Debug, &["gitbello-cli"])?;
     steps.push(("build library and cli", at.elapsed()));
     let godot = find_godot()?;

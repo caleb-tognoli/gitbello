@@ -10,7 +10,8 @@
 //! Restack drops it; the branches above then read out of date.
 
 use std::collections::HashMap;
-use std::fs;
+// The files layer: the state file of a repository on an SSH host is on the host.
+use crate::files;
 
 use super::*;
 use crate::oplog::RefUpdate;
@@ -262,7 +263,7 @@ impl Runtime {
 
 /// Whether `a` and `b` name the same folder.
 fn same_path(a: &Path, b: &Path) -> bool {
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
+    match (files::canonicalize(a), files::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => {
             let norm = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
@@ -318,7 +319,7 @@ pub fn read_restack_state(
     cancel: &CancelToken,
 ) -> Result<Option<RestackState>, GitError> {
     let path = state_path(backend, toplevel, cancel)?;
-    match fs::read_to_string(&path) {
+    match files::read_to_string(&path) {
         Ok(text) => Ok(RestackState::decode(&text)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(restack_error(GitErrorKind::Io, err.to_string())),
@@ -328,13 +329,13 @@ pub fn read_restack_state(
 fn write_state(path: &Path, state: &RestackState) -> Result<(), GitError> {
     let io = |err: std::io::Error| restack_error(GitErrorKind::Io, err.to_string());
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(io)?;
+        files::create_dir_all(dir).map_err(io)?;
     }
-    fs::write(path, state.encode()).map_err(io)
+    files::write(path, state.encode()).map_err(io)
 }
 
 fn remove_state(path: &Path) {
-    let _ = fs::remove_file(path);
+    let _ = files::remove_file(path);
 }
 
 /// Whether the paused state's rebase is still in progress.
@@ -343,7 +344,10 @@ fn state_is_live(
     state: &RestackState,
     cancel: &CancelToken,
 ) -> Result<bool, GitError> {
-    if !state.worktree.is_dir() {
+    // A host that can't be reached is an error, not a Restack gone stale.
+    let there = files::absent_as_none(files::metadata(&state.worktree))
+        .map_err(|err| restack_error(GitErrorKind::Io, err.to_string()))?;
+    if !there.is_some_and(|m| m.is_folder()) {
         return Ok(false);
     }
     Ok(backend
@@ -372,7 +376,10 @@ fn plan_for(stacks: &Stacks, branch: &str, scope: RestackScope) -> Result<Restac
 /// The worktree (folder still there) that has branch `name` checked out.
 fn checked_out<'a>(worktrees: &'a [Worktree], name: &str) -> Option<&'a Worktree> {
     worktrees.iter().find(|w| {
-        w.branch_name() == Some(name) && w.prunable.is_none() && !w.bare && w.path.is_dir()
+        w.branch_name() == Some(name)
+            && w.prunable.is_none()
+            && !w.bare
+            && files::metadata(&w.path).is_ok_and(|m| m.is_folder())
     })
 }
 
@@ -1027,7 +1034,7 @@ fn switch_back(
 ) -> Result<Vec<(PathBuf, String)>, GitError> {
     let mut stayed = Vec::new();
     for s in switched {
-        if !s.worktree.is_dir() {
+        if !files::metadata(&s.worktree).is_ok_and(|m| m.is_folder()) {
             continue;
         }
         let busy = backend.operation_details(&s.worktree, cancel)?.is_some()

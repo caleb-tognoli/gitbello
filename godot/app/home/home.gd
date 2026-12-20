@@ -15,7 +15,7 @@ signal chosen_in_background(path: String)
 signal view_chosen(kind: StringName)
 
 ## The Add menu, in order (&"" is a separator).
-const ADD_ACTIONS: Array[StringName] = [&"repo.clone", &"repo.add_existing", &"repo.scan", &"",
+const ADD_ACTIONS: Array[StringName] = [&"repo.clone", &"repo.add_existing", &"repo.open_ssh", &"repo.scan", &"",
 	&"repo.create", &"repo.init"]
 ## Sort and group choices, as saved.
 enum Sort { NAME, OPENED, PATH }
@@ -376,7 +376,7 @@ func _add_row(row: Dictionary) -> void:
 	button.theme_type_variation = &"HomeRow"
 	button.set_meta(&"path", path)
 	button.add_to_group(AutoScroll.OWN_MIDDLE_CLICK)
-	button.tooltip_text = path
+	button.tooltip_text = _shown_path(path)
 	button.pressed.connect(func() -> void: chosen.emit(path))
 	button.gui_input.connect(_on_row_input.bind(button, row))
 	var box: MarginContainer = MarginContainer.new()
@@ -391,7 +391,10 @@ func _add_row(row: Dictionary) -> void:
 	var name_label: Label = _label(String(row["name"]), &"HomeRowName")
 	name_label.name = "Name"
 	line.add_child(name_label)
-	var path_label: Label = _label(path.replace("\\", "/"), &"DimLabel")
+	var chip: HostChip = HostChip.for_path(path)
+	if chip != null:
+		line.add_child(chip)
+	var path_label: Label = _label(_shown_path(path).replace("\\", "/"), &"DimLabel")
 	path_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	path_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	path_label.custom_minimum_size.x = 40
@@ -456,7 +459,7 @@ func _card(row: Dictionary, title: String) -> Button:
 	button.theme_type_variation = &"HomeCard"
 	button.set_meta(&"path", path)
 	button.add_to_group(AutoScroll.OWN_MIDDLE_CLICK)
-	button.tooltip_text = path
+	button.tooltip_text = _shown_path(path)
 	button.custom_minimum_size.x = float(get_theme_constant(&"card_width", THEME_TYPE))
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	button.pressed.connect(func() -> void: chosen.emit(path))
@@ -471,7 +474,17 @@ func _card(row: Dictionary, title: String) -> Button:
 	var name_label: Label = _label(title, &"HomeRowName")
 	name_label.name = "Name"
 	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	lines.add_child(name_label)
+	var chip: HostChip = HostChip.for_path(path)
+	if chip == null:
+		lines.add_child(name_label)
+	else:
+		var title_line: HBoxContainer = HBoxContainer.new()
+		title_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		name_label.custom_minimum_size.x = 20
+		title_line.add_child(name_label)
+		title_line.add_child(chip)
+		lines.add_child(title_line)
 	var status: HBoxContainer = HBoxContainer.new()
 	status.name = "Status"
 	status.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -514,9 +527,17 @@ func _apply_summary(control: Control, summary: Dictionary) -> void:
 	for child: Node in status.get_children():
 		status.remove_child(child)
 		child.queue_free()
+	var chip: HostChip = control.find_child("HostChip", true, false) as HostChip
 	if summary.is_empty():
 		return
 	var row: bool = control.theme_type_variation == &"HomeRow"
+	var failure: Dictionary = summary.get("connect", {})
+	if chip != null:
+		chip.dimmed = not failure.is_empty()
+	if not failure.is_empty():
+		_show_connect_error(status, failure, row)
+		control.tooltip_text = _shown_path(String(control.get_meta(&"path")))
+		return
 	if bool(summary["missing"]):
 		status.add_child(_icon(&"StatusWarning"))
 		status.add_child(_label(tr("Folder missing"), &"ErrorLabel"))
@@ -552,11 +573,36 @@ func _apply_summary(control: Control, summary: Dictionary) -> void:
 		counts.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		counts.set_counts(int(summary["ahead"]), int(summary["behind"]))
 		status.add_child(counts)
-	var tip: PackedStringArray = PackedStringArray([String(control.get_meta(&"path"))])
+	var tip: PackedStringArray = PackedStringArray([_shown_path(String(control.get_meta(&"path")))])
 	if int(summary["changes"]) > 0:
 		tip.append(tr("%d changed files") % int(summary["changes"]) if int(summary["changes"]) != 1
 				else tr("1 changed file"))
 	control.tooltip_text = "\n".join(tip)
+
+
+## A repository on an SSH host that couldn't be read: the error's short
+## label (ssh's message as its tooltip), with Retry when the host can't be
+## reached and Trust for an unknown host key on a row.
+func _show_connect_error(status: HBoxContainer, error: Dictionary, row: bool) -> void:
+	var label: Label = _label(HostChip.error_text(error), &"ErrorLabel")
+	label.name = "Connect"
+	label.tooltip_text = HostChip.error_tooltip(error)
+	label.mouse_filter = Control.MOUSE_FILTER_PASS
+	status.add_child(label)
+	if not row:
+		return
+	var host: String = String(error.get("host", ""))
+	match String(error.get("class", "")):
+		"unreachable":
+			status.add_child(_small_button("Retry", func() -> void: Core.retry_ssh_host(host)))
+		"unknown_host_key":
+			var fingerprint: String = String(error.get("fingerprint", ""))
+			status.add_child(_small_button("Trust", func() -> void: Core.trust_ssh_host(host, fingerprint)))
+
+
+## How Home shows `path`: `user@host:/path` on an SSH host, else as is.
+static func _shown_path(path: String) -> String:
+	return String(Core.ssh_location(path).get("display", path))
 
 
 func _on_summary(path: String) -> void:
@@ -646,7 +692,7 @@ func _clone_row(clone: Dictionary) -> PanelContainer:
 
 # --- Menus and keys ---------------------------------------------------------
 
-enum RowItem { OPEN, PIN, RENAME, RELOCATE, SHOW, TERMINAL, COPY, REMOVE }
+enum RowItem { OPEN, PIN, RENAME, RELOCATE, SHOW, TERMINAL, COPY, REMOVE, FORWARD_AGENT }
 
 
 ## Opens the menu of library entry `row` at screen position `at` (its top
@@ -693,6 +739,10 @@ func _on_row_menu(id: int, row: Dictionary) -> void:
 			ops.copy_path(path)
 		RowItem.REMOVE:
 			ops.remove(path)
+		RowItem.FORWARD_AGENT:
+			var host: String = String(Core.ssh_location(path).get("host", ""))
+			if not host.is_empty():
+				Core.set_forward_agent(host, not Core.forward_agent(host))
 
 
 ## Runs entry `item` of `path`'s row menu (tests).

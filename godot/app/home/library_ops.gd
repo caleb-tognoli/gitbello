@@ -36,6 +36,8 @@ var _existing: bool = false
 ## The yes/no questions (see `_question`).
 var _confirm: FormDialog = FORM.instantiate() as FormDialog
 var _scan: ScanDialog = ScanDialog.new()
+## Open on SSH host… (docs/SSH.md).
+var _ssh: SshOpenForm = SshOpenForm.new()
 ## Clone jobs: job id -> `{job, url, path, name, percent, text, error}`.
 var _clones: Dictionary[int, Dictionary] = {}
 ## The Create or Initialize job the form shows, or -1.
@@ -61,6 +63,8 @@ func _ready() -> void:
 	add_child(_form)
 	add_child(_confirm)
 	add_child(_scan)
+	add_child(_ssh)
+	_ssh.open_requested.connect(func(path: String) -> void: open_requested.emit(path))
 	_form.add_child(_template_popover)
 	_template_popover.chosen.connect(_on_template_chosen)
 	_form.field_changed.connect(_on_field_changed)
@@ -82,6 +86,15 @@ func confirm_dialog() -> FormDialog:
 
 func scan_dialog() -> ScanDialog:
 	return _scan
+
+
+func ssh_form() -> SshOpenForm:
+	return _ssh
+
+
+## Opens Open on SSH host…, with `host` and `path` filled in when given.
+func open_ssh(host: String = "", path: String = "") -> void:
+	_ssh.open(host, path)
 
 
 # --- Clone ------------------------------------------------------------------

@@ -36,6 +36,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"home.row_remove": &"Remove",
 	&"repo.clone": &"GitFetch",
 	&"repo.add_existing": &"FolderAdd",
+	&"repo.open_ssh": &"Server",
 	&"repo.scan": &"Search",
 	&"repo.create": &"Add",
 	&"repo.refresh": &"Reload",
@@ -543,8 +544,15 @@ class Action:
 	## item with `radio`). An invalid Callable means it is not checkable.
 	var checked: Callable = Callable()
 	var radio: bool = false
+	## `func(id: StringName) -> String`: greys whole families of actions at
+	## once, before their own `enabled` (an SSH tab: docs/SSH.md). Returns
+	## why `id` cannot run here, or "" to let the action decide. Set by the
+	## main window through `ActionRegistry.set_gate`.
+	static var gate: Callable = Callable()
 
 	func is_enabled() -> bool:
+		if gate.is_valid() and not String(gate.call(id)).is_empty():
+			return false
 		return not enabled.is_valid() or bool(enabled.call())
 
 	func is_visible() -> bool:
@@ -560,6 +568,9 @@ class Action:
 	func disabled_reason() -> String:
 		if is_enabled():
 			return ""
+		var gated: String = String(gate.call(id)) if gate.is_valid() else ""
+		if not gated.is_empty():
+			return gated
 		return tr(String(reason.call())) if reason.is_valid() else ""
 
 
@@ -616,6 +627,12 @@ func register(id: StringName, label: String, category: String, run: Callable,
 	_parsed.erase(id)
 	actions_changed.emit()
 	return action
+
+
+## Sets the gate every action asks first (`Action.gate`); an invalid
+## Callable removes it.
+static func set_gate(gate: Callable) -> void:
+	Action.gate = gate
 
 
 func unregister(id: StringName) -> void:

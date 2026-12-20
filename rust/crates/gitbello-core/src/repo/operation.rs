@@ -58,8 +58,32 @@ pub enum Operation {
 
 /// Detects an in-progress operation from marker files in the per-worktree git
 /// dir, the same files git itself checks.
-pub fn detect_operation(git_dir: &Path) -> Option<Operation> {
-    let exists = |name: &str| git_dir.join(name).exists();
+///
+/// The markers are looked up together (one round trip on an SSH host); a
+/// host that can't be reached is an error, never "no operation".
+pub fn detect_operation(git_dir: &Path) -> std::io::Result<Option<Operation>> {
+    const MARKERS: [&str; 8] = [
+        "rebase-merge",
+        "rebase-merge/interactive",
+        "rebase-apply",
+        "rebase-apply/applying",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_LOG",
+    ];
+    let paths: Vec<std::path::PathBuf> = MARKERS.iter().map(|m| git_dir.join(m)).collect();
+    let found = crate::files::metadata_many(&paths)?;
+    let mut present = std::collections::HashSet::new();
+    for (name, meta) in MARKERS.iter().zip(found) {
+        if crate::files::absent_as_none(meta)?.is_some() {
+            present.insert(*name);
+        }
+    }
+    Ok(operation_of(|name| present.contains(name)))
+}
+
+fn operation_of(exists: impl Fn(&str) -> bool) -> Option<Operation> {
     if exists("rebase-merge") {
         return Some(Operation::Rebase {
             interactive: exists("rebase-merge/interactive"),
@@ -115,20 +139,23 @@ mod tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, "").unwrap();
         };
-        assert_eq!(detect_operation(&dir), None);
+        assert_eq!(detect_operation(&dir).unwrap(), None);
         touch("BISECT_LOG");
-        assert_eq!(detect_operation(&dir), Some(Operation::Bisect));
+        assert_eq!(detect_operation(&dir).unwrap(), Some(Operation::Bisect));
         touch("REVERT_HEAD");
-        assert_eq!(detect_operation(&dir), Some(Operation::Revert));
+        assert_eq!(detect_operation(&dir).unwrap(), Some(Operation::Revert));
         touch("CHERRY_PICK_HEAD");
-        assert_eq!(detect_operation(&dir), Some(Operation::CherryPick));
+        assert_eq!(detect_operation(&dir).unwrap(), Some(Operation::CherryPick));
         touch("MERGE_HEAD");
-        assert_eq!(detect_operation(&dir), Some(Operation::Merge));
+        assert_eq!(detect_operation(&dir).unwrap(), Some(Operation::Merge));
         touch("rebase-apply/applying");
-        assert_eq!(detect_operation(&dir), Some(Operation::ApplyMailbox));
+        assert_eq!(
+            detect_operation(&dir).unwrap(),
+            Some(Operation::ApplyMailbox)
+        );
         touch("rebase-merge/interactive");
         assert_eq!(
-            detect_operation(&dir),
+            detect_operation(&dir).unwrap(),
             Some(Operation::Rebase { interactive: true })
         );
         std::fs::remove_dir_all(&dir).unwrap();

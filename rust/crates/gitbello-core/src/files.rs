@@ -1,0 +1,827 @@
+//! File access that works the same on local disk and on an SSH host
+//! (docs/SSH.md). Each call takes a path as `std::fs` does and returns an
+//! `io::Result` of the same shape: a local path goes to `std::fs`, an
+//! `ssh://` path to its host over the pool's sessions, with portable sh
+//! (Linux, the BSDs, macOS, busybox).
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::ssh::{self, quote_path, Location, RemoteError};
+
+/// What a path is (links followed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FileKind {
+    File,
+    Dir,
+    /// A device, socket or pipe, or a link to nothing (in a listing).
+    Other,
+}
+
+/// A file's metadata (links followed, as `std::fs::metadata`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata {
+    pub kind: FileKind,
+    pub len: u64,
+    /// To the second on SSH hosts.
+    pub modified: Option<SystemTime>,
+    /// Any execute bit set (the bit git records).
+    pub executable: bool,
+    /// The path itself is a symbolic link.
+    pub symlink: bool,
+}
+
+// Named apart from `Path::is_file` and `Path::is_dir`, which xtask's
+// fs-access check forbids on repository paths.
+impl Metadata {
+    pub fn is_regular_file(&self) -> bool {
+        self.kind == FileKind::File
+    }
+
+    pub fn is_folder(&self) -> bool {
+        self.kind == FileKind::Dir
+    }
+}
+
+/// One name in a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    pub name: String,
+    /// What it is with links followed.
+    pub kind: FileKind,
+    pub symlink: bool,
+}
+
+/// Whether `path` is on an SSH host.
+pub fn is_remote(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    Location::is_ssh(path)
+}
+
+fn remote(path: &Path) -> Option<io::Result<Location>> {
+    Location::is_ssh(path).then(|| {
+        Location::parse(path).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not an SSH location: {}", path.display()),
+            )
+        })
+    })
+}
+
+/// Runs a library call on the host; exit codes map to `io::ErrorKind`.
+fn call(location: &Location, code: &str, stdin: &[u8]) -> io::Result<Vec<u8>> {
+    let output = ssh::run(&location.host, code, stdin, None, &mut |_| {}).map_err(|err| {
+        let kind = match err {
+            RemoteError::Connect(_) | RemoteError::Lost(_) => io::ErrorKind::NotConnected,
+            RemoteError::Cancelled { .. } => io::ErrorKind::Interrupted,
+        };
+        io::Error::new(kind, err.to_string())
+    })?;
+    if output.code == 0 {
+        return Ok(output.stdout);
+    }
+    let kind = exit_kind(output.code);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let detail = if stderr.trim().is_empty() {
+        format!("exit {}", output.code)
+    } else {
+        stderr.trim().to_owned()
+    };
+    Err(io::Error::new(kind, format!("{location}: {detail}")))
+}
+
+/// The `io::ErrorKind` of a library call's exit code.
+fn exit_kind(code: i32) -> io::ErrorKind {
+    match code {
+        2 => io::ErrorKind::NotFound,
+        3 => io::ErrorKind::PermissionDenied,
+        4 => io::ErrorKind::IsADirectory,
+        5 => io::ErrorKind::AlreadyExists,
+        6 => io::ErrorKind::NotADirectory,
+        7 => io::ErrorKind::InvalidInput,
+        _ => io::ErrorKind::Other,
+    }
+}
+
+/// The whole file.
+pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => fs::read(path),
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_read {}", quote_path(&location.path)),
+                b"",
+            )
+        }
+    }
+}
+
+/// The whole file as text (invalid UTF-8 is an error, as in `std::fs`).
+pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
+    let path = path.as_ref();
+    String::from_utf8(read(path)?).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
+}
+
+/// At most `max` bytes from the start, and whether the file is longer.
+pub fn read_limited(path: impl AsRef<Path>, max: u64) -> io::Result<(Vec<u8>, bool)> {
+    let path = path.as_ref();
+    let want = max.saturating_add(1);
+    let mut bytes = match remote(path) {
+        None => {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            fs::File::open(path)?.take(want).read_to_end(&mut bytes)?;
+            bytes
+        }
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_head {} {want}", quote_path(&location.path)),
+                b"",
+            )?
+        }
+    };
+    let longer = u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max;
+    bytes.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+    Ok((bytes, longer))
+}
+
+/// At most the last `max` bytes.
+pub fn read_tail(path: impl AsRef<Path>, max: u64) -> io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => {
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file = fs::File::open(path)?;
+            let len = file.metadata()?.len();
+            file.seek(SeekFrom::Start(len.saturating_sub(max)))?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        }
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_tail {} {max}", quote_path(&location.path)),
+                b"",
+            )
+        }
+    }
+}
+
+/// Writes the whole file, creating or truncating it (its folder must exist).
+pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => fs::write(path, contents),
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_write {}", quote_path(&location.path)),
+                contents.as_ref(),
+            )
+            .map(drop)
+        }
+    }
+}
+
+/// Metadata with links followed.
+pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
+    let path = path.as_ref();
+    let Some(location) = remote(path) else {
+        let meta = fs::metadata(path)?;
+        let symlink = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+        return Ok(Metadata {
+            kind: if meta.is_dir() {
+                FileKind::Dir
+            } else if meta.is_file() {
+                FileKind::File
+            } else {
+                FileKind::Other
+            },
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            executable: local_executable(&meta),
+            symlink,
+        });
+    };
+    let location = location?;
+    let out = call(
+        &location,
+        &format!("gb_stat {}", quote_path(&location.path)),
+        b"",
+    )?;
+    parse_stat(&String::from_utf8_lossy(&out)).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{location}: unexpected stat output"),
+        )
+    })
+}
+
+#[cfg(unix)]
+fn local_executable(meta: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    meta.is_file() && meta.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn local_executable(_meta: &fs::Metadata) -> bool {
+    false
+}
+
+/// `gb_stat`'s line: `kind symlink size mtime mode` (mode in octal).
+fn parse_stat(line: &str) -> Option<Metadata> {
+    let mut words = line.split_whitespace();
+    let kind = match words.next()? {
+        "d" => FileKind::Dir,
+        "f" => FileKind::File,
+        _ => FileKind::Other,
+    };
+    let symlink = words.next()? == "1";
+    let len = words.next()?.parse().ok()?;
+    let seconds: u64 = words.next()?.parse().ok()?;
+    let mode = u32::from_str_radix(words.next()?, 8).ok()?;
+    Some(Metadata {
+        kind,
+        len,
+        modified: UNIX_EPOCH.checked_add(Duration::from_secs(seconds)),
+        executable: kind == FileKind::File && mode & 0o111 != 0,
+        symlink,
+    })
+}
+
+/// The names in a folder (without `.` and `..`), in no set order.
+pub fn read_dir(path: impl AsRef<Path>) -> io::Result<Vec<DirEntry>> {
+    let path = path.as_ref();
+    let Some(location) = remote(path) else {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let symlink = entry.file_type().is_ok_and(|t| t.is_symlink());
+            let kind = match fs::metadata(entry.path()) {
+                Ok(meta) if meta.is_dir() => FileKind::Dir,
+                Ok(meta) if meta.is_file() => FileKind::File,
+                _ => FileKind::Other,
+            };
+            entries.push(DirEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                kind,
+                symlink,
+            });
+        }
+        return Ok(entries);
+    };
+    let location = location?;
+    let out = call(
+        &location,
+        &format!("gb_ls {}", quote_path(&location.path)),
+        b"",
+    )?;
+    Ok(parse_listing(&out))
+}
+
+/// The folders in `path` (links to folders included), each with whether it
+/// holds a repository (a `.git`, or a bare repository's `HEAD` and
+/// `objects`), sorted by name: what Open on SSH host… completes. One round
+/// trip on a host.
+pub fn folders(path: impl AsRef<Path>) -> io::Result<Vec<(String, bool)>> {
+    let path = path.as_ref();
+    let mut out = match remote(path) {
+        None => {
+            let mut out = Vec::new();
+            for entry in fs::read_dir(path)? {
+                let entry = entry?;
+                let full = entry.path();
+                if full.is_dir() {
+                    let repo = full.join(".git").exists()
+                        || (full.join("HEAD").is_file() && full.join("objects").is_dir());
+                    out.push((entry.file_name().to_string_lossy().into_owned(), repo));
+                }
+            }
+            out
+        }
+        Some(location) => {
+            let location = location?;
+            let code = format!(
+                r#"cd {} 2>/dev/null || exit 2
+for d in * .[!.]* ..?*; do
+  [ -d "$d" ] || continue
+  if [ -e "$d/.git" ] || {{ [ -f "$d/HEAD" ] && [ -d "$d/objects" ]; }}; then
+    printf 'r%s\000' "$d"
+  else
+    printf 'd%s\000' "$d"
+  fi
+done"#,
+                quote_path(&location.path)
+            );
+            call(&location, &code, b"")?
+                .split(|&b| b == 0)
+                .filter(|record| record.len() > 1)
+                .map(|record| {
+                    (
+                        String::from_utf8_lossy(&record[1..]).into_owned(),
+                        record[0] == b'r',
+                    )
+                })
+                .collect()
+        }
+    };
+    out.sort();
+    Ok(out)
+}
+
+/// `gb_ls`'s records: `<kind><l or -><name>\0`.
+fn parse_listing(out: &[u8]) -> Vec<DirEntry> {
+    out.split(|&b| b == 0)
+        .filter(|record| record.len() > 2)
+        .map(|record| DirEntry {
+            kind: match record[0] {
+                b'd' => FileKind::Dir,
+                b'f' => FileKind::File,
+                _ => FileKind::Other,
+            },
+            symlink: record[1] == b'l',
+            name: String::from_utf8_lossy(&record[2..]).into_owned(),
+        })
+        .collect()
+}
+
+/// Deletes a file (or link); a folder is refused.
+pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => fs::remove_file(path),
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_rm {}", quote_path(&location.path)),
+                b"",
+            )
+            .map(drop)
+        }
+    }
+}
+
+/// Deletes a folder and everything in it.
+pub fn remove_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => fs::remove_dir_all(path),
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_rmtree {}", quote_path(&location.path)),
+                b"",
+            )
+            .map(drop)
+        }
+    }
+}
+
+/// Renames `from` to `to`, replacing a file (or an empty folder) there.
+/// Both must be on the same host.
+pub fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    match (remote(from), remote(to)) {
+        (None, None) => fs::rename(from, to),
+        (Some(a), Some(b)) => {
+            let (a, b) = (a?, b?);
+            if a.host.key() != b.host.key() {
+                return Err(io::Error::new(
+                    io::ErrorKind::CrossesDevices,
+                    "a rename cannot move between hosts",
+                ));
+            }
+            call(
+                &a,
+                &format!("gb_mv {} {}", quote_path(&a.path), quote_path(&b.path)),
+                b"",
+            )
+            .map(drop)
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::CrossesDevices,
+            "a rename cannot move between a host and this computer",
+        )),
+    }
+}
+
+/// Makes a folder and any missing parents.
+pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => fs::create_dir_all(path),
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_mkdir {}", quote_path(&location.path)),
+                b"",
+            )
+            .map(drop)
+        }
+    }
+}
+
+/// The absolute path with links in its folders resolved; on a host, `~`
+/// paths become absolute (`ssh://box/~/r` → `ssh://box/home/me/r`).
+pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => fs::canonicalize(path),
+        Some(location) => {
+            let location = location?;
+            let out = call(
+                &location,
+                &format!("gb_real {}", quote_path(&location.path)),
+                b"",
+            )?;
+            let resolved = String::from_utf8_lossy(&out)
+                .trim_end_matches('\n')
+                .to_owned();
+            Ok(location.with_path(resolved).to_path_buf())
+        }
+    }
+}
+
+/// Whether the path exists (links followed); errors read as no. Where a
+/// missing path means something (a file deleted, a worktree gone), use
+/// [`try_exists`]: on a host that can't be reached it fails instead.
+pub fn exists(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    metadata(path).is_ok()
+}
+
+/// Whether the path exists (links followed): `Ok(false)` only when it is
+/// not there, an error when it can't be told (a host that can't be reached).
+pub fn try_exists(path: impl AsRef<Path>) -> io::Result<bool> {
+    absent_as_none(metadata(path)).map(|meta| meta.is_some())
+}
+
+/// `Ok(None)` for a path that is not there (or a link to nothing), the
+/// value otherwise; other errors (no connection, no permission) stay errors.
+pub fn absent_as_none<T>(result: io::Result<T>) -> io::Result<Option<T>> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether `path` is absolute: an `ssh://` URL always is (Windows takes one
+/// for relative).
+pub fn is_absolute(path: impl AsRef<Path>) -> bool {
+    let path = path.as_ref();
+    is_remote(path) || path.is_absolute()
+}
+
+/// The path as git on its machine sees it: a local path as it is, an
+/// `ssh://` URL as its path on the host. For paths handed to git (in
+/// `GIT_INDEX_FILE`, `-F <file>`, an editor command) when the files layer
+/// wrote them.
+pub fn host_path(path: impl AsRef<Path>) -> PathBuf {
+    let path = path.as_ref();
+    match Location::parse(path) {
+        Some(location) => PathBuf::from(location.path),
+        None => path.to_path_buf(),
+    }
+}
+
+/// Appends to the file, creating it (its folder must exist). On a host the
+/// bytes arrive whole before one append is made, so a dropped connection
+/// never leaves half of them.
+pub fn append(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)?
+                .write_all(contents.as_ref())
+        }
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_append {}", quote_path(&location.path)),
+                contents.as_ref(),
+            )
+            .map(drop)
+        }
+    }
+}
+
+/// Creates the file with `contents`, failing with `AlreadyExists` when it is
+/// there (atomic: a lock file).
+pub fn create_new(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => {
+            use std::io::Write;
+            fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)?
+                .write_all(contents.as_ref())
+        }
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!("gb_create {}", quote_path(&location.path)),
+                contents.as_ref(),
+            )
+            .map(drop)
+        }
+    }
+}
+
+/// Copies a file's bytes to `to`, replacing it. Both must be on the same
+/// host; there the bytes stay on the host.
+pub fn copy(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
+    let (from, to) = (from.as_ref(), to.as_ref());
+    match (remote(from), remote(to)) {
+        (None, None) => fs::copy(from, to).map(drop),
+        (Some(a), Some(b)) => {
+            let (a, b) = (a?, b?);
+            if a.host.key() != b.host.key() {
+                return Err(io::Error::new(
+                    io::ErrorKind::CrossesDevices,
+                    "a copy cannot go between hosts",
+                ));
+            }
+            call(
+                &a,
+                &format!("gb_cp {} {}", quote_path(&a.path), quote_path(&b.path)),
+                b"",
+            )
+            .map(drop)
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::CrossesDevices,
+            "a copy cannot go between a host and this computer",
+        )),
+    }
+}
+
+/// Sets or clears the execute bits (nothing on Windows).
+pub fn set_executable(path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => set_local_executable(path, executable),
+        Some(location) => {
+            let location = location?;
+            call(
+                &location,
+                &format!(
+                    "gb_chmodx {} {}",
+                    quote_path(&location.path),
+                    u8::from(executable)
+                ),
+                b"",
+            )
+            .map(drop)
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_local_executable(path: &Path, executable: bool) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut perms = fs::metadata(path)?.permissions();
+    let mode = perms.mode();
+    perms.set_mode(if executable {
+        mode | 0o111
+    } else {
+        mode & !0o111
+    });
+    fs::set_permissions(path, perms)
+}
+
+#[cfg(not(unix))]
+fn set_local_executable(path: &Path, _executable: bool) -> io::Result<()> {
+    fs::metadata(path).map(drop)
+}
+
+/// A read of at most so many bytes: the bytes and whether more followed.
+pub type Limited = (Vec<u8>, bool);
+
+/// The files at `paths`, each its first `max` bytes and whether it is
+/// longer (as [`read_limited`]), in order. Paths on one host take one round
+/// trip together; an unreachable host fails the whole call.
+pub fn read_many(paths: &[PathBuf], max: u64) -> io::Result<Vec<io::Result<Limited>>> {
+    read_many_impl(paths, max, true)
+}
+
+/// [`read_many`] of regular files only: a symbolic link (followed or not)
+/// is `InvalidInput`, as a folder is an error.
+pub fn read_many_files(paths: &[PathBuf], max: u64) -> io::Result<Vec<io::Result<Limited>>> {
+    read_many_impl(paths, max, false)
+}
+
+fn read_many_impl(
+    paths: &[PathBuf],
+    max: u64,
+    links: bool,
+) -> io::Result<Vec<io::Result<Limited>>> {
+    let mut out: Vec<Option<io::Result<Limited>>> = paths.iter().map(|_| None).collect();
+    for (location, group) in by_host(paths)? {
+        let Some(location) = location else {
+            for i in group {
+                let path = &paths[i];
+                out[i] = Some(
+                    if !links
+                        && fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+                    {
+                        Err(io::Error::new(io::ErrorKind::InvalidInput, "a link"))
+                    } else {
+                        read_limited(path, max)
+                    },
+                );
+            }
+            continue;
+        };
+        let want = max.saturating_add(1);
+        let mut code = format!("gb_readmany {} {want}", u8::from(links));
+        let mut names = Vec::new();
+        for &i in &group {
+            let path = Location::parse(&paths[i])
+                .map(|l| l.path)
+                .unwrap_or_default();
+            code.push(' ');
+            code.push_str(&quote_path(&path));
+            names.push(i);
+        }
+        let bytes = call(&location, &code, b"")?;
+        let parsed = parse_many(&bytes, names.len()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{location}: unexpected read output"),
+            )
+        })?;
+        for (i, (code, mut data)) in names.into_iter().zip(parsed) {
+            out[i] = Some(match code {
+                0 => {
+                    let longer = u64::try_from(data.len()).unwrap_or(u64::MAX) > max;
+                    data.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+                    Ok((data, longer))
+                }
+                code => Err(io::Error::new(
+                    exit_kind(code),
+                    format!("{}: exit {code}", paths[i].display()),
+                )),
+            });
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|item| item.unwrap_or_else(|| Err(io::Error::other("not read"))))
+        .collect())
+}
+
+/// [`metadata`] of each path, in order; paths on one host take one round
+/// trip together, and an unreachable host fails the whole call.
+pub fn metadata_many(paths: &[PathBuf]) -> io::Result<Vec<io::Result<Metadata>>> {
+    let mut out: Vec<Option<io::Result<Metadata>>> = paths.iter().map(|_| None).collect();
+    for (location, group) in by_host(paths)? {
+        let Some(location) = location else {
+            for i in group {
+                out[i] = Some(metadata(&paths[i]));
+            }
+            continue;
+        };
+        let mut code = "gb_statmany".to_owned();
+        for &i in &group {
+            let path = Location::parse(&paths[i])
+                .map(|l| l.path)
+                .unwrap_or_default();
+            code.push(' ');
+            code.push_str(&quote_path(&path));
+        }
+        let text = call(&location, &code, b"")?;
+        let text = String::from_utf8_lossy(&text);
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.len() != group.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{location}: unexpected stat output"),
+            ));
+        }
+        for (i, line) in group.into_iter().zip(lines) {
+            out[i] = Some(match line.strip_prefix("e ") {
+                Some(code) => {
+                    let code = code.trim().parse().unwrap_or(1);
+                    Err(io::Error::new(
+                        exit_kind(code),
+                        format!("{}: exit {code}", paths[i].display()),
+                    ))
+                }
+                None => parse_stat(line).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "unexpected stat output")
+                }),
+            });
+        }
+    }
+    Ok(out
+        .into_iter()
+        .map(|item| item.unwrap_or_else(|| Err(io::Error::other("not read"))))
+        .collect())
+}
+
+/// The paths' indexes grouped by host (`None`: local), in first-seen order.
+type HostGroups = Vec<(Option<Location>, Vec<usize>)>;
+
+fn by_host(paths: &[PathBuf]) -> io::Result<HostGroups> {
+    let mut groups: HostGroups = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let location = remote(path).transpose()?;
+        let key = location.as_ref().map(|l| l.host.key());
+        match groups
+            .iter_mut()
+            .find(|(l, _)| l.as_ref().map(|l| l.host.key()) == key)
+        {
+            Some((_, group)) => group.push(i),
+            None => groups.push((location, vec![i])),
+        }
+    }
+    Ok(groups)
+}
+
+/// `gb_readmany`'s records: `<code> <length>\n<bytes>` per file.
+fn parse_many(mut bytes: &[u8], count: usize) -> Option<Vec<(i32, Vec<u8>)>> {
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let newline = bytes.iter().position(|&b| b == b'\n')?;
+        let head = std::str::from_utf8(&bytes[..newline]).ok()?;
+        let (code, len) = head.split_once(' ')?;
+        let (code, len): (i32, usize) = (code.parse().ok()?, len.parse().ok()?);
+        let rest = &bytes[newline + 1..];
+        if rest.len() < len {
+            return None;
+        }
+        out.push((code, rest[..len].to_vec()));
+        bytes = &rest[len..];
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_stat_lines_and_listings() {
+        let meta = parse_stat("f 0 1234 1700000000 755\n").unwrap();
+        assert_eq!(meta.kind, FileKind::File);
+        assert_eq!(meta.len, 1234);
+        assert!(meta.executable && !meta.symlink);
+        assert_eq!(
+            meta.modified,
+            UNIX_EPOCH.checked_add(Duration::from_secs(1_700_000_000))
+        );
+        let dir = parse_stat("d 1 4096 1 755").unwrap();
+        assert!(dir.is_folder() && dir.symlink && !dir.executable);
+        assert_eq!(parse_stat("f 0 x 1 644"), None);
+
+        let listing = parse_listing(b"f-a b\0dlsrc\0o-\xff\0d-.git\0");
+        assert_eq!(
+            listing,
+            vec![
+                DirEntry {
+                    name: "a b".to_owned(),
+                    kind: FileKind::File,
+                    symlink: false
+                },
+                DirEntry {
+                    name: "src".to_owned(),
+                    kind: FileKind::Dir,
+                    symlink: true
+                },
+                DirEntry {
+                    name: "\u{fffd}".to_owned(),
+                    kind: FileKind::Other,
+                    symlink: false
+                },
+                DirEntry {
+                    name: ".git".to_owned(),
+                    kind: FileKind::Dir,
+                    symlink: false
+                },
+            ]
+        );
+    }
+}

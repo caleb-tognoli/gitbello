@@ -14,7 +14,9 @@ use std::time::UNIX_EPOCH;
 
 use crate::backend::{ActivityLog, GitBackend, ReflogEntry};
 use crate::git::{CancelToken, GitError};
+use crate::library::{folder_missing, reach, Reach};
 use crate::repo::{shelves, FileState, RefKind};
+use crate::ssh::ConnectError;
 
 pub const DAY: i64 = 86_400;
 pub const WEEK: i64 = 7 * DAY;
@@ -157,6 +159,8 @@ pub struct RepoActivity {
     pub missing: bool,
     /// The first read that failed; what the others found is still here.
     pub error: Option<GitError>,
+    /// An SSH repository's host could not be reached or refused gitbello.
+    pub connect_error: Option<ConnectError>,
     /// Who your commits are by here; `None` without a git identity.
     pub email: Option<String>,
     /// Newest first.
@@ -178,6 +182,7 @@ pub struct RepoEvents {
     pub week_start: i64,
     pub missing: bool,
     pub error: Option<GitError>,
+    pub connect_error: Option<ConnectError>,
     pub email: Option<String>,
     /// Newest first.
     pub events: Vec<ActivityEvent>,
@@ -188,6 +193,7 @@ pub struct RepoEvents {
 pub struct RepoLeft {
     pub missing: bool,
     pub error: Option<GitError>,
+    pub connect_error: Option<ConnectError>,
     /// As [`RepoActivity::left`], whatever the week.
     pub left: Vec<LeftBehind>,
 }
@@ -223,6 +229,7 @@ pub fn combine(
         out.events_read = true;
         out.missing = read.missing;
         out.error.clone_from(&read.error);
+        out.connect_error.clone_from(&read.connect_error);
         out.email.clone_from(&read.email);
         out.events.clone_from(&read.events);
     }
@@ -231,6 +238,9 @@ pub fn combine(
         out.missing |= read.missing;
         if out.error.is_none() {
             out.error.clone_from(&read.error);
+        }
+        if out.connect_error.is_none() {
+            out.connect_error.clone_from(&read.connect_error);
         }
         out.left = left_for_week(&read.left, start, now);
     }
@@ -263,9 +273,16 @@ pub fn read_events(
         week_start: start,
         ..RepoEvents::default()
     };
-    if !repo.is_dir() {
-        out.missing = true;
-        return out;
+    match reach(repo) {
+        Reach::Ready => {}
+        Reach::Missing => {
+            out.missing = true;
+            return out;
+        }
+        Reach::Unreachable(error) => {
+            out.connect_error = Some(error);
+            return out;
+        }
     }
     let end = start + WEEK;
     match backend.activity_log(repo, start, cancel) {
@@ -302,9 +319,16 @@ pub fn read_events(
 /// never pushed, every shelf.
 pub fn read_left(backend: &dyn GitBackend, repo: &Path, cancel: &CancelToken) -> RepoLeft {
     let mut out = RepoLeft::default();
-    if !repo.is_dir() {
-        out.missing = true;
-        return out;
+    match reach(repo) {
+        Reach::Ready => {}
+        Reach::Missing => {
+            out.missing = true;
+            return out;
+        }
+        Reach::Unreachable(error) => {
+            out.connect_error = Some(error);
+            return out;
+        }
     }
     match backend.stashes(repo, cancel) {
         Ok(entries) => {
@@ -325,7 +349,7 @@ pub fn read_left(backend: &dyn GitBackend, repo: &Path, cancel: &CancelToken) ->
     match backend.worktrees(repo, cancel) {
         Ok(worktrees) => {
             for wt in worktrees {
-                if wt.bare || wt.prunable.is_some() || !wt.path.is_dir() {
+                if wt.bare || wt.prunable.is_some() || folder_missing(&wt.path) {
                     continue;
                 }
                 match backend.status(&wt.path, cancel) {
@@ -516,10 +540,16 @@ fn reflog_event(entry: &ReflogEntry) -> Option<(EventKind, String)> {
 /// The newest modification time among the first [`MTIME_FILES`] of
 /// `changed` (relative to `root`); deleted files have none.
 fn newest_mtime(root: &Path, changed: &[&Path]) -> Option<i64> {
-    changed
+    // One round trip on an SSH host.
+    let paths: Vec<std::path::PathBuf> = changed
         .iter()
         .take(MTIME_FILES)
-        .filter_map(|path| root.join(path).metadata().ok()?.modified().ok())
+        .map(|path| root.join(path))
+        .collect();
+    crate::files::metadata_many(&paths)
+        .ok()?
+        .into_iter()
+        .filter_map(|meta| meta.ok()?.modified)
         .filter_map(|time| time.duration_since(UNIX_EPOCH).ok())
         .filter_map(|age| i64::try_from(age.as_secs()).ok())
         .max()

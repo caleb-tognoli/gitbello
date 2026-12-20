@@ -2,8 +2,8 @@
 //! `git blame --incremental` reports, and the last commit that changed
 //! some paths before a revision.
 
+use crate::files;
 use std::collections::BTreeSet;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,16 +22,28 @@ const SKIP_ARGS_MAX: usize = 200;
 struct SkipFile(PathBuf);
 
 impl SkipFile {
-    fn write(skip: &[String]) -> Result<Self, GitError> {
+    /// In the local temp folder, or in the git dir on the repository's
+    /// host (git reads it there).
+    fn write(
+        backend: &CliBackend,
+        toplevel: &Path,
+        skip: &[String],
+        cancel: &CancelToken,
+    ) -> Result<Self, GitError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
+        let name = format!(
             "gitbello-blame-skips-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        );
+        let path = if crate::files::is_remote(toplevel) {
+            backend.git_file(toplevel, &name, cancel)?
+        } else {
+            std::env::temp_dir().join(name)
+        };
         let mut text = skip.join("\n");
         text.push('\n');
-        fs::write(&path, text).map_err(|err| {
+        files::write(&path, text).map_err(|err| {
             GitError::new(
                 format!("write {}", path.display()),
                 GitErrorKind::Io,
@@ -44,7 +56,7 @@ impl SkipFile {
 
 impl Drop for SkipFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = files::remove_file(&self.0);
     }
 }
 
@@ -83,18 +95,18 @@ impl CliBackend {
                     err.to_string(),
                 )
             };
-            let meta = match fs::metadata(&file) {
-                Ok(meta) if meta.is_file() => meta,
+            let meta = match files::metadata(&file) {
+                Ok(meta) if meta.is_regular_file() => meta,
                 Ok(_) => return Ok(BlameSource::Missing),
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                     return Ok(BlameSource::Missing)
                 }
                 Err(err) => return Err(io_error(err)),
             };
-            if meta.len() > limit as u64 {
-                return Ok(BlameSource::TooLarge(meta.len()));
+            if meta.len > limit as u64 {
+                return Ok(BlameSource::TooLarge(meta.len));
             }
-            return fs::read(&file).map(BlameSource::Text).map_err(io_error);
+            return files::read(&file).map(BlameSource::Text).map_err(io_error);
         };
         let rev = checked_rev("cat-file", rev)?;
         let object = format!("{rev}:{}", slashed(path));
@@ -143,8 +155,11 @@ impl CliBackend {
             .arg("--no-ignore-revs-file");
         let mut _skip_file = None;
         if skip.len() > SKIP_ARGS_MAX {
-            let file = SkipFile::write(skip)?;
-            cmd = cmd.arg(format!("--ignore-revs-file={}", file.0.display()));
+            let file = SkipFile::write(self, toplevel, skip, cancel)?;
+            cmd = cmd.arg(format!(
+                "--ignore-revs-file={}",
+                files::host_path(&file.0).display()
+            ));
             _skip_file = Some(file);
         } else {
             for oid in skip {
@@ -209,7 +224,7 @@ impl CliBackend {
         }
         let mut revs = Vec::new();
         for file in &files {
-            if let Ok(text) = fs::read_to_string(file) {
+            if let Ok(text) = files::read_to_string(file) {
                 revs.extend(parse_ignore_revs(&text));
             }
         }

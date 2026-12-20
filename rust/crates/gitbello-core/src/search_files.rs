@@ -97,8 +97,27 @@ pub fn grep_regex(
     let mut paths = backend.list_search_paths(toplevel, query, cancel)?;
     paths.sort_unstable();
     paths.dedup();
+    let remote = crate::files::is_remote(toplevel);
     for chunk in paths.chunks(BATCH_FILES) {
         check_cancel(cancel)?;
+        if remote {
+            // One round trip per chunk on an SSH host.
+            let full: Vec<PathBuf> = chunk
+                .iter()
+                .map(|path| toplevel.join(git_path(path.as_bytes())))
+                .collect();
+            let read = crate::files::read_many_files(&full, REMOTE_FILE_MAX)
+                .map_err(|err| GitError::new("search", GitErrorKind::Io, err.to_string()))?;
+            let files: Vec<(String, Vec<u8>)> = chunk
+                .iter()
+                .zip(read)
+                .filter_map(|(path, read)| read.ok().map(|(bytes, _)| (path.clone(), bytes)))
+                .collect();
+            if !emit(match_files(files, &matcher, context, cancel)) {
+                return Ok(());
+            }
+            continue;
+        }
         let found = parallel(chunk.to_vec(), |path| {
             if cancel.is_cancelled() {
                 return Vec::new();
@@ -127,14 +146,18 @@ fn check_cancel(cancel: &CancelToken) -> Result<(), GitError> {
     }
 }
 
+/// The most read of one file on an SSH host (local reads are whole).
+const REMOTE_FILE_MAX: u64 = 1 << 32;
+
 /// A working-copy file's bytes; `None` for one that is gone, a folder (a
 /// submodule) or a link.
 fn read_file(path: &Path) -> Option<Vec<u8>> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?; // fs: local (Search reads SSH hosts in batches)
+                                                      // fs: local (Search reads SSH hosts in batches)
     if !meta.is_file() {
         return None;
     }
-    std::fs::read(path).ok()
+    std::fs::read(path).ok() // fs: local (Search reads SSH hosts in batches)
 }
 
 fn match_files(
@@ -591,7 +614,7 @@ pub fn replace_files(
             break;
         }
         let file = toplevel.join(&edit.path);
-        let Ok(before) = std::fs::read(&file) else {
+        let Ok(before) = crate::files::read(&file) else {
             outcome.changed.push(edit.path.clone());
             continue;
         };
@@ -608,7 +631,7 @@ pub fn replace_files(
                 if bytes == before {
                     continue;
                 }
-                std::fs::write(&file, &bytes).map_err(|err| {
+                crate::files::write(&file, &bytes).map_err(|err| {
                     GitError::new(
                         format!("replace in {}", edit.path.display()),
                         GitErrorKind::Io,
@@ -717,13 +740,13 @@ pub fn replace_all_in_files(
         }
         let file = toplevel.join(&edit.path);
         let mut count = 0;
-        if let Ok(before) = std::fs::read(&file) {
+        if let Ok(before) = crate::files::read(&file) {
             match replace_all_bytes(&before, query, template, edit.conflicted) {
                 None => outcome.not_text.push(edit.path.clone()),
                 Some((bytes, replaced)) => {
                     count = replaced;
                     if bytes != before {
-                        std::fs::write(&file, &bytes).map_err(|err| {
+                        crate::files::write(&file, &bytes).map_err(|err| {
                             GitError::new(
                                 format!("replace in {}", edit.path.display()),
                                 GitErrorKind::Io,
@@ -756,12 +779,12 @@ pub fn undo_replace(toplevel: &Path, files: &[UndoFile]) -> Result<UndoReplaceOu
     let mut outcome = UndoReplaceOutcome::default();
     for undo in files {
         let file = toplevel.join(&undo.path);
-        let current = std::fs::read(&file).ok();
+        let current = crate::files::read(&file).ok();
         if current.as_deref().map(bytes_hash) != Some(undo.after) {
             outcome.left.push(undo.path.clone());
             continue;
         }
-        std::fs::write(&file, &undo.before).map_err(|err| {
+        crate::files::write(&file, &undo.before).map_err(|err| {
             GitError::new(
                 format!("undo replace in {}", undo.path.display()),
                 GitErrorKind::Io,

@@ -86,7 +86,7 @@ impl RepoState {
 /// The repository's common dir, where its blame skips are saved.
 pub(super) fn common_dir(state: &RepoState) -> Option<PathBuf> {
     let paths = state.paths.as_ref()?;
-    Some(if paths.common_dir.is_absolute() {
+    Some(if crate::files::is_absolute(&paths.common_dir) {
         paths.common_dir.clone()
     } else {
         state.key.join(&paths.common_dir)
@@ -95,11 +95,18 @@ pub(super) fn common_dir(state: &RepoState) -> Option<PathBuf> {
 
 fn working_stamp(state: &RepoState, path: &Path) -> WorkingStamp {
     let head = state.status.as_ref().and_then(|s| s.oid.clone());
-    let file = state.toplevel.as_ref().and_then(|toplevel| {
-        fs::metadata(toplevel.join(path))
-            .ok()
-            .map(|m| (m.len(), m.modified().ok()))
-    });
+    // On an SSH host only HEAD counts: this runs on the main thread, which
+    // never waits on the network.
+    let file = state
+        .toplevel
+        .as_ref()
+        .filter(|t| !crate::files::is_remote(t))
+        .and_then(|toplevel| {
+            // fs: local (SSH hosts are filtered out above)
+            fs::metadata(toplevel.join(path))
+                .ok()
+                .map(|m| (m.len(), m.modified().ok()))
+        });
     (head, file)
 }
 
@@ -130,6 +137,7 @@ impl Runtime {
                     (None, history.request().path.clone())
                 }
                 FileSelection::Version(oid) => {
+                    // fs: local (a version's `exists`, not a path's)
                     let version = history.version_of(oid).filter(|v| v.exists())?;
                     (Some(version.oid), version.path)
                 }

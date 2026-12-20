@@ -13,7 +13,6 @@ mod inline;
 pub mod links;
 pub mod seq;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -489,13 +488,12 @@ fn read_blob(
 }
 
 fn read_file(path: &Path) -> Side {
-    let Ok(meta) = fs::metadata(path) else {
-        return Side::Missing;
-    };
-    if usize::try_from(meta.len()).map_or(true, |len| len > MAX_MARKDOWN_BYTES) {
-        return Side::TooLarge;
+    // One round trip on an SSH host.
+    match crate::files::read_limited(path, MAX_MARKDOWN_BYTES as u64) {
+        Ok((_, true)) => Side::TooLarge,
+        Ok((bytes, false)) => Side::Text(bytes),
+        Err(_) => Side::Missing,
     }
-    fs::read(path).map_or(Side::Missing, Side::Text)
 }
 
 #[cfg(test)]

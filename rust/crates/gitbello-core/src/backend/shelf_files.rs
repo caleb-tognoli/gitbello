@@ -1,6 +1,6 @@
 //! Split a stash without checking it out or touching the user's index.
 
-use std::fs::{self, OpenOptions};
+use crate::files;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,9 +21,8 @@ impl ScratchIndex {
 
 impl Drop for ScratchIndex {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.0.join("index"));
-        let _ = fs::remove_file(self.0.join("index.lock"));
-        let _ = fs::remove_dir(&self.0);
+        // Only the index and its lock live there.
+        let _ = files::remove_dir_all(&self.0);
     }
 }
 
@@ -33,7 +32,7 @@ pub(super) struct ShelfLock(PathBuf);
 
 impl Drop for ShelfLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = files::remove_file(&self.0);
     }
 }
 
@@ -58,7 +57,7 @@ impl CliBackend {
             std::process::id(),
             NEXT_INDEX.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir(&path)
+        files::create_dir_all(&path)
             .map_err(|e| error(format!("Cannot create temporary shelf index: {e}")))?;
         Ok(ScratchIndex(path))
     }
@@ -72,7 +71,7 @@ impl CliBackend {
             .repo_paths(repo, cancel)?
             .common_dir
             .join("gitbello-shelf-edit.lock");
-        OpenOptions::new().write(true).create_new(true).open(&file)
+        files::create_new(&file, b"")
             .map_err(|e| GitError::new("shelf", GitErrorKind::LockExists, format!("Cannot lock the shelf for editing: {e}. If another shelf edit is running, wait for it to finish.")))?;
         Ok(ShelfLock(file))
     }
@@ -186,9 +185,12 @@ impl CliBackend {
                 .collect();
             // Ignored files do not appear in ordinary status. Protect them
             // too when a shelf adds a path absent from the current HEAD.
-            let collides = paths.iter().any(|path| {
-                !tracked.contains(path) && fs::symlink_metadata(repo.join(path)).is_ok()
-            });
+            let mut collides = false;
+            for path in paths.iter().filter(|path| !tracked.contains(path)) {
+                let found = files::absent_as_none(files::metadata(repo.join(path)))
+                    .map_err(|e| error(format!("Cannot read {}: {e}", path.display())))?;
+                collides |= found.is_some();
+            }
             if status.has_conflicts() || collides {
                 return Err(GitError::new("restore shelf file", GitErrorKind::LocalChanges,
                     "This file has local changes, or the worktree has unresolved conflicts. Commit or shelve them before restoring this file."));
@@ -339,7 +341,7 @@ impl CliBackend {
         // only the selected paths back, preserving all other real entries.
         self.runner
             .write(repo)
-            .env("GIT_INDEX_FILE", index)
+            .env("GIT_INDEX_FILE", crate::files::host_path(index))
             .args(["read-tree", "HEAD"])
             .cancel_token(cancel)
             .run()?;
@@ -347,7 +349,7 @@ impl CliBackend {
             let mut cmd = self
                 .runner
                 .write(repo)
-                .env("GIT_INDEX_FILE", index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(index))
                 .args(["stash", "apply"]);
             if staged {
                 cmd = cmd.arg("--index");
@@ -363,7 +365,7 @@ impl CliBackend {
         let entries = self
             .runner
             .read(repo)
-            .env("GIT_INDEX_FILE", index)
+            .env("GIT_INDEX_FILE", crate::files::host_path(index))
             .args(["--literal-pathspecs", "ls-files", "--stage", "-z", "--"])
             .args(paths)
             .cancel_token(cancel)
@@ -408,7 +410,7 @@ impl CliBackend {
         let git = || {
             self.runner
                 .write(repo)
-                .env("GIT_INDEX_FILE", index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(index))
                 .cancel_token(cancel)
         };
         git().args(["read-tree", start]).run()?;

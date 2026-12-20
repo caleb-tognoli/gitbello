@@ -4,7 +4,6 @@
 //! like the format their name says.
 
 use std::collections::hash_map::DefaultHasher;
-use std::fs;
 use std::hash::Hasher;
 use std::path::Path;
 use std::sync::Arc;
@@ -408,22 +407,25 @@ fn read_blob(
 }
 
 fn read_file(path: &Path, format: ImageFormat, limit: usize) -> SideImage {
-    let Ok(meta) = fs::metadata(path) else {
-        return SideImage::Missing;
+    let meta = match crate::files::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return SideImage::Missing,
+        // A host that can't be reached: not a deleted file.
+        Err(_) => return SideImage::Unreadable { size: 0 },
     };
-    if usize::try_from(meta.len()).map_or(true, |len| len > limit) {
+    if usize::try_from(meta.len).map_or(true, |len| len > limit) {
         return SideImage::TooLarge {
-            bytes: Some(meta.len()),
+            bytes: Some(meta.len),
         };
     }
-    match fs::read(path) {
+    match crate::files::read(path) {
         Ok(bytes) => {
             let mut hasher = DefaultHasher::new();
             hasher.write(&bytes);
             let id = format!("file:{:016x}", hasher.finish());
             SideImage::from_bytes(format, bytes, id)
         }
-        Err(_) => SideImage::Unreadable { size: meta.len() },
+        Err(_) => SideImage::Unreadable { size: meta.len },
     }
 }
 

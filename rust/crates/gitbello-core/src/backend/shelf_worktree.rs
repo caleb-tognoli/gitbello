@@ -68,7 +68,7 @@ impl CliBackend {
             let Some(blob) = meta.split_whitespace().nth(2) else {
                 continue;
             };
-            if !toplevel.join(path).is_file() {
+            if !crate::files::metadata(toplevel.join(path)).is_ok_and(|m| m.is_regular_file()) {
                 return Ok(false);
             }
             paths.push(path.to_owned());

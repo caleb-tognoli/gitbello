@@ -1060,6 +1060,7 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"width", &"FormDialog", 560)
 	# Delete forms: as narrow as their rows
 	theme.set_constant(&"narrow_width", &"FormDialog", 360)
+	theme.set_constant(&"wide_width", &"FormDialog", 680)
 	theme.set_constant(&"label_width", &"FormDialog", 140)
 	theme.set_constant(&"text_height", &"FormDialog", 90)
 	# New worktree's rows under the branch field: about six.
@@ -1879,6 +1880,14 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	ready_banner.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"OperationBannerReady", ready_banner)
 	theme.set_color(&"icon_color", &"OperationBannerReady", p.added)
+	# An SSH repository whose host can't be reached: full width under the
+	# worktree row, in the warning colour (docs/SSH.md).
+	_variation(theme, &"DisconnectedBar", &"PanelContainer")
+	var disconnected: StyleBoxFlat = _box(p.background.blend(Color(p.modified, 0.16)), 0, Vector4(12, 4, 8, 4))
+	disconnected.border_color = p.modified
+	disconnected.border_width_bottom = 1
+	theme.set_stylebox(&"panel", &"DisconnectedBar", disconnected)
+	theme.set_color(&"icon_color", &"DisconnectedBar", p.modified)
 	_add_stack_bar(theme, p)
 	_add_profiles(theme, p)
 	# The busy overlay dims one worktree's panes
@@ -2507,6 +2516,20 @@ static func _add_home(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"font_color", &"HomeOpenChip", p.accent_text)
 	theme.set_stylebox(&"normal", &"HomeOpenChip", _box(Color(p.accent, 0.15), 4, Vector4(6, 1, 6, 1)))
 	theme.set_font_size(&"font_size", &"HomeOpenChip", 12)
+	# A repository on an SSH host: a server icon and the host's name, after
+	# its name on Home, in Activity and on its tab (docs/SSH.md). Dimmed
+	# while the host can't be reached.
+	_variation(theme, &"HostChip", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"HostChip", _box(Color(p.text, 0.08), 4, Vector4(4, 1, 6, 1)))
+	_variation(theme, &"HostChipBox", &"HBoxContainer")
+	theme.set_constant(&"separation", &"HostChipBox", 3)
+	_variation(theme, &"HostChipLabel", &"Label")
+	theme.set_color(&"font_color", &"HostChipLabel", p.text_muted)
+	theme.set_font_size(&"font_size", &"HostChipLabel", 12)
+	theme.set_constant(&"icon_size", &"HostChip", 14)
+	theme.set_constant(&"dimmed_percent", &"HostChip", 45)
+	# Gap between a tab's title and its host chip, drawn by RepoTabBar.
+	theme.set_constant(&"tab_gap", &"HostChip", 6)
 	_variation(theme, &"HomeRow", &"Button")
 	theme.set_stylebox(&"normal", &"HomeRow", _box(Color.TRANSPARENT, 4))
 	theme.set_stylebox(&"hover", &"HomeRow", _box(p.hovered, 4))

@@ -111,13 +111,13 @@ impl CliBackend {
             Err(err) => err,
         };
         let applying = self.git_path(toplevel, "rebase-apply/applying", cancel)?;
-        if !applying.exists() {
+        if !crate::files::exists(&applying) {
             return Err(err);
         }
         // A dirty index stops git am before its first patch, yet leaves its
         // state behind: clear it so no operation shows.
         let dirty = self.git_path(toplevel, "rebase-apply/dirtyindex", cancel)?;
-        if dirty.exists() {
+        if crate::files::exists(&dirty) {
             let _ = self
                 .runner
                 .write(toplevel)
@@ -136,10 +136,7 @@ impl CliBackend {
         toplevel: &Path,
         cancel: &CancelToken,
     ) -> Result<Option<String>, GitError> {
-        if !self
-            .git_path(toplevel, "rebase-apply/applying", cancel)?
-            .exists()
-        {
+        if !crate::files::exists(self.git_path(toplevel, "rebase-apply/applying", cancel)?) {
             return Ok(None);
         }
         self.resolve(toplevel, "ORIG_HEAD", cancel)

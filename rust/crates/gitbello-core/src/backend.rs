@@ -6,8 +6,10 @@
 //! so status paths can be passed back unchanged.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs; // fs: local (only on lines marked so)
+
+use crate::files;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -1741,18 +1743,11 @@ fn git_explains_commit_failure(stderr: &str) -> bool {
 /// Whether git runs the hook at `path`: it exists and, outside Windows, is
 /// executable (git ignores a hook that is not, with a hint).
 fn hook_runs(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
+    let Ok(meta) = files::metadata(path) else {
         return false;
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
-    }
+    // Windows has no execute bit; a host (Linux, macOS) does.
+    meta.is_regular_file() && (meta.executable || (cfg!(windows) && !files::is_remote(path)))
 }
 
 /// Name of the temporary index under the worktree's git dir.
@@ -1768,6 +1763,29 @@ pub struct CliBackend {
     algorithms: AlgorithmCache,
     /// Each repository's paths and remotes, read again when their files change.
     reads: read_cache::ReadCache,
+}
+
+/// Deletes a scratch index and its lock, on disk or on the repository's
+/// host; one that is not there is fine.
+pub(crate) fn remove_scratch_index(index: &Path) {
+    let _ = crate::files::remove_file(index);
+    let _ = crate::files::remove_file(index.with_extension("lock"));
+}
+
+impl CliBackend {
+    /// `name`'s absolute path in the git dir (`rev-parse --git-path`), an
+    /// `ssh://` URL when the repository is on a host: read and write it
+    /// through [`crate::files`], and hand git [`crate::files::host_path`].
+    pub(crate) fn git_file(
+        &self,
+        repo: &Path,
+        name: &str,
+        cancel: &CancelToken,
+    ) -> Result<PathBuf, GitError> {
+        let args = ["rev-parse", "--path-format=absolute", "--git-path", name];
+        let printed = PathBuf::from(self.read(repo, &args, cancel)?.stdout_text().trim());
+        Ok(crate::ssh::on_host_of(repo, printed))
+    }
 }
 
 impl CliBackend {
@@ -1908,7 +1926,7 @@ impl CliBackend {
                 err.to_string(),
             )
         };
-        let contents = match fs::read(&exclude) {
+        let contents = match files::read(&exclude) {
             Ok(contents) => contents,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(err) => return Err(io(err)),
@@ -1920,17 +1938,14 @@ impl CliBackend {
             return Ok(());
         }
         if let Some(parent) = exclude.parent() {
-            fs::create_dir_all(parent).map_err(io)?;
+            files::create_dir_all(parent).map_err(io)?;
         }
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&exclude)
-            .map_err(io)?;
+        let mut line = String::new();
         if contents.last().is_some_and(|b| *b != b'\n') {
-            writeln!(file).map_err(io)?;
+            line.push('\n');
         }
-        writeln!(file, "/.worktrees/").map_err(io)
+        line.push_str("/.worktrees/\n");
+        files::append(&exclude, line).map_err(io)
     }
 }
 
@@ -2090,7 +2105,11 @@ impl GitBackend for CliBackend {
     fn repo_paths(&self, repo: &Path, cancel: &CancelToken) -> Result<RepoPaths, GitError> {
         self.reads.paths(repo, || {
             let out = self.read(repo, REPO_PATHS_ARGS, cancel)?;
-            parse_repo_paths(&out.stdout).map_err(|e| unexpected(REPO_PATHS_ARGS, e))
+            let mut paths =
+                parse_repo_paths(&out.stdout).map_err(|e| unexpected(REPO_PATHS_ARGS, e))?;
+            paths.git_dir = crate::ssh::on_host_of(repo, paths.git_dir);
+            paths.common_dir = crate::ssh::on_host_of(repo, paths.common_dir);
+            Ok(paths)
         })
     }
 
@@ -2105,7 +2124,7 @@ impl GitBackend for CliBackend {
                 "empty output",
             ));
         }
-        Ok(crate::repo::git_path(line))
+        Ok(crate::ssh::on_host_of(repo, crate::repo::git_path(line)))
     }
 
     fn status(&self, repo: &Path, cancel: &CancelToken) -> Result<RepoStatus, GitError> {
@@ -2144,12 +2163,23 @@ impl GitBackend for CliBackend {
 
     fn worktrees(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<Worktree>, GitError> {
         let out = self.read(repo, WORKTREES_ARGS, cancel)?;
-        parse_worktrees(&out.stdout).map_err(|e| unexpected(WORKTREES_ARGS, e))
+        let mut worktrees =
+            parse_worktrees(&out.stdout).map_err(|e| unexpected(WORKTREES_ARGS, e))?;
+        for worktree in &mut worktrees {
+            worktree.path = crate::ssh::on_host_of(repo, std::mem::take(&mut worktree.path));
+        }
+        Ok(worktrees)
     }
 
     fn operation(&self, repo: &Path, cancel: &CancelToken) -> Result<Option<Operation>, GitError> {
         let paths = self.repo_paths(repo, cancel)?;
-        Ok(detect_operation(&paths.git_dir))
+        detect_operation(&paths.git_dir).map_err(|err| {
+            GitError::new(
+                format!("read {}", paths.git_dir.display()),
+                GitErrorKind::Io,
+                err.to_string(),
+            )
+        })
     }
 
     fn stashes(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<StashEntry>, GitError> {
@@ -2279,7 +2309,8 @@ impl GitBackend for CliBackend {
                 .arg(&target.path)
                 .cancel_token(cancel)
                 .run()?;
-            let new_file = entry.stdout.is_empty() && toplevel.join(&target.path).is_file();
+            let new_file = entry.stdout.is_empty()
+                && files::metadata(toplevel.join(&target.path)).is_ok_and(|m| m.is_regular_file());
             if new_file && target.original_path.is_none() {
                 return read_untracked(&toplevel.join(&target.path), limit);
             }
@@ -2309,10 +2340,10 @@ impl GitBackend for CliBackend {
         let algorithm = self.algorithm(toplevel, cancel).arg();
         let mut cmd = self.runner.read(toplevel).env("GIT_LITERAL_PATHSPECS", "1");
         if let Some(index) = &amend_index {
-            cmd = cmd.env("GIT_INDEX_FILE", &index.0);
+            cmd = cmd.env("GIT_INDEX_FILE", crate::files::host_path(&index.0));
         }
         if let Some(index) = &move_index {
-            cmd = cmd.env("GIT_INDEX_FILE", &index.0);
+            cmd = cmd.env("GIT_INDEX_FILE", crate::files::host_path(&index.0));
         }
         if let (DiffKind::Commit, Some(commit)) = (target.kind, &target.commit) {
             cmd = cmd.args(DIFF_TREE_ARGS).args(algorithm);
@@ -2550,13 +2581,16 @@ impl GitBackend for CliBackend {
             return Ok(None);
         };
         let path = toplevel.join(path);
-        let too_large = fs::metadata(&path)
-            .map(|m| m.len() > crate::commit_message::TEMPLATE_LIMIT as u64)
+        // A relative template path is the repository's; `~` and absolute
+        // ones name a file on the machine git runs on.
+        let path = crate::ssh::on_host_of(toplevel, path);
+        let too_large = files::metadata(&path)
+            .map(|m| m.len > crate::commit_message::TEMPLATE_LIMIT as u64)
             .unwrap_or(true);
         if too_large {
             return Ok(None);
         }
-        let Ok(text) = fs::read_to_string(&path) else {
+        let Ok(text) = files::read_to_string(&path) else {
             return Ok(None);
         };
         let comment = get(&["config", "--get", "core.commentChar"])?.unwrap_or_default();
@@ -2622,17 +2656,8 @@ impl GitBackend for CliBackend {
         options: CommitOptions,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
-        let args = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            COMMIT_INDEX,
-        ];
-        let index = PathBuf::from(self.read(toplevel, &args, cancel)?.stdout_text().trim());
-        let remove = |index: &Path| {
-            let _ = fs::remove_file(index);
-            let _ = fs::remove_file(index.with_extension("lock"));
-        };
+        let index = self.git_file(toplevel, COMMIT_INDEX, cancel)?;
+        let remove = |index: &Path| remove_scratch_index(index);
         remove(&index);
         let committed = self
             .commit_with_index(toplevel, &index, write, message, options, cancel)
@@ -2812,7 +2837,7 @@ impl GitBackend for CliBackend {
     ) -> Result<Vec<(PathBuf, String)>, GitError> {
         let existing: Vec<&PathBuf> = paths
             .iter()
-            .filter(|p| toplevel.join(p).is_file())
+            .filter(|p| files::metadata(toplevel.join(p)).is_ok_and(|m| m.is_regular_file()))
             .collect();
         if existing.is_empty() {
             return Ok(Vec::new());
@@ -2851,7 +2876,7 @@ impl GitBackend for CliBackend {
         let delete = |paths: &[PathBuf]| -> Result<(), GitError> {
             for path in paths {
                 let target = toplevel.join(path);
-                match fs::remove_file(&target) {
+                match files::remove_file(&target) {
                     Ok(()) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
                     Err(err) => {
@@ -2891,7 +2916,7 @@ impl GitBackend for CliBackend {
             let target = toplevel.join(path);
             if oid.is_empty() {
                 // The file did not exist before: undo removes it.
-                match fs::remove_file(&target) {
+                match files::remove_file(&target) {
                     Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                         return Err(GitError::new(
                             format!("delete {}", target.display()),
@@ -2916,9 +2941,9 @@ impl GitBackend for CliBackend {
                 )
             };
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(io)?;
+                files::create_dir_all(parent).map_err(io)?;
             }
-            fs::write(&target, &out.stdout).map_err(io)?;
+            files::write(&target, &out.stdout).map_err(io)?;
         }
         Ok(())
     }
@@ -2938,6 +2963,7 @@ impl GitBackend for CliBackend {
         if let Some(error) = error {
             return Err(GitError::new("init", GitErrorKind::AlreadyExists, error));
         }
+        // fs: local (init and clone make folders on this computer)
         fs::create_dir_all(path).map_err(|err| {
             GitError::new(
                 format!("create {}", path.display()),
@@ -2966,6 +2992,7 @@ impl GitBackend for CliBackend {
             return Err(GitError::new("clone", GitErrorKind::AlreadyExists, error));
         }
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        // fs: local (init and clone make folders on this computer)
         fs::create_dir_all(parent).map_err(|err| {
             GitError::new(
                 format!("create {}", parent.display()),
@@ -4866,7 +4893,7 @@ impl CliBackend {
         let mut commit = self
             .runner
             .write(toplevel)
-            .env("GIT_INDEX_FILE", index)
+            .env("GIT_INDEX_FILE", crate::files::host_path(index))
             .cancel_token(cancel);
         if options.unsigned {
             commit = commit.args(UNSIGNED);
@@ -4910,11 +4937,12 @@ impl CliBackend {
         let Ok(output) = self.read(toplevel, &args, &CancelToken::new()) else {
             return error;
         };
-        if output
-            .stdout_text()
-            .lines()
-            .any(|line| hook_runs(Path::new(line.trim())))
-        {
+        if output.stdout_text().lines().any(|line| {
+            hook_runs(&crate::ssh::on_host_of(
+                toplevel,
+                PathBuf::from(line.trim()),
+            ))
+        }) {
             error.kind = GitErrorKind::HookRejected;
         }
         error
@@ -4931,7 +4959,7 @@ impl CliBackend {
         let git = || {
             self.runner
                 .write(toplevel)
-                .env("GIT_INDEX_FILE", index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(index))
                 .cancel_token(cancel)
         };
         git().args(["read-tree", base]).run()?;
@@ -5056,9 +5084,9 @@ impl CliBackend {
         let old_size = sizes.first().copied().flatten();
         let new_size = match new_spec {
             Some(_) => sizes.get(1).copied().flatten(),
-            None => fs::metadata(toplevel.join(&target.path))
+            None => files::metadata(toplevel.join(&target.path))
                 .ok()
-                .map(|m| m.len()),
+                .map(|m| m.len),
         };
         DiffContent::Binary { old_size, new_size }
     }
@@ -5216,13 +5244,13 @@ fn read_untracked(path: &Path, limit: Option<usize>) -> Result<FileDiff, GitErro
             err.to_string(),
         )
     };
-    let size = fs::metadata(path).map_err(io_error)?.len();
+    let size = files::metadata(path).map_err(io_error)?.len;
     if limit.is_some_and(|limit| size > limit as u64) {
         let mut diff = FileDiff::too_large(usize::try_from(size).unwrap_or(usize::MAX));
         diff.header.new_file = true;
         return Ok(diff);
     }
-    Ok(untracked_diff(&fs::read(path).map_err(io_error)?))
+    Ok(untracked_diff(&files::read(path).map_err(io_error)?))
 }
 
 /// The tail of each HEAD reflog read for [`checkouts`]: enough for the last
@@ -5236,12 +5264,14 @@ const REFLOG_TAIL: u64 = 256 * 1024;
 fn checkouts(common_dir: &Path) -> HashMap<String, i64> {
     let mut out = HashMap::new();
     let mut logs = vec![common_dir.join("logs").join("HEAD")];
-    if let Ok(entries) = fs::read_dir(common_dir.join("worktrees")) {
-        logs.extend(
-            entries
-                .flatten()
-                .map(|e| e.path().join("logs").join("HEAD")),
-        );
+    if let Ok(entries) = files::read_dir(common_dir.join("worktrees")) {
+        logs.extend(entries.into_iter().map(|e| {
+            common_dir
+                .join("worktrees")
+                .join(e.name)
+                .join("logs")
+                .join("HEAD")
+        }));
     }
     for log in logs {
         if let Some(tail) = read_tail(&log, REFLOG_TAIL) {
@@ -5252,12 +5282,7 @@ fn checkouts(common_dir: &Path) -> HashMap<String, i64> {
 }
 
 fn read_tail(path: &Path, max: u64) -> Option<Vec<u8>> {
-    let mut file = fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(max))).ok()?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some(bytes)
+    files::read_tail(path, max).ok()
 }
 
 /// For each of `tips`, how many commits of `rev-list --parents` output

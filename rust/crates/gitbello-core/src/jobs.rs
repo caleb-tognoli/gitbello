@@ -190,6 +190,10 @@ pub enum JobOutput {
         /// The commit group view `diff` shows of the file, when it shows
         /// part of its changes ([`crate::commit_groups::LoadedView`]).
         view: Option<std::sync::Arc<crate::commit_groups::LoadedView>>,
+        /// A hash of all of the above, worked out in the job for an SSH
+        /// host's diffs only: a poll reload that matches the diff shown
+        /// changes nothing (`DiffState::same_as_shown`).
+        fingerprint: Option<u64>,
     },
     /// Both sides of an image diff, for diff `generation` of `slot`: read
     /// before the diff when `early` (see
@@ -447,6 +451,8 @@ pub enum JobOutput {
     ActivityLeft(Box<RepoLeft>),
     /// Where a chosen folder leads (Add existing folder, Change location).
     Location(Box<LocationCheck>),
+    /// A job of Open on SSH host… (`runtime::ssh_hosts`).
+    Ssh(Box<crate::runtime::SshOutput>),
     /// The file Open hands to the default app (a working copy, or a version
     /// written for it).
     Version(PathBuf),
@@ -785,13 +791,16 @@ fn worktree_badges(
 ) -> Result<Vec<(PathBuf, Badge)>, GitError> {
     let mut badges = Vec::new();
     for worktree in backend.worktrees(repo, cancel)? {
-        if worktree.bare || worktree.prunable.is_some() || !worktree.path.is_dir() {
+        if worktree.bare
+            || worktree.prunable.is_some()
+            || !crate::files::metadata(&worktree.path).is_ok_and(|m| m.is_folder())
+        {
             continue;
         }
         // A worktree that cannot be read just has no badge.
         if let Ok(status) = backend.status(&worktree.path, cancel) {
             let operation = crate::scan::worktree_git_dir(&worktree.path)
-                .and_then(|dir| crate::repo::detect_operation(&dir));
+                .and_then(|dir| crate::repo::detect_operation(&dir).ok().flatten());
             badges.push((worktree.path, Badge::new(Some(&status), operation)));
         }
     }

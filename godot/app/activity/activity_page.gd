@@ -199,15 +199,18 @@ func _load(left: bool) -> void:
 	_names.clear()
 	var paths: PackedStringArray = PackedStringArray()
 	var names: PackedStringArray = PackedStringArray()
+	var hosts: PackedStringArray = PackedStringArray()
 	for row: Dictionary in Core.library_rows():
 		paths.append(String(row["path"]))
 		names.append(String(row["name"]))
-	# Two repositories with one name are told apart by their folders.
+		hosts.append(String(Core.ssh_location(String(row["path"])).get("name", "")))
+	# Two repositories with one name are told apart by their folders; on
+	# different hosts, by their host chips.
 	var labels: PackedStringArray = Paths.short_labels(paths)
 	for i: int in paths.size():
 		var shared: bool = false
 		for j: int in names.size():
-			if i != j and names[i].to_lower() == names[j].to_lower():
+			if i != j and names[i].to_lower() == names[j].to_lower() and hosts[i] == hosts[j]:
 				shared = true
 		_names[paths[i]] = labels[i] if shared else names[i]
 	_repos = Core.load_activity(_week, int(Time.get_unix_time_from_system()), left)
@@ -333,6 +336,15 @@ func rebuild() -> void:
 		var read: Dictionary = reads[path]
 		if bool(read.get("missing", false)):
 			continue
+		var host: String = String(Core.ssh_location(path).get("name", ""))
+		var unreachable: Dictionary = read.get("connect", {})
+		if not unreachable.is_empty():
+			# An SSH host that couldn't be read: its row says why (docs/SSH.md).
+			if needle.is_empty() or _name(path).to_lower().contains(needle):
+				grid_rows.append({"repo": path, "name": _name(path), "host": host, "days": [0, 0, 0, 0, 0, 0, 0],
+						"total": 0, "left": 0, "tooltips": [], "unreachable": HostChip.error_text(unreachable),
+						"unreachable_tip": HostChip.error_tooltip(unreachable)})
+			continue
 		if not (read.get("error", {}) as Dictionary).is_empty():
 			failed.append(_name(path))
 		var events_read: bool = bool(read.get("events_read", false))
@@ -343,8 +355,8 @@ func rebuild() -> void:
 			# A placeholder row, as many as the grid shows at once.
 			pending_rows += 1
 			if pending_rows <= _placeholder_rows():
-				grid_rows.append({"repo": path, "name": _name(path), "days": [0, 0, 0, 0, 0, 0, 0], "total": 0,
-						"left": 0, "tooltips": [], "pending": true, "left_pending": not left_read})
+				grid_rows.append({"repo": path, "name": _name(path), "host": host, "days": [0, 0, 0, 0, 0, 0, 0],
+						"total": 0, "left": 0, "tooltips": [], "pending": true, "left_pending": not left_read})
 			continue
 		var whole: bool = not needle.is_empty() and _name(path).to_lower().contains(needle)
 		var events: Array[Dictionary] = []
@@ -367,7 +379,7 @@ func rebuild() -> void:
 		var tips: Array[String] = []
 		for day: int in 7:
 			tips.append("%s · %s\n%s" % [_name(path), _day_label(day), _counts_text(by_day[day])])
-		grid_rows.append({"repo": path, "name": _name(path), "days": days, "total": events.size(),
+		grid_rows.append({"repo": path, "name": _name(path), "host": host, "days": days, "total": events.size(),
 				"left": left.size(), "tooltips": tips, "left_pending": not left_read})
 	# Library order while events arrive; then the most events first, so a
 	# row with none (its loose ends still read) only ever leaves from the end.

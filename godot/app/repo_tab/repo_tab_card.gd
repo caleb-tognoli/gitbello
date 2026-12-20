@@ -2,7 +2,8 @@ class_name RepoTabCard
 extends VBoxContainer
 ## A repo tab's tooltip card (UX.md Repo tabs): the repository's name and its
 ## path (wrapped past the theme's `path_width`), "Network folder" after a
-## globe or "File watching unavailable" when the shown worktree is
+## globe, "SSH host" after a server icon (docs/SSH.md) or "File watching
+## unavailable" when the shown worktree is
 ## polled (ARCHITECTURE §3.6), then one row per worktree in
 ## the strip's order: the chip's label (the main worktree's branch after a
 ## home icon, else its folder) with its `StatusMarker`, the branch dimmed, and
@@ -59,6 +60,8 @@ static func watch_note(watch_mode: String) -> String:
 	match watch_mode:
 		"remote":
 			return "Network folder"
+		"ssh":
+			return "SSH host"
 		"unavailable":
 			return "File watching unavailable"
 	return ""
@@ -111,10 +114,10 @@ func _fill(title: String, path: String, worktrees: Array[Dictionary], watch_mode
 		watch.name = "Watch"
 		watch.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		watch.theme_type_variation = &"RepoTabCardName"
-		if watch_mode == "remote":
+		if watch_mode == "remote" or watch_mode == "ssh":
 			var icon: TextureRect = TextureRect.new()
 			icon.name = "Icon"
-			icon.texture = AppTheme.icon(&"Globe")
+			icon.texture = AppTheme.icon(&"Globe" if watch_mode == "remote" else &"Server")
 			icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
 			icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			watch.add_child(icon)

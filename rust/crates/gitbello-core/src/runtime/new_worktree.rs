@@ -580,7 +580,7 @@ fn undo_job(
 ) -> Result<(), GitError> {
     let refuse = |kind, message: &str| GitError::new("undo new worktree", kind, message);
     if let Some(shelf) = &created.restored_shelf {
-        if created.path.join(".git").exists()
+        if crate::files::exists(created.path.join(".git"))
             && !backend.worktree_holds_shelf(&created.path, &shelf.oid, cancel)?
         {
             return Err(refuse(
@@ -588,7 +588,7 @@ fn undo_job(
                 "error: the worktree changed since the shelf was restored",
             ));
         }
-    } else if created.path.join(".git").exists() {
+    } else if crate::files::exists(created.path.join(".git")) {
         let status = backend.status(&created.path, cancel)?;
         let edited = status
             .changes

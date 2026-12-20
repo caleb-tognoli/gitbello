@@ -1,8 +1,8 @@
 //! The merge workflows' git calls (UX.md): merge preview and merge,
 //! the operation in progress, conflicted files, and undoing a commit.
 
+use crate::files;
 use std::collections::HashSet;
-use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -477,24 +477,28 @@ impl CliBackend {
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         let io = |err| io_error("rebase", err);
-        let git_dir = self.read(
-            toplevel,
-            &["rev-parse", "--path-format=absolute", "--git-dir"],
-            cancel,
-        )?;
-        let dir = PathBuf::from(git_dir.stdout_text().trim()).join(REWRITE_DIR);
+        let dir = self.git_file(toplevel, REWRITE_DIR, cancel)?;
         // Left from an earlier edit that stopped on conflicts.
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).map_err(io)?;
+        let _ = files::remove_dir_all(&dir);
+        files::create_dir_all(&dir).map_err(io)?;
         let message_file = |n: usize| dir.join(format!("message-{n}"));
         for (n, message) in plan.messages().enumerate() {
-            fs::write(message_file(n), message).map_err(io)?;
+            files::write(message_file(n), message).map_err(io)?;
         }
         let todo = dir.join("todo");
-        let text = plan.todo(|n| message_file(n).to_string_lossy().into_owned());
-        fs::write(&todo, text).map_err(io)?;
+        // The todo names the files as git sees them (on the host for an
+        // SSH repository).
+        let text = plan.todo(|n| {
+            files::host_path(message_file(n))
+                .to_string_lossy()
+                .into_owned()
+        });
+        files::write(&todo, text).map_err(io)?;
         // git runs the sequence editor through a shell with the todo's path.
-        let editor = format!("cp {}", sh_quote(&todo.to_string_lossy()));
+        let editor = format!(
+            "cp {}",
+            sh_quote(&files::host_path(&todo).to_string_lossy())
+        );
         let mut args = vec![
             "-c",
             "merge.conflictStyle=zdiff3",
@@ -515,7 +519,7 @@ impl CliBackend {
             .map(drop);
         // A rebase stopped on conflicts still reads the messages.
         if result.is_ok() {
-            let _ = fs::remove_dir_all(&dir);
+            let _ = files::remove_dir_all(&dir);
         }
         result
     }
@@ -538,22 +542,16 @@ impl CliBackend {
         // `git merge -F -` does not read stdin: the message goes through a file.
         let file = match message.filter(|m| mode.takes_message() && !m.trim().is_empty()) {
             Some(message) => {
-                let args = [
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--git-path",
-                    MERGE_MESSAGE_FILE,
-                ];
-                let path = PathBuf::from(self.read(toplevel, &args, cancel)?.stdout_text().trim());
-                fs::write(&path, message).map_err(|err| io_error(path.display(), err))?;
-                cmd = cmd.arg("-F").arg(&path);
+                let path = self.git_file(toplevel, MERGE_MESSAGE_FILE, cancel)?;
+                files::write(&path, message).map_err(|err| io_error(path.display(), err))?;
+                cmd = cmd.arg("-F").arg(files::host_path(&path));
                 Some(path)
             }
             None => None,
         };
         let result = cmd.arg(target).cancel_token(cancel).run().map(drop);
         if let Some(path) = file {
-            let _ = fs::remove_file(path);
+            let _ = files::remove_file(path);
         }
         result
     }
@@ -565,7 +563,9 @@ impl CliBackend {
     ) -> Result<Option<OperationDetails>, GitError> {
         use super::GitBackend;
         let paths = self.repo_paths(repo, cancel)?;
-        let Some(kind) = detect_operation(&paths.git_dir) else {
+        let Some(kind) = detect_operation(&paths.git_dir)
+            .map_err(|err| io_error(paths.git_dir.display(), err))?
+        else {
             return Ok(None);
         };
         let subject = |oid: &str| {
@@ -584,7 +584,7 @@ impl CliBackend {
         cancel: &CancelToken,
     ) -> Result<ConflictFile, GitError> {
         let target = toplevel.join(path);
-        let content = match fs::read(&target) {
+        let content = match files::read(&target) {
             Ok(bytes) => Some(bytes),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
             Err(err) => return Err(io_error(target.display(), err)),
@@ -646,11 +646,13 @@ impl CliBackend {
         };
         let write = |path: &Path, expected: &[u8], content: &[u8]| {
             let target = toplevel.join(path);
-            let current = fs::read(&target).unwrap_or_default();
+            let current = files::absent_as_none(files::read(&target))
+                .map_err(|err| io_error(target.display(), err))?
+                .unwrap_or_default();
             if current != expected {
                 return Err(stale_conflict(path));
             }
-            fs::write(&target, content).map_err(|err| io_error(target.display(), err))
+            files::write(&target, content).map_err(|err| io_error(target.display(), err))
         };
         match op {
             ConflictOp::Write {
@@ -675,7 +677,7 @@ impl CliBackend {
                     // Brings the unmerged stages back (from the resolve-undo record).
                     git(&["checkout", "-m"], path)?;
                     let target = toplevel.join(path);
-                    return fs::write(&target, content)
+                    return files::write(&target, content)
                         .map_err(|err| io_error(target.display(), err));
                 }
                 write(path, expected, content)
@@ -690,7 +692,7 @@ impl CliBackend {
             ConflictOp::Remove { path } => git(&["rm", "-q", "--cached", "--ignore-unmatch"], path)
                 .and_then(|()| {
                     let target = toplevel.join(path);
-                    match fs::remove_file(&target) {
+                    match files::remove_file(&target) {
                         Ok(()) => Ok(()),
                         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
                         Err(err) => Err(io_error(target.display(), err)),
@@ -729,7 +731,7 @@ impl CliBackend {
         let resolved: Vec<PathBuf> = self
             .resolved_paths_impl(toplevel, cancel)?
             .into_iter()
-            .filter(|p| toplevel.join(p).exists())
+            .filter(|p| files::exists(toplevel.join(p)))
             .collect();
         if !resolved.is_empty() {
             let cmd = self.runner.write(toplevel).args(["add", "-A"]);
@@ -785,13 +787,7 @@ impl CliBackend {
         name: &str,
         cancel: &CancelToken,
     ) -> Result<PathBuf, GitError> {
-        let out = self.read(toplevel, &["rev-parse", "--git-path", name], cancel)?;
-        let path = PathBuf::from(out.stdout_text().trim());
-        Ok(if path.is_absolute() {
-            path
-        } else {
-            toplevel.join(path)
-        })
+        self.git_file(toplevel, name, cancel)
     }
 
     /// Where a sequence of picks (or reverts) started, while one is in
@@ -803,7 +799,7 @@ impl CliBackend {
         cancel: &CancelToken,
     ) -> Result<Option<String>, GitError> {
         let path = self.git_path(toplevel, "sequencer/head", cancel)?;
-        let head = fs::read_to_string(path)
+        let head = files::read_to_string(path)
             .ok()
             .map(|head| head.trim().to_owned())
             .filter(|head| !head.is_empty());
@@ -817,7 +813,7 @@ impl CliBackend {
     /// Whether git's sequencer has picks (or reverts) left to apply.
     fn sequencer_pending(&self, toplevel: &Path, cancel: &CancelToken) -> Result<bool, GitError> {
         let path = self.git_path(toplevel, "sequencer/todo", cancel)?;
-        Ok(fs::read_to_string(path).is_ok_and(|todo| {
+        Ok(files::read_to_string(path).is_ok_and(|todo| {
             todo.lines()
                 .any(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
         }))

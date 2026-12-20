@@ -19,6 +19,7 @@ use super::*;
 use crate::diff::find::FindQuery;
 use crate::diff::DiffHeader;
 use crate::draft::{Caret, DiskChange, Draft, DraftError, EditKind, MAX_DRAFT_BYTES};
+use crate::files;
 
 pub const DRAFT_JOB_LABEL: &str = "read file to edit";
 pub const SAVE_DRAFT_JOB_LABEL: &str = "save file";
@@ -355,10 +356,10 @@ fn io_error(what: &str, err: &std::io::Error) -> GitError {
 
 /// The file's bytes for a draft: `None` when it is gone.
 fn read_working(file: &Path) -> Option<Result<Vec<u8>, DraftError>> {
-    match fs::metadata(file) {
+    match crate::files::read_limited(file, MAX_DRAFT_BYTES as u64) {
         Err(_) => None,
-        Ok(meta) if meta.len() > MAX_DRAFT_BYTES as u64 => Some(Err(DraftError::TooLarge)),
-        Ok(_) => fs::read(file).ok().map(Ok),
+        Ok((_, true)) => Some(Err(DraftError::TooLarge)),
+        Ok((bytes, false)) => Some(Ok(bytes)),
     }
 }
 
@@ -1310,14 +1311,14 @@ impl Runtime {
             SAVE_DRAFT_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |_ctx| {
-                let current = fs::read(&file).unwrap_or_default();
+                let current = files::read(&file).unwrap_or_default();
                 if current != expected && !force {
                     return Ok(JobOutput::Saved(Box::new(SaveOutcome::Changed {
                         path,
                         current,
                     })));
                 }
-                fs::write(&file, &written).map_err(|e| io_error("save file", &e))?;
+                files::write(&file, &written).map_err(|e| io_error("save file", &e))?;
                 Ok(JobOutput::Saved(Box::new(SaveOutcome::Saved {
                     path,
                     before: current,
@@ -1437,7 +1438,7 @@ impl Runtime {
             UNDO_SAVE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |_ctx| {
-                let current = fs::read(&file).unwrap_or_default();
+                let current = files::read(&file).unwrap_or_default();
                 if current != undo.after {
                     return Err(GitError::new(
                         "undo save",
@@ -1445,7 +1446,7 @@ impl Runtime {
                         "The file changed after it was saved",
                     ));
                 }
-                fs::write(&file, &undo.before).map_err(|e| io_error("undo save", &e))?;
+                files::write(&file, &undo.before).map_err(|e| io_error("undo save", &e))?;
                 Ok(JobOutput::Saved(Box::new(SaveOutcome::Restored {
                     path: undo.path,
                     restored: undo.before,

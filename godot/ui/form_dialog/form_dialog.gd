@@ -746,6 +746,12 @@ func narrow() -> void:
 	_width = get_theme_constant(&"narrow_width", THEME_TYPE)
 
 
+## Makes the dialog wider, for long values such as a host key's fingerprint
+## (until the next `begin`).
+func wide() -> void:
+	_width = get_theme_constant(&"wide_width", THEME_TYPE)
+
+
 ## Space as wide as an item row's check box, to line up under its icon.
 func _check_gap() -> Control:
 	var gap: Control = Control.new()

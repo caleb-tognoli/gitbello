@@ -6,7 +6,7 @@
 //! opening and refreshing run as jobs.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fs;
+use std::fs; // fs: local (only on lines marked so)
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
@@ -102,6 +102,7 @@ mod restack;
 mod search_replace;
 mod shelf_ops;
 mod shelve_lines;
+mod ssh_hosts;
 mod stack;
 mod stream;
 mod tags;
@@ -210,6 +211,10 @@ pub use shelf_ops::{
     UNDO_RENAME_BRANCH_JOB_LABEL, UNDO_SHELF_MOVE_JOB_LABEL,
 };
 use shelf_ops::{ShelfOpsState, ShelfUndo};
+pub use ssh_hosts::{
+    host_state, SshCheck, SshOutput, SSH_CHECK_JOB_LABEL, SSH_FOLDERS_JOB_LABEL,
+    SSH_LANE_JOB_LABEL, SSH_TRUST_JOB_LABEL,
+};
 use stack::StackState;
 pub use stack::{
     check_stacks_merged, link_created_branch, plan_stack_push, push_stack_job, read_stacks,
@@ -269,6 +274,9 @@ pub const REPOSITORY_JOB_LABELS: &[&str] = &[
     SCAN_JOB_LABEL,
     LOCATION_JOB_LABEL,
     TRUST_FOLDER_JOB_LABEL,
+    SSH_CHECK_JOB_LABEL,
+    SSH_TRUST_JOB_LABEL,
+    SSH_FOLDERS_JOB_LABEL,
 ];
 
 /// The initial branch of new repositories when git's global
@@ -2447,6 +2455,16 @@ pub struct DiffState {
     loading: bool,
     /// The load job, while queued or running.
     job: Option<JobId>,
+    /// The generation `diff` was loaded as: what the pictures, sides and
+    /// line states shown were read for.
+    shown: Option<u64>,
+    /// The fingerprint `diff` was loaded with (SSH hosts only, see
+    /// [`JobOutput::Diff`]).
+    shown_fingerprint: Option<u64>,
+    /// The running load is a poll's reload ([`reload_slot_diff`]): one that
+    /// finds what is shown may land quietly. Any other load (another file,
+    /// Whole file, a diff option, commit groups) clears it.
+    quiet: bool,
     /// What the running load reads changed: load again once it lands.
     rerun: bool,
     /// What the last load read (see [`diff_inputs`]); a status refresh that
@@ -2510,6 +2528,25 @@ pub struct DiffState {
 }
 
 impl DiffState {
+    /// A load found exactly what is shown, and everything read after it
+    /// (pictures, image sides, line states) is in: nothing to show again.
+    /// Compares fingerprints worked out in the load job: the diffs
+    /// themselves are never compared here.
+    fn same_as_shown(&self, fingerprint: Option<u64>, group_view: bool) -> bool {
+        let Some(shown) = self.shown else {
+            return false;
+        };
+        self.quiet
+            && fingerprint.is_some()
+            && fingerprint == self.shown_fingerprint
+            && !group_view
+            && self.view.is_none()
+            && self.error.is_none()
+            && self.images_for == Some(shown)
+            && self.images_job.is_none()
+            && self.states_job.is_none()
+    }
+
     fn new(target: DiffTarget, full: bool) -> Self {
         Self {
             target,
@@ -2517,6 +2554,9 @@ impl DiffState {
             generation: 0,
             loading: false,
             job: None,
+            shown: None,
+            shown_fingerprint: None,
+            quiet: false,
             rerun: false,
             inputs: None,
             diff: None,
@@ -2797,6 +2837,10 @@ pub struct Runtime {
     /// Keys of queued and running left-behind reads.
     activity_left_wanted: HashSet<String>,
     activity_running: usize,
+    /// Home's and Activity's reads of repositories on SSH hosts.
+    ssh_lane: ssh_hosts::SshLane,
+    /// Finished jobs of Open on SSH host…, until taken.
+    ssh_outputs: HashMap<JobId, SshOutput>,
     scans: HashMap<JobId, Vec<ScanHit>>,
     locations: HashMap<JobId, LocationCheck>,
     /// git's global `init.defaultBranch` as last read, or the fallback.
@@ -2891,6 +2935,8 @@ impl Runtime {
             activity_left_queue: VecDeque::new(),
             activity_left_wanted: HashSet::new(),
             activity_running: 0,
+            ssh_lane: ssh_hosts::SshLane::default(),
+            ssh_outputs: HashMap::new(),
             scans: HashMap::new(),
             locations: HashMap::new(),
             default_branch: FALLBACK_DEFAULT_BRANCH.to_owned(),
@@ -3124,6 +3170,7 @@ impl Runtime {
         let moved = self.library.relocate(old, new);
         if moved {
             // Its linked worktrees still point at the old folder.
+            // fs: local (Change location… is greyed on SSH hosts)
             if new.exists() {
                 self.repair_worktrees(new);
             }
@@ -3148,7 +3195,11 @@ impl Runtime {
     pub fn load_summaries(&mut self, paths: &[PathBuf]) {
         for path in paths {
             if self.summary_wanted.insert(path_key(path)) {
-                self.summary_queue.push_back(path.clone());
+                if crate::ssh::Location::is_ssh(path) {
+                    self.queue_ssh_summary(path.clone());
+                } else {
+                    self.summary_queue.push_back(path.clone());
+                }
             }
         }
         self.submit_summaries();
@@ -3180,15 +3231,23 @@ impl Runtime {
             .iter()
             .map(|e| e.path.clone())
             .collect();
-        self.activity_queue = repos.iter().cloned().collect();
+        let ssh = |p: &&PathBuf| crate::ssh::Location::is_ssh(p);
+        self.activity_queue = repos.iter().filter(|p| !ssh(p)).cloned().collect();
+        let mut ssh_left = Vec::new();
         for path in &repos {
             let key = path_key(path);
             if (left || !self.activity_left.contains_key(&key))
                 && self.activity_left_wanted.insert(key)
             {
-                self.activity_left_queue.push_back(path.clone());
+                if ssh(&path) {
+                    ssh_left.push(path.clone());
+                } else {
+                    self.activity_left_queue.push_back(path.clone());
+                }
             }
         }
+        let ssh_events: Vec<PathBuf> = repos.iter().filter(ssh).cloned().collect();
+        self.queue_ssh_activity(start, &ssh_events, &ssh_left);
         self.submit_activity();
         repos
     }
@@ -3210,6 +3269,7 @@ impl Runtime {
         self.activity_running > 0
             || !self.activity_queue.is_empty()
             || !self.activity_left_queue.is_empty()
+            || self.ssh_lane.activity_busy()
     }
 
     fn submit_activity(&mut self) {
@@ -4024,12 +4084,21 @@ impl Runtime {
                     .chain(parts.iter().map(|(t, _)| t.path.clone()))
                     .collect();
                 let mut backups = backend.backup(&toplevel, &backed, cancel)?;
-                backups.extend(
-                    sources
-                        .into_iter()
-                        .filter(|source| !toplevel.join(source).exists())
-                        .map(|source| (source, String::new())),
-                );
+                for source in sources {
+                    // Absent before: undo removes it (a host that can't be
+                    // reached fails the job instead).
+                    let there =
+                        crate::files::try_exists(toplevel.join(&source)).map_err(|err| {
+                            GitError::new(
+                                format!("read {}", source.display()),
+                                GitErrorKind::Io,
+                                err.to_string(),
+                            )
+                        })?;
+                    if !there {
+                        backups.push((source, String::new()));
+                    }
+                }
                 if !tracked.is_empty() || !untracked.is_empty() {
                     backend.discard(&toplevel, &tracked, &untracked, cancel)?;
                 }
@@ -5728,7 +5797,9 @@ impl Runtime {
         if self.apply_oplog_event(&label, &kind, &repo, out) {
             return;
         }
-        if self.apply_tags_event(&label, &kind, &repo, out) {
+        if self.apply_tags_event(&label, &kind, &repo, out)
+            || self.apply_ssh_event(job, &label, &kind, &repo, out)
+        {
             return;
         }
         self.apply_shelf_ops_event(job, &label, &kind, &repo, out);
@@ -5875,10 +5946,12 @@ impl Runtime {
                     paths,
                     remote,
                 })) => {
-                    // A forced `unavailable` (tests, visual scripts) watches nothing.
+                    // A forced `unavailable` (tests, visual scripts) watches
+                    // nothing, and nothing watches a host's folders.
+                    let ssh = crate::ssh::Location::is_ssh(&repo);
                     let unwatched = self.polling.forced == Some(WatchMode::Unavailable);
                     let watched = match &self.watcher {
-                        Some(_) if unwatched => false,
+                        Some(_) if unwatched || ssh => false,
                         Some(watcher) => {
                             let target = WatchTarget::new(&repo, &toplevel, &paths);
                             let watched = watcher.watch(&target);
@@ -5890,6 +5963,9 @@ impl Runtime {
                         None => false,
                     };
                     state.poll.opened(self.polling.forced, remote, watched);
+                    if ssh {
+                        state.poll.mode = self.polling.forced.unwrap_or(WatchMode::Ssh);
+                    }
                     let root = library_root(&toplevel, &paths);
                     self.library.touch(&root, crate::library::now());
                     let error = self.library.save().err().map(|e| e.to_string());
@@ -5956,17 +6032,18 @@ impl Runtime {
         }
         if label == DIFF_JOB_LABEL {
             let landed = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
-            apply_diff(state, DiffSlot::Changes, kind, &repo, out);
-            if landed {
-                git_diff_shown(state, DiffSlot::Changes);
+            if apply_diff(state, DiffSlot::Changes, kind, &repo, out) {
+                if landed {
+                    git_diff_shown(state, DiffSlot::Changes);
+                }
+                sync_draft(&self.scheduler, state, DiffSlot::Changes);
+                state.show_draft(&self.scheduler);
+                submit_image_reread(&self.scheduler, state, DiffSlot::Changes);
+                refresh_diff_picks(state);
+                submit_markdown_images(&self.scheduler, state, DiffSlot::Changes);
+                submit_diff_states(&self.scheduler, state, DiffSlot::Changes);
+                submit_old_file(&self.scheduler, state, DiffSlot::Changes);
             }
-            sync_draft(&self.scheduler, state, DiffSlot::Changes);
-            state.show_draft(&self.scheduler);
-            submit_image_reread(&self.scheduler, state, DiffSlot::Changes);
-            refresh_diff_picks(state);
-            submit_markdown_images(&self.scheduler, state, DiffSlot::Changes);
-            submit_diff_states(&self.scheduler, state, DiffSlot::Changes);
-            submit_old_file(&self.scheduler, state, DiffSlot::Changes);
             if landed {
                 let rerun = state.diff.as_mut().is_some_and(|d| {
                     let pending = d.job.is_some_and(|j| self.scheduler.is_pending(j));
@@ -5974,7 +6051,7 @@ impl Runtime {
                 });
                 if rerun {
                     self.diff_generation += 1;
-                    submit_diff(
+                    submit_poll_diff(
                         &self.scheduler,
                         state,
                         DiffSlot::Changes,
@@ -5993,7 +6070,9 @@ impl Runtime {
             return;
         }
         if label == COMPARE_DIFF_JOB_LABEL {
-            apply_diff(state, DiffSlot::Compare, kind, &repo, out);
+            if !apply_diff(state, DiffSlot::Compare, kind, &repo, out) {
+                return;
+            }
             submit_image_reread(&self.scheduler, state, DiffSlot::Compare);
             submit_markdown_images(&self.scheduler, state, DiffSlot::Compare);
             submit_diff_states(&self.scheduler, state, DiffSlot::Compare);
@@ -6964,6 +7043,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Finished(_)
         | JobOutput::Done
         | JobOutput::Summary(_)
+        | JobOutput::Ssh(_)
         | JobOutput::Avatar(_)
         | JobOutput::Scan(_)
         | JobOutput::ActivityEvents(_)
@@ -7066,7 +7146,10 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
 /// Whether the worktree at `toplevel` was deleted: its `.git` is gone. The
 /// folder itself may linger while another program holds it open (Windows).
 fn worktree_gone(toplevel: &Path) -> bool {
-    !toplevel.join(".git").exists()
+    // A host's folders are not on this disk: a dropped connection is not a
+    // deleted worktree.
+    // fs: local (an SSH worktree is never taken for gone here)
+    !crate::ssh::Location::is_ssh(toplevel) && !toplevel.join(".git").exists()
 }
 
 /// What worktree jobs refresh: the list, its badges, and refs (branches
@@ -7130,7 +7213,10 @@ fn remove_worktree(
     let Err(err) = backend.worktree_op(repo, &remove, cancel) else {
         return Ok(());
     };
-    if !was_registered || !path.exists() || registered(&CancelToken::new()).unwrap_or(true) {
+    if !was_registered
+        || !crate::files::exists(path)
+        || registered(&CancelToken::new()).unwrap_or(true)
+    {
         return Err(err);
     }
     leftovers
@@ -7150,7 +7236,7 @@ fn delete_leftover(
 ) -> Result<(), GitError> {
     let started = Instant::now();
     loop {
-        match fs::remove_dir_all(path) {
+        match crate::files::remove_dir_all(path) {
             Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
                 if started.elapsed() < LEFTOVER_RETRY {
                     std::thread::sleep(Duration::from_millis(100));
@@ -7498,7 +7584,7 @@ fn after_status_conflicts(scheduler: &JobScheduler, state: &mut RepoState, gener
             .resolved_paths(&toplevel, ctx.cancel_token())?;
         let unmarked = text
             .into_iter()
-            .filter(|path| match fs::read(toplevel.join(path)) {
+            .filter(|path| match crate::files::read(toplevel.join(path)) {
                 Ok(bytes) => {
                     !crate::diff::looks_binary(&bytes)
                         && merge::parse_blocks(&merge::split_lines(&bytes)).is_empty()
@@ -7534,7 +7620,7 @@ fn write_restored(
     let backups = backend.backup(toplevel, &changed, cancel)?;
     for (path, bytes) in restored {
         let target = toplevel.join(&path);
-        fs::write(&target, bytes).map_err(|err| {
+        crate::files::write(&target, bytes).map_err(|err| {
             GitError::new(
                 format!("write {}", target.display()),
                 GitErrorKind::Io,
@@ -7563,7 +7649,7 @@ fn restored_bom(
         return Ok(None);
     };
     let target = toplevel.join(path);
-    let working = fs::read(&target).map_err(|err| {
+    let working = crate::files::read(&target).map_err(|err| {
         GitError::new(
             format!("read {}", target.display()),
             GitErrorKind::Io,
@@ -7590,7 +7676,7 @@ fn restored_endings(
     cancel: &CancelToken,
 ) -> Result<Option<Vec<u8>>, GitError> {
     let target = toplevel.join(path);
-    let working = fs::read(&target).map_err(|err| {
+    let working = crate::files::read(&target).map_err(|err| {
         GitError::new(
             format!("read {}", target.display()),
             GitErrorKind::Io,
@@ -7630,14 +7716,21 @@ const ENDINGS_STAT_MAX_FILES: usize = 400;
 
 /// A hash of what the line-endings scan reads: the modified files with their
 /// size and modification time (the first [`ENDINGS_STAT_MAX_FILES`]).
+/// On an SSH host only the paths count: this runs on the main thread, which
+/// never waits on the network.
 fn endings_inputs(toplevel: &Path, modified: &HashSet<PathBuf>) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut paths: Vec<&PathBuf> = modified.iter().collect();
     paths.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     paths.len().hash(&mut hasher);
+    let remote = crate::files::is_remote(toplevel);
     for path in paths.into_iter().take(ENDINGS_STAT_MAX_FILES) {
         path.hash(&mut hasher);
+        if remote {
+            continue;
+        }
+        // fs: local (SSH hosts skip the stamps above)
         if let Ok(meta) = fs::metadata(toplevel.join(path)) {
             meta.len().hash(&mut hasher);
             meta.modified().ok().hash(&mut hasher);
@@ -7695,15 +7788,30 @@ fn submit_endings_scan(scheduler: &JobScheduler, state: &mut RepoState) {
     files.truncate(ENDINGS_SCAN_MAX_FILES);
     scheduler.submit(JobSpec::read(&key, ENDINGS_SCAN_JOB_LABEL, move |ctx| {
         let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
-        // Read the working files first, each opened and closed at once.
-        let mut read = Vec::new();
-        for (path, oid, exec) in files {
-            let full = toplevel.join(&path);
-            let small = fs::metadata(&full).is_ok_and(|m| m.len() <= LARGE_DIFF_BYTES as u64);
-            if !small || executable(&full).is_some_and(|x| x != exec) {
+        // Read the working files first, each opened and closed at once
+        // (together, in two round trips, on an SSH host).
+        let full: Vec<PathBuf> = files.iter().map(|(path, ..)| toplevel.join(path)).collect();
+        let io = |err: std::io::Error| {
+            GitError::new("line endings scan", GitErrorKind::Io, err.to_string())
+        };
+        let metas = crate::files::metadata_many(&full).map_err(io)?;
+        let (mut wanted, mut wanted_full) = (Vec::new(), Vec::new());
+        for (((path, oid, exec), full), meta) in files.into_iter().zip(full).zip(metas) {
+            let Ok(meta) = meta else {
+                continue;
+            };
+            // Windows has no execute bit; a host and a Unix disk do.
+            let tracks_exec = cfg!(unix) || crate::files::is_remote(&full);
+            if meta.len > LARGE_DIFF_BYTES as u64 || (tracks_exec && meta.executable != exec) {
                 continue;
             }
-            if let Ok(bytes) = fs::read(&full) {
+            wanted.push((path, oid));
+            wanted_full.push(full);
+        }
+        let mut read = Vec::new();
+        let bytes = crate::files::read_many(&wanted_full, LARGE_DIFF_BYTES as u64).map_err(io)?;
+        for ((path, oid), bytes) in wanted.into_iter().zip(bytes) {
+            if let Ok((bytes, false)) = bytes {
                 read.push((path, oid, bytes));
             }
         }
@@ -7720,23 +7828,6 @@ fn submit_endings_scan(scheduler: &JobScheduler, state: &mut RepoState) {
             .collect();
         Ok(JobOutput::EndingsOnly(found))
     }));
-}
-
-/// Whether the file at `path` is executable, where the file system says
-/// (`None` on Windows, where git does not track it).
-fn executable(path: &Path) -> Option<bool> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path)
-            .ok()
-            .map(|m| m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        None
-    }
 }
 
 /// What the shelve and restore jobs refresh: the files and the stash list.
@@ -7879,6 +7970,7 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
     };
     diff.generation = generation;
     diff.loading = true;
+    diff.quiet = false;
     diff.rerun = false;
     diff.inputs = inputs;
     diff.view_spec = view.clone();
@@ -7889,7 +7981,11 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
         scheduler.cancel(job);
     }
     diff.early_sides = None;
-    if image::reads_early(&target) {
+    // A reload on an SSH host reads the sides only once the diff shows
+    // they changed (`submit_image_reread`), not on every refresh.
+    let remote = crate::files::is_remote(&toplevel);
+    let reload_on_host = diff.shown.is_some() && remote;
+    if image::reads_early(&target) && !reload_on_host {
         let (target, toplevel) = (target.clone(), toplevel.clone());
         let job = scheduler.submit(JobSpec::read(&key, IMAGE_SIDES_JOB_LABEL, move |ctx| {
             let sides = image::read_sides_early(
@@ -7942,6 +8038,16 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
             } else {
                 None
             };
+            let fingerprint = remote.then(|| {
+                use std::hash::Hasher;
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                diff.fingerprint(&mut hasher);
+                if let Some(staged) = &staged {
+                    staged.fingerprint(&mut hasher);
+                }
+                crate::diff::hash_debug(&mut hasher, &(&markdown, &syntax, view.is_some()));
+                hasher.finish()
+            });
             Ok(JobOutput::Diff {
                 generation,
                 diff: Box::new(diff),
@@ -7949,6 +8055,7 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
                 markdown,
                 syntax,
                 view,
+                fingerprint,
             })
         })),
     );
@@ -8030,13 +8137,9 @@ fn first_line(
 
 /// The first `bytes` bytes of the file at `path`.
 fn read_head(path: &Path, bytes: usize) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let file = fs::File::open(path).ok()?;
-    let mut head = Vec::with_capacity(bytes);
-    file.take(u64::try_from(bytes).ok()?)
-        .read_to_end(&mut head)
-        .ok()?;
-    Some(head)
+    crate::files::read_limited(path, u64::try_from(bytes).ok()?)
+        .ok()
+        .map(|(head, _)| head)
 }
 
 /// How a conflicted file is coloured: by its name, else by its first line.
@@ -8058,7 +8161,16 @@ struct DiffInputs {
     files: Vec<Option<(u64, Option<std::time::SystemTime>)>>,
 }
 
+/// `None` on an SSH host too: its stamps would wait on the network from the
+/// main thread, so the diff is read again on each refresh.
 fn diff_inputs(state: &RepoState, target: &DiffTarget) -> Option<DiffInputs> {
+    if state
+        .toplevel
+        .as_deref()
+        .is_some_and(crate::files::is_remote)
+    {
+        return None;
+    }
     if matches!(
         target.kind,
         DiffKind::Amend | DiffKind::AmendStaged | DiffKind::Commit | DiffKind::Interdiff
@@ -8075,6 +8187,7 @@ fn diff_inputs(state: &RepoState, target: &DiffTarget) -> Option<DiffInputs> {
     let files = std::iter::once(&target.path)
         .chain(target.original_path.as_ref())
         .map(|path| {
+            // fs: local (SSH hosts return above)
             fs::metadata(toplevel.join(path))
                 .ok()
                 .map(|m| (m.len(), m.modified().ok()))
@@ -8123,7 +8236,20 @@ fn reload_slot_diff(
         return;
     }
     *generation += 1;
-    submit_diff(scheduler, state, slot, *generation);
+    submit_poll_diff(scheduler, state, slot, *generation);
+}
+
+/// Loads a diff again for a poll ([`DiffState::quiet`]).
+fn submit_poll_diff(
+    scheduler: &JobScheduler,
+    state: &mut RepoState,
+    slot: DiffSlot,
+    generation: u64,
+) {
+    submit_diff(scheduler, state, slot, generation);
+    if let Some(diff) = state.diff_mut(slot) {
+        diff.quiet = true;
+    }
 }
 
 /// What a [`LINE_STATES_JOB_LABEL`] job found.
@@ -8172,10 +8298,10 @@ fn read_side(
 ) -> Result<Option<Vec<u8>>, GitError> {
     let bytes = match source {
         StatesSource::Blob(oid) => backend.blob(repo, oid, OLD_FILE_LIMIT, cancel)?,
-        StatesSource::File(path) => {
-            let fits = fs::metadata(path).is_ok_and(|m| m.len() <= OLD_FILE_LIMIT as u64);
-            fits.then(|| fs::read(path).ok()).flatten()
-        }
+        StatesSource::File(path) => match crate::files::read_limited(path, OLD_FILE_LIMIT as u64) {
+            Ok((bytes, false)) => Some(bytes),
+            _ => None,
+        },
         StatesSource::None | StatesSource::Old(_) | StatesSource::TooLarge => None,
     };
     // A UTF-16 side is shown decoded, as its diff is.
@@ -8769,18 +8895,41 @@ fn picks_stale(path: &Path) -> GitError {
 }
 
 /// Stores a finished diff load if it is still the current one.
+/// Returns false when nothing changed: a reload on an SSH host that found
+/// the diff shown (see [`DiffState::same_as_shown`]).
 fn apply_diff(
     state: &mut RepoState,
     slot: DiffSlot,
     kind: EventKind,
     repo: &Path,
     out: &mut Vec<RuntimeEvent>,
-) {
+) -> bool {
     let mut resolve: Option<Box<FileDiff>> = None;
+    let remote = state
+        .toplevel
+        .as_deref()
+        .is_some_and(crate::files::is_remote);
     let Some(current) = state.diff_mut(slot) else {
-        return;
+        return true;
     };
     match kind {
+        // An SSH host's diff loads again on each refresh (its file stamps
+        // would wait on the network): one that found what is shown keeps
+        // the shown generation, so its pictures, sides and line states stay
+        // and nothing draws again.
+        EventKind::Finished(Ok(JobOutput::Diff {
+            generation,
+            fingerprint,
+            ref view,
+            ..
+        })) if remote
+            && generation == current.generation
+            && current.same_as_shown(fingerprint, view.is_some()) =>
+        {
+            current.loading = false;
+            current.generation = current.shown.unwrap_or(generation);
+            return false;
+        }
         EventKind::Finished(Ok(JobOutput::Diff {
             generation,
             diff,
@@ -8788,6 +8937,7 @@ fn apply_diff(
             markdown,
             syntax,
             view,
+            fingerprint,
         })) if generation == current.generation => {
             current.loading = false;
             // A view's old side is its own text, never a blob to read.
@@ -8808,6 +8958,8 @@ fn apply_diff(
                 StatesStatus::None
             };
             current.diff = Some(*diff);
+            current.shown = Some(generation);
+            current.shown_fingerprint = fingerprint;
             settle_images(current);
             current.markdown = markdown;
             current.syntax = syntax;
@@ -8821,7 +8973,7 @@ fn apply_diff(
             current.loading = false;
             current.error = Some(error);
         }
-        _ => return,
+        _ => return true,
     }
     if let (
         Some(staged),
@@ -8845,6 +8997,7 @@ fn apply_diff(
         repo: repo.to_path_buf(),
         slot,
     });
+    true
 }
 
 fn scan_progress(folders: usize, found: usize) -> Progress {
@@ -8863,6 +9016,7 @@ fn scan_progress(folders: usize, found: usize) -> Progress {
 /// a mapped network drive keeps its drive letter rather than the share it
 /// resolves to. Falls back to the input when it does not exist.
 pub fn normalize(path: &Path) -> PathBuf {
+    // fs: local (an ssh:// URL fails here and stays as it is)
     let Ok(canonical) = fs::canonicalize(path) else {
         return path.to_path_buf();
     };

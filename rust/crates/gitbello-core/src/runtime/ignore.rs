@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::changes::IndexEntry;
+use crate::files;
 use crate::ignore::{
     append_lines, can_hide_edits, check, match_form, missing_lines, overwritten_files,
     remove_lines, template_missing, unignore, HiddenPath, IgnoreLine, IgnorePreview, IgnoreRule,
@@ -157,6 +158,7 @@ impl Runtime {
         let mut dir = PathBuf::new();
         for part in common.unwrap_or_default() {
             dir.push(part);
+            // fs: local (Ignore… is greyed on SSH hosts)
             if toplevel.join(&dir).join(".gitignore").is_file() {
                 out.push(PathBuf::from(dir.to_string_lossy().replace('\\', "/")));
             }
@@ -1079,7 +1081,7 @@ fn io_error(path: &Path, err: &std::io::Error) -> GitError {
 }
 
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, GitError> {
-    match fs::read(path) {
+    match files::read(path) {
         Ok(contents) => Ok(Some(contents)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(io_error(path, &err)),
@@ -1088,16 +1090,16 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, GitError> {
 
 fn write_file(path: &Path, contents: &[u8]) -> Result<(), GitError> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| io_error(path, &e))?;
+        files::create_dir_all(parent).map_err(|e| io_error(path, &e))?;
     }
-    fs::write(path, contents).map_err(|e| io_error(path, &e))
+    files::write(path, contents).map_err(|e| io_error(path, &e))
 }
 
 /// Puts `path` back as `before` (deleting it when it did not exist).
 fn restore_file(path: &Path, before: Option<&[u8]>) -> Result<(), GitError> {
     match before {
         Some(contents) => write_file(path, contents),
-        None => match fs::remove_file(path) {
+        None => match files::remove_file(path) {
             Ok(()) => Ok(()),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(io_error(path, &err)),

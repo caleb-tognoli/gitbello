@@ -64,13 +64,15 @@ impl Candidates {
         for blob in blobs {
             blob.hash(&mut hasher);
         }
-        for path in &self.untracked {
+        // One round trip on an SSH host.
+        let full: Vec<PathBuf> = self.untracked.iter().map(|p| toplevel.join(p)).collect();
+        let metas = crate::files::metadata_many(&full).unwrap_or_default();
+        for (i, path) in self.untracked.iter().enumerate() {
             path.hash(&mut hasher);
-            if let Ok(meta) = std::fs::metadata(toplevel.join(path)) {
-                meta.len().hash(&mut hasher);
+            if let Some(Ok(meta)) = metas.get(i) {
+                meta.len.hash(&mut hasher);
                 let modified = meta
-                    .modified()
-                    .ok()
+                    .modified
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
                 modified.hash(&mut hasher);
             }

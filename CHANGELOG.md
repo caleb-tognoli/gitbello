@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Repositories on SSH hosts
+- **Open on SSH host…** opens a repository on another machine over ssh (`user@host:/path`):
+  git runs there, and the tab works as a local one, with diffs, history, shelves, the
+  resolver, Search and Blame, polled every few seconds while it is on screen.
+- Home lists such repositories with a host chip, says why one can't be read ("Can't reach
+  <host>" with Retry, "Unknown host key" with Trust), and a tab whose host drops greys its
+  actions and reconnects on its own. Files there are read-only in the diff; Open terminal
+  opens ssh in the repository.
+
 ### Links in commit messages
 - Web addresses, `#123` issue and pull request numbers (`!123` merge requests on GitLab),
   `owner/repo#123` and commit hashes in a commit's summary and message are links: a click

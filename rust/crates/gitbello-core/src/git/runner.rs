@@ -16,6 +16,7 @@ use super::log::{CommandLog, CommandOutcome};
 use super::progress::{LineSplitter, Progress};
 use super::tally::Tally;
 use super::version::{GitVersion, MIN_GIT_VERSION};
+use crate::ssh::{self, Location, RemoteError, RemoteStream};
 
 /// Environment variables that would redirect git away from the repository we
 /// pass with `-C` (for example when gitbello itself is launched from a hook).
@@ -27,6 +28,17 @@ const SCRUBBED_ENV: &[&str] = &[
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_PREFIX",
+];
+
+/// The environment every git call gets, here or on an SSH host.
+const BASE_ENV: &[(&str, &str)] = &[
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("LC_ALL", "C"),
+    ("LANG", "C"),
+    ("GIT_PAGER", "cat"),
+    // git runs the editor through a shell, where `:` is a no-op.
+    ("GIT_EDITOR", ":"),
+    ("GIT_SEQUENCE_EDITOR", ":"),
 ];
 
 /// How often a running command checks its cancel token.
@@ -157,14 +169,29 @@ impl GitRunner {
         self.command(repo, Access::Write)
     }
 
+    /// A command in `repo`. An `ssh://` repository's command runs on its
+    /// host, with the same environment and flags (docs/SSH.md).
     pub fn command(&self, repo: &Path, access: Access) -> GitCommand {
-        let mut cmd = base_command(&self.git, access);
-        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
-        cmd.arg("-C")
-            .arg(repo)
-            .args(["-c", "core.quotepath=false", "-c", "color.ui=false"]);
+        let exec = match Location::parse(repo) {
+            Some(location) => Exec::Ssh {
+                location,
+                access,
+                env: self.env.to_vec(),
+            },
+            None => {
+                let mut cmd = base_command(&self.git, access);
+                cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
+                cmd.arg("-C").arg(repo).args([
+                    "-c",
+                    "core.quotepath=false",
+                    "-c",
+                    "color.ui=false",
+                ]);
+                Exec::Local(cmd)
+            }
+        };
         GitCommand {
-            cmd,
+            exec,
             repo: repo.to_path_buf(),
             args: Vec::new(),
             stdin: None,
@@ -182,14 +209,7 @@ fn base_command(git: &Path, access: Access) -> Command {
     for var in SCRUBBED_ENV {
         cmd.env_remove(var);
     }
-    cmd.env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
-        .env("GIT_PAGER", "cat")
-        // git runs the editor through a shell, where `:` is a no-op.
-        .env("GIT_EDITOR", ":")
-        .env("GIT_SEQUENCE_EDITOR", ":")
-        .stdin(Stdio::null());
+    cmd.envs(BASE_ENV.iter().copied()).stdin(Stdio::null());
     if access == Access::Read {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
@@ -299,9 +319,21 @@ mod tests {
 
 type ProgressFn = Box<dyn FnMut(Progress) + Send>;
 
+/// Where a command runs: a local git process, or git on an SSH host.
+enum Exec {
+    Local(Command),
+    Ssh {
+        location: Location,
+        access: Access,
+        /// The runner's environment, then the command's own (later wins),
+        /// passed to the host as given.
+        env: Vec<(OsString, OsString)>,
+    },
+}
+
 /// A git invocation being built. Run it with [`GitCommand::run`] or [`GitCommand::stream`].
 pub struct GitCommand {
-    cmd: Command,
+    exec: Exec,
     repo: PathBuf,
     args: Vec<OsString>,
     stdin: Option<Vec<u8>>,
@@ -335,7 +367,9 @@ impl GitOutput {
 
 impl GitCommand {
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
-        self.cmd.arg(arg.as_ref());
+        if let Exec::Local(cmd) = &mut self.exec {
+            cmd.arg(arg.as_ref());
+        }
         self.args.push(arg.as_ref().to_owned());
         self
     }
@@ -352,7 +386,12 @@ impl GitCommand {
     }
 
     pub fn env(mut self, key: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        self.cmd.env(key, value);
+        match &mut self.exec {
+            Exec::Local(cmd) => {
+                cmd.env(key, value);
+            }
+            Exec::Ssh { env, .. } => env.push((key.as_ref().to_owned(), value.as_ref().to_owned())),
+        }
         self
     }
 
@@ -410,11 +449,14 @@ impl GitCommand {
     }
 
     fn execute(&mut self, display: &str) -> Result<GitOutput, GitError> {
+        let cmd = match &mut self.exec {
+            Exec::Local(cmd) => cmd,
+            Exec::Ssh { .. } => return self.execute_ssh(display),
+        };
         if self.stdin.is_some() {
-            self.cmd.stdin(Stdio::piped());
+            cmd.stdin(Stdio::piped());
         }
-        let mut child = self
-            .cmd
+        let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -538,16 +580,121 @@ impl GitCommand {
         })
     }
 
+    /// The sh the host runs for an SSH command: the same environment and
+    /// flags as a local git call, then git (`$GB_GIT`, the git the
+    /// connection picked).
+    fn ssh_code(&self) -> Option<(Location, String)> {
+        let Exec::Ssh {
+            location,
+            access,
+            env,
+        } = &self.exec
+        else {
+            return None;
+        };
+        let mut code = format!("unset {}\n", SCRUBBED_ENV.join(" "));
+        let mut exports: Vec<(String, String)> = BASE_ENV
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        if *access == Access::Read {
+            exports.push(("GIT_OPTIONAL_LOCKS".to_owned(), "0".to_owned()));
+        }
+        exports.extend(env.iter().map(|(k, v)| {
+            (
+                k.to_string_lossy().into_owned(),
+                v.to_string_lossy().into_owned(),
+            )
+        }));
+        for (key, value) in exports {
+            if ssh::protocol::is_env_name(&key) {
+                code.push_str(&format!("export {key}={}\n", ssh::quote(&value)));
+            }
+        }
+        code.push_str(&format!(
+            "exec \"$GB_GIT\" -C {} -c core.quotepath=false -c color.ui=false",
+            ssh::quote_path(&location.path)
+        ));
+        for arg in &self.args {
+            code.push(' ');
+            code.push_str(&ssh::quote(&arg.to_string_lossy()));
+        }
+        code.push('\n');
+        Some((location.clone(), code))
+    }
+
+    fn execute_ssh(&mut self, display: &str) -> Result<GitOutput, GitError> {
+        let Some((location, code)) = self.ssh_code() else {
+            return Err(GitError::new(
+                display,
+                GitErrorKind::Spawn,
+                "not an SSH command",
+            ));
+        };
+        let host = location.host.clone();
+        let stdin = self.stdin.take().unwrap_or_default();
+        let mut lines = LineSplitter::default();
+        let mut progress = self.progress.take();
+        let mut on_stderr = |bytes: &[u8]| {
+            if let Some(progress) = progress.as_mut() {
+                lines.feed(bytes, |line| {
+                    if let Some(update) = Progress::parse(line) {
+                        progress(update);
+                    }
+                });
+            }
+        };
+        let result = ssh::run(&host, &code, &stdin, self.cancel.as_ref(), &mut on_stderr);
+        if let Some(progress) = progress.as_mut() {
+            lines.finish(|line| {
+                if let Some(update) = Progress::parse(line) {
+                    progress(update);
+                }
+            });
+        }
+        match result {
+            Ok(out) if out.code == 0 => Ok(GitOutput {
+                stdout: out.stdout,
+                stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            }),
+            Ok(out) => Err(GitError::from_exit(
+                display,
+                Some(out.code),
+                &out.stdout,
+                &out.stderr,
+            )),
+            Err(err) => Err(remote_error(display, err)),
+        }
+    }
+
     /// Starts git and returns its stdout as a stream, for long output (log, diff).
     /// Call [`GitStream::finish`] after reading to learn whether git succeeded.
     pub fn stream(mut self) -> Result<GitStream, GitError> {
         let display = self.display();
-        if self.stdin.is_some() {
-            self.cmd.stdin(Stdio::piped());
-        }
         let started_at = SystemTime::now();
-        let mut child = self
-            .cmd
+        if let Some((location, code)) = self.ssh_code() {
+            let stdin = self.stdin.take().unwrap_or_default();
+            let remote = ssh::stream(&location.host, &code, &stdin)
+                .map_err(|err| remote_error(&display, err))?;
+            return Ok(GitStream {
+                inner: Some(StreamInner::Ssh(Box::new(remote))),
+                display,
+                repo: self.repo,
+                log: self.log,
+                tally: self.tally,
+                started_at,
+                started: Instant::now(),
+                killed: false,
+                finished: false,
+            });
+        }
+        let Exec::Local(cmd) = &mut self.exec else {
+            return Err(GitError::new(&display, GitErrorKind::Spawn, "no command"));
+        };
+        if self.stdin.is_some() {
+            cmd.stdin(Stdio::piped());
+        }
+        let mut child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -564,10 +711,12 @@ impl GitCommand {
             })
         });
         Ok(GitStream {
-            child,
-            stdout,
-            stderr,
-            writer,
+            inner: Some(StreamInner::Local {
+                child,
+                stdout,
+                stderr,
+                writer,
+            }),
             display,
             repo: self.repo,
             log: self.log,
@@ -624,6 +773,19 @@ fn spawn_reader(
     waiting
 }
 
+/// An SSH request's failure as a git error: a connect failure or dropped
+/// connection is [`GitErrorKind::SshConnect`].
+fn remote_error(display: &str, err: RemoteError) -> GitError {
+    match err {
+        RemoteError::Cancelled { stderr, .. } => GitError::new(
+            display,
+            GitErrorKind::Cancelled,
+            String::from_utf8_lossy(&stderr),
+        ),
+        other => GitError::new(display, GitErrorKind::SshConnect, other.to_string()),
+    }
+}
+
 fn spawn_error(display: &str, err: io::Error) -> GitError {
     let kind = if err.kind() == io::ErrorKind::NotFound {
         GitErrorKind::GitNotFound
@@ -645,10 +807,8 @@ fn spawn_stdin_writer(child: &mut Child, data: Option<Vec<u8>>) -> Option<JoinHa
 /// [`GitStream::finish`] kills the process.
 #[derive(Debug)]
 pub struct GitStream {
-    child: Child,
-    stdout: ChildStdout,
-    stderr: Option<JoinHandle<Vec<u8>>>,
-    writer: Option<JoinHandle<()>>,
+    /// Taken by `finish`.
+    inner: Option<StreamInner>,
     display: String,
     repo: PathBuf,
     log: CommandLog,
@@ -659,6 +819,18 @@ pub struct GitStream {
     finished: bool,
 }
 
+/// A local git process, or a request on an SSH host.
+#[derive(Debug)]
+enum StreamInner {
+    Local {
+        child: Child,
+        stdout: ChildStdout,
+        stderr: Option<JoinHandle<Vec<u8>>>,
+        writer: Option<JoinHandle<()>>,
+    },
+    Ssh(Box<RemoteStream>),
+}
+
 impl GitStream {
     pub fn command(&self) -> &str {
         &self.display
@@ -667,40 +839,63 @@ impl GitStream {
     /// Kills the process; `finish` then reports `Cancelled`.
     pub fn kill(&mut self) {
         self.killed = true;
-        let _ = self.child.kill();
+        match &mut self.inner {
+            Some(StreamInner::Local { child, .. }) => {
+                let _ = child.kill();
+            }
+            Some(StreamInner::Ssh(remote)) => remote.kill(),
+            None => {}
+        }
     }
 
     /// Waits for git to exit and returns its error, if any.
     pub fn finish(mut self) -> Result<(), GitError> {
         self.finished = true;
-        // Drain whatever is left so git is not blocked on a full pipe.
-        let _ = io::copy(&mut self.stdout, &mut io::sink());
-        let status = self
-            .child
-            .wait()
-            .map_err(|err| GitError::new(&self.display, GitErrorKind::Io, err.to_string()));
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
-        }
-        let stderr = self
-            .stderr
-            .take()
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default();
-        let result = match status {
-            Err(err) => Err(err),
-            Ok(_) if self.killed => Err(GitError::new(
-                &self.display,
-                GitErrorKind::Cancelled,
-                String::from_utf8_lossy(&stderr),
-            )),
-            Ok(status) if status.success() => Ok(()),
-            Ok(status) => Err(GitError::from_exit(
-                self.display.clone(),
-                status.code(),
-                b"",
-                &stderr,
-            )),
+        let result = match self.inner.take() {
+            None => Ok(()),
+            Some(StreamInner::Local {
+                mut child,
+                mut stdout,
+                stderr,
+                writer,
+            }) => {
+                // Drain whatever is left so git is not blocked on a full pipe.
+                let _ = io::copy(&mut stdout, &mut io::sink());
+                let status = child
+                    .wait()
+                    .map_err(|err| GitError::new(&self.display, GitErrorKind::Io, err.to_string()));
+                if let Some(writer) = writer {
+                    let _ = writer.join();
+                }
+                let stderr = stderr
+                    .and_then(|handle| handle.join().ok())
+                    .unwrap_or_default();
+                match status {
+                    Err(err) => Err(err),
+                    Ok(_) if self.killed => Err(GitError::new(
+                        &self.display,
+                        GitErrorKind::Cancelled,
+                        String::from_utf8_lossy(&stderr),
+                    )),
+                    Ok(status) if status.success() => Ok(()),
+                    Ok(status) => Err(GitError::from_exit(
+                        self.display.clone(),
+                        status.code(),
+                        b"",
+                        &stderr,
+                    )),
+                }
+            }
+            Some(StreamInner::Ssh(remote)) => match remote.finish() {
+                Ok((0, _)) => Ok(()),
+                Ok((code, stderr)) => Err(GitError::from_exit(
+                    self.display.clone(),
+                    Some(code),
+                    b"",
+                    &stderr,
+                )),
+                Err(err) => Err(remote_error(&self.display, err)),
+            },
         };
         self.record(match &result {
             Ok(()) => (Some(0), CommandOutcome::Succeeded),
@@ -727,15 +922,27 @@ impl GitStream {
 
 impl Read for GitStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.stdout.read(buf)
+        match &mut self.inner {
+            Some(StreamInner::Local { stdout, .. }) => stdout.read(buf),
+            Some(StreamInner::Ssh(remote)) => remote.read(buf),
+            None => Ok(0),
+        }
     }
 }
 
 impl Drop for GitStream {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            match &mut self.inner {
+                Some(StreamInner::Local { child, .. }) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                // Dropping it cancels the request on the host and waits
+                // for its end, so the session can be used again.
+                Some(StreamInner::Ssh(remote)) => remote.kill(),
+                None => {}
+            }
             self.record((None, CommandOutcome::Cancelled));
         }
     }

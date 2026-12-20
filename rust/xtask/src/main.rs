@@ -14,6 +14,7 @@ use anyhow::{bail, Context, Result};
 
 mod bench_startup;
 mod fixture_copy;
+mod fs_access;
 mod quick;
 mod quick_run;
 mod seed;
@@ -30,9 +31,11 @@ commands:
   test [<cargo args>]     cargo test for the whole workspace
   bless-highlight         rewrite the expected syntax tokens of the samples in
                           gitbello-core/tests/highlight (review the diff)
-  check                   fmt --check + clippy -D warnings + test
+  check                   fmt --check + fs-access + clippy -D warnings + test
+  fs-access               gitbello-core reads and writes repository files only
+                          through gitbello_core::files (docs/SSH.md)
   quick [--base <ref>] [--dry-run] [--core <a,b>] [--smoke <a_smoke.gd,...>]
-                          while working: fmt, clippy, unit tests, the core test
+                          while working: fmt, fs-access, clippy, unit tests, the core test
                           modules and smoke tests the changes since <ref>
                           (default main) and the uncommitted ones pick, and
                           the smoke compile pass; prints what it picked and why
@@ -101,6 +104,7 @@ fn main() -> Result<()> {
         "test" => cargo_test(rest),
         "bless-highlight" => bless_highlight(),
         "check" => check(),
+        "fs-access" => fs_access::run(&workspace_dir()),
         "quick" => quick(rest),
         "smoke" => smoke(rest),
         "test-times" => test_times::test_times(rest),
@@ -285,6 +289,7 @@ fn check() -> Result<()> {
     let mut fmt = cargo();
     fmt.args(["fmt", "--all", "--", "--check"]);
     run_cargo_checked(fmt, "cargo fmt --check failed")?;
+    fs_access::run(&workspace_dir())?;
 
     let mut clippy = cargo();
     clippy.args([

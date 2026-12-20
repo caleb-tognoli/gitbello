@@ -3,7 +3,6 @@
 //! put back exactly as it was.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{run_with_paths, CliBackend, GitBackend, IndexWrite};
@@ -49,8 +48,7 @@ const U0_ARGS: &[&str] = &[
 
 /// Removes a temporary index and its lock.
 fn remove_index(index: &Path) {
-    let _ = fs::remove_file(index);
-    let _ = fs::remove_file(index.with_extension("lock"));
+    super::remove_scratch_index(index);
 }
 
 fn null_paths(output: &[u8]) -> Vec<PathBuf> {
@@ -68,10 +66,7 @@ impl CliBackend {
         name: &str,
         cancel: &CancelToken,
     ) -> Result<PathBuf, GitError> {
-        let args = ["rev-parse", "--path-format=absolute", "--git-path", name];
-        Ok(PathBuf::from(
-            self.read(toplevel, &args, cancel)?.stdout_text().trim(),
-        ))
+        self.git_file(toplevel, name, cancel)
     }
 
     /// The tree the ticked changes would commit (built in a temporary
@@ -89,7 +84,7 @@ impl CliBackend {
             .and_then(|()| {
                 self.runner
                     .write(toplevel)
-                    .env("GIT_INDEX_FILE", &index)
+                    .env("GIT_INDEX_FILE", crate::files::host_path(&index))
                     .args(["write-tree"])
                     .cancel_token(cancel)
                     .run()
@@ -131,7 +126,7 @@ impl CliBackend {
         let git = || {
             self.runner
                 .write(toplevel)
-                .env("GIT_INDEX_FILE", &index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(&index))
                 .cancel_token(cancel)
         };
         let result = (|| {
@@ -429,7 +424,9 @@ impl CliBackend {
         if let Err(err) = self.rewrite_history_impl(toplevel, plan, cancel) {
             let paths = self.repo_paths(toplevel, &finish)?;
             let head = self.resolve(toplevel, "HEAD", &finish)?;
-            if detect_operation(&paths.git_dir).is_none() && head.as_deref() == Some(&before) {
+            if matches!(detect_operation(&paths.git_dir), Ok(None))
+                && head.as_deref() == Some(&before)
+            {
                 put_back(&[])?;
             }
             return Err(err);

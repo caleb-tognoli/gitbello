@@ -398,7 +398,13 @@ impl CliBackend {
             .run()?;
         let mut paths = parse_skip_worktree(&output.stdout);
         // A sparse checkout flags the files it leaves out: they are not on disk.
-        paths.retain(|p| toplevel.join(p).symlink_metadata().is_ok());
+        // One round trip on an SSH host.
+        let full: Vec<PathBuf> = paths.iter().map(|p| toplevel.join(p)).collect();
+        let found = crate::files::metadata_many(&full).map_err(|err| {
+            GitError::new("ls-files", crate::git::GitErrorKind::Io, err.to_string())
+        })?;
+        let mut found = found.into_iter();
+        paths.retain(|_| found.next().is_some_and(|meta| meta.is_ok()));
         paths.dedup();
         Ok(paths)
     }
@@ -448,25 +454,21 @@ impl CliBackend {
 
 /// The version of the worktree's index file, when it can be read.
 fn index_version(toplevel: &Path) -> Option<u32> {
-    use std::io::Read;
+    use crate::files;
     let dot_git = toplevel.join(".git");
-    let git_dir = if dot_git.is_dir() {
+    let git_dir = if files::metadata(&dot_git).ok()?.is_folder() {
         dot_git
     } else {
-        let text = std::fs::read_to_string(&dot_git).ok()?;
-        let dir = PathBuf::from(text.trim().strip_prefix("gitdir:")?.trim());
-        if dir.is_absolute() {
-            dir
+        let text = files::read_to_string(&dot_git).ok()?;
+        let dir = text.trim().strip_prefix("gitdir:")?.trim();
+        if dir.starts_with('/') || PathBuf::from(dir).is_absolute() {
+            crate::ssh::on_host_of(toplevel, PathBuf::from(dir))
         } else {
             toplevel.join(dir)
         }
     };
-    let mut header = [0u8; 8];
-    std::fs::File::open(git_dir.join("index"))
-        .ok()?
-        .read_exact(&mut header)
-        .ok()?;
-    (&header[..4] == b"DIRC")
+    let (header, _) = files::read_limited(git_dir.join("index"), 8).ok()?;
+    (header.len() == 8 && &header[..4] == b"DIRC")
         .then(|| u32::from_be_bytes([header[4], header[5], header[6], header[7]]))
 }
 

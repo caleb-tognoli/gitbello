@@ -19,6 +19,8 @@ mod remotes_cmd;
 mod repo_cmds;
 mod restack_cmd;
 mod shelf_cmds;
+mod ssh_bench;
+mod ssh_check;
 mod stack_cmd;
 mod stream_cmd;
 mod syntax_fixture;
@@ -196,6 +198,19 @@ commands:
                                    --repo takes the hosts from its remotes
                                    and the commit from its GitHub remote
 
+  ssh-bench <repo>... [--file <path>] [--search <text>] [--runs N]
+            [--standin] [--ssh-config <file>]
+                                   times a status refresh, history's first rows,
+                                   a file's diff and a Search on each repository
+                                   (folders or ssh:// URLs): median and max
+
+  ssh-check <host|ssh-url> [--trust <fp>] [--timeout <s>] [--standin]
+            [--ssh-config <file>]
+                                   connects as gitbello does: the failure's class
+                                   (an unknown key's fingerprint) or the host's git,
+                                   with connect, first-command and round-trip times;
+                                   --trust adds that key to known_hosts first
+
 Set GITBELLO_LOG=1 to print the git commands a command ran.";
 
 fn main() -> Result<()> {
@@ -253,6 +268,8 @@ fn main() -> Result<()> {
         Some("highlight-bench") => highlight_cmds::bench(rest),
         Some("avatar") => avatar(rest),
         Some("profiles") => profiles_cmd::run(rest),
+        Some("ssh-bench") => ssh_bench::run(rest),
+        Some("ssh-check") => ssh_check::run(rest),
         Some("help" | "--help" | "-h") | None => {
             println!("{USAGE}");
             Ok(())

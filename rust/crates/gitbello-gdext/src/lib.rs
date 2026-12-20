@@ -10,6 +10,7 @@ mod profiles;
 mod push_branches;
 mod repo_session;
 mod runtime_cell;
+mod ssh_hosts;
 mod stack;
 mod title_frame;
 

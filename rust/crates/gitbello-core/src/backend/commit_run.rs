@@ -3,7 +3,6 @@
 //! once, so every commit of the run comes from one snapshot.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::{run_with_paths, CliBackend};
@@ -29,17 +28,8 @@ impl CliBackend {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
-        let args = [
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            SNAPSHOT_INDEX,
-        ];
-        let index = PathBuf::from(self.read(toplevel, &args, cancel)?.stdout_text().trim());
-        let remove = |index: &Path| {
-            let _ = fs::remove_file(index);
-            let _ = fs::remove_file(index.with_extension("lock"));
-        };
+        let index = self.git_file(toplevel, SNAPSHOT_INDEX, cancel)?;
+        let remove = |index: &Path| super::remove_scratch_index(index);
         remove(&index);
         let listed = self.snapshot_in(toplevel, &index, base, paths, cancel);
         remove(&index);
@@ -69,7 +59,7 @@ impl CliBackend {
         let git = || {
             self.runner
                 .write(toplevel)
-                .env("GIT_INDEX_FILE", index)
+                .env("GIT_INDEX_FILE", crate::files::host_path(index))
                 .cancel_token(cancel)
         };
         git().args(["read-tree", base]).run()?;

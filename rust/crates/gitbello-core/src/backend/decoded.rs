@@ -2,7 +2,7 @@
 //! them binary, so their sides are read, decoded to UTF-8, written to a
 //! temporary folder and diffed there with `git diff --no-index`.
 
-use std::fs;
+use std::fs; // fs: local (only on lines marked so)
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,7 +18,7 @@ struct DecodedDir(PathBuf);
 
 impl Drop for DecodedDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.0); // fs: local temp folder
     }
 }
 
@@ -64,8 +64,10 @@ impl CliBackend {
             Ok(None)
         } else if target.kind.reads_working_tree() {
             let file = toplevel.join(&target.path);
-            match fs::metadata(&file) {
-                Ok(meta) if meta.len() <= limit as u64 => fs::read(&file).map(Some).map_err(|_| ()),
+            match crate::files::metadata(&file) {
+                Ok(meta) if meta.len <= limit as u64 => {
+                    crate::files::read(&file).map(Some).map_err(|_| ())
+                }
                 _ => Err(()),
             }
         } else {
@@ -116,13 +118,21 @@ impl CliBackend {
         let (old_path, new_path) = (dir.0.join("a").join(name), dir.0.join("b").join(name));
         for (path, text) in [(&old_path, old), (&new_path, new)] {
             if let Some(parent) = path.parent() {
+                // fs: local temp folder
                 fs::create_dir_all(parent).map_err(|e| io_error(parent, &e))?;
             }
-            fs::write(path, text).map_err(|e| io_error(path, &e))?;
+            fs::write(path, text).map_err(|e| io_error(path, &e))?; // fs: local temp folder
         }
         // The sides are compared byte for byte: git took the file for
         // binary, so no end-of-line conversion applied to it either.
-        let mut cmd = self.runner.read(toplevel).args([
+        // The texts are in memory: for a repository on an SSH host they are
+        // written and diffed here, not sent to the host.
+        let cwd = if crate::files::is_remote(toplevel) {
+            dir.0.clone()
+        } else {
+            toplevel.to_path_buf()
+        };
+        let mut cmd = self.runner.read(&cwd).args([
             "-c",
             "core.autocrlf=false",
             "-c",

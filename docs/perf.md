@@ -1827,3 +1827,41 @@ after (an exported build compiles about 0.4x as long; measured, the lazy windows
 saved about 0.15 s of it). Most of what is left is the repository tab's views,
 one cycle of about 100 scripts (about 2.1 s on the editor binary, 0.85 s
 exported): the target of under 2 s to a usable tab needs those untangled.
+
+## Repositories on SSH hosts
+
+`gitbello-cli ssh-bench <repo>... --file README.md --search GitRunner --runs 10`,
+debug build, Windows (20 cores), on a clone of gitbello (409 commits, 1,915 files,
+README.md edited and a file added), each step after one warm-up, medians (max).
+The host is `tools/ssh_test_host.sh` (alpine, git 2.47) in Docker on the same
+machine, raw (a round trip about 25 ms through Windows' OpenSSH) and with 40 ms
+added by `latency 40` (round trip 44 ms). The local columns compare the build
+before every file access went through `gitbello_core::files` (dd4d2ccb) with the
+one after, run twice each in the same exclusive slot ([SSH.md](SSH.md)).
+
+```text
+step                      local before   local after   Docker raw   Docker +40 ms
+first status (connect)    237–339 ms     227–236 ms    590 ms       842 ms
+status refresh            235 (240)      238 (249)     136 (141)    259 (268)
+                          236 (254)      237 (267)
+history first rows        68 (77)        64 (69)       13 (124)     94 (718)
+                          65 (83)        63 (70)
+diff README.md            34 (40)        30 (33)       5 (5)        45 (62)
+                          29 (33)        30 (42)
+search, 33 files 84 hits  136 (171)      132 (137)     70 (73)      196 (232)
+                          138 (148)      138 (151)
+```
+
+A status refresh is `git status` and move pairing; locally on Windows most of it
+is git's process start and the untracked scan, which Linux git in the container
+does faster. On the host each step costs about one round trip per git call or
+file batch: with 40 ms added, a refresh takes 3 round trips more than raw, a diff
+1, Search about 3 (its files read in chunks of 256 with one round trip each).
+History's slowest first page (718 ms) is the first run after the delay changed.
+
+The core tests over the stand-in host (`*.standin`: Git Bash's sh on the same
+machine) pay 130–200 ms a git call against about 40 ms locally (`GITBELLO_GIT_TALLY`),
+since each call goes through Git Bash spawning its framing tools and sh before git.
+The walks whose operations make many calls run over 5 s for that reason alone:
+restoring one file of a shelf makes 50 calls (about 35 for the rewrite), commit
+and amend 66.

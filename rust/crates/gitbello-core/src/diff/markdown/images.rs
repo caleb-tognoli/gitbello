@@ -2,7 +2,6 @@
 //! in the repository, read at the version of the side that shows them (the
 //! old side for a removed block or span). Web images are not downloaded.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -76,10 +75,8 @@ fn read_image(
         None => None,
         Some(VersionSource::Working(path)) => {
             let path = toplevel.join(path);
-            match fs::metadata(&path) {
-                Ok(meta) if meta.is_file() && meta.len() <= MAX_PICTURE_BYTES as u64 => {
-                    fs::read(&path).ok()
-                }
+            match crate::files::read_limited(&path, MAX_PICTURE_BYTES as u64) {
+                Ok((bytes, false)) => Some(bytes),
                 _ => None,
             }
         }

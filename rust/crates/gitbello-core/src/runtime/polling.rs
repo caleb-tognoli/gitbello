@@ -1,8 +1,8 @@
 //! Refreshing by polling (ARCHITECTURE §3.6): a worktree on a network or
-//! remote file system, or one whose folders could not be watched, gets no
-//! reliable file events, so its status, refs and operation are refreshed on
-//! a timer: often for the worktree on screen in a focused window, rarely
-//! for the rest.
+//! remote file system or an SSH host, or one whose folders could not be
+//! watched, gets no reliable file events, so its status, refs and operation
+//! are refreshed on a timer: often for the worktree on screen in a focused
+//! window, rarely for the rest.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -31,6 +31,8 @@ pub enum WatchMode {
     Remote,
     /// Watching failed (or ran out of watches): polled only.
     Unavailable,
+    /// A repository on an SSH host (docs/SSH.md): polled only.
+    Ssh,
 }
 
 impl WatchMode {
@@ -44,11 +46,12 @@ impl WatchMode {
             Self::Watched => "watched",
             Self::Remote => "remote",
             Self::Unavailable => "unavailable",
+            Self::Ssh => "ssh",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        [Self::Watched, Self::Remote, Self::Unavailable]
+        [Self::Watched, Self::Remote, Self::Unavailable, Self::Ssh]
             .into_iter()
             .find(|mode| mode.name() == name)
     }
@@ -239,6 +242,7 @@ mod tests {
             WatchMode::Watched,
             WatchMode::Remote,
             WatchMode::Unavailable,
+            WatchMode::Ssh,
         ] {
             assert_eq!(WatchMode::from_name(mode.name()), Some(mode));
         }

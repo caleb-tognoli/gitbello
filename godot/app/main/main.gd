@@ -37,6 +37,23 @@ const VIEW_SHORTCUTS: int = 6
 const FAST_FORWARD_ROWS: int = 15
 ## Repositories File → Open recent lists.
 const RECENT_MENU: int = 12
+## What an SSH tab can't do at all (docs/SSH.md), greyed "On an SSH host":
+## the folder isn't on this computer, and files there are read-only.
+const SSH_LOCAL_ONLY: Array[StringName] = [&"repo.show_in_file_manager", &"worktree.show_in_file_manager",
+	&"tab.show_in_file_manager", &"tree.show_folder", &"changes.show_file", &"search.show_file",
+	&"diff.open_file", &"search.open_file", &"worktree.setup", &"search.replace", &"search.replace_all",
+	&"diff.replace", &"diff.replace_all", &"changes.save_file", &"changes.ignore"]
+## While an SSH tab's host can't be reached, the actions of these families
+## are greyed "Disconnected from <host>"…
+const SSH_HOST_FAMILIES: PackedStringArray = ["repo.", "worktree.", "branch.", "commit.", "changes.",
+	"history.", "shelf.", "tag.", "remote.", "search.", "compare.", "file_history.", "blame.",
+	"line_history.", "conflict.", "stack.", "sync.", "operation.", "oplog.", "folded.", "tree.", "diff.",
+	"image.", "edit.undo", "edit.operation_log"]
+## … except those that only show, select, move or copy what is shown, or
+## work without the host.
+const SSH_OFFLINE_WORDS: PackedStringArray = ["copy", "open_terminal", "next", "previous", "select",
+	"collapse", "expand", "toggle", "find", "close", "focus", "cycle_mode", "compact", "detailed",
+	"clone", "add_existing", "scan", "create", "init", "open_ssh", "rows", "refresh"]
 ## Where Help → What's new and Report an issue go.
 const PROJECT_URL: String = "https://github.com/caleb-tognoli/gitbello"
 ## Why a history edit cannot run, by `RepoSession.rewrite_check` reason.
@@ -314,6 +331,8 @@ func _exit_tree() -> void:
 	if OpenWith.target.get_object() == self:
 		OpenWith.target = Callable()
 		OpenWith.launcher = Callable()
+	if ActionRegistry.Action.gate.get_object() == self:
+		ActionRegistry.set_gate(Callable())
 
 
 func _notification(what: int) -> void:
@@ -1169,6 +1188,8 @@ func _on_page_state(page: RepoTab) -> void:
 		return
 	_tabs.set_tab_title(index, page.title())
 	_tabs.set_tab_tooltip(index, page.summary())
+	if _tabs.host_at(index) != page.host_name():
+		_tabs.set_host(index, page.host_name())
 	_update_tab_icons()
 	if index == _tabs.current_tab:
 		_update_view()
@@ -1236,7 +1257,11 @@ func _tab_card(index: int) -> Control:
 		return null
 	var path: String = page.main_worktree()
 	var mode: String = page.session.watch_mode() if page.session != null else "watched"
-	return RepoTabCard.build(page.title(), path if not path.is_empty() else page.repo_path(), page.worktrees(), mode)
+	if path.is_empty():
+		path = page.repo_path()
+	# On an SSH host, user@host:/path as Home shows it.
+	path = String(Core.ssh_location(path).get("display", path))
+	return RepoTabCard.build(page.title(), path, page.worktrees(), mode)
 
 
 ## The app's own pages' tab titles and icons, after a language or theme change.
@@ -1289,11 +1314,25 @@ func _register_home_row_actions() -> void:
 			[&"home.row_show", "Show in file manager", Home.RowItem.SHOW],
 			[&"home.row_terminal", "Open terminal", Home.RowItem.TERMINAL],
 			[&"home.row_copy_path", "Copy path", Home.RowItem.COPY],
-			[&"home.row_remove", "Remove from list", Home.RowItem.REMOVE]]:
+			[&"home.row_remove", "Remove from list", Home.RowItem.REMOVE],
+			[&"home.row_forward_agent", "Forward my ssh agent", Home.RowItem.FORWARD_AGENT]]:
 		var item: Home.RowItem = entry[2]
 		Actions.register(entry[0], entry[1], "Home", func() -> void: _home.run_menu_item(item)).hidden = true
 	Actions.set_visible(&"home.row_pin", func() -> bool: return not pinned.call())
 	Actions.set_visible(&"home.row_unpin", pinned)
+	# A repository on an SSH host (docs/SSH.md): no folder here, and ssh's
+	# agent forwarding per host.
+	var row_host: Callable = func() -> String:
+		return String(Core.ssh_location(String(_home.menu_row().get("path", ""))).get("host", ""))
+	var local_row: Callable = func() -> bool: return String(row_host.call()).is_empty()
+	for id: StringName in [&"home.row_show", &"home.row_relocate"]:
+		var action: ActionRegistry.Action = Actions.get_action(id)
+		action.enabled = local_row
+		action.reason = _says("On an SSH host")
+	Actions.set_visible(&"home.row_forward_agent", func() -> bool: return not local_row.call())
+	Actions.set_checked(&"home.row_forward_agent", func() -> bool:
+		var host: String = String(row_host.call())
+		return not host.is_empty() and Core.forward_agent(host))
 
 
 ## The tab actions beside Close tab: they act on the tab whose menu is open,
@@ -1375,6 +1414,8 @@ func _register_actions() -> void:
 	Actions.register(&"repo.clone", "Clone repository…", "Repository", func() -> void: _library.clone())
 	Actions.register(&"repo.add_existing", "Open repository…", "Repository", _library.add_existing,
 			PackedStringArray(["Ctrl+O"]))
+	Actions.register(&"repo.open_ssh", "Open on SSH host…", "Repository",
+			func() -> void: _library.open_ssh())
 	Actions.register(&"repo.scan", "Scan folder for repositories…", "Repository",
 			func() -> void: _library.scan())
 	Actions.register(&"repo.create", "Create repository…", "Repository", _library.create)
@@ -1828,6 +1869,7 @@ func _register_change_actions() -> void:
 		var path: String = String(FolderHistory.file_source.call())
 		return current_view().session.toplevel().path_join(path) if not path.is_empty() else ""
 	OpenWith.launcher = _open_with
+	ActionRegistry.set_gate(_ssh_gate)
 	var current_commit: ActionRegistry.Action = Actions.register(&"history.go_to_current_commit", "Go to current commit", "History",
 			func() -> void: current_page().history().go_to_current_commit(), PackedStringArray(["F"]),
 			func() -> bool:
@@ -3464,6 +3506,27 @@ func _mode_diff_panel() -> DiffPanel:
 func _open_action() -> StringName:
 	var page: RepoTab = current_page()
 	return &"search.open_file" if page != null and page.view == WorktreeView.View.SEARCH else &"diff.open_file"
+
+
+## Why action `id` can't run on the current tab's SSH host, or "" (the
+## action decides): see `SSH_LOCAL_ONLY` and `SSH_HOST_FAMILIES`.
+func _ssh_gate(id: StringName) -> String:
+	var page: RepoTab = current_page()
+	if page == null or not page.is_ssh():
+		return ""
+	if id in SSH_LOCAL_ONLY:
+		return tr("On an SSH host")
+	var host: String = page.disconnected_host()
+	if host.is_empty():
+		return ""
+	var text: String = String(id)
+	for family: String in SSH_HOST_FAMILIES:
+		if text.begins_with(family):
+			for word: String in SSH_OFFLINE_WORDS:
+				if text.contains(word):
+					return ""
+			return tr("Disconnected from %s") % host
+	return ""
 
 
 ## Opens the file the open action `open` opens with `how` (`OpenWith.launcher`):

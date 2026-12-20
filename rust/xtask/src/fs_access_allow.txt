@@ -1,0 +1,24 @@
+# Files in gitbello-core/src that only touch this computer, never a
+# repository on an SSH host, each with its reason (xtask fs-access).
+apply_patch.rs              # the patch files a user picks or drops, on this computer
+avatars/                    # the avatar cache in the app's cache folder
+backend/profiles.rs         # commit profiles' config files in the app's config folder
+backend/read_cache.rs       # local stamps only: SSH repositories skip the cache
+config.rs                   # the app's settings file
+diff/version.rs             # file versions for Open in ▸, which is greyed on SSH hosts
+git/runner.rs               # finds the local git executable
+git/tally.rs                # a test tally file named by GITBELLO_GIT_TALLY
+launch.rs                   # terminals and scripts started on this computer
+library.rs                  # the app's repository library file
+new_repo.rs                 # init and clone make folders on this computer
+open_with.rs                # apps that open files on this computer
+open_with/                  # apps that open files on this computer
+profiles.rs                 # commit profiles' config files and keys on this computer
+remote_fs.rs                # tells network folders on this computer apart
+runtime/apply_patch.rs      # the patch files a user drops, on this computer
+runtime/profiles.rs         # commit profiles' config files on this computer
+runtime/web_pages.rs        # saved remote tags in the app's cache folder
+ssh/                        # the ssh client's own files (config, known_hosts, keys)
+ui_state.rs                 # the app's window and view state file
+watch.rs                    # the file watcher of local repositories
+worktree_setup.rs           # Worktree setup, which is greyed on SSH hosts

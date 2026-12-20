@@ -125,7 +125,10 @@ func _left_pending(row: int) -> bool:
 func _name_width() -> float:
 	var widest: float = 0.0
 	for row: Dictionary in _rows:
-		widest = maxf(widest, _font().get_string_size(String(row["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size()).x)
+		var width: float = _font().get_string_size(String(row["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size()).x
+		if not String(row.get("host", "")).is_empty():
+			width += HostChip.size_of(self, String(row["host"])).x + _chip_gap()
+		widest = maxf(widest, width)
 	return minf(widest + float(get_theme_constant(&"name_padding", THEME_TYPE)),
 			float(get_theme_constant(&"name_max_width", THEME_TYPE)))
 
@@ -220,8 +223,13 @@ func _draw() -> void:
 	for row: int in _rows.size():
 		var data: Dictionary = _rows[row]
 		var lit_row: bool = (_pick in [Pick.NONE, Pick.DAY] or _pick_row == row) and not _pending(row)
-		_text(String(data["name"]), _rect(row, NAME_COLUMN).grow_side(SIDE_RIGHT, -8.0), HORIZONTAL_ALIGNMENT_LEFT,
-				text if lit_row else muted, true)
+		_name_cell(row, data, text if lit_row else muted)
+		if data.has("unreachable"):
+			# An SSH host that couldn't be read: its error over the week.
+			var week: Rect2 = _rect(row, 0).merge(_rect(row, 6))
+			_text(String(data["unreachable"]), week.grow_side(SIDE_LEFT, -4.0), HORIZONTAL_ALIGNMENT_LEFT,
+					get_theme_color(&"font_color", &"ErrorLabel"))
+			continue
 		var days: Array = data["days"]
 		for day: int in 7:
 			var rect: Rect2 = _rect(row, day)
@@ -255,6 +263,27 @@ func _draw() -> void:
 			_text(str(left), left_rect, HORIZONTAL_ALIGNMENT_CENTER, get_theme_color(&"left_color", THEME_TYPE), true)
 			if _pick == Pick.LEFT and _pick_row == row:
 				_ring(left_rect)
+
+
+## A row's name, with its host chip after it on an SSH host (dimmed when the
+## host couldn't be reached).
+func _name_cell(row: int, data: Dictionary, color: Color) -> void:
+	var rect: Rect2 = _rect(row, NAME_COLUMN).grow_side(SIDE_RIGHT, -8.0)
+	var host: String = String(data.get("host", ""))
+	if host.is_empty():
+		_text(String(data["name"]), rect, HORIZONTAL_ALIGNMENT_LEFT, color, true)
+		return
+	var chip: Vector2 = HostChip.size_of(self, host)
+	var font: Font = get_theme_font(&"name_font", THEME_TYPE)
+	var name_width: float = minf(font.get_string_size(String(data["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size()).x + 1.0,
+			maxf(0.0, rect.size.x - chip.x - _chip_gap()))
+	_text(String(data["name"]), Rect2(rect.position, Vector2(name_width, rect.size.y)), HORIZONTAL_ALIGNMENT_LEFT, color, true)
+	HostChip.draw_on(self, Vector2(rect.position.x + name_width + _chip_gap(), rect.position.y + (rect.size.y - chip.y) / 2.0),
+			chip.y, host, data.has("unreachable"))
+
+
+func _chip_gap() -> float:
+	return float(get_theme_constant(&"tab_gap", HostChip.THEME_TYPE))
 
 
 ## A cell still being read: the empty shade, fainter.
@@ -404,8 +433,10 @@ func _get_tooltip(at_position: Vector2) -> String:
 	if hit.y < 0 or hit.y >= _rows.size():
 		return ""
 	var data: Dictionary = _rows[hit.y]
+	if data.has("unreachable") and hit.x != LEFT_COLUMN:
+		return String(data["unreachable_tip"])
 	if hit.x == NAME_COLUMN:
-		var path: String = String(data["repo"]).replace("\\", "/")
+		var path: String = String(Core.ssh_location(String(data["repo"])).get("display", String(data["repo"]))).replace("\\", "/")
 		return path if String(data["name"]) == path.get_file() else "%s\n%s" % [data["name"], path]
 	if _pending(hit.y) or (hit.x == LEFT_COLUMN and _left_pending(hit.y)):
 		return tr("Reading…")
