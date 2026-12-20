@@ -234,6 +234,17 @@ static func home_row() -> Array:
 		_open(&"home.row_terminal", &"home.row_show"), &"home.row_copy_path", &"", &"home.row_remove"]
 
 
+## A tab's menu (a page's shows the close items alone).
+static func repo_tab() -> Array:
+	return [_open(&"tab.open_terminal", &"tab.show_in_file_manager"), &"tab.copy_path", &"",
+		&"tab.close", &"tab.close_others", &"tab.close_right"]
+
+
+## The menu of the empty space after the tabs.
+static func tab_row() -> Array:
+	return [&"home.open", &"tab.reopen_closed", &"", &"tab.close_all"]
+
+
 ## Compare ▸ for a branch or tag.
 static func compare_ref() -> Dictionary:
 	return ActionMenu.family(_t("Compare"), [&"compare.with_current", &"compare.with"], {

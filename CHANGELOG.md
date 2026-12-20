@@ -6,6 +6,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Tab menus
+- Right-click a repository tab for **Open in ▸**, **Copy path**, **Close**, **Close others**
+  and **Close tabs to the right**; a middle click closes a tab.
+- **Reopen closed tab** (Ctrl+Shift+T, in File and in the menu of the empty space after the
+  tabs, beside Home and **Close all tabs**) brings back the last close where it was, on the
+  worktree it showed; a Close others or Close all tabs comes back whole.
+- **Open terminal here** moves from Ctrl+Shift+T to **Ctrl+Alt+T**.
+- On Windows' title row the empty space after the tabs drags the window, snaps it and
+  maximizes it on a double-click, like the title bar.
+
 ### Network folders and file watching
 - Repositories on network shares, mapped drives, `\\wsl$` and network or FUSE mounts
   (NFS, SMB, sshfs) refresh on their own: gitbello checks them every few seconds while

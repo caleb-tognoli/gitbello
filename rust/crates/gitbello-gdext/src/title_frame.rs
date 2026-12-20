@@ -8,7 +8,10 @@
 //! (the left, right and bottom sizing borders stay, invisible outside the
 //! window), and `WM_NCHITTEST` makes a thin band along the top a sizing border
 //! and the title row's drag area (`set_caption`) the caption, so dragging,
-//! double-clicking and right-clicking it behave as a title bar's do.
+//! double-clicking and right-clicking it behave as a title bar's do. The
+//! empty space after the tabs is a second caption, dragged and double-clicked
+//! the same, but a right-click there goes to the client as a plain click
+//! (gitbello's own menu) instead of opening the system menu.
 //!
 //! Godot's own window procedure handles everything else. One window at a time
 //! (the app's main window).
@@ -22,7 +25,7 @@ pub fn enable(_hwnd: isize, _on: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-pub fn set_caption(_hwnd: isize, _rect: [i32; 4]) {}
+pub fn set_caption(_hwnd: isize, _drag: [i32; 4], _tabs: [i32; 4]) {}
 
 #[cfg(not(windows))]
 pub fn active(_hwnd: isize) -> bool {
@@ -32,6 +35,7 @@ pub fn active(_hwnd: isize) -> bool {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod imp {
+    use gitbello_core::window_caption::{caption_at, Caption};
     use std::ffi::c_void;
     use std::sync::Mutex;
 
@@ -85,6 +89,11 @@ mod imp {
     const WM_NCCALCSIZE: u32 = 0x0083;
     const WM_NCHITTEST: u32 = 0x0084;
     const WM_NCDESTROY: u32 = 0x0082;
+    const WM_NCRBUTTONDOWN: u32 = 0x00A4;
+    const WM_NCRBUTTONUP: u32 = 0x00A5;
+    const WM_RBUTTONDOWN: u32 = 0x0204;
+    const WM_RBUTTONUP: u32 = 0x0205;
+    const MK_RBUTTON: usize = 0x0002;
     const HTCLIENT: isize = 1;
     const HTCAPTION: isize = 2;
     const HTTOP: isize = 12;
@@ -104,6 +113,8 @@ mod imp {
         previous: isize,
         /// The drag area in client pixels: left, top, right, bottom.
         caption: Rect,
+        /// The empty space after the tabs, the same way.
+        tabs: Rect,
     }
 
     static FRAME: Mutex<Option<Frame>> = Mutex::new(None);
@@ -139,6 +150,7 @@ mod imp {
                         hwnd,
                         previous,
                         caption: Rect::default(),
+                        tabs: Rect::default(),
                     });
                 }
                 (false, Some(current)) if current.hwnd == hwnd => {
@@ -166,19 +178,35 @@ mod imp {
         on
     }
 
-    /// Sets the drag area of the hooked window, in client pixels
-    /// (left, top, right, bottom).
-    pub fn set_caption(hwnd: isize, rect: [i32; 4]) {
+    /// Sets the hooked window's drag area and the empty space after its
+    /// tabs, in client pixels (left, top, right, bottom).
+    pub fn set_caption(hwnd: isize, drag: [i32; 4], tabs: [i32; 4]) {
+        let rect = |r: [i32; 4]| Rect {
+            left: r[0],
+            top: r[1],
+            right: r[2],
+            bottom: r[3],
+        };
         if let Ok(mut frame) = FRAME.lock() {
             if let Some(frame) = frame.as_mut().filter(|frame| frame.hwnd == hwnd) {
-                frame.caption = Rect {
-                    left: rect[0],
-                    top: rect[1],
-                    right: rect[2],
-                    bottom: rect[3],
-                };
+                frame.caption = rect(drag);
+                frame.tabs = rect(tabs);
             }
         }
+    }
+
+    fn corners(rect: Rect) -> [i32; 4] {
+        [rect.left, rect.top, rect.right, rect.bottom]
+    }
+
+    /// The client point of a message's screen position (`lparam`).
+    unsafe fn client_point(hwnd: Hwnd, lparam: isize) -> Point {
+        let mut point = Point {
+            x: (lparam & 0xffff) as i16 as i32,
+            y: ((lparam >> 16) & 0xffff) as i16 as i32,
+        };
+        ScreenToClient(hwnd, &mut point);
+        point
     }
 
     /// Whether `hwnd`'s frame is hooked.
@@ -218,9 +246,9 @@ mod imp {
         wparam: usize,
         lparam: isize,
     ) -> isize {
-        let (previous, caption) = match FRAME.lock() {
+        let (previous, caption, tabs) = match FRAME.lock() {
             Ok(frame) => match frame.as_ref().filter(|frame| frame.hwnd == hwnd as isize) {
-                Some(frame) => (frame.previous, frame.caption),
+                Some(frame) => (frame.previous, frame.caption, frame.tabs),
                 None => return DefWindowProcW(hwnd, msg, wparam, lparam),
             },
             Err(_) => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -246,11 +274,7 @@ mod imp {
                 if hit != HTCLIENT {
                     return hit;
                 }
-                let mut point = Point {
-                    x: (lparam & 0xffff) as i16 as i32,
-                    y: ((lparam >> 16) & 0xffff) as i16 as i32,
-                };
-                ScreenToClient(hwnd, &mut point);
+                let point = client_point(hwnd, lparam);
                 if IsZoomed(hwnd) == 0 {
                     // The top sizing border, inside the client (the other
                     // three are Windows' own, outside it).
@@ -269,15 +293,26 @@ mod imp {
                         };
                     }
                 }
-                let inside = point.x >= caption.left
-                    && point.x < caption.right
-                    && point.y >= caption.top
-                    && point.y < caption.bottom;
-                if inside {
-                    HTCAPTION
-                } else {
-                    HTCLIENT
+                match caption_at(point.x, point.y, corners(caption), corners(tabs)) {
+                    Caption::None => HTCLIENT,
+                    Caption::Drag | Caption::Tabs => HTCAPTION,
                 }
+            }
+            // A right-click in the tab row's caption goes to the client as a
+            // plain one (gitbello's menu there), not to the system menu.
+            WM_NCRBUTTONDOWN | WM_NCRBUTTONUP if wparam as isize == HTCAPTION => {
+                let point = client_point(hwnd, lparam);
+                if caption_at(point.x, point.y, corners(caption), corners(tabs)) != Caption::Tabs {
+                    return CallWindowProcW(previous, hwnd, msg, wparam, lparam);
+                }
+                let (client_msg, keys) = if msg == WM_NCRBUTTONDOWN {
+                    (WM_RBUTTONDOWN, MK_RBUTTON)
+                } else {
+                    (WM_RBUTTONUP, 0)
+                };
+                let position = ((point.y as u16 as isize) << 16) | (point.x as u16 as isize);
+                CallWindowProcW(previous, hwnd, client_msg, keys, position);
+                0
             }
             WM_NCDESTROY => {
                 if let Ok(mut frame) = FRAME.lock() {

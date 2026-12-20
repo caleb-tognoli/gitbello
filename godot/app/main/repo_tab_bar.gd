@@ -3,7 +3,11 @@ extends TabBar
 ## The repo tabs (UX.md Repo tabs). A repository tab's leading icon is its
 ## `StatusMarker`, drawn at the marker's small size, or the job spinner while
 ## its repository runs a job; an app page's tab shows the page's icon. A
-## repository tab's tooltip is a `RepoTabCard` from `card_for`.
+## repository tab's tooltip is a `RepoTabCard` from `card_for`. A middle
+## click on a tab asks to close it (`tab_middle_clicked`).
+
+## Tab `index` was middle-clicked.
+signal tab_middle_clicked(index: int)
 
 ## `func(index: int) -> Control`: the tooltip card of tab `index`, or null for
 ## the tab's plain tooltip.
@@ -48,6 +52,19 @@ func _notification(what: int) -> void:
 		for index: int in tab_count:
 			if _markers.has(get_tab_metadata(index)):
 				_show(index)
+
+
+func _gui_input(event: InputEvent) -> void:
+	var button: InputEventMouseButton = event as InputEventMouseButton
+	if button == null or button.button_index != MOUSE_BUTTON_MIDDLE:
+		return
+	var index: int = get_tab_idx_at_point(button.position)
+	if index < 0:
+		return
+	accept_event()
+	# On release, as browsers do: a press alone closes nothing.
+	if not button.pressed:
+		tab_middle_clicked.emit(index)
 
 
 func _make_custom_tooltip(_for_text: String) -> Object:

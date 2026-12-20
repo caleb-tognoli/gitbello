@@ -174,9 +174,12 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   frame; gdext's `title_frame` subclasses its window procedure (hand-written Win32
   bindings, like `live_resize`): `WM_NCCALCSIZE` gives the caption's rows to the client
   (inset by the sizing border when maximized) and `WM_NCHITTEST` answers a thin band along
-  the top as the top sizing border and the drag area (`Core.set_title_caption`, in client
-  pixels) as the caption, so Windows keeps snapping, Win+arrows, the work area, the window
-  menu, the outline, rounded corners and shadow. The `system_title_bar` setting releases
+  the top as the top sizing border and the drag area and the empty space after the tabs
+  (`Core.set_title_caption`, in client pixels; `gitbello_core::window_caption` tells them
+  apart) as the caption, so Windows keeps snapping, Win+arrows, the work area, the window
+  menu, the outline, rounded corners and shadow. A right-click in the tabs' space is
+  handed to the client as `WM_RBUTTONDOWN`/`UP` (the tab row's menu) instead of opening
+  the window menu. The `system_title_bar` setting releases
   the hook at once (UX.md, Title row). The hook goes on before `WindowMemory` restores the
   window (which corrects Godot's placing for the frame it no longer shows) and only from
   the scene that placed the app's window (`TitleRow.owns_window`: `Boot`, or a `Main` that

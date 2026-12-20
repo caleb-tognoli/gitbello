@@ -4,8 +4,9 @@ extends Node
 ## their hover style drawn in (pushed moves hover nothing in a window the OS
 ## mouse is not over), the row of an app without the focus, and
 ## Settings → Interface → Use the system title bar on (the menus in a row of
-## their own). Each shot prints the row's buttons with their tooltips and the
-## strip's style. The window stays windowed: maximized states need a real
+## their own). Each shot prints the row's buttons with their tooltips, the
+## strip's style and the two captions (the drag area and the empty space after
+## the tabs) the frame hook gets. The window stays windowed: maximized states need a real
 ## window (the manual test script).
 ## Usage: godot --path godot res://tests/visual/title_row_screenshots.tscn --
 ##        --repo=<CLI fixture repo> --out=<dir>
@@ -89,6 +90,7 @@ func _shot(file_name: String) -> void:
 	print("SHOT ", crop_path)
 	var row: TitleRow = _main.title_row()
 	print("  strip: %s, title row: %s" % [(row.get_parent() as Control).theme_type_variation, row.is_title_row()])
+	print("  captions (client px): drag %s, tab row %s" % [row.caption_rect(), row.tab_caption_rect()])
 	for button_name: String in ["Minimize", "Maximize", "Close"]:
 		var button: Button = row.window_button(button_name)
 		print("  %s: shown %s, tooltip %s, rect %s, alpha %.2f" % [button_name, button.is_visible_in_tree(),

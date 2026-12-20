@@ -4,8 +4,10 @@ extends Node
 ## a branch's (with Compare ▸ beside it), the current branch's and a tag's
 ## menus, a graph label's menu (no title row), a worktree chip's (with Open in ▸, then Branch ▸),
 ## the Changes list's menu on one file (with Open in ▸) and on two (titled "2 files"), the Sync menu,
-## Home's row and Add menus, then the commit menu and the Changes list's menu (with
-## Open in ▸) in the light theme. Every
+## Home's row and Add menus, a repository tab's menu (with Open in ▸), Home's tab
+## menu, the menu of the empty space after the tabs (Reopen closed tab on, Home's
+## tab closed), then the commit menu, the Changes list's menu (with Open in ▸), the
+## repository tab's and the tab row's menus in the light theme. Every
 ## menu's items are printed, submenus indented, greyed ones with why.
 ## With --tree-repo=<dir> (a repository with files in folders, a `topic`
 ## branch and a shelf, such as the one file_tree_screenshots builds), a
@@ -172,6 +174,9 @@ func _ready() -> void:
 		await _shot("home-row-menu", home.row_menu())
 		home.row_menu().hide()
 
+	# The tabs' menus: repo-1's, Home's, and the empty space's after them.
+	await _tab_menus(true)
+
 	# A folder row's menu in each list shown as a tree.
 	if not _tree_repo.is_empty():
 		await _folder_menus(_tree_repo)
@@ -197,10 +202,41 @@ func _ready() -> void:
 	light_list.context_menu_requested.emit(0, Vector2(120, light_list.row_height() * 0.5))
 	await _shot("changes-list-menu-light", page.changes().context_menu())
 	page.changes().context_menu().hide()
+	await _tab_menus(false)
 
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
 	get_tree().quit(0)
+
+
+## A repository tab's menu and the tab row's (with `pages`, Home's tab menu
+## first, then Home's tab closed so Reopen closed tab is on), "-light" past
+## the dark theme.
+func _tab_menus(pages: bool) -> void:
+	var suffix: String = "" if pages else "-light"
+	var bar: RepoTabBar = _main.tab_bar()
+	var menu: ActionMenu = _main.tab_menu()
+	await get_tree().process_frame
+	var rect: Rect2 = bar.get_tab_rect(0)
+	_anchor = bar.get_global_rect().position + rect.position + Vector2(rect.size.x * 0.5, rect.size.y)
+	_beside = tr("Open in")
+	_main.open_tab_menu(0, _anchor)
+	await _shot("repo-tab-menu" + suffix, menu)
+	menu.hide()
+	if pages:
+		var home_tab: int = bar.tab_count - 1
+		rect = bar.get_tab_rect(home_tab)
+		_anchor = bar.get_global_rect().position + rect.position + Vector2(rect.size.x * 0.5, rect.size.y)
+		_main.open_tab_menu(home_tab, _anchor)
+		await _shot("home-tab-menu", menu)
+		menu.hide()
+		_main.close_tab(home_tab)
+		await get_tree().process_frame
+	var spacer: Control = _main.title_row().tab_caption
+	_anchor = spacer.get_global_rect().position + Vector2(40.0, spacer.size.y * 0.5)
+	_main.open_tab_row_menu(_anchor)
+	await _shot("tab-row-menu" + suffix, menu)
+	menu.hide()
 
 
 ## The folder menus of Changes, a commit's files, Compare and a shelf on

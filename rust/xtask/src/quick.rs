@@ -139,6 +139,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/ui_state.rs", &["library"]),
     ("src/undo_order.rs", &["ignore", "reset"]),
     ("src/web_links.rs", &["remotes"]),
+    ("src/window_caption.rs", &[]),
     ("src/worktree_setup.rs", &["worktrees"]),
 ];
 

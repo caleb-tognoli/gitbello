@@ -3,7 +3,7 @@ extends SmokeTest
 ## the file's row, Save file (Ctrl+S), "Save and proceed / Cancel" before
 ## ticking, Discard and Commit, Settings' Save edits without asking, "Save /
 ## Discard / Cancel" before showing another file, view or tab, closing the
-## tab or quitting, Edit → Undo of a save, and the strip of a file changed on
+## tab (alone, or with Close all tabs) or quitting, Edit → Undo of a save, and the strip of a file changed on
 ## disk (Reload, Overwrite, and Save asking first).
 ## Uses fixture `repo-20` (and opens `repo-19` as a second tab); GDScript
 ## only writes app.txt, the app runs git. Skipped without `--fixtures`.
@@ -156,6 +156,11 @@ func run() -> void:
 	await get_tree().process_frame
 	expect(main.current_page() == page, "Cancel stays on the tab")
 	expect(other != null and main.tab_count() == 2, "the other tab opened behind")
+	Actions.run_action(&"tab.close_all")
+	expect(_dialog_says("|Save|Discard|app.txt"), "Close all tabs asks for the tab with edits first")
+	_unsaved.answer("cancel")
+	await get_tree().process_frame
+	expect_eq(main.tab_count(), 2, "Cancel stops the rest: both tabs stay open")
 	main.close_tab(_index_of(main, other))
 	expect_eq(main.tab_count(), 1, "a tab without edits closes without a question")
 	main.close_tab(_index_of(main, page))

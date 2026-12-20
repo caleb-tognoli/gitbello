@@ -1646,15 +1646,16 @@ impl AppCore {
         crate::title_frame::enable(hwnd as isize, on)
     }
 
-    /// The hooked window's drag area (dragged and double-clicked as its title
-    /// bar), in client pixels.
+    /// The hooked window's drag area and the empty space after its tabs
+    /// (both dragged and double-clicked as its title bar; a right-click in
+    /// the tabs' one reaches the window), in client pixels.
     #[func]
-    fn set_title_caption(&self, hwnd: i64, rect: Rect2i) {
-        let end = rect.end();
-        crate::title_frame::set_caption(
-            hwnd as isize,
-            [rect.position.x, rect.position.y, end.x, end.y],
-        );
+    fn set_title_caption(&self, hwnd: i64, drag: Rect2i, tabs: Rect2i) {
+        let corners = |rect: Rect2i| {
+            let end = rect.end();
+            [rect.position.x, rect.position.y, end.x, end.y]
+        };
+        crate::title_frame::set_caption(hwnd as isize, corners(drag), corners(tabs));
     }
 
     /// Whether the window `hwnd`'s frame is hooked (`set_title_frame`).

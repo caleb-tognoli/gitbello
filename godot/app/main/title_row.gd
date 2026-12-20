@@ -7,8 +7,10 @@ extends HBoxContainer
 ## outline, rounded corners and shadow); gdext's frame hook gives the title
 ## bar's rows to the client and makes the drag area the caption, so dragging,
 ## double-clicking and right-clicking it act as on a title bar (docs/UX.md,
-## Title row). Elsewhere it holds the menus alone under the system's title
-## bar. Loads fast: `Boot` builds one before the app's scripts load.
+## Title row). `tab_caption`, the empty space after the tabs, is a second
+## caption: dragged and double-clicked the same, but right-clicked it opens
+## gitbello's own menu (the hook hands that click to the window). Elsewhere
+## it holds the menus alone under the system's title bar. Loads fast: `Boot` builds one before the app's scripts load.
 
 ## Asked to close the window (the Close button): `Main` asks about unsaved
 ## edits first.
@@ -32,6 +34,16 @@ var _maximize: Button = Button.new()
 var _close: Button = Button.new()
 var _dimmed: bool = false
 var _caption_queued: bool = false
+
+## The empty space after the tabs (`Main`'s spacer): a caption too on the
+## title row, while it shows.
+var tab_caption: Control = null:
+	set(value):
+		tab_caption = value
+		if value != null:
+			value.item_rect_changed.connect(_queue_caption)
+			value.visibility_changed.connect(_queue_caption)
+		_queue_caption()
 
 
 ## Whether the window shows gitbello's title row instead of the system's
@@ -135,8 +147,20 @@ func drag_area() -> Control:
 ## The drag area in the window's client pixels (what the frame hook treats
 ## as the caption).
 func caption_rect() -> Rect2i:
-	var transform: Transform2D = get_viewport().get_final_transform() * _drag.get_global_transform_with_canvas()
-	var rect: Rect2 = transform * Rect2(Vector2.ZERO, _drag.size)
+	return _client_rect(_drag)
+
+
+## The empty space after the tabs in the window's client pixels (the
+## second caption), or an empty rect while it is hidden.
+func tab_caption_rect() -> Rect2i:
+	if tab_caption == null or not tab_caption.is_visible_in_tree():
+		return Rect2i()
+	return _client_rect(tab_caption)
+
+
+func _client_rect(control: Control) -> Rect2i:
+	var transform: Transform2D = get_viewport().get_final_transform() * control.get_global_transform_with_canvas()
+	var rect: Rect2 = transform * Rect2(Vector2.ZERO, control.size)
 	return Rect2i(Vector2i(rect.position.round()), Vector2i(rect.size.round()))
 
 
@@ -199,20 +223,31 @@ func _send_caption() -> void:
 	var hwnd: int = window_handle(get_window())
 	if hwnd == 0 or not Core.title_frame_active(hwnd):
 		return
-	Core.set_title_caption(hwnd, caption_rect() if is_title_row() else Rect2i())
+	if is_title_row():
+		Core.set_title_caption(hwnd, caption_rect(), tab_caption_rect())
+	else:
+		Core.set_title_caption(hwnd, Rect2i(), Rect2i())
 
 
 ## Without the frame hook (a test's window), the drag area moves the window
 ## itself; with it, Windows does (the area is the caption).
 func _on_drag_input(event: InputEvent) -> void:
 	var button: InputEventMouseButton = event as InputEventMouseButton
-	if button == null or not button.pressed or button.button_index != MOUSE_BUTTON_LEFT:
-		return
-	accept_event()
+	if button != null and caption_input(button):
+		accept_event()
+
+
+## Acts on a left press in a caption (the drag area or `tab_caption`) on the
+## title row as a title bar does: drags the window, or maximizes it on a
+## double-click. Whether it acted (nothing off the title row).
+func caption_input(button: InputEventMouseButton) -> bool:
+	if not button.pressed or button.button_index != MOUSE_BUTTON_LEFT or not is_title_row():
+		return false
 	if button.double_click:
 		if DisplayServer.window_maximize_on_title_dbl_click():
 			toggle_maximized()
 		elif DisplayServer.window_minimize_on_title_dbl_click():
 			minimize()
-		return
+		return true
 	DisplayServer.window_start_drag(get_window().get_window_id())
+	return true

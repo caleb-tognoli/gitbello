@@ -25,7 +25,7 @@ Built from the action registry with `ActionMenu` (see [MENUS_AND_TOOLTIPS.md](ME
 
 On Windows the menu bar is the window's title row (`TitleRow`): gitbello draws the row where the system's title bar was, giving the content that row back. The window keeps its Windows frame, so Windows still snaps it, moves it with Win+arrows, maximizes it to the work area and draws its outline, rounded corners and shadow.
 - **Layout:** the menus from the left edge, then an empty drag area, then the minimize, maximize and close buttons as Windows 11 draws them (46 px wide, the row's full height; Close turns red under the mouse). The tabs keep their own row under it.
-- **Window:** the empty area is the title bar: dragging it moves the window (snapping included), double-clicking maximizes or restores, right-clicking (or Alt+Space) opens the window menu. Maximized, Maximize shows Restore down and the window's top-right pixel is on Close. The edges resize the window as usual; along the top, a thin band of the row does.
+- **Window:** the empty area is the title bar: dragging it moves the window (snapping included), double-clicking maximizes or restores, right-clicking (or Alt+Space) opens the window menu. The empty space after the tabs is a title bar too (dragged and double-clicked the same, while the tabs leave room for it), but right-clicking it opens the tab row's menu (see **Repo tabs**): the frame hook hands that click to the window instead of opening the window menu. Maximized, Maximize shows Restore down and the window's top-right pixel is on Close. The edges resize the window as usual; along the top, a thin band of the row does.
 - **Focus:** while another app has the focus the menus and buttons dim.
 - **Not there:** the snap layouts that show when hovering a system Maximize (Win+Z still opens them).
 - **Settings → Interface → Use the system title bar** (Windows only, off by default) gives the window back the system's title bar with the menus in a row of their own under it, at once. Linux keeps the system's title bar and the menu row; macOS uses the global menu.
@@ -41,6 +41,9 @@ One tab per repo, never per worktree; the title is the repo name. Besides reposi
 - The tab-strip **+** opens Home in a Home tab.
 - Every tab can be dragged anywhere; a new repository tab opens last, or before a Home tab that sits last. Open tabs (pages included) are saved in their order with the selected one and restored at launch: the window opens at once with them in place, each repository tab spinning until it opens, the selected one first and the others one by one after it (choosing or closing one early works; docs/STARTUP.md); Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab work on every tab.
 - Opening a linked worktree's path (open dialog, recent list, command line, drag and drop, restored tabs) focuses its repo's tab and selects that worktree's chip.
+- **Tab menu** (right-click a tab, `Menus.repo_tab`): Open in ▸ (terminal, file manager) and Copy path for the worktree the tab shows | Close, Close others, Close tabs to the right. A page's tab shows the close items alone. A middle click closes a tab. From the palette the close actions act on the shown tab.
+- **Tab row menu** (right-click the empty space after the tabs, `Menus.tab_row`): Home, Reopen closed tab | Close all tabs. With the system title bar a double-click there does nothing.
+- **Reopen closed tab** (Ctrl+Shift+T, also in File and the palette) brings back the last close, for this run only (`ClosedTabs`, 20 closes): each tab where it was, a repository on the worktree it showed, the tab that was shown shown again. Close others, Close tabs to the right and Close all tabs are one close: they come back together. A tab opened again since (Home, Ctrl+N, Open recent) is skipped. Closing several tabs asks about unsaved edits tab by tab; Cancel keeps that tab and the ones after it open.
 - In code a page kind is a `TabPage` (kind, title, icon, node) registered with `Main.add_page_kind` and opened with `Main.open_page(kind)`; the config's `open_tabs` saves it as `page:<kind>`.
 
 ## Untrusted folders
@@ -388,6 +391,8 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 |---|---|
 | Ctrl+K / Ctrl+Shift+P | command palette |
 | Ctrl+Tab / Ctrl+Shift+Tab | next / previous repo tab |
+| Ctrl+Shift+T | reopen closed tab |
+| Ctrl+Alt+T | open a terminal in the shown worktree |
 | Ctrl+1 … Ctrl+9 | select worktree chip 1–9 |
 | Ctrl+` | previous worktree |
 | Ctrl+Shift+W | worktree list |

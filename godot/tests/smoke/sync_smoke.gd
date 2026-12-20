@@ -123,7 +123,7 @@ func run() -> void:
 
 	# The smoke config's terminal does not exist: a toast says so.
 	var before: int = toasts.toast_count()
-	press("Ctrl+Shift+T")
+	press("Ctrl+Alt+T")
 	expect(await wait_until(func() -> bool: return toasts.toast_count() > before), "a missing terminal is reported")
 
 	# The fetch read the remote's tags: Push tag only for a tag it lacks.

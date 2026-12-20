@@ -81,6 +81,13 @@ var _activity_host: Control = Control.new()
 var _spinner: Timer = Timer.new()
 var _spin_frame: int = 0
 var _fit_queued: bool = false
+## What Reopen closed tab brings back.
+var _closed: ClosedTabs = ClosedTabs.new()
+## The tab a tab's menu was opened on, while that menu fills and runs (the
+## tab actions act on it, else on the shown tab).
+var _menu_tab: Control = null
+## A tab's menu, and the menu of the empty space after the tabs.
+var _tab_menu: ActionMenu = ActionMenu.new()
 
 @onready var _menu_strip: Control = %MenuStrip
 @onready var _menu_bar: AppMenuBar = %MenuBar
@@ -174,7 +181,15 @@ func _ready() -> void:
 	_tabs.card_for = _tab_card
 	_tabs.tab_changed.connect(_on_tab_changed)
 	_tabs.tab_close_pressed.connect(close_tab)
+	_tabs.tab_middle_clicked.connect(close_tab)
+	_tabs.tab_rmb_clicked.connect(func(index: int) -> void:
+		open_tab_menu(index, _tabs.get_screen_position() + _tabs.get_local_mouse_position()))
 	_tabs.active_tab_rearranged.connect(_on_tab_rearranged)
+	_tab_spacer.gui_input.connect(_on_tab_row_input)
+	_tab_strip.gui_input.connect(_on_tab_row_input)
+	_title_row.tab_caption = _tab_spacer
+	_tab_menu.name = "TabMenu"
+	add_child(_tab_menu)
 	_tab_row.resized.connect(_queue_fit_tabs)
 	_add_button.icon = AppTheme.icon(&"Add")
 	_add_button.pressed.connect(func() -> void: Actions.run_action(&"home.open"))
@@ -618,14 +633,60 @@ func _on_clone_finished(path: String) -> void:
 ## first.
 func close_tab(index: int) -> void:
 	var node: Control = _node_at(index)
-	if node == null:
-		return
+	if node != null:
+		var nodes: Array[Control] = [node]
+		close_tabs(nodes)
+
+
+## Closes the tabs showing `nodes`, in order, as one entry of Reopen closed
+## tab. A repository with unsaved edits asks first; Cancel keeps it and the
+## tabs after it open. `done` runs once every tab is closed.
+func close_tabs(nodes: Array[Control], done: Callable = Callable()) -> void:
+	_close_next(nodes, _closed.begin(), _node_at(_tabs.current_tab), done)
+
+
+func _close_next(nodes: Array[Control], entry: Array, shown: Control, done: Callable) -> void:
+	for i: int in nodes.size():
+		var item: Variant = nodes[i]
+		if not is_instance_valid(item):
+			continue
+		var node: Control = item as Control
+		var index: int = _tab_of(node)
+		if index < 0:
+			continue
+		var page: RepoTab = node as RepoTab
+		if page != null:
+			var unsaved: WorktreeView = page.unsaved_view()
+			if unsaved != null:
+				var rest: Array[Control] = []
+				rest.assign(nodes.slice(i))
+				unsaved.leave_edits(func() -> void: _close_next(rest, entry, shown, done))
+				return
+		ClosedTabs.add(entry, _closed_record(index, node == shown))
+		_close_node(node, index)
+	if done.is_valid():
+		done.call()
+
+
+## What Reopen closed tab needs to bring tab `index` back.
+func _closed_record(index: int, shown: bool) -> Dictionary:
+	var node: Control = _node_at(index)
+	var path: String = ""
+	if node is PendingTab:
+		path = (node as PendingTab).path
+	elif node is RepoTab:
+		path = (node as RepoTab).repo_path()
+	var kind: TabPage = _kind_of(node)
+	if not path.is_empty():
+		return {"path": path, "index": index, "current": shown}
+	if kind != null:
+		return {"page": kind.kind, "index": index, "current": shown}
+	return {}
+
+
+func _close_node(node: Control, index: int) -> void:
 	var page: RepoTab = node as RepoTab
 	if page != null:
-		var unsaved: WorktreeView = page.unsaved_view()
-		if unsaved != null:
-			unsaved.leave_edits(func() -> void: close_tab(_tab_of(page)))
-			return
 		page.close_all()
 		page.queue_free()
 	var pending: PendingTab = node as PendingTab
@@ -639,6 +700,110 @@ func close_tab(index: int) -> void:
 	_save_tabs()
 	if page != null:
 		_home.queue_rebuild()
+
+
+## Whether the tab `record` (`ClosedTabs`) names is still closed.
+func _is_closed(record: Dictionary) -> bool:
+	if record.has("page"):
+		var page: TabPage = _kinds.get(StringName(record["page"])) as TabPage
+		return page != null and _tab_of(page.node) < 0 and not (page.fills_window and _tabs.tab_count == 0)
+	var path: String = String(record.get("path", ""))
+	for pending: PendingTab in _pending:
+		if Paths.same(pending.path, path):
+			return false
+	for open: RepoTab in _pages:
+		if open.has_worktree(path) or Paths.same(open.repo_path(), path):
+			return false
+	return not path.is_empty()
+
+
+## Brings back the tabs of the last close still closed, each where it was,
+## and shows the one that was shown (else the last brought back).
+func reopen_closed_tab() -> void:
+	var records: Array[Dictionary] = _closed.take(_is_closed)
+	var shown: Control = null
+	for record: Dictionary in records:
+		var at: int = mini(int(record.get("index", -1)), _tabs.tab_count)
+		var node: Control = null
+		if record.has("page"):
+			var page: TabPage = _kinds[StringName(record["page"])]
+			_add_page_tab(page, at)
+			node = page.node
+		else:
+			node = open_repo(String(record["path"]), false, at)
+		if node != null and (shown == null or bool(record.get("current", false))):
+			shown = node
+	if shown != null and _tab_of(shown) >= 0:
+		_tabs.current_tab = _tab_of(shown)
+	_current = _tabs.current_tab
+	_update_view()
+	_save_tabs()
+
+
+## The tab the tab actions act on: the one whose menu is open, else the
+## shown one.
+func _tab_target() -> Control:
+	return _menu_tab if is_instance_valid(_menu_tab) and _tab_of(_menu_tab) >= 0 else _node_at(_tabs.current_tab)
+
+
+## The folder of the tab the tab actions act on: its shown worktree, or ""
+## for a page.
+func _tab_folder() -> String:
+	var node: Control = _tab_target()
+	if node is PendingTab:
+		return (node as PendingTab).path
+	var page: RepoTab = node as RepoTab
+	if page == null:
+		return ""
+	return page.shown_path() if not page.shown_path().is_empty() else page.repo_path()
+
+
+## Opens tab `index`'s menu at screen position `at`.
+func open_tab_menu(index: int, at: Vector2) -> void:
+	var node: Control = _node_at(index)
+	if node == null:
+		return
+	var scope: Callable = func(body: Callable) -> Variant:
+		var before: Control = _menu_tab
+		_menu_tab = node
+		var result: Variant = body.call()
+		_menu_tab = before
+		return result
+	_open_tab_menu(Menus.repo_tab(), at, scope)
+
+
+## Opens the menu of the empty space after the tabs at screen position `at`.
+func open_tab_row_menu(at: Vector2) -> void:
+	_open_tab_menu(Menus.tab_row(), at, Callable())
+
+
+func _open_tab_menu(entries: Array, at: Vector2, scope: Callable) -> void:
+	_tab_menu.scope = scope
+	_tab_menu.label_overrides = {&"tab.close": tr("Close")}
+	var count: int = int(scope.call(func() -> int: return _tab_menu.fill(entries))) if scope.is_valid() \
+			else _tab_menu.fill(entries)
+	if count > 0:
+		_tab_menu.open_at(at)
+
+
+func tab_menu() -> ActionMenu:
+	return _tab_menu
+
+
+## A right-click in the empty space after the tabs (or the strip's edge
+## beside it) opens its menu; on gitbello's title row a left drag or
+## double-click there acts as on the title bar (`TitleRow.caption_input`).
+func _on_tab_row_input(event: InputEvent) -> void:
+	var button: InputEventMouseButton = event as InputEventMouseButton
+	if button == null or not button.pressed or not _tab_spacer.visible:
+		return
+	if button.global_position.x < _tab_spacer.global_position.x:
+		return
+	if button.button_index == MOUSE_BUTTON_RIGHT:
+		accept_event()
+		open_tab_row_menu(_tab_spacer.get_screen_position() + button.global_position - _tab_spacer.global_position)
+	elif button.button_index == MOUSE_BUTTON_LEFT and _title_row.caption_input(button):
+		accept_event()
 
 
 ## Repository tabs open.
@@ -1125,6 +1290,60 @@ func _register_home_row_actions() -> void:
 	Actions.set_visible(&"home.row_unpin", pinned)
 
 
+## The tab actions beside Close tab: they act on the tab whose menu is open,
+## else on the shown tab (`_tab_target`). Open in ▸ and Copy path are a tab
+## menu's only, left out of the palette (Repository → Open in ▸ is there).
+func _register_tab_actions() -> void:
+	var target_index: Callable = func() -> int: return _tab_of(_tab_target())
+	Actions.register(&"tab.close_others", "Close others", "Tabs",
+			func() -> void:
+				var kept: Control = _tab_target()
+				var others: Array[Control] = _tab_nodes()
+				others.erase(kept)
+				close_tabs(others,
+						func() -> void:
+							if _tab_of(kept) >= 0:
+								_tabs.current_tab = _tab_of(kept)),
+			PackedStringArray(), func() -> bool: return _tabs.tab_count > 1, _says("No other tab"))
+	Actions.register(&"tab.close_right", "Close tabs to the right", "Tabs",
+			func() -> void:
+				var right: Array[Control] = _tab_nodes()
+				right.assign(right.slice(int(target_index.call()) + 1))
+				close_tabs(right),
+			PackedStringArray(),
+			func() -> bool: return target_index.call() >= 0 and target_index.call() < _tabs.tab_count - 1,
+			_says("No tab to the right"))
+	Actions.register(&"tab.close_all", "Close all tabs", "Tabs",
+			func() -> void: close_tabs(_tab_nodes()), PackedStringArray(),
+			func() -> bool: return _tabs.tab_count > 0, _says("No tab open"))
+	Actions.register(&"tab.reopen_closed", "Reopen closed tab", "Tabs", reopen_closed_tab,
+			PackedStringArray(["Ctrl+Shift+T"]), func() -> bool: return _closed.has_closed(_is_closed),
+			_says("No closed tab"))
+	var folder: Callable = func() -> bool: return not _tab_folder().is_empty()
+	Actions.register(&"tab.open_terminal", "Open terminal", "Tabs",
+			func() -> void:
+				var error: String = Core.open_terminal(_tab_folder())
+				if not error.is_empty():
+					_toasts.show_toast("Cannot open a terminal", L10n.launch_error(error))).hidden = true
+	Actions.register(&"tab.show_in_file_manager", "Show in file manager", "Tabs",
+			func() -> void:
+				var error: Error = OS.shell_show_in_file_manager(_tab_folder())
+				if error != OK:
+					_toasts.show_toast("Cannot open the file manager", error_string(error))).hidden = true
+	Actions.register(&"tab.copy_path", "Copy path", "Tabs",
+			func() -> void: DisplayServer.clipboard_set(_tab_folder())).hidden = true
+	for id: StringName in [&"tab.open_terminal", &"tab.show_in_file_manager", &"tab.copy_path"]:
+		Actions.set_visible(id, folder)
+
+
+## Every tab's node, in tab order.
+func _tab_nodes() -> Array[Control]:
+	var out: Array[Control] = []
+	for i: int in _tabs.tab_count:
+		out.append(_node_at(i))
+	return out
+
+
 func _register_actions() -> void:
 	var has_repo: Callable = func() -> bool: return current_page() != null
 	var can_close_tab: Callable = func() -> bool: return _tabs.tab_count > 0
@@ -1162,7 +1381,8 @@ func _register_actions() -> void:
 	Actions.register(&"repo.refresh", "Refresh", "Repository",
 			func() -> void: current_page().session.refresh(), PackedStringArray(["F5"]), has_repo, no_repo)
 	Actions.register(&"tab.close", "Close tab", "Tabs",
-			func() -> void: close_tab(_tabs.current_tab), PackedStringArray(["Ctrl+W"]), can_close_tab, no_repo)
+			func() -> void: close_tab(_tab_of(_tab_target())), PackedStringArray(["Ctrl+W"]), can_close_tab, no_repo)
+	_register_tab_actions()
 	Actions.register(&"tab.next", "Next tab", "Tabs",
 			func() -> void: _tabs.current_tab = (_tabs.current_tab + 1) % _tabs.tab_count,
 			PackedStringArray(["Ctrl+Tab"]), many_tabs, _says("Open another repository"))
@@ -1951,7 +2171,7 @@ func _register_sync_actions() -> void:
 			func() -> String: return _or(_repo_block(), "Nothing in progress"))
 	var not_ready: Callable = _repo_block
 	Actions.register(&"repo.open_terminal", "Open terminal here", "Repository",
-			func() -> void: ops.call().open_terminal(), PackedStringArray(["Ctrl+Shift+T"]), is_ready, not_ready)
+			func() -> void: ops.call().open_terminal(), PackedStringArray(["Ctrl+Alt+T"]), is_ready, not_ready)
 	Actions.register(&"repo.show_in_file_manager", "Show in file manager", "Repository",
 			func() -> void: ops.call().show_in_file_manager(), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.remotes", "Remotes…", "Repository",
