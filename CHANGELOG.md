@@ -4,7 +4,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 (`workspace.package.version`), `godot/project.godot` (`application/config/version`) and
 `godot/export_presets.cfg`, and shown in Help > About.
 
-## Unreleased
+## 1.4.0
 
 ### Repositories on SSH hosts
 - **Open on SSH host…** opens a repository on another machine over ssh (`user@host:/path`):
@@ -229,12 +229,6 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   count follows each choice. Replace writes the lines between the blocks and the chosen
   ones, and Replace all's toast counts the matches it left in the blocks.
 
-### Syntax highlighting
-- A regex with a quote inside a template's `${…}` (JavaScript, TypeScript) or a string's
-  `#{…}` (Ruby), as in `` `"${a.replace(/"/g, '\\"')}"` ``, no longer turns the rest of
-  the file into a string.
-- Visual Studio's XML solution files (`.slnx`) are highlighted as XML.
-
 ### Filters and theme
 - Changes' filter chips show what the list shows: New, Modified, Deleted, Included,
   Excluded and Line endings start lit, and turning one off hides those files. Ignored
@@ -410,6 +404,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Filters and paths are chips in a row under the field, one per filter (the counted
   "3 paths" chip is gone); a click on a chip edits it, its × removes it, and the row's +
   (or Add search filter… in the palette) lists the kinds.
+- History's search finds what git resolves: a branch, a tag, `HEAD~3`, `main@{1}`, a hash
+  or a commit link from GitHub, GitLab, Bitbucket, Azure DevOps or Gitea, and every commit
+  whose branch or tag name contains the text (marked in its chips). A commit only on
+  another branch reads "On another branch": Enter shows All branches with it selected.
+  File history's filter takes the same text and selects the file's version at it.
+- Switching to History from the keyboard (palette, shortcut, Alt+PageUp/PageDown, View →
+  History with the keys) puts the cursor in its search field; a click or a mouse pick in
+  the menu keeps the commit list focused.
 
 ### Branches
 - After a merge, squash or fast-forward into the default branch, the undo strip offers
@@ -579,16 +581,6 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   beside the cards marks where each file starts, its changes and the matches. It is
   remembered; one file stays the default.
 
-### History search
-- History's search finds what git resolves: a branch, a tag, `HEAD~3`, `main@{1}`, a hash
-  or a commit link from GitHub, GitLab, Bitbucket, Azure DevOps or Gitea, and every commit
-  whose branch or tag name contains the text (marked in its chips). A commit only on
-  another branch reads "On another branch": Enter shows All branches with it selected.
-  File history's filter takes the same text and selects the file's version at it.
-- Switching to History from the keyboard (palette, shortcut, Alt+PageUp/PageDown, View →
-  History with the keys) puts the cursor in its search field; a click or a mouse pick in
-  the menu keeps the commit list focused.
-
 ### Shelves band
 - Shelves drops its sidebar for a band of branch rows: each branch's shelves are chips
   (name, a short age, a mark on automatic ones) and the selected shelf's files and diff
@@ -756,6 +748,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   failing with git's "Please tell me who you are".
 
 ### Syntax highlighting
+- A regex with a quote inside a template's `${…}` (JavaScript, TypeScript) or a string's
+  `#{…}` (Ruby), as in `` `"${a.replace(/"/g, '\\"')}"` ``, no longer turns the rest of
+  the file into a string.
+- Visual Studio's XML solution files (`.slnx`) are highlighted as XML.
 - Files saved with a byte order mark (C# and SQL from Visual Studio) colour their first
   line's first word in full, and Find in file and Search mark the right characters there.
 - A comment or string opened before an over-long line's cut and closed after it no longer

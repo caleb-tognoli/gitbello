@@ -100,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "gitbello-cli"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "gitbello-core",
@@ -108,7 +108,7 @@ dependencies = [
 
 [[package]]
 name = "gitbello-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "notify",
  "regex",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "gitbello-gdext"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "gitbello-core",
  "godot",
@@ -728,7 +728,7 @@ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 
 [[package]]
 name = "xtask"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
 ]
