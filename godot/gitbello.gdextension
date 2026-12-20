@@ -14,3 +14,15 @@ linux.debug = "res://bin/linux/debug/libgitbello_gdext.so"
 linux.release = "res://bin/linux/release/libgitbello_gdext.so"
 macos.debug = "res://bin/macos/debug/libgitbello_gdext.dylib"
 macos.release = "res://bin/macos/release/libgitbello_gdext.dylib"
+
+; The askpass helper git and ssh run for sign-in prompts (docs/ASKPASS.md),
+; also built and copied by `cargo xtask build`. Exports put it beside the app
+; (in a macOS bundle, beside the library in Contents/Frameworks).
+[dependencies]
+
+windows.debug = { "res://bin/windows/debug/gitbello-askpass.exe": "" }
+windows.release = { "res://bin/windows/release/gitbello-askpass.exe": "" }
+linux.debug = { "res://bin/linux/debug/gitbello-askpass": "" }
+linux.release = { "res://bin/linux/release/gitbello-askpass": "" }
+macos.debug = { "res://bin/macos/debug/gitbello-askpass": "Contents/Frameworks" }
+macos.release = { "res://bin/macos/release/gitbello-askpass": "Contents/Frameworks" }

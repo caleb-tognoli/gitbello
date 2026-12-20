@@ -34,6 +34,8 @@ pub struct Reply {
     pub status: u16,
     pub content_type: &'static str,
     pub body: Vec<u8>,
+    /// More header lines (`WWW-Authenticate: Basic realm="x"`).
+    pub headers: Vec<String>,
 }
 
 impl Reply {
@@ -42,6 +44,7 @@ impl Reply {
             status: 200,
             content_type: "image/png",
             body: body.to_vec(),
+            headers: Vec::new(),
         }
     }
 
@@ -50,6 +53,7 @@ impl Reply {
             status: 200,
             content_type: "application/json",
             body: text.as_bytes().to_vec(),
+            headers: Vec::new(),
         }
     }
 
@@ -58,6 +62,15 @@ impl Reply {
             status,
             content_type: "text/plain",
             body: b"stub".to_vec(),
+            headers: Vec::new(),
+        }
+    }
+
+    /// `401` asking for a Basic sign-in.
+    pub fn sign_in() -> Self {
+        Self {
+            headers: vec!["WWW-Authenticate: Basic realm=\"stub\"".to_owned()],
+            ..Self::status(401)
         }
     }
 }
@@ -131,8 +144,9 @@ fn serve(stream: TcpStream, seen: &Mutex<Vec<Request>>, route: &Route, base: &st
     seen.lock().expect("requests").push(request.clone());
     let reply = route(&request, base);
     let mut stream = stream;
+    let extra: String = reply.headers.iter().map(|h| format!("{h}\r\n")).collect();
     let head = format!(
-        "HTTP/1.1 {} Stub\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} Stub\r\nContent-Type: {}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
         reply.status,
         reply.content_type,
         reply.body.len()

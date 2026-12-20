@@ -496,7 +496,9 @@ func _on_git_error(repo_path: String, error: Dictionary) -> void:
 		return
 	if error_filter.is_valid() and bool(error_filter.call(repo_path, error)):
 		return
-	var key: String = repo_path + "|" + String(error.get("kind", "")) + "|" + String(error.get("command", ""))
+	# The job too: an auto-fetch's failure reads differently from a Fetch's.
+	var key: String = "|".join([repo_path, String(error.get("kind", "")), String(error.get("command", "")),
+			String(error.get("job", ""))])
 	var now: int = Time.get_ticks_msec()
 	if _recent.has(key) and now - _recent[key] < REPEAT_WINDOW_MSEC:
 		return

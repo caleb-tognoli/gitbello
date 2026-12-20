@@ -8,6 +8,7 @@ mod absorb;
 mod activity;
 mod add_repository;
 mod apply_patch;
+mod askpass;
 mod avatars;
 mod backend;
 mod blame;

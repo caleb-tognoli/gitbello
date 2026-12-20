@@ -1,6 +1,7 @@
 //! Dev-only headless harness for `gitbello-core`.
 
 mod apply_patch_cmd;
+mod askpass_cmd;
 mod busy_bench;
 mod encoding_fixture;
 mod eol_fixture;
@@ -88,6 +89,10 @@ commands:
                                    the rows of Repository → Remotes…: host,
                                    fetch URL, push URLs when they differ and the
                                    default remote (--fetch fetches one first)
+  askpass <root> [--remember] -- <git args>
+                                   runs a git command whose sign-in and
+                                   passphrase prompts are answered here (prints
+                                   each prompt's kind; never the answer)
   oplog <root> [--restore N [--dry-run]] [--time]
                                    the operation log, newest first; --restore
                                    restores to before entry N (moves refs:
@@ -241,6 +246,7 @@ fn main() -> Result<()> {
         Some("apply-patch") => apply_patch_cmd::run(rest),
         Some("absorb") => repo_cmds::absorb(rest),
         Some("oplog") => oplog_cmd::run(rest),
+        Some("askpass") => askpass_cmd::run(rest),
         Some("tags") => tags_cmd::run(rest),
         Some("remotes") => remotes_cmd::run(rest),
         Some("range-diff") => range_diff_cmd::run(rest),

@@ -47,7 +47,7 @@ jobs:
           RUSTFLAGS: ${{ runner.os == 'Windows' && '-C target-feature=+crt-static' || '' }}
         run: cargo xtask build --release
 
-      # One library for both Macs
+      # One library and one askpass helper for both Macs
       - name: Build (macOS, universal)
         if: runner.os == 'macOS'
         env:
@@ -57,12 +57,16 @@ jobs:
           targets="aarch64-apple-darwin x86_64-apple-darwin"
           rustup target add $targets
           libs=()
+          helpers=()
           for target in $targets; do
-            cargo build --manifest-path rust/Cargo.toml --locked --release -p gitbello-gdext --target "$target"
+            cargo build --manifest-path rust/Cargo.toml --locked --release -p gitbello-gdext \
+              -p gitbello-core --lib --bins --target "$target"
             libs+=("rust/target/$target/release/libgitbello_gdext.dylib")
+            helpers+=("rust/target/$target/release/gitbello-askpass")
           done
           mkdir -p godot/bin/macos/release
           lipo -create "${libs[@]}" -output godot/bin/macos/release/libgitbello_gdext.dylib
+          lipo -create "${helpers[@]}" -output godot/bin/macos/release/gitbello-askpass
 
       - uses: actions/upload-artifact@v4
         with:
@@ -139,24 +143,28 @@ jobs:
           godot --headless --export-release "Linux" build/linux/gitbello.x86_64
           godot --headless --export-release "macOS" build/macos/gitbello.zip
           for file in build/windows/gitbello.exe build/windows/gitbello_gdext.dll \
-            build/linux/gitbello.x86_64 build/linux/libgitbello_gdext.so build/macos/gitbello.zip; do
+            build/windows/gitbello-askpass.exe build/linux/gitbello.x86_64 \
+            build/linux/libgitbello_gdext.so build/linux/gitbello-askpass build/macos/gitbello.zip; do
             [ -s "$file" ] || { echo "::error::the export has no $file"; exit 1; }
           done
+          unzip -l build/macos/gitbello.zip | grep -q "Contents/Frameworks/gitbello-askpass$" \
+            || { echo "::error::the macOS export has no Contents/Frameworks/gitbello-askpass"; exit 1; }
 
       - name: Package
         run: |
           set -euo pipefail
           mkdir -p dist
           (cd godot/build/windows && zip -q "../../../dist/gitbello-${VERSION}-windows.zip" \
-            gitbello.exe gitbello_gdext.dll)
+            gitbello.exe gitbello_gdext.dll gitbello-askpass.exe)
           # With install.sh, which adds the launcher and the gitbello command
           staging=godot/build/linux/gitbello
           mkdir -p "$staging"
-          mv godot/build/linux/gitbello.x86_64 godot/build/linux/libgitbello_gdext.so "$staging/"
+          mv godot/build/linux/gitbello.x86_64 godot/build/linux/libgitbello_gdext.so \
+            godot/build/linux/gitbello-askpass "$staging/"
           cp packaging/linux/* "$staging/"
           cp godot/themes/branding/logo.svg "$staging/gitbello.svg"
           cp LICENSE "$staging/"
-          chmod +x "$staging/gitbello.x86_64" "$staging/install.sh"
+          chmod +x "$staging/gitbello.x86_64" "$staging/gitbello-askpass" "$staging/install.sh"
           tar -czf "dist/gitbello-${VERSION}-linux.tar.gz" -C godot/build/linux gitbello
           cp godot/build/macos/gitbello.zip "dist/gitbello-${VERSION}-macos.zip"
 
@@ -172,6 +180,7 @@ jobs:
           path: |
             godot/build/windows/gitbello.exe
             godot/build/windows/gitbello_gdext.dll
+            godot/build/windows/gitbello-askpass.exe
 
       - uses: actions/upload-artifact@v4
         with:

@@ -347,8 +347,8 @@ fn auto_fetch_runs_on_its_interval_and_reports_failures_once() {
     let host = rt.repo(&key).unwrap().unreachable_host().map(str::to_owned);
     assert_eq!(host.as_deref(), Some("gitbello.invalid"));
 
-    // A fetch the user starts says so (auto-fetch off, so it is not
-    // handed the dropped auto-fetch).
+    // A fetch the user starts says so (auto-fetch off, so no auto-fetch
+    // is running for it to replace).
     rt.set_auto_fetch_interval(None);
     poll_until(&mut rt, |rt, _| !rt.repo(&key).unwrap().is_fetching());
     let job = rt.fetch(&key);

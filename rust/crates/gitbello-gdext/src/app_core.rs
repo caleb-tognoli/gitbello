@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use gitbello_core::activity::{self, RepoActivity};
+use gitbello_core::askpass::{PromptAnswer, Secret};
 use gitbello_core::avatars::{Provider, Providers};
 use gitbello_core::blame::BlameFollow;
 use gitbello_core::changes::split_message;
@@ -127,6 +128,7 @@ impl INode for AppCore {
             }
             Err(err) => self.start_error = err.to_string(),
         }
+        set_askpass_helper();
     }
 
     fn exit_tree(&mut self) {
@@ -159,6 +161,32 @@ impl INode for AppCore {
     }
 }
 
+/// Points the core at the askpass helper `cargo xtask build` copied beside
+/// the library (`res://bin/<os>/<profile>`), for runs from the editor and
+/// smoke tests, whose executable is Godot's. An exported app has no such
+/// folder: the core finds the helper beside its executable.
+fn set_askpass_helper() {
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let res = format!(
+        "res://bin/{}/{profile}/{}{}",
+        std::env::consts::OS,
+        gitbello_core::askpass::HELPER_NAME,
+        std::env::consts::EXE_SUFFIX
+    );
+    let path = PathBuf::from(
+        godot::classes::ProjectSettings::singleton()
+            .globalize_path(&res)
+            .to_string(),
+    );
+    if path.is_file() {
+        gitbello_core::askpass::set_helper_path(Some(path));
+    }
+}
+
 fn find(sessions: &[(PathBuf, Gd<RepoSession>)], repo: &Path) -> Option<Gd<RepoSession>> {
     sessions
         .iter()
@@ -168,6 +196,16 @@ fn find(sessions: &[(PathBuf, Gd<RepoSession>)], repo: &Path) -> Option<Gd<RepoS
 
 fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event: RuntimeEvent) {
     match event {
+        RuntimeEvent::PromptAsked { prompt } => {
+            core.emit_signal(
+                "prompt_asked",
+                &[convert::prompt_dict(&prompt).to_variant()],
+            );
+        }
+        RuntimeEvent::PromptClosed { id } => {
+            let id = i64::try_from(id).unwrap_or(i64::MAX);
+            core.emit_signal("prompt_closed", &[id.to_variant()]);
+        }
         RuntimeEvent::CommandsLogged => {
             core.emit_signal("commands_logged", &[]);
         }
@@ -603,7 +641,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     let decision = error
                         .as_ref()
                         .is_some_and(|e| e.kind == GitErrorKind::TrackedMatches);
-                    let error = error.as_ref().map(convert::error_dict).unwrap_or_default();
+                    let mut error = error.as_ref().map(convert::error_dict).unwrap_or_default();
+                    if !ok {
+                        // Which job failed: a failing auto-fetch reads differently.
+                        error.set("job", &label);
+                    }
                     session.emit_signal(
                         "job_finished",
                         &[job, label, ok.to_variant(), error.to_variant()],
@@ -703,6 +745,76 @@ impl AppCore {
     /// Emitted in response to `ping` (boundary check).
     #[signal]
     fn pong(message: GString);
+
+    /// A run the user started waits for a sign-in, passphrase or host
+    /// answer: `prompt` as `convert::prompt_dict` gives it. Answer it with
+    /// `answer_prompt`, `answer_sign_in` or `cancel_prompt`.
+    #[signal]
+    fn prompt_asked(prompt: VarDictionary);
+    /// Prompt `id` was answered, or every run waiting on it stopped.
+    #[signal]
+    fn prompt_closed(id: i64);
+
+    /// Answers prompt `id` with `text` for every run waiting on it;
+    /// `remember` keeps it until quit (docs/ASKPASS.md). `false` when the
+    /// prompt has closed.
+    #[func]
+    fn answer_prompt(&self, id: i64, text: GString, remember: bool) -> bool {
+        let Ok(id) = u64::try_from(id) else {
+            return false;
+        };
+        let answer = PromptAnswer::Text(Secret::new(text.to_string()));
+        runtime_cell::with(|rt| rt.answer_prompt(id, answer, remember)).unwrap_or(false)
+    }
+
+    /// Answers username prompt `id` with `user` and git's password prompt
+    /// that follows with `password`: one dialog signs in.
+    #[func]
+    fn answer_sign_in(&self, id: i64, user: GString, password: GString, remember: bool) -> bool {
+        let Ok(id) = u64::try_from(id) else {
+            return false;
+        };
+        let (user, password) = (
+            Secret::new(user.to_string()),
+            Secret::new(password.to_string()),
+        );
+        runtime_cell::with(|rt| rt.answer_sign_in(id, user, password, remember)).unwrap_or(false)
+    }
+
+    /// Cancels prompt `id`: every run waiting on it stops quietly.
+    #[func]
+    fn cancel_prompt(&self, id: i64) -> bool {
+        let Ok(id) = u64::try_from(id) else {
+            return false;
+        };
+        runtime_cell::with(|rt| rt.answer_prompt(id, PromptAnswer::Cancel, false)).unwrap_or(false)
+    }
+
+    /// The prompts waiting for an answer, oldest first (`prompt_asked`'s
+    /// dictionaries), for a window that opens late.
+    #[func]
+    fn open_prompts(&self) -> Array<VarDictionary> {
+        runtime_cell::with(|rt| rt.open_prompts())
+            .unwrap_or_default()
+            .iter()
+            .map(convert::prompt_dict)
+            .collect()
+    }
+
+    /// Forgets every answer Remember kept (smoke tests end with this).
+    #[func]
+    fn forget_prompt_answers(&self) {
+        runtime_cell::with(|rt| rt.forget_prompt_answers());
+    }
+
+    /// The askpass helper git and ssh run, or "" when none is on disk
+    /// (prompts then never reach the dialog).
+    #[func]
+    fn askpass_helper(&self) -> GString {
+        gitbello_core::askpass::helper_path()
+            .map(|p| path_str(&p))
+            .unwrap_or_default()
+    }
 
     /// Version of `gitbello-core`.
     #[func]

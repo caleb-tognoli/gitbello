@@ -10,10 +10,11 @@ use std::fs; // fs: local (only on lines marked so)
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use crate::activity::{self, RepoActivity, RepoEvents, RepoLeft};
+use crate::askpass::{PromptAnswer, PromptBroker, PromptEvent, PromptRequest, ScopeMode, Secret};
 use crate::backend::{
     CliBackend, CommitOptions, GitBackend, IndexWrite, PatchGuard, ShelfChange, CONTENT_MERGE_LIMIT,
 };
@@ -431,6 +432,51 @@ const REFRESH_ON_FAILURE: &[&str] = &[
     SHOW_EDITS_JOB_LABEL,
 ];
 
+/// The jobs that may ask the user for a sign-in, passphrase or a new
+/// host's trust (docs/ASKPASS.md): what the user starts that reaches a
+/// remote, and what makes commits git may sign with an SSH key. Every other
+/// job (auto-fetch, checks, previews, refreshes) answers from memory only.
+const PROMPTING_LABELS: &[&str] = &[
+    FETCH_JOB_LABEL,
+    PULL_JOB_LABEL,
+    PUSH_JOB_LABEL,
+    PUSH_TAG_JOB_LABEL,
+    tags::PUSH_TAGS_JOB_LABEL,
+    tags::FETCH_TAG_JOB_LABEL,
+    tags::DELETE_REMOTE_TAG_JOB_LABEL,
+    branch_delete::DELETE_REMOTE_BRANCH_JOB_LABEL,
+    // RefOp labels: deleting a branch or tag can delete it on a remote too,
+    // and an annotated tag is signed when tag.gpgSign is on.
+    "delete branch",
+    "delete tag",
+    "create tag",
+    push_branches::PUSH_BRANCHES_JOB_LABEL,
+    stack::PUSH_STACK_JOB_LABEL,
+    remotes::ADD_REMOTE_JOB_LABEL,
+    crate::ops::NEW_TASK_JOB_LABEL,
+    CLONE_REPOSITORY_JOB_LABEL,
+    COMMIT_JOB_LABEL,
+    MERGE_JOB_LABEL,
+    CHERRY_PICK_JOB_LABEL,
+    "revert",
+    REBASE_JOB_LABEL,
+    EDIT_HISTORY_JOB_LABEL,
+    CONTINUE_JOB_LABEL,
+    SKIP_JOB_LABEL,
+    restack::RESTACK_JOB_LABEL,
+    restack::CONTINUE_RESTACK_JOB_LABEL,
+    crate::apply_patch::APPLY_PATCH_JOB_LABEL,
+];
+
+/// Whether the job labelled `label` may ask the user (see [`PROMPTING_LABELS`]).
+fn prompt_mode(label: &str) -> ScopeMode {
+    if PROMPTING_LABELS.contains(&label) {
+        ScopeMode::Interactive
+    } else {
+        ScopeMode::MemoryOnly
+    }
+}
+
 /// How reads are scheduled (see [`JobScheduler::set_policy`]): what the
 /// user is looking at or waiting for first, then refreshes, then work nobody
 /// waits on. Superseding reads replace an older read of the same kind.
@@ -488,6 +534,38 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
     Some(policy)
 }
 
+/// Opens when the fetch job holding its [`FetchGateOpener`] ends, run or
+/// dropped unrun: a fetch that replaces it never runs beside it (two
+/// fetches would fight over the ref locks).
+#[derive(Default)]
+struct FetchGate {
+    done: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl FetchGate {
+    /// Waits until the gate opens or `cancel` is cancelled.
+    fn wait(&self, cancel: &CancelToken) {
+        let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+        while !*done && !cancel.is_cancelled() {
+            done = self
+                .opened
+                .wait_timeout(done, Duration::from_millis(50))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+struct FetchGateOpener(Arc<FetchGate>);
+
+impl Drop for FetchGateOpener {
+    fn drop(&mut self) {
+        *self.0.done.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.opened.notify_all();
+    }
+}
+
 /// A graph reload waits this long after the last ref or HEAD change, so a
 /// commit (which changes both) reloads once.
 const GRAPH_RELOAD_DELAY: Duration = Duration::from_millis(150);
@@ -507,6 +585,15 @@ pub enum JobState {
 /// What changed since the last [`Runtime::poll`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeEvent {
+    /// A job the user started asks for a sign-in, passphrase or a new
+    /// host's trust (docs/ASKPASS.md); answer with [`Runtime::answer_prompt`].
+    PromptAsked {
+        prompt: PromptRequest,
+    },
+    /// The prompt was answered, cancelled, or every run waiting on it stopped.
+    PromptClosed {
+        id: u64,
+    },
     Opened {
         repo: PathBuf,
     },
@@ -1190,12 +1277,20 @@ pub struct RepoState {
     open_error: Option<GitError>,
     /// The fetch running or queued (manual or automatic), if any.
     fetch_job: Option<JobId>,
+    /// Whether that fetch is an auto-fetch (a fetch the user starts
+    /// replaces it: auto-fetch never asks for a sign-in).
+    fetch_auto: bool,
+    /// Opens once that fetch's job has ended (run or dropped).
+    fetch_gate: Option<Arc<FetchGate>>,
     next_auto_fetch: Option<Instant>,
     /// The last auto-fetch failed; further failures are not reported again.
     auto_fetch_failed: bool,
     /// The host the last fetch, pull or push could not reach
     /// ([`RepoState::unreachable_host`]).
     unreachable: Option<String>,
+    /// The host the last auto-fetch could not sign in to
+    /// ([`RepoState::sign_in_host`]).
+    sign_in: Option<String>,
     /// The worktree folder disappeared.
     missing: bool,
     cleanup: Option<Vec<CleanupCandidate>>,
@@ -1311,9 +1406,12 @@ impl RepoState {
             history_filter: Default::default(),
             open_error: None,
             fetch_job: None,
+            fetch_auto: false,
+            fetch_gate: None,
             next_auto_fetch: None,
             auto_fetch_failed: false,
             unreachable: None,
+            sign_in: None,
             missing: false,
             cleanup: None,
             finished: Vec::new(),
@@ -2819,6 +2917,8 @@ pub struct Runtime {
     profile_state: profiles::ProfileState,
     /// The operation logs the job worker writes (UX.md Operation log).
     oplog: Arc<crate::oplog::OpLog>,
+    /// Sign-in and passphrase prompts of jobs (docs/ASKPASS.md).
+    prompts: PromptBroker,
     summary_queue: VecDeque<PathBuf>,
     /// Keys of queued and running summary reads.
     summary_wanted: HashSet<String>,
@@ -2886,6 +2986,8 @@ impl Runtime {
         let (scheduler, events) =
             JobScheduler::new(backend.clone(), JobScheduler::default_workers());
         scheduler.set_policy(job_policy);
+        let prompts = PromptBroker::new(Some(runner.clone()));
+        scheduler.set_prompts(prompts.clone(), prompt_mode);
         let oplog = Arc::new(crate::oplog::OpLog::new());
         scheduler.set_oplog(Arc::clone(&oplog));
         let scheduler = Arc::new(scheduler);
@@ -2924,6 +3026,7 @@ impl Runtime {
             identities: None,
             profile_state: profiles::ProfileState::default(),
             oplog,
+            prompts,
             summary_queue: VecDeque::new(),
             summary_wanted: HashSet::new(),
             summary_running: 0,
@@ -4348,9 +4451,19 @@ impl Runtime {
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key).filter(|s| s.can_fetch())?;
+        let auto = label == AUTO_FETCH_JOB_LABEL;
+        let mut after = None;
         if let Some(job) = state.fetch_job {
-            return Some(job);
+            // A fetch the user starts replaces an auto-fetch, which may not
+            // ask for a sign-in; it runs once the auto-fetch has ended.
+            if auto || !state.fetch_auto {
+                return Some(job);
+            }
+            self.scheduler.cancel(job);
+            after = state.fetch_gate.take();
         }
+        let gate = Arc::new(FetchGate::default());
+        let opener = FetchGateOpener(Arc::clone(&gate));
         let refresh = [
             RefreshKind::Refs,
             RefreshKind::Status,
@@ -4365,7 +4478,14 @@ impl Runtime {
         // A read for the scheduler: it only moves remote-tracking refs, so
         // commits and staging need not wait for the network.
         let spec = JobSpec::read(key, label, move |ctx| {
+            let _opener = opener;
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+            if let Some(after) = after {
+                after.wait(cancel);
+                if cancel.is_cancelled() {
+                    return Err(GitError::new("fetch", GitErrorKind::Cancelled, ""));
+                }
+            }
             let op = SyncOp::Fetch { remote: only };
             backend.sync(&toplevel, &op, Box::new(ctx.progress_sink()), cancel)?;
             // Which tags the remote has (Open on <host>, Push tag); the
@@ -4379,6 +4499,8 @@ impl Runtime {
         .refreshing(refresh);
         let job = self.scheduler.submit(spec);
         state.fetch_job = Some(job);
+        state.fetch_auto = auto;
+        state.fetch_gate = Some(gate);
         Some(job)
     }
 
@@ -5554,6 +5676,40 @@ impl Runtime {
         self.scheduler.cancel(job)
     }
 
+    /// Answers prompt `id` ([`RuntimeEvent::PromptAsked`]) for every job
+    /// waiting on it: a text keeps it until quit when `remember` is set;
+    /// Cancel stops those jobs quietly (they end as cancelled). `false`
+    /// when the prompt has closed already.
+    pub fn answer_prompt(&self, id: u64, answer: PromptAnswer, remember: bool) -> bool {
+        self.prompts.answer(id, answer, remember)
+    }
+
+    /// Answers username prompt `id` with `username` and keeps `password`
+    /// for git's password prompt that follows in the same runs
+    /// ([`PromptBroker::answer_sign_in`]). `false` when the prompt has
+    /// closed or is not a username prompt.
+    pub fn answer_sign_in(
+        &self,
+        id: u64,
+        username: Secret,
+        password: Secret,
+        remember: bool,
+    ) -> bool {
+        self.prompts
+            .answer_sign_in(id, username, password, remember)
+    }
+
+    /// The prompts waiting for an answer, oldest first.
+    pub fn open_prompts(&self) -> Vec<PromptRequest> {
+        self.prompts.open_prompts()
+    }
+
+    /// Forgets every answer Remember kept (smoke tests end with nothing
+    /// remembered; keys already in the ssh agent stay there).
+    pub fn forget_prompt_answers(&self) {
+        self.prompts.forget_all();
+    }
+
     /// Overrides the configured auto-fetch interval (tests use short ones);
     /// `None` goes back to `auto_fetch_minutes`.
     pub fn set_auto_fetch_interval(&mut self, interval: Option<Duration>) {
@@ -5751,6 +5907,12 @@ impl Runtime {
         self.run_polls();
         self.advance_stacks();
         self.advance_apps(&mut out);
+        for event in self.prompts.take_events() {
+            out.push(match event {
+                PromptEvent::Asked(prompt) => RuntimeEvent::PromptAsked { prompt },
+                PromptEvent::Closed(id) => RuntimeEvent::PromptClosed { id },
+            });
+        }
         let latest = self.runner.log().latest_seq();
         if latest != self.log_seq {
             self.log_seq = latest;
@@ -6597,6 +6759,7 @@ impl Runtime {
             let finished = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
             if finished && state.fetch_job == Some(job) {
                 state.fetch_job = None;
+                state.fetch_gate = None;
                 state.next_auto_fetch = auto_fetch_interval.map(|i| Instant::now() + i);
                 self.fetch_timers_to_share.push(repo.clone());
             }
@@ -9033,4 +9196,51 @@ pub fn normalize(path: &Path) -> PathBuf {
         }
     }
     canonical
+}
+
+#[cfg(test)]
+mod prompt_label_tests {
+    use super::PROMPTING_LABELS;
+
+    /// Each label that may ask is one a job really uses: a label renamed or
+    /// moved to a new constant would otherwise stop its job asking unseen.
+    #[test]
+    fn every_prompting_label_is_a_job_label() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut texts = Vec::new();
+        let mut dirs = vec![src];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    texts.push(std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        for label in PROMPTING_LABELS {
+            let quoted = format!("\"{label}\"");
+            // Defined as a job label constant, or as an operation's label.
+            let defined = texts.iter().flat_map(|t| t.lines()).any(|line| {
+                line.contains(&quoted)
+                    && (line.contains("_JOB_LABEL: &str =")
+                        || line.trim_start().starts_with("Self::"))
+            });
+            assert!(defined, "{label:?} is no job label");
+            // And used by a job beyond its definition and this table.
+            let name = texts.iter().flat_map(|t| t.lines()).find_map(|line| {
+                let (name, _) = line.split_once(&format!(": &str = {quoted}"))?;
+                name.split_whitespace().last().map(str::to_owned)
+            });
+            if let Some(name) = name {
+                let uses = texts
+                    .iter()
+                    .flat_map(|t| t.lines())
+                    .filter(|l| l.contains(&name) && !l.contains(": &str ="))
+                    .count();
+                assert!(uses >= 2, "{name} is in the table but no job uses it");
+            }
+        }
+    }
 }

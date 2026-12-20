@@ -196,12 +196,19 @@ func _remote_failures(main: Main, page: RepoTab, session: RepoSession, button: B
 				func(fix: Dictionary) -> String: return String(fix["label"]))
 	expect_eq(labels.call("remote_not_found", "push --progress origin refs/heads/main:refs/heads/main"),
 			["Change URL…"], "a missing repository offers Change URL")
-	expect_eq(labels.call("auth_failed", "fetch --progress --prune --all"), ["Open terminal"],
-			"a failed sign-in offers a terminal")
+	expect_eq(labels.call("auth_failed", "fetch --progress --prune --all"), ["Try again", "Open terminal"],
+			"a failed sign-in offers to try again and a terminal")
+	expect_eq(labels.call("auth_failed", "push --progress origin refs/tags/v1:refs/tags/v1"), ["Open terminal"],
+			"a tag push's sign-in has no rerun")
 	expect_eq(labels.call("non_fast_forward", "push --progress origin refs/heads/other:refs/heads/other"), [],
 			"another branch's rejected push offers no pull")
 	expect_eq(main._error_message(repo, {"kind": "auth_failed", "host": "github.com"}, ""),
-			"Sign in to github.com in a terminal, then try again", "the sign-in toast names the host")
+			"Sign-in to github.com failed", "the sign-in toast names the host")
+	expect_eq(main._error_message(repo, {"kind": "auth_failed", "host": "github.com", "job": "auto-fetch"}, ""),
+			"Sign in to github.com", "an auto-fetch's asks to sign in")
+	expect_eq(main._error_message(repo, {"kind": "non_fast_forward",
+			"command": "push --progress origin refs/heads/main:refs/heads/main"}, "failed to push some refs"),
+			"The remote has new commits", "a rejected push says why")
 
 
 ## Commit and push: the commit button's ▾ offers it (opening above the

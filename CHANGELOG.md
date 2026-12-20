@@ -15,6 +15,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   actions and reconnects on its own. Files there are read-only in the diff; Open terminal
   opens ssh in the repository.
 
+### Sign-in and passphrase prompts
+- When git or ssh needs a username and password or token, an SSH key's passphrase, an
+  SSH password or code, or trust for a new host, gitbello asks in its own dialog instead
+  of failing; **Remember** (on) keeps the answer until quit, in your credential helper or
+  ssh-agent too. Only actions you start ask; auto-fetch never does, and Sync's card says
+  "Sign in to github.com" when it couldn't. ssh older than OpenSSH 8.4 gets no ssh prompts
+  (use ssh-agent there): it can't tell a server's text from its own prompts.
+- A sign-in that still fails reads "Sign-in to github.com failed" with **Try again**; a
+  push the remote rejects for new commits says "The remote has new commits".
+
 ### Links in commit messages
 - Web addresses, `#123` issue and pull request numbers (`!123` merge requests on GitLab),
   `owner/repo#123` and commit hashes in a commit's summary and message are links: a click
@@ -37,7 +47,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   with **Try again**, and Sync's card says it until the remote answers again; auto-fetch
   stays quiet while offline instead of showing an error for each repository.
 - A missing remote repository offers **Change URL…**; a failed sign-in offers **Open
-  terminal** with the failed command copied, so the credential helper can ask there.
+  terminal** with the failed command copied.
 - A rejected push offers **Pull and merge** / **Pull and rebase** that push again after
   the pull (or **Pull and push**), as Sync does, instead of a bare Pull.
 

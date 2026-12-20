@@ -181,6 +181,11 @@ impl GitRunner {
             None => {
                 let mut cmd = base_command(&self.git, access);
                 cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
+                // A job in a prompt scope: git and ssh ask through gitbello's
+                // helper. Never on an SSH host (docs/ASKPASS.md).
+                if let Some(env) = crate::askpass::current_env(self, repo) {
+                    cmd.envs(env);
+                }
                 cmd.arg("-C").arg(repo).args([
                     "-c",
                     "core.quotepath=false",
@@ -199,6 +204,7 @@ impl GitRunner {
             progress: None,
             log: self.log.clone(),
             tally: self.tally.clone(),
+            runner: self.clone(),
         }
     }
 }
@@ -341,6 +347,8 @@ pub struct GitCommand {
     progress: Option<ProgressFn>,
     log: CommandLog,
     tally: Tally,
+    /// The runner that made it, to tell which ssh git runs (`prompts`).
+    runner: GitRunner,
 }
 
 impl fmt::Debug for GitCommand {
@@ -391,6 +399,21 @@ impl GitCommand {
                 cmd.env(key, value);
             }
             Exec::Ssh { env, .. } => env.push((key.as_ref().to_owned(), value.as_ref().to_owned())),
+        }
+        self
+    }
+
+    /// Lets git and ssh ask through gitbello's helper in `scope` (for
+    /// commands run outside a job's scope: the CLI, tests). Nothing
+    /// changes when the scope would not (see [`crate::askpass::ScopeRef::env`]).
+    pub fn prompts(mut self, scope: &crate::askpass::ScopeRef) -> Self {
+        // git on an SSH host can't reach gitbello's helper (docs/ASKPASS.md).
+        let Exec::Local(cmd) = &mut self.exec else {
+            return self;
+        };
+        let (runner, repo) = (&self.runner, &self.repo);
+        if let Some(env) = scope.env(|| crate::askpass::ssh_may_ask(runner, repo)) {
+            cmd.envs(env);
         }
         self
     }

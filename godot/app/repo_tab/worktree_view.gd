@@ -2056,6 +2056,10 @@ func _update_header() -> void:
 	if unreachable != null:
 		var host: String = String(unreachable)
 		facts.append(tr("Can't reach %s") % host if not host.is_empty() else tr("Can't reach the remote"))
+	var sign_in: Variant = session.sign_in_host()
+	if sign_in != null:
+		var host: String = String(sign_in)
+		facts.append(tr("Sign in to %s") % host if not host.is_empty() else tr("Sign in to the remote"))
 	if feedback != null:
 		var seconds: int = feedback.seconds_since_fetch(session.repo_path())
 		if seconds >= 0:

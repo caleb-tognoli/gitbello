@@ -391,6 +391,7 @@ fn an_answer_that_is_not_a_picture_is_a_miss() {
         status: 200,
         content_type: "text/html",
         body: b"<html>default picture page</html>".to_vec(),
+        headers: Vec::new(),
     });
     let sources = sources(&stub, None);
     assert_eq!(

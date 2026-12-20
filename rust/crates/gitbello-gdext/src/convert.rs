@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gitbello_core::askpass::{PromptKind, PromptRequest};
 use gitbello_core::blame::BlameLoad;
 use gitbello_core::changes::{change_code, is_conflicted, FilePick};
 use gitbello_core::compare::{
@@ -215,6 +216,70 @@ pub fn error_dict(error: &GitError) -> VarDictionary {
         "exit_code" => error.exit_code.map_or(-1, i64::from),
         "host" => &gstr(&error.remote_host().unwrap_or_default()),
     }
+}
+
+/// A sign-in or passphrase prompt for the dialog: `{id, job, job_label, repo, kind,
+/// text, retry}` and the kind's own fields (`url`, `host`, `user`, `key`,
+/// `label`, `key_type`, `fingerprint`; "" when it has none). `kind` is one
+/// of `username`, `password`, `passphrase`, `ssh_password`, `code`,
+/// `host_key`, `other`. `text` is untrusted: show it as plain text.
+pub fn prompt_dict(prompt: &PromptRequest) -> VarDictionary {
+    let mut dict = vdict! {
+        "id" => i64::try_from(prompt.id).unwrap_or(i64::MAX),
+        "job" => prompt.job.map_or(-1, |job| i64::try_from(job).unwrap_or(i64::MAX)),
+        "job_label" => &gstr(&prompt.label),
+        "repo" => &prompt.repo.as_deref().map(path_str).unwrap_or_default(),
+        "text" => &gstr(&prompt.text),
+        "retry" => prompt.retry,
+    };
+    let (kind, fields): (&str, Vec<(&str, &str)>) = match &prompt.kind {
+        PromptKind::Username { url, host } => ("username", vec![("url", url), ("host", host)]),
+        PromptKind::Password { url, host, user } => (
+            "password",
+            vec![("url", url), ("host", host), ("user", user)],
+        ),
+        PromptKind::Passphrase { key } => (
+            "passphrase",
+            vec![("key", key.as_deref().unwrap_or_default())],
+        ),
+        PromptKind::SshPassword { user, host } => {
+            ("ssh_password", vec![("host", host), ("user", user)])
+        }
+        PromptKind::Code { user, host, label } => (
+            "code",
+            vec![("host", host), ("user", user), ("label", label)],
+        ),
+        PromptKind::HostKey {
+            host,
+            key_type,
+            fingerprint,
+        } => (
+            "host_key",
+            vec![
+                ("host", host),
+                ("key_type", key_type),
+                ("fingerprint", fingerprint),
+            ],
+        ),
+        PromptKind::Other => ("other", Vec::new()),
+    };
+    dict.set("kind", kind);
+    for key in [
+        "url",
+        "host",
+        "user",
+        "key",
+        "label",
+        "key_type",
+        "fingerprint",
+    ] {
+        let value = fields
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map_or("", |(_, v)| v);
+        dict.set(key, &gstr(value));
+    }
+    dict
 }
 
 pub fn badge_dict(badge: &Badge) -> VarDictionary {

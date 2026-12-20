@@ -74,6 +74,8 @@ it.GitFailed=Git for Windows non è stato installato (%1). Installalo da https:/
 [Files]
 Source: "{#Build}\{#App}.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Build}\gitbello_gdext.dll"; DestDir: "{app}"; Flags: ignoreversion
+; The helper git and ssh run for sign-in prompts
+Source: "{#Build}\gitbello-askpass.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#App}"; Filename: "{app}\{#App}.exe"

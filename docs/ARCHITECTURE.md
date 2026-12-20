@@ -76,6 +76,8 @@ File, hunk and line selection for commits · commit and amend · fetch, pull and
 
 `gitbello-cli` links `gitbello-core` directly for headless testing, debugging and benchmarks.
 
+`gitbello-askpass` is a small std-only executable (a bin of `gitbello-core` that uses nothing from its library) shipped beside the gdext library. git and ssh run it for sign-in and passphrase prompts, and it passes each prompt to the core's prompt broker over a loopback connection ([ASKPASS.md](ASKPASS.md)).
+
 ### 3.2 GitRunner
 
 There is one place that spawns git processes. Every call goes through it.
@@ -87,6 +89,7 @@ There is one place that spawns git processes. Every call goes through it.
   - `LC_ALL=C` and `LANG=C` so error parsing is stable
   - `GIT_PAGER=cat`
   - a no-op `GIT_EDITOR` to guard against stray editor launches
+  - in a prompt scope only (a job the user started, or a background job while gitbello remembers an answer): `GIT_ASKPASS` pointing at `gitbello-askpass`, `SSH_ASKPASS` too with `SSH_ASKPASS_REQUIRE=force` when the ssh git runs is OpenSSH 8.4 or later, and the helper's `GITBELLO_ASKPASS_ADDR`, `GITBELLO_ASKPASS_TOKEN` and `GITBELLO_ASKPASS_RUN`. The scope is the job's thread-local one, set by the scheduler, or one given with `GitCommand::prompts`. These variables never reach the command log, the tally or errors ([ASKPASS.md](ASKPASS.md)).
 - **Global flags:** `-c core.quotepath=false -c color.ui=false`. Use `-z` output formats wherever git supports them.
 - **Windows:** set `CREATE_NO_WINDOW` (0x08000000) through `CommandExt::creation_flags`.
 - **Streaming mode** for long output (log, diff, blame): it reads stdout incrementally. **Progress mode** for fetch, pull and push: it parses `--progress` lines from stderr into progress events.
@@ -118,6 +121,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 - Jobs report `Started`, `Progress`, `Finished(Result)` and `Cancelled` through one `Event` channel per `AppCore`.
 - After any write, the scheduler queues a targeted refresh. For example, a commit refreshes status, refs and the graph head; staging refreshes only status and the affected diff.
 - **Coalescing:** duplicate pending refreshes of the same kind collapse into one.
+- **Prompt scopes:** the scheduler runs each job in a scope of the runtime's `PromptBroker`. Jobs whose label is in `runtime::PROMPTING_LABELS` (fetch, pull, push and the other remote actions the user starts, plus commits, merges and rewrites git may sign) are interactive: a prompt reaches the UI as `RuntimeEvent::PromptAsked` (gdext's `Core.prompt_asked`, shown by `Prompts` in a dialog) and waits for `Runtime::answer_prompt`. Every other job answers only from memory ([ASKPASS.md](ASKPASS.md)). A Fetch the user starts while an auto-fetch runs cancels the auto-fetch and starts once it has ended.
 - **Priorities (busy machines):** reads are Interactive (the shown diff, a commit's details, previews), Normal or Background (graph loads, summaries, searches, auto-fetch, badges, avatars); a worker takes the highest-priority job first, and background jobs never take the last free worker. Superseding labels (the diff, commit details, previews, HEAD info) cancel the same repo's older queued or running job. The table is `runtime::job_policy`.
 - **Quiet refreshes:** a refresh whose result equals the current state sends no event. The shown diff reloads only when its inputs changed (HEAD, the file's status, the file's size and mtime); a load already running is not cancelled, it runs once more when it ends. The line-endings scan skips when the modified files' stats are unchanged.
 
@@ -303,7 +307,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 
 ## 4. Distribution
 
-- **Releases:** `.github/workflows/release.yml` builds the gdext library on Windows (static CRT), Linux (ubuntu-22.04) and macOS (universal), exports the three presets in `godot/export_presets.cfg` with Godot's stock templates, and attaches them to a draft release whose notes are the `CHANGELOG.md` section of the tag's version. The steps to cut one are in CONTRIBUTING.md.
+- **Releases:** `.github/workflows/release.yml` builds the gdext library and `gitbello-askpass` on Windows (static CRT), Linux (ubuntu-22.04) and macOS (both universal; the `[dependencies]` of `godot/gitbello.gdextension` put the helper beside the app, in `Contents/Frameworks` on macOS), exports the three presets in `godot/export_presets.cfg` with Godot's stock templates, and attaches them to a draft release whose notes are the `CHANGELOG.md` section of the tag's version. The steps to cut one are in CONTRIBUTING.md.
 - **Windows:** a zip plus an Inno Setup installer (`packaging/windows/installer.iss`, current user, offers to download Git for Windows pinned by URL and SHA-256 when git is missing or older than 2.40).
 - **Linux:** a `.tar.gz` with `install.sh` (as spritesheetbelli).
 - **macOS:** an `.app` zip, ad-hoc signed, with the unsigned-app steps in the README.
@@ -351,6 +355,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [COMMIT_GROUPS.md](COMMIT_GROUPS.md): several planned commits from the local changes: the chips, group views and their number buttons, the run and its undo.
 - [STACKS.md](STACKS.md): stacked branches: links, the stack bar, Restack, Push stack and the merge dialog's Move branches above.
 - [APPLY_PATCH.md](APPLY_PATCH.md): applying patch and mailbox files, as changes or commits.
+- [ASKPASS.md](ASKPASS.md): sign-in and passphrase prompts: the helper, the prompt broker, scopes, sharing, retries, Remember and the dialog.
 - [SSH.md](SSH.md): repositories on SSH hosts: locations, the session pool and protocol, connect errors and host keys, the file layer, Home's rows and Open on SSH host…, and SSH tabs.
 - [STARTUP.md](STARTUP.md): what a launch shows until the window can be used (the loading shell, pending tabs, what loads on first use) and how it is measured.
 - [perf.md](perf.md): measured timings.

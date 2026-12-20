@@ -25,7 +25,8 @@ use quick_run::quick;
 const USAGE: &str = "usage: cargo xtask <command> [options]
 
 commands:
-  build [--release]       build gitbello-gdext and copy it into godot/bin
+  build [--release]       build gitbello-gdext and the askpass helper and copy
+                          them into godot/bin
   run [--release] [-- <godot args>]
                           build, then launch the Godot project
   test [<cargo args>]     cargo test for the whole workspace
@@ -193,14 +194,19 @@ fn build(profile: Profile) -> Result<()> {
     build_with(profile, &[])
 }
 
-/// Builds gitbello-gdext, and `others` in the same cargo run, then copies
-/// the library into godot/bin.
+/// Builds gitbello-gdext and the askpass helper, and `others` in the same
+/// cargo run, then copies the library and the helper into godot/bin.
 fn build_with(profile: Profile, others: &[&str]) -> Result<()> {
     let mut cmd = cargo();
     cmd.args(["build", "--package", "gitbello-gdext"]);
+    // The helper git and ssh run for prompts (docs/ASKPASS.md): a bin of
+    // gitbello-core, which gdext builds anyway. Libraries and bins only,
+    // not the packages' examples or tests.
+    cmd.args(["--package", "gitbello-core"]);
     for package in others {
         cmd.args(["--package", package]);
     }
+    cmd.args(["--lib", "--bins"]);
     if let Profile::Release = profile {
         cmd.arg("--release");
     }
@@ -211,22 +217,25 @@ fn build_with(profile: Profile, others: &[&str]) -> Result<()> {
         env::consts::DLL_PREFIX,
         env::consts::DLL_SUFFIX
     );
-    let source = target_dir().join(profile.dir_name()).join(&lib_name);
     let dest_dir = godot_project_dir()
         .join("bin")
         .join(env::consts::OS)
         .join(profile.dir_name());
     fs::create_dir_all(&dest_dir)
         .with_context(|| format!("failed to create {}", dest_dir.display()))?;
-    let dest = dest_dir.join(&lib_name);
-    fs::copy(&source, &dest).with_context(|| {
-        format!(
-            "failed to copy {} to {} (is Godot holding the library open?)",
-            source.display(),
-            dest.display()
-        )
-    })?;
-    eprintln!("copied {}", dest.display());
+    let helper = format!("gitbello-askpass{}", env::consts::EXE_SUFFIX);
+    for name in [&lib_name, &helper] {
+        let source = target_dir().join(profile.dir_name()).join(name);
+        let dest = dest_dir.join(name);
+        fs::copy(&source, &dest).with_context(|| {
+            format!(
+                "failed to copy {} to {} (is Godot holding the library open?)",
+                source.display(),
+                dest.display()
+            )
+        })?;
+        eprintln!("copied {}", dest.display());
+    }
     Ok(())
 }
 

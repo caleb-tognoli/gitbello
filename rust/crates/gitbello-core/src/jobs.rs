@@ -26,6 +26,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::activity::{RepoEvents, RepoLeft};
+use crate::askpass::{PromptBroker, ScopeInfo, ScopeMode};
 use crate::avatars::AvatarAnswer;
 use crate::backend::{GitBackend, ShelfChange};
 use crate::diff::image::ImageSides;
@@ -48,6 +49,10 @@ pub type JobId = u64;
 /// The priority and superseding of read jobs by label, for reads that do not
 /// set them (see [`JobScheduler::set_policy`]).
 pub type JobPolicy = fn(&str) -> Option<(JobPriority, bool)>;
+
+/// Which jobs may ask the user for a sign-in or passphrase, by label (see
+/// [`JobScheduler::set_prompts`]).
+pub type PromptPolicy = fn(&str) -> ScopeMode;
 
 /// What a refresh job reads. Combine with [`RefreshSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -667,6 +672,8 @@ struct Inner {
     backend: Arc<dyn GitBackend>,
     /// Captures the ref changes of write jobs (UX.md Operation log).
     oplog: OnceLock<Arc<OpLog>>,
+    /// Runs each job in a prompt scope (docs/ASKPASS.md).
+    prompts: OnceLock<(PromptBroker, PromptPolicy)>,
     workers: usize,
     state: Mutex<State>,
     wake: Condvar,
@@ -853,6 +860,7 @@ impl JobScheduler {
         let inner = Arc::new(Inner {
             backend,
             oplog: OnceLock::new(),
+            prompts: OnceLock::new(),
             workers,
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
@@ -880,6 +888,12 @@ impl JobScheduler {
     /// Logs the ref changes of write jobs in `oplog` from now on (once).
     pub fn set_oplog(&self, oplog: Arc<OpLog>) {
         let _ = self.inner.oplog.set(oplog);
+    }
+
+    /// Runs every job from now on (once) in a scope of `broker`: the mode
+    /// `policy` gives its label says whether it may ask the user.
+    pub fn set_prompts(&self, broker: PromptBroker, policy: PromptPolicy) {
+        let _ = self.inner.prompts.set((broker, policy));
     }
 
     /// Sets how reads that leave priority and superseding at their defaults
@@ -1113,6 +1127,16 @@ fn worker(inner: &Inner) {
             }
             _ => None,
         };
+        let scope = inner.prompts.get().map(|(broker, policy)| {
+            broker.scope(ScopeInfo {
+                job: Some(id),
+                label: label.clone(),
+                repo: Some(repo.clone()),
+                cancel: cancel.clone(),
+                mode: policy(&label),
+            })
+        });
+        let entered = scope.as_ref().map(crate::askpass::Scope::enter);
         let result = if cancel.is_cancelled() {
             Err(GitError::new(label.as_str(), GitErrorKind::Cancelled, ""))
         } else {
@@ -1126,6 +1150,12 @@ fn worker(inner: &Inner) {
                 ))
             })
         };
+        drop(entered);
+        // Before the job's event goes out: a failed sign-in is forgotten
+        // before anyone can try again.
+        if let Some(scope) = scope {
+            scope.finish(result.as_ref().map(drop).map_err(|err| err.kind));
+        }
         // Logged before the job's event goes out, so whatever the event
         // triggers sees the entry.
         if let (Some(capture), Some(oplog)) = (capture, inner.oplog.get()) {

@@ -499,13 +499,21 @@ fn fetch_base(
         remote: remote.remote.clone(),
         branch: remote.branch.clone(),
     };
+    // A sign-in the fetch asks for does not count against its time.
+    let prompts = crate::askpass::current();
     let result = thread::scope(|scope| {
         scope.spawn(|| {
-            let start = Instant::now();
+            let mut start = Instant::now();
             while !done.load(Ordering::Acquire) {
                 if cancel.is_cancelled() {
                     token.cancel();
                     return;
+                }
+                if prompts
+                    .as_ref()
+                    .is_some_and(crate::askpass::ScopeRef::asking)
+                {
+                    start = Instant::now();
                 }
                 if start.elapsed() >= timeout {
                     timed_out.store(true, Ordering::Release);

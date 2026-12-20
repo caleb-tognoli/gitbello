@@ -73,6 +73,8 @@ var _current: int = -1
 ## merging, a switch taken back): no unsaved edits question.
 var _quiet_tabs: bool = false
 var _feedback: Feedback = Feedback.new()
+## Sign-in and passphrase prompts (docs/ASKPASS.md).
+var _prompts: Prompts = Prompts.new()
 ## The window's place and size across launches; null when another scene
 ## holds this Main (tests, screenshot scripts).
 var _window_memory: WindowMemory = null
@@ -180,6 +182,8 @@ func _ready() -> void:
 	_palette.file_entries = _palette_file_entries
 	_palette.recent_file_entries = _palette_recent_files
 	_palette.search_entry = _palette_search_entry
+	_prompts.name = "Prompts"
+	add_child(_prompts)
 	_toasts.fix_provider = _error_fixes
 	_toasts.message_provider = _error_message
 	_toasts.error_filter = _error_handled_elsewhere
@@ -873,6 +877,11 @@ func toasts() -> Toasts:
 
 func about_dialog() -> Variant:
 	return _later(&"about")
+
+
+## The sign-in and passphrase prompts' dialog and queue.
+func prompts() -> Prompts:
+	return _prompts
 
 
 func feedback() -> Feedback:
@@ -3187,8 +3196,13 @@ func _error_message(repo_path: String, error: Dictionary, message: String) -> St
 		"offline":
 			return tr("Can't reach %s") % host if not host.is_empty() else tr("Can't reach the remote")
 		"auth_failed":
-			return tr("Sign in to %s in a terminal, then try again") % host if not host.is_empty() \
-					else tr("Sign in in a terminal, then try again")
+			# An auto-fetch never asks: it says where to sign in.
+			if String(error.get("job", "")) == "auto-fetch":
+				return tr("Sign in to %s") % host if not host.is_empty() else tr("Sign in to the remote")
+			return tr("Sign-in to %s failed") % host if not host.is_empty() else tr("Sign-in failed")
+		"non_fast_forward":
+			if String(error.get("command", "")).begins_with("push"):
+				return tr("The remote has new commits")
 		"remote_not_found":
 			var remote: String = _command_remote(repo_path, String(error.get("command", "")))
 			if not remote.is_empty():
@@ -3232,7 +3246,7 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 					and command.contains("refs/heads/%s:" % branch):
 				fixes.assign(ops.diverged_fixes())
 		"offline":
-			var again: Callable = _sync_retry(ops, command)
+			var again: Callable = _sync_retry(ops, command, view.session.current_branch())
 			if again.is_valid():
 				fixes.append({"label": "Try again", "run": again})
 		"remote_not_found":
@@ -3240,8 +3254,13 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 			if remote in view.session.remotes():
 				fixes.append({"label": "Change URL…", "run": func() -> void: ops.edit_remote_url(remote)})
 		"auth_failed":
-			# git never prompts here; in a terminal the credential helper or
-			# ssh-agent can.
+			# Try again asks again (an auto-fetch's runs a Fetch you start,
+			# which may ask); in a terminal the credential helper or ssh-agent
+			# can sign in too.
+			var retry: Callable = (func() -> void: ops.fetch()) if String(error.get("job", "")) == "auto-fetch" \
+					else _sync_retry(ops, command, view.session.current_branch())
+			if retry.is_valid():
+				fixes.append({"label": "Try again", "run": retry})
 			var args: PackedStringArray = PackedStringArray(["git"])
 			for arg: String in command.split(" ", false):
 				if arg != "--progress":
@@ -3294,13 +3313,13 @@ func _command_remote(repo_path: String, command: String) -> String:
 
 
 ## Runs fetch, pull or push `command` again, as Sync would; invalid for
-## other commands.
-func _sync_retry(ops: RepoOps, command: String) -> Callable:
+## other commands, and for a push of anything but `branch` (a tag's, say).
+func _sync_retry(ops: RepoOps, command: String, branch: String) -> Callable:
 	if command.begins_with("fetch "):
 		return func() -> void: ops.fetch()
 	if command.begins_with("pull "):
 		return func() -> void: ops.pull()
-	if command.begins_with("push "):
+	if command.begins_with("push ") and not branch.is_empty() and command.contains("refs/heads/%s:" % branch):
 		return func() -> void: ops.push()
 	return Callable()
 

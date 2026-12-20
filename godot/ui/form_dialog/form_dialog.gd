@@ -28,6 +28,8 @@ var hide_on_submit: bool = true
 
 var _fields: Dictionary[String, Control] = {}
 var _ref_names: Array[String] = []
+## Secret lines (`add_secret`): their values keep their spaces.
+var _secrets: Array[String] = []
 ## Folder fields' `on_pick` (see `add_folder`).
 var _pickers: Dictionary[String, Callable] = {}
 ## What is wrong with the values, or "" (see `validator`).
@@ -35,13 +37,16 @@ var _error: String = ""
 ## `func(values: Dictionary) -> void`, called with the submitted values.
 var _on_submit: Callable = Callable()
 ## The ▾ joined to OK (see `set_menu`), what its entries run and their labels.
-var _menu_button: Button = Button.new()
-var _menu: ActionMenu = ActionMenu.new()
+## Built on first use (`_build_menu`), not with the script: a scene that
+## inherits this one swaps the script before it enters the tree, and nodes
+## made with the first script would be left over.
+var _menu_button: Button = null
+var _menu: ActionMenu = null
 var _menu_entries: Array = []
 var _menu_runs: Array[Callable] = []
 var _menu_labels: PackedStringArray = PackedStringArray()
 ## OK and the ▾, joined.
-var _split: HBoxContainer = HBoxContainer.new()
+var _split: HBoxContainer = null
 ## The least width (the theme's `width`, or `narrow_width` after `narrow`).
 var _width: int = 0
 ## Scrolling lists (see `add_list`).
@@ -60,11 +65,7 @@ var _on_alternative: Callable = Callable()
 func _ready() -> void:
 	get_ok_button().theme_type_variation = &"PrimaryButton"
 	confirmed.connect(_submit)
-	_menu_button.icon = AppTheme.ARROW_DOWN
-	_menu_button.flat = false
-	_menu_button.theme_type_variation = &"SplitMenuButton"
-	_menu_button.tooltip_text = "More options"
-	_menu_button.pressed.connect(_open_menu)
+	_build_menu()
 	add_child(_menu)
 	_alternative = add_button("", false, &"alternative")
 	_alternative.hide()
@@ -74,6 +75,19 @@ func _ready() -> void:
 	_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_menu_button.hide()
 	_apply_theme()
+
+
+func _build_menu() -> void:
+	if _menu != null:
+		return
+	_menu = ActionMenu.new()
+	_menu_button = Button.new()
+	_menu_button.icon = AppTheme.ARROW_DOWN
+	_menu_button.flat = false
+	_menu_button.theme_type_variation = &"SplitMenuButton"
+	_menu_button.tooltip_text = "More options"
+	_menu_button.pressed.connect(_open_menu)
+	_split = HBoxContainer.new()
 
 
 ## Right-aligns the buttons, Cancel then OK, with the ▾ joined to OK.
@@ -149,6 +163,7 @@ func begin(title_text: String, ok_text: String, on_submit: Callable) -> void:
 	_intro.hide()
 	_fields.clear()
 	_ref_names.clear()
+	_secrets.clear()
 	_pickers.clear()
 	_lists.clear()
 	_facts.clear()
@@ -172,6 +187,32 @@ func add_line(key: String, label: String, value: String = "", ref_name: bool = f
 	_fields[key] = line
 	if ref_name:
 		_ref_names.append(key)
+	return line
+
+
+## A secret line (a password or passphrase): typing shows as dots until the
+## eye button at the field's right end shows it. Its value is the text as
+## typed, spaces kept (`values` strips other lines).
+func add_secret(key: String, label: String) -> LineEdit:
+	var line: LineEdit = add_line(key, label)
+	line.secret = true
+	line.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_PASSWORD
+	# The eye takes the room the line keeps for its right icon.
+	line.right_icon = AppTheme.icon(&"GuiVisibilityVisible")
+	var eye: Button = Button.new()
+	eye.name = "Reveal"
+	eye.flat = true
+	eye.focus_mode = Control.FOCUS_NONE
+	eye.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	eye.tooltip_text = tr("Show typing")
+	eye.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
+	eye.offset_left = -float(line.right_icon.get_width() + get_theme_constant(&"separation", THEME_TYPE) * 2)
+	eye.pressed.connect(func() -> void:
+		line.secret = not line.secret
+		line.right_icon = AppTheme.icon(&"GuiVisibilityVisible" if line.secret else &"GuiVisibilityHidden")
+		eye.tooltip_text = tr("Show typing") if line.secret else tr("Hide typing"))
+	line.add_child(eye)
+	_secrets.append(key)
 	return line
 
 
@@ -273,6 +314,7 @@ func set_menu(entries: Array) -> void:
 			StringName(entry.get("icon", &"")), disabled, tooltip))
 		_menu_runs.append(entry["run"])
 		_menu_labels.append(label)
+	_build_menu()
 	_menu.fill(_menu_entries)
 	_menu_button.visible = not entries.is_empty()
 	get_ok_button().theme_type_variation = &"SplitPrimaryButton" if not entries.is_empty() else &"PrimaryButton"
@@ -285,6 +327,7 @@ func set_ok_icon(icon: Texture2D) -> void:
 
 ## The ▾ joined to OK (for tests).
 func menu_button() -> Button:
+	_build_menu()
 	return _menu_button
 
 
@@ -304,6 +347,7 @@ func press_menu(label: String) -> bool:
 
 ## The ▾ entries' menu (for tests and screenshots).
 func entries_menu() -> ActionMenu:
+	_build_menu()
 	return _menu
 
 
@@ -949,7 +993,8 @@ func values() -> Dictionary:
 	for key: String in _fields:
 		var control: Control = _fields[key]
 		if control is LineEdit:
-			out[key] = (control as LineEdit).text.strip_edges()
+			var text: String = (control as LineEdit).text
+			out[key] = text if key in _secrets else text.strip_edges()
 		elif control is TextEdit:
 			out[key] = (control as TextEdit).text
 		elif control is CheckBox:

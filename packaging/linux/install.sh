@@ -16,6 +16,8 @@ else
 	install -Dm755 "$here/gitbello.x86_64" "$app"
 	# The native library goes next to the app, where it looks for it
 	install -Dm755 "$here/libgitbello_gdext.so" "$(dirname "$app")/libgitbello_gdext.so"
+	# The helper git and ssh run for sign-in prompts, found beside the app
+	install -Dm755 "$here/gitbello-askpass" "$(dirname "$app")/gitbello-askpass"
 	mkdir -p "$(dirname "$bin")"
 	ln -sf "$app" "$bin"
 	install -Dm644 "$here/gitbello.svg" "$icon"

@@ -610,6 +610,9 @@ static func _add_panels(theme: Theme, p: Palette) -> void:
 	# A warning icon and its WarningLabel
 	_variation(theme, &"WarningRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"WarningRow", 6)
+	# A host key's fingerprint (the new-host prompt)
+	_variation(theme, &"FingerprintLabel", &"DimLabel")
+	theme.set_font(&"font", &"FingerprintLabel", mono_font())
 	_variation(theme, &"AccentLabel", &"Label")
 	theme.set_color(&"font_color", &"AccentLabel", p.accent_text)
 	for color: StringName in [&"font_color", &"font_hover_color", &"font_pressed_color",

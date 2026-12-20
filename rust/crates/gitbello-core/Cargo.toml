@@ -23,6 +23,14 @@ regex.workspace = true
 [lints]
 workspace = true
 
+# The askpass helper shipped beside the app (docs/ASKPASS.md). A bin of this
+# package so the integration tests get it built (CARGO_BIN_EXE_gitbello-askpass);
+# it uses std only and nothing from the library.
+[[bin]]
+name = "gitbello-askpass"
+path = "src/bin/gitbello-askpass.rs"
+test = false
+
 [[test]]
 name = "core"
 path = "tests/core.rs"

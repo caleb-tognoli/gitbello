@@ -687,6 +687,15 @@ impl RepoSession {
         self.read(RepoState::can_push).unwrap_or(false)
     }
 
+    /// The host an auto-fetch could not sign in to (`github.com`, "" when
+    /// git named none), until a fetch works; null otherwise.
+    #[func]
+    fn sign_in_host(&self) -> Variant {
+        self.read(|s| s.sign_in_host().map(gstr))
+            .flatten()
+            .map_or(Variant::nil(), |h| h.to_variant())
+    }
+
     /// The host the last fetch, pull or push could not reach (`github.com`,
     /// "" when git named none), or null when it reached the remote.
     #[func]
