@@ -70,7 +70,7 @@ static func commit() -> Array:
 ## A changed file's menu in Changes (`ignore` is the Ignore ▸ submenu, or
 ## &"" when the files cannot be ignored).
 static func changed_file(ignore: Variant) -> Array:
-	return [open_file(&"changes.show_file"), &"file_history.open", FolderHistory.submenu(),
+	return [open_file(&"changes.show_file"), &"file_history.open", FolderHistory.submenu(), SearchIn.submenu(),
 		&"changes.copy_path", &"", &"conflict.file_ours", &"conflict.file_theirs", &"conflict.reopen", &"",
 		ignore, &"folded.fold_file", &"changes.restore_line_endings", &"changes.restore_bom", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
 
@@ -95,9 +95,12 @@ static func hidden_edits_file() -> Array:
 
 
 ## A file of a commit, a comparison or a shelf, then `extra` (what restores
-## or removes it).
-static func file_at_commit(extra: Array = []) -> Array:
-	var out: Array = [open_file(), &"file_history.open", FolderHistory.submenu(), &"diff.copy_path", &""]
+## or removes it); Search in ▸ with `search` (not on a shelf's files).
+static func file_at_commit(extra: Array = [], search: bool = true) -> Array:
+	var out: Array = [open_file(), &"file_history.open", FolderHistory.submenu()]
+	if search:
+		out.append(SearchIn.submenu())
+	out.append_array([&"diff.copy_path", &""])
 	out.append_array(extra)
 	return out
 
@@ -163,12 +166,15 @@ static func files_title(count: int) -> Dictionary:
 
 
 ## A folder row's menu in a file list shown as a tree (`folder` its path
-## from the top of the worktree): open the folder, its history, copy its
-## path, then `extra` (what acts on its files), Fold folder… (with `fold`),
-## and the list's Collapse all folders / Expand all folders.
-static func folder(folder_path: String, extra: Array = [], fold: bool = true) -> Array:
-	var out: Array = [_open(&"tree.open_terminal", &"tree.show_folder"), FolderHistory.folder_submenu(folder_path),
-		&"tree.copy_folder_path", &""]
+## from the top of the worktree): open the folder, its history, Search in ▸
+## (with `search`: not on a shelf's folders), copy its path, then `extra`
+## (what acts on its files), Fold folder… (with `fold`), and the list's
+## Collapse all folders / Expand all folders.
+static func folder(folder_path: String, extra: Array = [], fold: bool = true, search: bool = true) -> Array:
+	var out: Array = [_open(&"tree.open_terminal", &"tree.show_folder"), FolderHistory.folder_submenu(folder_path)]
+	if search:
+		out.append(SearchIn.folder_submenu(folder_path))
+	out.append_array([&"tree.copy_folder_path", &""])
 	if not extra.is_empty():
 		out.append_array(extra)
 		out.append(&"")
@@ -203,7 +209,7 @@ static func conflict_block() -> Array:
 
 ## A match's menu in Search.
 static func search_match() -> Array:
-	return [&"file_history.open", &"", open_file(&"search.show_file", &"search.open_file", &""),
+	return [&"file_history.open", &"", SearchIn.submenu(), SearchIn.leave_out_submenu(), &"", open_file(&"search.show_file", &"search.open_file", &""),
 		&"search.copy_path", &"", &"search.copy_results", &"search.copy_paths", &"", &"search.collapse_all",
 		&"search.expand_all"]
 

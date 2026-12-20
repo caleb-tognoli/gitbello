@@ -376,6 +376,9 @@ func _check_palette(main: Main) -> void:
 	hidden.hidden = true
 	var palette: CommandPalette = main.palette()
 	var results: Tree = palette.get_node("%Results") as Tree
+	# The commands alone, without the Search files row (palette_smoke).
+	var search_entry: Callable = palette.search_entry
+	palette.search_entry = Callable()
 	palette.open()
 	expect("Tests: Paletteprobe a" in palette.visible_labels(), "available actions are listed without a query")
 	expect(not "Tests: Paletteprobe b" in palette.visible_labels(), "unavailable actions stay hidden without a query")
@@ -457,6 +460,7 @@ func _check_palette(main: Main) -> void:
 	expect(results.get_item_area_rect(wrapped, 1).size.y > font.get_height(font_size) * 2.0,
 			"a long reason grows the row instead of clipping")
 	palette.close()
+	palette.search_entry = search_entry
 	for id: StringName in [&"test.palette_probe_a", &"test.palette_probe_b", &"test.palette_probe_c",
 			&"test.palette_probe_d", &"test.palette_probe_e"]:
 		Actions.unregister(id)

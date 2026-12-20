@@ -4,7 +4,8 @@ extends Node
 ## changed file's status icon, folders as details), an unchanged file's pick
 ## (File history), a changed file's (Changes), the empty palette with the
 ## recent picks above their line and a search where a recent pick ranks
-## first. Each shot prints the rows. Pass --repo=<repo built by
+## first, and a search nothing matches (its Search files row alone). Each
+## shot prints the rows. Pass --repo=<repo built by
 ## tests/visual/palette_prep.sh <new dir>> --out=<directory> and set
 ## GITBELLO_CONFIG to a scratch file (it saves recent picks) before
 ## launching windowed; read-only on the repository.
@@ -48,6 +49,8 @@ func _ready() -> void:
 	if not await _wait(func() -> bool: return "main.rs" in _palette.visible_labels()):
 		return
 	await _shot("search-files-dark")
+	_palette.set_query("quaternion")
+	await _shot("search-row-dark")
 	# An unchanged file opens its File history.
 	_palette.set_query("guide")
 	await _shot("unchanged-file-dark")
@@ -80,6 +83,8 @@ func _ready() -> void:
 	_palette.open()
 	_palette.set_query("main")
 	await _shot("search-files-light")
+	_palette.set_query("quaternion")
+	await _shot("search-row-light")
 	_palette.set_query("")
 	await _shot("recent-light")
 	_palette.set_query("history")

@@ -11,7 +11,8 @@ extends Node
 ## + menu, Settings → Interface
 ## with Search context lines at 2 and the results with them (with a 2x crop
 ## of the list), a folded file, F3 into another
-## file, a long minified line, a match's menu, Copy results' toast, a regex,
+## file, a long minified line, a match's menu, its Leave out submenu and the
+## results with that file left out (then back), Copy results' toast, a regex,
 ## a failed regex, no match with an option on, the 10,000-match cap,
 ## Replace (Ctrl+H): the row open with the matches struck and their
 ## replacements (2x crops of the list and of the preview), a hovered line's
@@ -20,7 +21,8 @@ extends Node
 ## all's toast with the rest listed (then undone); History's commit menu with
 ## Search in this commit… and that commit's search with its subject's chip
 ## and the greyed replace row, then with a path chip beside it (2x crops of
-## the field and chips and of the preview's header); then the results, a
+## the field and chips and of the preview's header); then the results, the
+## match menu with Leave out, a
 ## name-only match (2x crop), Context lines, the options, the path chips, the
 ## cap, the replace shots (but the regex and the cap) and the commit's search
 ## (with its crops) in the light theme. Chip shots print the chips. Each shot prints what the field
@@ -140,7 +142,15 @@ func _ready() -> void:
 	var menu_at: Vector2 = Vector2(160.0, list.row_top(menu_row) - list.scroll_offset() + 10.0)
 	list.context_menu_requested.emit(menu_row, menu_at)
 	await _shot("menu", _search.menu(), list.get_global_rect().position + menu_at)
+	await _shot("menu-leave-out", _search.menu(), list.get_global_rect().position + menu_at, tr("Leave out"))
 	_search.menu().hide()
+	var chips_before: PackedStringArray = _search.filters()
+	_search.leave_out(_search.target_path())
+	await _settled()
+	await _shot("left-out")
+	_print_chips()
+	_search.filter_chips().set_filters(chips_before)
+	await _settled()
 	var clipboard: Callable = Main.clipboard
 	var copied: Array[String] = []
 	Main.clipboard = func(text: String) -> void: copied.append(text)
@@ -195,6 +205,11 @@ func _ready() -> void:
 	if not await _query("token"):
 		return
 	await _shot("results-light")
+	var light_row: int = list.cursor
+	var light_at: Vector2 = Vector2(160.0, list.row_top(light_row) - list.scroll_offset() + 10.0)
+	list.context_menu_requested.emit(light_row, light_at)
+	await _shot("menu-leave-out-light", _search.menu(), list.get_global_rect().position + light_at, tr("Leave out"))
+	_search.menu().hide()
 	if not await _query("lgn"):
 		return
 	await _shot("name-only-light")
@@ -314,7 +329,9 @@ func _wait(predicate: Callable) -> bool:
 
 ## The window, with `popup` drawn in where it shows, or at `anchor` (in the
 ## window) for a menu, which the OS keeps on screen away from the window.
-func _shot(file_name: String, popup: Window = null, anchor: Vector2 = Vector2(-1, -1)) -> void:
+## With `beside`, that submenu of `popup` (an `ActionMenu`) is drawn to its
+## right.
+func _shot(file_name: String, popup: Window = null, anchor: Vector2 = Vector2(-1, -1), beside: String = "") -> void:
 	for frame: int in 30:
 		await get_tree().process_frame
 	var image: Image = get_viewport().get_texture().get_image()
@@ -327,6 +344,20 @@ func _shot(file_name: String, popup: Window = null, anchor: Vector2 = Vector2(-1
 		at.x = clampi(at.x, 0, maxi(0, image.get_width() - shown.get_width()))
 		at.y = clampi(at.y, 0, maxi(0, image.get_height() - shown.get_height()))
 		image.blit_rect(shown, Rect2i(Vector2i.ZERO, shown.get_size()), at)
+		var child: ActionMenu = (popup as ActionMenu).submenu(beside) if popup is ActionMenu and not beside.is_empty() else null
+		if child != null:
+			child.popup(Rect2i(Vector2i(-10000, -10000), Vector2i.ZERO))
+			for frame: int in 5:
+				await get_tree().process_frame
+			var sub_image: Image = child.get_texture().get_image()
+			print("  %s: %s" % [beside, ", ".join(child.labels())])
+			child.hide()
+			sub_image.convert(image.get_format())
+			var at_side: Vector2i = at + Vector2i(shown.get_width() - 4, 0)
+			at_side.x = clampi(at_side.x, 0, maxi(0, image.get_width() - sub_image.get_width()))
+			image.blit_rect(sub_image, Rect2i(Vector2i.ZERO, sub_image.get_size()), at_side)
+		elif not beside.is_empty():
+			printerr("search_screenshots: %s: no %s submenu" % [file_name, beside])
 	elif popup != null:
 		printerr("search_screenshots: %s: the popup did not open" % file_name)
 	var path: String = _out.path_join("%02d-%s.png" % [_step, file_name])

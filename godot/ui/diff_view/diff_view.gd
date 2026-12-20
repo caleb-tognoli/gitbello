@@ -843,6 +843,22 @@ func caret_shown() -> bool:
 	return _keyboard_caret and has_focus() and _sel_to.x >= 0
 
 
+## The word (letters, digits and `_`, as Find's Whole word) the drawn caret
+## is in or just after, with nothing selected; "" otherwise.
+func word_at_caret() -> String:
+	if has_selection() or not caret_shown():
+		return ""
+	var text: String = String(_side_line(_sel_to.x, _sel_side).get("text", ""))
+	var column: int = mini(_sel_to.y, text.length())
+	var start: int = column
+	while start > 0 and _char_class(text[start - 1]) == 0:
+		start -= 1
+	var end: int = column
+	while end < text.length() and _char_class(text[end]) == 0:
+		end += 1
+	return text.substr(start, end - start)
+
+
 ## Whether a text caret is on the file's lines, so keys edit them.
 func is_editing() -> bool:
 	return editor != null and editor.is_active()

@@ -812,7 +812,7 @@ func move_popover() -> BranchPopover:
 func _show_shelf_file_menu(row: int, at: Vector2) -> void:
 	var data: Dictionary = _shelf_files.row(row)
 	if FoldingFileList.is_folder(data):
-		var ids: Array = Menus.folder(String(data["path"]), [&"shelf.restore_file", &"", &"shelf.discard_file"], false)
+		var ids: Array = Menus.folder(String(data["path"]), [&"shelf.restore_file", &"", &"shelf.discard_file"], false, false)
 		ids.push_front(Menus.files_title(int(data.get("count", 0))))
 		_open_menu(ids, _shelf_files.get_screen_position() + at)
 		return
@@ -825,7 +825,7 @@ func _show_shelf_file_menu(row: int, at: Vector2) -> void:
 
 ## The selected shelved file's menu at `at` (screen).
 func _open_shelf_file_menu(at: Vector2) -> void:
-	_open_menu(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"]), at)
+	_open_menu(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"], false), at)
 
 
 # --- The shelf's All files mode -------------------------------------------------

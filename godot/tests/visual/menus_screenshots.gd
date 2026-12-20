@@ -3,11 +3,11 @@ extends Node
 ## each menu bar menu, History's commit menu on HEAD and on an older commit,
 ## a branch's (with Compare ▸ beside it), the current branch's and a tag's
 ## menus, a graph label's menu (no title row), a worktree chip's (with Open in ▸, then Branch ▸),
-## the Changes list's menu on one file (with Open in ▸) and on two (titled "2 files"), the Sync menu,
+## the Changes list's menu on one file (with Open in ▸, then Search in ▸) and on two (titled "2 files"), the Sync menu,
 ## Home's row and Add menus, a repository tab's menu (with Open in ▸), Home's tab
 ## menu, the menu of the empty space after the tabs (Reopen closed tab on, Home's
-## tab closed), then the commit menu, the Changes list's menu (with Open in ▸), the
-## repository tab's and the tab row's menus in the light theme. Every
+## tab closed), then the commit menu, the Changes list's menu (with Open in ▸, then
+## Search in ▸), the repository tab's and the tab row's menus in the light theme. Every
 ## menu's items are printed, submenus indented, greyed ones with why.
 ## With --tree-repo=<dir> (a repository with files in folders, a `topic`
 ## branch and a shelf, such as the one file_tree_screenshots builds), a
@@ -142,6 +142,10 @@ func _ready() -> void:
 	list.context_menu_requested.emit(0, Vector2(120, list.row_height() * 0.5))
 	await _shot("changes-list-menu", changes.context_menu())
 	changes.context_menu().hide()
+	_beside = tr("Search in")
+	list.context_menu_requested.emit(0, Vector2(120, list.row_height() * 0.5))
+	await _shot("changes-list-search-in", changes.context_menu())
+	changes.context_menu().hide()
 	if list.row_count() > 1:
 		list._select_range(0, 1, false)
 		list.context_menu_requested.emit(0, Vector2(120, list.row_height() * 0.5))
@@ -201,6 +205,10 @@ func _ready() -> void:
 	_beside = tr("Open in")
 	light_list.context_menu_requested.emit(0, Vector2(120, light_list.row_height() * 0.5))
 	await _shot("changes-list-menu-light", page.changes().context_menu())
+	page.changes().context_menu().hide()
+	_beside = tr("Search in")
+	light_list.context_menu_requested.emit(0, Vector2(120, light_list.row_height() * 0.5))
+	await _shot("changes-list-search-in-light", page.changes().context_menu())
 	page.changes().context_menu().hide()
 	await _tab_menus(false)
 

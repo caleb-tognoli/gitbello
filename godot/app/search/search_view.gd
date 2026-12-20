@@ -392,10 +392,12 @@ func set_session(value: RepoSession) -> void:
 ## Opens the search (the worktree shows its tab), searching `text` when it
 ## is not empty, else the last search's text. `scope` (`{oid, subject}`)
 ## searches that commit, an empty one the working copy; null keeps the scope.
-func open(text: String = "", scope: Variant = null) -> void:
+## `paths` (files and folders ending in `/`) replace the path chips; null
+## keeps them.
+func open(text: String = "", scope: Variant = null, paths: Variant = null) -> void:
 	# A commit's search shows no file typed in: its edits are saved first.
 	if scope is Dictionary and not (scope as Dictionary).is_empty() and has_unsaved_edits():
-		unsaved.leave(open.bind(text, scope))
+		unsaved.leave(open.bind(text, scope, paths))
 		return
 	_open = true
 	if session != null and _query_repo != session.repo_path():
@@ -410,6 +412,8 @@ func open(text: String = "", scope: Variant = null) -> void:
 	if scope is Dictionary:
 		_scope = (scope as Dictionary).duplicate()
 		_update_scope()
+	if paths is PackedStringArray:
+		set_path_filters(paths as PackedStringArray)
 	if not text.is_empty():
 		_field.text_box().text = text
 	_run()
@@ -551,6 +555,23 @@ func add_filter(token: String) -> bool:
 	_filters.add(String(filter["token"]))
 	_on_filters_changed()
 	return true
+
+
+## Makes `paths` (files and folders ending in `/`) the path chips, in place
+## of every path chip there (no search: the caller runs it).
+func set_path_filters(paths: PackedStringArray) -> void:
+	var tokens: PackedStringArray = PackedStringArray()
+	for path: String in paths:
+		var filter: Dictionary = Core.history_filter(SearchIn.token(path))
+		if not filter.is_empty():
+			tokens.append(String(filter["token"]))
+	_filters.set_filters(tokens)
+
+
+## Leaves `path` (a file, or a folder ending in `/`) out of the results: a
+## `-path:` chip, then a search.
+func leave_out(path: String) -> void:
+	add_filter(SearchIn.token(path, true))
 
 
 ## The path filters searched, as tokens (`path:src/`, `-path:tests/`).

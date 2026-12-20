@@ -39,6 +39,9 @@ var file_entries: Callable = Callable()
 ## The entries of recent file picks that still exist where the palette opens:
 ## `func(keys: PackedStringArray) -> Array[Dictionary]`, given the `file:` keys.
 var recent_file_entries: Callable = Callable()
+## The last row of a search, Search files for 'text': `func(query: String)
+## -> Dictionary`, an entry, or `{}` where there is nothing to search.
+var search_entry: Callable = Callable()
 
 ## Every entry: `{label, detail, run: Callable, key, rank}`, `rank` (when
 ## present) the text it is ranked on instead of its label.
@@ -296,6 +299,10 @@ func _listed_for(query: String) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	for i: int in order:
 		out.append(matches[i])
+	if search_entry.is_valid():
+		var search: Dictionary = search_entry.call(query)
+		if not search.is_empty():
+			out.append(search)
 	return out
 
 

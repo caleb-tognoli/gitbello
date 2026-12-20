@@ -5,7 +5,8 @@ extends SmokeTest
 ## File history, a changed one its row in Changes, clearing a filter that
 ## hides it and opening the Folded files group that folds it; picks lead the
 ## empty palette above a line, newest first, and rank a little higher while
-## searching. Skipped without `--fixtures`.
+## searching; a search's last row, Search files for 'text', opens Search on
+## it. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -109,6 +110,22 @@ func run() -> void:
 	palette.open()
 	expect(not palette.visible_labels().slice(0, palette.recent_rows()).has("deps.lock"),
 			"a file that no longer exists is not a recent pick: %s" % palette.visible_labels().slice(0, 6))
+	palette.close()
+
+	# Search files for 'text': the last row, alone when nothing else matches,
+	# none while picking a file.
+	palette.open()
+	palette.set_query("guide")
+	labels = palette.visible_labels()
+	expect_eq(labels[labels.size() - 1], "Search files for 'guide'", "the last row searches the files: %s" % labels)
+	palette.set_query("zqxjv")
+	expect_eq(palette.visible_labels(), PackedStringArray(["Search files for 'zqxjv'"]), "alone when nothing matches")
+	palette.run_selected()
+	expect_eq(view.view, WorktreeView.View.SEARCH, "it opens Search")
+	expect_eq(view.search().field().text(), "zqxjv", "on that text")
+	palette.open_files(func(_path: String) -> void: pass)
+	palette.set_query("guide")
+	expect(not "Search files for 'guide'" in palette.visible_labels(), "not while picking a file")
 	palette.close()
 
 	while main.tab_count() > 0:

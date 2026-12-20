@@ -162,6 +162,7 @@ func _ready() -> void:
 	_palette.dynamic_entries = _palette_entries
 	_palette.file_entries = _palette_file_entries
 	_palette.recent_file_entries = _palette_recent_files
+	_palette.search_entry = _palette_search_entry
 	_toasts.fix_provider = _error_fixes
 	_toasts.message_provider = _error_message
 	_toasts.error_filter = _error_handled_elsewhere
@@ -305,6 +306,11 @@ func _exit_tree() -> void:
 		FolderHistory.file_source = Callable()
 	if FolderHistory.lines_source.get_object() == self:
 		FolderHistory.lines_source = Callable()
+	if SearchIn.opener.get_object() == self:
+		SearchIn.opener = Callable()
+		SearchIn.file_source = Callable()
+		SearchIn.scope_source = Callable()
+		SearchIn.leaver = Callable()
 	if OpenWith.target.get_object() == self:
 		OpenWith.target = Callable()
 		OpenWith.launcher = Callable()
@@ -1807,6 +1813,16 @@ func _register_change_actions() -> void:
 		return String(current_view().file_history_target().get("path", "")) if view_ready.call() else ""
 	FolderHistory.lines_source = func() -> Dictionary:
 		return current_view().line_history_target() if view_ready.call() else {}
+	SearchIn.opener = func(paths: PackedStringArray, scope: Variant) -> void:
+		if view_ready.call():
+			current_view().open_search("", scope, paths)
+	SearchIn.file_source = func() -> String:
+		return current_view().search_in_file() if view_ready.call() else ""
+	SearchIn.scope_source = func() -> Variant:
+		return current_view().search_in_scope() if view_ready.call() else null
+	SearchIn.leaver = func(path: String) -> void:
+		if view_ready.call():
+			current_view().search().leave_out(path)
 	OpenWith.target = func() -> String:
 		var path: String = String(FolderHistory.file_source.call())
 		return current_view().session.toplevel().path_join(path) if not path.is_empty() else ""
@@ -3613,6 +3629,17 @@ func _palette_file_entries(query: String, limit: int) -> Array[Dictionary]:
 		entry["score"] = int(file["score"])
 		entries.append(entry)
 	return entries
+
+
+## The palette's last row while searching: Search files for 'query' in the
+## selected worktree, or `{}` without a ready repository.
+func _palette_search_entry(query: String) -> Dictionary:
+	var view: WorktreeView = _palette_view()
+	if view == null:
+		return {}
+	return {"label": tr("Search files for '%s'") % query, "icon": AppTheme.icon(&"Search"), "run": func() -> void:
+			if view.session != null and view.session.is_ready():
+				view.open_search(query)}
 
 
 ## The entries of the recent file picks `keys` (`file:<repo>:<path>`) that

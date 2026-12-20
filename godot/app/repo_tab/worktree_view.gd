@@ -515,15 +515,45 @@ func search_close_button() -> Button:
 
 ## Opens Search with `text` in its field (else the last search's), searching
 ## the commit `scope` names (`{oid, subject}`) or, with an empty one, the
-## working copy; null keeps what it searched.
-func open_search(text: String = "", scope: Variant = null) -> void:
+## working copy; null keeps what it searched. `paths` (files and folders
+## ending in `/`) replace its path chips; null keeps them.
+func open_search(text: String = "", scope: Variant = null, paths: Variant = null) -> void:
 	if session == null:
 		return
 	_open_tab(View.SEARCH)
 	_pending_restore.erase(View.SEARCH)
-	_search.open(text, scope)
+	_search.open(text, scope, paths)
 	show_view(View.SEARCH)
 	_search.focus_field()
+
+
+## What Search in ▸ searches from the view on screen's file menus: the
+## commit History shows (`{oid, subject}`), Compare's right side (a commit,
+## or `{}` for the working copy), `{}` for Changes; null in Search (it keeps
+## its own).
+func search_in_scope() -> Variant:
+	match view:
+		View.HISTORY:
+			var details: CommitDetails = _history.details()
+			if details.commit_oid().is_empty():
+				return {}
+			return {"oid": details.commit_oid(), "subject": details.summary_text()}
+		View.COMPARE:
+			var from: Dictionary = _compare.file_history_start()
+			if String(from["start"]).is_empty():
+				return {}
+			return {"oid": String(from["start"]), "subject": String(from["start_name"])}
+		View.SEARCH:
+			return null
+	return {}
+
+
+## The file Search in ▸ and Leave out ▸ list: Search's file under the menu,
+## else the file a file menu acts on.
+func search_in_file() -> String:
+	if view == View.SEARCH:
+		return _search.target_path()
+	return String(file_history_target().get("path", ""))
 
 
 ## Shows Search and opens its kinds of filter (`search.add_filter`).
@@ -539,7 +569,7 @@ func close_search() -> void:
 
 
 ## A one-line text selection in the diff or blame on screen (what Search
-## starts with), else "".
+## starts with), else the word at its drawn caret, else "".
 func selected_line_text() -> String:
 	var diff: DiffView = null
 	match view:
@@ -553,8 +583,10 @@ func selected_line_text() -> String:
 			diff = _file_view.blame_view()
 		View.SEARCH:
 			diff = _search.preview()
-	if diff == null or not diff.is_visible_in_tree() or not diff.has_selection():
+	if diff == null or not diff.is_visible_in_tree():
 		return ""
+	if not diff.has_selection():
+		return diff.word_at_caret()
 	var text: String = diff.selected_text()
 	return text if not text.contains("\n") and not text.strip_edges().is_empty() else ""
 

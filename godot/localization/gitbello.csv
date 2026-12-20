@@ -2371,3 +2371,5 @@ keys,en,it
 "Text diffs only","Text diffs only","Solo diff di testo"
 "No history yet","No history yet","Ancora nessuna storia"
 "Lines","Lines","Righe"
+"Search in","Search in","Cerca in"
+"Search files for '%s'","Search files for '%s'","Cerca '%s' nei file"

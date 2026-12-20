@@ -16,6 +16,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - On Windows' title row the empty space after the tabs drags the window, snaps it and
   maximizes it on a double-click, like the title bar.
 
+### New ways into Search
+- **Search in ▸** on the file menus (Changes, a commit's files, Compare, Search) and
+  folder rows lists the file and the folders it is in: a pick searches only there,
+  keeping the text (a commit's files search that commit).
+- **Leave out ▸** in a match's menu leaves the file or one of its folders out of the
+  results.
+- The command palette's last row searches the files for what you typed.
+- Search in files… (Ctrl+Shift+F) takes the word at the caret when nothing is selected.
+
 ### Network folders and file watching
 - Repositories on network shares, mapped drives, `\\wsl$` and network or FUSE mounts
   (NFS, SMB, sshfs) refresh on their own: gitbello checks them every few seconds while
