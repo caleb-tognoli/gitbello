@@ -15,12 +15,13 @@ extends RefCounted
 static func ref(type: String) -> Array:
 	match type:
 		"branch":
-			return [&"branch.checkout", &"branch.new_worktree", &"branch.merge", &"", &"branch.new", &"tag.new", &"", compare_ref(),
-				stack(), &"branch.copy_name", &"branch.open_web", &"", &"branch.rename", &"branch.set_upstream", &"",
-				&"branch.delete"]
+			return [&"branch.checkout", &"branch.new_worktree", &"branch.merge", &"", &"branch.push", &"branch.create_pr", &"",
+				&"branch.new", &"tag.new", &"", compare_ref(), stack(), &"branch.copy_name", &"branch.open_web", &"",
+				&"branch.rename", &"branch.set_upstream", &"", &"branch.delete"]
 		"remote":
-			return [&"branch.checkout", &"branch.new_worktree", &"branch.merge", &"", &"branch.new", &"tag.new", &"", compare_ref(),
-				&"branch.copy_name", &"branch.open_web", &"", &"branch.delete_remote"]
+			return [&"branch.checkout", &"branch.new_worktree", &"branch.merge", &"", &"branch.create_pr", &"",
+				&"branch.new", &"tag.new", &"", compare_ref(), &"branch.copy_name", &"branch.open_web", &"",
+				&"branch.delete_remote"]
 		"tag":
 			return [&"commit.checkout", &"branch.merge", &"", &"branch.new", &"", compare_ref(), &"branch.copy_name",
 				&"branch.open_web", &"", &"tag.push", &"", &"tag.delete"]
@@ -39,10 +40,20 @@ static func tag_window(remote_only: bool) -> Array:
 		&"branch.copy_name", &"branch.open_web", &"", &"tag.push", &"", &"tag.delete"]
 
 
-## A remote's menu in Repository → Remotes….
+## A remote's menu in Repository → Remotes…, with Web pages ▸ (which kind
+## of host it is on) beside Open on <host>.
 static func remote_window() -> Array:
 	return [&"remote.fetch", &"", &"remote.change_url", &"remote.push_url", &"remote.rename", &"",
-		&"remote.open_web", &"remote.copy_url", &"", &"remote.remove"]
+		&"remote.open_web", web_pages(), &"remote.copy_url", &"", &"remote.remove"]
+
+
+## Web pages ▸ for a remote: Automatic (its name decides), then each kind.
+static func web_pages() -> Dictionary:
+	return ActionMenu.family(_t("Web pages"), [&"remote.web_host_auto", &"", &"remote.web_host_github",
+		&"remote.web_host_gitlab", &"remote.web_host_gitea", &"", &"remote.web_host_none"], {
+		&"remote.web_host_auto": _t("Automatic"), &"remote.web_host_github": "GitHub",
+		&"remote.web_host_gitlab": "GitLab", &"remote.web_host_gitea": "Gitea / Forgejo",
+		&"remote.web_host_none": _t("None")}, &"ExternalLink")
 
 
 ## A worktree's menu: its own items, then Branch ▸ (the menu of the branch

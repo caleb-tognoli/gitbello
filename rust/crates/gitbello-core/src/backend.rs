@@ -1672,6 +1672,10 @@ pub struct CommitOptions {
     pub unsigned: bool,
 }
 
+/// The remotes' web host keys ([`crate::web_links::WEB_HOST_KEY`]), as a
+/// `--get-regexp` pattern (git lowercases a key's last part).
+const WEB_HOST_PATTERN: &str = r"^remote\..*\.gitbellowebhost$";
+
 /// The arguments that make a commit unsigned whatever the config says.
 const UNSIGNED: [&str; 2] = ["-c", "commit.gpgsign=false"];
 
@@ -3020,11 +3024,22 @@ impl GitBackend for CliBackend {
             .map(str::to_owned))
     }
 
+    /// `git remote -v`, then the remotes' `gitbelloWebHost` keys (cached
+    /// until the config files change).
     fn remotes(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<Remote>, GitError> {
         let read = || {
-            Ok(parse_remote_urls(
-                &self.read(repo, &["remote", "-v"], cancel)?.stdout,
-            ))
+            let mut remotes =
+                parse_remote_urls(&self.read(repo, &["remote", "-v"], cancel)?.stdout);
+            if !remotes.is_empty() {
+                let args = ["config", "--null", "--get-regexp", WEB_HOST_PATTERN];
+                match self.read(repo, &args, cancel) {
+                    Ok(out) => crate::repo::apply_web_hosts(&out.stdout, &mut remotes),
+                    // No remote has one.
+                    Err(err) if err.exit_code == Some(1) => {}
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(remotes)
         };
         match self.repo_paths(repo, cancel) {
             Ok(paths) => self.reads.remotes(&paths, read),
@@ -3231,6 +3246,17 @@ impl GitBackend for CliBackend {
                     // `remote set-url --push` refuses a key with several values.
                     Some(url) => git(&["config", "--replace-all", &key, url]),
                     // Exit 5: none was set.
+                    None => match git(&["config", "--unset-all", &key]) {
+                        Err(err) if err.exit_code == Some(5) => Ok(()),
+                        other => other,
+                    },
+                }
+            }
+            RefOp::SetRemoteWebHost { name, kind } => {
+                let key = format!("remote.{name}.{}", crate::web_links::WEB_HOST_KEY);
+                match kind {
+                    Some(kind) => git(&["config", &key, kind]),
+                    // Exit 5: it was not set.
                     None => match git(&["config", "--unset-all", &key]) {
                         Err(err) if err.exit_code == Some(5) => Ok(()),
                         other => other,

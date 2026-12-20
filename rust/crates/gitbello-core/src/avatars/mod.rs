@@ -775,6 +775,7 @@ mod tests {
             fetch_url: url.into(),
             push_url: url.into(),
             push_urls: vec![url.into()],
+            web_host: None,
         }
     }
 

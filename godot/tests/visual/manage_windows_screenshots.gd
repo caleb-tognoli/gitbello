@@ -12,12 +12,13 @@ extends Node
 ## list, the card, a menu, the form and the empty window.
 ## Remotes… in numbered shots, dark then light, each with a 2x copy; every
 ## shot prints the rows and the toolbar. Dark: the rows (a remote on each
-## known host with its logo, never fetched, and a local one; the default chip;
-## origin's push URL after ↑), the six logos at 1x and 2x, a row's tooltip
-## card and menu (drawn in), the filter and no match, Push URL…'s and Add's
+## known host with its logo, never fetched, a self-hosted GitLab and a local
+## one; the default chip; origin's push URL after ↑), the six logos at 1x and
+## 2x, a row's tooltip card and menu (drawn in), the self-hosted remote's menu
+## with Web pages ▸ drawn in beside it, the filter and no match, Push URL…'s and Add's
 ## forms, a local remote added and fetched (its toast) and a repository
-## without remotes. Light: the rows, the card, the menu, Push URL… and the
-## empty window.
+## without remotes. Light: the rows, the card, the menu, Web pages ▸, Push
+## URL… and the empty window.
 ## Builds its own repositories with remotes in `--work`: an empty throwaway
 ## folder only, with `GITBELLO_CONFIG` set to a scratch file (auto-fetch off,
 ## so the remotes on the web are never asked); nothing is pushed, fetched
@@ -193,6 +194,8 @@ const HOSTS: Array[Array] = [
 	["work", "https://dev.azure.com/engine/notes/_git/parser"],
 	["mirror", "https://codeberg.org/ada/parser.git"],
 	["tea", "https://gitea.com/ada/parser.git"],
+	# Self-hosted: its kind guessed from the host name.
+	["corp", "https://gitlab.corp.example/ada/parser.git"],
 ]
 
 
@@ -222,12 +225,13 @@ func _remotes(work: String) -> void:
 	await _until(func() -> bool: return page.session.is_ready())
 	var dialog: RemotesDialog = _main.remotes_dialog()
 	Actions.run_action(&"repo.remotes")
-	await _until(func() -> bool: return dialog.rows().size() == 7)
+	await _until(func() -> bool: return dialog.rows().size() == 8)
 	dialog.list().select_key("origin")
 	await _shot_window(dialog, "remotes", dialog)
 	_shot_logos("remotes-host-logos")
 	await _shot_card(dialog, "origin", "remotes-tooltip")
 	await _shot_menu_of(dialog, "origin", "remotes-menu")
+	await _shot_menu_of(dialog, "corp", "remotes-web-pages", tr("Web pages"))
 	dialog.filter_field().set_text("lab")
 	await _shot_window(dialog, "remotes-filtered", dialog)
 	dialog.filter_field().set_text("zzz")
@@ -242,7 +246,7 @@ func _remotes(work: String) -> void:
 	(form.field("url") as LineEdit).text = fork
 	form.submit()
 	await _until(func() -> bool:
-		return dialog.rows().size() == 8 and not _git(repo, ["for-each-ref", "refs/remotes/fork/main"]).is_empty())
+		return dialog.rows().size() == 9 and not _git(repo, ["for-each-ref", "refs/remotes/fork/main"]).is_empty())
 	dialog.list().select_key("fork")
 	await _frames(20)
 	await _shot_window(dialog, "remotes-added", dialog, null, Vector2.ZERO, true)
@@ -259,11 +263,12 @@ func _remotes(work: String) -> void:
 	_main.open_repo(repo)
 	await _frames(10)
 	Actions.run_action(&"repo.remotes")
-	await _until(func() -> bool: return dialog.rows().size() == 8)
+	await _until(func() -> bool: return dialog.rows().size() == 9)
 	dialog.list().select_key("origin")
 	await _shot_window(dialog, "remotes-light", dialog)
 	await _shot_card(dialog, "origin", "remotes-tooltip-light")
 	await _shot_menu_of(dialog, "origin", "remotes-menu-light")
+	await _shot_menu_of(dialog, "corp", "remotes-web-pages-light", tr("Web pages"))
 	await _shot_form(page, func() -> void: page.ops().edit_push_url("origin"), "remotes-push-url-light", dialog)
 	dialog.hide()
 	_main.open_repo(bare)
@@ -334,7 +339,8 @@ func _shot_card(dialog: ManageWindow, tag_name: String, step: String) -> void:
 	panel.queue_free()
 
 
-func _shot_menu_of(dialog: ManageWindow, tag_name: String, step: String) -> void:
+## With `beside`, that item's submenu drawn in beside the menu.
+func _shot_menu_of(dialog: ManageWindow, tag_name: String, step: String, beside: String = "") -> void:
 	var list: ManageList = dialog.list()
 	var index: int = list.index_of(tag_name)
 	list.select_only(index)
@@ -343,8 +349,15 @@ func _shot_menu_of(dialog: ManageWindow, tag_name: String, step: String) -> void
 	dialog.call(&"show_menu_of", tag_name, at)
 	var menu: ActionMenu = dialog.call(&"menu") as ActionMenu
 	await _frames(5)
+	var child: ActionMenu = menu.submenu(beside) if not beside.is_empty() else null
+	if child != null:
+		child.popup(Rect2i(Vector2i(-10000, -10000), Vector2i.ZERO))
+		await _frames(5)
+		print("  %s: %s" % [beside, _items(child)])
 	await _shot_window(dialog, step, dialog, menu, list.get_global_rect().position
-			+ Vector2(more.position.x, more.end.y))
+			+ Vector2(more.position.x, more.end.y), false, child)
+	if child != null:
+		child.hide()
 	menu.hide()
 
 
@@ -361,7 +374,7 @@ func _shot_push_all(page: RepoTab, step: String) -> void:
 ## copy.
 ## With `whole`, the main window behind it (a toast shows there).
 func _shot_window(window: Window, step: String, dialog: ManageWindow, popup: Window = null,
-		popup_at: Vector2 = Vector2.ZERO, whole: bool = false) -> void:
+		popup_at: Vector2 = Vector2.ZERO, whole: bool = false, beside: Window = null) -> void:
 	await _frames(12)
 	await RenderingServer.frame_post_draw
 	var image: Image = window.get_texture().get_image()
@@ -379,6 +392,16 @@ func _shot_window(window: Window, step: String, dialog: ManageWindow, popup: Win
 		where.x = clampi(where.x, 0, maxi(0, image.get_width() - drawn.get_width()))
 		where.y = clampi(where.y, 0, maxi(0, image.get_height() - drawn.get_height()))
 		image.blit_rect(drawn, Rect2i(Vector2i.ZERO, drawn.get_size()), where)
+		if beside != null:
+			var side: Image = beside.get_texture().get_image()
+			side.convert(image.get_format())
+			# Right of the menu, or left of it when the window is too narrow.
+			var at_side: Vector2i = where + Vector2i(drawn.get_width() - 4, 0)
+			if at_side.x + side.get_width() > image.get_width():
+				at_side.x = where.x - side.get_width() + 4
+			at_side.x = clampi(at_side.x, 0, maxi(0, image.get_width() - side.get_width()))
+			at_side.y = clampi(at_side.y, 0, maxi(0, image.get_height() - side.get_height()))
+			image.blit_rect(side, Rect2i(Vector2i.ZERO, side.get_size()), at_side)
 		if popup is ActionMenu:
 			print("  menu: ", _items(popup as ActionMenu))
 	var path: String = _save(image, step)
@@ -399,7 +422,8 @@ func _items(menu: ActionMenu) -> String:
 	var items: PackedStringArray = PackedStringArray()
 	for i: int in menu.item_count:
 		if not menu.is_item_separator(i):
-			items.append(menu.get_item_text(i) + (" (greyed: %s)" % menu.get_item_tooltip(i) if menu.is_item_disabled(i) else ""))
+			items.append(("● " if menu.is_item_checked(i) else "") + menu.get_item_text(i)
+					+ (" (greyed: %s)" % menu.get_item_tooltip(i) if menu.is_item_disabled(i) else ""))
 	return ", ".join(items)
 
 

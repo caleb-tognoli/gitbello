@@ -74,6 +74,9 @@ pub struct Remote {
     /// Every URL pushes go to: `remote.<name>.pushurl` may have several
     /// values; just the fetch URL when none is set.
     pub push_urls: Vec<String>,
+    /// `remote.<name>.gitbelloWebHost`: which kind of host it is on
+    /// (`crate::web_links::WebHostSetting`), when set.
+    pub web_host: Option<String>,
 }
 
 impl Ref {
@@ -125,6 +128,7 @@ pub fn parse_remote_urls(output: &[u8]) -> Vec<Remote> {
                     fetch_url: url.to_owned(),
                     push_url: url.to_owned(),
                     push_urls: Vec::new(),
+                    web_host: None,
                 });
                 remotes.len() - 1
             }
@@ -140,6 +144,26 @@ pub fn parse_remote_urls(output: &[u8]) -> Vec<Remote> {
         }
     }
     remotes
+}
+
+/// `git config --null --get-regexp '^remote\..*\.gitbellowebhost$'`
+/// output (`remote.<name>.gitbellowebhost\n<value>\0` entries) put on
+/// `remotes`. git lowercases the key's last part, not the remote's name.
+pub fn apply_web_hosts(output: &[u8], remotes: &mut [Remote]) {
+    for entry in text(output).split('\0') {
+        let Some((key, value)) = entry.split_once('\n') else {
+            continue;
+        };
+        let Some(name) = key
+            .strip_prefix("remote.")
+            .and_then(|k| k.strip_suffix(".gitbellowebhost"))
+        else {
+            continue;
+        };
+        if let Some(remote) = remotes.iter_mut().find(|r| r.name == name) {
+            remote.web_host = Some(value.trim().to_owned());
+        }
+    }
 }
 
 /// Parses [`REFS_ARGS`] output. `remotes` (from [`parse_remotes`]) resolves
@@ -472,12 +496,14 @@ mod tests {
                     fetch_url: "https://example.com/a.git".into(),
                     push_url: "https://example.com/a.git".into(),
                     push_urls: vec!["https://example.com/a.git".into()],
+                    web_host: None,
                 },
                 Remote {
                     name: "team/x".into(),
                     fetch_url: "C:/My Repos/x".into(),
                     push_url: "git@host:x.git".into(),
                     push_urls: vec!["git@host:x.git".into()],
+                    web_host: None,
                 },
             ]
         );
@@ -487,6 +513,14 @@ mod tests {
         );
         assert_eq!(several[0].push_url, "git@a:x");
         assert_eq!(several[0].push_urls, ["git@a:x", "git@b:x"]);
+        // Web host keys, the remote's name as written, the key lowercased.
+        let mut hosts = urls.clone();
+        apply_web_hosts(
+            b"remote.team/x.gitbellowebhost\ngitlab\0remote.gone.gitbellowebhost\ngitea\0",
+            &mut hosts,
+        );
+        assert_eq!(hosts[0].web_host, None);
+        assert_eq!(hosts[1].web_host.as_deref(), Some("gitlab"));
         assert!(parse_refs(b"refs/heads/a\0only two\n", &[]).is_err());
         let bad = line([
             "refs/heads/a",

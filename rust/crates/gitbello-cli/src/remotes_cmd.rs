@@ -71,7 +71,8 @@ pub fn run(args: &[String]) -> Result<()> {
         } else {
             ""
         };
-        let host = WebRepo::from_remote_url(&remote.fetch_url).map_or("-", |w| w.host.name());
+        let host = WebRepo::for_remote(&remote.fetch_url, remote.web_host.as_deref())
+            .map_or("-", |w| w.host.name());
         let push = if remote.push_urls.iter().all(|u| *u == remote.fetch_url) {
             String::new()
         } else {

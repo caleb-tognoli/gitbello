@@ -574,6 +574,139 @@ func undo_fast_forward(job: int, names: String) -> void:
 	_track(session.undo_fast_forward(job), tr("Putting back %s") % names, tr("Put back %s") % names)
 
 
+# --- Push branches and pull requests -------------------------------------------
+
+## Opens a web page; tests replace it to record what was opened.
+static var open_url: Callable = func(url: String) -> void: OS.shell_open(url)
+
+
+## Pushes local branches `names`, checked out or not (a branch's Push,
+## Repository → Push ▸): each to its upstream, or published to the default
+## remote. One toast names what was pushed and what was skipped and why.
+## `then(all_pushed)` runs once the push ended.
+func push_branches(names: PackedStringArray, then: Callable = Callable()) -> int:
+	var job: int = session.push_branches(names)
+	if job < 0:
+		if then.is_valid():
+			then.call(false)
+		return job
+	var doing: String = tr("Pushing %s") % names[0] if names.size() == 1 \
+			else tr("Pushing %d branches") % names.size()
+	return _track(job, doing, "", func(ok: bool) -> void:
+		var done: Dictionary = session.branches_pushed(job) if ok else {}
+		if ok:
+			_show_branches_pushed(done)
+		if then.is_valid():
+			then.call(ok and (done.get("pushed", []) as Array).size() == names.size()),
+			null, Callable(), "Pushing")
+
+
+## The toast after a push of branches: the branches pushed, then each one
+## skipped with why (up-to-date ones need no word).
+func _show_branches_pushed(done: Dictionary) -> void:
+	if feedback == null or feedback.toasts == null:
+		return
+	var pushed: PackedStringArray = []
+	for item: Dictionary in done.get("pushed", []) as Array:
+		pushed.append(String(item["branch"]))
+	var skipped: PackedStringArray = []
+	for skip: Dictionary in done.get("skipped", []) as Array:
+		if String(skip["reason"]) != "up_to_date":
+			skipped.append(tr("%s skipped: %s") % [String(skip["branch"]), push_skip_reason(skip)])
+	if pushed.is_empty():
+		feedback.toasts.show_toast(tr("Nothing pushed"), "  ·  ".join(skipped))
+		return
+	var names: String = ", ".join(pushed) if pushed.size() <= 4 else tr("%d branches") % pushed.size()
+	var parts: PackedStringArray = [tr("Pushed %s") % names]
+	parts.append_array(skipped)
+	feedback.toasts.show_success("  ·  ".join(parts))
+
+
+## Why a push leaves a branch out (`RepoSession.branch_push_plan`'s skips),
+## lowercase for a toast.
+static func push_skip_reason(skip: Dictionary) -> String:
+	match String(skip.get("reason", "")):
+		"behind":
+			return TranslationServer.translate("behind, pull first")
+		"diverged":
+			return TranslationServer.translate("diverged, pull first")
+		"operation":
+			var op: String = String(skip["operation"])
+			return TranslationServer.translate(String(OPERATION_FACTS.get(op, op)))
+		"no_remote":
+			return TranslationServer.translate("no remote")
+	return TranslationServer.translate("up to date")
+
+
+## Why a branch can't be pushed, for a greyed item (`skip` from
+## `branch_push_plan` or a pull request's `blocked`).
+static func push_block(skip: Dictionary) -> String:
+	match String(skip.get("reason", "")):
+		"behind":
+			return "Behind its upstream: pull first"
+		"diverged":
+			return "Diverged from its upstream: pull first"
+		"operation":
+			var op: String = String(skip["operation"])
+			return String(OPERATION_FACTS.get(op, op))
+		"no_remote":
+			return "No remote (Repository → Remotes…)"
+	return "Nothing to push"
+
+
+## A branch's Push item: Publish branch for one not on the remote yet.
+static func push_label(plan: Dictionary) -> String:
+	var items: Array = plan.get("items", []) as Array
+	if not items.is_empty() and String((items[0] as Dictionary)["action"]) == "publish":
+		return TranslationServer.translate("Publish branch")
+	return ""
+
+
+## Create pull request's label for `pr` (`RepoSession.pull_request`): what
+## it pushes first (not a branch it only publishes), in the host's words
+## (GitLab's merge requests).
+static func pull_request_label(pr: Dictionary) -> String:
+	var gitlab: bool = String(pr.get("host", "")) == "GitLab"
+	var pushes: PackedStringArray = pr.get("push", PackedStringArray())
+	var text: String
+	var publish: PackedStringArray = pr.get("publish", PackedStringArray())
+	if pushes.is_empty() or (pushes.size() == 1 and not publish.is_empty()):
+		text = "Create merge request" if gitlab else "Create pull request"
+	elif pushes.size() > 1:
+		text = "Push %d branches and create merge request" if gitlab \
+				else "Push %d branches and create pull request"
+		return TranslationServer.translate(text) % pushes.size()
+	else:
+		text = "Push and create merge request" if gitlab else "Push and create pull request"
+	return TranslationServer.translate(text)
+
+
+## Create pull request: opens the host's new pull request page for `branch`
+## (local or `origin/x`) into `base` (empty: its stack parent, else the
+## default branch), after pushing what the page needs; a push that leaves a
+## branch out opens nothing.
+func create_pull_request(branch: String, base: String = "") -> void:
+	var pr: Dictionary = session.pull_request(branch, base)
+	if pr.is_empty() or not (pr["blocked"] as Dictionary).is_empty():
+		return
+	var url: String = String(pr["url"])
+	var pushes: PackedStringArray = pr["push"]
+	if pushes.is_empty():
+		open_url.call(url)
+		return
+	push_branches(pushes, func(all_pushed: bool) -> void:
+		if all_pushed:
+			open_url.call(url))
+
+
+## Web pages ▸ in Remotes…: which kind of host remote `remote_name` is on
+## (`github`, `gitlab`, `gitea`, `none`; empty: its name decides).
+func set_remote_web_host(remote_name: String, kind: String) -> void:
+	if String(remote_info(remote_name).get("web_host", "")) == kind:
+		return
+	_track(session.set_remote_web_host(remote_name, kind), tr("Updating %s") % remote_name)
+
+
 ## Pushes the current branch; one without an upstream is published (the push
 ## sets it).
 func push() -> int:

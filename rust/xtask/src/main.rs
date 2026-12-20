@@ -599,10 +599,11 @@ fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
     // typing in the diff, repo-20 for its unsaved edits, repo-21 for Search,
     // repo-22 for Find in file, repo-23 for Absorb, repo-24 for
     // fast-forwarding branches, repo-25 for moved lines, repo-26 for
-    // cherry-picking, repo-27 for a status held by a file being written.
+    // cherry-picking, repo-27 for a status held by a file being written,
+    // repo-28 for pushing branches and pull requests.
     fixture.arg("fixture").arg(dir).args([
         "--repos",
-        "27",
+        "28",
         "--images",
         "--eol",
         "--encoding",

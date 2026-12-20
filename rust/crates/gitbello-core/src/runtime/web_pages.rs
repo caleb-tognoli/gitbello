@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::stack::{Parent, PushSkipReason, StackPushPlan, StackPushSkip};
 use crate::web_links::{SavedRemoteTags, WebHost, WebRepo, WebTarget};
 
 pub const LOCAL_ONLY_JOB_LABEL: &str = "list local commits";
@@ -39,6 +40,25 @@ struct LocalOnly {
     /// Every local-only commit is listed (fewer than the limit).
     complete: bool,
 }
+
+/// Create pull request for a local branch: the host's new-PR page and
+/// what has to be pushed before it shows the branch as it is here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequest {
+    pub host: WebHost,
+    pub url: String,
+    /// The branch name on the host the request goes into.
+    pub base: String,
+    /// Pushed first, as one push: a stack parent (or Compare's base) the
+    /// remote lacks or is behind, then the branch itself. No skips listed.
+    pub push: StackPushPlan,
+    /// Why the branch cannot be pushed first (behind or diverged from its
+    /// upstream): the request would miss what it has here.
+    pub blocked: Option<StackPushSkip>,
+}
+
+/// The remote a fork's pull requests go to.
+const UPSTREAM_REMOTE: &str = "upstream";
 
 /// Whether the default remote has a tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,15 +193,138 @@ impl RepoState {
     }
 
     /// The home page of remote `name`'s repository and its host, `None`
-    /// for a remote on no known host (a local path, a self-hosted server).
+    /// for a remote on no known host (a local path, a self-hosted server
+    /// whose kind is neither set nor in its name).
     pub fn remote_web_page(&self, name: &str) -> Option<(WebHost, String)> {
         let repo = self.web_repo(name)?;
         Some((repo.host, repo.base))
     }
 
-    fn web_repo(&self, remote: &str) -> Option<WebRepo> {
+    /// Create pull request for branch `branch` (local, or remote-tracking
+    /// such as `origin/topic`) into `base` (a local
+    /// branch, or a remote-tracking one such as `origin/main`: Compare's
+    /// left side), by default its stack parent, else its remote's default
+    /// branch. With an `upstream` remote on the same GitHub or Gitea server
+    /// (a fork), the page is upstream's, into its default branch. `None`
+    /// when the remote is on no known host, the base is unknown or is the
+    /// branch itself.
+    pub fn pull_request(&self, branch: &str, base: Option<&str>) -> Option<PullRequest> {
+        let own = self.branch_push_plan(&[branch.to_owned()]);
+        let (head_remote, head) = match own.items.first() {
+            Some(item) => (item.remote.clone(), item.remote_branch.clone()),
+            None if self.branch(branch).is_some() => {
+                let up = self.live_upstream(branch)?;
+                (up.remote, up.branch)
+            }
+            // A remote-tracking branch (`origin/topic`): already there.
+            None => {
+                let tracking = self.refs.as_deref()?.iter().find(|r| {
+                    matches!(r.kind, RefKind::RemoteBranch { .. }) && r.short_name == branch
+                })?;
+                let RefKind::RemoteBranch { remote } = &tracking.kind else {
+                    return None;
+                };
+                let name = tracking.remote_branch_name().filter(|n| *n != "HEAD")?;
+                (remote.clone(), name.to_owned())
+            }
+        };
+        let blocked = own
+            .skipped
+            .first()
+            .filter(|s| matches!(s.reason, PushSkipReason::Behind | PushSkipReason::Diverged))
+            .cloned();
+        let head_repo = self.web_repo(&head_remote)?;
+        let fork = (base.is_none() && head_remote != UPSTREAM_REMOTE)
+            .then(|| self.web_repo(UPSTREAM_REMOTE))
+            .flatten()
+            .filter(|up| {
+                matches!(
+                    up.host,
+                    WebHost::GitHub | WebHost::Gitea | WebHost::Codeberg
+                )
+            })
+            .filter(|up| up.same_server(&head_repo) && up.base != head_repo.base);
+        let mut push = StackPushPlan {
+            branch: branch.to_owned(),
+            ..StackPushPlan::default()
+        };
+        let (page, into, owner) = if let Some(up) = fork {
+            let into = self.remote_default_branch(UPSTREAM_REMOTE)?;
+            let owner = head_repo.owner().map(str::to_owned);
+            (up, into, owner)
+        } else {
+            let wanted = base
+                .map(str::to_owned)
+                .or_else(|| self.stack_parent(branch));
+            let into = match wanted {
+                Some(name) => self.base_on_remote(&name, &mut push)?,
+                None => self.remote_default_branch(&head_remote)?,
+            };
+            (head_repo, into, None)
+        };
+        if into == head && owner.is_none() {
+            return None;
+        }
+        push.items.extend(own.items);
+        let url = page.url(WebTarget::NewPullRequest {
+            base: &into,
+            head: &head,
+            head_owner: owner.as_deref(),
+        });
+        Some(PullRequest {
+            host: page.host,
+            url,
+            base: into,
+            push,
+            blocked,
+        })
+    }
+
+    /// The parent of `branch` when it sits on another branch of its stack.
+    fn stack_parent(&self, branch: &str) -> Option<String> {
+        match &self.stacks()?.member(branch)?.parent {
+            Parent::Branch(parent) => Some(parent.clone()),
+            Parent::Base | Parent::Gone(_) => None,
+        }
+    }
+
+    /// The name on its remote of base `name` (a local branch or a
+    /// remote-tracking `origin/main`); a local one its remote lacks or is
+    /// behind joins `push`. `None` for anything else (a tag, a commit).
+    fn base_on_remote(&self, name: &str, push: &mut StackPushPlan) -> Option<String> {
+        if self.branch(name).is_some() {
+            let plan = self.branch_push_plan(&[name.to_owned()]);
+            if let Some(item) = plan.items.first() {
+                let on_remote = item.remote_branch.clone();
+                push.items.extend(plan.items);
+                return Some(on_remote);
+            }
+            return Some(
+                self.live_upstream(name)
+                    .map_or_else(|| name.to_owned(), |up| up.branch),
+            );
+        }
+        let tracking = self
+            .refs
+            .as_deref()?
+            .iter()
+            .find(|r| matches!(r.kind, RefKind::RemoteBranch { .. }) && r.short_name == name)?;
+        tracking.remote_branch_name().map(str::to_owned)
+    }
+
+    /// The default branch of `remote` as last fetched (`origin/HEAD`, else
+    /// its `main` or `master`), without the remote's name.
+    fn remote_default_branch(&self, remote: &str) -> Option<String> {
+        let short = crate::worktrees::default_base(self.refs.as_deref()?, Some(remote))?;
+        short
+            .strip_prefix(remote)
+            .and_then(|b| b.strip_prefix('/'))
+            .map(str::to_owned)
+    }
+
+    pub(super) fn web_repo(&self, remote: &str) -> Option<WebRepo> {
         let remote = self.remote_list().iter().find(|r| r.name == remote)?;
-        WebRepo::from_remote_url(&remote.fetch_url)
+        WebRepo::for_remote(&remote.fetch_url, remote.web_host.as_deref())
     }
 }
 

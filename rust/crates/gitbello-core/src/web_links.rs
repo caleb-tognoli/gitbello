@@ -1,7 +1,10 @@
 //! Web pages of a remote: "Open on GitHub" for a commit, a pushed
-//! branch or tag and a file at a commit. Hosts are recognised by name only
-//! (github.com, gitlab.com, bitbucket.org, Azure DevOps, codeberg.org and
-//! gitea.com): a self-hosted server gets no link rather than a wrong one.
+//! branch or tag and a file at a commit. Public hosts are recognised by
+//! name (github.com, gitlab.com, bitbucket.org, Azure DevOps, codeberg.org
+//! and gitea.com). A self-hosted server is a GitHub (Enterprise), GitLab or
+//! Gitea / Forgejo when `remote.<name>.gitbelloWebHost` says so, or when the
+//! first label of its name does (`gitlab.example.com`); otherwise it gets
+//! no link rather than a wrong one.
 
 /// A web host that has pages for commits, branches, tags and files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +31,44 @@ impl WebHost {
     }
 }
 
+/// The config key, under `remote.<name>.`, that says which kind of host a
+/// remote is on ([`WebHostSetting`]).
+pub const WEB_HOST_KEY: &str = "gitbelloWebHost";
+
+/// What `remote.<name>.gitbelloWebHost` says: a kind of host, or no web
+/// pages at all. Unset (or a value not known), the host is recognised by
+/// its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebHostSetting {
+    /// `github`, `gitlab` or `gitea` (Gitea and Forgejo).
+    Kind(WebHost),
+    /// `none`: no links, even on a known host.
+    Off,
+}
+
+impl WebHostSetting {
+    /// The setting `value` names (any case), `None` for an unknown one.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "github" => Some(Self::Kind(WebHost::GitHub)),
+            "gitlab" => Some(Self::Kind(WebHost::GitLab)),
+            "gitea" | "forgejo" => Some(Self::Kind(WebHost::Gitea)),
+            "none" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    /// The value written to the config.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Kind(WebHost::GitHub) => "github",
+            Self::Kind(WebHost::GitLab) => "gitlab",
+            Self::Kind(_) => "gitea",
+            Self::Off => "none",
+        }
+    }
+}
+
 /// What a link points at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebTarget<'a> {
@@ -38,6 +79,14 @@ pub enum WebTarget<'a> {
     File {
         commit: &'a str,
         path: &'a str,
+    },
+    /// The new pull (merge) request page for branch `head` into `base`,
+    /// both branch names on the host. `head_owner` names the fork `head` is
+    /// on (GitHub and Gitea's `owner:branch`); the others ignore it.
+    NewPullRequest {
+        base: &'a str,
+        head: &'a str,
+        head_owner: Option<&'a str>,
     },
 }
 
@@ -88,9 +137,56 @@ impl WebRepo {
         })
     }
 
+    /// The repository behind remote URL `remote_url` with its
+    /// [`WEB_HOST_KEY`] value `setting`: a kind set there, `none`, else a
+    /// known host by name, else a guess from the first label of the host's
+    /// name (`github.`, `gitlab.`, `gitea.`, `forgejo.`).
+    pub fn for_remote(remote_url: &str, setting: Option<&str>) -> Option<WebRepo> {
+        match setting.and_then(WebHostSetting::parse) {
+            Some(WebHostSetting::Off) => None,
+            Some(WebHostSetting::Kind(kind)) => self_hosted(remote_url, kind),
+            None => Self::from_remote_url(remote_url).or_else(|| {
+                let (_, authority, _) = split_remote_url(remote_url)?;
+                let first = authority.split(['.', ':']).next()?;
+                let kind = match first {
+                    "github" => WebHost::GitHub,
+                    "gitlab" => WebHost::GitLab,
+                    "gitea" | "forgejo" => WebHost::Gitea,
+                    _ => return None,
+                };
+                // `github` alone (no domain) is a name in ssh's config.
+                authority
+                    .contains('.')
+                    .then(|| self_hosted(remote_url, kind))?
+            }),
+        }
+    }
+
+    /// Whether a remote at `remote_url` could have web pages: a network URL
+    /// with an owner and a name, which a kind set in [`WEB_HOST_KEY`] links
+    /// (a local path never does).
+    pub fn may_have_pages(remote_url: &str) -> bool {
+        self_hosted(remote_url, WebHost::GitLab).is_some()
+    }
+
+    /// The owner of the repository (`owner` of `https://host/owner/repo`,
+    /// the top group on GitLab).
+    pub fn owner(&self) -> Option<&str> {
+        let (_, rest) = self.base.split_once("://")?;
+        rest.split('/').nth(1).filter(|s| !s.is_empty())
+    }
+
     /// The page of `target`.
     pub fn url(&self, target: WebTarget) -> String {
         let base = &self.base;
+        if let WebTarget::NewPullRequest {
+            base: into,
+            head,
+            head_owner,
+        } = target
+        {
+            return self.new_pull_request(into, head, head_owner);
+        }
         match (self.host, target) {
             (WebHost::GitHub, WebTarget::Commit(oid)) => format!("{base}/commit/{oid}"),
             (WebHost::GitHub, WebTarget::Branch(name)) => {
@@ -142,8 +238,77 @@ impl WebRepo {
             (WebHost::Codeberg | WebHost::Gitea, WebTarget::File { commit, path }) => {
                 format!("{base}/src/commit/{commit}/{}", encode_path(path))
             }
+            (_, WebTarget::NewPullRequest { .. }) => unreachable!("handled above"),
         }
     }
+
+    fn new_pull_request(&self, into: &str, head: &str, head_owner: Option<&str>) -> String {
+        let base = &self.base;
+        let compare_head = match head_owner {
+            Some(owner) => format!("{}:{}", encode_component(owner), encode_path(head)),
+            None => encode_path(head),
+        };
+        match self.host {
+            WebHost::GitHub => format!(
+                "{base}/compare/{}...{compare_head}?expand=1",
+                encode_path(into)
+            ),
+            WebHost::Codeberg | WebHost::Gitea => {
+                format!("{base}/compare/{}...{compare_head}", encode_path(into))
+            }
+            WebHost::GitLab => format!(
+                "{base}/-/merge_requests/new?merge_request%5Bsource_branch%5D={}\
+&merge_request%5Btarget_branch%5D={}",
+                encode_component(head),
+                encode_component(into)
+            ),
+            WebHost::Bitbucket => format!(
+                "{base}/pull-requests/new?source={}&dest={}",
+                encode_component(head),
+                encode_component(into)
+            ),
+            WebHost::AzureDevOps => format!(
+                "{base}/pullrequestcreate?sourceRef={}&targetRef={}",
+                encode_component(head),
+                encode_component(into)
+            ),
+        }
+    }
+
+    /// Whether `other` is on the same server as this repository (same kind,
+    /// scheme and host).
+    pub fn same_server(&self, other: &WebRepo) -> bool {
+        let server = |r: &WebRepo| -> Option<String> {
+            let (scheme, rest) = r.base.split_once("://")?;
+            Some(format!("{scheme}://{}", rest.split('/').next()?))
+        };
+        self.host == other.host && server(self).is_some() && server(self) == server(other)
+    }
+}
+
+/// A repository on a self-hosted server of kind `kind`: https on the same
+/// host, the port kept for an http(s) remote (an ssh port is ssh's own),
+/// and the remote's path, which needs an owner and a name.
+fn self_hosted(remote_url: &str, kind: WebHost) -> Option<WebRepo> {
+    let (scheme, authority, path) = split_remote_url(remote_url)?;
+    let web_scheme = if scheme == "http" { "http" } else { "https" };
+    let host = if scheme.starts_with("http") {
+        authority.as_str()
+    } else {
+        authority.split(':').next().unwrap_or(&authority)
+    };
+    let path = path.trim_matches('/');
+    let path = path
+        .strip_suffix(".git")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if path.split('/').filter(|s| !s.is_empty()).count() < 2 {
+        return None;
+    }
+    Some(WebRepo {
+        host: kind,
+        base: format!("{web_scheme}://{host}/{path}"),
+    })
 }
 
 /// Azure DevOps: `https://[user@]dev.azure.com/org/project/_git/repo`,
@@ -305,6 +470,122 @@ mod tests {
 
     fn base(url: &str) -> Option<(WebHost, String)> {
         WebRepo::from_remote_url(url).map(|r| (r.host, r.base))
+    }
+
+    fn hosted(url: &str, setting: Option<&str>) -> Option<(WebHost, String)> {
+        WebRepo::for_remote(url, setting).map(|r| (r.host, r.base))
+    }
+
+    #[test]
+    fn builds_each_hosts_new_pull_request_page() {
+        let page = |url: &str, owner: Option<&str>| {
+            let repo = WebRepo::from_remote_url(url).expect("known host");
+            repo.url(WebTarget::NewPullRequest {
+                base: "main",
+                head: "feat/ü x",
+                head_owner: owner,
+            })
+        };
+        assert_eq!(
+            page("git@github.com:o/r.git", None),
+            "https://github.com/o/r/compare/main...feat/%C3%BC%20x?expand=1"
+        );
+        assert_eq!(
+            page("git@github.com:o/r.git", Some("me")),
+            "https://github.com/o/r/compare/main...me:feat/%C3%BC%20x?expand=1"
+        );
+        assert_eq!(
+            page("git@gitlab.com:g/s/p.git", Some("ignored")),
+            "https://gitlab.com/g/s/p/-/merge_requests/new?merge_request%5Bsource_branch%5D=\
+feat%2F%C3%BC%20x&merge_request%5Btarget_branch%5D=main"
+        );
+        assert_eq!(
+            page("https://bitbucket.org/t/r.git", None),
+            "https://bitbucket.org/t/r/pull-requests/new?source=feat%2F%C3%BC%20x&dest=main"
+        );
+        assert_eq!(
+            page("https://dev.azure.com/org/proj/_git/repo", None),
+            "https://dev.azure.com/org/proj/_git/repo/pullrequestcreate?\
+sourceRef=feat%2F%C3%BC%20x&targetRef=main"
+        );
+        assert_eq!(
+            page("git@codeberg.org:o/r.git", Some("me")),
+            "https://codeberg.org/o/r/compare/main...me:feat/%C3%BC%20x"
+        );
+        let mine = WebRepo::from_remote_url("git@github.com:me/r.git").expect("known");
+        let theirs = WebRepo::from_remote_url("https://github.com/o/r").expect("known");
+        let lab = WebRepo::from_remote_url("git@gitlab.com:o/r.git").expect("known");
+        assert_eq!(mine.owner(), Some("me"));
+        assert!(mine.same_server(&theirs));
+        assert!(!mine.same_server(&lab));
+    }
+
+    #[test]
+    fn self_hosted_servers_by_setting_or_name() {
+        let gl = |base: &str| Some((WebHost::GitLab, base.to_owned()));
+        // Unknown and unset: no link; set: https on the same host.
+        assert_eq!(hosted("git@git.corp.example:team/app.git", None), None);
+        assert_eq!(
+            hosted("git@git.corp.example:team/app.git", Some("gitlab")),
+            gl("https://git.corp.example/team/app")
+        );
+        assert_eq!(
+            hosted(
+                "ssh://git@git.corp.example:2222/team/sub/app.git",
+                Some("GitLab")
+            ),
+            gl("https://git.corp.example/team/sub/app")
+        );
+        assert_eq!(
+            hosted(
+                "https://git.corp.example:8443/scm/team/app.git",
+                Some("gitlab")
+            ),
+            gl("https://git.corp.example:8443/scm/team/app")
+        );
+        assert_eq!(
+            hosted("http://git.corp.example/team/app", Some("gitea")),
+            Some((
+                WebHost::Gitea,
+                "http://git.corp.example/team/app".to_owned()
+            ))
+        );
+        assert_eq!(hosted("git@git.corp.example:app.git", Some("gitea")), None);
+        // Guessed from the first label.
+        assert_eq!(
+            hosted("git@gitlab.corp.example:team/app.git", None),
+            gl("https://gitlab.corp.example/team/app")
+        );
+        assert_eq!(
+            hosted("https://github.corp.example/org/app", None),
+            Some((
+                WebHost::GitHub,
+                "https://github.corp.example/org/app".to_owned()
+            ))
+        );
+        assert_eq!(
+            hosted("git@forgejo.example.org:me/app.git", None),
+            Some((
+                WebHost::Gitea,
+                "https://forgejo.example.org/me/app".to_owned()
+            ))
+        );
+        assert_eq!(hosted("github:me/app.git", None), None, "an ssh alias");
+        // `none` turns links off, even on github.com; an unknown value is unset.
+        assert_eq!(hosted("git@github.com:o/r.git", Some("none")), None);
+        assert_eq!(
+            hosted("git@github.com:o/r.git", Some("svn")),
+            Some((WebHost::GitHub, "https://github.com/o/r".to_owned()))
+        );
+        assert_eq!(
+            WebHostSetting::parse("Forgejo").map(|s| s.id()),
+            Some("gitea")
+        );
+        // Only network URLs can have pages.
+        assert!(WebRepo::may_have_pages("git@git.corp.example:team/app.git"));
+        assert!(!WebRepo::may_have_pages("C:/work/remotes.git"));
+        assert!(!WebRepo::may_have_pages("/srv/git/app.git"));
+        assert!(!WebRepo::may_have_pages("file:///srv/git/app.git"));
     }
 
     #[test]

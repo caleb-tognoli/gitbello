@@ -92,6 +92,7 @@ mod oplog;
 mod patch;
 mod polling;
 mod profiles;
+mod push_branches;
 mod remotes;
 mod repo_search;
 mod reset;
@@ -177,6 +178,10 @@ pub use oplog::{
 use polling::{Poll, Polling};
 pub use polling::{WatchMode, POLL_BACKGROUND, POLL_FOREGROUND};
 pub use profiles::{PROFILES_WRITE_JOB_LABEL, PROFILE_LINK_JOB_LABEL, SIGNING_KEYS_JOB_LABEL};
+use push_branches::PushBranchesState;
+pub use push_branches::{
+    plan_branch_push, push_branches_job, push_candidates, PushCandidate, PUSH_BRANCHES_JOB_LABEL,
+};
 pub use remotes::ADD_REMOTE_JOB_LABEL;
 use repo_search::{repo_search_after_status, search_draft_changed, search_draft_dropped};
 pub use repo_search::{
@@ -228,7 +233,7 @@ pub use tags::{
 };
 pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
-pub use web_pages::{TagOnRemote, LOCAL_ONLY_JOB_LABEL};
+pub use web_pages::{PullRequest, TagOnRemote, LOCAL_ONLY_JOB_LABEL};
 use worktree_move::SharedMoves;
 pub use worktree_move::{
     located_error, MovedWorktree, LOCATE_WORKTREE_JOB_LABEL, MOVE_WORKTREE_JOB_LABEL,
@@ -1172,6 +1177,7 @@ pub struct RepoState {
     new_worktree: NewWorktreeState,
     shelf_ops: ShelfOpsState,
     fast_forward: FastForwardState,
+    push_branches: PushBranchesState,
     /// Search's replace undos and finished replaces' summaries.
     search_replace: search_replace::SearchReplaceState,
     stack: StackState,
@@ -1283,6 +1289,7 @@ impl RepoState {
             new_worktree: NewWorktreeState::default(),
             shelf_ops: ShelfOpsState::default(),
             fast_forward: FastForwardState::default(),
+            push_branches: PushBranchesState::default(),
             search_replace: search_replace::SearchReplaceState::default(),
             stack: StackState::default(),
             restack: RestackRepoState::default(),
@@ -4512,7 +4519,8 @@ impl Runtime {
             | RefOp::DeleteTag { .. }
             | RefOp::AddRemote { .. }
             | RefOp::SetRemoteUrl { .. }
-            | RefOp::SetRemotePushUrl { .. } => RefreshSet::EMPTY.with(RefreshKind::Refs),
+            | RefOp::SetRemotePushUrl { .. }
+            | RefOp::SetRemoteWebHost { .. } => RefreshSet::EMPTY.with(RefreshKind::Refs),
             // Upstreams of local branches name the remote.
             RefOp::RenameRemote { .. } | RefOp::RemoveRemote { .. } => RefreshSet::EMPTY
                 .with(RefreshKind::Refs)
@@ -6150,6 +6158,7 @@ impl Runtime {
         };
         Self::apply_new_worktree_event(state, job, &label, &kind);
         Self::apply_fast_forward_event(state, job, &kind);
+        Self::apply_push_branches_event(state, job, &kind);
         Self::apply_search_replace_event(state, job, &kind);
         if label == MERGE_PREVIEW_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::MergePreview(mut preview))) = kind {
@@ -6907,6 +6916,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::StacksMerged(_)
         | JobOutput::StackPushPlan(_)
         | JobOutput::StackPushed(_)
+        | JobOutput::BranchesPushed(_)
         | JobOutput::RestackCheck(_)
         | JobOutput::Restacked(_)
         | JobOutput::RestackUndone(_)

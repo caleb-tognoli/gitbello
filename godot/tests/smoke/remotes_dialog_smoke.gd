@@ -74,7 +74,8 @@ func _test_window(main: Main, page: RepoTab, fixtures: String, repo: String) -> 
 	for id: StringName in [&"remote.fetch", &"remote.change_url", &"remote.push_url", &"remote.rename",
 			&"remote.copy_url", &"remote.remove"]:
 		expect(id in ids, "the menu has %s: %s" % [id, ids])
-	expect(not (&"remote.open_web" in ids), "no Open on <host> for a local path")
+	expect(not (&"remote.open_web" in ids) and not (&"remote.web_host_auto" in ids),
+			"no Open on <host> or Web pages ▸ for a local path")
 	expect_eq(dialog.menu().labels(), PackedStringArray(["Fetch", "Change URL…", "Push URL…", "Rename…",
 		"Copy URL", "Remove…"]), "its labels")
 	dialog.menu().hide()

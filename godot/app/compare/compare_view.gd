@@ -79,6 +79,8 @@ var _swap_button: Button = Button.new()
 var _right_button: Button = Button.new()
 var _counts: SyncCounts = SyncCounts.new()
 var _merge_button: Button = Button.new()
+## Create pull request: the right side into the left one, on the host.
+var _pr_button: Button = Button.new()
 ## Changes | Versions.
 var _mode_switch: SegmentedControl = SegmentedControl.new()
 var _recent_button: Button = Button.new()
@@ -184,6 +186,9 @@ func _build_bar() -> void:
 	_merge_button.theme_type_variation = &"CompareBarButton"
 	_merge_button.focus_mode = Control.FOCUS_NONE
 	_merge_button.pressed.connect(func() -> void: Actions.run_action(&"compare.merge", _merge_button))
+	_pr_button.theme_type_variation = &"CompareBarButton"
+	_pr_button.focus_mode = Control.FOCUS_NONE
+	_pr_button.pressed.connect(func() -> void: Actions.run_action(&"compare.create_pr", _pr_button))
 	for entry: Array in [[_left_button, "left"], [_right_button, "right"]]:
 		var button: Button = entry[0]
 		var which: String = entry[1]
@@ -215,6 +220,7 @@ func _build_bar() -> void:
 	divider.theme_type_variation = &"HeaderDivider"
 	row.add_child(divider)
 	row.add_child(_merge_button)
+	row.add_child(_pr_button)
 	row.add_child(_recent_button)
 
 
@@ -1257,6 +1263,15 @@ func _update_bar() -> void:
 	_merge_button.disabled = not can_merge()
 	_merge_button.tooltip_text = tr("Merge %s into %s") % [_side_name("right"), _side_name("left")] \
 			if can_merge() else merge_reason()
+	# Short in the bar; the tooltip says what it pushes first, or why not.
+	_pr_button.visible = not shows_versions() and Actions.is_visible(&"compare.create_pr")
+	if _pr_button.visible:
+		var pr: Dictionary = session.pull_request(String(pull_request_sides()["branch"]),
+				String(pull_request_sides()["base"]))
+		_pr_button.text = tr("Merge request") if String(pr.get("host", "")) == "GitLab" else tr("Pull request")
+		_pr_button.icon = Actions.icon(&"compare.create_pr")
+		_pr_button.disabled = not Actions.is_enabled(&"compare.create_pr")
+		_pr_button.tooltip_text = Actions.tooltip(&"compare.create_pr")
 
 
 ## Changes | Versions: the shown mode, Versions greyed for the working copy.
@@ -1291,6 +1306,24 @@ func merge_target() -> Dictionary:
 	if target.is_empty():
 		return {}
 	return {"target": target, "shown": _side_name("right")}
+
+
+## Create pull request's sides: `{branch, base}`, the right side's branch
+## (local, or remote-tracking `origin/x`) into the left side's; empty unless
+## both sides are branches.
+func pull_request_sides() -> Dictionary:
+	if session == null or String(_info.get("state", "")) != "ready" or bool(_request.get("working", false)):
+		return {}
+	var names: Array[String] = []
+	for which: String in ["right", "left"]:
+		var full: String = String((_info.get(which, {}) as Dictionary).get("full_name", ""))
+		if full.begins_with("refs/heads/"):
+			names.append(full.trim_prefix("refs/heads/"))
+		elif full.begins_with("refs/remotes/"):
+			names.append(full.trim_prefix("refs/remotes/"))
+		else:
+			return {}
+	return {"branch": names[0], "base": names[1]}
 
 
 ## Whether Merge… can open the merge dialog now: something to merge and
@@ -1436,10 +1469,10 @@ func list_header() -> ListHeader:
 	return _header
 
 
-## The bar's buttons, by name: left, swap, right, merge, recent.
+## The bar's buttons, by name: left, swap, right, merge, pull_request, recent.
 func bar_button(which: String) -> BaseButton:
 	return {"left": _left_button, "swap": _swap_button, "right": _right_button, "merge": _merge_button,
-			"recent": _recent_button}[which]
+			"pull_request": _pr_button, "recent": _recent_button}[which]
 
 
 ## The bar's Changes | Versions switch.

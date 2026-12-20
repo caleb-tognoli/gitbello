@@ -265,7 +265,7 @@ pub(crate) fn after_job(sessions: &[(PathBuf, Gd<RepoSession>)], repo: &Path, la
     }
 }
 
-fn job_id(job: Option<u64>) -> i64 {
+pub(crate) fn job_id(job: Option<u64>) -> i64 {
     job.map_or(-1, |id| i64::try_from(id).unwrap_or(i64::MAX))
 }
 
@@ -496,7 +496,7 @@ fn push_item(item: &StackPushItem) -> VarDictionary {
     }
 }
 
-fn push_skip(skip: &StackPushSkip) -> VarDictionary {
+pub(crate) fn push_skip(skip: &StackPushSkip) -> VarDictionary {
     let operation = match &skip.reason {
         PushSkipReason::Operation(op) => operation_id(Some(*op)),
         _ => "",
@@ -523,7 +523,7 @@ fn push_lists(
     (a, b)
 }
 
-fn push_plan(plan: &StackPushPlan) -> VarDictionary {
+pub(crate) fn push_plan(plan: &StackPushPlan) -> VarDictionary {
     let (items, skipped) = push_lists(&plan.items, &plan.skipped);
     vdict! {
         "branch" => &gstr(&plan.branch),
@@ -534,7 +534,7 @@ fn push_plan(plan: &StackPushPlan) -> VarDictionary {
     }
 }
 
-fn push_result(result: &StackPushResult) -> VarDictionary {
+pub(crate) fn push_result(result: &StackPushResult) -> VarDictionary {
     let (pushed, skipped) = push_lists(&result.pushed, &result.skipped);
     vdict! { "pushed" => &pushed, "skipped" => &skipped }
 }

@@ -20,8 +20,8 @@ pub use commit::{
 };
 pub use operation::{detect_operation, parse_repo_paths, Operation, RepoPaths, REPO_PATHS_ARGS};
 pub use refs::{
-    apply_checkouts, parse_checkouts, parse_refs, parse_remote_urls, parse_remotes, Ref, RefKind,
-    Remote, Tracking, REFS_ARGS,
+    apply_checkouts, apply_web_hosts, parse_checkouts, parse_refs, parse_remote_urls,
+    parse_remotes, Ref, RefKind, Remote, Tracking, REFS_ARGS,
 };
 pub use stash::{
     count_stash_files, parse_stash_list, shelf_message, shelves, stash_files_log_input, Shelf,

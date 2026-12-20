@@ -269,6 +269,13 @@ pub enum RefOp {
         name: String,
         url: Option<String>,
     },
+    /// Sets which kind of host remote `name` is on
+    /// (`remote.<name>.gitbelloWebHost`, a [`crate::web_links::WebHostSetting`]
+    /// id), or with `None` unsets it so its name decides again.
+    SetRemoteWebHost {
+        name: String,
+        kind: Option<String>,
+    },
     /// Merge commits are picked against their first parent.
     /// Several commits are applied oldest first, as listed (git's
     /// sequencer); a merge commit only alone. `no_commit` leaves the result
@@ -307,6 +314,7 @@ impl RefOp {
             Self::RemoveRemote { .. } => "remove remote",
             Self::SetRemoteUrl { .. } => "set remote URL",
             Self::SetRemotePushUrl { .. } => "set push URL",
+            Self::SetRemoteWebHost { .. } => "set web host",
             Self::CherryPick { .. } => "cherry-pick",
             Self::Revert { .. } => "revert",
             Self::Abort(_) => "abort",

@@ -340,6 +340,41 @@ fn remotes_are_read_listed_edited_and_removed() {
     assert_eq!(state.remote_web_page("missing"), None);
     repo.git(&["remote", "remove", "hub"]);
 
+    // A self-hosted server: no page until its kind is set, then https on
+    // its host; `none` turns a known host's pages off; unset goes back.
+    repo.git(&["remote", "add", "work", "git@git.corp.example:team/app.git"]);
+    settle(&mut rt, &key);
+    let page = |rt: &Runtime, name: &str| rt.repo(&key).expect("open").remote_web_page(name);
+    assert_eq!(page(&rt, "work"), None, "self-hosted, unset");
+    let web_host = |name: &str, kind: Option<&str>| RefOp::SetRemoteWebHost {
+        name: name.to_owned(),
+        kind: kind.map(str::to_owned),
+    };
+    ok(&mut rt, &key, |rt| {
+        rt.ref_op(&key, web_host("work", Some("gitlab")))
+    });
+    assert_eq!(
+        page(&rt, "work"),
+        Some((
+            WebHost::GitLab,
+            "https://git.corp.example/team/app".to_owned()
+        )),
+        "self-hosted, set"
+    );
+    assert_eq!(
+        remote(&rt, &key, "work").web_host.as_deref(),
+        Some("gitlab")
+    );
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, web_host("work", None)));
+    assert_eq!(page(&rt, "work"), None, "self-hosted, unset again");
+    ok(&mut rt, &key, |rt| rt.ref_op(&key, web_host("work", None)));
+    repo.git(&["remote", "set-url", "work", "git@github.com:o/r.git"]);
+    ok(&mut rt, &key, |rt| {
+        rt.ref_op(&key, web_host("work", Some("none")))
+    });
+    assert_eq!(page(&rt, "work"), None, "a known host turned off");
+    repo.git(&["remote", "remove", "work"]);
+
     // An added remote stays when its fetch fails.
     let nowhere = support::path_arg(&repo.sibling("nowhere.git"));
     let job = rt.add_remote(&key, "gone", &nowhere);

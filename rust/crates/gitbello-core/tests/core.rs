@@ -66,6 +66,7 @@ mod palette;
 mod patch;
 mod polling;
 mod profiles;
+mod push_branches;
 mod range_diff;
 mod remotes;
 mod reset;

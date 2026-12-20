@@ -2168,6 +2168,44 @@ func _register_sync_actions() -> void:
 			func() -> void: ops.call().push(), PackedStringArray(["Ctrl+P"]), can_push, push_reason)
 	Actions.register(&"sync.force_push", "Force push…", "Sync",
 			func() -> void: ops.call().force_push(), PackedStringArray(), can_push, push_reason)
+	# Repository → Push ▸ (UX.md Sync): the branches only ahead of their
+	# upstream, all of them first (when there are several), then a row each.
+	var ahead: Callable = func() -> Array[Dictionary]:
+		var none: Array[Dictionary] = []
+		return session.call().push_candidates() if is_ready.call() else none
+	var push_all: ActionRegistry.Action = Actions.register(&"sync.push_branches", "Push branches", "Sync",
+			func() -> void:
+				var names: PackedStringArray = []
+				for entry: Dictionary in ahead.call():
+					names.append(String(entry["branch"]))
+				ops.call().push_branches(names),
+			PackedStringArray(), func() -> bool: return not (ahead.call() as Array[Dictionary]).is_empty(),
+			func() -> String: return _or(_repo_block(), "No branch is only ahead of its upstream"))
+	push_all.dynamic_label = func() -> String:
+		var list: Array[Dictionary] = ahead.call()
+		if list.size() == 1:
+			return tr("Push %s") % String(list[0]["branch"])
+		return tr("Push %d branches") % list.size() if list.size() > 1 else ""
+	_menu_bar.dynamic_menus["Push"] = func() -> Array:
+		var list: Array[Dictionary] = ahead.call()
+		var rows: Array = []
+		if list.size() > 1:
+			rows.append({"label": tr("All %d branches") % list.size(), "icon": &"GitPush",
+					"run": func() -> void: Actions.run_action(&"sync.push_branches")})
+			rows.append({})
+		for i: int in mini(list.size(), FAST_FORWARD_ROWS):
+			var branch: String = String(list[i]["branch"])
+			# The push arrow in the ahead pills' colour, then the count.
+			rows.append({"label": "%s  %d" % [branch, int(list[i]["ahead"])],
+					"icon": AppTheme.tinted_icon(&"GitAhead", get_theme_color(&"ahead_color", SyncCounts.THEME_TYPE)),
+					"tooltip": tr("To %s") % String(list[i]["upstream"]),
+					"run": func() -> void: ops.call().push_branches(PackedStringArray([branch]))})
+		if list.size() > FAST_FORWARD_ROWS:
+			rows.append({"label": tr("%d more") % (list.size() - FAST_FORWARD_ROWS), "disabled": true,
+					"run": Callable()})
+		return rows
+	_register_pull_request(&"sync.create_pr", "Sync",
+			func() -> String: return session.call().current_branch() if is_ready.call() else "", _says(""))
 	var versions: Callable = func() -> Dictionary: return ops.call().versions_sides() if is_ready.call() else {}
 	Actions.register(&"sync.compare_versions", "Compare versions", "Sync",
 			func() -> void:
@@ -2315,6 +2353,26 @@ func _register_branch_actions() -> void:
 			func() -> void: ops.call().set_upstream(branch.call()), PackedStringArray(),
 			func() -> bool: return not String(branch.call()).is_empty() and not current_page().session.remotes().is_empty(),
 			_says("No remote branches"))
+	# Push one local branch, checked out or not: to its upstream, or published.
+	var push_plan: Callable = func() -> Dictionary:
+		var local: String = branch.call()
+		return current_page().session.branch_push_plan(PackedStringArray([local])) if not local.is_empty() else {}
+	var push: ActionRegistry.Action = Actions.register(&"branch.push", "Push branch", "Branches",
+			func() -> void: ops.call().push_branches(PackedStringArray([branch.call()])), PackedStringArray(),
+			func() -> bool: return not (push_plan.call().get("items", []) as Array).is_empty(),
+			func() -> String:
+				if String(branch.call()).is_empty():
+					return _or(_repo_block(), "Select a branch")
+				var skipped: Array = push_plan.call().get("skipped", []) as Array
+				return RepoOps.push_block(skipped[0] if not skipped.is_empty() else {}))
+	push.visible = func() -> bool: return ref.call().is_empty() or ref_is.call("branch")
+	push.dynamic_label = func() -> String: return RepoOps.push_label(push_plan.call())
+	# A branch's menu (local or remote), else the checked-out branch.
+	_register_pull_request(&"branch.create_pr", "Branches", func() -> String:
+		var target: Dictionary = ref.call()
+		if target.is_empty():
+			return current_page().session.current_branch() if is_ready.call() else ""
+		return String(target["short"]) if String(target["type"]) in ["branch", "remote"] else "", _says(""))
 	Actions.register(&"tag.new", "New tag…", "Tags",
 			func() -> void:
 				var start: Array = _start_point(ref.call(), commit.call())
@@ -2648,6 +2706,22 @@ func _register_remote_actions() -> void:
 	_register_web(&"remote.open_web", "Open remote on the web", "Repository", remote_page,
 			func() -> String: return "" if picked.call() else "Select a remote in Remotes…")
 	Actions.get_action(&"remote.open_web").hidden = true
+	# Web pages ▸: which kind of host a remote is on (empty: its name decides).
+	var web_host: Callable = func() -> String:
+		return String(ops.call().remote_info(String(remote.call())).get("web_host", "")) if picked.call() else ""
+	# Not for a local path: no setting gives it pages.
+	var may_have_pages: Callable = func() -> bool:
+		return picked.call() and bool(ops.call().remote_info(String(remote.call())).get("web_pages", false))
+	for entry: Array in [["", "Automatic"], ["github", "GitHub"], ["gitlab", "GitLab"], ["gitea", "Gitea / Forgejo"],
+			["none", "None"]]:
+		var kind: String = entry[0]
+		var id: StringName = StringName("remote.web_host_" + (kind if not kind.is_empty() else "auto"))
+		var host_action: ActionRegistry.Action = Actions.register(id, "Web pages: " + String(entry[1]), "Repository",
+				func() -> void: ops.call().set_remote_web_host(String(remote.call()), kind), PackedStringArray(),
+				picked, pick)
+		host_action.hidden = true
+		host_action.visible = may_have_pages
+		Actions.set_checked(id, func() -> bool: return web_host.call() == kind, true)
 
 
 ## An action that opens the page `page` returns (`{host, url}`), labelled
@@ -2663,6 +2737,35 @@ func _register_web(id: StringName, label: String, category: String, page: Callab
 		var found: Dictionary = page.call()
 		return tr("Open on %s") % String(found["host"]) if found.has("host") else ""
 	action.family_label = func() -> String: return String(page.call().get("host", ""))
+
+
+## Create pull request (Create merge request on GitLab) for the branch
+## `branch` returns into the base `base` returns (empty: its stack parent,
+## else the default branch): shown where its remote has web pages, greyed
+## while the branch is behind or diverged; it pushes first what the page
+## needs and says so in its label.
+func _register_pull_request(id: StringName, category: String, branch: Callable, base: Callable) -> void:
+	var pr: Callable = func() -> Dictionary:
+		var page: RepoTab = current_page()
+		if page == null or page.session == null or not page.session.is_ready():
+			return {}
+		var head: String = branch.call()
+		return page.session.pull_request(head, String(base.call())) if not head.is_empty() else {}
+	var action: ActionRegistry.Action = Actions.register(id, "Create merge request", category,
+			func() -> void: current_page().ops().create_pull_request(String(branch.call()), String(base.call())),
+			PackedStringArray(),
+			func() -> bool:
+				var found: Dictionary = pr.call()
+				return not found.is_empty() and (found["blocked"] as Dictionary).is_empty(),
+			func() -> String:
+				var found: Dictionary = pr.call()
+				if found.is_empty():
+					return _or(_repo_block(), "Not on a known host")
+				return RepoOps.push_block(found["blocked"]))
+	action.visible = func() -> bool: return not pr.call().is_empty()
+	action.dynamic_label = func() -> String:
+		var found: Dictionary = pr.call()
+		return RepoOps.pull_request_label(found) if not found.is_empty() else ""
 
 
 ## The full name (`refs/heads/x`) of a ref menu's target, "" for a worktree.
@@ -4009,6 +4112,12 @@ func _register_compare_actions() -> void:
 			func() -> bool: return shown.call() and page.call().compare().can_merge(),
 			func() -> String:
 				return page.call().compare().merge_reason() if shown.call() else tr("No comparison open"))
+	# The right side into the left one, from Compare's bar.
+	_register_pull_request(&"compare.create_pr", "Compare",
+			func() -> String: return String(page.call().compare().pull_request_sides().get("branch", "")) \
+					if shown.call() else "",
+			func() -> String: return String(page.call().compare().pull_request_sides().get("base", "")) \
+					if shown.call() else "")
 	Actions.register(&"compare.save_patch", "Save as patch…", "Compare",
 			func() -> void: page.call().compare().save_patch(), PackedStringArray(),
 			func() -> bool: return shown.call() and page.call().compare().patch_reason().is_empty(),

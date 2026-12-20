@@ -29,7 +29,7 @@ const MENUS: Array[Array] = [
 			&"history.folder_history"]],
 		["Changes", [&"changes.all_files", &"changes.collapse_all", &"changes.expand_all"]], &"",
 		&"app.command_palette", &"view.toggle_git_log"]],
-	["Repository", [&"sync.fetch", "Fast-forward", &"",
+	["Repository", [&"sync.fetch", "Fast-forward", "Push", &"",
 		&"repo.remotes", &"repo.tags", &"tag.push_all", &"repo.ignore_rules", &"repo.folded_files", &"", &"changes.shelve", &"shelf.restore_left", &"repo.apply_patch", &"",
 		["Open in", [&"repo.open_terminal", &"repo.show_in_file_manager"], {&"repo.open_terminal": "Terminal",
 			&"repo.show_in_file_manager": "File manager"}], &"",
@@ -37,7 +37,7 @@ const MENUS: Array[Array] = [
 		&"worktree.prune", &"repo.refresh"]],
 	["Worktree", [&"task.new", &"worktree.setup", &"",
 		["Sync", [&"sync.pull", &"sync.pull_merge", &"sync.pull_rebase", &"sync.pull_ff_only", &"", &"sync.push",
-			&"sync.force_push"]],
+			&"sync.force_push", &"sync.create_pr"]],
 		["Stack", [&"stack.restack", &"stack.push", &"", &"stack.set_parent", &"stack.remove"], {
 			&"stack.restack": "Restack…", &"stack.push": "Push stack", &"stack.set_parent": "Stack on…",
 			&"stack.remove": "Remove from stack"}], &"",
@@ -59,7 +59,8 @@ const MENUS: Array[Array] = [
 var dynamic_menus: Dictionary[String, Callable] = {}
 ## Dynamic submenus that stand for an action: greyed (empty), they say why
 ## with its disabled reason.
-const DYNAMIC_ACTIONS: Dictionary[String, StringName] = {"Fast-forward": &"sync.fast_forward_branches"}
+const DYNAMIC_ACTIONS: Dictionary[String, StringName] = {"Fast-forward": &"sync.fast_forward_branches",
+	"Push": &"sync.push_branches"}
 var _focus_before_menu: Control = null
 var _keyboard_menu_open: bool = false
 
@@ -220,6 +221,7 @@ func _fill(popup: ActionMenu, ids: Array) -> void:
 const SUB_ICONS: Dictionary[String, StringName] = {
 	"Open recent": &"Clock", "Diff": &"Panels2", "History": &"RowsTwoLine", "Changes": &"GitCommit",
 	"Open in": &"ExternalLink", "Copy": &"ActionCopy", "Sync": &"Reload", "Fast-forward": &"GitFastForward",
+	"Push": &"GitPush",
 }
 
 

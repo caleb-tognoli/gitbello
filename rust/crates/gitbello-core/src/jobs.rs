@@ -378,6 +378,8 @@ pub enum JobOutput {
     StackPushPlan(Box<crate::stack::StackPushPlan>),
     /// What Push stack did (`Runtime::push_stack`).
     StackPushed(Box<crate::stack::StackPushResult>),
+    /// What [`crate::runtime::Runtime::push_branches`] pushed and skipped.
+    BranchesPushed(Box<crate::stack::StackPushResult>),
     /// What Restack would do (`Runtime::load_restack_check`).
     RestackCheck(Box<crate::restack::RestackCheck>),
     /// What a Restack did, or a carry-on after its rebase

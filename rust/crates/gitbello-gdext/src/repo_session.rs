@@ -433,19 +433,29 @@ impl RepoSession {
     // --- Sync, branches and tags -----------------------------------------------
 
     /// The configured remotes: `{name, fetch_url, push_url, push_urls,
-    /// host}`. `push_url` is the first of `push_urls` (`pushurl` may have
-    /// several values; just the fetch URL when none is set); `host` is the
-    /// known host the fetch URL is on (`GitHub`, `GitLab`, `Bitbucket`,
-    /// `Azure DevOps`, `Codeberg`, `Gitea`), else empty.
+    /// host, web_host}`. `push_url` is the first of `push_urls` (`pushurl`
+    /// may have several values; just the fetch URL when none is set);
+    /// `host` is the host its web pages are on (`GitHub`, `GitLab`,
+    /// `Bitbucket`, `Azure DevOps`, `Codeberg`, `Gitea`: known by name, set
+    /// or guessed for a self-hosted server), else empty; `web_host` is what
+    /// Web pages ▸ set (`github`, `gitlab`, `gitea`, `none`), empty when
+    /// unset; `web_pages` whether the URL could have pages at all (not a
+    /// local path).
     #[func]
     fn remote_list(&self) -> Array<VarDictionary> {
-        use gitbello_core::web_links::WebRepo;
+        use gitbello_core::web_links::{WebHostSetting, WebRepo};
         self.read(|s| {
             s.remote_list()
                 .iter()
                 .map(|r| {
-                    let host = WebRepo::from_remote_url(&r.fetch_url)
+                    let host = WebRepo::for_remote(&r.fetch_url, r.web_host.as_deref())
                         .map(|w| w.host.name())
+                        .unwrap_or_default();
+                    let web_host = r
+                        .web_host
+                        .as_deref()
+                        .and_then(WebHostSetting::parse)
+                        .map(WebHostSetting::id)
                         .unwrap_or_default();
                     let push_urls: PackedStringArray =
                         r.push_urls.iter().map(|u| gstr(u)).collect();
@@ -455,6 +465,8 @@ impl RepoSession {
                         "push_url" => &gstr(&r.push_url),
                         "push_urls" => &push_urls,
                         "host" => host,
+                        "web_host" => web_host,
+                        "web_pages" => WebRepo::may_have_pages(&r.fetch_url),
                     }
                 })
                 .collect()
@@ -481,6 +493,18 @@ impl RepoSession {
         self.ref_op(RefOp::SetRemotePushUrl {
             name: name.to_string(),
             url: (!url.is_empty()).then_some(url),
+        })
+    }
+
+    /// Sets which kind of host remote `name` is on for its web pages
+    /// (`github`, `gitlab`, `gitea` or `none`), or with an empty `kind`
+    /// unsets it so its name decides. Label `set web host`.
+    #[func]
+    fn set_remote_web_host(&self, name: GString, kind: GString) -> i64 {
+        let kind = kind.to_string();
+        self.ref_op(RefOp::SetRemoteWebHost {
+            name: name.to_string(),
+            kind: (!kind.is_empty()).then_some(kind),
         })
     }
 

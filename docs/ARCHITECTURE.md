@@ -19,7 +19,7 @@ File, hunk and line selection for commits · commit and amend · fetch, pull and
 
 ### Out of scope
 
-- Hosting integrations (GitHub, GitLab, …): gitbello is pure git. The exceptions are avatar lookups ([HISTORY.md](HISTORY.md#avatars)) and "Open on <host>" links, which only build URLs.
+- Hosting integrations (GitHub, GitLab, …): gitbello is pure git. The exceptions are avatar lookups ([HISTORY.md](HISTORY.md#avatars)) and the "Open on <host>" and Create pull request links, which only build URLs.
 - A full interactive rebase planner (several edits in one run); one-shot history edits are built.
 - Submodule and LFS management: they work transparently through git and are displayed only.
 - A bundled git and an auto-updater.

@@ -5,12 +5,16 @@ extends "res://tests/visual/menus_screenshots.gd"
 ## Ctrl+Z took the rule back; History's commit menu on the unpushed HEAD (no
 ## Open on GitHub), then on a pushed commit with Copy ▸ beside it and Open on
 ## GitHub, a pushed branch's, a local branch's, a local tag's (Push tag, no
-## Open on GitHub) and a pushed tag's menus, a commit file's menu, the menu
-## bar's Commit menu, Edit in Italian and the commit menu in the light theme.
+## Open on GitHub) and a pushed tag's menus; then, with `local-only` (never
+## pushed) checked out, Sync ▾ with Create pull request, the
+## Repository menu with Push ▸ drawn in and Compare's bar with Pull request
+## (main into it; its text and tooltip printed), dark then light; a commit
+## file's menu, the menu bar's Commit menu, Edit in Italian and the commit
+## menu in the light theme.
 ## Every menu's items are printed. It pushes tag `v0.9` to the fixture's
 ## remote and fetches (so the app knows the remote's tags), discards a file,
-## adds an ignore rule and points `origin` at github.com for the run (all put
-## back at the end): pass --repo=<CLI fixture repo-1> --out=<directory>, with
+## adds an ignore rule, pushes a branch `ahead` and points `origin` at
+## github.com for the run (all put back at the end): pass --repo=<CLI fixture repo-1> --out=<directory>, with
 ## GITBELLO_CONFIG set to a scratch config, windowed.
 
 
@@ -31,6 +35,11 @@ func _ready() -> void:
 	_git(repo, ["tag", "v0.9", "HEAD~1"])
 	_git(repo, ["push", "--quiet", "origin", "v0.9"])
 	_git(repo, ["branch", "-f", "local-only", "HEAD"])
+	# `ahead`: one commit ahead of its pushed upstream, for Repository → Push ▸.
+	_git(repo, ["push", "--quiet", "origin", "HEAD~1:refs/heads/ahead"])
+	_git(repo, ["fetch", "--quiet", "origin"])
+	_git(repo, ["branch", "-f", "--track", "ahead", "origin/ahead"])
+	_git(repo, ["update-ref", "refs/heads/ahead", "HEAD"])
 	_main = MAIN.instantiate() as Main
 	add_child(_main)
 	await get_tree().process_frame
@@ -132,6 +141,40 @@ func _ready() -> void:
 		await _shot("tag-menu-" + ("pushed" if tag_name == "v0.9" else "local"), view.context_menu())
 		view.close_menu()
 
+	# Create pull request on `local-only` (never pushed), checked out: Sync ▾,
+	# Repository → Push ▸ (`ahead` is one ahead) and Compare's bar into main,
+	# dark then light.
+	_git(repo, ["switch", "--quiet", "local-only"])
+	session.refresh()
+	if not await _wait(func() -> bool: return session.current_branch() == "local-only"):
+		return
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		page.show_view(WorktreeView.View.HISTORY)
+		await get_tree().process_frame
+		var sync: BigButton = view.sync_button()
+		_anchor = sync.get_global_rect().position + Vector2(0, sync.size.y)
+		view._open_sync_menu()
+		await _shot("sync-menu-pull-request-" + theme, view._sync_menu)
+		view._sync_menu.hide()
+		_beside = tr("Push")
+		await _bar_shot(bar, "Repository", "menu-bar-repository-push-" + theme)
+		view.open_compare("main", "local-only", false)
+		var pr_button: BaseButton = view.compare().bar_button("pull_request")
+		if not await _wait(func() -> bool: return pr_button.visible):
+			return
+		print("compare-bar-%s: %s · %s" % [theme, (pr_button as Button).text, pr_button.tooltip_text.replace("\n", " / ")])
+		await _shot("compare-bar-pull-request-" + theme, null)
+	Actions.run_action(&"view.theme_dark")
+	_git(repo, ["switch", "--quiet", "main"])
+	session.refresh()
+	if not await _wait(func() -> bool: return session.current_branch() == "main"):
+		return
+	page.show_view(WorktreeView.View.HISTORY)
+	if not await _wait(func() -> bool: return commits.row_count() >= 3):
+		return
+	commits.select_only(1)
+
 	# A file of the commit: Copy path and Open on GitHub.
 	var details: CommitDetails = page.history().details()
 	var files: CommitFileList = details.file_list()
@@ -172,6 +215,8 @@ func _ready() -> void:
 	_git(repo, ["push", "--quiet", "origin", ":refs/tags/v0.9"])
 	_git(repo, ["tag", "-d", "v0.9"])
 	_git(repo, ["branch", "-D", "local-only"])
+	_git(repo, ["push", "--quiet", "origin", ":refs/heads/ahead"])
+	_git(repo, ["branch", "-D", "ahead"])
 	DirAccess.remove_absolute(repo.path_join("notes.log"))
 	get_tree().quit(0)
 

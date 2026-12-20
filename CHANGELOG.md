@@ -6,6 +6,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Pull requests and pushing any branch
+- **Create pull request** (Create merge request on GitLab) in a branch's menu, Sync ▾ and
+  Compare's bar opens the host's new pull request page: into the branch's stack parent,
+  else the default branch, or upstream's default branch for a fork. A branch not pushed
+  yet, or with commits to push, is pushed first, with its stack parent when the remote
+  lacks it.
+- **Push branch** (Publish branch) in every local branch's menu, and **Repository → Push ▸**
+  for the branches with commits to push, push branches without switching to them.
+- **Self-hosted GitHub Enterprise, GitLab and Gitea / Forgejo** get Open on <host> and
+  Create pull request: from the server's name (`gitlab.example.com`), or set in
+  Remotes… → Web pages ▸.
+
 ### Tab menus
 - Right-click a repository tab for **Open in ▸**, **Copy path**, **Close**, **Close others**
   and **Close tabs to the right**; a middle click closes a tab.

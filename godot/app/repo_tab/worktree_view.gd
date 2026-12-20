@@ -30,7 +30,7 @@ signal worktree_located(from: String, to: String)
 enum View { HISTORY, CHANGES, SHELVES, COMPARE, FILE, SEARCH }
 
 const SYNC_MENU: Array[StringName] = [&"sync.fetch", &"", &"sync.pull_merge", &"sync.pull_rebase", &"",
-	&"sync.push", &"sync.force_push", &"", &"sync.compare_versions"]
+	&"sync.push", &"sync.force_push", &"sync.create_pr", &"", &"sync.compare_versions"]
 ## Jobs that change the worktree's files: its panes dim while they run.
 const BLOCKING: Dictionary[String, String] = {
 	"checkout": "Switching branches",
@@ -1292,6 +1292,10 @@ func _sync_explanation(id: StringName) -> String:
 		&"sync.force_push":
 			return tr("Replace %s with your %s; refused if it has unfetched commits") % [
 					upstream if not upstream.is_empty() else remote, branch]
+		&"sync.create_pr":
+			var pr: Dictionary = session.pull_request(branch, "")
+			if not pr.is_empty():
+				return tr("%s into %s") % [branch, String(pr["base"])]
 		&"sync.compare_versions":
 			var sides: Dictionary = _ops.versions_sides()
 			if not sides.is_empty():
