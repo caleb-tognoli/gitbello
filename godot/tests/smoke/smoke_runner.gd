@@ -123,6 +123,9 @@ func _run_tests(paths: PackedStringArray, failures: PackedStringArray) -> void:
 		print("%s %s (%d ms)" % ["ok  " if test.failures.is_empty() else "FAIL", path.get_file(),
 				Time.get_ticks_msec() - started])
 		test.queue_free()
+		# Freed before the next test's reset: a Main still in the tree would
+		# save its tabs (or settings) over it.
+		await get_tree().process_frame
 
 
 func _find_files(dir_path: String, suffix: String) -> PackedStringArray:
