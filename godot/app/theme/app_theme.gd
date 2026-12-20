@@ -1295,6 +1295,8 @@ static func _add_commit_details(theme: Theme, p: Palette) -> void:
 	# The message's trailers, muted under its text (the keys dimmer).
 	theme.set_color(&"trailer_color", &"CommitDetails", p.text_muted)
 	theme.set_color(&"trailer_key_color", &"CommitDetails", Color(p.text_muted, 0.7))
+	# Links in the summary and the message (as the Markdown preview's).
+	theme.set_color(&"link_color", &"CommitDetails", p.accent_text)
 	# The row standing in for a message the split hides: its first line, muted,
 	# then "+N lines".
 	_variation(theme, &"DetailsHint", &"HBoxContainer")

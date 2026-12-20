@@ -297,6 +297,10 @@ impl RepoSession {
     /// there is none), after `load_commit_template`.
     #[signal]
     fn commit_template_loaded(summary: GString, body: GString);
+    /// HEAD's newest commits (`[{hash, subject, author}]`, as `graph_rows`
+    /// names them), after `load_recent_commits`.
+    #[signal]
+    fn recent_commits_loaded(commits: Array<VarDictionary>);
 
     /// The key passed to every core call (the opened path, normalized).
     #[func]
@@ -4166,6 +4170,25 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
+    /// The links in `text`, a commit's summary or message as shown (see
+    /// `convert::message_links`): web addresses, issue and request
+    /// references on the default remote's host, and the hashes
+    /// `linked_commits` (a commit info's) resolves.
+    #[func]
+    fn message_links(&self, text: GString, linked_commits: VarDictionary) -> Array<VarDictionary> {
+        let commits: std::collections::HashMap<String, String> = linked_commits
+            .iter_shared()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        let text = text.to_string();
+        let web = self.read(|s| s.default_web_repo()).flatten();
+        convert::message_links(&gitbello_core::message_links::find_links(
+            &text,
+            web.as_ref(),
+            &commits,
+        ))
+    }
+
     /// Rows of the loaded commit's file list (its files, folded groups'
     /// headers, closed groups' files left out; folders in tree mode).
     #[func]
@@ -5822,6 +5845,15 @@ impl RepoSession {
             unsigned: false,
         };
         job_id(runtime_cell::with(|rt| rt.commit_with(&self.key, message, options)).flatten())
+    }
+
+    /// Reads HEAD's newest `count` commits without the history graph; they
+    /// arrive as `recent_commits_loaded`. Returns the job id, or -1 before
+    /// the repository is open.
+    #[func]
+    fn load_recent_commits(&self, count: i64) -> i64 {
+        let count = usize::try_from(count).unwrap_or(0);
+        job_id(runtime_cell::with(|rt| rt.load_recent_commits(&self.key, count)).flatten())
     }
 
     /// Reads the commit message template (`commit.template`); it arrives as

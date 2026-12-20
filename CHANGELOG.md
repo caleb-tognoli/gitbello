@@ -6,6 +6,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Links in commit messages
+- Web addresses, `#123` issue and pull request numbers (`!123` merge requests on GitLab),
+  `owner/repo#123` and commit hashes in a commit's summary and message are links: a click
+  opens the page or shows the commit in History; right-click copies the link.
+- Compare's and File history's commit pickers list Recent commits even before History has
+  been opened in that tab.
+
 ### Commit groups
 - **New commit group** (Ctrl+G) splits the local changes into several commits: chips over
   the Changes list, one per group, each with its own message; **Commit 3 groups to main**

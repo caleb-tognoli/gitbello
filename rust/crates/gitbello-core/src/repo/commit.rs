@@ -31,6 +31,9 @@ pub struct CommitDetails {
     /// Lines added and removed in those files (binary files count none).
     pub additions: u32,
     pub deletions: u32,
+    /// The message's hash candidates ([`crate::message_links::hash_candidates`])
+    /// that name a commit, each with that commit's full hash.
+    pub linked_commits: std::collections::HashMap<String, String>,
 }
 
 impl CommitDetails {
@@ -73,6 +76,22 @@ pub struct CommitFile {
     pub original_path: Option<PathBuf>,
     /// Lines added and removed (`None` for a binary file, or when unknown).
     pub stat: Option<(u32, u32)>,
+}
+
+/// Parses `git log -z --format=%H%x1f%s%x1f%an` output: `(hash, subject,
+/// author)` per commit, newest first.
+pub fn parse_recent_commits(output: &[u8]) -> Vec<(String, String, String)> {
+    output
+        .split(|&b| b == 0)
+        .filter_map(|record| {
+            let record = text(record);
+            let mut fields = record.trim_start_matches('\n').splitn(3, '\x1f');
+            let hash = fields.next()?.trim().to_owned();
+            let subject = fields.next()?.to_owned();
+            let author = fields.next()?.to_owned();
+            (!hash.is_empty()).then_some((hash, subject, author))
+        })
+        .collect()
 }
 
 /// Parses `git show -s` output in [`COMMIT_SHOW_FORMAT`] (files left empty).
@@ -322,6 +341,16 @@ mod tests {
         assert!(root.parents.is_empty());
         assert_eq!(root.body(), "");
         assert!(parse_commit_header(&fields(&["abc", "p", "a"])).is_err());
+        let recent =
+            parse_recent_commits(b"aaa\x1fFix it\x1fAda\0bbb\x1fRoot\x1fGrace L\xc3\xb6\0");
+        assert_eq!(
+            recent,
+            [
+                ("aaa".into(), "Fix it".into(), "Ada".into()),
+                ("bbb".into(), "Root".into(), "Grace L\u{f6}".into())
+            ]
+        );
+        assert!(parse_recent_commits(b"").is_empty());
     }
 
     #[test]

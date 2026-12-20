@@ -90,6 +90,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ),
     ("src/draft/", &["draft_diff", "drafts"]),
     ("src/fuzzy.rs", &[]),
+    ("src/message_links.rs", &["commit_details"]),
     ("src/git/cancel.rs", &["git_runner", "jobs"]),
     ("src/git/error.rs", &["git_runner", "jobs"]),
     ("src/git/log.rs", &["git_runner", "diff_retry"]),

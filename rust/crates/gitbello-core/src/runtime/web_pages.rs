@@ -322,6 +322,12 @@ impl RepoState {
             .map(str::to_owned)
     }
 
+    /// The default remote's repository on a known host: where a commit
+    /// message's `#12` points.
+    pub fn default_web_repo(&self) -> Option<WebRepo> {
+        self.web_repo(&self.default_remote()?)
+    }
+
     pub(super) fn web_repo(&self, remote: &str) -> Option<WebRepo> {
         let remote = self.remote_list().iter().find(|r| r.name == remote)?;
         WebRepo::for_remote(&remote.fetch_url, remote.web_host.as_deref())

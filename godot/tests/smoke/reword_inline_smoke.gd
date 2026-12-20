@@ -6,7 +6,9 @@ extends SmokeTest
 ## pushed commit stays read-only with its reason. The message then shows its
 ## trailers apart, and a split too short for it shows the hint row, whose click
 ## fits it. Leaving an edit asks Reword / Discard / Cancel: another commit
-## (Cancel goes back), another view (Discard, then Reword). The app runs git.
+## (Cancel goes back), another view (Discard, then Reword). Then a message's
+## links: a web address and a hash, a click on a link not editing, the hash
+## going to its commit. The app runs git.
 ## Uses fixture `repo-17`: on `main`, "Initial commit" and "Add app" are
 ## pushed, HEAD "Improve app" is not. Skipped without `--fixtures`.
 
@@ -147,9 +149,43 @@ func run() -> void:
 		return String(session.rewrite_messages(String(session.status().get("oid", ""))).get("summary", "")) \
 				== "Improve app at last"), "Reword rewords")
 	expect(await wait_until(func() -> bool: return view.view == WorktreeView.View.CHANGES), "then leaves")
+	await _check_links(view, header, parent)
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()
+
+
+## Links in the message (HISTORY.md Commit details): HEAD reworded to
+## name a web page and its parent's short hash shows both as links; a click
+## on a link opens it instead of editing; the hash goes to the parent.
+func _check_links(view: WorktreeView, header: CommitHeader, parent: String) -> void:
+	view.show_view(WorktreeView.View.HISTORY)
+	expect(await wait_until(func() -> bool: return header.can_edit()), "HEAD is editable again")
+	_click(header.summary_label())
+	header.body_edit().text = "See https://example.test/notes and %s." % parent.substr(0, 10)
+	header.submit_edit()
+	var kinds: Callable = func() -> PackedStringArray:
+		var out: PackedStringArray = PackedStringArray()
+		for link: Dictionary in header.body_links():
+			out.append(String(link["kind"]))
+		return out
+	expect(await wait_until(func() -> bool: return kinds.call() == PackedStringArray(["url", "commit"])),
+			"the message shows a web link and a commit link: %s" % ", ".join(kinds.call()))
+	var links: Array[Dictionary] = header.body_links()
+	expect_eq(String(links[0]["target"]), "https://example.test/notes", "the address as written")
+	expect_eq(String(links[1]["target"]), parent, "the short hash names the parent")
+	var opened: Array[String] = []
+	var open_url: Callable = RepoOps.open_url
+	RepoOps.open_url = func(url: String) -> void: opened.append(url)
+	header.body_label().meta_hover_started.emit(links[0])
+	_click(header.body_label())
+	expect(not header.is_editing(), "a click on a link does not edit")
+	header.body_label().meta_clicked.emit(links[0])
+	expect_eq(opened, ["https://example.test/notes"] as Array[String], "it opens the page")
+	RepoOps.open_url = open_url
+	header.body_label().meta_hover_ended.emit(links[0])
+	header.body_label().meta_clicked.emit(links[1])
+	expect(await wait_until(func() -> bool: return header.commit_oid() == parent), "the hash shows its commit")
 
 
 ## A left click on `label` as the mouse makes it.

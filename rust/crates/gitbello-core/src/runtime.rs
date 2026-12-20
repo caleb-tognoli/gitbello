@@ -295,6 +295,7 @@ pub const OLD_FILE_LIMIT: usize = 16 * 1024 * 1024;
 pub const COMMIT_DETAILS_JOB_LABEL: &str = "read commit";
 pub const HEAD_MESSAGE_JOB_LABEL: &str = "read HEAD message";
 pub const COMMIT_TEMPLATE_JOB_LABEL: &str = "read commit template";
+pub const RECENT_COMMITS_JOB_LABEL: &str = "read recent commits";
 pub const STAGE_JOB_LABEL: &str = "stage";
 pub const UNSTAGE_JOB_LABEL: &str = "unstage";
 pub const COMMIT_JOB_LABEL: &str = "commit";
@@ -450,6 +451,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | IMAGE_SIDES_JOB_LABEL
         | HEAD_MESSAGE_JOB_LABEL
         | COMMIT_TEMPLATE_JOB_LABEL
+        | RECENT_COMMITS_JOB_LABEL
         | SHELF_FILES_JOB_LABEL
         | LOCATION_JOB_LABEL
         | DEFAULT_BRANCH_JOB_LABEL
@@ -626,6 +628,12 @@ pub enum RuntimeEvent {
     CommitTemplate {
         repo: PathBuf,
         template: Option<String>,
+    },
+    /// HEAD's newest commits, `(hash, subject, author)`, requested with
+    /// [`Runtime::load_recent_commits`] (none after a failed read).
+    RecentCommits {
+        repo: PathBuf,
+        commits: Vec<(String, String, String)>,
     },
     /// Progress of jobs other than refreshes and diff loads (graph loads, writes).
     Job {
@@ -4227,6 +4235,21 @@ impl Runtime {
         )
     }
 
+    /// Reads HEAD's newest `count` commits without the history graph (the
+    /// pickers' Recent commits while History has not loaded); they arrive
+    /// as [`RuntimeEvent::RecentCommits`].
+    pub fn load_recent_commits(&self, key: &Path, count: usize) -> Option<JobId> {
+        self.repos.get(key).filter(|s| s.is_ready())?;
+        Some(
+            self.scheduler
+                .submit(JobSpec::read(key, RECENT_COMMITS_JOB_LABEL, move |ctx| {
+                    ctx.backend()
+                        .recent_commits(ctx.repo(), count, ctx.cancel_token())
+                        .map(JobOutput::RecentCommits)
+                })),
+        )
+    }
+
     /// Reads the HEAD commit's message; it arrives as [`RuntimeEvent::HeadMessage`].
     pub fn load_head_message(&self, key: &Path) -> Option<JobId> {
         self.repos.get(key).filter(|s| s.is_ready())?;
@@ -6332,6 +6355,16 @@ impl Runtime {
                 return;
             }
         }
+        if label == RECENT_COMMITS_JOB_LABEL {
+            if let EventKind::Finished(result) = kind {
+                let commits = match result {
+                    Ok(JobOutput::RecentCommits(commits)) => commits,
+                    _ => Vec::new(),
+                };
+                out.push(RuntimeEvent::RecentCommits { repo, commits });
+            }
+            return;
+        }
         if label == COMMIT_TEMPLATE_JOB_LABEL {
             if let EventKind::Finished(result) = kind {
                 // A failed read is no template.
@@ -6948,6 +6981,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::SearchReplaceUndone(_)
         | JobOutput::HeadMessage(_)
         | JobOutput::CommitTemplate(_)
+        | JobOutput::RecentCommits(_)
         | JobOutput::Amend(_)
         | JobOutput::AmendChanges { .. }
         | JobOutput::Commit(_)

@@ -130,6 +130,57 @@ fn details_of_root_normal_rename_and_merge_commits() {
     assert_eq!(details.parents.len(), 2);
     let paths: Vec<&Path> = details.files.iter().map(|f| f.path.as_path()).collect();
     assert_eq!(paths, [Path::new("side.txt")]);
+    assert!(
+        details.linked_commits.is_empty(),
+        "no hash in the message, nothing resolved"
+    );
+
+    // Hashes in a message resolve to commits: short or full, any case; a
+    // blob's hash and an unknown one stay text.
+    let blob = repo.git(&["rev-parse", "HEAD:a.txt"]).trim().to_owned();
+    let message = format!(
+        "Follow up {}\n\nReverts {root}, not {} or 0000000deadbeef.",
+        root[..9].to_uppercase(),
+        &blob[..10],
+    );
+    repo.commit("a.txt", "a\nb\nc\n", &message);
+    let details = b
+        .commit_details(repo.path(), &repo.head(), &CancelToken::new())
+        .unwrap();
+    let mut linked: Vec<(&str, &str)> = details
+        .linked_commits
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    linked.sort_unstable();
+    let short = root[..9].to_owned();
+    let mut expected = vec![
+        (short.as_str(), root.as_str()),
+        (root.as_str(), root.as_str()),
+    ];
+    expected.sort_unstable();
+    assert_eq!(linked, expected);
+
+    // HEAD's newest commits for the pickers, without the graph; none
+    // before the first commit.
+    let recent = b
+        .recent_commits(repo.path(), 2, &CancelToken::new())
+        .unwrap();
+    let subjects: Vec<&str> = recent.iter().map(|c| c.1.as_str()).collect();
+    assert_eq!(
+        subjects,
+        [
+            format!("Follow up {}", root[..9].to_uppercase()).as_str(),
+            "Merge side"
+        ]
+    );
+    assert_eq!(recent[0].0, repo.head());
+    assert_eq!(recent[0].2, "Ada Lövelace");
+    let empty = TestRepo::init();
+    assert!(backend(&empty)
+        .recent_commits(empty.path(), 20, &CancelToken::new())
+        .unwrap()
+        .is_empty());
 }
 
 #[test]

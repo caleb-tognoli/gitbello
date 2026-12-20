@@ -516,6 +516,19 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 );
             }
         }
+        RuntimeEvent::RecentCommits { repo, commits } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let mut rows: Array<VarDictionary> = Array::new();
+                for (hash, subject, author) in &commits {
+                    rows.push(&vdict! {
+                        "hash" => &gstr(hash),
+                        "subject" => &gstr(subject),
+                        "author" => &gstr(author),
+                    });
+                }
+                session.emit_signal("recent_commits_loaded", &[rows.to_variant()]);
+            }
+        }
         RuntimeEvent::HeadMessage { repo, message } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let (summary, body) = split_message(&message);

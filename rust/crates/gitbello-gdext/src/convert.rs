@@ -616,7 +616,35 @@ pub fn commit_info(commit: &CommitDetails) -> VarDictionary {
         "additions" => i64::from(commit.additions),
         "deletions" => i64::from(commit.deletions),
         "coauthors" => &identities(&commit.coauthors()),
+        // The message's hashes that name commits: `{candidate: full hash}`
+        // (`RepoSession.message_links`).
+        "linked_commits" => &string_map(&commit.linked_commits),
     }
+}
+
+/// A string map as a Dictionary.
+pub fn string_map(map: &std::collections::HashMap<String, String>) -> VarDictionary {
+    let mut out = VarDictionary::new();
+    for (key, value) in map {
+        out.set(&gstr(key), &gstr(value));
+    }
+    out
+}
+
+/// A message's links (`gitbello_core::message_links`) as
+/// `[{start, end, kind, target}]`: character offsets, kind `url`, `issue`
+/// or `commit`, the address or the commit's full hash.
+pub fn message_links(links: &[gitbello_core::message_links::MessageLink]) -> Array<VarDictionary> {
+    let mut out = Array::new();
+    for link in links {
+        out.push(&vdict! {
+            "start" => to_i64(link.start),
+            "end" => to_i64(link.end),
+            "kind" => &gstr(link.kind.id()),
+            "target" => &gstr(&link.target),
+        });
+    }
+    out
 }
 
 /// Co-authors as `[{name, email}, ...]`.

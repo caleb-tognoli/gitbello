@@ -15,7 +15,8 @@ signal side_chosen(spec: String, working: bool)
 
 const THEME_TYPE: StringName = &"BranchPopover"
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
-## Recent commits listed (from the top of the history).
+## Recent commits listed (from the top of the history, or read for the
+## picker while History has loaded none).
 const RECENT_COMMITS: int = 20
 
 var session: RepoSession = null
@@ -35,6 +36,10 @@ var _current: String = ""
 var _scale: float = 1.0
 ## What the row chosen last names (`chosen_name`).
 var _chosen_name: String = ""
+## HEAD's newest commits read for the picker while History has none
+## (`RepoSession.load_recent_commits`), and the session they come from.
+var _recent: Array[Dictionary] = []
+var _recent_session: RepoSession = null
 
 
 func _ready() -> void:
@@ -68,6 +73,7 @@ func open_below(anchor: Control, allow_working: bool, current: String) -> void:
 	_allow_working = allow_working
 	_current = current
 	_filter.set_text("")
+	_load_recent()
 	_rebuild()
 	_scale = anchor.get_window().content_scale_factor
 	var at: Vector2 = anchor.get_screen_transform() * Vector2(0.0, anchor.size.y)
@@ -158,7 +164,10 @@ func _rebuild() -> void:
 			_add(section, String(tag["name"]), &"GitTag", {"spec": String(tag["name"]), "working": false},
 					String(tag["commit"]))
 	var commits: Array[Dictionary] = []
-	for row: Dictionary in session.graph_rows(0, RECENT_COMMITS):
+	var recent: Array[Dictionary] = session.graph_rows(0, RECENT_COMMITS)
+	if recent.is_empty() and _recent_session == session:
+		recent = _recent
+	for row: Dictionary in recent:
 		var oid: String = String(row["hash"])
 		if matches.call(String(row["subject"])) or (not lower.is_empty() and oid.begins_with(lower)):
 			commits.append(row)
@@ -173,6 +182,36 @@ func _rebuild() -> void:
 		_add(root, tr("Use revision “%s”") % query, &"Search", {"spec": query, "working": false},
 				tr("Any revision git knows: a hash, HEAD~3, v1.2^…"))
 	_select_current()
+
+
+## Reads HEAD's newest commits when History has not loaded its own (a tab
+## where it was never shown); the rows fill in when they arrive.
+func _load_recent() -> void:
+	if session == null or not session.is_ready() or session.graph_row_count() > 0:
+		return
+	if _recent_session != session:
+		if _recent_session != null and is_instance_valid(_recent_session) \
+				and _recent_session.recent_commits_loaded.is_connected(_on_recent_loaded):
+			_recent_session.recent_commits_loaded.disconnect(_on_recent_loaded)
+		_recent = []
+		_recent_session = session
+		session.recent_commits_loaded.connect(_on_recent_loaded)
+	session.load_recent_commits(RECENT_COMMITS)
+
+
+func _on_recent_loaded(commits: Array) -> void:
+	_recent = []
+	for row: Variant in commits:
+		_recent.append(row as Dictionary)
+	if visible:
+		var selected: TreeItem = _tree.get_selected()
+		var kept: Variant = selected.get_metadata(0) if selected != null else null
+		_rebuild()
+		if kept is Dictionary:
+			for item: TreeItem in _rows():
+				if item.get_metadata(0) == kept:
+					item.select(0)
+					break
 
 
 func _section(parent: TreeItem, text: String) -> TreeItem:

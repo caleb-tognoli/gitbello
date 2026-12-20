@@ -8,13 +8,18 @@ extends Node
 ## being edited, Shift+Enter's message field, the Reword / Discard / Cancel
 ## question before leaving History (drawn in), the reworded commit selected,
 ## and a pushed commit (no outline); each shot prints what the header shows.
+## The message names a web page and Base's short hash: both are links (their
+## spans printed), and a right-click on the web link adds Open link and Copy
+## link to the text's menu (drawn in).
 ## Pass --work=<empty dir> --out=<directory> and launch windowed with
 ## GITBELLO_CONFIG set to a scratch file. It rewords and undoes a commit there.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
+## `%s`: Base's short hash.
 const MESSAGE: String = "Parse the tail\n\nThe last token was dropped when the input ended without a newline, " \
-		+ "so the parser now reads the tail before it closes the stream.\n\n- read the tail before closing\n" \
+		+ "so the parser now reads the tail before it closes the stream. Follows up %s; see " \
+		+ "https://example.com/reader/issues/12.\n\n- read the tail before closing\n" \
 		+ "- add a test for the end of input\n  (and one for an empty file)\n\n" \
 		+ "Co-authored-by: Ada Lovelace <ada@example.com>\nSigned-off-by: Shots <shots@example.com>\nFixes: #12"
 
@@ -64,6 +69,31 @@ func _ready() -> void:
 		_print_header(header)
 		await _shot("message-" + mode, null)
 		await _crop("message-crop-" + mode, header, 2)
+		# The links, and the text's menu on the web link.
+		var links: Array[Dictionary] = header.body_links()
+		for link: Dictionary in links:
+			print("  link: ", link["kind"], " ", header.shown_body().substr(int(link["start"]),
+					int(link["end"]) - int(link["start"])), " -> ", link["target"])
+		var web: Dictionary = {}
+		for link: Dictionary in links:
+			if String(link["kind"]) == "url":
+				web = link
+		var body: RichTextLabel = header.body_label()
+		body.meta_hover_started.emit(web)
+		var right: InputEventMouseButton = InputEventMouseButton.new()
+		right.button_index = MOUSE_BUTTON_RIGHT
+		right.pressed = true
+		body.gui_input.emit(right)
+		var menu: PopupMenu = body.get_menu()
+		var items: PackedStringArray = PackedStringArray()
+		for index: int in menu.item_count:
+			items.append("---" if menu.is_item_separator(index) else menu.get_item_text(index))
+		print("  link menu: ", items)
+		var menu_at: Vector2 = body.get_global_rect().position + Vector2(160, 24)
+		menu.popup(Rect2i(Vector2i(get_window().position + Vector2i(menu_at)), Vector2i.ZERO))
+		await _shot("link-menu-" + mode, menu, menu_at)
+		menu.hide()
+		body.meta_hover_ended.emit(web)
 		# The split dragged up: the hint row stands in for the message.
 		details.split_offset = 0
 		details.clamp_split_offset()
@@ -150,7 +180,7 @@ func _build(work: String) -> String:
 	_git(repo, ["remote", "add", "origin", remote])
 	_commit(repo, "reader.txt", "read\n", "Base")
 	_git(repo, ["push", "-q", "-u", "origin", "main"])
-	_commit(repo, "reader.txt", "read\ntail\n", MESSAGE)
+	_commit(repo, "reader.txt", "read\ntail\n", MESSAGE % _git(repo, ["rev-parse", "--short=7", "HEAD"]))
 	_commit(repo, "reader.txt", "read tail\n", "Tidy the reader")
 	return repo
 

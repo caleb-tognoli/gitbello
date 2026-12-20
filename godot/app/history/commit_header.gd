@@ -12,6 +12,10 @@ extends PanelContainer
 ## Where `edit_check` allows (History, unpushed commits), a click on the
 ## summary or the message edits them in place: Enter (Ctrl+Enter in the
 ## message) asks to reword (`reword_requested`), Escape cancels.
+## Web addresses, issue and request references and commit hashes in the
+## summary and the message are links (`RepoSession.message_links`): a click
+## opens the page or asks for the commit (`commit_link_clicked`), before any
+## edit; right-click adds Open link and Copy link to the text's menu.
 
 ## The theme type its sizes and tints come from.
 const THEME_TYPE: StringName = &"CommitDetails"
@@ -33,6 +37,8 @@ signal body_shown(shown: bool)
 signal reword_requested(oid: String, summary: String, body: String, then: Callable)
 ## An inline edit started or ended.
 signal editing_changed(editing: bool)
+## A commit hash in the summary or the message was clicked: show `oid`.
+signal commit_link_clicked(oid: String)
 
 ## Formats unix times (the commit list's local-time format).
 var date_format: Callable = Callable()
@@ -84,11 +90,24 @@ var _grown_from: int = -1
 ## The summary or message under the mouse while it can be edited.
 var _hovered: Control = null
 var _hint_hovered: bool = false
+## The message's hashes that name commits (`linked_commits` of the info).
+var _linked_commits: Dictionary = {}
+## The links of the summary and of `_shown_body`, as
+## `RepoSession.message_links` gives them.
+var _summary_links: Array[Dictionary] = []
+var _body_links: Array[Dictionary] = []
+## The link under the mouse in the summary or the message ({}: none), and
+## the one a right-click's menu acts on.
+var _hovered_link: Dictionary = {}
+var _menu_link: Dictionary = {}
 
 const _LINE_TEXT: int = 0
 const _LINE_BULLET: int = 1
 const _LINE_BLANK: int = 2
 const _LINE_TRAILER: int = 3
+## The text menu's items for a link (past its own `MENU_*` ids).
+const _MENU_OPEN_LINK: int = 100
+const _MENU_COPY_LINK: int = 101
 static var _bullet: RegEx = RegEx.create_from_string("^(\\s*)[-*] ")
 
 @onready var _summary: RichTextLabel = %Summary
@@ -132,6 +151,10 @@ func _ready() -> void:
 		label.gui_input.connect(_on_text_input.bind(label))
 		label.mouse_entered.connect(_on_text_hover.bind(label, true))
 		label.mouse_exited.connect(_on_text_hover.bind(label, false))
+		label.meta_hover_started.connect(_on_link_hover.bind(true))
+		label.meta_hover_ended.connect(_on_link_hover.bind(false))
+		label.meta_clicked.connect(_on_link_clicked)
+		label.get_menu().id_pressed.connect(_on_text_menu)
 	_body.resized.connect(_update_hint.call_deferred)
 	_apply_theme()
 	show_text("")
@@ -165,6 +188,7 @@ func show_text(text: String) -> void:
 	_shown_oid = ""
 	_clear_parents()
 	_summary_text = text
+	_linked_commits = {}
 	_who.hide()
 	_ids.hide()
 	_show_body("")
@@ -173,6 +197,7 @@ func show_text(text: String) -> void:
 ## Shows a commit: `info` as `RepoSession.commit_info()` gives it.
 func show_info(info: Dictionary) -> void:
 	_summary_text = String(info["summary"])
+	_linked_commits = info.get("linked_commits", {})
 	_show_people(info)
 	_date.text = date_format.call(int(info["time"])) if date_format.is_valid() else str(info["time"])
 	_date.tooltip_text = tr("Author date")
@@ -207,6 +232,30 @@ func body_text() -> String:
 ## The message as drawn: its text, then its trailers (`key value` lines).
 func shown_body() -> String:
 	return _shown_body
+
+
+## The links of the summary and of the message as drawn
+## (`RepoSession.message_links`: `start`, `end`, `kind`, `target`).
+func summary_links() -> Array[Dictionary]:
+	return _summary_links
+
+
+func body_links() -> Array[Dictionary]:
+	return _body_links
+
+
+## Does what a click on `link` (one of those) does: opens its page, or asks
+## for its commit.
+func open_link(link: Dictionary) -> void:
+	if String(link.get("kind", "")) == "commit":
+		commit_link_clicked.emit(String(link["target"]))
+	else:
+		RepoOps.open_url.call(String(link["target"]))
+
+
+## The text a link copies: its address, or its commit's full hash.
+static func link_text(link: Dictionary) -> String:
+	return String(link.get("target", ""))
 
 
 ## The `highlight` spans of the message as drawn ([start, end) in
@@ -461,15 +510,64 @@ static func _at_start(field: TextEdit) -> bool:
 
 func _on_text_input(event: InputEvent, label: RichTextLabel) -> void:
 	var click: InputEventMouseButton = event as InputEventMouseButton
-	if click == null or not click.pressed or click.button_index != MOUSE_BUTTON_LEFT or _editing:
+	if click == null or not click.pressed:
 		return
-	if not can_edit():
+	if click.button_index == MOUSE_BUTTON_RIGHT:
+		_prepare_text_menu(label)
+		return
+	if click.button_index != MOUSE_BUTTON_LEFT or _editing:
+		return
+	# A link wins over an edit: the label's own click opens it.
+	if not can_edit() or not _hovered_link.is_empty():
 		return
 	label.accept_event()
 	begin_edit(label, click.position)
 
 
+func _on_link_hover(meta: Variant, inside: bool) -> void:
+	var link: Dictionary = meta as Dictionary if meta is Dictionary else {}
+	if inside:
+		_hovered_link = link
+	elif _hovered_link == link:
+		_hovered_link = {}
+
+
+func _on_link_clicked(meta: Variant) -> void:
+	if meta is Dictionary and not _editing:
+		open_link(meta as Dictionary)
+
+
+## Puts Open link and Copy link at the top of `label`'s menu while the
+## right-click is on a link, and takes them away otherwise.
+func _prepare_text_menu(label: RichTextLabel) -> void:
+	var menu: PopupMenu = label.get_menu()
+	if menu.get_item_index(_MENU_OPEN_LINK) == 0:
+		for _i: int in 3:  # Open, Copy and their separator.
+			menu.remove_item(0)
+	_menu_link = _hovered_link
+	if _menu_link.is_empty():
+		return
+	var open_text: String = tr("Show commit") if String(_menu_link.get("kind", "")) == "commit" else tr("Open link")
+	menu.add_item(open_text, _MENU_OPEN_LINK)
+	menu.add_item(tr("Copy link") if String(_menu_link.get("kind", "")) != "commit" else tr("Copy hash"),
+			_MENU_COPY_LINK)
+	menu.add_separator()
+	for index: int in 3:
+		menu.set_item_index(menu.get_item_count() - 3 + index, index)
+
+
+func _on_text_menu(id: int) -> void:
+	if _menu_link.is_empty():
+		return
+	if id == _MENU_OPEN_LINK:
+		open_link(_menu_link)
+	elif id == _MENU_COPY_LINK:
+		DisplayServer.clipboard_set(CommitHeader.link_text(_menu_link))
+
+
 func _on_text_hover(label: RichTextLabel, inside: bool) -> void:
+	if not inside:
+		_hovered_link = {}
 	var hovered: Control = label if inside and not _editing and can_edit() else null
 	if inside or _hovered == label:
 		_hovered = hovered
@@ -823,10 +921,51 @@ func _build_shown(text: String, trailers: Array) -> void:
 
 func _show_texts() -> void:
 	var color: Color = get_theme_color(&"match_color", CommitList.LIST_THEME_TYPE)
-	CommitHeader._mark(_summary, _summary_text, highlight, color)
+	_hovered_link = {}
+	_summary_links = _find_links(_summary_text)
+	_body_links = _find_links(_shown_body)
+	_summary.clear()
+	_add_text(_summary, _summary_text, 0, _summary_text.length(), CommitHeader.spans(_summary_text, highlight),
+			color, _summary_links)
 	_draw_body(color)
 	for chip: RefChip in ref_chips():
 		chip.highlight = highlight
+
+
+## The links in `text` (a commit's summary or message as shown).
+func _find_links(text: String) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if session == null or _shown_oid.is_empty() or text.is_empty():
+		return out
+	for link: Dictionary in session.message_links(text, _linked_commits):
+		out.append(link)
+	return out
+
+
+## Adds `text[from, to)` to `label` with `marks` on `color` and the parts
+## inside `links` as links (the link colour, underlined under the mouse).
+func _add_text(label: RichTextLabel, text: String, from: int, to: int, marks: Array[Vector2i], color: Color,
+		links: Array[Dictionary]) -> void:
+	var at: int = from
+	for link: Dictionary in links:
+		var start: int = maxi(int(link["start"]), at)
+		var end: int = mini(int(link["end"]), to)
+		if end <= start:
+			continue
+		CommitHeader._add_marked(label, text, at, start, marks, color)
+		label.push_meta(link, RichTextLabel.META_UNDERLINE_ON_HOVER, _link_tooltip(link))
+		label.push_color(get_theme_color(&"link_color", THEME_TYPE))
+		CommitHeader._add_marked(label, text, start, end, marks, color)
+		label.pop()
+		label.pop()
+		at = end
+	CommitHeader._add_marked(label, text, at, to, marks, color)
+
+
+func _link_tooltip(link: Dictionary) -> String:
+	if String(link.get("kind", "")) == "commit":
+		return tr("Show commit %s") % ShortHash.of(String(link["target"]))
+	return String(link["target"])
 
 
 ## Draws `_shown_body` line by line: blank lines half height, bullets
@@ -851,7 +990,7 @@ func _draw_body(color: Color) -> void:
 				_body.pop()
 			_LINE_BULLET:
 				_body.push_indent(_line_indents[i])
-				CommitHeader._add_marked(_body, _shown_body, at, at + line.length(), marks, color)
+				_add_text(_body, _shown_body, at, at + line.length(), marks, color, _body_links)
 				_body.pop()
 			_LINE_TRAILER:
 				var key: int = _line_keys[i]
@@ -860,11 +999,11 @@ func _draw_body(color: Color) -> void:
 				CommitHeader._add_marked(_body, _shown_body, at, at + key, marks, color)
 				_body.pop()
 				_body.push_color(muted)
-				CommitHeader._add_marked(_body, _shown_body, at + key, at + line.length(), marks, color)
+				_add_text(_body, _shown_body, at + key, at + line.length(), marks, color, _body_links)
 				_body.pop()
 				_body.pop()
 			_:
-				CommitHeader._add_marked(_body, _shown_body, at, at + line.length(), marks, color)
+				_add_text(_body, _shown_body, at, at + line.length(), marks, color, _body_links)
 		at += line.length() + 1
 
 
@@ -897,19 +1036,6 @@ static func spans(text: String, query: String) -> Array[Vector2i]:
 		out.append(Vector2i(found, found + query.length()))
 		found = text.findn(query, found + query.length())
 	return out
-
-
-## Shows `text` in `label` with `query`'s matches on `color`.
-static func _mark(label: RichTextLabel, text: String, query: String, color: Color) -> void:
-	label.clear()
-	var at: int = 0
-	for span: Vector2i in CommitHeader.spans(text, query):
-		label.add_text(text.substr(at, span.x - at))
-		label.push_bgcolor(color)
-		label.add_text(text.substr(span.x, span.y - span.x))
-		label.pop()
-		at = span.y
-	label.add_text(text.substr(at))
 
 
 func _apply_theme() -> void:

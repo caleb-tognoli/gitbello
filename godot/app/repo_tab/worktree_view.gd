@@ -359,6 +359,11 @@ func _ready() -> void:
 				and String(commit_target().get("hash", "")) == header.commit_oid()
 	header.reword_requested.connect(func(oid: String, summary: String, body: String, then: Callable) -> void:
 		_ops.reword_inline(oid, summary, body, then))
+	# A hash in a commit message: History goes to it (from Compare and File
+	# history too), listing all branches when the current one lacks it.
+	header.commit_link_clicked.connect(func(oid: String) -> void: _history.reveal_commit(oid, false))
+	for other: CommitHeader in [_compare.details_header(), _file_view.details_header()]:
+		other.commit_link_clicked.connect(func(oid: String) -> void: show_in_history(oid, false))
 	_ops.reworded.connect(func(oid: String) -> void:
 		if view == View.HISTORY:
 			_history.reveal_commit(oid, true))

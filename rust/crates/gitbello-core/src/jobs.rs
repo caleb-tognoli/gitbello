@@ -227,6 +227,8 @@ pub enum JobOutput {
     HeadMessage(String),
     /// The commit message template, cleaned (`None`: none).
     CommitTemplate(Option<String>),
+    /// HEAD's newest commits: `(hash, subject, author)`.
+    RecentCommits(Vec<(String, String, String)>),
     Amend(Box<crate::backend::AmendSnapshot>),
     AmendChanges {
         generation: u64,

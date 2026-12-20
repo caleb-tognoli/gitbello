@@ -277,6 +277,16 @@ pub trait GitBackend: Send + Sync {
     }
     /// Full message of the HEAD commit (for amending).
     fn head_message(&self, repo: &Path, cancel: &CancelToken) -> Result<String, GitError>;
+    /// The newest `count` commits of HEAD, newest first: `(hash, subject,
+    /// author)`; none in a repository without commits.
+    fn recent_commits(
+        &self,
+        _repo: &Path,
+        _count: usize,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<(String, String, String)>, GitError> {
+        Ok(Vec::new())
+    }
     /// The commit message template (`commit.template`, a path relative to
     /// `toplevel` when not absolute) cleaned as `git commit` shows it (see
     /// [`crate::commit_message`]); `None` when unset, unreadable, too large
@@ -2493,6 +2503,34 @@ impl GitBackend for CliBackend {
         Ok(out.stdout_text())
     }
 
+    fn recent_commits(
+        &self,
+        repo: &Path,
+        count: usize,
+        cancel: &CancelToken,
+    ) -> Result<Vec<(String, String, String)>, GitError> {
+        let count = format!("-n{count}");
+        // `--verify -q` exits with 1 and no message when HEAD has no commit.
+        let head = ["rev-parse", "--verify", "-q", "HEAD"];
+        if let Err(err) = self.read(repo, &head, cancel) {
+            return if err.exit_code == Some(1) {
+                Ok(Vec::new())
+            } else {
+                Err(err)
+            };
+        }
+        let args = [
+            "log",
+            &count,
+            "-z",
+            "--format=%H%x1f%s%x1f%an",
+            "HEAD",
+            "--",
+        ];
+        let out = self.read(repo, &args, cancel)?;
+        Ok(crate::repo::parse_recent_commits(&out.stdout))
+    }
+
     fn commit_template(
         &self,
         toplevel: &Path,
@@ -2657,6 +2695,11 @@ impl GitBackend for CliBackend {
         let mut files = files;
         (details.additions, details.deletions) = apply_numstat(&mut files, &stats);
         details.files = files;
+        details.linked_commits = self.resolve_commits(
+            repo,
+            &crate::message_links::hash_candidates(&details.message),
+            cancel,
+        )?;
         Ok(details)
     }
 
@@ -4707,6 +4750,41 @@ fn stale_shelf(oid: &str) -> GitError {
 }
 
 impl CliBackend {
+    /// The `candidates` (hex prefixes) that name exactly one commit, each
+    /// with its full hash: one `cat-file --batch-check`, none without
+    /// candidates.
+    fn resolve_commits(
+        &self,
+        repo: &Path,
+        candidates: &[String],
+        cancel: &CancelToken,
+    ) -> Result<std::collections::HashMap<String, String>, GitError> {
+        let mut found = std::collections::HashMap::new();
+        if candidates.is_empty() {
+            return Ok(found);
+        }
+        let mut input = String::new();
+        for candidate in candidates {
+            input.push_str(candidate);
+            input.push('\n');
+        }
+        let out = self
+            .runner
+            .read(repo)
+            .args(["cat-file", "--batch-check=%(objectname) %(objecttype)"])
+            .stdin(input.into_bytes())
+            .cancel_token(cancel)
+            .run()?;
+        // One line per input line, in order: `<oid> <type>`, or
+        // `<input> missing` / `<input> ambiguous`.
+        for (candidate, line) in candidates.iter().zip(out.stdout_text().lines()) {
+            if let Some((oid, "commit")) = line.split_once(' ') {
+                found.insert(candidate.clone(), oid.to_owned());
+            }
+        }
+        Ok(found)
+    }
+
     fn drop_shelf_unlocked(
         &self,
         repo: &Path,
