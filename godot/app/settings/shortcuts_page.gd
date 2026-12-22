@@ -324,7 +324,7 @@ func _add_section(category: String) -> void:
 	header.add_theme_constant_override(&"separation", 6)
 	if not _sections.is_empty():
 		var gap: Control = Control.new()
-		gap.custom_minimum_size.y = 8.0
+		gap.custom_minimum_size.y = 14.0
 		_list.add_child(gap)
 		header.set_meta(&"gap", gap)
 	var button: Button = Button.new()
@@ -336,6 +336,7 @@ func _add_section(category: String) -> void:
 	count.theme_type_variation = &"ShortcutSectionCount"
 	header.add_child(count)
 	var line: HSeparator = HSeparator.new()
+	line.theme_type_variation = &"ShortcutSectionLine"
 	line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(line)
 	_list.add_child(header)

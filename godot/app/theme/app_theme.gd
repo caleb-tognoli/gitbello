@@ -2442,7 +2442,8 @@ static func _add_shortcuts(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"separation", &"ShortcutRowLines", 4)
 	# Section headers fold their rows
 	_variation(theme, &"ShortcutSection", &"Button")
-	var section: Vector4 = Vector4(2, 10, 2, 4)
+	# Even above and below, as the count and the line beside it are centred.
+	var section: Vector4 = Vector4(2, 4, 2, 4)
 	for state: StringName in [&"normal", &"hover", &"pressed", &"hover_pressed", &"focus"]:
 		var box: StyleBoxFlat = _box(Color.TRANSPARENT, 0, section)
 		if state == &"focus":
@@ -2460,6 +2461,14 @@ static func _add_shortcuts(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"ShortcutSectionCount", &"Label")
 	theme.set_color(&"font_color", &"ShortcutSectionCount", Color(p.text_muted, 0.75))
 	theme.set_font_size(&"font_size", &"ShortcutSectionCount", 12)
+	# The letters sit below the middle of their line: the count shares the
+	# title's baseline, and the line runs through the middle of its letters.
+	theme.set_stylebox(&"normal", &"ShortcutSectionCount", _box(Color.TRANSPARENT, 0, Vector4(0, 2, 0, 0)))
+	_variation(theme, &"ShortcutSectionLine", &"HSeparator")
+	var section_line: StyleBoxFlat = _box(p.border, 0, Vector4(0, 1, 0, 0))
+	section_line.expand_margin_top = -1.0
+	section_line.expand_margin_bottom = 1.0
+	theme.set_stylebox(&"separator", &"ShortcutSectionLine", section_line)
 	# Where the shortcut works, as a small tag
 	_variation(theme, &"ShortcutContext", &"Label")
 	theme.set_color(&"font_color", &"ShortcutContext", p.text_muted)
