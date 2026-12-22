@@ -296,6 +296,19 @@ fn is_rename(change: &FileChange) -> bool {
     ) || crate::moves::is_worktree_move(change)
 }
 
+/// Whether the index holds `change` as a rename of the same contents, all
+/// that `git mv` stages.
+fn is_plain_move(change: &FileChange) -> bool {
+    change.score == Some(100)
+        && matches!(
+            change.state,
+            FileState::Tracked {
+                index: Change::Renamed,
+                ..
+            }
+        )
+}
+
 /// Whether `path` is a file git does not track yet: untracked, or the new
 /// path of an uncommitted move. Discarding deletes it.
 pub fn is_new_on_disk(status: &RepoStatus, path: &Path) -> bool {
@@ -551,7 +564,9 @@ impl Default for Selection {
 
 impl Selection {
     /// Brings the selection up to date with a new status. The first status
-    /// seeds it: the staged files when anything is staged, else everything.
+    /// seeds it: the staged files when anything but plain moves is staged,
+    /// else everything (`git mv` stages the move it makes, which says
+    /// nothing about what to commit).
     /// Later, new files start picked (or as staged), files that went away
     /// are dropped, and a file whose index blob changed (staged or unstaged
     /// outside gitbello) is seeded again from the index. With several
@@ -564,7 +579,11 @@ impl Selection {
         let first = !self.seeded;
         self.seeded = true;
         self.head = status.oid.clone();
-        let staged_only = first && status.changes.iter().any(FileChange::is_staged);
+        let staged_only = first
+            && status
+                .changes
+                .iter()
+                .any(|c| c.is_staged() && !is_plain_move(c));
         let mut files = HashMap::new();
         for change in &status.changes {
             if matches!(change.state, FileState::Ignored | FileState::Unmerged(_)) {
@@ -578,6 +597,8 @@ impl Selection {
                     (entry.picks.swap_remove(0), known)
                 }
                 _ if staged_only && !change.is_staged() => (FilePick::Excluded, None),
+                // A move stages no contents: edits made since go along.
+                _ if !staged_only && is_plain_move(change) => (FilePick::Included, None),
                 _ => (seed(change), None),
             };
             let mut entry = Entry::new(vec![pick], change.index_oid.clone());
@@ -1482,6 +1503,49 @@ u UU N... 100644 100644 100644 100644 a b c clash.txt\0\
         assert_eq!(selection.overall_state(), PickState::All);
         selection.pick_all(false);
         assert_eq!(selection.overall_state(), PickState::None);
+    }
+
+    #[test]
+    fn seeds_everything_when_only_plain_moves_are_staged() {
+        let moves = "1 .M N... 100644 100644 100644 a a z.txt\0\
+2 R. N... 100644 100644 100644 a a R100 new.txt\0old.txt\0\
+2 RM N... 100644 100644 100644 b b R100 edited.txt\0before.txt\0\
+? notes.txt\0";
+        let status = status_of(moves);
+        let mut selection = Selection::default();
+        selection.reconcile(&status);
+        assert_eq!(
+            states(&selection, &status),
+            [
+                "edited.txt all",
+                "new.txt all",
+                "notes.txt all",
+                "z.txt all"
+            ]
+        );
+
+        // Moved, then edited, while the repository is open: whole too.
+        let mut open = Selection::default();
+        open.reconcile(&status_of("? notes.txt\0"));
+        open.reconcile(&status);
+        assert_eq!(states(&open, &status), states(&selection, &status));
+
+        // Contents staged beside the moves, or in one: the index is followed.
+        for staged in [
+            "1 A. N... 000000 100644 100644 0 c added.txt\0",
+            "2 R. N... 100644 100644 100644 d e R90 other.txt\0source.txt\0",
+        ] {
+            let status = status_of(&format!("{moves}{staged}"));
+            let mut selection = Selection::default();
+            selection.reconcile(&status);
+            assert_eq!(selection.state(Path::new("z.txt")), PickState::None);
+            assert_eq!(selection.state(Path::new("notes.txt")), PickState::None);
+            assert_eq!(selection.state(Path::new("new.txt")), PickState::All);
+            assert_eq!(
+                selection.pick(Path::new("edited.txt")),
+                Some(&FilePick::AsStaged)
+            );
+        }
     }
 
     #[test]

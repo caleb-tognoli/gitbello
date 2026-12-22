@@ -106,7 +106,8 @@ func _walk(repo: String, conflicted: String, prefix: String) -> bool:
 		return false
 
 	# Ticks: app.gd partly, config.gd whole, the lockfiles group.
-	list.pick_toggled.emit(PackedStringArray(["src/config.gd", "src/app.gd"]), true)
+	_session.pick_all(false)
+	list.pick_toggled.emit(PackedStringArray(["src/config.gd", "src/app.gd", "docs/guide.md"]), true)
 	list.pick_toggled.emit(list.group_paths("Lockfiles"), true)
 	var app: DiffPanel = await _card("src/app.gd")
 	if app == null:

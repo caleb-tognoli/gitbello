@@ -566,13 +566,13 @@ fn renames_deletions_and_untracked_files() {
     fs::remove_file(repo.path().join("gone.txt")).unwrap();
     repo.write("fresh.txt", "a\nb\nc\n");
     let (mut rt, key) = open(&repo);
-    // The rename is staged, so only it is picked; add the rest.
-    assert_eq!(state(&rt, &key, "new name.txt"), PickState::All);
-    rt.pick_files(&key, &paths(&["gone.txt"]), true);
+    // `git mv` staged the rename alone, so everything starts picked.
+    for path in ["new name.txt", "gone.txt", "fresh.txt"] {
+        assert_eq!(state(&rt, &key, path), PickState::All, "{path}");
+    }
 
     // Part of an untracked file: only its first line.
     let diff = show(&mut rt, &key, "fresh.txt");
-    rt.pick_files(&key, &paths(&["fresh.txt"]), true);
     rt.pick_lines(
         &key,
         &[

@@ -22,6 +22,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   moment when two refreshes overlap.
 - Changes no longer refreshes in the middle of a file being written when the computer is
   busy.
+- Files moved with `git mv` no longer leave every other change unticked when a repository
+  opens: Changes starts with only the staged files ticked when more than moves is staged.
+  Edits made to a moved file are ticked with it.
 - gitbello no longer keeps the screen on and the computer from sleeping while it is open.
 - **Locate…** always opens the worktree it found; on a busy computer it could show the
   previous worktree instead.

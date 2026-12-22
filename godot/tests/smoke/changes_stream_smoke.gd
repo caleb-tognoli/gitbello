@@ -36,6 +36,8 @@ func run() -> void:
 	page.show_view(WorktreeView.View.CHANGES)
 	_view = page.changes()
 	var list: ChangeList = _view.list()
+	_session.pick_all(false)
+	_session.pick_files(PackedStringArray(["r.txt"]), true)
 	var groups: Array[Dictionary] = [{"name": "Lockfiles", "patterns": PackedStringArray(["*.lock"]), "on": true}]
 	expect_eq(_session.set_global_folded(groups), "", "a Lockfiles group")
 	expect(await wait_until(func() -> bool: return list.row_count() == 7), "the lockfiles fold: %d rows" % list.row_count())
