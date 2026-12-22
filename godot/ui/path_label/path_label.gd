@@ -3,10 +3,10 @@ extends Control
 ## One path on one line, as the file lists write it: the folder muted, the
 ## file name in the text colour. When it is too narrow the folder is cut
 ## first (`src/compo…/file.rs`), then the name. Colours come from the
-## `ChangeList` theme type. With `path_links`, a click on a folder of a path
-## drawn whole emits `path_clicked` with that folder (`src/app/`), and a
-## click on the file name with the whole path. A `mark` (the unsaved dot)
-## follows the path, the path cut to leave it room.
+## `ChangeList` theme type. With `path_links`, a click on a folder emits
+## `path_clicked` with that folder (`src/app/`; one cut short with the whole
+## folder), and a click on the file name with the whole path. A `mark` (the
+## unsaved dot) follows the path, the path cut to leave it room.
 
 ## The file name or a folder (ending in `/`) of the path was clicked (with
 ## `path_links`).
@@ -14,8 +14,7 @@ signal path_clicked(path: String)
 
 const THEME_TYPE: StringName = &"ChangeList"
 
-## The file name and the folders of a path drawn whole are clickable
-## (`path_clicked`).
+## The file name and the folders drawn are clickable (`path_clicked`).
 var path_links: bool = false
 
 ## The link under the mouse, and the tooltip it replaced.
@@ -67,20 +66,37 @@ func _gui_input(event: InputEvent) -> void:
 			path_clicked.emit(link)
 
 
-## What is drawn at `x` when the path is drawn whole: a folder (ending in
-## `/`), or the whole path over the file name; "" past the path or when it
-## is cut.
+## What is drawn at `x`: a folder (ending in `/`), or the whole path over the
+## file name; "" past the path.
 func link_at(x: float) -> String:
-	if path.is_empty() or not fits() or x < 0.0 or x >= full_width():
+	if path.is_empty() or x < 0.0 or x >= minf(full_width(), _room()):
 		return ""
 	var font: Font = get_theme_font(&"font", &"Label")
 	var font_size: int = get_theme_font_size(&"font_size", &"Label")
+	var folder: String = path.get_base_dir()
+	if folder.is_empty() or (not fits() and _folder_room() <= 0.0):
+		return path
+	if not fits() and x >= _folder_room():
+		# The separator before the name belongs to the folder.
+		return path if x >= _folder_room() + _width("/") else folder + "/"
 	var at: String = ""
-	for segment: String in path.get_base_dir().split("/", false):
+	for segment: String in folder.split("/", false):
 		at += segment + "/"
 		if x < font.get_string_size(at, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x:
 			return at
-	return path
+	return path if fits() else at
+
+
+## The width left for the folder when the path is cut; 0 when only the file
+## name is drawn.
+func _folder_room() -> float:
+	var room: float = _room() - _width(path.get_file()) - _width("/")
+	return room if room >= _width("…") * 3.0 else 0.0
+
+
+func _width(text: String) -> float:
+	return get_theme_font(&"font", &"Label").get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			get_theme_font_size(&"font_size", &"Label")).x
 
 
 func _notification(what: int) -> void:

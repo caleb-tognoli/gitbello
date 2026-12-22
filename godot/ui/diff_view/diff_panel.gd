@@ -171,6 +171,8 @@ var _empty: EmptyState = EmptyState.create_compact()
 var _code: String = ""
 ## `[path, original_path, similarity]` of the header, redrawn on theme changes.
 var _path_shown: Array = ["", "", -1]
+## The path's tooltip while the mouse is on none of its links.
+var _path_tip: String = ""
 var _base_button: Button = Button.new()
 ## The diff's options: the header's button, its badge (whitespace changes
 ## hidden) and its popover (made in `_ready`).
@@ -319,7 +321,9 @@ func _ready() -> void:
 		_path.tooltip_text = tr("History of %s") % String(meta))
 	_path.meta_hover_ended.connect(func(_meta: Variant) -> void:
 		_path.mouse_default_cursor_shape = Control.CURSOR_ARROW
-		_show_path(_path_shown[0], _path_shown[1], _path_shown[2]))
+		# Only the tooltip: writing the path again here would drop the link
+		# the mouse goes to next while the label reads it.
+		_path.tooltip_text = _path_tip)
 	_apply_theme()
 
 
@@ -2209,11 +2213,17 @@ func path_tooltip() -> String:
 	return _path.tooltip_text
 
 
+## Writes the path and keeps its tooltip.
+func _show_path(path: String, original: String, similarity: int) -> void:
+	_write_path(path, original, similarity)
+	_path_tip = _path.tooltip_text
+
+
 ## `path` with everything before the file name muted; a rename or copy shows
 ## both full paths, `src/util.rs → lib/util.rs`, folders cut from the left
 ## when narrow (`FileRowPainter.header_path`). The tooltip says where a
 ## renamed or copied file came from and how similar it is.
-func _show_path(path: String, original: String, similarity: int) -> void:
+func _write_path(path: String, original: String, similarity: int) -> void:
 	if path != String(_path_shown[0]):
 		OpenWith.prefetch(OpenWith.absolute(self, path))
 	_path_shown = [path, original, similarity]
@@ -2232,17 +2242,18 @@ func _show_path(path: String, original: String, similarity: int) -> void:
 	var room: float = _path.size.x - 2.0 - (dot * 2.0 if _unsaved else 0.0)
 	var parts: PackedStringArray = FileRowPainter.header_path(path, original, room, measure)
 	_path.push_color(FileRowPainter.dir_color(self))
-	var dir: String = path.get_base_dir()
-	if not dir.is_empty() and parts[0] == dir + "/" and FolderHistory.opener.is_valid():
-		# Shown whole: each folder links to its history.
-		var folder: String = ""
-		for segment: String in dir.split("/", false):
-			folder += segment + "/"
-			_path.push_meta(folder)
-			_path.add_text(segment + "/")
-			_path.pop()
-	else:
-		_path.add_text(parts[0])
+	# Each folder of the (new) path links to its history, one cut short too.
+	var folders: Array[PackedStringArray] = []
+	if FolderHistory.opener.is_valid():
+		folders = FileRowPainter.lead_folders(parts[0], path)
+	var linked: int = 0
+	for folder: PackedStringArray in folders:
+		linked += folder[0].length()
+	_path.add_text(parts[0].left(parts[0].length() - linked))
+	for folder: PackedStringArray in folders:
+		_path.push_meta(folder[1])
+		_path.add_text(folder[0])
+		_path.pop()
 	_path.pop()
 	if not path.is_empty() and FolderHistory.opener.is_valid():
 		_path.push_meta(path)

@@ -405,6 +405,32 @@ static func header_path(path: String, original: String, room: float, measure: Ca
 	return PackedStringArray(["", name])
 
 
+## The new path's folders in `lead` (`header_path`'s), as `[text, folder]`
+## in order: `src/ui/` -> `["src/", "src/"], ["ui/", "src/ui/"]`. One cut
+## short stands for the whole folder: `…ui/` -> `["…ui/", "src/ui/"]`.
+static func lead_folders(lead: String, path: String) -> Array[PackedStringArray]:
+	var out: Array[PackedStringArray] = []
+	var dir: String = path.get_base_dir()
+	var whole: String = dir + "/"
+	var shown: String = lead
+	if lead.ends_with(whole):
+		shown = whole
+	elif lead.contains(" → "):
+		shown = lead.substr(lead.rfind(" → ") + 3)
+	if dir.is_empty() or shown.is_empty():
+		return out
+	var cut: bool = shown != whole
+	var first: int = whole.length() - shown.trim_prefix("…").length() if cut else 0
+	var start: int = 0
+	while start < whole.length():
+		var end: int = whole.find("/", start) + 1
+		if end > first:
+			var text: String = whole.substr(maxi(start, first), end - maxi(start, first))
+			out.append(PackedStringArray([("…" if cut and out.is_empty() else "") + text, whole.left(end)]))
+		start = end
+	return out
+
+
 func _text_width(text: String) -> float:
 	return _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size).x
 

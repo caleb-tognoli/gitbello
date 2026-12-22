@@ -222,7 +222,11 @@ func run() -> void:
 	expect_eq(label.link_at(1.0), "src/", "the path's first folder is a link")
 	expect_eq(label.link_at(label.full_width() - 1.0), "src/app/main.gd", "the file name links to the file")
 	expect_eq(label.link_at(label.full_width() + 1.0), "", "nothing past the path")
+	label.size.x = label.full_width() - 4.0
+	expect_eq(label.link_at(1.0), "src/", "a path cut short keeps its folders' links")
+	expect_eq(label.link_at(label.size.x - 2.0), "src/app/main.gd", "and the file's")
 	label.queue_free()
+	await _check_header_links(history)
 
 	# History of… asks for a path: the placeholder says so until one is added.
 	expect(Actions.run_action(&"history.folder_history"), "History of… runs")
@@ -255,6 +259,49 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return history.status_text().ends_with("/2")), "the folder's two commits are highlighted: %s" % history.status_text())
 	expect_eq(list.row_count(), 5, "among every commit")
 	main.queue_free()
+
+
+## The diff header's folders open their history by a click, the mouse coming
+## from the file name, on a path shown whole, cut short and renamed.
+func _check_header_links(history: HistoryView) -> void:
+	expect_eq(FileRowPainter.lead_folders("src/app/", "src/app/main.gd"),
+			[PackedStringArray(["src/", "src/"]), PackedStringArray(["app/", "src/app/"])], "each folder is a link")
+	expect_eq(FileRowPainter.lead_folders("…c/app/", "src/app/main.gd"),
+			[PackedStringArray(["…c/", "src/"]), PackedStringArray(["app/", "src/app/"])], "a cut one stands for all of it")
+	expect_eq(FileRowPainter.lead_folders("old/a.gd → src/", "src/b.gd"), [PackedStringArray(["src/", "src/"])],
+			"a rename links its new folders alone")
+	expect(FileRowPainter.lead_folders("… → ", "src/b.gd").is_empty(), "nothing where no folder shows")
+	var panel: DiffPanel = history.details().diff_panel()
+	expect(await wait_until(func() -> bool: return panel.shown_path().begins_with("src/")), "a file under src/ is shown")
+	var text: RichTextLabel = panel._path
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var opened: Array[String] = []
+	var opener: Callable = FolderHistory.opener
+	FolderHistory.opener = func(path: String) -> void: opened.append(path)
+	var origin: Vector2 = text.global_position + Vector2(0.0, text.size.y * 0.5)
+	var end: float = float(text.get_content_width()) - 6.0
+	# The label finds its hovered link from the OS cursor, so its signals
+	# stand in for one.
+	text.meta_hover_started.emit("src/")
+	expect_eq(text.tooltip_text, tr("History of %s") % "src/", "a hovered folder says what a click opens")
+	text.meta_hover_ended.emit("src/")
+	expect_eq(text.tooltip_text, panel.shown_path(), "and the path's tooltip comes back")
+	_click(origin + Vector2(7.0, 0.0))
+	expect_eq(opened, ["src/"] as Array[String], "a click on it opens its history")
+	_click(origin + Vector2(end, 0.0))
+	expect_eq(opened.back(), panel.shown_path(), "a click on the file name the file's")
+	FolderHistory.opener = opener
+
+
+func _click(at: Vector2) -> void:
+	for pressed: bool in [true, false]:
+		var button: InputEventMouseButton = InputEventMouseButton.new()
+		button.button_index = MOUSE_BUTTON_LEFT
+		button.pressed = pressed
+		button.position = at
+		button.global_position = at
+		get_viewport().push_input(button)
 
 
 ## Whether a dotted (gap) edge is drawn in the first `rows` rows.
