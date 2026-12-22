@@ -20,7 +20,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use thiserror::Error;
 
 use crate::backend::GitBackend;
-use crate::git::CancelToken;
+use crate::git::{CancelToken, GitError};
 use crate::jobs::{RefreshKind, RefreshSet};
 use crate::repo::RepoPaths;
 
@@ -47,6 +47,10 @@ const MAX_PATHS_PER_BURST: usize = 512;
 /// bursts this big are what overflow the OS's event buffer, and on Windows
 /// notify drops the events of a full buffer without saying so.
 pub const BIG_BURST: usize = 1000;
+
+/// Queued messages taken before the bursts are judged; a queue that never
+/// empties must not keep a burst past [`BUSY_HOLD`].
+const MAX_QUEUED: usize = 10_000;
 
 #[derive(Debug, Error)]
 pub enum WatchError {
@@ -296,11 +300,12 @@ pub fn classify(target: &WatchTarget, path: &Path) -> Change {
     }
 }
 
-type OnChange = Box<dyn Fn(&Path, RefreshSet) + Send>;
 /// Per repository key, the file its held status waits on.
 type Held = Arc<Mutex<HashMap<PathBuf, PathBuf>>>;
 
 struct Burst {
+    /// The worktree its files are relative to.
+    worktree: PathBuf,
     refresh: RefreshSet,
     files: HashSet<PathBuf>,
     overflow: bool,
@@ -443,19 +448,25 @@ impl RepoWatcher {
             folders: Arc::clone(&folders),
             degraded: Arc::clone(&degraded),
         });
-        let on_change: OnChange = Box::new(on_change);
         let thread = thread::Builder::new()
             .name("gitbello-watch".into())
             .spawn(move || {
-                debounce_loop(
-                    &rx,
-                    &thread_targets,
-                    &thread_held,
-                    walker.as_ref(),
-                    backend.as_ref(),
+                let backend: &dyn GitBackend = backend.as_ref();
+                let walk = walker.as_ref().map(|walker| {
+                    move |target: &WatchTarget, starts: Vec<PathBuf>| {
+                        walker.walk(backend, target, starts)
+                    }
+                });
+                Debouncer {
+                    targets: &thread_targets,
+                    held: &thread_held,
+                    git: &backend,
+                    walk: walk.as_ref().map(|walk| walk as _),
                     debounce,
-                    &on_change,
-                )
+                    on_change: &on_change,
+                    bursts: HashMap::new(),
+                }
+                .run(&rx)
             })
             .ok();
         Ok(Self {
@@ -569,77 +580,139 @@ impl Drop for RepoWatcher {
     }
 }
 
-fn debounce_loop(
-    rx: &Receiver<Message>,
-    targets: &Mutex<Vec<WatchTarget>>,
-    held: &Mutex<HashMap<PathBuf, PathBuf>>,
-    walker: Option<&PerFolder>,
-    backend: &dyn GitBackend,
+/// What the debouncer asks git about a burst's files (tests answer slowly).
+trait AskGit {
+    fn ask_tracked(&self, repo: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError>;
+    fn ask_ignored(&self, repo: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError>;
+}
+
+impl AskGit for &dyn GitBackend {
+    fn ask_tracked(&self, repo: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError> {
+        self.tracked(repo, paths, &CancelToken::new())
+    }
+
+    fn ask_ignored(&self, repo: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError> {
+        self.ignored(repo, paths, &CancelToken::new())
+    }
+}
+
+/// Watches the folders given and the ones below them in a target's worktree.
+type Walk<'a> = &'a dyn Fn(&WatchTarget, Vec<PathBuf>);
+
+/// The watcher thread's state: the open bursts and what it reports them with.
+struct Debouncer<'a> {
+    targets: &'a Mutex<Vec<WatchTarget>>,
+    held: &'a Mutex<HashMap<PathBuf, PathBuf>>,
+    git: &'a dyn AskGit,
+    /// Set when watching folder by folder.
+    walk: Option<Walk<'a>>,
     debounce: Duration,
-    on_change: &OnChange,
-) {
-    let mut bursts: HashMap<PathBuf, Burst> = HashMap::new();
-    loop {
-        match rx.recv_timeout(debounce / 4) {
-            Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return,
-            Ok(Message::Walk(repo)) => {
-                let target = targets_now(targets).into_iter().find(|t| t.repo == repo);
-                if let (Some(walker), Some(target)) = (walker, target) {
-                    let start = target.worktree.clone();
-                    walker.walk(backend, &target, vec![start]);
+    on_change: &'a dyn Fn(&Path, RefreshSet),
+    bursts: HashMap<PathBuf, Burst>,
+}
+
+impl Debouncer<'_> {
+    fn run(&mut self, rx: &Receiver<Message>) {
+        while self.turn(rx) {}
+    }
+
+    /// Waits a moment for a message, takes it and the ones queued behind it,
+    /// then reports the bursts that are due. False once the watcher stops.
+    ///
+    /// The queue is emptied first: events pile up while git answers, a walk
+    /// runs or a busy machine keeps this thread waiting. Judged on the first of
+    /// them alone, which may be no change (a file opened), a burst looks quiet
+    /// for as long as that took with the writes right behind it.
+    fn turn(&mut self, rx: &Receiver<Message>) -> bool {
+        match rx.recv_timeout(self.debounce / 4) {
+            Ok(message) => {
+                if !self.take(message) {
+                    return false;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return false,
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        for message in rx.try_iter().take(MAX_QUEUED) {
+            if !self.take(message) {
+                return false;
+            }
+        }
+        self.judge(Instant::now());
+        true
+    }
+
+    /// Records a message in the bursts. False when it stops the watcher.
+    fn take(&mut self, message: Message) -> bool {
+        match message {
+            Message::Stop => return false,
+            Message::Walk(repo) => {
+                let target = targets_now(self.targets)
+                    .into_iter()
+                    .find(|t| t.repo == repo);
+                if let (Some(walk), Some(target)) = (self.walk, target) {
+                    walk(&target, vec![target.worktree.clone()]);
                 }
             }
             // The OS dropped events (inotify overflow, FSEvents rescan) or the
             // watcher failed: anything may have changed.
-            Ok(Message::Fs(Ok(event))) if event.need_rescan() => {
-                record_missed(&mut bursts, &targets_now(targets), &event.paths);
+            Message::Fs(Ok(event)) if event.need_rescan() => {
+                record_missed(&mut self.bursts, &targets_now(self.targets), &event.paths);
             }
-            Ok(Message::Fs(Err(error))) => {
-                record_missed(&mut bursts, &targets_now(targets), &error.paths);
+            Message::Fs(Err(error)) => {
+                record_missed(&mut self.bursts, &targets_now(self.targets), &error.paths);
             }
-            Ok(Message::Fs(Ok(event))) if !changes_content(&event.kind) => {}
-            Ok(Message::Fs(Ok(event))) => {
-                let targets = targets.lock().unwrap_or_else(PoisonError::into_inner);
-                let new_folder = walker.is_some() && may_add_folder(&event.kind);
+            Message::Fs(Ok(event)) if !changes_content(&event.kind) => {}
+            Message::Fs(Ok(event)) => {
+                let targets = self.targets.lock().unwrap_or_else(PoisonError::into_inner);
+                let new_folder = self.walk.is_some() && may_add_folder(&event.kind);
                 for path in &event.paths {
                     let folder = new_folder && path.is_dir();
                     for target in targets.iter() {
                         let change = classify(target, path);
                         let in_worktree = matches!(change, Change::WorktreeFile(_));
-                        record(&mut bursts, target, change);
+                        record(&mut self.bursts, target, change);
                         if folder && in_worktree {
-                            if let Some(burst) = bursts.get_mut(&target.repo) {
+                            if let Some(burst) = self.bursts.get_mut(&target.repo) {
                                 burst.new_folders.insert(path.clone());
                             }
                         }
                     }
                 }
             }
-            Err(RecvTimeoutError::Timeout) => {}
         }
-        let now = Instant::now();
+        true
+    }
+
+    /// Reports the bursts due at `now`, and holds those with tracked files
+    /// still being written.
+    fn judge(&mut self, now: Instant) {
         let mut ready = Vec::new();
-        for (repo, burst) in bursts.iter_mut() {
+        for (repo, burst) in self.bursts.iter_mut() {
             if let Some(hold) = &mut burst.hold {
-                check_new_files(backend, repo, &burst.files, hold, now);
+                check_new_files(self.git, repo, &burst.files, hold, now);
             }
-            if let Some(early) = due_early(burst, now, debounce) {
+            if let Some(early) = due_early(burst, now, self.debounce) {
                 // Only the held status stays behind.
                 burst.refresh = if burst.refresh.contains(RefreshKind::Status) {
                     RefreshSet::EMPTY.with(RefreshKind::Status)
                 } else {
                     RefreshSet::EMPTY
                 };
-                on_change(repo, early);
+                (self.on_change)(repo, early);
             }
-            match due(burst, now, debounce) {
+            let mut verdict = due(burst, now, self.debounce);
+            if verdict == Due::Report && count_late_writes(burst, now, self.debounce) {
+                verdict = due(burst, now, self.debounce);
+            }
+            match verdict {
                 Due::Wait => {}
                 Due::Report => ready.push(repo.clone()),
                 Due::CheckHold => {
-                    let tracked = tracked_files(backend, repo, &burst.files);
+                    let tracked = tracked_files(self.git, repo, &burst.files);
                     match Hold::new(burst.files.clone(), tracked, now) {
                         Some(hold) => {
-                            set_held(held, repo, Some(&hold.file));
+                            set_held(self.held, repo, Some(&hold.file));
                             burst.hold = Some(hold);
                         }
                         None => ready.push(repo.clone()),
@@ -648,46 +721,77 @@ fn debounce_loop(
             }
         }
         for repo in ready {
-            let Some(burst) = bursts.remove(&repo) else {
-                continue;
-            };
-            // Watch the burst's new folders before the refresh reads them, so
-            // what is written there next is not missed.
-            if let Some(walker) = walker.filter(|_| !burst.new_folders.is_empty()) {
-                if let Some(target) = targets_now(targets).into_iter().find(|t| t.repo == repo) {
-                    walker.walk(backend, &target, burst.new_folders.into_iter().collect());
-                }
+            if let Some(burst) = self.bursts.remove(&repo) {
+                self.report(&repo, burst);
             }
-            let mut refresh = burst.refresh;
-            if burst.events >= BIG_BURST {
-                refresh = RefreshSet::all();
-            }
-            if burst.hold.is_some() {
-                set_held(held, &repo, None);
-            }
-            if !refresh.contains(RefreshKind::Status)
-                && (burst.hold.is_some()
-                    || burst.overflow
-                    || has_unignored(backend, &repo, &burst.files))
+        }
+    }
+
+    fn report(&self, repo: &Path, burst: Burst) {
+        // Watch the burst's new folders before the refresh reads them, so
+        // what is written there next is not missed.
+        if let Some(walk) = self.walk.filter(|_| !burst.new_folders.is_empty()) {
+            if let Some(target) = targets_now(self.targets)
+                .into_iter()
+                .find(|t| t.repo == repo)
             {
-                refresh = refresh.with(RefreshKind::Status);
+                walk(&target, burst.new_folders.into_iter().collect());
             }
-            if !refresh.is_empty() {
-                on_change(&repo, refresh);
-            }
+        }
+        let mut refresh = burst.refresh;
+        if burst.events >= BIG_BURST {
+            refresh = RefreshSet::all();
+        }
+        if burst.hold.is_some() {
+            set_held(self.held, repo, None);
+        }
+        if !refresh.contains(RefreshKind::Status)
+            && (burst.hold.is_some()
+                || burst.overflow
+                || has_unignored(self.git, repo, &burst.files))
+        {
+            refresh = refresh.with(RefreshKind::Status);
+        }
+        if !refresh.is_empty() {
+            (self.on_change)(repo, refresh);
         }
     }
 }
 
+/// Asks the disk whether a burst without a recent event is really quiet: the
+/// OS can deliver a write's event later than the debounce. Counts the newest
+/// write to one of its files (held: its tracked ones) within `debounce` as the
+/// burst's last, and says whether there was one. A file time ahead of this
+/// machine's clock (a network drive's) says nothing.
+fn count_late_writes(burst: &mut Burst, now: Instant, debounce: Duration) -> bool {
+    let files = match &burst.hold {
+        Some(hold) => &hold.tracked,
+        None => &burst.files,
+    };
+    let newest = files
+        .iter()
+        .filter_map(|file| fs::symlink_metadata(burst.worktree.join(file)).ok())
+        .filter(|meta| !meta.is_dir())
+        .filter_map(|meta| meta.modified().ok()?.elapsed().ok())
+        .min();
+    let Some(written) = newest
+        .filter(|age| *age < debounce)
+        .and_then(|age| now.checked_sub(age))
+    else {
+        return false;
+    };
+    match &mut burst.hold {
+        Some(hold) => hold.last = written,
+        None => burst.last = written,
+    }
+    true
+}
+
 /// The tracked ones among `files`. Errors count every file as tracked (a
 /// status then waits for quiet, as it should for a file being written).
-fn tracked_files(
-    backend: &dyn GitBackend,
-    repo: &Path,
-    files: &HashSet<PathBuf>,
-) -> HashSet<PathBuf> {
+fn tracked_files(git: &dyn AskGit, repo: &Path, files: &HashSet<PathBuf>) -> HashSet<PathBuf> {
     let paths: Vec<PathBuf> = files.iter().cloned().collect();
-    match backend.tracked(repo, &paths, &CancelToken::new()) {
+    match git.ask_tracked(repo, &paths) {
         Ok(tracked) => tracked.into_iter().collect(),
         Err(_) => files.clone(),
     }
@@ -696,7 +800,7 @@ fn tracked_files(
 /// Asks about the files a held burst saw since it was last checked; a tracked
 /// one among them was just written, so the quiet starts again.
 fn check_new_files(
-    backend: &dyn GitBackend,
+    git: &dyn AskGit,
     repo: &Path,
     files: &HashSet<PathBuf>,
     hold: &mut Hold,
@@ -706,7 +810,7 @@ fn check_new_files(
     if new.is_empty() {
         return;
     }
-    let tracked = tracked_files(backend, repo, &new);
+    let tracked = tracked_files(git, repo, &new);
     if !tracked.is_empty() {
         hold.last = now;
         hold.tracked.extend(tracked);
@@ -782,6 +886,7 @@ fn record(bursts: &mut HashMap<PathBuf, Burst>, target: &WatchTarget, change: Ch
     }
     let now = Instant::now();
     let burst = bursts.entry(target.repo.clone()).or_insert_with(|| Burst {
+        worktree: target.worktree.clone(),
         refresh: RefreshSet::EMPTY,
         files: HashSet::new(),
         overflow: false,
@@ -816,12 +921,12 @@ fn record(bursts: &mut HashMap<PathBuf, Burst>, target: &WatchTarget, change: Ch
 }
 
 /// Whether any of `files` is not ignored by git. Errors count as changes.
-fn has_unignored(backend: &dyn GitBackend, repo: &Path, files: &HashSet<PathBuf>) -> bool {
+fn has_unignored(git: &dyn AskGit, repo: &Path, files: &HashSet<PathBuf>) -> bool {
     if files.is_empty() {
         return false;
     }
     let paths: Vec<PathBuf> = files.iter().cloned().collect();
-    match backend.ignored(repo, &paths, &CancelToken::new()) {
+    match git.ask_ignored(repo, &paths) {
         Ok(ignored) => {
             let ignored: HashSet<String> = ignored.iter().map(|p| slash(p)).collect();
             paths.iter().any(|p| !ignored.contains(&slash(p)))
@@ -903,6 +1008,7 @@ mod tests {
             None
         };
         let burst = Burst {
+            worktree: PathBuf::from("/r"),
             refresh: RefreshSet::EMPTY,
             files,
             overflow: false,
@@ -973,6 +1079,146 @@ mod tests {
         b.refresh = [Status, Refs].into_iter().collect();
         b.hold = None;
         assert_eq!(due_early(&b, now, debounce), None);
+    }
+
+    /// A git that tracks every file and ignores none; asked what is tracked,
+    /// it takes `takes` while `queued` events arrive.
+    struct SlowGit {
+        takes: Duration,
+        queued: Mutex<Vec<notify::Event>>,
+        tx: Sender<Message>,
+    }
+
+    impl AskGit for SlowGit {
+        fn ask_tracked(&self, _: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError> {
+            thread::sleep(self.takes);
+            for event in self.queued.lock().expect("queued").drain(..) {
+                self.tx.send(Message::Fs(Ok(event))).expect("send");
+            }
+            Ok(paths.to_vec())
+        }
+
+        fn ask_ignored(&self, _: &Path, _: &[PathBuf]) -> Result<Vec<PathBuf>, GitError> {
+            Ok(Vec::new())
+        }
+    }
+
+    const DEBOUNCE: Duration = Duration::from_millis(400);
+
+    /// Runs `check` with a debouncer (400 ms) of one repository at `root`,
+    /// its message queue and what it reported.
+    fn with_debouncer(
+        root: &Path,
+        takes: Duration,
+        queued: Vec<notify::Event>,
+        check: impl FnOnce(&mut Debouncer, &Receiver<Message>, &Mutex<Vec<RefreshSet>>),
+    ) {
+        let targets = Mutex::new(vec![WatchTarget {
+            repo: root.to_path_buf(),
+            worktree: root.to_path_buf(),
+            git_dir: root.join(".git"),
+            common_dir: root.join(".git"),
+        }]);
+        let (tx, rx) = mpsc::channel();
+        let git = SlowGit {
+            takes,
+            queued: Mutex::new(queued),
+            tx,
+        };
+        let held = Mutex::default();
+        let reports = Mutex::new(Vec::new());
+        let mut debouncer = Debouncer {
+            targets: &targets,
+            held: &held,
+            git: &git,
+            walk: None,
+            debounce: DEBOUNCE,
+            on_change: &|_, set| reports.lock().expect("reports").push(set),
+            bursts: HashMap::new(),
+        };
+        check(&mut debouncer, &rx, &reports);
+    }
+
+    fn event(kind: EventKind, path: PathBuf) -> notify::Event {
+        notify::Event::new(kind).add_path(path)
+    }
+
+    /// Writes that queued up while the thread was away (here: waiting for git)
+    /// count before the burst is judged again. The first event queued is a file
+    /// being opened, which is no change: judged after that one alone, the last
+    /// write looked as old as the wait and the status ran mid-write.
+    #[test]
+    fn writes_queued_behind_a_slow_git_answer_keep_the_status_held() {
+        use notify::event::ModifyKind;
+        let root = Path::new("/r");
+        let file = root.join("a.txt");
+        let queued = vec![
+            event(
+                EventKind::Access(AccessKind::Open(AccessMode::Any)),
+                file.clone(),
+            ),
+            event(EventKind::Modify(ModifyKind::Any), file.clone()),
+        ];
+        with_debouncer(root, DEBOUNCE * 3 / 2, queued, |debouncer, rx, reports| {
+            // Past four quiet times, just written: git is asked.
+            let (mut b, now) = burst(&["a.txt"], 0, 0, false);
+            b.first = now - DEBOUNCE * 4;
+            debouncer.bursts.insert(root.to_path_buf(), b);
+            debouncer.judge(now);
+            assert!(debouncer.bursts[root].hold.is_some());
+            assert!(debouncer.turn(rx));
+            assert_eq!(*reports.lock().expect("reports"), []);
+            assert_eq!(
+                debouncer.held.lock().expect("held").get(root),
+                Some(&PathBuf::from("a.txt"))
+            );
+        });
+    }
+
+    /// Events the OS delivers late are not quiet: a burst without an event for
+    /// a debounce waits while its file on disk was written since, held or not,
+    /// and is reported once the file is that old too.
+    #[test]
+    fn a_file_written_since_its_last_event_is_not_quiet() {
+        let root = std::env::temp_dir().join(format!("gitbello-watch-{}", std::process::id()));
+        fs::create_dir_all(&root).expect("folder");
+        let file = root.join("a.txt");
+        for held in [false, true] {
+            with_debouncer(
+                &root,
+                Duration::ZERO,
+                Vec::new(),
+                |debouncer, _, reports| {
+                    fs::write(&file, "half").expect("write");
+                    let (mut b, now) = burst(&["a.txt"], 5_000, 1_000, held);
+                    // `burst` starts now: move it into the past.
+                    let back = Duration::from_secs(5);
+                    (b.first, b.last, b.git_last) =
+                        (b.first - back, b.last - back, b.git_last - back);
+                    if let Some(hold) = &mut b.hold {
+                        hold.last -= back;
+                    }
+                    b.worktree = root.clone();
+                    debouncer.bursts.insert(root.clone(), b);
+                    debouncer.judge(now - back);
+                    assert_eq!(*reports.lock().expect("reports"), [], "held: {held}");
+                    assert!(debouncer.bursts[&root].hold.is_some(), "held: {held}");
+                    let old = std::time::SystemTime::now() - DEBOUNCE * 2;
+                    fs::File::options()
+                        .write(true)
+                        .open(&file)
+                        .and_then(|file| file.set_modified(old))
+                        .expect("set time");
+                    debouncer.judge(now - back + DEBOUNCE);
+                    assert_eq!(
+                        *reports.lock().expect("reports"),
+                        [RefreshSet::EMPTY.with(RefreshKind::Status)],
+                        "held: {held}"
+                    );
+                },
+            );
+        }
+        fs::remove_dir_all(&root).expect("remove folder");
     }
 
     #[test]

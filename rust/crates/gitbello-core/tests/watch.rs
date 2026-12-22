@@ -6,7 +6,7 @@ use crate::support;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gitbello_core::backend::{CliBackend, GitBackend};
@@ -30,19 +30,10 @@ fn watch(repo: &TestRepo, dirs: &[&Path]) -> Harness {
 
 /// Watches `dirs`, worktrees folder by folder or recursively.
 fn watch_with(repo: &TestRepo, dirs: &[&Path], per_folder: bool) -> Harness {
-    watch_debounced(repo, dirs, per_folder, DEBOUNCE)
-}
-
-fn watch_debounced(
-    repo: &TestRepo,
-    dirs: &[&Path],
-    per_folder: bool,
-    debounce: Duration,
-) -> Harness {
     let backend = Arc::new(CliBackend::new(repo.runner().clone()));
     let (tx, changes) = mpsc::channel();
     let watcher =
-        RepoWatcher::with_mode(backend.clone(), debounce, per_folder, move |repo, set| {
+        RepoWatcher::with_mode(backend.clone(), DEBOUNCE, per_folder, move |repo, set| {
             let _ = tx.send((repo.to_path_buf(), set));
         })
         .expect("create watcher");
@@ -81,9 +72,36 @@ impl Harness {
         while self.changes.recv_timeout(Duration::from_millis(50)).is_ok() {}
     }
 
+    /// Waits until nothing has been reported for a few quiet times: what the
+    /// OS still delivers of earlier changes is reported by then.
+    fn settle(&self) {
+        while self.changes.recv_timeout(DEBOUNCE * 4).is_ok() {}
+    }
+
     fn assert_nothing(&self, what: &str) {
         if let Ok(change) = self.changes.recv_timeout(QUIET) {
             panic!("{what}: unexpected change {change:?}");
+        }
+    }
+
+    /// Checks that nothing is reported for [`QUIET`] (past four quiet times)
+    /// while `writer` keeps writing, and returns the file the status then
+    /// waits on. A report after a pause of the writer's own is right: the
+    /// check starts over.
+    fn held_while(&self, repo: &Path, writer: &Writer) -> PathBuf {
+        let deadline = Instant::now() + WAIT * 2;
+        let mut since = Instant::now();
+        loop {
+            if let Ok(change) = self.changes.recv_timeout(Duration::from_millis(20)) {
+                assert!(writer.paused(DEBOUNCE), "reported mid-write: {change:?}");
+                since = Instant::now();
+            }
+            if since.elapsed() >= QUIET {
+                if let Some(file) = self.watcher.held_file(repo) {
+                    return file;
+                }
+            }
+            assert!(Instant::now() < deadline, "the status never waited");
         }
     }
 }
@@ -124,16 +142,67 @@ fn each_change_requests_its_refresh() {
     h.expect(repo.path(), RefreshKind::Operation);
 }
 
-/// Rewrites `path` every 20 ms until `stop` is set.
-fn keep_writing(path: PathBuf, stop: Arc<AtomicBool>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
-        let mut n = 0u32;
-        while !stop.load(Ordering::Relaxed) {
-            let _ = std::fs::write(&path, format!("write {n}\n"));
-            n += 1;
-            std::thread::sleep(Duration::from_millis(20));
+/// Rewrites a file every 20 ms until stopped, and measures its own pauses: a
+/// busy machine can stall it for longer than a debounce, and a file left alone
+/// that long has settled as far as anyone can tell.
+struct Writer {
+    stop: Arc<AtomicBool>,
+    pauses: Arc<Mutex<Pauses>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+struct Pauses {
+    /// When the last finished write began.
+    last: Instant,
+    longest: Duration,
+}
+
+impl Writer {
+    fn start(path: PathBuf) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let pauses = Arc::new(Mutex::new(Pauses {
+            last: Instant::now(),
+            longest: Duration::ZERO,
+        }));
+        let (stopped, measured) = (stop.clone(), pauses.clone());
+        let thread = std::thread::spawn(move || {
+            let mut n = 0u32;
+            while !stopped.load(Ordering::Relaxed) {
+                let began = Instant::now();
+                let _ = std::fs::write(&path, format!("write {n}\n"));
+                {
+                    // From one write's start to the next one's end: never
+                    // less than the file was left alone.
+                    let mut pauses = measured.lock().expect("pauses");
+                    pauses.longest = pauses.longest.max(pauses.last.elapsed());
+                    pauses.last = began;
+                }
+                n += 1;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        Self {
+            stop,
+            pauses,
+            thread,
         }
-    })
+    }
+
+    /// Whether the file was left alone for `debounce` since the last call.
+    fn paused(&self, debounce: Duration) -> bool {
+        // File times are up to a clock tick (10 ms on Linux, 16 on Windows)
+        // behind.
+        let tick = Duration::from_millis(20);
+        let mut pauses = self.pauses.lock().expect("pauses");
+        let longest = pauses.longest.max(pauses.last.elapsed());
+        pauses.longest = Duration::ZERO;
+        longest + tick >= debounce
+    }
+
+    fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.join().expect("writer");
+    }
 }
 
 /// What the watcher stays quiet about, walked as cases: an ignored file
@@ -162,14 +231,12 @@ fn quiet_cases_report_nothing_or_wait() {
     h.assert_nothing("object write");
 
     // Ignored output being written does not hold git changes back.
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = keep_writing(repo.path().join("target/out.o"), stop.clone());
+    let writer = Writer::start(repo.path().join("target/out.o"));
     let started = Instant::now();
     repo.branch("feature/new");
     h.expect(repo.path(), RefreshKind::Refs);
     let waited = started.elapsed();
-    stop.store(true, Ordering::Relaxed);
-    writer.join().unwrap();
+    writer.stop();
     assert!(
         waited < Duration::from_secs(2),
         "ignored output: held for {waited:?}"
@@ -177,47 +244,18 @@ fn quiet_cases_report_nothing_or_wait() {
     h.expect_quiet();
 
     // A tracked file still being written waits for quiet. Four quiet times
-    // (400 ms) used to force a refresh mid-write. Not on macOS: FSEvents
-    // delivers a file's writes in batches further apart than the debounce,
-    // so each batch is a burst of its own (the hold is for Windows' mapped
-    // files, error 1224).
-    #[cfg(not(target_os = "macos"))]
-    tracked_write_waits(&repo, &h);
+    // (400 ms) used to force a refresh mid-write.
+    let writer = Writer::start(repo.path().join("a.txt"));
+    assert_eq!(h.held_while(repo.path(), &writer), Path::new("a.txt"));
+    writer.stop();
+    h.expect(repo.path(), RefreshKind::Status);
+    h.settle();
+    assert_eq!(h.watcher.held_file(repo.path()), None);
 
     // Unwatch stops reporting.
     h.watcher.unwatch(repo.path());
     repo.write("a.txt", "changed\n");
     h.assert_nothing("after unwatch");
-}
-
-#[cfg(not(target_os = "macos"))]
-fn tracked_write_waits(repo: &TestRepo, h: &Harness) {
-    // A watcher of its own with a longer debounce: a writer stalled past
-    // 100 ms on a busy machine would end the burst and report it.
-    let slow = Duration::from_millis(300);
-    let held = watch_debounced(repo, &[repo.path()], false, slow);
-    held.expect_quiet();
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = keep_writing(repo.path().join("a.txt"), stop.clone());
-    // Past four quiet times the status waits on the file. A runner that
-    // stalls the writer past the debounce ends a burst early, so this waits
-    // for the hold rather than asserting no report at all.
-    let deadline = Instant::now() + WAIT;
-    while held.watcher.held_file(repo.path()) != Some(PathBuf::from("a.txt")) {
-        assert!(
-            Instant::now() < deadline,
-            "the status never waited on a.txt"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    held.expect_quiet();
-    stop.store(true, Ordering::Relaxed);
-    writer.join().expect("writer");
-    held.expect(repo.path(), RefreshKind::Status);
-    assert_eq!(held.watcher.held_file(repo.path()), None);
-    // The other watcher saw the writes too.
-    h.expect(repo.path(), RefreshKind::Status);
-    h.expect_quiet();
 }
 
 #[test]
@@ -226,54 +264,42 @@ fn an_untracked_file_written_nonstop_does_not_hold_refreshes() {
     repo.commit("a.txt", "a\n", "first");
     let h = watch(&repo, &[repo.path()]);
     h.expect_quiet();
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = keep_writing(repo.path().join("server.log"), stop.clone());
+    let writer = Writer::start(repo.path().join("server.log"));
     let started = Instant::now();
     repo.branch("feature/new");
     h.expect(repo.path(), RefreshKind::Refs);
     h.expect(repo.path(), RefreshKind::Status);
     let waited = started.elapsed();
     let held = h.watcher.held_file(repo.path());
-    stop.store(true, Ordering::Relaxed);
-    writer.join().unwrap();
+    writer.stop();
     assert!(waited < Duration::from_secs(2), "held for {waited:?}");
     assert_eq!(held, None);
 }
 
 #[test]
-#[cfg_attr(
-    target_os = "macos",
-    ignore = "FSEvents batches a file's writes further apart than the debounce"
-)]
 fn a_held_status_lets_git_dir_changes_through_and_names_the_file() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "a\n", "first");
-    // A longer debounce than the other tests: a writer stalled past 100 ms
-    // on a busy machine would end the burst before it is held.
-    let slow = Duration::from_millis(300);
-    let h = watch_debounced(&repo, &[repo.path()], false, slow);
+    let h = watch(&repo, &[repo.path()]);
     h.expect_quiet();
-    let stop = Arc::new(AtomicBool::new(false));
-    let writer = keep_writing(repo.path().join("a.txt"), stop.clone());
+    let writer = Writer::start(repo.path().join("a.txt"));
     // Past four quiet times the burst is held on the tracked file.
-    let deadline = Instant::now() + WAIT;
-    while h.watcher.held_file(repo.path()).is_none() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    let held = h.watcher.held_file(repo.path());
-    // Bursts a stalled writer ended before the hold.
-    h.expect_quiet();
+    let held = h.held_while(repo.path(), &writer);
     let started = Instant::now();
     repo.branch("feature/new");
     let early = h.expect(repo.path(), RefreshKind::Refs);
     let waited = started.elapsed();
-    stop.store(true, Ordering::Relaxed);
-    writer.join().unwrap();
-    assert_eq!(held, Some(PathBuf::from("a.txt")));
-    assert!(!early.contains(RefreshKind::Status), "{early:?}");
+    let paused = writer.paused(DEBOUNCE);
+    writer.stop();
+    assert_eq!(held, Path::new("a.txt"));
+    assert!(
+        !early.contains(RefreshKind::Status) || paused,
+        "a status mid-write: {early:?}"
+    );
     assert!(waited < Duration::from_secs(2), "refs held for {waited:?}");
     // Once the file settles, the status follows and the hold ends.
     h.expect(repo.path(), RefreshKind::Status);
+    h.settle();
     assert_eq!(h.watcher.held_file(repo.path()), None);
 }
 
