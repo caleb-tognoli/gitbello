@@ -2753,6 +2753,29 @@ impl RepoSession {
         })
     }
 
+    /// Copies lines `first..=last` below themselves (Shift+Alt+Up/Down);
+    /// `up` keeps the caret on the upper copy, else it moves onto the lower.
+    #[func]
+    fn draft_duplicate_lines(&self, first: i64, last: i64, up: bool, caret: Vector2i) -> Vector2i {
+        self.draft_edit(DraftOp::DuplicateLines {
+            first: index_in(first),
+            last: index_in(last),
+            up,
+            caret: caret_in(caret),
+        })
+    }
+
+    /// Deletes lines `first..=last` whole, line breaks included
+    /// (Ctrl+Shift+K).
+    #[func]
+    fn draft_delete_lines(&self, first: i64, last: i64, caret: Vector2i) -> Vector2i {
+        self.draft_edit(DraftOp::DeleteLines {
+            first: index_in(first),
+            last: index_in(last),
+            caret: caret_in(caret),
+        })
+    }
+
     /// Indents (or outdents) lines `first..=last` one level.
     #[func]
     fn draft_indent(&self, first: i64, last: i64, outdent: bool, caret: Vector2i) -> Vector2i {

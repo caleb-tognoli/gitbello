@@ -3,7 +3,8 @@ extends Node
 ## a 2x crop of the rows around the caret: a click puts the caret on a line,
 ## typing, Enter keeping the tab indent, Backspace joining lines, a double
 ## click on a word and typing over it, Tab indenting two selected lines, Alt+Up
-## moving a line, Ctrl+C and Ctrl+V duplicating a line, Ctrl+Z, Down opening
+## moving a line, Ctrl+C and Ctrl+V duplicating a line, Ctrl+Z, Shift+Alt+Down
+## copying two selected lines, Ctrl+Shift+K deleting a line, Down opening
 ## the gap below the hunk, Ctrl+Down to the next change, the right side typed
 ## on side by side, and Escape leaving the text for its line. Each shot
 ## prints the caret and the edited lines.
@@ -122,6 +123,27 @@ func _walk(theme: String) -> bool:
 	_press("Ctrl+Z")
 	await _until_line(3, "const RUN_SPEED: float = 260.0 * 1.5")
 	await _shot("ctrl-z-undoes-the-paste-and-the-move", theme)
+	# Shift+Alt+Down copies the two selected lines below them, the
+	# selection going onto the copy.
+	_click(3, 0)
+	_press("Shift+Down")
+	_press("Shift+End")
+	_press("Shift+Alt+Down")
+	await _until_line(6, "const JUMP: float = -420.0")
+	await _shot("shift-alt-down-duplicates-the-selected-lines", theme)
+	_press("Ctrl+Z")
+	await _wait(func() -> bool: return _session.draft_line_text(6) != "const JUMP: float = -420.0", 5000)
+	# Ctrl+Shift+K deletes the caret's line; the caret stays at its column.
+	var after_jump: String = _session.draft_line_text(5)
+	_click(4, 8)
+	_press("Ctrl+Shift+K")
+	await _until_line(4, after_jump)
+	await _shot("ctrl-shift-k-deletes-the-line", theme)
+	_press("Ctrl+Z")
+	# The rows, not only the draft, show the line again before the next click.
+	await _wait(func() -> bool:
+		var row: int = _row_of(4)
+		return row >= 0 and _diff.line_text(row) == "const JUMP: float = -420.0", 5000)
 	# Down from the hunk's last line opens the gap below it.
 	var last: int = _last_line_before_gap()
 	var rows: int = _diff.row_count()

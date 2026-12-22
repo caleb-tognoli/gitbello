@@ -4,6 +4,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 (`workspace.package.version`), `godot/project.godot` (`application/config/version`) and
 `godot/export_presets.cfg`, and shown in Help > About.
 
+## Unreleased
+
+### Duplicate and delete lines
+- While typing in a diff, **Shift+Alt+Up/Down** copies the caret's line, or the lines the
+  selection touches, above or below it, and **Ctrl+Shift+K** deletes them whole without
+  touching the clipboard; each is one undo step.
+
 ## 1.4.0
 
 ### Repositories on SSH hosts

@@ -1,9 +1,9 @@
 extends SmokeTest
 ## Typing in the Changes diff: a click puts a text caret on the file's
 ## lines, and the keys type, break and join lines (keeping the indent),
-## delete words, indent and outdent, move lines, copy and paste whole lines,
-## undo and redo, walk into a gap (which opens), jump to the next change and
-## save; Escape gives the diff its own keys back (Enter picks lines); side
+## delete words, indent and outdent, move, duplicate and delete lines, copy
+## and paste whole lines, undo and redo, walk into a gap (which opens), jump
+## to the next change and save; Escape gives the diff its own keys back (Enter picks lines); side
 ## by side, the right side is edited and the left is not.
 ## Uses fixture `repo-19`; GDScript only writes edit.txt, the app runs git.
 ## Skipped without `--fixtures`.
@@ -115,6 +115,18 @@ func run() -> void:
 	expect_eq(editor.caret().x, 5, "the caret moves with it")
 	press("Alt+Up")
 	expect(await _shows(4, "    my line five") and await _shows(5, "    added"), "Alt+Up moves it back")
+	# Shift+Alt+Down copies the line below and goes onto the copy;
+	# Ctrl+Shift+K deletes the caret's line and leaves the clipboard.
+	press("Shift+Alt+Down")
+	expect(await _shows(5, "    my line five") and await _shows(6, "    added"), "Shift+Alt+Down duplicates the line")
+	expect_eq(editor.caret().x, 5, "the caret goes onto the copy")
+	_clipboard = "kept"
+	press("Ctrl+Shift+K")
+	expect(await _shows(5, "    added"), "Ctrl+Shift+K deletes the line: %s" % _line(5))
+	expect_eq(_clipboard, "kept", "and leaves the clipboard")
+	press("Ctrl+Z")
+	press("Ctrl+Z")
+	expect(await _shows(4, "    my line five") and await _shows(5, "    added"), "two Ctrl+Z take both back")
 
 	# Ctrl+C without a selection copies the line; Ctrl+V pastes it below.
 	press("Ctrl+C")

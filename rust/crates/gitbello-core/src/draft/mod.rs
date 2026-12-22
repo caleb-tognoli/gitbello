@@ -735,6 +735,89 @@ impl Draft {
         Some(moved)
     }
 
+    /// Copies lines `first..=last` below themselves (Shift+Alt+Up/Down);
+    /// with `up` the caret stays on the upper copy, otherwise it moves onto
+    /// the lower one. Returns the caret, or `None` past the shown lines.
+    pub fn duplicate_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        up: bool,
+        caret: Caret,
+        now: Instant,
+    ) -> Option<Caret> {
+        let (first, last) = (first.min(last), first.max(last));
+        if last >= self.line_count() {
+            return None;
+        }
+        let copies = self.lines[first..=last].to_vec();
+        let mut lines = copies.clone();
+        // The last line of a file without a final newline gets one before
+        // its copy, which keeps the missing newline.
+        if let Some(line) = lines.last_mut() {
+            if line.ending == Ending::None {
+                line.ending = self.eol;
+            }
+        }
+        lines.extend(copies);
+        let edit = self.splice(first, last, lines);
+        let count = last - first + 1;
+        let after = if up {
+            caret
+        } else {
+            (caret.0 + count, caret.1)
+        };
+        self.record(EditKind::Other, edit, caret, after, now, false);
+        Some(after)
+    }
+
+    /// Deletes lines `first..=last` whole, line breaks included
+    /// (Ctrl+Shift+K). The caret stays at its column on the line that took
+    /// their place, or the line above when they were the last. Returns the
+    /// caret, or `None` without shown lines.
+    pub fn delete_lines(
+        &mut self,
+        first: usize,
+        last: usize,
+        caret: Caret,
+        now: Instant,
+    ) -> Option<Caret> {
+        let shown = self.line_count();
+        if shown == 0 {
+            return None;
+        }
+        let (first, last) = (
+            first.min(last).min(shown - 1),
+            first.max(last).min(shown - 1),
+        );
+        let edit = if last + 1 < self.lines.len() {
+            self.splice(first, last, Vec::new())
+        } else if first > 0 {
+            // The file's last line, without a final newline: the line above
+            // loses its newline instead.
+            let mut above = self.lines[first - 1].clone();
+            above.ending = Ending::None;
+            self.splice(first - 1, last, vec![above])
+        } else {
+            self.splice(
+                first,
+                last,
+                vec![Line {
+                    text: String::new(),
+                    ending: Ending::None,
+                }],
+            )
+        };
+        let line = if first >= self.line_count() {
+            first.saturating_sub(1)
+        } else {
+            first
+        };
+        let after = (line, caret.1.min(self.line_width(line)));
+        self.record(EditKind::Other, edit, caret, after, now, false);
+        Some(after)
+    }
+
     /// Indents (or outdents) lines `first..=last` by one level; blank lines
     /// are left alone. Returns each line's change in display width.
     pub fn indent_lines(
@@ -1213,6 +1296,53 @@ mod tests {
         assert_eq!(d.move_lines(0, 0, true, (0, 0), at(30)), None);
         d.undo();
         assert_eq!(text(&d), "a\nc\nb");
+    }
+
+    #[test]
+    fn duplicates_and_deletes_whole_lines() {
+        // Down: the caret goes onto the copy; up: it stays on the upper one.
+        let mut d = draft("", "a\nbb\nc\n");
+        assert_eq!(d.duplicate_lines(1, 1, false, (1, 2), at(0)), Some((2, 2)));
+        assert_eq!(text(&d), "a\nbb\nbb\nc\n");
+        assert_eq!(d.duplicate_lines(0, 1, true, (1, 1), at(10)), Some((1, 1)));
+        assert_eq!(text(&d), "a\nbb\na\nbb\nbb\nc\n");
+        // Each is one undo step, and redo brings the caret back.
+        assert_eq!(d.undo(), Some((1, 1)));
+        assert_eq!(text(&d), "a\nbb\nbb\nc\n");
+        d.undo();
+        assert_eq!(text(&d), "a\nbb\nc\n");
+        assert_eq!(d.redo(), Some((2, 2)));
+        // A last line without a newline keeps it missing after its copy,
+        // in the file's endings.
+        let mut d = draft("", "a\r\nb");
+        assert_eq!(d.duplicate_lines(1, 1, false, (1, 1), at(0)), Some((2, 1)));
+        assert_eq!(text(&d), "a\r\nb\r\nb");
+        assert_eq!(d.duplicate_lines(2, 2, false, (2, 0), at(0)), Some((3, 0)));
+        assert_eq!(d.line_count(), 4);
+        assert_eq!(d.duplicate_lines(4, 4, false, (4, 0), at(0)), None);
+
+        // Delete: the caret keeps its column on the line that took the
+        // deleted lines' place, clamped to its width.
+        let mut d = draft("", "one\ntwo\nx\nfour\n");
+        assert_eq!(d.delete_lines(1, 1, (1, 3), at(0)), Some((1, 1)));
+        assert_eq!(text(&d), "one\nx\nfour\n");
+        assert_eq!(d.delete_lines(2, 0, (0, 2), at(10)), Some((0, 0)));
+        assert_eq!(text(&d), "");
+        assert_eq!(d.line_count(), 0);
+        assert_eq!(d.delete_lines(0, 0, (0, 0), at(20)), None);
+        d.undo();
+        assert_eq!(text(&d), "one\nx\nfour\n");
+        // The last line: the caret goes to the line above, and without a
+        // final newline the line above loses its own.
+        assert_eq!(d.delete_lines(2, 2, (2, 4), at(30)), Some((1, 1)));
+        assert_eq!(text(&d), "one\nx\n");
+        let mut d = draft("", "a\nbc\nd");
+        assert_eq!(d.delete_lines(2, 2, (2, 1), at(0)), Some((1, 1)));
+        assert_eq!(text(&d), "a\nbc");
+        assert_eq!(d.delete_lines(0, 1, (0, 0), at(10)), Some((0, 0)));
+        assert_eq!(text(&d), "");
+        d.undo();
+        assert_eq!(text(&d), "a\nbc");
     }
 
     #[test]

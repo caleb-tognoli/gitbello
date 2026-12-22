@@ -327,7 +327,7 @@ static func _holds(key: InputEventKey) -> bool:
 	if key.keycode in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN,
 			KEY_BACKSPACE, KEY_DELETE, KEY_ENTER, KEY_KP_ENTER, KEY_TAB]:
 		return true
-	return key.is_command_or_control_pressed() and key.keycode in [KEY_Z, KEY_Y, KEY_X, KEY_V, KEY_A, KEY_C]
+	return key.is_command_or_control_pressed() and key.keycode in [KEY_Z, KEY_Y, KEY_X, KEY_V, KEY_A, KEY_C, KEY_K]
 
 
 func _hold(key: InputEventKey) -> void:
@@ -375,6 +375,9 @@ func handle_key(key: InputEventKey) -> bool:
 	var ctrl: bool = key.is_command_or_control_pressed()
 	var shift: bool = key.shift_pressed
 	var alt: bool = key.alt_pressed
+	if ctrl and shift and not alt and key.keycode == KEY_K:
+		_delete_lines()
+		return true
 	if ctrl and not alt:
 		match key.keycode:
 			KEY_S:
@@ -403,7 +406,10 @@ func handle_key(key: InputEventKey) -> bool:
 				_jump_to_change(key.keycode == KEY_DOWN)
 				return true
 	if alt and not ctrl and key.keycode in [KEY_UP, KEY_DOWN]:
-		_move_lines(key.keycode == KEY_UP)
+		if shift:
+			_duplicate_lines(key.keycode == KEY_UP)
+		else:
+			_move_lines(key.keycode == KEY_UP)
 		return true
 	if alt:
 		return _type(key)
@@ -544,18 +550,46 @@ func _tab(outdent: bool) -> void:
 	_replace(ends[0], ends[1], text, "type")
 
 
-## Alt+Up/Down: the caret's or the selected lines move one line.
-func _move_lines(up: bool) -> void:
+## The caret's line, or the lines the selection touches (one that ends at
+## a line's start leaves that line out): `[first, last]`.
+func _touched_lines() -> Vector2i:
 	var ends: Array[Vector2i] = _ordered()
 	var first: int = ends[0].x
 	var last: int = ends[1].x
 	if last > first and ends[1].y == 0:
 		last -= 1
+	return Vector2i(first, last)
+
+
+## Alt+Up/Down: the caret's or the selected lines move one line.
+func _move_lines(up: bool) -> void:
+	var lines: Vector2i = _touched_lines()
+	var first: int = lines.x
+	var last: int = lines.y
 	var kept: Vector2i = _anchor
 	var spans: bool = has_range()
 	_edited(session.draft_move_lines(first, last, up, _caret))
 	if spans and not _awaiting and _caret.x >= 0:
 		_anchor = Vector2i(kept.x + (-1 if up else 1), kept.y)
+
+
+## Shift+Alt+Up/Down: the caret's or the selected lines are copied; Down
+## moves the caret and the selection onto the copy, Up leaves them on the
+## upper one.
+func _duplicate_lines(up: bool) -> void:
+	var lines: Vector2i = _touched_lines()
+	var kept: Vector2i = _anchor
+	var spans: bool = has_range()
+	_edited(session.draft_duplicate_lines(lines.x, lines.y, up, _caret))
+	if spans and not _awaiting and _caret.x >= 0:
+		_anchor = Vector2i(kept.x + (0 if up else lines.y - lines.x + 1), kept.y)
+
+
+## Ctrl+Shift+K: the caret's line, or every line the selection touches, goes
+## whole; the clipboard is left alone.
+func _delete_lines() -> void:
+	var lines: Vector2i = _touched_lines()
+	_edited(session.draft_delete_lines(lines.x, lines.y, _caret))
 
 
 ## Ctrl+X: the selection, or the caret's line whole.

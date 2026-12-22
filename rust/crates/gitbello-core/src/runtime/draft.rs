@@ -48,6 +48,20 @@ pub enum DraftOp {
         up: bool,
         caret: Caret,
     },
+    /// Lines copied below themselves; `up` keeps the caret on the upper
+    /// copy (see [`Draft::duplicate_lines`]).
+    DuplicateLines {
+        first: usize,
+        last: usize,
+        up: bool,
+        caret: Caret,
+    },
+    /// Lines deleted whole (see [`Draft::delete_lines`]).
+    DeleteLines {
+        first: usize,
+        last: usize,
+        caret: Caret,
+    },
     Indent {
         first: usize,
         last: usize,
@@ -98,7 +112,9 @@ impl DraftOp {
                     (first, last + 1)
                 })
             }
-            Self::Indent { first, last, .. } => Some((*first.min(last), *first.max(last))),
+            Self::DuplicateLines { first, last, .. }
+            | Self::DeleteLines { first, last, .. }
+            | Self::Indent { first, last, .. } => Some((*first.min(last), *first.max(last))),
             Self::PasteLines { caret, .. } => Some((caret.0, caret.0)),
             Self::ReplaceFound { at: Some(at), .. } => Some((at.0, at.0)),
             // Replacing every match leaves the blocks' lines (see `apply`).
@@ -147,6 +163,13 @@ impl DraftOp {
                     caret.1,
                 )
             }),
+            Self::DuplicateLines {
+                first,
+                last,
+                up,
+                caret,
+            } => draft.duplicate_lines(first, last, up, caret, now),
+            Self::DeleteLines { first, last, caret } => draft.delete_lines(first, last, caret, now),
             Self::Indent {
                 first,
                 last,
