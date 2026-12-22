@@ -8,6 +8,9 @@
 ; administrator rights itself. Without GitUrl the page links to git-scm.com instead.
 
 #define App "gitbello"
+; The taskbar ID Godot gives the app's windows: Godot.<config/name>.<config/version.windows>
+; in project.godot. Shortcuts and pins need the same one to share the window's button.
+#define AppUserModelID "Godot.Gitbello.app"
 #ifndef Version
 	#define Version "0.0.0"
 #endif
@@ -78,12 +81,121 @@ Source: "{#Build}\gitbello_gdext.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Build}\gitbello-askpass.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#App}"; Filename: "{app}\{#App}.exe"
+Name: "{autoprograms}\{#App}"; Filename: "{app}\{#App}.exe"; AppUserModelID: "{#AppUserModelID}"; AfterInstall: UpdateTaskbarPins
 
 [Run]
 Filename: "{app}\{#App}.exe"; Description: "{cm:LaunchProgram,{#App}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+// Taskbar pins: up to 1.4.0 the taskbar ID held the version, and a pin keeps the ID it was
+// made with, so the updated app would open on a second button.
+const
+	CLSID_ShellLink = '{00021401-0000-0000-C000-000000000046}';
+	STGM_READWRITE = 2;
+	VT_LPWSTR = 31;
+	SHCNE_UPDATEITEM = $2000;
+	SHCNF_PATHW = 5;
+
+type
+	TPropertyKey = record
+		FmtID: TGUID;
+		Pid: Cardinal;
+	end;
+
+	// PROPVARIANT holding a string, as 32-bit Setup lays it out
+	TPropString = record
+		VarType, Reserved1, Reserved2, Reserved3: Word;
+		Value: String;
+		Padding: Cardinal;
+	end;
+
+	IPropertyStore = interface(IUnknown)
+		'{886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}'
+		function GetCount(out Count: Cardinal): HResult;
+		function GetAt(Index: Cardinal; out Key: TPropertyKey): HResult;
+		function GetValue(var Key: TPropertyKey; out Value: TPropString): HResult;
+		function SetValue(var Key: TPropertyKey; var Value: TPropString): HResult;
+		function Commit: HResult;
+	end;
+
+	IPersist = interface(IUnknown)
+		'{0000010C-0000-0000-C000-000000000046}'
+		function GetClassID(var ClassID: TGUID): HResult;
+	end;
+
+	IPersistFile = interface(IPersist)
+		'{0000010B-0000-0000-C000-000000000046}'
+		function IsDirty: HResult;
+		function Load(FileName: String; Mode: Longint): HResult;
+		function Save(FileName: String; Remember: BOOL): HResult;
+		function SaveCompleted(FileName: String): HResult;
+		function GetCurFile(out FileName: String): HResult;
+	end;
+
+procedure SHChangeNotify(Event: Longint; Flags: Cardinal; Item1: String; Item2: Cardinal);
+	external 'SHChangeNotify@shell32.dll stdcall';
+
+// Edits the shortcut in place: deleting and recreating it could unpin the app
+procedure SetShortcutID(Shortcut: String);
+var
+	Link: IUnknown;
+	Persist: IPersistFile;
+	Store: IPropertyStore;
+	Key: TPropertyKey;
+	Value: TPropString;
+begin
+	Link := CreateComObject(StringToGUID(CLSID_ShellLink));
+	Persist := IPersistFile(Link);
+	OleCheck(Persist.Load(Shortcut, STGM_READWRITE));
+	Store := IPropertyStore(Link);
+	// PKEY_AppUserModel_ID
+	Key.FmtID := StringToGUID('{9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}');
+	Key.Pid := 5;
+	Value.VarType := VT_LPWSTR;
+	Value.Value := '{#AppUserModelID}';
+	OleCheck(Store.SetValue(Key, Value));
+	OleCheck(Store.Commit);
+	OleCheck(Persist.Save(Shortcut, True));
+	SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW, Shortcut, 0);
+end;
+
+// Gives the shortcuts in Folder that open Exe the app's taskbar ID
+procedure UpdatePinsIn(Folder, Exe: String);
+var
+	Found: TFindRec;
+	Shell: Variant;
+	Target: String;
+begin
+	if not FindFirst(Folder + '\*.lnk', Found) then
+		Exit;
+	try
+		Shell := CreateOleObject('WScript.Shell');
+		repeat
+			// A pin that can't be read or changed must not stop the installation
+			try
+				Target := Shell.CreateShortcut(Folder + '\' + Found.Name).TargetPath;
+				if CompareText(Target, Exe) = 0 then
+					SetShortcutID(Folder + '\' + Found.Name);
+			except
+				Log('Taskbar pin ' + Found.Name + ': ' + GetExceptionMessage());
+			end;
+		until not FindNext(Found);
+	finally
+		FindClose(Found);
+	end;
+end;
+
+procedure UpdateTaskbarPins();
+begin
+	try
+		UpdatePinsIn(ExpandConstant('{userappdata}\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'),
+			ExpandConstant('{app}\{#App}.exe'));
+	except
+		Log('Taskbar pins: ' + GetExceptionMessage());
+	end;
+end;
+
+// Git
 const
 	MinMajor = 2;
 	MinMinor = 40;
