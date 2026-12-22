@@ -44,6 +44,9 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return String(session.diff_info().get("state", "")) == "error"),
 			"a real failed read reaches the panel")
 	expect(panel.message_text().contains("Cannot show this diff."), "the failure is inline")
+	await get_tree().process_frame
+	var label: Label = panel.get_node("%DiffMessageLabel") as Label
+	expect(label.get_global_rect().end.x <= panel.get_global_rect().end.x, "the error wraps inside the pane")
 	var button: Button = panel.get_node("%RetryButton") as Button
 	expect(button.is_visible_in_tree(), "Retry is visible")
 	expect(not (panel.get_node("%LoadButton") as Button).visible, "Retry is not Load")

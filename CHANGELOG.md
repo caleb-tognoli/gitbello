@@ -11,6 +11,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   selection touches, above or below it, and **Ctrl+Shift+K** deletes them whole without
   touching the clipboard; each is one undo step.
 
+### Fixes and polish
+- A diff that can't be shown wraps git's error inside the diff pane instead of running past
+  its edge.
+
 ## 1.4.0
 
 ### Repositories on SSH hosts

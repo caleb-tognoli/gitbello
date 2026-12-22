@@ -303,6 +303,9 @@ func _ready() -> void:
 	_card_table.theme_type_variation = &"ConflictCardTable"
 	_card_table.hide()
 	_message_label.add_sibling(_card_table)
+	# A long message (git's error with a path, say) wraps inside the pane.
+	_message_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_message.resized.connect(_fit_message)
 	_build_image_views()
 	# The path's folders are cut to the header's width.
 	_path.resized.connect(func() -> void:
@@ -1985,6 +1988,7 @@ func _show_whole_button(shown: bool, pressed: bool) -> void:
 func show_message(text: String, offer_full: bool = false) -> void:
 	_empty.hide()
 	_message_label.text = text
+	_fit_message()
 	_load_button.visible = offer_full
 	_retry.hide()
 	_card.hide()
@@ -1992,6 +1996,19 @@ func show_message(text: String, offer_full: bool = false) -> void:
 	_card_icon.hide()
 	_card_table.hide()
 	_message.show()
+
+
+## The message as wide as its longest line, at most the pane's width less a
+## line's height on each side; past that it wraps (a long path anywhere).
+func _fit_message() -> void:
+	var font: Font = _message_label.get_theme_font(&"font")
+	var font_size: int = _message_label.get_theme_font_size(&"font_size")
+	# The label shows its text translated.
+	var shown: String = _message_label.atr(_message_label.text)
+	var natural: float = font.get_multiline_string_size(shown, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size).x
+	var room: float = _message.size.x - 2.0 * font.get_height(font_size)
+	# Before the pane has a width, the message keeps its own.
+	_message_label.custom_minimum_size.x = ceilf(minf(natural, room) if room > 0.0 else natural)
 
 
 ## Shows the compact empty state `heading` (a translation key) under icon
