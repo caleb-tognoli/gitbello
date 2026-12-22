@@ -987,6 +987,12 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 	bar.border_color = p.border
 	bar.border_width_bottom = 1
 	theme.set_stylebox(&"panel", &"ViewBar", bar)
+	# While the worktree strip above it is hidden: as much room above the row
+	# as below it (the bottom margin holds the border too)
+	_variation(theme, &"ViewBarAlone", &"PanelContainer")
+	var bar_alone: StyleBoxFlat = bar.duplicate() as StyleBoxFlat
+	bar_alone.content_margin_top = bar.content_margin_bottom - bar.border_width_bottom
+	theme.set_stylebox(&"panel", &"ViewBarAlone", bar_alone)
 	_variation(theme, &"ViewSwitch", &"HBoxContainer")
 	theme.set_constant(&"separation", &"ViewSwitch", 4)
 	_variation(theme, &"WelcomeBox", &"VBoxContainer")

@@ -41,6 +41,7 @@ func run() -> void:
 	expect_eq(icon.icon, Actions.icon(&"task.new"), "with New worktree's icon")
 	expect(icon.tooltip_text.begins_with("New worktree…"), "and its tooltip: %s" % icon.tooltip_text)
 	expect(icon.text.is_empty(), "an icon alone")
+	expect_eq(view.header_bar().theme_type_variation, &"ViewBarAlone", "the row has even room above and below")
 	var branch_height: float = view.branch_button().size.y
 	expect(absf(icon.size.y - branch_height) < 1.0, "as tall as the branch button: %s vs %s" % [icon.size.y, branch_height])
 	expect(Actions.run_action(&"worktree.select_1"), "Ctrl+1 still shows the main worktree")
@@ -58,6 +59,7 @@ func run() -> void:
 			"the first linked worktree shows the strip")
 	expect_eq(strip.chips().size(), 2, "with both chips")
 	expect(not icon.visible, "and takes the icon away")
+	expect_eq(view.header_bar().theme_type_variation, &"ViewBar", "and the row sits close under it")
 
 	_remove_dir(linked)
 	session.refresh()
@@ -72,6 +74,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.worktrees().size() == 1 and not strip.visible),
 			"pruning the last linked worktree hides the strip")
 	expect(icon.visible, "and the icon is back")
+	expect_eq(view.header_bar().theme_type_variation, &"ViewBarAlone", "with the even room")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()

@@ -170,6 +170,7 @@ var _stack_bar: StackBar = StackBar.new()
 @onready var _layout: Control = %Layout
 @onready var _history: HistoryView = %History
 @onready var _changes: ChangesView = %Changes
+@onready var _header_bar: PanelContainer = %HeaderBar
 @onready var _view_tabs: Container = %ViewTabs
 ## New worktree…, before the branch button: shown while the tab's worktree
 ## strip is hidden (`set_new_worktree_shown`).
@@ -851,6 +852,17 @@ func branch_button() -> BigButton:
 
 func sync_button() -> BigButton:
 	return _sync_button
+
+
+## The bar with the view tabs, Branch and Sync.
+func header_bar() -> PanelContainer:
+	return _header_bar
+
+
+## Fits the header bar's padding to what is above it: the worktree strip, or
+## the tabs while the strip is hidden.
+func set_under_strip(under: bool) -> void:
+	_header_bar.theme_type_variation = &"ViewBar" if under else &"ViewBarAlone"
 
 
 ## Shows the New worktree icon before the branch button (the repository tab

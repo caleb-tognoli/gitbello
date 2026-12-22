@@ -661,6 +661,7 @@ func _refresh_strip() -> void:
 	_strip.visible = shown
 	for v: WorktreeView in _views:
 		v.set_new_worktree_shown(not unread and not shown)
+		v.set_under_strip(shown)
 	if unread:
 		# Not read yet: show the selected worktree alone.
 		list.append({"path": _active.worktree_path(), "name": _active.worktree_path().replace("\\", "/").get_file(),

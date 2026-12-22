@@ -12,6 +12,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   touching the clipboard; each is one undo step.
 
 ### Fixes and polish
+- The row with the view tabs, Branch and Sync has even room above and below it when the
+  repository has no linked worktrees.
 - Windows: after an update, gitbello opens on its pinned taskbar button instead of a second
   one. The installer updates existing pins; with the zip, unpin and pin it once more.
 - A diff that can't be shown wraps git's error inside the diff pane instead of running past

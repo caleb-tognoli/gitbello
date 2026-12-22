@@ -25,8 +25,9 @@ grow_vertical = 2
 theme_type_variation = &"ShellLayout"
 
 [node name="HeaderBar" type="PanelContainer" parent="Layout"]
+unique_name_in_owner = true
 layout_mode = 2
-theme_type_variation = &"ViewBar"
+theme_type_variation = &"ViewBarAlone"
 
 [node name="Row" type="HBoxContainer" parent="Layout/HeaderBar"]
 layout_mode = 2
