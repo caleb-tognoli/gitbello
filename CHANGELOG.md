@@ -14,6 +14,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Fixes and polish
 - A diff that can't be shown wraps git's error inside the diff pane instead of running past
   its edge.
+- A file you just reverted or committed no longer comes back to the Changes list for a
+  moment when two refreshes overlap.
+- Changes no longer refreshes in the middle of a file being written when the computer is
+  busy.
 
 ## 1.4.0
 
