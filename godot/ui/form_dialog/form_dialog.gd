@@ -28,6 +28,8 @@ var hide_on_submit: bool = true
 
 var _fields: Dictionary[String, Control] = {}
 var _ref_names: Array[String] = []
+## The window kept above the main one (`OwnedWindow`) that opened the form.
+var _opened_from: Window = null
 ## Secret lines (`add_secret`): their values keep their spaces.
 var _secrets: Array[String] = []
 ## Folder fields' `on_pick` (see `add_folder`).
@@ -63,6 +65,7 @@ var _on_alternative: Callable = Callable()
 
 
 func _ready() -> void:
+	visibility_changed.connect(_return_focus)
 	get_ok_button().theme_type_variation = &"PrimaryButton"
 	confirmed.connect(_submit)
 	_build_menu()
@@ -1014,6 +1017,7 @@ func error_text() -> String:
 
 
 func open() -> void:
+	_opened_from = OwnedWindow.focused(get_tree())
 	# A question with only a line has no fields: no gap for them.
 	_box.visible = _box.get_child_count() > 0
 	_validate()
@@ -1032,6 +1036,17 @@ func open() -> void:
 				(control as LineEdit).select_all()
 			return
 	get_ok_button().grab_focus()
+
+
+# The main window gets the focus of a form that closes; a window kept above it
+# that opened the form takes it back at once: later, it would take it from
+# (and close) a popover opened right after the form.
+func _return_focus() -> void:
+	if visible:
+		return
+	if is_instance_valid(_opened_from) and _opened_from.visible:
+		_opened_from.grab_focus()
+	_opened_from = null
 
 
 ## Submits like the OK button, if the form is valid. Returns whether it did.

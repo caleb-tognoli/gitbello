@@ -87,7 +87,7 @@ Quick entries write to the shared root `.gitignore`. If the rule matches tracked
 
 ### Ignore rules viewer (Repository → Ignore rules…)
 
-A dialog like Remotes… and Tags… (`godot/app/manage/`):
+A dialog like Remotes… and Tags… (`godot/app/manage/`). The three stay above the main window until closed, while it stays usable (`OwnedWindow`: on Windows Godot makes only an exclusive window owned by its parent, so `Core.set_window_owner` does it), and get the focus back when a form they opened closes:
 
 - **Top:** a chip per source, the widest first: the global file ("Global setting"), `info/exclude` ("My computer"), the root `.gitignore`, then the nested `.gitignore` files. The window opens on the root `.gitignore`. Each shows how many paths it hides.
 - **Loading:** the files and their lines draw as soon as they are read; what each line decides (the counts, Unused, the tracked warnings, the right pane) follows once git has checked them, with the loading line along the top meanwhile. A reload (each status refresh while open) keeps the last counts until the new ones arrive. The chips wrap onto three lines at most and scroll past them (`ChipFlow`); the chosen one scrolls into view.

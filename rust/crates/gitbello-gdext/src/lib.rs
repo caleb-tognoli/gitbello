@@ -13,6 +13,7 @@ mod runtime_cell;
 mod ssh_hosts;
 mod stack;
 mod title_frame;
+mod window_owner;
 
 // gdext requires an `unsafe impl` for the extension entry point. It lives in its
 // own module so the `unsafe_code` allowance stays this narrow.

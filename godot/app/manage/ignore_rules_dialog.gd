@@ -60,7 +60,8 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 
 
 func _ready() -> void:
-	# Not exclusive: the Ignore dialog and the confirmations open over it.
+	# Not exclusive: the Ignore dialog and the confirmations open over it, and
+	# the main window stays usable (`OwnedWindow` keeps this one above it).
 	exclusive = false
 	title = tr("Ignore rules")
 	ok_button_text = tr("Close")
@@ -173,6 +174,7 @@ func open(ops: IgnoreOps) -> void:
 	var room: Vector2i = Vector2i(get_tree().root.get_visible_rect().size) - Vector2i(48, 48)
 	popup_centered(Vector2i(mini(get_theme_constant(&"width", THEME_TYPE), room.x),
 			mini(get_theme_constant(&"height", THEME_TYPE), room.y)))
+	OwnedWindow.keep_above(self)
 
 
 func _on_rules_ready(_job: int) -> void:

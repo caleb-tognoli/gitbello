@@ -16,6 +16,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   repository has no linked worktrees.
 - Windows: after an update, gitbello opens on its pinned taskbar button instead of a second
   one. The installer updates existing pins; with the zip, unpin and pin it once more.
+- **Ignore rules…**, **Tags…** and **Remotes…** stay above the main window until you close
+  them, and get the focus back after a form they opened; the main window stays usable.
 - A diff that can't be shown wraps git's error inside the diff pane instead of running past
   its edge.
 - A file you just reverted or committed no longer comes back to the Changes list for a

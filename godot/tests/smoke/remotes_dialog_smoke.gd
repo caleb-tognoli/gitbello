@@ -40,6 +40,7 @@ func _test_window(main: Main, page: RepoTab, fixtures: String, repo: String) -> 
 	var dialog: RemotesDialog = main.remotes_dialog()
 	expect(Actions.run_action(&"repo.remotes"), "Repository → Remotes… runs")
 	expect(dialog.visible, "the window opens")
+	expect(dialog.is_in_group(OwnedWindow.GROUP), "the window is kept above the main one")
 	var origin: String = fixtures.path_join("remotes-window-origin.git")
 	var upstream: String = fixtures.path_join("remotes-window-upstream.git")
 	expect(await wait_until(func() -> bool: return dialog.rows().size() == 2),

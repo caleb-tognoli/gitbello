@@ -34,7 +34,8 @@ func _ready() -> void:
 	# row alone still keeps its height, so its button hides too).
 	get_ok_button().hide()
 	get_ok_button().get_parent().hide()
-	# Not exclusive: RepoOps' forms and questions open over it.
+	# Not exclusive: RepoOps' forms and questions open over it, and the main
+	# window stays usable (`OwnedWindow` keeps this one above it).
 	exclusive = false
 	var box: VBoxContainer = VBoxContainer.new()
 	add_child(box)
@@ -157,6 +158,7 @@ func show_rows(items: Array[Dictionary], filtered_out: bool) -> void:
 ## Sizes and shows the window, the filter focused.
 func popup_window() -> void:
 	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), get_theme_constant(&"height", THEME_TYPE)))
+	OwnedWindow.keep_above(self)
 	_filter.focus_text()
 
 

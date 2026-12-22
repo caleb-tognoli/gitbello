@@ -1814,6 +1814,21 @@ impl AppCore {
         .unwrap_or(false)
     }
 
+    /// Makes `owner` the owner of the window `hwnd` (both from
+    /// `DisplayServer.window_get_native_handle`) on Windows, which keeps it
+    /// above its owner without blocking it; whether it is now. Elsewhere
+    /// always false.
+    #[func]
+    fn set_window_owner(&self, hwnd: i64, owner: i64) -> bool {
+        crate::window_owner::set(hwnd as isize, owner as isize)
+    }
+
+    /// The handle of the window that owns `hwnd` (0 for none, and off Windows).
+    #[func]
+    fn window_owner(&self, hwnd: i64) -> i64 {
+        crate::window_owner::get(hwnd as isize) as i64
+    }
+
     /// Makes the window `hwnd` (`DisplayServer.window_get_native_handle`)
     /// draw its title bar itself (`on`), or gives it back the system's, on
     /// Windows (`title_frame`); whether its frame is hooked after. Elsewhere

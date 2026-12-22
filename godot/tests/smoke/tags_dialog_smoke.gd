@@ -37,6 +37,7 @@ func _test_window(main: Main, page: RepoTab, repo: String) -> void:
 	var dialog: TagsDialog = main.tags_dialog()
 	expect(Actions.run_action(&"repo.tags"), "Repository → Tags… runs")
 	expect(dialog.visible, "the window opens")
+	expect(dialog.is_in_group(OwnedWindow.GROUP), "the window is kept above the main one")
 	expect(await wait_until(func() -> bool: return dialog.rows().size() == 3),
 			"the local tags are listed: %s" % ", ".join(dialog.rows()))
 
