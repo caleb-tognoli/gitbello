@@ -5,7 +5,8 @@ extends SmokeTest
 ## files, F8 steps through the blocks across the conflicted cards (skipping
 ## the clean card, wrapping), a choice shows its strip and moves the cursor
 ## on (into the next conflicted card when the card has no block left), Undo
-## brings the card back with the cursor on its block, Show changes in a
+## brings the card back with the cursor on its block (also after an undo
+## that failed on a held index), Show changes in a
 ## modify/delete card, a binary image's card holding its previews and
 ## buttons, a choice waiting through a refill of its card, and Show base in
 ## every card that has a base (a.txt's diff3 markers), greyed beside it in
@@ -175,6 +176,18 @@ func run() -> void:
 	expect(Actions.run_action(&"conflict.use_theirs"), "Alt+T on b.txt")
 	expect(await wait_until(func() -> bool: return stream.selected_file == gone), "on to gone.txt: on %s" % stream.path_of_file(stream.selected_file))
 	expect(await wait_until(func() -> bool: return not _conflicted(stream, b)), "b.txt resolved: %s" % _why(repo, "b.txt"))
+
+	# Undo while another program holds the index: it fails and can be asked
+	# for again.
+	var lock: String = repo.path_join(".git/index.lock")
+	write_file(lock, "")
+	expect(Actions.run_action(&"conflict.undo"), "Undo with the index held")
+	expect(await wait_until(func() -> bool: 
+		return "|".join(main.toasts().toast_messages()).contains("index.lock")),
+			"the failed undo toasts: %s" % [main.toasts().toast_messages()])
+	expect(not _conflicted(stream, b) and session.last_block_choice_path() == "b.txt", "b.txt's choice still to undo")
+	DirAccess.remove_absolute(lock)
+	main.toasts().close_all()
 
 	# Undo: b.txt conflicted again, its card in view with the cursor on its block.
 	expect(Actions.run_action(&"conflict.undo"), "Undo the choice")

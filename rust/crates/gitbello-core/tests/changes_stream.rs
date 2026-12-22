@@ -22,7 +22,7 @@ use gitbello_core::runtime::{
     StreamHost,
 };
 use gitbello_core::undo_order::UndoKind;
-use support::rt::{ok, open, poll_until, settle, succeed};
+use support::rt::{ok, open, outcome, poll_until, settle, succeed};
 use support::TestRepo;
 
 const H: StreamHost = StreamHost::Changes;
@@ -1006,6 +1006,91 @@ fn block_choices_stay_with_the_file_across_reloads_and_views() {
     rt.set_stream(&key, H, false);
     rt.poll();
     assert_eq!(one_file_marks(&rt, &key), chosen, "after the mode toggle");
+}
+
+#[test]
+fn undoing_a_choice_outlasts_a_held_file_and_can_be_asked_again() {
+    let repo = conflicts();
+    let (mut rt, key) = open(&repo);
+    stream_on(&mut rt, &key);
+    load_all(&mut rt, &key);
+    let b = file_of(&rt, &key, "b.txt");
+    let conflicted = read(&repo, "b.txt");
+    let resolved = "b 1\nb 2 feat\nb 3\n";
+    let choose = |rt: &mut Runtime| {
+        ok(rt, &key, |rt| {
+            rt.resolve_block(&key, Path::new("b.txt"), 0, BlockChoice::Theirs)
+        });
+        take(rt, &key);
+        load_all(rt, &key);
+        assert_eq!(read(&repo, "b.txt"), resolved);
+    };
+    let back = |rt: &mut Runtime, case: &str| {
+        take(rt, &key);
+        load_all(rt, &key);
+        assert_eq!(read(&repo, "b.txt"), conflicted, "{case}");
+        assert_eq!(blocks(rt, &key, b), 1, "{case}: conflicted again");
+        assert!(!rt.repo(&key).unwrap().can_undo_block_choice(), "{case}");
+    };
+    // Lets go of what `held` holds in a moment.
+    let release = |held: Box<dyn FnOnce() + Send>| {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            held();
+        })
+    };
+    let lock = repo.path().join(".git").join("index.lock");
+    // Open without sharing its deletion, as an indexer may: git can not
+    // replace it.
+    #[cfg(windows)]
+    let open_file = |path: &str| {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(repo.path().join(path))
+            .unwrap()
+    };
+
+    // Another git command holds the index for a moment: the undo waits.
+    choose(&mut rt);
+    fs::write(&lock, "").unwrap();
+    let path = lock.clone();
+    let held = release(Box::new(move || fs::remove_file(path).unwrap()));
+    ok(&mut rt, &key, |rt| rt.undo_block_choice(&key));
+    held.join().unwrap();
+    back(&mut rt, "a held index");
+
+    #[cfg(windows)]
+    {
+        choose(&mut rt);
+        let file = open_file("b.txt");
+        let held = release(Box::new(move || drop(file)));
+        ok(&mut rt, &key, |rt| rt.undo_block_choice(&key));
+        held.join().unwrap();
+        back(&mut rt, "a held file");
+    }
+
+    // The index held for longer: the undo fails, changes nothing (on
+    // Windows git wrote the markers before it failed) and stays there.
+    choose(&mut rt);
+    #[cfg(windows)]
+    let held = open_file(".git/index");
+    #[cfg(not(windows))]
+    fs::write(&lock, "").unwrap();
+    let err = outcome(&mut rt, &key, |rt| rt.undo_block_choice(&key)).expect("held");
+    assert!(err.is_held(), "{err}");
+    #[cfg(windows)]
+    drop(held);
+    #[cfg(not(windows))]
+    fs::remove_file(&lock).unwrap();
+    take(&mut rt, &key);
+    assert_eq!(read(&repo, "b.txt"), resolved);
+    let state = rt.repo(&key).unwrap();
+    assert_eq!(state.last_block_choice_path(), Some(Path::new("b.txt")));
+    assert_eq!(state.newest_undo(), Some(UndoKind::ConflictChoice));
+    ok(&mut rt, &key, |rt| rt.undo_block_choice(&key));
+    back(&mut rt, "asked again");
 }
 
 #[test]

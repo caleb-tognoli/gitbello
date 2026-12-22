@@ -179,6 +179,19 @@ impl GitError {
             .filter(|v| !v.is_empty())
     }
 
+    /// Whether git could not lock or replace the index, or replace a file,
+    /// because another program had it open or locked: such a hold (an
+    /// indexer, a virus scanner, another git command) mostly ends within
+    /// moments.
+    pub fn is_held(&self) -> bool {
+        self.kind == GitErrorKind::LockExists
+            || self.stderr.contains("unable to unlink old '")
+            || self
+                .stderr
+                .to_ascii_lowercase()
+                .contains("unable to write new index file")
+    }
+
     /// The remote host a fetch, pull or push talked to (`github.com`,
     /// `git.example.com:2222`), as git, curl or ssh name it in stderr;
     /// `None` when stderr names none (a local remote, say).
@@ -306,6 +319,28 @@ impl GitErrorKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_or_index_another_program_has_open_is_held() {
+        for (stderr, held) in [
+            (
+                "error: unable to unlink old 'b.txt': Invalid argument\n",
+                true,
+            ),
+            ("fatal: unable to write new index file\n", true),
+            (
+                "fatal: Unable to create 'C:/r/.git/index.lock': File exists.\n",
+                true,
+            ),
+            (
+                "error: path 'b.txt' does not have all necessary versions\n",
+                false,
+            ),
+        ] {
+            let error = GitError::from_exit("checkout", Some(1), b"", stderr.as_bytes());
+            assert_eq!(error.is_held(), held, "{stderr}");
+        }
+    }
 
     #[test]
     fn classifies_captured_output() {

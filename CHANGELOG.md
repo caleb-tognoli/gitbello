@@ -61,6 +61,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - gitbello no longer keeps the screen on and the computer from sleeping while it is open.
 - **Locate…** always opens the worktree it found; on a busy computer it could show the
   previous worktree instead.
+- Undoing a conflict choice waits when another program holds the file or git's index for a
+  moment; an undo that still fails leaves the file resolved and can be asked for again.
 
 ## 1.4.0
 

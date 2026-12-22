@@ -1130,6 +1130,18 @@ struct ConflictUndo {
     after: Vec<u8>,
 }
 
+/// A block choice being undone, to put back should the undo fail.
+#[derive(Debug, Clone)]
+struct ConflictUndoing {
+    /// The undo's job.
+    job: JobId,
+    /// The job that pushed the entry (see [`UndoOrder`]).
+    pushed_by: Option<JobId>,
+    undo: ConflictUndo,
+    /// The file's choices before the undo.
+    choices: Option<ChoiceHistory>,
+}
+
 /// Cached state of one open repository.
 pub struct RepoState {
     key: PathBuf,
@@ -1155,6 +1167,8 @@ pub struct RepoState {
     resolved: Vec<PathBuf>,
     /// Block choices, newest last, for undo.
     conflict_undo: Vec<ConflictUndo>,
+    /// The block choices whose undo is queued or running.
+    conflict_undoing: Vec<ConflictUndoing>,
     /// The block choices of each conflicted file (see [`ChoiceHistory`]).
     choices: HashMap<PathBuf, ChoiceHistory>,
     /// How many write jobs of the repository have ended: a conflicted
@@ -1340,6 +1354,7 @@ impl RepoState {
             conflict_show_base: false,
             resolved: Vec::new(),
             conflict_undo: Vec::new(),
+            conflict_undoing: Vec::new(),
             choices: HashMap::new(),
             writes_done: 0,
             merge_preview: None,
@@ -1648,6 +1663,29 @@ impl RepoState {
     /// Whether a block choice can be undone.
     pub fn can_undo_block_choice(&self) -> bool {
         !self.conflict_undo.is_empty()
+    }
+
+    /// The undo of a block choice ended as `kind`: one that failed can be
+    /// asked for again, unless the file changed since the choice.
+    fn block_choice_undone(&mut self, job: JobId, kind: &EventKind) {
+        let failed = match kind {
+            EventKind::Started | EventKind::Progress(_) => return,
+            EventKind::Finished(Ok(_)) => false,
+            EventKind::Finished(Err(error)) => error.kind != GitErrorKind::Stale,
+            EventKind::Cancelled => true,
+        };
+        let Some(at) = self.conflict_undoing.iter().position(|u| u.job == job) else {
+            return;
+        };
+        let was = self.conflict_undoing.remove(at);
+        if !failed {
+            return;
+        }
+        if let Some(choices) = was.choices {
+            self.choices.insert(was.undo.path.clone(), choices);
+        }
+        self.conflict_undo.push(was.undo);
+        self.undo_pushed(UndoKind::ConflictChoice, was.pushed_by.unwrap_or(job));
     }
 
     fn is_unmerged(&self, path: &Path) -> bool {
@@ -2346,8 +2384,9 @@ impl RepoState {
         self.undo_order.trim(|k| lens[k.index()]);
     }
 
-    pub(crate) fn undo_popped(&mut self, kind: UndoKind) {
-        self.undo_order.popped(kind);
+    /// The job that pushed the entry taken off.
+    pub(crate) fn undo_popped(&mut self, kind: UndoKind) -> Option<JobId> {
+        self.undo_order.popped(kind)
     }
 
     /// Names of the configured remotes (empty until refs are read).
@@ -5444,7 +5483,7 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
         let undo = state.conflict_undo.pop()?;
-        state.undo_popped(UndoKind::ConflictChoice);
+        let pushed_by = state.undo_popped(UndoKind::ConflictChoice);
         let reopen = !state.is_unmerged(&undo.path);
         let shown = state.conflict.as_ref().map(|c| c.path.as_path()) == Some(&undo.path)
             || state.diff.as_ref().map(|d| d.target.path.as_path()) == Some(&undo.path);
@@ -5455,6 +5494,8 @@ impl Runtime {
         }
         // A card of the file shows its conflicts again once the status says
         // it is conflicted (the Changes list taken again).
+        let choices = state.choices.get(&undo.path).cloned();
+        let undone = undo.clone();
         if let Some(history) = state.choices.get_mut(&undo.path) {
             history.resolved = history.before.pop().unwrap_or_default();
             history.content = Some(content_hash(&undo.before));
@@ -5465,7 +5506,7 @@ impl Runtime {
             content: undo.before,
             reopen,
         };
-        Some(self.scheduler.submit(JobSpec::write(
+        let job = self.scheduler.submit(JobSpec::write(
             key,
             UNDO_RESOLVE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
@@ -5474,7 +5515,14 @@ impl Runtime {
                     .conflict_op(&toplevel, &op, ctx.cancel_token())
                     .map(|()| JobOutput::Done)
             },
-        )))
+        ));
+        state.conflict_undoing.push(ConflictUndoing {
+            job,
+            pushed_by,
+            undo: undone,
+            choices,
+        });
+        Some(job)
     }
 
     /// Resolves conflicted file `path` whole: our or their version, keeping
@@ -5534,6 +5582,7 @@ impl Runtime {
             state.conflict_show_base = true;
         }
         state.conflict_undo.retain(|u| u.path != path);
+        state.conflict_undoing.retain(|u| u.undo.path != path);
         let op = ConflictOp::Reopen {
             path: path.to_path_buf(),
             base,
@@ -6641,6 +6690,9 @@ impl Runtime {
             state.conflict_undo.drain(..excess);
             state.undo_pushed(UndoKind::ConflictChoice, job);
         }
+        if label == UNDO_RESOLVE_JOB_LABEL {
+            state.block_choice_undone(job, &kind);
+        }
         if let EventKind::Finished(Ok(JobOutput::CommitUndone(message))) = &kind {
             out.push(RuntimeEvent::CommitUndone {
                 repo: repo.clone(),
@@ -7244,6 +7296,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
                 // the same files starts clean.
                 state.choices.clear();
                 state.conflict_undo.clear();
+                state.conflict_undoing.clear();
             }
             state.operation = details.as_ref().map(|d| d.kind);
             state.operation_details = details;
@@ -7717,7 +7770,11 @@ fn prune_choices(state: &mut RepoState) {
     let keep: HashSet<PathBuf> = state
         .choices
         .keys()
-        .filter(|p| state.is_unmerged(p) || state.conflict_undo.iter().any(|u| &u.path == *p))
+        .filter(|p| {
+            state.is_unmerged(p)
+                || state.conflict_undo.iter().any(|u| &u.path == *p)
+                || state.conflict_undoing.iter().any(|u| &u.undo.path == *p)
+        })
         .cloned()
         .collect();
     state.choices.retain(|p, _| keep.contains(p));

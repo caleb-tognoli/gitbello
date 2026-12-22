@@ -77,11 +77,11 @@ impl UndoOrder {
         self.entries.push((kind, job));
     }
 
-    /// The newest entry of `kind` was taken off its stack.
-    pub fn popped(&mut self, kind: UndoKind) {
-        if let Some(at) = self.entries.iter().rposition(|(k, _)| *k == kind) {
-            self.entries.remove(at);
-        }
+    /// The newest entry of `kind` was taken off its stack: the job that
+    /// pushed it.
+    pub fn popped(&mut self, kind: UndoKind) -> Option<JobId> {
+        let at = self.entries.iter().rposition(|(k, _)| *k == kind)?;
+        Some(self.entries.remove(at).1)
     }
 
     /// The kind of the newest entry still on its stack, given each kind's

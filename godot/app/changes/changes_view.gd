@@ -111,7 +111,7 @@ var _card_choices: Dictionary[String, Array] = {}
 ## in order, for Undo to put the cursor back on.
 var _choice_rows: Dictionary[String, PackedInt32Array] = {}
 ## All files mode: the file whose block choice was undone, to bring into
-## view with the cursor on the block that came back (`{path, row}`).
+## view with the cursor on the block that came back (`{path, row, job}`).
 var _undone: Dictionary = {}
 ## Both ▾ of a conflict header: ours then theirs, or theirs then ours.
 var _both_menu: ActionMenu = ActionMenu.new()
@@ -325,6 +325,7 @@ func set_session(value: RepoSession) -> void:
 		session.refs_changed.disconnect(_update_empty)
 		session.refs_changed.disconnect(reload_shelves)
 		session.ignore_rules_ready.disconnect(_on_ignore_rules_ready)
+		session.job_finished.disconnect(_on_undo_choice_finished)
 	session = value
 	if _diff_view != null and _diff_view.editor != null:
 		_diff_view.editor.session = session
@@ -347,6 +348,7 @@ func set_session(value: RepoSession) -> void:
 		# A deleted or new branch strikes its shelves' row or clears it.
 		session.refs_changed.connect(reload_shelves)
 		session.ignore_rules_ready.connect(_on_ignore_rules_ready)
+		session.job_finished.connect(_on_undo_choice_finished)
 	_shelf_stream.session = session
 	_changes_stream.session = session
 	if session != null and _changes_all_files:
@@ -1901,7 +1903,23 @@ func undo_block_choice() -> void:
 		var file: int = _changes_stream.file_of_path(path)
 		if file >= 0:
 			_changes_stream.scroll_to_file(file)
-	ops.undo_block_choice()
+	var job: int = ops.undo_block_choice()
+	if not _undone.is_empty():
+		_undone["job"] = job
+
+
+## An undo that failed (another program held the file) can be asked for
+## again: its block's row waits for it.
+func _on_undo_choice_finished(job: int, _label: String, ok: bool, _error: Dictionary) -> void:
+	if ok or int(_undone.get("job", -1)) != job:
+		return
+	var path: String = String(_undone["path"])
+	var row: int = int(_undone["row"])
+	_undone = {}
+	if row >= 0:
+		var rows: PackedInt32Array = _choice_rows.get(path, PackedInt32Array())
+		rows.append(row)
+		_choice_rows[path] = rows
 
 
 func _on_block_action(block: int, action: String, panel: DiffPanel = null) -> void:

@@ -5,6 +5,8 @@ use crate::files;
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::{run_with_paths, unexpected, CliBackend, CommitOptions};
 use crate::git::{CancelToken, GitError, GitErrorKind};
@@ -35,6 +37,34 @@ const REWRITE_CHECK_LIMIT: usize = 100;
 
 /// Reflog entries of the branch searched for the upstream's commit.
 const REFLOG_CHECK_LIMIT: usize = 1000;
+
+/// How long a write to a conflicted file keeps trying while another program
+/// (an indexer, a virus scanner, a git read) holds the file or the index.
+const HELD_RETRY: Duration = Duration::from_secs(2);
+
+/// Runs `write` again while it fails on a file that is `held`, for
+/// [`HELD_RETRY`]; then its last result.
+fn retry_held<T, E>(
+    cancel: &CancelToken,
+    held: impl Fn(&E) -> bool,
+    mut write: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let started = Instant::now();
+    loop {
+        match write() {
+            Err(err) if held(&err) && started.elapsed() < HELD_RETRY && !cancel.is_cancelled() => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Whether Windows refused a write because another program has the file open
+/// or mapped: a sharing violation, a lock violation, a user-mapped section.
+fn is_held_file(err: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33 | 1224))
+}
 
 fn io_error(what: impl std::fmt::Display, err: std::io::Error) -> GitError {
     GitError::new(what.to_string(), GitErrorKind::Io, err.to_string())
@@ -633,16 +663,23 @@ impl CliBackend {
         op: &ConflictOp,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
+        // Each of these commands can run again after it failed part-way.
         let git = |args: &[&str], path: &Path| {
-            self.runner
-                .write(toplevel)
-                .env("GIT_LITERAL_PATHSPECS", "1")
-                .args(args)
-                .arg("--")
-                .arg(path)
-                .cancel_token(cancel)
-                .run()
-                .map(drop)
+            retry_held(cancel, GitError::is_held, || {
+                self.runner
+                    .write(toplevel)
+                    .env("GIT_LITERAL_PATHSPECS", "1")
+                    .args(args)
+                    .arg("--")
+                    .arg(path)
+                    .cancel_token(cancel)
+                    .run()
+                    .map(drop)
+            })
+        };
+        let put = |target: &Path, content: &[u8]| {
+            retry_held(cancel, is_held_file, || files::write(target, content))
+                .map_err(|err| io_error(target.display(), err))
         };
         let write = |path: &Path, expected: &[u8], content: &[u8]| {
             let target = toplevel.join(path);
@@ -652,7 +689,7 @@ impl CliBackend {
             if current != expected {
                 return Err(stale_conflict(path));
             }
-            files::write(&target, content).map_err(|err| io_error(target.display(), err))
+            put(&target, content)
         };
         match op {
             ConflictOp::Write {
@@ -675,10 +712,20 @@ impl CliBackend {
             } => {
                 if *reopen {
                     // Brings the unmerged stages back (from the resolve-undo record).
-                    git(&["checkout", "-m"], path)?;
                     let target = toplevel.join(path);
-                    return files::write(&target, content)
-                        .map_err(|err| io_error(target.display(), err));
+                    let was = files::absent_as_none(files::read(&target))
+                        .map_err(|err| io_error(target.display(), err))?;
+                    if let Err(err) = git(&["checkout", "-m"], path) {
+                        // git writes the file before the index: a file left
+                        // with markers would still be staged as resolved.
+                        if let Some(was) = was {
+                            if files::read(&target).ok().as_ref() != Some(&was) {
+                                let _ = put(&target, &was);
+                            }
+                        }
+                        return Err(err);
+                    }
+                    return put(&target, content);
                 }
                 write(path, expected, content)
             }
