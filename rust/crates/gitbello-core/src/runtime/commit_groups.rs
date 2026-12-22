@@ -509,6 +509,10 @@ impl Runtime {
         only: bool,
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        let options = CommitOptions {
+            sign_off: self.sign_off(key),
+            ..options
+        };
         let refresh = RefreshSet::EMPTY
             .with(RefreshKind::Status)
             .with(RefreshKind::Refs);
@@ -590,7 +594,8 @@ fn run_commits(
         let options = CommitOptions {
             amend: false,
             skip_hooks: options.skip_hooks && i == 0,
-            unsigned: options.unsigned,
+            empty: false,
+            ..options
         };
         let committed = backend.commit_selection(toplevel, write, &step.message, options, cancel);
         // Where the branch is now, whatever the commit said: a commit cut

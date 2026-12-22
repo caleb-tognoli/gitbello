@@ -750,6 +750,9 @@ impl CliBackend {
                 if skip_hooks {
                     args.push("--no-verify");
                 }
+                if options.sign_off {
+                    args.push("--signoff");
+                }
                 let committed = match message.filter(|m| !m.trim().is_empty()) {
                     Some(message) => {
                         args.extend(["-F", "-"]);

@@ -26,6 +26,10 @@ extends VBoxContainer
 ## group only, a run stopped by a hook shows that group's output with Commit
 ## anyway, and the undo strip takes back the whole run ("Committed 3
 ## groups", "Committed 1 of 3 groups").
+## The ▾ stays clickable while the button is greyed: its menu also holds
+## Commit empty (nothing ticked), Amend… (the last commit, as from History)
+## and Sign off, a check item kept per repository; while it is on, the
+## button's tooltip says "Signed off".
 
 ## A commit or amend finished successfully.
 signal committed()
@@ -136,6 +140,9 @@ var _run_wait: int = 0
 var _greyed: bool = false
 ## The group Commit this group only commits (Commit anyway keeps it), or -1.
 var _only_group: int = -1
+## The running (or last failed) commit is an empty one (Commit empty):
+## Commit anyway and Commit unsigned keep it so.
+var _empty: bool = false
 
 @onready var _summary: LineEdit = %Summary
 @onready var _body: TextEdit = %Body
@@ -269,6 +276,7 @@ func set_session(value: RepoSession) -> void:
 		session.commit_undone.disconnect(suggest_message)
 		session.identity_changed.disconnect(update_state)
 		session.refreshing_changed.disconnect(_on_refreshing_changed)
+		Core.library_changed.disconnect(_on_library_changed)
 	session = value
 	_group_id = -1
 	_box_holds = -1
@@ -288,6 +296,7 @@ func set_session(value: RepoSession) -> void:
 		session.commit_undone.connect(suggest_message)
 		session.identity_changed.connect(update_state)
 		session.refreshing_changed.connect(_on_refreshing_changed)
+		Core.library_changed.connect(_on_library_changed)
 	_restore_draft()
 	if session != null and session.is_ready():
 		_load_template()
@@ -338,6 +347,7 @@ func can_commit_anyway() -> bool:
 ## Commits again without hooks after a hook rejected the commit. Returns
 ## whether it started.
 func commit_anyway(origin: Control = null) -> bool:
+	_drop_empty_once_ticked()
 	return can_commit_anyway() and _submit_commit(origin, true)
 
 
@@ -350,6 +360,7 @@ func can_commit_unsigned() -> bool:
 ## failed, skipping hooks if the failed commit did. Returns whether it
 ## started.
 func commit_unsigned(origin: Control = null) -> bool:
+	_drop_empty_once_ticked()
 	return can_commit_unsigned() and _submit_commit(origin, _skipped_hooks, true)
 
 
@@ -432,8 +443,85 @@ func is_amend() -> bool:
 
 
 func can_amend() -> bool:
-	return session != null and session.is_ready() and not _amending and _job < 0 and _message_job < 0 \
-			and not String(session.status().get("oid", "")).is_empty() and session.operation().is_empty()
+	return amend_block_reason().is_empty()
+
+
+## Why the last commit cannot be amended now (English, translated where
+## shown), or "".
+func amend_block_reason() -> String:
+	if session == null or not session.is_ready():
+		return "Loading the repository"
+	if _job >= 0:
+		return "Wait for the commit"
+	if _amending or _message_job >= 0:
+		return "Already amending"
+	if String(session.status().get("oid", "")).is_empty():
+		return "No commits yet"
+	return "" if session.operation().is_empty() else "Finish the operation in progress first"
+
+
+## The last commit as an amend target (`{hash, subject}`), or {} without one.
+## The subject is known only while it can be undone; the message read by
+## `begin_amend` fills it in.
+func amend_target() -> Dictionary:
+	var head: String = String(session.status().get("oid", "")) if session != null else ""
+	if head.is_empty():
+		return {}
+	return {"hash": head, "subject": String(session.undoable_commit().get("subject", ""))}
+
+
+## Whether Commit empty can run.
+func can_commit_empty() -> bool:
+	return session != null and _job < 0 and empty_block_reason().is_empty()
+
+
+## Why Commit empty is disabled, or "".
+func empty_block_reason() -> String:
+	if session == null:
+		return tr("No repository")
+	if needs_identity():
+		return tr(IDENTITY_MISSING)
+	var why: String = session.commit_empty_block_reason()
+	if not why.is_empty():
+		return tr(why)
+	return "" if _has_summary() else tr("Write a summary")
+
+
+## Whether Commit empty applies: not while amending, finishing an operation
+## or committing groups.
+func offers_empty() -> bool:
+	return session != null and not _amending and not _grouped() and session.commit_mode() == "normal"
+
+
+## Commits the message with no changes in it (`git commit --allow-empty`),
+## only with nothing ticked. Returns whether it started.
+func commit_empty(origin: Control = null) -> bool:
+	if not offers_empty() or not can_commit_empty():
+		return false
+	_only_group = -1
+	_push_after = false
+	_empty = true
+	return _submit_commit(origin)
+
+
+## Files ticked since an empty commit failed: Commit anyway and Commit
+## unsigned then commit those.
+func _drop_empty_once_ticked() -> void:
+	if session != null and session.picked_count() > 0:
+		_empty = false
+
+
+## Whether the box holds a summary of the user's (an untouched template's is
+## not one, unless amending).
+func _has_summary() -> bool:
+	var text: String = _summary.text.strip_edges()
+	return not text.is_empty() and (_amending or text != _template[0].strip_edges())
+
+
+## Turned on or off in any worktree of the repository, Sign off shows in
+## the button's tooltip.
+func _on_library_changed(_error: String) -> void:
+	update_state()
 
 
 func begin_amend(target: Dictionary) -> void:
@@ -523,10 +611,7 @@ func block_reason() -> String:
 		return _resolve_reason()
 	if not reason.is_empty():
 		return tr(reason)
-	var summary_text: String = _summary.text.strip_edges()
-	if summary_text.is_empty() or (summary_text == _template[0].strip_edges() and not _amending):
-		return tr("Write a summary")
-	return ""
+	return "" if _has_summary() else tr("Write a summary")
 
 
 ## What the button commits: "Commit to main" when it takes every file whole
@@ -650,7 +735,7 @@ func update_state() -> void:
 	_amend_hint.text = tr("Unchecked changes will remain uncommitted. Cancel keeps your file edits.")
 	_amend_warning.visible = _amending and session != null and session.amend_requires_force_push()
 	_amend_warning.text = tr("This commit has been pushed. Amending rewrites history and will require a force push.")
-	_amend_title.text = tr("Amending “%s”") % _amend_subject
+	_amend_title.text = tr("Amending “%s”") % _amend_subject if not _amend_subject.is_empty() else tr("Amending…")
 	_amend_title.tooltip_text = _amend_title.text
 	_cancel_amend.text = tr("Cancel")
 	_cancel_amend.disabled = is_busy()
@@ -673,9 +758,10 @@ func update_state() -> void:
 		return
 	_show_more_button(true)
 	_commit_button.disabled = not can_commit()
-	_more_button.disabled = _commit_button.disabled
-	_more_button.tooltip_text = TooltipCard.text_for(tr("Commit and push"), Actions.shortcut_text(&"changes.commit_push"),
-			PackedStringArray([push_block_reason() if _job < 0 else ""]))
+	# Amend… and Commit empty wait in the menu while the button is greyed.
+	_more_button.disabled = _job >= 0
+	_more_button.theme_type_variation = &"SplitMenuButtonQuiet" if _commit_button.disabled else &"SplitMenuButton"
+	_more_button.tooltip_text = tr("More")
 	_commit_button.icon = AppTheme.icon(&"GitMerge") if mode == "merge" else Actions.icon(&"changes.commit")
 	if _job >= 0:
 		_commit_button.text = tr("Amending…") if _amending else tr("Committing…")
@@ -685,8 +771,9 @@ func update_state() -> void:
 	var fact: String = why
 	if why.is_empty() and _amending and session != null:
 		fact = tr("%d included file(s)") % session.picked_count()
+	var signed_off: String = tr("Signed off") if session != null and session.sign_off() else ""
 	_commit_button.tooltip_text = TooltipCard.text_for(button_text(), Actions.shortcut_text(&"changes.commit"),
-			PackedStringArray([fact]))
+			PackedStringArray([fact, signed_off]))
 	_reason.text = why
 	_reason.visible = not why.is_empty() and mode in ["merge", "cherry_pick"]
 
@@ -807,6 +894,7 @@ func commit_group_only(id: int, origin: Control = null) -> bool:
 		return false
 	_only_group = id
 	_push_after = false
+	_empty = false
 	if not can_commit_group_only():
 		_only_group = -1
 		return false
@@ -987,6 +1075,7 @@ func commit(origin: Control = null, push: bool = false) -> bool:
 		return false
 	_only_group = -1
 	_push_after = push
+	_empty = false
 	if _commits_unsaved():
 		unsaved.before_action(func() -> void: commit(origin, push))
 		return false
@@ -1010,7 +1099,7 @@ func ask_amend_pushed(origin: Control) -> void:
 
 
 ## The ▾ joined to the commit button's right edge: its menu, opening above
-## it, holds Commit and push.
+## it, holds Commit and push, Commit empty, Amend… and Sign off.
 func _build_more_button() -> void:
 	var row: HBoxContainer = HBoxContainer.new()
 	row.name = "CommitRow"
@@ -1035,7 +1124,12 @@ func _show_more_button(shown: bool) -> void:
 
 ## Opens the ▾'s menu above the commit button, right-aligned with the ▾.
 func open_more_menu() -> void:
-	var ids: Array = [&"changes.commit_group_only", &"changes.commit_push"] if _grouped() else [&"changes.commit_push"]
+	var ids: Array = [&"changes.commit_push", &"changes.commit_empty"]
+	if _grouped():
+		ids.push_front(&"changes.commit_group_only")
+	if not _amending:
+		ids.append_array([&"", &"commit.amend"])
+	ids.append_array([&"", &"changes.sign_off"])
 	if _more_menu.fill(ids) == 0:
 		return
 	_more_menu.reset_size()
@@ -1068,7 +1162,7 @@ func _submit_commit(origin: Control = null, skip_hooks: bool = false, unsigned: 
 	# A group picked a moment ago: its message, not the one the box still
 	# shows until `selection_changed` arrives.
 	_sync_group()
-	var can: bool = can_commit() if _only_group < 0 else can_commit_group_only()
+	var can: bool = can_commit_empty() if _empty else can_commit() if _only_group < 0 else can_commit_group_only()
 	if not can or (_amending and not session.is_amending()):
 		return false
 	_output.hide()
@@ -1076,7 +1170,9 @@ func _submit_commit(origin: Control = null, skip_hooks: bool = false, unsigned: 
 	_commit_unsigned.hide()
 	_skipped_hooks = skip_hooks
 	var message: PackedStringArray = _message()
-	if _only_group >= 0:
+	if _empty:
+		_job = session.commit_empty(message[0], message[1], skip_hooks, unsigned)
+	elif _only_group >= 0:
 		_job = session.commit_group_only(_only_group, message[0], message[1], skip_hooks, unsigned)
 	elif unsigned:
 		_job = session.commit_unsigned(message[0], message[1], skip_hooks)
@@ -1253,6 +1349,7 @@ func _on_job_finished(job: int, label: String, ok: bool, error: Dictionary) -> v
 	_job = -1
 	if ok:
 		_only_group = -1
+		_empty = false
 		if _amending:
 			cancel_amend()
 		else:

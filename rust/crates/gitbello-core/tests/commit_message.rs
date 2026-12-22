@@ -1,6 +1,7 @@
 //! What the commit box starts with and how a commit gets past hooks: the
 //! commit message template (`commit.template`), a hook's rejection named as
-//! one, and committing again without hooks, on real temporary repositories.
+//! one, and committing again without hooks; signing commits off and empty
+//! commits, on real temporary repositories.
 
 use crate::support;
 
@@ -207,4 +208,111 @@ fn skipping_hooks_finishes_a_merge_and_a_cherry_pick() {
         repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
         settle(&mut rt, &key);
     }
+}
+
+/// HEAD's `Signed-off-by` lines.
+fn sign_offs(repo: &TestRepo) -> Vec<String> {
+    repo.git(&[
+        "show",
+        "-s",
+        "--format=%(trailers:key=Signed-off-by,valueonly)",
+        "HEAD",
+    ])
+    .lines()
+    .filter(|l| !l.is_empty())
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Sign off, kept per repository and shared by its worktrees: a commit, an
+/// amend of a signed-off one (still one line), the commit that finishes a
+/// merge; and Commit empty, refused while something is ticked, amending or
+/// finishing a merge.
+#[test]
+fn signs_off_every_commit_and_commits_empty() {
+    use gitbello_core::merge::{FileChoice, MergeMode};
+    use support::rt::{ok, outcome, settle};
+
+    let repo = TestRepo::init();
+    repo.commit("f.txt", "base\n", "base");
+    repo.branch("other");
+    let linked = repo.add_worktree("task", "task");
+    let me = format!(
+        "{} <{}>",
+        repo.git(&["show", "-s", "--format=%cn", "HEAD"]),
+        repo.git(&["show", "-s", "--format=%ce", "HEAD"])
+    );
+    let (mut rt, key) = open(&repo);
+
+    // Off until it is turned on, for every worktree of the repository.
+    repo.write("f.txt", "one\n");
+    wait_changes(&mut rt, &key, 1);
+    let job = rt.commit(&key, "One\n".into(), false);
+    succeed(&mut rt, &key, job);
+    assert!(sign_offs(&repo).is_empty());
+    assert!(rt.set_sign_off(&key, true));
+    assert!(!rt.set_sign_off(&key, true), "already on");
+    let sibling = rt.open(&linked);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&sibling).is_some_and(|s| s.is_ready())
+    });
+    assert!(rt.sign_off(&sibling), "shared by the worktrees");
+
+    // An amend adds the line to a commit made without it; again, still once.
+    for subject in ["One, signed", "One, again"] {
+        let job = rt.begin_amend(&key, &repo.head());
+        succeed(&mut rt, &key, job);
+        settle(&mut rt, &key);
+        let message = repo.git(&["show", "-s", "--format=%b", "HEAD"]);
+        let job = rt.commit(&key, format!("{subject}\n\n{message}\n"), true);
+        succeed(&mut rt, &key, job);
+        assert_eq!(self::subject(&repo), subject);
+        assert_eq!(sign_offs(&repo), [me.as_str()], "{subject}");
+    }
+
+    // An empty commit: refused with a ticked file, which it leaves alone
+    // once unticked.
+    let empty = CommitOptions {
+        empty: true,
+        ..CommitOptions::default()
+    };
+    let why = |rt: &Runtime| rt.repo(&key).expect("open").commit_empty_block_reason();
+    repo.write("f.txt", "two\n");
+    wait_changes(&mut rt, &key, 1);
+    assert_eq!(why(&rt), Some("Untick every file first"));
+    assert!(rt.commit_with(&key, "Empty\n".into(), empty).is_none());
+    assert!(rt.pick_all(&key, false));
+    assert_eq!(why(&rt), None);
+    assert!(rt.commit(&key, "Not empty\n".into(), false).is_none());
+    let job = rt.commit_with(&key, "Empty\n".into(), empty);
+    succeed(&mut rt, &key, job);
+    assert_eq!(subject(&repo), "Empty");
+    assert_eq!(repo.git(&["diff", "--name-only", "HEAD~1", "HEAD"]), "");
+    assert_eq!(sign_offs(&repo), [me.as_str()]);
+    assert_eq!(repo.git(&["diff", "--name-only"]), "f.txt");
+    let job = rt.begin_amend(&key, &repo.head());
+    succeed(&mut rt, &key, job);
+    assert_eq!(why(&rt), Some("Finish or cancel amend first"));
+    rt.cancel_amend(&key);
+    repo.git(&["checkout", "--", "f.txt"]);
+    settle(&mut rt, &key);
+
+    // A merge that stopped on a conflict: its commit is signed off.
+    repo.checkout("other");
+    repo.commit("f.txt", "theirs\n", "theirs");
+    repo.checkout("main");
+    settle(&mut rt, &key);
+    outcome(&mut rt, &key, |rt| {
+        rt.merge(&key, "other", MergeMode::NoFastForward, None, false)
+    })
+    .expect("conflict");
+    ok(&mut rt, &key, |rt| {
+        rt.resolve_file(&key, Path::new("f.txt"), FileChoice::Theirs)
+    });
+    settle(&mut rt, &key);
+    assert_eq!(why(&rt), Some("Commit the merge first"));
+    let job = rt.commit(&key, "Merge other\n".into(), false);
+    succeed(&mut rt, &key, job);
+    assert_eq!(sign_offs(&repo), [me.as_str()]);
+    assert_eq!(repo.git(&["rev-list", "--count", "--merges", "HEAD"]), "1");
 }

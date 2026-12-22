@@ -44,6 +44,8 @@ pub struct RepoEntry {
     pub root_commit: Option<String>,
     /// What new worktrees of this repository get (UX.md New task).
     pub setup: WorktreeSetup,
+    /// Every commit made here gets your `Signed-off-by` line (Sign off).
+    pub sign_off: bool,
     /// This repository's own Folded files groups (docs/FOLDED_FILES.md).
     pub folded: Vec<FoldGroup>,
     /// Global Folded files groups switched off in this repository.
@@ -64,6 +66,7 @@ impl RepoEntry {
             last_opened_at: None,
             root_commit: None,
             setup: WorktreeSetup::default(),
+            sign_off: false,
             folded: Vec::new(),
             folded_global_off: Vec::new(),
             folded_generated_off: false,
@@ -116,6 +119,7 @@ impl RepoEntry {
             }
             _ => WorktreeSetup::default(),
         };
+        let sign_off = matches!(table.remove("sign_off"), Some(Value::Boolean(true)));
         let folded = crate::folded::parse_groups(table.remove("folded"));
         let folded_global_off = match table.remove("folded_global_off") {
             Some(Value::Array(items)) => items
@@ -136,6 +140,7 @@ impl RepoEntry {
             last_opened_at,
             root_commit,
             setup,
+            sign_off,
             folded,
             folded_global_off,
             folded_generated_off,
@@ -161,6 +166,9 @@ impl RepoEntry {
         }
         if let Some(root) = &self.root_commit {
             table.insert("root_commit".into(), Value::String(root.clone()));
+        }
+        if self.sign_off {
+            table.insert("sign_off".into(), Value::Boolean(true));
         }
         if !self.setup.is_empty() {
             let mut setup = Table::new();
@@ -385,6 +393,19 @@ impl RepoLibrary {
         true
     }
 
+    /// Sets whether commits made in `path` are signed off. Returns whether
+    /// it changed.
+    pub fn set_sign_off(&mut self, path: &Path, on: bool) -> bool {
+        let Some(i) = self.index(path) else {
+            return false;
+        };
+        if self.entries[i].sign_off == on {
+            return false;
+        }
+        self.entries[i].sign_off = on;
+        true
+    }
+
     /// Sets `path`'s own Folded files groups and the global ones switched off
     /// there. Returns whether it changed.
     pub fn set_folded(
@@ -447,6 +468,7 @@ impl RepoLibrary {
             entry.last_opened_at = entry.last_opened_at.max(other.last_opened_at);
             entry.added_at = entry.added_at.min(other.added_at);
             entry.pinned |= other.pinned;
+            entry.sign_off |= other.sign_off;
             entry.display_name = entry.display_name.or(other.display_name);
             if entry.setup.is_empty() {
                 entry.setup = other.setup;
@@ -880,7 +902,7 @@ mod tests {
     }
 
     #[test]
-    fn keeps_each_repositorys_worktree_setup() {
+    fn keeps_each_repositorys_worktree_setup_and_sign_off() {
         let dir = temp("setup");
         let file = dir.join(FILE_NAME);
         let (mut library, _) = RepoLibrary::load(Some(file.clone()), &[]);
@@ -896,13 +918,19 @@ mod tests {
             !library.set_setup(Path::new("/r/x"), setup.clone()),
             "not listed"
         );
+        assert!(library.set_sign_off(Path::new("/r/b"), true));
+        assert!(!library.set_sign_off(Path::new("/r/b"), true), "unchanged");
+        assert!(!library.set_sign_off(Path::new("/r/x"), true), "not listed");
         library.save().unwrap();
         let text = fs::read_to_string(&file).unwrap();
         assert!(text.contains("command = \"npm ci\""), "{text}");
+        assert_eq!(text.matches("sign_off = true").count(), 1, "{text}");
         assert_eq!(text.matches("[repo.setup]").count(), 1, "{text}");
         let (loaded, _) = RepoLibrary::load(Some(file), &[]);
         assert_eq!(loaded.get(Path::new("/r/a")).unwrap().setup, setup);
         assert!(loaded.get(Path::new("/r/b")).unwrap().setup.is_empty());
+        assert!(!loaded.get(Path::new("/r/a")).unwrap().sign_off);
+        assert!(loaded.get(Path::new("/r/b")).unwrap().sign_off);
         let _ = fs::remove_dir_all(&dir);
     }
 

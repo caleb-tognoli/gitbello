@@ -2534,6 +2534,24 @@ impl RepoState {
         }
         (self.selection.picked_count() == 0).then_some(commit_groups::NOTHING_INCLUDED_REASON)
     }
+
+    /// Why an empty commit cannot be made now (the summary aside), or
+    /// `None`: it needs every change unticked and one commit group.
+    pub fn commit_empty_block_reason(&self) -> Option<&'static str> {
+        match self.commit_mode() {
+            CommitMode::Merge => return Some("Commit the merge first"),
+            mode if mode.locks_picks() => return Some("Commit the cherry-pick first"),
+            _ => {}
+        }
+        match self.commit_block_reason(false) {
+            None => Some("Untick every file first"),
+            Some(commit_groups::NOTHING_INCLUDED_REASON) if self.selection.has_groups() => {
+                Some("Commit the groups first")
+            }
+            Some(commit_groups::NOTHING_INCLUDED_REASON) => None,
+            reason => reason,
+        }
+    }
 }
 
 /// Which of a repository's diffs: the changes panel's, the commit details
@@ -4346,18 +4364,33 @@ impl Runtime {
 
     /// [`Self::commit`] with every option; `skip_hooks` and `unsigned` also
     /// apply to the commit that finishes a merge, cherry-pick or revert.
+    /// `empty` commits nothing ([`RepoState::commit_empty_block_reason`]).
+    /// `sign_off` is the repository's setting ([`Self::sign_off`]), whatever
+    /// `options` says.
     pub fn commit_with(
         &self,
         key: &Path,
         message: String,
         options: CommitOptions,
     ) -> Option<JobId> {
+        let options = CommitOptions {
+            sign_off: self.sign_off(key),
+            ..options
+        };
         let amend = options.amend;
-        if !amend && self.repos.get(key).is_some_and(|s| s.run_ready()) {
+        if options.empty {
+            let state = self.repos.get(key)?;
+            if amend || state.commit_empty_block_reason().is_some() {
+                return None;
+            }
+        } else if !amend && self.repos.get(key).is_some_and(|s| s.run_ready()) {
             return self.commit_groups(key, &message, options);
         }
         let toplevel = self.toplevel_of(key)?;
-        let state = self.repos.get(key).filter(|s| s.can_commit(amend))?;
+        let state = self
+            .repos
+            .get(key)
+            .filter(|s| options.empty || s.can_commit(amend))?;
         if state.commit_mode().locks_picks() {
             // A merge or cherry-pick commits the index as it is; finishing a
             // run of several picks or reverts offers it as one undo.

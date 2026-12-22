@@ -228,7 +228,7 @@ func _commit_push(main: Main, page: RepoTab, session: RepoSession) -> void:
 	expect_eq(box.more_button().get_parent().get_child_count(), 2,
 			"the ▾'s row holds only the button and the ▾ (the undo strip and reason stay under it)")
 	box.open_more_menu()
-	expect_eq(box.more_menu().labels(), PackedStringArray(["Commit and push"]), "the ▾ offers Commit and push")
+	expect_eq(box.more_menu().labels()[0], "Commit and push", "the ▾ offers Commit and push first")
 	expect(box.more_menu().position.y + box.more_menu().size.y <= int(box.more_button().get_screen_position().y) + 1,
 			"its menu opens above the button")
 	box.more_menu().hide()

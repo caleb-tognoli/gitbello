@@ -2129,6 +2129,19 @@ func _register_change_actions() -> void:
 				return page.changes().commit_box().push_block_reason() if page != null and page.session != null \
 						else "No repository")
 	commit_push.in_text_fields = true
+	Actions.register(&"changes.commit_empty", "Commit empty", "Changes",
+			func() -> void: changes.call().commit_box().commit_empty(), PackedStringArray(),
+			func() -> bool: return in_changes.call() and changes.call().commit_box().can_commit_empty(),
+			func() -> String:
+				var why: String = _view_block(WorktreeView.View.CHANGES)
+				return why if not why.is_empty() else changes.call().commit_box().empty_block_reason())
+	Actions.set_visible(&"changes.commit_empty", func() -> bool:
+		return repo_ready.call() and changes.call().commit_box().offers_empty())
+	Actions.register(&"changes.sign_off", "Sign off", "Changes",
+			func() -> void: current_page().session.set_sign_off(not current_page().session.sign_off()),
+			PackedStringArray(), repo_ready, _repo_block)
+	Actions.set_checked(&"changes.sign_off", func() -> bool:
+		return repo_ready.call() and current_page().session.sign_off())
 	Actions.register(&"changes.commit_identity", "Commit as…", "Changes",
 			func() -> void: changes.call().commit_box().open_identity(), PackedStringArray(),
 			func() -> bool: return in_changes.call() and bool(changes.call().commit_box().identity().get("loaded", false)),
@@ -2508,21 +2521,39 @@ func _register_branch_actions() -> void:
 		var target: Dictionary = target_commit.call()
 		return not target.is_empty() \
 				and String(target["hash"]) != String(current_page().session.status().get("oid", ""))
-	Actions.register(&"commit.amend", "Amend…", "History",
+	# The commit acted on in History, else (in Changes) the last one.
+	var amend_target: Callable = func() -> Dictionary:
+		var target: Dictionary = commit.call()
+		if target.is_empty() and is_ready.call() and current_page().view == WorktreeView.View.CHANGES:
+			return current_page().changes().commit_box().amend_target()
+		return target
+	var amends_head: Callable = func() -> bool:
+		var target: Dictionary = amend_target.call()
+		return not target.is_empty() \
+				and String(target.get("hash", "")) == String(current_page().session.status().get("oid", ""))
+	var amend: ActionRegistry.Action = Actions.register(&"commit.amend", "Amend…", "History",
 			func() -> void:
-				var target: Dictionary = commit.call()
+				var target: Dictionary = amend_target.call()
 				current_page().show_view(WorktreeView.View.CHANGES)
 				current_page().changes().begin_amend(target),
 			PackedStringArray(["Ctrl+Shift+A"]),
 			func() -> bool:
-				return is_ready.call() and not commit.call().is_empty() \
-						and String(commit.call().get("hash", "")) == String(current_page().session.status().get("oid", "")) \
+				return is_ready.call() and amends_head.call() \
 						and not _feedback.is_busy(current_page().session) \
 						and current_page().changes().commit_box().can_amend(),
-			_says("Select HEAD in History"))
+			func() -> String:
+				var why: String = _repo_block()
+				if not why.is_empty():
+					return why
+				var in_changes_view: bool = current_page().view == WorktreeView.View.CHANGES
+				if not in_changes_view and not amends_head.call():
+					return "Select HEAD in History"
+				why = current_page().changes().commit_box().amend_block_reason()
+				return why if not why.is_empty() else "Wait for the running operation")
+	# From Changes the message field usually has the focus.
+	amend.in_text_fields = true
 	Actions.set_visible(&"commit.amend", func() -> bool:
-		return is_ready.call() and not commit.call().is_empty() \
-				and String(commit.call().get("hash", "")) == String(current_page().session.status().get("oid", "")))
+		return is_ready.call() and (current_page().view == WorktreeView.View.CHANGES or amends_head.call()))
 	Actions.register(&"commit.checkout", "Check out commit (detached)…", "History",
 			func() -> void: ops.call().checkout_commit(String(target_commit.call()["hash"]), String(target_commit.call()["subject"])),
 			PackedStringArray(), not_head,

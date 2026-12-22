@@ -212,6 +212,27 @@ impl Runtime {
         self.library_changed(changed)
     }
 
+    /// Whether commits made in the repository at `key` (any of its
+    /// worktrees) are signed off.
+    pub fn sign_off(&self, key: &Path) -> bool {
+        self.repos
+            .get(key)
+            .and_then(RepoState::library_key)
+            .and_then(|root| self.library.get(&root))
+            .is_some_and(|entry| entry.sign_off)
+    }
+
+    /// Sets whether commits made in the repository at `key` are signed off,
+    /// adding it to the library if needed. Returns whether it changed.
+    pub fn set_sign_off(&mut self, key: &Path, on: bool) -> bool {
+        let Some(root) = self.repos.get(key).and_then(RepoState::library_key) else {
+            return false;
+        };
+        let added = self.library.add(&root, crate::library::now());
+        let changed = self.library.set_sign_off(&root, on) || added;
+        self.library_changed(changed)
+    }
+
     /// Runs the repository's setup in new worktree `path`: the main
     /// worktree's untracked files its patterns match are copied (keeping
     /// files already there), then its command runs there. It runs beside

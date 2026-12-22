@@ -120,6 +120,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"changes.focus_message": &"GitCommit",
 	&"changes.commit": &"GitCommit",
 	&"changes.commit_push": &"GitPush",
+	&"changes.commit_empty": &"GitCommit",
 	&"changes.commit_identity": &"User",
 	&"changes.commit_profiles": &"User",
 	&"changes.discard": &"Remove",

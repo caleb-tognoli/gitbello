@@ -1,8 +1,9 @@
 extends Node
 ## The commit box in numbered shots per theme, each with a 2x crop of the
 ## box: the summary's character count (under 50 characters: no count, 59:
-## muted, 88: warning, and unfocused), the commit button's ▾ menu with Commit
-## and push (opening above it), then the box filled from
+## muted, 88: warning, and unfocused), the commit button's ▾ menu (opening
+## above it) with files ticked, then with nothing ticked and Sign off on,
+## and amend mode started from Changes; then the box filled from
 ## `commit.template` in both themes and a pre-commit hook's rejection with
 ## Commit anyway in both;
 ## then who commits, each in both themes: no name and email (the warning and
@@ -73,17 +74,27 @@ func _ready() -> void:
 			await _shot("%s-%s" % [entry[0], theme], box)
 		get_viewport().gui_release_focus()
 		await _shot("88-warning-unfocused-" + theme, box)
-		# The commit button's ▾ with Commit and push, opening above it.
+		# The commit button's ▾, opening above it: files ticked (Commit empty
+		# greyed), then nothing ticked with Sign off on (the button greyed).
 		box.set_message(String(SUMMARIES[0][1]), "")
-		box.open_more_menu()
-		var menu: ActionMenu = box.more_menu()
-		var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
-		var more: Rect2 = box.more_button().get_global_rect()
-		var menu_at: Vector2i = Vector2i(Vector2(more.end.x, more.position.y) * scale) - menu.size
-		print("MORE %s tooltip=%s enabled=%s" % [menu.labels(true), box.more_button().tooltip_text.c_escape(),
-				Actions.is_enabled(&"changes.commit_push")])
-		await _shot("commit-and-push-menu-" + theme, box, menu, Rect2i(menu_at, menu.size))
-		menu.hide()
+		await _menu_shot("more-menu-" + theme, box)
+		session.pick_all(false)
+		Actions.run_action(&"changes.sign_off")
+		box.set_message("Run CI again", "")
+		if not await _wait(func() -> bool: return box.can_commit_empty() and not box.can_commit()):
+			return
+		await _menu_shot("more-menu-nothing-ticked-" + theme, box)
+		print("SIGN OFF tooltip=%s" % (box.get_node("%CommitButton") as Button).tooltip_text.c_escape())
+		Actions.run_action(&"changes.sign_off")
+		session.pick_all(true)
+		# Amend started from Changes.
+		if not await _wait(func() -> bool: return Actions.is_enabled(&"commit.amend")):
+			return
+		Actions.run_action(&"commit.amend")
+		if not await _wait(func() -> bool: return box.is_amend() and box.can_commit()):
+			return
+		await _shot("amend-from-changes-" + theme, box)
+		box.cancel_amend()
 	# Both template shots before the hook's: a rejected commit's output stays
 	# in the box until the next attempt.
 	for theme: String in ["dark", "light"]:
@@ -115,6 +126,18 @@ func _ready() -> void:
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## The ▾'s menu drawn in above the commit button, its items printed.
+func _menu_shot(shot_name: String, box: CommitBox) -> void:
+	box.open_more_menu()
+	var menu: ActionMenu = box.more_menu()
+	var scale: Vector2 = get_viewport().get_screen_transform().get_scale()
+	var more: Rect2 = box.more_button().get_global_rect()
+	var menu_at: Vector2i = Vector2i(Vector2(more.end.x, more.position.y) * scale) - menu.size
+	print("MORE %s sign_off=%s" % [menu.labels(true), Actions.get_action(&"changes.sign_off").is_checked()])
+	await _shot(shot_name, box, menu, Rect2i(menu_at, menu.size))
+	menu.hide()
 
 
 ## Who commits: nobody and Commit as… then; the first profile saved in the

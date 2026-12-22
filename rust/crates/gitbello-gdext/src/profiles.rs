@@ -246,9 +246,9 @@ impl RepoSession {
             return -1;
         };
         let options = CommitOptions {
-            amend: false,
             skip_hooks,
             unsigned: true,
+            ..CommitOptions::default()
         };
         job_id(runtime_cell::with(|rt| rt.commit_with(self.key(), message, options)).flatten())
     }

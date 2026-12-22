@@ -5883,9 +5883,56 @@ impl RepoSession {
         let options = CommitOptions {
             amend,
             skip_hooks: true,
-            unsigned: false,
+            ..CommitOptions::default()
         };
         job_id(runtime_cell::with(|rt| rt.commit_with(&self.key, message, options)).flatten())
+    }
+
+    /// Commit empty: a commit without changes (`--allow-empty`), only with
+    /// nothing ticked (`commit_empty_block_reason`); `skip_hooks` and
+    /// `unsigned` as after a failed commit. Label `commit`.
+    #[func]
+    fn commit_empty(
+        &self,
+        summary: GString,
+        body: GString,
+        skip_hooks: bool,
+        unsigned: bool,
+    ) -> i64 {
+        let Some(message) = commit_message(&summary.to_string(), &body.to_string()) else {
+            return -1;
+        };
+        let options = CommitOptions {
+            skip_hooks,
+            unsigned,
+            empty: true,
+            ..CommitOptions::default()
+        };
+        job_id(runtime_cell::with(|rt| rt.commit_with(&self.key, message, options)).flatten())
+    }
+
+    /// Why an empty commit cannot be made now (`Untick every file first`,
+    /// ...), or "" when it can (the summary aside).
+    #[func]
+    fn commit_empty_block_reason(&self) -> GString {
+        match self.read(|s| s.commit_empty_block_reason()) {
+            Some(reason) => GString::from(reason.unwrap_or_default()),
+            None => GString::from("Opening the repository"),
+        }
+    }
+
+    /// Whether commits made in this repository get your `Signed-off-by`
+    /// line (kept per repository, shared by its worktrees).
+    #[func]
+    fn sign_off(&self) -> bool {
+        runtime_cell::with(|rt| rt.sign_off(&self.key)).unwrap_or(false)
+    }
+
+    /// Turns Sign off on or off for this repository. Returns whether it
+    /// changed (`Core.library_changed` follows).
+    #[func]
+    fn set_sign_off(&self, on: bool) -> bool {
+        runtime_cell::with(|rt| rt.set_sign_off(&self.key, on)).unwrap_or(false)
     }
 
     /// Reads HEAD's newest `count` commits without the history graph; they

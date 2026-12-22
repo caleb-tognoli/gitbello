@@ -416,9 +416,16 @@ fn groups_commit_as_a_run_with_one_undo() {
     repo.write("n.txt", "new\n");
     settle(&mut rt, &key);
     set_hook(&repo, Some(HOOK));
+    // Sign off covers every commit of a run.
+    assert!(rt.set_sign_off(&key, true));
     let job = rt.commit(&key, String::new(), false);
     succeed(&mut rt, &key, job);
     assert_eq!(subjects(&repo, &start), ["Second", "First", "Third"]);
+    let signed =
+        |rev: &str| repo.git(&["show", "-s", "--format=%(trailers:key=Signed-off-by)", rev]);
+    assert!(!signed("HEAD").is_empty(), "Third");
+    assert!(!signed("HEAD~1").is_empty(), "First");
+    assert!(signed("HEAD~2").is_empty(), "Second, before it was on");
     assert_eq!(at(&repo, "HEAD", "n.txt"), "new\n", "the run's snapshot");
     assert_eq!(
         repo.git(&["diff", "--name-only"]),

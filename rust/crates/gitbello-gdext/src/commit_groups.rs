@@ -281,9 +281,9 @@ impl RepoSession {
         };
         let message = commit_message(&summary.to_string(), &body.to_string()).unwrap_or_default();
         let options = CommitOptions {
-            amend: false,
             skip_hooks,
             unsigned,
+            ..CommitOptions::default()
         };
         job_out(
             runtime_cell::with(|rt| rt.commit_group_only(self.key(), id, &message, options))

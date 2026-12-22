@@ -118,7 +118,7 @@ No shelves
 	var palette: CommandPalette = main.palette()
 	palette.open()
 	palette.set_query("…")
-	expect_eq(_palette_hint(palette, &"commit.amend"), "Seleziona HEAD in Cronologia",
+	expect_eq(_palette_hint(palette, &"commit.amend"), "Apri un repository",
 			"unavailable commands retain compact hints in Italian")
 	L10n.set_choice("en")
 	for frame: int in 6:
@@ -132,7 +132,7 @@ No shelves
 	expect_eq(palette._query.text, "…", "language changes preserve the palette query")
 	expect_eq(palette._query.placeholder_text, "Type a command, file or branch…",
 			"palette placeholder updates live")
-	expect_eq(_palette_hint(palette, &"commit.amend"), "Select HEAD in History",
+	expect_eq(_palette_hint(palette, &"commit.amend"), "Open a repository",
 			"visible unavailable-command hints update live")
 	palette.close()
 	L10n.set_choice("it")

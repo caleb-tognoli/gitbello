@@ -708,6 +708,18 @@ static func _add_buttons(theme: Theme, p: Palette, focus: StyleBox) -> void:
 	# different sizes (Enter still presses the focused half)
 	theme.set_stylebox(&"focus", &"SplitPrimaryButton", StyleBoxEmpty.new())
 	theme.set_stylebox(&"focus", &"SplitMenuButton", StyleBoxEmpty.new())
+	# The ▾ while the button beside it is greyed: as quiet, but clickable
+	_variation(theme, &"SplitMenuButtonQuiet", &"SplitMenuButton")
+	for state: Array in [[&"normal", p.raised], [&"hover", p.hover], [&"pressed", p.hover], [&"hover_pressed", p.hover]]:
+		var quiet: StyleBoxFlat = _box(state[1], 4, Vector4(SPLIT_ARROW_PADDING, margins.y, SPLIT_ARROW_PADDING, margins.w))
+		quiet.corner_radius_top_left = 0
+		quiet.corner_radius_bottom_left = 0
+		quiet.border_width_left = 1
+		quiet.border_color = p.border
+		theme.set_stylebox(state[0], &"SplitMenuButtonQuiet", quiet)
+	for color: StringName in [&"icon_normal_color", &"icon_hover_color", &"icon_focus_color",
+			&"icon_pressed_color", &"icon_hover_pressed_color"]:
+		theme.set_color(color, &"SplitMenuButtonQuiet", p.text)
 	# A toolbar button with a ▾ part (SplitButton): one raised button, a
 	# full-height line before the ▾
 	_variation(theme, &"SplitButton", &"Button")

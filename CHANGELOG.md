@@ -11,6 +11,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   selection touches, above or below it, and **Ctrl+Shift+K** deletes them whole without
   touching the clipboard; each is one undo step.
 
+### Amend, Sign off and Commit empty beside Commit
+- The commit button's ▾ has three more items, and opens even while the button is greyed:
+  - **Amend…** works from Changes (also Ctrl+Shift+A while typing the message, and the Commit
+    menu), without going to History first.
+  - **Sign off** adds your `Signed-off-by` line to every commit you make in the repository,
+    until you turn it off.
+  - **Commit empty** makes a commit without changes, once nothing is ticked.
+
 ### Files by path in Search
 - A `path:` chip without text lists the files it picks, in the working copy or a commit, up
   to 1,000; select one to preview it.

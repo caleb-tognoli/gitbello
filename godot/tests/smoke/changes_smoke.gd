@@ -356,7 +356,16 @@ func run() -> void:
 	var cancel: Button = view.get_node("%CancelAmend") as Button
 	expect(not amend_header.visible, "normal commits have no amend header")
 	expect(view.find_child("Amend", true, false) == null, "there is no permanent amend checkbox")
-	expect(not Actions.is_enabled(&"commit.amend"), "amend starts from History, not the normal draft")
+	box.set_message("Next task", "Keep this draft")
+	# Amend from Changes takes the last commit, also while typing.
+	box.focus_summary()
+	press("Ctrl+Shift+A")
+	expect(await wait_until(func() -> bool: return box.is_amend() and box.can_commit()), "Ctrl+Shift+A amends from Changes")
+	expect(not "Amend…" in _more_labels(box), "the ▾ has no Amend while amending")
+	expect(not "Commit empty" in _more_labels(box), "nor Commit empty")
+	box.cancel_amend()
+	expect_eq([box.summary(), box.body()], ["Next task", "Keep this draft"], "Cancel brings the draft back")
+	await _check_empty_and_sign_off(session, box, repo)
 	box.set_message("Next task", "Keep this draft")
 	page.show_view(WorktreeView.View.HISTORY)
 	var history: HistoryView = page.history()
@@ -541,3 +550,40 @@ func _diff_has(diff: DiffView, needle: String) -> bool:
 func _head_subject(session: RepoSession) -> String:
 	var rows: Array[Dictionary] = session.graph_rows(0, 1)
 	return String(rows[0]["subject"]) if not rows.is_empty() else ""
+
+
+func _more_labels(box: CommitBox) -> PackedStringArray:
+	box.open_more_menu()
+	var labels: PackedStringArray = box.more_menu().labels()
+	box.more_menu().hide()
+	return labels
+
+
+## The ▾ with nothing to commit: clickable beside the greyed button, with
+## Commit empty waiting for a summary and Sign off kept per repository.
+func _check_empty_and_sign_off(session: RepoSession, box: CommitBox, repo: String) -> void:
+	var labels: PackedStringArray = _more_labels(box)
+	for label: String in ["Commit and push", "Commit empty", "Amend…", "Sign off"]:
+		expect(label in labels, "the ▾ offers %s: %s" % [label, labels])
+	expect(not box.can_commit() and not box.more_button().disabled, "the ▾ opens while the button is greyed")
+	box.set_message("", "")
+	expect(not Actions.is_enabled(&"changes.commit_empty"), "Commit empty waits for a summary")
+	expect_eq(box.empty_block_reason(), "Write a summary", "and says so")
+
+	expect(Actions.run_action(&"changes.sign_off"), "Sign off turns on")
+	expect(session.sign_off() and Actions.get_action(&"changes.sign_off").is_checked(), "it is on for the repository")
+	expect(await wait_until(func() -> bool:
+		return (box.get_node("%CommitButton") as Button).tooltip_text.contains("Signed off")), "the button's tooltip says so")
+	box.set_message("Run CI again", "")
+	var head: String = String(session.status().get("oid", ""))
+	expect(Actions.run_action(&"changes.commit_empty"), "Commit empty starts")
+	expect(await wait_until(func() -> bool:
+		return not box.is_busy() and String(session.status().get("oid", "")) != head), "an empty commit is made")
+	var output: Array = []
+	OS.execute("git", ["-C", repo, "log", "-1", "--format=%s|%(trailers:key=Signed-off-by,valueonly)"], output)
+	expect(String(output[0]).begins_with("Run CI again|") and String(output[0]).contains("@"), "signed off: %s" % output[0])
+	Actions.run_action(&"changes.sign_off")
+	expect(not session.sign_off(), "Sign off turns off again")
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"commit.undo")), "the empty commit can be undone")
+	Actions.run_action(&"commit.undo")
+	expect(await wait_until(func() -> bool: return String(session.status().get("oid", "")) == head), "Undo takes it back")

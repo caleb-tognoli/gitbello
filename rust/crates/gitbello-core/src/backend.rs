@@ -1712,6 +1712,12 @@ pub struct CommitOptions {
     /// Commit unsigned (`-c commit.gpgsign=false`), after signing failed
     /// ([`GitErrorKind::SigningFailed`]).
     pub unsigned: bool,
+    /// Commit nothing (`--allow-empty`), only with nothing ticked.
+    pub empty: bool,
+    /// End the message with the committer's `Signed-off-by` line
+    /// (`--signoff`; git leaves out one already at the end). The runtime
+    /// sets it from the repository's Sign off setting.
+    pub sign_off: bool,
 }
 
 /// The remotes' web host keys ([`crate::web_links::WEB_HOST_KEY`]), as a
@@ -4901,9 +4907,12 @@ impl CliBackend {
         commit = commit.args(["commit", "-F", "-"]);
         if options.amend {
             commit = commit.arg("--amend");
-            if write.base.is_some() {
-                commit = commit.arg("--allow-empty");
-            }
+        }
+        if options.empty || (options.amend && write.base.is_some()) {
+            commit = commit.arg("--allow-empty");
+        }
+        if options.sign_off {
+            commit = commit.arg("--signoff");
         }
         if options.skip_hooks {
             commit = commit.arg("--no-verify");

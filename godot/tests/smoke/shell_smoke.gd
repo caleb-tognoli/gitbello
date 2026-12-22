@@ -465,7 +465,7 @@ func _check_palette(main: Main) -> void:
 			&"test.palette_probe_d", &"test.palette_probe_e"]:
 		Actions.unregister(id)
 	var previous_view: WorktreeView.View = main.current_page().view
-	main.current_page().show_view(WorktreeView.View.CHANGES)
+	main.current_page().show_view(WorktreeView.View.COMPARE)
 	palette.open()
 	palette.set_query("amend")
 	await get_tree().process_frame
