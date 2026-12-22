@@ -90,7 +90,7 @@ A changed key is never replaced: the user fixes known_hosts themself, as ssh's w
 
 ## Stand-in hosts
 
-Once a test calls `ssh::enable_stand_in()`, or `GITBELLO_SSH_STANDIN=1` is set, hosts named `*.standin` run the same protocol through a local `sh` (Git Bash's on Windows, where host paths are `/c/…`). No ssh server is needed. A few names fake failures:
+Once a test calls `ssh::enable_stand_in()`, or `GITBELLO_SSH_STANDIN=1` is set, hosts named `*.standin` run the same protocol through a local `sh` (Git Bash's on Windows, where host paths are `/c/…`). No ssh server is needed. The pool is the process's, so tests running side by side share a host's sessions, and a test that changes a host's settings closes them: each test uses a host name of its own (`each_answering_stand_in_host_belongs_to_one_test` checks it). A few names fake failures:
 
 | host | behaves like |
 |---|---|

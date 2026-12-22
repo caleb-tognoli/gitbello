@@ -4,14 +4,16 @@
 
 use crate::support;
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gitbello_core::files::{self, FileKind};
 use gitbello_core::git::{CancelToken, GitErrorKind, GitVersion};
-use gitbello_core::ssh::{self, ConnState, ConnectClass, Host};
+use gitbello_core::ssh::{self, ConnState, ConnectClass, Host, RemoteError};
 use support::{TempDir, TestRepo};
 
 /// A local folder as a stand-in host path (`/c/…` on Windows, for Git Bash).
@@ -38,6 +40,56 @@ fn sh(host: &str, code: &str) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
+/// A token cancelled once `file` is there (or after 20 s).
+fn cancel_once_there(file: &Path) -> (CancelToken, JoinHandle<()>) {
+    let token = CancelToken::new();
+    let (canceller, watched) = (token.clone(), file.to_owned());
+    let started = Instant::now();
+    let thread = std::thread::spawn(move || {
+        while !watched.exists() && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        canceller.cancel();
+    });
+    (token, thread)
+}
+
+/// The tests run side by side over one pool of sessions per host: one that
+/// changes a host's settings closes the sessions another counts on there.
+/// So each host that answers is named by one test only.
+#[test]
+fn each_answering_stand_in_host_belongs_to_one_test() {
+    const REFUSING: &[&str] = &["offline", "changed", "nokey", "oldgit"];
+    let mut owners: HashMap<String, String> = HashMap::new();
+    for source in [
+        include_str!("ssh.rs"),
+        include_str!("ssh_files.rs"),
+        include_str!("ssh_hosts.rs"),
+    ] {
+        let code: String = source
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        for test in code.split("#[test]\nfn ").skip(1) {
+            let name = test.split('(').next().unwrap_or_default();
+            for (at, _) in test.match_indices(".standin") {
+                let host = test[..at]
+                    .rsplit(|c: char| !c.is_ascii_alphanumeric())
+                    .next()
+                    .unwrap_or_default()
+                    .to_lowercase();
+                if host.is_empty() || REFUSING.contains(&host.as_str()) {
+                    continue;
+                }
+                let owner = owners.entry(host.clone()).or_insert_with(|| name.into());
+                assert_eq!(owner, name, "both use {host}.standin");
+            }
+        }
+    }
+    assert!(owners.len() > 5, "{owners:?}");
+}
+
 #[test]
 fn git_runs_on_a_stand_in_host() {
     ssh::enable_stand_in();
@@ -55,7 +107,7 @@ fn git_runs_on_a_stand_in_host() {
         "--initial-branch=main",
         &support::path_arg(&work),
     ]);
-    let repo = standin_url("box.standin", &work);
+    let repo = standin_url("git.standin", &work);
     let runner = source.app_runner();
 
     // Fetch, with progress lines as they come.
@@ -165,18 +217,13 @@ fn git_runs_on_a_stand_in_host() {
 
     // Cancel: the alias (a child of git) writes its pid, then sleeps. Wait
     // for the pid, cancel, and the whole process group is gone at once.
+    // Git Bash's `kill` can take longer on a busy machine than the 10 s a
+    // cancel waits (3 to 55 s measured; it is slow on programs that are not
+    // MSYS ones, such as git.exe): the session is then rightly dropped, so
+    // Windows allows for that wait here and checks reuse below.
     let pid_file = source.sibling("alias.pid");
-    let session_before = sh("box.standin", "echo $PPID");
-    let token = CancelToken::new();
-    let canceller = token.clone();
-    let watched = pid_file.clone();
     let started = Instant::now();
-    let cancel = std::thread::spawn(move || {
-        while !watched.exists() && started.elapsed() < Duration::from_secs(20) {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        canceller.cancel();
-    });
+    let (token, cancel) = cancel_once_there(&pid_file);
     let alias = format!(
         "alias.slow=!echo $$ > '{}'; exec sleep 30",
         host_path(&pid_file)
@@ -189,11 +236,8 @@ fn git_runs_on_a_stand_in_host() {
         .unwrap_err();
     cancel.join().unwrap();
     assert_eq!(err.kind, GitErrorKind::Cancelled);
-    assert!(
-        started.elapsed() < Duration::from_secs(10),
-        "{:?}",
-        started.elapsed()
-    );
+    let limit = Duration::from_secs(if cfg!(windows) { 25 } else { 10 });
+    assert!(started.elapsed() < limit, "{:?}", started.elapsed());
     let pid = std::fs::read_to_string(&pid_file).unwrap();
     // Git for Windows starts the alias's shell outside the request's
     // process group, so only a Unix host is checked here (the Docker test
@@ -201,7 +245,7 @@ fn git_runs_on_a_stand_in_host() {
     if cfg!(unix) {
         assert_eq!(
             sh(
-                "box.standin",
+                "git.standin",
                 &format!(
                     "kill -0 {} 2>/dev/null && echo alive || echo gone",
                     pid.trim()
@@ -210,8 +254,21 @@ fn git_runs_on_a_stand_in_host() {
             "gone"
         );
     }
-    // The cancelled session was used again, not replaced.
-    assert_eq!(sh("box.standin", "echo $PPID"), session_before);
+
+    // A cancelled request's session is used again, not replaced: here one
+    // that Git Bash's `kill` stops at once too.
+    let session_before = sh("git.standin", "echo $PPID");
+    let ready = source.sibling("sleep.pid");
+    let (token, cancel) = cancel_once_there(&ready);
+    let code = format!(
+        "echo $$ > {}; exec sleep 30",
+        ssh::quote(&host_path(&ready))
+    );
+    let host = Host::parse("git.standin").unwrap();
+    let err = ssh::run(&host, &code, b"", Some(&token), &mut |_| {}).unwrap_err();
+    cancel.join().unwrap();
+    assert!(matches!(err, RemoteError::Cancelled { .. }), "{err:?}");
+    assert_eq!(sh("git.standin", "echo $PPID"), session_before);
 
     // Every call is in the command log, under the repository's URL.
     assert!(runner
