@@ -773,6 +773,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   Markdown fences (`latex`, `tex`, `bibtex`, `bib`). Math is tinted as code across lines, and
   `minted` and `lstlisting` blocks are coloured in their language.
 
+### Fixes
+- A save in the conflict resolver no longer marks the file resolved, with its markers
+  still in it, when a background check read it half written.
+- With `diff.algorithm=histogram`, a diff you type in matches git 2.54 and later, which
+  re-diff changes that moved.
+- Open in History on a commit of another branch selects that commit, not HEAD.
+- On Linux and macOS, the app no longer closes without a word when git exits before
+  reading what gitbello sends it.
+
 ## 1.3.0
 
 ### History filter

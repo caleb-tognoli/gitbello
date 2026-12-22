@@ -130,13 +130,11 @@ fn a_fast_forward_names_its_branch_until_main_is_pushed() {
     ok(&mut rt, &key, |rt| {
         rt.merge(&key, "feat", MergeMode::FastForwardOnly, None, false)
     });
+    // HEAD's info (whether it is pushed) follows the merge.
     poll_until(&mut rt, |rt, _| {
         rt.merged_branch(&key) == merged("feat", true)
+            && rt.repo(&key).unwrap().undoable_commit().is_none()
     });
-    assert!(
-        rt.repo(&key).unwrap().undoable_commit().is_none(),
-        "pushed: nothing to undo"
-    );
     repo.git(&["push", "-q", "origin", "main"]);
     settle(&mut rt, &key);
     poll_until(&mut rt, |rt, _| rt.merged_branch(&key).is_none());

@@ -194,7 +194,13 @@ struct Com(*mut c_void);
 
 impl Com {
     fn new(pointer: *mut c_void) -> Option<Self> {
-        (!pointer.is_null()).then_some(Self(pointer))
+        // Not `then_some`: it would build a `Com(NULL)` and drop it,
+        // calling Release through a null vtable.
+        if pointer.is_null() {
+            None
+        } else {
+            Some(Self(pointer))
+        }
     }
 
     /// The address in vtable slot `index`.

@@ -317,6 +317,14 @@ impl Draft {
                     draft.clean_crlf = false;
                 }
             }
+            // git before 2.54 left histogram's shifted groups alone.
+            if !draft.matches_git && draft.options.algorithm == xdiff::Algorithm::Histogram {
+                draft.options.rediff_shifted = false;
+                draft.matches_git = same(&draft);
+                if !draft.matches_git {
+                    draft.options.rediff_shifted = true;
+                }
+            }
         }
         Ok(draft)
     }

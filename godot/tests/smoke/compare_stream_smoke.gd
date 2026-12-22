@@ -180,7 +180,8 @@ func _build_repo(repo: String) -> void:
 		write_file(repo.path_join(base + ".txt"), _lines(base, 20))
 	_git(repo, ["commit", "-q", "-am", "edit a and b"])
 	write_file(repo.path_join("c.txt"), _lines("c", 30))
-	write_file(repo.path_join("n.txt"), "new file\nwith a needle\n")
+	# Long enough that c.txt's card can scroll to the top at any window height.
+	write_file(repo.path_join("n.txt"), "new file\nwith a needle\n" + _lines("n", -1).repeat(4))
 	_git(repo, ["add", "."])
 	_git(repo, ["commit", "-q", "-m", "edit c, add n"])
 	_git(repo, ["checkout", "-q", "main"])

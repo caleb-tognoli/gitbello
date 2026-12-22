@@ -67,10 +67,12 @@ func run() -> void:
 	view.split_offset = -int(view.size.x)
 	expect(await wait_until(func() -> bool: return stream.panel_of_file(a).conflict_legend_shown()),
 			"the legend on a wide card: card %.0f" % stream.panel_of_file(a).size.x)
+	var wide: float = stream.panel_of_file(a).size.x
 	view.split_offset = int(view.size.x) - 480
+	# As narrow as the card goes (fonts set its minimum: wider on Linux).
 	var fits: bool = await wait_until(func() -> bool:
 		var card: DiffPanel = stream.panel_of_file(a)
-		return (card != null and card.size.x <= 480.0 and not card.conflict_legend_shown()
+		return (card != null and card.size.x < wide - 200.0 and not card.conflict_legend_shown()
 				and card.header_panel().get_combined_minimum_size().x <= card.size.x))
 	var narrow: DiffPanel = stream.panel_of_file(a)
 	expect(fits, "a narrow card's header fits: card %.0f, header %.0f, legend %s" % [
@@ -171,8 +173,8 @@ func run() -> void:
 	card_b.view().grab_focus()
 	card_b.view().select_only(card_b.view().find_block_header(-1, true, 0))
 	expect(Actions.run_action(&"conflict.use_theirs"), "Alt+T on b.txt")
-	expect(await wait_until(func() -> bool: return stream.selected_file == gone), "on to gone.txt")
-	expect(await wait_until(func() -> bool: return not _conflicted(stream, b)), "b.txt resolved")
+	expect(await wait_until(func() -> bool: return stream.selected_file == gone), "on to gone.txt: on %s" % stream.path_of_file(stream.selected_file))
+	expect(await wait_until(func() -> bool: return not _conflicted(stream, b)), "b.txt resolved: %s" % _why(repo, "b.txt"))
 
 	# Undo: b.txt conflicted again, its card in view with the cursor on its block.
 	expect(Actions.run_action(&"conflict.undo"), "Undo the choice")
@@ -235,7 +237,7 @@ func run() -> void:
 	# A choice in another card asks nothing: b.txt's block, by its button.
 	card_b = await _card(stream, b)
 	card_b.view().block_action.emit(0, "theirs")
-	expect(await wait_until(func() -> bool: return not _conflicted(stream, b)), "b.txt resolved")
+	expect(await wait_until(func() -> bool: return not _conflicted(stream, b)), "b.txt resolved: %s" % _why(repo, "b.txt"))
 	expect(unsaved.open_dialog() == null and unsaved.is_dirty(), "no question; a.txt still unsaved")
 	expect(FileAccess.get_file_as_string(repo.path_join("b.txt")).contains("b 2 feat\n"), "theirs written")
 
@@ -251,7 +253,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return _dialog_text(unsaved).contains("Save and proceed")),
 			"a choice in the unsaved card asks to save: %s" % _dialog_text(unsaved))
 	unsaved.answer("ok")
-	expect(await wait_until(func() -> bool: return not _conflicted(stream, a), 10_000), "a.txt resolved")
+	expect(await wait_until(func() -> bool: return not _conflicted(stream, a), 10_000), "a.txt resolved: %s" % _why(repo, "a.txt"))
 	var text_a: String = FileAccess.get_file_as_string(repo.path_join("a.txt"))
 	expect(text_a.begins_with("a 1!\n") and text_a.contains("a 10 main\na 10 feat\n"), "saved, then both sides: %s" % text_a)
 	expect(not unsaved.is_dirty(), "nothing unsaved")
@@ -326,6 +328,13 @@ static func _dialog_text(unsaved: UnsavedEdits) -> String:
 		return "(no question)"
 	var alternative: String = dialog.alternative_button().text if dialog.alternative_button().visible else ""
 	return "|".join([dialog.title, dialog.get_ok_button().text, alternative, dialog.question_text()])
+
+
+## What git and the file say when a file stays conflicted.
+static func _why(repo: String, path: String) -> String:
+	var text: String = FileAccess.get_file_as_string(repo.path_join(path))
+	return "unmerged=[%s] markers=%s" % [_git(repo, ["ls-files", "-u", "--", path]).replace("\n", "; "),
+			text.contains("<<<<<<<") or text.contains(">>>>>>>")]
 
 
 static func _conflicted(stream: DiffStream, file: int) -> bool:

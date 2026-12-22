@@ -117,9 +117,12 @@ func _check(main: Main, repo: String, inside: String, folder: String, global: St
 	expect_eq(dialog.selected_key(), work_key, "without picking it")
 	press("Enter", dialog)
 	expect_eq(dialog.selected_key(), home_key, "Enter picks it")
-	await get_tree().process_frame
+	# The pick rebuilds the list: Up waits for the focus to come back.
+	expect(await wait_until(func() -> bool: return dialog.gui_get_focus_owner() == dialog.row(home_key)),
+			"the picked row keeps the focus: %s" % dialog.gui_get_focus_owner())
 	press("Up", dialog)
-	await get_tree().process_frame
+	expect(await wait_until(func() -> bool: return dialog.gui_get_focus_owner() == dialog.row(work_key)),
+			"Up moves back: %s" % dialog.gui_get_focus_owner())
 	press("Enter", dialog)
 	expect_eq(dialog.selected_key(), work_key, "Up and Enter go back")
 

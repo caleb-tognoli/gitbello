@@ -146,6 +146,10 @@ func run() -> void:
 	expect(Actions.run_action(&"commit.undo"), "Undo runs")
 	expect(await wait_until(func() -> bool: return _git(repo, ["log", "-1", "--format=%s"]) == "base" \
 			and chips.groups().size() == 2), "the run is undone with its groups back")
+	# The next run reads the changes from a status of the HEAD the undo left.
+	expect(await wait_until(func() -> bool:
+		return String(session.status().get("oid", "")) == _git(repo, ["rev-parse", "HEAD"])),
+			"the status follows the undo")
 
 	# A hook rejecting the second of three commits stops the run there.
 	chips.pick(-1)

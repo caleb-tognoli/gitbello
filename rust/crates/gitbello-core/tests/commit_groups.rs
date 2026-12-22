@@ -392,9 +392,13 @@ fn groups_commit_as_a_run_with_one_undo() {
     assert_eq!(subjects(&repo, &start), ["Second"]);
     assert_eq!(at(&repo, "HEAD", "f.txt"), BASE.replace("k\n", "k\nx\nx\n"));
     assert_eq!(names(&rt, &key), ["First", "Third", ""]);
+    // The diff reloads after the commit.
+    settle(&mut rt, &key);
     assert_eq!(owned(&mut rt, &key), ["-b:1", "+B:1", "-f:0", "+F:0"]);
     // Undo commit waits for HEAD's info.
-    settle(&mut rt, &key);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| s.undoable_commit().is_some())
+    });
     let head = repo.head();
     let job = rt.undo_commit(&key, &head, UndoMode::KeepChanges);
     let events = poll_until(&mut rt, |_, ev| result(ev, job.expect("job")).is_some());
@@ -445,7 +449,9 @@ fn groups_commit_as_a_run_with_one_undo() {
     assert_eq!(pushed, repo.head());
     // Once HEAD's details are read again after the push.
     settle(&mut rt, &key);
-    assert!(rt.repo(&key).expect("open").group_run_undo().is_none());
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| s.group_run_undo().is_none())
+    });
 }
 
 /// `l1`..`l20`.

@@ -678,6 +678,9 @@ func reveal_commit(oid: String, in_head: bool, file: String = "") -> void:
 	_head_pending = false
 	_follow_head = false
 	if not in_head and not bool(session.history_info().get("all_branches", false)):
+		# The reload this starts is announced after the history's state
+		# changes: until it is, the commit is still on its way (not HEAD).
+		_graph_loading = true
 		set_all_branches(true)
 		return
 	# Nothing may be on its way: fall back to the newest commit then.

@@ -469,8 +469,15 @@ fn a_resolver_read_a_save_overtakes_is_read_again() {
         std::thread::sleep(Duration::from_millis(5 * (round as u64 % 5)));
         assert!(rt.save_draft(&key, false).is_some());
         poll_until(&mut rt, |rt, _| {
-            let shown = resolver(rt, &key).0;
-            assert!(shown.contains(&typing), "round {round}: {shown}");
+            // Between a read and the one after it there may be no file.
+            let shown = rt
+                .repo(&key)
+                .and_then(|s| s.conflict())
+                .and_then(|c| c.file())
+                .map(|f| String::from_utf8_lossy(&f.content).replace("\r\n", "\n"));
+            if let Some(shown) = shown {
+                assert!(shown.contains(&typing), "round {round}: {shown}");
+            }
             let read = rt
                 .repo(&key)
                 .and_then(|s| s.conflict())

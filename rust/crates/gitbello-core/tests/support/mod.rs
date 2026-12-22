@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 
 use gitbello_core::git::{GitCommand, GitError, GitOutput, GitRunner};
 
@@ -24,6 +25,23 @@ const EPOCH: i64 = 1_700_000_000;
 /// How far each fixture git command moves the clock, in seconds.
 const CLOCK_STEP: i64 = 60;
 
+/// The system temp folder as git reports paths in it: its real path, with
+/// Windows' short 8.3 names (`C:\Users\RUNNER~1`, CI's) spelled out and
+/// macOS' `/var` read as `/private/var`, without Windows' `\\?\` prefix.
+pub fn temp_root() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let temp = std::env::temp_dir();
+        let Ok(real) = fs::canonicalize(&temp) else {
+            return temp;
+        };
+        match real.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+            _ => real,
+        }
+    })
+}
+
 /// A temporary directory removed on drop.
 pub struct TempDir {
     path: PathBuf,
@@ -32,8 +50,7 @@ pub struct TempDir {
 impl TempDir {
     pub fn new(label: &str) -> Self {
         let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("gitbello tést {label} {}-{n}", std::process::id()));
+        let path = temp_root().join(format!("gitbello tést {label} {}-{n}", std::process::id()));
         if path.exists() {
             remove_tree(&path);
         }
@@ -666,9 +683,16 @@ pub mod rt {
                 .with(RefreshKind::Refs)
                 .with(RefreshKind::Operation),
         );
-        poll_until(rt, |rt, _| rt.pending_jobs() == 0);
         // Final events are sent before a job leaves the queue: apply them.
-        rt.poll();
+        // Applying them may start more (a status read reloads the diff):
+        // wait for those too.
+        loop {
+            poll_until(rt, |rt, _| rt.pending_jobs() == 0);
+            rt.poll();
+            if rt.pending_jobs() == 0 {
+                break;
+            }
+        }
     }
 }
 

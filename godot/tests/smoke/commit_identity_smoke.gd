@@ -73,7 +73,8 @@ func _check(main: Main, repo: String, work: String, global: String) -> void:
 	box.set_message("Fix login", "")
 	await get_tree().process_frame
 	expect(avatar.visible and avatar.icon != null, "the avatar button shows a warning")
-	expect_eq(button.text, tr("Set name and email…"), "Commit offers to set them")
+	expect(await wait_until(func() -> bool: return button.text == tr("Set name and email…")),
+			"Commit offers to set them: %s" % button.text)
 	expect(not button.disabled, "and is not greyed")
 	expect(Actions.is_enabled(&"changes.commit"), "Ctrl+Enter opens it too")
 	expect(Actions.is_enabled(&"changes.commit_identity"), "Commit as… is in the palette")

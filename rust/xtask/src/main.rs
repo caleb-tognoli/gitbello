@@ -86,9 +86,13 @@ const SMOKE_PASS_MARKER: &str = "SMOKE PASSED";
 /// Output fragments that fail a smoke run even when Godot exits with 0.
 const SMOKE_FAIL_MARKERS: &[&str] = &["SCRIPT ERROR", "Parse Error", "ERROR:"];
 
-/// For each smoke process. The whole suite in one process takes about 200 s
-/// on Windows; a shard of four, about a quarter of that.
+/// For each smoke process, at least. The whole suite in one process takes
+/// about 200 s on a fast Windows machine; a shard of eight, about an eighth.
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// A shard's limit grows by this per test: CI's runners get two shards (or
+/// one) of the whole suite and run its tests at about 7 s each.
+const SMOKE_TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -475,7 +479,9 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
         if separate_compile {
             extra.push("--no-compile".to_owned());
         }
-        jobs.push(SmokeJob::new(root, &name, extra)?);
+        let mut job = SmokeJob::new(root, &name, extra)?;
+        job.timeout = job.timeout.max(SMOKE_TEST_TIMEOUT * tests.len() as u32);
+        jobs.push(job);
     }
     // The fixtures are built once and copied into every shard (tests change
     // them, so each shard needs its own), all while Godot imports.
@@ -614,10 +620,11 @@ fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
     // repo-22 for Find in file, repo-23 for Absorb, repo-24 for
     // fast-forwarding branches, repo-25 for moved lines, repo-26 for
     // cherry-picking, repo-27 for a status held by a file being written,
-    // repo-28 for pushing branches and pull requests.
+    // repo-28 for pushing branches and pull requests, repo-29 for the
+    // pickers' recent commits (a repository no other test opens).
     fixture.arg("fixture").arg(dir).args([
         "--repos",
-        "28",
+        "29",
         "--images",
         "--eol",
         "--encoding",
@@ -644,12 +651,14 @@ struct SmokeJob {
     name: String,
     dir: PathBuf,
     extra: Vec<String>,
+    timeout: Duration,
 }
 
 struct SmokeResult {
     name: String,
     output: Captured,
     elapsed: Duration,
+    timeout: Duration,
 }
 
 impl SmokeJob {
@@ -661,6 +670,7 @@ impl SmokeJob {
             name: name.to_owned(),
             dir,
             extra,
+            timeout: SMOKE_TIMEOUT,
         })
     }
 
@@ -711,11 +721,21 @@ impl SmokeJob {
             .env("GIT_COMMITTER_NAME", "Smoke Test")
             .env("GIT_COMMITTER_EMAIL", "smoke@example.com");
         let started = Instant::now();
-        let output = run_captured_as(cmd, SMOKE_TIMEOUT, Some(&self.name))?;
+        let output = run_captured_as(cmd, self.timeout, Some(&self.name))?;
+        if !output.success && !output.timed_out {
+            // A crash may leave its backtrace in the log alone.
+            let log = fs::read_to_string(dir.join("godot.log")).unwrap_or_default();
+            let lines: Vec<&str> = log.lines().collect();
+            eprintln!("[{}] {}; godot.log's last lines:", self.name, output.status);
+            for line in &lines[lines.len().saturating_sub(40)..] {
+                eprintln!("[{}] | {line}", self.name);
+            }
+        }
         Ok(SmokeResult {
             name: self.name,
             output,
             elapsed: started.elapsed(),
+            timeout: self.timeout,
         })
     }
 }
@@ -725,14 +745,14 @@ impl SmokeResult {
     fn failure(&self) -> Option<String> {
         let output = &self.output;
         if output.timed_out {
-            Some(format!("timed out after {}s", SMOKE_TIMEOUT.as_secs()))
+            Some(format!("timed out after {}s", self.timeout.as_secs()))
         } else if let Some(marker) = SMOKE_FAIL_MARKERS
             .iter()
             .find(|marker| output.text.contains(**marker))
         {
             Some(format!("reported `{marker}`"))
         } else if !output.success {
-            Some("exited with failure".to_owned())
+            Some(format!("exited with failure ({})", output.status))
         } else if !output.text.contains(SMOKE_PASS_MARKER) {
             Some(format!("did not print `{SMOKE_PASS_MARKER}`"))
         } else {
@@ -1157,6 +1177,8 @@ fn find_on_path(names: &[&str]) -> Option<PathBuf> {
 struct Captured {
     success: bool,
     timed_out: bool,
+    /// How the process ended ("exit code: 1", "signal: 11 (SIGSEGV)").
+    status: String,
     /// stdout followed by stderr.
     text: String,
 }
@@ -1213,6 +1235,7 @@ fn run_captured_as(mut cmd: Command, timeout: Duration, name: Option<&str>) -> R
     Ok(Captured {
         success: status.success() && !timed_out,
         timed_out,
+        status: status.to_string(),
         text,
     })
 }

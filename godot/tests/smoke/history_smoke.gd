@@ -478,6 +478,11 @@ func _check_search(session: RepoSession, list: CommitList) -> void:
 ## The cursor starts on "Add app" (row 1).
 func _check_search_ui(history: HistoryView, list: CommitList, details: CommitDetails) -> void:
 	var field: FilterField = history.search_field()
+	# The searches before may have moved the cursor: put it back.
+	if list.cursor != 1:
+		list.select_only(1)
+	expect(await wait_until(func() -> bool: return details.summary_text() == "Add app"),
+			"the cursor starts on Add app: %s" % details.summary_text())
 	expect(history.match_buttons().all(func(b: Button) -> bool: return not b.visible),
 			"no match buttons without a search")
 	list.grab_focus()

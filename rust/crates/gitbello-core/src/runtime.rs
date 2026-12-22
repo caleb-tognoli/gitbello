@@ -2565,6 +2565,9 @@ pub struct DiffState {
     quiet: bool,
     /// What the running load reads changed: load again once it lands.
     rerun: bool,
+    /// The load only cuts a loaded view again ([`commit_groups`]' view
+    /// rebuild): it reads nothing, so it never picks up a change queued.
+    rebuilding: bool,
     /// What the last load read (see [`diff_inputs`]); a status refresh that
     /// finds the same skips the reload.
     inputs: Option<DiffInputs>,
@@ -2656,6 +2659,7 @@ impl DiffState {
             shown_fingerprint: None,
             quiet: false,
             rerun: false,
+            rebuilding: false,
             inputs: None,
             diff: None,
             error: None,
@@ -7671,11 +7675,32 @@ fn submit_mark_resolved(scheduler: &JobScheduler, state: &RepoState, paths: Vec<
         MARK_RESOLVED_JOB_LABEL,
         RefreshSet::EMPTY.with(RefreshKind::Status),
         move |ctx| {
+            // The reads that found them unmarked may have run beside a save
+            // (a file read half written has no markers): look again here,
+            // where no other write of the repository runs.
+            let paths: Vec<PathBuf> = paths
+                .into_iter()
+                .filter(|path| has_no_markers(&toplevel, path))
+                .collect();
+            if paths.is_empty() {
+                return Ok(JobOutput::Done);
+            }
             ctx.backend()
                 .conflict_op(&toplevel, &ConflictOp::Stage { paths }, ctx.cancel_token())
                 .map(|()| JobOutput::Done)
         },
     ));
+}
+
+/// Whether text file `path` of the worktree reads without conflict markers.
+fn has_no_markers(toplevel: &Path, path: &Path) -> bool {
+    match crate::files::read(toplevel.join(path)) {
+        Ok(bytes) => {
+            !crate::diff::looks_binary(&bytes)
+                && merge::parse_blocks(&merge::split_lines(&bytes)).is_empty()
+        }
+        Err(_) => false,
+    }
 }
 
 /// After a status refresh: the selected conflicted file reloads, or shows
@@ -7747,13 +7772,7 @@ fn after_status_conflicts(scheduler: &JobScheduler, state: &mut RepoState, gener
             .resolved_paths(&toplevel, ctx.cancel_token())?;
         let unmarked = text
             .into_iter()
-            .filter(|path| match crate::files::read(toplevel.join(path)) {
-                Ok(bytes) => {
-                    !crate::diff::looks_binary(&bytes)
-                        && merge::parse_blocks(&merge::split_lines(&bytes)).is_empty()
-                }
-                Err(_) => false,
-            })
+            .filter(|path| has_no_markers(&toplevel, path))
             .collect();
         Ok(JobOutput::ConflictScan { resolved, unmarked })
     }));
@@ -8135,6 +8154,7 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
     diff.loading = true;
     diff.quiet = false;
     diff.rerun = false;
+    diff.rebuilding = false;
     diff.inputs = inputs;
     diff.view_spec = view.clone();
     let target = diff.target.clone();
@@ -8391,7 +8411,8 @@ fn reload_slot_diff(
         return;
     }
     if let Some(job) = diff.job.filter(|&j| scheduler.is_pending(j)) {
-        if scheduler.is_queued(job) {
+        // A queued load reads the new state; a view rebuild reads nothing.
+        if scheduler.is_queued(job) && !diff.rebuilding {
             diff.inputs = inputs;
         } else {
             diff.rerun = true;

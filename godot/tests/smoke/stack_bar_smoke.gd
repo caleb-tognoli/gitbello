@@ -83,7 +83,7 @@ func run() -> void:
 	expect_eq(bar.chips()[2].tooltip_lines(), PackedStringArray(["feat-b", "2 commits on feat-a",
 		"Out of date with feat-a · Restack"]), "its card says so")
 	expect(not bool(bar.chips()[1].texts()["out_of_date"]), "feat-a has no mark")
-	expect(Actions.is_enabled(&"stack.restack"), "Restack is enabled")
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.restack")), "Restack is enabled")
 	# Local changes in an unrelated worktree don't grey Restack; in one of the
 	# stack's they do.
 	# Worktrees not open here are read again on a refresh (or a fetch).

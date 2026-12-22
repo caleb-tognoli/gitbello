@@ -1750,10 +1750,15 @@ func has_conflict_blocks() -> bool:
 
 
 func _has_blocks(panel: DiffPanel) -> bool:
+	return _block_count(panel) > 0
+
+
+## The conflict blocks left in `panel`'s file.
+func _block_count(panel: DiffPanel) -> int:
 	if panel == null:
-		return false
+		return 0
 	var info: Dictionary = session.slot_diff_info(_slot_of(panel))
-	return int((info.get("conflict", {}) as Dictionary).get("blocks", 0)) > 0
+	return int((info.get("conflict", {}) as Dictionary).get("blocks", 0))
 
 
 ## Whether F8 has somewhere to go: the resolver's blocks, or in All files
@@ -1823,7 +1828,7 @@ func resolve_block(block: int, choice: String, panel: DiffPanel = null) -> void:
 		_jump_to_block = true
 		_choice = [header, count, text] if header >= 0 else []
 	else:
-		_card_choices[path] = [header, count, text]
+		_card_choices[path] = [header, count, text, _block_count(panel)]
 		var rows: PackedInt32Array = _choice_rows.get(path, PackedInt32Array())
 		rows.append(header)
 		_choice_rows[path] = rows
@@ -1954,6 +1959,10 @@ func _on_card_shown(panel: DiffPanel) -> void:
 	if not _card_choices.has(path):
 		return
 	var choice: Array = _card_choices[path]
+	# A showing from before the choice landed (as many blocks as then)
+	# leaves it waiting for the one after.
+	if _has_blocks(panel) and _block_count(panel) >= int(choice[3]):
+		return
 	_card_choices.erase(path)
 	if not _has_blocks(panel):
 		_changes_stream.step_conflict.call_deferred(true, false, _changes_stream.file_of(panel))

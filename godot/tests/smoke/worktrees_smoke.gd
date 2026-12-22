@@ -304,8 +304,8 @@ func run() -> void:
 	var remote_path: String = repo.path_join(".worktrees/remote-only")
 	expect(await wait_until(func() -> bool: return page.session.current_branch() == "remote-only"),
 			"Alt+click opens it in a new worktree, as a local branch")
-	expect(session.branch_refs().any(func(r: Dictionary) -> bool:
-		return String(r["short_name"]) == "remote-only" and String(r["upstream"]) == "origin/remote-only"),
+	expect(await wait_until(func() -> bool: return session.branch_refs().any(func(r: Dictionary) -> bool:
+		return String(r["short_name"]) == "remote-only" and String(r["upstream"]) == "origin/remote-only")),
 			"tracking the remote branch")
 	expect(await wait_until(func() -> bool: return toasts.press_fix("Undo", "remote-only")), "Undo is offered")
 	expect(await wait_until(func() -> bool: return not _has_branch(session, "remote-only")),

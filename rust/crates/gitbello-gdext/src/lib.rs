@@ -25,6 +25,9 @@ mod entry {
     #[gdextension]
     unsafe impl ExtensionLibrary for GitbelloExtension {
         fn on_stage_init(stage: InitStage) {
+            if stage == InitStage::Scene {
+                ignore_sigpipe();
+            }
             if stage == InitStage::MainLoop {
                 crate::live_resize::start();
             }
@@ -36,4 +39,26 @@ mod entry {
             }
         }
     }
+
+    /// A write to a pipe whose reader is gone (git's stdin after git exited)
+    /// raises SIGPIPE, which ends the whole process: Rust ignores it only in
+    /// its own binaries, and Godot leaves it on. Ignored, the write fails
+    /// with EPIPE, which the git runner reports as an error.
+    #[cfg(unix)]
+    fn ignore_sigpipe() {
+        extern "C" {
+            fn signal(signum: i32, handler: usize) -> usize;
+        }
+        // SIGPIPE and SIG_IGN are 13 and 1 on Linux and macOS.
+        const SIGPIPE: i32 = 13;
+        const SIG_IGN: usize = 1;
+        // SAFETY: setting a signal's disposition to "ignore" runs no handler
+        // code and is what Rust's own runtime does for binaries.
+        unsafe {
+            signal(SIGPIPE, SIG_IGN);
+        }
+    }
+
+    #[cfg(not(unix))]
+    fn ignore_sigpipe() {}
 }

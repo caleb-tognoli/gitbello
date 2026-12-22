@@ -34,6 +34,10 @@ func run() -> void:
 	for id: StringName in [&"diff.find_next", &"diff.find_previous"]:
 		for text: String in Actions.get_action(id).default_shortcuts:
 			expect(Actions.conflicts(id, text).is_empty(), "default %s of %s clashes" % [text, id])
+	# Before a repository opens no diff is shown (Changes then selects its
+	# first file).
+	expect(not Actions.is_enabled(&"view.zoom_in"), "Zoom in is greyed with no file shown")
+	expect_eq(Actions.disabled_reason(&"view.zoom_in"), "Select a file", "its reason")
 	var page: RepoTab = main.open_repo(repo)
 	var session: RepoSession = page.session
 	# app.txt and notes.txt come with the fixture.
@@ -215,8 +219,6 @@ func _check_code_size(main: Main, page: RepoTab) -> void:
 	var diff: DiffView = view.diff_view()
 	view.list().grab_focus()
 	await get_tree().process_frame
-	expect(not Actions.is_enabled(&"view.zoom_in"), "Zoom in is greyed with no file shown")
-	expect_eq(Actions.disabled_reason(&"view.zoom_in"), "Select a file", "its reason")
 
 	var list: ChangeList = view.list()
 	for i: int in list.row_count():
@@ -395,6 +397,8 @@ static func _lines(changed: Array[int]) -> String:
 func _wheel(target: Control, button: MouseButton) -> void:
 	var wheel: InputEventMouseButton = InputEventMouseButton.new()
 	wheel.button_index = button
-	wheel.ctrl_pressed = true
+	# Cmd on macOS, Ctrl elsewhere (is_command_or_control_pressed).
+	wheel.meta_pressed = OS.get_name() == "macOS"
+	wheel.ctrl_pressed = not wheel.meta_pressed
 	wheel.pressed = true
 	target._gui_input(wheel)

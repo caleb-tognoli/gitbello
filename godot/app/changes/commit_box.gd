@@ -186,7 +186,8 @@ func _ready() -> void:
 	_cancel_amend.pressed.connect(func() -> void: Actions.run_action(&"changes.cancel_amend", _cancel_amend))
 	_commit_button.pressed.connect(func() -> void: commit())
 	_commit_button.resized.connect(func() -> void:
-		if _job < 0:
+		# Not while the button is "Set name and email…".
+		if _job < 0 and not needs_identity():
 			_commit_button.text = _fitted_button_text())
 	_amend_hint.theme_type_variation = &"DimLabel"
 	_amend_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

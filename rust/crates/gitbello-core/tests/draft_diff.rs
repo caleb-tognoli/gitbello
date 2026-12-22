@@ -7,8 +7,9 @@ use std::fs;
 use std::path::Path;
 
 use gitbello_core::draft::xdiff::{records, unified, Algorithm, Options};
+use gitbello_core::git::GitVersion;
 
-use crate::support::TestRepo;
+use crate::support::{self, TestRepo};
 
 /// A small deterministic random source (64-bit LCG).
 struct Lcg(u64);
@@ -239,6 +240,7 @@ fn check_with(seed: u64, cases: Vec<(Vec<u8>, Vec<u8>)>, algorithm: Algorithm) {
             .unwrap_or_default();
         let options = Options {
             algorithm,
+            rediff_shifted: rediff_shifted(),
             ..Options::default()
         };
         let ours = unified(&records(old), &records(new), &options);
@@ -336,6 +338,12 @@ fn generated_files_diff_like_git_histogram_and_minimal() {
         }
         check_with(13, cases, algorithm);
     }
+}
+
+/// Whether the git on this machine re-diffs histogram's shifted groups
+/// (2.54 and later).
+fn rediff_shifted() -> bool {
+    support::runner().version() >= GitVersion::new(2, 54, 0)
 }
 
 #[test]

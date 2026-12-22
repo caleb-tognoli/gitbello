@@ -169,7 +169,13 @@ struct Owned(CFTypeRef);
 
 impl Owned {
     fn new(object: CFTypeRef) -> Option<Owned> {
-        (!object.is_null()).then_some(Owned(object))
+        // Not `then_some`: it would build an `Owned(NULL)` and drop it,
+        // and CFRelease(NULL) crashes.
+        if object.is_null() {
+            None
+        } else {
+            Some(Owned(object))
+        }
     }
 }
 

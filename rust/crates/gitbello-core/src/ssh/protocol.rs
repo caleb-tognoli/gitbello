@@ -225,7 +225,7 @@ gb_write() {
   [ -w "$gb_d" ] || exit 3
   gb_t="$1.gb-$$.tmp"
   cat > "$gb_t" || { rm -f -- "$gb_t"; exit 1; }
-  if [ -e "$1" ]; then gb_o=$(gb_mode "$1") && chmod "$gb_o" -- "$gb_t" 2>/dev/null; fi
+  if [ -e "$1" ]; then gb_o=$(gb_mode "$1") && chmod -- "$gb_o" "$gb_t" 2>/dev/null; fi
   mv -f -- "$gb_t" "$1" || { rm -f -- "$gb_t"; exit 1; }
 }
 gb_append() {
@@ -256,7 +256,7 @@ gb_cp() {
 }
 gb_chmodx() {
   [ -e "$1" ] || exit 2
-  if [ "$2" = 1 ]; then chmod a+x -- "$1" || exit 3; else chmod a-x -- "$1" || exit 3; fi
+  if [ "$2" = 1 ]; then chmod -- a+x "$1" || exit 3; else chmod -- a-x "$1" || exit 3; fi
 }
 gb_readmany() {
   gb_links=$1; gb_max=$2; shift 2

@@ -1092,6 +1092,7 @@ fn submit_view_rebuild(
     diff.generation = generation;
     diff.loading = true;
     diff.rerun = false;
+    diff.rebuilding = true;
     diff.view_spec = spec.clone();
     let target = diff.target.clone();
     let syntax = diff.syntax;

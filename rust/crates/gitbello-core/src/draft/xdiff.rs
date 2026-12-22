@@ -30,6 +30,9 @@ pub struct Options {
     pub algorithm: Algorithm,
     /// `diff.indentHeuristic` (on by default).
     pub indent_heuristic: bool,
+    /// Histogram only: re-diff a group of changes that compaction moved or
+    /// merged, as git 2.54 and later do (on by default; off for older git).
+    pub rediff_shifted: bool,
 }
 
 impl Default for Options {
@@ -38,6 +41,7 @@ impl Default for Options {
             context: 3,
             algorithm: Algorithm::Myers,
             indent_heuristic: true,
+            rediff_shifted: true,
         }
     }
 }
@@ -892,6 +896,7 @@ fn change_compact(side: &mut Side, other: &mut Side, options: &Options) {
     let mut go = Group::first(other);
     loop {
         if g.end != g.start {
+            let original = g;
             let mut groupsize;
             let mut earliest_end;
             let mut end_matching_other;
@@ -949,6 +954,23 @@ fn change_compact(side: &mut Side, other: &mut Side, options: &Options) {
                     g.slide_up(side);
                     go.previous(other);
                 }
+            }
+            // git 2.54 and later: merged groups may now hold lines equal on
+            // both sides, so histogram re-diffs a group that moved with
+            // Myers, unless the other file's group is empty.
+            if go.end != go.start
+                && options.algorithm == Algorithm::Histogram
+                && options.rediff_shifted
+                && (g.start != original.start || g.end != original.end)
+            {
+                let (s1, e1) = (g.start as usize, g.end as usize);
+                let (s2, e2) = (go.start as usize, go.end as usize);
+                fall_back(
+                    &side.recs[s1..e1],
+                    &other.recs[s2..e2],
+                    &mut side.rchg[s1 + 1..=e1],
+                    &mut other.rchg[s2 + 1..=e2],
+                );
             }
         }
         if !g.next(side) {

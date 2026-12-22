@@ -1,7 +1,8 @@
 extends SmokeTest
 ## The side picker's Recent commits (Compare's chips, File history's start
 ## chip) in a tab whose History never loaded: the picker reads HEAD's newest
-## commits itself and lists them. Uses fixture `repo-16` read-only: `main`'s
+## commits itself and lists them. Uses fixture `repo-29` read-only (its own:
+## a session another test left open would have History loaded): `main`'s
 ## newest commit is "Improve app". Skipped without `--fixtures`.
 
 
@@ -10,7 +11,7 @@ func run() -> void:
 	if fixtures.is_empty():
 		print("picker_recent_smoke: no --fixtures, skipped")
 		return
-	var session: RepoSession = Core.open_session(fixtures.path_join("repo-16"))
+	var session: RepoSession = Core.open_session(fixtures.path_join("repo-29"))
 	expect(session != null, "Core opens a session")
 	if session == null:
 		return
