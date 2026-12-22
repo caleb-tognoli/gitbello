@@ -140,6 +140,9 @@ func _locate(page: RepoTab, work: String) -> void:
 	expect_eq(outcome[1], "wrong_worktree", "a plain folder is refused")
 	expect(not page.missing_worktree().is_empty(), "the panel stays")
 	page.ops().locate_worktree_at(old, moved)
+	# A stalled frame: the locate and the list's refresh land together, and the
+	# list closes the missing panel before the locate's result comes.
+	OS.delay_msec(1500)
 	expect(await wait_until(func() -> bool:
 		return page.missing_worktree().is_empty() and Paths.same(page.active_view().worktree_path(), moved)),
 			"once located, the worktree shows at its new folder")

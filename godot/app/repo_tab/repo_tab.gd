@@ -33,6 +33,9 @@ var _pending_move: Dictionary = {}
 ## The missing worktree whose chip was chosen (a `worktrees()` entry): the
 ## missing panel shows instead of a view, with Locate… and Delete…; else {}.
 var _missing: Dictionary = {}
+## The missing worktree whose panel closed because the list changed: Locate…'s
+## result can come after the list that has it, and still shows it.
+var _missing_left: String = ""
 ## The worktree shown before the one shown now (Previous worktree), or "";
 ## kept for this run only.
 var _previous: String = ""
@@ -173,6 +176,7 @@ func _show_missing(wt: Dictionary) -> void:
 		return
 	_remember_previous(String(wt["path"]))
 	_missing = wt
+	_missing_left = ""
 	for v: WorktreeView in _views:
 		v.visible = false
 	_missing_panel.show()
@@ -535,6 +539,7 @@ func _activate(v: WorktreeView) -> void:
 		return
 	_remember_previous(v.worktree_path())
 	_missing = {}
+	_missing_left = ""
 	_missing_panel.hide()
 	_active = v
 	for other: WorktreeView in _views:
@@ -633,7 +638,8 @@ func _after_move(moved: Dictionary, pending: Dictionary) -> void:
 func _on_worktree_located(from: String, to: String) -> void:
 	Core.move_ui_state(from, to)
 	Core.rename_in_worktree_order(key(), from, to)
-	if not _missing.is_empty() and Paths.same(String(_missing["path"]), from):
+	var shown: String = String(_missing.get("path", _missing_left))
+	if not shown.is_empty() and Paths.same(shown, from):
 		_hide_missing()
 		show_worktree(to)
 
@@ -645,6 +651,7 @@ func _refresh_strip() -> void:
 	# The missing worktree was deleted, pruned or found: back to the view.
 	if not _missing.is_empty() and not list.is_empty() \
 			and not bool(_listed(String(_missing["path"])).get("prunable", false)):
+		_missing_left = String(_missing["path"])
 		_hide_missing()
 	var unread: bool = list.is_empty()
 	# The strip shows only with linked worktrees (missing ones too); until
