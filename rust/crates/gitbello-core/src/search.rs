@@ -24,7 +24,7 @@
 //! at [`MAX_MATCHES`]. A [`PreviewLoader`] reads
 //! one file's text, coloured, for the preview beside the results.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,6 +50,8 @@ pub const SEARCH_PREVIEW_JOB_LABEL: &str = "load search preview";
 pub const MAX_MATCHES: usize = 10_000;
 /// The most files a search lists for matching by name.
 pub const MAX_NAME_MATCHES: usize = 20;
+/// Files listed at most for path chips without text ([`SearchQuery::lists_files`]).
+pub const MAX_LISTED_FILES: usize = 1_000;
 /// A matching line longer than this many characters is kept as a window of
 /// this many around its first match.
 pub const LINE_CHARS: usize = 500;
@@ -104,6 +106,9 @@ pub struct SearchQuery {
     pub rev: Option<String>,
     /// Also the files whose path matches the text (not with `regex`).
     pub names: bool,
+    /// The bare names of `paths` matched in any folder: the search fills it
+    /// in ([`place_bare_names`]), a query asked for leaves it empty.
+    pub anywhere: Vec<String>,
 }
 
 /// One of Search's path chips: a pathspec (globs allowed, from the top of
@@ -163,12 +168,77 @@ impl PathFilter {
             self.path.clone()
         }
     }
+
+    /// Whether the path is a name alone: no folder, glob or pathspec magic.
+    /// It means the file or folder of that name at the top of the worktree,
+    /// or that name in any folder when there is none ([`place_bare_names`]).
+    pub fn is_bare_name(&self) -> bool {
+        !self.path.is_empty()
+            && !self.path.starts_with(':')
+            && !self.path.contains(['/', '\\', '*', '?', '['])
+    }
+
+    /// The pathspecs of a bare name in any folder: the files called so, and
+    /// what is in the folders called so (`*` crosses folders).
+    fn anywhere(&self) -> [String; 2] {
+        let magic = if self.exclude { ":(exclude)" } else { "" };
+        [
+            format!("{magic}*/{}", self.path),
+            format!("{magic}*/{}/*", self.path),
+        ]
+    }
+}
+
+/// Reads which of `query`'s bare names ([`PathFilter::is_bare_name`]) are at
+/// the top of the worktree (or of the commit's tree), in one listing, and
+/// returns the query with the others matching in any folder.
+fn place_bare_names(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    query: &SearchQuery,
+    cancel: &CancelToken,
+) -> Result<SearchQuery, GitError> {
+    let mut placed = query.clone();
+    let bare: Vec<PathFilter> = query
+        .paths
+        .iter()
+        .filter(|p| p.is_bare_name())
+        .map(|p| PathFilter {
+            path: format!(":(literal){}", p.path),
+            exclude: false,
+        })
+        .collect();
+    if bare.is_empty() {
+        return Ok(placed);
+    }
+    let asked = SearchQuery {
+        paths: bare,
+        ..query.clone()
+    };
+    let listed = backend.list_search_paths(toplevel, &asked, cancel)?;
+    let top: HashSet<&str> = listed
+        .iter()
+        .filter_map(|path| path.split('/').next())
+        .collect();
+    placed.anywhere = query
+        .paths
+        .iter()
+        .filter(|p| p.is_bare_name() && !top.contains(p.path.as_str()))
+        .map(|p| p.path.clone())
+        .collect();
+    Ok(placed)
 }
 
 impl SearchQuery {
-    /// A query without text searches nothing.
+    /// A query without text or files to list searches nothing.
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.text.is_empty() && !self.lists_files()
+    }
+
+    /// Without text, a path chip that picks files lists them (chips that
+    /// only leave files out list nothing).
+    pub fn lists_files(&self) -> bool {
+        self.text.is_empty() && self.paths.iter().any(|p| !p.exclude)
     }
 
     /// Whether files are matched by name too.
@@ -185,9 +255,31 @@ impl SearchQuery {
     }
 
     /// The path filter as pathspecs: each path as git reads it, one left
-    /// out as `:(exclude)path`.
+    /// out as `:(exclude)path`, a name of `anywhere` in any folder.
     pub fn pathspecs(&self) -> Vec<String> {
-        self.paths.iter().map(PathFilter::pathspec).collect()
+        self.paths
+            .iter()
+            .flat_map(|p| {
+                if self.anywhere.contains(&p.path) {
+                    p.anywhere().to_vec()
+                } else {
+                    vec![p.pathspec()]
+                }
+            })
+            .collect()
+    }
+
+    /// [`Self::pathspecs`] for `git ls-files`. It matches what is after the
+    /// folder the searched pathspecs share, so with `src/` a left-out
+    /// `*/gen/*` would keep `src/gen/`: a pathspec that names nothing keeps
+    /// them from sharing one.
+    pub fn listing_pathspecs(&self) -> Vec<String> {
+        let mut specs = self.pathspecs();
+        let left_out = |spec: &String| spec.starts_with(":(exclude)");
+        if specs.iter().any(|s| left_out(s) && s.contains('*')) && !specs.iter().all(left_out) {
+            specs.push("*/.git/none".to_owned());
+        }
+        specs
     }
 
     /// The options after [`GREP_ARGS`]: case, pattern kind, words, the
@@ -420,6 +512,9 @@ pub struct SearchFile {
     /// character offsets in the `/`-separated path; empty when only its
     /// lines match.
     pub name_ranges: Vec<(u32, u32)>,
+    /// Its name is a result of its own: it matches the text, or the path
+    /// chips alone list it.
+    pub named: bool,
     /// Its lines among [`SearchResults::line`].
     pub lines: Range<usize>,
     /// Matches in those lines, and one for its name when it matches.
@@ -576,12 +671,28 @@ impl SearchResults {
             self.files.push(SearchFile {
                 path,
                 name_ranges: name.ranges,
+                named: true,
                 lines: 0..0,
                 matches: 1,
                 context: 0..0,
             });
             self.matches += 1;
         }
+    }
+
+    /// Lists `paths`, in order, as a query without text finds them, capped
+    /// when `total` files are there in all.
+    fn set_files(&mut self, paths: Vec<String>, total: usize) {
+        self.capped = total > paths.len();
+        let names = paths
+            .into_iter()
+            .map(|path| NameMatch {
+                path,
+                ranges: Vec::new(),
+                score: 0,
+            })
+            .collect();
+        self.set_names(names, total);
     }
 
     /// Files listed for matching by name.
@@ -607,6 +718,7 @@ impl SearchResults {
                     self.files.push(SearchFile {
                         path: record.path.clone(),
                         name_ranges: Vec::new(),
+                        named: false,
                         lines: 0..0,
                         matches: 0,
                         context: 0..0,
@@ -650,6 +762,7 @@ impl SearchResults {
                 self.files.push(SearchFile {
                     path: path.to_path_buf(),
                     name_ranges: Vec::new(),
+                    named: false,
                     lines: self.lines.len()..self.lines.len(),
                     matches: 0,
                     context: self.context.len()..self.context.len(),
@@ -669,7 +782,7 @@ impl SearchResults {
             }
         }
         let entry = &self.files[file];
-        let named = usize::from(!entry.name_ranges.is_empty());
+        let named = usize::from(entry.named);
         let old_matches = entry.matches.saturating_sub(named);
         let old_lines = entry.lines.clone();
         let old_context = entry.context.clone();
@@ -694,12 +807,12 @@ impl SearchResults {
         let file = self
             .files
             .iter()
-            .position(|f| !f.name_ranges.is_empty() || !f.lines.is_empty())?;
+            .position(|f| f.named || !f.lines.is_empty())?;
         let entry = &self.files[file];
-        Some(if entry.name_ranges.is_empty() {
-            SearchStop::Line(entry.lines.start)
-        } else {
+        Some(if entry.named {
             SearchStop::Name(file)
+        } else {
+            SearchStop::Line(entry.lines.start)
         })
     }
 
@@ -708,7 +821,7 @@ impl SearchResults {
     pub fn stops(&self) -> Vec<SearchStop> {
         let mut out = Vec::with_capacity(self.files.len() + self.lines.len());
         for (index, file) in self.files.iter().enumerate() {
-            if !file.name_ranges.is_empty() {
+            if file.named {
                 out.push(SearchStop::Name(index));
             }
             out.extend(file.lines.clone().map(SearchStop::Line));
@@ -783,7 +896,8 @@ impl SearchResults {
         self.matches
     }
 
-    /// The search stopped at [`MAX_MATCHES`].
+    /// The search stopped at [`MAX_MATCHES`], or the files listed at
+    /// [`MAX_LISTED_FILES`].
     pub fn is_capped(&self) -> bool {
         self.capped
     }
@@ -832,7 +946,7 @@ impl SearchResults {
                 let mut names = 0;
                 for (index, file) in self.files.iter().enumerate() {
                     let path = slashed(file);
-                    if file.lines.is_empty() && !file.name_ranges.is_empty() {
+                    if file.lines.is_empty() && file.named {
                         out.push_str(&path);
                         out.push('\n');
                         names += 1;
@@ -1048,11 +1162,7 @@ impl SearchLoader {
                 results.line_count(),
                 results.match_count(),
                 results.is_capped(),
-                results
-                    .files()
-                    .iter()
-                    .filter(|f| !f.name_ranges.is_empty())
-                    .count(),
+                results.files().iter().filter(|f| f.named).count(),
                 results.names_listed(),
             )
         };
@@ -1123,7 +1233,74 @@ fn name_pass(
     Ok((found, paths.len()))
 }
 
+/// The files the path chips of `query` list, in path order, at most
+/// [`MAX_LISTED_FILES`], and how many there are (a working copy's listed
+/// files that are not there, deleted ones and submodules, left out of what
+/// is read).
+fn file_pass(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    query: &SearchQuery,
+    cancel: &CancelToken,
+) -> Result<(Vec<String>, usize), GitError> {
+    let mut paths = backend.list_search_paths(toplevel, query, cancel)?;
+    paths.sort_unstable();
+    paths.dedup();
+    let mut total = paths.len();
+    if query.rev.is_some() {
+        paths.truncate(MAX_LISTED_FILES);
+        return Ok((paths, total));
+    }
+    let mut found = Vec::new();
+    for chunk in paths.chunks(MAX_LISTED_FILES) {
+        let full: Vec<PathBuf> = chunk.iter().map(|path| toplevel.join(path)).collect();
+        let kinds = crate::files::metadata_many(&full)
+            .map_err(|err| GitError::new("search", GitErrorKind::Io, err.to_string()))?;
+        for (path, meta) in chunk.iter().zip(kinds) {
+            if !meta.is_ok_and(|m| m.is_regular_file()) {
+                total -= 1;
+            } else if found.len() < MAX_LISTED_FILES {
+                found.push(path.clone());
+            }
+        }
+        if found.len() >= MAX_LISTED_FILES || cancel.is_cancelled() {
+            break;
+        }
+    }
+    Ok((found, total))
+}
+
+/// Ends a search that stopped before its lines.
+fn end(shared: &Shared, result: Result<(), GitError>) {
+    let mut status = shared.status();
+    status.state = match result {
+        Ok(()) if shared.cancel.is_cancelled() => SearchLoad::Cancelled,
+        Ok(()) => SearchLoad::Done,
+        Err(err) if err.kind == GitErrorKind::Cancelled => SearchLoad::Cancelled,
+        Err(err) => SearchLoad::Failed(err),
+    };
+    status.total = Some(shared.started.elapsed());
+    drop(status);
+    shared.bump();
+}
+
 fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &Shared) {
+    let query = &match place_bare_names(backend, toplevel, query, &shared.cancel) {
+        Ok(placed) => placed,
+        Err(err) => return end(shared, Err(err)),
+    };
+    if query.lists_files() {
+        let listed = file_pass(backend, toplevel, query, &shared.cancel);
+        shared.status().names_time = Some(shared.started.elapsed());
+        let result = listed.map(|(files, total)| {
+            shared
+                .results
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .set_files(files, total);
+        });
+        return end(shared, result);
+    }
     if query.matches_names() {
         let named = name_pass(backend, toplevel, query, &shared.cancel);
         let mut status = shared.status();
@@ -1138,18 +1315,7 @@ fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &
                     .set_names(found, listed);
                 shared.bump();
             }
-            Err(err) => {
-                let mut status = shared.status();
-                status.state = if err.kind == GitErrorKind::Cancelled {
-                    SearchLoad::Cancelled
-                } else {
-                    SearchLoad::Failed(err)
-                };
-                status.total = Some(shared.started.elapsed());
-                drop(status);
-                shared.bump();
-                return;
-            }
+            Err(err) => return end(shared, Err(err)),
         }
     }
     let capped = || {

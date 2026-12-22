@@ -42,7 +42,6 @@ impl CliBackend {
         cancel: &CancelToken,
     ) -> Result<Vec<String>, GitError> {
         let rev = searched_rev(query)?;
-        let pathspecs = query.pathspecs();
         let Some(rev) = rev else {
             let mut cmd = self.runner.read(toplevel).args([
                 "ls-files",
@@ -54,7 +53,11 @@ impl CliBackend {
             if !query.ignored {
                 cmd = cmd.arg("--exclude-standard");
             }
-            let out = cmd.arg("--").args(&pathspecs).cancel_token(cancel).run()?;
+            let out = cmd
+                .arg("--")
+                .args(query.listing_pathspecs())
+                .cancel_token(cancel)
+                .run()?;
             return Ok(out
                 .stdout
                 .split(|&b| b == 0)
@@ -63,7 +66,7 @@ impl CliBackend {
                 .collect());
         };
         Ok(self
-            .search_tree_files(toplevel, rev, &pathspecs, cancel)?
+            .search_tree_files(toplevel, rev, &query.pathspecs(), cancel)?
             .into_iter()
             .map(|(path, _)| path)
             .collect())
@@ -252,7 +255,7 @@ impl CliBackend {
         cancel: &CancelToken,
         sink: &mut dyn FnMut(GrepRecord) -> bool,
     ) -> Result<(), GitError> {
-        if query.is_empty() {
+        if query.text.is_empty() {
             return Ok(());
         }
         let rev = searched_rev(query)?;

@@ -49,6 +49,8 @@ const RESULTS_THEME_TYPE: StringName = &"SearchResults"
 const FETCH_MARGIN: int = 64
 
 var session: RepoSession = null
+## The path chips alone list files: no lines under them, so no fold arrows.
+var files_only: bool = false
 ## Matches show their replacement and rows their Replace button.
 var replacing: bool = false:
 	set(value):
@@ -123,11 +125,11 @@ func is_file_row(row: int) -> bool:
 	return String(row_data(row).get("kind", "")) == "file"
 
 
-## Whether `row` is the header of a file whose name matches.
+## Whether `row` is the header of a file whose name is a result (it matches,
+## or the path chips alone list it).
 func is_name_row(row: int) -> bool:
 	var data: Dictionary = row_data(row)
-	return String(data.get("kind", "")) == "file" \
-			and not (data.get("name_ranges", PackedInt32Array()) as PackedInt32Array).is_empty()
+	return String(data.get("kind", "")) == "file" and bool(data.get("named", false))
 
 
 ## The matching line of `row` (its index among the results; a context
@@ -223,7 +225,7 @@ func _draw_file(data: Dictionary, rect: Rect2, row: int) -> void:
 	var center: float = rect.get_center().y
 	var right: float = rect.end.x - _padding
 	# A file matching only by name has no lines to fold or count; it keeps the
-	# arrow's column so the names line up.
+	# arrow's column so the names line up, unless every row is a file alone.
 	if not bool(data.get("name_only", false)):
 		var arrow: Texture2D = AppTheme.icon(&"GuiTreeArrowRight" if bool(data.get("folded", false)) else &"GuiTreeArrowDown")
 		draw_texture_rect(arrow, Rect2(x, center - _icon_size / 2.0, _icon_size, _icon_size), false,
@@ -238,7 +240,8 @@ func _draw_file(data: Dictionary, rect: Rect2, row: int) -> void:
 		draw_string(_font, Vector2(right - count_width, baseline), count_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _font_size,
 				_colors[&"count_color"])
 		right -= count_width + _gap * 2.0
-	x += _icon_size + _gap
+	if not files_only:
+		x += _icon_size + _gap
 	if right <= x:
 		return
 	# The status icon, the muted folder and the name, as the file lists draw them.

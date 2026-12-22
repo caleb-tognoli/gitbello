@@ -11,6 +11,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   selection touches, above or below it, and **Ctrl+Shift+K** deletes them whole without
   touching the clipboard; each is one undo step.
 
+### Files by path in Search
+- A `path:` chip without text lists the files it picks, in the working copy or a commit, up
+  to 1,000; select one to preview it.
+- A bare name in a chip (`path:player.gd`) finds that file or folder in any folder when there
+  is none of that name at the top.
+
 ### Fixes and polish
 - Every folder shown in a diff header's path and in File history's bar opens its history,
   also when the path is cut to fit or the file was renamed.

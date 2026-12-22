@@ -982,7 +982,7 @@ pub fn search(args: &[String]) -> Result<()> {
         SearchLoad::Loading | SearchLoad::Cancelled => bail!("the search did not finish"),
     }
     let results = loader.results();
-    for file in results.files().iter().filter(|f| !f.name_ranges.is_empty()) {
+    for file in results.files().iter().filter(|f| f.named) {
         let chars: Vec<char> = file
             .path
             .to_string_lossy()

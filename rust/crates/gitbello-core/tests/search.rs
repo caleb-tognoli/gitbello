@@ -15,7 +15,7 @@ use gitbello_core::runtime::{
 };
 use gitbello_core::search::{
     PathFilter, PreviewLoad, PreviewLoader, ResultLine, ResultsText, SearchLoad, SearchLoader,
-    SearchQuery, SearchStop, MAX_MATCHES, MAX_NAME_MATCHES,
+    SearchQuery, SearchStop, MAX_LISTED_FILES, MAX_MATCHES, MAX_NAME_MATCHES,
 };
 use gitbello_core::undo_order::UndoKind;
 use support::rt::{open, poll_until, settle, succeed};
@@ -579,6 +579,112 @@ fn named() -> TestRepo {
     );
     b.finish();
     repo
+}
+
+/// Path chips without text list the files they pick, in the runtime and the
+/// backend: folders, globs, left-out paths, bare names (at the top, else in
+/// any folder, also with text), a commit's tree, then untracked, ignored and
+/// deleted files and the cap.
+#[test]
+fn path_chips_without_text_list_their_files() {
+    let repo = named();
+    let mut b = repo.build();
+    b.commit("README.md", "top\n", "Add readme");
+    b.commit("tests/README.md", "needle\n", "Add tests readme");
+    b.commit("tests/deep/src/x.rs", "needle\n", "Add a nested src");
+    b.finish();
+    let chips = |paths: &str| SearchQuery {
+        paths: PathFilter::parse_list(paths),
+        ..query("")
+    };
+    let files = |paths: &str| listed(&search(&repo, &chips(paths)));
+
+    // The runtime selects the first file and previews it from the top.
+    let (mut rt, key) = open(&repo);
+    rt.search_repo(&key, chips("src/"));
+    wait_search(&mut rt, &key);
+    assert_eq!(selected(&rt, &key), None);
+    assert_eq!(selected_name(&rt, &key), Some("src/main.rs".into()));
+    wait_preview(&mut rt, &key, "src/main.rs");
+    assert_eq!(
+        rt.step_search(&key, true),
+        Some(SearchStop::Name(1)),
+        "F3 goes from file to file"
+    );
+    rt.search_repo(&key, chips("!src/"));
+    let results = rt.repo(&key).and_then(|s| s.repo_search()?.load());
+    assert_eq!(results, None, "chips that only leave out list nothing");
+
+    let src = ["src/main.rs", "src/needle.rs", "src/needle_tools.rs"];
+    let loader = search(&repo, &chips("src/"));
+    assert_eq!(listed(&loader), src);
+    let progress = loader.progress();
+    assert_eq!(
+        (progress.matches, progress.names, progress.lines),
+        (3, 3, 0)
+    );
+    assert_eq!(
+        loader.results().to_text(ResultsText::Paths).0,
+        "src/main.rs\nsrc/needle.rs\nsrc/needle_tools.rs\n"
+    );
+    drop(loader);
+    assert_eq!(files("*.rs, !src/, !tests/deep/"), ["tests/t.rs"]);
+    assert!(files("!src/").is_empty());
+    assert!(files("nowhere.rs").is_empty());
+
+    // A bare name: the one at the top, else in any folder.
+    assert_eq!(files("README.md"), ["README.md"]);
+    assert_eq!(files("src"), src);
+    assert_eq!(files("t.rs"), ["tests/t.rs"]);
+    assert_eq!(files("deep"), ["tests/deep/src/x.rs"]);
+    assert_eq!(files("tests/, !t.rs, !deep"), ["tests/README.md"]);
+    assert_eq!(
+        files("tests/, !*/deep/*"),
+        ["tests/README.md", "tests/t.rs"],
+        "a left-out glob counts from the top"
+    );
+    let with_text = SearchQuery {
+        paths: PathFilter::parse_list("needle.rs"),
+        ..query("needle")
+    };
+    assert_eq!(found(&search(&repo, &with_text)), ["src/needle.rs:1"]);
+
+    // A commit's tree.
+    let old = repo.git(&["rev-parse", "HEAD~4"]).trim().to_owned();
+    let at = |paths: &str| {
+        let query = SearchQuery {
+            rev: Some(old.clone()),
+            ..chips(paths)
+        };
+        listed(&search(&repo, &query))
+    };
+    assert_eq!(at("src/"), ["src/main.rs", "src/needle_tools.rs"]);
+    assert_eq!(at("t.rs"), ["tests/t.rs"]);
+    assert!(at("README.md").is_empty());
+
+    // The working copy: untracked, ignored and deleted files, then the cap.
+    repo.write(".gitignore", "build/\n");
+    repo.write("src/new.rs", "x\n");
+    repo.write("build/out.o", "x\n");
+    std::fs::remove_file(repo.path().join("src/main.rs")).expect("delete");
+    assert_eq!(
+        files("src/"),
+        ["src/needle.rs", "src/needle_tools.rs", "src/new.rs"]
+    );
+    assert!(files("build/").is_empty());
+    let ignored = SearchQuery {
+        ignored: true,
+        ..chips("build/")
+    };
+    assert_eq!(listed(&search(&repo, &ignored)), ["build/out.o"]);
+    for i in 0..MAX_LISTED_FILES + 3 {
+        repo.write(&format!("many/{i}.txt"), "x\n");
+    }
+    let many = search(&repo, &chips("many/"));
+    let progress = many.progress();
+    assert_eq!(progress.files, MAX_LISTED_FILES);
+    assert_eq!(progress.names_listed, MAX_LISTED_FILES + 3);
+    assert!(progress.capped);
 }
 
 fn selected_name(rt: &Runtime, key: &Path) -> Option<PathBuf> {

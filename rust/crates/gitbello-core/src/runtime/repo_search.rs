@@ -192,7 +192,7 @@ impl RepoSearch {
         }
         let results = self.results()?;
         let file = results.file_index(path)?;
-        (!results.file(file)?.name_ranges.is_empty()).then_some(file)
+        results.file(file)?.named.then_some(file)
     }
 
     /// The row selected: a matching line's, or a file's header when its name
@@ -270,7 +270,7 @@ impl RepoSearch {
     /// The selection of file `file`'s name: its path and 0.
     fn name_key(&self, file: usize) -> Option<(PathBuf, u32)> {
         let results = self.results()?;
-        let entry = results.file(file).filter(|f| !f.name_ranges.is_empty())?;
+        let entry = results.file(file).filter(|f| f.named)?;
         Some((entry.path.clone(), 0))
     }
 
@@ -287,12 +287,12 @@ impl RepoSearch {
         let results = self.results()?;
         let file = results.file_index(path)?;
         let entry = results.file(file)?;
-        if number == 0 && !entry.name_ranges.is_empty() {
+        if number == 0 && entry.named {
             return Some((path.to_path_buf(), 0));
         }
         match results.nearest_line(file, number) {
             Some(line) => Some((path.to_path_buf(), results.lines()[line].number)),
-            None if !entry.name_ranges.is_empty() => Some((path.to_path_buf(), 0)),
+            None if entry.named => Some((path.to_path_buf(), 0)),
             None => None,
         }
     }

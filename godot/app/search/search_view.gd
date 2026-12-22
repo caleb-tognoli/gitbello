@@ -6,7 +6,8 @@ extends VBoxContainer
 ## case, Regex, Whole word and Include ignored in its options) over its
 ## chips, as History's: the commit searched (its subject; × goes back to the
 ## working copy) and the paths searched (`path:`) or left out (`-path:`),
-## typed in the field with History's completions or added from the +; then
+## typed in the field with History's completions or added from the + (without
+## text, the files they pick are listed); then
 ## the results, grouped by file, with Settings' context lines around the
 ## matches. On the right the selected match's file, as the searched source
 ## has it, every match tinted. A search of the working copy runs again when
@@ -464,7 +465,7 @@ func _end() -> void:
 ## What a restart brings back (text values): the text, the commit searched
 ## and the match selected; empty without a search.
 func saved_state() -> Dictionary:
-	if not _open or _searched_text().is_empty():
+	if not _open or not _has_query():
 		return {}
 	if _restoring:
 		return _restored.duplicate()
@@ -479,11 +480,12 @@ func saved_state() -> Dictionary:
 ## gone gives way to the working copy.
 func restore_state(state: Dictionary) -> void:
 	var text: String = String(state.get("text", ""))
-	if session == null or text.is_empty():
+	var paths: PackedStringArray = String(state.get("paths", "")).split("\n", false)
+	if session == null or (text.is_empty() and paths.is_empty()):
 		return
 	_restored = state.duplicate()
 	_restoring = true
-	_filters.set_filters(String(state.get("paths", "")).split("\n", false))
+	_filters.set_filters(paths)
 	var rev: String = String(state.get("rev", ""))
 	open(text, {"oid": rev, "subject": String(state.get("subject", ""))} if not rev.is_empty() else {})
 	var path: String = String(state.get("path", ""))
@@ -696,6 +698,17 @@ func _searched_text() -> String:
 	return text
 
 
+## Whether there is something to search: text, or a chip that picks files
+## (without text they are listed).
+func _has_query() -> bool:
+	if not _searched_text().is_empty():
+		return true
+	for token: String in _filters.filters():
+		if not token.begins_with("-"):
+			return true
+	return false
+
+
 ## Offers what completes the word typed: `path:`, `-path:` and tracked
 ## paths, as History's field does.
 func _update_completion() -> void:
@@ -779,7 +792,7 @@ func _run() -> void:
 		_saved_options = options
 		Core.set_search_options(options)
 	# Shown with nothing open (a pinned Search after Close), typing opens it.
-	if session == null or not (_open or is_visible_in_tree() and not _searched_text().is_empty()):
+	if session == null or not (_open or is_visible_in_tree() and _has_query()):
 		return
 	_open = true
 	var asked: Array = query()
@@ -812,6 +825,7 @@ func _on_search_changed() -> void:
 			"done":
 				_restoring = false
 				_scope_restored = false
+	_list.files_only = bool(_info.get("files_only", false))
 	_list.reload(int(_info.get("rows", 0)))
 	var header_row: int = session.repo_search_row_of_file(int(_header["file"])) if not _header.is_empty() else -1
 	if header_row >= 0 and _list.path_at(header_row) == String(_header["path"]):
@@ -849,6 +863,14 @@ func has_matches() -> bool:
 	return int(_info.get("lines", 0)) > 0 or int(_info.get("names", 0)) > 0
 
 
+## What a search that stopped at its cap says.
+func _capped_text() -> String:
+	var shown: String = thousands(int(_info.get("matches", 0)))
+	if bool(_info.get("files_only", false)):
+		return tr("Showing %s of %s files") % [shown, thousands(int(_info.get("files_total", 0)))]
+	return tr("Stopped at %s matches. Narrow the search.") % shown
+
+
 func fold_all(folded: bool) -> void:
 	if session != null:
 		session.repo_search_fold_all(folded)
@@ -881,7 +903,7 @@ func _show_results() -> void:
 	if state == "error":
 		_message.text = _error_text(error)
 		_message.show()
-	elif state == "idle" or _searched_text().is_empty():
+	elif state == "idle" or not _has_query():
 		_empty.show_compact(&"Search", "Search the files")
 		_empty.show()
 	elif state == "done" and rows == 0:
@@ -891,13 +913,13 @@ func _show_results() -> void:
 			_empty.show_compact(&"Search", "No matches", "Clear options",
 					func() -> void: Actions.run_action(&"search.clear_options"), &"Clear")
 		_empty.show()
-	if state in ["idle", "error"] or _searched_text().is_empty():
+	if state in ["idle", "error"] or not _has_query():
 		_field.set_count("")
 	elif capped:
 		_field.set_count("%s+" % thousands(matches), true)
 	else:
 		_field.set_count(thousands(matches) if state == "done" or matches > 0 else "")
-	_capped.text = tr("Stopped at %s matches. Narrow the search.") % thousands(matches)
+	_capped.text = _capped_text()
 	_capped.visible = capped and state == "done"
 	_update_replace_buttons()
 
@@ -1361,7 +1383,7 @@ func copy_results(kind: String, copy: Callable) -> void:
 	else:
 		text = tr("Copied 1 line") if count == 1 else tr("Copied %s lines") % thousands(count)
 	if bool(out.get("capped", false)):
-		text += "\n" + tr("Stopped at %s matches. Narrow the search.") % thousands(int(_info.get("matches", 0)))
+		text += "\n" + _capped_text()
 	if feedback != null:
 		feedback.toasts.show_success(text)
 

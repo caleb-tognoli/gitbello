@@ -6,8 +6,9 @@ extends Node
 ## lines, `lgn` matching login.rs by name only with its file previewed from
 ## the top, Whole word `auth` taking a folder, each with a 2x crop of the
 ## list), the options popover with File names, Include ignored finding the
-## build log, path chips (a folder searched and a file left out, with a 2x
-## crop of the field and chips), the completion list after `src`, the chips'
+## build log, path chips (a folder's files and a bare name's listed without
+## text, then a folder searched and a file left out, with 2x
+## crops of the field and chips), the completion list after `src`, the chips'
 ## + menu, Settings → Interface
 ## with Search context lines at 2 and the results with them (with a 2x crop
 ## of the list), a folded file, F3 into another
@@ -250,9 +251,19 @@ func _query(text: String) -> bool:
 	return await _settled()
 
 
-## A folder searched and a file left out as chips, pasted with the text,
-## and a 2x crop of the field with its chips.
+## Chips without text (a folder's files, a bare name's), then a folder
+## searched and a file left out as chips, pasted with the text, and 2x crops
+## of the field with its chips.
 func _path_chip_shots(suffix: String) -> bool:
+	for listed: Array in [["path-chip-files", "path:src/"], ["path-chip-bare-name", "path:login.rs"]]:
+		_search.field().set_text("")
+		_search.filter_chips().set_filters(PackedStringArray([listed[1]]))
+		if not await _settled():
+			return false
+		_print_chips()
+		await _shot(String(listed[0]) + suffix)
+	await _chips_crop("path-chip-files-crop" + suffix)
+	_search.filter_chips().set_filters(PackedStringArray())
 	_search.field().set_text("token path:src/ -path:src/auth/login.rs")
 	if not await _settled():
 		return false

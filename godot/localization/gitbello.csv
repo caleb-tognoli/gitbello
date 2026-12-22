@@ -1609,6 +1609,7 @@ keys,en,it
 "Search files","Search files","Cerca nei file"
 "Search the files","Search the files","Cerca nei file"
 "Clear options","Clear options","Azzera opzioni"
+"Showing %s of %s files","Showing %s of %s files","%s di %s file"
 "Stopped at %s matches. Narrow the search.","Stopped at %s matches. Narrow the search.","Fermata a %s risultati. Restringi la ricerca."
 "Search failed","Search failed","Ricerca non riuscita"
 "Too large to show (%s)","Too large to show (%s)","Troppo grande da mostrare (%s)"

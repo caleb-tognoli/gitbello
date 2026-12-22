@@ -319,6 +319,28 @@ func run() -> void:
 	await _settle(search)
 	expect_eq(int(search.info()["matches"]), 1, "app.txt is searched again")
 
+	# Without text a path chip lists its files; only left-out paths, nothing.
+	await _search(search, "path:app.txt ")
+	expect_eq(search.filters(), PackedStringArray(["path:app.txt"]), "a path chip alone")
+	info = search.info()
+	expect(bool(info["files_only"]) and int(info["matches"]) == 1, "lists its file: %s" % info)
+	expect(list.row_count() == 1 and list.is_name_row(0) and list.files_only, "as a name row, without the arrow's column")
+	expect_eq(list.path_at(0), "app.txt", "app.txt")
+	expect_eq(int(info["selected_row"]), 0, "selected")
+	expect(await wait_until(func() -> bool:
+			return String(session.repo_search_preview_info().get("path", "")) == "app.txt"), "and previewed")
+	var listed: Dictionary = search.saved_state()
+	expect_eq(String(listed.get("paths", "")), "path:app.txt", "a restart brings the chip back")
+	_chip_remove(search.filter_chips().chips()[0]).pressed.emit()
+	await _search(search, "-path:app.txt ")
+	expect_eq(search.filters(), PackedStringArray(["-path:app.txt"]), "only a left-out path")
+	expect(list.row_count() == 0 and search.saved_state().is_empty(), "searches nothing")
+	_chip_remove(search.filter_chips().chips()[0]).pressed.emit()
+	search.restore_state(listed)
+	await _settle(search)
+	expect(list.row_count() == 1 and search.field().text().is_empty(), "a saved listing comes back")
+	_chip_remove(search.filter_chips().chips()[0]).pressed.emit()
+
 	# The working copy's search runs again after an edit, quietly.
 	await _search(search, "edit")
 	expect_eq(int(search.info()["matches"]), 1, "one edit line")

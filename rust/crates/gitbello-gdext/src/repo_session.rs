@@ -3753,6 +3753,7 @@ impl RepoSession {
                 .unwrap_or_default(),
             rev: (!rev.is_empty()).then_some(rev),
             names: flag("names"),
+            anywhere: Vec::new(),
         };
         runtime_cell::with(|rt| rt.search_repo(&self.key, query));
     }

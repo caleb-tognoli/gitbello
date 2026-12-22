@@ -2778,20 +2778,17 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
         Some(SearchLoad::Failed(error)) => error_dict(error),
         _ => VarDictionary::new(),
     };
-    let (files, lines, context_lines, matches, capped, names) = match search.results() {
+    let (files, lines, context_lines, matches, capped, names, listed) = match search.results() {
         Some(results) => (
             results.files().len(),
             results.line_count(),
             results.context_line_count(),
             results.match_count(),
             results.is_capped(),
-            results
-                .files()
-                .iter()
-                .filter(|f| !f.name_ranges.is_empty())
-                .count(),
+            results.files().iter().filter(|f| f.named).count(),
+            results.names_listed(),
         ),
-        None => (0, 0, 0, 0, false, 0),
+        None => (0, 0, 0, 0, false, 0, 0),
     };
     let selected = search.selected_line();
     let selected_name = search.selected_name();
@@ -2808,6 +2805,8 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
         "context_lines" => to_i64(context_lines),
         "matches" => to_i64(matches),
         "names" => to_i64(names),
+        "files_only" => query.lists_files(),
+        "files_total" => if query.lists_files() { to_i64(listed) } else { 0 },
         "capped" => capped,
         "rows" => to_i64(search.row_count()),
         "reloading" => search.is_reloading(),
@@ -2820,8 +2819,9 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
 /// Rows `start..start + count` of the results: a file's header `{kind
 /// "file", file, path, matches, folded, code, original_path, name_ranges
 /// (where its path matches the text by name, as `[start, end)` pairs of
-/// characters in `path`; empty when only its lines match), name_only (no
-/// line matches), selected (its name is selected)}` (`code` and
+/// characters in `path`; empty when only its lines match or the path chips
+/// alone list it), named (its name is a result), name_only (no line
+/// matches), selected (its name is selected)}` (`code` and
 /// `original_path` as the Changes list has them, "" for a file without
 /// local changes and in a commit's search), a matching line `{kind "line",
 /// line, file, path, number, text, ranges (the matches in `text`, as
@@ -2882,7 +2882,8 @@ pub fn search_rows(
                     "code" => change.as_ref().map_or("", |c| c.code),
                     "original_path" => &original,
                     "name_ranges" => &ranges_array(&file.name_ranges),
-                    "name_only" => file.lines.is_empty() && !file.name_ranges.is_empty(),
+                    "named" => file.named,
+                    "name_only" => file.lines.is_empty() && file.named,
                     "selected" => selected_name == Some(index),
                     "dirty" => dirty == Some(file.path.as_path()),
                 }
