@@ -1260,6 +1260,9 @@ pub struct RepoState {
     held_file: Option<PathBuf>,
     /// Refresh kinds that have landed at least once.
     loaded: RefreshSet,
+    /// The newest refresh job of each kind that landed (by `RefreshKind as
+    /// usize`; see [`RepoState::refresh_overtaken`]).
+    landed_refreshes: [JobId; RefreshKind::ALL.len()],
     graph_dirty_since: Option<Instant>,
     /// HEAD or the refs moved since `head_info` was read. It reloads with
     /// the same delay as the graph, even while the history is hidden (the
@@ -1397,6 +1400,7 @@ impl RepoState {
             refreshing: RefreshSet::EMPTY,
             held_file: None,
             loaded: RefreshSet::EMPTY,
+            landed_refreshes: [0; RefreshKind::ALL.len()],
             graph_dirty_since: None,
             head_info_stale: false,
             poll: Poll::default(),
@@ -2005,6 +2009,22 @@ impl RepoState {
                 .map(|c| c.path.clone())
                 .collect()
         })
+    }
+
+    /// Whether a refresh of `kind` that started after `job` already landed,
+    /// so `job` read older state than what shows; else notes that `job`
+    /// landed when it `succeeded`. Only queued refreshes coalesce, so one
+    /// asked for while another runs reads beside it and may finish first.
+    /// Refreshes of a kind start in the order of their ids.
+    fn refresh_overtaken(&mut self, kind: RefreshKind, job: JobId, succeeded: bool) -> bool {
+        let newest = &mut self.landed_refreshes[kind as usize];
+        if job < *newest {
+            return true;
+        }
+        if succeeded {
+            *newest = job;
+        }
+        false
     }
 
     /// Marks the shelves whose branch has no local branch (once the refs
@@ -6627,6 +6647,11 @@ impl Runtime {
             {
                 state.poll.status_landed();
             }
+            if let EventKind::Finished(result) = &kind {
+                if state.refresh_overtaken(refresh, job, result.is_ok()) {
+                    return;
+                }
+            }
             match kind {
                 // Nothing changed: no event, so the UI does no work. A file
                 // can still change without its status changing.
@@ -9263,5 +9288,86 @@ mod prompt_label_tests {
                 assert!(uses >= 2, "{name} is in the table but no job uses it");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod refresh_order_tests {
+    use super::*;
+
+    fn landed(key: &Path, job: JobId, kind: RefreshKind, output: JobOutput) -> Event {
+        Event {
+            job,
+            repo: key.to_path_buf(),
+            label: kind.label().to_owned(),
+            kind: EventKind::Finished(Ok(output)),
+            wrote: false,
+        }
+    }
+
+    fn status(paths: &[&str]) -> JobOutput {
+        JobOutput::Status(RepoStatus {
+            changes: paths
+                .iter()
+                .map(|path| FileChange {
+                    path: PathBuf::from(path),
+                    original_path: None,
+                    state: FileState::Untracked,
+                    score: None,
+                    submodule: false,
+                    index_mode: None,
+                    index_oid: None,
+                })
+                .collect(),
+            ..RepoStatus::default()
+        })
+    }
+
+    fn listed(rt: &Runtime, key: &Path) -> Vec<PathBuf> {
+        let status = rt.repo(key).and_then(RepoState::status).expect("a status");
+        status.changes.iter().map(|c| c.path.clone()).collect()
+    }
+
+    /// Two status reads run side by side when one is asked for while
+    /// another runs; the older one, landing last, must not bring back a
+    /// file reverted since it read.
+    #[test]
+    fn a_refresh_that_lands_after_a_newer_one_is_dropped() {
+        let mut rt = Runtime::new(Config::default(), None).expect("git");
+        let key = PathBuf::from("refresh-order");
+        rt.repos.insert(key.clone(), RepoState::new(key.clone()));
+        let mut out = Vec::new();
+        let kind = RefreshKind::Status;
+
+        rt.apply(landed(&key, 5, kind, status(&["a.txt"])), &mut out);
+        out.clear();
+        rt.apply(landed(&key, 4, kind, status(&["a.txt", "b.txt"])), &mut out);
+        assert_eq!(listed(&rt, &key), [Path::new("a.txt")]);
+        assert!(out.is_empty(), "no event for it: {out:?}");
+        let failed = GitError::new("git status", GitErrorKind::Other, "");
+        rt.apply(
+            Event {
+                kind: EventKind::Finished(Err(failed.clone())),
+                ..landed(&key, 3, kind, JobOutput::Done)
+            },
+            &mut out,
+        );
+        assert!(out.is_empty(), "nor for one that failed: {out:?}");
+
+        // A newer one that failed read nothing: the older one still counts.
+        rt.apply(
+            Event {
+                kind: EventKind::Finished(Err(failed)),
+                ..landed(&key, 7, kind, JobOutput::Done)
+            },
+            &mut out,
+        );
+        rt.apply(landed(&key, 6, kind, status(&["c.txt"])), &mut out);
+        assert_eq!(listed(&rt, &key), [Path::new("c.txt")]);
+
+        // Each kind has its own order.
+        let refs = JobOutput::Refs(Vec::new(), Vec::new());
+        rt.apply(landed(&key, 2, RefreshKind::Refs, refs), &mut out);
+        assert!(rt.repo(&key).is_some_and(|s| s.refs().is_some()));
     }
 }
