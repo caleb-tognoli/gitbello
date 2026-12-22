@@ -6,7 +6,9 @@ extends SmokeTest
 ## up at a card's end, the pool (cards on screen plus one), collapsed cards,
 ## the group closed and open, a card's height changing without the top
 ## moving, the image card's height rule and a reused panel never reaching
-## the card it showed before. Scrolling a big commit is timed by
+## the card it showed before, and middle-click autoscroll from anywhere over
+## the stream (a collapsed card, a header, a card still loading) going on past
+## the card it started on. Scrolling a big commit is timed by
 ## `tests/perf/stream_bench.tscn`. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -14,6 +16,7 @@ const FILES: int = 40
 
 ## The files header's height, which every card header matches.
 var _band: float = 0.0
+var _mouse_entered: bool = false
 
 
 func run() -> void:
@@ -245,8 +248,16 @@ func run() -> void:
 		lined += 1 if panel.card_top_line() else 0
 	expect_eq(lined, stream.shown_panels().size() - 1, "a line between every two collapsed headers")
 	_check_shown(stream, "collapsed")
+	await _check_autoscroll(stream, 10, header * 0.5, "a collapsed card")
 	Actions.run_action(&"history.expand_all")
 	expect(await wait_until(func() -> bool: return stream.entry_height(0) > header), "Expand all opens them")
+	# A card just scrolled to, its lines not read yet, then one's header.
+	stream.set_scroll_offset(stream.entry_top(20))
+	await _check_autoscroll(stream, 20, header + 4.0, "a card still loading")
+	expect(await wait_until(func() -> bool: return _shown_ready(stream)), "the cards there load")
+	stream.scroll_to_entry(3)
+	await _check_autoscroll(stream, 3, header * 0.5, "a header")
+	await _check_sideways(stream, wide, header)
 	expect(Core.history_all_files(), "the mode is saved")
 
 	Actions.run_action(&"history.all_files")
@@ -256,6 +267,70 @@ func run() -> void:
 	expect_eq(session.set_global_folded([] as Array[Dictionary]), "", "the group goes")
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## A middle click `down` pixels into card `index` (at the view's top) scrolls
+## the stream, past that card.
+func _check_autoscroll(stream: DiffStream, index: int, down: float, what: String) -> void:
+	var auto: AutoScroll = AutoScroll.of(get_viewport())
+	stream.set_scroll_offset(stream.entry_top(index))
+	await get_tree().process_frame
+	var at: Vector2 = stream.global_position + Vector2(stream.size.x * 0.5, stream.entry_y(index) + down)
+	_middle_click(at)
+	expect(auto.is_sticky() and auto.target() == stream, "a middle click on %s scrolls the stream: %s" % [what, auto.target()])
+	expect_eq(auto.pointing(), Vector2i.ZERO, "the cursor points nowhere yet")
+	_move(at + Vector2(0.0, 200.0))
+	expect(await wait_until(func() -> bool: return stream.top_entry() > index + 2, 10_000),
+			"and goes on past %s: %d" % [what, stream.top_entry()])
+	expect(auto.is_active(), "still scrolling once the card is off screen")
+	expect_eq(auto.pointing(), Vector2i.DOWN, "the cursor points down")
+	auto.stop()
+	expect_eq(auto.pointing(), Vector2i.ZERO, "and nowhere once stopped")
+
+
+## Over a card wider than the view the lines go sideways and the stream down.
+func _check_sideways(stream: DiffStream, index: int, header: float) -> void:
+	var auto: AutoScroll = AutoScroll.of(get_viewport())
+	stream.scroll_to_entry(index)
+	expect(await wait_until(func() -> bool:
+		var panel: DiffPanel = stream.panel_of_entry(index)
+		return _ready_entry(stream, index) and panel != null and panel.card_bar_room() > 0.0), "the wide card shows")
+	await get_tree().process_frame
+	var view: DiffView = stream.panel_of_entry(index).view()
+	view.scroll_by(Vector2(-view.h_scroll(), 0.0))
+	var before: float = stream.scroll_offset()
+	var at: Vector2 = view.global_position + Vector2(view.size.x * 0.3, header * 0.5)
+	_middle_click(at)
+	expect(auto.target() == stream and auto.side_target() == view, "the card goes sideways, the stream down")
+	_move(at + Vector2(60.0, 0.0))
+	expect(await wait_until(func() -> bool: return view.h_scroll() > 0.0, 5000), "to the right")
+	expect_eq(auto.pointing(), Vector2i.RIGHT, "the cursor points right")
+	expect_eq(stream.scroll_offset(), before, "the stream stays")
+	_move(at + Vector2(60.0, 200.0))
+	expect(await wait_until(func() -> bool: return auto.side_target() == null, 10_000), "the card leaves the screen")
+	expect(auto.is_active() and auto.target() == stream, "the stream goes on")
+	auto.stop()
+
+
+func _move(at: Vector2) -> void:
+	if not _mouse_entered:
+		get_viewport().notify_mouse_entered()
+		_mouse_entered = true
+	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.position = at
+	motion.global_position = at
+	get_viewport().push_input(motion, true)
+
+
+func _middle_click(at: Vector2) -> void:
+	_move(at)
+	for pressed: bool in [true, false]:
+		var button: InputEventMouseButton = InputEventMouseButton.new()
+		button.button_index = MOUSE_BUTTON_MIDDLE
+		button.pressed = pressed
+		button.position = at
+		button.global_position = at
+		get_viewport().push_input(button, true)
 
 
 ## Each card on screen: a panel on its entry's slot, over its part of the view.

@@ -77,6 +77,8 @@ static var _tab_arrows: Dictionary[String, DPITexture] = {}
 ## Spinner frames by `(frame, light)` and dots by colour (see `spinner`, `dot`).
 static var _spinners: Dictionary[Vector2i, DPITexture] = {}
 static var _dots: Dictionary[Color, DPITexture] = {}
+## Scrolling cursors by their SVG and size (see `scroll_cursor`).
+static var _cursors: Dictionary[String, Image] = {}
 ## Check, radio and switch icons by their SVG (see `_add_checks`).
 static var _checks: Dictionary[String, DPITexture] = {}
 ## White copies of icons, by name (see `tintable_icon`).
@@ -2933,6 +2935,35 @@ static func spinner(frame: int, light: bool) -> Texture2D:
 		svg += '<path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" transform="rotate(%.1f 8 8)"/></svg>' % angle
 		_spinners[key] = DPITexture.create_from_string(svg)
 	return _spinners[key]
+
+
+## The cursor of middle-click autoscroll: a dot with a triangle on the side
+## `pointing` names (-1, 0 or 1 an axis), or on each side `axes` can scroll to
+## when it points nowhere. Black with a white outline, so it shows on both
+## themes; its hotspot is its middle.
+static func scroll_cursor(pointing: Vector2i, axes: Vector2i, scale: float) -> Image:
+	var shapes: String = '<circle cx="16" cy="16" r="2.6"/>'
+	if pointing != Vector2i.ZERO:
+		shapes += _cursor_triangle(Vector2(pointing).angle() + PI / 2.0, "16 3 21 10 11 10")
+	else:
+		for side: Vector2i in [Vector2i.UP, Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT]:
+			if axes[side.abs().max_axis_index()] == 1:
+				shapes += _cursor_triangle(Vector2(side).angle() + PI / 2.0, "16 5 20 10 12 10")
+	var svg: String = '<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">'
+	# The outline first, the shapes over it.
+	svg += '<g fill="#fff" stroke="#fff" stroke-width="2.4" stroke-linejoin="round">%s</g>' % shapes
+	svg += '<g fill="#111">%s</g></svg>' % shapes
+	var key: String = "%.2f:%s" % [scale, svg]
+	if not _cursors.has(key):
+		var image: Image = Image.new()
+		# Cursors are 256 px at most.
+		image.load_svg_from_string(svg, clampf(scale, 1.0, 8.0))
+		_cursors[key] = image
+	return _cursors[key]
+
+
+static func _cursor_triangle(angle: float, points: String) -> String:
+	return '<polygon points="%s" transform="rotate(%d 16 16)"/>' % [points, roundi(rad_to_deg(angle))]
 
 
 ## A small dot of `color`, such as a repo tab's attention dot.

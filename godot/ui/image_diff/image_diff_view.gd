@@ -283,6 +283,11 @@ func side_at(at: Vector2) -> int:
 	return NEW
 
 
+## A middle drag pans while there is room to; else the click is `AutoScroll`'s.
+func keeps_middle_click() -> bool:
+	return can_pan()
+
+
 ## Whether the images are larger than the view, so there is room to pan.
 func can_pan() -> bool:
 	return _pan_room() != Vector2.ZERO

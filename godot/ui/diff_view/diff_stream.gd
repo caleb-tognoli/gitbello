@@ -393,6 +393,21 @@ func set_scroll_offset(offset: float) -> void:
 	_layout()
 
 
+## `AutoScroll` scrolls the stream from anywhere over it, not a card.
+func is_scroll_host() -> bool:
+	return true
+
+
+## Axes the stream can scroll now (see `AutoScroll.scroll_axes`).
+func scroll_axes() -> Vector2i:
+	return Vector2i(0, 1 if max_scroll_offset() > 0.0 else 0)
+
+
+## Scrolls by `delta` pixels.
+func scroll_by(delta: Vector2) -> void:
+	set_scroll_offset(_offset + delta.y)
+
+
 ## The entry at `y` pixels from the stream's top (the last past the end).
 func entry_at_offset(y: float) -> int:
 	if _count == 0:

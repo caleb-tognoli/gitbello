@@ -18,6 +18,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   is none of that name at the top.
 
 ### Fixes and polish
+- Middle-click autoscroll shows its direction in the cursor, a dot with triangles, instead
+  of a marker on the page, and in All files mode scrolls the whole list of cards from
+  anywhere over it: headers, collapsed and short cards too.
 - Every folder shown in a diff header's path and in File history's bar opens its history,
   also when the path is cut to fit or the file was renamed.
 - The spinners in the tabs turn from the first moment of a launch.

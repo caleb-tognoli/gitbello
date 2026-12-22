@@ -33,6 +33,7 @@ func run() -> void:
 		return
 	expect_eq(AutoScroll.scroll_axes(list), Vector2i(0, 1), "a long list scrolls vertically only")
 
+	_test_cursor()
 	_test_speed(auto)
 	await _test_sticky(auto, list)
 	await _test_hold(auto, list)
@@ -43,6 +44,19 @@ func run() -> void:
 	await _test_fitting_rich_text(auto, list)
 	_test_windows()
 	list.queue_free()
+
+
+## The cursor's image: its middle is the dot, and the side it points to alone
+## is drawn on.
+func _test_cursor() -> void:
+	var down: Image = AppTheme.scroll_cursor(Vector2i.DOWN, Vector2i(0, 1), 1.0)
+	expect_eq(down.get_size(), Vector2i(32, 32), "the cursor is 32 px at 100%")
+	expect(down.get_pixel(16, 16).a > 0.9 and down.get_pixel(16, 16).v < 0.2, "with a dark dot in the middle")
+	expect(down.get_pixel(16, 24).a > 0.9 and down.get_pixel(16, 7).a < 0.1, "pointing down only")
+	var idle: Image = AppTheme.scroll_cursor(Vector2i.ZERO, Vector2i(0, 1), 1.0)
+	expect(idle.get_pixel(16, 24).a > 0.9 and idle.get_pixel(16, 8).a > 0.9 and idle.get_pixel(8, 16).a < 0.1,
+			"pointing nowhere, it shows the sides a list scrolls to")
+	expect_eq(AppTheme.scroll_cursor(Vector2i.DOWN, Vector2i(0, 1), 2.0).get_size(), Vector2i(64, 64), "larger with the interface")
 
 
 func _test_speed(auto: AutoScroll) -> void:
@@ -68,6 +82,7 @@ func _test_sticky(auto: AutoScroll, list: RowList) -> void:
 	expect(await wait_until(func() -> bool: return list.scroll_offset() > 0.0, 3000),
 			"moving below the click scrolls down")
 	expect(auto.is_active(), "it keeps scrolling after the release")
+	expect_eq(auto.pointing(), Vector2i.DOWN, "the cursor points down")
 
 	_button(MOUSE_BUTTON_LEFT, true)
 	expect(not auto.is_active(), "a click stops it")
