@@ -3,7 +3,8 @@ extends Node
 ## box: the summary's character count (under 50 characters: no count, 59:
 ## muted, 88: warning, and unfocused), the commit button's ▾ menu with Commit
 ## and push (opening above it), then the box filled from
-## `commit.template` and a pre-commit hook's rejection with Commit anyway;
+## `commit.template` in both themes and a pre-commit hook's rejection with
+## Commit anyway in both;
 ## then who commits, each in both themes: no name and email (the warning and
 ## Set name and email…) and Commit as… then (a Home repository's identity,
 ## Commit profiles…); after the window's first profile became the global one
@@ -83,12 +84,18 @@ func _ready() -> void:
 				Actions.is_enabled(&"changes.commit_push")])
 		await _shot("commit-and-push-menu-" + theme, box, menu, Rect2i(menu_at, menu.size))
 		menu.hide()
+	# Both template shots before the hook's: a rejected commit's output stays
+	# in the box until the next attempt.
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
 		box.set_message("", "")
 		session.load_commit_template()
 		if not await _wait(func() -> bool: return box.summary() == "TICKET-"):
 			return
 		print("TEMPLATE summary=%s body=%s reason=%s" % [box.summary(), box.body().c_escape(), box.block_reason()])
 		await _shot("template-" + theme, box)
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
 		file = FileAccess.open(hook_path, FileAccess.WRITE)
 		file.store_string("#!/bin/sh\necho 'lint: src/login.rs:12: unused variable `token`' >&2\nexit 1\n")
 		file.close()
