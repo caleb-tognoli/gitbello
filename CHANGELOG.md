@@ -18,6 +18,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   moment when two refreshes overlap.
 - Changes no longer refreshes in the middle of a file being written when the computer is
   busy.
+- gitbello no longer keeps the screen on and the computer from sleeping while it is open.
 - **Locate…** always opens the worktree it found; on a busy computer it could show the
   previous worktree instead.
 

@@ -151,6 +151,8 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
 
 - **Project settings:**
   - `application/run/low_processor_mode = true`
+  - `display/window/energy_saving/keep_screen_on = false` (Godot turns it on by default, which
+    keeps the screen on and the computer awake for as long as the app runs)
   - HiDPI enabled
   - native file dialogs on
   - the untyped-declaration GDScript warning set to **error**

@@ -76,6 +76,7 @@ gdscript/warnings/unused_variable=2
 window/size/viewport_width=1280
 window/size/viewport_height=800
 window/subwindows/embed_subwindows=false
+window/energy_saving/keep_screen_on=false
 window/per_pixel_transparency/allowed=true
 
 [gui]
