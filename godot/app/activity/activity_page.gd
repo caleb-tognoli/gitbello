@@ -184,7 +184,7 @@ func on_shown() -> void:
 	if Time.get_ticks_msec() - _loaded_at >= STALE_MSEC:
 		refresh()
 	if is_visible_in_tree():
-		_grid.grab_focus.call_deferred()
+		LateFocus.grab(_grid)
 
 
 ## Reads the shown week of every library repository again, and what each

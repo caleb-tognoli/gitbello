@@ -29,7 +29,7 @@ func open_below(anchor: Control, recent: Array[Dictionary]) -> void:
 	var corner: Vector2 = anchor.get_screen_transform() * Vector2(0.0, anchor.size.y)
 	position = Vector2i(corner)
 	if _rows.get_child_count() > 0 and _rows.get_child(0) is Button:
-		(_rows.get_child(0) as Control).grab_focus.call_deferred()
+		LateFocus.grab(_rows.get_child(0) as Control)
 
 
 ## Builds a row per entry of `recent`.

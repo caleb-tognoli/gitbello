@@ -160,7 +160,7 @@ func open_at(refs: Array, at_position: Vector2, search: String = "") -> void:
 	size = Vector2i(Vector2(size) * get_parent().get_window().content_scale_factor)
 	if not _buttons.is_empty():
 		# Focused for the keys, without the bar until a key moves it.
-		_buttons[0].grab_focus.call_deferred(true)
+		LateFocus.grab(_buttons[0], true)
 
 
 ## Builds a row per label of `refs`, `search` marked in their names.

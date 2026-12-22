@@ -349,7 +349,7 @@ func open_below(anchor: Control) -> void:
 	position = Vector2i(clampi(x, bounds.position.x, maxi(bounds.position.x, bounds.end.x - size.x)), int(bottom_left.y))
 	if _first != null:
 		# Focused for the keys, without the outline until a key moves it.
-		_first.grab_focus.call_deferred(true)
+		LateFocus.grab(_first, true)
 
 
 ## Adds a row: a name and `content` in the section's grid, or, without a

@@ -3,7 +3,8 @@ extends SmokeTest
 ## and switches) and `OptionsPopover` with its segmented choices, toggle
 ## chips and check rows: values, defaults and the count, the Clear link,
 ## shortcuts in tooltips, live changes, the keys, Escape giving the focus
-## back, and translation.
+## back, and translation. Also `LateFocus`, which gives its first control the
+## focus: nothing, no error logged (which fails the run), once that is gone.
 
 var _changes: Array[Array] = []
 var _popover: OptionsPopover = null
@@ -11,6 +12,7 @@ var _popover: OptionsPopover = null
 
 func run() -> void:
 	_check_theme()
+	await _check_late_focus()
 	await _check_popover()
 
 
@@ -37,6 +39,20 @@ func _check_theme() -> void:
 	ThemeManager.apply(self)
 	for icon_name: StringName in [&"Sliders", &"GitGraph", &"GitBranches", &"LineEndings", &"CommitIncluded", &"CommitExcluded"]:
 		expect(AppTheme.icon(icon_name) is DPITexture, "%s is imported as a DPITexture" % icon_name)
+
+
+func _check_late_focus() -> void:
+	var buttons: Array[Button] = []
+	for i: int in 3:
+		buttons.append(Button.new())
+		add_child(buttons[i])
+		LateFocus.grab(buttons[i], true)
+	remove_child(buttons[1])
+	buttons[2].free()
+	await get_tree().process_frame
+	expect(buttons[0].has_focus(), "a control still in the window gets the focus")
+	buttons[0].queue_free()
+	buttons[1].free()
 
 
 func _check_popover() -> void:

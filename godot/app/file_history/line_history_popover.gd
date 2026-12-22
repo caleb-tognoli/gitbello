@@ -267,4 +267,4 @@ func _keep_on_screen(at_position: Vector2) -> void:
 func _focus_first() -> void:
 	if not _buttons.is_empty():
 		# Focused for the keys, without the bar until a key moves it.
-		_buttons[0].grab_focus.call_deferred(true)
+		LateFocus.grab(_buttons[0], true)
