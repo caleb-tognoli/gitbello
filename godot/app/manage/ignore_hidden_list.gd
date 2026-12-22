@@ -36,10 +36,16 @@ func _notification(what: int) -> void:
 
 
 ## Shows what line `line` (an index) of source `source` decides; -1 for none.
+## The same line again re-reads its rows, keeping the selected one while it is
+## still there.
 func show_line(source: int, line: int) -> void:
+	var picked: int = selection_row() if source == _source and line == _line else -1
+	var before: Dictionary = row(picked)
 	_source = source
 	_line = line
 	reload()
+	if not before.is_empty() and row(picked) == before:
+		select_only(picked)
 
 
 ## Re-reads the rows (the rules were reloaded).

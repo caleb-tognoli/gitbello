@@ -5637,6 +5637,14 @@ impl RepoSession {
         self.read(|s| s.ignore_rules_loading()).unwrap_or(false)
     }
 
+    /// Goes up each time `ignore_sources`, `ignore_lines` or `ignore_hidden`
+    /// change; a reload that finds nothing new leaves it.
+    #[func]
+    fn ignore_rules_revision(&self) -> i64 {
+        self.read(|s| i64::try_from(s.ignore_rules_revision()).unwrap_or(i64::MAX))
+            .unwrap_or(0)
+    }
+
     /// See `convert::ignore_sources`; empty until the rules arrived.
     #[func]
     fn ignore_sources(&self) -> Array<VarDictionary> {

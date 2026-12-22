@@ -10,6 +10,7 @@ mod fixture;
 mod group_view_cmd;
 mod highlight_cmds;
 mod history_fixture;
+mod ignore_rules_cmd;
 mod image_fixture;
 mod markdown_fixture;
 mod open_with_cmd;
@@ -81,6 +82,7 @@ commands:
   range-diff <root> <old> <new> [--base <ref>] [--pair N]
                                    two versions of a branch paired as Compare's
                                    Versions mode does, or pair N's interdiff
+  ignore-rules <root> [--time] [--runs N]
   tags <root> [--fetch] [--time]
                                    the rows of Repository → Tags…, newest first,
                                    with each tag's state on the default remote
@@ -247,6 +249,7 @@ fn main() -> Result<()> {
         Some("absorb") => repo_cmds::absorb(rest),
         Some("oplog") => oplog_cmd::run(rest),
         Some("askpass") => askpass_cmd::run(rest),
+        Some("ignore-rules") => ignore_rules_cmd::run(rest),
         Some("tags") => tags_cmd::run(rest),
         Some("remotes") => remotes_cmd::run(rest),
         Some("range-diff") => range_diff_cmd::run(rest),

@@ -7,9 +7,9 @@ use crate::changes::IndexEntry;
 use crate::files;
 use crate::ignore::{
     append_lines, can_hide_edits, check, match_form, missing_lines, overwritten_files,
-    remove_lines, template_missing, unignore, HiddenPath, IgnoreLine, IgnorePreview, IgnoreRule,
-    IgnoreRules, IgnoreSource, IgnoreTarget, IgnoreUndo, LineKind, SourceContents, SourceKind,
-    Unignore, Untrack, PREVIEW_SAMPLE,
+    remove_lines, template_missing, unignore, HiddenPath, IgnoreLine, IgnoreMatch, IgnorePreview,
+    IgnoreRule, IgnoreRules, IgnoreSource, IgnoreTarget, IgnoreUndo, LineKind, SourceContents,
+    SourceKind, Unignore, Untrack, PREVIEW_SAMPLE,
 };
 use crate::new_repo::gitignore_template;
 
@@ -57,6 +57,13 @@ pub(super) struct IgnoreState {
     /// The job [`Runtime::load_ignore_rules`] returned for the current load;
     /// both of its events carry it.
     pub(super) rules_load: Option<JobId>,
+    /// A status arrived while a load ran: load once more after it.
+    pub(super) rules_again: bool,
+    /// The last checked rules of the closed viewer, which its next opening
+    /// starts from.
+    pub(super) kept: Option<IgnoreRules>,
+    /// Goes up each time what the viewer shows changes.
+    pub(super) revision: u64,
     /// The rules viewer is open: reload the rules with every status.
     pub(super) watching: bool,
     /// Write jobs on the global excludes file, which every repository reads.
@@ -93,6 +100,12 @@ impl RepoState {
     /// A rules load runs (reading the files or git's checks).
     pub fn ignore_rules_loading(&self) -> bool {
         self.ignore.rules_job.is_some()
+    }
+
+    /// Goes up each time [`Self::ignore_view`] changes: a reload that finds
+    /// nothing new leaves it.
+    pub fn ignore_rules_revision(&self) -> u64 {
+        self.ignore.revision
     }
 
     /// Whether `path` is an ignored folder listed by the Ignored files chip.
@@ -290,15 +303,22 @@ impl Runtime {
     }
 
     /// Keeps the rules up to date while the viewer is open (each status
-    /// reloads them), and loads them when `open`.
+    /// reloads them), and loads them when `open`. Closing keeps the last
+    /// rules aside: opening again shows them until the new ones arrive.
     pub fn watch_ignore_rules(&mut self, key: &Path, open: bool) {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
         state.ignore.watching = open;
         if open {
+            if state.ignore.rules.is_none() {
+                if let Some(kept) = state.ignore.kept.take() {
+                    state.ignore.rules = Some(kept);
+                    state.ignore.revision += 1;
+                }
+            }
             submit_ignore_rules(&self.scheduler, state);
-        } else {
+        } else if !state.wants_ignore_rules() {
             drop_ignore_rules(&self.scheduler, state);
         }
     }
@@ -601,6 +621,9 @@ impl Runtime {
             match kind {
                 EventKind::Finished(Ok(JobOutput::IgnoreSources(sources))) => {
                     state.ignore.lines = Some(IgnoreRules::lines_only(sources.as_ref().clone()));
+                    if state.ignore.rules.is_none() {
+                        state.ignore.revision += 1;
+                    }
                     out.push(RuntimeEvent::IgnoreLinesLoaded {
                         repo: repo.to_owned(),
                         job: state.ignore.rules_load.unwrap_or(job),
@@ -609,7 +632,10 @@ impl Runtime {
                     submit_ignore_checks(scheduler, state, sources.as_ref().clone());
                     return true;
                 }
-                EventKind::Finished(Err(_)) => state.ignore.rules_job = None,
+                EventKind::Finished(Err(_)) => {
+                    state.ignore.rules_job = None;
+                    load_again(scheduler, state);
+                }
                 EventKind::Cancelled => {
                     state.ignore.rules_job = None;
                     return true;
@@ -625,16 +651,23 @@ impl Runtime {
             match kind {
                 EventKind::Finished(Ok(JobOutput::IgnoreRules(rules))) => {
                     state.ignore.rules_job = None;
-                    state.ignore.rules = Some(rules.as_ref().clone());
                     state.ignore.lines = None;
-                    state.rebuild_changes();
+                    if state.ignore.rules.as_ref() != Some(rules.as_ref()) {
+                        state.ignore.rules = Some(rules.as_ref().clone());
+                        state.ignore.revision += 1;
+                        state.rebuild_changes();
+                    }
                     out.push(RuntimeEvent::IgnoreRulesLoaded {
                         repo: repo.to_owned(),
                         job: state.ignore.rules_load.unwrap_or(job),
                     });
+                    load_again(scheduler, state);
                     return true;
                 }
-                EventKind::Finished(Err(_)) => state.ignore.rules_job = None,
+                EventKind::Finished(Err(_)) => {
+                    state.ignore.rules_job = None;
+                    load_again(scheduler, state);
+                }
                 EventKind::Cancelled => {
                     state.ignore.rules_job = None;
                     return true;
@@ -667,9 +700,23 @@ impl Runtime {
     }
 }
 
-/// Reloads the rules after a status change, when something shows them.
+/// Reloads the rules after a status change, when something shows them. A
+/// load that runs goes on, and one more follows it: statuses that arrive
+/// faster than a load would otherwise keep restarting it.
 pub(super) fn reload_ignore_rules(scheduler: &JobScheduler, state: &mut RepoState) {
-    if state.wants_ignore_rules() {
+    if !state.wants_ignore_rules() {
+        return;
+    }
+    if state.ignore.rules_job.is_some() {
+        state.ignore.rules_again = true;
+    } else {
+        submit_ignore_rules(scheduler, state);
+    }
+}
+
+/// Starts the load a status asked for while the last one ran.
+fn load_again(scheduler: &JobScheduler, state: &mut RepoState) {
+    if state.ignore.rules_again && state.wants_ignore_rules() {
         submit_ignore_rules(scheduler, state);
     }
 }
@@ -683,6 +730,7 @@ fn submit_ignore_rules(scheduler: &JobScheduler, state: &mut RepoState) -> Optio
     if let Some(old) = state.ignore.rules_job.take() {
         scheduler.cancel(old);
     }
+    state.ignore.rules_again = false;
     let job = scheduler.submit(JobSpec::read(
         &state.key,
         IGNORE_SOURCES_JOB_LABEL,
@@ -723,13 +771,17 @@ fn submit_ignore_checks(scheduler: &JobScheduler, state: &mut RepoState, sources
     state.ignore.rules_job = Some(job);
 }
 
+/// Lets the rules go, set aside for the viewer's next opening.
 fn drop_ignore_rules(scheduler: &JobScheduler, state: &mut RepoState) {
     if let Some(old) = state.ignore.rules_job.take() {
         scheduler.cancel(old);
     }
     state.ignore.rules_load = None;
+    state.ignore.rules_again = false;
     state.ignore.lines = None;
-    if state.ignore.rules.take().is_some() {
+    state.ignore.revision += 1;
+    if let Some(rules) = state.ignore.rules.take() {
+        state.ignore.kept = Some(rules);
         state.rebuild_changes();
     }
 }
@@ -784,7 +836,11 @@ fn read_sources(
     cancel: &CancelToken,
 ) -> Result<SourceContents, GitError> {
     let mut sources = Vec::new();
-    if let Some(global) = backend.global_excludes_file(toplevel, cancel)? {
+    let (global, nested) = both(
+        || backend.global_excludes_file(toplevel, cancel),
+        || backend.ignore_files(toplevel, cancel),
+    );
+    if let Some(global) = global? {
         let name = global.to_string_lossy().replace('\\', "/");
         sources.push(IgnoreSource::new(
             SourceKind::Global,
@@ -805,7 +861,7 @@ fn read_sources(
         toplevel.join(".gitignore"),
         ".gitignore".into(),
     ));
-    for file in backend.ignore_files(toplevel, cancel)? {
+    for file in nested? {
         let name = file.to_string_lossy().replace('\\', "/");
         let Some(dir) = name.strip_suffix("/.gitignore") else {
             continue;
@@ -841,19 +897,85 @@ fn check_rules(
                 .any(|l| l.starts_with('!'))
         })
     });
-    let ignored = backend.ignored_entries(toplevel, cancel)?;
-    let tracked = backend.tracked_ignored(toplevel, cancel)?;
-    let mut matches = backend.ignore_matches(toplevel, &ignored, false, cancel)?;
-    matches.extend(backend.ignore_matches(toplevel, &tracked, true, cancel)?);
-    if negations {
-        matches.extend(backend.ignore_matches(toplevel, untracked, false, cancel)?);
-    }
+    let (ignored, others) = both(
+        || {
+            let ignored = backend.ignored_entries(toplevel, cancel)?;
+            let matches = ignore_matches(backend, toplevel, &ignored, cancel)?;
+            Ok::<_, GitError>((ignored, matches))
+        },
+        || {
+            both(
+                || {
+                    let tracked = backend.tracked_ignored(toplevel, cancel)?;
+                    let matches = backend.ignore_matches(toplevel, &tracked, true, cancel)?;
+                    Ok::<_, GitError>((tracked, matches))
+                },
+                || {
+                    if negations {
+                        ignore_matches(backend, toplevel, untracked, cancel)
+                    } else {
+                        Ok(Vec::new())
+                    }
+                },
+            )
+        },
+    );
+    let (ignored, mut matches) = ignored?;
+    let (tracked, more) = others.0?;
+    matches.extend(more);
+    matches.extend(others.1?);
     Ok(IgnoreRules::build(
         with_contents,
         &ignored,
         &matches,
         &tracked,
     ))
+}
+
+/// Runs `a` and `b` at the same time.
+fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|scope| {
+        let a = scope.spawn(a);
+        let b = b();
+        match a.join() {
+            Ok(a) => (a, b),
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+/// Paths one `check-ignore` gets at least when a list is split, and the most
+/// processes it is split over: git takes about 80 ms for 1,000 paths.
+const MATCH_CHUNK: usize = 1000;
+const MATCH_PROCESSES: usize = 4;
+
+/// [`GitBackend::ignore_matches`] of untracked `paths`, a long list split over
+/// a few processes.
+fn ignore_matches(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    paths: &[PathBuf],
+    cancel: &CancelToken,
+) -> Result<Vec<IgnoreMatch>, GitError> {
+    let size = paths.len().div_ceil(MATCH_PROCESSES).max(MATCH_CHUNK);
+    let parts: Vec<Result<Vec<IgnoreMatch>, GitError>> = std::thread::scope(|scope| {
+        let running: Vec<_> = paths
+            .chunks(size)
+            .map(|part| scope.spawn(move || backend.ignore_matches(toplevel, part, false, cancel)))
+            .collect();
+        running
+            .into_iter()
+            .map(|part| match part.join() {
+                Ok(matches) => matches,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    });
+    let mut out = Vec::with_capacity(paths.len());
+    for part in parts {
+        out.extend(part?);
+    }
+    Ok(out)
 }
 
 fn preview(

@@ -18,6 +18,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   one. The installer updates existing pins; with the zip, unpin and pin it once more.
 - **Ignore rules…**, **Tags…** and **Remotes…** stay above the main window until you close
   them, and get the focus back after a form they opened; the main window stays usable.
+- **Ignore rules…** opens again with the last rules and counts at once, counts large sets of
+  ignored files faster, and no longer loses the focus, the selected line or the scroll when
+  it refreshes.
 - A diff that can't be shown wraps git's error inside the diff pane instead of running past
   its edge.
 - A file you just reverted or committed no longer comes back to the Changes list for a

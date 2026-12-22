@@ -12,6 +12,7 @@ use gitbello_core::changes::ChangeFilter;
 use gitbello_core::config::Config;
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::ignore::{IgnoreRule, IgnoreRules, IgnoreTarget, SourceKind, Untrack};
+use gitbello_core::jobs::{RefreshKind, RefreshSet};
 use gitbello_core::repo::FileState;
 use gitbello_core::runtime::{Runtime, RuntimeEvent};
 use support::rt::{finish, open, poll_until, succeed};
@@ -108,6 +109,67 @@ fn project() -> (TestRepo, PathBuf) {
     (repo, global)
 }
 
+/// Closing the viewer keeps its rules for the next opening, which then loads
+/// what changed meanwhile; a load that finds nothing new leaves the revision;
+/// statuses during a load add one load, not one each.
+fn the_viewer_keeps_its_rules(repo: &TestRepo, rt: &mut Runtime, key: &Path) {
+    let status = RefreshSet::EMPTY.with(RefreshKind::Status);
+    let idle = |rt: &Runtime| !rt.repo(key).expect("the repository").ignore_rules_loading();
+    let hidden = |rt: &Runtime, text: &str| {
+        let rules = rt
+            .repo(key)
+            .expect("the repository")
+            .ignore_view()
+            .expect("rules");
+        let (source, at) = line(rules, ".gitignore", text);
+        rules.sources[source].lines[at].hidden.len()
+    };
+    let revision = |rt: &Runtime| {
+        rt.repo(key)
+            .expect("the repository")
+            .ignore_rules_revision()
+    };
+    rt.watch_ignore_rules(key, true);
+    poll_until(rt, |rt, _| idle(rt));
+    let logs = hidden(rt, "*.log");
+    rt.watch_ignore_rules(key, false);
+    assert!(rt.ignore_rules(key).is_none(), "the rules are let go");
+
+    repo.write("while-closed.log", "x\n");
+    rt.watch_ignore_rules(key, true);
+    assert_eq!(hidden(rt, "*.log"), logs, "the last rules show at once");
+    poll_until(rt, |rt, _| idle(rt));
+    assert_eq!(hidden(rt, "*.log"), logs + 1, "then what changed meanwhile");
+
+    let before = revision(rt);
+    let job = rt.load_ignore_rules(key).expect("the rules load");
+    poll_until(rt, |_, ev| {
+        ev.iter()
+            .any(|e| matches!(e, RuntimeEvent::IgnoreRulesLoaded { job: j, .. } if *j == job))
+    });
+    assert_eq!(revision(rt), before, "nothing new: the same model");
+
+    // Statuses while a load runs: it finishes, and one more follows.
+    let first = rt.load_ignore_rules(key).expect("the rules load");
+    repo.write("while-loading.log", "x\n");
+    for _ in 0..3 {
+        rt.refresh(key, status);
+    }
+    let loads = poll_until(rt, |rt, _| rt.pending_jobs() == 0 && idle(rt));
+    assert!(
+        loads
+            .iter()
+            .any(|e| matches!(e, RuntimeEvent::IgnoreRulesLoaded { job, .. } if *job == first)),
+        "the running load is not replaced: {loads:#?}"
+    );
+    assert_eq!(hidden(rt, "*.log"), logs + 2, "the last load has it all");
+
+    rt.watch_ignore_rules(key, false);
+    for file in ["while-closed.log", "while-loading.log"] {
+        fs::remove_file(repo.path().join(file)).expect("remove the log");
+    }
+}
+
 /// The rules viewer on one repository, walked as cases: every source and
 /// what each line decides, removing a rule and Undo, stop tracking, Show
 /// ignored files, then stop ignoring.
@@ -133,6 +195,7 @@ fn the_rules_viewer_lists_removes_untracks_and_stops_ignoring() {
         assert!(seen.iter().all(|e| named(e, old).is_none()), "{seen:#?}");
         assert!(rt.ignore_rules(&key).expect("rules").checked);
     }
+    the_viewer_keeps_its_rules(&repo, &mut rt, &key);
     // Every source and what each line decides.
     {
         let rules = rules(&mut rt, &key);

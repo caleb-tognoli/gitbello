@@ -946,6 +946,28 @@ from a scratch bench in a windowed sandbox, three opens in one run:
 0.8-1.3 s read, 0.4 ms rows, read-only. The CLI's read includes starting the
 runtime (0.4 s on a three-tag repository).
 
+## Ignore rules window
+
+`gitbello-cli ignore-rules <root> --time --runs 1` with `GITBELLO_GIT_TALLY` set,
+release builds before and after the window kept its rules and split its checks,
+Windows, 20 cores: three rounds of the two builds in turns in one exclusive slot,
+medians. *30,000 ignored*: 30 folders with 1,000 ignored logs, 100 tracked files
+and a `.gitignore` each. *gitbello*: a worktree of this repository.
+
+| Step | 30,000 ignored, before | after | gitbello, before | after |
+|---|---|---|---|---|
+| first opening: the lines | 76 ms | 48 ms | 58 ms | 35 ms |
+| first opening: the counts | 2,649 ms | 841 ms | 218 ms | 132 ms |
+| opened again: lines, counts | 63, 2,529 ms | 0, 0 ms | 59, 191 ms | 0, 0 ms |
+| opened again: the fresh load ends | 2,529 ms | 870 ms | 191 ms | 121 ms |
+| 5 status refreshes 100 ms apart: all done | 2,890 ms | 1,761 ms | 673 ms | 700 ms |
+| the same: loads that finished, git processes | 1, 24 | 2, 25 | 1, 31 | 5, 35 |
+
+Nearly all of a large load is `git check-ignore`, about 80 ms per 1,000 paths: four
+processes share the list (10 git processes a load instead of 7). In a small
+repository a load now fits between two refreshes, so each one's counts show instead
+of only the last's, for a few more git processes.
+
 ## Smoke suite: shards and a compile-only pass
 
 `cargo xtask smoke` wall time, warm build, on the machine above (20 threads,

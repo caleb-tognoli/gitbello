@@ -65,6 +65,7 @@ func run() -> void:
 	Actions.run_action(&"repo.ignore_rules")
 	var dialog: IgnoreRulesDialog = main.ignore_rules_dialog()
 	expect(dialog.visible, "the viewer opens")
+	expect(dialog.is_in_group(OwnedWindow.GROUP) and not dialog.exclusive, "kept above the main window, which stays usable")
 	expect(await wait_until(func() -> bool: return dialog.sources().size() >= 3), "the sources load")
 	expect(await wait_until(func() -> bool: return not dialog.loading() and dialog.sources()[2] == ".gitignore  2"),
 			"the counts follow and the loading line stops: %s" % [dialog.sources()])
@@ -91,6 +92,8 @@ func run() -> void:
 	expect_eq(dialog.recap(), "1 file, 1 tracked", "the recap")
 	expect(dialog.button("untrack").visible, "Stop tracking… shows for it")
 	expect(not dialog.button("remove").disabled, "and Remove is enabled")
+
+	await _reloads_in_place(repo, view, dialog, root)
 
 	# Stop tracking…, confirmed, then Undo.
 	dialog.press("untrack")
@@ -132,6 +135,8 @@ func run() -> void:
 	dialog.press("add_more")
 	var add: GitignoreTemplatePopover = dialog.add_popover()
 	expect(add.visible, "the ▾ lists the templates")
+	await get_tree().process_frame
+	expect(add.visible, "and stays open right after a form closed")
 	add.set_filter("godot")
 	expect_eq(add.row_labels(), PackedStringArray(["Languages and tools", "Godot"]), "filtered: %s" % [add.row_labels()])
 	add.set_filter("")
@@ -149,6 +154,11 @@ func run() -> void:
 	form.hide()
 	dialog.hide()
 	expect(await wait_until(func() -> bool: return not session.has_ignore_rules()), "closing lets the rules go")
+	dialog.open(ops)
+	expect_eq(dialog.sources()[root], ".gitignore  2", "opening again shows the last counts at once")
+	expect(dialog.loading(), "while a fresh load runs")
+	expect(await wait_until(func() -> bool: return not dialog.loading()), "and ends")
+	dialog.hide()
 
 	# Ignored files lit, with the rule behind each and Stop ignoring.
 	view.filter_field().set_option("ignored", true)
@@ -202,6 +212,55 @@ func run() -> void:
 		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## A reload changes only what differs: the chips, the focus, the selected line
+## and the scroll stay.
+func _reloads_in_place(repo: String, view: ChangesView, dialog: IgnoreRulesDialog, root: int) -> void:
+	var session: RepoSession = view.session
+	var before: String = read_file(repo.path_join(".gitignore"))
+	var comments: String = ""
+	for i: int in 80:
+		comments += "# note %d\n" % i
+	write_file(repo.path_join(".gitignore"), before + comments)
+	view.session.refresh()
+	expect(await wait_until(func() -> bool: return dialog.lines().size() == 85), "lines added outside are listed")
+	var tree: Tree = dialog.line_tree()
+	var first: TreeItem = tree.get_root().get_child(0)
+	var chip: IgnoreSourceChip = dialog.chip(root)
+	expect(dialog.select_line_text("*.log"), "the *.log line is selected")
+	chip.grab_focus()
+	await get_tree().process_frame
+	tree.scroll_to_item(tree.get_root().get_child(84))
+	var scroll: float = tree.get_scroll().y
+	expect(scroll > 0.0, "the lines are scrolled")
+	# Another ignored file: a new count.
+	write_file(repo.path_join("b.log"), "x\n")
+	session.refresh()
+	expect(await wait_until(func() -> bool: return dialog.sources()[root] == ".gitignore  3"), "the count changes")
+	expect(dialog.chip(root) == chip and chip.has_focus(), "in the same chip, still focused")
+	expect(tree.get_root().get_child(0) == first and tree.get_selected() == first, "the selected row is the same one")
+	expect_eq(tree.get_scroll().y, scroll, "and the lines stay scrolled")
+	expect_eq(dialog.recap(), "2 files, 1 tracked", "the recap follows")
+	# Nothing new: nothing is shown again.
+	var revision: int = session.ignore_rules_revision()
+	var arrived: Array[int] = [0]
+	var count: Callable = func(_job: int) -> void: arrived[0] += 1
+	session.ignore_rules_ready.connect(count)
+	session.refresh()
+	expect(await wait_until(func() -> bool: return arrived[0] > 0), "a reload without changes arrives")
+	session.ignore_rules_ready.disconnect(count)
+	expect_eq(session.ignore_rules_revision(), revision, "and is the same model")
+	# A line added above the selected one: the selection follows its text.
+	write_file(repo.path_join(".gitignore"), "# first\n" + before)
+	DirAccess.remove_absolute(repo.path_join("b.log"))
+	session.refresh()
+	expect(await wait_until(func() -> bool: return dialog.lines().size() == 6), "the lines shrink again")
+	expect(tree.get_selected() != null and tree.get_selected().get_text(1) == "*.log", "*.log is still selected")
+	write_file(repo.path_join(".gitignore"), before)
+	session.refresh()
+	expect(await wait_until(func() -> bool: return dialog.lines().size() == 5 and not dialog.loading()), "as it was")
+	expect(dialog.select_line_text("*.log"), "with *.log selected")
 
 
 func _build_repo(repo: String) -> void:

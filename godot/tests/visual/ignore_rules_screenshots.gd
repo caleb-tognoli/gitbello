@@ -11,8 +11,10 @@ extends Node
 ## chip, dark and light, and the toast of a switch they block); the Ignore
 ## dialog's Where choices and a rule added to the global file; then a second
 ## repository with 30,000 ignored files, whose first opening shows the rules
-## before git has checked them (no counts, the loading line), dark then light,
-## and once checked. Pass --work=<empty directory> --out=<dir> and launch
+## before git has checked them (the loading line; the counts already show when
+## the checks end before the shot), dark then light, once checked, and opened
+## again (the last counts at once), dark then light. Pass
+## --work=<empty directory> --out=<dir> and launch
 ## windowed with GITBELLO_CONFIG and GIT_CONFIG_GLOBAL set to scratch files:
 ## it builds a repository in <work> and sets `core.excludesFile` in that
 ## global config (it quits without one).
@@ -246,6 +248,15 @@ func _ready() -> void:
 	await _wait(func() -> bool: return not big_session.ignore_rules_loading())
 	print("CHECKED after ", Time.get_ticks_msec() - started, " ms")
 	await _shot("viewer-checked-light")
+	# Opened again: the last rules and counts at once, the load behind them.
+	for theme: String in ["dark", "light"]:
+		dialog.hide()
+		Actions.run_action(StringName("view.theme_" + theme))
+		await _wait(func() -> bool: return not big_session.has_ignore_rules())
+		Actions.run_action(&"repo.ignore_rules")
+		await get_tree().create_timer(0.25).timeout
+		print("REOPENED ", theme, " loading ", dialog.loading(), " ", dialog.sources())
+		await _shot("viewer-reopened-" + theme, 2)
 	Actions.run_action(&"view.theme_dark")
 	get_tree().quit(0)
 

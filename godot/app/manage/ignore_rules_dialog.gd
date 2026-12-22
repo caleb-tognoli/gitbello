@@ -15,7 +15,9 @@ extends AcceptDialog
 ## shows while there are some. While it is open the rules reload with every
 ## status change. A load draws the files and their lines first; the counts
 ## follow once git has checked them, with the loading line along the top
-## meanwhile (a reload keeps the old counts until then).
+## meanwhile (a reload keeps the old counts until then, and opening the window
+## again starts from the last ones). A reload changes only the chips and lines
+## whose data changed, so the focus, the selected line and the scroll stay.
 
 const THEME_TYPE: StringName = &"IgnoreRulesDialog"
 ## The toolbar's buttons: id, label, icon, tooltip. Add is a `SplitButton`
@@ -29,6 +31,8 @@ const BUTTONS: Array[Array] = [
 ]
 ## `_source` while the "Edits hidden" chip is chosen.
 const EDITS: int = -2
+## `_shown_source` while the lines have to be filled from scratch.
+const NOTHING_SHOWN: int = -3
 ## Lines of source chips shown before they scroll.
 const CHIP_LINES: int = 3
 
@@ -55,6 +59,15 @@ var _mono_size: int = 0
 ## The files whose local edits are hidden, and their chip (null without any).
 var _edits: PackedStringArray = PackedStringArray()
 var _edits_chip: IgnoreSourceChip = null
+var _edits_divider: VSeparator = null
+## The sources' chips, in `_source_rows`' order.
+var _source_chips: Array[IgnoreSourceChip] = []
+## The source whose lines the tree holds (`NOTHING_SHOWN` before any).
+var _shown_source: int = NOTHING_SHOWN
+## The files it holds while that is `EDITS`.
+var _shown_edits: PackedStringArray = PackedStringArray()
+## `RepoSession.ignore_rules_revision()` of what is shown.
+var _revision: int = -1
 ## The loading line while git works out what the lines decide.
 var _loading: LoadingIndicator = LoadingIndicator.new()
 
@@ -124,6 +137,7 @@ func _notification(what: int) -> void:
 		ok_button_text = tr("Close")
 		_apply_texts()
 		if _session != null:
+			_shown_source = NOTHING_SHOWN
 			_rebuild()
 	elif what == NOTIFICATION_THEME_CHANGED:
 		_apply_theme()
@@ -148,6 +162,7 @@ func _apply_theme() -> void:
 			+ get_theme_constant(&"inner_item_margin_right", &"Tree") + get_theme_constant(&"h_separation", &"Tree"))
 	_recap.add_theme_constant_override(&"separation", get_theme_constant(&"recap_separation", THEME_TYPE))
 	if _session != null:
+		_shown_source = NOTHING_SHOWN
 		_rebuild()
 
 
@@ -168,6 +183,7 @@ func open(ops: IgnoreOps) -> void:
 	_session.job_cancelled.connect(_on_job_cancelled)
 	_source = -1
 	_line = -1
+	_shown_source = NOTHING_SHOWN
 	_session.watch_ignore_rules(true)
 	_rebuild()
 	# No wider than the window, less a margin on each side.
@@ -177,8 +193,13 @@ func open(ops: IgnoreOps) -> void:
 	OwnedWindow.keep_above(self)
 
 
+# A load that found nothing new leaves everything as it is.
 func _on_rules_ready(_job: int) -> void:
-	if visible:
+	if not visible:
+		return
+	if _session.ignore_rules_revision() == _revision and _session.edits_hidden() == _edits:
+		_update_loading()
+	else:
 		_rebuild()
 
 
@@ -239,6 +260,11 @@ func recap() -> String:
 		if label != null:
 			parts.append(label.text)
 	return ", ".join(parts)
+
+
+## The lines' rows (for tests).
+func line_tree() -> Tree:
+	return _lines
 
 
 func hidden_list() -> IgnoreHiddenList:
@@ -320,10 +346,9 @@ func open_source(index: int) -> void:
 
 
 func _chip_nodes() -> Array[IgnoreSourceChip]:
-	var out: Array[IgnoreSourceChip] = []
-	for child: Node in _chips.get_children():
-		if child is IgnoreSourceChip and not child.is_queued_for_deletion():
-			out.append(child as IgnoreSourceChip)
+	var out: Array[IgnoreSourceChip] = _source_chips.duplicate()
+	if _edits_chip != null:
+		out.append(_edits_chip)
 	return out
 
 
@@ -331,6 +356,7 @@ func _rebuild() -> void:
 	if _session == null:
 		return
 	var chosen: String = String(_source_rows[_source]["name"]) if _source >= 0 and _source < _source_rows.size() else ""
+	_revision = _session.ignore_rules_revision()
 	_source_rows = _session.ignore_sources()
 	_edits = _session.edits_hidden() if not _source_rows.is_empty() else PackedStringArray()
 	# The chosen source again, else the root `.gitignore` (the sources list
@@ -343,61 +369,110 @@ func _rebuild() -> void:
 		if selected < 0 and String(_source_rows[i]["kind"]) == "root":
 			selected = i
 	selected = maxi(selected, 0)
-	for child: Node in _chips.get_children():
-		_chips.remove_child(child)
-		child.queue_free()
-	for i: int in _source_rows.size():
-		var source_chip: IgnoreSourceChip = IgnoreSourceChip.new()
-		source_chip.set_source(_source_rows[i])
-		source_chip.chosen.connect(_choose_source.bind(i))
-		source_chip.open_requested.connect(open_source.bind(i))
-		source_chip.menu_requested.connect(_open_chip_menu.bind(i))
-		_chips.add_child(source_chip)
-	_edits_chip = null
-	if not _edits.is_empty():
-		_chips.add_child(VSeparator.new())
-		_edits_chip = IgnoreSourceChip.new()
-		_edits_chip.set_source({"kind": "edits", "name": "", "path": "", "exists": true,
-			"hidden_count": _edits.size(), "tracked_count": 0})
-		_edits_chip.chosen.connect(_choose_source.bind(EDITS))
-		_edits_chip.menu_requested.connect(_open_edits_menu)
-		_chips.add_child(_edits_chip)
-	if _source == EDITS and _edits_chip != null:
-		_update_chips()
-		_fill_lines()
-		_update_loading()
-		return
-	_source = selected if not _source_rows.is_empty() else -1
-	_update_chips()
+	var moved: bool = _sync_chips()
+	var before: int = _source
+	if _source != EDITS or _edits_chip == null:
+		_source = selected if not _source_rows.is_empty() else -1
+		var now: String = String(_source_rows[_source]["name"]) if _source >= 0 else ""
+		if chosen != now or chosen.is_empty():
+			_shown_source = NOTHING_SHOWN
+		elif _shown_source == before:
+			# The same file, perhaps at another index.
+			_shown_source = _source
+	_update_chips(moved or _source != before)
 	_fill_lines()
 	_update_loading()
 
 
+## Makes the chips match the sources, keeping the chip of each file still
+## listed; whether chips came, went or moved.
+func _sync_chips() -> bool:
+	var old: Dictionary[String, IgnoreSourceChip] = {}
+	for each: IgnoreSourceChip in _source_chips:
+		old[_source_key(each.source)] = each
+	var before: Array[IgnoreSourceChip] = _source_chips
+	_source_chips = []
+	for i: int in _source_rows.size():
+		var key: String = _source_key(_source_rows[i])
+		var source_chip: IgnoreSourceChip = old.get(key, null)
+		if source_chip == null:
+			source_chip = IgnoreSourceChip.new()
+			source_chip.set_source(_source_rows[i])
+			source_chip.chosen.connect(func() -> void: _choose_source(_source_chips.find(source_chip)))
+			source_chip.open_requested.connect(func() -> void: open_source(_source_chips.find(source_chip)))
+			source_chip.menu_requested.connect(func(at: Vector2) -> void:
+				_open_chip_menu(at, _source_chips.find(source_chip)))
+			_chips.add_child(source_chip)
+		else:
+			old.erase(key)
+			if source_chip.source != _source_rows[i]:
+				source_chip.set_source(_source_rows[i])
+		if source_chip.get_index() != i:
+			_chips.move_child(source_chip, i)
+		_source_chips.append(source_chip)
+	for gone: IgnoreSourceChip in old.values():
+		_chips.remove_child(gone)
+		gone.queue_free()
+	return _sync_edits_chip() or before != _source_chips
+
+
+func _sync_edits_chip() -> bool:
+	if _edits.is_empty():
+		if _edits_chip == null:
+			return false
+		for node: Control in [_edits_divider, _edits_chip]:
+			_chips.remove_child(node)
+			node.queue_free()
+		_edits_divider = null
+		_edits_chip = null
+		return true
+	var row: Dictionary = {"kind": "edits", "name": "", "path": "", "exists": true,
+		"hidden_count": _edits.size(), "tracked_count": 0}
+	if _edits_chip != null:
+		if _edits_chip.source != row:
+			_edits_chip.set_source(row)
+		return false
+	_edits_divider = VSeparator.new()
+	_chips.add_child(_edits_divider)
+	_edits_chip = IgnoreSourceChip.new()
+	_edits_chip.set_source(row)
+	_edits_chip.chosen.connect(_choose_source.bind(EDITS))
+	_edits_chip.menu_requested.connect(_open_edits_menu)
+	_chips.add_child(_edits_chip)
+	return true
+
+
+static func _source_key(row: Dictionary) -> String:
+	return "%s:%s" % [row["kind"], row["path"]]
+
+
 func _choose_source(index: int) -> void:
-	if index == _source:
+	if index == _source or index == -1:
 		return
 	_source = index
 	_line = -1
-	_update_chips()
+	_update_chips(true)
 	_fill_lines()
 
 
-func _update_chips() -> void:
-	var chips: Array[IgnoreSourceChip] = _chip_nodes()
-	for i: int in chips.size():
-		chips[i].selected = i == _source or (chips[i] == _edits_chip and _source == EDITS)
-	# Once the row is laid out.
-	_reveal_selected.call_deferred()
+## Marks the chosen chip; `reveal` scrolls it into view (not on a reload that
+## leaves the chips as they were: the user may have scrolled them).
+func _update_chips(reveal: bool) -> void:
+	for i: int in _source_chips.size():
+		if _source_chips[i].selected != (i == _source):
+			_source_chips[i].selected = i == _source
+	if _edits_chip != null and _edits_chip.selected != (_source == EDITS):
+		_edits_chip.selected = _source == EDITS
+	if reveal:
+		# Once the row is laid out.
+		_reveal_selected.call_deferred()
 
 
-# Looks the chip up when it runs: the lines' chips go when the checked
-# rules replace them.
 func _reveal_selected() -> void:
-	var chips: Array[IgnoreSourceChip] = _chip_nodes()
 	if _source == EDITS and _edits_chip != null:
 		_chip_row.reveal(_edits_chip)
-	elif _source >= 0 and _source < chips.size():
-		_chip_row.reveal(chips[_source])
+	elif _source >= 0 and _source < _source_chips.size():
+		_chip_row.reveal(_source_chips[_source])
 
 
 func _open_chip_menu(at_position: Vector2, index: int) -> void:
@@ -423,49 +498,83 @@ static func hides_text(hidden: int, tracked: int) -> String:
 	return text
 
 
+# Changes only the rows that differ while the same file is shown.
 func _fill_lines() -> void:
+	var old: Array[Dictionary] = _line_rows
 	var kept: int = _line
-	_line_rows.clear()
+	_line_rows = []
 	if _source == EDITS:
 		_fill_edits(kept)
 		return
 	if _source >= 0:
 		_line_rows = _session.ignore_lines(_source)
 	_filling = true
-	_lines.clear()
-	var root: TreeItem = _lines.create_item()
+	if _shown_source != _source or _lines.get_root() == null:
+		_lines.clear()
+		_lines.create_item()
+		old = []
+	_shown_source = _source
+	var root: TreeItem = _lines.get_root()
 	for i: int in _line_rows.size():
-		var line: Dictionary = _line_rows[i]
-		var item: TreeItem = _lines.create_item(root)
-		for column: int in 2:
-			item.set_custom_font(column, _mono)
-			item.set_custom_font_size(column, _mono_size)
-		item.set_text(0, str(int(line["number"])))
-		item.set_text_alignment(0, HORIZONTAL_ALIGNMENT_RIGHT)
-		item.set_custom_color(0, get_theme_color(&"comment_color", THEME_TYPE))
-		item.set_text(1, String(line["text"]))
-		var effect: String = _effect(line)
-		item.set_tooltip_text(1, String(line["text"]) + ("\n" + effect if not effect.is_empty() else ""))
-		match String(line["kind"]):
-			"comment", "blank":
-				item.set_custom_color(1, get_theme_color(&"comment_color", THEME_TYPE))
-			"negation":
-				item.set_custom_color(1, get_theme_color(&"negation_color", THEME_TYPE))
-		if bool(line["unused"]):
-			item.set_custom_color(1, get_theme_color(&"unused_color", THEME_TYPE))
-		elif int(line["tracked_count"]) > 0:
-			item.set_icon(1, AppTheme.icon(&"StatusWarning"))
-			item.set_icon_modulate(1, get_theme_color(&"tracked_color", THEME_TYPE))
-	_line = kept if kept >= 0 and kept < _line_rows.size() else -1
-	if _line >= 0:
+		if i >= old.size():
+			_fill_line(_lines.create_item(root), _line_rows[i])
+		elif old[i] != _line_rows[i]:
+			_fill_line(root.get_child(i), _line_rows[i])
+	for i: int in range(old.size() - 1, _line_rows.size() - 1, -1):
+		root.get_child(i).free()
+	_line = _kept_line(kept, old)
+	var picked: TreeItem = _lines.get_selected()
+	if _line >= 0 and (picked == null or picked.get_index() != _line):
 		root.get_child(_line).select(0)
+	elif _line < 0:
+		_lines.deselect_all()
 	_filling = false
 	_show_hidden()
 
 
+## Where the selected line `kept` of the rows `old` is now: the same index,
+## or the line with its text when lines were added or removed above it. -1
+## when there is no such row.
+func _kept_line(kept: int, old: Array[Dictionary]) -> int:
+	if kept >= 0 and kept < old.size() and (kept >= _line_rows.size() or _line_rows[kept]["text"] != old[kept]["text"]):
+		for i: int in _line_rows.size():
+			if _line_rows[i]["text"] == old[kept]["text"]:
+				return i
+	return kept if kept >= 0 and kept < _line_rows.size() else -1
+
+
+func _fill_line(item: TreeItem, line: Dictionary) -> void:
+	for column: int in 2:
+		item.set_custom_font(column, _mono)
+		item.set_custom_font_size(column, _mono_size)
+	item.set_text(0, str(int(line["number"])))
+	item.set_text_alignment(0, HORIZONTAL_ALIGNMENT_RIGHT)
+	item.set_custom_color(0, get_theme_color(&"comment_color", THEME_TYPE))
+	item.set_text(1, String(line["text"]))
+	var effect: String = _effect(line)
+	item.set_tooltip_text(1, String(line["text"]) + ("\n" + effect if not effect.is_empty() else ""))
+	item.clear_custom_color(1)
+	item.set_icon(1, null)
+	match String(line["kind"]):
+		"comment", "blank":
+			item.set_custom_color(1, get_theme_color(&"comment_color", THEME_TYPE))
+		"negation":
+			item.set_custom_color(1, get_theme_color(&"negation_color", THEME_TYPE))
+	if bool(line["unused"]):
+		item.set_custom_color(1, get_theme_color(&"unused_color", THEME_TYPE))
+	elif int(line["tracked_count"]) > 0:
+		item.set_icon(1, AppTheme.icon(&"StatusWarning"))
+		item.set_icon_modulate(1, get_theme_color(&"tracked_color", THEME_TYPE))
+
+
 ## The "Edits hidden" chip's list: one row per file, Show edits again above.
 func _fill_edits(kept: int) -> void:
+	if _shown_source == EDITS and _shown_edits == _edits:
+		_show_hidden()
+		return
 	_filling = true
+	_shown_source = EDITS
+	_shown_edits = _edits
 	_lines.clear()
 	var root: TreeItem = _lines.create_item()
 	for path: String in _edits:
