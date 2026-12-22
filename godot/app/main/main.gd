@@ -174,7 +174,9 @@ func _ready() -> void:
 	_home.is_open = _library.is_open
 	_home.chosen.connect(_open_from_home)
 	_home.chosen_in_background.connect(func(path: String) -> void: open_repo(path, true))
-	_spinner.wait_time = BigButton.SPIN_SECONDS
+	# The loading shell's tab spinners go on turning from where they were.
+	_spin_frame = Boot.take_spin_frame()
+	_spinner.wait_time = AppTheme.SPINNER_SECONDS
 	_spinner.timeout.connect(func() -> void:
 		_spin_frame = (_spin_frame + 1) % AppTheme.SPINNER_FRAMES
 		_update_tab_icons())

@@ -14,6 +14,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Fixes and polish
 - Every folder shown in a diff header's path and in File history's bar opens its history,
   also when the path is cut to fit or the file was renamed.
+- The spinners in the tabs turn from the first moment of a launch.
 - Settings → Keyboard: section counts and lines sit level with their titles.
 - The row with the view tabs, Branch and Sync has even room above and below it when the
   repository has no linked worktrees.

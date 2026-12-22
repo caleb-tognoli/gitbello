@@ -60,6 +60,8 @@ const TAB_ARROW_SIZE: int = 24
 const SPLIT_ARROW_PADDING: int = 8
 ## Frames of the busy spinner (see `spinner`).
 const SPINNER_FRAMES: int = 8
+## Seconds per spinner frame.
+const SPINNER_SECONDS: float = 0.08
 ## Monospace fonts tried in order (the first one installed wins).
 const MONO_FONTS: PackedStringArray = [
 	"JetBrains Mono", "Cascadia Mono", "Consolas", "SF Mono", "Menlo",

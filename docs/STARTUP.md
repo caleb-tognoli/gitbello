@@ -26,7 +26,7 @@ status at about 2.4 s (perf.md, Startup).
 2. **The loading shell** (`app/main/boot.tscn`, the main scene) restores the
    window's size and place (`WindowMemory`, after hooking its frame for the
    title row on Windows), builds the theme and draws the menu titles in their
-   title row (with its window buttons) and the saved tabs (folder names, the spinner in each repository tab's
+   title row (with its window buttons) and the saved tabs (folder names, a turning spinner in each repository tab's
    marker place) where the real window has them, with the loading line in the
    content area. It takes nothing a click could open. It uses only scripts that
    load on their own in a few milliseconds; its copies of the menu titles, the
@@ -36,7 +36,7 @@ status at about 2.4 s (perf.md, Startup).
    so the shell keeps drawing frames while the scripts compile. Once loaded,
    `Boot` instantiates it and hands the window over
    (`SceneTree.change_scene_to_node`): `Main` takes the window memory, the built
-   theme and the loading line's start time from `Boot` instead of doing them
+   theme, the loading line's start time and the spinners' frame from `Boot` instead of doing them
    again. Closing the window meanwhile hides it and quits once the load ends
    (quitting during the threaded load crashes). Nothing may load `main.gd` on
    the main thread while the load runs: that stalls it.

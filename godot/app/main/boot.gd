@@ -18,14 +18,18 @@ const MENU_TITLES: Array[String] = ["File", "Edit", "View", "Repository", "Workt
 const PAGES: Dictionary[String, Array] = {"home": ["Home", &"Home"], "activity": ["Activity", &"Clock"]}
 
 ## Handed to `Main` (each taken once): the window memory that restored the
-## window, whether the theme is built, and when the loading line started.
+## window, whether the theme is built, when the loading line started and the
+## frame the tabs' spinners reached.
 static var _window_memory: WindowMemory = null
 static var _themed: bool = false
 static var _line_started: int = -1
+static var _spin_frame: int = 0
 
 var _menu_bar: MenuBar = MenuBar.new()
 var _tabs: RepoTabBar = RepoTabBar.new()
 var _line: LoadingIndicator = LoadingIndicator.new()
+## Turns the saved tabs' spinners.
+var _spinner: Timer = Timer.new()
 var _requested: bool = false
 ## The window was closed while main.tscn loads: quit once it is loaded
 ## (quitting during the threaded load crashes).
@@ -55,6 +59,10 @@ func _ready() -> void:
 	_build()
 	_line_started = Time.get_ticks_msec()
 	_line.show_loading(false, "", _line_started)
+	_spinner.wait_time = AppTheme.SPINNER_SECONDS
+	_spinner.timeout.connect(_spin)
+	add_child(_spinner)
+	_spinner.start()
 	StartupTrace.mark_drawn("shell_frame")
 	_requested = ResourceLoader.load_threaded_request(MAIN_SCENE, "", true) == OK
 	if not _requested:
@@ -113,6 +121,13 @@ static func take_line_started() -> int:
 	var started: int = _line_started
 	_line_started = -1
 	return started
+
+
+## The frame the tabs' spinners reached (once), so `Main`'s go on from there.
+static func take_spin_frame() -> int:
+	var frame: int = _spin_frame
+	_spin_frame = 0
+	return frame
 
 
 ## The saved tabs as the tab bar will show them: `[title, icon]` for each
@@ -195,18 +210,7 @@ func _build() -> void:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(spacer)
 	row.resized.connect(_fit_tabs.bind(row, add, spacer))
-	var spinner: Texture2D = AppTheme.spinner(0, ThemeManager.light)
-	for tab: Array in saved["tabs"]:
-		var icon_name: StringName = tab[1]
-		_tabs.add_tab(String(tab[0]) if icon_name.is_empty() else tr(String(tab[0])),
-				null if icon_name.is_empty() else AppTheme.icon(icon_name))
-		var index: int = _tabs.tab_count - 1
-		# A key of its own for the bar's spinner (the real tab's node later).
-		_tabs.set_tab_metadata(index, index)
-		if icon_name.is_empty():
-			_tabs.set_spinner(index, spinner)
-	if int(saved["shown"]) >= 0:
-		_tabs.current_tab = int(saved["shown"])
+	_add_tabs(saved)
 
 	var content: Control = Control.new()
 	content.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -218,6 +222,34 @@ func _build() -> void:
 	if shown >= 0:
 		title = _tabs.get_tab_title(shown)
 	get_window().title = "%s - gitbello %s" % [title, Core.core_version()]
+
+
+## The saved tabs (`saved_tabs`), a repository's with the spinner.
+func _add_tabs(saved: Dictionary) -> void:
+	for tab: Array in saved["tabs"]:
+		var icon_name: StringName = tab[1]
+		_tabs.add_tab(String(tab[0]) if icon_name.is_empty() else tr(String(tab[0])),
+				null if icon_name.is_empty() else AppTheme.icon(icon_name))
+		var index: int = _tabs.tab_count - 1
+		# A key of its own for the bar's spinner (the real tab's node later):
+		# only a repository's tab has one.
+		_tabs.set_tab_metadata(index, index if icon_name.is_empty() else -1)
+	if int(saved["shown"]) >= 0:
+		_tabs.current_tab = int(saved["shown"])
+	_show_spinners()
+
+
+## Turns the repository tabs' spinners by a frame.
+func _spin() -> void:
+	_spin_frame = (_spin_frame + 1) % AppTheme.SPINNER_FRAMES
+	_show_spinners()
+
+
+func _show_spinners() -> void:
+	var frame: Texture2D = AppTheme.spinner(_spin_frame, ThemeManager.light)
+	for index: int in _tabs.tab_count:
+		if int(_tabs.get_tab_metadata(index)) >= 0:
+			_tabs.set_spinner(index, frame)
 
 
 ## As `Main._fit_tabs`: the tab bar gets the tabs' own width and the spacer

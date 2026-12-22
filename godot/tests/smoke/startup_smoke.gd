@@ -11,6 +11,7 @@ const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
 func run() -> void:
 	_check_shell_names()
+	_check_shell_spinners()
 	var fixtures: String = fixtures_dir()
 	if fixtures.is_empty():
 		print("startup_smoke: no --fixtures, skipped")
@@ -40,6 +41,22 @@ func _check_shell_names() -> void:
 	for entry: Array in AppMenuBar.MENUS:
 		titles.append(String(entry[0]))
 	expect_eq(Boot.MENU_TITLES, titles, "the loading shell's menu titles are the menu bar's")
+
+
+## The shell's repository tabs turn their spinners, and hand the frame on.
+func _check_shell_spinners() -> void:
+	Boot.take_spin_frame()
+	var boot: Boot = Boot.new()
+	boot._add_tabs({"tabs": [["repo-1", &""], ["Home", &"Home"]], "shown": 0})
+	var bar: RepoTabBar = boot._tabs
+	expect_eq(bar.get_tab_icon(0), AppTheme.spinner(0, ThemeManager.light), "the shell's repository tab shows the spinner")
+	boot._spin()
+	expect_eq(bar.get_tab_icon(0), AppTheme.spinner(1, ThemeManager.light), "which turns while the app loads")
+	expect_eq(bar.get_tab_icon(1), AppTheme.icon(&"Home"), "an app page keeps its icon")
+	expect_eq(Boot.take_spin_frame(), 1, "the window's spinners go on from its frame")
+	expect_eq(Boot.take_spin_frame(), 0, "handed on once")
+	for node: Node in [boot._menu_bar, bar, boot._line, boot._spinner, boot]:
+		node.free()
 
 
 func _check_page_names(main: Main) -> void:

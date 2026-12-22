@@ -13,7 +13,7 @@ signal menu_requested()
 
 const THEME_TYPE: StringName = &"BigButton"
 ## Seconds per spinner frame.
-const SPIN_SECONDS: float = 0.08
+const SPIN_SECONDS: float = AppTheme.SPINNER_SECONDS
 
 ## Whether the right edge has a ▾ part (see `menu_requested`).
 @export var has_menu: bool = false:
