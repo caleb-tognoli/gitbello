@@ -17,14 +17,15 @@ var closable: bool = true
 ## shows it only on the current tab).
 var compact: bool = false
 
-## The action the × runs and names in its tooltip, or none: then `_on_close`.
+## The action the ×'s tooltip names, or none ("Close").
 var _close_action: StringName = &""
 var _on_close: Callable = Callable()
 ## The button's count badge, or null.
 var _badge: CountBadge = null
 
 
-## `close_action` is what the × runs; without one it calls `on_close`.
+## The × calls `on_close`, also on a view with nothing open, where
+## `close_action` (what its tooltip names) is greyed.
 func _init(tab_button: Button, close_action: StringName = &"", on_close: Callable = Callable(),
 		badge: CountBadge = null) -> void:
 	button = tab_button
@@ -36,9 +37,7 @@ func _init(tab_button: Button, close_action: StringName = &"", on_close: Callabl
 	close.icon = AppTheme.icon(&"Close")
 	close.focus_mode = Control.FOCUS_NONE
 	close.pressed.connect(func() -> void:
-		if _close_action != &"":
-			Actions.run_action(_close_action, close)
-		elif _on_close.is_valid():
+		if _on_close.is_valid():
 			_on_close.call())
 	button.add_child(close)
 	button.resized.connect(place)

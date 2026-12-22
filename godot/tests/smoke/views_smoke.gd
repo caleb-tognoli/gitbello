@@ -294,6 +294,17 @@ func _check_view_switch(main: Main, fixtures: String) -> void:
 	expect(not view.compare_button().visible, "Close view takes Compare out")
 	expect_eq(view.view, HISTORY, "and returns to the view it was opened from")
 
+	# The × of an empty Compare, File history or Search closes it the same way.
+	for which: WorktreeView.View in [COMPARE, FILE, SEARCH] as Array[WorktreeView.View]:
+		view.show_view(which)
+		var tab_of: ClosableViewTab = view.view_tab(which)
+		expect(tab_of.button.visible and tab_of.close.visible, "an empty view opened on demand has its ×")
+		tab_of.close.pressed.emit()
+		expect(not tab_of.button.visible, "the × takes the empty view %d out" % which)
+		expect_eq(view.view, HISTORY, "and returns to the view it was opened from")
+	view.show_view(COMPARE)
+	view.close_view(COMPARE)
+
 	# Alt+Up twice: Compare above Shelves, then across the line (pinned).
 	Actions.run_action(&"view.manage")
 	list = popover.list()
