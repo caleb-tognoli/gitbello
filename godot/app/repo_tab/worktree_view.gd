@@ -420,6 +420,8 @@ func setup(value: RepoSession) -> void:
 	# Whether a diverged branch was rewritten (Force push) arrives with HEAD's info.
 	session.head_changed.connect(_update_header)
 	session.reach_changed.connect(_update_header)
+	session.file_tree_changed.connect(_on_tree_changed)
+	_on_tree_changed("changes")
 	if not Core.auto_fetch_paused_changed.is_connected(_on_auto_fetch_paused):
 		Core.auto_fetch_paused_changed.connect(_on_auto_fetch_paused)
 	session.open_failed.connect(_on_open_failed)
@@ -2013,6 +2015,12 @@ func _notification(what: int) -> void:
 		_on_state()
 		if _overlay_job >= 0:
 			_update_overlay()
+
+
+## Changes' tab shows whether its list is a tree or flat.
+func _on_tree_changed(list: String) -> void:
+	if list == "changes":
+		_changes_button.icon = Actions.icon(&"view.changes")
 
 
 func _on_auto_fetch_paused(_paused: bool) -> void:

@@ -15,18 +15,19 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 - **One menu per object:** `Menus` (`app/actions/menus.gd`) holds one definition each for a branch, remote branch, tag, worktree, commit, changed file, ignored file, file at a commit, diff, conflict block and Home row, used wherever it is opened (the graph's ref chips, the branch list, the worktree list, History's, Compare's and File history's lists); items that do not apply there are hidden by `visible`.
 - **Order:** primary action → create (New branch…, New tag…) → families → destructive last, behind a separator.
 - **Titles** only where the menu acts on more than what was clicked: a labelled separator on multi-selections ("3 files"). Ref menus have none: they open on the label, chip or row that names the ref.
-- **Open in ▸** on every file and diff menu (`Menus.open_file`, built by `OpenWith`): the apps as one list, a divider, then gitbello's items:
+- **Show in file manager** is beside Open in ▸ on every file and diff menu: `changes.show_file` on Changes' highlighted file, `search.show_file` on a match, `diff.show_file` on the file a diff shows (a commit's, Compare's, a shelf's). Greyed "The file isn't in the working copy" on a deleted file, and "On an SSH host".
+- **Open in ▸** on every file and diff menu (`Menus.open_file`, built by `OpenWith`): the apps as one list, a divider, then the web host:
   - the default app, named after it with its own icon and the tooltip "Default for .txt files" ("Default app" until the type is looked up; left out for a type without one, so the list starts at the other apps);
   - up to five other apps the OS lists for the type, in its order, then **Other app…** (`file.open_with_other`, "Open with other app…" in the palette): Windows' "How do you want to open this file?" dialog over the window, elsewhere an app picked in a native file dialog in the applications folder;
-  - after the divider, File manager (where the working-copy file is on disk: Changes, its diff and resolver, Search) and the file's web host, named after it ("GitHub": `Action.family_label`; hidden off a known host).
+  - after the divider, the file's web host, named after it ("GitHub": `Action.family_label`; hidden off a known host).
   - The apps are looked up by the file's absolute path (on Linux an extensionless file's content can decide its type) and kept per extension for the session.
   - App icons keep their own colours (the light theme does not recolour them), drawn 16 px wide from the 32 px file on a scaled screen; an app without one gets the grey generic app icon. The app rows are plain choices and open the working-copy file or the commit's version alike.
-  - Where Open cannot run (greyed: no file, Search over a commit), only the greyed default, File manager and the web host show.
+  - Where Open cannot run (greyed: no file, Search over a commit), only the greyed default and the web host show.
   - The apps are looked up per extension when a file is selected (the diff's file, Search's match) and when a file menu opens, and kept for the session. When the app comes back to the front they turn stale: they stay shown, and the next selection or menu looks again. A menu already open is not refilled. A failed launch shows "Cannot open the file" with why ([ARCHITECTURE.md](ARCHITECTURE.md) §3.11).
   - Flat when only one of them shows ("Open", "Open on GitHub"). Folder menus (Repository, Worktree, a worktree chip, a Home row) have their own: Terminal, File manager.
 - **Shortcuts** show in every menu.
 - **Drawing:** a menu opened with `open_at` redraws every frame for `REDRAW_MS` (300 ms). On Windows the right-click that brings the app to the front can show the menu's window after its only frame was drawn (low processor mode), which left it blank.
-- **Icons:** nearly every item has one where it is specific; no repeats inside a family, no forced matches (left without: the conflict side choices, Short hash, Subject). Checkable items show the check mark and the icon. The menu bar's submenus take theirs from `AppMenuBar.SUB_ICONS`.
+- **Icons:** nearly every item has one where it is specific; no repeats inside a family, no forced matches (left without: the conflict side choices, Short hash, Subject). Checkable items show the check mark and the icon. The menu bar's submenus take theirs from `AppMenuBar.SUB_ICONS`. An icon that changes with the app's state comes from `Action.dynamic_icon`: Changes (its tab, View, the views popover, the palette) shows a tree or a list, as its files do.
 
 ## Menu bar
 

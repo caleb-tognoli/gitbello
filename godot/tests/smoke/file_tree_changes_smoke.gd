@@ -3,9 +3,10 @@ extends SmokeTest
 ## repository built here in the fixtures folder: folder rows with their
 ## counts, a compacted chain, the tri-state check box and Space on a folder,
 ## Right / Left / Enter and the arrow, a closed folder keeping the cursor,
-## the folder empty state, a folder's menu (its files' Shelve…, Discard…,
-## Collapse / Expand all folders) and Discard… on a folder's files, then
-## List again. Skipped without `--fixtures`.
+## the folder empty state, a folder's menu (its files' Shelve…, Discard…, an
+## icon on every item) and Discard… on a folder's files, Collapse / Expand all
+## folders in the header's menu, the Changes tab's icon following the mode,
+## then List again. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -29,9 +30,17 @@ func run() -> void:
 	var list: ChangeList = view.list()
 	expect_eq(list.row_count(), 6, "six files as a list")
 	expect(not list.is_tree(), "List by default")
+	var tab: Button = page.active_view().view_tab(WorktreeView.View.CHANGES).button
+	expect_eq(tab.icon, AppTheme.icon(&"FileList"), "the Changes tab shows the list icon")
+	# A second open tab, to see its icon follow too.
+	var other: Button = main.open_repo(fixtures.path_join("repo-2")).active_view().view_tab(WorktreeView.View.CHANGES).button
+	main.open_repo(repo)
 
 	expect(Core.set_list_tree("changes", true), "Tree mode saves")
 	expect(await wait_until(func() -> bool: return list.row_count() == 11), "the tree's rows: %s" % [describe(list)])
+	expect_eq(tab.icon, AppTheme.icon(&"FileTree"), "the Changes tab shows the tree icon")
+	expect_eq(other.icon, AppTheme.icon(&"FileTree"), "in every open tab")
+	expect_eq(Actions.icon(&"view.changes"), AppTheme.icon(&"FileTree"), "and in the menus and the palette")
 	expect_eq(describe(list), [
 		"deep/one/two/ (1)", "  x.txt",
 		"docs/ (1)", "  readme.md",
@@ -108,13 +117,16 @@ func run() -> void:
 	expect_eq(String(list.row(list.cursor).get("path", "")), "src/ui", "the cursor stays on the folder")
 	expect_eq(int(list.row(list.cursor).get("count", 0)), 3, "which counts it")
 
-	# A folder's menu: its files' actions, then the folders' Collapse / Expand all.
+	# A folder's menu: its files' actions, nothing that acts on the whole list.
 	list.select_only(4)
 	list.context_menu_requested.emit(4, Vector2(4.0, 4.0))
 	var labels: PackedStringArray = view.context_menu().labels()
 	expect_eq(view.context_menu().get_item_text(0), "4 files", "titled with its count")
-	for wanted: String in ["Copy path", "Shelve…", "Discard…", "Fold folder…", "Collapse all folders", "Expand all folders"]:
+	for wanted: String in ["Copy path", "Shelve…", "Discard…", "Fold folder…"]:
 		expect(labels.has(wanted), "the folder's menu has %s: %s" % [wanted, labels])
+	expect(not labels.has("Collapse all folders") and not labels.has("Expand all folders"),
+			"Collapse and Expand all folders are not in it: %s" % labels)
+	_expect_icons(view.context_menu())
 	expect(view.context_menu().submenu("Open in") != null, "Open in ▸ the folder")
 	var history_of: ActionMenu = view.context_menu().submenu("History of")
 	expect(history_of != null and history_of.labels() == PackedStringArray(["src/"]),
@@ -131,7 +143,12 @@ func run() -> void:
 	expect(not texts.has("top.txt"), "and nothing outside the folder: %s" % texts)
 	form.hide()
 
-	# Collapse all folders / Expand all folders.
+	# Collapse all folders / Expand all folders, in the header's menu.
+	view.list_header().context_menu_requested.emit(Vector2.ZERO)
+	labels = view.context_menu().labels()
+	expect(labels.has("Collapse all folders") and labels.has("Expand all folders"), "the header's menu has them: %s" % labels)
+	_expect_icons(view.context_menu())
+	view.context_menu().hide()
 	expect(Actions.run_action(&"tree.collapse_folders"), "Collapse all folders runs")
 	expect_eq(describe(list), ["deep/one/two/ (1) +", "docs/ (1) +", "src/ (4) +", "top.txt"], "every folder closes")
 	expect_eq(list.cursor, 2, "the cursor goes to the closed folder that holds its folder")
@@ -141,9 +158,18 @@ func run() -> void:
 	# Back to a list.
 	expect(Core.set_list_tree("changes", false), "List mode saves")
 	expect(await wait_until(func() -> bool: return list.row_count() == 7), "a flat list again")
+	expect_eq(tab.icon, AppTheme.icon(&"FileList"), "the Changes tab's icon goes back too")
 	expect(not list.is_folder_row(0), "no folder rows")
 	expect(not Actions.get_action(&"tree.collapse_folders").is_enabled(), "Collapse all folders is greyed in a list")
 	main.queue_free()
+
+
+## Every item of `menu` and its submenus has an icon (the paths of History of
+## ▸ and Search in ▸ aside: their submenu's icon says what they do).
+func _expect_icons(menu: ActionMenu) -> void:
+	for i: int in menu.item_count:
+		if not menu.is_item_separator(i):
+			expect(menu.get_item_icon(i) != null, "%s has an icon" % menu.get_item_text(i))
 
 
 ## Each row as text: a folder `name/ (count)` (`+` when closed), a file by

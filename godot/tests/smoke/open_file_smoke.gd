@@ -10,8 +10,8 @@ extends SmokeTest
 ## is replaced by a recorder.
 ##
 ## `_check_open_with_apps`: Open in ▸ lists the apps (docs/MENUS_AND_TOOLTIPS.md): the default app
-## named with its icon and tooltip, the other apps and Other app…, then a
-## divider and File manager; "Default app" while the type is looked up; no
+## named with its icon and tooltip, the other apps and Other app…;
+## Show in file manager is beside it, greyed on a deleted file; "Default app" while the type is looked up; no
 ## default row for a type without one; choosing an app opens the working copy
 ## or the commit's version with that app; Other app… asks the OS's dialog
 ## (Windows) or an app picked in a file dialog elsewhere; focus-in keeps the
@@ -63,7 +63,8 @@ func _check_open_file(_main: Main, page: RepoTab, session: RepoSession, changes:
 	expect(await _select(changes, session, "logo.png"), "logo.png's diff loads")
 	changes.list().context_menu_requested.emit(changes.list().cursor, Vector2(10, 10))
 	expect("Open in" in changes.context_menu().labels() and "Default app" in changes.context_menu().labels()
-			and "File manager" in changes.context_menu().labels(), "the list's menu has Open in ▸: %s" % changes.context_menu().labels())
+			and _beside_open_in(changes.context_menu(), false),
+			"the list's menu has Open in ▸, then Show in file manager: %s" % changes.context_menu().labels())
 	expect(await _open(&"diff.open_file"), "Open opens a file")
 	expect(_same(_last(), repo.path_join("logo.png")), "Changes opens the working copy: %s" % _last())
 	_close_popups(changes)
@@ -71,7 +72,8 @@ func _check_open_file(_main: Main, page: RepoTab, session: RepoSession, changes:
 	# The diff's menu has Open in ▸ too.
 	changes.diff_panel().view().context_menu_requested.emit(0, Vector2(10, 10))
 	expect("Open in" in changes.context_menu().labels() and "Default app" in changes.context_menu().labels()
-			and "File manager" in changes.context_menu().labels(), "the diff's menu has Open in ▸: %s" % changes.context_menu().labels())
+			and _beside_open_in(changes.context_menu(), false),
+			"the diff's menu has both too: %s" % changes.context_menu().labels())
 	_close_popups(changes)
 
 	# An image side opens its own version: the old logo from HEAD.
@@ -100,6 +102,10 @@ func _check_open_file(_main: Main, page: RepoTab, session: RepoSession, changes:
 	expect(await _open(&"diff.open_file"), "Open opens the deleted file")
 	expect(_last().get_file() == "old.png" and FileAccess.file_exists(_last()) and not _same(_last(), repo.path_join("old.png")),
 			"from HEAD: %s" % _last())
+	changes.list().context_menu_requested.emit(changes.list().cursor, Vector2(10, 10))
+	expect(_beside_open_in(changes.context_menu(), true), "Show in file manager is greyed on it")
+	expect_eq(Actions.disabled_reason(&"changes.show_file"), "The file isn't in the working copy", "saying why")
+	_close_popups(changes)
 
 	# History: the commit's version, from the file list's menu.
 	page.show_view(WorktreeView.View.HISTORY)
@@ -115,12 +121,14 @@ func _check_open_file(_main: Main, page: RepoTab, session: RepoSession, changes:
 	var open_in: ActionMenu = details.file_menu().submenu("Open in")
 	expect(details.file_menu().visible and open_in != null and open_in.get_item_text(0) == "Default app"
 			and not open_in.is_item_disabled(0), "the commit's file list offers Open in ▸ Default app")
+	var there: bool = FileAccess.file_exists(repo.path_join(details.files().path_at(0)))
+	expect(_beside_open_in(details.file_menu(), not there), "and Show in file manager, on while the working copy has the file")
 	details.file_menu().hide()
 	expect(await _open(&"diff.open_file"), "Open opens the commit's file")
 	expect(_last().get_file() == details.files().path_at(0).get_file() and _last().replace("\\", "/").contains("/cache/versions/"),
 			"as the commit's version: %s" % _last())
 	_open_diff_menu(details)
-	expect(_menu_has(details.diff_menu(), "Open in"), "the commit diff's menu has Open in ▸")
+	expect(_beside_open_in(details.diff_menu(), not there), "the commit diff's menu has both")
 	details.diff_menu().hide()
 
 
@@ -139,16 +147,16 @@ func _check_open_with_apps(main: Main, page: RepoTab, session: RepoSession, chan
 	Core.use_fake_apps(spec)
 	var other: ActionRegistry.Action = Actions.get_action(OpenWith.OTHER_APP)
 	expect(other != null and other.label == "Open with other app…", "Open with other app… is an action")
-	expect_eq(_open_in(changes), PackedStringArray(["Default app", "Other app…", "|", "File manager"]),
-			"before the lookup: Default app, Other app…, File manager")
+	expect_eq(_open_in(changes), PackedStringArray(["Default app", "Other app…"]),
+			"before the lookup: Default app, Other app…")
 	_close_popups(changes)
 	expect(await wait_until(func() -> bool: return bool(Core.apps("logo.png").get("loaded", false))),
 			"the selection's type is looked up")
 	expect_eq(Core.fake_app_lookups(), PackedStringArray(["png"]), "once")
 
 	# Looked up: the default app with its icon and tooltip, ours, the others.
-	expect_eq(_open_in(changes), PackedStringArray(["Photos", "Paint", "Krita", "Other app…", "|", "File manager"]),
-			"the default app, the other apps, Other app…, then File manager")
+	expect_eq(_open_in(changes), PackedStringArray(["Photos", "Paint", "Krita", "Other app…"]),
+			"the default app, the other apps, then Other app…")
 	var sub: ActionMenu = changes.context_menu().submenu("Open in")
 	expect(sub != null and sub.get_item_tooltip(0) == "Default for .png files", "the default's tooltip names the type")
 	expect(sub != null and sub.get_item_icon(0) != AppTheme.icon(&"App") and sub.get_item_icon(0) is ImageTexture,
@@ -185,14 +193,14 @@ func _check_open_with_apps(main: Main, page: RepoTab, session: RepoSession, chan
 	# A type without a default app: no default row, Other app… stays.
 	expect(await _select(changes, session, "icon.svg"), "icon.svg's diff loads")
 	expect(await wait_until(func() -> bool: return bool(Core.apps("icon.svg").get("loaded", false))), "svg is looked up")
-	expect_eq(_open_in(changes), PackedStringArray(["Inkscape", "Paint", "Other app…", "|", "File manager"]),
+	expect_eq(_open_in(changes), PackedStringArray(["Inkscape", "Paint", "Other app…"]),
 			"no default row for a type without one")
 	_close_popups(changes)
 
 	# Focus-in: the apps stay shown; the next menu looks again.
 	main.notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
 	expect(bool(Core.apps("icon.svg").get("loaded", false)), "the stale apps stay")
-	expect_eq(_open_in(changes), PackedStringArray(["Inkscape", "Paint", "Other app…", "|", "File manager"]), "and still show")
+	expect_eq(_open_in(changes), PackedStringArray(["Inkscape", "Paint", "Other app…"]), "and still show")
 	_close_popups(changes)
 	expect(await wait_until(func() -> bool: return Core.fake_app_lookups().count("svg") == 2), "the menu looked again")
 
@@ -300,6 +308,12 @@ func _select(changes: ChangesView, session: RepoSession, path: String) -> bool:
 
 ## Opens the list's menu on its cursor and returns Open in ▸'s rows, "|"
 ## for a divider.
+## Whether `menu` has Show in file manager right after Open in ▸, greyed or not.
+func _beside_open_in(menu: ActionMenu, greyed: bool) -> bool:
+	var at: int = _index(menu, "Show in file manager")
+	return at > 0 and at == _index(menu, "Open in") + 1 and menu.is_item_disabled(at) == greyed
+
+
 func _open_in(changes: ChangesView) -> PackedStringArray:
 	changes.list().context_menu_requested.emit(changes.list().cursor, Vector2(10, 10))
 	var sub: ActionMenu = changes.context_menu().submenu("Open in")

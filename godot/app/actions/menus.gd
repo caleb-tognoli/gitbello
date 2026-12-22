@@ -81,7 +81,7 @@ static func commit() -> Array:
 ## A changed file's menu in Changes (`ignore` is the Ignore ▸ submenu, or
 ## &"" when the files cannot be ignored).
 static func changed_file(ignore: Variant) -> Array:
-	return [open_file(&"changes.show_file"), &"file_history.open", FolderHistory.submenu(), SearchIn.submenu(),
+	return [open_file(), &"changes.show_file", &"file_history.open", FolderHistory.submenu(), SearchIn.submenu(),
 		&"changes.copy_path", &"", &"conflict.file_ours", &"conflict.file_theirs", &"conflict.reopen", &"",
 		ignore, &"folded.fold_file", &"changes.restore_line_endings", &"changes.restore_bom", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
 
@@ -89,26 +89,26 @@ static func changed_file(ignore: Variant) -> Array:
 ## The menu of a Changes card kept only for its unsaved typing (its file no
 ## longer a change): what works on the file itself.
 static func kept_file() -> Array:
-	return [open_file(), FolderHistory.submenu(), &"diff.copy_path"]
+	return [open_file(), &"diff.show_file", FolderHistory.submenu(), &"diff.copy_path"]
 
 
 ## An ignored file's menu ("Ignored files"): open it or bring it back.
 static func ignored_file() -> Array:
-	return [open_file(&"changes.show_file"), &"changes.copy_path", &"",
+	return [open_file(), &"changes.show_file", &"changes.copy_path", &"",
 		&"changes.stop_ignoring", &"changes.undo_ignore"]
 
 
 ## The menu of a file whose edits are hidden ("Ignored files"): open it
 ## or show its edits again.
 static func hidden_edits_file() -> Array:
-	return [open_file(&"changes.show_file"), &"changes.copy_path", &"",
+	return [open_file(), &"changes.show_file", &"changes.copy_path", &"",
 		&"changes.show_edits", &"changes.undo_ignore"]
 
 
 ## A file of a commit, a comparison or a shelf, then `extra` (what restores
 ## or removes it); Search in ▸ with `search` (not on a shelf's files).
 static func file_at_commit(extra: Array = [], search: bool = true) -> Array:
-	var out: Array = [open_file(), &"file_history.open", FolderHistory.submenu()]
+	var out: Array = [open_file(), &"diff.show_file", &"file_history.open", FolderHistory.submenu()]
 	if search:
 		out.append(SearchIn.submenu())
 	out.append_array([&"diff.copy_path", &""])
@@ -180,20 +180,15 @@ static func files_title(count: int) -> Dictionary:
 ## A folder row's menu in a file list shown as a tree (`folder` its path
 ## from the top of the worktree): open the folder, its history, Search in ▸
 ## (with `search`: not on a shelf's folders), copy its path, then `extra`
-## (what acts on its files), Fold folder… (with `fold`), and the list's
-## Collapse all folders / Expand all folders.
+## (what acts on its files) and Fold folder… (with `fold`). What acts on the
+## whole list (Collapse all folders, …) is in the files header's menu.
 static func folder(folder_path: String, extra: Array = [], fold: bool = true, search: bool = true) -> Array:
-	var out: Array = [_open(&"tree.open_terminal", &"tree.show_folder"), FolderHistory.folder_submenu(folder_path)]
+	var own: Array = [_open(&"tree.open_terminal", &"tree.show_folder"), FolderHistory.folder_submenu(folder_path)]
 	if search:
-		out.append(SearchIn.folder_submenu(folder_path))
-	out.append_array([&"tree.copy_folder_path", &""])
-	if not extra.is_empty():
-		out.append_array(extra)
-		out.append(&"")
-	if fold:
-		out.append_array([&"folded.fold_file", &""])
-	out.append_array([&"tree.collapse_folders", &"tree.expand_folders"])
-	return out
+		own.append(SearchIn.folder_submenu(folder_path))
+	own.append(&"tree.copy_folder_path")
+	var folding: Array = [&"folded.fold_file"] if fold else []
+	return joined([own, extra, folding])
 
 
 ## A Folded files group header's menu (docs/FOLDED_FILES.md).
@@ -202,9 +197,8 @@ static func folded_group() -> Array:
 
 
 ## A diff's menu: copy, open, view, then `extra` (what changes the file).
-## `show` is the working-copy file's Show in file manager (see `open_file`).
-static func diff(extra: Array = [], file_history: bool = true, show: StringName = &"") -> Array:
-	var out: Array = [&"diff.copy", &"diff.select_all", &"diff.go_to_moved", &"", open_file(show)]
+static func diff(extra: Array = [], file_history: bool = true) -> Array:
+	var out: Array = [&"diff.copy", &"diff.select_all", &"diff.go_to_moved", &"", open_file(), &"diff.show_file"]
 	if file_history:
 		out.append_array([&"file_history.open", FolderHistory.submenu(true)])
 	out.append(&"")
@@ -215,30 +209,29 @@ static func diff(extra: Array = [], file_history: bool = true, show: StringName 
 ## The resolver's menu on a conflict block.
 static func conflict_block() -> Array:
 	return [&"conflict.use_ours", &"conflict.use_theirs", &"conflict.use_both", &"conflict.use_both_reversed",
-		&"", &"conflict.undo", &"", &"diff.copy", &"diff.select_all", &"", open_file(&"changes.show_file"),
+		&"", &"conflict.undo", &"", &"diff.copy", &"diff.select_all", &"", open_file(), &"changes.show_file",
 		&"file_history.open"]
 
 
 ## A match's menu in Search.
 static func search_match() -> Array:
-	return [&"file_history.open", &"", SearchIn.submenu(), SearchIn.leave_out_submenu(), &"", open_file(&"search.show_file", &"search.open_file", &""),
-		&"search.copy_path", &"", &"search.copy_results", &"search.copy_paths", &"", &"search.collapse_all",
+	return [&"file_history.open", &"", SearchIn.submenu(), SearchIn.leave_out_submenu(), &"",
+		open_file(&"search.open_file", &""), &"search.show_file", &"search.copy_path", &"", &"search.copy_results", &"search.copy_paths", &"", &"search.collapse_all",
 		&"search.expand_all"]
 
 
 ## Search's preview menu.
 static func search_preview() -> Array:
 	return [&"diff.copy", &"diff.select_all", &"", &"file_history.open", &"line_history.open",
-		open_file(&"search.show_file", &"search.open_file", &"")]
+		open_file(&"search.open_file", &""), &"search.show_file"]
 
 
 ## Open in ▸ for a file (`OpenWith`): the default app (`open`, named after
-## the app), the file manager (`show`, only where the working-copy file is on
-## disk: &"" for none) and the file on its web host (`web`, named after the
-## host, hidden off a known host), then the other apps and Other app….
-static func open_file(show: StringName = &"", open: StringName = &"diff.open_file",
-		web: StringName = &"diff.open_web") -> Dictionary:
-	var parts: Dictionary = OpenWith.family_parts(open, show, web)
+## the app), the other apps and Other app…, then the file on its web host
+## (`web`, named after the host, hidden off a known host; &"" for none).
+## The menus show Show in file manager beside it.
+static func open_file(open: StringName = &"diff.open_file", web: StringName = &"diff.open_web") -> Dictionary:
+	var parts: Dictionary = OpenWith.family_parts(open, web)
 	var out: Dictionary = ActionMenu.family(_t("Open in"), parts["entries"] as Array, parts["labels"] as Dictionary,
 			&"ExternalLink")
 	out["icons"] = parts["icons"]

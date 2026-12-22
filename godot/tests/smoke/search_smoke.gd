@@ -244,7 +244,7 @@ func run() -> void:
 	list.context_menu_requested.emit(1, Vector2(10, 10))
 	var labels: PackedStringArray = search.menu().labels()
 	expect(not labels.has("Blame at this line"), "no Blame entry beside File history: %s" % labels)
-	for wanted: String in ["File history", "Open in", "Default app", "File manager", "Copy path",
+	for wanted: String in ["File history", "Open in", "Default app", "Show in file manager", "Copy path",
 			"Copy results", "Copy file paths"]:
 		expect(labels.has(tr(wanted)), "the menu has %s: %s" % [wanted, labels])
 	search.menu().hide()
@@ -268,8 +268,8 @@ func run() -> void:
 		return String(session.repo_search_preview_info().get("rev", "")) == head),
 			"the preview reads the commit's file")
 	expect(not Actions.is_enabled(&"search.open_file"), "a commit's file is not on disk to open")
-	var greyed: Dictionary = Menus.open_file(&"search.show_file", &"search.open_file", &"")
-	expect_eq(greyed["entries"], [&"search.open_file", &"search.show_file"],
+	var greyed: Dictionary = Menus.open_file(&"search.open_file", &"")
+	expect_eq(greyed["entries"], [&"search.open_file"],
 			"Open in ▸ lists no apps and no Other app… where Open is greyed")
 	expect(not Actions.is_enabled(OpenWith.OTHER_APP), "Open with other app… is greyed too")
 	expect_eq(Actions.get_action(OpenWith.OTHER_APP).disabled_reason(),

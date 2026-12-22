@@ -561,9 +561,9 @@ func _check_app(repo: String) -> void:
 			shelf_files.get_global_rect(), get_viewport().get_mouse_position(), str(hovered.get_path()) if hovered != null else "none", page.active_view().overlay().visible])
 	# Open in ▸'s Other app… shows once the file's apps are looked up.
 	expect_eq(view.context_menu().action_ids().filter(func(id: StringName) -> bool: return id != OpenWith.OTHER_APP),
-			[&"diff.open_file", &"file_history.open", &"diff.copy_path",
+			[&"diff.open_file", &"diff.show_file", &"file_history.open", &"diff.copy_path",
 			&"shelf.restore_file", &"shelf.discard_file"] as Array[StringName],
-			"file menu has Open, the history, Copy path and the per-file actions")
+			"file menu has Open, Show in file manager, the history, Copy path and the per-file actions")
 	expect_eq(view.selected_shelf_file(), "notes.txt", "the right-clicked file is the action target")
 	view.context_menu().hide()
 	var original_oid: String = String(view.selected_shelf()["oid"])

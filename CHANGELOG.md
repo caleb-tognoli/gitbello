@@ -27,7 +27,13 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   moment when two refreshes overlap.
 - Changes no longer refreshes in the middle of a file being written when the computer is
   busy.
+- **Show in file manager** is back at the top level of file menus, beside Open in ▸, and new
+  on a commit's, Compare's and a shelf's files; it is greyed when the file is no longer on
+  disk.
 - The × of a Compare, File history or Search tab with nothing open closes it.
+- A new tree icon, which the Changes tab shows while its files are a tree.
+- A folder's menu in the file trees has all its icons and only what acts on that folder;
+  Collapse all folders and Expand all folders are in the files header's menu.
 - Files moved with `git mv` no longer leave every other change unticked when a repository
   opens: Changes starts with only the staged files ticked when more than moves is staged.
   Edits made to a moved file are ticked with it.

@@ -51,17 +51,14 @@ static func absolute(node: Node, path: String) -> String:
 ## Open in ▸'s entries for an `ActionMenu.family`: the apps as one list (the
 ## default app, `open`, named after the app once its type is looked up,
 ## "Default app" before, left out when the type has none; the other apps;
-## Other app…), a divider, then gitbello's items (`show`, `web`). Without a
-## file to open (`open` greyed) only `open`, `show` and `web`. Returns
+## Other app…), a divider, then the file's web host (`web`, &"" for none).
+## Without a file to open (`open` greyed) only `open` and `web`. Returns
 ## `{entries, labels, icons, tooltips}`.
-static func family_parts(open: StringName, show: StringName, web: StringName) -> Dictionary:
+static func family_parts(open: StringName, web: StringName) -> Dictionary:
 	var labels: Dictionary = {open: _t("Default app"), OTHER_APP: _t("Other app…")}
 	var icons: Dictionary = {}
 	var tooltips: Dictionary = {}
 	var mine: Array = []
-	if show != &"":
-		mine.append(show)
-		labels[show] = _t("File manager")
 	if web != &"":
 		mine.append(web)
 	var path: String = String(target.call()) if target.is_valid() else ""
@@ -86,8 +83,9 @@ static func family_parts(open: StringName, show: StringName, web: StringName) ->
 		entries.append(ActionMenu.item(String(app["name"]),
 				launch.bind(open, {"id": String(app["id"])}), app_icon(app)))
 	entries.append(OTHER_APP)
-	entries.append(&"")
-	entries.append_array(mine)
+	if not mine.is_empty():
+		entries.append(&"")
+		entries.append_array(mine)
 	return {"entries": entries, "labels": labels, "icons": icons, "tooltips": tooltips}
 
 

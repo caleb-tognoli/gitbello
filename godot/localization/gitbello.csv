@@ -2220,6 +2220,8 @@ keys,en,it
 "Expand all folders","Expand all folders","Apri tutte le cartelle"
 "Show the files as a tree","Show the files as a tree","Mostra i file ad albero"
 "Select a folder","Select a folder","Seleziona una cartella"
+"The file isn't in the working copy","The file isn't in the working copy","Il file non è nella copia di lavoro"
+"Show file in file manager","Show file in file manager","Mostra il file nel gestore file"
 "The folder isn't in the working copy","The folder isn't in the working copy","La cartella non è nella copia di lavoro"
 "List","List","Elenco"
 "Tree","Tree","Albero"

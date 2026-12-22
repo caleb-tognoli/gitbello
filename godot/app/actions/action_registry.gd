@@ -58,6 +58,15 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"folded.fold_file": &"FileList",
 	&"folded.off_here": &"ExpandAll",
 	&"view.changes": &"FileList",
+	&"changes.tree": &"FileTree",
+	&"history.files_tree": &"FileTree",
+	&"compare.tree": &"FileTree",
+	&"shelf.tree": &"FileTree",
+	&"tree.open_terminal": &"Terminal",
+	&"tree.show_folder": &"Folder",
+	&"tree.copy_folder_path": &"ActionCopy",
+	&"tree.collapse_folders": &"CollapseAll",
+	&"tree.expand_folders": &"ExpandAll",
 	&"view.history": &"History",
 	&"view.find": &"Search",
 	&"diff.find": &"Search",
@@ -290,6 +299,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"app.whats_new": &"Sparkle",
 	&"branch.copy_name": &"ActionCopy",
 	&"diff.copy_path": &"ActionCopy",
+	&"diff.show_file": &"Folder",
 	&"commit.cherry_pick": &"GitCherryPick",
 	&"commit.revert": &"GitRevert",
 	&"commit.reset": &"GitReset",
@@ -408,6 +418,7 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"commit.copy_message": "Copy message",
 	&"branch.copy_name": "Copy name",
 	&"diff.copy_path": "Copy path",
+	&"diff.show_file": "Show in file manager",
 	&"commit.merge": "Merge / Rebase…",
 	&"commit.undo": "Undo last",
 	&"commit.reword": "Reword…",
@@ -544,6 +555,9 @@ class Action:
 	## item with `radio`). An invalid Callable means it is not checkable.
 	var checked: Callable = Callable()
 	var radio: bool = false
+	## Returns the name of its icon right now, in place of the one in `ICONS`
+	## (Changes shows its list's mode). An invalid Callable means `ICONS`'.
+	var dynamic_icon: Callable = Callable()
 	## `func(id: StringName) -> String`: greys whole families of actions at
 	## once, before their own `enabled` (an SSH tab: docs/SSH.md). Returns
 	## why `id` cannot run here, or "" to let the action decide. Set by the
@@ -643,7 +657,9 @@ func unregister(id: StringName) -> void:
 
 ## The same themed icon wherever an action appears.
 func icon(id: StringName) -> Texture2D:
-	var icon_name: StringName = ICONS.get(id, &"")
+	var action: Action = _actions.get(id)
+	var icon_name: StringName = StringName(action.dynamic_icon.call()) \
+			if action != null and action.dynamic_icon.is_valid() else ICONS.get(id, &"")
 	return AppTheme.icon(icon_name) if icon_name != &"" else null
 
 
@@ -706,6 +722,13 @@ func set_visible(id: StringName, visible: Callable) -> void:
 	var action: Action = _actions.get(id)
 	if action != null:
 		action.visible = visible
+
+
+## Gives `id` an icon that can change (`Action.dynamic_icon`).
+func set_dynamic_icon(id: StringName, icon_name: Callable) -> void:
+	var action: Action = _actions.get(id)
+	if action != null:
+		action.dynamic_icon = icon_name
 
 
 ## Makes `id` a check (or radio) item in menus (`Action.checked`).

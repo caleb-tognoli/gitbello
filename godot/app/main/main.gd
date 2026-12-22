@@ -40,9 +40,11 @@ const RECENT_MENU: int = 12
 ## What an SSH tab can't do at all (docs/SSH.md), greyed "On an SSH host":
 ## the folder isn't on this computer, and files there are read-only.
 const SSH_LOCAL_ONLY: Array[StringName] = [&"repo.show_in_file_manager", &"worktree.show_in_file_manager",
-	&"tab.show_in_file_manager", &"tree.show_folder", &"changes.show_file", &"search.show_file",
+	&"tab.show_in_file_manager", &"tree.show_folder", &"changes.show_file", &"diff.show_file", &"search.show_file",
 	&"diff.open_file", &"search.open_file", &"worktree.setup", &"search.replace", &"search.replace_all",
 	&"diff.replace", &"diff.replace_all", &"changes.save_file", &"changes.ignore"]
+## Why Show in file manager is greyed on a deleted file.
+const NOT_ON_DISK: String = "The file isn't in the working copy"
 ## While an SSH tab's host can't be reached, the actions of these families
 ## are greyed "Disconnected from <host>"…
 const SSH_HOST_FAMILIES: PackedStringArray = ["repo.", "worktree.", "branch.", "commit.", "changes.",
@@ -1693,6 +1695,8 @@ func _register_tree_actions() -> void:
 		Actions.register(toggle[0] as StringName, String(toggle[1]), String(toggle[2]),
 				func() -> void: Core.set_list_tree(list, not Core.list_tree(list)))
 		Actions.set_checked(toggle[0] as StringName, func() -> bool: return Core.list_tree(list))
+	Actions.set_dynamic_icon(&"view.changes", func() -> StringName:
+		return &"FileTree" if Core.list_tree("changes") else &"FileList")
 	var in_tree: Callable = func() -> bool:
 		var list: FoldingFileList = _tree_list()
 		return list != null and list.is_tree()
@@ -1909,7 +1913,9 @@ func _register_change_actions() -> void:
 			_says("Focus a list with a selection"))
 	reveal_selection.hidden = true
 	Actions.register(&"changes.show_file", "Show in file manager", "Changes",
-			func() -> void: changes.call().show_file(), PackedStringArray(), has_file, no_file)
+			func() -> void: changes.call().show_file(), PackedStringArray(),
+			func() -> bool: return has_file.call() and changes.call().is_file_on_disk(),
+			func() -> String: return NOT_ON_DISK if has_file.call() else no_file.call())
 	Actions.register(&"changes.copy_path", "Copy path", "Changes",
 			func() -> void: changes.call().copy_path(), PackedStringArray(), has_file, no_file)
 	Actions.register(&"changes.focus_message", "Write commit message", "Changes",
@@ -2725,6 +2731,12 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 	Actions.register(&"diff.copy_path", "Copy file path", "View",
 			func() -> void: _copy(_open_path()), PackedStringArray(),
 			func() -> bool: return not _open_path().is_empty(), _says("Select a file"))
+	# The file the diff shows (a commit's, Compare's or a shelf's too), where
+	# the working copy still has it.
+	Actions.register(&"diff.show_file", "Show file in file manager", "View",
+			func() -> void: current_page().ops().show_in_file_manager(_open_file_on_disk()), PackedStringArray(),
+			func() -> bool: return ChangesView.is_on_disk(_open_file_on_disk()),
+			func() -> String: return "Select a file" if _open_path().is_empty() else NOT_ON_DISK)
 
 
 ## Repository → Remotes… (UX.md): Add remote…, and the actions of a remote's
@@ -3572,6 +3584,13 @@ func _open_path() -> String:
 		return page.active_view().file_view().version_path()
 	var panel: DiffPanel = _view_diff_panel(page)
 	return panel.shown_path() if panel != null else ""
+
+
+## `_open_path()`'s file in the working copy (absolute; it may be missing),
+## or "".
+func _open_file_on_disk() -> String:
+	var path: String = _open_path()
+	return current_page().session.toplevel().path_join(path) if not path.is_empty() else ""
 
 
 ## The files Fold file… adds a pattern for: the highlighted files of the

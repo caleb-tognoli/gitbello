@@ -1539,6 +1539,18 @@ func show_file() -> void:
 		OS.shell_show_in_file_manager(_absolute(path))
 
 
+## Whether the working copy has the highlighted file (not deleted).
+func is_file_on_disk() -> bool:
+	var path: String = current_path()
+	return not path.is_empty() and is_on_disk(_absolute(path))
+
+
+## Whether `path` (absolute, or "") is there: a file, or the folder of a
+## submodule or a nested repository.
+static func is_on_disk(path: String) -> bool:
+	return not path.is_empty() and (FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path))
+
+
 func copy_path() -> void:
 	var path: String = current_path()
 	if not path.is_empty():
@@ -2249,8 +2261,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	ids.insert(ids.find(&"changes.shelve") - 1, _groups.move_menu())
 	if source is DiffView:
 		ids = Menus.diff([&"changes.move_to_new_group", _groups.move_menu(), &"", &"changes.restore_line_endings",
-				&"changes.restore_bom", &"changes.shelve_lines", &"changes.discard", &"changes.undo_discard"], true,
-				&"changes.show_file")
+				&"changes.restore_bom", &"changes.shelve_lines", &"changes.discard", &"changes.undo_discard"])
 		if has_conflict_blocks():
 			ids = Menus.conflict_block()
 	elif _list.is_group_row(_list.cursor):

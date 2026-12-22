@@ -77,11 +77,13 @@ func run() -> void:
 	var menu: ActionMenu = details.file_menu()
 	expect_eq(menu.get_item_text(0), "3 files", "the folder's menu is titled with its count")
 	var labels: PackedStringArray = menu.labels()
-	for label: String in ["Copy path", "Fold folder…", "Collapse all folders", "Expand all folders"]:
+	for label: String in ["Copy path", "Fold folder…"]:
 		expect(labels.has(label), "the commit folder's menu has %s: %s" % [label, labels])
 	var history_of: ActionMenu = menu.submenu("History of")
 	expect(history_of != null and history_of.labels() == PackedStringArray(["src/"]), "History of ▸ the folder")
-	expect(menu.press("Expand all folders"), "Expand all folders runs from it")
+	expect(not labels.has("Expand all folders"), "what acts on the whole list is in the header's menu: %s" % labels)
+	menu.hide()
+	expect(Actions.run_action(&"tree.expand_folders"), "Expand all folders runs")
 	expect_eq(commit_files.row_count(), 7, "every folder opens")
 	expect(Core.set_list_tree("commit", false), "back to a list")
 	expect(await wait_until(func() -> bool: return commit_files.row_count() == 4), "four files again")
@@ -140,7 +142,7 @@ func run() -> void:
 	var shelf_menu: ActionMenu = view.context_menu()
 	expect_eq(shelf_menu.get_item_text(0), "1 file", "titled with its count")
 	labels = shelf_menu.labels()
-	for label: String in ["Restore", "Discard", "Copy path", "Collapse all folders"]:
+	for label: String in ["Restore", "Discard", "Copy path"]:
 		expect(labels.has(label), "the shelf folder's menu has %s: %s" % [label, labels])
 	expect(not labels.has("Fold folder…"), "and no Fold folder…")
 	var form: FormDialog = page.ops().form()
