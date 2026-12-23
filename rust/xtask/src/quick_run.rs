@@ -95,6 +95,7 @@ pub fn quick(args: &[String]) -> Result<()> {
     let godot = find_godot()?;
     let smoke_args = SmokeArgs {
         prebuilt: true,
+        replay: Some("quick"),
         ..smoke_args(&selection)
     };
 
@@ -326,7 +327,7 @@ fn run_core_tests(core: &TestBinary, selection: &Selection) -> Result<()> {
         .env("GITBELLO_CACHE_DIR", target_dir().join("test-cache"))
         .args(modules.iter().map(|m| format!("{m}::")));
     let output = run_captured_as(cmd, CARGO_TIMEOUT, Some("core"))?;
-    if !output.success {
+    if !output.success && !replay_core(core, &output, "quick")? {
         annotate_failure("core tests failed", &output.text, CARGO_FAIL_MARKERS);
         bail!("core tests failed");
     }
@@ -400,7 +401,7 @@ fn touched(repo: &Path, base: &str) -> Result<(String, Vec<Change>)> {
     Ok((merge_base, changes(&status, &hunks, &untracked)))
 }
 
-fn git(repo: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)

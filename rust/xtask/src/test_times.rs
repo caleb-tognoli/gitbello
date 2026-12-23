@@ -193,7 +193,7 @@ pub(crate) fn test_times(args: &[String]) -> Result<()> {
 }
 
 /// Builds the core test binary (as `check` does).
-fn build_core() -> Result<TestBinary> {
+pub(crate) fn build_core() -> Result<TestBinary> {
     let mut cmd = cargo();
     cmd.args([
         "test",

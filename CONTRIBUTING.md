@@ -121,9 +121,6 @@ Don't run two full suites (`check`, `smoke`) side by side, from two worktrees sa
 they starve each other's git processes and Godot shards into timeouts. Small runs
 (`quick`, `smoke --only`) fit beside each other.
 
-A smoke shard that fails prints the `--tests` line that replays it alone; replay it
-before blaming your change on a timing-sensitive check.
-
 How `quick` picks: a core source picks the test modules named after it
 (`src/runtime/branch_delete.rs` → `branch_delete::`) or listed for it in
 `CORE_ALIASES` in `rust/xtask/src/quick.rs`; a shared core file (`runtime.rs`,
@@ -134,6 +131,22 @@ the smoke tests that name its `class_name` or file name, else those named after 
 folder; a gdext function picks the smoke tests of the scripts that call it;
 `project.godot` and the smoke runner pick every smoke test. A new core source needs a
 `CORE_ALIASES` row unless its name already names a module (xtask's tests check).
+
+### Flaky tests
+
+`check`, `quick` and a full `smoke` run each failed core or smoke test once more, alone
+(a smoke test in a process of its own, with fresh fixtures). If all of them pass, the run
+passes and prints a `FLAKY` line for each with its first failure. Nothing is replayed when
+more than 5 tests failed, when a unit test or the compile pass failed, or when the output
+does not say which test it was. `smoke --only` and `--tests` never replay: use them to look
+into a failure (each shard prints the `--tests` line that runs it again in the same order).
+
+- A `FLAKY` line is a finding, not a pass: name it in the review summary or pull request.
+  If your change touches what the test covers, look into it before landing; a test that
+  fails one time in ten can be a race in the app.
+- Each flake adds a row (`date  test  suite  branch  why`) to `rust/target/flaky.tsv` of the
+  main checkout, which all its worktrees share. **At three rows the test is fixed, or
+  deleted** when another test covers it (with the mapping table below); then delete its rows.
 
 ### Tests
 

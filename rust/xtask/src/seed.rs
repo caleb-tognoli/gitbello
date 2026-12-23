@@ -113,7 +113,7 @@ fn is_fresh(debug: &Path) -> bool {
 }
 
 /// The main checkout: the first worktree `git worktree list` names.
-fn main_checkout(repo: &Path) -> Option<PathBuf> {
+pub fn main_checkout(repo: &Path) -> Option<PathBuf> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)

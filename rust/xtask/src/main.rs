@@ -14,6 +14,7 @@ use anyhow::{bail, Context, Result};
 
 mod bench_startup;
 mod fixture_copy;
+mod flaky;
 mod fs_access;
 mod quick;
 mod quick_run;
@@ -75,7 +76,10 @@ commands:
 environment:
   GODOT                   path to the Godot executable (default: `godot` on PATH)
   GITBELLO_SEED_TARGET=0  don't seed a worktree's fresh rust/target from the
-                          main checkout's (CONTRIBUTING, Building)";
+                          main checkout's (CONTRIBUTING, Building)
+
+check, quick and a full smoke replay a failed test alone, and log one that
+then passes as flaky (CONTRIBUTING, Flaky tests)";
 
 /// Godot minor version the project and the gdext `api-*` feature target.
 const GODOT_VERSION: &str = "4.7";
@@ -275,12 +279,16 @@ fn bless_highlight() -> Result<()> {
 }
 
 fn cargo_test(args: &[String]) -> Result<()> {
+    run_cargo_checked(cargo_test_command(args), "cargo test failed")
+}
+
+fn cargo_test_command(args: &[String]) -> Command {
     let mut cmd = cargo();
     cmd.args(["test", "--workspace"]).args(args);
     // What the tests' runtimes cache (the remotes' tags) stays out of the
     // real cache folder.
     cmd.env("GITBELLO_CACHE_DIR", target_dir().join("test-cache"));
-    run_cargo_checked(cmd, "cargo test failed")
+    cmd
 }
 
 /// Output fragments worth repeating in a CI annotation when cargo fails.
@@ -315,7 +323,66 @@ fn check() -> Result<()> {
     ]);
     run_cargo_checked(clippy, "cargo clippy failed")?;
 
-    cargo_test(&[])
+    // Every target runs, so a flaky core test hides no other failure.
+    let output = run_captured(
+        cargo_test_command(&["--no-fail-fast".to_owned()]),
+        CARGO_TIMEOUT,
+    )?;
+    if output.success {
+        return Ok(());
+    }
+    if flaky::only_core_failed(&output.text) {
+        let core = test_times::build_core()?;
+        if replay_core(&core, &output, "check")? {
+            return Ok(());
+        }
+    }
+    annotate_failure("cargo test failed", &output.text, CARGO_FAIL_MARKERS);
+    bail!("cargo test failed")
+}
+
+/// Runs the core tests that failed in `output` again, each alone; whether
+/// all passed (they are flaky then, and logged).
+fn replay_core(core: &quick_run::TestBinary, output: &Captured, suite: &str) -> Result<bool> {
+    let Some(failed) = flaky::core_failures(&output.text).filter(|_| !output.timed_out) else {
+        return Ok(false);
+    };
+    if !worth_replaying(failed.len()) {
+        return Ok(false);
+    }
+    for f in &failed {
+        eprintln!("replaying {} alone", f.test);
+        let mut cmd = Command::new(&core.exe);
+        cmd.current_dir(&core.dir)
+            .env("GITBELLO_CACHE_DIR", target_dir().join("test-cache"))
+            .args(["--exact", &f.test]);
+        let output = run_captured_as(cmd, SMOKE_TIMEOUT, Some("replay"))?;
+        if !output.success || !output.text.contains("test result: ok. 1 passed") {
+            eprintln!("{} failed again alone", f.test);
+            return Ok(false);
+        }
+    }
+    report_flaky(suite, &failed);
+    Ok(true)
+}
+
+fn worth_replaying(failed: usize) -> bool {
+    if failed > flaky::MAX_REPLAYS {
+        eprintln!(
+            "{failed} tests failed: more than {}, so none is replayed",
+            flaky::MAX_REPLAYS
+        );
+    }
+    failed <= flaky::MAX_REPLAYS
+}
+
+/// Logs flaky tests in the main checkout's target, which its worktrees share.
+fn report_flaky(suite: &str, failed: &[flaky::Failed]) {
+    let log = seed::main_checkout(&repo_dir())
+        .map_or_else(target_dir, |main| main.join("rust").join("target"))
+        .join("flaky.tsv");
+    let branch = quick_run::git(&repo_dir(), &["branch", "--show-current"]).unwrap_or_default();
+    flaky::report(&log, suite, branch.trim(), &today(), failed);
 }
 
 /// What `cargo xtask smoke` was asked to do.
@@ -327,6 +394,9 @@ struct SmokeArgs {
     compile_only: bool,
     /// `quick` built gitbello-cli already (cargo's lock is busy meanwhile).
     prebuilt: bool,
+    /// Replay failed tests alone: the suite this run is part of. None for
+    /// tests picked by hand, whose failures are being looked at.
+    replay: Option<&'static str>,
 }
 
 impl SmokeArgs {
@@ -392,6 +462,9 @@ fn smoke(args: &[String]) -> Result<()> {
     }
     build_with(Profile::Debug, &["gitbello-cli"])?;
     args.prebuilt = true;
+    if args.only.is_none() && args.tests.is_none() {
+        args.replay = Some("smoke");
+    }
     let godot = find_godot()?;
     run_smoke(&args, &godot)
 }
@@ -426,7 +499,7 @@ fn long_path(path: &Path) -> Result<PathBuf> {
 fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
     if args.compile_only {
         import(godot)?;
-        let job = SmokeJob::new(root, "compile", vec!["--compile-only".to_owned()])?;
+        let job = SmokeJob::new(root, "compile", Vec::new())?;
         return finish_smoke(&[job.run(godot)?], None);
     }
 
@@ -475,30 +548,25 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
             tests.len(),
             tests.join(",")
         );
-        let mut extra = vec![format!("--tests={}", tests.join(","))];
-        if separate_compile {
-            extra.push("--no-compile".to_owned());
-        }
-        let mut job = SmokeJob::new(root, &name, extra)?;
-        job.timeout = job.timeout.max(SMOKE_TEST_TIMEOUT * tests.len() as u32);
+        let mut job = SmokeJob::new(root, &name, tests.clone())?;
+        job.compile = !separate_compile;
         jobs.push(job);
     }
     // The fixtures are built once and copied into every shard (tests change
     // them, so each shard needs its own), all while Godot imports.
     let shard_dirs: Vec<PathBuf> = jobs.iter().map(|job| job.dir.clone()).collect();
+    let template = root.join("fixtures");
+    let cli_path = cli.clone();
     let builder = {
         let template = match shard_dirs.as_slice() {
             [only] => only.clone(),
-            _ => root.join("fixtures"),
+            _ => template.clone(),
         };
         let shard_dirs = shard_dirs.clone();
         thread::spawn(move || prepare_fixtures(&cli, &template, &shard_dirs))
     };
     if separate_compile {
-        jobs.insert(
-            0,
-            SmokeJob::new(root, "compile", vec!["--compile-only".to_owned()])?,
-        );
+        jobs.insert(0, SmokeJob::new(root, "compile", Vec::new())?);
     }
     let import_started = Instant::now();
     let imported = import(godot);
@@ -544,7 +612,17 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
     if let Err(err) = write_record(&record_path, &times) {
         eprintln!("warning: could not save {}: {err}", record_path.display());
     }
-    finish_smoke(&results, Some(elapsed))?;
+    if let Err(err) = summarize_smoke(&results, Some(elapsed)) {
+        let replayed = match args.replay {
+            Some(suite) => replay_smoke(&results, suite, godot, root, &cli_path, &template)?,
+            None => None,
+        };
+        let Some(replayed) = replayed else {
+            annotate_smoke(&results, &err);
+            return Err(err);
+        };
+        ran.extend(replayed);
+    }
     // A test that never reported must not pass silently.
     let missing: Vec<&str> = selected
         .iter()
@@ -555,6 +633,58 @@ fn smoke_in(args: &SmokeArgs, godot: &Path, root: &Path) -> Result<()> {
         bail!("smoke: these tests never reported: {}", missing.join(", "));
     }
     Ok(())
+}
+
+/// Runs the tests that failed again, each alone in a process with fresh
+/// fixtures, and those a hang or crash kept from running together in one.
+/// When all pass the failed ones are flaky, and logged: returns the results
+/// of these runs. None when the failure stands.
+fn replay_smoke(
+    results: &[SmokeResult],
+    suite: &str,
+    godot: &Path,
+    root: &Path,
+    cli: &Path,
+    template: &Path,
+) -> Result<Option<Times>> {
+    let (mut failed, mut unrun) = (Vec::new(), Vec::new());
+    for result in results.iter().filter(|r| r.failure().is_some()) {
+        let output = &result.output;
+        let (stdout, stderr) = output.text.split_at(output.stderr_at);
+        let Some(suspects) =
+            flaky::smoke_suspects(&result.tests, stdout, stderr, SMOKE_FAIL_MARKERS)
+        else {
+            return Ok(None);
+        };
+        failed.extend(suspects.failed);
+        unrun.extend(suspects.unrun);
+    }
+    if !worth_replaying(failed.len()) {
+        return Ok(None);
+    }
+    // One shard alone ran in the folder its fixtures were built in.
+    if !template.is_dir() {
+        fs::create_dir_all(template)?;
+        build_fixtures(cli, template)?;
+    }
+    let mut lists: Vec<Vec<String>> = failed.iter().map(|f| vec![f.test.clone()]).collect();
+    if !unrun.is_empty() {
+        lists.push(unrun);
+    }
+    let mut ran = Times::new();
+    for (i, tests) in lists.into_iter().enumerate() {
+        eprintln!("replaying {}", tests.join(", "));
+        let job = SmokeJob::new(root, &format!("replay{}", i + 1), tests)?;
+        fixture_copy::copy_fixtures(template, &job.dir)?;
+        let result = job.run(godot)?;
+        ran.extend(test_times(&result.output.text));
+        if let Some(reason) = result.failure() {
+            eprintln!("[{}] {reason} again alone", result.name);
+            return Ok(None);
+        }
+    }
+    report_flaky(suite, &failed);
+    Ok(Some(ran))
 }
 
 /// The test list of each shard. A `--tests` list without `--shards n > 1`
@@ -650,12 +780,16 @@ fn build_fixtures(cli: &Path, dir: &Path) -> Result<()> {
 struct SmokeJob {
     name: String,
     dir: PathBuf,
-    extra: Vec<String>,
+    /// None: the compile check alone.
+    tests: Vec<String>,
+    /// Check every script too, before the tests.
+    compile: bool,
     timeout: Duration,
 }
 
 struct SmokeResult {
     name: String,
+    tests: Vec<String>,
     output: Captured,
     elapsed: Duration,
     timeout: Duration,
@@ -663,15 +797,27 @@ struct SmokeResult {
 
 impl SmokeJob {
     /// Creates the job's folder, empty for the fixtures.
-    fn new(root: &Path, name: &str, extra: Vec<String>) -> Result<Self> {
+    fn new(root: &Path, name: &str, tests: Vec<String>) -> Result<Self> {
         let dir = root.join(name);
         fs::create_dir_all(&dir)?;
         Ok(SmokeJob {
             name: name.to_owned(),
             dir,
-            extra,
-            timeout: SMOKE_TIMEOUT,
+            compile: tests.is_empty(),
+            timeout: SMOKE_TIMEOUT.max(SMOKE_TEST_TIMEOUT * tests.len() as u32),
+            tests,
         })
+    }
+
+    fn runner_args(&self) -> Vec<String> {
+        if self.tests.is_empty() {
+            return vec!["--compile-only".to_owned()];
+        }
+        let mut args = vec![format!("--tests={}", self.tests.join(","))];
+        if !self.compile {
+            args.push("--no-compile".to_owned());
+        }
+        args
     }
 
     fn run(self, godot: &Path) -> Result<SmokeResult> {
@@ -706,7 +852,7 @@ impl SmokeJob {
             .arg("res://tests/smoke/smoke_runner.tscn")
             .arg("--")
             .arg(format!("--fixtures={}", dir.display()))
-            .args(&self.extra)
+            .args(self.runner_args())
             .env("GITBELLO_CONFIG", dir.join("config.toml"))
             // Versions written for Open go with the fixtures.
             .env("GITBELLO_CACHE_DIR", dir.join("cache"))
@@ -733,6 +879,7 @@ impl SmokeJob {
         }
         Ok(SmokeResult {
             name: self.name,
+            tests: self.tests,
             output,
             elapsed: started.elapsed(),
             timeout: self.timeout,
@@ -763,6 +910,26 @@ impl SmokeResult {
 
 /// Prints the summary and fails if any process failed.
 fn finish_smoke(results: &[SmokeResult], elapsed: Option<Duration>) -> Result<()> {
+    summarize_smoke(results, elapsed).inspect_err(|err| annotate_smoke(results, err))
+}
+
+/// Repeats the failed processes' lines as a CI annotation.
+fn annotate_smoke(results: &[SmokeResult], reason: &anyhow::Error) {
+    let prefixed: String = results
+        .iter()
+        .filter(|result| result.failure().is_some())
+        .flat_map(|result| {
+            result
+                .output
+                .text
+                .lines()
+                .map(move |line| format!("[{}] {line}\n", result.name))
+        })
+        .collect();
+    annotate_failure(&reason.to_string(), &prefixed, SMOKE_FAIL_MARKERS);
+}
+
+fn summarize_smoke(results: &[SmokeResult], elapsed: Option<Duration>) -> Result<()> {
     let count = |result: &SmokeResult| test_times(&result.output.text).len();
     eprintln!();
     match elapsed {
@@ -791,16 +958,6 @@ fn finish_smoke(results: &[SmokeResult], elapsed: Option<Duration>) -> Result<()
         return Ok(());
     }
     // Every failure again, below the interleaved output.
-    let prefixed: String = failed
-        .iter()
-        .flat_map(|(result, _)| {
-            result
-                .output
-                .text
-                .lines()
-                .map(move |line| format!("[{}] {line}\n", result.name))
-        })
-        .collect();
     eprintln!("failures:");
     for (result, _) in &failed {
         for line in failure_lines(&result.output.text) {
@@ -812,9 +969,7 @@ fn finish_smoke(results: &[SmokeResult], elapsed: Option<Duration>) -> Result<()
         .map(|(result, reason)| format!("[{}] {reason}", result.name))
         .collect::<Vec<_>>()
         .join("; ");
-    let reason = format!("smoke failed: {reason}");
-    annotate_failure(&reason, &prefixed, SMOKE_FAIL_MARKERS);
-    bail!("{reason}")
+    bail!("smoke failed: {reason}")
 }
 
 /// The runner's lines worth repeating: failed tests, errors with the line
@@ -1181,6 +1336,8 @@ struct Captured {
     status: String,
     /// stdout followed by stderr.
     text: String,
+    /// Where stderr starts in `text`.
+    stderr_at: usize,
 }
 
 /// Runs `cmd`, echoing and capturing its output, and kills it after `timeout`.
@@ -1228,15 +1385,18 @@ fn run_captured_as(mut cmd: Command, timeout: Duration, name: Option<&str>) -> R
     };
     let timed_out = started.elapsed() > timeout;
 
-    let mut text = String::new();
-    for handle in [stdout, stderr].into_iter().flatten() {
-        text.push_str(&handle.join().unwrap_or_default());
-    }
+    let read = |handle: Option<thread::JoinHandle<String>>| {
+        handle.and_then(|h| h.join().ok()).unwrap_or_default()
+    };
+    let mut text = read(stdout);
+    let stderr_at = text.len();
+    text.push_str(&read(stderr));
     Ok(Captured {
         success: status.success() && !timed_out,
         timed_out,
         status: status.to_string(),
         text,
+        stderr_at,
     })
 }
 
