@@ -26,6 +26,9 @@ const FILE_LIMIT: int = 8
 ## Score added to the newest recent pick while searching, one less for each
 ## older one: about half a word-start match, so it settles near ties.
 const RECENT_BONUS: int = 6
+## Score added to a command that has the search text as whole words: "shelve"
+## finds "Shelve…" before "Shelves".
+const WHOLE_WORD_BONUS: int = 2
 ## `Core.fuzzy_scores` for a candidate that does not match.
 const NO_MATCH: int = -2147483648
 
@@ -43,8 +46,8 @@ var recent_file_entries: Callable = Callable()
 ## -> Dictionary`, an entry, or `{}` where there is nothing to search.
 var search_entry: Callable = Callable()
 
-## Every entry: `{label, detail, run: Callable, key, rank}`, `rank` (when
-## present) the text it is ranked on instead of its label.
+## Every entry: `{label, detail, run: Callable, key, ranks}`, `ranks` (when
+## present) more texts a search ranks it on, beside its label.
 var _entries: Array[Dictionary] = []
 ## Shown entries, parallel to the tree items.
 var _visible: Array[Dictionary] = []
@@ -202,25 +205,27 @@ func _collect() -> void:
 		var id: StringName = action.id
 		var label: String = action.label
 		var detail: String = Actions.shortcut_label(id)
-		var entry: Dictionary = {}
+		# A command also ranks on its own label, so neither a category every
+		# entry shares nor the count in "Discard 3 files…" pushes it below
+		# shorter matches, and on its English texts in another language.
+		var ranks: PackedStringArray = PackedStringArray([label])
+		if action.english_label != label or action.english_category != action.category:
+			ranks.append(action.english_label)
+			ranks.append("%s: %s" % [action.english_category, action.english_label])
 		if action.palette_dynamic and action.dynamic_label.is_valid():
 			var now: String = String(action.dynamic_label.call())
 			if not now.is_empty():
-				# A counted label ("Discard 3 files…") also ranks as the plain
-				# one alone ("Discard…"), so neither its length nor a category
-				# every entry shares pushes it below shorter matches.
-				entry["rank"] = tr(label)
 				label = tr(now)
 				detail = ""
-		entry.merge({
+		_entries.append({
 			"action": id,
 			"key": "action:%s" % id,
 			"label": "%s: %s" % [action.category, label],
 			"detail": detail,
 			"icon": Actions.icon(id),
 			"run": func() -> void: Actions.run_action(id),
+			"ranks": ranks,
 		})
-		_entries.append(entry)
 	if dynamic_entries.is_valid():
 		for entry: Dictionary in dynamic_entries.call():
 			_entries.append(entry)
@@ -266,23 +271,31 @@ func _listed_without_search() -> Array[Dictionary]:
 
 
 ## While searching: every matching entry and file, best score first (recent
-## picks a little higher), ties in their listed order. An entry with a rank
-## text scores the better of it and its label.
+## picks a little higher), ties in their listed order. An entry scores the
+## best of its label and its `ranks`, a little more for whole words.
 func _listed_for(query: String) -> Array[Dictionary]:
-	var labels: PackedStringArray = PackedStringArray()
-	var ranks: PackedStringArray = PackedStringArray()
-	for entry: Dictionary in _entries:
-		labels.append(String(entry["label"]))
-		ranks.append(String(entry.get("rank", entry["label"])))
-	var by_label: PackedInt32Array = Core.fuzzy_scores(query, labels)
-	var by_rank: PackedInt32Array = Core.fuzzy_scores(query, ranks)
+	var texts: PackedStringArray = PackedStringArray()
+	var owners: PackedInt32Array = PackedInt32Array()
+	for i: int in _entries.size():
+		texts.append(String(_entries[i]["label"]))
+		owners.append(i)
+		for text: String in _entries[i].get("ranks", PackedStringArray()) as PackedStringArray:
+			texts.append(text)
+			owners.append(i)
+	var best: PackedInt32Array = PackedInt32Array()
+	best.resize(_entries.size())
+	best.fill(NO_MATCH)
+	var scores: PackedInt32Array = Core.fuzzy_scores(query, texts)
+	for i: int in scores.size():
+		if scores[i] != NO_MATCH:
+			var bonus: int = WHOLE_WORD_BONUS if _has_words(texts[i], query) else 0
+			best[owners[i]] = maxi(best[owners[i]], scores[i] + bonus)
 	var matches: Array[Dictionary] = []
 	var points: Array[int] = []
 	for i: int in _entries.size():
-		var score: int = maxi(by_label[i], by_rank[i])
-		if score != NO_MATCH:
+		if best[i] != NO_MATCH:
 			matches.append(_entries[i])
-			points.append(score)
+			points.append(best[i])
 	if file_entries.is_valid():
 		for entry: Dictionary in file_entries.call(query, FILE_LIMIT):
 			matches.append(entry)
@@ -304,6 +317,22 @@ func _listed_for(query: String) -> Array[Dictionary]:
 		if not search.is_empty():
 			out.append(search)
 	return out
+
+
+## Whether `text` has `words` whole, in any case: no letter or digit goes on
+## just before or after them.
+static func _has_words(text: String, words: String) -> bool:
+	var at: int = text.findn(words)
+	while at >= 0:
+		var end: int = at + words.length()
+		if (at == 0 or not _in_word(text[at - 1])) and (end == text.length() or not _in_word(text[end])):
+			return true
+		at = text.findn(words, at + 1)
+	return false
+
+
+static func _in_word(character: String) -> bool:
+	return character.to_lower() != character.to_upper() or character.is_valid_int()
 
 
 func _filter() -> void:

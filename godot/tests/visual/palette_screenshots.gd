@@ -4,10 +4,12 @@ extends Node
 ## changed file's status icon, folders as details), an unchanged file's pick
 ## (File history), a changed file's (Changes), the empty palette with the
 ## recent picks above their line and a search where a recent pick ranks
-## first, and a search nothing matches (its Search files row alone). Each
-## shot prints the rows. Pass --repo=<repo built by
+## first, a search nothing matches (its Search files row alone), and
+## "shelve" listing Shelve… first, then "discard" in Italian. Each shot
+## prints the rows. Pass --repo=<repo built by
 ## tests/visual/palette_prep.sh <new dir>> --out=<directory> and set
-## GITBELLO_CONFIG to a scratch file (it saves recent picks) before
+## GITBELLO_CONFIG to a scratch file (it saves recent picks and the
+## language) before
 ## launching windowed; read-only on the repository.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -77,7 +79,7 @@ func _ready() -> void:
 	# Searching: the recent View: History above History's own commands.
 	_palette.set_query("history")
 	await _shot("recent-ranks-dark")
-	_palette.close()
+	await _ranking("dark")
 
 	Actions.run_action(&"view.theme_light")
 	_palette.open()
@@ -89,11 +91,24 @@ func _ready() -> void:
 	await _shot("recent-light")
 	_palette.set_query("history")
 	await _shot("recent-ranks-light")
-	_palette.close()
+	await _ranking("light")
 	Actions.run_action(&"view.theme_dark")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	get_tree().quit(0)
+
+
+## Commands ranked on their own labels, and by their English ones in Italian.
+func _ranking(theme_name: String) -> void:
+	_palette.set_query("shelve")
+	await _shot("label-first-" + theme_name)
+	_palette.close()
+	L10n.set_choice("it")
+	_palette.open()
+	_palette.set_query("discard")
+	await _shot("english-in-italian-" + theme_name)
+	_palette.close()
+	L10n.set_choice("en")
 
 
 func _wait(predicate: Callable) -> bool:

@@ -112,6 +112,29 @@ func run() -> void:
 			"a file that no longer exists is not a recent pick: %s" % palette.visible_labels().slice(0, 6))
 	palette.close()
 
+	# A command ranks on its own label too, whole words first, and on its
+	# English texts in another language.
+	palette.open()
+	palette.set_query("shelve")
+	expect(palette.visible_labels()[0].begins_with("Shelves: Shelve"),
+			"\"shelve\" lists Shelve… first: %s" % palette.visible_labels().slice(0, 5))
+	palette.set_query("history")
+	var of_history: int = 0
+	for label: String in palette.visible_labels().slice(0, 8):
+		of_history += int(label.contains("History"))
+	expect(of_history >= 7, "a category still lists its commands: %s" % palette.visible_labels().slice(0, 8))
+	palette.close()
+	var language: String = TranslationServer.get_locale()
+	L10n.set_choice("it")
+	palette.open()
+	palette.set_query("rename shelf")
+	expect_eq(palette.visible_labels().slice(0, 1),
+			PackedStringArray(["%s: %s" % [Actions.get_action(&"shelf.rename").category, Actions.get_action(&"shelf.rename").label]]),
+			"English finds the command in Italian: %s" % palette.visible_labels().slice(0, 5))
+	expect(not palette.visible_labels()[0].contains("Rename"), "shown in Italian")
+	palette.close()
+	L10n.set_choice(language)
+
 	# Search files for 'text': the last row, alone when nothing else matches,
 	# none while picking a file.
 	palette.open()

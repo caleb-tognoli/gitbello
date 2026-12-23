@@ -26,6 +26,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   is none of that name at the top.
 
 ### Fixes and polish
+- The command palette lists the command named after your search first ("shelve" finds
+  **Shelve all…**), and finds commands by their English names in Italian too.
 - Middle-click autoscroll shows its direction in the cursor, a dot with triangles, instead
   of a marker on the page, and in All files mode scrolls the whole list of cards from
   anywhere over it: headers, collapsed and short cards too.

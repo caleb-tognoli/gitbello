@@ -507,6 +507,12 @@ class Action:
 	var category: String:
 		get: return tr(_category)
 		set(value): _category = value
+	## The label and category in English, whatever the language: the palette
+	## finds a command by them too.
+	var english_label: String:
+		get: return _label
+	var english_category: String:
+		get: return _category
 	var run: Callable
 	## Where its shortcut works (`ActionRegistry.GLOBAL` or a context name).
 	var context: StringName = &"Global"
