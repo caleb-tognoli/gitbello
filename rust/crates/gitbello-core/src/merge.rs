@@ -203,6 +203,8 @@ pub struct Replay {
     pub checked: usize,
     /// For each of those, whether it changed nothing.
     pub empty: Vec<bool>,
+    /// The tree replayed onto, then the tree after each of those.
+    pub trees: Vec<String>,
     pub stop: Option<RebaseStop>,
 }
 

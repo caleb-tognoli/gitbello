@@ -38,7 +38,9 @@ use crate::highlight::hints::HINT_LINES;
 use crate::highlight::{
     detect, line_text, DiffStates, LineState, LineStates, StatesStatus, Syntax,
 };
-use crate::history_edit::{Rewritable, RewriteAction, RewriteBlock, RewriteDone};
+use crate::history_edit::{
+    ArrangePlace, Rewritable, RewriteAction, RewriteBlock, RewriteDone, RewritePlan,
+};
 use crate::in_use::{processes_using, ProcessUse};
 use crate::jobs::{
     Event, EventKind, JobId, JobOutput, JobPriority, JobScheduler, JobSpec, RefreshKind, RefreshSet,
@@ -71,6 +73,7 @@ use crate::worktrees::{cleanup_candidates, default_base, CleanupCandidate};
 mod absorb;
 mod amend;
 mod apply_patch;
+mod arrange;
 mod avatars;
 mod blame;
 mod branch_delete;
@@ -115,6 +118,8 @@ pub use absorb::{ABSORB_CHECK_JOB_LABEL, FOLD_IN_CHECK_JOB_LABEL};
 use amend::{apply_amend, refresh_amend, selection_write, AmendSession};
 use apply_patch::ApplyPatchState;
 pub use apply_patch::{is_patch_file, DiscardBackup, PatchCheckOutput};
+use arrange::ArrangeState;
+pub use arrange::ARRANGE_CHECK_JOB_LABEL;
 use avatars::{apply_avatar, AvatarBook};
 pub use avatars::{Picture, AVATAR_CACHE_JOB_LABEL, AVATAR_JOB_LABEL};
 use blame::{apply_blame_commit, apply_blamed_version, blame_after_status};
@@ -752,6 +757,11 @@ pub enum RuntimeEvent {
     PickCheckLoaded {
         repo: PathBuf,
     },
+    /// The check requested with [`Runtime::load_arrange_check`] (none when
+    /// it failed: the edit then runs unchecked).
+    ArrangeCheckLoaded {
+        repo: PathBuf,
+    },
     /// The check requested with [`Runtime::load_absorb_check`] (see
     /// `RepoState::absorb_check_error` when it failed).
     AbsorbCheckLoaded {
@@ -1319,6 +1329,7 @@ pub struct RepoState {
     oplog: OpLogState,
     tags: TagsState,
     absorb: AbsorbState,
+    arrange: ArrangeState,
     branch_delete: BranchDeleteState,
     new_worktree: NewWorktreeState,
     shelf_ops: ShelfOpsState,
@@ -1440,6 +1451,7 @@ impl RepoState {
             oplog: OpLogState::default(),
             tags: TagsState::default(),
             absorb: AbsorbState::default(),
+            arrange: ArrangeState::default(),
             branch_delete: BranchDeleteState::default(),
             new_worktree: NewWorktreeState::default(),
             shelf_ops: ShelfOpsState::default(),
@@ -5235,10 +5247,8 @@ impl Runtime {
     /// leave the rebase in progress for the banner. `None` when it cannot
     /// run ([`RepoState::rewrite_reach`]). Label [`EDIT_HISTORY_JOB_LABEL`].
     pub fn rewrite_history(&self, key: &Path, oid: &str, action: RewriteAction) -> Option<JobId> {
-        let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key)?;
         let list = state.rewritable()?;
-        let branch = state.current_branch()?.to_owned();
         let plan = list.plan(oid, &action).ok()?;
         // How far below HEAD the commit is: a reword keeps it there.
         let depth = matches!(action, RewriteAction::Reword(_))
@@ -5259,11 +5269,26 @@ impl Runtime {
             keep_files: false,
             oid: None,
         };
+        self.submit_rewrite(key, plan, done, depth)
+    }
+
+    /// Runs `plan` as a history edit; the undo strip gets `done`, its `oid`
+    /// the commit `depth` below the new HEAD.
+    fn submit_rewrite(
+        &self,
+        key: &Path,
+        plan: RewritePlan,
+        done: RewriteDone,
+        depth: Option<usize>,
+    ) -> Option<JobId> {
+        let toplevel = self.toplevel_of(key)?;
+        let state = self.repos.get(key)?;
+        let branch = state.current_branch()?.to_owned();
+        let expected = state.rewritable()?.head.clone();
         let onto = plan
             .base
             .as_deref()
             .map_or_else(|| "root".to_owned(), |b| b.chars().take(7).collect());
-        let expected = list.head.clone();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             EDIT_HISTORY_JOB_LABEL,
@@ -6582,6 +6607,9 @@ impl Runtime {
         if Self::apply_ignore_event(&self.scheduler, state, job, &label, &kind, &repo, out) {
             return;
         }
+        if Self::apply_arrange_event(state, &label, &kind, &repo, out) {
+            return;
+        }
         if Self::apply_absorb_event(state, &label, &kind, &repo, out) {
             return;
         }
@@ -7372,6 +7400,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::RebaseCheck(_)
         | JobOutput::PickCheck(_)
         | JobOutput::ResetCheck(_)
+        | JobOutput::ArrangeCheck(_)
         | JobOutput::AbsorbCheck(_)
         | JobOutput::FoldInCheck(_)
         | JobOutput::Rebased(_)

@@ -55,6 +55,14 @@ var rows_drawn: int = 0
 
 ## The search's query as typed, or "" without a search.
 var _query: String = ""
+## What dragging the list's commits and labels does (History's list only).
+var drag: HistoryDrag = null:
+	set(value):
+		drag = value
+		drags_selection = value != null
+## The icon of one ref a press landed on: `[row, Rect2, labels]`, listed in
+## the popover when the button is released there (a drag takes it instead).
+var _pressed_icon: Array = []
 ## A search runs (text or paths): rows it does not match are dimmed.
 var _searching: bool = false
 
@@ -362,9 +370,46 @@ func _gui_input(event: InputEvent) -> void:
 					or (item["labels"] as Array).size() > 1)
 			if rect.has_point(mouse.position) and lists:
 				accept_event()
-				refs_requested.emit(row, Vector2(rect.position.x, rect.end.y), item["labels"])
+				if drag != null and (item["labels"] as Array).size() == 1:
+					_pressed_icon = [row, rect, item["labels"]]
+				else:
+					refs_requested.emit(row, Vector2(rect.position.x, rect.end.y), item["labels"])
 				return
+	elif mouse != null and mouse.button_index == MOUSE_BUTTON_LEFT and not _pressed_icon.is_empty():
+		var icon: Rect2 = _pressed_icon[1]
+		if icon.has_point(mouse.position):
+			refs_requested.emit(int(_pressed_icon[0]), Vector2(icon.position.x, icon.end.y), _pressed_icon[2])
+		_pressed_icon = []
 	super(event)
+
+
+func _get_drag_data(at: Vector2) -> Variant:
+	_pressed_icon = []
+	var data: Variant = drag.begin(at) if drag != null else null
+	if data != null:
+		keep_selection()
+	return data
+
+
+func _can_drop_data(_at: Vector2, data: Variant) -> bool:
+	return drag != null and drag.hover(data)
+
+
+func _drop_data(_at: Vector2, data: Variant) -> void:
+	if drag != null:
+		drag.drop(data)
+
+
+## `rows`' commits (`{hash, subject, in_head, merge}`), in the rows' order:
+## newest first.
+func commits_at(rows: PackedInt32Array) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for row: int in rows:
+		var data: Dictionary = row_data(row)
+		if not data.is_empty():
+			out.append({"hash": String(data["hash"]), "subject": String(data["subject"]),
+					"in_head": bool(data.get("in_head", true)), "merge": bool(data.get("merge", false))})
+	return out
 
 
 ## Dims the rows the search does not match and marks `query` in the
@@ -426,6 +471,8 @@ func _draw() -> void:
 		var current: bool = cursor >= 0 and session.search_match_index(cursor) >= 0
 		_strip.current = (cursor + 0.5) / maxf(1.0, float(row_count())) if current else -1.0
 	super()
+	if drag != null:
+		drag.draw()
 	last_draw_usec = Time.get_ticks_usec() - started
 
 

@@ -16,7 +16,7 @@ use gitbello_core::draft::{Caret, EditKind};
 use gitbello_core::file_tree::{TreeBlock, TreeList, TreeRow};
 use gitbello_core::folded::{self, FoldGroup, FoldList, FoldedRows};
 use gitbello_core::graph::{to_hex, HistoryFilter, HistoryQuery, LoadState};
-use gitbello_core::history_edit::{self, RewriteAction, RewriteBlock};
+use gitbello_core::history_edit::{self, Arrange, ArrangePlace, RewriteAction, RewriteBlock};
 use gitbello_core::identity::IdentitySource;
 use gitbello_core::ignore::{self, Untrack};
 use gitbello_core::jobs::{JobId, RefreshSet};
@@ -268,6 +268,10 @@ impl RepoSession {
     /// empty with `patch_check_error` when it failed).
     #[signal]
     fn patch_check_ready();
+    /// The check requested with `load_arrange_check` arrived
+    /// (`arrange_result`).
+    #[signal]
+    fn arrange_check_ready();
     /// The check requested with `load_fold_in_check` arrived (`fold_in_check`).
     #[signal]
     fn fold_in_check_ready();
@@ -1721,25 +1725,113 @@ impl RepoSession {
             return VarDictionary::new();
         };
         let oid = oid.to_string();
-        let reach = self
-            .read(|s| s.rewrite_reach(&oid, &action))
-            .unwrap_or(Err(RewriteBlock::Loading));
-        match reach {
-            Ok((commits, pushed)) => vdict! {
-                "ok" => true,
-                "reason" => "",
-                "commits" => convert::to_i64(commits),
-                "pushed" => convert::to_i64(pushed),
-                "confirm" => history_edit::needs_confirm(commits, pushed),
-            },
-            Err(block) => vdict! {
-                "ok" => false,
-                "reason" => block.id(),
-                "commits" => 0,
-                "pushed" => 0,
-                "confirm" => false,
-            },
-        }
+        rewrite_reach_dict(self.read(|s| s.rewrite_reach(&oid, &action)))
+    }
+
+    /// Whether commits `oids` of the current branch can go `place` commit
+    /// `target` as one history edit: `above` or `below` moves them there in
+    /// the order they have, `into` squashes them into it. The answer is
+    /// `rewrite_check`'s; `reason` can also be `unchanged` (they are there
+    /// already). The caller checks that every commit is in HEAD.
+    #[func]
+    fn arrange_check(
+        &self,
+        oids: PackedStringArray,
+        place: GString,
+        target: GString,
+    ) -> VarDictionary {
+        let Some(arrange) = arrange_of(&oids, &place, &target) else {
+            return VarDictionary::new();
+        };
+        rewrite_reach_dict(self.read(|s| s.arrange_reach(&arrange)))
+    }
+
+    /// Where commits dropped in the gap above graph row `row` go: `{place,
+    /// target, subject}` for `arrange_check`, or `{reason}`.
+    #[func]
+    fn arrange_gap(&self, row: i64) -> VarDictionary {
+        let row = usize::try_from(row).unwrap_or(0);
+        self.read(|s| match s.arrange_gap(row) {
+            Ok(place) => {
+                let commit = s.rewritable().and_then(|l| l.commit(place.target()));
+                vdict! {
+                    "place" => place.id(),
+                    "target" => &gstr(place.target()),
+                    "subject" => &gstr(commit.map_or("", |c| c.subject.as_str())),
+                }
+            }
+            Err(block) => vdict! { "reason" => block.id() },
+        })
+        .unwrap_or_default()
+    }
+
+    /// Works out whether that edit would conflict; `arrange_check_ready`
+    /// follows. -1 when it cannot run.
+    #[func]
+    fn load_arrange_check(&self, oids: PackedStringArray, place: GString, target: GString) -> i64 {
+        let Some(arrange) = arrange_of(&oids, &place, &target) else {
+            return -1;
+        };
+        job_id(runtime_cell::with(|rt| rt.load_arrange_check(&self.key, arrange)).flatten())
+    }
+
+    /// What `load_arrange_check` found: `{stop, cancels_out}`, `stop` the
+    /// commit that would conflict (`{oid, subject, conflicts}`, empty when
+    /// none), `cancels_out` when the squashed commit would change nothing.
+    /// Empty until it arrived, when it failed or once HEAD moved.
+    #[func]
+    fn arrange_result(
+        &self,
+        oids: PackedStringArray,
+        place: GString,
+        target: GString,
+    ) -> VarDictionary {
+        let Some(arrange) = arrange_of(&oids, &place, &target) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| {
+            let check = s.arrange_check(&arrange)?;
+            let stop = check
+                .stop
+                .as_ref()
+                .map_or_else(VarDictionary::new, convert::rebase_stop);
+            Some(vdict! { "stop" => &stop, "cancels_out" => check.cancels_out })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The suggested message for squashing `oids` into `target`:
+    /// `{summary, body}`.
+    #[func]
+    fn squash_message(&self, oids: PackedStringArray, target: GString) -> VarDictionary {
+        let Some(arrange) = arrange_of(&oids, &GString::from("into"), &target) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| {
+            let (summary, body) = s.rewritable()?.squash_message(&arrange)?;
+            Some(vdict! { "summary" => &gstr(&summary), "body" => &gstr(&body) })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Runs that edit; a squash takes the new message. Label and result as
+    /// `rewrite_history`'s.
+    #[func]
+    fn arrange_history(
+        &self,
+        oids: PackedStringArray,
+        place: GString,
+        target: GString,
+        summary: GString,
+        body: GString,
+    ) -> i64 {
+        let Some(arrange) = arrange_of(&oids, &place, &target) else {
+            return -1;
+        };
+        let message = joined_message(&summary, &body);
+        job_id(runtime_cell::with(|rt| rt.arrange_history(&self.key, &arrange, &message)).flatten())
     }
 
     /// The messages of commit `oid` and of its parent for the reword and
@@ -1778,12 +1870,7 @@ impl RepoSession {
         summary: GString,
         body: GString,
     ) -> i64 {
-        let (summary, body) = (summary.to_string(), body.to_string());
-        let message = if body.trim().is_empty() {
-            summary.trim().to_owned()
-        } else {
-            format!("{}\n\n{}", summary.trim(), body.trim_end())
-        };
+        let message = joined_message(&summary, &body);
         let Some(action) = RewriteAction::from_id(&action.to_string(), &message) else {
             return -1;
         };
@@ -6845,6 +6932,45 @@ fn web_page(page: Option<(gitbello_core::web_links::WebHost, String)>) -> VarDic
     match page {
         Some((host, url)) => vdict! { "host" => host.name(), "url" => url },
         None => VarDictionary::new(),
+    }
+}
+
+/// The [`Arrange`] GDScript names.
+fn arrange_of(oids: &PackedStringArray, place: &GString, target: &GString) -> Option<Arrange> {
+    Some(Arrange {
+        oids: oids.as_slice().iter().map(|o| o.to_string()).collect(),
+        place: ArrangePlace::from_id(&place.to_string(), &target.to_string())?,
+    })
+}
+
+/// What a history edit rewrites, or why it cannot run (see
+/// `RepoSession.rewrite_check`).
+fn rewrite_reach_dict(reach: Option<Result<(usize, usize), RewriteBlock>>) -> VarDictionary {
+    match reach.unwrap_or(Err(RewriteBlock::Loading)) {
+        Ok((commits, pushed)) => vdict! {
+            "ok" => true,
+            "reason" => "",
+            "commits" => convert::to_i64(commits),
+            "pushed" => convert::to_i64(pushed),
+            "confirm" => history_edit::needs_confirm(commits, pushed),
+        },
+        Err(block) => vdict! {
+            "ok" => false,
+            "reason" => block.id(),
+            "commits" => 0,
+            "pushed" => 0,
+            "confirm" => false,
+        },
+    }
+}
+
+/// A commit message from its summary and description.
+fn joined_message(summary: &GString, body: &GString) -> String {
+    let (summary, body) = (summary.to_string(), body.to_string());
+    if body.trim().is_empty() {
+        summary.trim().to_owned()
+    } else {
+        format!("{}\n\n{}", summary.trim(), body.trim_end())
     }
 }
 

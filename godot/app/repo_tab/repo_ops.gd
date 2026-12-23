@@ -60,22 +60,36 @@ const NO_UPSTREAM: String = "(none)"
 const REWRITE_TITLES: Dictionary[String, String] = {
 	"reword": "Reword commit", "squash": "Squash down",
 	"move_up": "Move commit up", "move_down": "Move commit down", "drop": "Drop commit",
-	"fold_in": "Fold in changes",
+	"fold_in": "Fold in changes", "move": "Move", "squash_into": "Squash commits",
 }
 const REWRITE_OK: Dictionary[String, String] = {
 	"reword": "Reword", "squash": "Squash", "move_up": "Move up", "move_down": "Move down",
-	"drop": "Drop", "fold_in": "Fold in",
+	"drop": "Drop", "fold_in": "Fold in", "move": "Move", "squash_into": "Squash",
 }
+## Their OK when a commit would conflict.
+const ARRANGE_ANYWAY: Dictionary[String, String] = {"move": "Move anyway", "squash_into": "Squash anyway"}
 ## The icon on each rewrite question's OK (the action's, as in menus).
 const REWRITE_ICONS: Dictionary[String, StringName] = {
 	"reword": &"Rename", "squash": &"GitSquash", "move_up": &"ChevronUp", "move_down": &"ChevronDown",
-	"drop": &"Remove", "fold_in": &"GitAmend",
+	"drop": &"Remove", "fold_in": &"GitAmend", "move": &"Swap", "squash_into": &"GitSquash",
 }
 const REWRITE_DOING: Dictionary[String, String] = {
 	"reword": "Rewording %s", "squash": "Squashing %s", "move_up": "Moving %s up",
 	"move_down": "Moving %s down", "drop": "Dropping %s", "fold_in": "Folding changes into %s",
-	"absorb": "Absorbing %s",
+	"absorb": "Absorbing %s", "move": "Moving %s", "squash_into": "Squashing %s",
 }
+## Why a history edit cannot run, by `RepoSession.rewrite_check` reason.
+const REWRITE_BLOCKS: Dictionary[String, String] = {
+	"no_branch": "No branch checked out",
+	"loading": "History still loading",
+	"past_merge": "A merge commit follows; edit after it",
+	"on_base": "Already on the default branch",
+	"too_far": "Too far back to edit",
+	"no_parent": "The commit below cannot be edited",
+	"at_head": "Already the newest commit",
+}
+## How long a branch switched to may take to show as the current one.
+const BRANCH_WAIT_MSEC: int = 10000
 ## Reset to here's git flags by mode, for the rows' tooltips.
 const RESET_FLAGS: Dictionary[String, String] = {
 	"keep_staged": "--soft", "keep_changes": "--mixed", "discard": "--hard",
@@ -169,6 +183,8 @@ var _absorb_dialog: AbsorbDialog = null
 var _apply_patch: ApplyPatchFlow = null
 ## Fold in's conflict check is running (a second Fold in waits for it).
 var _fold_checking: bool = false
+## So is a move's or squash's (`arrange_commits`).
+var _arrange_checking: bool = false
 ## The control that opened the merge dialog (where its job reports).
 var _merge_origin: Control = null
 ## Merges started here: job id -> `{target, shown, mode, commits}`.
@@ -1866,10 +1882,14 @@ func _ask_rewrite_message(oid: String, action: String, check: Dictionary, origin
 				parts.append(part.strip_edges())
 		summary = String(messages.get("parent_summary", ""))
 		body = "\n\n".join(parts)
-	var squash: bool = action == "squash"
-	_begin_form("rewrite", "Squash down" if squash else "Reword commit", "Squash" if squash else "Reword",
-			func(values: Dictionary) -> void:
-				_confirm_rewrite(oid, action, check, subject, String(values["summary"]), String(values["body"]), origin))
+	_ask_message(REWRITE_TITLES[action], REWRITE_OK[action], summary, body, func(new_summary: String, new_body: String) -> void:
+		_confirm_rewrite(oid, action, check, subject, new_summary, new_body, origin))
+
+
+## A commit message's form; OK runs `run(summary, body)`.
+func _ask_message(title_text: String, ok_text: String, summary: String, body: String, run: Callable) -> void:
+	_begin_form("rewrite", title_text, ok_text, func(values: Dictionary) -> void:
+		run.call(String(values["summary"]), String(values["body"])))
 	_form.add_line("summary", "Summary", summary)
 	_form.add_text("body", "Description", body)
 	_form.validator = func(values: Dictionary) -> String:
@@ -1997,6 +2017,119 @@ func fold_in_conflict_text(conflicts: Array) -> String:
 	return tr("Conflicts with %d later commits") % names.size()
 
 
+## Why a history edit cannot run (English), by its check's `reason`.
+static func rewrite_block(reason: String) -> String:
+	return REWRITE_BLOCKS.get(reason, "Cannot edit this commit")
+
+
+## The hashes of `commits` (`{hash}`), in their order.
+static func oids_of(commits: Array[Dictionary]) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for commit: Dictionary in commits:
+		out.append(String(commit["hash"]))
+	return out
+
+
+## Moves `commits` (`{hash, subject}`, newest first) of the current branch
+## `above` or `below` commit `target`, or squashes them `into` it, as one
+## history edit. A squash asks for the message. It asks first when a commit
+## would conflict (checked in memory), or when it rewrites pushed commits
+## or many.
+func arrange_commits(commits: Array[Dictionary], place: String, target: Dictionary) -> void:
+	var oids: PackedStringArray = RepoOps.oids_of(commits)
+	var onto: String = String(target["hash"])
+	if _arrange_checking or not bool(session.arrange_check(oids, place, onto).get("ok", false)):
+		return
+	var action: String = "squash_into" if place == "into" else "move"
+	var shown: String = _commits(commits.size())
+	if commits.size() == 1:
+		shown = RepoOps.commit_name(oids[0], String(commits[0]["subject"]))
+	var origin: Control = Actions.origin()
+	var found: Dictionary = {}
+	if session.load_arrange_check(oids, place, onto) >= 0:
+		_arrange_checking = true
+		await session.arrange_check_ready
+		_arrange_checking = false
+		found = session.arrange_result(oids, place, onto)
+	# History can have moved on while it was checked.
+	var check: Dictionary = session.arrange_check(oids, place, onto)
+	if not bool(check.get("ok", false)):
+		return
+	if bool(found.get("cancels_out", false)):
+		notice.emit("These commits cancel out", "Drop them instead.")
+		return
+	var run: Callable = func(summary: String, body: String) -> void:
+		var job: int = session.arrange_history(oids, place, onto, summary, body)
+		if job >= 0:
+			_rewrites[job] = action
+		_track(job, tr(REWRITE_DOING[action]) % (("“%s”" % shown) if commits.size() == 1 else shown), "",
+				func(ok: bool) -> void:
+					var moved: String = String(session.undoable_commit().get("rewrite_oid", "")) if ok else ""
+					if not moved.is_empty():
+						reworded.emit(moved), origin)
+	var stop: Dictionary = found.get("stop", {})
+	if not stop.is_empty():
+		ask_arrange_anyway(shown, check, action, stop, func() -> void:
+			if action == "squash_into":
+				_ask_squash_message(oids, onto, run)
+			else:
+				run.call("", ""))
+	elif action == "squash_into":
+		_ask_squash_message(oids, onto, func(summary: String, body: String) -> void:
+			_confirm_rewrite_then(check, action, shown, run.bind(summary, body)))
+	else:
+		_confirm_rewrite_then(check, action, shown, run.bind("", ""))
+
+
+## The question before a move or squash whose replay stops at `stop` (`{oid,
+## subject, conflicts}`): Move anyway or Squash anyway runs `run`.
+func ask_arrange_anyway(shown: String, check: Dictionary, action: String, stop: Dictionary, run: Callable) -> void:
+	var question: FormDialog = _question(REWRITE_TITLES[action], ARRANGE_ANYWAY[action], REWRITE_ICONS[action], run)
+	question.add_subject(&"GitCommit", shown, _rewrite_facts(check))
+	var paths: PackedStringArray = PackedStringArray()
+	for conflict: Dictionary in stop["conflicts"]:
+		paths.append(String(conflict["path"]))
+	var files: String = paths[0].get_file() if paths.size() == 1 else _files(paths.size())
+	question.add_subject(&"GitCommit", tr("Stops at “%s”") % RepoOps.commit_name(
+			String(stop["oid"]), String(stop["subject"])),
+			[{"text": tr("Conflicts in %s") % files, "tone": &"warning", "tip": "\n".join(paths)}])
+	if int(check.get("pushed", 0)) > 0:
+		question.add_note("Needs a force push.")
+	question.open()
+
+
+## The message of commits squashed into `onto`, starting from its own.
+func _ask_squash_message(oids: PackedStringArray, onto: String, run: Callable) -> void:
+	var message: Dictionary = session.squash_message(oids, onto)
+	_ask_message(REWRITE_TITLES["squash_into"], REWRITE_OK["squash_into"], String(message.get("summary", "")),
+			String(message.get("body", "")), run)
+
+
+## Runs `run` with branch `branch` (short name) checked out here, switching to
+## it first when it is not (local changes ask as any switch does). A
+## cancelled or failed switch runs nothing.
+func on_branch(branch: String, run: Callable) -> void:
+	if session.current_branch() == branch:
+		run.call()
+		return
+	_switch_then = func(ok: bool) -> void:
+		if ok:
+			when_on_branch(branch, run)
+	checkout_branch(branch)
+
+
+## Runs `run` once `branch` shows as the current branch (a switch just ended,
+## or its worktree just opened).
+func when_on_branch(branch: String, run: Callable) -> void:
+	var until: int = Time.get_ticks_msec() + BRANCH_WAIT_MSEC
+	while session != null and session.current_branch() != branch:
+		if Time.get_ticks_msec() > until:
+			return
+		await get_tree().create_timer(0.03).timeout
+	if session != null:
+		run.call()
+
+
 ## Runs `run`, asking first when `check` (`RepoSession.rewrite_check`) says
 ## so; the question names the commit as `shown`.
 func _confirm_rewrite_then(check: Dictionary, action: String, shown: String, run: Callable) -> void:
@@ -2080,6 +2213,14 @@ func _run_undo(commit: Dictionary, mode: String, origin: Control) -> void:
 
 
 # --- Commits and operations -------------------------------------------------
+
+## `commits` (`{hash, subject}`, oldest first) onto the current branch.
+func pick_commits(commits: Array[Dictionary]) -> void:
+	if commits.size() == 1:
+		cherry_pick(String(commits[0]["hash"]), String(commits[0]["subject"]))
+	else:
+		cherry_pick_commits(RepoOps.oids_of(commits))
+
 
 func cherry_pick(oid: String, subject: String) -> void:
 	_merge_origin = Actions.origin()

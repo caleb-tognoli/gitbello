@@ -30,7 +30,7 @@ use gitbello_core::ignore::{
 };
 use gitbello_core::merge::{
     ConflictFile, ConflictKind, ConflictRow, ConflictRowKind, MergePreview, PickCheck,
-    PreviewCommit, PreviewConflict, RebaseCheck,
+    PreviewCommit, PreviewConflict, RebaseCheck, RebaseStop,
 };
 use gitbello_core::range_diff::{PairKind, VersionPair};
 use gitbello_core::repo::{
@@ -1336,16 +1336,22 @@ pub fn merge_preview(preview: &MergePreview) -> VarDictionary {
     }
 }
 
+/// `{oid, subject, conflicts}` of the commit a replay stops at.
+pub fn rebase_stop(stop: &RebaseStop) -> VarDictionary {
+    vdict! {
+        "oid" => &gstr(&stop.oid),
+        "subject" => &gstr(&stop.subject),
+        "conflicts" => &preview_conflicts(&stop.conflicts),
+    }
+}
+
 /// `{target, total, checked, partial, stop}`: `stop` is empty, or the
 /// commit the rebase would stop at, `{oid, subject, conflicts}`.
 pub fn rebase_check(check: &RebaseCheck) -> VarDictionary {
-    let stop = check.stop.as_ref().map_or_else(VarDictionary::new, |stop| {
-        vdict! {
-            "oid" => &gstr(&stop.oid),
-            "subject" => &gstr(&stop.subject),
-            "conflicts" => &preview_conflicts(&stop.conflicts),
-        }
-    });
+    let stop = check
+        .stop
+        .as_ref()
+        .map_or_else(VarDictionary::new, rebase_stop);
     vdict! {
         "target" => &gstr(&check.target),
         "total" => to_i64(check.total),
@@ -1433,9 +1439,11 @@ pub fn operation_info(state: &RepoState) -> VarDictionary {
 /// (Undo then undoes the rebase), else it is empty.
 ///
 /// After a history edit made here, `rewrite` is what it did (`reword`,
-/// `squash`, `fixup`, `drop`, `move_up`, `move_down`; else empty) and
+/// `squash`, `fixup`, `drop`, `move_up`, `move_down`, `move` or
+/// `squash_into` with `rewrite_commits` commits; else empty) and
 /// `rewrite_subject` the edited commit's subject, `rewrite_oid` the edited
-/// commit after it (a reword's, else empty); Undo undoes the edit.
+/// commit after it (a reword's, a move's or squash's; else empty); Undo
+/// undoes the edit.
 /// After a reset made here, `reset` is its mode (`keep_staged`,
 /// `keep_changes`, `discard`; else empty) and `rebase_onto` the commit HEAD
 /// was reset to; Undo undoes the reset.

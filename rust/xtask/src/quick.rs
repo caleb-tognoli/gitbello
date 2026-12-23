@@ -57,6 +57,8 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         ],
     ),
     ("src/backend/apply.rs", &["apply_patch"]),
+    ("src/backend/arrange.rs", &["history_edit"]),
+    ("src/runtime/arrange.rs", &["history_edit"]),
     ("src/backend/decoded.rs", &["encoding"]),
     ("src/backend/grep.rs", &["search"]),
     ("src/backend/line_log.rs", &["line_history"]),

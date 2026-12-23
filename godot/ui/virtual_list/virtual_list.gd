@@ -33,6 +33,9 @@ var multi_select: bool = true
 ## `list.reveal_selection` (K) scrolls it back to its selected row (off for a
 ## list whose selection is not rows to go back to, such as a diff's lines).
 var reveals_selection: bool = true
+## The selected rows can be dragged: a plain press on one of several selected
+## rows keeps them all until the button is released there.
+var drags_selection: bool = false
 ## Show the scroll bar when the rows overflow (off for a subclass that draws
 ## its own scroll column; the bar still holds the offset).
 var shows_scroll_bar: bool = true:
@@ -60,6 +63,9 @@ var _row_count: int = 0
 var _driving: bool = false
 var _selected: Dictionary[int, bool] = {}
 var _anchor: int = -1
+## The selected row a plain press landed on, selected alone when the button
+## is released on it (see `drags_selection`); -1 for none.
+var _pressed_row: int = -1
 var _scroll_bar: VScrollBar = VScrollBar.new()
 
 
@@ -276,6 +282,12 @@ func select_only(row: int) -> void:
 	selection_changed.emit()
 
 
+## Forgets the press that would select one row when it is released: a drag of
+## the selected rows started.
+func keep_selection() -> void:
+	_pressed_row = -1
+
+
 func clear_selection() -> void:
 	_selected.clear()
 	queue_redraw()
@@ -309,6 +321,11 @@ func _gui_input(event: InputEvent) -> void:
 	if mouse != null and mouse.pressed:
 		_handle_mouse(mouse)
 		return
+	if mouse != null and mouse.button_index == MOUSE_BUTTON_LEFT and _pressed_row >= 0:
+		var pressed_row: int = _pressed_row
+		_pressed_row = -1
+		if row_at(mouse.position) == pressed_row:
+			select_only(pressed_row)
 	if event is InputEventKey and event.is_pressed():
 		_handle_key(event as InputEventKey)
 
@@ -326,6 +343,7 @@ func _handle_mouse(mouse: InputEventMouseButton) -> void:
 		MOUSE_BUTTON_LEFT:
 			var row: int = row_at(mouse.position)
 			grab_focus()
+			_pressed_row = -1
 			if row < 0:
 				return
 			if mouse.double_click:
@@ -337,6 +355,8 @@ func _handle_mouse(mouse: InputEventMouseButton) -> void:
 				cursor = row
 			elif mouse.is_command_or_control_pressed():
 				_toggle(row)
+			elif drags_selection and _selected.size() > 1 and _selected.has(row):
+				_pressed_row = row
 			else:
 				select_only(row)
 			accept_event()

@@ -44,6 +44,7 @@ mod absorb;
 mod activity;
 mod amend;
 mod apply;
+mod arrange;
 mod blame;
 mod commit_chunk;
 mod commit_run;
@@ -971,6 +972,16 @@ pub trait GitBackend: Send + Sync {
             GitErrorKind::Other,
             "history editing is not supported here",
         ))
+    }
+    /// What `arrange` would do to the branch's commits in `list`.
+    fn arrange_check(
+        &self,
+        _toplevel: &Path,
+        _arrange: &crate::history_edit::Arrange,
+        _list: &crate::history_edit::Rewritable,
+        _cancel: &CancelToken,
+    ) -> Result<crate::history_edit::ArrangeCheck, GitError> {
+        Err(unsupported("move commits"))
     }
     /// Where the changes of `source` would go (`crate::absorb`).
     fn absorb_check(
@@ -4094,6 +4105,16 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         self.rewrite_history_impl(toplevel, plan, cancel)
+    }
+
+    fn arrange_check(
+        &self,
+        toplevel: &Path,
+        arrange: &crate::history_edit::Arrange,
+        list: &crate::history_edit::Rewritable,
+        cancel: &CancelToken,
+    ) -> Result<crate::history_edit::ArrangeCheck, GitError> {
+        self.arrange_check_impl(toplevel, arrange, list, cancel)
     }
 
     fn absorb_check(

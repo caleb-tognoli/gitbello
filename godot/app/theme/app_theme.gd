@@ -1199,6 +1199,22 @@ static func _add_history(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"background_color", &"MergeSketch", p.raised)
 	theme.set_font_size(&"font_size", &"MergeSketch", 12)
 	theme.set_color(&"subject_color", &"CommitList", p.text)
+	# Dragging commits and labels: the bar in a gap, the outline around a row
+	# or label, the card at the pointer with what the drop does.
+	theme.set_color(&"drop_color", &"HistoryDrag", p.accent)
+	theme.set_constant(&"drop_width", &"HistoryDrag", 2)
+	theme.set_stylebox(&"target", &"HistoryDrag", _box(Color(p.accent, 0.12), 4, Vector4.ZERO, p.accent, 2))
+	theme.set_constant(&"icon_size", &"HistoryDrag", 16)
+	theme.set_constant(&"card_offset", &"HistoryDrag", 14)
+	theme.set_constant(&"scroll_edge", &"HistoryDrag", 28)
+	_variation(theme, &"HistoryDragCard", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"HistoryDragCard", _box(p.raised, 6, Vector4(10, 6, 12, 7), p.border, 1))
+	_variation(theme, &"HistoryDragLines", &"VBoxContainer")
+	theme.set_constant(&"separation", &"HistoryDragLines", 2)
+	for entry: Array in [[&"HistoryDragHint", p.accent_text], [&"HistoryDragBlocked", p.error],
+			[&"HistoryDragIdle", p.text_muted]]:
+		_variation(theme, entry[0], &"Label")
+		theme.set_color(&"font_color", entry[0], entry[1])
 	# History search: rows it does not match fade, the query is highlighted
 	theme.set_color(&"dim_subject_color", &"CommitList", Color(p.text, 0.4))
 	theme.set_color(&"dim_node_color", &"CommitList", Color(1, 1, 1, 0.35))

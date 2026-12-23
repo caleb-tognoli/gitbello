@@ -125,6 +125,8 @@ func _ready() -> void:
 	_empty_label.hide()
 	_commit_list.add_child(_empty_label)
 	_commit_list.selection_changed.connect(_on_commit_selected)
+	_commit_list.drag = HistoryDrag.new(_commit_list)
+	_commit_list.add_child(_commit_list.drag)
 	_build_leave()
 	_commit_list.gui_input.connect(_on_list_key)
 	_commit_list.context_menu_requested.connect(func(row: int, at: Vector2) -> void:
@@ -819,6 +821,21 @@ func selected_commit() -> Dictionary:
 	var data: Dictionary = _commit_list.row_data(row)
 	return {"hash": oid, "subject": String(data.get("subject", "")), "in_head": bool(data.get("in_head", true)),
 			"merge": bool(data.get("merge", false))}
+
+
+## Dragging the list's commits and labels.
+func drag() -> HistoryDrag:
+	return _commit_list.drag
+
+
+## How many commits are selected.
+func selected_count() -> int:
+	return _commit_list.selected_rows().size()
+
+
+## The selected commits (`{hash, subject, in_head, merge}`), newest first.
+func selected_commits() -> Array[Dictionary]:
+	return _commit_list.commits_at(_commit_list.selected_rows())
 
 
 ## The two selected commits, older first (Compare's left side), when exactly

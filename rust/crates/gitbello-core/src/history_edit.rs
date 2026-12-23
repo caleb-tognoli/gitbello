@@ -6,10 +6,13 @@
 //! back to the first merge commit, the default branch (unless HEAD is on
 //! it), the root or [`REWRITABLE_LIMIT`]. A one-shot action on one of them
 //! becomes a [`RewritePlan`]: a base and the steps from the oldest commit it
-//! touches up to HEAD. The same plan job serves a future planner view.
+//! touches up to HEAD. An [`Arrange`] (a drop in History) moves several
+//! commits to any place among them, or squashes them into any of them, as
+//! one plan. The same plan job serves a future planner view.
 
 use std::collections::HashSet;
 
+use crate::merge::RebaseStop;
 use crate::repo::text;
 
 /// Commits listed in [`Rewritable`]; older ones cannot be edited.
@@ -99,6 +102,74 @@ impl RewriteAction {
     }
 }
 
+/// Where an [`Arrange`] puts its commits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArrangePlace {
+    /// Just above (newer than) this commit.
+    Above(String),
+    /// Just below (older than) this commit.
+    Below(String),
+    /// Squashed into this commit, where it is.
+    Into(String),
+}
+
+impl ArrangePlace {
+    pub fn id(&self) -> &'static str {
+        match self {
+            Self::Above(_) => "above",
+            Self::Below(_) => "below",
+            Self::Into(_) => "into",
+        }
+    }
+
+    /// From the ids GDScript uses.
+    pub fn from_id(id: &str, target: &str) -> Option<Self> {
+        let target = target.to_owned();
+        Some(match id {
+            "above" => Self::Above(target),
+            "below" => Self::Below(target),
+            "into" => Self::Into(target),
+            _ => return None,
+        })
+    }
+
+    pub fn target(&self) -> &str {
+        match self {
+            Self::Above(oid) | Self::Below(oid) | Self::Into(oid) => oid,
+        }
+    }
+
+    pub fn kind(&self) -> RewriteKind {
+        match self {
+            Self::Above(_) | Self::Below(_) => RewriteKind::Move,
+            Self::Into(_) => RewriteKind::SquashInto,
+        }
+    }
+}
+
+/// Commits of the current branch moved together, in the order they have
+/// there, or squashed into another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrange {
+    /// In any order.
+    pub oids: Vec<String>,
+    pub place: ArrangePlace,
+}
+
+/// What an [`Arrange`] would do, worked out without touching the working
+/// tree (each commit replayed in the new order).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrangeCheck {
+    pub arrange: Arrange,
+    /// HEAD when it was checked.
+    pub head: String,
+    /// The first commit that would stop on conflicts.
+    pub stop: Option<RebaseStop>,
+    /// The squashed commit would change nothing (a commit and its revert):
+    /// git would stop on it.
+    pub cancels_out: bool,
+}
+
 /// [`RewriteAction`] without its message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RewriteKind {
@@ -108,6 +179,10 @@ pub enum RewriteKind {
     Drop,
     MoveUp,
     MoveDown,
+    /// Commits moved to any place ([`Arrange`]).
+    Move,
+    /// Commits squashed into any other ([`Arrange`]).
+    SquashInto,
     /// Changes folded into the commits that last touched their lines
     /// (`crate::absorb`).
     Absorb,
@@ -124,6 +199,8 @@ impl RewriteKind {
             Self::Drop => "drop",
             Self::MoveUp => "move_up",
             Self::MoveDown => "move_down",
+            Self::Move => "move",
+            Self::SquashInto => "squash_into",
             Self::Absorb => "absorb",
             Self::FoldIn => "fold_in",
         }
@@ -150,6 +227,8 @@ pub enum RewriteBlock {
     AtHead,
     /// Reword or squash with an empty message.
     NoMessage,
+    /// An [`Arrange`] that leaves the commits as they are.
+    Unchanged,
 }
 
 impl RewriteBlock {
@@ -163,6 +242,7 @@ impl RewriteBlock {
             Self::NoParent => "no_parent",
             Self::AtHead => "at_head",
             Self::NoMessage => "no_message",
+            Self::Unchanged => "unchanged",
         }
     }
 }
@@ -206,6 +286,9 @@ impl RewriteStep {
 pub struct RewritePlan {
     pub base: Option<String>,
     pub steps: Vec<RewriteStep>,
+    /// Keeps a commit the new order leaves without changes, instead of
+    /// stopping on it.
+    pub keep_empty: bool,
 }
 
 impl RewritePlan {
@@ -334,19 +417,182 @@ impl Rewritable {
                 }
             })
             .collect();
-        Ok(RewritePlan { base, steps })
+        Ok(RewritePlan {
+            base,
+            steps,
+            keep_empty: false,
+        })
+    }
+
+    /// The indices of `arrange`'s commits, newest first, without the commit
+    /// they are squashed into, and the index of its target.
+    fn arranged(&self, arrange: &Arrange) -> Result<(Vec<usize>, usize), RewriteBlock> {
+        if self.head.is_empty() {
+            return Err(RewriteBlock::NoBranch);
+        }
+        let find = |oid: &str| self.index(oid).ok_or_else(|| self.past_stop());
+        let target = find(arrange.place.target())?;
+        let mut moved = arrange
+            .oids
+            .iter()
+            .map(|oid| find(oid))
+            .collect::<Result<Vec<_>, _>>()?;
+        moved.sort_unstable();
+        moved.dedup();
+        if matches!(arrange.place, ArrangePlace::Into(_)) {
+            moved.retain(|&i| i != target);
+        }
+        if moved.is_empty() {
+            return Err(RewriteBlock::Unchanged);
+        }
+        Ok((moved, target))
+    }
+
+    /// The commits' indices, newest first, once `moved` sit in the gap
+    /// above index `gap`.
+    fn reordered(&self, moved: &[usize], gap: usize) -> Vec<usize> {
+        let is_moved = |i: &usize| moved.binary_search(i).is_ok();
+        let above = (0..gap).filter(|i| !is_moved(i));
+        let below = (gap..self.commits.len()).filter(|i| !is_moved(i));
+        above.chain(moved.iter().copied()).chain(below).collect()
+    }
+
+    /// The plan for `arrange`, or why it cannot run; a squash's result gets
+    /// `message` ([`Self::squash_message`] suggests one). Every commit must
+    /// be in HEAD, as for [`Self::plan`].
+    pub fn plan_arrange(
+        &self,
+        arrange: &Arrange,
+        message: &str,
+    ) -> Result<RewritePlan, RewriteBlock> {
+        let (moved, target) = self.arranged(arrange)?;
+        let oid = |i: usize| self.commits[i].oid.clone();
+        let (oldest, steps) = match arrange.place {
+            ArrangePlace::Above(_) | ArrangePlace::Below(_) => {
+                let below = matches!(arrange.place, ArrangePlace::Below(_));
+                let order = self.reordered(&moved, target + usize::from(below));
+                // The oldest commits that stay where they are are not replayed.
+                let oldest = (0..order.len())
+                    .rev()
+                    .find(|&at| order[at] != at)
+                    .ok_or(RewriteBlock::Unchanged)?;
+                let steps = order[..=oldest]
+                    .iter()
+                    .rev()
+                    .map(|&i| RewriteStep::Pick(oid(i)))
+                    .collect();
+                (oldest, steps)
+            }
+            ArrangePlace::Into(_) => {
+                if message.trim().is_empty() {
+                    return Err(RewriteBlock::NoMessage);
+                }
+                let newest_moved = moved[0];
+                let oldest = target.max(moved[moved.len() - 1]);
+                let mut steps = Vec::with_capacity(oldest + 1);
+                for i in (0..=oldest).rev() {
+                    if moved.binary_search(&i).is_ok() {
+                        continue;
+                    }
+                    steps.push(RewriteStep::Pick(oid(i)));
+                    if i != target {
+                        continue;
+                    }
+                    // Oldest first, the message once they are all in.
+                    steps.extend(moved.iter().rev().map(|&m| {
+                        if m == newest_moved {
+                            RewriteStep::Squash {
+                                oid: oid(m),
+                                message: message.to_owned(),
+                            }
+                        } else {
+                            RewriteStep::Fixup(oid(m))
+                        }
+                    }));
+                }
+                (oldest, steps)
+            }
+        };
+        Ok(RewritePlan {
+            base: self.commits[oldest].parent.clone(),
+            steps,
+            keep_empty: true,
+        })
+    }
+
+    /// How far below HEAD the newest moved commit, or the one squashed
+    /// into, is after `arrange`.
+    pub fn arranged_depth(&self, arrange: &Arrange) -> Option<usize> {
+        let (moved, target) = self.arranged(arrange).ok()?;
+        Some(match arrange.place {
+            ArrangePlace::Into(_) => target - moved.iter().filter(|&&i| i < target).count(),
+            ArrangePlace::Above(_) | ArrangePlace::Below(_) => {
+                let gap = target + usize::from(matches!(arrange.place, ArrangePlace::Below(_)));
+                gap - moved.iter().filter(|&&i| i < gap).count()
+            }
+        })
+    }
+
+    /// Where a drop in the gap above row `row` of a list goes: above the
+    /// next commit of this branch below the gap, whatever other rows are
+    /// between, or below the oldest. `rows` are the commits' rows (`None`:
+    /// not in the list) and `base_row` that of the oldest one's parent.
+    pub fn place_in_gap(
+        &self,
+        row: usize,
+        rows: &[Option<usize>],
+        base_row: Option<usize>,
+    ) -> Result<ArrangePlace, RewriteBlock> {
+        let below = rows.iter().position(|r| r.is_some_and(|r| r >= row));
+        if let Some(commit) = below.and_then(|i| self.commits.get(i)) {
+            return Ok(ArrangePlace::Above(commit.oid.clone()));
+        }
+        match self.commits.last() {
+            Some(oldest) if base_row.is_none_or(|base| row <= base) => {
+                Ok(ArrangePlace::Below(oldest.oid.clone()))
+            }
+            Some(_) => Err(self.past_stop()),
+            None => Err(if self.head.is_empty() {
+                RewriteBlock::NoBranch
+            } else {
+                self.past_stop()
+            }),
+        }
+    }
+
+    /// The suggested message for squashing `arrange`'s commits, `(summary,
+    /// body)`: the target's, then each squashed commit's, oldest first.
+    pub fn squash_message(&self, arrange: &Arrange) -> Option<(String, String)> {
+        let (moved, target) = self.arranged(arrange).ok()?;
+        let into = &self.commits[target];
+        let mut parts = vec![into.body.trim().to_owned()];
+        for &i in moved.iter().rev() {
+            parts.push(self.commits[i].subject.trim().to_owned());
+            parts.push(self.commits[i].body.trim().to_owned());
+        }
+        parts.retain(|p| !p.is_empty());
+        Some((into.subject.clone(), parts.join("\n\n")))
+    }
+
+    /// What `arrange` would rewrite: `(commits, pushed)`.
+    pub fn arrange_reach(&self, arrange: &Arrange) -> Result<(usize, usize), RewriteBlock> {
+        // The message does not change what is rewritten.
+        self.plan_arrange(arrange, "-").map(|p| self.reach_of(&p))
     }
 
     /// What `action` on `oid` would rewrite: `(commits, pushed)`.
     pub fn reach(&self, oid: &str, action: &RewriteAction) -> Result<(usize, usize), RewriteBlock> {
-        let plan = self.plan(oid, action)?;
+        self.plan(oid, action).map(|p| self.reach_of(&p))
+    }
+
+    fn reach_of(&self, plan: &RewritePlan) -> (usize, usize) {
         let oids: HashSet<&str> = plan.steps.iter().map(RewriteStep::oid).collect();
         let pushed = self
             .commits
             .iter()
             .filter(|c| c.pushed && oids.contains(c.oid.as_str()))
             .count();
-        Ok((plan.steps.len(), pushed))
+        (plan.steps.len(), pushed)
     }
 }
 
@@ -412,13 +658,14 @@ pub struct RewriteDone {
     /// until it moves (a push).
     pub upstream: Option<String>,
     /// Absorb: the changes (hunks) moved and the commits they went into.
+    /// An [`Arrange`]: `commits` moved or squashed.
     pub changes: u32,
     pub commits: u32,
     /// The edit took changes from the working copy: its undo keeps every
     /// file as it is, so they show as changes again.
     pub keep_files: bool,
     /// The edited commit as it is after the edit, when the edit keeps it (a
-    /// reword's new commit), so the history can keep it selected.
+    /// reword's new commit, the newest one moved, the one squashed into), so the history can keep it selected.
     pub oid: Option<String>,
 }
 
@@ -548,6 +795,108 @@ mod tests {
         assert_eq!(
             list.plan("a", &RewriteAction::Fixup),
             Err(RewriteBlock::NoParent)
+        );
+    }
+
+    fn arrange(oids: &[&str], id: &str, target: &str) -> Arrange {
+        Arrange {
+            oids: oids.iter().map(|&o| o.to_owned()).collect(),
+            place: ArrangePlace::from_id(id, target).unwrap(),
+        }
+    }
+
+    /// The plan's base and steps, and where the edited commit ends up.
+    fn arranged(list: &Rewritable, a: &Arrange) -> (String, Vec<String>, usize) {
+        let plan = list.plan_arrange(a, "msg").unwrap();
+        let base = plan.base.clone().unwrap_or_else(|| "root".to_owned());
+        (base, oids(&plan), list.arranged_depth(a).unwrap())
+    }
+
+    #[test]
+    fn arranges_moves() {
+        let list = list();
+        let case = |oids: &[&str], id: &str, target: &str| {
+            let (base, steps, depth) = arranged(&list, &arrange(oids, id, target));
+            format!("{base}: {} @{depth}", steps.join(" ").replace("pick ", ""))
+        };
+        assert_eq!(case(&["a"], "above", "c"), "base: b c a d @1");
+        assert_eq!(case(&["a"], "above", "d"), "base: b c d a @0", "to HEAD");
+        assert_eq!(case(&["d"], "below", "a"), "base: d a b c @3", "to the end");
+        // The commits below the change are not replayed.
+        assert_eq!(case(&["d"], "above", "b"), "b: d c @1");
+        // Several keep their order, wherever they were.
+        assert_eq!(case(&["b", "d"], "below", "a"), "base: b d a c @2");
+        assert_eq!(case(&["b", "d"], "above", "c"), "a: c b d @0");
+        let blocked = |oids: &[&str], id: &str, target: &str| {
+            list.plan_arrange(&arrange(oids, id, target), "msg")
+                .expect_err("blocked")
+        };
+        assert_eq!(blocked(&["d"], "above", "c"), RewriteBlock::Unchanged);
+        assert_eq!(blocked(&["c"], "above", "c"), RewriteBlock::Unchanged);
+        assert_eq!(blocked(&["c", "b"], "below", "c"), RewriteBlock::Unchanged);
+        assert_eq!(blocked(&[], "above", "c"), RewriteBlock::Unchanged);
+        assert_eq!(blocked(&["base"], "above", "c"), RewriteBlock::OnBase);
+        assert_eq!(blocked(&["c"], "above", "base"), RewriteBlock::OnBase);
+        assert_eq!(
+            Rewritable::default().plan_arrange(&arrange(&["a"], "above", "b"), ""),
+            Err(RewriteBlock::NoBranch)
+        );
+        assert_eq!(
+            list.arrange_reach(&arrange(&["d"], "above", "a")),
+            Ok((3, 1))
+        );
+    }
+
+    #[test]
+    fn finds_the_place_of_a_gap() {
+        let list = list();
+        // Row 0 and 3 are another branch's; `b` is filtered out.
+        let rows = [Some(1), Some(2), None, Some(4)];
+        let place = |row: usize| list.place_in_gap(row, &rows, Some(6));
+        assert_eq!(place(0), Ok(ArrangePlace::Above("d".into())));
+        assert_eq!(place(2), Ok(ArrangePlace::Above("c".into())));
+        assert_eq!(place(3), Ok(ArrangePlace::Above("a".into())));
+        assert_eq!(place(4), Ok(ArrangePlace::Above("a".into())));
+        assert_eq!(place(6), Ok(ArrangePlace::Below("a".into())));
+        assert_eq!(place(7), Err(RewriteBlock::OnBase));
+        assert_eq!(
+            list.place_in_gap(9, &rows, None),
+            Ok(ArrangePlace::Below("a".into()))
+        );
+    }
+
+    #[test]
+    fn arranges_squashes() {
+        let mut list = list();
+        list.commits[1].body = "body c".into();
+        list.commits[2].body = "body b".into();
+        let case = |oids: &[&str], target: &str| {
+            let (base, steps, depth) = arranged(&list, &arrange(oids, "into", target));
+            format!("{base}: {} @{depth}", steps.join(", "))
+        };
+        assert_eq!(case(&["d"], "b"), "a: pick b, squash d, pick c @1");
+        // Into a newer commit: the result stays where that one is.
+        assert_eq!(
+            case(&["a", "c"], "d"),
+            "base: pick b, pick d, fixup a, squash c @0"
+        );
+        // The target may be among them (a selection into its oldest).
+        assert_eq!(case(&["c", "b"], "b"), "a: pick b, squash c, pick d @1");
+        let into = |oids: &[&str], target: &str| arrange(oids, "into", target);
+        assert_eq!(
+            list.plan_arrange(&into(&["b"], "b"), "msg"),
+            Err(RewriteBlock::Unchanged)
+        );
+        assert_eq!(
+            list.plan_arrange(&into(&["c"], "b"), " "),
+            Err(RewriteBlock::NoMessage)
+        );
+        assert_eq!(
+            list.squash_message(&into(&["d", "c"], "b")),
+            Some((
+                "subject b".to_owned(),
+                "body b\n\nsubject c\n\nbody c\n\nsubject d".to_owned()
+            ))
         );
     }
 

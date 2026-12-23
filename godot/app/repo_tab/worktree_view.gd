@@ -15,6 +15,9 @@ signal notice(title: String, message: String)
 signal worktree_open_requested(path: String)
 ## A Restack stopped on conflicts in worktree `path`: show it on its resolver.
 signal worktree_conflicts_requested(path: String)
+## A commit or label was dropped on `branch`, checked out in worktree `path`:
+## show that worktree and run `run(ops: RepoOps)` there.
+signal worktree_run_requested(path: String, branch: String, run: Callable)
 ## A worktree is about to be removed: its view should close.
 signal worktree_close_requested(path: String)
 ## The worktree's folder was deleted outside gitbello: the tab closes the
@@ -318,6 +321,7 @@ func _ready() -> void:
 	_history.commit_menu_requested.connect(_on_commit_menu)
 	_history.label_menu_requested.connect(_on_label_menu)
 	_history.notice.connect(notice.emit)
+	_connect_drag(_history.drag())
 	_branch_button.icon = AppTheme.icon(&"GitBranch")
 	_branch_button.pressed.connect(open_branches)
 	_branch_button.menu_requested.connect(open_branches)
@@ -1210,6 +1214,32 @@ func _on_menu_chosen(id: StringName) -> void:
 	_menu_active = true
 	Actions.run_action(id)
 	_menu_active = false
+
+
+## What drops in History's list run (deferred: a dialog opened while the
+## drop is handled would get the drag's release).
+func _connect_drag(drag: HistoryDrag) -> void:
+	drag.block = func() -> String:
+		if session == null or not session.operation().is_empty():
+			return tr("Finish the operation in progress first")
+		return tr("Wait for the running operation") if feedback != null and feedback.is_busy(session) else ""
+	drag.arrange_dropped.connect(func(commits: Array[Dictionary], place: String, target: Dictionary) -> void:
+		_ops.arrange_commits(commits, place, target), CONNECT_DEFERRED)
+	drag.pick_dropped.connect(func(commits: Array[Dictionary], onto: Dictionary) -> void:
+		_run_on(onto, func(there: RepoOps) -> void: there.pick_commits(commits)), CONNECT_DEFERRED)
+	drag.merge_dropped.connect(func(source: Dictionary, onto: Dictionary) -> void:
+		_run_on(onto, func(there: RepoOps) -> void:
+			there.merge_into_current(String(source["name"]), String(source["short"]))), CONNECT_DEFERRED)
+
+
+## Runs `run(ops)` with `onto` (`HistoryDrag.Drop.onto`) checked out: here,
+## switching first when needed, or in the worktree that has it.
+func _run_on(onto: Dictionary, run: Callable) -> void:
+	var path: String = String(onto["worktree"])
+	if bool(onto["is_head"]) or path.is_empty():
+		_ops.on_branch(String(onto["short"]), run.bind(_ops))
+	else:
+		worktree_run_requested.emit(path, String(onto["short"]), run)
 
 
 func _on_commit_menu(at_position: Vector2) -> void:

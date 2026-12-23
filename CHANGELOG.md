@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Drag and drop in History
+- Drag the selected commits between two others to move them there, or onto a commit to squash
+  them into it: one edit, one Undo. It checks for conflicts first and asks when there are any.
+- Drag commits onto a branch's label to cherry-pick them there, or a branch, remote branch or
+  tag onto a branch's label to merge it. gitbello switches to that branch, or shows its
+  worktree, and opens the dialog.
+- With several commits selected, the commit menu and the palette have **Squash 3 commits…**
+  and **Cherry-pick 3 commits…**.
+
 ### Duplicate and delete lines
 - While typing in a diff, **Shift+Alt+Up/Down** copies the caret's line, or the lines the
   selection touches, above or below it, and **Ctrl+Shift+K** deletes them whole without

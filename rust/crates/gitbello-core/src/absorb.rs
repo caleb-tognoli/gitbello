@@ -804,7 +804,11 @@ pub fn fixup_plan(
             steps.push(RewriteStep::Fixup(fixup.clone()));
         }
     }
-    Some(RewritePlan { base, steps })
+    Some(RewritePlan {
+        base,
+        steps,
+        keep_empty: false,
+    })
 }
 
 #[cfg(test)]

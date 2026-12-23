@@ -335,6 +335,8 @@ pub enum JobOutput {
     PickCheck(Box<crate::merge::PickCheck>),
     /// What resetting HEAD to a commit would do (`Runtime::load_reset_check`).
     ResetCheck(Box<crate::reset::ResetCheck>),
+    /// What moving or squashing commits would do (`Runtime::load_arrange_check`).
+    ArrangeCheck(Box<crate::history_edit::ArrangeCheck>),
     /// Where the changes of a source would go (`Runtime::load_absorb_check`).
     AbsorbCheck(Box<(crate::absorb::AbsorbSource, crate::absorb::Absorption)>),
     /// The later commits folding changes into a commit would conflict with

@@ -503,6 +503,7 @@ func _connect(v: WorktreeView) -> void:
 	v.notice.connect(_forward_notice)
 	v.worktree_open_requested.connect(_on_open_requested)
 	v.worktree_conflicts_requested.connect(_on_conflicts_requested)
+	v.worktree_run_requested.connect(_on_run_requested)
 	v.worktree_close_requested.connect(forget_worktree)
 	v.worktree_delete_requested.connect(_delete_worktree)
 	v.worktree_move_requested.connect(_move_worktree)
@@ -512,7 +513,7 @@ func _connect(v: WorktreeView) -> void:
 
 func _disconnect(v: WorktreeView) -> void:
 	for sig: Signal in [v.state_changed, v.notice, v.worktree_open_requested, v.worktree_conflicts_requested,
-			v.worktree_close_requested, v.worktree_delete_requested, v.worktree_move_requested, v.worktree_located,
+			v.worktree_run_requested, v.worktree_close_requested, v.worktree_delete_requested, v.worktree_move_requested, v.worktree_located,
 			v.worktree_missing]:
 		for connection: Dictionary in sig.get_connections():
 			var callable: Callable = connection["callable"]
@@ -532,6 +533,15 @@ func _on_open_requested(path: String) -> void:
 func _on_conflicts_requested(path: String) -> void:
 	if show_worktree(path) and view_for(path) != null:
 		view_for(path).show_conflicts()
+
+
+## Shows worktree `path`, then runs `run` with its operations once `branch`
+## shows there; nothing when the worktree did not show (unsaved edits kept
+## the other one, or its folder is gone).
+func _on_run_requested(path: String, branch: String, run: Callable) -> void:
+	if show_worktree(path) and view_for(path) != null and view_for(path) == _active:
+		var there: RepoOps = _active.ops()
+		there.when_on_branch(branch, run.bind(there))
 
 
 func _activate(v: WorktreeView) -> void:

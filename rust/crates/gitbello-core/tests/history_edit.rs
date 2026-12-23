@@ -8,9 +8,11 @@ use std::fs;
 use std::path::Path;
 
 use gitbello_core::git::GitErrorKind;
-use gitbello_core::history_edit::{RewriteAction, RewriteBlock, RewriteKind, RewriteStop};
+use gitbello_core::history_edit::{
+    Arrange, ArrangeCheck, ArrangePlace, RewriteAction, RewriteBlock, RewriteKind, RewriteStop,
+};
 use gitbello_core::repo::Operation;
-use gitbello_core::runtime::Runtime;
+use gitbello_core::runtime::{Runtime, RuntimeEvent};
 use support::rt::{ok, open, outcome, poll_until, settle};
 use support::TestRepo;
 
@@ -62,6 +64,28 @@ fn edit(rt: &mut Runtime, key: &Path, repo: &TestRepo, rev: &str, action: Rewrit
     let oid = oid(repo, rev);
     ok(rt, key, |rt| rt.rewrite_history(key, &oid, action));
     settle(rt, key);
+}
+
+fn arrange(oids: &[&str], place: ArrangePlace) -> Arrange {
+    Arrange {
+        oids: oids.iter().map(|&o| o.to_owned()).collect(),
+        place,
+    }
+}
+
+/// The loaded check of `arrange`.
+fn check(rt: &mut Runtime, key: &Path, arrange: &Arrange) -> ArrangeCheck {
+    rt.load_arrange_check(key, arrange.clone())
+        .expect("the check starts");
+    poll_until(rt, |_, events| {
+        events
+            .iter()
+            .any(|e| matches!(e, RuntimeEvent::ArrangeCheckLoaded { .. }))
+    });
+    rt.repo(key)
+        .and_then(|s| s.arrange_check(arrange))
+        .cloned()
+        .expect("the check arrived")
 }
 
 fn read(repo: &TestRepo, file: &str) -> Option<String> {
@@ -240,6 +264,111 @@ fn keeps_local_changes_squashes_fixes_up_and_drops() {
     assert_eq!(subjects(&repo), ["add d"], "drop");
     assert_eq!(read(&repo, "a.txt"), None, "drop");
     assert_eq!(read(&repo, "d.txt").as_deref(), Some("d\n"), "drop");
+}
+
+/// Commits moved to any place and squashed into any other: what the check
+/// says and leaves alone, the result with local changes kept, one undo; a
+/// conflict, a commit and its revert, a commit left without changes, and
+/// the root.
+#[test]
+fn arranges_commits_anywhere() {
+    let repo = branch();
+    let before = repo.head();
+    repo.write("c.txt", "c\nlocal\n");
+    let (mut rt, key) = open(&repo);
+
+    // Case: the oldest and the newest moved together, with local changes.
+    ready(&mut rt, &key, &repo);
+    let (a, b, c) = (
+        oid(&repo, "HEAD~2"),
+        oid(&repo, "HEAD~1"),
+        oid(&repo, "HEAD"),
+    );
+    let over = arrange(&[&c, &a], ArrangePlace::Below(b.clone()));
+    let refs = repo.git(&["for-each-ref"]);
+    let found = check(&mut rt, &key, &over);
+    assert_eq!((found.stop, found.cancels_out), (None, false), "move");
+    assert_eq!(repo.head(), before, "the check moves nothing");
+    assert_eq!(repo.git(&["for-each-ref"]), refs, "the check adds no ref");
+    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\nlocal\n"));
+    ok(&mut rt, &key, |rt| rt.arrange_history(&key, &over, ""));
+    assert_eq!(subjects(&repo), ["add b", "add c", "add a"], "move");
+    assert_eq!(read(&repo, "c.txt").as_deref(), Some("c\nlocal\n"), "move");
+    settle(&mut rt, &key);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.rebase_undo()).is_some()
+    });
+    let undo = rt.repo(&key).unwrap().rebase_undo().cloned().unwrap();
+    let done = undo.rewrite.expect("a history edit");
+    assert_eq!((done.kind, done.commits), (RewriteKind::Move, 2), "move");
+    assert_eq!(done.oid, Some(oid(&repo, "HEAD~1")), "the newest moved");
+    ok(&mut rt, &key, |rt| rt.undo_rebase(&key));
+    assert_eq!(repo.head(), before, "move: undone at once");
+    reset_to(&mut rt, &key, &repo, &before);
+
+    // Case: two squashed into the oldest, then into a newer one.
+    ready(&mut rt, &key, &repo);
+    let into = arrange(&[&c, &b], ArrangePlace::Into(a.clone()));
+    assert!(check(&mut rt, &key, &into).stop.is_none(), "squash");
+    ok(&mut rt, &key, |rt| {
+        rt.arrange_history(&key, &into, "All of it\n\nBody")
+    });
+    assert_eq!(subjects(&repo), ["All of it"], "squash");
+    assert_eq!(
+        repo.git(&["show", "--format=%b", "--name-only", "HEAD"])
+            .split_whitespace()
+            .collect::<Vec<_>>(),
+        ["Body", "a.txt", "b.txt", "c.txt"],
+        "squash"
+    );
+    reset_to(&mut rt, &key, &repo, &before);
+    ready(&mut rt, &key, &repo);
+    let up = arrange(&[&a], ArrangePlace::Into(c.clone()));
+    ok(&mut rt, &key, |rt| rt.arrange_history(&key, &up, "C and a"));
+    assert_eq!(subjects(&repo), ["C and a", "add b"], "squash up");
+    reset_to(&mut rt, &key, &repo, &before);
+
+    // Case: "change a" cannot go below "add a"; only the check says so.
+    repo.commit("a.txt", "a\nmore\n", "change a");
+    ready(&mut rt, &key, &repo);
+    let change = repo.head();
+    let under = arrange(&[&change], ArrangePlace::Below(a.clone()));
+    let stop = check(&mut rt, &key, &under).stop.expect("conflicts");
+    assert_eq!(stop.subject, "change a", "conflict");
+    assert_eq!(stop.conflicts.len(), 1, "conflict");
+    assert_eq!(repo.head(), change, "conflict: nothing ran");
+
+    // Case: a commit squashed with its revert leaves nothing.
+    repo.git(&["revert", "--no-edit", "HEAD"]);
+    ready(&mut rt, &key, &repo);
+    let revert = repo.head();
+    let both = arrange(&[&revert], ArrangePlace::Into(change.clone()));
+    let found = check(&mut rt, &key, &both);
+    assert_eq!((found.stop, found.cancels_out), (None, true), "cancels out");
+
+    // Case: "more again" repeats "change a" once the revert is above it:
+    // it stays, empty, and the rebase does not stop.
+    repo.commit("a.txt", "a\nmore\n", "more again");
+    ready(&mut rt, &key, &repo);
+    let again = repo.head();
+    let late = arrange(&[&revert], ArrangePlace::Above(again));
+    assert!(check(&mut rt, &key, &late).stop.is_none(), "empty");
+    ok(&mut rt, &key, |rt| rt.arrange_history(&key, &late, ""));
+    assert_eq!(subjects(&repo)[1..3], ["more again", "change a"], "empty");
+    assert_eq!(read(&repo, "a.txt").as_deref(), Some("a\n"), "empty");
+
+    // Case: on the default branch, down to its root commit.
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("m.txt", "m\n", "on main");
+    settle(&mut rt, &key);
+    ready(&mut rt, &key, &repo);
+    let root = arrange(&[&repo.head()], ArrangePlace::Below(oid(&repo, "HEAD~1")));
+    let reach = rt.repo(&key).unwrap().arrange_reach(&root);
+    assert_eq!(reach, Ok((2, 1)), "root: the pushed one counts");
+    assert!(check(&mut rt, &key, &root).stop.is_none(), "root");
+    ok(&mut rt, &key, |rt| rt.arrange_history(&key, &root, ""));
+    let log = repo.git(&["log", "--format=%s"]);
+    assert_eq!(log.lines().collect::<Vec<_>>(), ["base", "on main"], "root");
 }
 
 #[test]

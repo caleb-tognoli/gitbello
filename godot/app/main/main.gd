@@ -58,16 +58,6 @@ const SSH_OFFLINE_WORDS: PackedStringArray = ["copy", "open_terminal", "next", "
 	"clone", "add_existing", "scan", "create", "init", "open_ssh", "rows", "refresh"]
 ## Where Help → What's new and Report an issue go.
 const PROJECT_URL: String = "https://github.com/caleb-tognoli/gitbello"
-## Why a history edit cannot run, by `RepoSession.rewrite_check` reason.
-const REWRITE_BLOCKS: Dictionary[String, String] = {
-	"no_branch": "No branch checked out",
-	"loading": "History still loading",
-	"past_merge": "A merge commit follows; edit after it",
-	"on_base": "Already on the default branch",
-	"too_far": "Too far back to edit",
-	"no_parent": "The commit below cannot be edited",
-	"at_head": "Already the newest commit",
-}
 
 var _pages: Array[RepoTab] = []
 var _current: int = -1
@@ -2626,6 +2616,7 @@ func _register_branch_actions() -> void:
 						func(out: String) -> int: return session.save_commits_patch(oids, out)),
 			PackedStringArray(), func() -> bool: return String(patch_block.call()).is_empty(), patch_block)
 	_register_rewrite(is_ready, ops, commit)
+	_register_several(is_ready, ops)
 	_register_copy_and_web(is_ready, ref, commit)
 
 
@@ -2686,6 +2677,71 @@ func _register_rewrite(is_ready: Callable, ops: Callable, commit: Callable) -> v
 			func() -> String: return String(fold_check.call().get("why", "")))
 
 
+## Several selected commits: squash them into the oldest, or cherry-pick them
+## (UX.md History editing). Hidden from menus with fewer than two selected.
+func _register_several(is_ready: Callable, ops: Callable) -> void:
+	var count: Callable = func() -> int:
+		return current_view().history().selected_count() if is_ready.call() \
+				and current_page().view == WorktreeView.View.HISTORY else 0
+	var several: Callable = func() -> bool: return count.call() > 1
+	var picked: Callable = func() -> Array[Dictionary]: return current_view().history().selected_commits()
+	# Why neither can run (English, translated where shown), or "".
+	var block: Callable = func() -> String:
+		if not several.call():
+			return "Ctrl+click a second commit"
+		var session: RepoSession = current_page().session
+		if not session.operation().is_empty():
+			return "Finish the operation in progress first"
+		if _feedback.is_busy(session):
+			return "Wait for the running operation"
+		return "Too many commits selected" if count.call() > HistoryDrag.MAX_COMMITS else ""
+	var squash_block: Callable = func() -> String:
+		var why: String = block.call()
+		if not why.is_empty():
+			return why
+		var session: RepoSession = current_page().session
+		if session.current_branch().is_empty():
+			return "No branch checked out"
+		var commits: Array[Dictionary] = picked.call()
+		if commits.any(func(c: Dictionary) -> bool: return not bool(c["in_head"])):
+			return TranslationServer.translate("Not on %s") % session.current_branch()
+		var target: Dictionary = commits.pop_back()
+		var check: Dictionary = session.arrange_check(RepoOps.oids_of(commits), "into", String(target["hash"]))
+		return "" if bool(check.get("ok", false)) else RepoOps.rewrite_block(String(check.get("reason", "")))
+	var pick_block: Callable = func() -> String:
+		var why: String = block.call()
+		if not why.is_empty():
+			return why
+		var commits: Array[Dictionary] = picked.call()
+		if commits.all(func(c: Dictionary) -> bool: return bool(c["in_head"])):
+			var head: String = current_page().session.current_branch()
+			return TranslationServer.translate("Already in %s") % (head if not head.is_empty() else "HEAD")
+		if commits.any(func(c: Dictionary) -> bool: return bool(c["merge"])):
+			return "Cherry-pick a merge commit alone"
+		return ""
+	Actions.register(&"commit.squash_selected", "Squash commits…", "History",
+			func() -> void:
+				var commits: Array[Dictionary] = picked.call()
+				var target: Dictionary = commits.pop_back()
+				ops.call().arrange_commits(commits, "into", target),
+			PackedStringArray(), func() -> bool: return String(squash_block.call()).is_empty(), squash_block)
+	Actions.register(&"commit.cherry_pick_selected", "Cherry-pick commits…", "History",
+			func() -> void:
+				var commits: Array[Dictionary] = picked.call()
+				commits.reverse()
+				ops.call().pick_commits(commits),
+			PackedStringArray(), func() -> bool: return String(pick_block.call()).is_empty(), pick_block)
+	for entry: Array in [[&"commit.squash_selected", "Squash %d commits…"],
+			[&"commit.cherry_pick_selected", "Cherry-pick %d commits…"]]:
+		var action: ActionRegistry.Action = Actions.get_action(entry[0])
+		var text: String = entry[1]
+		action.dynamic_label = func() -> String:
+			return TranslationServer.translate(text) % count.call() if several.call() else ""
+		action.palette_dynamic = true
+		Actions.set_visible(entry[0], several)
+	Actions.set_visible(&"commit.cherry_pick", func() -> bool: return not several.call())
+
+
 ## `RepoSession.rewrite_check` for the menu's commit, with `why` (English,
 ## translated where shown) when it cannot run.
 func _rewrite_check(is_ready: Callable, commit: Callable, action: String) -> Dictionary:
@@ -2704,8 +2760,7 @@ func _rewrite_check(is_ready: Callable, commit: Callable, action: String) -> Dic
 	var check: Dictionary = session.rewrite_check(String(target["hash"]), action)
 	if bool(check.get("ok", false)):
 		return check
-	var why: String = REWRITE_BLOCKS.get(String(check.get("reason", "")), "Cannot edit this commit")
-	check["why"] = why
+	check["why"] = RepoOps.rewrite_block(String(check.get("reason", "")))
 	return check
 
 

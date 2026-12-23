@@ -11,7 +11,7 @@ The History view, its rows, refs, people and search, and the File history view w
 - **Go to current commit** is keyboard-only (`F` by default): it selects the checked-out tip without clearing search and does not intercept typing in text fields.
 - Reloads follow HEAD when it was selected, otherwise keep the selected hash if it remains in scope and fall back to HEAD when it does not.
 - A merge's parents are keyboard-accessible links ("Merges 8ecc768 → e098728": the parents brought in, then the one merged into) that select and reveal the parent in the graph without clearing search; requests wait during progressive loading, while unavailable parents leave the selection unchanged and say why.
-- Ctrl+click a second commit selects two rows → **Compare commits** ([COMPARE.md](COMPARE.md)).
+- Ctrl+click a second commit selects two rows → **Compare commits** ([COMPARE.md](COMPARE.md)); two or more also squash or cherry-pick from the menu ([UX.md](UX.md#drag-and-drop)).
 - `HistoryView.reveal_commit(oid, in_head)` selects a commit once it is listed and, when the current scope lacks it, lists all branches first (used by File history's Open in History).
 
 ## All files
@@ -31,6 +31,7 @@ The History view, its rows, refs, people and search, and the File history view w
 - **Graph lanes** (Settings → Interface, `graph_lanes`, 12 by default, 2 to 64): the lanes the graph draws. Core lays out every lane; `GraphView` folds the lanes past the setting into one overflow lane after them, drawn dashed in a faded grey (`GraphView/overflow`), each of its edges once, and a commit in a folded lane is a small hollow dot on it. The graph is as wide as the widest row of the fetched window: at most the setting, plus the overflow lane when a row needs it. Hovering the overflow lane shows "N lanes folded" for that row. A change redraws open History tabs at once (`CommitList.graph_lanes_changed`).
 - **Dates** (`RelativeDate`): relative up to 30 days ("3 h ago", "12 days ago"), then a short date this year ("Mar 4"), then `YYYY-MM-DD`; the exact time is in the tooltip.
 - `CommitList` takes its rows from a source (`_fetch_rows`) and can leave the graph out; Compare's and File history's lists extend it (`_trailing_width`, `_draw_trailing` for marks after the ref chips). Only a window around the visible rows is fetched.
+- **Dragging:** the selected commits and the ref labels drag onto gaps, commits and branch labels to move, squash, cherry-pick or merge ([UX.md](UX.md#drag-and-drop)).
 
 ## Refs
 

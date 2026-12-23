@@ -289,7 +289,7 @@ impl CliBackend {
             .map(|l| l.trim().to_owned())
             .filter(|l| !l.is_empty())
             .collect();
-        let replay = self.replay(toplevel, &oid, &picks, cancel)?;
+        let replay = self.replay(toplevel, &oid, &picks, None, cancel)?;
         Ok(RebaseCheck {
             target: target.to_owned(),
             total: picks.len(),
@@ -301,13 +301,15 @@ impl CliBackend {
     /// Replays `picks` in order on `onto` and the result so far, each with
     /// `merge-tree --write-tree --merge-base=<pick>^` (a merge against its
     /// first parent), up to [`REBASE_CHECK_LIMIT`]; stops at the first that
-    /// conflicts. The commits made for it are unreachable and git prunes
-    /// them later.
-    fn replay(
+    /// conflicts. A pick without a parent, `root`, is merged against `onto`
+    /// as given ([`Self::empty_commit`]). The commits made for it are
+    /// unreachable and git prunes them later.
+    pub(super) fn replay(
         &self,
         toplevel: &Path,
         onto: &str,
         picks: &[String],
+        root: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<Replay, GitError> {
         let tree_of = |rev: &str| -> Result<String, GitError> {
@@ -322,14 +324,22 @@ impl CliBackend {
                 .trim()
                 .to_owned())
         };
-        let mut replay = Replay::default();
+        let start = onto;
         let mut onto = onto.to_owned();
         let mut onto_tree = tree_of(&onto)?;
+        let mut replay = Replay {
+            trees: vec![onto_tree.clone()],
+            ..Replay::default()
+        };
         for pick in picks.iter().take(REBASE_CHECK_LIMIT) {
             if cancel.is_cancelled() {
                 return Err(GitError::new("replay check", GitErrorKind::Cancelled, ""));
             }
-            let parent = format!("{pick}^");
+            let parent = if root == Some(pick.as_str()) {
+                start.to_owned()
+            } else {
+                format!("{pick}^")
+            };
             let tree = self.merge_tree(toplevel, &onto, pick, Some(&parent), cancel)?;
             if !tree.conflicts.is_empty() {
                 let subject = self
@@ -345,28 +355,63 @@ impl CliBackend {
                 break;
             }
             replay.checked += 1;
+            replay.trees.push(tree.tree.clone());
             // Its change is there already: nothing to commit on top.
             if tree.tree == onto_tree {
                 replay.empty.push(true);
                 continue;
             }
             replay.empty.push(false);
-            onto = self
-                .runner
-                .read(toplevel)
-                .env("GIT_AUTHOR_NAME", "gitbello")
-                .env("GIT_AUTHOR_EMAIL", "gitbello@localhost")
-                .env("GIT_COMMITTER_NAME", "gitbello")
-                .env("GIT_COMMITTER_EMAIL", "gitbello@localhost")
-                .args(["commit-tree", &tree.tree, "-p", &onto, "-m", "replay check"])
-                .cancel_token(cancel)
-                .run()?
-                .stdout_text()
-                .trim()
-                .to_owned();
+            onto = self.replay_commit(toplevel, &tree.tree, Some(&onto), cancel)?;
             onto_tree = tree.tree;
         }
         Ok(replay)
+    }
+
+    /// An unreachable commit of `tree` for a check.
+    fn replay_commit(
+        &self,
+        toplevel: &Path,
+        tree: &str,
+        parent: Option<&str>,
+        cancel: &CancelToken,
+    ) -> Result<String, GitError> {
+        let mut args = vec!["commit-tree", tree, "-m", "replay check"];
+        if let Some(parent) = parent {
+            args.extend(["-p", parent]);
+        }
+        Ok(self
+            .runner
+            .read(toplevel)
+            .env("GIT_AUTHOR_NAME", "gitbello")
+            .env("GIT_AUTHOR_EMAIL", "gitbello@localhost")
+            .env("GIT_COMMITTER_NAME", "gitbello")
+            .env("GIT_COMMITTER_EMAIL", "gitbello@localhost")
+            .args(args)
+            .cancel_token(cancel)
+            .run()?
+            .stdout_text()
+            .trim()
+            .to_owned())
+    }
+
+    /// An unreachable commit without files, to replay a root commit onto.
+    pub(super) fn empty_commit(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<String, GitError> {
+        let tree = self
+            .runner
+            .read(toplevel)
+            .args(["hash-object", "-w", "-t", "tree", "--stdin"])
+            .stdin(Vec::new())
+            .cancel_token(cancel)
+            .run()?
+            .stdout_text()
+            .trim()
+            .to_owned();
+        self.replay_commit(toplevel, &tree, None, cancel)
     }
 
     pub(super) fn pick_check_impl(
@@ -455,7 +500,7 @@ impl CliBackend {
                 replayed.push(oid.clone());
             }
         }
-        let replay = self.replay(toplevel, &head, &replayed, cancel)?;
+        let replay = self.replay(toplevel, &head, &replayed, None, cancel)?;
         check.checked = check.rows.len() - replayed.len() + replay.checked;
         check.stop = replay.stop;
         let mut empty = replay.empty.into_iter();
@@ -538,6 +583,9 @@ impl CliBackend {
             "--no-autosquash",
             "--no-update-refs",
         ];
+        if plan.keep_empty {
+            args.push("--empty=keep");
+        }
         args.push(plan.base.as_deref().unwrap_or("--root"));
         let result = self
             .runner

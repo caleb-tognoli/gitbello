@@ -42,7 +42,7 @@ signal group_message_changed()
 const REWRITE_DONE: Dictionary[String, String] = {
 	"reword": "Reworded “%s”", "squash": "Squashed “%s”",
 	"move_up": "Moved “%s” up", "move_down": "Moved “%s” down", "drop": "Dropped “%s”",
-	"fold_in": "Folded changes into “%s”",
+	"fold_in": "Folded changes into “%s”", "move": "Moved “%s”", "squash_into": "Squashed into “%s”",
 }
 const THEME_TYPE: StringName = &"CommitBox"
 const COMMIT_LABEL: String = "commit"
@@ -1287,6 +1287,8 @@ func _update_undo_strip() -> void:
 		_undo_label.text = tr("Reset %s to “%s”") % [head if not head.is_empty() else "HEAD", onto]
 	elif rewrite == "absorb":
 		_undo_label.text = _absorbed_text(commit_info)
+	elif rewrite == "move" and int(commit_info.get("rewrite_commits", 0)) > 1:
+		_undo_label.text = tr("Moved %d commits") % int(commit_info["rewrite_commits"])
 	elif not rewrite.is_empty():
 		_undo_label.text = tr(REWRITE_DONE.get(rewrite, "Edited “%s”")) % String(commit_info.get("rewrite_subject", ""))
 	elif onto.is_empty():

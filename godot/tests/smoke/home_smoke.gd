@@ -16,6 +16,11 @@ func run() -> void:
 	var repo_2: String = fixtures.path_join("repo-2")
 	var repo_3: String = fixtures.path_join("repo-3")
 	for path: String in [repo_1, repo_2, repo_3]:
+		# Closed in the core first: one an earlier test left open is not marked
+		# opened again, and never gets its Recent card.
+		var left: RepoSession = Core.open_session(path)
+		Core.close_session(left)
+		left.free()
 		Core.library_add(path)
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)

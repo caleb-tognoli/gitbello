@@ -72,9 +72,9 @@ static func worktree(branch_scope: Callable = Callable(), finished: bool = false
 	return out
 
 
-## A commit's menu in History.
+## A commit's menu in History: what works on several selected commits first.
 static func commit() -> Array:
-	return [&"history.compare_selected", &"", &"commit.checkout", &"commit.cherry_pick", &"commit.revert",
+	return [&"history.compare_selected", &"commit.squash_selected", &"commit.cherry_pick_selected", &"", &"commit.checkout", &"commit.cherry_pick", &"commit.revert",
 		&"commit.merge", &"commit.reset", &"commit.amend", rewrite_commit(), &"", &"branch.new", &"tag.new", &"commit.new_worktree", &"", &"commit.search", compare_commit(), copy_commit(), &"commit.save_patch", &"commit.open_web"]
 
 
