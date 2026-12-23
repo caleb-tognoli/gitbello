@@ -51,9 +51,6 @@ const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_cha
 	&"blame.toggle_skip", &"",
 	&"file_history.show_in_history", &"file_history.copy_hash", &"", &"diff.copy", &"diff.select_all", &"",
 	&"file_history.open_version"]
-## A Line history row's menu.
-const LINE_MENU_ACTIONS: Array[StringName] = [&"line_history.show_changes", &"line_history.show_in_history",
-	&"line_history.copy_hash"]
 ## The blame options' chips: id, icon, label and action.
 const BLAME_OPTIONS: Array[Dictionary] = [
 	{"id": "ignore_whitespace", "icon": "TextFile", "label": "Ignore whitespace",
@@ -156,6 +153,8 @@ var _skipped: PackedStringArray = PackedStringArray()
 var _skipped_listed: int = 0
 var _skips_own: bool = false
 var _blame_area: Control = Control.new()
+## The blame over the view's panel (Line history).
+var _blame_split: BottomSplit = BottomSplit.new()
 var _blame_view: BlameView = BlameView.new()
 var _blame_loading: LoadingIndicator = LoadingIndicator.new()
 var _blame_message: Label = Label.new()
@@ -165,12 +164,6 @@ var _blame_menu: ActionMenu = ActionMenu.new()
 ## Shown with no history open (File history pinned, or opened from the ⋯
 ## popover): Choose file… picks one in the palette.
 var _blank: EmptyState = EmptyState.create_compact()
-var _line_popover: LineHistoryPopover = LineHistoryPopover.new()
-## The Line history row whose menu is open (a `line_history_info` row).
-var _line_row: Dictionary = {}
-## Line history asked for before the blame showed its lines: `{path,
-## source, from, to}`; the popover opens under them once it does.
-var _pending_lines: Dictionary = {}
 
 
 func _ready() -> void:
@@ -208,17 +201,6 @@ func _ready() -> void:
 	_build_blame()
 	for menu: ActionMenu in [_version_menu, _blame_menu]:
 		add_child(menu)
-	add_child(_line_popover)
-	_line_popover.chosen.connect(_on_line_chosen)
-	_line_popover.menu_requested.connect(func(row: Dictionary, at: Vector2) -> void:
-		_line_row = row
-		_line_popover.menu().open(LINE_MENU_ACTIONS, at))
-	# What a row's menu runs leaves the popover.
-	_line_popover.menu().chosen.connect(func(_id: StringName) -> void: _line_popover.hide.call_deferred())
-	_line_popover.popup_hide.connect(func() -> void:
-		_pending_lines = {}
-		if session != null:
-			session.close_line_history())
 	# Compact rows follow History's setting.
 	add_to_group(HistoryView.GROUP)
 	add_to_group(GROUP)
@@ -346,9 +328,9 @@ func _build_blame() -> void:
 			if option["id"] == id and bool(value) != _blame_option(id):
 				Actions.run_action(StringName(option["action"]), _options))
 	add_child(_popover)
-	_blame_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_blame_area.clip_contents = true
-	_blame_box.add_child(_blame_area)
+	_blame_box.add_child(_blame_split)
+	_blame_split.set_area(_blame_area)
 	_blame_view.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_blame_area.add_child(_blame_view)
 	_blame_view.source = func(start: int, count: int) -> Array:
@@ -412,9 +394,7 @@ func set_session(value: RepoSession) -> void:
 		session.refs_changed.disconnect(_on_refs_changed)
 		session.blame_version_found.disconnect(_on_blame_version)
 		session.status_changed.disconnect(_update_start)
-		session.line_history_changed.disconnect(_on_line_history_changed)
 	session = value
-	_line_popover.session = session
 	_picker.session = session
 	_list.session = session
 	_details_header.session = session
@@ -430,7 +410,6 @@ func set_session(value: RepoSession) -> void:
 		session.blame_changed.connect(_on_blame_changed)
 		session.refs_changed.connect(_on_refs_changed)
 		session.blame_version_found.connect(_on_blame_version)
-		session.line_history_changed.connect(_on_line_history_changed)
 		# The chip names the current branch, which a switch changes.
 		session.status_changed.connect(_update_start)
 
@@ -809,9 +788,6 @@ func _reset_blame() -> void:
 	_pending_version = ""
 	_pending_line = -1
 	_before_line = -1
-	_pending_lines = {}
-	if _line_popover.visible:
-		_line_popover.hide()
 	_blame_view.hide()
 	_blame_message.hide()
 	_blame_empty.hide()
@@ -902,7 +878,6 @@ func _on_blame_changed() -> void:
 		if _pending_line >= 0:
 			_blame_view.go_to_line(_pending_line)
 			_pending_line = -1
-		_open_line_popover.call_deferred()
 	if state == "done" and lines > 0 and not String(info.get("focus", "")).is_empty() \
 			and not bool(info.get("focus_lines", false)):
 		# This version has no line of the focused commit: let go of it.
@@ -1089,91 +1064,24 @@ func line_history_lines() -> Dictionary:
 		"from": rows[0] + 1, "to": rows[rows.size() - 1] + 1}
 
 
-func can_open_line_history() -> bool:
-	return not line_history_lines().is_empty()
-
-
-## Opens Line history on the blame's selected lines (or the caret's).
-func open_line_history() -> void:
-	show_line_history(line_history_lines())
-
-
-## Reads Line history of `lines` (`line_history_lines`' shape) and opens its
-## popover under them once the blame shows them.
-func show_line_history(lines: Dictionary) -> void:
-	if session == null or lines.is_empty():
-		return
-	session.open_line_history(String(lines["path"]), String(lines["source"]), int(lines["from"]), int(lines["to"]))
-	_pending_lines = lines.duplicate()
-	_open_line_popover()
-
-
-## The popover, under the last of the pending lines, once the blame has rows.
-func _open_line_popover() -> void:
-	if _pending_lines.is_empty() or session == null or not _blame_view.is_visible_in_tree() \
-			or _blame_view.row_count() == 0:
-		return
-	var last: int = clampi(int(_pending_lines["to"]), 1, _blame_view.row_count())
-	_pending_lines = {}
-	var height: float = _blame_view.row_height()
-	var y: float = clampf(last * height - _blame_view.scroll_offset(), height, _blame_view.size.y)
-	var at: Vector2 = _blame_view.get_screen_transform() * Vector2(_blame_view.gutter_width(), y)
-	_line_popover.open_at(session.line_history_info(), at)
-
-
-func _on_line_history_changed() -> void:
-	if session != null and _line_popover.visible:
-		_line_popover.show_info(session.line_history_info())
-
-
-## A row was picked: blames its version (the working copy for the
-## uncommitted changes), the caret on the lines as git carried them there.
-func _on_line_chosen(row: Dictionary) -> void:
-	_line_popover.hide()
-	var line: int = int(row["from"]) - 1
-	var oid: String = String(row["oid"])
-	var which: String = "working" if oid.is_empty() else oid
+## Blames the version `which` (a commit's hash, or `working`), the caret on
+## its line `line` (0-based).
+func blame_version(which: String, line: int) -> void:
 	if which == _selected:
 		go_to_line(line)
 		return
-	if which == "working":
-		var working: int = _list.row_of("working")
-		if working >= 0:
-			_pending_line = line
-			_list.select_only(working)
-			_list.scroll_to_row(working)
+	var row: int = _list.row_of(which)
+	if row >= 0:
+		_pending_line = line
+		_list.select_only(row)
+		_list.scroll_to_row(row)
 		return
-	_before_line = line
-	_on_blame_version(oid)
-
-
-## The popover (for tests).
-func line_popover() -> LineHistoryPopover:
-	return _line_popover
-
-
-## The Line history row whose menu opened last; empty before one did.
-func line_menu_row() -> Dictionary:
-	return _line_row
-
-
-## The commit of the row whose menu is open ("" for the uncommitted changes).
-func line_menu_commit() -> String:
-	return String(line_menu_row().get("oid", ""))
-
-
-## History on the row's commit, its file selected (as that commit names it).
-func show_line_changes() -> void:
-	var oid: String = line_menu_commit()
-	if not oid.is_empty():
-		history_requested.emit(oid, String(_request.get("start", "")).is_empty(), String(_line_row.get("path", "")))
-
-
-## History on the row's commit.
-func show_line_in_history() -> void:
-	var oid: String = line_menu_commit()
-	if not oid.is_empty():
-		history_requested.emit(oid, String(_request.get("start", "")).is_empty(), "")
+	# Hidden by the filter, or not listed yet: the caret waits with it.
+	_pending_version = which
+	_restore_line = line
+	if is_filtered():
+		_filter.set_text("")
+		_on_filter()
 
 
 ## Whether the blamed line has a commit to show the changes of.
@@ -1465,6 +1373,11 @@ func files_split() -> HSplitContainer:
 ## with History).
 func details_split() -> VSplitContainer:
 	return _details
+
+
+## The blame over the view's panel.
+func panel_split() -> BottomSplit:
+	return _blame_split
 
 
 func left_pane() -> Control:

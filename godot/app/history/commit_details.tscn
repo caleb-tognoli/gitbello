@@ -1,4 +1,4 @@
-[gd_scene load_steps=6 format=3]
+[gd_scene load_steps=7 format=3]
 
 [ext_resource type="Script" path="res://app/history/commit_details.gd" id="1_details"]
 
@@ -8,6 +8,7 @@
 
 [ext_resource type="PackedScene" path="res://ui/list_header/list_header.tscn" id="4_header"]
 [ext_resource type="PackedScene" path="res://app/history/commit_header.tscn" id="5_info"]
+[ext_resource type="Script" path="res://ui/bottom_panel/bottom_split.gd" id="6_split"]
 
 [node name="CommitDetails" type="VSplitContainer"]
 anchors_preset = 15
@@ -41,11 +42,17 @@ layout_mode = 2
 size_flags_vertical = 3
 script = ExtResource("2_files")
 
-[node name="DiffArea" type="Control" parent="Split"]
+[node name="DiffSplit" type="VSplitContainer" parent="Split"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
+script = ExtResource("6_split")
 
-[node name="CommitDiffPanel" parent="Split/DiffArea" instance=ExtResource("3_panel")]
+[node name="DiffArea" type="Control" parent="Split/DiffSplit"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="CommitDiffPanel" parent="Split/DiffSplit/DiffArea" instance=ExtResource("3_panel")]
 unique_name_in_owner = true
 layout_mode = 1

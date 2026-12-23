@@ -21,7 +21,7 @@ use crate::repo::{distinct_coauthors, git_path, Change, ParseError};
 /// Starts a commit's record.
 pub(crate) const RECORD_MARK: u8 = 0x1e;
 /// Between the fields of a commit (`%x1f`).
-const FIELD_SEP: u8 = 0x1f;
+pub(crate) const FIELD_SEP: u8 = 0x1f;
 /// Between the co-author trailer values (`%x1d`).
 const COAUTHOR_SEP: char = '\x1d';
 const WHAT: &str = "path log";
@@ -29,7 +29,7 @@ const WHAT: &str = "path log";
 /// The fields of a commit: hash, parents, author name, author email,
 /// author time, `Co-authored-by` trailer values, subject (last: it may hold
 /// anything but NUL).
-pub(crate) const FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%s";
+const FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%s";
 
 /// `git log` arguments before the start revision and the paths. git lists
 /// a merge only when the paths differ from every parent (its history

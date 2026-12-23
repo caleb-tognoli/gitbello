@@ -367,9 +367,9 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("repo_search_preview_changed", &[]);
             }
         }
-        RuntimeEvent::LineHistoryChanged { repo } => {
+        RuntimeEvent::LineHistoryChanged { repo, view } => {
             if let Some(mut session) = find(sessions, &repo) {
-                session.emit_signal("line_history_changed", &[]);
+                session.emit_signal("line_history_changed", &[gstr(&view).to_variant()]);
             }
         }
         RuntimeEvent::BlameVersionFound { repo, oid } => {

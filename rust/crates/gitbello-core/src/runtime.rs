@@ -5,7 +5,7 @@
 //! when idle) and reads repository state between polls. Nothing here blocks:
 //! opening and refreshing run as jobs.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs; // fs: local (only on lines marked so)
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -176,7 +176,7 @@ pub use ignore::{
     IGNORE_WRITE_LABELS, MAX_IGNORE_UNDO, REMOVE_IGNORE_RULE_JOB_LABEL, SHOW_EDITS_JOB_LABEL,
     STOP_IGNORING_JOB_LABEL, UNDO_IGNORE_JOB_LABEL, UNTRACK_IGNORED_JOB_LABEL,
 };
-use line_history::apply_line_history;
+use line_history::{apply_line_history, line_histories_after_skip, line_histories_after_status};
 pub use line_history::{LineHistoryState, LINE_HISTORY_JOB_LABEL};
 pub use merged_branch::MergedBranch;
 use new_worktree::NewWorktreeState;
@@ -501,7 +501,6 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | COMPARE_DIFF_JOB_LABEL
         | FILE_COMMIT_JOB_LABEL
         | BLAME_COMMIT_JOB_LABEL
-        | LINE_HISTORY_JOB_LABEL
         | COMMIT_DETAILS_JOB_LABEL
         | MERGE_PREVIEW_JOB_LABEL
         | REBASE_CHECK_JOB_LABEL
@@ -523,6 +522,8 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | CLEANUP_SCAN_JOB_LABEL
         | FETCH_JOB_LABEL
         | BLAME_VERSION_JOB_LABEL
+        // Superseded within its view alone (`LineHistoryState::read`).
+        | LINE_HISTORY_JOB_LABEL
         | BRANCH_DELETE_INFO_JOB_LABEL => (Interactive, false),
         HEAD_INFO_JOB_LABEL
         | CONFLICT_SCAN_JOB_LABEL
@@ -689,10 +690,11 @@ pub enum RuntimeEvent {
     RepoSearchPreviewChanged {
         repo: PathBuf,
     },
-    /// The line history opened with [`Runtime::open_line_history`] started,
-    /// was read, failed or was cancelled.
+    /// The line history opened in `view` with [`Runtime::open_line_history`]
+    /// started, was read (again), failed or was cancelled.
     LineHistoryChanged {
         repo: PathBuf,
+        view: String,
     },
     /// What [`Runtime::blame_before`] found: the version of the file the
     /// line came from, `None` when the history has none.
@@ -1248,7 +1250,8 @@ pub struct RepoState {
     compare: Option<CompareState>,
     compare_diff: Option<DiffState>,
     file_history: Option<FileHistoryState>,
-    line_history: Option<LineHistoryState>,
+    /// By the view whose panel shows it.
+    line_histories: BTreeMap<String, LineHistoryState>,
     blame: Option<BlameState>,
     /// What each diff and the blame find (see [`find`]).
     finds: Finds,
@@ -1411,7 +1414,7 @@ impl RepoState {
             compare: None,
             compare_diff: None,
             file_history: None,
-            line_history: None,
+            line_histories: BTreeMap::new(),
             blame: None,
             finds: Finds::default(),
             repo_search: None,
@@ -6490,7 +6493,7 @@ impl Runtime {
             return;
         }
         if label == LINE_HISTORY_JOB_LABEL {
-            apply_line_history(state, job, kind, &repo, out);
+            apply_line_history(&self.scheduler, state, job, kind, &repo, out);
             return;
         }
         if label == COMPARE_JOB_LABEL || label == COMPARE_COMMIT_JOB_LABEL {
@@ -6863,6 +6866,7 @@ impl Runtime {
                         compare_after_status(&self.scheduler, state, &mut self.diff_generation);
                         file_history_after_status(&self.scheduler, state, false, out);
                         blame_after_status(&self.scheduler, state, out);
+                        line_histories_after_status(&self.scheduler, state);
                         repo_search_after_status(&self.scheduler, state);
                         // Conflict markers live in the files, not the status.
                         if state.conflict.is_some()
@@ -6906,6 +6910,7 @@ impl Runtime {
                         compare_after_status(&self.scheduler, state, &mut self.diff_generation);
                         file_history_after_status(&self.scheduler, state, true, out);
                         blame_after_status(&self.scheduler, state, out);
+                        line_histories_after_status(&self.scheduler, state);
                         repo_search_after_status(&self.scheduler, state);
                     }
                     if refresh == RefreshKind::Refs {

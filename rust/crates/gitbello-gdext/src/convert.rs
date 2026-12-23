@@ -2663,14 +2663,13 @@ pub fn blame_line(blame: &BlameState, line: usize) -> VarDictionary {
 
 // --- Line history ---------------------------------------------------------
 
-/// The worktree's line history: `{open}` without one, else `{open, loading,
-/// error (error_dict, empty without one), path, source ("" the working
-/// copy, ":index", or a commit's hash), from, to (the lines asked for, from
-/// 1), skipped (commits left out because blame skips them), rows}`. Each
-/// row: `{oid ("" for the uncommitted changes), author, email, time,
-/// subject, path (the file's name in that version), from, to (where the
-/// lines are there; 0 when it deleted them), change (`{added, text}`, at
-/// most six), more (changed lines left out)}`.
+/// A view's line history: `{open}` without one, else `{open, loading (the
+/// first rows are being read), error (error_dict, empty without one), path,
+/// source ("" the working copy, ":index", or a commit's hash), from, to
+/// (where the lines are now, from 1), gone (the working copy has them no
+/// more: the rows are their last ones), skipped (commits left out because
+/// blame skips them), count (commits), has_working, working}`, the last two
+/// as in `file_history_info`: the uncommitted changes to the lines.
 pub fn line_history_info(
     state: Option<&gitbello_core::runtime::LineHistoryState>,
 ) -> VarDictionary {
@@ -2684,32 +2683,8 @@ pub fn line_history_info(
         LineSource::Index => GString::from(":index"),
         LineSource::Commit(oid) => gstr(oid),
     };
-    let mut rows = Array::<VarDictionary>::new();
-    let mut skipped = 0;
-    if let Some(history) = state.history() {
-        skipped = history.skipped;
-        for entry in &history.entries {
-            let mut change = Array::<VarDictionary>::new();
-            for line in &entry.change {
-                change.push(&vdict! {
-                    "added" => line.added,
-                    "text" => &gstr(&gitbello_core::diff::display_text(line.text.as_bytes())),
-                });
-            }
-            rows.push(&vdict! {
-                "oid" => &gstr(&entry.oid),
-                "author" => &gstr(&entry.author),
-                "email" => &gstr(&entry.email),
-                "time" => entry.time,
-                "subject" => &gstr(&entry.subject),
-                "path" => &path_str(&entry.path),
-                "from" => entry.lines.map_or(0, |r| i64::from(r.start)),
-                "to" => entry.lines.map_or(0, |r| i64::from(r.end)),
-                "change" => &change,
-                "more" => i64::try_from(entry.more).unwrap_or(i64::MAX),
-            });
-        }
-    }
+    let entries = state.history().map_or(&[][..], |h| &h.entries);
+    let working = entries.first().filter(|e| e.is_uncommitted());
     vdict! {
         "open" => true,
         "loading" => state.is_loading(),
@@ -2718,9 +2693,81 @@ pub fn line_history_info(
         "source" => &source,
         "from" => i64::from(request.range.start),
         "to" => i64::from(request.range.end),
-        "skipped" => i64::try_from(skipped).unwrap_or(i64::MAX),
-        "rows" => &rows,
+        "gone" => state.is_gone(),
+        "skipped" => state.history().map_or(0, |h| to_i64(h.skipped)),
+        "count" => to_i64(entries.len() - usize::from(working.is_some())),
+        "has_working" => working.is_some(),
+        "working" => &working.map_or_else(VarDictionary::new, |e| line_history_row(e, &[])),
     }
+}
+
+/// A commit of a line history, shaped like `file_version_row`: the counts
+/// are of the lines alone, `parents` is always 1 (merges are left out) and
+/// `from`, `to` say where the lines are in that version (0 when it deleted
+/// them); `body` is the message after the subject.
+pub fn line_history_row(
+    entry: &gitbello_core::line_log::LineEntry,
+    refs: &[RefLabel],
+) -> VarDictionary {
+    let coauthors: Vec<(&str, &str)> = entry
+        .coauthors
+        .iter()
+        .map(|(name, email)| (name.as_str(), email.as_str()))
+        .collect();
+    vdict! {
+        "oid" => &gstr(&entry.oid),
+        "hash" => &gstr(&entry.oid),
+        "subject" => &gstr(&entry.subject),
+        "author" => &gstr(&entry.author),
+        "email" => &gstr(&entry.email),
+        "coauthors" => &identities(&coauthors),
+        "refs" => &labels(refs),
+        "outgoing" => false,
+        "time" => entry.time,
+        "parents" => 1,
+        "path" => &path_str(&entry.path),
+        "original_path" => &entry.original_path.as_deref().map_or_else(GString::new, path_str),
+        "code" => change_letter(entry.change),
+        "additions" => to_i64(entry.diff.diff.additions as usize),
+        "deletions" => to_i64(entry.diff.diff.deletions as usize),
+        "exists" => entry.change != Change::Deleted,
+        "body" => &gstr(&entry.body),
+        "from" => entry.lines.map_or(0, |r| i64::from(r.start)),
+        "to" => entry.lines.map_or(0, |r| i64::from(r.end)),
+    }
+}
+
+/// What `RepoSession.show_line_change` drew: `{rows, additions, deletions,
+/// first, last}`: `first` is the row of the first change, `last` the highest line number either side shows (for the width
+/// of the line-number columns).
+pub fn line_change_info(change: &gitbello_core::line_log::LineDiff) -> VarDictionary {
+    let last = change
+        .diff
+        .lines(0, change.diff.line_count())
+        .filter_map(|l| l.old_line.max(l.new_line))
+        .max();
+    vdict! {
+        "rows" => to_i64(change.row_count()),
+        "additions" => to_i64(change.diff.additions as usize),
+        "deletions" => to_i64(change.diff.deletions as usize),
+        "first" => change.change_row(None, true).map_or(0, to_i64),
+        "last" => last.map_or(0, i64::from),
+    }
+}
+
+/// Rows `start..start + count` of a line history's change (`diff_line`).
+pub fn line_change_lines(
+    change: &gitbello_core::line_log::LineDiff,
+    start: usize,
+    count: usize,
+) -> Array<VarDictionary> {
+    let end = start.saturating_add(count).min(change.row_count());
+    (start..end)
+        .map(|row| {
+            let line = change.line_of_row(row);
+            diff_line(&change.diff, line, &change.syntax, &change.states)
+        })
+        .collect()
 }
 
 // --- Search in repo -------------------------------------------------------

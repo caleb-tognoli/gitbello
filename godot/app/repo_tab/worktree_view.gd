@@ -167,6 +167,12 @@ var _overlay_doing: String = ""
 var _overlay_detail: String = ""
 ## One left-column width shared by Changes, History and Shelves.
 var _sidebar_width: int = 0
+## The panel under each view's diff, made when it first opens.
+var _panels: Dictionary[View, BottomPanel] = {}
+## The diff each panel was last opened from (freed cards come and go).
+var _panel_diffs: Dictionary[View, WeakRef] = {}
+## The latest `_go_to_lines`, so a newer one ends the wait of the last.
+var _line_jump: int = 0
 ## The stack bar over History and Changes, while the branch is in a stack.
 var _stack_bar: StackBar = StackBar.new()
 
@@ -506,6 +512,9 @@ func compare_close_button() -> Button:
 ## from shows again.
 func _on_closable_closed(_tab: ClosableViewTab, which: View) -> void:
 	_pending_restore.erase(which)
+	if _panels.has(which):
+		for content: StringName in _panels[which].open_contents():
+			_panels[which].close_content(content)
 	if is_pinned(which):
 		save_views()
 		return
@@ -715,13 +724,14 @@ func line_history_target() -> Dictionary:
 		if blamed.is_empty():
 			return {"reason": "Select a blame line"}
 		blamed["lines_path"] = blamed["path"]
+		blamed.merge(_file_view.shown_request(), true)
 		return blamed
 	var file: Dictionary = file_history_target()
 	if not file.has("path"):
 		return file
 	if view == View.SEARCH:
 		var preview: DiffView = _search.preview()
-		var picked: PackedInt32Array = preview.selected_picked()
+		var picked: PackedInt32Array = preview.selected_rows()
 		if picked.is_empty() and int(file["line"]) >= 0:
 			picked.append(int(file["line"]))
 		if picked.is_empty():
@@ -773,24 +783,298 @@ func line_history_target() -> Dictionary:
 	var numbers: PackedInt32Array = olds if old_side else news
 	numbers.sort()
 	file.merge({"lines_path": String(info.get("old_path" if old_side else "path", file["path"])),
-		"source": source, "from": numbers[0], "to": numbers[numbers.size() - 1]})
+		"source": source, "from": numbers[0], "to": numbers[numbers.size() - 1], "old_side": old_side})
+	if view == View.HISTORY:
+		file["shown_commit"] = _history.details().commit_oid()
 	return file
 
 
-## Opens File history on `target` (`line_history_target`) with Line
-## history's popover on its lines.
-func open_line_history(target: Dictionary) -> void:
+## Opens Line history on `target` (`line_history_target`) in the panel under
+## the view's diff; `move_focus` puts the keyboard in it.
+func open_line_history(target: Dictionary, move_focus: bool = true) -> void:
 	if session == null or not target.has("from"):
 		return
-	if view != View.FILE:
-		open_file_history(String(target["path"]), String(target["start"]), String(target["start_name"]),
-				int(target["from"]) - 1)
-	_file_view.show_line_history({"path": String(target["lines_path"]), "source": String(target["source"]),
-		"from": int(target["from"]), "to": int(target["to"])})
+	var panel: BottomPanel = panel_of(view)
+	_panel_diffs[view] = weakref(_focused_diff())
+	(panel.content_of(LineHistoryTab.ID) as LineHistoryTab).open_on(target)
+	panel.show_content(LineHistoryTab.ID, move_focus)
+
+
+# --- The panel under the diff ---------------------------------------------
+
+## The panel under view `which`'s diff, made with its contents the first
+## time it is asked for.
+func panel_of(which: View) -> BottomPanel:
+	if _panels.has(which):
+		return _panels[which]
+	var panel: BottomPanel = BottomPanel.new()
+	_panels[which] = panel
+	panel.active = which == view or not which in [View.CHANGES, View.SHELVES]
+	panel.return_focus = _focus_panel_diff.bind(which)
+	var split: BottomSplit = _panel_split(which)
+	if not split.lines_span.is_valid():
+		split.lines_span = _acted_lines
+		split.scroll_lines = _scroll_acted_lines
+		split.height_changed.connect(func() -> void:
+			Core.set_repo_ui_state(PANES_KEY, "panel_height", split.panel_height)
+			get_tree().call_group(GROUP, &"_restore_widths"))
+	split.add_panel(panel)
+	var lines: LineHistoryTab = LineHistoryTab.new(String(View.find_key(which)).to_lower())
+	lines.session = session
+	lines.lines_requested.connect(_go_to_lines.bind(which))
+	panel.add_content(lines)
+	lines.drag_ended.connect(_on_split_dragged.bind(lines))
+	panel.closed.connect(func(id: StringName) -> void:
+		if id == LineHistoryTab.ID:
+			lines.end())
+	_restore_panel_sizes(which, pane_sizes(_repo_key()))
+	return panel
+
+
+## View `which`'s Line history while its tab is open, or null.
+func line_history_tab(which: View = view) -> LineHistoryTab:
+	if not _panels.has(which) or not _panels[which].open_contents().has(LineHistoryTab.ID):
+		return null
+	return _panels[which].content_of(LineHistoryTab.ID) as LineHistoryTab
+
+
+## The selected row of the current view's Line history (`LineHistoryTab.menu_row`).
+func line_history_row() -> Dictionary:
+	var tab: LineHistoryTab = line_history_tab()
+	return tab.menu_row() if tab != null else {}
+
+
+## History on the row's commit, its file selected (as that commit names it).
+func show_line_changes() -> void:
+	var row: Dictionary = line_history_row()
+	show_in_history(String(row.get("oid", "")), _lines_in_head(), String(row.get("path", "")))
+
+
+## History on the row's commit.
+func show_line_commit() -> void:
+	show_in_history(String(line_history_row().get("oid", "")), _lines_in_head())
+
+
+## File history on the row's version, the caret on the lines as they were
+## there. In File history the panel stays as it is.
+func blame_line_version() -> void:
+	var row: Dictionary = line_history_row()
+	if row.is_empty():
+		return
+	var oid: String = String(row["oid"])
+	_blame_lines("working" if oid.is_empty() else oid, int(row["from"]) - 1, line_history_tab().opened_on())
+
+
+## Whether the lines were read from the current branch.
+func _lines_in_head() -> bool:
+	var tab: LineHistoryTab = line_history_tab()
+	return tab == null or String(tab.opened_on().get("start", "")).is_empty()
+
+
+## The blame of version `which` of `target`'s file on line `line` (0-based).
+func _blame_lines(which: String, line: int, target: Dictionary) -> void:
+	var shown: Dictionary = _file_view.shown_request()
+	if view != View.FILE or String(shown.get("path", "")) != String(target["path"]) \
+			or String(shown.get("start", "")) != String(target["start"]):
+		open_file_history(String(target["path"]), String(target["start"]), String(target["start_name"]))
+	_file_view.blame_version(which, line)
+
+
+func _panel_split(which: View) -> BottomSplit:
+	match which:
+		View.HISTORY:
+			return _history.details().panel_split()
+		View.COMPARE:
+			return _compare.panel_split()
+		View.FILE:
+			return _file_view.panel_split()
+		View.SEARCH:
+			return _search.panel_split()
+	return _changes.panel_split()
+
+
+func _restore_panel_sizes(which: View, saved: Dictionary) -> void:
+	_panel_split(which).panel_height = int(saved.get("panel_height",
+			get_theme_constant(&"default_height", BottomPanel.THEME_TYPE)))
+	for content: StringName in [LineHistoryTab.ID]:
+		_panels[which].content_of(content).set_list_width(int(saved.get("panel_list_width",
+				get_theme_constant(&"default_list_width", BottomPanel.THEME_TYPE))))
+
+
+## The diff view `which`'s panel was opened from, while it is on screen.
+func _panel_diff(which: View) -> DiffView:
+	var diff: DiffView = _panel_diffs[which].get_ref() as DiffView if _panel_diffs.has(which) else null
+	return diff if diff != null and diff.is_visible_in_tree() else null
+
+
+func _focus_panel_diff(which: View) -> void:
+	var diff: DiffView = _panel_diff(which)
+	if diff != null:
+		diff.grab_focus()
+	else:
+		focus_view()
+
+
+## The selected lines (or the caret's) of the diff the panel was opened
+## from, as `BottomSplit.lines_span`.
+func _acted_lines() -> Vector2:
+	var diff: DiffView = _panel_diff(view)
+	if diff == null or diff.row_count() == 0:
+		return Vector2.ZERO
+	var rows: PackedInt32Array = diff.selected_rows()
+	if rows.is_empty() and diff.cursor >= 0:
+		rows.append(diff.cursor)
+	if rows.is_empty():
+		return Vector2.ZERO
+	var from: float = diff.global_position.y - _panel_split(view).global_position.y - diff.scroll_offset()
+	return Vector2(from + diff.row_top(rows[0]), from + diff.row_top(rows[rows.size() - 1]) + diff.row_height())
+
+
+func _scroll_acted_lines(by: float) -> void:
+	var diff: DiffView = _panel_diff(view)
+	if diff == null:
+		return
+	var parent: Node = diff.get_parent()
+	while parent != null and not parent is DiffStream:
+		parent = parent.get_parent()
+	if parent != null:
+		(parent as DiffStream).scroll_by(Vector2(0.0, by))
+	else:
+		diff.set_scroll_offset(diff.scroll_offset() + by)
+
+
+## How long a file's diff may take to load before its lines are shown in
+## File history instead (ms).
+const LINE_JUMP_MSEC: int = 3000
+
+
+## Brings view `which`'s diff back to Line history's lines, selecting their
+## commit and file again; where the view has them no more, File history
+## shows them.
+func _go_to_lines(which: View) -> void:
+	var tab: LineHistoryTab = line_history_tab(which)
+	if tab == null or not bool(tab.info().get("open", false)):
+		return
+	var target: Dictionary = tab.opened_on()
+	var info: Dictionary = tab.info()
+	var line: int = int(info["from"])
+	var source: String = String(info["source"])
+	var version: String = "working" if source.is_empty() or source.begins_with(":") else source
+	if which == View.FILE:
+		_blame_lines(version, line - 1, target)
+		return
+	_line_jump += 1
+	var jump: int = _line_jump
+	var path: String = String(target["path"])
+	var old_side: bool = bool(target.get("old_side", false)) and not source.is_empty()
+	var there: bool = false
+	match which:
+		View.CHANGES:
+			there = _changes.current_path() == path or _changes.reveal_path(path)
+		View.SHELVES:
+			there = _changes.selected_shelf_file() == path or _select_file(_changes.shelf_files(), path)
+		View.COMPARE:
+			there = _compare.current_file() == path or _select_file(_compare.file_list(), path)
+		View.HISTORY:
+			var commit: String = String(target.get("shown_commit", ""))
+			if _history.details().commit_oid() != commit:
+				_history.reveal_commit(commit, String(target["start"]).is_empty(), path)
+				there = true
+			else:
+				there = _history.details().shown_file() == path or _select_file(_history.details().files(), path)
+		View.SEARCH:
+			there = _search.target_path() == path
+	var until: int = Time.get_ticks_msec() + LINE_JUMP_MSEC
+	while there and Time.get_ticks_msec() < until:
+		if _show_diff_line(which, path, line, old_side):
+			return
+		await get_tree().process_frame
+		if jump != _line_jump or view != which:
+			return
+	_blame_lines(version, line - 1, target)
+
+
+static func _select_file(files: FoldingFileList, path: String) -> bool:
+	var row: int = files.shown_row_of(path)
+	if row < 0:
+		return false
+	files.select_only(row)
+	files.scroll_to_row(row)
+	return true
+
+
+## Puts the caret of view `which`'s diff on line `line` of `path` (of the
+## old side with `old_side`), in the middle of the view; false while the
+## diff does not show that file.
+func _show_diff_line(which: View, path: String, line: int, old_side: bool) -> bool:
+	if which == View.SEARCH:
+		if _search.preview().row_count() == 0:
+			return false
+		_search.preview().go_to_line(line - 1)
+		return true
+	var stream: DiffStream = null
+	match which:
+		View.CHANGES, View.SHELVES:
+			stream = _changes.shown_stream()
+		View.HISTORY:
+			stream = _history.details().stream() if _history.details().all_files() else null
+		View.COMPARE:
+			stream = _compare.stream() if _compare.all_files() else null
+	if stream != null:
+		var file: int = stream.file_of_path(path)
+		if file < 0:
+			return false
+		stream.when_card_ready(file, func() -> void:
+			var panel: DiffPanel = stream.panel_of_file(file)
+			if panel == null:
+				return
+			var at: int = _row_of_line(panel.view(), line, old_side)
+			stream.center_card_row(file, at)
+			_panel_diffs[which] = weakref(panel.view())
+			panel.view().select_only(at)
+			panel.view().grab_focus())
+		return true
+	var diff: DiffView = _focused_diff()
+	var shown: DiffPanel = DiffPanel.of(diff)
+	if shown == null or shown.shown_path() != path or not diff.is_visible_in_tree() or diff.row_count() == 0:
+		return false
+	var row: int = _row_of_line(diff, line, old_side)
+	diff.select_only(row)
+	diff.set_scroll_offset(row * diff.row_height() - (diff.size.y - diff.row_height()) / 2.0)
+	diff.grab_focus()
+	return true
+
+
+## The row of line `line` in `diff`, else of the next line it shows (the
+## line is in a closed gap): the numbers of a side only grow.
+static func _row_of_line(diff: DiffView, line: int, old_side: bool) -> int:
+	var side: String = "old" if old_side else "new"
+	var low: int = 0
+	var high: int = diff.row_count()
+	while low < high:
+		var middle: int = (low + high) >> 1
+		# Headers and the other side's lines have no number: the next that has.
+		var at: int = middle
+		while at < high and _side_line(diff.row_data(at), side) == 0:
+			at += 1
+		if at < high and _side_line(diff.row_data(at), side) < line:
+			low = at + 1
+		else:
+			high = middle
+	while low < diff.row_count() - 1 and _side_line(diff.row_data(low), side) == 0:
+		low += 1
+	return mini(low, diff.row_count() - 1)
+
+
+## A row's line number on `side`; side by side, the old side is the left.
+static func _side_line(data: Dictionary, side: String) -> int:
+	if data.has("left") or data.has("right"):
+		data = data.get("left" if side == "old" else "right", {})
+	return int(data.get(side, 0))
 
 
 ## The diff the current view has in focus (Changes' diff or focused card,
-## History's, Compare's, the blame), or null.
+## History's, Compare's, the blame, Search's preview), or null.
 func _focused_diff() -> DiffView:
 	match view:
 		View.CHANGES:
@@ -805,6 +1089,8 @@ func _focused_diff() -> DiffView:
 		View.SHELVES:
 			var shelf: DiffPanel = _changes.shown_diff_panel()
 			return shelf.view() if shelf != null else null
+		View.SEARCH:
+			return _search.preview()
 	return null
 
 
@@ -1813,6 +2099,9 @@ func _apply_view(which: View) -> void:
 	_file_view.visible = which == View.FILE
 	_search.visible = which == View.SEARCH
 	_changes.show_shelves_view(which == View.SHELVES)
+	# Changes and Shelves share a diff area, with a panel each.
+	for each: View in _panels:
+		_panels[each].active = each == which or not each in [View.CHANGES, View.SHELVES]
 	for each: View in _buttons:
 		_buttons[each].set_pressed_no_signal(each == which)
 	_queue_fit_switch()
@@ -1859,6 +2148,8 @@ func _sidebar_panes() -> Array[SplitContainer]:
 
 
 func _split_key(pane: SplitContainer) -> String:
+	if pane is PanelContent:
+		return "panel_list_width"
 	if pane == _changes.shelf_files_split():
 		return "shelves_files_width"
 	if pane in _sidebar_panes():
@@ -1882,6 +2173,8 @@ func _restore_widths() -> void:
 	_compare.details_split().split_offset = details.split_offset
 	_file_view.details_split().split_offset = details.split_offset
 	_compare.files_diff_split().split_offset = details.files_split().split_offset
+	for each: View in _panels:
+		_restore_panel_sizes(each, saved)
 
 
 ## The app-wide pane sizes. Before any are saved, they start from the sizes

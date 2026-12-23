@@ -21,7 +21,7 @@ pub const BLAME_SKIP_JOB_LABEL: &str = "skip blame commit";
 
 /// What the working copy's blame read, cheap to compare: HEAD and the
 /// file's size and modification time.
-type WorkingStamp = (Option<String>, Option<(u64, Option<SystemTime>)>);
+pub(super) type WorkingStamp = (Option<String>, Option<(u64, Option<SystemTime>)>);
 
 /// A blame and what is focused in it.
 #[derive(Debug)]
@@ -93,7 +93,7 @@ pub(super) fn common_dir(state: &RepoState) -> Option<PathBuf> {
     })
 }
 
-fn working_stamp(state: &RepoState, path: &Path) -> WorkingStamp {
+pub(super) fn working_stamp(state: &RepoState, path: &Path) -> WorkingStamp {
     let head = state.status.as_ref().and_then(|s| s.oid.clone());
     // On an SSH host only HEAD counts: this runs on the main thread, which
     // never waits on the network.
@@ -306,6 +306,7 @@ impl Runtime {
             if common_dir(state).as_ref() != Some(&common) {
                 continue;
             }
+            line_histories_after_skip(&self.scheduler, state);
             let (Some(toplevel), Some(blame)) = (state.toplevel.clone(), state.blame.as_mut())
             else {
                 continue;

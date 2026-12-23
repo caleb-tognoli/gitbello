@@ -171,7 +171,7 @@ Alt+1 … Alt+6 pick the switch's shown tabs by place; Alt+PageDown / Alt+PageUp
 - **History:** the graph list on the left; on the right, the selected commit's details above its file list, which sits beside the diff of the selected file. See [HISTORY.md](HISTORY.md). **Diff: All files** in the files header's options popover shows every file of the commit as cards in one scroll instead (All files), with Find, F7 and a strip of every file's changes across them. Compare and a shelf's files have the same mode (their options popover and the palette).
 - **Shelves:** see **Shelves** below.
 - **Compare:** see [COMPARE.md](COMPARE.md). **File history:** see [HISTORY.md](HISTORY.md#file-history). **Search:** see [SEARCH.md](SEARCH.md).
-- All views share one saved sidebar width, so switching views does not move the divider. It is app-wide, so switching tabs or worktrees does not move it either. History also remembers the details' height and the file list's width, app-wide as well (Compare and File history follow them).
+- All views share one saved sidebar width, so switching views does not move the divider. It is app-wide, so switching tabs or worktrees does not move it either. History also remembers the details' height and the file list's width, app-wide as well (Compare and File history follow them). The [panel under the diff](DIFF_VIEW.md#the-panel-under-the-diff) has one height in every view.
 - Empty and loading states use `EmptyState` and `LoadingIndicator` ([ARCHITECTURE.md](ARCHITECTURE.md) §3.7).
 
 ## Operation banner

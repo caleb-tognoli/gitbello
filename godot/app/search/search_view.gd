@@ -143,6 +143,8 @@ var _disk_bar: PanelContainer = PanelContainer.new()
 var _disk_icon: TextureRect = TextureRect.new()
 var _disk_buttons: Array[Button] = []
 var _preview_area: Control = Control.new()
+## The preview over the view's panel (Line history).
+var _preview_split: BottomSplit = BottomSplit.new()
 var _preview: SearchPreview = SearchPreview.new()
 var _preview_loading: LoadingIndicator = LoadingIndicator.new()
 var _preview_message: Label = Label.new()
@@ -212,9 +214,9 @@ func _ready() -> void:
 	_right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_split.add_child(_right)
 	_build_bar()
-	_preview_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_preview_area.clip_contents = true
-	_right.add_child(_preview_area)
+	_right.add_child(_preview_split)
+	_preview_split.set_area(_preview_area)
 	_preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_preview.source = func(start: int, count: int) -> Array:
 		return session.repo_search_preview_lines(start, count) if session != null else []
@@ -1415,6 +1417,11 @@ func replace_buttons() -> Array[Button]:
 
 func results() -> SearchResultsList:
 	return _list
+
+
+## The preview over the view's panel.
+func panel_split() -> BottomSplit:
+	return _preview_split
 
 
 func preview() -> SearchPreview:

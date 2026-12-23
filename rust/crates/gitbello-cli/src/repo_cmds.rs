@@ -733,6 +733,7 @@ pub fn file_history(args: &[String]) -> Result<()> {
 /// lists them; the working copy's lines without `--rev`, the index's with
 /// `--index` (read-only).
 pub fn line_history(args: &[String]) -> Result<()> {
+    use gitbello_core::diff::{display_text, LineKind};
     use gitbello_core::line_log::{read_line_history, LineHistoryRequest, LineRange, LineSource};
 
     let mut positional = Vec::new();
@@ -794,15 +795,16 @@ pub fn line_history(args: &[String]) -> Result<()> {
                 entry.path.display()
             );
         }
-        for change in &entry.change {
-            println!(
-                "        {}{}",
-                if change.added { '+' } else { '-' },
-                change.text
-            );
-        }
-        if entry.more > 0 {
-            println!("        +{} more", entry.more);
+        for row in 0..entry.diff.row_count() {
+            let Some(line) = entry.diff.diff.line(entry.diff.line_of_row(row)) else {
+                continue;
+            };
+            let sign = match line.kind {
+                LineKind::Added => '+',
+                LineKind::Removed => '-',
+                _ => ' ',
+            };
+            println!("        {sign}{}", display_text(line.text));
         }
     }
     eprintln!(

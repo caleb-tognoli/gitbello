@@ -104,6 +104,8 @@ var _empty: EmptyState = EmptyState.create_compact()
 var _diff_panel: DiffPanel = DIFF_PANEL.instantiate() as DiffPanel
 ## Holds the diff panel or, in All files mode, the stream of cards.
 var _diff_area: Control = Control.new()
+## The diff over the view's panel (Line history).
+var _panel_split: BottomSplit = BottomSplit.new()
 var _stream: DiffStream = DiffStream.new()
 var _header_menu: ActionMenu = ActionMenu.new()
 var _all_files: bool = false
@@ -152,8 +154,8 @@ func _ready() -> void:
 	_files_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_details.add_child(_files_split)
 	_build_files()
-	_diff_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_files_split.add_child(_diff_area)
+	_files_split.add_child(_panel_split)
+	_panel_split.set_area(_diff_area)
 	_diff_panel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_diff_area.add_child(_diff_panel)
 	_diff_area.custom_minimum_size.x = _diff_panel.get_combined_minimum_size().x
@@ -1442,6 +1444,11 @@ func files_diff_split() -> HSplitContainer:
 
 func left_pane() -> Control:
 	return _left
+
+
+## The diff over the view's panel.
+func panel_split() -> BottomSplit:
+	return _panel_split
 
 
 func file_list() -> CompareFileList:

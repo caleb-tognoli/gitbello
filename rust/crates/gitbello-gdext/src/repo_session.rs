@@ -171,10 +171,10 @@ impl RepoSession {
     /// file's history has none.
     #[signal]
     fn blame_version_found(oid: GString);
-    /// The line history `open_line_history` asked for started, was read,
-    /// failed or was cancelled (`line_history_info`).
+    /// The line history `open_line_history` asked for in `view` started, was
+    /// read (again), failed or was cancelled (`line_history_info`).
     #[signal]
-    fn line_history_changed();
+    fn line_history_changed(view: GString);
     /// The search has more lines, ended, failed or ran again, or its
     /// selection or folded files changed (`repo_search_info`, `repo_search_rows`).
     #[signal]
@@ -4099,15 +4099,23 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.clear_blame_skips(&self.key)).flatten())
     }
 
-    /// Reads the commits that changed lines `from` to `to` (numbered from
-    /// 1, both included) of `path` as `source` has them: "" the working
+    /// Reads, for the panel of `view`, the commits that changed lines `from`
+    /// to `to` (numbered from 1, both included) of `path` as `source` has them: "" the working
     /// copy (its uncommitted changes to them first), ":index" the index
     /// (carried to the working copy's lines first), else a commit's full
     /// hash (the file's name there). Merges and the commits blame skips are
-    /// left out. `line_history_changed` follows; false when nothing was
+    /// left out. `line_history_changed` follows, also whenever edits, commits
+    /// or checkouts change the rows of the working copy's lines; false when nothing was
     /// asked (bad lines, or the same lines already read).
     #[func]
-    fn open_line_history(&self, path: GString, source: GString, from: i64, to: i64) -> bool {
+    fn open_line_history(
+        &self,
+        view: GString,
+        path: GString,
+        source: GString,
+        from: i64,
+        to: i64,
+    ) -> bool {
         use gitbello_core::line_log::{LineRange, LineSource};
         let line = |n: i64| u32::try_from(n).unwrap_or(0);
         let Some(range) = LineRange::new(line(from), line(to)) else {
@@ -4119,22 +4127,114 @@ impl RepoSession {
             oid => LineSource::Commit(oid.to_owned()),
         };
         let path = PathBuf::from(path.to_string());
-        runtime_cell::with(|rt| rt.open_line_history(&self.key, path, source, range))
+        let view = view.to_string();
+        runtime_cell::with(|rt| rt.open_line_history(&self.key, &view, path, source, range))
             .flatten()
             .is_some()
     }
 
-    /// Ends the line history; its read is cancelled.
+    /// Ends the line history of `view`; its read is cancelled.
     #[func]
-    fn close_line_history(&self) {
-        runtime_cell::with(|rt| rt.close_line_history(&self.key));
+    fn close_line_history(&self, view: GString) {
+        let view = view.to_string();
+        runtime_cell::with(|rt| rt.close_line_history(&self.key, &view));
+    }
+
+    /// Holds the line history of `view` while its panel is not on screen:
+    /// what changes meanwhile is read once it is released.
+    #[func]
+    fn hold_line_history(&self, view: GString, held: bool) {
+        let view = view.to_string();
+        runtime_cell::with(|rt| rt.hold_line_history(&self.key, &view, held));
     }
 
     /// See `convert::line_history_info`.
     #[func]
-    fn line_history_info(&self) -> VarDictionary {
-        self.read(|s| convert::line_history_info(s.line_history()))
+    fn line_history_info(&self, view: GString) -> VarDictionary {
+        let view = view.to_string();
+        self.read(|s| convert::line_history_info(s.line_history(&view)))
             .unwrap_or_else(|| convert::line_history_info(None))
+    }
+
+    /// The commits of `view`'s line history, `start..start + count`, newest
+    /// first (`convert::line_history_row`); the uncommitted changes are not
+    /// among them (`line_history_info`'s `has_working`).
+    #[func]
+    fn line_history_rows(&self, view: GString, start: i64, count: i64) -> Array<VarDictionary> {
+        let view = view.to_string();
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| {
+            let history = s.line_history(&view)?.history()?;
+            let commits = history.entries.iter().filter(|e| !e.is_uncommitted());
+            Some(
+                commits
+                    .skip(start)
+                    .take(count)
+                    .map(|e| convert::line_history_row(e, s.labels(&e.oid)))
+                    .collect(),
+            )
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The row of commit `oid` among `line_history_rows`, or -1.
+    #[func]
+    fn line_history_index(&self, view: GString, oid: GString) -> i64 {
+        let (view, oid) = (view.to_string(), oid.to_string());
+        self.read(|s| {
+            let history = s.line_history(&view)?.history()?;
+            let mut commits = history.entries.iter().filter(|e| !e.is_uncommitted());
+            commits.position(|e| e.oid == oid)
+        })
+        .flatten()
+        .map_or(-1, to_i64)
+    }
+
+    /// Picks the change to the lines `line_change_lines` hands out: commit
+    /// `newer`'s ("" the uncommitted changes), or, with `compare`, how the
+    /// lines changed from `older`'s version to `newer`'s. See
+    /// `convert::line_change_info`; empty when a row is not there.
+    #[func]
+    fn show_line_change(
+        &self,
+        view: GString,
+        newer: GString,
+        older: GString,
+        compare: bool,
+    ) -> VarDictionary {
+        let (view, newer, older) = (view.to_string(), newer.to_string(), older.to_string());
+        let older = compare.then_some(older.as_str());
+        runtime_cell::with(|rt| rt.show_line_change(&self.key, &view, &newer, older))
+            .flatten()
+            .map_or_else(VarDictionary::new, |c| convert::line_change_info(&c))
+    }
+
+    /// The first row of the next block of changes in what `show_line_change`
+    /// picked, after row `from` (-1: from the top) or before it, wrapping; -1
+    /// without changes.
+    #[func]
+    fn line_change_row(&self, view: GString, from: i64, forward: bool) -> i64 {
+        let view = view.to_string();
+        let from = usize::try_from(from).ok();
+        self.read(|s| s.line_history(&view)?.shown()?.change_row(from, forward))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// Rows of the change `show_line_change` picked, shaped as `diff_lines`.
+    #[func]
+    fn line_change_lines(&self, view: GString, start: i64, count: i64) -> Array<VarDictionary> {
+        let view = view.to_string();
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| {
+            let change = s.line_history(&view)?.shown()?;
+            Some(convert::line_change_lines(change, start, count))
+        })
+        .flatten()
+        .unwrap_or_default()
     }
 
     #[func]

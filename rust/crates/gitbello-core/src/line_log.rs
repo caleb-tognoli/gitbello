@@ -1,6 +1,6 @@
 //! The history of a range of lines: the commits that changed some lines of
 //! a file, each with what it did to them (`git log -L <a>,<b>:<path>`),
-//! as Line history's popover lists them ([`read_line_history`]).
+//! as Line history's panel lists them ([`read_line_history`]).
 //!
 //! git carries the range back through every commit's diff itself, shifting
 //! it when lines are added or removed around it and following the file
@@ -12,21 +12,28 @@
 //! lines, an old HEAD's range on to a new HEAD's).
 //!
 //! A record is `\x1e` + the commit's fields (as the path log prints them,
-//! [`crate::path_log`]) + NUL, then a newline and the commit's patch limited
+//! [`crate::path_log`], then the message's body) + NUL, then a newline and the commit's patch limited
 //! to the range: `diff --git`, `--- a/<old>` (`/dev/null` when the commit
 //! added the lines), `+++ b/<new>`, and the hunks. Records are cut where
-//! the mark follows a newline or a NUL: a subject holds no newline and
-//! every line of a patch starts with its own prefix, so neither can hold
-//! one there.
+//! the mark follows a newline or a NUL: a subject
+//! holds no newline, every line of a patch starts with its own prefix, and a
+//! body with such a line is not a message anyone writes.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::backend::GitBackend;
 use crate::blame::unquote_path;
 use crate::blame_skips::{read_choices, BlameSkips};
 use crate::diff::{parse_diff, DiffContent, DiffKind, DiffLine, DiffTarget, FileDiff, LineKind};
+use crate::draft::xdiff;
+use crate::files;
 use crate::git::{CancelToken, GitError, GitErrorKind};
-use crate::path_log::{PathCommit, PathFile, FORMAT, RECORD_MARK};
+use crate::highlight::detect;
+use crate::highlight::hints::{Syntax, HINT_LINES};
+use crate::highlight::lexer::LineState;
+use crate::highlight::states::{DiffStates, LineStates};
+use crate::path_log::{PathCommit, PathFile, FIELD_SEP, RECORD_MARK};
 use crate::repo::{Change, ParseError};
 
 const WHAT: &str = "line log";
@@ -50,6 +57,12 @@ pub const LINE_LOG_ARGS: &[&str] = &[
     "--dst-prefix=b/",
     FORMAT,
 ];
+
+/// The path log's fields ([`crate::path_log`]), then the message's body.
+const FORMAT: &str = "--format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%(trailers:key=Co-authored-by,valueonly,unfold,separator=%x1d)%x1f%s%x1f%b";
+
+/// Fields of a record before the body.
+const COMMIT_FIELDS: usize = 7;
 
 /// Lines `start` to `end` of a file, numbered from 1, both included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -105,6 +118,8 @@ pub struct LineCommit {
     /// name after the commit, the name before a rename, and the lines it
     /// added and removed in the range).
     pub commit: PathCommit,
+    /// Its message after the subject.
+    pub body: String,
     /// Where the lines are in this commit's version of the file; `None`
     /// when the commit deleted them all.
     pub range: Option<LineRange>,
@@ -132,13 +147,22 @@ impl LineCommit {
         let Some(end) = record.iter().position(|&b| b == 0) else {
             return Err(ParseError::new(WHAT, "commit record without a patch"));
         };
-        let mut commit = PathCommit::parse_fields(&record[..end])?;
+        let mut separators = record[..end]
+            .iter()
+            .enumerate()
+            .filter(|(_, &b)| b == FIELD_SEP)
+            .map(|(at, _)| at);
+        let fields = separators.nth(COMMIT_FIELDS - 1).unwrap_or(end);
+        let body = record.get(fields + 1..end).unwrap_or_default();
+        let body = String::from_utf8_lossy(body).trim().to_owned();
+        let mut commit = PathCommit::parse_fields(&record[..fields])?;
         let rest = &record[end + 1..];
         let start = rest.iter().position(|&b| b != b'\n').unwrap_or(rest.len());
         let patch = rest[start..].to_vec();
         if patch.is_empty() && commit.parents.len() > 1 {
             return Ok(Self {
                 commit,
+                body,
                 range: None,
                 parent_range: None,
                 patch,
@@ -166,6 +190,7 @@ impl LineCommit {
         }];
         Ok(Self {
             commit,
+            body,
             range: hunk_span(&diff, Side::New),
             parent_range: hunk_span(&diff, Side::Old),
             patch,
@@ -177,6 +202,16 @@ impl LineCommit {
 enum Side {
     Old,
     New,
+}
+
+impl Side {
+    /// The number `line` has on this side.
+    fn number(self, line: &DiffLine<'_>) -> Option<u32> {
+        match self {
+            Self::Old => line.old_line,
+            Self::New => line.new_line,
+        }
+    }
 }
 
 /// The lines the hunks cover on one side.
@@ -377,9 +412,6 @@ fn walk_hunk(
     flush(&mut took, &mut run, lines);
 }
 
-/// Changed lines a Line history row shows at most; the rest are counted.
-pub const SHOWN_CHANGE_LINES: usize = 6;
-
 /// Diffs larger than this read as too large for the uncommitted row.
 const UNCOMMITTED_DIFF_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -409,11 +441,117 @@ pub struct LineHistoryRequest {
     pub skips_from: Option<PathBuf>,
 }
 
-/// A removed or added line of a row's change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChangeLine {
-    pub added: bool,
-    pub text: String,
+/// A change to the lines, ready to draw: the lines on both sides (the
+/// unchanged ones too), how they are coloured and the state each starts in.
+/// The states come from the lines alone, so a comment that opened above
+/// them is not known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineDiff {
+    pub diff: FileDiff,
+    pub syntax: Syntax,
+    pub states: DiffStates,
+}
+
+impl LineDiff {
+    pub fn new(diff: FileDiff, path: &Path) -> Self {
+        let hints: Vec<String> = diff
+            .lines(0, diff.line_count())
+            .filter(|l| l.kind != LineKind::Hunk)
+            .take(HINT_LINES)
+            .map(|l| String::from_utf8_lossy(l.text).into_owned())
+            .collect();
+        let syntax = Syntax::new(detect::by_name(path), &hints);
+        let states = DiffStates {
+            old: Some(Arc::new(side_states(&diff, Side::Old, &syntax))),
+            new: Some(Arc::new(side_states(&diff, Side::New, &syntax))),
+        };
+        Self {
+            diff,
+            syntax,
+            states,
+        }
+    }
+
+    /// The diff line of the first row: a lone hunk's header says nothing
+    /// the lines' numbers don't.
+    fn first_line(&self) -> usize {
+        usize::from(self.diff.hunks.len() == 1)
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.diff.line_count().saturating_sub(self.first_line())
+    }
+
+    /// The diff line row `row` shows.
+    pub fn line_of_row(&self, row: usize) -> usize {
+        row + self.first_line()
+    }
+
+    fn is_changed(&self, row: usize) -> bool {
+        self.diff
+            .line(self.line_of_row(row))
+            .is_some_and(|l| matches!(l.kind, LineKind::Added | LineKind::Removed))
+    }
+
+    /// The first row of the next block of changes after row `from` (`None`:
+    /// from the top), or before it, wrapping; `None` without changes.
+    pub fn change_row(&self, from: Option<usize>, forward: bool) -> Option<usize> {
+        let starts: Vec<usize> = (0..self.row_count())
+            .filter(|&row| self.is_changed(row) && (row == 0 || !self.is_changed(row - 1)))
+            .collect();
+        let Some(from) = from else {
+            return if forward {
+                starts.first()
+            } else {
+                starts.last()
+            }
+            .copied();
+        };
+        let next = if forward {
+            starts.iter().find(|&&s| s > from).or(starts.first())
+        } else {
+            let before = starts.iter().rev().find(|&&s| s < from);
+            before.or(starts.last())
+        };
+        next.copied()
+    }
+
+    /// The lines as one side has them, with the first one's number.
+    fn side(&self, side: Side) -> (u32, Vec<&[u8]>) {
+        let mut first = 0;
+        let mut lines = Vec::new();
+        for line in self.diff.lines(0, self.diff.line_count()) {
+            if let Some(number) = side.number(&line) {
+                if lines.is_empty() {
+                    first = number;
+                }
+                lines.push(line.text);
+            }
+        }
+        (first, lines)
+    }
+}
+
+/// The states of one side's lines, lexed from the first of them; the lines
+/// of the file before it (and between hunks) start in the start state.
+fn side_states(diff: &FileDiff, side: Side, syntax: &Syntax) -> LineStates {
+    let mut out = LineStates::default();
+    let mut state = LineState::default();
+    for line in diff.lines(0, diff.line_count()) {
+        let Some(number) = side.number(&line) else {
+            continue;
+        };
+        let index = number.saturating_sub(1) as usize;
+        if index != out.line_count() {
+            state = LineState::default();
+        }
+        while out.line_count() < index {
+            out.push(LineState::default());
+        }
+        out.push(state);
+        state = syntax.next_state(line.text, state);
+    }
+    out
 }
 
 /// A row of Line history: a commit that changed the lines, or the
@@ -424,18 +562,23 @@ pub struct LineEntry {
     pub oid: String,
     pub author: String,
     pub email: String,
+    /// `Co-authored-by` identities (name, email), without the author.
+    pub coauthors: Vec<(String, String)>,
     /// Author time, unix seconds (0 for the uncommitted changes).
     pub time: i64,
     pub subject: String,
+    /// The message after the subject.
+    pub body: String,
     /// The file's name in this version.
     pub path: PathBuf,
+    /// Its name before, when the commit renamed it.
+    pub original_path: Option<PathBuf>,
+    /// What the commit did to the file.
+    pub change: Change,
     /// Where the lines are in this version; `None` when it deleted them.
     pub lines: Option<LineRange>,
-    /// Its removed and added lines among them, in the patch's order, at
-    /// most [`SHOWN_CHANGE_LINES`].
-    pub change: Vec<ChangeLine>,
-    /// The changed lines left out of `change`.
-    pub more: usize,
+    /// The whole change to the lines.
+    pub diff: Arc<LineDiff>,
 }
 
 impl LineEntry {
@@ -445,23 +588,23 @@ impl LineEntry {
 
     fn of_commit(line: LineCommit) -> Result<Self, ParseError> {
         let diff = parse_diff(&line.patch).map_err(|err| ParseError::new(WHAT, err.detail))?;
-        let (change, more) = change_lines(diff.lines(0, diff.line_count()));
         let commit = line.commit;
-        let path = commit
-            .files
-            .first()
-            .map(|f| f.path.clone())
-            .unwrap_or_default();
+        let file = commit.files.into_iter().next();
+        let change = file.as_ref().map_or(Change::Modified, |f| f.change);
+        let (path, original_path) = file.map(|f| (f.path, f.original_path)).unwrap_or_default();
         Ok(Self {
             oid: commit.oid,
             author: commit.author,
             email: commit.email,
+            coauthors: commit.coauthors,
             time: commit.time,
             subject: commit.subject,
+            body: line.body,
+            diff: Arc::new(LineDiff::new(diff, &path)),
             path,
-            lines: line.range,
+            original_path,
             change,
-            more,
+            lines: line.range,
         })
     }
 }
@@ -472,86 +615,276 @@ pub struct LineHistory {
     pub entries: Vec<LineEntry>,
     /// Commits left out because blame skips them.
     pub skipped: usize,
+    /// Where the lines are now in the version they were asked in (the
+    /// working copy for the index); `None` when they are gone from it.
+    pub range: Option<LineRange>,
+    /// The working copy's file as it was read, to carry the lines to a
+    /// later version of it ([`carry_range`]); `None` for a commit's lines.
+    pub working: Option<Arc<Vec<u8>>>,
 }
 
-/// The removed and added lines of `lines`, cut to [`SHOWN_CHANGE_LINES`],
-/// with the count of the rest.
-fn change_lines<'a>(lines: impl Iterator<Item = DiffLine<'a>>) -> (Vec<ChangeLine>, usize) {
-    let mut change = Vec::new();
-    let mut more = 0;
-    for line in lines {
-        let added = match line.kind {
-            LineKind::Added => true,
-            LineKind::Removed => false,
-            _ => continue,
-        };
-        if change.len() < SHOWN_CHANGE_LINES {
-            change.push(ChangeLine {
-                added,
-                text: String::from_utf8_lossy(line.text).into_owned(),
-            });
-        } else {
-            more += 1;
+/// How the lines changed from `older`'s version to `newer`'s, the unchanged
+/// ones included.
+pub fn compare_entries(newer: &LineEntry, older: &LineEntry) -> LineDiff {
+    let (old_start, old) = older.diff.side(Side::New);
+    let (new_start, new) = newer.diff.side(Side::New);
+    let mut rows = PatchRows::new(old_start.max(1), new_start.max(1));
+    let mut at = 0;
+    for change in line_changes(&old, &new) {
+        for text in &new[at..change.new] {
+            rows.push(LineKind::Context, text, false);
+        }
+        rows.push_change(&old, &new, &change);
+        at = change.new + change.new_count;
+    }
+    for text in &new[at..] {
+        rows.push(LineKind::Context, text, false);
+    }
+    LineDiff::new(rows.diff(), &newer.path)
+}
+
+/// Carries `range`, lines of `old`, to where they are in `new`, another
+/// version of the file (an edit, a commit checked out); `None` when they
+/// were all deleted.
+pub fn carry_range(old: &[u8], new: &[u8], range: LineRange) -> Option<LineRange> {
+    if old == new {
+        return Some(range);
+    }
+    let (old, new) = (file_lines(old), file_lines(new));
+    let mut rows = PatchRows::new(1, 1);
+    for change in line_changes(&old, &new) {
+        rows.jump(line_number(change.old), line_number(change.new));
+        rows.push_change(&old, &new, &change);
+    }
+    map_range(&rows.diff(), range, Direction::Forward)
+}
+
+/// The changes between two lists of lines; a line whose ending alone
+/// changed is the same line.
+fn line_changes(old: &[&[u8]], new: &[&[u8]]) -> Vec<xdiff::Change> {
+    let options = xdiff::Options {
+        algorithm: xdiff::Algorithm::Histogram,
+        ..xdiff::Options::default()
+    };
+    let plain = |lines: &[&'_ [u8]]| -> Vec<Vec<u8>> {
+        lines.iter().map(|l| without_cr(l).to_vec()).collect()
+    };
+    let (old, new) = (plain(old), plain(new));
+    let old: Vec<&[u8]> = old.iter().map(Vec::as_slice).collect();
+    let new: Vec<&[u8]> = new.iter().map(Vec::as_slice).collect();
+    xdiff::changes(&old, &new, &options)
+}
+
+fn without_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// The lines of `text`, without their `\n`.
+fn file_lines(text: &[u8]) -> Vec<&[u8]> {
+    let text = text.strip_suffix(b"\n").unwrap_or(text);
+    if text.is_empty() {
+        return Vec::new();
+    }
+    text.split(|&b| b == b'\n').collect()
+}
+
+fn line_number(index: usize) -> u32 {
+    u32::try_from(index + 1).unwrap_or(u32::MAX)
+}
+
+/// Builds a patch line by line: each row knows the next line of both sides,
+/// so a jump starts a hunk of its own.
+struct PatchRows<'a> {
+    /// The next line of each side.
+    old: u32,
+    new: u32,
+    /// Finished hunks, then the one being built.
+    out: Vec<u8>,
+    hunk: Vec<(LineKind, &'a [u8], bool)>,
+    hunk_at: (u32, u32),
+}
+
+impl<'a> PatchRows<'a> {
+    fn new(old: u32, new: u32) -> Self {
+        Self {
+            old,
+            new,
+            out: Vec::new(),
+            hunk: Vec::new(),
+            hunk_at: (old, new),
         }
     }
-    (change, more)
-}
 
-/// The lines of the runs of changes in `diff` (HEAD → working copy) that
-/// touch lines `range` of the working copy: a run adds a line inside it,
-/// removes a line of `head_range` (HEAD's lines the range came from), or
-/// only removes lines from between two of its lines.
-fn uncommitted_lines(
-    diff: &FileDiff,
-    range: LineRange,
-    head_range: Option<LineRange>,
-) -> Vec<DiffLine<'_>> {
-    let mut kept = Vec::new();
-    let line_count = diff.line_count();
-    for (index, hunk) in diff.hunks.iter().enumerate() {
-        let end = diff.hunks.get(index + 1).map_or(line_count, |h| h.line);
-        // The working copy's line before the current run.
-        let mut after = if hunk.new_count == 0 {
-            hunk.new_start
-        } else {
-            hunk.new_start.saturating_sub(1)
-        };
-        let mut run: Vec<DiffLine<'_>> = Vec::new();
-        let mut touches = false;
-        let lines = diff.lines(hunk.line + 1, end.saturating_sub(hunk.line + 1));
-        for line in lines.chain(std::iter::once(DiffLine {
-            kind: LineKind::Context,
-            old_line: None,
-            new_line: None,
-            text: b"",
-            no_newline: false,
-        })) {
-            match line.kind {
-                LineKind::Added => {
-                    touches |= line.new_line.is_some_and(|n| range.contains(n));
-                    run.push(line);
-                }
-                LineKind::Removed => {
-                    touches |= line
-                        .old_line
-                        .zip(head_range)
-                        .is_some_and(|(n, r)| r.contains(n));
-                    run.push(line);
-                }
-                _ => {
-                    let removed_only = run.iter().all(|l| l.kind == LineKind::Removed);
-                    let inside = range.start <= after && after < range.end;
-                    if touches || (!run.is_empty() && removed_only && inside) {
-                        kept.append(&mut run);
-                    }
-                    run.clear();
-                    touches = false;
-                    after = line.new_line.unwrap_or(after);
-                }
+    /// Moves to line `old` and `new`, ending the hunk unless it goes on there.
+    fn jump(&mut self, old: u32, new: u32) {
+        if (old, new) != (self.old, self.new) {
+            self.end_hunk();
+            (self.old, self.new) = (old, new);
+        }
+    }
+
+    fn push(&mut self, kind: LineKind, text: &'a [u8], no_newline: bool) {
+        if self.hunk.is_empty() {
+            self.hunk_at = (self.old, self.new);
+        }
+        self.hunk.push((kind, text, no_newline));
+        self.old += u32::from(kind != LineKind::Added);
+        self.new += u32::from(kind != LineKind::Removed);
+    }
+
+    fn push_change(&mut self, old: &[&'a [u8]], new: &[&'a [u8]], change: &xdiff::Change) {
+        for text in &old[change.old..change.old + change.old_count] {
+            self.push(LineKind::Removed, text, false);
+        }
+        for text in &new[change.new..change.new + change.new_count] {
+            self.push(LineKind::Added, text, false);
+        }
+    }
+
+    fn end_hunk(&mut self) {
+        if self.hunk.is_empty() {
+            return;
+        }
+        let count = |other: LineKind| self.hunk.iter().filter(|(k, ..)| *k != other).count();
+        let (old_count, new_count) = (count(LineKind::Added), count(LineKind::Removed));
+        // A side without lines is named by the line before it.
+        let start = |at: u32, count: usize| if count == 0 { at.saturating_sub(1) } else { at };
+        let header = format!(
+            "@@ -{},{old_count} +{},{new_count} @@\n",
+            start(self.hunk_at.0, old_count),
+            start(self.hunk_at.1, new_count),
+        );
+        self.out.extend_from_slice(header.as_bytes());
+        for (kind, text, no_newline) in self.hunk.drain(..) {
+            self.out.push(match kind {
+                LineKind::Added => b'+',
+                LineKind::Removed => b'-',
+                _ => b' ',
+            });
+            self.out.extend_from_slice(text);
+            self.out.push(b'\n');
+            if no_newline {
+                self.out
+                    .extend_from_slice(b"\\ No newline at end of file\n");
             }
         }
     }
-    kept
+
+    fn diff(mut self) -> FileDiff {
+        self.end_hunk();
+        parse_diff(&self.out).unwrap_or_default()
+    }
+}
+
+/// `diff` (HEAD → working copy) limited to lines `range` of the working
+/// copy, as `git log -L` limits a commit's: the unchanged lines among them,
+/// and the runs of changes that touch them, whole. A run touches them when
+/// it adds a line inside the range, removes a line of `head_range` (HEAD's
+/// lines the range came from), or only removes lines from between two of
+/// its lines. `working` is the file, for the unchanged lines the diff leaves
+/// out (without it, they are left out here too).
+fn uncommitted_change<'a>(
+    diff: &'a FileDiff,
+    range: LineRange,
+    head_range: Option<LineRange>,
+    working: Option<&'a [u8]>,
+) -> FileDiff {
+    let file = working.map(file_lines).unwrap_or_default();
+    let line_count = diff.line_count();
+    // Lines git converted (`core.autocrlf`) have no `\r` in the diff.
+    let keeps_cr = diff
+        .lines(0, line_count)
+        .any(|l| l.kind != LineKind::Hunk && l.text.ends_with(b"\r"));
+    let mut rows = PatchRows::new(1, 1);
+    // The next line of each side the walk has not passed.
+    let (mut old_at, mut new_at) = (1u32, 1u32);
+    // The unchanged lines the diff leaves out, `count` from there.
+    let gap = |rows: &mut PatchRows<'a>, old_at: u32, new_at: u32, end: u32| {
+        for new in new_at.max(range.start)..end.min(range.end.saturating_add(1)) {
+            let Some(text) = file.get(new as usize - 1) else {
+                break;
+            };
+            rows.jump(old_at + (new - new_at), new);
+            let text = if keeps_cr { text } else { without_cr(text) };
+            rows.push(LineKind::Context, text, false);
+        }
+    };
+    for (index, hunk) in diff.hunks.iter().enumerate() {
+        // A side without lines is named by the line before it.
+        let first = |start: u32, count: u32| start + u32::from(count == 0);
+        let new_start = first(hunk.new_start, hunk.new_count);
+        gap(&mut rows, old_at, new_at, new_start);
+        (old_at, new_at) = (first(hunk.old_start, hunk.old_count), new_start);
+        let end = diff.hunks.get(index + 1).map_or(line_count, |h| h.line);
+        let mut run: Vec<DiffLine<'_>> = Vec::new();
+        for line in diff.lines(hunk.line + 1, end.saturating_sub(hunk.line + 1)) {
+            if line.kind != LineKind::Context {
+                run.push(line);
+                continue;
+            }
+            take_run(
+                &mut rows,
+                &mut run,
+                (&mut old_at, &mut new_at),
+                range,
+                head_range,
+            );
+            if range.contains(new_at) {
+                rows.jump(old_at, new_at);
+                rows.push(line.kind, line.text, line.no_newline);
+            }
+            old_at += 1;
+            new_at += 1;
+        }
+        take_run(
+            &mut rows,
+            &mut run,
+            (&mut old_at, &mut new_at),
+            range,
+            head_range,
+        );
+    }
+    gap(&mut rows, old_at, new_at, u32::MAX);
+    rows.diff()
+}
+
+/// Ends a run of changed lines that starts at line `at` of both sides:
+/// adds it to `rows` when it touches the range ([`uncommitted_change`]).
+fn take_run<'a>(
+    rows: &mut PatchRows<'a>,
+    run: &mut Vec<DiffLine<'a>>,
+    (old_at, new_at): (&mut u32, &mut u32),
+    range: LineRange,
+    head_range: Option<LineRange>,
+) {
+    if run.is_empty() {
+        return;
+    }
+    let inside = |line: &DiffLine<'_>| match line.kind {
+        LineKind::Added => line.new_line.is_some_and(|n| range.contains(n)),
+        _ => (line.old_line.zip(head_range)).is_some_and(|(n, r)| r.contains(n)),
+    };
+    let removed_only = run.iter().all(|l| l.kind == LineKind::Removed);
+    let between = range.start < *new_at && *new_at <= range.end;
+    let touches = run.iter().any(inside) || (removed_only && between);
+    if touches {
+        rows.jump(*old_at, *new_at);
+    }
+    for line in run.drain(..) {
+        if touches {
+            rows.push(line.kind, line.text, line.no_newline);
+        }
+        *old_at += u32::from(line.kind == LineKind::Removed);
+        *new_at += u32::from(line.kind == LineKind::Added);
+    }
+}
+
+/// The working copy's file (empty when it is gone), unless it is too large
+/// to diff.
+fn read_working(path: &Path) -> Option<Arc<Vec<u8>>> {
+    let (bytes, longer) =
+        files::read_limited(path, UNCOMMITTED_DIFF_LIMIT as u64).unwrap_or_default();
+    (!longer).then(|| Arc::new(bytes))
 }
 
 /// Line history: the commits that changed lines `request.range` of the
@@ -564,6 +897,56 @@ pub fn read_line_history(
     request: &LineHistoryRequest,
     cancel: &CancelToken,
 ) -> Result<LineHistory, GitError> {
+    // Read before the diffs: an edit meanwhile is found by the next refresh,
+    // which compares with what was read here.
+    let working = match request.source {
+        LineSource::Commit(_) => None,
+        LineSource::Working | LineSource::Index => read_working(&toplevel.join(&request.path)),
+    };
+    read_from(backend, toplevel, request, working, cancel)
+}
+
+/// Reads `last`, the history [`read_line_history`] read for `request`,
+/// again: the lines are carried to where edits, commits and checkouts moved
+/// them in the working copy. Lines that are gone from it have no rows and
+/// no range; keep `last` to find them once an undo brings them back.
+pub fn reread_line_history(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    request: &LineHistoryRequest,
+    last: &LineHistory,
+    cancel: &CancelToken,
+) -> Result<LineHistory, GitError> {
+    let (LineSource::Working | LineSource::Index, Some(range)) = (&request.source, last.range)
+    else {
+        return read_line_history(backend, toplevel, request, cancel);
+    };
+    let working = read_working(&toplevel.join(&request.path));
+    let range = match (&last.working, &working) {
+        (Some(old), Some(new)) => carry_range(old, new, range),
+        _ => Some(range),
+    };
+    let Some(range) = range else {
+        return Ok(LineHistory {
+            working,
+            ..LineHistory::default()
+        });
+    };
+    let request = LineHistoryRequest {
+        source: LineSource::Working,
+        range,
+        ..request.clone()
+    };
+    read_from(backend, toplevel, &request, working, cancel)
+}
+
+fn read_from(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    request: &LineHistoryRequest,
+    working: Option<Arc<Vec<u8>>>,
+    cancel: &CancelToken,
+) -> Result<LineHistory, GitError> {
     let target = |kind: DiffKind| DiffTarget {
         kind,
         path: request.path.clone(),
@@ -571,9 +954,15 @@ pub fn read_line_history(
         commit: None,
         ignore_whitespace: false,
     };
-    let mut history = LineHistory::default();
+    let mut history = LineHistory {
+        working,
+        ..LineHistory::default()
+    };
     let (start, range) = match &request.source {
-        LineSource::Commit(oid) => (oid.clone(), Some(request.range)),
+        LineSource::Commit(oid) => {
+            history.range = Some(request.range);
+            (oid.clone(), Some(request.range))
+        }
         LineSource::Working | LineSource::Index => {
             let range = if request.source == LineSource::Index {
                 let unstaged = backend.diff(
@@ -595,6 +984,7 @@ pub fn read_line_history(
             let Some(range) = range else {
                 return Ok(history);
             };
+            history.range = Some(range);
             let head = backend.diff(
                 toplevel,
                 &target(DiffKind::Head),
@@ -603,19 +993,26 @@ pub fn read_line_history(
             )?;
             if head.content == DiffContent::Text {
                 let head_range = map_range(&head, range, Direction::Back);
-                let (change, more) =
-                    change_lines(uncommitted_lines(&head, range, head_range).into_iter());
-                if !change.is_empty() {
+                let working = history.working.as_deref().map(Vec::as_slice);
+                let change = uncommitted_change(&head, range, head_range, working);
+                if change.additions + change.deletions > 0 {
                     history.entries.push(LineEntry {
                         oid: String::new(),
                         author: String::new(),
                         email: String::new(),
+                        coauthors: Vec::new(),
                         time: 0,
                         subject: String::new(),
+                        body: String::new(),
                         path: request.path.clone(),
+                        original_path: None,
+                        change: if head.header.new_file {
+                            Change::Added
+                        } else {
+                            Change::Modified
+                        },
                         lines: Some(range),
-                        change,
-                        more,
+                        diff: Arc::new(LineDiff::new(change, &request.path)),
                     });
                 }
                 // A file added since HEAD has no history behind it.
@@ -673,6 +1070,7 @@ mod tests {
             "1700000000",
             "",
             subject,
+            "Why it retries.\n\nRefs: 3\n",
         ];
         out.extend_from_slice(fields.join("\x1f").as_bytes());
         out.push(0);
@@ -718,6 +1116,7 @@ mod tests {
         let commit = LineCommit::parse(&record(A, B, "Retry", EDIT)).expect("parse");
         assert_eq!(commit.commit.oid, A);
         assert_eq!(commit.commit.subject, "Retry");
+        assert_eq!(commit.body, "Why it retries.\n\nRefs: 3");
         let file = &commit.commit.files[0];
         assert_eq!(file.change, Change::Modified);
         assert_eq!(file.path, PathBuf::from("src/login.rs"));
@@ -904,62 +1303,105 @@ mod tests {
         );
     }
 
-    fn uncommitted(patch: &str, range: (u32, u32)) -> Vec<String> {
-        let diff = diff_of(patch);
-        let range = LineRange::new(range.0, range.1).expect("range");
-        let head = map_range(&diff, range, Direction::Back);
-        uncommitted_lines(&diff, range, head)
-            .iter()
+    fn rows(diff: &FileDiff) -> Vec<String> {
+        diff.lines(0, diff.line_count())
             .map(|l| {
-                let sign = if l.kind == LineKind::Added { '+' } else { '-' };
-                format!("{sign}{}", String::from_utf8_lossy(l.text))
+                let text = String::from_utf8_lossy(l.text);
+                match l.kind {
+                    LineKind::Added => format!("+{text}"),
+                    LineKind::Removed => format!("-{text}"),
+                    LineKind::Hunk => text.into_owned(),
+                    _ => format!(" {text}"),
+                }
             })
             .collect()
     }
 
-    #[test]
-    fn uncommitted_lines_keep_the_runs_that_touch_the_range() {
-        // Working lines: 1 2 3a 3b 3c 5 6 7 8 8a 9 10.
-        assert_eq!(
-            uncommitted(CHANGES, (3, 4)),
-            ["-3", "-4", "+3a", "+3b", "+3c"]
-        );
-        // Working lines 9 to 11 are 8, 8a and 9.
-        assert_eq!(uncommitted(CHANGES, (9, 11)), ["+8a"]);
-        // Unchanged lines: nothing uncommitted.
-        assert!(uncommitted(CHANGES, (6, 8)).is_empty());
-        // Both runs.
-        assert_eq!(uncommitted(CHANGES, (1, 12)).len(), 6);
-        // A line added at the edge of the range is in it.
-        assert_eq!(uncommitted(CHANGES, (10, 10)), ["+8a"]);
+    /// The working copy of [`CHANGES`].
+    const WORKING: &[u8] = b"1\n2\n3a\n3b\n3c\n5\n6\n7\n8\n8a\n9\n10\n";
+
+    fn uncommitted(patch: &str, range: (u32, u32), working: Option<&[u8]>) -> Vec<String> {
+        let diff = diff_of(patch);
+        let range = LineRange::new(range.0, range.1).expect("range");
+        let head = map_range(&diff, range, Direction::Back);
+        rows(&uncommitted_change(&diff, range, head, working))
     }
 
     #[test]
-    fn uncommitted_lines_keep_a_removal_between_two_of_the_lines() {
+    fn the_uncommitted_change_keeps_the_runs_that_touch_the_range() {
+        let change = |a: u32, b: u32| uncommitted(CHANGES, (a, b), Some(WORKING));
+        // One line of a run brings the whole run.
+        assert_eq!(
+            change(3, 3),
+            ["@@ -3,2 +3,3 @@", "-3", "-4", "+3a", "+3b", "+3c"]
+        );
+        // Unchanged lines among them stay, also those between the hunks.
+        assert_eq!(
+            change(5, 11),
+            [
+                "@@ -3,7 +3,9 @@",
+                "-3",
+                "-4",
+                "+3a",
+                "+3b",
+                "+3c",
+                " 5",
+                " 6",
+                " 7",
+                " 8",
+                "+8a",
+                " 9"
+            ]
+        );
+        assert_eq!(change(10, 12)[1..], ["+8a", " 9", " 10"]);
+        // Unchanged lines only: nothing uncommitted.
+        assert_eq!(change(6, 8), ["@@ -5,3 +6,3 @@", " 5", " 6", " 7"]);
+        // Without the file, the line between the hunks splits them.
+        let split = uncommitted(CHANGES, (6, 10), None);
+        assert_eq!(
+            split,
+            [
+                "@@ -5,2 +6,2 @@",
+                " 5",
+                " 6",
+                "@@ -8,1 +9,2 @@",
+                " 8",
+                "+8a"
+            ]
+        );
+        // Line endings git converts are not in the diff.
+        let crlf = String::from_utf8_lossy(WORKING).replace('\n', "\r\n");
+        let converted = uncommitted(CHANGES, (8, 10), Some(crlf.as_bytes()));
+        assert_eq!(converted[1..], [" 7", " 8", "+8a"]);
+    }
+
+    #[test]
+    fn the_uncommitted_change_keeps_a_removal_between_two_of_the_lines() {
         // Working lines: 1 2 5 (3 and 4 removed after 2).
         let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -2,4 +2,2 @@\n 2\n-3\n-4\n 5\n";
-        assert_eq!(uncommitted(patch, (2, 3)), ["-3", "-4"]);
-        assert!(uncommitted(patch, (3, 3)).is_empty());
-        assert!(uncommitted(patch, (1, 2)).is_empty());
+        assert_eq!(
+            uncommitted(patch, (2, 3), None),
+            ["@@ -2,4 +2,2 @@", " 2", "-3", "-4", " 5"]
+        );
+        assert_eq!(uncommitted(patch, (3, 3), None)[1..], [" 5"]);
+        assert_eq!(uncommitted(patch, (1, 2), None)[1..], [" 2"]);
     }
 
     #[test]
-    fn change_lines_are_cut_and_counted() {
-        let mut patch = String::from("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,4 +1,5 @@\n");
-        for n in 1..=4 {
-            patch.push_str(&format!("-old {n}\n"));
-        }
-        for n in 1..=5 {
-            patch.push_str(&format!("+new {n}\n"));
-        }
-        let diff = diff_of(&patch);
-        let (change, more) = change_lines(diff.lines(0, diff.line_count()));
-        assert_eq!(change.len(), SHOWN_CHANGE_LINES);
-        assert_eq!(more, 3);
-        assert!(!change[0].added);
-        assert_eq!(change[0].text, "old 1");
-        assert!(change[5].added);
-        assert_eq!(change[5].text, "new 2");
+    fn lines_are_carried_to_a_later_version() {
+        let carry = |old: &str, new: &str, range: (u32, u32)| {
+            let range = LineRange::new(range.0, range.1).expect("range");
+            carry_range(old.as_bytes(), new.as_bytes(), range).map(|r| (r.start, r.end))
+        };
+        let old = "a\nb\nc\nd\n";
+        assert_eq!(carry(old, old, (2, 3)), Some((2, 3)));
+        assert_eq!(carry(old, "x\ny\na\nb\nc\nd\n", (2, 3)), Some((4, 5)));
+        assert_eq!(carry(old, "a\nb\nb2\nc\nd\n", (2, 3)), Some((2, 4)));
+        assert_eq!(carry(old, "a\nB\nC\nC2\nd\n", (2, 3)), Some((2, 4)));
+        assert_eq!(carry(old, "a\nd\n", (2, 3)), None);
+        assert_eq!(carry(old, "", (2, 3)), None);
+        // Other line endings are no change.
+        assert_eq!(carry(old, "x\r\na\r\nb\r\nc\r\nd", (2, 4)), Some((3, 5)));
     }
 
     #[test]
@@ -969,22 +1411,53 @@ mod tests {
         assert_eq!(entry.oid, A);
         assert_eq!(entry.subject, "Retry");
         assert_eq!(entry.path, PathBuf::from("src/login.rs"));
+        assert_eq!(entry.change, Change::Modified);
         assert_eq!(entry.lines, LineRange::new(40, 43));
-        let shown: Vec<(bool, &str)> = entry
-            .change
-            .iter()
-            .map(|c| (c.added, c.text.as_str()))
-            .collect();
+        assert!(!entry.is_uncommitted());
+        // The lone hunk's header is no row.
+        assert_eq!(entry.diff.row_count(), 5);
+        assert_eq!(entry.diff.line_of_row(0), 1);
+        assert_eq!(entry.diff.change_row(None, true), Some(1));
+        assert_eq!(entry.diff.change_row(Some(1), false), Some(1), "wraps");
+        assert_eq!(entry.diff.syntax.language, detect::by_name(&entry.path));
+        assert!(entry.diff.syntax.language.is_some());
+    }
+
+    #[test]
+    fn two_rows_compare_as_the_lines_were_in_each() {
+        let entry = |oid: &str, patch: &str| {
+            let commit = LineCommit::parse(&record(oid, B, "s", patch)).expect("parse");
+            LineEntry::of_commit(commit).expect("entry")
+        };
+        let (newer, older) = (entry(A, EDIT), entry(C, ADD));
+        let diff = compare_entries(&newer, &older);
         assert_eq!(
-            shown,
+            rows(&diff.diff),
             [
-                (false, "    auth()"),
-                (true, "    retry(auth)"),
-                (true, "    log()")
+                "@@ -3,3 +40,4 @@",
+                " fn login() {",
+                "-    auth()",
+                "+    retry(auth)",
+                "+    log()",
+                " }"
             ]
         );
-        assert_eq!(entry.more, 0);
-        assert!(!entry.is_uncommitted());
+        let same = compare_entries(&newer, &newer);
+        assert_eq!((same.diff.additions, same.diff.deletions), (0, 0));
+        assert_eq!(same.row_count(), 4);
+    }
+
+    #[test]
+    fn lines_inside_a_comment_opened_among_them_start_in_it() {
+        let patch = "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n\
+            @@ -7,3 +7,3 @@\n /* one\n-two\n+2\n three */\n";
+        let commit = LineCommit::parse(&record(A, B, "s", patch)).expect("parse");
+        let entry = LineEntry::of_commit(commit).expect("entry");
+        let before = |removed, old, new| entry.diff.states.before(removed, old, new);
+        assert!(before(false, Some(7), Some(7)).is_start());
+        assert!(!before(true, Some(8), None).is_start());
+        assert!(!before(false, None, Some(8)).is_start());
+        assert!(!before(false, Some(9), Some(9)).is_start());
     }
 
     #[test]

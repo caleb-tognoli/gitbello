@@ -321,6 +321,11 @@ func _on_card_menu(_file: int, path: String, at: Vector2) -> void:
 	_file_menu.open(Menus.file_at_commit([&"folded.fold_file"]), at)
 
 
+## The diff over the view's panel (Line history).
+func panel_split() -> BottomSplit:
+	return %DiffSplit
+
+
 func file_list() -> CommitFileList:
 	return _files
 

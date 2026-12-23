@@ -207,6 +207,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"blame.toggle_skip": &"Skip",
 	&"line_history.open": &"History",
 	&"line_history.show_changes": &"FileHistory",
+	&"line_history.blame": &"Blame",
 	&"line_history.show_in_history": &"History",
 	&"line_history.copy_hash": &"Hash",
 	&"shelf.restore": &"Restore",

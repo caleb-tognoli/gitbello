@@ -199,10 +199,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ### Line history
 - **Line history** (Ctrl+Alt+H, in the blame's menu and first in a diff's History of ▸)
-  lists the commits that changed the selected lines, or the caret's, each with its change
-  to them, in a popover over the blame: uncommitted edits first, merges and skipped commits left out.
-  A row blames that version with the caret on the lines; its menu has Show changes, Open
-  in History and Copy commit hash. From a diff it opens File history at that version.
+  lists the commits that changed the selected lines, or the caret's, in a panel under the
+  diff, with the selected commit's whole change to them beside it: uncommitted edits first,
+  merges and skipped commits left out. It works in place in Changes, Shelves, History,
+  Compare, Search and File history, and each view keeps its own.
+- Select two rows to see how the lines changed between them. A row's menu has Show changes,
+  Blame this version, Open in History, Copy and Open on the remote's host.
+- It stays on its lines while you go on, and updates as you edit, commit and switch
+  branches. Drag its top edge to resize it; Esc in it closes it.
 - Blame uses the same diff algorithm as the diffs (histogram unless `diff.algorithm`
   says otherwise), and a missing or broken `blame.ignoreRevsFile` no longer fails it.
 - File history's blame comes back on the same line after a restart.

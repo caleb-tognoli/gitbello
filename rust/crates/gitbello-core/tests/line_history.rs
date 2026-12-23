@@ -4,14 +4,17 @@
 
 use crate::support;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::CliBackend;
 use gitbello_core::blame_skips;
+use gitbello_core::diff::LineKind;
 use gitbello_core::git::CancelToken;
+use gitbello_core::jobs::RefreshSet;
 use gitbello_core::line_log::{
-    read_line_history, LineHistory, LineHistoryRequest, LineRange, LineSource,
+    read_line_history, LineDiff, LineEntry, LineHistory, LineHistoryRequest, LineRange, LineSource,
 };
+use gitbello_core::runtime::Runtime;
 use support::rt::{open, poll_until};
 use support::TestRepo;
 
@@ -53,12 +56,22 @@ fn subjects(history: &LineHistory) -> Vec<String> {
         .collect()
 }
 
-/// A row's change as `-text` / `+text` lines.
-fn change(history: &LineHistory, row: usize) -> Vec<String> {
-    history.entries[row]
-        .change
-        .iter()
-        .map(|c| format!("{}{}", if c.added { '+' } else { '-' }, c.text))
+/// A row's change to the lines, as a patch's lines without the hunk header.
+fn change(entry: &LineEntry) -> Vec<String> {
+    lines(&entry.diff)
+}
+
+fn lines(diff: &LineDiff) -> Vec<String> {
+    (0..diff.row_count())
+        .filter_map(|row| diff.diff.line(diff.line_of_row(row)))
+        .map(|l| {
+            let sign = match l.kind {
+                LineKind::Added => '+',
+                LineKind::Removed => '-',
+                _ => ' ',
+            };
+            format!("{sign}{}", String::from_utf8_lossy(l.text))
+        })
         .collect()
 }
 
@@ -131,11 +144,22 @@ fn line_history_lists_commits_uncommitted_changes_and_reads_in_the_runtime() {
         subjects(&history),
         ["Make login public", "Reformat", "Retry auth", "Add login"]
     );
-    assert_eq!(change(&history, 0), ["-fn login() {", "+pub fn login() {"]);
+    assert_eq!(
+        change(&history.entries[0]),
+        [
+            "-fn login() {",
+            "+pub fn login() {",
+            "     retry( auth )",
+            " }"
+        ]
+    );
     let added = &history.entries[3];
     assert_eq!(added.path, PathBuf::from("f.rs"));
     assert_eq!(added.lines, Some(range(3, 5)));
-    assert_eq!(change(&history, 3), ["+fn login() {", "+    auth()", "+}"]);
+    assert_eq!(
+        change(&history.entries[3]),
+        ["+fn login() {", "+    auth()", "+}"]
+    );
     assert_eq!(history.skipped, 0);
 
     // From an older version, under the name it had there.
@@ -176,8 +200,13 @@ fn line_history_lists_commits_uncommitted_changes_and_reads_in_the_runtime() {
         ]
     );
     assert_eq!(
-        change(&working, 0),
-        ["-    retry( auth )", "+    retry( auth, 3 )"]
+        change(&working.entries[0]),
+        [
+            " pub fn login() {",
+            "-    retry( auth )",
+            "+    retry( auth, 3 )",
+            " }"
+        ]
     );
     assert_eq!(working.entries[0].lines, Some(range(5, 7)));
     // Lines the working copy didn't change: no uncommitted row.
@@ -192,8 +221,13 @@ fn line_history_lists_commits_uncommitted_changes_and_reads_in_the_runtime() {
     assert_eq!(subjects(&staged)[0], "(uncommitted)");
     assert_eq!(staged.entries[0].lines, Some(range(7, 9)));
     assert_eq!(
-        change(&staged, 0),
-        ["-    retry( auth )", "+    retry( auth, 3 )"]
+        change(&staged.entries[0]),
+        [
+            " pub fn login() {",
+            "-    retry( auth )",
+            "+    retry( auth, 3 )",
+            " }"
+        ]
     );
     assert_eq!(staged.entries.len(), 5);
 
@@ -202,31 +236,113 @@ fn line_history_lists_commits_uncommitted_changes_and_reads_in_the_runtime() {
     repo.git(&["add", "--", "new.txt"]);
     let new_file = read(&repo, "new.txt", LineSource::Working, range(1, 2), false);
     assert_eq!(subjects(&new_file), ["(uncommitted)"]);
-    assert_eq!(change(&new_file, 0), ["+one", "+two"]);
+    assert_eq!(change(&new_file.entries[0]), ["+one", "+two"]);
 
-    // The runtime reads it as a job, keeps the same request, and closes it.
+    // The runtime keeps one per view. A commit's lines are read once.
     let (mut rt, key) = open(&repo);
-    let job = rt.open_line_history(
-        &key,
-        PathBuf::from(MOVED),
-        LineSource::Commit(head),
-        range(5, 7),
-    );
+    let path = || PathBuf::from(MOVED);
+    let source = LineSource::Commit(head);
+    let job = rt.open_line_history(&key, "history", path(), source.clone(), range(5, 7));
     assert!(job.is_some());
+    // The working copy's lines are the staged ones, two lines further down.
+    rt.open_line_history(&key, "changes", path(), LineSource::Index, range(5, 7));
     poll_until(&mut rt, |rt, _| {
-        rt.repo(&key)
-            .and_then(|s| s.line_history())
-            .is_some_and(|h| !h.is_loading())
+        rows(rt, &key, "history").len() == 4 && rows(rt, &key, "changes").len() == 5
     });
-    let state = rt.repo(&key).and_then(|s| s.line_history()).expect("open");
-    assert!(state.error().is_none());
-    assert_eq!(state.history().map(|h| h.entries.len()), Some(4));
-    let request = state.request().clone();
     assert_eq!(
-        rt.open_line_history(&key, request.path, request.source, request.range),
+        rt.open_line_history(&key, "history", path(), source, range(5, 7)),
         None,
         "the same lines read again"
     );
-    rt.close_line_history(&key);
-    assert!(rt.repo(&key).is_some_and(|s| s.line_history().is_none()));
+    let now = |rt: &Runtime| {
+        let state = rt.repo(&key).and_then(|s| s.line_history("changes"));
+        let state = state.expect("open");
+        assert!(state.error().is_none());
+        (state.request().range, state.is_gone())
+    };
+    assert_eq!(now(&rt), (range(7, 9), false));
+
+    // A row's change, two rows compared, and a row that is not there.
+    let oid = |rt: &Runtime, row: usize| {
+        let state = rt.repo(&key).and_then(|s| s.line_history("changes"));
+        state.expect("open").history().expect("read").entries[row]
+            .oid
+            .clone()
+    };
+    let (public, first) = (oid(&rt, 1), oid(&rt, 4));
+    let shown = rt.show_line_change(&key, "changes", &public, None);
+    assert_eq!(
+        lines(&shown.expect("shown")),
+        [
+            "-fn login() {",
+            "+pub fn login() {",
+            "     retry( auth )",
+            " }"
+        ]
+    );
+    let compared = rt.show_line_change(&key, "changes", "", Some(&first));
+    assert_eq!(
+        lines(&compared.expect("compared")),
+        [
+            "-fn login() {",
+            "-    auth()",
+            "+pub fn login() {",
+            "+    retry( auth, 3 )",
+            " }"
+        ]
+    );
+    assert!(rt
+        .show_line_change(&key, "changes", "nothing", None)
+        .is_none());
+
+    // An edit above moves them; a commit turns the uncommitted row into its
+    // own.
+    repo.write(MOVED, &format!("top\n{edited}"));
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| now(rt).0 == range(6, 8));
+    repo.git(&["commit", "-qam", "Three tries"]);
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| {
+        rows(rt, &key, "changes").first().map(String::as_str) == Some("Three tries")
+    });
+    assert_eq!(rows(&rt, &key, "changes").len(), 5);
+
+    // Deleted lines keep their last rows, and are found again once back.
+    // Held meanwhile, nothing is read.
+    rt.hold_line_history(&key, "changes", true);
+    repo.write(MOVED, "top\n1\n2\na\nb\nZ\n");
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.status())
+            .is_some_and(|s| !s.changes.is_empty())
+    });
+    assert_eq!(now(&rt), (range(6, 8), false));
+    rt.hold_line_history(&key, "changes", false);
+    poll_until(&mut rt, |rt, _| now(rt).1);
+    assert_eq!(rows(&rt, &key, "changes").len(), 5);
+    repo.write(MOVED, &format!("top\ntop\n{edited}"));
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| now(rt) == (range(7, 9), false));
+
+    // A commit blame skips leaves every view's rows.
+    rt.set_blame_skip(&key, &reformat, true);
+    poll_until(&mut rt, |rt, _| {
+        rows(rt, &key, "history").len() == 3 && rows(rt, &key, "changes").len() == 4
+    });
+
+    rt.close_line_history(&key, "changes");
+    let open = |view: &str| {
+        rt.repo(&key)
+            .is_some_and(|s| s.line_history(view).is_some())
+    };
+    assert!(!open("changes") && open("history"));
+}
+
+/// The rows of a view's line history in the runtime.
+fn rows(rt: &Runtime, key: &Path, view: &str) -> Vec<String> {
+    rt.repo(key)
+        .and_then(|s| s.line_history(view)?.history())
+        .map(subjects)
+        .unwrap_or_default()
 }

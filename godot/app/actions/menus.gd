@@ -304,6 +304,15 @@ static func copy_commit() -> Dictionary:
 		&"commit.copy_subject": _t("Subject"), &"commit.copy_message": _t("Message")}, &"ActionCopy")
 
 
+## A Line history row's menu.
+static func line_history_row() -> Array:
+	return [&"line_history.show_changes", &"line_history.blame", &"line_history.show_in_history", &"",
+		ActionMenu.family(_t("Copy"), [&"line_history.copy_hash", &"line_history.copy_short_hash",
+			&"line_history.copy_subject", &"line_history.copy_message"], {&"line_history.copy_hash": _t("Hash"),
+			&"line_history.copy_short_hash": _t("Short hash"), &"line_history.copy_subject": _t("Subject"),
+			&"line_history.copy_message": _t("Message")}, &"ActionCopy"), &"line_history.open_web"]
+
+
 ## Repository → Open in ▸ in the menu bar.
 static func open_repository() -> Dictionary:
 	return _open(&"repo.open_terminal", &"repo.show_in_file_manager")

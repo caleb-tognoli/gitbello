@@ -118,7 +118,7 @@ func row_of(oid: String) -> int:
 		return 0 if _has_working else -1
 	if oid.is_empty() or session == null:
 		return -1
-	var index: int = session.file_history_index(oid)
+	var index: int = _commit_index(oid)
 	return index + _offset_rows() if index >= 0 else -1
 
 
@@ -133,6 +133,20 @@ func selected_versions() -> Array[Dictionary]:
 		if not commit.is_empty():
 			commits.append(commit)
 	return commits
+
+
+## Where commit `oid` is among the commits (a subclass lists others), or -1.
+func _commit_index(oid: String) -> int:
+	return session.file_history_index(oid)
+
+
+## The commits `start` to `start + count`, without the uncommitted changes.
+func _fetch_commits(start: int, count: int) -> Array[Dictionary]:
+	return session.file_history_rows(start, count)
+
+
+func _working_tip() -> String:
+	return tr("What you changed in the file since the last commit")
 
 
 func _offset_rows() -> int:
@@ -157,7 +171,7 @@ func _fetch_rows(start: int, count: int) -> Array[Dictionary]:
 	var wanted: int = end - offset - first
 	if wanted <= 0:
 		return out
-	var rows: Array[Dictionary] = session.file_history_rows(first, wanted)
+	var rows: Array[Dictionary] = _fetch_commits(first, wanted)
 	for i: int in rows.size():
 		var data: Dictionary = rows[i]
 		data["row"] = offset + first + i
@@ -351,7 +365,7 @@ func _get_tooltip(at_position: Vector2) -> String:
 	if (_mark_rects.get(row, Rect2()) as Rect2).has_point(at_position):
 		return marks_text(row)
 	if is_working_row(row):
-		return tr("What you changed in the file since the last commit")
+		return _working_tip()
 	var shown: String = super(at_position)
 	if not shown.is_empty():
 		return shown

@@ -490,6 +490,11 @@ func shelf_files_split() -> HSplitContainer:
 	return _shelf_files_split
 
 
+## The diff over the panels of Changes and Shelves (Line history).
+func panel_split() -> BottomSplit:
+	return %DiffSplit
+
+
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE and _loading.get_parent() == null:
 		_loading.free()  # Never added: freed without ever being ready.
@@ -982,7 +987,7 @@ func shelf_files_header_menu() -> ActionMenu:
 
 
 ## The stream of cards shown (the shelf's or the changes'), or null.
-func _shown_stream() -> DiffStream:
+func shown_stream() -> DiffStream:
 	if shows_shelf_stream():
 		return _shelf_stream
 	return _changes_stream if shows_changes_stream() else null
@@ -991,13 +996,13 @@ func _shown_stream() -> DiffStream:
 ## The diff the diff actions act on: the focused card in All files mode
 ## (null on none), else the panel.
 func shown_diff_panel() -> DiffPanel:
-	var stream: DiffStream = _shown_stream()
+	var stream: DiffStream = shown_stream()
 	return stream.focused_panel() if stream != null else _diff_panel
 
 
 ## The session slot of `shown_diff_panel()`: a card's, or `changes`.
 func shown_slot() -> String:
-	var stream: DiffStream = _shown_stream()
+	var stream: DiffStream = shown_stream()
 	if stream == null:
 		return "changes"
 	var panel: DiffPanel = stream.focused_panel()
@@ -2221,7 +2226,7 @@ func _update_empty() -> void:
 	var empty: bool = session != null and session.has_status() and session.change_count() == 0
 	_empty.visible = empty
 	_update_diff_area(not empty)
-	_shelf_files_split.visible = not empty
+	_shelf_files_split.visible = true
 	if not empty:
 		return
 	var badge: Dictionary = session.badge()

@@ -1,4 +1,4 @@
-[gd_scene load_steps=10 format=3]
+[gd_scene load_steps=11 format=3]
 
 [ext_resource type="Script" path="res://app/changes/changes_view.gd" id="1_view"]
 [ext_resource type="Script" path="res://app/changes/change_list.gd" id="2_list"]
@@ -9,6 +9,7 @@
 [ext_resource type="Script" path="res://app/changes/shelf_file_list.gd" id="10_shelf_files"]
 [ext_resource type="PackedScene" path="res://ui/list_header/list_header.tscn" id="8_header"]
 [ext_resource type="PackedScene" path="res://ui/filter_field/filter_field.tscn" id="9_filter"]
+[ext_resource type="Script" path="res://ui/bottom_panel/bottom_split.gd" id="11_split"]
 
 [node name="ChangesView" type="HSplitContainer"]
 anchors_preset = 15
@@ -150,17 +151,27 @@ layout_mode = 2
 size_flags_vertical = 3
 script = ExtResource("10_shelf_files")
 
-[node name="DiffArea" type="Control" parent="Right/ShelfFilesSplit"]
+[node name="DiffSplit" type="VSplitContainer" parent="Right/ShelfFilesSplit"]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
+script = ExtResource("11_split")
 
-[node name="DiffPanel" parent="Right/ShelfFilesSplit/DiffArea" instance=ExtResource("5_panel")]
+[node name="DiffArea" type="Control" parent="Right/ShelfFilesSplit/DiffSplit"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="DiffPanel" parent="Right/ShelfFilesSplit/DiffSplit/DiffArea" instance=ExtResource("5_panel")]
 unique_name_in_owner = true
 layout_mode = 1
 
-[node name="Empty" parent="Right" instance=ExtResource("6_empty")]
+[node name="Empty" parent="Right/ShelfFilesSplit/DiffSplit/DiffArea" instance=ExtResource("6_empty")]
 unique_name_in_owner = true
 visible = false
-layout_mode = 2
-size_flags_vertical = 3
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2

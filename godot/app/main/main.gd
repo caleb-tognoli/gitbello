@@ -4185,27 +4185,47 @@ func _register_file_history_actions() -> void:
 			func() -> bool: return blaming.call() and page.call().file_view().can_show_blame_changes(),
 			func() -> String:
 				return page.call().file_view().show_blame_changes_reason() if blaming.call() else tr("No blame open"))
-	# Line history: the blame's selected lines, or a diff's (File history
-	# opens on them first).
+	# Line history: the selected lines of the blame, a diff or Search's
+	# preview, in the panel under it.
 	var lines: Callable = func() -> Dictionary:
 		return page.call().line_history_target() if is_ready.call() else {}
 	Actions.register(&"line_history.open", "Line history", "File history",
-			func() -> void: page.call().open_line_history(lines.call()),
+			func() -> void: page.call().open_line_history(lines.call(), not Actions.by_pointer()),
 			PackedStringArray(["Ctrl+Alt+H"]),
 			func() -> bool: return lines.call().has("from"),
 			func() -> String: return tr(String(lines.call().get("reason", "Select a line"))))
-	var line_commit: Callable = func() -> String:
-		return page.call().file_view().line_menu_commit() if shown.call() else ""
-	var uncommitted: Callable = _says("Not committed yet")
+	# Its selected row's menu.
+	var line_row: Callable = func() -> Dictionary:
+		return page.call().line_history_row() if is_ready.call() else {}
+	var line_commit: Callable = func() -> String: return String(line_row.call().get("oid", ""))
+	var has_commit: Callable = func() -> bool: return not line_commit.call().is_empty()
+	var no_commit: Callable = func() -> String:
+		return tr("Open Line history first" if line_row.call().is_empty() else "Not committed yet")
 	Actions.register(&"line_history.show_changes", "Show changes", "File history",
-			func() -> void: page.call().file_view().show_line_changes(), PackedStringArray(),
-			func() -> bool: return not line_commit.call().is_empty(), uncommitted)
+			func() -> void: page.call().show_line_changes(), PackedStringArray(), has_commit, no_commit)
+	Actions.register(&"line_history.blame", "Blame this version", "File history",
+			func() -> void: page.call().blame_line_version(), PackedStringArray(),
+			func() -> bool: return not line_row.call().is_empty() and int(line_row.call().get("from", 0)) > 0,
+			func() -> String:
+				return tr("Open Line history first" if line_row.call().is_empty() else "It deleted the lines"))
 	Actions.register(&"line_history.show_in_history", "Open in History", "File history",
-			func() -> void: page.call().file_view().show_line_in_history(), PackedStringArray(),
-			func() -> bool: return not line_commit.call().is_empty(), uncommitted)
+			func() -> void: page.call().show_line_commit(), PackedStringArray(), has_commit, no_commit)
 	Actions.register(&"line_history.copy_hash", "Copy commit hash", "File history",
-			func() -> void: page.call().ops().copy_hash(line_commit.call()), PackedStringArray(),
-			func() -> bool: return not line_commit.call().is_empty(), uncommitted)
+			func() -> void: page.call().ops().copy_hash(line_commit.call()), PackedStringArray(), has_commit, no_commit)
+	Actions.register(&"line_history.copy_short_hash", "Copy short commit hash", "File history",
+			func() -> void: _copy(ShortHash.of(line_commit.call())), PackedStringArray(), has_commit, no_commit)
+	Actions.register(&"line_history.copy_subject", "Copy commit subject", "File history",
+			func() -> void: _copy(String(line_row.call()["subject"])), PackedStringArray(), has_commit, no_commit)
+	Actions.register(&"line_history.copy_message", "Copy commit message", "File history",
+			func() -> void:
+				var row: Dictionary = line_row.call()
+				var body: String = String(row["body"])
+				_copy(String(row["subject"]) + ("\n\n" + body if not body.is_empty() else "")),
+			PackedStringArray(), has_commit, no_commit)
+	_register_web(&"line_history.open_web", "Open commit on the web", "File history",
+			func() -> Dictionary:
+				return page.call().session.commit_web_page(line_commit.call(), "") if has_commit.call() else {},
+			func() -> String: return "" if has_commit.call() else "Not committed yet")
 	Actions.register(&"blame.toggle_ignore_whitespace", "Ignore whitespace in blame", "Blame",
 			func() -> void:
 				Core.set_blame_ignore_whitespace(not Core.blame_ignore_whitespace())
