@@ -163,7 +163,7 @@ reason; up-to-date and merged ones silently.
 - Without a force push it pushes at once.
 - With one, a confirmation lists every push: "Force push · 2" in amber
   (tooltip "Replaces origin/feat-a as last fetched (5 min ago)", without the
-  age when this run has not fetched), "Publish", "Push · 1", the branches left
+  age when the last fetch is not known), "Publish", "Push · 1", the branches left
   out dimmed with why, and "Force pushes replace the remote branches as last
   fetched, 5 min ago". OK reads "Push 3 branches"; its ▾ has **Push without
   force pushes** (greyed "Nothing else to push" when only force pushes are

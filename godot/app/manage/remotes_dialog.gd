@@ -2,8 +2,8 @@ class_name RemotesDialog
 extends ManageWindow
 ## Repository → Remotes… (UX.md): the remotes, each with its host's icon,
 ## its fetch URL (and after ↑ where pushes go, when that differs) and a
-## "default" chip on the remote pushes and tag states use. A filter (name,
-## URLs); right-click or a row's ⋯ opens its menu (`Menus.remote_window`, run
+## "default" chip on the remote pushes and tag states use, and how long ago
+## it was last fetched. A filter (name, URLs); right-click or a row's ⋯ opens its menu (`Menus.remote_window`, run
 ## through the registry with the row as the menu's target,
 ## `RepoTab.ref_scope`); Enter or a double-click changes its URL; Delete
 ## asks to remove it. After the filter: Add (Add remote…, which fetches it).
@@ -41,12 +41,14 @@ func open(ops: RepoOps, page: RepoTab) -> void:
 	if _session != null and _session.refs_changed.is_connected(_reload):
 		_session.refs_changed.disconnect(_reload)
 		_session.job_finished.disconnect(_on_job_finished)
+		_session.fetch_times_changed.disconnect(_rebuild)
 		_ops.remote_renamed.disconnect(_on_renamed)
 	_ops = ops
 	_page = page
 	_session = ops.session
 	_session.refs_changed.connect(_reload)
 	_session.job_finished.connect(_on_job_finished)
+	_session.fetch_times_changed.connect(_rebuild)
 	_ops.remote_renamed.connect(_on_renamed)
 	_reload()
 	popup_window()
@@ -134,8 +136,9 @@ func _row_of(remote: Dictionary, default: String) -> Dictionary:
 	if RepoOps.has_push_url(remote):
 		text += "  ↑ " + String(remote["push_url"])
 	var chip: Dictionary = {"text": tr("default"), "tone": &"accent"} if remote_name == default else {}
+	var seconds: int = _session.seconds_since_fetch(remote_name)
 	return {"key": remote_name, "icon": host_icon(String(remote.get("host", ""))), "name": remote_name,
-		"text": text, "age": "", "muted": false, "chip": chip}
+		"text": text, "age": RelativeDate.short(-seconds, 0) if seconds >= 0 else "", "muted": false, "chip": chip}
 
 
 func _show_empty(state: EmptyState) -> void:
@@ -157,6 +160,9 @@ func _tooltip(row: int) -> String:
 		lines.append(tr("Pushes to the same URL"))
 	if String(remote["name"]) == _session.default_remote():
 		lines.append(tr("Default: pushes and tag states use it"))
+	var seconds: int = _session.seconds_since_fetch(String(remote["name"]))
+	if seconds >= 0:
+		lines.append(tr("Fetched %s") % RepoOps.ago(seconds))
 	return "\n".join(lines)
 
 

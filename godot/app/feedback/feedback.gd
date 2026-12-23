@@ -12,8 +12,7 @@ extends Node
 ## - a success toast's Undo is tied to the undo entry its job pushed: the
 ##   toast closes as soon as that entry is undone (Edit → Undo or any other
 ##   path) or dropped.
-## It also knows which repositories are busy (for the tab spinner) and when
-## each was last fetched.
+## It also knows which repositories are busy (for the tab spinner).
 
 ## A repository's jobs started or ended (for the tab spinner).
 signal busy_changed(session: RepoSession)
@@ -78,8 +77,6 @@ var toasts: Toasts = null
 ## Running jobs per session, by id, with their labels (any job in `VERBS`).
 var _running: Dictionary[RepoSession, Dictionary] = {}
 var _tracked: Array[Tracked] = []
-## Unix time of the last successful fetch, per repository path.
-var _fetched: Dictionary[String, int] = {}
 ## Success toasts whose Undo takes back an undo entry: `{panel, session, job}`,
 ## where `job` pushed the entry (`RepoSession.undo_live`).
 var _undo_toasts: Array[Dictionary] = []
@@ -151,13 +148,6 @@ func cancel_latest(session: RepoSession) -> bool:
 	return false
 
 
-## Seconds since `repo_path` was last fetched in this run, or -1.
-func seconds_since_fetch(repo_path: String) -> int:
-	if not _fetched.has(repo_path):
-		return -1
-	return int(Time.get_unix_time_from_system()) - _fetched[repo_path]
-
-
 func tracked_count() -> int:
 	return _tracked.size()
 
@@ -183,9 +173,7 @@ func _on_progress(id: int, _label: String, percent: int, text: String, session: 
 		toasts.update_progress(item.toast, shown, percent)
 
 
-func _on_finished(id: int, label: String, ok: bool, _error: Dictionary, session: RepoSession) -> void:
-	if ok and (label == "fetch" or label == "auto-fetch"):
-		_fetched[session.repo_path()] = int(Time.get_unix_time_from_system())
+func _on_finished(id: int, _label: String, ok: bool, _error: Dictionary, session: RepoSession) -> void:
 	_end(session, id, ok)
 	# A job's result can pop an entry (a shelf's undo) or push one over a
 	# stack's cap.

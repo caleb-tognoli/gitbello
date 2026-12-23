@@ -361,10 +361,11 @@ func _open_push(plan: Dictionary) -> void:
 	var count_text: String = tr("Push 1 branch") if items.size() == 1 else tr("Push %d branches") % items.size()
 	push_form.begin("Push stack", count_text, func(_values: Dictionary) -> void: _push(false, items.size()))
 	push_form.set_ok_icon(AppTheme.icon(&"GitPush"))
-	var age: String = _fetch_age()
+	# Pushes of one stack go to one remote, as a rule.
+	var age: String = _fetch_age(String((items[0] as Dictionary)["remote"]))
 	_push_lines = PackedStringArray()
 	for item: Dictionary in items:
-		var fact: Dictionary = _push_fact(item, age)
+		var fact: Dictionary = _push_fact(item, _fetch_age(String(item["remote"])))
 		push_form.add_control("push:" + String(item["branch"]), "", StackRow.new(&"GitBranch",
 				String(item["branch"]), [fact]))
 		_push_lines.append("%s: %s (%s)" % [String(item["branch"]), String(fact["text"]), String(fact["tip"])])
@@ -392,11 +393,10 @@ func push_lines() -> PackedStringArray:
 	return _push_lines
 
 
-## How long ago this repository was fetched in this run ("5 min ago"), or ""
-## when it was not (the leases are then as the last fetch left them, of
-## unknown age).
-func _fetch_age() -> String:
-	var seconds: int = feedback.seconds_since_fetch(session.repo_path()) if feedback != null else -1
+## How long ago `remote` was fetched ("5 min ago"), or "" when that is not
+## known (the leases are then as the last fetch left them, of unknown age).
+func _fetch_age(remote: String) -> String:
+	var seconds: int = session.seconds_since_fetch(remote)
 	return RepoOps.ago(seconds) if seconds >= 0 else ""
 
 

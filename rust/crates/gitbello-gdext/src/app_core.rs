@@ -241,6 +241,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("reach_changed", &[]);
             }
         }
+        RuntimeEvent::FetchTimes { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("fetch_times_changed", &[]);
+            }
+        }
         RuntimeEvent::Opened { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("opened", &[]);

@@ -58,6 +58,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   worktree, and a new commit shows without waiting for the other worktrees' refreshes.
 - The command palette lists the command named after your search first ("shelve" finds
   **Shelve all…**), and finds commands by their English names in Italian too.
+- "Fetched 3 min ago" on Sync's card and in Push stack's warning survives a restart, is the
+  same in every worktree of a repository, and counts fetches made in a terminal. **Remotes…**
+  shows how long ago each remote was fetched.
 - Middle-click autoscroll shows its direction in the cursor, a dot with triangles, instead
   of a marker on the page, and in All files mode scrolls the whole list of cards from
   anywhere over it: headers, collapsed and short cards too.

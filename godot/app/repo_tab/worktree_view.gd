@@ -430,6 +430,7 @@ func setup(value: RepoSession) -> void:
 	# Whether a diverged branch was rewritten (Force push) arrives with HEAD's info.
 	session.head_changed.connect(_update_header)
 	session.reach_changed.connect(_update_header)
+	session.fetch_times_changed.connect(_update_header)
 	session.file_tree_changed.connect(_on_tree_changed)
 	_on_tree_changed("changes")
 	if not Core.auto_fetch_paused_changed.is_connected(_on_auto_fetch_paused):
@@ -2403,10 +2404,9 @@ func _update_header() -> void:
 	if sign_in != null:
 		var host: String = String(sign_in)
 		facts.append(tr("Sign in to %s") % host if not host.is_empty() else tr("Sign in to the remote"))
-	if feedback != null:
-		var seconds: int = feedback.seconds_since_fetch(session.repo_path())
-		if seconds >= 0:
-			facts.append(tr("Fetched %s") % _ago(seconds))
+	var seconds: int = session.seconds_since_fetch(remote)
+	if seconds >= 0:
+		facts.append(tr("Fetched %s") % _ago(seconds))
 	if Core.auto_fetch_paused():
 		facts.append(tr("Auto-fetch paused · metered connection"))
 	if not session.can_fetch() and session.is_ready():

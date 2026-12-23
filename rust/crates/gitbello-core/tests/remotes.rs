@@ -679,3 +679,88 @@ fn nothing_is_known_or_synced_without_a_remote() {
     assert_eq!(rt.pull(&key, None), None, "nothing to pull");
     assert_eq!(rt.push(&key, None), None, "nothing to push");
 }
+
+#[test]
+fn the_last_fetch_of_each_remote_is_shared_and_kept() {
+    /// Sets the time of the last fetch in `git_dir` to `time`.
+    fn date_fetch(git_dir: &Path, time: u64) {
+        let file = std::fs::File::options()
+            .write(true)
+            .open(git_dir.join("FETCH_HEAD"))
+            .expect("fetched");
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(time))
+            .expect("date");
+    }
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let origin = repo.add_remote();
+    let fork = repo.clone_remote(&origin, "förk");
+    repo.git(&["remote", "add", "fork", &support::path_arg(&fork)]);
+    let worktree = repo.add_worktree("topic", "wörktree");
+    let git_dir = repo.path().join(".git");
+    let topic_dir = git_dir.join("worktrees").join("wörktree");
+    let cache = support::TempDir::new("fetch times");
+    let run = || {
+        let (mut rt, key) = open_keeping_tags(&repo, Some(cache.path().join("remote-tags")));
+        let other = rt.open(&worktree);
+        poll_until(&mut rt, |rt, _| {
+            rt.repo(&other)
+                .is_some_and(|s| s.refs().is_some() && s.remote_list().len() == 2)
+        });
+        for key in [&key, &other, &key] {
+            settle(&mut rt, key);
+        }
+        (rt, key, other)
+    };
+    let last = |rt: &Runtime, key: &Path, name: &str| rt.repo(key).expect("open").last_fetch(name);
+
+    // Never fetched, then fetched here: the other worktree knows too.
+    let (mut rt, key, other) = run();
+    assert_eq!(last(&rt, &key, "origin"), None);
+    ok(&mut rt, &key, |rt| rt.fetch_remote(&key, "origin"));
+    settle(&mut rt, &key);
+    let first = last(&rt, &key, "origin").expect("fetched");
+    assert_eq!(last(&rt, &other, "origin"), Some(first), "shared");
+    assert_eq!(last(&rt, &key, "fork"), None, "each remote has its own");
+    // Another remote's fetch replaces what git wrote of this one, and a
+    // fetch that fails empties it.
+    ok(&mut rt, &key, |rt| rt.fetch_remote(&key, "fork"));
+    settle(&mut rt, &key);
+    assert!(last(&rt, &other, "fork").is_some());
+    assert_eq!(last(&rt, &key, "origin"), Some(first));
+    let away = fork.with_extension("away");
+    std::fs::rename(&fork, &away).expect("move the fork away");
+    let fork_time = last(&rt, &key, "fork");
+    let failed = rt.fetch_remote(&key, "fork");
+    assert!(finish(&mut rt, &key, failed).is_some());
+    settle(&mut rt, &key);
+    assert_eq!(last(&rt, &key, "fork"), fork_time, "a failed fetch");
+    drop(rt);
+
+    // The next run knows them, and a fetch in a terminal that finds nothing
+    // new counts, whichever worktree it ran in.
+    let (rt, key, _) = run();
+    assert_eq!(last(&rt, &key, "origin"), Some(first), "kept");
+    assert_eq!(last(&rt, &key, "fork"), fork_time, "kept");
+    drop(rt);
+    repo.command_in(&worktree)
+        .args(["fetch", "--quiet", "origin"])
+        .run()
+        .expect("fetch in the worktree");
+    let later = u64::try_from(first).expect("after 1970") + 1000;
+    date_fetch(&topic_dir, later);
+    let (rt, key, other) = run();
+    assert_eq!(last(&rt, &key, "origin"), i64::try_from(later).ok());
+    assert_eq!(last(&rt, &other, "origin"), last(&rt, &key, "origin"));
+    drop(rt);
+
+    // A clone counts as a fetch.
+    std::fs::rename(&away, &fork).expect("put the fork back");
+    let (mut rt, _, _) = run();
+    let clone = rt.open(&fork);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&clone).is_some_and(|s| s.refs().is_some())
+    });
+    settle(&mut rt, &clone);
+    assert!(last(&rt, &clone, "origin").is_some(), "cloned");
+}

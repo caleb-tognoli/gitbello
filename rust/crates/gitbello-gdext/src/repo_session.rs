@@ -93,6 +93,10 @@ impl RepoSession {
     /// again (`unreachable_host`).
     #[signal]
     fn reach_changed();
+    /// A remote was fetched, here, in another worktree or outside gitbello
+    /// (`seconds_since_fetch`).
+    #[signal]
+    fn fetch_times_changed();
     /// A new graph load replaced the previous one; row data must be refetched.
     #[signal]
     fn graph_reset();
@@ -707,6 +711,15 @@ impl RepoSession {
         self.read(|s| s.unreachable_host().map(gstr))
             .flatten()
             .map_or(Variant::nil(), |h| h.to_variant())
+    }
+
+    /// Seconds since remote `name` was last fetched, by any worktree of the
+    /// repository or outside gitbello, or -1 when that is not known.
+    #[func]
+    fn seconds_since_fetch(&self, name: GString) -> i64 {
+        self.read(|s| s.last_fetch(&name.to_string()))
+            .flatten()
+            .map_or(-1, |time| (gitbello_core::library::now() - time).max(0))
     }
 
     /// Whether a fetch (manual or automatic) is running or queued.

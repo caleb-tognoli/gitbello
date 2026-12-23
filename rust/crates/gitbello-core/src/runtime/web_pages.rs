@@ -364,7 +364,7 @@ pub(super) fn submit_local_only(scheduler: &JobScheduler, state: &mut RepoState)
 
 /// The file in `dir` that keeps the remote's tags of the repository whose
 /// common git dir is `common_dir` (its worktrees share it).
-fn saved_tags_file(dir: &Path, common_dir: &Path) -> PathBuf {
+pub(super) fn saved_tags_file(dir: &Path, common_dir: &Path) -> PathBuf {
     let key = normalize(common_dir);
     let digest = Sha256::digest(key.to_string_lossy().as_bytes());
     let name: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
@@ -435,7 +435,7 @@ fn submit_save_remote_tags(
 
 /// Writes `text` to `file` through a temporary file beside it, so a reader
 /// never sees half of it (worktrees of one repository share the file).
-fn write_replacing(file: &Path, text: &str) -> std::io::Result<()> {
+pub(super) fn write_replacing(file: &Path, text: &str) -> std::io::Result<()> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;

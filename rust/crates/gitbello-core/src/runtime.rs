@@ -82,6 +82,7 @@ mod commit_groups;
 mod compare;
 mod draft;
 mod fast_forward;
+mod fetch_times;
 mod file_history;
 mod file_tree;
 mod find;
@@ -155,6 +156,7 @@ pub use fast_forward::{
     FastForwardResult, FastForwardSkip, FastForwarded, SkipReason, FAST_FORWARD_JOB_LABEL,
     UNDO_FAST_FORWARD_JOB_LABEL,
 };
+use fetch_times::{submit_fetch_times, FetchTimes};
 use file_history::{
     apply_file_commit, apply_named_versions, apply_working_stats, file_history_after_status,
 };
@@ -529,9 +531,10 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | CONFLICT_SCAN_JOB_LABEL
         | FILE_STATS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
-        ENDINGS_SCAN_JOB_LABEL | GENERATED_SCAN_JOB_LABEL | FINISHED_SCAN_JOB_LABEL => {
-            (Background, true)
-        }
+        ENDINGS_SCAN_JOB_LABEL
+        | GENERATED_SCAN_JOB_LABEL
+        | FINISHED_SCAN_JOB_LABEL
+        | fetch_times::FETCH_TIMES_JOB_LABEL => (Background, true),
         SEARCH_JOB_LABEL
         | PASS_JOB_LABEL
         | FILTER_JOB_LABEL
@@ -861,6 +864,11 @@ pub enum RuntimeEvent {
     /// A fetch, pull or push found the remote unreachable, or reached it
     /// again ([`RepoState::unreachable_host`]).
     RemoteReach {
+        repo: PathBuf,
+    },
+    /// A remote was fetched since the times last read
+    /// ([`RepoState::last_fetch`]).
+    FetchTimes {
         repo: PathBuf,
     },
     /// Auto-fetch started or stopped waiting for a metered connection to
@@ -1323,6 +1331,8 @@ pub struct RepoState {
     /// The host the last fetch, pull or push could not reach
     /// ([`RepoState::unreachable_host`]).
     unreachable: Option<String>,
+    /// When its remotes were last fetched ([`RepoState::last_fetch`]).
+    fetch_times: FetchTimes,
     /// The host the last auto-fetch could not sign in to
     /// ([`RepoState::sign_in_host`]).
     sign_in: Option<String>,
@@ -1449,6 +1459,7 @@ impl RepoState {
             next_auto_fetch: None,
             auto_fetch_failed: false,
             unreachable: None,
+            fetch_times: FetchTimes::new(),
             sign_in: None,
             missing: false,
             cleanup: None,
@@ -3164,7 +3175,7 @@ impl Runtime {
         self.versions_dir = Some(dir);
     }
 
-    /// Where the remotes' tags are kept between runs, `None` to keep them
+    /// Where the remotes' tags and fetch times are kept between runs, `None` to keep them
     /// only in memory (tests use a temporary folder).
     pub fn set_remote_tags_dir(&mut self, dir: Option<PathBuf>) {
         self.remote_tags_dir = dir;
@@ -6357,6 +6368,7 @@ impl Runtime {
                         state,
                         self.remote_tags_dir.as_deref(),
                     );
+                    submit_fetch_times(&self.scheduler, state, self.remote_tags_dir.as_deref());
                     if state.history_visible {
                         state.graph = Some(
                             GraphLoader::submit_scoped(
@@ -6720,9 +6732,13 @@ impl Runtime {
         if Self::apply_branch_delete_event(state, job, &label, &kind, &repo, out) {
             return;
         }
+        if self.apply_fetch_times(&label, &kind, &repo, out) {
+            return;
+        }
         self.apply_stack_event(job, &label, &kind, &repo);
         self.apply_restack_event(job, &label, &kind, &repo);
         self.apply_reach_event(&label, &kind, &repo, out);
+        self.fetch_times_after(&label, &kind, &repo);
         let Some(state) = self.repos.get_mut(&repo) else {
             return;
         };
@@ -6842,6 +6858,11 @@ impl Runtime {
             if let EventKind::Finished(result) = &kind {
                 if state.refresh_overtaken(refresh, job, result.is_ok()) {
                     return;
+                }
+                // A fetch in a terminal refreshes the refs. On a host each
+                // poll reads them: the times are read when gitbello fetches.
+                if refresh == RefreshKind::Refs && !crate::files::is_remote(&repo) {
+                    submit_fetch_times(&self.scheduler, state, self.remote_tags_dir.as_deref());
                 }
             }
             match kind {
@@ -7491,6 +7512,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::TagDeleted { .. }
         | JobOutput::LocalOnly { .. }
         | JobOutput::SavedRemoteTags(_)
+        | JobOutput::FetchTimes(_)
         | JobOutput::Conflict { .. }
         | JobOutput::ConflictScan { .. }
         | JobOutput::ConflictWritten(_)

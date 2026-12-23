@@ -4,7 +4,7 @@ extends SmokeTest
 ## after ↑, the host icon), Add on the toolbar and no button row, the
 ## filter (name, URL, no match), a row's menu (and no Open on <host> for a
 ## local path), the `remote_repo` target leaving other actions alone, Fetch
-## on a row, Push URL… set through its form and cleared, a rename keeping
+## on a row with its age then, Push URL… set through its form and cleared, a rename keeping
 ## the row selected under its new name, Add fetching the new remote at once,
 ## a failed Add keeping the remote with Change URL… as the toast's fix,
 ## Enter opening Change URL… and Delete opening Remove….
@@ -95,6 +95,13 @@ func _test_window(main: Main, page: RepoTab, fixtures: String, repo: String) -> 
 	expect(await wait_until(func() -> bool:
 		return _git(repo, ["for-each-ref", "refs/remotes/upstream/feature"]) != ""),
 			"Fetch brings upstream's branch")
+	expect(await wait_until(func() -> bool: return session.seconds_since_fetch("upstream") >= 0),
+			"when upstream was fetched is known")
+	expect_eq(session.seconds_since_fetch("origin"), -1, "origin was not fetched")
+	expect(await wait_until(func() -> bool:
+		return "\n".join(dialog.rows()).contains("upstream · %s · now" % upstream)),
+			"its row shows the age: %s" % ", ".join(dialog.rows()))
+	expect(dialog._tooltip(dialog.list().index_of("upstream")).contains("Fetched"), "and its card")
 
 	# Push URL…: set through its form, then cleared.
 	_run_on(page, "upstream", &"remote.push_url")

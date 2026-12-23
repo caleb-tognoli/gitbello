@@ -381,6 +381,8 @@ pub enum JobOutput {
     /// The remote's tags as an earlier run saved them, `None` when none
     /// are saved.
     SavedRemoteTags(Option<Box<crate::web_links::SavedRemoteTags>>),
+    /// When the repository's remotes were last fetched, by URL.
+    FetchTimes(Box<std::collections::BTreeMap<String, i64>>),
     /// A rebase finished cleanly; what undoing it needs.
     Rebased(Box<RebaseUndo>),
     /// What deleting a branch would do (`Runtime::load_branch_delete_info`).
