@@ -110,9 +110,12 @@ again, or builds cold with `GITBELLO_SEED_TARGET=0`.
   tests it picked and why. On a branch cut from another branch, pass
   `--base <that branch>` so it skips the parent's changes. `--core merge,reset` and
   `--smoke merge_smoke.gd` add tests its rules missed.
-- **Before calling a change done, and again if the code changes before it merges:**
-  `cargo xtask check` and `cargo xtask smoke`, the full suites. `quick` picks tests by
-  names and can miss a test that a change breaks from afar.
+- **Before a review:** `quick` passes, with the tests of the feature you changed added
+  through `--core` and `--smoke` when it did not pick them. No full suite yet.
+- **Once per landing:** `cargo xtask check` and `cargo xtask smoke`, the full suites, after
+  the review, with the latest `main` merged in, on the tree that lands. `quick` picks tests
+  by names and can miss a test that a change breaks from afar. Run them again only if code
+  changes after that. For a pull request, that is before you open it; CI does the rest.
 - **Before and after pruning tests or changing test fixtures:** `cargo xtask test-times`
   (or `--only <module>::`), to show what the change saved.
 - **CI** runs `check` and `smoke` on Linux, Windows and macOS.
