@@ -105,6 +105,59 @@ pub enum GitErrorKind {
     Other,
 }
 
+/// Each kind's id, for the UI and the action log's file.
+const KIND_IDS: [(GitErrorKind, &str); 31] = [
+    (GitErrorKind::GitNotFound, "git_not_found"),
+    (GitErrorKind::VersionTooOld, "version_too_old"),
+    (GitErrorKind::Spawn, "spawn"),
+    (GitErrorKind::Io, "io"),
+    (GitErrorKind::NotARepository, "not_a_repository"),
+    (GitErrorKind::AuthFailed, "auth_failed"),
+    (GitErrorKind::NonFastForward, "non_fast_forward"),
+    (GitErrorKind::Offline, "offline"),
+    (GitErrorKind::RemoteNotFound, "remote_not_found"),
+    (GitErrorKind::Conflict, "conflict"),
+    (GitErrorKind::LockExists, "lock_exists"),
+    (GitErrorKind::Cancelled, "cancelled"),
+    (GitErrorKind::UnexpectedOutput, "unexpected_output"),
+    (GitErrorKind::Stale, "stale"),
+    (GitErrorKind::LocalChanges, "local_changes"),
+    (GitErrorKind::Diverged, "diverged"),
+    (GitErrorKind::NoUpstream, "no_upstream"),
+    (GitErrorKind::NoRemote, "no_remote"),
+    (GitErrorKind::NotFullyMerged, "not_fully_merged"),
+    (GitErrorKind::CheckedOutElsewhere, "checked_out_elsewhere"),
+    (GitErrorKind::AlreadyExists, "already_exists"),
+    (GitErrorKind::InUse, "in_use"),
+    (GitErrorKind::FolderLeft, "folder_left"),
+    (GitErrorKind::WrongWorktree, "wrong_worktree"),
+    (GitErrorKind::TrackedMatches, "tracked_matches"),
+    (GitErrorKind::UnknownRevision, "unknown_revision"),
+    (GitErrorKind::HookRejected, "hook_rejected"),
+    (GitErrorKind::SigningFailed, "signing_failed"),
+    (GitErrorKind::UnsafeRepository, "unsafe_repository"),
+    (GitErrorKind::IdentityUnknown, "identity_unknown"),
+    (GitErrorKind::SshConnect, "ssh_connect"),
+];
+
+impl GitErrorKind {
+    /// A fixed name; "other" for a kind without one.
+    pub fn id(self) -> &'static str {
+        KIND_IDS
+            .iter()
+            .find(|(kind, _)| *kind == self)
+            .map_or("other", |(_, id)| id)
+    }
+
+    /// The kind named `id` ([`Self::Other`] for an unknown one).
+    pub fn from_id(id: &str) -> Self {
+        KIND_IDS
+            .iter()
+            .find(|(_, name)| *name == id)
+            .map_or(Self::Other, |(kind, _)| *kind)
+    }
+}
+
 /// What git, curl and ssh say when the remote's host cannot be reached.
 const OFFLINE: [&str; 7] = [
     "Could not resolve host",

@@ -181,8 +181,6 @@ func run() -> void:
 	expect_eq(main.tab_count(), 1, "one tab after closing one")
 	expect_eq(Core.saved_tabs().size(), 1, "closed tab removed from saved tabs")
 
-	expect(main.git_log().row_count() > 0, "git log panel lists commands")
-
 	main.palette().open()
 	main.palette().set_query("close tab")
 	var labels: PackedStringArray = main.palette().visible_labels()
@@ -204,7 +202,7 @@ func run() -> void:
 
 	expect(Actions.run_action(&"view.theme_light"), "light theme action runs")
 	expect(ThemeManager.light, "light theme applied")
-	var tree_bg: StyleBoxFlat = main.git_log().get_theme_stylebox(&"panel", &"Tree") as StyleBoxFlat
+	var tree_bg: StyleBoxFlat = main.tab_bar().get_theme_stylebox(&"panel", &"Tree") as StyleBoxFlat
 	expect(tree_bg != null and tree_bg.bg_color.get_luminance() > 0.5, "the light theme reaches the panels")
 	Actions.run_action(&"view.theme_dark")
 	expect(not ThemeManager.light, "dark theme applied")
@@ -556,15 +554,6 @@ func _check_menus(main: Main) -> void:
 	var minimap_index: int = _menu_item(diff_menu, "Minimap") if diff_menu != null else -1
 	expect(minimap_index >= 0 and diff_menu.is_item_checkable(minimap_index) \
 			and diff_menu.is_item_checked(minimap_index) == Core.diff_minimap(), "the minimap toggle reflects its state")
-	var log_index: int = _menu_item(view, "Git log")
-	var log_shown: bool = main.git_log().visible
-	expect(log_index >= 0 and view.is_item_checkable(log_index) and view.is_item_checked(log_index) == log_shown,
-			"Git log toggle reflects its state")
-	Actions.run_action(&"view.toggle_git_log")
-	bar.labels("View")
-	log_index = _menu_item(view, "Git log")
-	expect(view.is_item_checked(log_index) == (not log_shown), "Git log checkmark updates")
-	Actions.run_action(&"view.toggle_git_log")
 	expect(bar.press("View", "History"), "View → History")
 	bar.labels("View")
 	var history_index: int = _menu_item(view, "History")

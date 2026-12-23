@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
+use gitbello_core::action_log;
 use gitbello_core::activity::{self, RepoActivity};
 use gitbello_core::askpass::{PromptAnswer, Secret};
 use gitbello_core::avatars::{Provider, Providers};
@@ -14,7 +14,7 @@ use gitbello_core::config::{
 use gitbello_core::diff::version;
 use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::file_tree::TreeList;
-use gitbello_core::git::{CommandOutcome, GitErrorKind};
+use gitbello_core::git::GitErrorKind;
 use gitbello_core::graph::{split_text, split_text_keys, HistoryFilter, PATH_KEYS};
 use gitbello_core::jobs::RefreshKind;
 use gitbello_core::launch;
@@ -120,6 +120,9 @@ impl INode for AppCore {
         }
         match Runtime::new(config, config_path) {
             Ok(mut runtime) => {
+                if let Some(dir) = &ui_dir {
+                    runtime.set_git_log_file(dir.join(action_log::FILE_NAME));
+                }
                 let library = ui_dir.map(|dir| dir.join(library::FILE_NAME));
                 if let Some(warning) = runtime.load_library(library) {
                     self.library_warning = warning.to_string();
@@ -207,7 +210,7 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
             core.emit_signal("prompt_closed", &[id.to_variant()]);
         }
         RuntimeEvent::CommandsLogged => {
-            core.emit_signal("commands_logged", &[]);
+            core.emit_signal("git_log_changed", &[]);
         }
         RuntimeEvent::AutoFetchPaused { paused } => {
             core.emit_signal("auto_fetch_paused_changed", &[paused.to_variant()]);
@@ -588,6 +591,15 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
             state,
         } => {
             let finished = matches!(state, JobState::Finished(_)).then(|| label.clone());
+            // The job's row in the Git log (Details → Show in Git log).
+            let run = match &state {
+                JobState::Finished(Some(_)) => {
+                    runtime_cell::with(|rt| rt.action_log().run_of_job(job))
+                        .flatten()
+                        .map_or(0, |id| i64::try_from(id).unwrap_or(0))
+                }
+                _ => 0,
+            };
             let job = i64::try_from(job).unwrap_or(i64::MAX).to_variant();
             // The profiles' writes run on their folder, not a repository.
             if REPOSITORY_JOB_LABELS.contains(&label.as_str()) || label == PROFILES_WRITE_JOB_LABEL
@@ -613,7 +625,10 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     }
                     JobState::Finished(error) => {
                         let ok = error.is_none();
-                        let error = error.as_ref().map(convert::error_dict).unwrap_or_default();
+                        let mut error = error.as_ref().map(convert::error_dict).unwrap_or_default();
+                        if !ok {
+                            error.set("run", run);
+                        }
                         core.emit_signal(
                             "repository_job_finished",
                             &[job, path, label, ok.to_variant(), error.to_variant()],
@@ -650,6 +665,7 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     if !ok {
                         // Which job failed: a failing auto-fetch reads differently.
                         error.set("job", &label);
+                        error.set("run", run);
                     }
                     session.emit_signal(
                         "job_finished",
@@ -703,9 +719,9 @@ impl AppCore {
     #[signal]
     fn repository_job_cancelled(job: i64, path: GString, label: GString);
 
-    /// New entries are in the git command log (`command_log`).
+    /// The Git log has something new (`git_log_rows`).
     #[signal]
-    fn commands_logged();
+    fn git_log_changed();
     /// Auto-fetch started or stopped waiting for a metered connection to
     /// end (`auto_fetch_paused`).
     #[signal]
@@ -2741,39 +2757,6 @@ impl AppCore {
             rt.save_config().is_ok()
         })
         .unwrap_or(false)
-    }
-
-    /// Git commands with `seq > after`: `{seq, repo, command, started (unix
-    /// seconds), duration_ms, exit_code, outcome ("ok", "cancelled" or the
-    /// error kind id)}`.
-    #[func]
-    fn command_log(&self, after: i64) -> Array<VarDictionary> {
-        let after = u64::try_from(after).unwrap_or(0);
-        runtime_cell::with(|rt| {
-            let mut out = Array::new();
-            for record in rt.command_log().records_since(after) {
-                let outcome = match record.outcome {
-                    CommandOutcome::Succeeded => "ok",
-                    CommandOutcome::Cancelled => "cancelled",
-                    CommandOutcome::Failed(kind) => convert::error_kind_id(kind),
-                };
-                let started = record
-                    .started
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0.0, |d| d.as_secs_f64());
-                out.push(&vdict! {
-                    "seq" => i64::try_from(record.seq).unwrap_or(i64::MAX),
-                    "repo" => &path_str(&record.repo),
-                    "command" => &gstr(&record.command),
-                    "started" => started,
-                    "duration_ms" => record.duration.as_secs_f64() * 1e3,
-                    "exit_code" => record.exit_code.map_or(-1, i64::from),
-                    "outcome" => outcome,
-                });
-            }
-            out
-        })
-        .unwrap_or_default()
     }
 
     /// Indices of `candidates` that fuzzy-match `query`, best first.

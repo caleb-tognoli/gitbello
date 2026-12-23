@@ -3,8 +3,9 @@
 //! [`crate::backend::GitBackend`] methods; the runtime decides what to run
 //! and in which order.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::action_log::{Object, ObjectKind};
 use crate::repo::Operation;
 
 /// How `git pull` integrates the upstream (the `pull_mode` setting).
@@ -318,6 +319,99 @@ impl RefOp {
             Self::CherryPick { .. } => "cherry-pick",
             Self::Revert { .. } => "revert",
             Self::Abort(_) => "abort",
+        }
+    }
+}
+
+/// A worktree by its folder's name.
+pub(crate) fn worktree_object(path: &Path) -> Option<Object> {
+    let name = path.file_name()?.to_string_lossy();
+    Some(Object::one(ObjectKind::Worktree, name))
+}
+
+/// The short names of what refspecs such as `refs/heads/a:refs/heads/b`
+/// push (or delete, `:refs/heads/b`).
+fn refspecs_object(refspecs: &[String]) -> Option<Object> {
+    let mut kind = ObjectKind::Branch;
+    let names: Vec<&str> = refspecs
+        .iter()
+        .map(|spec| {
+            let (from, to) = spec.split_once(':').unwrap_or((spec, spec));
+            let name = if from.is_empty() { to } else { from };
+            let name = name.trim_start_matches('+');
+            if let Some(tag) = name.strip_prefix("refs/tags/") {
+                kind = ObjectKind::Tag;
+                return tag;
+            }
+            name.strip_prefix("refs/heads/").unwrap_or(name)
+        })
+        .collect();
+    Object::many(kind, &names)
+}
+
+impl SyncOp {
+    /// What it acts on, for the Git log.
+    pub fn object(&self) -> Option<Object> {
+        match self {
+            Self::Fetch { remote } => Some(Object::one(ObjectKind::Remote, remote.as_deref()?)),
+            Self::FetchBranch { branch, .. } => Some(Object::one(ObjectKind::Branch, branch)),
+            Self::FetchTag { name, .. } => Some(Object::one(ObjectKind::Tag, name)),
+            Self::Pull { upstream, .. } => {
+                let (remote, branch) = upstream.as_ref()?;
+                Some(Object::one(
+                    ObjectKind::Branch,
+                    format!("{remote}/{branch}"),
+                ))
+            }
+            Self::Push(push) => refspecs_object(&push.refspecs),
+            Self::PushAtomic(push) => refspecs_object(&push.refspecs),
+        }
+    }
+}
+
+impl RefOp {
+    /// What it acts on, for the Git log (`None` for commits: they are
+    /// known by hash here).
+    pub fn object(&self) -> Option<Object> {
+        let (kind, name) = match self {
+            Self::Checkout(target) => (ObjectKind::Branch, target.display_name()),
+            Self::CreateBranch { name, .. } | Self::DeleteBranch { name, .. } => {
+                (ObjectKind::Branch, name.clone())
+            }
+            Self::RenameBranch { new, .. } => (ObjectKind::Branch, new.clone()),
+            Self::SetUpstream { branch, .. } => (ObjectKind::Branch, branch.clone()),
+            Self::CreateTag { name, .. } | Self::DeleteTag { name } => {
+                (ObjectKind::Tag, name.clone())
+            }
+            Self::DeleteRef { name } => {
+                let short = ["refs/remotes/", "refs/heads/"]
+                    .iter()
+                    .find_map(|p| name.strip_prefix(p));
+                (ObjectKind::Branch, short.unwrap_or(name).to_owned())
+            }
+            Self::RenameRemote { new, .. } => (ObjectKind::Remote, new.clone()),
+            Self::AddRemote { name, .. }
+            | Self::RemoveRemote { name }
+            | Self::SetRemoteUrl { name, .. }
+            | Self::SetRemotePushUrl { name, .. }
+            | Self::SetRemoteWebHost { name, .. } => (ObjectKind::Remote, name.clone()),
+            Self::CherryPick { .. } | Self::Revert { .. } | Self::Abort(_) => return None,
+        };
+        Some(Object::one(kind, name))
+    }
+}
+
+impl WorktreeOp {
+    /// What it acts on, for the Git log.
+    pub fn object(&self) -> Option<Object> {
+        match self {
+            Self::Add { branch, .. } => Some(Object::one(ObjectKind::Branch, branch)),
+            Self::Remove { path, .. }
+            | Self::Lock { path, .. }
+            | Self::Unlock { path }
+            | Self::Move { path, .. } => worktree_object(path),
+            Self::Prune => None,
+            Self::Repair { paths } => worktree_object(paths.first()?),
         }
     }
 }

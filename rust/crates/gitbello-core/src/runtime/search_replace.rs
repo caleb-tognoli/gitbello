@@ -132,6 +132,8 @@ impl Runtime {
             SEARCH_REPLACE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                let paths: Vec<&PathBuf> = edits.iter().map(|e| &e.path).collect();
+                ctx.about(Object::files(&paths));
                 replace_files(&toplevel, &edits, &replacer, ctx.cancel_token())
                     .map(|outcome| JobOutput::SearchReplaced(Box::new(outcome)))
             },
@@ -162,6 +164,8 @@ impl Runtime {
             SEARCH_REPLACE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                let paths: Vec<&PathBuf> = files.iter().map(|f| &f.path).collect();
+                ctx.about(Object::files(&paths));
                 replace_all_in_files(&toplevel, &files, &query, &template, ctx.cancel_token())
                     .map(|outcome| JobOutput::SearchReplaced(Box::new(outcome)))
             },
@@ -180,7 +184,9 @@ impl Runtime {
             key,
             UNDO_SEARCH_REPLACE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
-            move |_ctx| {
+            move |ctx| {
+                let paths: Vec<&PathBuf> = files.iter().map(|f| &f.path).collect();
+                ctx.about(Object::files(&paths));
                 undo_replace(&toplevel, &files)
                     .map(|outcome| JobOutput::SearchReplaceUndone(Box::new(outcome)))
             },

@@ -298,7 +298,7 @@ pub fn read_sides_early(
         })
     };
     let (old, new) = std::thread::scope(|scope| {
-        let old = scope.spawn(|| at(&old_spec));
+        let old = scope.spawn(crate::git::carry_run(|| at(&old_spec)));
         let new = match &new_spec {
             Some(spec) => at(spec),
             None => Ok(read_file(&toplevel.join(&target.path), format, limit)),

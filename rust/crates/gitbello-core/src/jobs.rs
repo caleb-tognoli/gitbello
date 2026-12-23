@@ -29,6 +29,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use crate::action_log::{ActionLog, NewRun, Object};
 use crate::activity::{RepoEvents, RepoLeft};
 use crate::askpass::{PromptBroker, ScopeInfo, ScopeMode};
 use crate::avatars::AvatarAnswer;
@@ -57,6 +58,10 @@ pub type JobPolicy = fn(&str) -> Option<(JobPriority, bool)>;
 /// Which jobs may ask the user for a sign-in or passphrase, by label (see
 /// [`JobScheduler::set_prompts`]).
 pub type PromptPolicy = fn(&str) -> ScopeMode;
+
+/// Whether a job, by label and access, is something the user did (see
+/// [`JobScheduler::set_actions`]).
+pub type ActionPolicy = fn(&str, JobAccess) -> bool;
 
 /// What a refresh job reads. Combine with [`RefreshSet`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -534,9 +539,18 @@ pub struct JobContext {
     cancel: CancelToken,
     backend: Arc<dyn GitBackend>,
     events: Sender<Event>,
+    /// Its entry in the Git log.
+    logged: Option<(ActionLog, u64)>,
 }
 
 impl JobContext {
+    /// Names what the job acts on in the Git log ("main", 3 files).
+    pub fn about(&self, object: impl Into<Option<Object>>) {
+        if let (Some((log, run)), Some(object)) = (&self.logged, object.into()) {
+            log.set_object(*run, object);
+        }
+    }
+
     pub fn id(&self) -> JobId {
         self.job
     }
@@ -714,6 +728,8 @@ struct Inner {
     oplog: OnceLock<Arc<OpLog>>,
     /// Runs each job in a prompt scope (docs/ASKPASS.md).
     prompts: OnceLock<(PromptBroker, PromptPolicy)>,
+    /// What each job ran, and which of them are the user's (docs/GIT_LOG.md).
+    actions: OnceLock<(ActionLog, ActionPolicy)>,
     workers: usize,
     state: Mutex<State>,
     wake: Condvar,
@@ -902,6 +918,7 @@ impl JobScheduler {
             backend,
             oplog: OnceLock::new(),
             prompts: OnceLock::new(),
+            actions: OnceLock::new(),
             workers,
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
@@ -935,6 +952,12 @@ impl JobScheduler {
     /// `policy` gives its label says whether it may ask the user.
     pub fn set_prompts(&self, broker: PromptBroker, policy: PromptPolicy) {
         let _ = self.inner.prompts.set((broker, policy));
+    }
+
+    /// Logs every job in `log` from now on (once); `policy` says which are
+    /// the user's actions.
+    pub fn set_actions(&self, log: ActionLog, policy: ActionPolicy) {
+        let _ = self.inner.actions.set((log, policy));
     }
 
     /// Sets how reads that leave priority and superseding at their defaults
@@ -1165,6 +1188,17 @@ fn worker(inner: &Inner) {
             run,
             ..
         } = spec;
+        // Before the event: whoever hears it finds the action.
+        let logged = inner.actions.get().map(|(log, policy)| {
+            let new = NewRun {
+                job: id,
+                label: &label,
+                repo: &repo,
+                action: policy(&label, access),
+            };
+            (log, log.begin(new))
+        });
+        let in_run = crate::git::enter_run(logged.map(|(_, run)| run));
         inner.send(id, &repo, &label, EventKind::Started);
         let ctx = JobContext {
             job: id,
@@ -1173,6 +1207,7 @@ fn worker(inner: &Inner) {
             cancel: cancel.clone(),
             backend: Arc::clone(&inner.backend),
             events: inner.events.clone(),
+            logged: logged.map(|(log, run)| (log.clone(), run)),
         };
         let captured = access == JobAccess::Write || crate::oplog::captures_read(label.as_str());
         let capture = match inner.oplog.get() {
@@ -1236,6 +1271,10 @@ fn worker(inner: &Inner) {
         let cancelled = !committed_shelf
             && (cancel.is_cancelled()
                 || matches!(&result, Err(err) if err.kind == GitErrorKind::Cancelled));
+        drop(in_run);
+        if let Some((log, run)) = logged {
+            log.finish(run, (!cancelled).then(|| result.as_ref().map(drop)));
+        }
         let kind = if cancelled {
             EventKind::Cancelled
         } else {

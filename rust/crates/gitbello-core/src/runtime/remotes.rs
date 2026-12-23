@@ -46,6 +46,7 @@ impl Runtime {
             ADD_REMOTE_JOB_LABEL,
             refresh,
             move |ctx| {
+                ctx.about(add.object());
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 backend.ref_op(&toplevel, &add, cancel)?;
                 backend.sync(&toplevel, &fetch, Box::new(ctx.progress_sink()), cancel)?;

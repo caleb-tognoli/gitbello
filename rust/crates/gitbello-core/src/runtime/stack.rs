@@ -170,6 +170,7 @@ impl Runtime {
             SET_STACK_PARENT_JOB_LABEL,
             RefreshSet::EMPTY,
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, branch.as_str()));
                 set_stack_parent_job(
                     ctx.backend(),
                     &toplevel,
@@ -194,6 +195,7 @@ impl Runtime {
             REMOVE_FROM_STACK_JOB_LABEL,
             RefreshSet::EMPTY,
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, branch.as_str()));
                 remove_from_stack_job(ctx.backend(), &toplevel, &branch, ctx.cancel_token())
                     .map(|()| JobOutput::Done)
             },
@@ -238,6 +240,8 @@ impl Runtime {
             PUSH_STACK_JOB_LABEL,
             refresh,
             move |ctx| {
+                let branches: Vec<&str> = plan.items.iter().map(|i| i.branch.as_str()).collect();
+                ctx.about(Object::many(ObjectKind::Branch, &branches));
                 let progress = || -> ProgressSink { Box::new(ctx.progress_sink()) };
                 push_stack_job(
                     ctx.backend(),

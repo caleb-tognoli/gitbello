@@ -520,6 +520,14 @@ impl Runtime {
             self.scheduler
                 .submit(JobSpec::write(key, COMMIT_JOB_LABEL, refresh, move |ctx| {
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                    ctx.about(match steps.as_slice() {
+                        [step] => Object::subject(&step.message),
+                        steps => Some(Object {
+                            kind: ObjectKind::Commit,
+                            name: String::new(),
+                            count: steps.len(),
+                        }),
+                    });
                     let outcome = run_commits(backend, &toplevel, steps, start, options, cancel);
                     Ok(JobOutput::CommitRun(Box::new(RunOutcome {
                         only,

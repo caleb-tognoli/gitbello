@@ -119,11 +119,13 @@ impl Runtime {
             return None;
         }
         let (oid, to) = (oid.to_owned(), branch.to_owned());
+        let shown = shelf.name.clone();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             MOVE_SHELF_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Stashes),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Shelf, shown));
                 move_one_shelf(ctx.backend(), &toplevel, &oid, &to, ctx.cancel_token())
                     .map(|moved| JobOutput::ShelfMoved(Box::new(moved)))
             },
@@ -144,11 +146,16 @@ impl Runtime {
             .rev()
             .find(|m| m.oid == oid)?
             .clone();
+        let shown = self
+            .repos
+            .get(key)?
+            .logged_shelves(std::slice::from_ref(&moved.oid));
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_SHELF_MOVE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Stashes),
             move |ctx| {
+                ctx.about(shown);
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let shelf = find_shelf(backend, &toplevel, &moved.oid, cancel)?;
                 if shelf.branch.as_deref() != Some(moved.to.as_str()) {
@@ -182,6 +189,7 @@ impl Runtime {
             UNDO_RENAME_BRANCH_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, rename.old.as_str()));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let exists = |name: &str| {
                     backend
@@ -243,11 +251,13 @@ impl Runtime {
         if oids.is_empty() {
             return None;
         }
+        let shown = self.repos.get(key)?.logged_shelves(&oids);
         Some(self.scheduler.submit(JobSpec::write(
             key,
             DISCARD_SHELVES_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Stashes),
             move |ctx| {
+                ctx.about(shown);
                 drop_shelves(ctx.backend(), &toplevel, &oids, ctx.cancel_token())
                     .map(JobOutput::ShelvesDropped)
             },

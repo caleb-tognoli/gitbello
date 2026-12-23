@@ -41,4 +41,4 @@ func _on_job_finished(job: int, _path: String, _label: String, ok: bool, error: 
 	_texts.erase(job)
 	if toasts != null:
 		toasts.show_toast(tr("Cannot change commit profiles"), String(error.get("title", "")),
-				String(error.get("stderr", "")))
+				String(error.get("stderr", "")), [], String(error.get("command", "")), int(error.get("run", 0)))

@@ -562,8 +562,8 @@ func _toast_commit_graph_error(path: String, error: Dictionary) -> void:
 	if toasts == null:
 		return
 	var title: String = "%s: %s" % [path.replace("\\", "/").get_file(), tr("Cannot write the commit-graph")]
-	var details: String = "git %s\n\n%s" % [String(error.get("command", "")), String(error.get("stderr", ""))]
-	toasts.show_toast(title, String(error.get("message", "")), details)
+	toasts.show_toast(title, String(error.get("message", "")), String(error.get("stderr", "")), [],
+			String(error.get("command", "")), int(error.get("run", 0)))
 
 
 func _on_job_progress(job: int, _path: String, _label: String, percent: int, text: String) -> void:

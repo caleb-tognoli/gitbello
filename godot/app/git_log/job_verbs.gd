@@ -1,0 +1,138 @@
+class_name JobVerbs
+extends RefCounted
+## What each core job does, in a word or two (English keys, translated where
+## shown): the verb column of the Git log and of the Operation log. A label
+## without one is background work, which the Git log shows by its git
+## command.
+
+const VERBS: Dictionary[String, String] = {
+	"abort": "Abort",
+	"absorb": "Absorb",
+	"add remote": "Add remote",
+	"add worktree": "Worktree",
+	"amend": "Amend",
+	"apply patch": "Apply patch",
+	"auto-fetch": "Fetch",
+	"checkout": "Switch",
+	"cherry-pick": "Cherry-pick",
+	"clean up worktrees": "Clean up",
+	"clone repository": "Clone",
+	"commit": "Commit",
+	"continue": "Continue",
+	"continue restack": "Restack",
+	"create branch": "Branch",
+	"create repository": "Create",
+	"create tag": "Tag",
+	"delete branch": "Delete",
+	"delete ref": "Delete",
+	"delete remote branch": "Delete",
+	"delete remote tag": "Delete",
+	"delete tag": "Delete",
+	"discard": "Discard",
+	"discard shelf": "Discard",
+	"discard shelf file": "Discard",
+	"discard shelves": "Discard",
+	"drop": "Drop",
+	"edit history": "Rewrite",
+	"fast-forward branches": "Fast-forward",
+	"fetch": "Fetch",
+	"fetch tag": "Fetch",
+	"fixup": "Fixup",
+	"fold in": "Fold in",
+	"hide edits": "Hide edits",
+	"ignore": "Ignore",
+	"initialize folder": "Create",
+	"link commit profile": "Commit as",
+	"locate worktree": "Locate",
+	"lock worktree": "Lock",
+	"mark resolved": "Resolve",
+	"merge": "Merge",
+	"move shelf": "Move",
+	"move worktree": "Move",
+	"new task": "Worktree",
+	"outside": "Outside",
+	"prune worktrees": "Prune",
+	"pull": "Pull",
+	"push": "Push",
+	"push branches": "Push",
+	"push stack": "Push",
+	"push tag": "Push",
+	"push tags": "Push",
+	"rebase": "Rebase",
+	"remove from stack": "Unstack",
+	"remove ignore rule": "Remove rule",
+	"remove remote": "Remove remote",
+	"remove worktree": "Remove",
+	"rename branch": "Rename",
+	"rename remote": "Rename",
+	"rename shelf": "Rename",
+	"reopen conflicts": "Reopen",
+	"replace in files": "Replace",
+	"reset": "Reset",
+	"resolve conflict": "Resolve",
+	"restack": "Restack",
+	"restore bom": "Restore",
+	"restore from revision": "Restore",
+	"restore line endings": "Restore",
+	"restore operation": "Restore",
+	"restore shelf": "Restore",
+	"restore shelf file": "Restore",
+	"restore shelf in new worktree": "Restore",
+	"revert": "Revert",
+	"reword": "Reword",
+	"save file": "Save",
+	"save patch": "Save patch",
+	"set commit identity": "Commit as",
+	"set push URL": "Set URL",
+	"set remote URL": "Set URL",
+	"set upstream": "Set upstream",
+	"set web host": "Set host",
+	"shelve": "Shelve",
+	"show edits": "Show edits",
+	"skip": "Skip",
+	"skip blame commit": "Skip in blame",
+	"squash": "Squash",
+	"stack on": "Stack on",
+	"stage": "Stage",
+	"stop ignoring": "Stop ignoring",
+	"stop tracking ignored files": "Untrack",
+	"trust folder": "Trust",
+	"undo branch delete": "Undo delete",
+	"undo commit": "Undo commit",
+	"undo commit groups": "Undo commits",
+	"undo conflict choice": "Undo choice",
+	"undo discard": "Undo discard",
+	"undo fast-forward": "Undo fast-forward",
+	"undo ignore": "Undo ignore",
+	"undo move worktree": "Undo move",
+	"undo new worktree": "Undo worktree",
+	"undo rebase": "Undo rebase",
+	"undo rename branch": "Undo rename",
+	"undo replace in files": "Undo replace",
+	"undo restack": "Undo restack",
+	"undo restore": "Undo restore",
+	"undo save": "Undo save",
+	"undo shelf discard": "Undo discard",
+	"undo shelf move": "Undo move",
+	"unlock worktree": "Unlock",
+	"unstage": "Unstage",
+	"worktree setup": "Setup",
+	"write commit profiles": "Save profiles",
+}
+
+
+## Job `label`'s verb, translated; "" when it has none.
+static func of(label: String) -> String:
+	return TranslationServer.translate(VERBS[label]) if VERBS.has(label) else &""
+
+
+## The labels whose translated verb contains `text`, whatever the case.
+static func matching(text: String) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	var needle: String = text.strip_edges().to_lower()
+	if needle.is_empty():
+		return out
+	for label: String in VERBS:
+		if of(label).to_lower().contains(needle):
+			out.append(label)
+	return out

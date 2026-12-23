@@ -36,6 +36,8 @@ pub const GDEXT_HUBS: &[&str] = &[
 /// with the modules that test them. A path ending in `/` covers its folder.
 /// An empty list: its own unit tests (which always run) are its tests.
 pub const CORE_ALIASES: &[(&str, &[&str])] = &[
+    ("src/action_log.rs", &["git_log"]),
+    ("src/action_log/", &["git_log"]),
     ("src/askpass/", &["askpass"]),
     ("src/bin/gitbello-askpass.rs", &["askpass"]),
     ("src/avatars/", &["avatars"]),

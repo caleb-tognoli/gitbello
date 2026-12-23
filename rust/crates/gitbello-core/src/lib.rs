@@ -4,6 +4,7 @@
 //! live here. This crate must never depend on Godot.
 
 pub mod absorb;
+pub mod action_log;
 pub mod activity;
 pub mod apply_patch;
 pub mod askpass;

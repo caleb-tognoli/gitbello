@@ -95,7 +95,7 @@ There is one place that spawns git processes. Every call goes through it.
 - **Streaming mode** for long output (log, diff, blame): it reads stdout incrementally. **Progress mode** for fetch, pull and push: it parses `--progress` lines from stderr into progress events.
 - **Cancellation:** each running process is tied to a `CancelToken` and is killed on cancel.
 - **Errors:** each call returns a `GitError { command, exit_code, stderr, kind }`, where `kind` is classified (auth failed, non-fast-forward, offline, remote not found, conflict, lock exists, not a repo, and so on) so the UI can offer specific fixes; `GitError::remote_host` reads the host a remote failure names from stderr.
-- **Logging:** every command, its duration and exit code go into the in-app "Git log" panel.
+- **Logging:** every command, its duration and exit code go to the job that ran it in the Git log, with its output ([GIT_LOG.md](GIT_LOG.md)).
 - **SSH repositories:** for a repository path `ssh://[user@]host[:port]/path` the runner sends the same command (environment, flags, quoted arguments) to `ssh::run`/`ssh::stream`, which run it as `git -C <path>` on the host over a pool of kept-open ssh sessions speaking a small framed protocol to `sh`; streams, stdin, progress, cancel and the log work as for local repos, and a host that can't be reached is `GitErrorKind::SshConnect`. Every file core reads or writes in a worktree or git dir goes through `gitbello_core::files`, which runs on the host over the same sessions for such paths (`cargo xtask fs-access`, part of `check` and `quick`, fails on direct `std::fs` access outside it). Paths git itself reads from the environment or arguments (`GIT_INDEX_FILE`, `-F` message files) are the host's own (`files::host_path`); the runner translates nothing. [SSH.md](SSH.md) has the details.
 
 ### 3.3 Backend and models
@@ -356,6 +356,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [SHELF_OPERATIONS.md](SHELF_OPERATIONS.md): shelves following a renamed branch, moving a shelf, cleaning up shelves.
 - [FOLDED_FILES.md](FOLDED_FILES.md): pattern groups that fold files under a header in Changes, a commit's files and Compare.
 - [OPERATION_LOG.md](OPERATION_LOG.md): the log of ref changes per repository and Restore.
+- [GIT_LOG.md](GIT_LOG.md): what gitbello did: the Git log tab, what is kept and how commands find their action.
 - [COMMIT_GROUPS.md](COMMIT_GROUPS.md): several planned commits from the local changes: the chips, group views and their number buttons, the run and its undo.
 - [STACKS.md](STACKS.md): stacked branches: links, the stack bar, Restack, Push stack and the merge dialog's Move branches above.
 - [APPLY_PATCH.md](APPLY_PATCH.md): applying patch and mailbox files, as changes or commits.

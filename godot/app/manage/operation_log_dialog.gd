@@ -11,22 +11,6 @@ const VERB: int = 0
 const OBJECT: int = 1
 const CHIP: int = 2
 const TIME: int = 3
-## Each job label's verb (English; translated where shown). Unknown labels
-## show as themselves.
-const VERBS: Dictionary[String, String] = {
-	"commit": "Commit", "amend": "Amend", "undo commit": "Undo commit", "checkout": "Switch",
-	"create branch": "Branch", "rename branch": "Rename", "delete branch": "Delete",
-	"undo branch delete": "Undo delete", "create tag": "Tag", "delete tag": "Delete",
-	"delete ref": "Delete", "merge": "Merge", "rebase": "Rebase", "undo rebase": "Undo rebase",
-	"pull": "Pull", "fetch": "Fetch", "auto-fetch": "Fetch", "fetch tag": "Fetch", "reset": "Reset",
-	"cherry-pick": "Cherry-pick", "revert": "Revert", "abort": "Abort", "continue": "Continue",
-	"skip": "Skip", "absorb": "Absorb", "fold in": "Fold in", "edit history": "Rewrite",
-	"reword": "Reword", "squash": "Squash", "fixup": "Fixup", "drop": "Drop",
-	"new task": "Worktree", "add worktree": "Worktree", "remove worktree": "Remove",
-	"clean up worktrees": "Clean up", "undo new worktree": "Undo worktree",
-	"restore operation": "Restore", "undo restore": "Undo restore", "outside": "Outside",
-	"restack": "Restack", "continue restack": "Restack", "undo restack": "Undo restack", "push stack": "Push",
-}
 ## The confirmation's sections, in order: plan action → heading.
 const SECTIONS: Array[Array] = [["move", "Moves"], ["recreate", "Recreates"], ["delete", "Deletes"],
 		["keep", "Kept"]]
@@ -553,7 +537,9 @@ func _entry(id: int) -> Dictionary:
 ## branch.
 static func describe(entry: Dictionary) -> Dictionary:
 	var label: String = String(entry["label"])
-	var verb: String = _t(VERBS[label]) if VERBS.has(label) else label.capitalize()
+	var verb: String = JobVerbs.of(label)
+	if verb.is_empty():
+		verb = label.capitalize()
 	var subjects: Dictionary = entry["subjects"]
 	var refs: Array = entry["refs"]
 	var heads: Array = entry["heads"]

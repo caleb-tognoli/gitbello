@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Git log, redone
+- **Git log** (Ctrl+Shift+L) is a tab now, across all repositories: one row per action, such
+  as "Push main" or "Stage 3 files", beside the git commands it ran and what they printed.
+- gitbello's own work (refreshes, checks, auto-fetch) folds into a line between actions, or
+  hides. Failures get a row of their own; the same one repeating stays one row with a count.
+- Filter by text, also in the commands and their output, by repository, or to failures only.
+- Running actions show on top with their time and **Stop**.
+- Actions and failures are kept for two weeks, across restarts, without the credentials in
+  URLs. **Clear log…** in the tab's menu forgets them.
+- An error's **Details** has **Copy** and **Show in Git log**.
+
 ### Drag and drop in History
 - Drag the selected commits between two others to move them there, or onto a commit to squash
   them into it: one edit, one Undo. It checks for conflicts first and asks when there are any.

@@ -88,6 +88,18 @@ pub struct BranchDelete {
     pub worktree: Option<(PathBuf, bool)>,
 }
 
+impl BranchDelete {
+    /// The branch it deletes, for the Git log.
+    fn object(&self) -> Option<Object> {
+        let name = match (&self.branch, &self.remote) {
+            (Some(branch), _) => branch.clone(),
+            (None, Some(remote)) => format!("{}/{}", remote.remote, remote.branch),
+            (None, None) => return None,
+        };
+        Some(Object::one(ObjectKind::Branch, name))
+    }
+}
+
 /// What a delete removed; [`Runtime::undo_branch_delete`] puts it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletedBranch {
@@ -324,6 +336,7 @@ impl Runtime {
             self.scheduler
                 .submit(JobSpec::write(key, label, worktree_refresh(), move |ctx| {
                     let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
+                    ctx.about(crate::ops::worktree_object(&path));
                     let full = format!("refs/heads/{keep}");
                     if backend.resolve(&toplevel, &full, cancel)?.as_deref() != Some(oid.as_str()) {
                         let create = RefOp::CreateBranch {
@@ -374,6 +387,7 @@ impl Runtime {
         Some(
             self.scheduler
                 .submit(JobSpec::write(key, label, refresh, move |ctx| {
+                    ctx.about(delete.object());
                     let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
                     let progress = Box::new(ctx.progress_sink());
                     delete_job(

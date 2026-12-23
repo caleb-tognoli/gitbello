@@ -41,7 +41,9 @@ impl CliBackend {
     ) -> Result<RefSnapshot, GitError> {
         // Two processes at once: a capture takes two snapshots per write.
         let (refs, worktrees) = std::thread::scope(|scope| {
-            let refs = scope.spawn(|| self.read(repo, SNAPSHOT_REFS_ARGS, cancel));
+            let refs = scope.spawn(crate::git::carry_run(|| {
+                self.read(repo, SNAPSHOT_REFS_ARGS, cancel)
+            }));
             let worktrees = self.read(repo, crate::repo::WORKTREES_ARGS, cancel);
             let refs = refs.join().unwrap_or_else(|_| {
                 Err(GitError::new(

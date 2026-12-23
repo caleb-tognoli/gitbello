@@ -146,7 +146,9 @@ impl Runtime {
                     let readers: Vec<_> = chunk
                         .iter()
                         .map(|repo| {
-                            scope.spawn(move || home_identity(backend, repo, links, cancel))
+                            scope.spawn(crate::git::carry_run(move || {
+                                home_identity(backend, repo, links, cancel)
+                            }))
                         })
                         .collect();
                     readers

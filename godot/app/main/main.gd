@@ -2,7 +2,7 @@ class_name Main
 extends PanelContainer
 ## App shell (UX.md): the menu bar, the tabs (one per repository, its
 ## worktrees are chips inside it, and the app's own pages: Home, when no tab is
-## open or in the Home tab the + opens), the git command log, toasts
+## open or in the Home tab the + opens, Activity and the Git log), toasts
 ## and the command palette. Every user operation is an action in `Actions`.
 
 const MIN_WINDOW_SIZE: Vector2i = Vector2i(960, 600)
@@ -23,6 +23,7 @@ const LATER: Dictionary[StringName, String] = {
 	&"profile_toasts": "res://app/profiles/profile_undo_toasts.gd",
 	&"about": "res://app/main/about_dialog.gd",
 	&"activity": "res://app/activity/activity_page.tscn",
+	&"git_log": "res://app/git_log/git_log_page.tscn",
 }
 ## How long a row chosen on Activity waits for a tab that is still opening.
 const ACTIVITY_OPEN_WAIT_MSEC: int = 5000
@@ -88,6 +89,10 @@ var _traced_tab: bool = false
 var _made: Dictionary[StringName, Node] = {}
 ## The Activity tab's page until Activity loads into it (`activity`).
 var _activity_host: Control = Control.new()
+## The Git log tab's page until the Git log loads into it (`git_log`).
+var _git_log_host: Control = Control.new()
+## Clear log…'s question, made on first use.
+var _clear_form: FormDialog = null
 ## Spins the busy tabs' icons.
 var _spinner: Timer = Timer.new()
 var _spin_frame: int = 0
@@ -110,7 +115,6 @@ var _tab_menu: ActionMenu = ActionMenu.new()
 @onready var _tab_spacer: Control = %TabSpacer
 @onready var _content: Control = %Content
 @onready var _home: Home = %Home
-@onready var _git_log: GitLogPanel = %GitLog
 @onready var _toasts: Toasts = %Toasts
 @onready var _palette: CommandPalette = %Palette
 
@@ -186,13 +190,19 @@ func _ready() -> void:
 	home_page.fills_window = true
 	home_page.shown = _home.focus_filter
 	add_page_kind(home_page)
-	_activity_host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_activity_host.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_content.add_child(_activity_host)
+	for host: Control in [_activity_host, _git_log_host]:
+		host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		host.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_content.add_child(host)
 	var activity_page: TabPage = TabPage.new(&"activity", "Activity", &"Clock", _activity_host)
 	activity_page.shown = func() -> void: activity().on_shown()
 	activity_page.tile = true
 	add_page_kind(activity_page)
+	var git_log_page: TabPage = TabPage.new(&"git_log", "Git log", &"Terminal", _git_log_host)
+	git_log_page.shown = func() -> void: git_log().on_shown()
+	git_log_page.tile = true
+	add_page_kind(git_log_page)
+	_toasts.log_opener = show_in_git_log
 	_home.view_chosen.connect(open_page)
 	_tabs.card_for = _tab_card
 	_tabs.tab_changed.connect(_on_tab_changed)
@@ -243,7 +253,6 @@ func _ready() -> void:
 	Actions.set_checked(&"diff.toggle_whole_file", func() -> bool:
 		var panel: DiffPanel = _shown_diff_panel()
 		return panel != null and panel.whole_file_button().button_pressed)
-	Actions.set_checked(&"view.toggle_git_log", func() -> bool: return _git_log.visible)
 	# Why some menu items are greyed.
 	for entry: Array in [[&"diff.copy", "Select text"], [&"diff.select_all", "Select a file"],
 			[&"diff.toggle_whole_file", "Select a file"]]:
@@ -542,6 +551,39 @@ func activity() -> Variant:
 	return _later(&"activity")
 
 
+## The Git log's page (a `GitLogPage`), loaded the first time it is asked
+## for, into its tab's page.
+func git_log() -> Variant:
+	return _later(&"git_log")
+
+
+## Opens the Git log at run `id` (an error toast's Details).
+func show_in_git_log(id: int) -> void:
+	open_page(&"git_log")
+	git_log().show_run(id)
+
+
+## The Git log's page while its tab is shown, else null.
+func _shown_git_log() -> Variant:
+	return git_log() if shown_node() == _git_log_host else null
+
+
+## Asks before Clear log…: what is forgotten does not come back.
+func _confirm_clear_git_log() -> void:
+	if _clear_form == null:
+		_clear_form = (load("res://ui/form_dialog/form_dialog.tscn") as PackedScene).instantiate() as FormDialog
+		add_child(_clear_form)
+	_clear_form.begin("Clear Git log?", "Clear", func(_values: Dictionary) -> void: git_log().clear_log())
+	_clear_form.narrow()
+	_clear_form.add_note("Forgets every action listed, in all repositories. Your repositories don't change.")
+	_clear_form.make_destructive()
+	_clear_form.open()
+
+
+func clear_git_log_form() -> FormDialog:
+	return _clear_form
+
+
 ## `LATER`'s node `id`, made (and set up) the first time it is asked for.
 func _later(id: StringName) -> Node:
 	if _made.has(id):
@@ -554,6 +596,10 @@ func _later(id: StringName) -> Node:
 			_activity_host.add_child(node)
 			node.connect(&"open_requested", _open_activity_target)
 			node.connect(&"copied", func() -> void: _toasts.show_success(tr("Copied")))
+			return node
+		&"git_log":
+			_git_log_host.add_child(node)
+			node.connect(&"open_requested", func(path: String) -> void: open_repo(path))
 			return node
 		&"profiles":
 			var undo_toasts: Node = _later(&"profile_toasts")
@@ -792,7 +838,7 @@ func open_tab_menu(index: int, at: Vector2) -> void:
 		var result: Variant = body.call()
 		_menu_tab = before
 		return result
-	_open_tab_menu(Menus.repo_tab(), at, scope)
+	_open_tab_menu(Menus.git_log_tab() if node == _git_log_host else Menus.repo_tab(), at, scope)
 
 
 ## Opens the menu of the empty space after the tabs at screen position `at`.
@@ -859,10 +905,6 @@ func menu_bar() -> AppMenuBar:
 
 func title_row() -> TitleRow:
 	return _title_row
-
-
-func git_log() -> GitLogPanel:
-	return _git_log
 
 
 func toasts() -> Toasts:
@@ -1298,7 +1340,6 @@ func _on_files_dropped(files: PackedStringArray) -> void:
 
 
 func _apply_theme() -> void:
-	_git_log.custom_minimum_size.y = float(get_theme_constant(&"height", &"GitLogPanel"))
 	_tabs.max_tab_width = get_theme_constant(&"max_tab_width", &"Shell")
 	_queue_fit_tabs()
 	_toasts.offset_bottom = -float(get_theme_constant(&"bottom_margin", &"Toasts"))
@@ -1393,6 +1434,33 @@ func _tab_nodes() -> Array[Control]:
 	return out
 
 
+## The Git log tab's actions (docs/GIT_LOG.md); those on its selected row
+## show only while the tab does.
+func _register_git_log_actions() -> void:
+	Actions.register(&"view.git_log", "Git log", "View", func() -> void: open_page(&"git_log"),
+			PackedStringArray(["Ctrl+Shift+L"]))
+	Actions.register(&"git_log.clear", "Clear Git log…", "View", _confirm_clear_git_log)
+	var shown: Callable = func() -> bool: return _shown_git_log() != null
+	var run: Callable = func() -> Dictionary:
+		var page: Variant = _shown_git_log()
+		return page.selected() if page != null else {}
+	var any: Callable = func() -> bool: return not (run.call() as Dictionary).is_empty()
+	var none: Callable = _says("Select an action")
+	Actions.register(&"git_log.stop", "Stop the action", "Git log", func() -> void: git_log().stop_selected(),
+			PackedStringArray(), any, none)
+	Actions.set_visible(&"git_log.stop", func() -> bool: return bool((run.call() as Dictionary).get("can_stop", false)))
+	Actions.register(&"git_log.copy_commands", "Copy git commands", "Git log",
+			func() -> void: git_log().copy_text("commands"), PackedStringArray(),
+			func() -> bool: return not (run.call() as Dictionary).get("commands", []).is_empty(),
+			func() -> String: return "No git commands" if any.call() else "Select an action")
+	Actions.register(&"git_log.copy_output", "Copy commands and output", "Git log",
+			func() -> void: git_log().copy_text("all"), PackedStringArray(), any, none)
+	Actions.register(&"git_log.open_repository", "Open its repository", "Git log",
+			func() -> void: git_log().open_repository(), PackedStringArray(), any, none)
+	for id: StringName in [&"git_log.copy_commands", &"git_log.copy_output", &"git_log.open_repository"]:
+		Actions.set_visible(id, shown)
+
+
 func _register_actions() -> void:
 	var has_repo: Callable = func() -> bool: return current_page() != null
 	var can_close_tab: Callable = func() -> bool: return _tabs.tab_count > 0
@@ -1414,6 +1482,7 @@ func _register_actions() -> void:
 			_says("No config folder yet"))
 	Actions.register(&"home.open", "Home", "App", open_home, PackedStringArray(["Ctrl+N"]))
 	Actions.register(&"view.activity", "Activity", "View", func() -> void: open_page(&"activity"))
+	_register_git_log_actions()
 	_register_home_row_actions()
 	Actions.register(&"repo.clone", "Clone repository…", "Repository", func() -> void: _library.clone())
 	Actions.register(&"repo.add_existing", "Open repository…", "Repository", _library.add_existing,
@@ -1440,9 +1509,6 @@ func _register_actions() -> void:
 	Actions.register(&"tab.previous", "Previous tab", "Tabs",
 			func() -> void: _tabs.current_tab = (_tabs.current_tab - 1 + _tabs.tab_count) % _tabs.tab_count,
 			PackedStringArray(["Ctrl+Shift+Tab"]), many_tabs, _says("Open another repository"))
-	Actions.register(&"view.toggle_git_log", "Git command log", "View",
-			func() -> void: _git_log.visible = not _git_log.visible,
-			PackedStringArray(["Ctrl+Shift+L"]))
 	Actions.register(&"view.history", "History", "View",
 			func() -> void: current_view().show_history(),
 			PackedStringArray(), has_repo, no_repo)
@@ -1783,6 +1849,9 @@ func _register_change_actions() -> void:
 				if target != null and target.can_open():
 					target.open()
 					return
+				if _shown_git_log() != null:
+					git_log().filter_field().focus_text()
+					return
 				var page: RepoTab = current_page()
 				if page.view == WorktreeView.View.HISTORY:
 					page.history().focus_search()
@@ -1794,7 +1863,8 @@ func _register_change_actions() -> void:
 					current_view().search().focus_field()
 				else:
 					changes.call().focus_filter(),
-			PackedStringArray(["Ctrl+F"]), repo_ready, not_ready)
+			PackedStringArray(["Ctrl+F"]),
+			func() -> bool: return _shown_git_log() != null or repo_ready.call(), not_ready)
 	var in_history: Callable = func() -> bool:
 		var page: RepoTab = current_page()
 		return page != null and page.session != null and page.view == WorktreeView.View.HISTORY \

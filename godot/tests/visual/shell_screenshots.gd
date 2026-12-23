@@ -86,9 +86,6 @@ func _ready() -> void:
 	main.palette().set_query("tab")
 	await _shot(out, "palette")
 	main.palette().close()
-	Actions.run_action(&"view.toggle_git_log")
-	await _shot(out, "git_log")
-	Actions.run_action(&"view.toggle_git_log")
 
 	var page: RepoTab = main.page_at(0)
 	page.show_view(WorktreeView.View.CHANGES)

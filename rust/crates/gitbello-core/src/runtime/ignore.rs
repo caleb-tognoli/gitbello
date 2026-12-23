@@ -935,7 +935,7 @@ fn check_rules(
 /// Runs `a` and `b` at the same time.
 fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
     std::thread::scope(|scope| {
-        let a = scope.spawn(a);
+        let a = scope.spawn(crate::git::carry_run(a));
         let b = b();
         match a.join() {
             Ok(a) => (a, b),
@@ -961,7 +961,11 @@ fn ignore_matches(
     let parts: Vec<Result<Vec<IgnoreMatch>, GitError>> = std::thread::scope(|scope| {
         let running: Vec<_> = paths
             .chunks(size)
-            .map(|part| scope.spawn(move || backend.ignore_matches(toplevel, part, false, cancel)))
+            .map(|part| {
+                scope.spawn(crate::git::carry_run(move || {
+                    backend.ignore_matches(toplevel, part, false, cancel)
+                }))
+            })
             .collect();
         running
             .into_iter()

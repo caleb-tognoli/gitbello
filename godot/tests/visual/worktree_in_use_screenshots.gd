@@ -106,15 +106,15 @@ func _details(toasts: Toasts, step: String) -> void:
 			(node as Button).pressed.emit()
 			break
 	await _frames(4)
-	var dialog: AcceptDialog = null
+	var details: ErrorDetails = null
 	for child: Node in toasts.get_children():
-		if child is AcceptDialog:
-			dialog = child as AcceptDialog
-	if dialog == null:
+		if child is ErrorDetails:
+			details = child as ErrorDetails
+	if details == null:
 		print("SHOT skipped: no details dialog")
 		return
-	await _shot_window(dialog, step)
-	dialog.get_ok_button().pressed.emit()
+	await _shot_window(details.form(), step)
+	details.form().hide()
 	await _frames(4)
 
 

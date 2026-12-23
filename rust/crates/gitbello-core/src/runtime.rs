@@ -13,6 +13,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
+use crate::action_log::{Object, ObjectKind};
 use crate::activity::{self, RepoActivity, RepoEvents, RepoLeft};
 use crate::askpass::{PromptAnswer, PromptBroker, PromptEvent, PromptRequest, ScopeMode, Secret};
 use crate::backend::{
@@ -86,6 +87,7 @@ mod file_tree;
 mod find;
 mod finished;
 mod folded;
+mod git_log;
 mod history_filter;
 mod identity;
 mod ignore;
@@ -335,6 +337,8 @@ pub const RESTORE_SHELF_FILE_JOB_LABEL: &str = "restore shelf file";
 pub const DISCARD_SHELF_FILE_JOB_LABEL: &str = "discard shelf file";
 pub const RENAME_SHELF_JOB_LABEL: &str = "rename shelf";
 pub const DISCARD_SHELF_JOB_LABEL: &str = "discard shelf";
+/// Lets go of what an undo that fell off the stack kept.
+const FORGET_SHELF_UNDO_JOB_LABEL: &str = "forget shelf undo";
 pub const UNDO_SHELF_DISCARD_JOB_LABEL: &str = "undo shelf discard";
 pub const SHELF_FILES_JOB_LABEL: &str = "read shelf";
 
@@ -850,7 +854,7 @@ pub enum RuntimeEvent {
         repo: PathBuf,
         message: String,
     },
-    /// New entries in the git command log.
+    /// The Git log changed ([`Runtime::action_log`]).
     CommandsLogged,
     /// A fetch, pull or push found the remote unreachable, or reached it
     /// again ([`RepoState::unreachable_host`]).
@@ -2984,7 +2988,9 @@ pub struct Runtime {
     config: Config,
     config_path: Option<PathBuf>,
     repos: HashMap<PathBuf, RepoState>,
-    log_seq: u64,
+    /// The action log's version last reported.
+    log_seen: u64,
+    git_log: git_log::GitLogView,
     diff_generation: u64,
     auto_fetch_override: Option<Duration>,
     /// Asks whether the connection is metered (tests fake it).
@@ -3084,6 +3090,7 @@ impl Runtime {
         scheduler.set_prompts(prompts.clone(), prompt_mode);
         let oplog = Arc::new(crate::oplog::OpLog::new());
         scheduler.set_oplog(Arc::clone(&oplog));
+        scheduler.set_actions(runner.log().actions().clone(), git_log::is_action);
         let scheduler = Arc::new(scheduler);
         let weak: Weak<JobScheduler> = Arc::downgrade(&scheduler);
         let (watcher, watch_error) =
@@ -3105,7 +3112,8 @@ impl Runtime {
             config,
             config_path,
             repos: HashMap::new(),
-            log_seq: 0,
+            log_seen: 0,
+            git_log: git_log::GitLogView::default(),
             diff_generation: 0,
             auto_fetch_override: None,
             metered_probe: Arc::new(crate::metered::connection),
@@ -3274,6 +3282,7 @@ impl Runtime {
             CLONE_REPOSITORY_JOB_LABEL,
             RefreshSet::EMPTY,
             move |ctx| {
+                ctx.about(crate::ops::worktree_object(ctx.repo()));
                 let progress = Box::new(ctx.progress_sink());
                 ctx.backend()
                     .clone(&url, ctx.repo(), &options, progress, ctx.cancel_token())
@@ -4117,6 +4126,7 @@ impl Runtime {
             STAGE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(paths.as_deref().and_then(Object::files));
                 ctx.backend()
                     .stage(&toplevel, paths.as_deref(), ctx.cancel_token())
                     .map(|()| JobOutput::Done)
@@ -4137,6 +4147,7 @@ impl Runtime {
             UNSTAGE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(paths.as_deref().and_then(Object::files));
                 ctx.backend()
                     .unstage(&toplevel, paths.as_deref(), ctx.cancel_token())
                     .map(|()| JobOutput::Done)
@@ -4212,6 +4223,7 @@ impl Runtime {
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                ctx.about(Object::files(&[&path]));
                 let backups = if mode == PatchMode::Discard {
                     backend.backup(&toplevel, std::slice::from_ref(&path), cancel)?
                 } else {
@@ -4280,6 +4292,7 @@ impl Runtime {
                     .cloned()
                     .chain(parts.iter().map(|(t, _)| t.path.clone()))
                     .collect();
+                ctx.about(Object::files(&backed));
                 let mut backups = backend.backup(&toplevel, &backed, cancel)?;
                 for source in sources {
                     // Absent before: undo removes it (a host that can't be
@@ -4332,6 +4345,7 @@ impl Runtime {
             RESTORE_BOM_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(Object::files(&paths));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let mut restored = Vec::new();
                 for path in &paths {
@@ -4369,6 +4383,7 @@ impl Runtime {
             RESTORE_ENDINGS_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(Object::files(&paths));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let mut restored = Vec::new();
                 for path in &paths {
@@ -4392,6 +4407,8 @@ impl Runtime {
             UNDO_DISCARD_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                let paths: Vec<&PathBuf> = backup.files.iter().map(|(path, _)| path).collect();
+                ctx.about(Object::files(&paths));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 backend.restore_backup(&toplevel, &backup.files, cancel)?;
                 // The index last: it refreshes its entries against the files
@@ -4453,6 +4470,7 @@ impl Runtime {
                 COMMIT_JOB_LABEL,
                 RefreshSet::all(),
                 move |ctx| {
+                    ctx.about(Object::subject(&message));
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                     let start = sequence_start(backend, &toplevel, operation, cancel)?;
                     backend.continue_operation_with(
@@ -4486,6 +4504,7 @@ impl Runtime {
         Some(
             self.scheduler
                 .submit(JobSpec::write(key, COMMIT_JOB_LABEL, refresh, move |ctx| {
+                    ctx.about(Object::subject(&message));
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                     let mut write = selection_write(backend, &toplevel, plan, cancel)?;
                     if let Some((base, head, original)) = context {
@@ -4596,6 +4615,11 @@ impl Runtime {
                 }
             }
             let op = SyncOp::Fetch { remote: only };
+            let shown = op.object().or_else(|| {
+                let name = remote.as_deref()?;
+                Some(Object::one(ObjectKind::Remote, name))
+            });
+            ctx.about(shown);
             backend.sync(&toplevel, &op, Box::new(ctx.progress_sink()), cancel)?;
             // Which tags the remote has (Open on <host>, Push tag); the
             // fetch stands without them.
@@ -4656,6 +4680,7 @@ impl Runtime {
             PUSH_TAG_JOB_LABEL,
             refresh,
             move |ctx| {
+                ctx.about(op.object());
                 let progress = Box::new(ctx.progress_sink());
                 ctx.backend()
                     .sync(&toplevel, &op, progress, ctx.cancel_token())
@@ -4678,6 +4703,7 @@ impl Runtime {
         Some(
             self.scheduler
                 .submit(JobSpec::write(key, label, refresh, move |ctx| {
+                    ctx.about(op.object());
                     ctx.backend()
                         .sync(
                             &toplevel,
@@ -4711,6 +4737,7 @@ impl Runtime {
             CHECKOUT_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, target.display_name()));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 checkout_job(backend, &toplevel, &target, changes, &branch, cancel)
                     .map(|()| JobOutput::Done)
@@ -4735,6 +4762,7 @@ impl Runtime {
             SHELVE_JOB_LABEL,
             shelf_refresh(),
             move |ctx| {
+                ctx.about(Object::files(&paths));
                 let shelved =
                     ctx.backend()
                         .shelve(&toplevel, &paths, &message, ctx.cancel_token())?;
@@ -4754,11 +4782,16 @@ impl Runtime {
     pub fn restore_shelf(&self, key: &Path, oid: &str) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let oid = oid.to_owned();
+        let shown = self
+            .repos
+            .get(key)
+            .and_then(|s| s.logged_shelves(std::slice::from_ref(&oid)));
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RESTORE_SHELF_JOB_LABEL,
             shelf_refresh(),
             move |ctx| {
+                ctx.about(shown);
                 ctx.backend()
                     .restore_shelf(&toplevel, &oid, ctx.cancel_token())
                     .map(|()| JobOutput::Done)
@@ -4773,11 +4806,13 @@ impl Runtime {
         let branch = shelf.branch.clone().unwrap_or_else(|| "HEAD".to_owned());
         let message = shelf_message(&branch, name, shelf.auto);
         let oid = oid.to_owned();
+        let shown = name.to_owned();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RENAME_SHELF_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Stashes),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Shelf, shown));
                 ctx.backend()
                     .rename_shelf(&toplevel, &oid, &message, ctx.cancel_token())
                     .map(|()| JobOutput::Done)
@@ -4817,6 +4852,7 @@ impl Runtime {
         Some(
             self.scheduler
                 .submit(JobSpec::write(key, label, shelf_refresh(), move |ctx| {
+                    ctx.about(Object::files(&paths));
                     let change = if restore {
                         ctx.backend().restore_shelf_files(
                             &toplevel,
@@ -4845,11 +4881,13 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let shelf = self.repos.get(key)?.shelves.iter().find(|s| s.oid == oid)?;
         let (oid, subject) = (shelf.oid.clone(), shelf.subject.clone());
+        let shown = shelf.name.clone();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             DISCARD_SHELF_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Stashes),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Shelf, shown));
                 ctx.backend()
                     .drop_shelf(&toplevel, &oid, ctx.cancel_token())
                     .map(|()| JobOutput::ShelfDropped { oid, subject })
@@ -4948,6 +4986,12 @@ impl Runtime {
             RefOp::Revert { commits } if commits.len() > 1 => Some(Operation::Revert),
             _ => None,
         };
+        let shown = match &op {
+            RefOp::CherryPick { commits, .. } | RefOp::Revert { commits } => {
+                self.repos.get(key).and_then(|s| s.logged_commits(commits))
+            }
+            _ => op.object(),
+        };
         let branch = self
             .repos
             .get(key)
@@ -4979,6 +5023,7 @@ impl Runtime {
             self.scheduler
                 .submit(JobSpec::write(key, label, refresh, move |ctx| {
                     let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+                    ctx.about(shown);
                     let (Some(operation), Some(branch)) = (run, branch) else {
                         backend.ref_op(&toplevel, &op, cancel)?;
                         if let Some((name, parent)) = &created {
@@ -5053,6 +5098,7 @@ impl Runtime {
             MERGE_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, name.as_str()));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let stashed = if shelve {
                     backend.stash_push(&toplevel, &shelf, cancel)?
@@ -5142,6 +5188,7 @@ impl Runtime {
             true,
         );
         let run = commits.len() > 1 && !no_commit;
+        let shown = state.logged_commits(&commits);
         let op = RefOp::CherryPick {
             commits,
             no_commit,
@@ -5152,6 +5199,7 @@ impl Runtime {
             CHERRY_PICK_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(shown);
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let stashed = if shelve {
                     backend.stash_push(&toplevel, &shelf, cancel)?
@@ -5205,6 +5253,7 @@ impl Runtime {
             REBASE_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, onto.as_str()));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let before = backend.resolve(&toplevel, "HEAD", cancel)?;
                 let stashed = if shelve {
@@ -5294,6 +5343,7 @@ impl Runtime {
             EDIT_HISTORY_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::subject(&done.subject));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let before = backend.resolve(&toplevel, "HEAD", cancel)?;
                 if before.as_deref() != Some(expected.as_str()) {
@@ -5342,6 +5392,7 @@ impl Runtime {
             UNDO_REBASE_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, undo.branch.as_str()));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 if undo.rewrite.as_ref().is_some_and(|r| r.keep_files) {
                     return backend
@@ -5380,6 +5431,11 @@ impl Runtime {
             CONTINUE_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(
+                    branch
+                        .as_deref()
+                        .map(|b| Object::one(ObjectKind::Branch, b)),
+                );
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let start = sequence_start(backend, &toplevel, operation, cancel)?;
                 backend.continue_operation(
@@ -5407,6 +5463,11 @@ impl Runtime {
             SKIP_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(
+                    branch
+                        .as_deref()
+                        .map(|b| Object::one(ObjectKind::Branch, b)),
+                );
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let start = sequence_start(backend, &toplevel, operation, cancel)?;
                 backend.skip_operation(&toplevel, operation, cancel)?;
@@ -5494,6 +5555,7 @@ impl Runtime {
             RESOLVE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(Object::files(&[&path]));
                 ctx.backend()
                     .conflict_op(&toplevel, &op, ctx.cancel_token())?;
                 Ok(JobOutput::ConflictWritten(Box::new((
@@ -5526,6 +5588,7 @@ impl Runtime {
             history.resolved = history.before.pop().unwrap_or_default();
             history.content = Some(content_hash(&undo.before));
         }
+        let shown = undo.path.clone();
         let op = ConflictOp::Restore {
             path: undo.path,
             expected: undo.after,
@@ -5537,6 +5600,7 @@ impl Runtime {
             UNDO_RESOLVE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(Object::files(&[&shown]));
                 ctx.backend()
                     .conflict_op(&toplevel, &op, ctx.cancel_token())
                     .map(|()| JobOutput::Done)
@@ -5586,11 +5650,13 @@ impl Runtime {
             (FileChoice::Keep, ConflictKind::AddedByOne { by_us }) => side(by_us),
             (FileChoice::Keep, _) => return None,
         };
+        let shown = path.to_path_buf();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RESOLVE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(Object::files(&[&shown]));
                 ctx.backend()
                     .conflict_op(&toplevel, &op, ctx.cancel_token())
                     .map(|()| JobOutput::Done)
@@ -5613,11 +5679,13 @@ impl Runtime {
             path: path.to_path_buf(),
             base,
         };
+        let shown = path.to_path_buf();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             REOPEN_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(Object::files(&[&shown]));
                 ctx.backend()
                     .conflict_op(&toplevel, &op, ctx.cancel_token())
                     .map(|()| JobOutput::Done)
@@ -5655,11 +5723,16 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         self.repos.get(key)?.undoable_commit()?;
         let oid = oid.to_owned();
+        let shown = self
+            .repos
+            .get(key)?
+            .logged_commits(std::slice::from_ref(&oid));
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_COMMIT_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(shown);
                 let message =
                     ctx.backend()
                         .undo_commit(&toplevel, &oid, mode, ctx.cancel_token())?;
@@ -5682,6 +5755,7 @@ impl Runtime {
             op.label(),
             worktree_refresh(),
             move |ctx| {
+                ctx.about(op.object());
                 let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
                 match &op {
                     WorktreeOp::Remove { path, force } => {
@@ -6045,9 +6119,9 @@ impl Runtime {
                 PromptEvent::Closed(id) => RuntimeEvent::PromptClosed { id },
             });
         }
-        let latest = self.runner.log().latest_seq();
-        if latest != self.log_seq {
-            self.log_seq = latest;
+        let latest = self.runner.log().actions().version();
+        if latest != self.log_seen {
+            self.log_seen = latest;
             out.push(RuntimeEvent::CommandsLogged);
         }
         out
@@ -6261,6 +6335,7 @@ impl Runtime {
                         state.poll.mode = self.polling.forced.unwrap_or(WatchMode::Ssh);
                     }
                     let root = library_root(&toplevel, &paths);
+                    self.runner.log().actions().set_repository(&repo, &root);
                     self.library.touch(&root, crate::library::now());
                     let error = self.library.save().err().map(|e| e.to_string());
                     out.push(RuntimeEvent::LibraryChanged { error });
@@ -6979,7 +7054,7 @@ impl Runtime {
             for change in expired {
                 self.scheduler.submit(JobSpec::write(
                     &repo,
-                    "forget shelf undo",
+                    FORGET_SHELF_UNDO_JOB_LABEL,
                     RefreshSet::EMPTY,
                     {
                         let toplevel = toplevel.clone();

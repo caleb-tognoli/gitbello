@@ -13,6 +13,7 @@ use super::{
     link_created_branch, normalize, remove_worktree, shelf_refresh, worktree_refresh, RemoteBranch,
     RepoState, Runtime,
 };
+use crate::action_log::{Object, ObjectKind};
 use crate::backend::{GitBackend, ProgressSink};
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::jobs::{EventKind, JobId, JobOutput, JobSpec, RefreshKind, RefreshSet};
@@ -164,6 +165,7 @@ impl Runtime {
             NEW_TASK_JOB_LABEL,
             worktree_refresh(),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Branch, request.branch.as_str()));
                 let progress = Box::new(ctx.progress_sink());
                 let fetch = fetch.map(|f| (f, timeout));
                 create_job(
@@ -293,6 +295,7 @@ impl Runtime {
             RESTORE_SHELF_IN_WORKTREE_JOB_LABEL,
             shelf_refresh(),
             move |ctx| {
+                ctx.about(crate::ops::worktree_object(&target));
                 ctx.backend()
                     .restore_shelf(&target, &oid, ctx.cancel_token())
                     .map(|()| JobOutput::Done)

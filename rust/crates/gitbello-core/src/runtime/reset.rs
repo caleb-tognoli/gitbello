@@ -112,6 +112,7 @@ impl Runtime {
             RESET_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Commit, shown.as_str()));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let before = backend.resolve(&toplevel, "HEAD", cancel)?;
                 let upstream = upstream(backend, &toplevel, cancel);

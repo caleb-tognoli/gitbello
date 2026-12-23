@@ -1333,7 +1333,8 @@ impl Runtime {
             key,
             SAVE_DRAFT_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
-            move |_ctx| {
+            move |ctx| {
+                ctx.about(Object::files(&[&path]));
                 let current = files::read(&file).unwrap_or_default();
                 if current != expected && !force {
                     return Ok(JobOutput::Saved(Box::new(SaveOutcome::Changed {

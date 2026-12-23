@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use gitbello_core::action_log::clean_output;
 use gitbello_core::askpass::{PromptKind, PromptRequest};
 use gitbello_core::blame::BlameLoad;
 use gitbello_core::changes::{change_code, is_conflicted, FilePick};
@@ -146,46 +147,14 @@ pub fn patch_check(
 
 /// Stable snake_case id for an error kind, for GDScript to match on.
 pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
-    match kind {
-        GitErrorKind::GitNotFound => "git_not_found",
-        GitErrorKind::VersionTooOld => "version_too_old",
-        GitErrorKind::Spawn => "spawn",
-        GitErrorKind::Io => "io",
-        GitErrorKind::NotARepository => "not_a_repository",
-        GitErrorKind::AuthFailed => "auth_failed",
-        GitErrorKind::NonFastForward => "non_fast_forward",
-        GitErrorKind::Offline => "offline",
-        GitErrorKind::RemoteNotFound => "remote_not_found",
-        GitErrorKind::Conflict => "conflict",
-        GitErrorKind::LockExists => "lock_exists",
-        GitErrorKind::Cancelled => "cancelled",
-        GitErrorKind::UnexpectedOutput => "unexpected_output",
-        GitErrorKind::Stale => "stale",
-        GitErrorKind::LocalChanges => "local_changes",
-        GitErrorKind::Diverged => "diverged",
-        GitErrorKind::NoUpstream => "no_upstream",
-        GitErrorKind::NoRemote => "no_remote",
-        GitErrorKind::NotFullyMerged => "not_fully_merged",
-        GitErrorKind::CheckedOutElsewhere => "checked_out_elsewhere",
-        GitErrorKind::AlreadyExists => "already_exists",
-        GitErrorKind::InUse => "in_use",
-        GitErrorKind::FolderLeft => "folder_left",
-        GitErrorKind::WrongWorktree => "wrong_worktree",
-        GitErrorKind::TrackedMatches => "tracked_matches",
-        GitErrorKind::UnknownRevision => "unknown_revision",
-        GitErrorKind::HookRejected => "hook_rejected",
-        GitErrorKind::SigningFailed => "signing_failed",
-        GitErrorKind::UnsafeRepository => "unsafe_repository",
-        GitErrorKind::IdentityUnknown => "identity_unknown",
-        GitErrorKind::SshConnect => "ssh_connect",
-        _ => "other",
-    }
+    kind.id()
 }
 
 /// `{kind, title, message, command, stderr, exit_code, host}`; `message` is
 /// the first `fatal:` or `error:` line of stderr (else its first line that
 /// is not a hint or progress), `title` the human-readable kind, `host` the
-/// remote host stderr names (`GitError::remote_host`), else "".
+/// remote host stderr names (`GitError::remote_host`), else "". `stderr` is
+/// what a terminal would show: no redrawn progress lines.
 pub fn error_dict(error: &GitError) -> VarDictionary {
     let lines = || {
         error
@@ -212,7 +181,7 @@ pub fn error_dict(error: &GitError) -> VarDictionary {
         "title" => &gstr(&error.kind.to_string()),
         "message" => &gstr(message),
         "command" => &gstr(&error.command),
-        "stderr" => &gstr(&error.stderr),
+        "stderr" => &gstr(&clean_output(&error.stderr)),
         "exit_code" => error.exit_code.map_or(-1, i64::from),
         "host" => &gstr(&error.remote_host().unwrap_or_default()),
     }

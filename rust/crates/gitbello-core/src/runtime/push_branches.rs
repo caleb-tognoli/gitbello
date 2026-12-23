@@ -180,6 +180,8 @@ impl Runtime {
             PUSH_BRANCHES_JOB_LABEL,
             refresh,
             move |ctx| {
+                let names: Vec<&str> = plan.items.iter().map(|i| i.branch.as_str()).collect();
+                ctx.about(Object::many(ObjectKind::Branch, &names));
                 let progress = || -> ProgressSink { Box::new(ctx.progress_sink()) };
                 push_branches_job(
                     ctx.backend(),

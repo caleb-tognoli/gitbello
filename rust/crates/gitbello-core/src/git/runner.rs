@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::cancel::CancelToken;
 use super::error::{GitError, GitErrorKind};
-use super::log::{CommandLog, CommandOutcome};
+use super::log::{current_run, CommandFinished, CommandLog, CommandOutcome};
 use super::progress::{LineSplitter, Progress};
 use super::tally::Tally;
 use super::version::{GitVersion, MIN_GIT_VERSION};
@@ -154,7 +154,7 @@ impl GitRunner {
         self.version
     }
 
-    /// Every command this runner (and its clones) ran, for the Git log panel.
+    /// Every command this runner (and its clones) ran, for the Git log.
     pub fn log(&self) -> &CommandLog {
         &self.log
     }
@@ -198,6 +198,8 @@ impl GitRunner {
         GitCommand {
             exec,
             repo: repo.to_path_buf(),
+            access,
+            run: current_run(),
             args: Vec::new(),
             stdin: None,
             cancel: None,
@@ -341,6 +343,9 @@ enum Exec {
 pub struct GitCommand {
     exec: Exec,
     repo: PathBuf,
+    access: Access,
+    /// The action it runs for (`action_log`).
+    run: Option<u64>,
     args: Vec<OsString>,
     stdin: Option<Vec<u8>>,
     cancel: Option<CancelToken>,
@@ -452,6 +457,7 @@ impl GitCommand {
         let display = self.display();
         let started_at = SystemTime::now();
         let started = Instant::now();
+        self.log.start(self.run, &display);
         let result = self.execute(&display);
         let duration = started.elapsed();
         self.tally.note(&display, duration);
@@ -460,14 +466,23 @@ impl GitCommand {
             Err(err) if err.kind == GitErrorKind::Cancelled => (None, CommandOutcome::Cancelled),
             Err(err) => (err.exit_code, CommandOutcome::Failed(err.kind)),
         };
-        self.log.push(
-            self.repo.clone(),
-            display,
-            started_at,
+        let output = match &result {
+            // git's own messages, and what a changing command reports.
+            Ok(out) if self.access == Access::Write => joined(&out.stdout, &out.stderr),
+            Ok(_) => String::new(),
+            Err(err) => err.stderr.clone(),
+        };
+        self.log.push(CommandFinished {
+            repo: self.repo.clone(),
+            command: display,
+            access: self.access,
+            started: started_at,
             duration,
             exit_code,
             outcome,
-        );
+            output,
+            run: self.run,
+        });
         result
     }
 
@@ -699,10 +714,13 @@ impl GitCommand {
             let stdin = self.stdin.take().unwrap_or_default();
             let remote = ssh::stream(&location.host, &code, &stdin)
                 .map_err(|err| remote_error(&display, err))?;
+            self.log.start(self.run, &display);
             return Ok(GitStream {
                 inner: Some(StreamInner::Ssh(Box::new(remote))),
                 display,
                 repo: self.repo,
+                access: self.access,
+                run: self.run,
                 log: self.log,
                 tally: self.tally,
                 started_at,
@@ -733,6 +751,7 @@ impl GitCommand {
                 buf
             })
         });
+        self.log.start(self.run, &display);
         Ok(GitStream {
             inner: Some(StreamInner::Local {
                 child,
@@ -742,6 +761,8 @@ impl GitCommand {
             }),
             display,
             repo: self.repo,
+            access: self.access,
+            run: self.run,
             log: self.log,
             tally: self.tally,
             started_at,
@@ -750,6 +771,17 @@ impl GitCommand {
             finished: false,
         })
     }
+}
+
+/// A command's output as a terminal shows it: what it printed, then its
+/// messages.
+fn joined(stdout: &[u8], stderr: &str) -> String {
+    let stdout = String::from_utf8_lossy(stdout);
+    // A list for gitbello to parse (`-z`), not for reading.
+    if stdout.contains('\0') || stdout.is_empty() {
+        return stderr.to_owned();
+    }
+    format!("{}\n{stderr}", stdout.trim_end())
 }
 
 /// Output from one of the child's pipes; `None` marks the end of that pipe.
@@ -834,6 +866,8 @@ pub struct GitStream {
     inner: Option<StreamInner>,
     display: String,
     repo: PathBuf,
+    access: Access,
+    run: Option<u64>,
     log: CommandLog,
     tally: Tally,
     started_at: SystemTime,
@@ -920,26 +954,31 @@ impl GitStream {
                 Err(err) => Err(remote_error(&self.display, err)),
             },
         };
-        self.record(match &result {
+        let (exit_code, outcome) = match &result {
             Ok(()) => (Some(0), CommandOutcome::Succeeded),
             Err(err) if err.kind == GitErrorKind::Cancelled => (None, CommandOutcome::Cancelled),
             Err(err) => (err.exit_code, CommandOutcome::Failed(err.kind)),
-        });
+        };
+        let output = result.as_ref().err().map(|err| err.stderr.clone());
+        self.record(exit_code, outcome, output.unwrap_or_default());
         result
     }
 
     /// Runs once per stream, from `finish` or, for one dropped unfinished, `drop`.
-    fn record(&self, (exit_code, outcome): (Option<i32>, CommandOutcome)) {
+    fn record(&self, exit_code: Option<i32>, outcome: CommandOutcome, output: String) {
         let duration = self.started.elapsed();
         self.tally.note(&self.display, duration);
-        self.log.push(
-            self.repo.clone(),
-            self.display.clone(),
-            self.started_at,
+        self.log.push(CommandFinished {
+            repo: self.repo.clone(),
+            command: self.display.clone(),
+            access: self.access,
+            started: self.started_at,
             duration,
             exit_code,
             outcome,
-        );
+            output,
+            run: self.run,
+        });
     }
 }
 
@@ -966,7 +1005,7 @@ impl Drop for GitStream {
                 Some(StreamInner::Ssh(remote)) => remote.kill(),
                 None => {}
             }
-            self.record((None, CommandOutcome::Cancelled));
+            self.record(None, CommandOutcome::Cancelled, String::new());
         }
     }
 }

@@ -87,6 +87,7 @@ impl Runtime {
             MOVE_WORKTREE_JOB_LABEL,
             worktree_refresh(),
             move |ctx| {
+                ctx.about(crate::ops::worktree_object(&from));
                 let to = free_worktree_path(&to);
                 let moved = run_move(ctx.backend(), ctx.repo(), &from, &to, ctx.cancel_token())?;
                 let mut moves = lock(&moves);

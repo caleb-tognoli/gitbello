@@ -212,6 +212,7 @@ impl Runtime {
             FETCH_TAG_JOB_LABEL,
             refresh,
             move |ctx| {
+                ctx.about(op.object());
                 let progress = Box::new(ctx.progress_sink());
                 ctx.backend()
                     .sync(&toplevel, &op, progress, ctx.cancel_token())
@@ -244,6 +245,7 @@ impl Runtime {
             PUSH_TAGS_JOB_LABEL,
             refresh,
             move |ctx| {
+                ctx.about(op.object());
                 let progress = Box::new(ctx.progress_sink());
                 ctx.backend()
                     .sync(&toplevel, &op, progress, ctx.cancel_token())
@@ -264,6 +266,7 @@ impl Runtime {
             DELETE_REMOTE_TAG_JOB_LABEL,
             RefreshSet::EMPTY,
             move |ctx| {
+                ctx.about(Object::one(ObjectKind::Tag, name.as_str()));
                 let progress = Box::new(ctx.progress_sink());
                 let op = SyncOp::Push(PushSpec {
                     remote: remote.clone(),

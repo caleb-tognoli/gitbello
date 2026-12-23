@@ -252,6 +252,11 @@ static func repo_tab() -> Array:
 		&"tab.close", &"tab.close_others", &"tab.close_right"]
 
 
+## The Git log tab's menu.
+static func git_log_tab() -> Array:
+	return [&"git_log.clear", &"", &"tab.close", &"tab.close_others", &"tab.close_right"]
+
+
 ## The menu of the empty space after the tabs.
 static func tab_row() -> Array:
 	return [&"home.open", &"tab.reopen_closed", &"", &"tab.close_all"]

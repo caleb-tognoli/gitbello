@@ -192,11 +192,11 @@ fn parallel<T: Send, R: Send>(items: Vec<T>, work: impl Fn(T) -> R + Sync) -> Ve
         let handles: Vec<_> = lanes
             .into_iter()
             .map(|lane| {
-                scope.spawn(move || {
+                scope.spawn(crate::git::carry_run(move || {
                     lane.into_iter()
                         .map(|(index, item)| (index, work(item)))
                         .collect::<Vec<_>>()
-                })
+                }))
             })
             .collect();
         handles

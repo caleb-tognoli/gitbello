@@ -119,6 +119,13 @@ impl Runtime {
             RESTACK_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                let moved: Vec<&str> = check
+                    .rows
+                    .iter()
+                    .filter(|r| r.moves())
+                    .map(|r| r.branch.as_str())
+                    .collect();
+                ctx.about(Object::many(ObjectKind::Branch, &moved));
                 restack_job(ctx.backend(), &toplevel, &check, ctx.cancel_token())
                     .map(|r| JobOutput::Restacked(Box::new(r)))
             },

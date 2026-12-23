@@ -1,5 +1,6 @@
 # Files in gitbello-core/src that only touch this computer, never a
 # repository on an SSH host, each with its reason (xtask fs-access).
+action_log/                 # the Git log's file in the app's data folder
 apply_patch.rs              # the patch files a user picks or drops, on this computer
 avatars/                    # the avatar cache in the app's cache folder
 backend/profiles.rs         # commit profiles' config files in the app's config folder

@@ -247,6 +247,7 @@ impl Runtime {
             EDIT_HISTORY_JOB_LABEL,
             RefreshSet::all(),
             move |ctx| {
+                ctx.about(Object::subject(&subject));
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
                 let write = selection_write(backend, &toplevel, plan, cancel)?;
                 backend.fold_in(&toplevel, &write, &list, target, &shelf, cancel)?;

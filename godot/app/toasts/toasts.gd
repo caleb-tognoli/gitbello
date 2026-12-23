@@ -40,6 +40,9 @@ var attention_msec: int = 3000
 ## Asks the OS for attention (flashes the taskbar button); tests replace it.
 var request_attention: Callable = func() -> void: DisplayServer.window_request_attention()
 
+## `func(run: int) -> void`: opens the Git log at a run (`Main`).
+var log_opener: Callable = Callable()
+
 var _recent: Dictionary[String, int] = {}
 var _scroll: ScrollContainer = ScrollContainer.new()
 var _stack: VBoxContainer = VBoxContainer.new()
@@ -88,12 +91,6 @@ func _notification(what: int) -> void:
 		if what == NOTIFICATION_THEME_CHANGED:
 			for panel: Node in _stack.get_children():
 				_set_icon(panel as PanelContainer)
-		if what == NOTIFICATION_TRANSLATION_CHANGED:
-			for child: Node in get_children():
-				if child is AcceptDialog:
-					var output: TextEdit = child.get_node_or_null("ErrorDetails") as TextEdit
-					if output != null:
-						output.tooltip_text = TooltipCard.text_for(tr("Select all"), "Ctrl+A")
 
 
 func _queue_layout() -> void:
@@ -123,18 +120,21 @@ func _layout() -> void:
 			available.y - float(get_theme_constant(&"bottom_margin", THEME_TYPE)) - size.y)
 
 
-## Shows an error toast; `details` (if any) opens in a dialog; each of
-## `fixes` (`{label, run}`) is a button that runs it and closes the toast.
-func show_toast(title: String, message: String, details: String = "", fixes: Array[Dictionary] = []) -> void:
+## Shows an error toast; `details` (if any), what git printed running
+## `command`, opens in a window (`ErrorDetails`) that also shows `run` in the
+## Git log (0 for none); each of `fixes` (`{label, run}`) is a button that
+## runs it and closes the toast.
+func show_toast(title: String, message: String, details: String = "", fixes: Array[Dictionary] = [],
+		command: String = "", run: int = 0) -> void:
 	var panel: PanelContainer = _panel(&"ToastPanel", title, message)
-	if not details.is_empty():
+	if not details.is_empty() or not command.is_empty():
 		var more: Button = Button.new()
 		more.name = "Details"
 		more.icon = AppTheme.icon(&"Info")
 		more.tooltip_text = tr("Details")
 		more.theme_type_variation = &"ToolbarButton"
 		more.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		more.pressed.connect(func() -> void: _show_details(title, details))
+		more.pressed.connect(func() -> void: _show_details(title, command, details, run))
 		var row: HBoxContainer = _row(panel)
 		row.add_child(more)
 		row.move_child(more, row.get_child_count() - 2)
@@ -504,33 +504,19 @@ func _on_git_error(repo_path: String, error: Dictionary) -> void:
 		return
 	_recent[key] = now
 	var title: String = "%s: %s" % [repo_path.get_file(), tr(String(error.get("title", "git failed")))]
-	var details: String = "git %s\n\n%s" % [String(error.get("command", "")), String(error.get("stderr", ""))]
 	var fixes: Array[Dictionary] = []
 	if fix_provider.is_valid():
 		fixes.assign(fix_provider.call(repo_path, error))
 	var message: String = String(error.get("message", ""))
 	if message_provider.is_valid():
 		message = String(message_provider.call(repo_path, error, message))
-	show_toast(title, message, details, fixes)
+	show_toast(title, message, String(error.get("stderr", "")), fixes, String(error.get("command", "")),
+			int(error.get("run", 0)))
 
 
-func _show_details(title: String, details: String) -> void:
-	var dialog: AcceptDialog = AcceptDialog.new()
-	dialog.title = title
-	var output: TextEdit = TextEdit.new()
-	output.name = "ErrorDetails"
-	output.theme_type_variation = &"DiagnosticOutput"
-	output.editable = false
-	output.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
-	output.text = details
-	output.tooltip_text = TooltipCard.text_for(tr("Select all"), "Ctrl+A")
-	output.gui_input.connect(func(event: InputEvent) -> void:
-		if event.is_action_pressed(&"ui_cancel"):
-			output.accept_event()
-			dialog.canceled.emit())
-	dialog.add_child(output)
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
-	add_child(dialog)
-	dialog.popup_centered_ratio(0.5)
-	output.grab_focus()
+func _show_details(title: String, command: String, output: String, run: int) -> void:
+	var details: ErrorDetails = ErrorDetails.new()
+	add_child(details)
+	# The log may have been cleared since.
+	var listed: bool = run != 0 and log_opener.is_valid() and not Core.git_log_run(run).is_empty()
+	details.open(title, command, output, log_opener.bind(run) if listed else Callable())

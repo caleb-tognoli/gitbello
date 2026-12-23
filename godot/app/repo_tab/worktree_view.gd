@@ -2297,7 +2297,7 @@ func _on_trust_finished(job: int, _path: String, _label: String, ok: bool, error
 	_trust_button.disabled = false
 	if not ok and feedback != null and feedback.toasts != null:
 		feedback.toasts.show_toast(tr("Cannot trust this folder"), String(error.get("message", "")),
-			String(error.get("stderr", "")))
+			String(error.get("stderr", "")), [], String(error.get("command", "")), int(error.get("run", 0)))
 
 
 ## The session opened after it had failed (its folder trusted since).

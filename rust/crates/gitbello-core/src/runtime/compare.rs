@@ -427,6 +427,7 @@ impl Runtime {
             RESTORE_FROM_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
+                ctx.about(Object::files(&restore));
                 let backups =
                     ctx.backend()
                         .restore_from(&toplevel, &oid, &restore, ctx.cancel_token())?;

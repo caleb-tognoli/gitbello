@@ -784,6 +784,9 @@ static func _add_fields(theme: Theme, p: Palette) -> void:
 	theme.set_font_size(&"font_size", &"ErrorOutput", 12)
 	_variation(theme, &"DiagnosticOutput", &"TextEdit")
 	theme.set_font(&"font", &"DiagnosticOutput", mono_font())
+	theme.set_constant(&"command_width", &"ErrorDetails", 600)
+	theme.set_constant(&"min_height", &"ErrorDetails", 110)
+	theme.set_constant(&"max_height", &"ErrorDetails", 420)
 
 
 static func _add_menus(theme: Theme, p: Palette) -> void:
@@ -1074,11 +1077,7 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"head_color", &"RepoSidebar", p.head)
 	theme.set_constant(&"width", &"RepoSidebar", 260)
 	theme.set_constant(&"badge_width", &"RepoSidebar", 72)
-	theme.set_color(&"error_color", &"GitLogPanel", p.error)
-	theme.set_constant(&"time_width", &"GitLogPanel", 100)
-	theme.set_constant(&"repo_width", &"GitLogPanel", 140)
-	theme.set_constant(&"result_width", &"GitLogPanel", 150)
-	theme.set_constant(&"height", &"GitLogPanel", 200)
+	_add_git_log(theme, p)
 	theme.set_constant(&"progress_width", &"JobsBar", 140)
 	theme.set_constant(&"label_width", &"JobsBar", 380)
 	theme.set_constant(&"separation", &"JobsBar", 8)
@@ -1167,6 +1166,54 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"width", &"SettingsDialog", 840)
 	theme.set_constant(&"height", &"SettingsDialog", 540)
 	theme.set_constant(&"label_width", &"SettingsDialog", 220)
+
+
+## The Git log tab (docs/GIT_LOG.md).
+static func _add_git_log(theme: Theme, p: Palette) -> void:
+	var t: StringName = &"GitLog"
+	theme.set_constant(&"row_height", t, 30)
+	theme.set_constant(&"padding", t, 12)
+	theme.set_constant(&"gap", t, 8)
+	theme.set_constant(&"icon_size", t, 16)
+	theme.set_constant(&"verb_width", t, 112)
+	theme.set_constant(&"time_width", t, 36)
+	theme.set_constant(&"chip_width", t, 140)
+	theme.set_constant(&"details_width", t, 360)
+	theme.set_constant(&"picker_width", t, 170)
+	theme.set_font_size(&"font_size", t, 13)
+	theme.set_font_size(&"chip_size", t, 11)
+	theme.set_font_size(&"code_size", t, 12)
+	theme.set_font(&"day_font", t, bold_font())
+	theme.set_color(&"font_color", t, p.text)
+	theme.set_color(&"muted_color", t, p.text_muted)
+	theme.set_color(&"dim_color", t, Color(p.text_muted, 0.75))
+	theme.set_color(&"ok_color", t, Color(p.text_muted, 0.9))
+	theme.set_color(&"failed_color", t, p.error)
+	theme.set_color(&"cancelled_color", t, p.text_muted)
+	theme.set_color(&"hover_color", t, p.hovered)
+	theme.set_color(&"match_color", t, Color(p.modified, 0.4))
+	theme.set_stylebox(&"chip", t, _box(Color(p.text, 0.07), 8, Vector4(7, 1, 7, 1)))
+	theme.set_stylebox(&"stop_hover", t, _box(p.hover, 4))
+	_variation(theme, &"GitLogColumn", &"VBoxContainer")
+	theme.set_constant(&"separation", &"GitLogColumn", 0)
+	_variation(theme, &"GitLogBarMargins", &"MarginContainer")
+	for side: StringName in [&"margin_left", &"margin_right"]:
+		theme.set_constant(side, &"GitLogBarMargins", 12)
+	for side: StringName in [&"margin_top", &"margin_bottom"]:
+		theme.set_constant(side, &"GitLogBarMargins", 8)
+	_variation(theme, &"GitLogBar", &"HBoxContainer")
+	theme.set_constant(&"separation", &"GitLogBar", 8)
+	_variation(theme, &"GitLogDetails", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"GitLogDetails", _box(p.surface, 0, Vector4(16, 12, 12, 12)))
+	_variation(theme, &"GitLogDetailsBody", &"VBoxContainer")
+	theme.set_constant(&"separation", &"GitLogDetailsBody", 6)
+	_variation(theme, &"GitLogDetailsHead", &"HBoxContainer")
+	theme.set_constant(&"separation", &"GitLogDetailsHead", 8)
+	_variation(theme, &"GitLogError", &"Label")
+	theme.set_color(&"font_color", &"GitLogError", p.error)
+	_variation(theme, &"GitLogText", &"RichTextLabel")
+	theme.set_color(&"default_color", &"GitLogText", p.text)
+	theme.set_constant(&"line_separation", &"GitLogText", 3)
 
 
 static func _add_history(theme: Theme, p: Palette) -> void:

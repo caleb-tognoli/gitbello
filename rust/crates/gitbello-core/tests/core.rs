@@ -35,6 +35,7 @@ mod file_history;
 mod file_tree;
 mod find_in_file;
 mod folded;
+mod git_log;
 mod git_runner;
 mod graph_load;
 mod graph_search;
