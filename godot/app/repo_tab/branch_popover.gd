@@ -567,9 +567,12 @@ func _on_tree_input(event: InputEvent) -> void:
 		_tree.accept_event()
 		_open_in_worktree(item)
 		return
-	var key: InputEventKey = event as InputEventKey
-	if key != null and key.pressed and not key.echo and key.keycode == KEY_DELETE \
-			and item != null and item.get_metadata(0) is Dictionary:
+	var on_ref: bool = item != null and item.get_metadata(0) is Dictionary
+	if on_ref and ListKeys.is_menu(event):
+		menu_requested.emit(item.get_metadata(0) as Dictionary, ListKeys.menu_position(_tree))
+		_tree.accept_event()
+		return
+	if on_ref and ListKeys.is_delete(event):
 		delete_requested.emit(item.get_metadata(0) as Dictionary)
 		_tree.accept_event()
 		return

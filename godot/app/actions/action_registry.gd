@@ -531,6 +531,10 @@ class Action:
 	## action has none of its own. Alt+3 shows the third view of the switch,
 	## whichever it is.
 	var shortcut_from: Callable = Callable()
+	## The key its own list takes for it while the list has the keyboard
+	## (Delete on a shelf), shown while it has no shortcut; the registry
+	## does not handle it.
+	var list_key: String = ""
 	## Returns whether the action applies here at all; menus hide it when not
 	## (greyed is for `enabled`: it applies, but cannot run now). An invalid
 	## Callable means it always applies.
@@ -823,11 +827,16 @@ func shortcuts(id: StringName) -> PackedStringArray:
 
 
 ## The shortcuts that run `id` right now, for display: its own or, without
-## any, those of the action it borrows them from (`Action.shortcut_from`).
+## any, those of the action it borrows them from (`Action.shortcut_from`) or
+## its list's key (`Action.list_key`).
 func shown_shortcuts(id: StringName) -> PackedStringArray:
 	var list: PackedStringArray = shortcuts(id)
 	var action: Action = _actions.get(id)
-	if not list.is_empty() or action == null or not action.shortcut_from.is_valid():
+	if not list.is_empty() or action == null:
+		return list
+	if not action.list_key.is_empty():
+		return PackedStringArray([action.list_key])
+	if not action.shortcut_from.is_valid():
 		return list
 	var from: StringName = action.shortcut_from.call()
 	return shortcuts(from) if from != &"" else list

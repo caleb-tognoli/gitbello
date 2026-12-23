@@ -286,6 +286,28 @@ func rebuild() -> void:
 	_rebuild_queued = false
 	if not is_node_ready():
 		return
+	var focused: Control = get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if focused == null or not focused.has_meta(&"path") or not focused.get_parent() in [_recent, _list]:
+		_rebuild_rows()
+		return
+	# The focused row or card keeps the focus; when it is gone, the row that
+	# took its place gets it.
+	var path: String = String(focused.get_meta(&"path"))
+	var on_card: bool = focused.get_parent() == _recent
+	var quiet: bool = not focused.has_focus(true)
+	var index: int = 0
+	for i: int in _order.size():
+		if Paths.same(_order[i], path):
+			index = i
+	_rebuild_rows()
+	var target: Control = card_for(path) if on_card else row_for(path)
+	if target == null and not _order.is_empty():
+		target = row_for(_order[mini(index, _order.size() - 1)])
+	if target != null and target.is_visible_in_tree():
+		target.grab_focus(quiet)
+
+
+func _rebuild_rows() -> void:
 	for parent: Node in [_recent, _list]:
 		for child: Node in parent.get_children():
 			parent.remove_child(child)
@@ -753,8 +775,9 @@ func run_row_item(path: String, item: RowItem) -> void:
 
 
 ## A right-click on a row or card opens its menu where it was clicked, a
-## middle click opens it in a new tab behind Home; Up on the first row goes
-## back to the filter.
+## middle click opens it in a new tab behind Home; from the keyboard the
+## Menu key or Shift+F10 and Ctrl+Enter do the same, Delete removes it from
+## the list and Up on the first row goes back to the filter.
 func _on_row_input(event: InputEvent, control: Control, row: Dictionary) -> void:
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_RIGHT:
@@ -763,10 +786,25 @@ func _on_row_input(event: InputEvent, control: Control, row: Dictionary) -> void
 	elif mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_MIDDLE:
 		chosen_in_background.emit(String(row["path"]))
 		control.accept_event()
+	elif ListKeys.is_menu(event):
+		show_menu(row, control.get_screen_position() + Vector2(0.0, control.size.y))
+		control.accept_event()
+	elif ListKeys.is_delete(event):
+		control.accept_event()
+		_on_row_menu(RowItem.REMOVE, row)
+	elif _is_ctrl_enter(event):
+		chosen_in_background.emit(String(row["path"]))
+		control.accept_event()
 	elif event.is_action_pressed("ui_up", false, true) and control.get_parent() == _list \
 			and not _order.is_empty() and Paths.same(String(row["path"]), _order[0]):
 		_filter.focus_text()
 		control.accept_event()
+
+
+static func _is_ctrl_enter(event: InputEvent) -> bool:
+	var key: InputEventKey = event as InputEventKey
+	return key != null and key.pressed and not key.echo and key.keycode in [KEY_ENTER, KEY_KP_ENTER] \
+			and key.is_command_or_control_pressed() and not key.shift_pressed and not key.alt_pressed
 
 
 func _choose_first() -> void:

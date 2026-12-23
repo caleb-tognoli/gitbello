@@ -640,7 +640,10 @@ func _gui_input(event: InputEvent) -> void:
 	elif key.keycode == KEY_F2 and not key.ctrl_pressed and not key.alt_pressed and not key.shift_pressed:
 		accept_event()
 		Actions.run_action(&"shelf.rename", self)
-	elif key.keycode == KEY_MENU or (key.keycode == KEY_F10 and key.shift_pressed):
+	elif ListKeys.is_delete(key):
+		accept_event()
+		Actions.run_action(&"shelf.discard", self)
+	elif ListKeys.is_menu(key):
 		var selected: ShelfChip = chip(_selected_oid)
 		if selected != null:
 			accept_event()

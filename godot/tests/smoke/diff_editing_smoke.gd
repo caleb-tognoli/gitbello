@@ -67,6 +67,13 @@ func run() -> void:
 	expect_eq(editor.caret(), Vector2i(4, 7), "the caret follows the typing")
 	expect(bool(_session.draft_status().get("dirty", false)), "the file has unsaved edits")
 
+	press("Shift+F10")
+	expect(view.context_menu().visible, "Shift+F10 opens the menu while typing")
+	view.context_menu().hide()
+	await get_tree().process_frame
+	_diff.grab_focus()
+	expect(_diff.is_editing() and editor.caret() == Vector2i(4, 7), "the caret stays: %s" % editor.caret())
+
 	# End, Enter: a new line keeps the indent.
 	press("End")
 	press("Enter")

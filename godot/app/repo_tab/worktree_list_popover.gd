@@ -13,13 +13,15 @@ extends PopupPanel
 ## shown worktree when there is no filter; with no match, New worktree with
 ## the text as the branch name), Down moves into the rows and Up on
 ## the first row back to the filter. Click or Enter on a row emits `chosen`,
-## right-click or the menu key `menu_requested`; Escape returns focus to where
-## it was. Each row's tooltip says its path and state.
+## right-click or the menu key `menu_requested`, Delete `delete_requested`;
+## Escape returns focus to where it was. Each row's tooltip says its path and state.
 
 ## A row was chosen: show worktree `path`.
 signal chosen(path: String)
 ## Right-click or the menu key on a row; `at_position` is on the screen.
 signal menu_requested(worktree: Dictionary, at_position: Vector2)
+## Delete on a row.
+signal delete_requested(worktree: Dictionary)
 ## Enter on a filter that matches nothing: a new worktree named `branch`.
 signal new_requested(branch: String)
 
@@ -370,7 +372,7 @@ func _fit_row(row: Button) -> void:
 
 
 ## Up on the first row goes back to the filter; right-click or the menu key
-## asks for the worktree's menu.
+## asks for the worktree's menu, Delete to delete it.
 func _on_row_input(row: Button, event: InputEvent) -> void:
 	var wt: Dictionary = row.get_meta(&"worktree") as Dictionary
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
@@ -378,10 +380,13 @@ func _on_row_input(row: Button, event: InputEvent) -> void:
 		menu_requested.emit(wt, row.get_screen_transform() * mouse.position)
 		row.accept_event()
 		return
-	var key: InputEventKey = event as InputEventKey
-	if key != null and key.pressed and not key.echo and key.keycode == KEY_MENU:
+	if ListKeys.is_menu(event):
 		menu_requested.emit(wt, row.get_screen_transform() * Vector2(0.0, row.size.y))
 		row.accept_event()
+		return
+	if ListKeys.is_delete(event):
+		row.accept_event()
+		delete_requested.emit(wt)
 		return
 	if event.is_action_pressed("ui_up", false, true):
 		var shown: Array[Button] = _shown_rows()

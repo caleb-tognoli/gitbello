@@ -204,8 +204,7 @@ func _gui_input(event: InputEvent) -> void:
 			more_requested.emit(at, get_screen_position() + Vector2(more.position.x, more.end.y))
 			accept_event()
 			return
-	var key: InputEventKey = event as InputEventKey
-	if key != null and key.pressed and not key.echo and key.keycode == KEY_DELETE:
+	if ListKeys.is_delete(event):
 		var picked: PackedInt32Array = selected_rows()
 		if not picked.is_empty():
 			delete_requested.emit(picked[0])

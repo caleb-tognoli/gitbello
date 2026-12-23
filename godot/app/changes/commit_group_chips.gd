@@ -246,7 +246,7 @@ func _gui_input(event: InputEvent) -> void:
 			pick(all[next].id())
 			_flow.reveal(all[next])
 		accept_event()
-	elif key.keycode == KEY_MENU or (key.keycode == KEY_F10 and key.shift_pressed):
+	elif ListKeys.is_menu(key):
 		if current != null and not current.is_ungrouped():
 			menu_requested.emit(current.group, current.get_screen_position() + Vector2(0.0, current.size.y))
 		accept_event()

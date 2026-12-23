@@ -25,6 +25,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - A bare name in a chip (`path:player.gd`) finds that file or folder in any folder when there
   is none of that name at the top.
 
+### The same keys on every list
+- The Menu key and Shift+F10 open the selected row's menu in every list and diff: Changes, a
+  commit's files, Compare, File history, Search, Blame, the branch and worktree lists,
+  Remotes…, Tags…, the operation log and Home included.
+- Delete asks to discard the selected shelf or shelved file, asks to delete a worktree in the
+  worktree list, and removes a repository from Home (with Undo).
+- On Home, Ctrl+Enter opens the selected repository in a tab behind Home.
+
 ### Fixes and polish
 - The command palette lists the command named after your search first ("shelve" finds
   **Shelve all…**), and finds commands by their English names in Italian too.

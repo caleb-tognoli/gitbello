@@ -6,7 +6,8 @@ extends Control
 ## `_prepare_rows()`, then call `refresh()` when the row count changes.
 ## Handles scrolling (middle-click autoscroll drives it through `scroll_axes()`
 ## and `scroll_by()`, see `AutoScroll`), keyboard navigation, multi-select
-## (Ctrl/Shift, unless `multi_select` is off) and context-menu requests.
+## (Ctrl/Shift, unless `multi_select` is off) and context-menu requests (a
+## right-click, or the Menu key and Shift+F10 on the selected row).
 ##
 ## Rows are `row_height()` tall. A subclass with a few rows of other heights
 ## overrides `row_top()`, `row_extent()`, `row_at_offset()` and
@@ -351,6 +352,9 @@ func _handle_mouse(mouse: InputEventMouseButton) -> void:
 
 
 func _handle_key(key: InputEventKey) -> void:
+	if ListKeys.is_menu(key):
+		request_menu()
+		return
 	var page: int = maxi(1, int(size.y / row_height()) - 1)
 	var target: int = -2
 	if key.is_action("ui_up"):
@@ -378,6 +382,29 @@ func _handle_key(key: InputEventKey) -> void:
 		return
 	_move_cursor(clampi(target, 0, _row_count - 1), key.shift_pressed)
 	accept_event()
+
+
+## Asks for the cursor row's menu from the keyboard, as a right-click on it
+## does: scrolled into view, the menu under it. Nothing without a row, or
+## when the list has no menu.
+func request_menu() -> void:
+	if cursor < 0 or cursor >= _row_count or context_menu_requested.get_connections().is_empty():
+		return
+	_select_for_menu(cursor)
+	scroll_to_row(cursor)
+	context_menu_requested.emit(cursor, _menu_anchor(cursor))
+	accept_event()
+
+
+## Selects `row` for its menu when it is not selected yet.
+func _select_for_menu(row: int) -> void:
+	if not is_selected(row):
+		select_only(row)
+
+
+## Where the keyboard opens `row`'s menu (local coordinates): under the row.
+func _menu_anchor(row: int) -> Vector2:
+	return Vector2(0.0, row_top(row) + row_extent(row) - scroll_offset())
 
 
 func _move_cursor(row: int, extend: bool) -> void:

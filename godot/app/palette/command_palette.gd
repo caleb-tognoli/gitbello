@@ -204,7 +204,10 @@ func _collect() -> void:
 	for action: ActionRegistry.Action in Actions.listed():
 		var id: StringName = action.id
 		var label: String = action.label
+		# A list's own key (Delete on a shelf) works only in that list.
 		var detail: String = Actions.shortcut_label(id)
+		if not action.list_key.is_empty() and Actions.shortcuts(id).is_empty():
+			detail = ""
 		# A command also ranks on its own label, so neither a category every
 		# entry shares nor the count in "Discard 3 files…" pushes it below
 		# shorter matches, and on its English texts in another language.

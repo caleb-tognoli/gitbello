@@ -2602,6 +2602,10 @@ func _focus_shelf_files() -> void:
 ## Right goes on to the diff; Up from the first file or Escape goes back to
 ## the band.
 func _on_shelf_files_key(event: InputEvent) -> void:
+	if ListKeys.is_delete(event):
+		Actions.run_action(&"shelf.discard_file", _shelf_files)
+		_shelf_files.accept_event()
+		return
 	if event.is_action_pressed("ui_right", false, true) and _shelf_files.is_folder_row(_shelf_files.cursor):
 		return
 	if shows_shelf_stream():

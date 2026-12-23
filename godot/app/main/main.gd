@@ -1331,6 +1331,7 @@ func _register_home_row_actions() -> void:
 			[&"home.row_forward_agent", "Forward my ssh agent", Home.RowItem.FORWARD_AGENT]]:
 		var item: Home.RowItem = entry[2]
 		Actions.register(entry[0], entry[1], "Home", func() -> void: _home.run_menu_item(item)).hidden = true
+	Actions.get_action(&"home.row_remove").list_key = "Delete"
 	Actions.set_visible(&"home.row_pin", func() -> bool: return not pinned.call())
 	Actions.set_visible(&"home.row_unpin", pinned)
 	# A repository on an SSH host (docs/SSH.md): no folder here, and ssh's
@@ -2053,7 +2054,7 @@ func _register_change_actions() -> void:
 			PackedStringArray(), has_shelf, no_shelf)
 	Actions.register(&"shelf.discard", "Discard shelf…", "Shelves",
 			func() -> void: current_page().ops().discard_shelf(changes.call().selected_shelf()),
-			PackedStringArray(), has_shelf, no_shelf)
+			PackedStringArray(), has_shelf, no_shelf).list_key = "Delete"
 	var has_shelf_file: Callable = func() -> bool:
 		return has_shelf.call() and not _feedback.is_busy(current_page().session) \
 				and not current_page().changes().selected_shelf_files().is_empty()
@@ -2065,6 +2066,7 @@ func _register_change_actions() -> void:
 	var discard_file: ActionRegistry.Action = Actions.register(&"shelf.discard_file", "Discard file", "Shelves",
 			func() -> void: current_page().ops().discard_shelf_files(changes.call().selected_shelf(), changes.call().selected_shelf_files()),
 			PackedStringArray(), has_shelf_file, _says("Select a shelved file"))
+	discard_file.list_key = "Delete"
 	discard_file.dynamic_label = func() -> String:
 		return tr("Discard files") if has_shelf.call() and current_page().changes().selected_shelf_files().size() > 1 else ""
 	Actions.register(&"shelf.undo_discard", "Undo shelf discard", "Shelves",

@@ -214,9 +214,8 @@ func _row(ref_label: Dictionary, name_width: float, search: String) -> Button:
 	button.pressed.connect(_choose.bind(button))
 	button.gui_input.connect(func(event: InputEvent) -> void:
 		var mouse: InputEventMouseButton = event as InputEventMouseButton
-		var key: InputEventKey = event as InputEventKey
 		if (mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_RIGHT) \
-				or (key != null and key.pressed and key.keycode == KEY_MENU):
+				or ListKeys.is_menu(event):
 			button.accept_event()
 			_choose(button))
 	button.add_child(Line.new(ref_label, name_width, search))

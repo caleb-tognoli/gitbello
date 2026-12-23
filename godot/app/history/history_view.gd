@@ -1036,15 +1036,6 @@ func _on_list_key(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_right", false, true) and _details.file_list().row_count() > 0:
 		_details.focus_files()
 		_commit_list.accept_event()
-		return
-	var key: InputEventKey = event as InputEventKey
-	var menu_key: bool = key != null and key.pressed \
-			and (key.keycode == KEY_MENU or (key.keycode == KEY_F10 and key.shift_pressed))
-	if menu_key and _commit_list.cursor >= 0:
-		var height: float = _commit_list.row_height()
-		var y: float = (_commit_list.cursor + 1) * height - _commit_list.scroll_offset()
-		commit_menu_requested.emit(_commit_list.get_screen_position() + Vector2(0.0, y))
-		_commit_list.accept_event()
 
 
 ## Left in the commit's files goes back to the commits, unless the tree

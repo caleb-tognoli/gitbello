@@ -292,7 +292,7 @@ func _gui_input(event: InputEvent) -> void:
 		elif key.is_action_pressed("ui_accept", false, true):
 			accept_event()
 			chosen.emit()
-		elif key.keycode == KEY_MENU or (key.keycode == KEY_F10 and key.shift_pressed):
+		elif ListKeys.is_menu(key):
 			accept_event()
 			menu_requested.emit(get_screen_position() + Vector2(0.0, size.y))
 		return

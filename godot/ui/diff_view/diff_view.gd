@@ -2119,6 +2119,13 @@ func _handle_key(key: InputEventKey) -> void:
 	super(key)
 
 
+## The menu acts on the selected text, or on the caret while editing: both
+## stay. Without either it takes the cursor's line, as a right-click does.
+func _select_for_menu(row: int) -> void:
+	if not is_editing() and not has_selection():
+		super(row)
+
+
 ## Arrow keys, Page Up/Down, Home and End: whole lines (Shift extends from
 ## the line where it started).
 func _move_cursor(row: int, extend: bool) -> void:

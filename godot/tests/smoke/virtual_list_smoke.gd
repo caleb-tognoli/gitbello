@@ -70,6 +70,22 @@ func run() -> void:
 	list.select_only(list.count + 10)
 	expect(list.cursor == -1 and list.selected_rows().is_empty(), "a row past the end clears the cursor")
 
+	# The Menu key and Shift+F10 ask for the cursor row's menu, in view.
+	var asked: Array[Vector2] = []
+	list.select_only(40)
+	list.set_scroll_offset(0.0)
+	_key(list, KEY_MENU)
+	expect_eq(list.scroll_offset(), 0.0, "a list without a menu leaves the key alone")
+	list.context_menu_requested.connect(func(row: int, at: Vector2) -> void: asked.append(Vector2(row, at.y)))
+	_key(list, KEY_MENU)
+	_key(list, KEY_F10, true)
+	expect_eq(asked, [Vector2(40, list.size.y), Vector2(40, list.size.y)] as Array[Vector2],
+			"the menu opens under the row, scrolled into view")
+	_key(list, KEY_F10)
+	list.select_only(-1)
+	_key(list, KEY_MENU)
+	expect_eq(asked.size(), 2, "F10 alone or no row asks for nothing")
+
 	list.drawn.clear()
 	list.set_scroll_offset(50_000 * list.row_height())
 	await get_tree().process_frame

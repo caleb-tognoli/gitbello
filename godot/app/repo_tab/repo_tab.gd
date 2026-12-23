@@ -55,6 +55,7 @@ func _ready() -> void:
 	_strip.worktree_menu_requested.connect(_on_chip_menu)
 	_strip.list_menu_requested.connect(func(wt: Dictionary, at: Vector2) -> void:
 		_on_chip_menu(wt, at, _strip.all_list()))
+	_strip.list_delete_requested.connect(_on_list_delete)
 	_strip.new_worktree_requested.connect(func(branch: String) -> void:
 		if _active != null:
 			_active.ops().new_worktree(branch))
@@ -681,6 +682,18 @@ func _on_chip_menu(wt: Dictionary, at_position: Vector2, host: Window = null) ->
 		_active.show_ref_menu_over(host, ref, at_position)
 	else:
 		_active.show_ref_menu(ref, at_position)
+
+
+## Delete in the worktree list: the worktree's Delete…, when it can run (not
+## on the main worktree).
+func _on_list_delete(wt: Dictionary) -> void:
+	if _active == null:
+		return
+	var on_worktree: Callable = _active.ref_scope(worktree_ref(wt))
+	if not bool(on_worktree.call(func() -> bool: return Actions.is_enabled(&"worktree.remove"))):
+		return
+	_strip.all_list().hide()
+	on_worktree.call(func() -> bool: return Actions.run_action(&"worktree.remove"))
 
 
 ## The selected worktree as a menu target (see `worktree_ref`): what the menu

@@ -205,8 +205,7 @@ func _gui_input(event: InputEvent) -> void:
 	if key != null:
 		if not key.pressed or key.echo:
 			return
-		if key.is_action_pressed("ui_accept", false, true) or key.keycode == KEY_MENU \
-				or (key.keycode == KEY_F10 and key.shift_pressed):
+		if key.is_action_pressed("ui_accept", false, true) or ListKeys.is_menu(key):
 			accept_event()
 			menu_requested.emit(get_screen_position() + Vector2(0.0, size.y))
 		return

@@ -77,6 +77,7 @@ func _ready() -> void:
 	_tree.item_selected.connect(_on_selected)
 	_tree.item_activated.connect(restore_selected)
 	_tree.item_mouse_selected.connect(_on_mouse_selected)
+	_tree.gui_input.connect(_on_tree_input)
 	_chip_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_chip_layer.clip_contents = true
 	_chip_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -334,6 +335,12 @@ func _update_restore() -> void:
 func _on_mouse_selected(at: Vector2, button: int) -> void:
 	if button == MOUSE_BUTTON_RIGHT:
 		_menu.open([&"oplog.restore"], _tree.get_screen_position() + at)
+
+
+func _on_tree_input(event: InputEvent) -> void:
+	if ListKeys.is_menu(event) and _tree.get_selected() != null:
+		_menu.open([&"oplog.restore"], ListKeys.menu_position(_tree))
+		_tree.accept_event()
 
 
 func _on_filter_input(event: InputEvent) -> void:

@@ -145,9 +145,8 @@ func _row(row: Dictionary) -> Button:
 	button.pressed.connect(func() -> void: chosen.emit(row))
 	button.gui_input.connect(func(event: InputEvent) -> void:
 		var mouse: InputEventMouseButton = event as InputEventMouseButton
-		var key: InputEventKey = event as InputEventKey
 		if (mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_RIGHT) \
-				or (key != null and key.pressed and key.keycode == KEY_MENU):
+				or ListKeys.is_menu(event):
 			button.accept_event()
 			var at: Vector2 = button.get_screen_transform() * Vector2(button.size.x, 0.0)
 			if mouse != null:
