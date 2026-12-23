@@ -281,6 +281,9 @@ pub enum JobOutput {
     /// The modified files whose only unstaged changes are line endings or
     /// the final newline.
     EndingsOnly(Vec<PathBuf>),
+    /// The times of an SSH worktree's changed files, when they can tell a
+    /// later change.
+    HostStamp(Option<crate::files::HostStamp>),
     /// Split files' diffs against HEAD for the commit groups, each with the
     /// stamp its file had, and whole files' line counts
     /// (`crate::commit_groups`).

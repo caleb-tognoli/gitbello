@@ -14,6 +14,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   back. A replace cut off halfway says so, and Undo takes back what it wrote.
 - Ignore rules there are the host's own files, and "My computer" is the host's name.
 
+### Faster refreshes on SSH hosts
+- Changes made on an SSH host show within about 2 seconds in the tab on screen (it was 5), and
+  within 10 while you work in another window (it was a minute).
+- When nothing changed, gitbello no longer reads the open diff, blame or search again on the
+  host.
+
 ### Find where a name is defined, and what uses it
 - Hold **Ctrl** over a diff to underline the name under the mouse; **Ctrl+click** or **F12**
   finds where it is defined, in the version you clicked: a commit, the working copy, or the old

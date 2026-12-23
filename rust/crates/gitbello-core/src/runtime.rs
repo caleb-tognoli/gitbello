@@ -91,6 +91,7 @@ mod finished;
 mod folded;
 mod git_log;
 mod history_filter;
+mod host_stamps;
 mod identity;
 mod ignore;
 mod line_history;
@@ -174,6 +175,7 @@ pub use finished::FINISHED_SCAN_JOB_LABEL;
 use folded::fold_rules;
 pub use folded::FoldedSettings;
 pub use history_filter::{HistoryIndex, FILTER_JOB_LABEL, TRACKED_PATHS_JOB_LABEL};
+use host_stamps::HOST_STAMP_JOB_LABEL;
 pub use identity::{IDENTITIES_JOB_LABEL, IDENTITY_JOB_LABEL, IDENTITY_WRITE_JOB_LABEL};
 use ignore::{apply_ignore_picks, reload_ignore_rules, IgnoreState};
 pub use ignore::{
@@ -193,7 +195,7 @@ pub use oplog::{
     OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
 };
 use polling::{Poll, Polling};
-pub use polling::{WatchMode, POLL_BACKGROUND, POLL_FOREGROUND};
+pub use polling::{PollIntervals, WatchMode, WindowFocus};
 pub use profiles::{PROFILES_WRITE_JOB_LABEL, PROFILE_LINK_JOB_LABEL, SIGNING_KEYS_JOB_LABEL};
 use push_branches::PushBranchesState;
 pub use push_branches::{
@@ -545,6 +547,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | PASS_JOB_LABEL
         | FILTER_JOB_LABEL
         | TRACKED_PATHS_JOB_LABEL
+        | HOST_STAMP_JOB_LABEL
         | FILE_NAMED_JOB_LABEL => (Normal, false),
         SUMMARY_JOB_LABEL | ACTIVITY_JOB_LABEL | AUTO_FETCH_JOB_LABEL | METERED_CHECK_JOB_LABEL => {
             (Background, false)
@@ -1327,6 +1330,7 @@ pub struct RepoState {
     head_info_stale: bool,
     /// How it learns about changes, and its polling (see [`polling`]).
     poll: Poll,
+    host_stamps: host_stamps::HostStamps,
     /// The history search's query (empty for none) and its search of `graph`.
     search_query: HistoryQuery,
     search: Option<CommitSearch>,
@@ -1467,6 +1471,7 @@ impl RepoState {
             graph_dirty_since: None,
             head_info_stale: false,
             poll: Poll::default(),
+            host_stamps: host_stamps::HostStamps::default(),
             search_query: HistoryQuery::default(),
             search: None,
             search_reported: (0, false),
@@ -3654,12 +3659,14 @@ impl Runtime {
         self.repos.remove(key);
     }
 
-    pub fn refresh(&self, key: &Path, kinds: RefreshSet) {
-        if self
+    /// Reads `kinds` again, and what is shown of the files with the status.
+    pub fn refresh(&mut self, key: &Path, kinds: RefreshSet) {
+        if let Some(state) = self
             .repos
-            .get(key)
-            .is_some_and(|s| s.is_ready() && !s.missing)
+            .get_mut(key)
+            .filter(|s| s.is_ready() && !s.missing)
         {
+            state.host_stamps.forget();
             self.scheduler.request_refresh(key, kinds);
         }
     }
@@ -3678,7 +3685,7 @@ impl Runtime {
     }
 
     /// The window regained focus: refresh `key` in case file events were missed.
-    pub fn on_focus(&self, key: &Path) {
+    pub fn on_focus(&mut self, key: &Path) {
         self.refresh(key, RefreshSet::on_focus());
         // The global config is not watched.
         if self
@@ -6308,11 +6315,28 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(&repo) else {
             return; // closed meanwhile
         };
+        if label == HOST_STAMP_JOB_LABEL {
+            host_stamps::apply_host_stamp(
+                &self.scheduler,
+                state,
+                job,
+                kind,
+                &mut self.diff_generation,
+                out,
+            );
+            return;
+        }
         // The worktree folder was deleted (a task cleaning up after itself):
         // say so once, and end the jobs that fail meanwhile quietly instead
         // of reporting each one.
         let failed =
             matches!(&kind, EventKind::Finished(Err(e)) if e.kind != GitErrorKind::Cancelled);
+        // What failed to read is read after the next poll, changed or not. A
+        // cancelled read has a newer one after it: forgetting for that would
+        // restart a read slower than the polls with each of them.
+        if failed {
+            state.host_stamps.forget();
+        }
         if failed && (state.missing || state.toplevel.as_deref().is_some_and(worktree_gone)) {
             if !state.missing {
                 state.missing = true;
@@ -6899,32 +6923,11 @@ impl Runtime {
                 EventKind::Finished(Ok(output))
                     if state.loaded.contains(refresh) && refresh_unchanged(state, &output) =>
                 {
-                    if refresh == RefreshKind::Status {
-                        state.streams.changes_reload = true;
-                        submit_endings_scan(&self.scheduler, state);
-                        commit_groups::submit_group_diffs(&self.scheduler, state);
-                        folded::submit_generated_scan(&self.scheduler, state);
-                        // These read more than the status shows (ignored
-                        // files, the amend's files); they run only while
-                        // the rules viewer or an amend is open.
-                        refresh_amend(&self.scheduler, state);
-                        reload_ignore_rules(&self.scheduler, state);
-                        if state.diff.is_some() {
-                            reload_changes_diff(&self.scheduler, state, &mut self.diff_generation);
-                        }
-                        compare_after_status(&self.scheduler, state, &mut self.diff_generation);
-                        file_history_after_status(&self.scheduler, state, false, out);
-                        blame_after_status(&self.scheduler, state, out);
-                        line_histories_after_status(&self.scheduler, state);
-                        repo_search_after_status(&self.scheduler, state);
-                        // Conflict markers live in the files, not the status.
-                        if state.conflict.is_some()
-                            || state.operation.is_some()
-                            || !state.streams.conflict_slots().is_empty()
-                        {
-                            self.diff_generation += 1;
-                            after_status_conflicts(&self.scheduler, state, self.diff_generation);
-                        }
+                    // On a host, the changed files' times say whether one did.
+                    if refresh == RefreshKind::Status
+                        && !host_stamps::submit_host_stamp(&self.scheduler, state)
+                    {
+                        after_same_status(&self.scheduler, state, &mut self.diff_generation, out);
                     }
                 }
                 EventKind::Finished(Ok(output)) => {
@@ -6942,6 +6945,7 @@ impl Runtime {
                         submit_finished_scan(&self.scheduler, state);
                     }
                     if refresh == RefreshKind::Status {
+                        state.host_stamps.forget();
                         state.streams.changes_reload = true;
                         state.streams.changes_count = true;
                         submit_endings_scan(&self.scheduler, state);
@@ -7385,6 +7389,40 @@ impl Runtime {
     }
 }
 
+/// After a status that found nothing new, when a file may still have changed
+/// without its status changing: what shows files' content is read again.
+fn after_same_status(
+    scheduler: &JobScheduler,
+    state: &mut RepoState,
+    generation: &mut u64,
+    out: &mut Vec<RuntimeEvent>,
+) {
+    state.streams.changes_reload = true;
+    submit_endings_scan(scheduler, state);
+    commit_groups::submit_group_diffs(scheduler, state);
+    folded::submit_generated_scan(scheduler, state);
+    // These read more than the status shows (ignored files, the amend's
+    // files); they run only while the rules viewer or an amend is open.
+    refresh_amend(scheduler, state);
+    reload_ignore_rules(scheduler, state);
+    if state.diff.is_some() {
+        reload_changes_diff(scheduler, state, generation);
+    }
+    compare_after_status(scheduler, state, generation);
+    file_history_after_status(scheduler, state, false, out);
+    blame_after_status(scheduler, state, out);
+    line_histories_after_status(scheduler, state);
+    repo_search_after_status(scheduler, state);
+    // Conflict markers live in the files, not the status.
+    if state.conflict.is_some()
+        || state.operation.is_some()
+        || !state.streams.conflict_slots().is_empty()
+    {
+        *generation += 1;
+        after_status_conflicts(scheduler, state, *generation);
+    }
+}
+
 /// Whether a refresh read what the state already has.
 fn refresh_unchanged(state: &RepoState, output: &JobOutput) -> bool {
     match output {
@@ -7509,6 +7547,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::PatchApplied(_)
         | JobOutput::ShelvedLines(_)
         | JobOutput::EndingsOnly(_)
+        | JobOutput::HostStamp(_)
         | JobOutput::GroupDiffs(_)
         | JobOutput::CommitRun(_)
         | JobOutput::Generated(_)

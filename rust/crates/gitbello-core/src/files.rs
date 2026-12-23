@@ -831,6 +831,66 @@ pub fn metadata_many(paths: &[PathBuf]) -> io::Result<Vec<io::Result<Metadata>>>
         .collect())
 }
 
+/// How files on a host looked at one moment (see [`host_stamp`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostStamp {
+    paths: u64,
+    stats: String,
+}
+
+/// A file changed this many seconds ago or less can change again without its
+/// times (whole seconds) showing it.
+const FRESH_SECONDS: u64 = 2;
+
+/// The sizes, times and inodes of `paths` (all on one SSH host) in one round
+/// trip: while it stays equal, none of them changed. `None` when they can't
+/// say so: one is a folder (a submodule, a nested repository) or changed a
+/// moment ago. A path that isn't there is left out.
+pub fn host_stamp(paths: &[PathBuf]) -> io::Result<Option<HostStamp>> {
+    use std::hash::{Hash, Hasher};
+    let mut host: Option<Location> = None;
+    let mut code = "gb_stamps".to_owned();
+    for path in paths {
+        let location = remote(path).unwrap_or_else(|| {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("not on an SSH host: {}", path.display()),
+            ))
+        })?;
+        code.push(' ');
+        code.push_str(&quote_path(&location.path));
+        host.get_or_insert(location);
+    }
+    let Some(host) = host else {
+        return Ok(None);
+    };
+    let text = call(&host, &code, b"")?;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    paths.hash(&mut hasher);
+    Ok(
+        settled_stats(&String::from_utf8_lossy(&text)).map(|stats| HostStamp {
+            paths: hasher.finish(),
+            stats,
+        }),
+    )
+}
+
+/// `gb_stamps`' lines after the first (the host's time): `size mtime ctime
+/// inode` per file. `None` when a file is a folder (`d`), changed within
+/// [`FRESH_SECONDS`] of the host's time or can't be read. The change time
+/// decides: unlike the modification time, no program can set it back.
+fn settled_stats(text: &str) -> Option<String> {
+    let (now, stats) = text.split_once('\n')?;
+    let now: u64 = now.trim().parse().ok()?;
+    for line in stats.lines() {
+        let changed: u64 = line.split_whitespace().nth(2)?.parse().ok()?;
+        if changed.saturating_add(FRESH_SECONDS) >= now {
+            return None;
+        }
+    }
+    Some(stats.to_owned())
+}
+
 /// The paths' indexes grouped by host (`None`: local), in first-seen order.
 type HostGroups = Vec<(Option<Location>, Vec<usize>)>;
 
@@ -871,6 +931,18 @@ fn parse_many(mut bytes: &[u8], count: usize) -> Option<Vec<(i32, Vec<u8>)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stats_settle_once_their_change_times_are_old() {
+        let old = "12 990 990 7\n0 2000 997 8\n";
+        assert_eq!(settled_stats(&format!("1000\n{old}")).as_deref(), Some(old));
+        assert_eq!(settled_stats("1000\n").as_deref(), Some(""));
+        // Changed a moment ago (its modification time set back), a folder,
+        // a clock that can't be read.
+        assert_eq!(settled_stats("1000\n12 5 998 7\n"), None);
+        assert_eq!(settled_stats("1000\nd\n12 990 990 7\n"), None);
+        assert_eq!(settled_stats("?\n12 990 990 7\n"), None);
+    }
 
     #[test]
     fn parses_stat_lines_and_listings() {

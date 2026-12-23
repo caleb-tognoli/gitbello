@@ -8,6 +8,10 @@
 //! Remotes defined in the global or system config are not stamped: a change
 //! there shows after a restart.
 //!
+//! On an SSH host a stamp would cost a round trip, as much as the git call it
+//! saves: paths there are kept for [`HOST_PATHS_FOR`] instead, so a poll does
+//! not ask for the same ones in each of its jobs, and remotes not at all.
+//!
 //! [`remote_refs_on_disk`] answers "is there any remote-tracking ref" from
 //! the ref files themselves, without a process either.
 
@@ -15,9 +19,12 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::repo::{Remote, RepoPaths};
+
+/// How long the paths of a repository on an SSH host are taken as they were.
+const HOST_PATHS_FOR: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct ReadCache(Arc<Mutex<Entries>>);
@@ -26,6 +33,8 @@ pub(super) struct ReadCache(Arc<Mutex<Entries>>);
 struct Entries {
     /// By the path asked with.
     paths: HashMap<PathBuf, (DotGit, RepoPaths)>,
+    /// Those on SSH hosts, with when they were read.
+    host_paths: HashMap<PathBuf, (Instant, RepoPaths)>,
     /// By the common git dir.
     remotes: HashMap<PathBuf, (Vec<Stamp>, Vec<Remote>)>,
 }
@@ -49,11 +58,6 @@ fn stamp(path: &Path) -> Stamp {
 /// `repo`'s `.git`, or `None` when `repo` is not a worktree's top level (a
 /// subfolder, a bare repository, a missing folder): those are not cached.
 fn dot_git(repo: &Path) -> Option<DotGit> {
-    // On an SSH host each stamp would cost a round trip, as much as the git
-    // call the cache saves: those repositories are not cached.
-    if crate::files::is_remote(repo) {
-        return None;
-    }
     let path = repo.join(".git");
     let meta = fs::symlink_metadata(&path).ok()?;
     if meta.is_dir() {
@@ -80,6 +84,9 @@ impl ReadCache {
         repo: &Path,
         read: impl FnOnce() -> Result<RepoPaths, E>,
     ) -> Result<RepoPaths, E> {
+        if crate::files::is_remote(repo) {
+            return self.host_paths(repo, Instant::now(), read);
+        }
         let Some(dot_git) = dot_git(repo) else {
             return read();
         };
@@ -96,6 +103,30 @@ impl ReadCache {
             entries
                 .paths
                 .insert(repo.to_path_buf(), (dot_git, paths.clone()));
+        }
+        Ok(paths)
+    }
+
+    /// [`ReadCache::paths`] of a repository on an SSH host.
+    fn host_paths<E>(
+        &self,
+        repo: &Path,
+        now: Instant,
+        read: impl FnOnce() -> Result<RepoPaths, E>,
+    ) -> Result<RepoPaths, E> {
+        if let Some(found) = self.0.lock().ok().and_then(|e| {
+            e.host_paths
+                .get(repo)
+                .filter(|(at, _)| now.duration_since(*at) < HOST_PATHS_FOR)
+                .map(|(_, paths)| paths.clone())
+        }) {
+            return Ok(found);
+        }
+        let paths = read()?;
+        if let Ok(mut entries) = self.0.lock() {
+            entries
+                .host_paths
+                .insert(repo.to_path_buf(), (now, paths.clone()));
         }
         Ok(paths)
     }
@@ -176,4 +207,29 @@ fn has_loose_ref(dir: &Path) -> Option<bool> {
         }
     }
     Some(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hosts_paths_are_kept_for_a_while() {
+        let cache = ReadCache::default();
+        let repo = Path::new("ssh://host/srv/repo");
+        let paths = |name: &str| RepoPaths {
+            git_dir: repo.join(name),
+            common_dir: repo.join(name),
+            bare: false,
+        };
+        let start = Instant::now();
+        let read = |after: Duration, found: Result<RepoPaths, ()>| {
+            cache.host_paths(repo, start + after, || found)
+        };
+        assert_eq!(read(Duration::ZERO, Err(())), Err(()));
+        assert_eq!(read(Duration::ZERO, Ok(paths("a"))), Ok(paths("a")));
+        let still = HOST_PATHS_FOR - Duration::from_secs(1);
+        assert_eq!(read(still, Ok(paths("b"))), Ok(paths("a")));
+        assert_eq!(read(HOST_PATHS_FOR, Ok(paths("b"))), Ok(paths("b")));
+    }
 }

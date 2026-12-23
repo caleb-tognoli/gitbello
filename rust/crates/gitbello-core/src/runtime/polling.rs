@@ -2,7 +2,9 @@
 //! remote file system or an SSH host, or one whose folders could not be
 //! watched, gets no reliable file events, so its status, refs and operation
 //! are refreshed on a timer: often for the worktree on screen in a focused
-//! window, rarely for the rest.
+//! window, rarely for the rest. One on an SSH host is polled more often, also
+//! while another window has the focus: a poll that finds nothing new costs
+//! little there (`host_stamps`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -10,12 +12,57 @@ use std::time::{Duration, Instant};
 use super::{RepoState, Runtime};
 use crate::jobs::{RefreshKind, RefreshSet};
 
-/// How often the worktree on screen is polled while the window has focus.
-pub const POLL_FOREGROUND: Duration = Duration::from_secs(5);
-/// How often every other polled worktree is polled, and all of them while
-/// the window is in the background.
-pub const POLL_BACKGROUND: Duration = Duration::from_secs(60);
-/// A slow status stretches the foreground interval to this many times it,
+/// How often polled worktrees refresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PollIntervals {
+    /// The worktree on screen while the window has focus.
+    pub focused: Duration,
+    /// The same on an SSH host.
+    pub ssh_focused: Duration,
+    /// The one on screen on an SSH host while another window has the focus.
+    pub ssh_unfocused: Duration,
+    /// Every other one, and all of them while the window is minimized.
+    pub background: Duration,
+}
+
+impl Default for PollIntervals {
+    fn default() -> Self {
+        Self {
+            focused: Duration::from_secs(5),
+            ssh_focused: Duration::from_secs(2),
+            ssh_unfocused: Duration::from_secs(10),
+            background: Duration::from_secs(60),
+        }
+    }
+}
+
+impl PollIntervals {
+    /// The interval of a worktree on screen in a window in state `focus`,
+    /// stretched to [`STATUS_FACTOR`] times its last status.
+    fn every(&self, mode: WatchMode, focus: WindowFocus, status_time: Duration) -> Duration {
+        let every = match (focus, mode) {
+            (WindowFocus::Focused, WatchMode::Ssh) => self.ssh_focused,
+            (WindowFocus::Focused, _) => self.focused,
+            (WindowFocus::Unfocused, WatchMode::Ssh) => self.ssh_unfocused,
+            _ => return self.background,
+        };
+        every
+            .max(status_time * STATUS_FACTOR)
+            .min(self.background.max(every))
+    }
+}
+
+/// Whether the app's window is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WindowFocus {
+    Focused,
+    /// Another window has the focus; this one may still be in view.
+    Unfocused,
+    #[default]
+    Minimized,
+}
+
+/// A slow status stretches the on-screen intervals to this many times it,
 /// so a share that takes seconds per status is not kept busy.
 const STATUS_FACTOR: u32 = 4;
 /// A poll whose status never reported back stops holding the next one.
@@ -70,25 +117,14 @@ pub(super) struct Poll {
 }
 
 /// Polling's settings, kept by the runtime.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Polling {
-    /// The worktree on screen in a focused window, if any.
-    pub foreground: Option<PathBuf>,
+    /// The worktree on screen, if any.
+    pub shown: Option<PathBuf>,
+    pub focus: WindowFocus,
     /// Every repository opened takes this mode (tests and visual scripts).
     pub forced: Option<WatchMode>,
-    pub foreground_every: Duration,
-    pub background_every: Duration,
-}
-
-impl Default for Polling {
-    fn default() -> Self {
-        Self {
-            foreground: None,
-            forced: None,
-            foreground_every: POLL_FOREGROUND,
-            background_every: POLL_BACKGROUND,
-        }
-    }
+    pub intervals: PollIntervals,
 }
 
 /// What a poll refreshes: what the user sees change from outside. Other
@@ -145,11 +181,11 @@ impl Runtime {
         self.scheduler.set_shown(key);
     }
 
-    /// The worktree on screen while the window has focus, `None` while the
-    /// window is in the background. Polled worktrees refresh often only
-    /// while they are this one.
-    pub fn set_foreground(&mut self, key: Option<&Path>) {
-        self.polling.foreground = key.map(Path::to_path_buf);
+    /// The worktree on screen (`None`: none is) and whether the window is in
+    /// use. Polled worktrees refresh often only while they are this one.
+    pub fn set_foreground(&mut self, key: Option<&Path>, focus: WindowFocus) {
+        self.polling.shown = key.map(Path::to_path_buf);
+        self.polling.focus = focus;
     }
 
     /// How worktree `key` learns about changes.
@@ -171,10 +207,9 @@ impl Runtime {
         }
     }
 
-    /// How often polled worktrees refresh, on screen and otherwise (tests).
-    pub fn set_poll_intervals(&mut self, foreground: Duration, background: Duration) {
-        self.polling.foreground_every = foreground;
-        self.polling.background_every = background;
+    /// How often polled worktrees refresh (tests).
+    pub fn set_poll_intervals(&mut self, intervals: PollIntervals) {
+        self.polling.intervals = intervals;
     }
 
     /// Asks for the refreshes of the polled worktrees that are due.
@@ -203,23 +238,42 @@ impl Runtime {
     }
 }
 
-/// The foreground worktree polls every [`POLL_FOREGROUND`], stretched to
-/// [`STATUS_FACTOR`] times its last status; the rest every
-/// [`POLL_BACKGROUND`].
+/// How often `state`'s worktree polls (see [`PollIntervals`]).
 fn poll_interval(polling: &Polling, state: &RepoState) -> Duration {
-    if polling.foreground.as_deref() == Some(state.key.as_path()) {
-        polling
-            .foreground_every
-            .max(state.poll.status_time * STATUS_FACTOR)
-            .min(polling.background_every.max(polling.foreground_every))
+    let shown = polling.shown.as_deref() == Some(state.key.as_path());
+    let focus = if shown {
+        polling.focus
     } else {
-        polling.background_every
-    }
+        WindowFocus::Minimized
+    };
+    polling
+        .intervals
+        .every(state.poll.mode, focus, state.poll.status_time)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_hosts_poll_more_often_and_slow_ones_less() {
+        use WindowFocus::{Focused, Minimized, Unfocused};
+        let intervals = PollIntervals::default();
+        let every = |mode, focus, status_ms| {
+            intervals
+                .every(mode, focus, Duration::from_millis(status_ms))
+                .as_secs()
+        };
+        assert_eq!(every(WatchMode::Ssh, Focused, 259), 2);
+        assert_eq!(every(WatchMode::Ssh, Unfocused, 259), 10);
+        assert_eq!(every(WatchMode::Ssh, Minimized, 259), 60);
+        assert_eq!(every(WatchMode::Remote, Focused, 259), 5);
+        assert_eq!(every(WatchMode::Remote, Unfocused, 259), 60);
+        // Four times the last status, but never past the background's.
+        assert_eq!(every(WatchMode::Ssh, Focused, 1000), 4);
+        assert_eq!(every(WatchMode::Ssh, Unfocused, 4000), 16);
+        assert_eq!(every(WatchMode::Ssh, Focused, 30_000), 60);
+    }
 
     #[test]
     fn polls_when_due_and_not_while_a_status_runs() {

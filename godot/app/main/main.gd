@@ -357,6 +357,8 @@ func _notification(what: int) -> void:
 		_sync_foreground()
 	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_sync_foreground()
+		# A window being minimized may lose the focus first.
+		get_tree().create_timer(0.5).timeout.connect(_sync_foreground)
 		if Core.theme_choice() == "system":
 			ThemeManager.refresh(self)
 	elif what == NOTIFICATION_THEME_CHANGED and is_node_ready():
@@ -1126,11 +1128,16 @@ func _update_view() -> void:
 
 ## Tells the core which worktree is on screen and whether the window has focus:
 ## the shown worktree's jobs start first (ARCHITECTURE §3.4), and worktrees it
-## polls (network folders, folders it cannot watch) refresh often only while
-## shown in a focused window (§3.6).
+## polls (network folders, SSH hosts, folders it cannot watch) refresh often
+## only while shown in a window that is focused, or at least not minimized (§3.6).
 func _sync_foreground() -> void:
 	var active: RepoTab = current_page()
-	Core.set_foreground(active.session if active != null else null, get_window().has_focus())
+	var window: Window = get_window()
+	Core.set_foreground(
+		active.session if active != null else null,
+		window.has_focus(),
+		window.mode == Window.MODE_MINIMIZED,
+	)
 
 
 func _queue_fit_tabs() -> void:

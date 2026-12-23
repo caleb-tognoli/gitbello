@@ -27,7 +27,7 @@ use gitbello_core::palette;
 use gitbello_core::patch;
 use gitbello_core::paths;
 use gitbello_core::runtime::{
-    DiffSlot, JobState, Runtime, RuntimeEvent, WatchMode, FALLBACK_DEFAULT_BRANCH,
+    DiffSlot, JobState, Runtime, RuntimeEvent, WatchMode, WindowFocus, FALLBACK_DEFAULT_BRANCH,
     PROFILES_WRITE_JOB_LABEL, REPOSITORY_JOB_LABELS,
 };
 use gitbello_core::ui_state::{self, UiState};
@@ -997,15 +997,21 @@ impl AppCore {
         runtime_cell::with(|rt| rt.on_focus(&key));
     }
 
-    /// The worktree on screen (null: none) and whether the window has focus.
-    /// Its jobs start before the other worktrees'; polled worktrees refresh
-    /// often only while shown in a focused window.
+    /// The worktree on screen (null: none) and whether the window has focus,
+    /// or is minimized. Its jobs start before the other worktrees'; polled
+    /// worktrees refresh often only while shown in a focused window (on an
+    /// SSH host, less often in an unfocused one too).
     #[func]
-    fn set_foreground(&self, session: Option<Gd<RepoSession>>, focused: bool) {
+    fn set_foreground(&self, session: Option<Gd<RepoSession>>, focused: bool, minimized: bool) {
+        let focus = match (focused, minimized) {
+            (_, true) => WindowFocus::Minimized,
+            (true, false) => WindowFocus::Focused,
+            (false, false) => WindowFocus::Unfocused,
+        };
         let key = session.map(|s| s.bind().key().to_path_buf());
         runtime_cell::with(|rt| {
             rt.set_shown(key.as_deref());
-            rt.set_foreground(key.as_deref().filter(|_| focused));
+            rt.set_foreground(key.as_deref(), focus);
         });
     }
 

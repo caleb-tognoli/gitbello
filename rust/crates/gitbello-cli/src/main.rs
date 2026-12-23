@@ -212,7 +212,8 @@ commands:
             [--standin] [--ssh-config <file>]
                                    times a status refresh, history's first rows,
                                    a file's diff and a Search on each repository
-                                   (folders or ssh:// URLs): median and max
+                                   (folders or ssh:// URLs), then an open tab's
+                                   refresh and quiet poll: median and max
 
   ssh-check <host|ssh-url> [--trust <fp>] [--timeout <s>] [--standin]
             [--ssh-config <file>]

@@ -3,7 +3,9 @@
 //! repository, a local folder or an `ssh://` URL, side by side: a status
 //! refresh (status and move pairing), history's first page of rows,
 //! opening a file's diff (`--file`, else the first changed file) and a
-//! Search for `--search`. Each runs N times (default 5) after one warm-up;
+//! Search for `--search`; then, with that diff open in a tab, a refresh and
+//! (on a host) a poll that finds nothing new, each with its git commands.
+//! Each runs N times (default 5) after one warm-up;
 //! it prints the median and the slowest. `--ssh-config` passes `-F <file>`
 //! to ssh. Read-only.
 
@@ -12,10 +14,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use gitbello_core::backend::{CliBackend, GitBackend};
+use gitbello_core::config::Config;
 use gitbello_core::diff::{DiffKind, DiffTarget};
 use gitbello_core::git::CancelToken;
 use gitbello_core::graph::{GraphLoader, LoadState};
+use gitbello_core::jobs::{RefreshKind, RefreshSet};
 use gitbello_core::repo::FileState;
+use gitbello_core::runtime::{Runtime, WindowFocus};
 use gitbello_core::search::{SearchLoad, SearchLoader, SearchQuery};
 use gitbello_core::ssh;
 
@@ -111,9 +116,9 @@ fn bench(
             .find(|c| matches!(c.state, FileState::Tracked { .. } | FileState::Untracked))
             .map(|c| c.path.clone())
     });
-    match changed {
+    match &changed {
         Some(path) => {
-            let kind = match first.changes.iter().find(|c| c.path == path) {
+            let kind = match first.changes.iter().find(|c| c.path == *path) {
                 Some(c) if matches!(c.state, FileState::Untracked) => DiffKind::Untracked,
                 Some(c) if c.is_staged() && !c.is_unstaged() => DiffKind::Staged,
                 _ => DiffKind::Unstaged,
@@ -162,7 +167,87 @@ fn bench(
             &times,
         );
     }
+    bench_tab(repo, changed.as_deref(), runs)
+}
+
+/// Times an open tab's refresh, and on a host its polls once they find
+/// nothing new.
+fn bench_tab(repo: &Path, changed: Option<&Path>, runs: usize) -> Result<()> {
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let runner = crate::repo_cmds::runner()?;
+    let log = runner.log().clone();
+    let mut rt = Runtime::with_runner(config, None, runner);
+    let key = rt.open(repo);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !rt.repo(&key).is_some_and(|s| s.status().is_some()) {
+        rt.poll();
+        if Instant::now() > deadline {
+            bail!("the tab did not open");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    settle(&mut rt);
+    if let Some(path) = changed {
+        rt.select_change(&key, path, false);
+        settle(&mut rt);
+    }
+    let polled = RefreshSet::EMPTY
+        .with(RefreshKind::Status)
+        .with(RefreshKind::Refs)
+        .with(RefreshKind::Operation);
+    let mut refreshes = Vec::new();
+    for _ in 0..runs {
+        let since = log.latest_seq();
+        let started = Instant::now();
+        rt.refresh(&key, polled);
+        settle(&mut rt);
+        refreshes.push((started.elapsed(), log.records_since(since).len()));
+    }
+    report_tab("tab refresh", &refreshes);
+    if !ssh::Location::is_ssh(repo) {
+        return Ok(());
+    }
+
+    rt.set_foreground(Some(&key), WindowFocus::Focused);
+    // The first polls still read everything (see `runtime::host_stamps`).
+    let mut polls = Vec::new();
+    for _ in 0..runs + 2 {
+        while rt.pending_jobs() == 0 {
+            rt.poll();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let since = log.latest_seq();
+        let started = Instant::now();
+        settle(&mut rt);
+        polls.push((started.elapsed(), log.records_since(since).len()));
+    }
+    report_tab("quiet poll", &polls[2..]);
     Ok(())
+}
+
+/// Runs the tab until no job is left.
+fn settle(rt: &mut Runtime) {
+    loop {
+        rt.poll();
+        if rt.pending_jobs() == 0 {
+            rt.poll();
+            if rt.pending_jobs() == 0 {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn report_tab(name: &str, samples: &[(Duration, usize)]) {
+    let times: Vec<Duration> = samples.iter().map(|(time, _)| *time).collect();
+    let mut commands: Vec<usize> = samples.iter().map(|(_, count)| *count).collect();
+    commands.sort_unstable();
+    report(
+        &format!("{name} ({} git)", commands[commands.len() / 2]),
+        &times,
+    );
 }
 
 /// One warm-up run, then `runs` timed ones. A closure that returns a

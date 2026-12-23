@@ -1919,6 +1919,25 @@ connect included.
 | raw | 169–174 ms |
 | 50 ms later | 820–825 ms |
 
+### Quiet polls
+
+`gitbello-cli ssh-bench <repo> --standin --runs 5`, debug build, Windows, on the CLI's
+`repo-1` fixture (one file edited, one new, the edited one's diff open) through the
+stand-in host, before (5e129458) and after polls stopped reading what had not changed.
+Medians (max). The stand-in starts Windows processes, so its times are far above a real
+host's; the git commands are the same there.
+
+```text
+step                                  before               after
+tab refresh, everything read          1338 ms (1546), 12 git   976 ms (1046), 8 git
+poll that finds nothing new           1358 ms (1515), 12 git   975 ms (1003), 6 git
+polls a minute, on screen, focused    12                   30
+git commands a minute, at most        144                  180
+```
+
+The changed files' times cost one more request, without git; the fewer git calls also come
+from keeping the host repository's paths for 30 s.
+
 ## The shown worktree's jobs first
 
 The scheduler starts the reads of the worktree on screen before the other

@@ -44,6 +44,7 @@ mod hidden_edits;
 mod highlight;
 mod history;
 mod history_edit;
+mod host_stamps;
 mod host_stream;
 mod identity;
 mod ignore;

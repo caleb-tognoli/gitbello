@@ -120,6 +120,11 @@ pub struct RepoSearch {
 }
 
 impl RepoSearch {
+    /// It reads ignored files, whose changes no status shows.
+    pub(super) fn searches_ignored(&self) -> bool {
+        self.query.ignored
+    }
+
     /// What the matches become while the replace row is open: `None` when
     /// it is closed, or for a commit's search.
     pub fn replacer(&self) -> Option<&Replacer> {

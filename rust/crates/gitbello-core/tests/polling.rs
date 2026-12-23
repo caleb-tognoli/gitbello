@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use gitbello_core::config::Config;
 use gitbello_core::jobs::RefreshKind;
-use gitbello_core::runtime::{Runtime, RuntimeEvent, WatchMode};
+use gitbello_core::runtime::{PollIntervals, Runtime, RuntimeEvent, WatchMode, WindowFocus};
 use support::TestRepo;
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -55,7 +55,11 @@ fn an_unwatched_worktree_refreshes_by_polling() {
     let config = repo.sibling("cönfig").join("config.toml");
     let mut rt = Runtime::new(Config::default(), Some(config)).expect("git available");
     rt.force_watch_mode(Some(WatchMode::Unavailable));
-    rt.set_poll_intervals(Duration::from_millis(200), Duration::from_secs(3600));
+    rt.set_poll_intervals(PollIntervals {
+        focused: Duration::from_millis(200),
+        background: Duration::from_secs(3600),
+        ..PollIntervals::default()
+    });
     let key = rt.open(repo.path());
     poll_until(&mut rt, |rt, _| {
         rt.repo(&key).is_some_and(|s| s.status().is_some())
@@ -66,7 +70,7 @@ fn an_unwatched_worktree_refreshes_by_polling() {
     poll_for(&mut rt, Duration::from_millis(800));
     assert_eq!(changed(&rt, &key), 0, "polled in the background");
 
-    rt.set_foreground(Some(&key));
+    rt.set_foreground(Some(&key), WindowFocus::Focused);
     poll_until(&mut rt, |rt, _| changed(rt, &key) == 1);
     let events = poll_for(&mut rt, Duration::from_millis(700));
     assert!(
