@@ -1887,3 +1887,24 @@ since each call goes through Git Bash spawning its framing tools and sh before g
 The walks whose operations make many calls run over 5 s for that reason alone:
 restoring one file of a shelf makes 50 calls (about 35 for the rewrite), commit
 and amend 66.
+
+## The shown worktree's jobs first
+
+The scheduler starts the reads of the worktree on screen before the other
+worktrees' ([ARCHITECTURE.md](ARCHITECTURE.md) §3.4), and the history load is no
+longer a Background job. A scratch program over the runtime, on a clone of this
+repository with 8 linked worktrees (9 open), debug builds of `7fe99cb6` and of the
+change, two runs each in turn. The machine was busy with other builds, so compare
+the columns, not the times with other sections. Refs still ran at Normal priority in
+the After runs; they now start beside the history load, for its rows' chips.
+
+| Step | Before | After |
+|---|---|---|
+| open a worktree with History showing → first rows (median of 18) | 2,132 ms (max 6,339) | 355 ms (max 821) |
+| commit in the shown worktree → history shows it (median of 6) | 9,470 ms (max 21,445) | 1,020 ms (max 3,137) |
+| four 5 s worktree setups running from another worktree, select a file → diff | 4,976 and 5,089 ms | 511 and 99 ms |
+| commit → every open worktree quiet | 13.5-26.5 s | 14.1-32.7 s |
+| git processes per commit | 336-338 | 317-349 |
+
+The total work is the same: each open worktree still reads every worktree's badge
+and the merged branches on its own.

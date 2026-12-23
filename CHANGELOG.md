@@ -34,6 +34,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - On Home, Ctrl+Enter opens the selected repository in a tab behind Home.
 
 ### Fixes and polish
+- With several worktrees open, the one on screen loads first: History opens sooner in a
+  worktree, and a new commit shows without waiting for the other worktrees' refreshes.
 - The command palette lists the command named after your search first ("shelve" finds
   **Shelve all…**), and finds commands by their English names in Italian too.
 - Middle-click autoscroll shows its direction in the cursor, a dot with triangles, instead

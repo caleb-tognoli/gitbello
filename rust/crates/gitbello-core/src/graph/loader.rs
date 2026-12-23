@@ -153,7 +153,8 @@ impl GraphLoader {
             }
         })
         .with_cancel(loader.shared.cancel.clone())
-        .with_priority(crate::jobs::JobPriority::Background);
+        // Loaded only while the History view shows it.
+        .with_priority(crate::jobs::JobPriority::Interactive);
         let id = scheduler.submit(spec);
         (loader, id)
     }

@@ -886,6 +886,82 @@ fn background_jobs_leave_a_worker_free() {
 }
 
 #[test]
+fn the_shown_worktree_goes_before_the_others() {
+    let read = |repo: &str, name: &str, timeline: &Timeline, ms: u64| {
+        JobSpec::read(repo, name, timed(name, timeline, ms))
+    };
+
+    // Queued while another worktree is on screen: showing `b` reorders them.
+    let (one, events, _) = scheduler(1);
+    let timeline = Timeline::default();
+    one.set_shown(Some(Path::new("/repo/a")));
+    let mut ids = vec![one.submit(read("/repo/a", "running", &timeline, 120))];
+    sleep(Duration::from_millis(30));
+    ids.extend([
+        one.submit(
+            read("/repo/b", "b background", &timeline, 1).with_priority(JobPriority::Background),
+        ),
+        one.submit(
+            read("/repo/a", "a urgent", &timeline, 1).with_priority(JobPriority::Interactive),
+        ),
+        one.submit(read("/repo/b", "b normal", &timeline, 1)),
+        one.submit(
+            read("/repo/b", "b urgent", &timeline, 1).with_priority(JobPriority::Interactive),
+        ),
+        one.submit(JobSpec::write(
+            "/repo/c",
+            "c write",
+            RefreshSet::EMPTY,
+            timed("c write", &timeline, 1),
+        )),
+    ]);
+    one.set_shown(Some(Path::new("/repo/b")));
+    wait_final(&events, &ids);
+    let order: Vec<String> = timeline
+        .lock()
+        .expect("timeline")
+        .iter()
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "running",
+            "c write",
+            "b urgent",
+            "b normal",
+            "a urgent",
+            "b background"
+        ]
+    );
+
+    // The other worktrees' reads leave a worker free while one is on
+    // screen, and take both while none is.
+    for shown in [Some(Path::new("/repo/a")), None] {
+        let (two, events, _) = scheduler(2);
+        let timeline = Timeline::default();
+        two.set_shown(shown);
+        let mut ids: Vec<JobId> = ["/repo/b", "/repo/c"]
+            .iter()
+            .map(|repo| {
+                two.submit(read(repo, repo, &timeline, 200).with_priority(JobPriority::Interactive))
+            })
+            .collect();
+        sleep(Duration::from_millis(30));
+        ids.push(two.submit(read("/repo/a", "a", &timeline, 1)));
+        wait_final(&events, &ids);
+        let others_end = span(&timeline, "/repo/b")
+            .1
+            .min(span(&timeline, "/repo/c").1);
+        assert_eq!(
+            span(&timeline, "a").0 < others_end,
+            shown.is_some(),
+            "shown: {shown:?}"
+        );
+    }
+}
+
+#[test]
 fn a_superseding_job_cancels_queued_and_running_jobs_with_its_label() {
     let (scheduler, events, _) = scheduler(1);
     let started = Arc::new(AtomicUsize::new(0));

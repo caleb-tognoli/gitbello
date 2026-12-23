@@ -1093,13 +1093,13 @@ func _update_view() -> void:
 	_queue_fit_tabs()
 
 
-## Tells the core which worktree is on screen while the window has focus:
-## worktrees it polls (network folders, folders it cannot watch) refresh often
-## only while shown (ARCHITECTURE §3.6).
+## Tells the core which worktree is on screen and whether the window has focus:
+## the shown worktree's jobs start first (ARCHITECTURE §3.4), and worktrees it
+## polls (network folders, folders it cannot watch) refresh often only while
+## shown in a focused window (§3.6).
 func _sync_foreground() -> void:
 	var active: RepoTab = current_page()
-	var shown: RepoSession = active.session if active != null and get_window().has_focus() else null
-	Core.set_foreground(shown)
+	Core.set_foreground(active.session if active != null else null, get_window().has_focus())
 
 
 func _queue_fit_tabs() -> void:

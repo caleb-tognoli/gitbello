@@ -970,12 +970,16 @@ impl AppCore {
         runtime_cell::with(|rt| rt.on_focus(&key));
     }
 
-    /// The worktree on screen while the window has focus, null while it is
-    /// in the background: polled worktrees refresh often only while shown.
+    /// The worktree on screen (null: none) and whether the window has focus.
+    /// Its jobs start before the other worktrees'; polled worktrees refresh
+    /// often only while shown in a focused window.
     #[func]
-    fn set_foreground(&self, session: Option<Gd<RepoSession>>) {
+    fn set_foreground(&self, session: Option<Gd<RepoSession>>, focused: bool) {
         let key = session.map(|s| s.bind().key().to_path_buf());
-        runtime_cell::with(|rt| rt.set_foreground(key.as_deref()));
+        runtime_cell::with(|rt| {
+            rt.set_shown(key.as_deref());
+            rt.set_foreground(key.as_deref().filter(|_| focused));
+        });
     }
 
     /// Makes every worktree `watched`, `remote` or `unavailable` (not

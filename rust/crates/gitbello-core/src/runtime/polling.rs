@@ -139,6 +139,12 @@ impl Poll {
 }
 
 impl Runtime {
+    /// The worktree on screen, with or without the window's focus, `None`
+    /// while none is (Home): its jobs start before the other worktrees'.
+    pub fn set_shown(&self, key: Option<&Path>) {
+        self.scheduler.set_shown(key);
+    }
+
     /// The worktree on screen while the window has focus, `None` while the
     /// window is in the background. Polled worktrees refresh often only
     /// while they are this one.

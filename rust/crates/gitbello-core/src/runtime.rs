@@ -479,7 +479,9 @@ fn prompt_mode(label: &str) -> ScopeMode {
 
 /// How reads are scheduled (see [`JobScheduler::set_policy`]): what the
 /// user is looking at or waiting for first, then refreshes, then work nobody
-/// waits on. Superseding reads replace an older read of the same kind.
+/// waits on. The shown worktree's go first (see [`JobScheduler::set_shown`]).
+/// Superseding reads replace an older read of the same kind. The history load
+/// sets its own (Interactive: only a history on screen loads).
 fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
     use JobPriority::{Background, Interactive, Normal};
     let policy = match label {
@@ -520,15 +522,14 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         ENDINGS_SCAN_JOB_LABEL | GENERATED_SCAN_JOB_LABEL | FINISHED_SCAN_JOB_LABEL => {
             (Background, true)
         }
-        PASS_JOB_LABEL | FILTER_JOB_LABEL | TRACKED_PATHS_JOB_LABEL | FILE_NAMED_JOB_LABEL => {
-            (Normal, false)
+        SEARCH_JOB_LABEL
+        | PASS_JOB_LABEL
+        | FILTER_JOB_LABEL
+        | TRACKED_PATHS_JOB_LABEL
+        | FILE_NAMED_JOB_LABEL => (Normal, false),
+        SUMMARY_JOB_LABEL | ACTIVITY_JOB_LABEL | AUTO_FETCH_JOB_LABEL | METERED_CHECK_JOB_LABEL => {
+            (Background, false)
         }
-        SUMMARY_JOB_LABEL
-        | ACTIVITY_JOB_LABEL
-        | AUTO_FETCH_JOB_LABEL
-        | METERED_CHECK_JOB_LABEL
-        | SEARCH_JOB_LABEL
-        | GRAPH_JOB_LABEL => (Background, false),
         _ => return None,
     };
     Some(policy)

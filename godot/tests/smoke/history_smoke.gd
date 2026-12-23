@@ -320,10 +320,9 @@ func _check_chips(list: CommitList, history: HistoryView, page: RepoTab) -> void
 	probe.queue_free()
 
 	# Drawn chips: the newest row of repo-5 carries main.
-	await get_tree().process_frame
-	await get_tree().process_frame
+	# The refs can land after the rows.
+	expect(await wait_until(func() -> bool: return not list.chip_rects(0).is_empty()), "the newest row draws its chips")
 	var hits: Array = list.chip_rects(0)
-	expect(not hits.is_empty(), "the newest row draws its chips")
 	if not hits.is_empty():
 		var center: Vector2 = (hits[0][0] as Rect2).get_center()
 		var target: Dictionary = list.label_at(0, center)

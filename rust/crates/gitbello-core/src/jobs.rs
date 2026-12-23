@@ -11,9 +11,13 @@
 //! - Refresh requests coalesce: a refresh that is already queued (not yet
 //!   started) for the same repository and kind is reused.
 //! - Jobs have a [`JobPriority`]: the most urgent runnable job starts first
-//!   (in submission order within a priority), and background jobs never take
-//!   the last free worker, so a slow history load cannot hold up a diff or a
-//!   status refresh on a busy machine.
+//!   (in submission order within a priority). Writes and the reads of the
+//!   worktree on screen ([`JobScheduler::set_shown`]) go before the other
+//!   worktrees' reads. This is decided when a worker is free, so showing
+//!   another worktree reorders what is queued.
+//! - Background jobs never take the last free worker, and neither do the
+//!   other worktrees' reads while one is on screen: what the user looks at
+//!   never waits for all of them.
 //! - A superseding job replaces the queued and running jobs of the same
 //!   repository and label (a newer diff, scan or preview makes them moot).
 
@@ -96,12 +100,12 @@ impl RefreshKind {
         }
     }
 
-    /// Status is what the user waits for after an edit; badges of other
-    /// worktrees can wait.
+    /// Status is what the user waits for after an edit, and refs come with
+    /// the history's rows (their chips); badges of other worktrees can wait.
     pub fn priority(self) -> JobPriority {
         match self {
-            Self::Status => JobPriority::Interactive,
-            Self::Refs | Self::Worktrees | Self::Operation | Self::Stashes => JobPriority::Normal,
+            Self::Status | Self::Refs => JobPriority::Interactive,
+            Self::Worktrees | Self::Operation | Self::Stashes => JobPriority::Normal,
             Self::WorktreeBadges => JobPriority::Background,
         }
     }
@@ -504,8 +508,8 @@ pub struct Event {
 /// runnable job first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum JobPriority {
-    /// Work nobody waits on: history loads, searches, badges, scans,
-    /// auto-fetch. Never takes the last free worker.
+    /// Work nobody waits on: badges, scans, summaries, auto-fetch. Never
+    /// takes the last free worker.
     Background,
     #[default]
     Normal,
@@ -652,6 +656,7 @@ struct Queued {
 
 struct Running {
     repo: PathBuf,
+    access: JobAccess,
     label: String,
     cancel: CancelToken,
     refresh: Option<RefreshKind>,
@@ -665,7 +670,40 @@ struct State {
     queue: VecDeque<Queued>,
     running: HashMap<JobId, Running>,
     writing: HashSet<PathBuf>,
+    /// The worktree on screen (see [`JobScheduler::set_shown`]).
+    shown: Option<PathBuf>,
     shutdown: bool,
+}
+
+/// How soon a queued job starts, least urgent first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// Work nobody waits on, in any worktree.
+    Background,
+    /// Another worktree's reads.
+    Other(JobPriority),
+    /// The shown worktree's reads.
+    Shown(JobPriority),
+    /// A button someone pressed, wherever it writes.
+    Write,
+}
+
+impl State {
+    /// The rank of a job in `repo`. Without a shown worktree (Home, a
+    /// window of another kind) every read counts as shown.
+    fn rank(&self, repo: &Path, access: JobAccess, priority: JobPriority) -> Rank {
+        if access == JobAccess::Write {
+            return Rank::Write;
+        }
+        if priority == JobPriority::Background {
+            return Rank::Background;
+        }
+        if self.shown.as_deref().is_none_or(|shown| shown == repo) {
+            Rank::Shown(priority)
+        } else {
+            Rank::Other(priority)
+        }
+    }
 }
 
 struct Inner {
@@ -815,26 +853,27 @@ fn worktree_badges(
 }
 
 /// Index of the job to start now: the most urgent one allowed to start, the
-/// earliest queued among equals. Background jobs leave one worker free for
-/// everything else.
+/// earliest queued among equals. Background jobs and other worktrees' reads
+/// leave one worker free for writes and the shown worktree.
 fn next_runnable(state: &State, workers: usize) -> Option<usize> {
-    let background_running = state
+    let yields = |rank: Rank| rank < Rank::Shown(JobPriority::Background);
+    let yielding = state
         .running
         .values()
-        .filter(|r| r.priority == JobPriority::Background)
+        .filter(|r| yields(state.rank(&r.repo, r.access, r.priority)))
         .count();
-    let background_ok = workers < 2 || background_running + 1 < workers;
+    let yielding_ok = workers < 2 || yielding + 1 < workers;
     // Repositories with a write queued ahead of the current position.
     let mut write_ahead: HashSet<&Path> = HashSet::new();
-    let mut best: Option<(usize, JobPriority)> = None;
+    let mut best: Option<(usize, Rank)> = None;
     for (i, job) in state.queue.iter().enumerate() {
         let repo = job.spec.repo.as_path();
         let free = !state.writing.contains(repo) && !write_ahead.contains(repo);
-        let priority = job.spec.priority;
-        let allowed = priority != JobPriority::Background || background_ok;
-        if free && allowed && best.is_none_or(|(_, p)| priority > p) {
-            best = Some((i, priority));
-            if priority == JobPriority::Interactive {
+        let rank = state.rank(repo, job.spec.access, job.spec.priority);
+        let allowed = yielding_ok || !yields(rank);
+        if free && allowed && best.is_none_or(|(_, r)| rank > r) {
+            best = Some((i, rank));
+            if rank == Rank::Write {
                 break;
             }
         }
@@ -900,6 +939,18 @@ impl JobScheduler {
     /// are scheduled, by label.
     pub fn set_policy(&self, policy: JobPolicy) {
         self.inner.lock().policy = Some(policy);
+    }
+
+    /// Says which worktree is on screen (`None`: none is). Its reads start
+    /// before the other worktrees', those already queued included.
+    pub fn set_shown(&self, repo: Option<&Path>) {
+        let mut state = self.inner.lock();
+        if state.shown.as_deref() == repo {
+            return;
+        }
+        state.shown = repo.map(Path::to_path_buf);
+        drop(state);
+        self.inner.wake.notify_all();
     }
 
     /// A job id no job takes: for an undo entry made without a job (the
@@ -1082,6 +1133,7 @@ fn worker(inner: &Inner) {
                         job.id,
                         Running {
                             repo: job.spec.repo.clone(),
+                            access: job.spec.access,
                             label: job.spec.label.clone(),
                             cancel: job.cancel.clone(),
                             refresh: job.refresh,
