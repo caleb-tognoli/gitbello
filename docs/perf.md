@@ -1825,6 +1825,15 @@ Failures, all outside the code these runs changed:
   shards of their own (one 10-shard run had two shards of one test each). Since
   `bdff141`, smoke records only passing tests' times.
 
+## Test temp folder and the virus scanner
+
+2026-12-23, same machine, Defender's real-time protection on: the tests' repositories in
+the system temp folder against a folder Defender excludes, runs interleaved, alone on the
+machine. 57 core tests (`merge`, `restack`, `shelf_files`, `worktrees`, `reset`, `sync`;
+3 runs each) took 34.3 s against 34.2 s (medians); 8 long smoke tests in 8 shards (2 runs
+each) 29.8 s against 29.6 s in Godot. Only copying the smoke fixtures got faster, 5.5 s
+against 2.8 s, so the tests stay in the system temp folder.
+
 ## Startup
 
 Measured 2026-12-17 with `cargo xtask bench-startup --export` (docs/STARTUP.md):
