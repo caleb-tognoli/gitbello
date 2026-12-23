@@ -96,7 +96,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         &["image_diffs", "markdown_diffs", "open_version"],
     ),
     ("src/draft/", &["draft_diff", "drafts"]),
-    ("src/files.rs", &["ssh", "ssh_files", "ssh_hosts"]),
+    (
+        "src/files.rs",
+        &["ssh", "ssh_editing", "ssh_files", "ssh_hosts"],
+    ),
     ("src/fuzzy.rs", &[]),
     ("src/message_links.rs", &["commit_details"]),
     ("src/git/cancel.rs", &["git_runner", "jobs"]),
@@ -153,7 +156,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/scan/", &["library"]),
     ("src/search_files.rs", &["search"]),
     ("src/sidebar.rs", &["runtime", "library"]),
-    ("src/ssh/", &["ssh", "ssh_docker", "ssh_files", "ssh_hosts"]),
+    (
+        "src/ssh/",
+        &["ssh", "ssh_docker", "ssh_editing", "ssh_files", "ssh_hosts"],
+    ),
     ("src/stack.rs", &["stack", "stack_push", "restack"]),
     ("src/ui_state.rs", &["library", "commit_groups"]),
     ("src/undo_order.rs", &["ignore", "reset"]),

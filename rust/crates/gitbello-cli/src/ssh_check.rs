@@ -30,12 +30,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             "--standin" => ssh::enable_stand_in(),
             "--ssh-config" => {
-                let file = it.next().context("--ssh-config needs a file")?;
-                ssh::configure(ssh::Settings {
-                    ssh: None,
-                    args: vec!["-F".into(), file.into()],
-                    env: Vec::new(),
-                });
+                crate::ssh_bench::use_ssh_config(it.next().context("--ssh-config needs a file")?);
             }
             other if host.is_none() => host = Some(other.to_owned()),
             other => bail!("unexpected argument `{other}`"),

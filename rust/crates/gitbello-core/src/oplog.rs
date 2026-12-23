@@ -450,11 +450,7 @@ pub fn parse_state(text: &str) -> (RefSnapshot, u64) {
 }
 
 fn io_error(what: &str, path: &Path, err: std::io::Error) -> GitError {
-    GitError::new(
-        format!("{what} {}", path.display()),
-        GitErrorKind::Io,
-        err.to_string(),
-    )
+    GitError::file(format!("{what} {}", path.display()), &err)
 }
 
 /// The log's files in one repository's common git dir.

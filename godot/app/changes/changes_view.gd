@@ -1078,9 +1078,12 @@ func _on_stream_replaced(job: int, partial: bool) -> void:
 		notes.append(tr("Not UTF-8, left: %s") % SearchView._names(not_text))
 	if partial:
 		notes.append(tr("Not all counted: Replace all again for the rest"))
+	var stopped: String = SearchView.stopped_note(done, session)
+	if not stopped.is_empty():
+		notes.append(stopped)
 	var note: String = "  ·  ".join(notes)
 	if replaced <= 0:
-		feedback.toasts.show_toast(tr("Nothing replaced"), note)
+		feedback.toasts.show_toast(tr("Replace failed") if not stopped.is_empty() else tr("Nothing replaced"), note)
 		return
 	var title: String = tr("Replaced %s in 1 file") % SearchView.thousands(replaced) if files == 1 \
 			else tr("Replaced %s in %s files") % [SearchView.thousands(replaced), SearchView.thousands(files)]

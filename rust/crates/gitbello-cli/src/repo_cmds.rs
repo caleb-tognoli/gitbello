@@ -976,6 +976,9 @@ pub fn search(args: &[String]) -> Result<()> {
                 );
             }
             "--dry-run" => dry_run = true,
+            "--ssh-config" => {
+                crate::ssh_bench::use_ssh_config(iter.next().context("--ssh-config needs a file")?)
+            }
             other => positional.push(other),
         }
     }

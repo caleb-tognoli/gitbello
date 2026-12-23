@@ -957,7 +957,8 @@ fn replace_in_files_line_file_all_and_undo() {
             changed: Vec::new(),
             not_text: Vec::new(),
             removed: 0,
-            in_blocks: 0
+            in_blocks: 0,
+            stopped: None,
         }
     );
     assert_eq!(read(&repo, "a.txt"), b"one y\ntwo x x\n");

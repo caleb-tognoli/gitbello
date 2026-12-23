@@ -56,13 +56,8 @@ impl CliBackend {
         // Every branch's reflog in one round trip on an SSH host: whole
         // when renames are wanted, else enough for the first line.
         let cap = if renames { REFLOG_MAX } else { FIRST_LINE_MAX };
-        let read = crate::files::read_many(&paths, cap).map_err(|err| {
-            GitError::new(
-                "read reflogs",
-                crate::git::GitErrorKind::Io,
-                err.to_string(),
-            )
-        })?;
+        let read = crate::files::read_many(&paths, cap)
+            .map_err(|err| GitError::file("read reflogs", &err))?;
         for (branch, bytes) in branches.iter().zip(read) {
             let Ok((bytes, _)) = bytes else {
                 continue;

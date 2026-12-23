@@ -20,6 +20,10 @@ extends VBoxContainer
 const THEME_TYPE: StringName = &"Toasts"
 ## The same error for the same repository is shown at most once in this window.
 const REPEAT_WINDOW_MSEC: int = 10_000
+## Jobs that write files the user asked for: a dropped SSH host is their
+## toast's to tell (Replace in files has a toast of its own).
+const HOST_WRITES: PackedStringArray = ["save file", "undo save", "ignore", "undo ignore",
+	"remove ignore rule", "stop ignoring", "undo replace in files"]
 ## Fix and Undo buttons are in this group (for tests and `fix_labels`).
 const ACTION_GROUP: StringName = &"toast_actions"
 ## Seconds of the fade in, and of the fade out of an expiring success.
@@ -492,7 +496,8 @@ func _on_git_error(repo_path: String, error: Dictionary) -> void:
 		return
 	# A poll that can't reach an SSH host: the tab's disconnected strip says
 	# so, and polls retry on their own (docs/SSH.md).
-	if String(error.get("kind", "")) == "ssh_connect":
+	# What the user asked to write in the host's files says it failed.
+	if String(error.get("kind", "")) == "ssh_connect" and String(error.get("job", "")) not in HOST_WRITES:
 		return
 	if error_filter.is_valid() and bool(error_filter.call(repo_path, error)):
 		return

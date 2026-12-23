@@ -338,9 +338,12 @@ func press(id: String) -> void:
 				_ops.confirm_untrack(_source, _line, int(line["tracked_count"]), String(line["text"]))
 
 
-## Opens source `index`'s file in its default app (like Open).
+## Opens source `index`'s file in its default app (like Open); a file on an
+## SSH host isn't on this computer to open.
 func open_source(index: int) -> void:
 	if index < 0 or index >= _source_rows.size() or not bool(_source_rows[index]["exists"]):
+		return
+	if not IgnoreSourceChip.host_of(_source_rows[index]).is_empty():
 		return
 	RepoOps.opener.call(String(_source_rows[index]["path"]))
 
@@ -478,8 +481,12 @@ func _reveal_selected() -> void:
 func _open_chip_menu(at_position: Vector2, index: int) -> void:
 	var missing: bool = not bool(_source_rows[index]["exists"])
 	var path: String = String(_source_rows[index]["path"])
-	_chip_menu.open([ActionMenu.item(tr("Open file"), open_source.bind(index), &"ExternalLink", missing),
-		ActionMenu.item(tr("Show in file manager"), OS.shell_show_in_file_manager.bind(path), &"Folder", missing)],
+	var on_host: bool = not IgnoreSourceChip.host_of(_source_rows[index]).is_empty()
+	var why: String = tr("On an SSH host") if on_host else ""
+	_chip_menu.open([ActionMenu.item(tr("Open file"), open_source.bind(index), &"ExternalLink",
+			missing or on_host, why),
+		ActionMenu.item(tr("Show in file manager"), OS.shell_show_in_file_manager.bind(path), &"Folder",
+			missing or on_host, why)],
 		at_position)
 
 
@@ -660,11 +667,6 @@ func _show_hidden() -> void:
 	_fill_recap(line if _is_rule(line) else {})
 	_buttons["remove"].disabled = not _is_rule(line)
 	_buttons["untrack"].visible = int(line.get("tracked_count", 0)) > 0
-	# Ignore files on an SSH host are read-only (docs/SSH.md).
-	if _session != null and _session.is_ssh():
-		for id: String in ["add", "remove"]:
-			_buttons[id].disabled = true
-			_buttons[id].tooltip_text = tr("On an SSH host")
 
 
 ## The selected rule's recap, icon and count per part: files and folders it

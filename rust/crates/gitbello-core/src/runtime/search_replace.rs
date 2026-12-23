@@ -42,6 +42,9 @@ pub enum ReplaceSummary {
         removed: usize,
         /// All files mode: matches left inside conflict blocks.
         in_blocks: usize,
+        /// What stopped it before the last file (its host dropped, a file
+        /// that can't be written).
+        stopped: Option<GitError>,
     },
     Undone {
         restored: usize,
@@ -55,6 +58,9 @@ pub enum ReplaceSummary {
 pub(super) struct SearchReplaceState {
     /// Oldest first: the files each replace wrote.
     undo: Vec<Vec<UndoFile>>,
+    /// Undos running: the job, the replace's job and its files, put back
+    /// when the undo failed.
+    undoing: Vec<(JobId, Option<JobId>, Vec<UndoFile>)>,
     done: Vec<(JobId, ReplaceSummary)>,
 }
 
@@ -179,8 +185,9 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
         let files = state.search_replace.undo.pop()?;
-        state.undo_popped(UndoKind::SearchReplace);
-        Some(self.scheduler.submit(JobSpec::write(
+        let replaced_by = state.undo_popped(UndoKind::SearchReplace);
+        let kept = files.clone();
+        let job = self.scheduler.submit(JobSpec::write(
             key,
             UNDO_SEARCH_REPLACE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
@@ -190,11 +197,25 @@ impl Runtime {
                 undo_replace(&toplevel, &files)
                     .map(|outcome| JobOutput::SearchReplaceUndone(Box::new(outcome)))
             },
-        )))
+        ));
+        state.search_replace.undoing.push((job, replaced_by, kept));
+        Some(job)
     }
 
     /// Keeps a finished replace's undo and summary, and an undo's summary.
     pub(super) fn apply_search_replace_event(state: &mut RepoState, job: JobId, kind: &EventKind) {
+        if let EventKind::Finished(result) = kind {
+            let undoing = &mut state.search_replace.undoing;
+            if let Some(at) = undoing.iter().position(|(id, ..)| *id == job) {
+                let (_, replaced_by, files) = undoing.remove(at);
+                // One that failed halfway (its host dropped) runs again:
+                // files already put back need nothing.
+                if let (Err(_), Some(replaced_by)) = (result, replaced_by) {
+                    state.search_replace.undo.push(files);
+                    state.undo_pushed(UndoKind::SearchReplace, replaced_by);
+                }
+            }
+        }
         match kind {
             EventKind::Finished(Ok(JobOutput::SearchReplaced(outcome))) => {
                 let ReplaceOutcome {
@@ -204,6 +225,8 @@ impl Runtime {
                     not_text,
                     removed,
                     in_blocks,
+                    stopped,
+                    unsure,
                 } = outcome.as_ref();
                 state.search_replace.finished(
                     job,
@@ -214,10 +237,12 @@ impl Runtime {
                         not_text: not_text.clone(),
                         removed: *removed,
                         in_blocks: *in_blocks,
+                        stopped: stopped.clone(),
                     },
                 );
-                if !written.is_empty() {
-                    state.search_replace.undo.push(written.clone());
+                if !(written.is_empty() && unsure.is_empty()) {
+                    let files = written.iter().chain(unsure).cloned().collect();
+                    state.search_replace.undo.push(files);
                     state.search_replace.trim();
                     state.undo_pushed(UndoKind::SearchReplace, job);
                 }

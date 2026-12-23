@@ -7,12 +7,16 @@ extends Node
 ## suggestions, the Path field's folders, the check finding the repository,
 ## newkey.standin's unknown key with Trust; the tab with its host chip and
 ## its card's "SSH host" (drawn in); the Worktree menu with what an SSH tab
-## greys ("On an SSH host"; other actions' reasons printed); the Changes diff, read-only (its path's
-## tooltip printed); the host's files read there: an untracked file's diff,
+## greys ("On an SSH host"; other actions' reasons printed); a line typed in
+## the Changes diff (2x crop with its dot), the disconnected strip with the
+## host down and more typed meanwhile (Save's reason printed), the same menu
+## greyed "Disconnected from <host>", and the file saved once the host is
+## back, then undone; the host's files read there: an untracked file's diff,
 ## an image's (both sides), the Markdown preview with a picture, Search's
-## results and the Blame of the working copy; the disconnected strip with the
-## host down and the same menu greyed "Disconnected from <host>"; Activity's
-## rows; then the linked worktree: its stack bar (`main › feat-a › topic`) and
+## results, its Replace row and Replace all's toast (undone) and the Blame of
+## the working copy; the Ignore dialog's Where with the host's name, a rule
+## added there and the Ignore rules window on the host's own file (undone);
+## Activity's rows; then the linked worktree: its stack bar (`main › feat-a › topic`) and
 ## the resolver of a merge stopped on a conflict, before and after a block
 ## choice (it merges in the worktree and aborts after). Menus and the card
 ## are drawn in and their items printed, and every error a toast would show.
@@ -147,34 +151,13 @@ func _walk(theme: String, repo: String, on_box: String) -> void:
 
 	# The Worktree menu: what needs the folder here is greyed.
 	for id: StringName in [&"repo.show_in_file_manager", &"worktree.show_in_file_manager", &"tab.show_in_file_manager",
-			&"worktree.setup", &"search.replace_all", &"diff.open_file", &"changes.ignore", &"repo.open_terminal"]:
+			&"worktree.setup", &"diff.open_file", &"changes.save_file", &"changes.ignore", &"repo.open_terminal"]:
 		print("  %s: %s" % [id, Actions.disabled_reason(id) if not Actions.is_enabled(id) else "enabled"])
 	await _bar_menu(theme + "-worktree-menu", "Worktree")
 
-	# The Changes diff, read-only.
-	_page.show_view(WorktreeView.View.CHANGES)
-	var changes: ChangesView = _page.changes()
-	await _until(func() -> bool: return _page.session.change_index("README.md") >= 0, 15.0)
-	changes.list().select_only(_page.session.change_index("README.md"))
-	await _until(func() -> bool: return changes.diff_view().row_count() > 0, 15.0)
-	await _frames(10)
-	print("  path tooltip: %s" % changes.diff_panel().path_tooltip().replace("\n", " · "))
-	await _shot(theme + "-diff-read-only", changes.diff_panel().get_global_rect())
-	await _host_files(theme)
-
-	# The host goes down: the strip, and the host's actions greyed.
-	Core.set_ssh_stand_in_down("box.standin", true)
-	_page.session.refresh()
-	var bar: DisconnectedBar = _page.disconnected_bar()
-	await _until(func() -> bool: return bar.visible, 20.0)
-	await _frames(10)
-	print("  strip: %s" % bar.text())
-	await _shot(theme + "-disconnected", bar.get_global_rect().grow_individual(0, 60, 0, 40))
-	await _chip_menu(theme + "-disconnected-menu")
-	_page.close_menu()
-	Core.set_ssh_stand_in_down("box.standin", false)
-	bar.retry()
-	await _until(func() -> bool: return not bar.visible, 20.0)
+	await _typing(theme, repo)
+	await _host_files(theme, repo)
+	await _ignore(theme, repo)
 
 	# Activity: the SSH rows with their chips, the unreachable ones saying so.
 	_main.open_page(&"activity")
@@ -189,9 +172,97 @@ func _walk(theme: String, repo: String, on_box: String) -> void:
 	await _linked_worktree(theme, "ssh://box.standin" + _host_path(_work.path_join("app-topic")))
 
 
+## A line typed in the Changes diff, the host going down with it unsaved
+## (typing goes on, Save waits), then the host back, a save and its undo.
+func _typing(theme: String, repo: String) -> void:
+	_page.show_view(WorktreeView.View.CHANGES)
+	var changes: ChangesView = _page.changes()
+	if not await _select(changes, "README.md"):
+		return
+	var file: String = repo.path_join("README.md")
+	var before: String = FileAccess.get_file_as_string(file)
+	await _until(func() -> bool: return bool(_page.session.draft_status().get("ready", false)) \
+			and changes.diff_view().editor.editable(), 15.0)
+	await _frames(10)
+	print("  path tooltip: %s" % changes.diff_panel().path_tooltip().replace("\n", " · "))
+	_click_at(changes.diff_view(), 2, "Runs on the build box, over SSH.".length())
+	_type(" Typed here.")
+	await _until(func() -> bool: return changes.unsaved().is_dirty(), 10.0)
+	await _shot(theme + "-diff-typed", changes.diff_panel().get_global_rect())
+
+	Core.set_ssh_stand_in_down("box.standin", true)
+	_page.session.refresh()
+	var bar: DisconnectedBar = _page.disconnected_bar()
+	await _until(func() -> bool: return bar.visible, 20.0)
+	_type(" And offline.")
+	await _frames(10)
+	print("  strip: %s · Save: %s · unsaved: %s" % [bar.text(), Actions.disabled_reason(&"changes.save_file"),
+			changes.unsaved().is_dirty()])
+	await _shot(theme + "-disconnected", bar.get_global_rect().merge(changes.diff_panel().get_global_rect()))
+	await _chip_menu(theme + "-disconnected-menu")
+	_page.close_menu()
+	Core.set_ssh_stand_in_down("box.standin", false)
+	bar.retry()
+	await _until(func() -> bool: return not bar.visible and Actions.is_enabled(&"changes.save_file"), 20.0)
+	Actions.run_action(&"changes.save_file")
+	await _until(func() -> bool: return not changes.unsaved().is_dirty(), 20.0)
+	await _until_file(file, func(text: String) -> bool: return text != before)
+	print("  saved: %s" % FileAccess.get_file_as_string(file).c_escape())
+	await _shot(theme + "-saved", changes.diff_panel().get_global_rect())
+	await _until(func() -> bool: return Actions.is_enabled(&"edit.undo"), 10.0)
+	Actions.run_action(&"edit.undo")
+	await _until_file(file, func(text: String) -> bool: return text == before)
+	print("  undone: %s" % (FileAccess.get_file_as_string(file) == before))
+	# The undo keeps the typed text, unsaved again: let it go.
+	await _until(func() -> bool: return changes.unsaved().is_dirty(), 10.0)
+	changes.unsaved().discard()
+	await _until(func() -> bool: return not changes.unsaved().is_dirty(), 10.0)
+	_main.toasts().close_all()
+	await _frames(20)
+
+
+## The Ignore dialog on notes.txt with the host's own file (info/exclude)
+## chosen under Where, then the Ignore rules window on that file; the rule is
+## undone after.
+func _ignore(theme: String, repo: String) -> void:
+	var changes: ChangesView = _page.changes()
+	if not await _select(changes, "notes.txt"):
+		return
+	var ops: IgnoreOps = changes.ignore_ops()
+	Actions.run_action(&"changes.ignore")
+	await _until(func() -> bool: return ops.form().visible, 10.0)
+	var where: OptionButton = ops.form().field("where") as OptionButton
+	where.select(IgnoreOps.LOCAL)
+	where.item_selected.emit(IgnoreOps.LOCAL)
+	await _until(func() -> bool: return not ops.preview().is_empty(), 15.0)
+	var choices: PackedStringArray = []
+	for i: int in where.item_count:
+		choices.append(where.get_item_text(i))
+	await _shot_window(ops.form(), theme + "-ignore-where", "where: %s" % ", ".join(choices))
+	ops.form().submit()
+	var exclude: String = repo.path_join(".git/info/exclude")
+	await _until_file(exclude, func(text: String) -> bool: return text.contains("notes.txt"))
+	ops.form().hide()
+
+	Actions.run_action(&"repo.ignore_rules")
+	var dialog: IgnoreRulesDialog = _main.ignore_rules_dialog()
+	await _until(func() -> bool: return dialog.sources().size() >= 3 and not dialog.loading(), 20.0)
+	dialog.select_source(1)
+	await _frames(20)
+	for i: int in dialog.sources().size():
+		print("  source %s · %s" % [dialog.sources()[i], dialog.chip(i).tooltip_text.replace("\n", " · ")])
+	await _shot_window(dialog, theme + "-ignore-rules", "lines: %s" % str(dialog.lines()))
+	dialog.hide()
+	await _until(func() -> bool: return Actions.is_enabled(&"edit.undo"), 10.0)
+	Actions.run_action(&"edit.undo")
+	await _until_file(exclude, func(text: String) -> bool: return not text.contains("notes.txt"))
+	print("  rule undone: %s" % not FileAccess.get_file_as_string(exclude).contains("notes.txt"))
+	_main.toasts().close_all()
+
+
 ## The host's files read in the tab: an untracked diff, an image's sides, the
 ## Markdown preview with its picture, Search and the Blame.
-func _host_files(theme: String) -> void:
+func _host_files(theme: String, repo: String) -> void:
 	var changes: ChangesView = _page.changes()
 	var panel: DiffPanel = changes.diff_panel()
 	if await _select(changes, "notes.txt"):
@@ -236,6 +307,23 @@ func _host_files(theme: String) -> void:
 	print("  search: %s" % str(search.info()))
 	await _shot(theme + "-search", Rect2())
 
+	# Replace: the replacements beside their matches, Replace all, undone.
+	var notes: String = repo.path_join("notes.txt")
+	Actions.run_action(&"search.replace")
+	search.replace_field().set_text("build server")
+	await _frames(30)
+	search.preview().invalidate()
+	await _shot(theme + "-replace", Rect2(search.field().get_global_rect().position, Vector2(420, 220)))
+	Actions.run_action(&"search.replace_all")
+	await _until(func() -> bool: return _main.toasts().toast_count() > 0, 20.0)
+	await _frames(20)
+	print("  replaced: %s · %s" % [_main.toasts().toast_texts(), FileAccess.get_file_as_string(notes).strip_edges()])
+	await _shot(theme + "-replace-all", Rect2())
+	search.undo_replace()
+	await _until_file(notes, func(text: String) -> bool: return text.contains("build box"))
+	print("  replace undone: %s" % FileAccess.get_file_as_string(notes).strip_edges())
+	_main.toasts().close_all()
+
 	# The Blame of the working copy (its uncommitted line first).
 	worktree.open_file_history("README.md")
 	var view: FileView = worktree.file_view()
@@ -277,9 +365,8 @@ func _linked_worktree(theme: String, url: String) -> void:
 		await _shot(theme + "-resolver", changes.diff_panel().get_global_rect())
 		changes.resolve_block(0, "ours")
 		# The choice is written on the host, then the list reads it back.
-		await _until(func() -> bool:
-			return not FileAccess.get_file_as_string(topic.path_join("conflict.txt")).contains("<<<<<<<") \
-					and _git(topic, ["ls-files", "-u"]).is_empty(), 20.0)
+		await _until_file(topic.path_join("conflict.txt"), func(text: String) -> bool:
+			return not text.contains("<<<<<<<") and _git(topic, ["ls-files", "-u"]).is_empty())
 		_page.session.refresh()
 		await _until(func() -> bool: return _page.session.change_index("conflict.txt") < 0, 20.0)
 		await _frames(60)
@@ -459,19 +546,59 @@ func _print_items(popup: PopupMenu, indent: String) -> void:
 			_print_items(sub, indent + "    ")
 
 
-## A form (a window of its own) and a 2x copy of it.
-func _shot_window(window: FormDialog, step: String, note: String) -> void:
+## Clicks before column `column` of the new side's line `line` (from 0) in `diff`.
+func _click_at(diff: DiffView, line: int, column: int) -> void:
+	var side: int = diff.edit_side()
+	for row: int in diff.row_count():
+		if diff.editable_line(row) != line:
+			continue
+		var at: Vector2 = Vector2(diff._text_left(side) + column * diff._char_width + 1.0,
+				(row + 0.5) * diff.row_height() - diff.scroll_offset())
+		for pressed: bool in [true, false]:
+			var event: InputEventMouseButton = InputEventMouseButton.new()
+			event.button_index = MOUSE_BUTTON_LEFT
+			event.pressed = pressed
+			event.position = at
+			event.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
+			diff._gui_input(event)
+		return
+	printerr("ssh_screenshots: line %d is not in the diff" % line)
+
+
+func _type(text: String) -> void:
+	for ch: String in text:
+		var event: InputEventKey = InputEventKey.new()
+		event.pressed = true
+		event.unicode = ch.unicode_at(0)
+		event.keycode = OS.find_keycode_from_string(ch.to_upper()) if ch != " " else KEY_SPACE
+		get_viewport().push_input(event)
+
+
+## A window of its own (a form, a dialog) and a 2x copy of it.
+func _shot_window(window: Window, step: String, note: String) -> void:
 	await _frames(12)
 	await RenderingServer.frame_post_draw
 	var image: Image = window.get_texture().get_image()
 	_save(image, step, Rect2(Vector2.ZERO, image.get_size()))
-	print("  ", note, " · error: ", window.error_text())
+	print("  ", note)
+	if window is FormDialog:
+		print("  error: ", (window as FormDialog).error_text())
 
 
 func _until(condition: Callable, seconds: float = 30.0) -> void:
 	var deadline: int = Time.get_ticks_msec() + int(seconds * 1000.0)
 	while not bool(condition.call()) and Time.get_ticks_msec() < deadline:
 		await get_tree().process_frame
+
+
+## Waits until `condition` takes the text of the file at `path`, read twice a
+## second: read each frame, it would be open whenever the stand-in replaces it.
+func _until_file(path: String, condition: Callable) -> void:
+	for attempt: int in 40:
+		if bool(condition.call(FileAccess.get_file_as_string(path))):
+			return
+		await get_tree().create_timer(0.5).timeout
+	printerr("ssh_screenshots: %s never got the text waited for" % path)
 
 
 func _frames(count: int) -> void:

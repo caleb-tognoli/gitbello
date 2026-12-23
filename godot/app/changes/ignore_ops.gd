@@ -216,7 +216,8 @@ func _build(title: String, where: int, kind: String) -> void:
 	_form.begin(title, "Ignore", _submit)
 	_form.set_ok_icon(AppTheme.icon(&"GitIgnore"))
 	var choice: OptionButton = _form.add_choice("where", "Where", PackedStringArray([tr("This repository"),
-			tr("My computer"), tr("Global setting")]), where)
+			IgnoreSourceChip.local_label(String(Core.ssh_location(session.repo_path()).get("name", ""))),
+			tr("Global setting")]), where)
 	for i: int in WHERE.size():
 		choice.set_item_icon(i, AppTheme.icon(WHERE[i][0]))
 		choice.set_item_tooltip(i, tr(String(WHERE[i][1])))

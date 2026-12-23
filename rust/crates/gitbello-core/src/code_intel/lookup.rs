@@ -176,7 +176,7 @@ impl Heuristics<'_> {
                     .map(|c| self.toplevel.join(Path::new(&c.path)))
                     .collect();
                 crate::files::read_many_files(&paths, MAX_BYTES as u64)
-                    .map_err(|err| GitError::new("read", GitErrorKind::Io, err.to_string()))?
+                    .map_err(|err| GitError::file("read", &err))?
                     .into_iter()
                     .map(|read| read.ok().filter(|(_, longer)| !longer).map(|(b, _)| b))
                     .collect()

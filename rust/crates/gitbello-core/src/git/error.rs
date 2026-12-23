@@ -211,6 +211,18 @@ impl GitError {
         }
     }
 
+    /// A file read or write that failed while doing `command`:
+    /// [`GitErrorKind::SshConnect`] when the file's host could not be
+    /// reached, else [`GitErrorKind::Io`].
+    pub fn file(command: impl Into<String>, err: &std::io::Error) -> Self {
+        let kind = if err.kind() == std::io::ErrorKind::NotConnected {
+            GitErrorKind::SshConnect
+        } else {
+            GitErrorKind::Io
+        };
+        Self::new(command, kind, err.to_string())
+    }
+
     /// The `safe.directory` value git suggests for an
     /// [`GitErrorKind::UnsafeRepository`] error (the folder as git spells it),
     /// else the folder named in "dubious ownership in repository at '…'".
@@ -372,6 +384,17 @@ impl GitErrorKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_on_a_host_that_dropped_is_a_connect_error() {
+        use std::io::ErrorKind::{NotConnected, PermissionDenied};
+        for (kind, expected) in [
+            (NotConnected, GitErrorKind::SshConnect),
+            (PermissionDenied, GitErrorKind::Io),
+        ] {
+            assert_eq!(GitError::file("read", &kind.into()).kind, expected);
+        }
+    }
 
     #[test]
     fn a_file_or_index_another_program_has_open_is_held() {

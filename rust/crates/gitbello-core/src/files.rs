@@ -177,7 +177,8 @@ pub fn read_tail(path: impl AsRef<Path>, max: u64) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Writes the whole file, creating or truncating it (its folder must exist).
+/// Writes the whole file, creating or truncating it (its folder must
+/// exist). A link stays one: the file it leads to is written.
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
     match remote(path) {
@@ -192,6 +193,94 @@ pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<(
             .map(drop)
         }
     }
+}
+
+/// The folder programs keep their settings in on the host `repo` is on:
+/// `$XDG_CONFIG_HOME`, else `~/.config`, of the login there.
+pub fn host_config_dir(repo: &Path) -> io::Result<PathBuf> {
+    let location = Location::parse(repo)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not on an SSH host"))?;
+    let code = r#"printf '%s' "${XDG_CONFIG_HOME:-$HOME/.config}""#;
+    let dir = call(&location, code, b"")?;
+    let dir = PathBuf::from(String::from_utf8_lossy(&dir).into_owned());
+    Ok(ssh::on_host_of(repo, dir))
+}
+
+/// The most files and bytes [`write_many`] sends a host in one request (a
+/// larger file goes alone).
+const WRITE_BATCH_FILES: usize = 64;
+const WRITE_BATCH_BYTES: usize = 4 << 20;
+
+/// [`write()`] of each file, in order, with a result per file; files on one
+/// host go in few round trips. Once a host can't be reached, every file not
+/// known to be written is `NotConnected`: those of the request it dropped in
+/// may have been written.
+pub fn write_many(files: &[(PathBuf, Vec<u8>)]) -> Vec<io::Result<()>> {
+    let mut out: Vec<io::Result<()>> = Vec::with_capacity(files.len());
+    while out.len() < files.len() {
+        let rest = &files[out.len()..];
+        let Some(first) = remote(&rest[0].0) else {
+            out.push(write(&rest[0].0, &rest[0].1));
+            continue;
+        };
+        let location = match first {
+            Ok(location) => location,
+            Err(err) => {
+                out.push(Err(err));
+                continue;
+            }
+        };
+        let mut code = "gb_writemany".to_owned();
+        let mut stdin = Vec::new();
+        let mut count = 0;
+        for (path, bytes) in rest.iter().take(WRITE_BATCH_FILES) {
+            let same = Location::parse(path).filter(|l| l.host.key() == location.host.key());
+            let Some(same) = same else { break };
+            if count > 0 && stdin.len() + bytes.len() > WRITE_BATCH_BYTES {
+                break;
+            }
+            code.push_str(&format!(" {} {}", quote_path(&same.path), bytes.len()));
+            stdin.extend_from_slice(bytes);
+            count += 1;
+        }
+        let done = call(&location, &code, &stdin);
+        let codes: Vec<i32> = match &done {
+            Ok(text) => String::from_utf8_lossy(text)
+                .lines()
+                .filter_map(|line| line.trim().parse().ok())
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        for (i, (path, _)) in rest.iter().take(count).enumerate() {
+            out.push(match (&done, codes.get(i)) {
+                (Err(err), _) => Err(io::Error::new(err.kind(), err.to_string())),
+                (Ok(_), Some(0)) => Ok(()),
+                (Ok(_), code) => {
+                    let code = code.copied().unwrap_or(1);
+                    Err(io::Error::new(
+                        exit_kind(code),
+                        format!("{}: exit {code}", path.display()),
+                    ))
+                }
+            });
+        }
+        if done.is_err_and(|err| err.kind() == io::ErrorKind::NotConnected) {
+            // The host is gone: don't wait for it once per batch.
+            let gone = files[out.len()..]
+                .iter()
+                .take_while(|(path, _)| {
+                    Location::parse(path).is_some_and(|l| l.host.key() == location.host.key())
+                })
+                .count();
+            out.extend((0..gone).map(|_| {
+                Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    format!("{location}: disconnected"),
+                ))
+            }));
+        }
+    }
+    out
 }
 
 /// Metadata with links followed.

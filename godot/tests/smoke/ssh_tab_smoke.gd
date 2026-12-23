@@ -1,9 +1,10 @@
 extends SmokeTest
 ## A repository tab on an SSH host (docs/SSH.md), through the stand-in:
 ## it opens with the host's worktrees, polls ("SSH host" on the tab card),
-## greys what needs the folder here ("On an SSH host"), keeps diffs
-## read-only, and with the host down shows the disconnected strip and greys
-## the host's actions until Retry brings it back.
+## greys what needs the folder here ("On an SSH host"), takes typing in its
+## diffs and saves it on the host, names the ignore files after the host, and
+## with the host down shows the disconnected strip and greys the host's
+## actions (typing goes on) until Retry brings it back.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -32,18 +33,34 @@ func run() -> void:
 	expect("SSH host" in card.texts(), "the tab card says SSH host")
 	card.free()
 
-	for id: StringName in [&"repo.show_in_file_manager", &"worktree.setup", &"search.replace_all", &"diff.open_file"]:
+	for id: StringName in [&"repo.show_in_file_manager", &"worktree.setup", &"diff.open_file"]:
 		expect_eq(Actions.disabled_reason(id), "On an SSH host", "%s is greyed on an SSH host" % id)
 
-	# Diffs are read-only there.
+	for id: StringName in [&"search.replace_all", &"changes.save_file", &"changes.ignore"]:
+		expect(Actions.disabled_reason(id) != "On an SSH host", "%s works on an SSH host" % id)
+
+	# Typing in a diff there.
 	page.show_view(WorktreeView.View.CHANGES)
 	var changes: ChangesView = page.changes()
 	expect(await wait_until(func() -> bool: return page.session.change_index("app.txt") >= 0), "Changes lists app.txt")
 	changes.list().select_only(page.session.change_index("app.txt"))
 	expect(await wait_until(func() -> bool: return changes.diff_view().row_count() > 0), "its diff shows")
-	expect(not changes.diff_view().editor.editable() and not changes.diff_view().editor.can_take(),
-			"typing is off in the diff")
-	expect(changes.diff_panel().path_tooltip().contains("Read-only: on an SSH host"), "the path's tooltip says why")
+	expect(await wait_until(func() -> bool: return bool(page.session.draft_status().get("ready", false))),
+			"its draft is read on the host")
+	expect(changes.diff_view().editor.editable(), "typing is on in the diff")
+	var file: String = fixtures.path_join("repo-1/app.txt")
+	var before: String = FileAccess.get_file_as_string(file)
+	page.session.draft_replace(Vector2i(0, 0), Vector2i(0, 0), "typed ", "type")
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"changes.save_file")), "Save lights up")
+
+	# Ignore rules: the host's own files.
+	page.session.load_ignore_rules()
+	expect(await wait_until(func() -> bool: return page.session.ignore_sources().size() >= 3), "the rules load")
+	var names: PackedStringArray = []
+	for row: Dictionary in page.session.ignore_sources():
+		names.append(IgnoreSourceChip.label(row))
+		expect(String(row["path"]).begins_with("ssh://box.standin/"), "a source is on the host: %s" % row["path"])
+	expect(names[0] == "Global setting" and names[1] == "box.standin", "info/exclude has the host's name: %s" % [names])
 
 	# The host goes down, then comes back.
 	Core.set_ssh_stand_in_down("box.standin", true)
@@ -53,12 +70,18 @@ func run() -> void:
 			"the disconnected strip shows")
 	expect_eq(Actions.disabled_reason(&"changes.commit"), "Disconnected from box.standin",
 			"the host's actions are greyed")
+	expect_eq(Actions.disabled_reason(&"changes.save_file"), "Disconnected from box.standin", "Save waits for the host")
+	expect(changes.diff_view().editor.editable() and changes.unsaved().is_dirty(), "the typing stays, and goes on")
 	expect(Actions.is_enabled(&"repo.open_terminal") or Actions.disabled_reason(&"repo.open_terminal") != "Disconnected from box.standin",
 			"Open terminal is not greyed for it")
 	Core.set_ssh_stand_in_down("box.standin", false)
 	bar.retry()
 	expect(await wait_until(func() -> bool: return not bar.visible), "Retry brings the host back and the strip goes")
 	expect(Actions.disabled_reason(&"changes.commit") != "Disconnected from box.standin", "the actions are back")
+	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"changes.save_file")), "Save is back")
+	Actions.run_action(&"changes.save_file")
+	expect(await wait_until(func() -> bool: return not changes.unsaved().is_dirty()), "the save lands")
+	expect_eq(FileAccess.get_file_as_string(file), "typed " + before, "Save writes the host's file")
 
 	main.queue_free()
 	await get_tree().process_frame

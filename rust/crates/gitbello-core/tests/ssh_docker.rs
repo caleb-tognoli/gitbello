@@ -182,6 +182,70 @@ fn a_real_ssh_host_in_docker() {
     files::set_executable(&script, false).unwrap();
     assert!(!files::metadata(&script).unwrap().executable);
     files::remove_file(&script).unwrap();
+    // A link stays one, its target written (made when missing). A file in a
+    // folder that can't be written, or another user's, is written in place.
+    let inode = |path: &str| sh(&host, &format!("stat -c %i '/home/git/{path}'"));
+    sh(
+        &host,
+        "cd /home/git && rm -rf links && mkdir -p links/shut && cd links && \
+         ln -s shut/target hop && ln -s /home/git/links/hop link && echo old > shut/fixed && \
+         echo old > swapped",
+    );
+    let links = PathBuf::from("ssh://gbdocker/home/git/links");
+    files::write(links.join("link"), "new\n").unwrap();
+    files::write(links.join("link"), "newer\n").unwrap();
+    assert_eq!(
+        sh(
+            &host,
+            "cd /home/git/links && readlink link && readlink hop && cat shut/target"
+        ),
+        "/home/git/links/hop\nshut/target\nnewer"
+    );
+    let swapped = inode("links/swapped");
+    files::write(links.join("swapped"), "new\n").unwrap();
+    assert_ne!(
+        inode("links/swapped"),
+        swapped,
+        "written beside, then moved"
+    );
+    let fixed = inode("links/shut/fixed");
+    sh(&host, "chmod a-w /home/git/links/shut");
+    files::write(links.join("shut/fixed"), "new\n").unwrap();
+    assert_eq!(
+        files::write(links.join("shut/more"), "")
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    sh(&host, "chmod u+w /home/git/links/shut");
+    assert_eq!(inode("links/shut/fixed"), fixed);
+    assert_eq!(files::read(links.join("shut/fixed")).unwrap(), b"new\n");
+    let made = Command::new("docker")
+        .args(["exec", &container(), "sh", "-c"])
+        .arg("echo old > /home/git/links/theirs && chmod 666 /home/git/links/theirs")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let many: Vec<(PathBuf, Vec<u8>)> = (0..200)
+        .map(|i| (links.join(format!("many {i}")), vec![b'a'; i * 7]))
+        .chain([(links.join("theirs"), b"ours\n".to_vec())])
+        .collect();
+    let started = Instant::now();
+    for result in files::write_many(&many) {
+        result.unwrap();
+    }
+    eprintln!("201 files written in {:?}", started.elapsed());
+    assert_eq!(
+        sh(
+            &host,
+            "cd /home/git/links && stat -c '%U %a' theirs && cat theirs"
+        ),
+        "root 666\nours"
+    );
+    let paths: Vec<PathBuf> = many.iter().map(|(path, _)| path.clone()).collect();
+    for (read, (path, bytes)) in files::read_many(&paths, 1 << 20).unwrap().iter().zip(&many) {
+        assert_eq!(&read.as_ref().unwrap().0, bytes, "{path:?}");
+    }
     runner.write(&repo).args(["add", "data.bin"]).run().unwrap();
     let message = "fïrst\r\n\r\nwith CRLF\r\n";
     runner

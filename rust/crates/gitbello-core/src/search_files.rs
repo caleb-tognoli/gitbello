@@ -513,6 +513,11 @@ pub struct ReplaceOutcome {
     pub removed: usize,
     /// All files mode: counted matches left inside conflict blocks.
     pub in_blocks: usize,
+    /// What stopped it before the last file, after it wrote some.
+    pub stopped: Option<GitError>,
+    /// Files being written when their SSH host dropped: they hold their old
+    /// or their new bytes. An undo puts back those that were written.
+    pub unsure: Vec<UndoFile>,
 }
 
 /// What an undone replace did.
@@ -600,8 +605,102 @@ pub fn replace_bytes(bytes: &[u8], lines: &[LineEdit], replacer: &Replacer) -> F
     }
 }
 
+/// Files a replace reads, then writes, at a time on an SSH host (each batch
+/// in few round trips). On this computer files go one by one.
+const REPLACE_BATCH_FILES: usize = 64;
+
+fn replace_batch(toplevel: &Path) -> usize {
+    if crate::files::is_remote(toplevel) {
+        REPLACE_BATCH_FILES
+    } else {
+        1
+    }
+}
+
+/// The bytes of each file at `paths` under `toplevel`, `None` for one that
+/// can't be read; an error when their SSH host can't be reached.
+fn read_batch(
+    toplevel: &Path,
+    paths: &[&Path],
+    what: &str,
+) -> Result<Vec<Option<Vec<u8>>>, GitError> {
+    if !crate::files::is_remote(toplevel) {
+        return Ok(paths
+            .iter()
+            .map(|path| crate::files::read(toplevel.join(path)).ok())
+            .collect());
+    }
+    let full: Vec<PathBuf> = paths.iter().map(|path| toplevel.join(path)).collect();
+    let read = crate::files::read_many(&full, REMOTE_FILE_MAX)
+        .map_err(|err| GitError::file(what, &err))?;
+    Ok(read
+        .into_iter()
+        .map(|file| file.ok().filter(|(_, longer)| !longer).map(|(b, _)| b))
+        .collect())
+}
+
+/// A file's bytes before and after a replace of `count` matches.
+struct Replaced {
+    path: PathBuf,
+    before: Vec<u8>,
+    after: Vec<u8>,
+    count: usize,
+}
+
+/// Writes a batch of replaced files into `outcome`: what was written, and
+/// what failed (which stops the replace).
+fn write_batch(toplevel: &Path, batch: Vec<Replaced>, outcome: &mut ReplaceOutcome) {
+    let mut undo = Vec::with_capacity(batch.len());
+    let mut files = Vec::with_capacity(batch.len());
+    for file in batch {
+        files.push((toplevel.join(&file.path), file.after));
+        undo.push((file.path, file.before, file.count));
+    }
+    let results = crate::files::write_many(&files);
+    for (((path, before, count), (_, after)), result) in undo.into_iter().zip(files).zip(results) {
+        let undo = UndoFile {
+            path,
+            before,
+            after: bytes_hash(&after),
+        };
+        match result {
+            Ok(()) => {
+                outcome.replaced += count;
+                outcome.written.push(undo);
+            }
+            Err(err) => {
+                let what = format!("replace in {}", undo.path.display());
+                outcome.unsure.push(undo);
+                outcome
+                    .stopped
+                    .get_or_insert_with(|| GitError::file(what, &err));
+            }
+        }
+    }
+}
+
+/// A replace that stopped before it wrote anything failed; one that wrote
+/// files says so with what stopped it, so they can be undone.
+fn replace_result(mut outcome: ReplaceOutcome) -> Result<ReplaceOutcome, GitError> {
+    let lost = outcome
+        .stopped
+        .as_ref()
+        .is_some_and(|err| err.kind == GitErrorKind::SshConnect);
+    if !lost {
+        // Only a dropped host leaves a write in doubt.
+        outcome.unsure.clear();
+    }
+    if outcome.written.is_empty() && outcome.unsure.is_empty() {
+        if let Some(err) = outcome.stopped.take() {
+            return Err(err);
+        }
+    }
+    Ok(outcome)
+}
+
 /// Replaces the matches of `edits` in the files under `toplevel`, writing
-/// each file that changed. Stops before the next file once `cancel` is set.
+/// each file that changed. Stops before the next batch once `cancel` is set
+/// or a file can't be written.
 pub fn replace_files(
     toplevel: &Path,
     edits: &[FileEdit],
@@ -609,45 +708,48 @@ pub fn replace_files(
     cancel: &CancelToken,
 ) -> Result<ReplaceOutcome, GitError> {
     let mut outcome = ReplaceOutcome::default();
-    for edit in edits {
-        if cancel.is_cancelled() {
+    for chunk in edits.chunks(replace_batch(toplevel)) {
+        if cancel.is_cancelled() || outcome.stopped.is_some() {
             break;
         }
-        let file = toplevel.join(&edit.path);
-        let Ok(before) = crate::files::read(&file) else {
-            outcome.changed.push(edit.path.clone());
-            continue;
+        let paths: Vec<&Path> = chunk.iter().map(|edit| edit.path.as_path()).collect();
+        let read = match read_batch(toplevel, &paths, "replace in files") {
+            Ok(read) => read,
+            Err(err) => {
+                outcome.stopped = Some(err);
+                break;
+            }
         };
-        match replace_bytes(&before, &edit.lines, replacer) {
-            FileReplace::NotText => outcome.not_text.push(edit.path.clone()),
-            FileReplace::Done {
-                bytes,
-                count,
-                skipped,
-            } => {
-                if skipped {
-                    outcome.changed.push(edit.path.clone());
+        let mut batch = Vec::new();
+        for (edit, before) in chunk.iter().zip(read) {
+            let Some(before) = before else {
+                outcome.changed.push(edit.path.clone());
+                continue;
+            };
+            match replace_bytes(&before, &edit.lines, replacer) {
+                FileReplace::NotText => outcome.not_text.push(edit.path.clone()),
+                FileReplace::Done {
+                    bytes,
+                    count,
+                    skipped,
+                } => {
+                    if skipped {
+                        outcome.changed.push(edit.path.clone());
+                    }
+                    if bytes != before {
+                        batch.push(Replaced {
+                            path: edit.path.clone(),
+                            before,
+                            after: bytes,
+                            count,
+                        });
+                    }
                 }
-                if bytes == before {
-                    continue;
-                }
-                crate::files::write(&file, &bytes).map_err(|err| {
-                    GitError::new(
-                        format!("replace in {}", edit.path.display()),
-                        GitErrorKind::Io,
-                        err.to_string(),
-                    )
-                })?;
-                outcome.replaced += count;
-                outcome.written.push(UndoFile {
-                    path: edit.path.clone(),
-                    before,
-                    after: bytes_hash(&bytes),
-                });
             }
         }
+        write_batch(toplevel, batch, &mut outcome);
     }
-    Ok(outcome)
+    replace_result(outcome)
 }
 
 /// A file Replace all in All files mode takes: its path, whether it is
@@ -725,7 +827,8 @@ fn is_marker(line: &str, c: char) -> bool {
 /// `template`, writing each file that changed. A missing file (deleted)
 /// leaves its counted matches, as do matches Find counted that are not on
 /// the file's lines: `removed` counts them, or `in_blocks` in a conflicted
-/// file. Stops before the next file once `cancel` is set.
+/// file. Stops before the next batch once `cancel` is set or a file can't
+/// be written.
 pub fn replace_all_in_files(
     toplevel: &Path,
     files: &[WholeFileEdit],
@@ -734,64 +837,77 @@ pub fn replace_all_in_files(
     cancel: &CancelToken,
 ) -> Result<ReplaceOutcome, GitError> {
     let mut outcome = ReplaceOutcome::default();
-    for edit in files {
-        if cancel.is_cancelled() {
+    for chunk in files.chunks(replace_batch(toplevel)) {
+        if cancel.is_cancelled() || outcome.stopped.is_some() {
             break;
         }
-        let file = toplevel.join(&edit.path);
-        let mut count = 0;
-        if let Ok(before) = crate::files::read(&file) {
-            match replace_all_bytes(&before, query, template, edit.conflicted) {
-                None => outcome.not_text.push(edit.path.clone()),
-                Some((bytes, replaced)) => {
-                    count = replaced;
-                    if bytes != before {
-                        crate::files::write(&file, &bytes).map_err(|err| {
-                            GitError::new(
-                                format!("replace in {}", edit.path.display()),
-                                GitErrorKind::Io,
-                                err.to_string(),
-                            )
-                        })?;
-                        outcome.replaced += replaced;
-                        outcome.written.push(UndoFile {
-                            path: edit.path.clone(),
-                            before,
-                            after: bytes_hash(&bytes),
-                        });
+        let paths: Vec<&Path> = chunk.iter().map(|edit| edit.path.as_path()).collect();
+        let read = match read_batch(toplevel, &paths, "replace in files") {
+            Ok(read) => read,
+            Err(err) => {
+                outcome.stopped = Some(err);
+                break;
+            }
+        };
+        let mut batch = Vec::new();
+        for (edit, before) in chunk.iter().zip(read) {
+            let mut count = 0;
+            if let Some(before) = before {
+                match replace_all_bytes(&before, query, template, edit.conflicted) {
+                    None => outcome.not_text.push(edit.path.clone()),
+                    Some((bytes, replaced)) => {
+                        count = replaced;
+                        if bytes != before {
+                            batch.push(Replaced {
+                                path: edit.path.clone(),
+                                before,
+                                after: bytes,
+                                count,
+                            });
+                        }
                     }
                 }
             }
+            let left = edit.counted.saturating_sub(count);
+            if edit.conflicted {
+                outcome.in_blocks += left;
+            } else {
+                outcome.removed += left;
+            }
         }
-        let left = edit.counted.saturating_sub(count);
-        if edit.conflicted {
-            outcome.in_blocks += left;
-        } else {
-            outcome.removed += left;
-        }
+        write_batch(toplevel, batch, &mut outcome);
     }
-    Ok(outcome)
+    replace_result(outcome)
 }
 
 /// Puts back the files a replace wrote, each one still holding what it
-/// wrote; the others are left.
+/// wrote; the others are left (one that already holds its old bytes needs
+/// nothing). On an error the files put back so far stay so: running it
+/// again does the rest.
 pub fn undo_replace(toplevel: &Path, files: &[UndoFile]) -> Result<UndoReplaceOutcome, GitError> {
     let mut outcome = UndoReplaceOutcome::default();
-    for undo in files {
-        let file = toplevel.join(&undo.path);
-        let current = crate::files::read(&file).ok();
-        if current.as_deref().map(bytes_hash) != Some(undo.after) {
-            outcome.left.push(undo.path.clone());
-            continue;
+    for chunk in files.chunks(replace_batch(toplevel)) {
+        let paths: Vec<&Path> = chunk.iter().map(|undo| undo.path.as_path()).collect();
+        let read = read_batch(toplevel, &paths, "undo replace in files")?;
+        let mut batch = Vec::new();
+        for (undo, current) in chunk.iter().zip(read) {
+            if current.as_ref() == Some(&undo.before) {
+                continue;
+            }
+            if current.as_deref().map(bytes_hash) == Some(undo.after) {
+                batch.push((toplevel.join(&undo.path), undo.before.clone()));
+                outcome.restored.push(undo.path.clone());
+            } else {
+                outcome.left.push(undo.path.clone());
+            }
         }
-        crate::files::write(&file, &undo.before).map_err(|err| {
-            GitError::new(
-                format!("undo replace in {}", undo.path.display()),
-                GitErrorKind::Io,
-                err.to_string(),
-            )
-        })?;
-        outcome.restored.push(undo.path.clone());
+        let results = crate::files::write_many(&batch);
+        for ((file, _), result) in batch.iter().zip(results) {
+            result.map_err(|err| {
+                let path = file.strip_prefix(toplevel).unwrap_or(file);
+                GitError::file(format!("undo replace in {}", path.display()), &err)
+            })?;
+        }
     }
     Ok(outcome)
 }

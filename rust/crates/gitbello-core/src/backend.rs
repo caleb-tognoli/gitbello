@@ -2203,13 +2203,8 @@ impl GitBackend for CliBackend {
 
     fn operation(&self, repo: &Path, cancel: &CancelToken) -> Result<Option<Operation>, GitError> {
         let paths = self.repo_paths(repo, cancel)?;
-        detect_operation(&paths.git_dir).map_err(|err| {
-            GitError::new(
-                format!("read {}", paths.git_dir.display()),
-                GitErrorKind::Io,
-                err.to_string(),
-            )
-        })
+        detect_operation(&paths.git_dir)
+            .map_err(|err| GitError::file(format!("read {}", paths.git_dir.display()), &err))
     }
 
     fn stashes(&self, repo: &Path, cancel: &CancelToken) -> Result<Vec<StashEntry>, GitError> {
@@ -5326,13 +5321,7 @@ fn read_head(
 }
 
 fn read_untracked(path: &Path, limit: Option<usize>) -> Result<FileDiff, GitError> {
-    let io_error = |err: std::io::Error| {
-        GitError::new(
-            format!("read {}", path.display()),
-            GitErrorKind::Io,
-            err.to_string(),
-        )
-    };
+    let io_error = |err: std::io::Error| GitError::file(format!("read {}", path.display()), &err);
     let size = files::metadata(path).map_err(io_error)?.len;
     if limit.is_some_and(|limit| size > limit as u64) {
         let mut diff = FileDiff::too_large(usize::try_from(size).unwrap_or(usize::MAX));

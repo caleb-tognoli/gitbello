@@ -6,6 +6,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Edit files on SSH hosts
+- In a repository on an SSH host you can type and save in the diffs, the All files cards,
+  Search's preview and the resolver, use Replace, and add or remove ignore rules, as in a
+  local one.
+- When the host drops, what you typed stays and you can keep typing; Save waits until it is
+  back. A replace cut off halfway says so, and Undo takes back what it wrote.
+- Ignore rules there are the host's own files, and "My computer" is the host's name.
+
 ### Find where a name is defined, and what uses it
 - Hold **Ctrl** over a diff to underline the name under the mouse; **Ctrl+click** or **F12**
   finds where it is defined, in the version you clicked: a commit, the working copy, or the old

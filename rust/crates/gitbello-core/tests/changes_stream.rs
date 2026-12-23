@@ -716,6 +716,7 @@ fn replace_all_writes_every_cards_file() {
             not_text: Vec::new(),
             removed: 2,
             in_blocks: 2,
+            stopped: None,
         })
     );
     let read = |path: &str| std::fs::read_to_string(repo.path().join(path)).expect("read");

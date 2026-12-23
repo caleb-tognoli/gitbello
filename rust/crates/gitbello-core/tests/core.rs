@@ -84,6 +84,7 @@ mod shelf_ops;
 mod shelves;
 mod ssh;
 mod ssh_docker;
+mod ssh_editing;
 mod ssh_files;
 mod ssh_hosts;
 mod stack;

@@ -1261,6 +1261,9 @@ pub struct RepoState {
     draft: Option<DraftSlot>,
     /// Saves Edit → Undo can take back, newest last.
     save_undo: Vec<SaveUndo>,
+    /// Undos of a save running: the job, the save's job and the undo, put
+    /// back when it could not reach the file.
+    save_undoing: Vec<(JobId, Option<JobId>, SaveUndo)>,
     commit: Option<CommitDetails>,
     commit_requested: Option<String>,
     commit_diff: Option<DiffState>,
@@ -1431,6 +1434,7 @@ impl RepoState {
             diff: None,
             draft: None,
             save_undo: Vec::new(),
+            save_undoing: Vec::new(),
             commit: None,
             commit_requested: None,
             commit_diff: None,
@@ -6444,6 +6448,9 @@ impl Runtime {
                 submit_markdown_images(&self.scheduler, state, DiffSlot::Changes);
                 submit_diff_states(&self.scheduler, state, DiffSlot::Changes);
                 submit_old_file(&self.scheduler, state, DiffSlot::Changes);
+            } else if state.draft_awaits_git(DiffSlot::Changes) {
+                sync_draft(&self.scheduler, state, DiffSlot::Changes);
+                state.show_draft(&self.scheduler);
             }
             if landed {
                 let rerun = state.diff.as_mut().is_some_and(|d| {
@@ -8242,9 +8249,7 @@ fn submit_endings_scan(scheduler: &JobScheduler, state: &mut RepoState) {
         // Read the working files first, each opened and closed at once
         // (together, in two round trips, on an SSH host).
         let full: Vec<PathBuf> = files.iter().map(|(path, ..)| toplevel.join(path)).collect();
-        let io = |err: std::io::Error| {
-            GitError::new("line endings scan", GitErrorKind::Io, err.to_string())
-        };
+        let io = |err: std::io::Error| GitError::file("line endings scan", &err);
         let metas = crate::files::metadata_many(&full).map_err(io)?;
         let (mut wanted, mut wanted_full) = (Vec::new(), Vec::new());
         for (((path, oid, exec), full), meta) in files.into_iter().zip(full).zip(metas) {

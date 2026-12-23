@@ -2141,9 +2141,8 @@ fn submit_stats(scheduler: &JobScheduler, state: &mut RepoState) {
             }
             // One round trip on an SSH host.
             let full: Vec<PathBuf> = new.iter().map(|path| toplevel.join(path)).collect();
-            let metas = crate::files::metadata_many(&full).map_err(|err| {
-                GitError::new(STREAM_STATS_JOB_LABEL, GitErrorKind::Io, err.to_string())
-            })?;
+            let metas = crate::files::metadata_many(&full)
+                .map_err(|err| GitError::file(STREAM_STATS_JOB_LABEL, &err))?;
             for (path, meta) in new.into_iter().zip(metas) {
                 if let Ok(meta) = meta {
                     sizes.push((path, meta.len));

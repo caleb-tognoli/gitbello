@@ -62,18 +62,29 @@ func text() -> String:
 	return "%s  %s" % [_name.text, _count.text]
 
 
-## A source's short name: the `.gitignore` path, "My computer" for
-## `info/exclude`, "Global setting" for the global file, "Edits hidden" for
-## the files whose local edits are hidden.
+## The SSH host a source's file is on, or "" on this computer.
+static func host_of(row: Dictionary) -> String:
+	return String(Core.ssh_location(String(row.get("path", ""))).get("name", ""))
+
+
+## A source's short name: the `.gitignore` path, "My computer" (the host's
+## name for a repository on an SSH host) for `info/exclude`, "Global setting"
+## for the global file, "Edits hidden" for the files whose local edits are
+## hidden.
 static func label(row: Dictionary) -> String:
 	match String(row.get("kind", "")):
 		"local":
-			return TranslationServer.translate("My computer")
+			return local_label(host_of(row))
 		"global":
 			return TranslationServer.translate("Global setting")
 		"edits":
 			return TranslationServer.translate("Edits hidden")
 	return String(row.get("name", ""))
+
+
+## `info/exclude`'s name: "My computer", or its SSH host's.
+static func local_label(host: String) -> String:
+	return host if not host.is_empty() else String(TranslationServer.translate("My computer"))
 
 
 ## The icon of a kind of source; the Ignore dialog's Where uses the same.
@@ -109,7 +120,8 @@ func _show() -> void:
 	_count.visible = exists and checked
 	_count.theme_type_variation = &"DimLabel"
 	_warning.visible = int(source["tracked_count"]) > 0
-	var lines: PackedStringArray = PackedStringArray([String(source["path"])])
+	var path: String = String(source["path"])
+	var lines: PackedStringArray = PackedStringArray([String(Core.ssh_location(path).get("display", path))])
 	if String(source["kind"]) == "edits":
 		lines = PackedStringArray([tr("Tracked files whose local edits you hid"),
 			tr("1 file") if int(source["hidden_count"]) == 1 else tr("%d files") % int(source["hidden_count"])])

@@ -112,10 +112,9 @@ func has_range() -> bool:
 
 
 ## Whether the shown file can be edited: the draft is its (`slot`'s) and is
-## read or reading. Never on an SSH host (docs/SSH.md): its files are
-## read-only there.
+## read or reading.
 func editable() -> bool:
-	if session == null or session.is_ssh():
+	if session == null:
 		return false
 	var status: Dictionary = session.draft_status()
 	return String(status.get("slot", "")) == slot \
@@ -127,13 +126,7 @@ func editable() -> bool:
 ## files card or Search's preview that can be typed in, or the Changes diff
 ## after either held it; the draft elsewhere or nowhere).
 func can_take() -> bool:
-	return session != null and not session.is_ssh() and not editable() and session.draft_editable(slot)
-
-
-## Whether typing would edit this file but its repository is on an SSH host
-## (the path's tooltip says it is read-only).
-func read_only_here() -> bool:
-	return session != null and session.is_ssh()
+	return session != null and not editable() and session.draft_editable(slot)
 
 
 ## Whether another card's unsaved edits are being asked about before this

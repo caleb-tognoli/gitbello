@@ -63,6 +63,7 @@ fn each_answering_stand_in_host_belongs_to_one_test() {
     let mut owners: HashMap<String, String> = HashMap::new();
     for source in [
         include_str!("ssh.rs"),
+        include_str!("ssh_editing.rs"),
         include_str!("ssh_files.rs"),
         include_str!("ssh_hosts.rs"),
         include_str!("library.rs"),
@@ -549,8 +550,69 @@ fn files_append_lock_and_batch_on_disk_and_on_a_host() {
                 slashed(path("a b/log"))
             },
         );
+
+        // Many files at once: a missing folder fails alone, and a file too
+        // large to share a request follows in the next.
+        files::write(path("a b/log"), "old").unwrap();
+        let large = vec![b'z'; 5 << 20];
+        let batch = [
+            (path("a b/log"), b"new\r\n".to_vec()),
+            (path("a b/empty ü"), Vec::new()),
+            (path("nowhere/f"), b"lost".to_vec()),
+            (path("a b/bytes"), bytes.clone()),
+            (path("a b/large"), large),
+            (path("a b/last"), b"it's".to_vec()),
+        ];
+        let written = files::write_many(&batch);
+        assert_eq!(written.len(), batch.len());
+        for ((file, contents), result) in batch.iter().zip(written) {
+            if file.ends_with("nowhere/f") {
+                assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+                continue;
+            }
+            result.unwrap();
+            assert!(files::read(file).unwrap() == *contents, "{label}: {file:?}");
+        }
+        // Git Bash (the Windows stand-in) makes no real links.
+        // A file that can't be moved over (here one open in another program)
+        // is written in place.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let name = path("a b/held");
+            files::write(&name, "old and longer\n").unwrap();
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x3) // reads and writes, no delete
+                .open(dir.path().join(label).join("a b/held"))
+                .unwrap();
+            files::write(&name, "new\n").unwrap();
+            drop(held);
+            assert_eq!(files::read(&name).unwrap(), b"new\n", "{label}");
+        }
+        #[cfg(unix)]
+        {
+            // A link stays one: the file it leads to is written.
+            let at = |rel: &str| {
+                let folder = if label == "host" { "host" } else { "local" };
+                dir.path().join(folder).join(rel)
+            };
+            std::os::unix::fs::symlink("c/target", at("a b/hop")).unwrap();
+            std::os::unix::fs::symlink(at("a b/hop"), at("a b/link")).unwrap();
+            for text in ["made through the link", "again"] {
+                files::write(path("a b/link"), text).unwrap();
+                assert_eq!(std::fs::read_to_string(at("a b/c/target")).unwrap(), text);
+            }
+            assert!(at("a b/link").is_symlink() && at("a b/hop").is_symlink());
+        }
     }
     // A host that can't be reached is an error, never "not there".
+    let lost = ["a", "b"].map(|f| (PathBuf::from("ssh://offline.standin/srv").join(f), vec![]));
+    let kinds: Vec<_> = files::write_many(&lost)
+        .into_iter()
+        .map(|r| r.unwrap_err().kind())
+        .collect();
+    assert_eq!(kinds, [std::io::ErrorKind::NotConnected; 2]);
     let offline = PathBuf::from("ssh://offline.standin/srv/repo/file");
     assert!(files::try_exists(&offline).is_err());
     assert!(files::read(&offline).is_err());

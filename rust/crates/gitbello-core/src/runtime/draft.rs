@@ -373,17 +373,29 @@ fn editable_kind(kind: DiffKind) -> bool {
     )
 }
 
-fn io_error(what: &str, err: &std::io::Error) -> GitError {
-    GitError::new(what, GitErrorKind::Io, err.to_string())
+/// What an undone save says when the file was edited since.
+const CHANGED_SINCE_SAVE: &str = "The file changed after it was saved";
+
+/// The file's bytes for a draft: `None` when it is gone, an error when its
+/// SSH host could not be reached (nothing is known of the file then).
+fn read_working(file: &Path) -> Result<Option<Result<Vec<u8>, DraftError>>, GitError> {
+    match files::read_limited(file, MAX_DRAFT_BYTES as u64) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotConnected => {
+            Err(GitError::file("read file", &err))
+        }
+        Err(_) => Ok(None),
+        Ok((_, true)) => Ok(Some(Err(DraftError::TooLarge))),
+        Ok((bytes, false)) => Ok(Some(Ok(bytes))),
+    }
 }
 
-/// The file's bytes for a draft: `None` when it is gone.
-fn read_working(file: &Path) -> Option<Result<Vec<u8>, DraftError>> {
-    match crate::files::read_limited(file, MAX_DRAFT_BYTES as u64) {
-        Err(_) => None,
-        Ok((_, true)) => Some(Err(DraftError::TooLarge)),
-        Ok((bytes, false)) => Some(Ok(bytes)),
-    }
+/// The file's bytes before a write (empty for a missing file). A file that
+/// can't be read is an error: taken for empty, it would look changed on
+/// disk, and an undo would empty it.
+fn read_before(file: &Path, what: &str) -> Result<Vec<u8>, GitError> {
+    files::absent_as_none(files::read(file))
+        .map(Option::unwrap_or_default)
+        .map_err(|err| GitError::file(what, &err))
 }
 
 impl RepoState {
@@ -574,6 +586,15 @@ impl RepoState {
             .and_then(|c| c.file.as_ref())
             .map(|f| f.blocks.iter().map(|b| (b.start, b.end)).collect())
             .unwrap_or_default()
+    }
+
+    /// Whether the draft in `slot` waits for git's diff of what was saved: a
+    /// load that found the diff of before (a save taken back at once) still
+    /// has to reach it.
+    pub(super) fn draft_awaits_git(&self, slot: DiffSlot) -> bool {
+        self.draft
+            .as_ref()
+            .is_some_and(|d| d.target == slot && d.saved_unseen)
     }
 
     /// Has the draft of the resolver's file `path` follow `bytes`, which a
@@ -833,7 +854,7 @@ pub(super) fn sync_draft(scheduler: &JobScheduler, state: &mut RepoState, slot: 
                 };
                 Some((header, bytes))
             };
-            let working = read_working(&file_path);
+            let working = read_working(&file_path)?;
             let algorithm = backend.diff_algorithm(ctx.repo(), cancel).draft();
             let draft = match (&git, &base, &working) {
                 (Some(git), Some((header, base)), Some(Ok(bytes))) => Some(
@@ -884,7 +905,7 @@ pub(super) fn sync_search_draft(scheduler: &JobScheduler, state: &mut RepoState)
     let draft_path = slot.path.clone();
     slot.job = Some(
         scheduler.submit(JobSpec::read(&state.key, DRAFT_JOB_LABEL, move |_ctx| {
-            let working = read_working(&file);
+            let working = read_working(&file)?;
             // The preview's draft is never diffed.
             let draft = first.then(|| match &working {
                 Some(Ok(bytes)) => {
@@ -1094,6 +1115,17 @@ pub(super) fn apply_draft(
             let target = state.draft.as_ref().map_or(DiffSlot::Changes, |d| d.target);
             if let Some(slot) = state.draft.as_mut() {
                 slot.saves.retain(|(j, _)| *j != job);
+            }
+            if let Some(at) = state.save_undoing.iter().position(|(j, ..)| *j == job) {
+                let (_, saved_by, undo) = state.save_undoing.remove(at);
+                // An undo that could not read or write the file (its host
+                // dropped) stays to try again.
+                if let (Err(err), Some(saved_by)) = (result, saved_by) {
+                    if err.stderr != CHANGED_SINCE_SAVE {
+                        state.save_undo.push(undo);
+                        state.undo_pushed(UndoKind::Save, saved_by);
+                    }
+                }
             }
             let Ok(JobOutput::Saved(outcome)) = result else {
                 out.push(RuntimeEvent::DiffChanged {
@@ -1335,14 +1367,14 @@ impl Runtime {
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |ctx| {
                 ctx.about(Object::files(&[&path]));
-                let current = files::read(&file).unwrap_or_default();
+                let current = read_before(&file, "save file")?;
                 if current != expected && !force {
                     return Ok(JobOutput::Saved(Box::new(SaveOutcome::Changed {
                         path,
                         current,
                     })));
                 }
-                files::write(&file, &written).map_err(|e| io_error("save file", &e))?;
+                files::write(&file, &written).map_err(|e| GitError::file("save file", &e))?;
                 Ok(JobOutput::Saved(Box::new(SaveOutcome::Saved {
                     path,
                     before: current,
@@ -1455,27 +1487,30 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get_mut(key)?;
         let undo = state.save_undo.pop()?;
-        state.undo_popped(UndoKind::Save);
+        let saved_by = state.undo_popped(UndoKind::Save);
         let file = toplevel.join(&undo.path);
-        Some(self.scheduler.submit(JobSpec::write(
+        let kept = undo.clone();
+        let job = self.scheduler.submit(JobSpec::write(
             key,
             UNDO_SAVE_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
             move |_ctx| {
-                let current = files::read(&file).unwrap_or_default();
+                let current = read_before(&file, "undo save")?;
                 if current != undo.after {
                     return Err(GitError::new(
                         "undo save",
                         GitErrorKind::Io,
-                        "The file changed after it was saved",
+                        CHANGED_SINCE_SAVE,
                     ));
                 }
-                files::write(&file, &undo.before).map_err(|e| io_error("undo save", &e))?;
+                files::write(&file, &undo.before).map_err(|e| GitError::file("undo save", &e))?;
                 Ok(JobOutput::Saved(Box::new(SaveOutcome::Restored {
                     path: undo.path,
                     restored: undo.before,
                 })))
             },
-        )))
+        ));
+        state.save_undoing.push((job, saved_by, kept));
+        Some(job)
     }
 }

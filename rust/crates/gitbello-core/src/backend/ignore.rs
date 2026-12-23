@@ -313,10 +313,25 @@ impl CliBackend {
             Ok(out) => {
                 let text = String::from_utf8_lossy(&out.stdout);
                 let text = text.trim_end_matches(['\r', '\n']);
-                Ok((!text.is_empty()).then(|| PathBuf::from(text)))
+                // The host's file for a repository on one, never this
+                // computer's file of the same path.
+                let file = PathBuf::from(text);
+                let relative = file.is_relative() && !text.starts_with('/');
+                Ok((!text.is_empty()).then(|| {
+                    if relative && crate::files::is_remote(toplevel) {
+                        toplevel.join(file)
+                    } else {
+                        crate::ssh::on_host_of(toplevel, file)
+                    }
+                }))
             }
             // Not set: git reads `$XDG_CONFIG_HOME/git/ignore`, or
             // `$HOME/.config/git/ignore`.
+            Err(err) if err.exit_code == Some(1) && crate::files::is_remote(toplevel) => {
+                let config = crate::files::host_config_dir(toplevel)
+                    .map_err(|err| GitError::file("config core.excludesFile", &err))?;
+                Ok(Some(config.join("git").join("ignore")))
+            }
             Err(err) if err.exit_code == Some(1) => Ok(default_global_excludes()),
             Err(err) => Err(err),
         }
@@ -400,9 +415,8 @@ impl CliBackend {
         // A sparse checkout flags the files it leaves out: they are not on disk.
         // One round trip on an SSH host.
         let full: Vec<PathBuf> = paths.iter().map(|p| toplevel.join(p)).collect();
-        let found = crate::files::metadata_many(&full).map_err(|err| {
-            GitError::new("ls-files", crate::git::GitErrorKind::Io, err.to_string())
-        })?;
+        let found =
+            crate::files::metadata_many(&full).map_err(|err| GitError::file("ls-files", &err))?;
         let mut found = found.into_iter();
         paths.retain(|_| found.next().is_some_and(|meta| meta.is_ok()));
         paths.dedup();

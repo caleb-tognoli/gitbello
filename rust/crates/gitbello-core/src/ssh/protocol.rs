@@ -217,16 +217,49 @@ gb_head() { [ -e "$1" ] || exit 2; [ -d "$1" ] && exit 4; [ -r "$1" ] || exit 3;
 gb_mode() {
   if [ -n "$gb_stat_gnu" ]; then stat -L -c %a -- "$1"; else stat -L -f %Lp -- "$1"; fi
 }
+gb_follow() {
+  gb_p=$1
+  gb_n=0
+  while [ -L "$gb_p" ]; do
+    gb_n=$(( gb_n + 1 ))
+    [ "$gb_n" -le 40 ] || exit 1
+    gb_to=$(readlink "$gb_p") || exit 1
+    case $gb_to in /*) gb_p=$gb_to ;; *) gb_p=$(dirname -- "$gb_p")/$gb_to ;; esac
+  done
+}
 gb_write() {
-  [ -d "$1" ] && exit 4
-  gb_d=$(dirname -- "$1")
+  gb_follow "$1"
+  [ -d "$gb_p" ] && exit 4
+  gb_d=$(dirname -- "$gb_p")
   [ -d "$gb_d" ] || exit 2
-  if [ -e "$1" ]; then [ -w "$1" ] || exit 3; fi
+  if [ -e "$gb_p" ]; then
+    [ -w "$gb_p" ] || exit 3
+    if [ ! -w "$gb_d" ] || [ ! -O "$gb_p" ]; then cat > "$gb_p" || exit 1; return 0; fi
+  fi
   [ -w "$gb_d" ] || exit 3
-  gb_t="$1.gb-$$.tmp"
+  gb_t="$gb_p.gb-$$.tmp"
   cat > "$gb_t" || { rm -f -- "$gb_t"; exit 1; }
-  if [ -e "$1" ]; then gb_o=$(gb_mode "$1") && chmod -- "$gb_o" "$gb_t" 2>/dev/null; fi
-  mv -f -- "$gb_t" "$1" || { rm -f -- "$gb_t"; exit 1; }
+  if [ -e "$gb_p" ]; then gb_o=$(gb_mode "$gb_p") && chmod -- "$gb_o" "$gb_t" 2>/dev/null; fi
+  mv -f -- "$gb_t" "$gb_p" 2>/dev/null && return 0
+  # A file that can't be moved over (one mounted by itself into a container).
+  [ -f "$gb_p" ] && cat -- "$gb_t" > "$gb_p"; gb_rc=$?
+  rm -f -- "$gb_t"
+  [ "$gb_rc" -eq 0 ] || exit 1
+}
+gb_writemany() {
+  gb_all="$GB_LIB.$$.w"
+  gb_one="$GB_LIB.$$.p"
+  cat > "$gb_all" || exit 1
+  gb_at=1
+  while [ $# -ge 2 ]; do
+    tail -c "+$gb_at" -- "$gb_all" 2>/dev/null | head -c "$2" > "$gb_one"
+    gb_at=$(( gb_at + $2 ))
+    if [ $(( $(wc -c < "$gb_one") )) -eq "$2" ]; then
+      ( gb_write "$1" < "$gb_one" ) 2>/dev/null; printf '%s\n' "$?"
+    else printf '1\n'; fi
+    shift 2
+  done
+  rm -f -- "$gb_all" "$gb_one"
 }
 gb_append() {
   [ -d "$1" ] && exit 4

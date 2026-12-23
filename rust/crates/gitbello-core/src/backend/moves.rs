@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::{pathspec_input, CliBackend, GitBackend, DIFF_ARGS, PATHSPEC_STDIN};
-use crate::git::{CancelToken, GitError, GitErrorKind};
+use crate::git::{CancelToken, GitError};
 use crate::moves::{self, Candidates, Move};
 use crate::repo::RepoStatus;
 
@@ -109,13 +109,7 @@ impl CliBackend {
         );
         let index = ScratchIndex(self.git_file(toplevel, &name, cancel)?);
         let real = self.git_file(toplevel, "index", cancel)?;
-        let io = |err: std::io::Error| {
-            GitError::new(
-                format!("copy {}", real.display()),
-                GitErrorKind::Io,
-                err.to_string(),
-            )
-        };
+        let io = |err: std::io::Error| GitError::file(format!("copy {}", real.display()), &err);
         match crate::files::copy(&real, &index.0) {
             Ok(()) => {}
             // No index yet (nothing staged before the first commit).

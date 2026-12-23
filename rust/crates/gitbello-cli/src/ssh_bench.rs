@@ -19,6 +19,15 @@ use gitbello_core::repo::FileState;
 use gitbello_core::search::{SearchLoad, SearchLoader, SearchQuery};
 use gitbello_core::ssh;
 
+/// Connects through `file` (ssh's `-F`) instead of your own `~/.ssh/config`.
+pub fn use_ssh_config(file: &str) {
+    ssh::configure(ssh::Settings {
+        ssh: None,
+        args: vec!["-F".into(), file.into()],
+        env: Vec::new(),
+    });
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let mut repos: Vec<PathBuf> = Vec::new();
     let mut file: Option<PathBuf> = None;
@@ -38,12 +47,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             "--standin" => ssh::enable_stand_in(),
             "--ssh-config" => {
-                let file = it.next().context("--ssh-config needs a file")?;
-                ssh::configure(ssh::Settings {
-                    ssh: None,
-                    args: vec!["-F".into(), file.into()],
-                    env: Vec::new(),
-                });
+                use_ssh_config(it.next().context("--ssh-config needs a file")?);
             }
             other if other.starts_with("--") => bail!("unexpected argument `{other}`"),
             other => repos.push(PathBuf::from(other)),

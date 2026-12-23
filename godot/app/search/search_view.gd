@@ -1122,7 +1122,13 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 		notes.append(tr("Edited since, left: %s") % _names(changed))
 	if not not_text.is_empty():
 		notes.append(tr("Not UTF-8, left: %s") % _names(not_text))
+	var stopped: String = stopped_note(done, session)
+	if not stopped.is_empty():
+		notes.append(stopped)
 	var note: String = "  ·  ".join(notes)
+	if replaced == 0 and not stopped.is_empty():
+		feedback.toasts.show_toast(tr("Replace failed"), note)
+		return
 	if replaced == 0:
 		if not note.is_empty():
 			feedback.toasts.show_toast(tr("Nothing replaced"), note)
@@ -1134,6 +1140,17 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 			else tr("Replaced %s in %s files") % [thousands(replaced), thousands(files)]
 	var panel: PanelContainer = feedback.toasts.show_success(title, undo_replace, "Undo", [], note)
 	feedback.tie_undo(session, job, panel)
+
+
+## Why a replace stopped before its last file, for its toast, or "".
+static func stopped_note(done: Dictionary, on: RepoSession) -> String:
+	if String(done.get("stopped", "")).is_empty():
+		return ""
+	var why: String = String(done["stopped"])
+	if bool(done.get("disconnected", false)):
+		why = TranslationServer.translate("Disconnected from %s") \
+				% String(Core.ssh_location(on.repo_path()).get("name", ""))
+	return TranslationServer.translate("Stopped before the last file: %s") % why
 
 
 ## File names for a toast: the first three, then how many more.

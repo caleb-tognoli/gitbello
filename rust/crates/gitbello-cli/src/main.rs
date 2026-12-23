@@ -150,7 +150,7 @@ commands:
                                    --fold adds a Folded files group,
                                    --close closes a folder, --time times
                                    the tree's build
-  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--no-names] [--context N] [--paths <filter>] [--lines a..b] [--time] [--replace <text> [--dry-run]]
+  search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--no-names] [--context N] [--paths <filter>] [--lines a..b] [--time] [--replace <text> [--dry-run]] [--ssh-config <file>]
                                    Search's matches (the working copy
                                    without --rev; default lines 0..50);
                                    --replace previews and runs Replace all

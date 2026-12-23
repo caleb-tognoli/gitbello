@@ -2274,8 +2274,6 @@ func _write_path(path: String, original: String, similarity: int) -> void:
 		_path.tooltip_text += "\n" + tr("Unsaved edits")
 	if not _decoded_tip.is_empty():
 		_path.tooltip_text += "\n" + _decoded_tip
-	if _view.editor != null and _view.editor.read_only_here() and not path.is_empty():
-		_path.tooltip_text += "\n" + tr("Read-only: on an SSH host")
 
 
 func _apply_theme() -> void:

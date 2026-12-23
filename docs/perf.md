@@ -1890,6 +1890,18 @@ file batch: with 40 ms added, a refresh takes 3 round trips more than raw, a dif
 1, Search about 3 (its files read in chunks of 256 with one round trip each).
 History's slowest first page (718 ms) is the first run after the delay changed.
 
+Replace all (`gitbello-cli search … --replace`, debug build) over 250 files of
+40 matching lines (10,000 matches, the cap) on the same container, two runs each:
+
+```text
+local     Docker raw        Docker +40 ms
+60–74 ms  1,126 / 1,137 ms  1,544 / 1,520 ms
+```
+
+It reads and writes 64 files a request, so 40 ms more per round trip adds about
+0.4 s (10 round trips), where a read and a write per file would add 20 s. Most of
+the raw time is the host's `sh`, which starts a few tools for each file.
+
 The core tests over the stand-in host (`*.standin`: Git Bash's sh on the same
 machine) pay 130–200 ms a git call against about 40 ms locally (`GITBELLO_GIT_TALLY`),
 since each call goes through Git Bash spawning its framing tools and sh before git.

@@ -3199,6 +3199,7 @@ pub fn replace_summary(summary: &ReplaceSummary) -> VarDictionary {
             not_text,
             removed,
             in_blocks,
+            stopped,
         } => vdict! {
             "kind" => "replaced",
             "replaced" => to_i64(*replaced),
@@ -3207,6 +3208,10 @@ pub fn replace_summary(summary: &ReplaceSummary) -> VarDictionary {
             "not_text" => &paths(not_text),
             "removed" => to_i64(*removed),
             "in_blocks" => to_i64(*in_blocks),
+            "stopped" => &stopped.as_ref().map(|err| gstr(err.stderr.trim())).unwrap_or_default(),
+            "disconnected" => stopped
+                .as_ref()
+                .is_some_and(|err| err.kind == GitErrorKind::SshConnect),
         },
         ReplaceSummary::Undone { restored, left } => vdict! {
             "kind" => "undone",

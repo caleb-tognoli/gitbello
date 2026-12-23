@@ -1199,11 +1199,7 @@ fn already_negated(entry: &HiddenPath) -> GitError {
 }
 
 fn io_error(path: &Path, err: &std::io::Error) -> GitError {
-    GitError::new(
-        format!("write {}", path.display()),
-        GitErrorKind::Io,
-        err.to_string(),
-    )
+    GitError::file(format!("write {}", path.display()), err)
 }
 
 fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, GitError> {

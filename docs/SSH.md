@@ -127,8 +127,8 @@ Trusting `newkey.standin` writes to the stand-in's own known_hosts in the temp f
 - **Paths.** The paths git prints on the host (`rev-parse --show-toplevel`, `--git-dir`, `--git-common-dir`, `worktree list`) come back as `ssh://` URLs of the same host (`ssh::on_host_of`, in the three backend functions that read them), so the worktree strip lists the host's worktrees and every caller gets URLs. A stand-in's Git Bash `C:/…` becomes `/c/…`.
 - **Polling.** An SSH repository is `WatchMode::Ssh` ("ssh"): no watcher, polled at the network-folder rates (5 s on screen in a focused window, 60 s otherwise; ARCHITECTURE §3.6). A worktree on a host is never taken for deleted when a job fails. The tab card says "SSH host" after a server icon; the tab shows the host chip after its title.
 - **Disconnected.** While the host's `ConnState` is `Disconnected` or `Reconnecting`, a strip under the worktree row says "Disconnected from <host> · retrying in N s" with Retry (and the error's label and Trust for an unknown key) (`DisconnectedBar`, reading `RepoSession.ssh_state` each second). Polls go on at the pool's backoff and the tab keeps what it showed; Retry (`RepoSession.retry_ssh`) connects at once and reads again. When the host answers, the strip goes and the tab reads everything again. Poll errors of kind `ssh_connect` make no toast. Meanwhile the actions of the repository's families (Repository, Worktree, Branch, Commit, Changes, History, Shelves, Search, Compare, …) are greyed "Disconnected from <host>", except those that only show, select, move or copy what is shown, and Open terminal.
-- **Greyed "On an SSH host"** (one gate, `ActionRegistry.set_gate`): Show in file manager (repository, worktree, tab, tree, Changes, Search and the file a diff shows), Open in ▸'s apps, Worktree setup…, Search's Replace and Replace all, Find in file's replace, Save, Ignore…, and Ignore rules' Add and Remove rule.
-- **Read-only files.** Typing in the Changes diff, the resolver, All files cards and Search's preview is off (no caret); the path's tooltip says "Read-only: on an SSH host".
+- **Greyed "On an SSH host"** (one gate, `ActionRegistry.set_gate`): Show in file manager (repository, worktree, tab, tree, Changes, Search and the file a diff shows), Open in ▸'s apps, Worktree setup…, and Open file and Show in file manager on an Ignore rules chip.
+- **Editing files** works as in a local tab: see [below](#editing-files).
 - **Open terminal** runs `ssh -t -o ForwardAgent=yes|no [-p port] [-l user] host 'cd <path> && exec "${SHELL:-sh}" -l'` in a local terminal (`launch::launch_ssh_terminal`): Windows Terminal (`wt --`), else ssh in a new console; Terminal.app through a temporary `.command` script; on Linux gnome-terminal `--`, xfce4-terminal `-x`, kitty, or `<terminal> -e`. The remote path is quoted once for the host's shell; each layer quotes again. A custom terminal command may use `{command}`: as a word of its own it becomes the ssh command's words, inside a longer word one quoted line. A command without `{command}` opens the platform's terminal for SSH tabs.
 
 ## Files
@@ -139,12 +139,23 @@ Trusting `newkey.standin` writes to the stand-in's own known_hosts in the temp f
 - `write`, `append`, `create_new` (fails with `AlreadyExists`), `copy` (on one host), `set_executable`
 - `metadata`, `try_exists`, `exists`, `read_dir`, `remove_file`, `remove_dir_all`, `create_dir_all`, `canonicalize`
 - `rename` (`CrossesDevices` between hosts, or between a host and disk)
-- batches: `read_many(paths, max)`, `read_many_files` (whole files, links skipped) and `metadata_many`, one round trip per host with a result per path
+- batches: `read_many(paths, max)`, `read_many_files` (whole files, links skipped) and `metadata_many`, one round trip per host with a result per path; `write_many(files)`, a round trip per 64 files or 4 MB, with a result per file
+- `host_config_dir(repo)`: the host user's `$XDG_CONFIG_HOME`, else `~/.config`
 - `host_path(path)` (the path as the host's tools take it), `is_absolute` (an `ssh://` URL is absolute on every platform) and `absent_as_none` (`NotFound` becomes `None`, any other error stays one)
 
 A local path goes to `std::fs`. An ssh:// path runs the matching function on the host over the same sessions. The host side uses only POSIX tools (`dd`, `stat`, `ls`, `mv`, `mkdir`, `rm`, `cd -P`), so it works on Linux and macOS. Errors map to the same `io::ErrorKind`s, such as `NotFound`, `PermissionDenied`, `IsADirectory`, `AlreadyExists` and `NotADirectory`. A host that can't be reached gives `NotConnected`: callers that ask whether something is there use `try_exists` or `absent_as_none`, so a dropped host reads as an error, never as "no merge in progress" or "file gone".
 
-Writes on a host are atomic: `write` and `copy` write a temporary file beside the target and `mv` it over, keeping an existing file's mode; `create_new` writes with `noclobber`; `append` sends the whole text first, then appends it with one write, so two appends never interleave.
+Writes on a host are atomic: `write` and `copy` write a temporary file beside the target and `mv` it over, keeping an existing file's mode. `write` follows links, so a link stays one and its target is written. Where the move fails or would change the owner (a folder that can't be written, another user's file, a file mounted by itself into a container), it writes the file in place instead; the host has the whole text by then, so a connection that drops can't leave half a file. `create_new` writes with `noclobber`; `append` sends the whole text first, then appends it with one write, so two appends never interleave.
+
+### Editing files
+
+Typing in diffs, All files cards, Search's preview and the resolver, Replace, Ignore… and the Ignore rules window all write the host's files through this layer.
+
+- **Typing** edits the draft in memory, so a key costs no round trip. Reading the draft's file and saving it are jobs.
+- **A dropped host** leaves the draft alone: typing goes on and Save is greyed "Disconnected from <host>" until it answers. A save the drop catches fails with a toast and the text stays unsaved. A host that can't be reached is never read as an empty, deleted or changed file (`GitError::file` turns `NotConnected` into `SshConnect`). Once it is back, a file changed meanwhile shows the usual changed-on-disk strip.
+- **Undo** of a save, a replace or an ignore rule that the drop catches stays on the undo stack, to run again.
+- **Replace** reads and writes 64 files a request. A host that drops halfway stops it: the toast says how many it replaced and "Stopped before the last file: Disconnected from <host>", and its Undo covers the files written, those of the dropped request included (one that was never written is left as it is).
+- **Ignore rules** are the host's: `info/exclude` and the global file (`core.excludesFile` as git on the host has it, else `git/ignore` in `host_config_dir`), never this computer's. `info/exclude` is named after the host instead of "My computer" ([IGNORE_RULES.md](IGNORE_RULES.md)).
 
 ### Files in core
 
@@ -158,6 +169,7 @@ Writes on a host are atomic: `write` and `copy` write a temporary file beside th
 
 - `gitbello-cli ssh-check <host|url> [--trust <fingerprint>] [--timeout s] [--standin]` connects as the app does. It prints the connect error's class and fingerprint, or the git it found and the connect, first-command and round-trip times.
 - `gitbello-cli ssh-bench <repo>... [--file <path>] [--search <text>] [--runs N] [--standin] [--ssh-config <file>]` times a status refresh, history's first rows, a file's diff and a Search on each repository given, a folder or an `ssh://` URL, side by side.
+- `gitbello-cli search <url> <text> --replace <text> --ssh-config <file>` times Replace all on a host (it writes the files: throwaway repositories only).
 - `tools/ssh_test_host.sh up|rekey|latency|put|down` runs a throwaway sshd with git in Docker (alpine 3.21, container `gb-ssh-b1-sshd`, port 2221). `up` writes a scratch folder (`GB_SSH_SCRATCH`) with a fresh client key, an ssh_config and an `env.sh`. With that sourced, the opt-in `ssh_docker::` core test runs against it; without it, the test skips. `latency <ms>` delays the host's replies (`tc netem`; `off` again), and `put <dir> <name>` copies a repository to `ssh://gbdocker/home/git/<name>` for `ssh-bench --ssh-config <scratch>/ssh_config`:
 
 ```sh
@@ -169,4 +181,4 @@ GB_SSH_SCRATCH=/tmp/gb-ssh sh tools/ssh_test_host.sh down
 
 Over that container on a Windows machine, a connect took 128 ms, a request's round trip about 3 ms, `git status` 4 ms and a cancel 119 ms.
 
-On a clone of gitbello there, a status refresh took 136 ms (238 ms locally, where Windows' git is slower), history's first rows 13 ms, a diff 5 ms and a Search over 33 files 70 ms; with 40 ms added to each round trip, 259, 94, 45 and 196 ms ([perf.md](perf.md#repositories-on-ssh-hosts)).
+On a clone of gitbello there, a status refresh took 136 ms (238 ms locally, where Windows' git is slower), history's first rows 13 ms, a diff 5 ms and a Search over 33 files 70 ms; with 40 ms added to each round trip, 259, 94, 45 and 196 ms. Replace all over 250 files took 1.1 s, and 1.5 s with 40 ms added ([perf.md](perf.md#repositories-on-ssh-hosts)).
