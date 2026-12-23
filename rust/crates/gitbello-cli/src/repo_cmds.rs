@@ -35,7 +35,7 @@ fn repo_arg(args: &[String], command: &str) -> Result<PathBuf> {
     }
 }
 
-fn backend() -> Result<CliBackend> {
+pub fn backend() -> Result<CliBackend> {
     Ok(CliBackend::new(runner()?))
 }
 

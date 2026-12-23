@@ -3,6 +3,7 @@
 mod apply_patch_cmd;
 mod askpass_cmd;
 mod busy_bench;
+mod definitions_cmd;
 mod encoding_fixture;
 mod eol_fixture;
 mod fast_forward_cmd;
@@ -124,6 +125,8 @@ commands:
                                    the commits that changed a file, under
                                    every name it had (default rows 0..50)
   blame <root> <file> [--rev <rev>] [-w] [-M|-C] [--ignore-rev <oid>]... [--lines a..b] [--time]
+  definitions <root> <name> [--rev <rev> | --index] [--at <file>:<line>[:<column>]] [--body] [--time]
+  definitions <root> --outline <file> [--time]
   line-history <root> <file> --lines a..b [--rev <rev> | --index] [--time]
                                    the commits that changed lines a to b
                                    (from 1) with their changes, as Line
@@ -259,6 +262,7 @@ fn main() -> Result<()> {
         Some("restack") => restack_cmd::run(rest),
         Some("file-history") => repo_cmds::file_history(rest),
         Some("blame") => repo_cmds::blame(rest),
+        Some("definitions") => definitions_cmd::definitions(rest),
         Some("line-history") => repo_cmds::line_history(rest),
         Some("search") => repo_cmds::search(rest),
         Some("palette-files") => repo_cmds::palette_files(rest),

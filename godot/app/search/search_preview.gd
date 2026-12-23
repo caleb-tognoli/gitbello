@@ -34,7 +34,7 @@ func text_column(row: int, column: int) -> int:
 	return at
 
 
-## Column `column` of `row`'s text as a column of its line: the
+## Column `column` of `row`'s shown text as a column of its line: the
 ## replacements before it left out (one inside a replacement is where it
 ## starts, the match's end).
 func file_column(row: int, column: int) -> int:

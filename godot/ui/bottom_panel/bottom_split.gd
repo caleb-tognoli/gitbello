@@ -16,6 +16,9 @@ const AREA_SHARE: float = 0.4
 ## `() -> Vector2`: the top and bottom of the lines acted on, in the diff
 ## area's pixels; `Vector2.ZERO` without any.
 var lines_span: Callable = Callable()
+## `() -> float`: how much of the area's bottom something lies over (the
+## diff's sideways bar).
+var covered_bottom: Callable = Callable()
 ## `(float)`: scrolls the diff down by so many pixels.
 var scroll_lines: Callable = Callable()
 ## The height wanted for the panel, before the room limits it.
@@ -104,7 +107,11 @@ func _on_area_resized() -> void:
 		return
 	var span: Vector2 = lines_span.call()
 	# Out of sight already: left alone.
-	if span.y <= 0.0 or span.x < 0.0 or span.y > before + 1.0 or span.y <= _area_height:
+	if span.y <= 0.0 or span.x < 0.0 or span.y > before + 1.0:
+		return
+	if covered_bottom.is_valid():
+		span.y += float(covered_bottom.call())
+	if span.y <= _area_height:
 		return
 	_keep = span
 	# After the diff has its new size, which limits how far it scrolls.

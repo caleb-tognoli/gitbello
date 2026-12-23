@@ -48,7 +48,7 @@ const VERSION_MENU_ACTIONS: Array[StringName] = [&"file_history.compare_versions
 const BLAME_SLOT: String = "blame"
 ## A blamed line's context menu.
 const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"line_history.open",
-	&"blame.toggle_skip", &"",
+	&"blame.toggle_skip", &"", &"definition.open", &"definition.uses", &"",
 	&"file_history.show_in_history", &"file_history.copy_hash", &"", &"diff.copy", &"diff.select_all", &"",
 	&"file_history.open_version"]
 ## The blame options' chips: id, icon, label and action.

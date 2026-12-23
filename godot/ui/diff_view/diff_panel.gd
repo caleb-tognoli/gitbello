@@ -1328,6 +1328,7 @@ func _show_ready(info: Dictionary, key: String, code: String, notes: PackedStrin
 	_show_conflict_bar(0, PackedStringArray())
 	_show_side_bar(info.get("conflict_bar", {}), info.get("side_names", PackedStringArray(["ours", "theirs"])))
 	var content: String = String(info.get("content", "text"))
+	_view.follows_names = content != "conflict" and not bool(info.get("interdiff", false))
 	if not (showing_preview() and content == "text"):
 		_hide_markdown()
 	if _viewer == "image" and info.has("image") and content != "conflict":

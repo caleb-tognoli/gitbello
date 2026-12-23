@@ -2770,6 +2770,91 @@ pub fn line_change_lines(
         .collect()
 }
 
+// --- Definitions ----------------------------------------------------------
+
+/// The name `view` looked up last: `{open}` without one, else `{open, loading,
+/// error (error_dict, empty without one), name, path (where it was picked,
+/// "" when unknown), source ("" the working copy, ":index", or a commit),
+/// behind (lookups Back returns to), selected (row), more (others were left
+/// out), rows}`. Each row, best first: `{path, line (from 1), kind
+/// ("function", "type", "module", "constant", "variable", "macro",
+/// "parameter" or "local"), scope (what encloses it, "" without), first
+/// (its code's first line), count (lines of code `definition_lines` gives),
+/// left_out (lines past those), declaration (it has no body)}`.
+pub fn definitions_info(state: Option<&RepoState>, view: &str) -> VarDictionary {
+    use gitbello_core::code_intel::TreeVersion;
+    let Some((state, open)) = state.and_then(|s| Some((s, s.definitions(view)?))) else {
+        return vdict! { "open" => false };
+    };
+    let request = open.request();
+    let source = match &request.version {
+        TreeVersion::Working => GString::new(),
+        TreeVersion::Index => GString::from(":index"),
+        TreeVersion::Rev(rev) => gstr(rev),
+    };
+    let origin = request.origin.as_ref();
+    let mut rows = Array::<VarDictionary>::new();
+    for found in open.lookup().map_or(&[][..], |l| &l.found) {
+        let definition = &found.definition;
+        rows.push(&vdict! {
+            "path" => &gstr(&found.path),
+            "line" => i64::from(definition.line),
+            "kind" => definition.kind.id(),
+            "scope" => &gstr(definition.scope.as_deref().unwrap_or_default()),
+            "first" => i64::from(definition.first_line),
+            "count" => i64::try_from(found.lines.len()).unwrap_or(i64::MAX),
+            "left_out" => i64::from(found.more),
+            "declaration" => definition.declaration,
+        });
+    }
+    vdict! {
+        "open" => true,
+        "loading" => open.is_loading(),
+        "error" => &open.error().map(error_dict).unwrap_or_default(),
+        "name" => &gstr(&request.name),
+        "path" => &origin.map(|o| path_str(&o.path)).unwrap_or_default(),
+        "source" => &source,
+        "behind" => i64::try_from(state.definitions_behind(view)).unwrap_or(i64::MAX),
+        "selected" => i64::try_from(open.selected()).unwrap_or(0),
+        "more" => open.lookup().is_some_and(|l| l.more),
+        "rows" => &rows,
+    }
+}
+
+/// Lines `start..start + count` of `view`'s selected definition's code, as
+/// unchanged diff lines under their file's numbers.
+pub fn definition_lines(
+    state: &RepoState,
+    view: &str,
+    start: usize,
+    count: usize,
+) -> Array<VarDictionary> {
+    let mut out = Array::new();
+    let Some(found) = state
+        .definitions(view)
+        .and_then(|open| open.lookup()?.found.get(open.selected()))
+    else {
+        return out;
+    };
+    let end = start.saturating_add(count).min(found.lines.len());
+    for at in start.min(end)..end {
+        let number = found
+            .definition
+            .first_line
+            .saturating_add(u32::try_from(at).unwrap_or(u32::MAX));
+        let state = found.states.get(at).copied().unwrap_or_default();
+        out.push(&plain_line(
+            1,
+            number,
+            number,
+            &found.lines[at],
+            &found.syntax,
+            state,
+        ));
+    }
+    out
+}
+
 // --- Search in repo -------------------------------------------------------
 
 fn ranges_array(ranges: &[(u32, u32)]) -> PackedInt32Array {

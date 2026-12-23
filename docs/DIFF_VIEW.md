@@ -71,7 +71,7 @@ All files mode shows a list's files as cards in one scroll: History's commit ([H
 
 ## The panel under the diff
 
-What belongs to some lines of a diff opens under it, in a panel with a tab for each: [Line history](HISTORY.md#line-history).
+What belongs to some lines of a diff opens under it, in a panel with a tab for each: [Line history](HISTORY.md#line-history) and [Definitions](DEFINITIONS.md#the-definitions-tab).
 - **Where:** under the diff area of Changes, Shelves, History, Compare, Search (its preview) and File history (its blame), never under the file lists or the commit box. In All files mode there is one panel at the bottom of the view, not one per card. Each view has its own, kept while other views show; nothing is reopened after a restart.
 - **Strip:** the open tabs, each with its ×, and nothing else: a tab's details (what it is about, counts) go above its list. A tab also closes with a middle click; the panel goes with its last tab.
 - **Height:** its top edge is dragged; the height and the left list's width are shared by every view and saved for the app. The diff keeps at least 40% of the room.

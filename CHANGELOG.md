@@ -6,6 +6,15 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Find where a name is defined, and what uses it
+- Hold **Ctrl** over a diff to underline the name under the mouse; **Ctrl+click** or **F12**
+  finds where it is defined, in the version you clicked: a commit, the working copy, or the old
+  version for a removed line. It works in every text diff, Blame and Search's preview, for 20
+  languages, without an index.
+- The matches open in a **Definitions** tab under the diff, beside Line history: the best one
+  first, with its whole code. Names in that code can be followed too, with a Back arrow.
+- **Find uses** (Shift+F12) opens Search on the whole name, in the version on screen.
+
 ### Git log, redone
 - **Git log** (Ctrl+Shift+L) is a tab now, across all repositories: one row per action, such
   as "Push main" or "Stage 3 files", beside the git commands it ran and what they printed.

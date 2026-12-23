@@ -46,6 +46,20 @@ func set_list_width(width: int) -> void:
 	_fit_list()
 
 
+## Fits a details line above the first pane in `room` pixels: the text of
+## `trimmed` (a Label or LinkButton cut with "…") is cut only once `count`,
+## at the end, is gone. `has_count`: there is something to count.
+static func fit_details(line: HBoxContainer, trimmed: Control, count: Control, has_count: bool, room: float) -> void:
+	var gap: float = float(line.get_theme_constant(&"separation"))
+	for control: Control in line.get_children():
+		if control.visible and control != trimmed and control != count:
+			room -= control.get_combined_minimum_size().x + gap
+	var text_width: float = ceilf(trimmed.get_theme_font(&"font").get_string_size(String(trimmed.get(&"text")),
+			HORIZONTAL_ALIGNMENT_LEFT, -1, trimmed.get_theme_font_size(&"font_size")).x) + 1.0
+	count.visible = has_count and room >= text_width + gap + count.get_combined_minimum_size().x
+	trimmed.custom_minimum_size.x = clampf(room, 0.0, text_width)
+
+
 ## The first pane leaves the second at least half of a narrow panel.
 func _fit_list() -> void:
 	var offset: int = _list_width if size.x <= 0.0 else mini(_list_width, int(size.x / 2.0))

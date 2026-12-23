@@ -198,7 +198,8 @@ static func folded_group() -> Array:
 
 ## A diff's menu: copy, open, view, then `extra` (what changes the file).
 static func diff(extra: Array = [], file_history: bool = true) -> Array:
-	var out: Array = [&"diff.copy", &"diff.select_all", &"diff.go_to_moved", &"", open_file(), &"diff.show_file"]
+	var out: Array = [&"diff.copy", &"diff.select_all", &"diff.go_to_moved", &"", &"definition.open", &"definition.uses", &"",
+		open_file(), &"diff.show_file"]
 	if file_history:
 		out.append_array([&"file_history.open", FolderHistory.submenu(true)])
 	out.append(&"")
@@ -222,16 +223,18 @@ static func search_match() -> Array:
 
 ## Search's preview menu.
 static func search_preview() -> Array:
-	return [&"diff.copy", &"diff.select_all", &"", &"file_history.open", &"line_history.open",
+	return [&"diff.copy", &"diff.select_all", &"", &"definition.open", &"definition.uses", &"", &"file_history.open", &"line_history.open",
 		open_file(&"search.open_file", &""), &"search.show_file"]
 
 
 ## Open in ▸ for a file (`OpenWith`): the default app (`open`, named after
 ## the app), the other apps and Other app…, then the file on its web host
 ## (`web`, named after the host, hidden off a known host; &"" for none).
+## `path` is the file when it is not the current view's (absolute).
 ## The menus show Show in file manager beside it.
-static func open_file(open: StringName = &"diff.open_file", web: StringName = &"diff.open_web") -> Dictionary:
-	var parts: Dictionary = OpenWith.family_parts(open, web)
+static func open_file(open: StringName = &"diff.open_file", web: StringName = &"diff.open_web",
+		path: String = "") -> Dictionary:
+	var parts: Dictionary = OpenWith.family_parts(open, web, path)
 	var out: Dictionary = ActionMenu.family(_t("Open in"), parts["entries"] as Array, parts["labels"] as Dictionary,
 			&"ExternalLink")
 	out["icons"] = parts["icons"]
@@ -311,6 +314,17 @@ static func line_history_row() -> Array:
 			&"line_history.copy_subject", &"line_history.copy_message"], {&"line_history.copy_hash": _t("Hash"),
 			&"line_history.copy_short_hash": _t("Short hash"), &"line_history.copy_subject": _t("Subject"),
 			&"line_history.copy_message": _t("Message")}, &"ActionCopy"), &"line_history.open_web"]
+
+
+## A definition's menu in the Definitions tab; `path` is its file (absolute).
+static func definition_row(path: String) -> Array:
+	return [&"definition.file_history", &"", open_file(&"definition.open_file", &"", path),
+		&"definition.show_file", &"definition.copy_path"]
+
+
+## The menu of the code beside the definitions.
+static func definition_code() -> Array:
+	return [&"diff.copy", &"diff.select_all", &"", &"definition.open", &"definition.uses"]
 
 
 ## Repository → Open in ▸ in the menu bar.

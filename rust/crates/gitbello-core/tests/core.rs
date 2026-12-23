@@ -18,6 +18,7 @@ mod busy;
 mod change_counts;
 mod changes;
 mod changes_stream;
+mod code_intel;
 mod commit_details;
 mod commit_groups;
 mod commit_message;

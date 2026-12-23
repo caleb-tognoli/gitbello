@@ -352,6 +352,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [HISTORY.md](HISTORY.md): history rows, refs, authors and avatars, search, file history and blame.
 - [COMPARE.md](COMPARE.md): comparing branches, commits and the working copy.
 - [SEARCH.md](SEARCH.md): searching the text of the files (`git grep`).
+- [DEFINITIONS.md](DEFINITIONS.md): finding where a name in a diff is defined and what uses it.
 - [ACTIVITY.md](ACTIVITY.md): a week of your work across the library and the work left behind.
 - [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md): `ActionMenu`, the menu bar, undo, tooltip cards, options popovers, Settings → Keyboard.
 - [IGNORE_RULES.md](IGNORE_RULES.md) and [SHELF_FILE_ACTIONS.md](SHELF_FILE_ACTIONS.md): those two features in depth.

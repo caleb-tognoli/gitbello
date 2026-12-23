@@ -114,6 +114,8 @@ const MULTI_CLICK_MSEC: int = 450
 const MULTI_CLICK_DISTANCE: float = 6.0
 ## Drag-scrolling speed per pixel the mouse is past the edge, per second.
 const DRAG_SCROLL_RATE: float = 12.0
+## Syntax kinds (and their children) whose words are no names to look up.
+const NAMELESS_KINDS: PackedStringArray = ["keyword", "string", "string.escape", "number", "comment", "operator"]
 
 ## Unified lines of a range; see the class docs.
 var source: Callable = Callable()
@@ -223,6 +225,17 @@ var _choice_until: int = 0
 var _choice_hover: bool = false
 ## The moved run's arrow under the mouse: `(row, side)`, or row -1.
 var _moved_hover: Vector2i = Vector2i(-1, 0)
+## `_nameless_kinds()`, once read.
+static var _nameless: Dictionary[int, bool] = {}
+## Whether Ctrl marks the name under the mouse and Ctrl+click looks up its
+## definition (`definition.open`); off in the resolver.
+var follows_names: bool = true
+## The name marked under the mouse while Ctrl is held (`name_at`), or empty.
+var _link: Dictionary = {}
+## The name the menu was opened on, until the next input.
+var _pointed: Dictionary = {}
+## Where the mouse is over the view, or (-1, -1).
+var _mouse_at: Vector2 = Vector2(-1.0, -1.0)
 var flash_strength: float = 0.0:
 	set(value):
 		flash_strength = value
@@ -265,7 +278,9 @@ func _ready() -> void:
 	resized.connect(_layout_minimap)
 	mouse_exited.connect(func() -> void:
 		_set_hover([])
-		_block_hover = [])
+		_block_hover = []
+		_mouse_at = Vector2(-1.0, -1.0)
+		_set_link({}))
 	set_process(false)
 	_update_theme()
 
@@ -293,6 +308,8 @@ func show_lines(line_count: int, max_line_number: int, keep_scroll: bool, split_
 	var rows_changed: bool = line_count != _line_count \
 			or (split_count if split_count >= 0 else line_count) != _split_count
 	_reloading = true
+	_link = {}
+	_pointed = {}
 	_line_count = line_count
 	_split_count = split_count if split_count >= 0 else line_count
 	_number_digits = maxi(1, str(max_line_number).length())
@@ -450,6 +467,12 @@ func sideways_bar_height() -> float:
 ## Horizontal scroll offset in pixels.
 func h_scroll() -> float:
 	return _h_scroll.value
+
+
+## Scrolls sideways to `offset`. Lines not drawn yet count for nothing, so
+## a view that was just filled takes it once it has drawn them.
+func set_h_scroll(offset: float) -> void:
+	_h_scroll.value = offset
 
 
 func scroll_axes() -> Vector2i:
@@ -865,6 +888,97 @@ func word_at_caret() -> String:
 	while end < text.length() and _char_class(text[end]) == 0:
 		end += 1
 	return text.substr(start, end - start)
+
+
+## The name at column `column` of `row`'s text on `side`: `{row, side, start,
+## end, name}`, or empty where there is none (a keyword, a number, text in a
+## string or a comment).
+func name_at(row: int, side: int, column: int) -> Dictionary:
+	if not follows_names or column < 0 or column >= _line_length(row, side):
+		return {}
+	var data: Dictionary = _side_line(row, side)
+	var text: String = String(data["text"])
+	if _char_class(text[column]) != 0:
+		return {}
+	var start: int = column
+	while start > 0 and _char_class(text[start - 1]) == 0:
+		start -= 1
+	var end: int = column + 1
+	while end < text.length() and _char_class(text[end]) == 0:
+		end += 1
+	var syntax: PackedInt32Array = data.get("syntax", PackedInt32Array())
+	for i: int in range(0, syntax.size() - 2, 3):
+		if column < syntax[i] or column >= syntax[i + 1]:
+			continue
+		if _nameless_kinds().has(syntax[i + 2]):
+			return {}
+		# PowerShell's `Get-Item` is one word of its syntax.
+		var token: String = text.substr(syntax[i], syntax[i + 1] - syntax[i])
+		if token.contains("-") and token.replace("-", "_").is_valid_ascii_identifier():
+			start = syntax[i]
+			end = syntax[i + 1]
+		break
+	if text[start].is_valid_int():
+		return {}
+	return {"row": row, "side": side, "start": start, "end": end, "name": text.substr(start, end - start)}
+
+
+## The name the menu was opened on, else the one the caret is in or just
+## after, or a selection starts in (`name_at`); empty without one.
+func caret_name() -> Dictionary:
+	if not _pointed.is_empty():
+		return _pointed
+	if _sel_to.x < 0 or _sel_to.x >= row_count():
+		return {}
+	var at: Vector2i = _ordered()[0] if has_selection() else _sel_to
+	var found: Dictionary = name_at(at.x, _sel_side, at.y)
+	if found.is_empty() and not has_selection():
+		found = name_at(at.x, _sel_side, at.y - 1)
+	return found
+
+
+## The name marked under the mouse while Ctrl is held (`name_at`), or empty.
+func marked_name() -> Dictionary:
+	return _link
+
+
+## The middle of column `column` of `row`'s text on `side`, in the view.
+func text_position(row: int, column: int, side: int = 0) -> Vector2:
+	return Vector2(_text_left(side) + (column + 0.5) * _char_width - _h_scroll.value,
+			row_top(row) - scroll_offset() + row_height() / 2.0)
+
+
+## The line `row` shows on `side`, or empty.
+func side_line(row: int, side: int) -> Dictionary:
+	return _side_line(row, side) if row >= 0 and row < row_count() else {}
+
+
+## The syntax kinds whose words name nothing.
+static func _nameless_kinds() -> Dictionary[int, bool]:
+	if _nameless.is_empty():
+		var kinds: Array[Dictionary] = RepoSession.syntax_kinds()
+		for i: int in kinds.size():
+			if String(kinds[i]["name"]) in NAMELESS_KINDS or String(kinds[i]["parent"]) in NAMELESS_KINDS:
+				_nameless[i] = true
+	return _nameless
+
+
+## The name under `at`, or empty.
+func _name_under(at: Vector2) -> Dictionary:
+	if not follows_names or at.x < 0.0 or _char_width <= 0.0:
+		return {}
+	var row: int = row_at(at)
+	var side: int = _side_at(at.x)
+	var left: float = _text_left(side)
+	if row < 0 or at.x < left:
+		return {}
+	return name_at(row, side, floori((at.x - left) / _char_width) + int(_h_scroll.value / _char_width))
+
+
+func _set_link(found: Dictionary) -> void:
+	if found != _link:
+		_link = found
+		queue_redraw()
 
 
 ## Whether a text caret is on the file's lines, so keys edit them.
@@ -1780,6 +1894,11 @@ func _draw_text(data: Dictionary, kind: int, row: int, side: int, left: float, r
 			start = stop
 		if past_right:
 			break
+	if not _link.is_empty() and row == int(_link["row"]) and side == int(_link["side"]):
+		var from: float = maxf(column_x.call(maxi(int(_link["start"]), skip)), left)
+		var to: float = minf(column_x.call(int(_link["end"])), right)
+		if to > from:
+			draw_rect(Rect2(from, roundf(baseline) + 2.0, to - from, 1.0), row_table[_syntax.size()])
 	if caret_shown() and row == _sel_to.x and side == _sel_side:
 		var caret: float = column_x.call(_sel_to.y)
 		if caret >= left and caret < right:
@@ -1840,9 +1959,20 @@ func _row_bg(kind: int, side: String = "") -> Color:
 # --- Input ----------------------------------------------------------------------
 
 
+## Ctrl pressed or let go with the mouse resting on a name, wherever the
+## keyboard focus is.
+func _input(event: InputEvent) -> void:
+	var key: InputEventKey = event as InputEventKey
+	if key == null or key.echo or _mouse_at.x < 0.0 or not key.keycode in [KEY_CTRL, KEY_META]:
+		return
+	if key.keycode == (KEY_META if OS.has_feature("macos") else KEY_CTRL):
+		_set_link(_name_under(_mouse_at) if key.pressed and is_visible_in_tree() else {})
+
+
 func _gui_input(event: InputEvent) -> void:
 	if (event is InputEventMouseButton or event is InputEventKey) and event.is_pressed():
 		finish_ease()
+		_pointed = {}
 	var key: InputEventKey = event as InputEventKey
 	# A text caret on the file's lines takes the editing keys.
 	if key != null and editor != null and editor.handle_key(key):
@@ -1924,6 +2054,11 @@ func _on_left_press(mouse: InputEventMouseButton) -> void:
 		undo_choice_requested.emit()
 		return
 	_keyboard_caret = false
+	if mouse.is_command_or_control_pressed():
+		var picked: Dictionary = _name_under(at)
+		if not picked.is_empty():
+			_follow(picked, _position_at(at, int(picked["side"])))
+			return
 	var now: int = Time.get_ticks_msec()
 	var repeated: bool = now - _last_click_msec < MULTI_CLICK_MSEC \
 			and at.distance_to(_last_click_at) < MULTI_CLICK_DISTANCE
@@ -1958,6 +2093,19 @@ func _on_left_press(mouse: InputEventMouseButton) -> void:
 		editor.pointer_selected()
 
 
+## Ctrl+click on `picked` (`name_at`): the caret goes there and its
+## definition is looked up; the focus stays.
+func _follow(picked: Dictionary, spot: Vector2i) -> void:
+	_sel_side = int(picked["side"])
+	_clicks = 0
+	_select_span(spot, spot)
+	_anchor = spot.x
+	if editor != null:
+		editor.pointer_selected()
+	_set_link({})
+	Actions.run_by_pointer(&"definition.open", self)
+
+
 ## Right-click outside the selection selects the clicked line, so the menu
 ## acts on what it shows.
 func _on_right_press(mouse: InputEventMouseButton) -> void:
@@ -1976,6 +2124,7 @@ func _on_right_press(mouse: InputEventMouseButton) -> void:
 			editor.pointer_selected()
 		else:
 			select_only(row)
+	_pointed = _name_under(mouse.position)
 	context_menu_requested.emit(row, mouse.position)
 
 
@@ -1986,8 +2135,10 @@ func _on_mouse_motion(motion: InputEventMouseMotion) -> void:
 		set_process(true)
 		return
 	_dragging = false
+	_mouse_at = motion.position
 	var expander: Array = _expander_at(motion.position)
 	_set_hover(expander)
+	_set_link(_name_under(motion.position) if motion.is_command_or_control_pressed() else {})
 	var block_button: Array = _block_at(motion.position)
 	if block_button != _block_hover:
 		_block_hover = block_button
@@ -2016,7 +2167,7 @@ func _on_mouse_motion(motion: InputEventMouseMotion) -> void:
 		return
 	var over_box: bool = motion.position.x < _lead_width() \
 			and row_at(motion.position) >= 0 and _lead_hot(row_at(motion.position))
-	if not expander.is_empty() or over_box:
+	if not expander.is_empty() or over_box or not _link.is_empty():
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	elif motion.position.x >= _text_left(_side_at(motion.position.x)) and row_at(motion.position) >= 0:
 		mouse_default_cursor_shape = Control.CURSOR_IBEAM

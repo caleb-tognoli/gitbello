@@ -42,7 +42,7 @@ const RECENT_MENU: int = 12
 ## the folder isn't on this computer, and files there are read-only.
 const SSH_LOCAL_ONLY: Array[StringName] = [&"repo.show_in_file_manager", &"worktree.show_in_file_manager",
 	&"tab.show_in_file_manager", &"tree.show_folder", &"changes.show_file", &"diff.show_file", &"search.show_file",
-	&"diff.open_file", &"search.open_file", &"worktree.setup", &"search.replace", &"search.replace_all",
+	&"definition.show_file", &"definition.open_file", &"diff.open_file", &"search.open_file", &"worktree.setup", &"search.replace", &"search.replace_all",
 	&"diff.replace", &"diff.replace_all", &"changes.save_file", &"changes.ignore"]
 ## Why Show in file manager is greyed on a deleted file.
 const NOT_ON_DISK: String = "The file isn't in the working copy"
@@ -50,7 +50,7 @@ const NOT_ON_DISK: String = "The file isn't in the working copy"
 ## are greyed "Disconnected from <host>"…
 const SSH_HOST_FAMILIES: PackedStringArray = ["repo.", "worktree.", "branch.", "commit.", "changes.",
 	"history.", "shelf.", "tag.", "remote.", "search.", "compare.", "file_history.", "blame.",
-	"line_history.", "conflict.", "stack.", "sync.", "operation.", "oplog.", "folded.", "tree.", "diff.",
+	"line_history.", "definition.", "conflict.", "stack.", "sync.", "operation.", "oplog.", "folded.", "tree.", "diff.",
 	"image.", "edit.undo", "edit.operation_log"]
 ## … except those that only show, select, move or copy what is shown, or
 ## work without the host.
@@ -3721,13 +3721,15 @@ func _ssh_gate(id: StringName) -> String:
 
 
 ## Opens the file the open action `open` opens with `how` (`OpenWith.launcher`):
-## Search's file as it is on disk, else the version the diff shows.
+## Search's file or the definition's as it is on disk, else the version the diff shows.
 func _open_with(open: StringName, how: Dictionary) -> void:
 	var page: RepoTab = current_page()
 	if page == null or page.session == null:
 		return
 	if open == &"search.open_file":
 		OpenWith.open_path(current_view().search().target_absolute(), how)
+	elif open == &"definition.open_file":
+		OpenWith.open_path(current_view().definition_absolute(), how)
 	else:
 		page.ops().open_version_with(_diff_slot(page), how)
 
@@ -4302,6 +4304,41 @@ func _register_search_actions() -> void:
 		if shown.call():
 			return ""
 		return "Switch to Search" if is_open.call() else "No search open"
+	# The name at the caret, or the one the menu was opened on, in any text
+	# diff, the blame or Search's preview.
+	var named: Callable = func() -> Dictionary:
+		return page.call().name_target() if is_ready.call() else {"reason": _repo_block()}
+	var unnamed: Callable = func() -> String: return String(named.call().get("reason", ""))
+	Actions.register(&"definition.open", "Find definition", "Search",
+			func() -> void: page.call().find_definition(named.call(), not Actions.by_pointer()),
+			PackedStringArray(["F12"]), func() -> bool: return named.call().has("name"), unnamed)
+	Actions.register(&"definition.uses", "Find uses", "Search",
+			func() -> void: page.call().find_uses(String(named.call()["name"])),
+			PackedStringArray(["Shift+F12"]), func() -> bool: return named.call().has("name"), unnamed)
+	# The Definitions tab: Back, and the selected definition's menu.
+	var followed: Callable = func() -> bool:
+		var tab: DefinitionsTab = page.call().definitions_tab() if is_ready.call() else null
+		return tab != null and tab.can_go_back()
+	Actions.register(&"definition.back", "Back to the previous name", "Search",
+			func() -> void: page.call().definitions_tab().go_back(), PackedStringArray(), followed,
+			_says("Follow a name in a definition first"))
+	var no_history: Callable = func() -> String:
+		return page.call().definition_reason(false) if is_ready.call() else _repo_block()
+	var no_file: Callable = func() -> String:
+		return page.call().definition_reason(true) if is_ready.call() else _repo_block()
+	var file_there: Callable = func() -> bool: return String(no_file.call()).is_empty()
+	Actions.register(&"definition.file_history", "File history", "Search",
+			func() -> void: page.call().show_definition_history(), PackedStringArray(),
+			func() -> bool: return String(no_history.call()).is_empty(), no_history)
+	Actions.register(&"definition.open_file", "Open", "Search",
+			func() -> void: _open_with(&"definition.open_file", {}), PackedStringArray(), file_there, no_file)
+	Actions.register(&"definition.show_file", "Show in file manager", "Search",
+			func() -> void: OS.shell_show_in_file_manager(page.call().definition_absolute()), PackedStringArray(),
+			file_there, no_file)
+	Actions.register(&"definition.copy_path", "Copy path", "Search",
+			func() -> void: _copy(page.call().definition_absolute()), PackedStringArray(),
+			func() -> bool: return is_ready.call() and not page.call().definition_row().is_empty(),
+			_says("Find a definition first"))
 	Actions.register(&"search.open", "Search in files…", "Search",
 			func() -> void: page.call().open_search(page.call().selected_line_text()),
 			PackedStringArray(["Ctrl+Shift+F"]), is_ready, _repo_block)

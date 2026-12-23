@@ -422,6 +422,17 @@ func open(text: String = "", scope: Variant = null, paths: Variant = null) -> vo
 	_run()
 
 
+## Searches for every use of `name` (the whole word, in its case, in every
+## file) in the commit `scope` names or, with an empty one, the working copy;
+## null keeps what it searched.
+func open_uses(name_text: String, scope: Variant) -> void:
+	_options.set_value("match_case", true)
+	_options.set_value("whole_word", true)
+	_options.set_value("regex", false)
+	_update_names_chip()
+	open(name_text, scope, PackedStringArray())
+
+
 func is_open() -> bool:
 	return _open
 
@@ -1340,7 +1351,7 @@ func file_history_reason() -> String:
 	var path: String = target_path()
 	if path.is_empty():
 		return "Select a match"
-	if searched_rev().is_empty() and _is_untracked(path):
+	if searched_rev().is_empty() and is_untracked(path):
 		return "Not committed yet"
 	return ""
 
@@ -1351,7 +1362,8 @@ func target_absolute() -> String:
 	return session.toplevel().path_join(path) if session != null and not path.is_empty() else ""
 
 
-func _is_untracked(path: String) -> bool:
+## Whether `path` is a new file git does not track.
+func is_untracked(path: String) -> bool:
 	if session == null:
 		return false
 	for change: Dictionary in session.status().get("changes", []):

@@ -6,6 +6,7 @@ use std::io::Read;
 use std::path::Path;
 
 use super::{unexpected, CliBackend};
+use crate::code_intel::TreeVersion;
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::search::{
     pcre_prefilter_safe, GrepParser, GrepRecord, SearchQuery, GREP_ARGS, GREP_CONFIG,
@@ -16,20 +17,65 @@ const READ_CHUNK: usize = 64 * 1024;
 /// The commit `query` searches (`None` for the working copy), never one
 /// that would reach git as a flag.
 fn searched_rev(query: &SearchQuery) -> Result<Option<&str>, GitError> {
-    match query.rev.as_deref().map(str::trim) {
-        Some(rev) if rev.is_empty() || rev.starts_with('-') => Err(GitError::new(
-            format!("grep {rev}"),
-            GitErrorKind::UnknownRevision,
-            format!("unknown revision `{rev}`"),
-        )),
-        rev => Ok(rev),
-    }
+    query.rev.as_deref().map(checked).transpose()
 }
 
 /// The mode git gives a submodule's entry in a tree.
 const GITLINK_MODE: &[u8] = b"160000";
 
+/// `rev`, unless it would reach git as a flag.
+fn checked(rev: &str) -> Result<&str, GitError> {
+    let rev = rev.trim();
+    if rev.is_empty() || rev.starts_with('-') {
+        return Err(GitError::new(
+            format!("grep {rev}"),
+            GitErrorKind::UnknownRevision,
+            format!("unknown revision `{rev}`"),
+        ));
+    }
+    Ok(rev)
+}
+
 impl CliBackend {
+    /// The files of `version` that have `word` (`git grep -l -w`).
+    pub(super) fn files_with_word(
+        &self,
+        toplevel: &Path,
+        version: &TreeVersion,
+        word: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        let mut cmd = self.runner.read(toplevel);
+        for setting in GREP_CONFIG {
+            cmd = cmd.args(["-c", setting]);
+        }
+        cmd = cmd.args(["grep", "--color=never", "-l", "-z", "-I", "-F", "-w"]);
+        let mut prefix = String::new();
+        cmd = match version {
+            TreeVersion::Working => cmd.args(["--untracked", "-e"]).arg(word),
+            TreeVersion::Index => cmd.args(["--cached", "-e"]).arg(word),
+            TreeVersion::Rev(rev) => {
+                let rev = checked(rev)?;
+                prefix = format!("{rev}:");
+                cmd.arg("-e").arg(word).arg(rev)
+            }
+        };
+        match cmd.arg("--").cancel_token(cancel).run() {
+            Ok(out) => Ok(out
+                .stdout
+                .split(|&b| b == 0)
+                .filter(|p| !p.is_empty())
+                .map(|p| {
+                    let path = String::from_utf8_lossy(p);
+                    path.strip_prefix(&prefix).unwrap_or(&path).to_owned()
+                })
+                .collect()),
+            // Nothing matched.
+            Err(err) if err.exit_code == Some(1) && err.stderr.trim().is_empty() => Ok(Vec::new()),
+            Err(err) => Err(err),
+        }
+    }
+
     /// The paths of the files `query` searches by name: the working copy's
     /// tracked and untracked files (ignored ones too with `ignored`; a
     /// deleted file may still be listed), or the files of `query.rev`'s

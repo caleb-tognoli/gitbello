@@ -80,6 +80,7 @@ mod blame;
 mod branch_delete;
 mod commit_groups;
 mod compare;
+mod definitions;
 mod draft;
 mod fast_forward;
 mod fetch_times;
@@ -142,6 +143,8 @@ pub use compare::{
     CompareState, COMPARE_COMMIT_JOB_LABEL, COMPARE_DIFF_JOB_LABEL, COMPARE_JOB_LABEL,
     RESTORE_FROM_JOB_LABEL,
 };
+use definitions::apply_definitions;
+pub use definitions::{DefinitionsState, DEFINITIONS_JOB_LABEL};
 use draft::{
     apply_draft, git_diff_shown, sync_conflict_draft, sync_draft, sync_search_draft, DraftSlot,
     SaveUndo,
@@ -509,6 +512,8 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | REBASE_CHECK_JOB_LABEL
         | PICK_CHECK_JOB_LABEL
         | IGNORE_PREVIEW_JOB_LABEL => (Interactive, true),
+        // Each view has its own.
+        DEFINITIONS_JOB_LABEL => (Interactive, false),
         OPEN_JOB_LABEL
         | OLD_FILE_JOB_LABEL
         | LINE_STATES_JOB_LABEL
@@ -697,6 +702,12 @@ pub enum RuntimeEvent {
     /// The line history opened in `view` with [`Runtime::open_line_history`]
     /// started, was read (again), failed or was cancelled.
     LineHistoryChanged {
+        repo: PathBuf,
+        view: String,
+    },
+    /// The definitions looked up with [`Runtime::find_definitions`] started
+    /// loading, were found, failed, or another lookup or definition shows.
+    DefinitionsChanged {
         repo: PathBuf,
         view: String,
     },
@@ -1261,6 +1272,8 @@ pub struct RepoState {
     file_history: Option<FileHistoryState>,
     /// By the view whose panel shows it.
     line_histories: BTreeMap<String, LineHistoryState>,
+    /// By view: the lookup shown last, those Back returns to before it.
+    definitions: HashMap<String, Vec<DefinitionsState>>,
     blame: Option<BlameState>,
     /// What each diff and the blame find (see [`find`]).
     finds: Finds,
@@ -1426,6 +1439,7 @@ impl RepoState {
             compare_diff: None,
             file_history: None,
             line_histories: BTreeMap::new(),
+            definitions: HashMap::new(),
             blame: None,
             finds: Finds::default(),
             repo_search: None,
@@ -6511,6 +6525,10 @@ impl Runtime {
             apply_line_history(&self.scheduler, state, job, kind, &repo, out);
             return;
         }
+        if label == DEFINITIONS_JOB_LABEL {
+            apply_definitions(state, job, kind, &repo, out);
+            return;
+        }
         if label == COMPARE_JOB_LABEL || label == COMPARE_COMMIT_JOB_LABEL {
             apply_compare(state, &label, kind, &repo, out);
             refresh_streams(
@@ -7491,6 +7509,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::FileVersionsNamed { .. }
         | JobOutput::BlamedVersion(_)
         | JobOutput::LineHistory(_)
+        | JobOutput::Definitions(_)
         | JobOutput::ShelfFiles(..)
         | JobOutput::ShelfDropped { .. }
         | JobOutput::ShelfMoved(_)

@@ -434,6 +434,8 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+/ | Settings → Keyboard |
 | Ctrl+F | find: in the focused diff or Blame, Find in file; else the current view's filter or search field |
 | Ctrl+Shift+F | Search in files (the selected text, else the last search) |
+| F12, Ctrl+click | find the definition of the name at the caret, or clicked, in a diff, Blame or Search's preview |
+| Shift+F12 | find its uses, in Search |
 | Alt+Down | the focused field's options popover |
 | Ctrl+Enter | commit |
 | Ctrl+Shift+Enter | commit and push |

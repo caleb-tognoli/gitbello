@@ -1459,6 +1459,17 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<(), GitError> {
         Err(unsupported("search in repo"))
     }
+    /// The files of `version` that have `word` as a whole word, `/`-separated,
+    /// in path order (binary ones left out).
+    fn files_with_word(
+        &self,
+        _toplevel: &Path,
+        _version: &crate::code_intel::TreeVersion,
+        _word: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        Err(unsupported("find definitions"))
+    }
     /// Search in repo's name pass: the paths of the files `query` names
     /// (the working copy's tracked and untracked files, or `query.rev`'s),
     /// `/`-separated, in no set order.
@@ -4513,6 +4524,16 @@ impl GitBackend for CliBackend {
         sink: &mut dyn FnMut(crate::search::GrepRecord) -> bool,
     ) -> Result<(), GitError> {
         self.stream_grep(toplevel, query, cancel, sink)
+    }
+
+    fn files_with_word(
+        &self,
+        toplevel: &Path,
+        version: &crate::code_intel::TreeVersion,
+        word: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<String>, GitError> {
+        CliBackend::files_with_word(self, toplevel, version, word, cancel)
     }
 
     fn list_search_paths(

@@ -571,6 +571,139 @@ func search_in_scope() -> Variant:
 	return {}
 
 
+## Opens Search on every use of `name_text`, in the version on screen
+## (`search_in_scope`).
+func find_uses(name_text: String) -> void:
+	if session == null:
+		return
+	var scope: Variant = search_in_scope()
+	_open_tab(View.SEARCH)
+	_pending_restore.erase(View.SEARCH)
+	_search.open_uses(name_text, scope)
+	show_view(View.SEARCH)
+	_search.focus_field()
+
+
+## Looks up where the name of `target` (`name_target`) is defined, in the
+## panel under the view's diff; `move_focus` puts the keyboard in it.
+func find_definition(target: Dictionary, move_focus: bool = true) -> void:
+	if session == null or not target.has("name"):
+		return
+	var panel: BottomPanel = panel_of(view)
+	var diff: DiffView = _named_diff()
+	# A name in the panel's own code: the panel stays on its diff.
+	if not panel.is_ancestor_of(diff):
+		_panel_diffs[view] = weakref(diff)
+	(panel.content_of(DefinitionsTab.ID) as DefinitionsTab).open_on(target)
+	panel.show_content(DefinitionsTab.ID, move_focus)
+
+
+## View `which`'s Definitions while its tab is open, or null.
+func definitions_tab(which: View = view) -> DefinitionsTab:
+	if not _panels.has(which) or not _panels[which].open_contents().has(DefinitionsTab.ID):
+		return null
+	return _panels[which].content_of(DefinitionsTab.ID) as DefinitionsTab
+
+
+## The selected definition of the current view (`DefinitionsTab.menu_row`).
+func definition_row() -> Dictionary:
+	var tab: DefinitionsTab = definitions_tab()
+	return tab.menu_row() if tab != null else {}
+
+
+## The selected definition's file in the working copy, or "" without one.
+func definition_absolute() -> String:
+	var tab: DefinitionsTab = definitions_tab()
+	return tab.absolute_path() if tab != null else ""
+
+
+## Why the selected definition has no file history or no file on disk to
+## open (`on_disk`), a key, or "".
+func definition_reason(on_disk: bool) -> String:
+	var row: Dictionary = definition_row()
+	if row.is_empty():
+		return "Find a definition first"
+	var source: String = String(row["source"])
+	if on_disk:
+		return "Searched a commit" if not source.is_empty() and not source.begins_with(":") else ""
+	return "Not committed yet" if source.is_empty() and _search.is_untracked(String(row["path"])) else ""
+
+
+## File history of the selected definition's file in the version it was
+## found in, on its line.
+func show_definition_history() -> void:
+	var row: Dictionary = definition_row()
+	if row.is_empty():
+		return
+	var source: String = String(row["source"])
+	if source.begins_with(":") or source in ["HEAD", String(session.status().get("oid", ""))]:
+		source = ""
+	open_file_history(String(row["path"]), source, "", int(row["line"]) - 1)
+
+
+## The name at the caret of the focused diff, blame or preview (or the one
+## its menu was opened on) and the version it is read in: `{name, path,
+## source ("" the working copy, ":index", or a commit), line (from 1),
+## column, follow (picked in the code of the Definitions tab)}`; `{reason}`
+## without one. A removed line is read in the old version.
+func name_target() -> Dictionary:
+	if session == null or not session.is_ready():
+		return {"reason": "Loading the repository"}
+	var diff: DiffView = _named_diff()
+	if diff == null or not diff.is_visible_in_tree():
+		return {"reason": "Open a text diff first"}
+	var found: Dictionary = diff.caret_name()
+	if found.is_empty():
+		return {"reason": "Put the caret on a name"}
+	var row: int = int(found["row"])
+	var side: int = int(found["side"])
+	var shown: Dictionary = diff.side_line(row, side)
+	var old_side: bool = int(shown.get("new", 0)) <= 0 or (diff.side_by_side and side == 0 and int(shown.get("old", 0)) > 0)
+	var version: Dictionary = _version_of(diff, old_side)
+	return {"name": found["name"], "path": version["path"], "source": version["source"],
+		"line": int(shown.get("old" if old_side else "new", 0)), "column": diff.file_column(row, int(found["start"])),
+		"follow": DefinitionsTab.of(diff) != null}
+
+
+## The diff names are read in: the focused one, else the view's.
+func _named_diff() -> DiffView:
+	var focused: DiffView = get_viewport().gui_get_focus_owner() as DiffView
+	if focused != null and is_ancestor_of(focused):
+		return focused
+	return _search.preview() if view == View.SEARCH else _focused_diff()
+
+
+## The file and version `diff` shows on its old or new side: `{path, source}`.
+func _version_of(diff: DiffView, old_side: bool) -> Dictionary:
+	if diff is BlameView:
+		var blamed: Dictionary = session.blame_info()
+		return {"path": String(blamed.get("path", "")), "source": String(blamed.get("oid", ""))}
+	if diff is SearchPreview:
+		return {"path": _search.target_path(), "source": _search.searched_rev()}
+	if DefinitionsTab.of(diff) != null:
+		return DefinitionsTab.of(diff).menu_row()
+	var lines_tab: LineHistoryTab = line_history_tab()
+	if lines_tab != null and diff == lines_tab.code():
+		return lines_tab.shown_version(old_side)
+	var panel: DiffPanel = DiffPanel.of(diff)
+	var info: Dictionary = panel.diff_info() if panel != null else {}
+	var kind: String = String(info.get("kind", ""))
+	var source: String = ""
+	if old_side:
+		match kind:
+			"unstaged":
+				source = ":index"
+			"staged", "head":
+				source = "HEAD"
+			_:
+				source = String(info.get("parent", ""))
+	elif kind == "staged":
+		source = ":index"
+	elif kind == "commit":
+		source = String(info.get("oid", ""))
+	return {"path": String(info.get("old_path" if old_side else "path", "")), "source": source}
+
+
 ## The file Search in ▸ and Leave out ▸ list: Search's file under the menu,
 ## else the file a file menu acts on.
 func search_in_file() -> String:
@@ -815,6 +948,7 @@ func panel_of(which: View) -> BottomPanel:
 	var split: BottomSplit = _panel_split(which)
 	if not split.lines_span.is_valid():
 		split.lines_span = _acted_lines
+		split.covered_bottom = _covered_bottom
 		split.scroll_lines = _scroll_acted_lines
 		split.height_changed.connect(func() -> void:
 			Core.set_repo_ui_state(PANES_KEY, "panel_height", split.panel_height)
@@ -825,9 +959,16 @@ func panel_of(which: View) -> BottomPanel:
 	lines.lines_requested.connect(_go_to_lines.bind(which))
 	panel.add_content(lines)
 	lines.drag_ended.connect(_on_split_dragged.bind(lines))
+	var definitions: DefinitionsTab = DefinitionsTab.new(String(View.find_key(which)).to_lower())
+	definitions.session = session
+	definitions.uses_requested.connect(find_uses)
+	panel.add_content(definitions)
+	definitions.drag_ended.connect(_on_split_dragged.bind(definitions))
 	panel.closed.connect(func(id: StringName) -> void:
 		if id == LineHistoryTab.ID:
-			lines.end())
+			lines.end()
+		elif id == DefinitionsTab.ID:
+			definitions.end())
 	_restore_panel_sizes(which, pane_sizes(_repo_key()))
 	return panel
 
@@ -897,7 +1038,7 @@ func _panel_split(which: View) -> BottomSplit:
 func _restore_panel_sizes(which: View, saved: Dictionary) -> void:
 	_panel_split(which).panel_height = int(saved.get("panel_height",
 			get_theme_constant(&"default_height", BottomPanel.THEME_TYPE)))
-	for content: StringName in [LineHistoryTab.ID]:
+	for content: StringName in [LineHistoryTab.ID, DefinitionsTab.ID]:
 		_panels[which].content_of(content).set_list_width(int(saved.get("panel_list_width",
 				get_theme_constant(&"default_list_width", BottomPanel.THEME_TYPE))))
 
@@ -929,6 +1070,12 @@ func _acted_lines() -> Vector2:
 		return Vector2.ZERO
 	var from: float = diff.global_position.y - _panel_split(view).global_position.y - diff.scroll_offset()
 	return Vector2(from + diff.row_top(rows[0]), from + diff.row_top(rows[rows.size() - 1]) + diff.row_height())
+
+
+## How much of the diff's bottom its sideways bar lies over.
+func _covered_bottom() -> float:
+	var diff: DiffView = _panel_diff(view)
+	return diff.sideways_bar_height() if diff != null and diff.scroll_axes().x > 0 else 0.0
 
 
 func _scroll_acted_lines(by: float) -> void:

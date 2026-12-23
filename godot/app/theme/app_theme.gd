@@ -1930,6 +1930,10 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"default_height", &"BottomPanel", 260)
 	theme.set_constant(&"default_list_width", &"BottomPanel", 360)
 	theme.set_constant(&"min_list_width", &"BottomPanel", 180)
+	# Its Definitions tab: two lines a row, the second one small.
+	theme.set_constant(&"row_height", &"DefinitionsList", 42)
+	theme.set_constant(&"line_gap", &"DefinitionsList", 1)
+	theme.set_font_size(&"font_size", &"DefinitionsList", 12)
 	_variation(theme, &"BottomPanelStrip", &"PanelContainer")
 	var panel_strip: StyleBoxFlat = _box(p.background, 0, Vector4(0, 0, 10, 0))
 	panel_strip.border_color = p.border

@@ -179,6 +179,10 @@ impl RepoSession {
     /// read (again), failed or was cancelled (`line_history_info`).
     #[signal]
     fn line_history_changed(view: GString);
+    /// The name `find_definitions` looks up for `view` started, was found,
+    /// failed, or another lookup or definition shows (`definitions_info`).
+    #[signal]
+    fn definitions_changed(view: GString);
     /// The search has more lines, ended, failed or ran again, or its
     /// selection or folded files changed (`repo_search_info`, `repo_search_rows`).
     #[signal]
@@ -4248,6 +4252,82 @@ impl RepoSession {
         })
         .flatten()
         .unwrap_or_default()
+    }
+
+    /// Looks up where `name`, picked at `line` (from 1) and `column` (of the
+    /// shown text) of `path`, is defined in the files of `source`: "" the
+    /// working copy, ":index", else a commit. `view` names the view it is
+    /// for, which has its own lookups. `follow` keeps the lookup
+    /// before it for `definitions_back`. `definitions_changed` follows;
+    /// false when nothing was asked (the same is already being looked up).
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn find_definitions(
+        &self,
+        view: GString,
+        name: GString,
+        path: GString,
+        source: GString,
+        line: i64,
+        column: i64,
+        follow: bool,
+    ) -> bool {
+        use gitbello_core::code_intel::{Origin, TreeVersion};
+        let version = match source.to_string().as_str() {
+            "" => TreeVersion::Working,
+            ":index" => TreeVersion::Index,
+            rev => TreeVersion::Rev(rev.to_owned()),
+        };
+        let origin = (!path.is_empty()).then(|| Origin {
+            path: PathBuf::from(path.to_string()),
+            line: u32::try_from(line).unwrap_or(0),
+            column: usize::try_from(column).unwrap_or(0),
+            text: None,
+        });
+        let (view, name) = (view.to_string(), name.to_string());
+        runtime_cell::with(|rt| {
+            rt.find_definitions(&self.key, &view, &name, version, origin, follow)
+        })
+        .flatten()
+        .is_some()
+    }
+
+    /// See `convert::definitions_info`.
+    #[func]
+    fn definitions_info(&self, view: GString) -> VarDictionary {
+        let view = view.to_string();
+        self.read(|s| convert::definitions_info(Some(s), &view))
+            .unwrap_or_else(|| convert::definitions_info(None, &view))
+    }
+
+    /// See `convert::definition_lines`.
+    #[func]
+    fn definition_lines(&self, view: GString, start: i64, count: i64) -> Array<VarDictionary> {
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| convert::definition_lines(s, &view.to_string(), start, count))
+            .unwrap_or_default()
+    }
+
+    /// Shows the code of row `index` of `definitions_info`.
+    #[func]
+    fn select_definition(&self, view: GString, index: i64) {
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        runtime_cell::with(|rt| rt.select_definition(&self.key, &view.to_string(), index));
+    }
+
+    /// Returns to the lookup before this one; false when there is none.
+    #[func]
+    fn definitions_back(&self, view: GString) -> bool {
+        runtime_cell::with(|rt| rt.definitions_back(&self.key, &view.to_string())).unwrap_or(false)
+    }
+
+    /// Ends the lookups; one still running is cancelled.
+    #[func]
+    fn close_definitions(&self, view: GString) {
+        runtime_cell::with(|rt| rt.close_definitions(&self.key, &view.to_string()));
     }
 
     #[func]

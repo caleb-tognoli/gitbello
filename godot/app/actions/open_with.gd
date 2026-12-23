@@ -53,15 +53,18 @@ static func absolute(node: Node, path: String) -> String:
 ## "Default app" before, left out when the type has none; the other apps;
 ## Other app…), a divider, then the file's web host (`web`, &"" for none).
 ## Without a file to open (`open` greyed) only `open` and `web`. Returns
-## `{entries, labels, icons, tooltips}`.
-static func family_parts(open: StringName, web: StringName) -> Dictionary:
+## `{entries, labels, icons, tooltips}`. `file` (absolute) stands in for
+## `target`'s.
+static func family_parts(open: StringName, web: StringName, file: String = "") -> Dictionary:
 	var labels: Dictionary = {open: _t("Default app"), OTHER_APP: _t("Other app…")}
 	var icons: Dictionary = {}
 	var tooltips: Dictionary = {}
 	var mine: Array = []
 	if web != &"":
 		mine.append(web)
-	var path: String = String(target.call()) if target.is_valid() else ""
+	var path: String = file
+	if path.is_empty() and target.is_valid():
+		path = String(target.call())
 	var action: ActionRegistry.Action = Actions.get_action(open)
 	if path.is_empty() or action == null or not action.is_enabled():
 		var plain: Array = [open]

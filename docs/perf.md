@@ -1927,3 +1927,23 @@ the After runs; they now start beside the history load, for its rows' chips.
 
 The total work is the same: each open worktree still reads every worktree's badge
 and the merged branches on its own.
+
+## Finding definitions
+
+`gitbello-cli definitions <root> <name> --time` (release build, Windows, git 2.53.0, warm disk
+cache), the whole lookup, process start left out. A lookup is one `git grep -l -w`, then the
+files it names read and scanned; at a commit the files come through `git cat-file --batch`.
+
+| Repository | Name | Definitions | Working copy | At `HEAD` |
+|---|---|---|---|---|
+| this one (1,984 files) | `run_action` | 1 | 155 ms | 389 ms |
+| | `Runtime` | 2 | 154 ms | 363 ms |
+| | `update` | 2 | 106 ms | 210 ms |
+| | `open_at` | 4 | 328 ms | 882 ms |
+| | `new` | 98 | 365 ms | 1,000 ms |
+| | none | 0 | 92 ms | 132 ms |
+| a game (3,292 files) | `_process` | 44 | 178 ms | 356 ms |
+| | `_ready` | 100+ | 193 ms | 439 ms |
+
+The first lookup after a boot waits for the disk: `_ready` took 10 s in the working copy and
+3 s at `HEAD` there. Scanning is a small part: a 28 KB GDScript file takes 1.2 ms.

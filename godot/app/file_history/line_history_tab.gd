@@ -205,6 +205,21 @@ func code() -> DiffView:
 	return _code
 
 
+## The file and version the shown change has on its old or new side:
+## `{path, source}` ("" the working copy, or a commit).
+func shown_version(old_side: bool) -> Dictionary:
+	if _shown.is_empty():
+		return {"path": "", "source": ""}
+	var picked: String = _shown[_shown.size() - 1] if old_side else _shown[0]
+	var row: Dictionary = _list.row_data(_list.row_of(picked))
+	var path: String = String(row.get("path", _info.get("path", "")))
+	if not old_side or _shown.size() > 1:
+		return {"path": path, "source": _oid(picked)}
+	var original: String = String(row.get("original_path", ""))
+	return {"path": original if not original.is_empty() else path,
+		"source": "HEAD" if picked == "working" else picked + "^"}
+
+
 ## The rows' menu, for tests.
 func menu() -> ActionMenu:
 	return _menu
@@ -280,17 +295,8 @@ func _update_header() -> void:
 func _fit_file() -> void:
 	if not is_node_ready():
 		return
-	var line: HBoxContainer = _file.get_parent() as HBoxContainer
-	var gap: float = float(line.get_theme_constant(&"separation"))
-	var room: float = _list_area.size.x - _details.get_theme_stylebox(&"panel").get_minimum_size().x
-	for control: Control in [_lines, _version]:
-		if control.visible:
-			room -= control.get_combined_minimum_size().x + gap
-	var text_width: float = ceilf(_file.get_theme_font(&"font").get_string_size(_file.text, HORIZONTAL_ALIGNMENT_LEFT, -1,
-			_file.get_theme_font_size(&"font_size")).x) + 1.0
-	_count.visible = int(_info.get("count", 0)) > 0 \
-			and room >= text_width + gap + _count.get_combined_minimum_size().x
-	_file.custom_minimum_size.x = clampf(room, 0.0, text_width)
+	fit_details(_file.get_parent() as HBoxContainer, _file, _count, int(_info.get("count", 0)) > 0,
+			_list_area.size.x - _details.get_theme_stylebox(&"panel").get_minimum_size().x)
 
 
 func _on_selection() -> void:
