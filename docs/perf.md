@@ -1897,6 +1897,16 @@ The walks whose operations make many calls run over 5 s for that reason alone:
 restoring one file of a shelf makes 50 calls (about 35 for the rewrite), commit
 and amend 66.
 
+A scan is one round trip however many folders it walks:
+`gitbello-cli home-bench ssh://gbdocker/home/git/big --ssh-config <file>`, three
+runs each, on 2,121 folders holding 40 repositories (depth 3), the time to
+connect included.
+
+| Host's replies | Scan |
+|---|---|
+| raw | 169–174 ms |
+| 50 ms later | 820–825 ms |
+
 ## The shown worktree's jobs first
 
 The scheduler starts the reads of the worktree on screen before the other

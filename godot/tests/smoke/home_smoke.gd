@@ -190,6 +190,7 @@ func run() -> void:
 		Core.library_remove(scan_root.path_join(repo_name))
 	ops.scan(scan_root)
 	var scan: ScanDialog = ops.scan_dialog()
+	expect(scan.running(), "a folder handed to it is scanned at once")
 	expect(await wait_until(func() -> bool: return not scan.running() and scan.rows().size() == 2),
 			"the scan finds two repositories")
 	expect_eq(scan.checked().size(), 2, "new repositories start checked")
@@ -198,6 +199,16 @@ func run() -> void:
 	scan.get_ok_button().pressed.emit()
 	expect(_in_library(scan_root.path_join("one")) and not _in_library(scan_root.path_join("three")),
 			"Add selected adds the checked repositories")
+	scan.hide()
+	Actions.run_action(&"repo.scan")
+	expect(scan.visible and not scan.running() and Paths.same(scan.where().folder(), scan_root),
+			"Scan opens on the folder scanned last and waits")
+	scan.where().type_folder(scan_root.path_join("missing"))
+	expect(scan.scan_button().disabled, "Scan is greyed on a missing folder")
+	scan.where().pick_folder(scan_root)
+	scan.where().submitted.emit()
+	expect(scan.running(), "Enter in the folder scans it")
+	scan.hide()
 
 	# Clone: a row while it runs, then the clone opens from Home.
 	Actions.run_action(&"home.open")

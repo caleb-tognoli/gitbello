@@ -683,7 +683,7 @@ func _clone_row(clone: Dictionary) -> PanelContainer:
 	line.add_child(_icon(&"GitFetch"))
 	var error: String = String(clone["error"])
 	var title: Label = _label((tr("Cloning %s") if error.is_empty() else tr("Could not clone %s")) % String(clone["name"]), &"")
-	title.tooltip_text = String(clone["url"])
+	title.tooltip_text = "%s\n%s" % [String(clone["url"]), _shown_path(String(clone["path"]))]
 	title.mouse_filter = Control.MOUSE_FILTER_PASS
 	line.add_child(title)
 	if error.is_empty():
@@ -707,6 +707,8 @@ func _clone_row(clone: Dictionary) -> PanelContainer:
 		message.mouse_filter = Control.MOUSE_FILTER_PASS
 		line.add_child(message)
 		line.add_child(_small_button("Retry", func() -> void: ops.retry_clone(job)))
+		if not Core.ssh_location(String(clone["path"])).is_empty():
+			line.add_child(_small_button("Open terminal", func() -> void: ops.open_clone_terminal(job)))
 		line.add_child(_small_button("Dismiss", func() -> void: ops.dismiss_clone(job)))
 	panel.add_child(line)
 	return panel

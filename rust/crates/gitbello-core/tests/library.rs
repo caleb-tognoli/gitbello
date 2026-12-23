@@ -13,8 +13,9 @@ use gitbello_core::library::{path_key, FILE_NAME};
 use gitbello_core::new_repo::{CloneOptions, CreateOptions, FIRST_COMMIT_MESSAGE};
 use gitbello_core::runtime::{normalize, JobState, Runtime, RuntimeEvent};
 use gitbello_core::scan;
+use gitbello_core::ssh;
 use support::rt::{finish, poll_until, result, succeed};
-use support::{path_arg, TempDir, TestRepo};
+use support::{host_url, path_arg, TempDir, TestRepo};
 
 fn runtime(repo: &TestRepo) -> Runtime {
     let mut config = Config::default();
@@ -273,7 +274,10 @@ fn scans_find_repositories_and_fold_worktrees() {
     #[cfg(windows)]
     let _ = std::os::windows::fs::symlink_dir(root, root.join("loop"));
 
-    let hits = scan::scan(root, scan::DEFAULT_DEPTH, &CancelToken::new(), |_, _| {});
+    let scan_to = |root: &Path, depth: usize| {
+        scan::scan(root, depth, &CancelToken::new(), |_, _| {}).expect("a scan")
+    };
+    let hits = scan_to(root, scan::DEFAULT_DEPTH);
     let found: Vec<(PathBuf, usize, bool)> = hits
         .iter()
         .map(|h| (h.path.clone(), h.worktrees.len(), h.bare))
@@ -287,11 +291,52 @@ fn scans_find_repositories_and_fold_worktrees() {
     assert!(find(&bare).is_some_and(|h| h.bare));
 
     // Deeper scans reach the deep one; a cancelled scan stops at once.
-    let deeper = scan::scan(root, 4, &CancelToken::new(), |_, _| {});
+    let deeper = scan_to(root, 4);
     assert_eq!(deeper.len(), 4);
     let cancelled = CancelToken::new();
     cancelled.cancel();
-    assert!(scan::scan(root, 4, &cancelled, |_, _| {}).is_empty());
+    let stopped = scan::scan(root, 4, &cancelled, |_, _| {}).unwrap_err();
+    assert_eq!(stopped.kind, GitErrorKind::Cancelled);
+    assert!(scan::scan(&root.join("gone"), 4, &CancelToken::new(), |_, _| {}).is_err());
+
+    // On a host (the stand-in): the same repositories with the same
+    // worktrees, `alpha`'s main repository named by git as `C:/…` there.
+    ssh::enable_stand_in();
+    let on_host = |path: &Path| host_url("scan.standin", &normalize(path));
+    let named = |hits: &[scan::ScanHit], url: &dyn Fn(&Path) -> PathBuf| {
+        let mut out: Vec<_> = hits
+            .iter()
+            .map(|h| {
+                let worktrees: Vec<PathBuf> = h.worktrees.iter().map(|w| url(w)).collect();
+                (url(&h.path), worktrees, h.bare)
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let mut counts = (0, 0);
+    for depth in [scan::DEFAULT_DEPTH, 4] {
+        let there = scan::scan(
+            &on_host(root),
+            depth,
+            &CancelToken::new(),
+            |folders, found| {
+                counts = (folders, found);
+            },
+        )
+        .expect("a scan on the host");
+        assert_eq!(
+            named(&there, &Path::to_path_buf),
+            named(&scan_to(root, depth), &on_host),
+        );
+    }
+    assert!(counts.0 > 5 && counts.1 >= 4, "{counts:?}");
+    let gone = on_host(root).join("gone");
+    let missing = scan::scan(&gone, 3, &CancelToken::new(), |_, _| {}).unwrap_err();
+    assert_eq!(missing.kind, GitErrorKind::Io);
+    let offline = Path::new("ssh://offline.standin/srv");
+    let refused = scan::scan(offline, 3, &CancelToken::new(), |_, _| {}).unwrap_err();
+    assert_eq!(refused.kind, GitErrorKind::SshConnect);
 
     // Through the runtime, with progress and the hits taken once.
     let mut rt = runtime(&fixture);

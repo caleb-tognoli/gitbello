@@ -232,6 +232,8 @@ pub struct Config {
     pub clone_folder: Option<PathBuf>,
     /// The parent folder of the last clone.
     pub last_clone_folder: Option<PathBuf>,
+    /// The folder last scanned for repositories (`ssh://…` on a host).
+    pub last_scan_folder: Option<PathBuf>,
     pub theme: ThemeChoice,
     /// UI language; `System` follows the OS locale.
     pub language: LanguageChoice,
@@ -400,6 +402,7 @@ impl Default for Config {
             terminal_command: None,
             clone_folder: None,
             last_clone_folder: None,
+            last_scan_folder: None,
             theme: ThemeChoice::System,
             language: LanguageChoice::System,
             accent: None,
@@ -547,6 +550,7 @@ const KEYS: &[&str] = &[
     "terminal_command",
     "clone_folder",
     "last_clone_folder",
+    "last_scan_folder",
     "theme",
     "language",
     "accent",
@@ -664,6 +668,9 @@ impl Config {
                 .filter(|c| !c.trim().is_empty())
                 .map(PathBuf::from),
             last_clone_folder: take_string(&mut table, "last_clone_folder")?
+                .filter(|c| !c.trim().is_empty())
+                .map(PathBuf::from),
+            last_scan_folder: take_string(&mut table, "last_scan_folder")?
                 .filter(|c| !c.trim().is_empty())
                 .map(PathBuf::from),
             theme: match take_string(&mut table, "theme")? {
@@ -786,6 +793,7 @@ impl Config {
         for (key, folder) in [
             ("clone_folder", &self.clone_folder),
             ("last_clone_folder", &self.last_clone_folder),
+            ("last_scan_folder", &self.last_scan_folder),
         ] {
             if let Some(folder) = folder {
                 table.insert(key.into(), path_value(folder));
@@ -1283,6 +1291,7 @@ mod tests {
             terminal_command: Some("wt -d \"{path}\"".into()),
             clone_folder: Some(PathBuf::from("D:\\cödé")),
             last_clone_folder: Some(PathBuf::from("/home/ädä/src")),
+            last_scan_folder: Some(PathBuf::from("ssh://me@box/~/cödé")),
             theme: ThemeChoice::Dark,
             language: LanguageChoice::Italian,
             accent: Some("#e0569a".into()),

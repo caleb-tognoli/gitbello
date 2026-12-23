@@ -203,6 +203,8 @@ impl RepoEntry {
 #[derive(Debug, Clone, Default, PartialEq)]
 struct HostEntry {
     config: HostConfig,
+    /// The folder last cloned into there.
+    clone_folder: Option<String>,
     extra: Table,
 }
 
@@ -279,6 +281,22 @@ impl RepoLibrary {
         }
         entry.config.forward_agent = forward;
         ssh::configure_host(host, entry.config);
+        true
+    }
+
+    /// The folder last cloned into on `host` (a host path).
+    pub fn clone_folder(&self, host: &Host) -> Option<&str> {
+        self.hosts.get(&host.key())?.clone_folder.as_deref()
+    }
+
+    /// Keeps `folder` as the one last cloned into on `host`. Returns whether
+    /// it changed.
+    pub fn set_clone_folder(&mut self, host: &Host, folder: &str) -> bool {
+        let entry = self.hosts.entry(host.key()).or_default();
+        if entry.clone_folder.as_deref() == Some(folder) {
+            return false;
+        }
+        entry.clone_folder = Some(folder.to_owned());
         true
     }
 
@@ -520,6 +538,9 @@ impl RepoLibrary {
                 "forward_agent".into(),
                 Value::Boolean(entry.config.forward_agent),
             );
+            if let Some(folder) = &entry.clone_folder {
+                table.insert("clone_folder".into(), Value::String(folder.clone()));
+            }
             hosts.insert(key.clone(), Value::Table(table));
         }
         if !hosts.is_empty() {
@@ -559,10 +580,15 @@ fn parse_hosts(value: Option<Value>) -> BTreeMap<String, HostEntry> {
                 return None;
             };
             let forward_agent = matches!(extra.remove("forward_agent"), Some(Value::Boolean(true)));
+            let clone_folder = match extra.remove("clone_folder") {
+                Some(Value::String(folder)) if !folder.trim().is_empty() => Some(folder),
+                _ => None,
+            };
             Some((
                 host.key(),
                 HostEntry {
                     config: HostConfig { forward_agent },
+                    clone_folder,
                     extra,
                 },
             ))

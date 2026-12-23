@@ -222,8 +222,8 @@ pub use shelf_ops::{
 };
 use shelf_ops::{ShelfOpsState, ShelfUndo};
 pub use ssh_hosts::{
-    host_state, SshCheck, SshOutput, SSH_CHECK_JOB_LABEL, SSH_FOLDERS_JOB_LABEL,
-    SSH_LANE_JOB_LABEL, SSH_TRUST_JOB_LABEL,
+    form_location, host_state, SshCheck, SshFolder, SshOutput, SSH_CHECK_JOB_LABEL,
+    SSH_FOLDERS_JOB_LABEL, SSH_FOLDER_JOB_LABEL, SSH_LANE_JOB_LABEL, SSH_TRUST_JOB_LABEL,
 };
 use stack::StackState;
 pub use stack::{
@@ -285,6 +285,7 @@ pub const REPOSITORY_JOB_LABELS: &[&str] = &[
     LOCATION_JOB_LABEL,
     TRUST_FOLDER_JOB_LABEL,
     SSH_CHECK_JOB_LABEL,
+    SSH_FOLDER_JOB_LABEL,
     SSH_TRUST_JOB_LABEL,
     SSH_FOLDERS_JOB_LABEL,
 ];
@@ -3287,9 +3288,12 @@ impl Runtime {
     }
 
     /// Clones a repository in the background. It joins the library when the
-    /// job succeeds; open it after.
+    /// job succeeds; open it after. An `ssh://` path clones on that host,
+    /// with its git and its sign-in. The parent folder is remembered for the
+    /// next clone, a host's with the host.
     pub fn clone_repository(&mut self, url: &str, path: &Path, options: CloneOptions) -> JobId {
         let path = normalize(path);
+        self.remember_clone_folder(&path);
         let url = url.to_owned();
         self.scheduler.submit(JobSpec::write(
             path,
@@ -3545,15 +3549,14 @@ impl Runtime {
     /// and the end come as [`RuntimeEvent::Job`], the hits from
     /// [`Runtime::take_scan`].
     pub fn scan(&mut self, root: &Path, depth: usize) -> JobId {
+        self.config.last_scan_folder = Some(root.to_path_buf());
+        let _ = self.save_config();
         self.scheduler
             .submit(JobSpec::read(normalize(root), SCAN_JOB_LABEL, move |ctx| {
                 let mut sink = ctx.progress_sink();
                 let hits = scan::scan(ctx.repo(), depth, ctx.cancel_token(), |folders, found| {
                     sink(scan_progress(folders, found));
-                });
-                if ctx.is_cancelled() {
-                    return Err(GitError::new("scan", GitErrorKind::Cancelled, ""));
-                }
+                })?;
                 Ok(JobOutput::Scan(hits))
             }))
     }

@@ -5,7 +5,8 @@ extends SmokeTest
 ## suggests the library's hosts, lists a host's folders, checks a
 ## repository, shows newkey.standin's key with Trust and passes once
 ## trusted; a row's host chip and `user@host:/path`; offline.standin's row
-## label with Retry; Forward my ssh agent saved for the host.
+## label with Retry; Forward my ssh agent saved for the host;
+## Clone onto a host and Scan of a host's folders through the location chip.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -95,8 +96,76 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return main.tab_count() == 1), "the repository opens in a tab")
 	expect_eq(main.tab_bar().host_at(main.tab_bar().current_tab), "newkey.standin", "its tab shows the host chip")
 
+	await _check_clone(main, repo)
+	await _check_scan(ops, repo)
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## Clone onto a host: the chip, its last folder, the check row, a taken
+## folder, an unknown key and the clone; a failed one keeps its row with Open
+## terminal.
+func _check_clone(main: Main, repo: String) -> void:
+	var ops: LibraryOps = main.library_ops()
+	var work: String = repo.get_base_dir().path_join("ssh clones")
+	DirAccess.make_dir_recursive_absolute(work)
+	Actions.run_action(&"home.open")
+	ops.clone(repo)
+	var form: FormDialog = ops.form()
+	var to: LocationField = ops.clone_destination()
+	expect(not to.is_remote() and to.browse_button().visible, "Clone starts on this computer")
+	expect(not (form.field("forward") as Control).visible, "without Forward my ssh agent")
+	to.pick_host("box.standin")
+	expect_eq(to.folder(), "~/" + repo.get_file(), "a host's folder starts at the login's home")
+	expect((form.field("forward") as Control).visible and not to.browse_button().visible,
+			"a host shows Forward my ssh agent and no folder button")
+	to.type_folder("box.standin:" + host_path(repo))
+	to.check_now()
+	expect_eq(to.folder(), host_path(repo), "a pasted location fills the folder")
+	expect(form.get_ok_button().disabled, "Clone waits for the check")
+	expect(await wait_until(func() -> bool: return to.check_row.text().begins_with("That folder already exists")),
+			"a taken folder says so")
+	expect(form.get_ok_button().disabled, "and greys Clone")
+	to.type_folder(host_path(work) + "/one")
+	to.check_now()
+	expect(await wait_until(func() -> bool: return to.check_row.text().begins_with("box.standin · git ")),
+			"a free folder shows the host's git")
+	expect(form.submit(), "Clone starts")
+	var cloned: String = "ssh://box.standin" + host_path(work) + "/one"
+	expect(await wait_until(func() -> bool:
+		return ops.clones().is_empty() and not _library_row(cloned).is_empty()), "the clone joins the library")
+	expect(await wait_until(func() -> bool:
+		return main.current_page() != null and Paths.same(main.current_page().repo_path(), cloned)), "and opens")
+	Actions.run_action(&"home.open")
+	ops.clone(repo.get_base_dir().path_join("no such source"))
+	to = ops.clone_destination()
+	to.pick_host("box.standin")
+	expect_eq(to.folder(), host_path(work) + "/no such source", "the host's last clone folder comes back")
+	to.check_now()
+	expect(await wait_until(func() -> bool: return not form.get_ok_button().disabled), "the check passes")
+	expect(form.submit(), "a clone of a missing source starts")
+	expect(await wait_until(func() -> bool:
+		return ops.clones().size() == 1 and not String(ops.clones()[0]["error"]).is_empty()), "it fails with its row")
+	await get_tree().process_frame
+	expect(_button(main.home(), "Open terminal") != null, "a host's failed clone has Open terminal")
+	ops.dismiss_clone(int(ops.clones()[0]["job"]))
+	Core.library_remove(cloned)
+
+
+## Scan on a host: the chip, the host's folder, the repositories it finds.
+func _check_scan(ops: LibraryOps, repo: String) -> void:
+	Actions.run_action(&"repo.scan")
+	var scan: ScanDialog = ops.scan_dialog()
+	scan.where().pick_host("")
+	scan.where().pick_host("box.standin")
+	expect_eq(scan.where().folder(), "~", "a host's scan starts at the login's home")
+	scan.where().type_folder(host_path(repo.get_base_dir()) + "/ssh clones")
+	scan.where().submitted.emit()
+	expect(await wait_until(func() -> bool: return not scan.running() and scan.rows().size() == 1),
+			"the scan finds the host's repository")
+	expect_eq(scan.checked().size(), 1, "checked, as it is not in the list")
+	expect(String(scan.checked()[0]).begins_with("ssh://box.standin/"), "with its ssh:// location")
+	scan.hide()
 
 
 ## `path` as the stand-in's host sees it: Git Bash's `/c/…` on Windows.

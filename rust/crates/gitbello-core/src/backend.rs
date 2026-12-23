@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs; // fs: local (only on lines marked so)
 
 use crate::files;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +38,8 @@ use crate::repo::{
     Remote, RepoPaths, RepoStatus, ShelfFile, StashEntry, Worktree, COMMIT_SHOW_FORMAT, REFS_ARGS,
     REPO_PATHS_ARGS, STASH_LIST_ARGS, STATUS_ARGS, WORKTREES_ARGS,
 };
+use crate::ssh::folder::{self, FolderState};
+use crate::ssh::{Location, RemoteError};
 use crate::worktrees::new_worktree_path_error;
 
 mod absorb;
@@ -3005,21 +3007,27 @@ impl GitBackend for CliBackend {
         progress: ProgressSink,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
-        if let Some(error) = new_worktree_path_error(path) {
-            return Err(GitError::new("clone", GitErrorKind::AlreadyExists, error));
-        }
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        // fs: local (init and clone make folders on this computer)
-        fs::create_dir_all(parent).map_err(|err| {
-            GitError::new(
-                format!("create {}", parent.display()),
-                GitErrorKind::Io,
-                err.to_string(),
-            )
+        let (parent, target) = match Location::parse(path) {
+            Some(location) => host_clone_folder(&location, cancel)?,
+            None => {
+                if let Some(error) = new_worktree_path_error(path) {
+                    return Err(GitError::new("clone", GitErrorKind::AlreadyExists, error));
+                }
+                let parent = path.parent().unwrap_or_else(|| Path::new("."));
+                (parent.to_path_buf(), path.to_path_buf())
+            }
+        };
+        files::create_dir_all(&parent).map_err(|err| {
+            let kind = match err.kind() {
+                io::ErrorKind::NotConnected => GitErrorKind::SshConnect,
+                _ => GitErrorKind::Io,
+            };
+            let command = format!("create {}", parent.display());
+            GitError::new(command, kind, err.to_string())
         })?;
         let mut cmd = self
             .runner
-            .write(parent)
+            .write(&parent)
             .args(["clone", "--progress", "--no-local"]);
         if let Some(branch) = &options.branch {
             cmd = cmd.arg("--branch").arg(branch);
@@ -3029,7 +3037,7 @@ impl GitBackend for CliBackend {
         }
         cmd.arg("--")
             .arg(url)
-            .arg(path)
+            .arg(target)
             .on_progress(progress)
             .cancel_token(cancel)
             .run()
@@ -4747,6 +4755,36 @@ impl GitBackend for CliBackend {
     ) -> Result<(), GitError> {
         self.set_edits_hidden_impl(toplevel, paths, hidden, cancel)
     }
+}
+
+/// Where a clone to `location` runs, once nothing is in the way: its parent
+/// (as its URL; made by the caller), and the folder's name there. A name,
+/// not the whole path: Git Bash leaves some paths it hands to git (one with
+/// an apostrophe) unconverted.
+fn host_clone_folder(
+    location: &Location,
+    cancel: &CancelToken,
+) -> Result<(PathBuf, PathBuf), GitError> {
+    let error = |kind, message: String| GitError::new("clone", kind, message);
+    let (state, target) = folder::probe(location, Some(cancel)).map_err(|err| match err {
+        RemoteError::Cancelled { .. } => error(GitErrorKind::Cancelled, String::new()),
+        other => error(GitErrorKind::SshConnect, other.to_string()),
+    })?;
+    let blocked = match state {
+        FolderState::Missing | FolderState::Empty => None,
+        FolderState::Taken => Some("That folder already exists and is not empty."),
+        FolderState::NotAFolder => Some("Something that is not an empty folder is there."),
+        FolderState::Denied => Some("That folder cannot be used."),
+    };
+    if let Some(message) = blocked {
+        return Err(error(GitErrorKind::AlreadyExists, message.to_owned()));
+    }
+    let Some(parent) = target.parent() else {
+        return Ok((target.to_path_buf(), PathBuf::from(".")));
+    };
+    let name = target.path.trim_end_matches('/').rsplit('/').next();
+    let name = format!("./{}", name.unwrap_or_default());
+    Ok((parent.to_path_buf(), PathBuf::from(name)))
 }
 
 /// The error of an operation a backend does not support.

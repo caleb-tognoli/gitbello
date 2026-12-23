@@ -241,9 +241,10 @@ func add_folder(key: String, label: String, value: String = "", placeholder: Str
 	return line
 
 
-## Any control as a field, with a label (empty for none).
-func add_control(key: String, label: String, control: Control) -> Control:
-	_add_label(label, true)
+## Any control as a field, with a label (empty for none): at its top, or
+## centred on a control of `one_line`.
+func add_control(key: String, label: String, control: Control, one_line: bool = false) -> Control:
+	_add_label(label, not one_line)
 	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_box.add_child(control)
 	_fields[key] = control

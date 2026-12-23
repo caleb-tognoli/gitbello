@@ -11,7 +11,7 @@ git/runner.rs               # finds the local git executable
 git/tally.rs                # a test tally file named by GITBELLO_GIT_TALLY
 launch.rs                   # terminals and scripts started on this computer
 library.rs                  # the app's repository library file
-new_repo.rs                 # init and clone make folders on this computer
+new_repo.rs                 # Create and Initialize folder, on this computer
 open_with.rs                # apps that open files on this computer
 open_with/                  # apps that open files on this computer
 profiles.rs                 # commit profiles' config files and keys on this computer

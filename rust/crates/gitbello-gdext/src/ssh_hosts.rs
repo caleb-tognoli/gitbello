@@ -8,7 +8,8 @@
 use std::path::Path;
 use std::time::Duration;
 
-use gitbello_core::runtime::{host_state, SshOutput};
+use gitbello_core::runtime::{form_location, host_state, SshOutput};
+use gitbello_core::ssh::folder::FolderState;
 use gitbello_core::ssh::{self, ConnState, ConnectClass, ConnectError, Host, Location};
 use godot::prelude::*;
 
@@ -65,6 +66,16 @@ fn state_dict(host: &Host, state: &ConnState) -> VarDictionary {
     }
 }
 
+fn folder_state_name(state: FolderState) -> &'static str {
+    match state {
+        FolderState::Missing => "missing",
+        FolderState::Empty => "empty",
+        FolderState::Taken => "taken",
+        FolderState::NotAFolder => "not_a_folder",
+        FolderState::Denied => "denied",
+    }
+}
+
 fn job_id(job: Option<u64>) -> i64 {
     job.and_then(|j| i64::try_from(j).ok()).unwrap_or(-1)
 }
@@ -108,6 +119,14 @@ impl AppCore {
             .unwrap_or_default()
     }
 
+    /// The `ssh://` URL of `path` on `host` (a relative path is under the
+    /// login's home), or "" when they name none.
+    #[func]
+    fn ssh_url(&self, host: GString, path: GString) -> GString {
+        form_location(&host.to_string(), &path.to_string())
+            .map_or_else(GString::new, |location| gstr(&location.url()))
+    }
+
     /// Checks `path` on `host` (Open on SSH host…); the job's end comes as
     /// `repository_job_finished`, its result from `ssh_result`. -1 when the
     /// host or path is not one.
@@ -116,6 +135,23 @@ impl AppCore {
         job_id(
             runtime_cell::with(|rt| rt.check_ssh(&host.to_string(), &path.to_string())).flatten(),
         )
+    }
+
+    /// Looks at `path` on `host` for Clone and Scan (`ssh_result`'s
+    /// "folder"). -1 when the host or path is not one.
+    #[func]
+    fn check_ssh_folder(&mut self, host: GString, path: GString) -> i64 {
+        job_id(
+            runtime_cell::with(|rt| rt.check_ssh_folder(&host.to_string(), &path.to_string()))
+                .flatten(),
+        )
+    }
+
+    /// The folder last cloned into on `host` (a host path), or "~".
+    #[func]
+    fn host_clone_folder(&self, host: GString) -> GString {
+        runtime_cell::with(|rt| gstr(&rt.host_clone_folder(&host.to_string())))
+            .unwrap_or_else(|| gstr("~"))
     }
 
     /// Trusts `host`'s key with `fingerprint`; its Home rows are read again
@@ -140,8 +176,10 @@ impl AppCore {
     /// A finished SSH job's result (once): a check `{kind: "check",
     /// location, connect (connect_error_dict), not_found, root ("" when not
     /// in a repository), branch, error (git_error's dict or {})}`, `{kind:
-    /// "trusted"}` or `{kind: "folders", dir, folders: [{name, repo}…]}`;
-    /// `{}` when there is none.
+    /// "folder", location (absolute once the host answered), connect, git
+    /// (its version), state (missing, empty, taken, not_a_folder, denied, or
+    /// "" when it did not answer)}`, `{kind: "trusted"}` or `{kind:
+    /// "folders", dir, folders: [{name, repo}…]}`; `{}` when there is none.
     #[func]
     fn ssh_result(&mut self, job: i64) -> VarDictionary {
         let Ok(job) = u64::try_from(job) else {
@@ -159,6 +197,13 @@ impl AppCore {
                 "root" => &check.root.as_deref().map_or_else(GString::new, path_str),
                 "branch" => &gstr(check.branch.as_deref().unwrap_or_default()),
                 "error" => &check.error.as_ref().map(crate::convert::error_dict).unwrap_or_default(),
+            },
+            SshOutput::Folder(folder) => vdict! {
+                "kind" => "folder",
+                "location" => &gstr(&folder.location),
+                "connect" => &connect_error_dict(folder.connect_error.as_ref()),
+                "git" => &gstr(&folder.git_version.map(|v| v.to_string()).unwrap_or_default()),
+                "state" => &gstr(folder.state.map_or("", folder_state_name)),
             },
             SshOutput::Trusted => vdict! { "kind" => "trusted" },
             SshOutput::Folders { dir, folders } => {

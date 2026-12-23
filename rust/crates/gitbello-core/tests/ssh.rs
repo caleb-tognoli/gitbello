@@ -65,6 +65,7 @@ fn each_answering_stand_in_host_belongs_to_one_test() {
         include_str!("ssh.rs"),
         include_str!("ssh_files.rs"),
         include_str!("ssh_hosts.rs"),
+        include_str!("library.rs"),
     ] {
         let code: String = source
             .lines()

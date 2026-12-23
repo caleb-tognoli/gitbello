@@ -1,7 +1,7 @@
 //! Repositories on SSH hosts in the library and on Home (docs/SSH.md): the
 //! reads of Home's summaries and Activity on SSH hosts, kept apart from the
-//! local ones; Open on SSH host…'s check, Trust and folder completion; a
-//! host's Retry and Forward my ssh agent.
+//! local ones; Open on SSH host…'s check, Trust and folder completion; the
+//! folder check of Clone and Scan; a host's Retry and Forward my ssh agent.
 //!
 //! SSH reads run in a lane of their own, one read per host at a time and
 //! [`SSH_LANE_JOBS`] at most, so a host that does not answer costs its
@@ -12,7 +12,9 @@ use super::*;
 use std::io;
 
 use crate::files;
-use crate::ssh::{ConnState, ConnectError, Host, Location};
+use crate::git::GitVersion;
+use crate::ssh::folder::{self, FolderState};
+use crate::ssh::{ConnState, ConnectError, Host, Location, RemoteError};
 
 /// Label of the SSH lane's reads (summaries and Activity).
 pub const SSH_LANE_JOB_LABEL: &str = "ssh read";
@@ -20,6 +22,8 @@ pub const SSH_LANE_JOB_LABEL: &str = "ssh read";
 pub const SSH_CHECK_JOB_LABEL: &str = "ssh check";
 /// Label of [`Runtime::trust_ssh_host`]'s job.
 pub const SSH_TRUST_JOB_LABEL: &str = "ssh trust";
+/// Label of [`Runtime::check_ssh_folder`]'s job.
+pub const SSH_FOLDER_JOB_LABEL: &str = "ssh folder check";
 /// Label of [`Runtime::ssh_folders`]'s job.
 pub const SSH_FOLDERS_JOB_LABEL: &str = "ssh folders";
 
@@ -44,10 +48,25 @@ pub struct SshCheck {
     pub error: Option<GitError>,
 }
 
+/// What Clone's and Scan's folder field found on a host
+/// ([`Runtime::check_ssh_folder`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshFolder {
+    /// The folder as its URL, absolute once the host answered.
+    pub location: String,
+    /// The host could not be reached or refused gitbello.
+    pub connect_error: Option<ConnectError>,
+    /// The host's git.
+    pub git_version: Option<GitVersion>,
+    /// `None` when the host did not answer.
+    pub state: Option<FolderState>,
+}
+
 /// What an SSH job of Open on SSH host… returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SshOutput {
     Check(SshCheck),
+    Folder(SshFolder),
     /// The key was trusted.
     Trusted,
     /// The folders of `dir` (a URL), each with whether it is a repository.
@@ -275,6 +294,69 @@ impl Runtime {
         Some(self.scheduler.submit(spec))
     }
 
+    /// Looks at `path` on `host` for Clone and Scan: connects, reads the
+    /// host's git and what is at the folder. `None` when the host or path is
+    /// not one. The result comes from [`Runtime::take_ssh_output`].
+    pub fn check_ssh_folder(&mut self, host: &str, path: &str) -> Option<JobId> {
+        let location = form_location(host, path)?;
+        let spec = JobSpec::read(location.to_path_buf(), SSH_FOLDER_JOB_LABEL, move |ctx| {
+            let mut check = SshFolder {
+                location: location.url(),
+                connect_error: None,
+                git_version: None,
+                state: None,
+            };
+            let probed = crate::ssh::connect(&location.host, crate::ssh::CONNECT_TIMEOUT)
+                .map_err(RemoteError::Connect)
+                .and_then(|info| {
+                    check.git_version = Some(info.git_version);
+                    folder::probe(&location, Some(ctx.cancel_token()))
+                });
+            match probed {
+                Ok((state, resolved)) => {
+                    check.state = Some(state);
+                    check.location = resolved.url();
+                }
+                Err(RemoteError::Connect(error)) => check.connect_error = Some(error),
+                Err(RemoteError::Cancelled { .. }) => {
+                    return Err(GitError::new("check folder", GitErrorKind::Cancelled, ""));
+                }
+                Err(RemoteError::Lost(message)) => {
+                    return Err(GitError::new(
+                        "check folder",
+                        GitErrorKind::SshConnect,
+                        message,
+                    ));
+                }
+            }
+            Ok(JobOutput::Ssh(Box::new(SshOutput::Folder(check))))
+        })
+        .with_priority(JobPriority::Interactive);
+        Some(self.scheduler.submit(spec))
+    }
+
+    /// The folder last cloned into on `host`, or `~`.
+    pub fn host_clone_folder(&self, host: &str) -> String {
+        Host::parse(host)
+            .and_then(|h| self.library.clone_folder(&h).map(str::to_owned))
+            .unwrap_or_else(|| "~".to_owned())
+    }
+
+    /// Keeps the folder `path` is cloned into for the next clone: a host's
+    /// in the library, this computer's in the config.
+    pub(super) fn remember_clone_folder(&mut self, path: &Path) {
+        if let Some(location) = Location::parse(path) {
+            if let Some(parent) = location.parent() {
+                if self.library.set_clone_folder(&parent.host, &parent.path) {
+                    let _ = self.library.save();
+                }
+            }
+        } else if let Some(parent) = path.parent() {
+            self.config.last_clone_folder = Some(parent.to_path_buf());
+            let _ = self.save_config();
+        }
+    }
+
     /// Trusts `host`'s key with `fingerprint` (an unknown key the check
     /// or a Home row showed). Once done, the host's Home rows are read
     /// again. `None` when `host` is not one.
@@ -336,6 +418,7 @@ impl Runtime {
         }
         if ![
             SSH_CHECK_JOB_LABEL,
+            SSH_FOLDER_JOB_LABEL,
             SSH_TRUST_JOB_LABEL,
             SSH_FOLDERS_JOB_LABEL,
         ]
@@ -420,7 +503,7 @@ impl Runtime {
 
 /// The location the form's Host and Path fields name: a path not starting
 /// with `/` or `~` is under the login's home.
-fn form_location(host: &str, path: &str) -> Option<Location> {
+pub fn form_location(host: &str, path: &str) -> Option<Location> {
     let host = Host::parse(host)?;
     let path = path.trim();
     if path.is_empty() {

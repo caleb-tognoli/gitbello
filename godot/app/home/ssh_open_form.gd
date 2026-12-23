@@ -22,15 +22,9 @@ var _completion: FilterCompletionList = FilterCompletionList.new()
 ## Which field the completion list is for ("host", "path" or "").
 var _completing: String = ""
 var _suggestions: PackedStringArray = PackedStringArray()
-## Folders listed for `_folders_dir` on `_folders_host`: `[{name, repo}…]`.
-var _folders: Array = []
-var _folders_host: String = ""
-var _folders_dir: String = ""
-var _folders_job: int = -1
-## The host and folder `_folders_job` lists, as the fields said.
-var _folders_asked: Array = ["", ""]
+## The host's folders for the Path field.
+var _folders: HostFolders = HostFolders.new()
 var _check_job: int = -1
-var _trust_job: int = -1
 ## The last check's result (`Core.ssh_result`) and the host and path it was for.
 var _check: Dictionary = {}
 var _checked: Array = ["", ""]
@@ -38,13 +32,9 @@ var _checked: Array = ["", ""]
 var _forward_touched: bool = false
 ## Fields being filled from code: no new check or completion for them.
 var _filling: bool = false
-var _list_timer: Timer = Timer.new()
 var _check_timer: Timer = Timer.new()
-## The check row's parts, made with each form (`begin` frees the last).
-var _status_icon: TextureRect = null
-var _status_spinner: LoadingSpinner = null
-var _status_text: Label = null
-var _trust: Button = null
+## The check row, made with each form (`begin` frees the last).
+var _status: SshCheckRow = null
 
 
 func _ready() -> void:
@@ -55,11 +45,11 @@ func _ready() -> void:
 	_form.visibility_changed.connect(func() -> void:
 		if not _form.visible:
 			_completion.hide())
-	for timer: Timer in [_list_timer, _check_timer]:
-		timer.one_shot = true
-		timer.wait_time = DEBOUNCE_SEC
-		add_child(timer)
-	_list_timer.timeout.connect(_list_folders)
+	add_child(_folders)
+	_folders.listed.connect(func() -> void: _complete(_completing))
+	_check_timer.one_shot = true
+	_check_timer.wait_time = DEBOUNCE_SEC
+	add_child(_check_timer)
 	_check_timer.timeout.connect(_run_check)
 	Core.repository_job_finished.connect(_on_job_finished)
 
@@ -75,11 +65,11 @@ func completion() -> FilterCompletionList:
 
 ## The check row's text and whether Trust shows (tests and visual scripts).
 func status_text() -> String:
-	return _status_text.text if _status_text != null else ""
+	return _status.text() if _status != null else ""
 
 
 func trust_button() -> Button:
-	return _trust
+	return _status.trust_button()
 
 
 ## Opens the form with `host` and `path` filled in (both may be empty).
@@ -88,9 +78,7 @@ func open(host: String = "", path: String = "") -> void:
 	_checked = ["", ""]
 	_forward_touched = false
 	_suggestions = Core.ssh_suggestions()
-	_folders = []
-	_folders_host = ""
-	_folders_dir = ""
+	_folders.clear()
 	_form.begin("Open on SSH host", "Open", _submit)
 	_form.hide_on_submit = true
 	_form.wide()
@@ -102,30 +90,15 @@ func open(host: String = "", path: String = "") -> void:
 	path_line.gui_input.connect(_on_field_input.bind("path"))
 	path_line.focus_entered.connect(func() -> void:
 		_complete("path")
-		_list_timer.start())
+		_ask_folders())
 	path_line.focus_exited.connect(_completion.hide)
 	_form.add_check("forward", "Forward my ssh agent", Core.forward_agent(host) if not host.is_empty() else false)
 	(_form.field("forward") as CheckBox).toggled.connect(func(_on: bool) -> void: _forward_touched = true)
-	var row: HBoxContainer = HBoxContainer.new()
-	row.theme_type_variation = &"WarningRow"
-	_status_icon = TextureRect.new()
-	_status_spinner = LoadingSpinner.new()
-	_status_text = Label.new()
-	_trust = Button.new()
-	_trust.theme_type_variation = &"ToolbarButton"
-	_trust.focus_mode = Control.FOCUS_NONE
-	_trust.pressed.connect(_on_trust)
-	for control: Control in [_status_icon, _status_spinner, _status_text, _trust]:
-		row.add_child(control)
-	_status_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_status_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_status_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var side: float = float(_form.get_theme_constant(&"icon_size", &"Home"))
-	_status_icon.custom_minimum_size = Vector2(side, side)
-	_status_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_status_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_text.mouse_filter = Control.MOUSE_FILTER_PASS
-	_form.add_control("status", "", row)
+	_status = SshCheckRow.new()
+	_status.trusted.connect(func() -> void:
+		_checked = ["", ""]
+		_run_check())
+	_form.add_control("status", "", _status)
 	_form.validator = _validate
 	_form.set_ok_icon(Actions.icon(&"repo.open_ssh"))
 	_show_status()
@@ -151,8 +124,12 @@ func check_now() -> void:
 
 ## Lists the folders now instead of after the pause (tests and visual scripts).
 func list_now() -> void:
-	_list_timer.stop()
-	_list_folders()
+	_folders.ask_now()
+
+
+func _ask_folders() -> void:
+	var values: Dictionary = _form.values()
+	_folders.ask(String(values["host"]), String(values["path"]))
 
 
 func _on_field_changed(key: String) -> void:
@@ -168,7 +145,7 @@ func _on_field_changed(key: String) -> void:
 		(_form.field("forward") as CheckBox).set_pressed_no_signal(not host.is_empty() and Core.forward_agent(host))
 	_complete(key if split.size() != 2 else "")
 	if key == "path" or split.size() == 2:
-		_list_timer.start()
+		_ask_folders()
 	_check_timer.start()
 	_show_status()
 
@@ -205,18 +182,7 @@ func _complete(key: String) -> void:
 			if host != typed and host.containsn(typed):
 				found.append({"token": host, "key": "", "value": "", "text": host, "icon": &"Server"})
 	else:
-		var host: String = String(_form.values()["host"])
-		var split: Array = _split_dir(typed)
-		if host == _folders_host and String(split[0]) == _folders_dir:
-			for folder: Dictionary in _folders:
-				var folder_name: String = String(folder["name"])
-				if folder_name.begins_with(".") and not String(split[1]).begins_with("."):
-					continue
-				if not String(split[1]).is_empty() and not folder_name.containsn(String(split[1])):
-					continue
-				found.append({"token": _join(String(split[0]), folder_name) + "/", "key": "", "value": "",
-					"text": folder_name, "icon": &"GitBranch" if bool(folder["repo"]) else &"Folder",
-					"detail": tr("Repository") if bool(folder["repo"]) else ""})
+		found = _folders.rows(String(_form.values()["host"]), typed)
 	_completion.show_for(line, found.slice(0, MAX_ROWS))
 	_fit_list()
 
@@ -243,36 +209,6 @@ func _on_picked(entry: Dictionary) -> void:
 		(_form.field("path") as LineEdit).grab_focus()
 
 
-## `typed` as the folder to list and the name being typed in it:
-## `/srv/gi` → `["/srv", "gi"]`, `~/` → `["~", ""]`, `` → `["~", ""]`.
-static func _split_dir(typed: String) -> Array:
-	if typed.is_empty():
-		return ["~", ""]
-	var slash: int = typed.rfind("/")
-	if slash < 0:
-		return ["~", typed] if typed != "~" else ["~", ""]
-	var dir: String = typed.substr(0, slash)
-	if dir.is_empty():
-		dir = "/"
-	return [dir, typed.substr(slash + 1)]
-
-
-static func _join(dir: String, folder_name: String) -> String:
-	return dir + folder_name if dir.ends_with("/") else dir + "/" + folder_name
-
-
-func _list_folders() -> void:
-	var host: String = String(_form.values().get("host", ""))
-	if host.is_empty() or not _form.visible:
-		return
-	var dir: String = String(_split_dir(String(_form.values()["path"]))[0])
-	if host == _folders_host and dir == _folders_dir:
-		_complete(_completing)
-		return
-	_folders_asked = [host, dir]
-	_folders_job = Core.ssh_folders(host, dir)
-
-
 func _run_check() -> void:
 	var values: Dictionary = _form.values()
 	var host: String = String(values.get("host", ""))
@@ -288,22 +224,8 @@ func _run_check() -> void:
 	_form.revalidate()
 
 
-func _on_trust() -> void:
-	var error: Dictionary = _check.get("connect", {})
-	_trust_job = Core.trust_ssh_host(String(error.get("host", _checked[0])), String(error.get("fingerprint", "")))
-	_trust.disabled = true
-
-
 func _on_job_finished(job: int, _path: String, _label: String, _ok: bool, _error: Dictionary) -> void:
-	if job == _folders_job:
-		_folders_job = -1
-		var result: Dictionary = Core.ssh_result(job)
-		if String(result.get("kind", "")) == "folders":
-			_folders = result["folders"]
-			_folders_host = String(_folders_asked[0])
-			_folders_dir = String(_folders_asked[1])
-			_complete(_completing)
-	elif job == _check_job:
+	if job == _check_job:
 		_check_job = -1
 		var result: Dictionary = Core.ssh_result(job)
 		# A check for what the fields said before is stale.
@@ -312,12 +234,6 @@ func _on_job_finished(job: int, _path: String, _label: String, _ok: bool, _error
 			_check = result
 		_show_status()
 		_form.revalidate()
-	elif job == _trust_job:
-		_trust_job = -1
-		if is_instance_valid(_trust):
-			_trust.disabled = false
-		_checked = ["", ""]
-		_run_check()
 
 
 func _validate(values: Dictionary) -> String:
@@ -338,55 +254,29 @@ func _validate(values: Dictionary) -> String:
 
 ## The check row: checking, what was found, or why it can't open.
 func _show_status() -> void:
-	if _status_text == null:
+	if _status == null:
 		return
 	var values: Dictionary = _form.values()
 	var host: String = String(values.get("host", ""))
-	var path: String = String(values.get("path", ""))
-	var busy: bool = _check_job >= 0
-	var icon: StringName = &""
-	var text: String = ""
-	var tone: StringName = &"DimLabel"
-	var tip: String = ""
 	var error: Dictionary = _check.get("connect", {})
-	_trust.visible = false
-	if busy:
-		text = tr("Checking %s…") % host
-	elif host.is_empty() or path.is_empty() or _check.is_empty():
-		text = ""
+	if _check_job >= 0:
+		_status.show_busy(host)
+	elif host.is_empty() or String(values.get("path", "")).is_empty() or _check.is_empty():
+		_status.show_nothing()
 	elif not error.is_empty():
-		icon = &"StatusWarning"
-		tone = &"ErrorLabel"
-		text = HostChip.error_text(error)
-		tip = HostChip.error_tooltip(error)
-		if String(error.get("class", "")) == "unknown_host_key":
-			text = "%s · %s\n%s" % [text, String(error.get("key_type", "")), String(error.get("fingerprint", ""))]
-			_trust.visible = true
-			_trust.text = tr("Trust")
+		_status.show_error(error)
 	elif bool(_check.get("not_found", false)):
-		icon = &"StatusWarning"
-		tone = &"ErrorLabel"
-		text = tr("Folder not found")
+		_status.show_bad(tr("Folder not found"))
 	elif String(_check.get("root", "")).is_empty():
-		icon = &"StatusWarning"
-		tone = &"ErrorLabel"
-		text = tr("Not a repository")
-		tip = String((_check.get("error", {}) as Dictionary).get("message", ""))
+		_status.show_bad(tr("Not a repository"), String((_check.get("error", {}) as Dictionary).get("message", "")))
 	else:
-		icon = &"StatusSuccess"
-		tone = &"AccentLabel"
 		var branch: String = String(_check.get("branch", ""))
-		text = tr("Repository") + " · " + (branch if not branch.is_empty() else tr("detached"))
+		var text: String = tr("Repository") + " · " + (branch if not branch.is_empty() else tr("detached"))
 		var root: Dictionary = Core.ssh_location(String(_check["root"]))
 		if not root.is_empty() and String(root["path"]) != String(Core.ssh_location(String(_check["location"])).get("path", "")):
 			text += " · " + String(root["path"])
-	_status_spinner.visible = busy
-	_status_icon.visible = icon != &""
-	_status_icon.texture = AppTheme.icon(icon) if icon != &"" else null
-	_status_text.text = text
-	_status_text.theme_type_variation = tone
-	_status_text.tooltip_text = tip
-	_form.set_field_visible("status", busy or not text.is_empty())
+		_status.show_good(text)
+	_form.set_field_visible("status", not _status.is_empty())
 	if _form.visible:
 		_form.fit()
 		_fit_list()

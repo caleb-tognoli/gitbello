@@ -456,6 +456,25 @@ pub fn path_arg(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// A local folder as a stand-in host's path (`/c/…` on Windows, for Git
+/// Bash).
+pub fn host_path(path: &Path) -> String {
+    let text = path_arg(path);
+    match text.as_bytes() {
+        [drive, b':', rest @ ..] if cfg!(windows) => format!(
+            "/{}{}",
+            char::from(*drive).to_ascii_lowercase(),
+            String::from_utf8_lossy(rest)
+        ),
+        _ => text,
+    }
+}
+
+/// A local folder as a repository path on stand-in host `host`.
+pub fn host_url(host: &str, path: &Path) -> PathBuf {
+    PathBuf::from(format!("ssh://{host}{}", host_path(path)))
+}
+
 /// The git dir and the common dir of the checkout at `dir`: its `.git`
 /// folder for both, or for a linked worktree the folder its `.git` file
 /// points at and the main repository's `.git`.

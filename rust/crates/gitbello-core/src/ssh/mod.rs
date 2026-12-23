@@ -7,6 +7,7 @@
 //! through `GitRunner`, which sends it here for an SSH repository.
 
 mod connect;
+pub mod folder;
 pub mod hosts;
 mod known_hosts;
 mod location;

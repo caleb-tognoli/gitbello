@@ -53,6 +53,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   worktree list, and removes a repository from Home (with Undo).
 - On Home, Ctrl+Enter opens the selected repository in a tab behind Home.
 
+### Clone and scan on SSH hosts
+- **Clone…** can clone onto an SSH host: choose it in the chip before the folder, or paste
+  `user@host:/path`. The host's git does the work with the host's sign-in; **Forward my ssh
+  agent** lends it your keys. The folder completes from the host's, and a row says what is
+  there before you clone.
+- **Scan folder…** finds the repositories on a host the same way. It opens on the folder you
+  scanned last; Enter or **Scan** starts it.
+
 ### Fixes and polish
 - With several worktrees open, the one on screen loads first: History opens sooner in a
   worktree, and a new commit shows without waiting for the other worktrees' refreshes.

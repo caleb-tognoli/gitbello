@@ -8,29 +8,17 @@ use crate::support;
 use std::path::{Path, PathBuf};
 
 use gitbello_core::config::Config;
+use gitbello_core::git::GitErrorKind;
 use gitbello_core::jobs::{RefreshKind, RefreshSet};
 use gitbello_core::library::FILE_NAME;
-use gitbello_core::runtime::{host_state, Runtime, RuntimeEvent, SshOutput, WatchMode};
+use gitbello_core::new_repo::CloneOptions;
+use gitbello_core::runtime::{
+    host_state, JobState, Runtime, RuntimeEvent, SshFolder, SshOutput, WatchMode,
+};
+use gitbello_core::ssh::folder::FolderState;
 use gitbello_core::ssh::{self, ConnState, ConnectClass, Host};
 use support::rt::{poll_until, result};
-use support::TestRepo;
-
-/// A local folder as a stand-in host path (`/c/…` on Windows, for Git Bash).
-fn host_path(path: &Path) -> String {
-    let text = support::path_arg(path);
-    match text.as_bytes() {
-        [drive, b':', rest @ ..] if cfg!(windows) => format!(
-            "/{}{}",
-            char::from(*drive).to_ascii_lowercase(),
-            String::from_utf8_lossy(rest)
-        ),
-        _ => text,
-    }
-}
-
-fn url(host: &str, path: &Path) -> PathBuf {
-    PathBuf::from(format!("ssh://{host}{}", host_path(path)))
-}
+use support::{host_path, host_url as url, TestRepo};
 
 /// Runs an SSH job of Open on SSH host… to its output.
 fn ssh_output(rt: &mut Runtime, job: Option<u64>) -> SshOutput {
@@ -173,6 +161,93 @@ fn ssh_rows_and_open_on_ssh_host() {
         }
         other => panic!("not folders: {other:?}"),
     }
+}
+
+fn look(rt: &mut Runtime, host: &str, path: &str) -> SshFolder {
+    let job = rt.check_ssh_folder(host, path);
+    match ssh_output(rt, job) {
+        SshOutput::Folder(folder) => folder,
+        other => panic!("not a folder: {other:?}"),
+    }
+}
+
+/// Clone onto a host: what is at the folder, the clone with its progress
+/// and parent folders, the folder remembered, a taken folder and a refusing
+/// host.
+#[test]
+fn clones_onto_an_ssh_host() {
+    ssh::enable_stand_in();
+    let source = TestRepo::init();
+    source.commit("a.txt", "a\n", "first");
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    config.last_clone_folder = Some(PathBuf::from("/here"));
+    let mut rt = Runtime::with_runner(config, None, source.app_runner());
+    let library = source.sibling("dätä").join(FILE_NAME);
+    assert!(rt.load_library(Some(library.clone())).is_none());
+    let host = "clones.standin";
+    assert_eq!(rt.host_clone_folder(host), "~");
+
+    // The folder field's check: the host's git and what is there, `~` and
+    // missing parents included.
+    let target = source.sibling("new dir").join("it's cloned");
+    let found = look(&mut rt, host, &host_path(&target));
+    assert_eq!(found.state, Some(FolderState::Missing));
+    assert_eq!(Path::new(&found.location), url(host, &target));
+    assert!(found.git_version.is_some() && found.connect_error.is_none());
+    let state = |rt: &mut Runtime, path: &Path| look(rt, host, &host_path(path)).state;
+    assert_eq!(state(&mut rt, source.path()), Some(FolderState::Taken));
+    let file = source.path().join("a.txt");
+    assert_eq!(state(&mut rt, &file), Some(FolderState::NotAFolder));
+    let under_file = file.join("sub");
+    assert_eq!(state(&mut rt, &under_file), Some(FolderState::NotAFolder));
+    let empty = source.sibling("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert_eq!(state(&mut rt, &empty), Some(FolderState::Empty));
+    let home = look(&mut rt, host, "~");
+    assert!(!home.location.contains('~'), "{home:?}");
+    let refused = look(&mut rt, "nokey.standin", "/srv/app");
+    assert_eq!(refused.state, None);
+    let class = refused.connect_error.map(|e| e.class);
+    assert_eq!(class, Some(ConnectClass::PasswordOnly));
+
+    let from = support::path_arg(source.path());
+    let clone = |rt: &mut Runtime, path: &Path| {
+        let job = rt.clone_repository(&from, path, CloneOptions::default());
+        let events = poll_until(rt, |_, ev| result(ev, job).is_some());
+        let error = result(&events, job).flatten();
+        let progress = events.iter().any(|e| {
+            matches!(e, RuntimeEvent::Job { job: j, state: JobState::Progress(_), .. } if *j == job)
+        });
+        (error.map(|e| e.kind), progress)
+    };
+    let on_host = url(host, &target);
+    assert_eq!(clone(&mut rt, &on_host), (None, true));
+    assert_eq!(
+        std::fs::read_to_string(target.join("a.txt"))
+            .unwrap()
+            .trim(),
+        "a"
+    );
+    assert!(rt.library().get(&on_host).is_some());
+
+    // Remembered for that host alone, across restarts.
+    let parent = host_path(target.parent().unwrap());
+    assert_eq!(rt.host_clone_folder(host), parent);
+    assert_eq!(rt.host_clone_folder("nokey.standin"), "~");
+    assert_eq!(
+        rt.config().last_clone_folder.as_deref(),
+        Some(Path::new("/here"))
+    );
+    let mut other = Runtime::with_runner(Config::default(), None, source.app_runner());
+    assert!(other.load_library(Some(library)).is_none());
+    assert_eq!(other.host_clone_folder(host), parent);
+
+    // Nothing is cloned over files, or where the host refuses.
+    let taken = clone(&mut rt, &on_host);
+    assert_eq!(taken, (Some(GitErrorKind::AlreadyExists), false));
+    let refused = clone(&mut rt, Path::new("ssh://offline.standin/srv/new"));
+    assert_eq!(refused, (Some(GitErrorKind::SshConnect), false));
 }
 
 /// A tab on its own stand-in host (`tab.standin`): the dropped connection

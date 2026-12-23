@@ -148,6 +148,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/runtime/stack.rs", &["stack", "stack_push", "restack"]),
     ("src/runtime/web_pages.rs", &["remotes", "push_branches"]),
     ("src/scan.rs", &["library"]),
+    ("src/scan/", &["library"]),
     ("src/search_files.rs", &["search"]),
     ("src/sidebar.rs", &["runtime", "library"]),
     ("src/ssh/", &["ssh", "ssh_docker", "ssh_files", "ssh_hosts"]),

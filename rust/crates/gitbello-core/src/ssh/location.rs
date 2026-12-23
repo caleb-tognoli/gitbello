@@ -123,6 +123,16 @@ impl Location {
         }
     }
 
+    /// The folder this one is in; `None` for `/` and for the login's home
+    /// (`~`), whose parent its text does not tell.
+    pub fn parent(&self) -> Option<Self> {
+        let (parent, name) = self.path.rsplit_once('/')?;
+        if name.is_empty() {
+            return None;
+        }
+        Some(self.with_path(if parent.is_empty() { "/" } else { parent }))
+    }
+
     /// The location of `relative` (`/`-separated) under this one.
     pub fn join(&self, relative: &str) -> Self {
         let relative = relative.replace('\\', "/");
@@ -291,6 +301,15 @@ mod tests {
         assert_eq!(home.url(), "ssh://box/~/code/r");
         assert_eq!(home.to_string(), "box:~/code/r");
         assert_eq!(Location::parse_str("ssh://box/~").unwrap().path, "~");
+        let parent = |url: &str| {
+            let parent = Location::parse_str(url).unwrap().parent();
+            parent.map(|p| p.url())
+        };
+        assert_eq!(parent("ssh://box/~/r").as_deref(), Some("ssh://box/~"));
+        assert_eq!(parent("ssh://box/srv/r").as_deref(), Some("ssh://box/srv"));
+        assert_eq!(parent("ssh://box/srv").as_deref(), Some("ssh://box/"));
+        assert_eq!(parent("ssh://box/~"), None);
+        assert_eq!(parent("ssh://box/"), None);
         assert_eq!(Location::parse_str("ssh://box/").unwrap().path, "/");
     }
 

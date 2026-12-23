@@ -4,15 +4,19 @@
 //! folder is a repository, a `.git` file points at a linked worktree's or a
 //! submodule's git dir, and `HEAD` + `objects` + `refs` make a bare
 //! repository. The walk stops at a repository, never follows links and
-//! skips hidden folders and [`SKIPPED`].
+//! skips hidden folders and [`SKIPPED`]. On an SSH host the same walk runs
+//! there (`host.rs`).
+
+mod host;
 
 use std::collections::BTreeMap;
 use std::fs; // fs: local (scanning folders on this computer)
 use std::path::{Path, PathBuf};
 
-use crate::git::CancelToken;
+use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::library::path_key;
 use crate::runtime::normalize;
+use crate::ssh::Location;
 
 /// Folder names never walked into.
 pub const SKIPPED: &[&str] = &["node_modules", "$RECYCLE.BIN", "System Volume Information"];
@@ -32,14 +36,25 @@ pub struct ScanHit {
     pub bare: bool,
 }
 
-/// Walks `root` down to `depth` levels. `progress` gets `(folders, found)`
-/// now and then. A cancelled scan returns what it found so far.
+/// Walks `root` (a folder here or an `ssh://` URL) down to `depth` levels.
+/// `progress` gets `(folders, found)` now and then.
 pub fn scan(
     root: &Path,
     depth: usize,
     cancel: &CancelToken,
     mut progress: impl FnMut(usize, usize),
-) -> Vec<ScanHit> {
+) -> Result<Vec<ScanHit>, GitError> {
+    if let Some(location) = Location::parse(root) {
+        return host::scan(&location, depth, cancel, progress);
+    }
+    // fs: local (scanning folders on this computer)
+    if !root.is_dir() {
+        return Err(GitError::new(
+            "scan",
+            GitErrorKind::Io,
+            format!("{}: no such folder", root.display()),
+        ));
+    }
     let mut hits: BTreeMap<String, ScanHit> = BTreeMap::new();
     // Walk from the real path: a worktree's `.git` file names its main
     // repository by the path git saw, so both must take the same form
@@ -48,7 +63,7 @@ pub fn scan(
     let mut folders = 0usize;
     while let Some((dir, level)) = stack.pop() {
         if cancel.is_cancelled() {
-            break;
+            return Err(GitError::new("scan", GitErrorKind::Cancelled, ""));
         }
         folders += 1;
         if folders.is_multiple_of(PROGRESS_EVERY) {
@@ -88,7 +103,7 @@ pub fn scan(
         stack.extend(subdirs.into_iter().map(|d| (d, level + 1)));
     }
     progress(folders, hits.len());
-    hits.into_values().collect()
+    Ok(hits.into_values().collect())
 }
 
 fn hit<'a>(hits: &'a mut BTreeMap<String, ScanHit>, path: &Path, bare: bool) -> &'a mut ScanHit {

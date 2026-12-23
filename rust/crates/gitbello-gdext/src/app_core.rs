@@ -942,10 +942,6 @@ impl AppCore {
         };
         let path = PathBuf::from(path.to_string());
         job_id(runtime_cell::with(|rt| {
-            if let Some(parent) = path.parent() {
-                rt.config_mut().last_clone_folder = Some(parent.to_path_buf());
-                let _ = rt.save_config();
-            }
             rt.clone_repository(&url.to_string(), &path, clone)
         }))
     }
@@ -1442,6 +1438,17 @@ impl AppCore {
                 .as_deref()
                 .or(c.last_clone_folder.as_deref())
                 .map_or_else(GString::new, path_str)
+        })
+        .unwrap_or_default()
+    }
+
+    /// The folder last scanned for repositories (an `ssh://` URL on a
+    /// host), or "".
+    #[func]
+    fn scan_folder(&self) -> GString {
+        runtime_cell::with(|rt| {
+            let folder = rt.config().last_scan_folder.as_deref();
+            folder.map_or_else(GString::new, path_str)
         })
         .unwrap_or_default()
     }

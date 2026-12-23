@@ -600,13 +600,21 @@ pub fn home_bench(args: &[String]) -> Result<()> {
         match arg.as_str() {
             "--depth" => depth = iter.next().context("--depth needs a number")?.parse()?,
             "--max" => max = iter.next().context("--max needs a number")?.parse()?,
+            "--ssh-config" => {
+                let file = iter.next().context("--ssh-config needs a file")?;
+                gitbello_core::ssh::configure(gitbello_core::ssh::Settings {
+                    ssh: None,
+                    args: vec!["-F".into(), file.into()],
+                    env: Vec::new(),
+                });
+            }
             other => root = Some(PathBuf::from(other)),
         }
     }
     let root = root.context("home-bench needs a folder")?;
 
     let started = Instant::now();
-    let hits = scan::scan(&root, depth, &CancelToken::new(), |_, _| {});
+    let hits = scan::scan(&root, depth, &CancelToken::new(), |_, _| {})?;
     let scanned = started.elapsed();
     let paths: Vec<PathBuf> = hits
         .iter()

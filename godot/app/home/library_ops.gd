@@ -1,6 +1,6 @@
 class_name LibraryOps
 extends Node
-## The Home flows (UX.md Home): Clone, Add existing folder, Scan folder,
+## The Home flows (UX.md Home): Clone, Add existing folder, Scan,
 ## Create and Initialize folder, and the actions on a library entry. Clones
 ## run in the background and show as rows on Home (`clones()`); Create and
 ## Initialize keep their form open with progress and errors.
@@ -49,9 +49,12 @@ var _progress: ProgressBar = null
 var _checks: Dictionary[int, Callable] = {}
 ## Running Trust jobs (`trust`).
 var _trusts: Dictionary[int, bool] = {}
-var _clone_destination_edited: bool = false
+## Clone's Destination: a folder here or on an SSH host.
+var _clone_to: LocationField = null
 ## The folder a clone goes in while its destination follows the URL.
 var _clone_parent: String = ""
+## Whether Forward my ssh agent was changed by hand (else it follows the host).
+var _forward_touched: bool = false
 ## The Initial branch the open Create or Initialize form was given, while a
 ## fresh read of git's `init.defaultBranch` may still replace it; "" otherwise.
 var _branch_prefill: String = ""
@@ -99,31 +102,70 @@ func open_ssh(host: String = "", path: String = "") -> void:
 
 # --- Clone ------------------------------------------------------------------
 
-## Opens the Clone form, with `url` or a git URL from the clipboard.
+## Opens the Clone form, with `url` or a git URL from the clipboard. It
+## starts on this computer unless `destination` is on an SSH host.
 func clone(url: String = "", destination: String = "") -> void:
 	if url.is_empty():
 		var clipboard: String = DisplayServer.clipboard_get().strip_edges()
 		if looks_like_git_url(clipboard):
 			url = clipboard
-	_clone_destination_edited = not destination.is_empty()
 	_branch_prefill = ""
+	_forward_touched = false
 	_clone_parent = default_clone_folder()
 	_form.begin("Clone repository", "Clone", _start_clone)
 	_form.hide_on_submit = true
 	_form.add_line("url", "Repository URL", url, false, "https://github.com/user/repository.git")
-	var folder: String = destination if not destination.is_empty() else _clone_parent.path_join(clone_name(url))
-	_form.add_folder("destination", "Destination", folder)
+	_clone_to = LocationField.new()
+	_form.add_control("host", tr("Host"), _clone_to.host_line, true)
+	_form.add_control("destination", tr("Destination"), _clone_to, true)
+	_form.add_control("check", "", _clone_to.check_row)
+	_form.add_check("forward", "Forward my ssh agent").toggled.connect(func(_on: bool) -> void: _forward_touched = true)
+	_clone_to.host_picked.connect(_on_clone_host)
+	_clone_to.submitted.connect(func() -> void: _form.submit())
+	_clone_to.changed.connect(_form.revalidate)
+	_clone_to.layout_changed.connect(_show_clone_fields)
 	_form.add_line("branch", "Branch", "", true, "The remote's default branch")
 	_form.add_check("submodules", "Clone submodules too")
 	_form.validator = _validate_clone
 	_form.set_ok_icon(Actions.icon(&"repo.clone"))
+	_form.wide()
+	_clone_to.partial = clone_name(url).is_empty()
+	var known: bool = not destination.is_empty()
+	_clone_to.begin(destination if known else _clone_parent.path_join(clone_name(url)), known)
 	_form.open()
 
 
-## Sets the clone destination as if picked in the folder dialog (tests).
-func pick_clone_destination(dir: String) -> void:
-	_clone_destination_edited = true
-	_form.pick_folder("destination", dir)
+## Clone's Destination field (tests and visual scripts).
+func clone_destination() -> LocationField:
+	return _clone_to
+
+
+## Another computer: the clone goes where the last one on it went.
+func _on_clone_host() -> void:
+	_clone_parent = Core.host_clone_folder(_clone_to.host()) if _clone_to.is_remote() else default_clone_folder()
+	_follow_clone_url()
+
+
+## Names the destination after the URL, unless the user wrote it.
+func _follow_clone_url() -> void:
+	var clone_folder: String = clone_name(String(_form.values()["url"]))
+	_clone_to.partial = clone_folder.is_empty() and not _clone_to.is_edited()
+	if not _clone_to.is_edited():
+		_clone_to.set_folder(_clone_parent.path_join(clone_folder))
+
+
+## Shows Clone's rows for a host: its name (Other host…), what the check
+## found, and Forward my ssh agent as the host has it.
+func _show_clone_fields() -> void:
+	_form.set_field_visible("host", _clone_to.shows_host_line())
+	_form.set_field_visible("check", _clone_to.shows_check())
+	_form.set_field_visible("forward", _clone_to.is_remote())
+	if not _forward_touched:
+		var host: String = _clone_to.host()
+		(_form.field("forward") as CheckBox).set_pressed_no_signal(not host.is_empty() and Core.forward_agent(host))
+	if _form.visible:
+		_form.fit()
+		_clone_to.fit_list()
 
 
 ## Running and failed clones, oldest first.
@@ -142,6 +184,14 @@ func cancel_clone(job: int) -> void:
 func dismiss_clone(job: int) -> void:
 	if _clones.erase(job):
 		clones_changed.emit()
+
+
+## Opens a terminal at the login's home on the host a clone failed on (its
+## folder may not be there), to sign in to the remote or look around.
+func open_clone_terminal(job: int) -> void:
+	var on_host: Dictionary = Core.ssh_location(String((_clones.get(job, {}) as Dictionary).get("path", "")))
+	if not on_host.is_empty():
+		open_terminal(Core.ssh_url(String(on_host["host"]), "~"))
 
 
 ## Opens the form again with a failed clone's values.
@@ -189,12 +239,16 @@ func _validate_clone(fields: Dictionary) -> String:
 		var error: String = Core.ref_name_error(branch)
 		if not error.is_empty():
 			return error
-	return Core.new_repository_path_error(String(fields["destination"]))
+	# A host's folder was checked there.
+	return _clone_to.host_error() if _clone_to.is_remote() else Core.new_repository_path_error(_clone_to.folder())
 
 
 func _start_clone(fields: Dictionary) -> void:
 	var url: String = String(fields["url"]).strip_edges()
-	var path: String = String(fields["destination"]).strip_edges()
+	var path: String = _clone_to.location()
+	var host: String = _clone_to.host()
+	if not host.is_empty() and bool(fields["forward"]) != Core.forward_agent(host):
+		Core.set_forward_agent(host, bool(fields["forward"]))
 	var job: int = Core.clone_repository(url, path,
 			{"branch": String(fields["branch"]), "submodules": bool(fields["submodules"])})
 	if job < 0:
@@ -379,14 +433,8 @@ func _on_form_canceled() -> void:
 
 
 func _on_field_changed(key: String) -> void:
-	var destination: LineEdit = _form.field("destination") as LineEdit
-	if destination == null:
-		return
-	if key == "destination":
-		_clone_destination_edited = true
-	elif key == "url" and not _clone_destination_edited:
-		destination.text = _clone_parent.path_join(clone_name(String(_form.values()["url"])))
-		_form.revalidate()
+	if key == "url" and _form.field("destination") != null:
+		_follow_clone_url()
 
 
 # --- Add existing folder and Scan -------------------------------------------
@@ -409,11 +457,9 @@ func add_folder(path: String) -> void:
 		question.open())
 
 
-## Scans `root` (or a folder chosen now) for repositories to add.
+## Opens Scan for repositories: on the folder scanned last, or scanning
+## `root` at once.
 func scan(root: String = "") -> void:
-	if root.is_empty():
-		_pick_folder("Scan folder for repositories", "", scan)
-		return
 	_scan.open(root)
 
 

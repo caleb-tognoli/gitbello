@@ -1,9 +1,10 @@
 class_name ScanDialog
 extends ConfirmationDialog
-## Scan folder… (UX.md Home): finds the repositories under a folder in the
-## background and lists them with check boxes; Add selected puts the checked
-## ones in the library. Repositories already there are listed greyed out.
-## Changing the depth scans again.
+## Scan for repositories… (UX.md Home): finds the repositories under a
+## folder, here or on an SSH host, in the background and lists them with check
+## boxes; Add selected puts the checked ones in the library. Repositories
+## already there are listed greyed out. It opens on the folder scanned last;
+## Enter or Scan starts, and changing the depth scans again.
 
 ## The repositories added, by path.
 signal added(paths: PackedStringArray)
@@ -11,11 +12,16 @@ signal added(paths: PackedStringArray)
 const DEFAULT_DEPTH: int = 3
 const MAX_DEPTH: int = 8
 
+## The folder the list is of, or being scanned ("" before the first scan).
 var _root: String = ""
 var _job: int = -1
 var _rows: Array[Dictionary] = []
-var _root_label: Label = Label.new()
+var _where: LocationField = LocationField.new()
+var _host_row: HBoxContainer = HBoxContainer.new()
+var _host_label: Label = Label.new()
+var _depth_label: Label = Label.new()
 var _depth: SpinBox = SpinBox.new()
+var _scan: Button = Button.new()
 var _status: Label = Label.new()
 var _scroll: ScrollContainer = ScrollContainer.new()
 ## One check box per repository found; its path is the `path` meta.
@@ -25,18 +31,29 @@ var _list: VBoxContainer = VBoxContainer.new()
 func _ready() -> void:
 	var box: VBoxContainer = VBoxContainer.new()
 	var top: HBoxContainer = HBoxContainer.new()
-	_root_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_root_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	top.add_child(_root_label)
-	var depth_label: Label = Label.new()
-	depth_label.name = "DepthLabel"
-	top.add_child(depth_label)
+	_where.need = LocationField.Need.EXISTING
+	_where.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_where.host_picked.connect(_on_host_picked)
+	_where.submitted.connect(start)
+	_where.changed.connect(_update_scan)
+	_where.layout_changed.connect(_show_where_rows)
+	top.add_child(_where)
+	top.add_child(_depth_label)
 	_depth.min_value = 1
 	_depth.max_value = MAX_DEPTH
 	_depth.value = DEFAULT_DEPTH
-	_depth.value_changed.connect(func(_value: float) -> void: _start())
+	_depth.value_changed.connect(func(_value: float) -> void:
+		if not _root.is_empty():
+			_start())
 	top.add_child(_depth)
+	_scan.icon = AppTheme.icon(&"Search")
+	_scan.pressed.connect(start)
+	top.add_child(_scan)
 	box.add_child(top)
+	_host_row.add_child(_host_label)
+	_host_row.add_child(_where.host_line)
+	box.add_child(_host_row)
+	box.add_child(_where.check_row)
 	_status.theme_type_variation = &"DimLabel"
 	box.add_child(_status)
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -64,14 +81,44 @@ func _notification(what: int) -> void:
 		_translate()
 
 
-## Scans `root` and shows the dialog.
-func open(root: String) -> void:
-	_root = root
-	_root_label.text = root
-	_root_label.tooltip_text = root
+## Shows the dialog on the folder scanned last, or on `root` and scans it at
+## once.
+func open(root: String = "") -> void:
+	_root = ""
+	_clear()
+	_status.text = tr("Enter or Scan starts it")
+	var last: String = root if not root.is_empty() else Core.scan_folder()
+	_where.begin(last if not last.is_empty() else LibraryOps.default_clone_folder(), true)
 	min_size = Vector2i(get_theme_constant(&"width", &"ScanDialog"), 0)
 	popup_centered()
-	_start()
+	if not root.is_empty():
+		start()
+		return
+	_where.folder_line().grab_focus()
+	_where.folder_line().select_all()
+
+
+## Scans the folder in the field (Enter and Scan).
+func start() -> void:
+	_where.close_list()
+	if not _scan.disabled:
+		_root = _where.location()
+		_start()
+	elif _where.is_remote():
+		_where.check_now(true)
+
+
+func where() -> LocationField:
+	return _where
+
+
+func scan_button() -> Button:
+	return _scan
+
+
+## The line above the list (tests and visual scripts).
+func status_text() -> String:
+	return _status.text
 
 
 func running() -> bool:
@@ -105,17 +152,51 @@ func set_depth(depth: int) -> void:
 
 
 func _start() -> void:
-	if _root.is_empty():
-		return
+	_clear()
+	_status.show()
+	_job = Core.scan_repositories(_root, int(_depth.value))
+	_status.text = tr("Scanning…")
+	_update_ok()
+
+
+## Empties the list and stops a scan that still runs.
+func _clear() -> void:
 	if _job != -1:
 		Core.cancel_repository_job(_job)
+		_job = -1
 	_rows.clear()
 	for child: Node in _list.get_children():
 		_list.remove_child(child)
 		child.queue_free()
-	_job = Core.scan_repositories(_root, int(_depth.value))
-	_status.text = tr("Scanning…")
 	_update_ok()
+
+
+## Another computer: its login's home, or the folder clones go in here.
+func _on_host_picked() -> void:
+	_where.set_folder("~" if _where.is_remote() else LibraryOps.default_clone_folder())
+
+
+## Scan needs a folder that is there. A host's is only known to be missing
+## once checked: until then a scan may start, and says so itself.
+func _update_scan() -> void:
+	var host_blank: bool = _where.is_remote() and _where.host().is_empty()
+	var error: String = ""
+	if host_blank:
+		error = tr("Enter a host")
+	elif _where.folder().is_empty():
+		error = tr("Enter a folder.")
+	elif _where.missing():
+		error = tr("Folder not found")
+	_scan.disabled = not error.is_empty()
+	_scan.tooltip_text = error
+	# The hint waits for a folder that can be scanned.
+	_status.visible = not _root.is_empty() or error.is_empty()
+
+
+func _show_where_rows() -> void:
+	_host_row.visible = _where.shows_host_line()
+	_where.check_row.visible = _where.shows_check()
+	_where.fit_list()
 
 
 func _on_progress(job: int, _path: String, _label: String, _percent: int, text: String) -> void:
@@ -129,6 +210,10 @@ func _on_finished(job: int, _path: String, _label: String, ok: bool, error: Dict
 	_job = -1
 	if not ok:
 		_status.text = String(error.get("message", ""))
+		if String(error.get("kind", "")) == "ssh_connect":
+			# The check row says why, with Trust for an unknown key.
+			_status.text = ""
+			_where.check_now(true)
 		return
 	_rows = Core.scan_results(job)
 	var fresh: int = 0
@@ -140,13 +225,13 @@ func _on_finished(job: int, _path: String, _label: String, ok: bool, error: Dict
 		box.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		box.toggled.connect(func(_on: bool) -> void: _update_ok())
 		var worktrees: int = (row["worktrees"] as PackedStringArray).size()
-		var text: String = path.replace("\\", "/")
+		var text: String = String(Core.ssh_location(path).get("display", path.replace("\\", "/")))
 		if worktrees > 0:
 			text += "  " + (tr("(%d worktrees)") % worktrees if worktrees != 1 else tr("(1 worktree)"))
 		if known:
 			text += "  " + tr("(already in the list)")
 		box.text = text
-		box.tooltip_text = path
+		box.tooltip_text = text
 		# Already listed: shown checked and disabled. Bare repositories
 		# (remotes, mostly) are rarely wanted in a GUI: unchecked.
 		box.button_pressed = known or not bool(row["bare"])
@@ -187,8 +272,11 @@ func _update_ok() -> void:
 
 
 func _translate() -> void:
-	title = tr("Scan folder for repositories")
+	title = tr("Scan for repositories")
 	cancel_button_text = tr("Cancel")
 	get_ok_button().theme_type_variation = &"PrimaryButton"
-	(find_child("DepthLabel", true, false) as Label).text = tr("Depth")
+	_depth_label.text = tr("Depth")
+	_host_label.text = tr("Host")
+	_scan.text = tr("Scan")
+	_update_scan()
 	_update_ok()

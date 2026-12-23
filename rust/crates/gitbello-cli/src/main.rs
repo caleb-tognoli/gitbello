@@ -160,7 +160,7 @@ commands:
   config                           print the config file path and contents
   fixture <dir> [--repos N] [--images] [--eol] [--encoding] [--whitespace] [--syntax] [--history] [--markdown]
                                    create throwaway repos for UI smoke tests
-  home-bench <dir> [--depth N] [--max N]
+  home-bench <dir|ssh-url> [--depth N] [--max N] [--ssh-config <file>]
                                    time Home's scan and summaries (read-only)
   activity [--week YYYY-MM-DD] [--utc-offset <minutes>] <repo>...
                                    a week of your work in each repository and

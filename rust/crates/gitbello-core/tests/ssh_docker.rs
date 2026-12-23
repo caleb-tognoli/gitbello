@@ -6,8 +6,8 @@
 //! It covers what the stand-in cannot: ssh's own messages for an unknown
 //! and a changed host key, trusting a key (plain and hashed), bytes through
 //! the real ssh (Windows' OpenSSH included: NUL, CRLF, more than 64 KiB),
-//! a cancelled request's process group on a Linux host, and agent
-//! forwarding.
+//! a cancelled request's process group on a Linux host, a clone and a scan
+//! there, and agent forwarding.
 
 use crate::support;
 
@@ -17,8 +17,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use gitbello_core::backend::{CliBackend, GitBackend};
 use gitbello_core::files;
 use gitbello_core::git::{CancelToken, GitErrorKind, MIN_GIT_VERSION};
+use gitbello_core::new_repo::CloneOptions;
+use gitbello_core::scan;
 use gitbello_core::ssh::{self, ConnectClass, Host, HostConfig, Settings};
 
 const ENV: &str = "GITBELLO_SSH_DOCKER";
@@ -274,6 +277,8 @@ fn a_real_ssh_host_in_docker() {
         "gone"
     );
 
+    clones_and_scans(&host, &repo);
+
     // Agent forwarding: off by default; on, the host sees the agent's key.
     assert_eq!(sh(&host, "echo ${SSH_AUTH_SOCK:-none}"), "none");
     let agent = Command::new(tool("ssh-agent")).arg("-s").output().unwrap();
@@ -331,4 +336,58 @@ fn a_real_ssh_host_in_docker() {
         "{err:?}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), known);
+}
+
+/// Clone and scan on the real host: into `~` with missing parents, over a
+/// taken folder, a clone cancelled while it waits for the remote (git removes
+/// its folder), and a scan that folds a linked worktree.
+fn clones_and_scans(host: &Host, source: &Path) {
+    let backend = CliBackend::new(support::runner());
+    let clone = |url: &str, path: &Path, cancel: &CancelToken| {
+        let options = CloneOptions::default();
+        GitBackend::clone(&backend, url, path, &options, Box::new(|_| {}), cancel)
+    };
+    let from = files::host_path(source).to_string_lossy().into_owned();
+    let target = Path::new("ssh://gbdocker/~/clones/deep/it's here");
+    clone(&from, target, &CancelToken::new()).expect("ssh host");
+    assert!(files::exists(target.join("data.bin")));
+    let taken = clone(&from, target, &CancelToken::new()).expect_err("ssh host");
+    assert_eq!(taken.kind, GitErrorKind::AlreadyExists);
+
+    let slow = Path::new("ssh://gbdocker/~/clones/slow");
+    sh(host, "git config --global protocol.ext.allow always");
+    let token = CancelToken::new();
+    let canceller = token.clone();
+    let waiter = std::thread::spawn(move || {
+        let started = Instant::now();
+        while !files::exists(slow.join(".git")) && started.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let seen = files::exists(slow);
+        canceller.cancel();
+        seen
+    });
+    let stopped = clone("ext::sleep 30", slow, &token).expect_err("ssh host");
+    assert!(
+        waiter.join().expect("ssh host"),
+        "the clone made its folder"
+    );
+    assert_eq!(stopped.kind, GitErrorKind::Cancelled);
+    let left = || files::exists(slow);
+    let started = Instant::now();
+    while left() && started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(!left(), "a cancelled clone leaves nothing");
+
+    let linked = "git -C \"$HOME/clones/deep/it's here\" worktree add -q ../linked -b linked";
+    sh(host, linked);
+    let started = Instant::now();
+    let root = Path::new("ssh://gbdocker/~/clones");
+    let hits = scan::scan(root, 3, &CancelToken::new(), |_, _| {}).expect("ssh host");
+    eprintln!("scan: {:?}", started.elapsed());
+    let url = |path: &str| PathBuf::from(format!("ssh://gbdocker/home/git/clones/deep/{path}"));
+    assert_eq!(hits.len(), 1, "{hits:#?}");
+    assert_eq!(hits[0].path, url("it's here"));
+    assert_eq!(hits[0].worktrees, [url("linked")]);
 }
