@@ -2593,6 +2593,7 @@ func new_worktree(branch: String = "", base: String = "", shelf_to_restore: Stri
 	_base_button.pressed.connect(func() -> void: _base_popover.open_below(_base_button, _base))
 	_form.add_control("base", "From", _base_button)
 	_form.add_folder("folder", "Folder", "", "", _pick_task_folder)
+	_form.set_browsable("folder", not session.is_ssh())
 	_form.set_field_visible("folder", false)
 	_form.add_control("folder_preview", "Folder", _folder_preview())
 	var setup: Dictionary = session.worktree_setup()
@@ -2640,6 +2641,7 @@ func _folder_preview() -> HBoxContainer:
 	browse.tooltip_text = tr("Choose a folder")
 	browse.focus_mode = Control.FOCUS_NONE
 	browse.pressed.connect(func() -> void: _form.browse_folder("folder"))
+	browse.visible = not session.is_ssh()
 	_folder_buttons.add_child(browse)
 	return row
 
@@ -3020,13 +3022,16 @@ func undo_new_worktree(path: String) -> void:
 
 
 ## A failed setup: a toast with the command's output (Details), Run again
-## and Open terminal. The worktree stays.
+## and Open terminal. The worktree stays. On an SSH host whose connection
+## dropped, the host stops the command.
 func _on_setup_failed(path: String, error: Dictionary) -> void:
 	if feedback == null or feedback.toasts == null:
 		return
 	var code: int = int(error.get("exit_code", -1))
 	var message: String = tr("The command exited with code %d.") % code if code >= 0 \
 			else String(error.get("stderr", "")).strip_edges().get_slice("\n", 0)
+	if String(error.get("kind", "")) == "ssh_connect":
+		message = tr("Disconnected from %s") % String(Core.ssh_location(path).get("name", ""))
 	var fixes: Array[Dictionary] = [
 		{"label": "Run again", "run": func() -> void: run_setup(path)},
 		{"label": "Open terminal", "run": func() -> void: open_terminal(path)},
@@ -3061,8 +3066,12 @@ func _shown_folder(path: String) -> String:
 	return inside if not inside.is_empty() else path
 
 
-## The folder field's `text` as a full path.
+## The folder field's `text` as a full path (on an SSH host, a path there as
+## its URL).
 func _folder_path(text: String) -> String:
+	if session.is_ssh() and text.begins_with("/"):
+		var base: String = _folder_base()
+		return base.substr(0, base.find("/", "ssh://".length())) + text
 	return text if text.is_empty() or text.is_absolute_path() else _folder_base().path_join(text)
 
 
@@ -3152,6 +3161,7 @@ func move_worktree(worktree: Dictionary) -> void:
 	_begin_form("move_worktree", tr("Move worktree %s") % String(worktree.get("short", _folder_name(_move_from))),
 			"Move", func(_values: Dictionary) -> void: move_requested.emit(_move_from, _asked_folder(), false))
 	_form.add_folder("folder", "Folder", "", "", _pick_task_folder)
+	_form.set_browsable("folder", not session.is_ssh())
 	_form.set_field_visible("folder", false)
 	_form.add_control("folder_preview", "Folder", _folder_preview())
 	var named: String = _task_folder(_move_branch) if not _move_branch.is_empty() else ""

@@ -146,7 +146,10 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/runtime/history_filter.rs",
         &["graph_search", "history", "palette"],
     ),
-    ("src/runtime/new_worktree.rs", &["worktrees", "stack"]),
+    (
+        "src/runtime/new_worktree.rs",
+        &["worktrees", "stack", "ssh_setup"],
+    ),
     ("src/runtime/open_with.rs", &["open_with_runtime"]),
     ("src/runtime/search_replace.rs", &["search"]),
     ("src/runtime/shelf_ops.rs", &["shelf_ops", "shelves"]),
@@ -159,14 +162,22 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/sidebar.rs", &["runtime", "library"]),
     (
         "src/ssh/",
-        &["ssh", "ssh_docker", "ssh_editing", "ssh_files", "ssh_hosts"],
+        &[
+            "ssh",
+            "ssh_docker",
+            "ssh_editing",
+            "ssh_files",
+            "ssh_hosts",
+            "ssh_setup",
+        ],
     ),
     ("src/stack.rs", &["stack", "stack_push", "restack"]),
     ("src/ui_state.rs", &["library", "commit_groups"]),
     ("src/undo_order.rs", &["ignore", "reset"]),
     ("src/web_links.rs", &["remotes", "push_branches"]),
     ("src/window_caption.rs", &[]),
-    ("src/worktree_setup.rs", &["worktrees"]),
+    ("src/worktree_setup.rs", &["worktrees", "ssh_setup"]),
+    ("src/worktree_setup/", &["ssh_setup", "ssh_docker"]),
 ];
 
 /// A file the branch or the working tree changed.

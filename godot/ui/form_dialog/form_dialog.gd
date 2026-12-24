@@ -34,6 +34,8 @@ var _opened_from: Window = null
 var _secrets: Array[String] = []
 ## Folder fields' `on_pick` (see `add_folder`).
 var _pickers: Dictionary[String, Callable] = {}
+## Folder fields' folder buttons.
+var _browse: Dictionary[String, Button] = {}
 ## What is wrong with the values, or "" (see `validator`).
 var _error: String = ""
 ## `func(values: Dictionary) -> void`, called with the submitted values.
@@ -168,6 +170,7 @@ func begin(title_text: String, ok_text: String, on_submit: Callable) -> void:
 	_ref_names.clear()
 	_secrets.clear()
 	_pickers.clear()
+	_browse.clear()
 	_lists.clear()
 	_facts.clear()
 	_touched.clear()
@@ -236,9 +239,16 @@ func add_folder(key: String, label: String, value: String = "", placeholder: Str
 	browse.pressed.connect(browse_folder.bind(key))
 	row.add_child(browse)
 	_box.add_child(row)
+	_browse[key] = browse
 	if on_pick.is_valid():
 		_pickers[key] = on_pick
 	return line
+
+
+## Whether folder field `key` has its folder button: not for a folder on an
+## SSH host, which the system's dialog can't show.
+func set_browsable(key: String, on: bool) -> void:
+	_browse[key].visible = on
 
 
 ## Any control as a field, with a label (empty for none): at its top, or

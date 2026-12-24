@@ -88,6 +88,7 @@ mod ssh_docker;
 mod ssh_editing;
 mod ssh_files;
 mod ssh_hosts;
+mod ssh_setup;
 mod stack;
 mod stack_push;
 mod sync;

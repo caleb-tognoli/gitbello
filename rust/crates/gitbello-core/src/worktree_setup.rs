@@ -3,6 +3,8 @@
 //! installing dependencies. Kept per repository in the library, never in a
 //! committed file, so a cloned repository cannot run commands.
 
+mod host;
+
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -10,6 +12,8 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
+
+pub use host::{stop_lost, HostSetup};
 
 use crate::git::{CancelToken, GitError, GitErrorKind};
 
@@ -19,8 +23,8 @@ pub struct WorktreeSetup {
     /// gitignore-style patterns (`.env*`, `.vscode/`) of the main worktree's
     /// untracked files to copy.
     pub copy: Vec<String>,
-    /// Run in the new worktree through the shell (`cmd /C`, `sh -c`); empty
-    /// runs nothing.
+    /// Run in the new worktree through the shell (`cmd /C`, `sh -c`; on an
+    /// SSH host its `sh -c`); empty runs nothing.
     pub command: String,
 }
 
@@ -59,6 +63,27 @@ pub const OUTPUT_LIMIT: usize = 16 * 1024;
 /// The label of the setup command's errors.
 pub const SETUP_COMMAND: &str = "worktree setup";
 
+/// The error label of one part of a setup.
+pub fn label(part: &str) -> String {
+    format!("{SETUP_COMMAND}: {part}")
+}
+
+/// The end of a command's output as it comes, for [`OUTPUT_LIMIT`].
+#[derive(Default)]
+struct Tail(Vec<u8>);
+
+impl Tail {
+    fn push(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+        let excess = self.0.len().saturating_sub(OUTPUT_LIMIT * 2);
+        self.0.drain(..excess);
+    }
+
+    fn text(&self) -> String {
+        tail(&String::from_utf8_lossy(&self.0), OUTPUT_LIMIT)
+    }
+}
+
 /// Copies `entries` (paths relative to `from`, as `ls-files --directory`
 /// lists them: a folder copies everything in it) into `to`. Files already
 /// there are kept. Symbolic links are copied as the file they point to.
@@ -75,7 +100,7 @@ pub fn copy_entries(
         let target = to.join(entry);
         copy_path(&source, &target, &mut copied, cancel).map_err(|err| {
             GitError::new(
-                format!("copy {}", entry.display()),
+                label(&format!("copy {}", entry.display())),
                 GitErrorKind::Io,
                 err.to_string(),
             )
@@ -131,14 +156,10 @@ pub fn run_command(dir: &Path, command: &str, cancel: &CancelToken) -> Result<St
         .stderr(Stdio::piped())
         // npm and friends ask nothing when there is no terminal.
         .env("CI", "1");
-    let mut child = cmd.spawn().map_err(|err| {
-        GitError::new(
-            format!("{SETUP_COMMAND}: {command}"),
-            GitErrorKind::Spawn,
-            err.to_string(),
-        )
-    })?;
-    let output = Arc::new(Mutex::new(Vec::new()));
+    let mut child = cmd
+        .spawn()
+        .map_err(|err| GitError::new(label(command), GitErrorKind::Spawn, err.to_string()))?;
+    let output = Arc::new(Mutex::new(Tail::default()));
     let readers: Vec<_> = [
         child
             .stdout
@@ -159,10 +180,10 @@ pub fn run_command(dir: &Path, command: &str, cancel: &CancelToken) -> Result<St
                 if n == 0 {
                     break;
                 }
-                let mut out = output.lock().unwrap_or_else(PoisonError::into_inner);
-                out.extend_from_slice(&chunk[..n]);
-                let excess = out.len().saturating_sub(OUTPUT_LIMIT * 2);
-                out.drain(..excess);
+                output
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(&chunk[..n]);
             }
         })
     })
@@ -191,19 +212,11 @@ pub fn run_command(dir: &Path, command: &str, cancel: &CancelToken) -> Result<St
     for reader in readers {
         let _ = reader.join();
     }
-    let bytes = output
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    let text = tail(&String::from_utf8_lossy(&bytes), OUTPUT_LIMIT);
+    let text = output.lock().unwrap_or_else(PoisonError::into_inner).text();
     if status.success() {
         return Ok(text);
     }
-    let mut error = GitError::new(
-        format!("{SETUP_COMMAND}: {command}"),
-        GitErrorKind::Other,
-        text,
-    );
+    let mut error = GitError::new(label(command), GitErrorKind::Other, text);
     error.exit_code = status.code();
     Err(error)
 }

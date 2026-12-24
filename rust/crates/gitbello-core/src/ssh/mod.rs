@@ -30,7 +30,7 @@ pub use pool::{
 };
 pub use protocol::{quote, quote_path};
 pub use standin::newkey_fingerprint as stand_in_fingerprint;
-pub use transport::{enable_stand_in, HostConfig, Settings};
+pub use transport::{enable_stand_in, is_stand_in, HostConfig, Settings};
 
 use crate::git::CancelToken;
 use pool::{pool, CheckoutError, Lease};
@@ -162,6 +162,8 @@ impl std::error::Error for RemoteError {}
 struct Cancel {
     requested: Option<Instant>,
     sent: bool,
+    /// Whether what ignores TERM is killed ([`protocol::stop_code`]).
+    for_sure: bool,
 }
 
 impl Cancel {
@@ -183,7 +185,12 @@ impl Cancel {
         if !self.sent {
             if let Some(pid) = exchange.pid() {
                 self.sent = true;
-                if !kill(&lease.host().clone(), pid) {
+                let code = if self.for_sure {
+                    protocol::stop_code(pid)
+                } else {
+                    protocol::kill_code(pid)
+                };
+                if !kill(&lease.host().clone(), &code) {
                     lease.mark_broken();
                     return false;
                 }
@@ -197,12 +204,12 @@ impl Cancel {
     }
 }
 
-/// Stops request `pid` on `host` from another session.
-fn kill(host: &Host, pid: u32) -> bool {
+/// Runs `code`, which stops a request, on another session of `host`.
+fn kill(host: &Host, code: &str) -> bool {
     let Ok(mut lease) = pool().checkout_extra(host, CONNECT_TIMEOUT) else {
         return false;
     };
-    let Ok(mut exchange) = lease.begin(&protocol::kill_code(pid), b"") else {
+    let Ok(mut exchange) = lease.begin(code, b"") else {
         return false;
     };
     let deadline = Instant::now() + CANCEL_GRACE;
@@ -222,13 +229,17 @@ fn kill(host: &Host, pid: u32) -> bool {
 fn checkout(host: &Host, cancel: Option<&CancelToken>) -> Result<Lease, RemoteError> {
     pool()
         .checkout(host, CONNECT_TIMEOUT, cancel)
-        .map_err(|err| match err {
-            CheckoutError::Connect(err) => RemoteError::Connect(err),
-            CheckoutError::Cancelled => RemoteError::Cancelled {
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            },
-        })
+        .map_err(checkout_error)
+}
+
+fn checkout_error(err: CheckoutError) -> RemoteError {
+    match err {
+        CheckoutError::Connect(err) => RemoteError::Connect(err),
+        CheckoutError::Cancelled => RemoteError::Cancelled {
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        },
+    }
 }
 
 /// Runs `code` (sh) on `host` with `stdin` as its stdin, collecting its
@@ -281,6 +292,98 @@ fn begin(lease: &mut Lease, code: &str, stdin: &[u8]) -> Result<Exchange, Remote
         lease.lost(&message);
         RemoteError::Lost(message)
     })
+}
+
+/// A session outside the pool for long work (a worktree's setup): it takes
+/// none of the host's [`MAX_SESSIONS`], what runs in it ends with its
+/// connection, and it closes when dropped.
+pub struct OwnSession {
+    lease: Lease,
+    lost: Option<LostRequest>,
+}
+
+/// A request that may still run on its host after its connection was lost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostRequest {
+    host: Host,
+    pid: u32,
+    mark: String,
+}
+
+impl LostRequest {
+    /// Stops it if it still runs.
+    pub fn stop(&self) -> Result<(), RemoteError> {
+        let code = protocol::stop_lost_code(self.pid, &self.mark);
+        run(&self.host, &code, b"", None, &mut |_| {}).map(drop)
+    }
+}
+
+impl OwnSession {
+    pub fn open(host: &Host, cancel: &CancelToken) -> Result<Self, RemoteError> {
+        pool()
+            .checkout_own(host, CONNECT_TIMEOUT, cancel)
+            .map(|lease| Self { lease, lost: None })
+            .map_err(checkout_error)
+    }
+
+    /// What ran when the connection was lost, once.
+    pub fn take_lost(&mut self) -> Option<LostRequest> {
+        self.lost.take()
+    }
+
+    /// Runs `code` (sh). Its output (stdout and stderr) goes to `on_output`
+    /// as it comes; what it writes to fd 4 is returned with the exit code.
+    /// A cancel stops it and all it started for sure, and so does a dropped
+    /// connection, on the host's side.
+    pub fn run(
+        &mut self,
+        code: &str,
+        cancel: &CancelToken,
+        on_output: &mut dyn FnMut(&[u8]),
+    ) -> Result<(i32, String), RemoteError> {
+        let mut exchange = begin(&mut self.lease, &protocol::held_code(code), b"")?;
+        let mut stdout = Vec::new();
+        let mut cancelling = Cancel {
+            for_sure: true,
+            ..Cancel::default()
+        };
+        let stand_in = transport::is_stand_in(self.lease.host());
+        let code = loop {
+            let mut step = self.lease.step(&mut exchange, POLL);
+            if stand_in && standin::is_down(self.lease.host()) {
+                step = Step::Lost("the connection closed".to_owned());
+            }
+            match step {
+                Step::Out(bytes) => stdout.extend_from_slice(&bytes),
+                Step::Err(bytes) => on_output(&bytes),
+                Step::Done(code) => break code,
+                Step::Idle => {}
+                Step::Lost(message) => {
+                    self.lease.lost(&message);
+                    self.lost = exchange.pid().map(|pid| LostRequest {
+                        host: self.lease.host().clone(),
+                        pid,
+                        mark: exchange.mark.clone(),
+                    });
+                    return Err(RemoteError::Lost(message));
+                }
+            }
+            if cancel.is_cancelled() {
+                cancelling.request();
+            }
+            if !cancelling.poll(&mut self.lease, &exchange) {
+                break -1;
+            }
+        };
+        if cancelling.is_requested() {
+            return Err(RemoteError::Cancelled {
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            });
+        }
+        let text = String::from_utf8_lossy(&stdout);
+        Ok((code, text.trim_start_matches('.').to_owned()))
+    }
 }
 
 /// Starts `code` on `host` and returns its stdout as a stream, for long

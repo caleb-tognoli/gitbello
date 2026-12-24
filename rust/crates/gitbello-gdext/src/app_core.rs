@@ -2395,17 +2395,27 @@ impl AppCore {
     }
 
     /// Why a new worktree cannot go at `path` (it must be missing or an empty
-    /// folder), or an empty string.
+    /// folder), or an empty string. A folder on an SSH host is not looked at
+    /// here, on the main thread: the create's job does.
     #[func]
     fn new_worktree_path_error(&self, path: GString) -> GString {
-        gstr(new_worktree_path_error(Path::new(&path.to_string())).unwrap_or_default())
+        let path = PathBuf::from(path.to_string());
+        if gitbello_core::files::is_remote(&path) {
+            return GString::new();
+        }
+        gstr(new_worktree_path_error(&path).unwrap_or_default())
     }
 
     /// `path`, or the first of `path-2`, `path-3`… a new worktree can go in
-    /// when `path` is taken (as creating a worktree picks it).
+    /// when `path` is taken (as creating a worktree picks it). A path on an
+    /// SSH host comes back as it is (see [`Self::new_worktree_path_error`]).
     #[func]
     fn free_worktree_path(&self, path: GString) -> GString {
-        path_str(&free_worktree_path(Path::new(&path.to_string())))
+        let path = PathBuf::from(path.to_string());
+        if gitbello_core::files::is_remote(&path) {
+            return path_str(&path);
+        }
+        path_str(&free_worktree_path(&path))
     }
 
     /// Whether auto-fetch is waiting for a metered connection to end.

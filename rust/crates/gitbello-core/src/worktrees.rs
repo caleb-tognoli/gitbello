@@ -6,9 +6,12 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::config::DEFAULT_WORKTREE_TEMPLATE;
+use crate::library::has_drive_letter;
 use crate::profiles::same_path;
 use crate::repo::{Ref, RefKind, Worktree};
 use crate::sidebar::Badge;
+use crate::ssh::Location;
 
 /// `feature/Login page` → `feature-Login-page`: one folder name, keeping
 /// letters, digits, `.`, `_` and `-`; anything else becomes a single `-`.
@@ -34,18 +37,35 @@ pub fn branch_slug(branch: &str) -> String {
 /// `{repo_name}` (without a `.git` suffix), `{repo}`, `{branch_slug}` and
 /// `{branch}`. A relative result is taken relative to `main`.
 pub fn worktree_path(template: &str, main: &Path, branch: &str) -> PathBuf {
+    if let Some(main) = Location::parse(main) {
+        // An absolute template for this computer names nothing on a host.
+        let template = if has_drive_letter(Path::new(template)) {
+            DEFAULT_WORKTREE_TEMPLATE
+        } else {
+            template
+        };
+        let parent = main.parent().unwrap_or_else(|| main.clone());
+        let name = main.path.rsplit('/').next().unwrap_or_default();
+        let text = expand(template, &main.path, &parent.path, name, branch);
+        return if text.starts_with(['/', '~']) {
+            main.with_path(text)
+        } else {
+            main.join(&text)
+        }
+        .to_path_buf();
+    }
     let name = main
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let name = name.strip_suffix(".git").unwrap_or(&name).to_owned();
     let parent = main.parent().unwrap_or(main);
-    let text = template
-        .replace("{repo_parent}", &parent.to_string_lossy())
-        .replace("{repo_name}", &name)
-        .replace("{repo}", &main.to_string_lossy())
-        .replace("{branch_slug}", &branch_slug(branch))
-        .replace("{branch}", branch);
+    let text = expand(
+        template,
+        &main.to_string_lossy(),
+        &parent.to_string_lossy(),
+        &name,
+        branch,
+    );
     // Templates use `/`; show native separators.
     let text = if cfg!(windows) {
         text.replace('/', "\\")
@@ -58,6 +78,15 @@ pub fn worktree_path(template: &str, main: &Path, branch: &str) -> PathBuf {
     } else {
         path
     }
+}
+
+fn expand(template: &str, main: &str, parent: &str, name: &str, branch: &str) -> String {
+    template
+        .replace("{repo_parent}", parent)
+        .replace("{repo_name}", name.strip_suffix(".git").unwrap_or(name))
+        .replace("{repo}", main)
+        .replace("{branch_slug}", &branch_slug(branch))
+        .replace("{branch}", branch)
 }
 
 /// Why a new worktree cannot be created at `path` (it must be missing or an
@@ -89,7 +118,11 @@ pub fn free_worktree_path(path: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     (2..=99)
-        .map(|n| path.with_file_name(format!("{name}-{n}")))
+        .map(|n| {
+            let numbered = path.with_file_name(format!("{name}-{n}"));
+            // `with_file_name` puts Windows' separator into a host's URL.
+            Location::parse(&numbered).map_or(numbered, |l| l.to_path_buf())
+        })
         .find(|candidate| new_worktree_path_error(candidate).is_none())
         .unwrap_or_else(|| path.to_path_buf())
 }
@@ -483,6 +516,25 @@ mod tests {
         assert!(bare.ends_with("proj-b"), "{}", bare.display());
         let relative = worktree_path("wt/{branch_slug}", main, "a/b");
         assert!(relative.starts_with(main) && relative.ends_with("a-b"));
+
+        // On an SSH host: always a URL of that host.
+        let host = Path::new("ssh://me@box:2222/srv/my repo.git");
+        for (template, path) in [
+            (DEFAULT_WORKTREE_TEMPLATE, "/srv/my repo.git/.worktrees/a-b"),
+            (
+                "{repo_parent}/{repo_name}-{branch_slug}",
+                "/srv/my repo-a-b",
+            ),
+            ("{repo}.wt/{branch_slug}", "/srv/my repo.git.wt/a-b"),
+            ("/tmp/{branch_slug}", "/tmp/a-b"),
+            (r"D:\wt\{branch_slug}", "/srv/my repo.git/.worktrees/a-b"),
+        ] {
+            let expected = format!("ssh://me@box:2222{path}");
+            assert_eq!(
+                worktree_path(template, host, "a/b").to_string_lossy(),
+                expected
+            );
+        }
     }
 
     #[test]

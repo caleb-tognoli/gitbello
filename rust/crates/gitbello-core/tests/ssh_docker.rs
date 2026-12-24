@@ -7,7 +7,8 @@
 //! and a changed host key, trusting a key (plain and hashed), bytes through
 //! the real ssh (Windows' OpenSSH included: NUL, CRLF, more than 64 KiB),
 //! a cancelled request's process group on a Linux host, a clone and a scan
-//! there, and agent forwarding.
+//! there, a worktree's setup (the login's environment, commands that ignore
+//! TERM, a connection dropped under one), and agent forwarding.
 
 use crate::support;
 
@@ -18,11 +19,16 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use gitbello_core::backend::{CliBackend, GitBackend};
+use gitbello_core::config::Config;
 use gitbello_core::files;
 use gitbello_core::git::{CancelToken, GitErrorKind, MIN_GIT_VERSION};
 use gitbello_core::new_repo::CloneOptions;
+use gitbello_core::ops::{NewWorktree, WorktreeStart};
+use gitbello_core::runtime::Runtime;
 use gitbello_core::scan;
-use gitbello_core::ssh::{self, ConnectClass, Host, HostConfig, Settings};
+use gitbello_core::ssh::{self, ConnectClass, Host, HostConfig, Location, Settings};
+use gitbello_core::worktree_setup::{stop_lost, HostSetup, WorktreeSetup};
+use support::rt::{finish, outcome, poll_until};
 
 const ENV: &str = "GITBELLO_SSH_DOCKER";
 
@@ -154,6 +160,7 @@ fn a_real_ssh_host_in_docker() {
 
     // A git round trip through GitRunner, bytes intact both ways.
     let repo = PathBuf::from("ssh://gbdocker/home/git/wörk tree");
+    sh(&host, "rm -rf ~/'wörk tree' ~/clones");
     files::create_dir_all(&repo).unwrap();
     let runner = support::runner()
         .with_env("GIT_AUTHOR_NAME", "Ada Lövelace")
@@ -342,6 +349,7 @@ fn a_real_ssh_host_in_docker() {
     );
 
     clones_and_scans(&host, &repo);
+    worktree_setups(&host);
 
     // Agent forwarding: off by default; on, the host sees the agent's key.
     assert_eq!(sh(&host, "echo ${SSH_AUTH_SOCK:-none}"), "none");
@@ -454,4 +462,179 @@ fn clones_and_scans(host: &Host, source: &Path) {
     assert_eq!(hits.len(), 1, "{hits:#?}");
     assert_eq!(hits[0].path, url("it's here"));
     assert_eq!(hits[0].worktrees, [url("linked")]);
+}
+
+/// Whether a `sleep <seconds>` runs on the host.
+fn sleeping(host: &Host, seconds: u32) -> bool {
+    let code = format!("ps -o args | grep -c '^sleep {seconds}$'");
+    sh(host, &code) != "0"
+}
+
+fn wait_for(what: &str, limit: Duration, mut done: impl FnMut() -> bool) -> Duration {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < limit, "{what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    started.elapsed()
+}
+
+/// A worktree's setup on a real host: files copied with their modes, the
+/// environment of the login's interactive shell, a cancel that a command
+/// ignoring TERM can't outlive, and a quiet command that ends with its
+/// connection, or by the next setup when sshd hasn't noticed.
+fn worktree_setups(host: &Host) {
+    sh(
+        host,
+        "cd ~ && rm -rf setup slow-login tools && mkdir -p setup/main/dir setup/new tools && \
+         printf '#!/bin/sh\necho tool ran\n' > tools/hosttool && chmod 755 tools/hosttool && \
+         cd setup/main && echo S=1 > .env && chmod 600 .env && \
+         printf 'x' > dir/run.sh && chmod 750 dir/run.sh && ln -s ../.env dir/link",
+    );
+    let at = |path: &str| {
+        Location::parse(Path::new(&format!("ssh://gbdocker/home/git/setup/{path}")))
+            .expect("a location")
+    };
+    let (main, new) = (at("main"), at("new"));
+    let never = CancelToken::new();
+    let mut setup = HostSetup::open(&new, &never).expect("connects");
+    let entries = [PathBuf::from(".env"), PathBuf::from("dir/")];
+    assert_eq!(setup.copy(&main, &new, &entries, &never), Ok(3));
+    assert_eq!(
+        sh(
+            host,
+            "cd ~/setup/new && stat -c '%a %F' .env dir/run.sh dir/link && cat dir/link"
+        ),
+        "600 regular file\n750 regular file\n600 regular file\nS=1",
+        "modes stay, links are followed"
+    );
+
+    // A tool only the interactive login shell has on PATH, and no greeting.
+    let started = Instant::now();
+    let ran = setup.command(&new, "hosttool; pwd", &never);
+    eprintln!("setup command: {:?}", started.elapsed());
+    assert_eq!(ran.as_deref(), Ok("tool ran\n/home/git/setup/new\n"));
+    sh(host, "touch ~/slow-login");
+    let started = Instant::now();
+    let ran = setup.command(&new, "echo ran anyway", &never);
+    eprintln!("with a login shell that hangs: {:?}", started.elapsed());
+    assert_eq!(ran.as_deref(), Ok("ran anyway\n"));
+    assert!(started.elapsed() < Duration::from_secs(15));
+    sh(host, "rm ~/slow-login; pkill -x sleep; true");
+
+    // A command that ignores TERM.
+    let token = CancelToken::new();
+    let (canceller, watched) = (token.clone(), host.clone());
+    let waiter = std::thread::spawn(move || {
+        wait_for("it starts", Duration::from_secs(20), || {
+            sleeping(&watched, 71)
+        });
+        canceller.cancel();
+        Instant::now()
+    });
+    let stubborn = "trap '' TERM; sleep 71; sleep 72";
+    let error = setup
+        .command(&new, stubborn, &token)
+        .expect_err("cancelled");
+    let took = waiter.join().expect("no panic").elapsed();
+    eprintln!("cancel of a command ignoring TERM: {took:?}");
+    assert_eq!(error.kind, GitErrorKind::Cancelled);
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(!sleeping(host, 71) && !sleeping(host, 72));
+
+    // The connection dies (its sshd process is killed) under a quiet command.
+    let dropped = |seconds: u32, freeze: bool| {
+        let mut setup = HostSetup::open(&new, &never).expect("connects");
+        let watched = host.clone();
+        let waiter = std::thread::spawn(move || {
+            wait_for("it starts", Duration::from_secs(20), || {
+                sleeping(&watched, seconds)
+            });
+            // The sshd process above the command, from its parents.
+            let find = format!(
+                "p=$(ps -o pid,args | awk '$2 == \"sleep\" && $3 == {seconds} {{ print $1 }}'); \
+                 while [ \"$p\" -gt 1 ]; do \
+                   case $(cat /proc/$p/comm) in sshd*) echo $p; break ;; esac; \
+                   p=$(awk '/^PPid/ {{ print $2 }}' /proc/$p/status); done"
+            );
+            let sshd = sh(&watched, &find);
+            let signal = if freeze { "STOP" } else { "KILL" };
+            let done = Command::new("docker")
+                .args(["exec", &container(), "kill", &format!("-{signal}"), &sshd])
+                .status()
+                .expect("docker");
+            assert!(done.success(), "{sshd}");
+            Instant::now()
+        });
+        let error = setup
+            .command(
+                &new,
+                &format!("sleep {seconds}; echo late > ../late"),
+                &never,
+            )
+            .expect_err("the connection drops");
+        let at = waiter.join().expect("no panic");
+        assert_eq!(error.kind, GitErrorKind::SshConnect, "{error}");
+        (setup.take_lost(), at)
+    };
+    let (lost, at) = dropped(73, false);
+    ssh::retry(host);
+    wait_for("the command ends", Duration::from_secs(10), || {
+        !sleeping(host, 73)
+    });
+    eprintln!("a dropped connection's command ended in {:?}", at.elapsed());
+    let lost = lost.expect("what was running");
+    stop_lost(&lost).expect("nothing left to stop");
+
+    // sshd frozen: a network that is gone without a word. ssh gives up after
+    // 45 s, the command runs on, and the next setup or undo stops it.
+    let (lost, at) = dropped(1074, true);
+    eprintln!("a silent connection was given up on in {:?}", at.elapsed());
+    ssh::retry(host);
+    assert!(sleeping(host, 1074), "sshd has not noticed");
+    stop_lost(&lost.expect("what was running")).expect("stopped");
+    assert!(!sleeping(host, 1074));
+    assert_eq!(sh(host, "ls ~/setup/late 2>/dev/null"), "");
+
+    // Through the app's runtime: a worktree made there, its setup, and Undo.
+    sh(
+        host,
+        "cd ~ && rm -rf app app-task && git init -q -b main app && cd app && \
+         echo .env > .gitignore && git add . && \
+         git -c user.name=Ada -c user.email=ada@example.com commit -qm one && echo S=1 > .env",
+    );
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let mut rt = Runtime::new(config, None).expect("a runtime");
+    let key = rt.open(Path::new("ssh://gbdocker/home/git/app"));
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .is_some_and(|s| s.status().is_some() && s.refs().is_some() && s.worktrees().is_some())
+    });
+    let path = PathBuf::from("ssh://gbdocker/home/git/app-task");
+    let request = NewWorktree {
+        branch: "task".into(),
+        start: WorktreeStart::NewBranch {
+            base: "main".into(),
+        },
+        path: path.clone(),
+    };
+    let error = outcome(&mut rt, &key, |rt| rt.create_worktree(&key, request));
+    assert_eq!(error, None, "the worktree is made");
+    rt.set_worktree_setup(
+        &key,
+        WorktreeSetup::cleaned(&[".env".into()], "hosttool > ran"),
+    );
+    let job = rt.run_worktree_setup(&key, &path);
+    assert_eq!(finish(&mut rt, &key, job), None);
+    assert_eq!(
+        sh(host, "cat ~/app-task/.env ~/app-task/ran"),
+        "S=1\ntool ran"
+    );
+    let error = outcome(&mut rt, &key, |rt| rt.undo_new_worktree(&key, &path));
+    assert_eq!(error, None, "undone");
+    assert_eq!(
+        sh(host, "ls -d ~/app-task 2>/dev/null; git -C ~/app branch"),
+        "* main"
+    );
 }

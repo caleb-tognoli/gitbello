@@ -81,7 +81,8 @@ pub fn clear_down() -> Vec<String> {
         .collect()
 }
 
-fn is_down(host: &Host) -> bool {
+/// Whether stand-in `host` was made to stop answering.
+pub fn is_down(host: &Host) -> bool {
     down()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

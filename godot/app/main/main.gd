@@ -39,10 +39,10 @@ const FAST_FORWARD_ROWS: int = 15
 ## Repositories File → Open recent lists.
 const RECENT_MENU: int = 12
 ## What an SSH tab can't do at all (docs/SSH.md), greyed "On an SSH host":
-## the folder isn't on this computer, and a worktree's setup runs here.
+## the folder isn't on this computer.
 const SSH_LOCAL_ONLY: Array[StringName] = [&"repo.show_in_file_manager", &"worktree.show_in_file_manager",
 	&"tab.show_in_file_manager", &"tree.show_folder", &"changes.show_file", &"diff.show_file", &"search.show_file",
-	&"definition.show_file", &"definition.open_file", &"diff.open_file", &"search.open_file", &"worktree.setup"]
+	&"definition.show_file", &"definition.open_file", &"diff.open_file", &"search.open_file"]
 ## Why Show in file manager is greyed on a deleted file.
 const NOT_ON_DISK: String = "The file isn't in the working copy"
 ## While an SSH tab's host can't be reached, the actions of these families

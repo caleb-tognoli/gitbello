@@ -3109,6 +3109,8 @@ pub struct Runtime {
     /// Folders (normalized) of removed worktrees that git could not fully
     /// delete; removing one again deletes the rest.
     leftover_worktrees: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Setups on SSH hosts that may still run after their connection was lost.
+    lost_setups: new_worktree::LostSetups,
     /// Worktree moves and locates: results, and what Edit → Undo takes back.
     worktree_moves: SharedMoves,
     /// How long a new worktree waits for its base's fetch.
@@ -3207,6 +3209,7 @@ impl Runtime {
             locations: HashMap::new(),
             default_branch: FALLBACK_DEFAULT_BRANCH.to_owned(),
             leftover_worktrees: Arc::default(),
+            lost_setups: Arc::default(),
             worktree_moves: Arc::default(),
             fetch_timeout: FETCH_TIMEOUT,
             versions_dir: crate::paths::versions_dir(),

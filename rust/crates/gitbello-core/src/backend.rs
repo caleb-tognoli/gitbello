@@ -4833,9 +4833,10 @@ fn unsupported(what: &str) -> GitError {
     )
 }
 
-/// Paths for `git worktree` arguments, with forward slashes.
+/// Paths for `git worktree` arguments, with forward slashes; the host's own
+/// for a worktree on an SSH host.
 fn worktree_arg(path: &Path) -> String {
-    path.to_string_lossy().replace('\\', "/")
+    files::host_path(path).to_string_lossy().replace('\\', "/")
 }
 
 /// `git <args>` that aborts `operation`.

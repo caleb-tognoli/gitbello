@@ -37,6 +37,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Quitting no longer waits for slow reads, such as connecting to an SSH host that does not
   answer (about 10 seconds). A change being written is still stopped cleanly first.
 
+### Worktree setup on SSH hosts
+- **Worktree setup…** works for repositories on SSH hosts: a new worktree gets its files
+  (`.env`, editor settings) from the main worktree on the host, and the command runs there
+  with your login shell's `PATH`, so tools set up by nvm and the like are found.
+- When the connection drops, the host stops the command and the toast offers Run again.
+- Creating, moving, locking and deleting worktrees works on SSH hosts; git refused the folder
+  before.
+
 ### Edit files on SSH hosts
 - In a repository on an SSH host you can type and save in the diffs, the All files cards,
   Search's preview and the resolver, use Replace, and add or remove ignore rules, as in a

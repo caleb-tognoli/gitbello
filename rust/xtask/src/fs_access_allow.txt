@@ -22,4 +22,4 @@ runtime/web_pages.rs        # saved remote tags in the app's cache folder
 ssh/                        # the ssh client's own files (config, known_hosts, keys)
 ui_state.rs                 # the app's window and view state file
 watch.rs                    # the file watcher of local repositories
-worktree_setup.rs           # Worktree setup, which is greyed on SSH hosts
+worktree_setup.rs           # a worktree setup on this computer (worktree_setup/host.rs runs one on a host)

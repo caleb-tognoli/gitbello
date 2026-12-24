@@ -76,6 +76,16 @@ struct Inner {
     generation: u64,
 }
 
+impl Inner {
+    /// The last connect's error while the next try has to wait.
+    fn waiting(&self) -> Option<ConnectError> {
+        match (self.retry_at, &self.state) {
+            (Some(at), Failure::Failed { error, .. }) if Instant::now() < at => Some(error.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// The connection state as kept: `ConnState` without the computed wait.
 enum Failure {
     None,
@@ -104,6 +114,9 @@ pub struct Lease {
     slot: Arc<Slot>,
     session: Option<Session>,
     generation: u64,
+    /// Whether it counts toward [`MAX_SESSIONS`] and goes back to the pool;
+    /// one that doesn't closes when dropped.
+    pooled: bool,
 }
 
 impl Deref for Lease {
@@ -150,6 +163,9 @@ impl Drop for Lease {
         let Some(mut session) = self.session.take() else {
             return;
         };
+        if !self.pooled {
+            return;
+        }
         let mut inner = lock(&self.slot.inner);
         inner.out = inner.out.saturating_sub(1);
         if session.is_usable() && self.generation == inner.generation {
@@ -318,6 +334,82 @@ impl Pool {
         self.checkout_with(host, timeout, None, true)
     }
 
+    /// A new session outside the pool, for long work that must not take one
+    /// of the [`MAX_SESSIONS`] from everything else. It closes when dropped.
+    pub fn checkout_own(
+        &self,
+        host: &Host,
+        timeout: Duration,
+        cancel: &CancelToken,
+    ) -> Result<Lease, CheckoutError> {
+        if cancel.is_cancelled() {
+            return Err(CheckoutError::Cancelled);
+        }
+        let slot = self.slot(host);
+        let inner = lock(&slot.inner);
+        if let Some(error) = inner.waiting() {
+            return Err(CheckoutError::Connect(error));
+        }
+        self.connect_new(&slot, inner, timeout, false)
+    }
+
+    /// Connects a new session and records how it went. A `pooled` one is
+    /// already counted in `inner.out`.
+    fn connect_new(
+        &self,
+        slot: &Arc<Slot>,
+        mut inner: MutexGuard<'_, Inner>,
+        timeout: Duration,
+        pooled: bool,
+    ) -> Result<Lease, CheckoutError> {
+        let generation = inner.generation;
+        let config = inner.config;
+        let git = inner.git.clone();
+        if let Failure::Failed { reconnecting, .. } = &mut inner.state {
+            *reconnecting = true;
+        }
+        drop(inner);
+        let result = connect(&slot.host, &self.settings(), config, git, timeout);
+        let mut inner = lock(&slot.inner);
+        match result {
+            Ok(session) => {
+                inner.state = Failure::Connected;
+                inner.backoff = None;
+                inner.retry_at = None;
+                inner.git = Some(session.git.clone());
+                Ok(Lease {
+                    slot: Arc::clone(slot),
+                    session: Some(session),
+                    generation,
+                    pooled,
+                })
+            }
+            Err(error) => {
+                if pooled {
+                    inner.out = inner.out.saturating_sub(1);
+                }
+                let wait = inner
+                    .backoff
+                    .map_or(BACKOFF_FIRST, |b| (b * 2).min(BACKOFF_MAX));
+                inner.backoff = Some(wait);
+                inner.retry_at = Some(Instant::now() + wait);
+                if matches!(
+                    error.class,
+                    ConnectClass::GitMissing | ConnectClass::GitTooOld { .. }
+                ) {
+                    inner.git = None;
+                }
+                inner.state = Failure::Failed {
+                    error: error.clone(),
+                    since: SystemTime::now(),
+                    reconnecting: false,
+                };
+                slot.freed.notify_all();
+                Err(CheckoutError::Connect(error))
+            }
+        }
+    }
+
     fn checkout_with(
         &self,
         host: &Host,
@@ -336,59 +428,16 @@ impl Pool {
                         slot: Arc::clone(&slot),
                         session: Some(session),
                         generation,
+                        pooled: true,
                     });
                 }
             }
-            if let (Some(at), Failure::Failed { error, .. }) = (inner.retry_at, &inner.state) {
-                if Instant::now() < at {
-                    return Err(CheckoutError::Connect(error.clone()));
-                }
+            if let Some(error) = inner.waiting() {
+                return Err(CheckoutError::Connect(error));
             }
             if inner.out < MAX_SESSIONS || extra {
                 inner.out += 1;
-                let generation = inner.generation;
-                let config = inner.config;
-                let git = inner.git.clone();
-                if let Failure::Failed { reconnecting, .. } = &mut inner.state {
-                    *reconnecting = true;
-                }
-                drop(inner);
-                let result = connect(host, &self.settings(), config, git, timeout);
-                let mut inner = lock(&slot.inner);
-                return match result {
-                    Ok(session) => {
-                        inner.state = Failure::Connected;
-                        inner.backoff = None;
-                        inner.retry_at = None;
-                        inner.git = Some(session.git.clone());
-                        Ok(Lease {
-                            slot: Arc::clone(&slot),
-                            session: Some(session),
-                            generation,
-                        })
-                    }
-                    Err(error) => {
-                        inner.out = inner.out.saturating_sub(1);
-                        let wait = inner
-                            .backoff
-                            .map_or(BACKOFF_FIRST, |b| (b * 2).min(BACKOFF_MAX));
-                        inner.backoff = Some(wait);
-                        inner.retry_at = Some(Instant::now() + wait);
-                        if matches!(
-                            error.class,
-                            ConnectClass::GitMissing | ConnectClass::GitTooOld { .. }
-                        ) {
-                            inner.git = None;
-                        }
-                        inner.state = Failure::Failed {
-                            error: error.clone(),
-                            since: SystemTime::now(),
-                            reconnecting: false,
-                        };
-                        slot.freed.notify_all();
-                        Err(CheckoutError::Connect(error))
-                    }
-                };
+                return self.connect_new(&slot, inner, timeout, true);
             }
             if cancel.is_some_and(CancelToken::is_cancelled) {
                 return Err(CheckoutError::Cancelled);

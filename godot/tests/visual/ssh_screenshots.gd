@@ -11,7 +11,9 @@ extends Node
 ## the Changes diff (2x crop with its dot), the disconnected strip with the
 ## host down and more typed meanwhile (Save's reason printed), the same menu
 ## greyed "Disconnected from <host>", and the file saved once the host is
-## back, then undone; the host's files read there: an untracked file's diff,
+## back, then undone; Worktree setup…'s form, New worktree with its folder
+## on the host and Run setup, then the toasts of a setup
+## that fails on the host and of one whose connection drops; the host's files read there: an untracked file's diff,
 ## an image's (both sides), the Markdown preview with a picture, Search's
 ## results, its Replace row and Replace all's toast (undone) and the Blame of
 ## the working copy; the Ignore dialog's Where with the host's name, a rule
@@ -158,6 +160,7 @@ func _walk(theme: String, repo: String, on_box: String) -> void:
 	await _bar_menu(theme + "-worktree-menu", "Worktree")
 
 	await _typing(theme, repo)
+	await _setup(theme)
 	await _host_files(theme, repo)
 	await _ignore(theme, repo)
 
@@ -221,6 +224,53 @@ func _typing(theme: String, repo: String) -> void:
 	await _until(func() -> bool: return not changes.unsaved().is_dirty(), 10.0)
 	_main.toasts().close_all()
 	await _frames(20)
+
+
+## Worktree setup… on the host, then a setup that fails there and one whose
+## connection drops while it runs, each with its toast.
+func _setup(theme: String) -> void:
+	var ops: RepoOps = _page.ops()
+	var toasts: Toasts = _main.toasts()
+	var path: String = String(_page.worktrees()[1]["path"])
+	_page.session.set_worktree_setup(PackedStringArray([".env*"]), "npm ci")
+	Actions.run_action(&"worktree.setup")
+	await _shot_window(ops.form(), theme + "-setup-form", "setup: %s" % _page.session.worktree_setup())
+	ops.form().hide()
+	Actions.run_action(&"task.new")
+	var name_line: LineEdit = ops.form().field("name") as LineEdit
+	name_line.text = "login-page"
+	name_line.text_changed.emit(name_line.text)
+	await _shot_window(ops.form(), theme + "-new-worktree", "new worktree: %s" % ops.form().values())
+	ops.form().hide()
+	_page.session.set_worktree_setup(PackedStringArray([".env*"]), "npm-not-there ci")
+	ops.run_setup(path)
+	await _until(func() -> bool: return "Run again" in toasts.fix_labels(), 20.0)
+	await _shot_toasts(theme + "-setup-failed")
+	_page.session.set_worktree_setup(PackedStringArray(), "sleep 60")
+	ops.run_setup(path)
+	await _until(func() -> bool: return _page.session.worktree_setup_running(path), 10.0)
+	await get_tree().create_timer(2.0).timeout
+	Core.set_ssh_stand_in_down("box.standin", true)
+	await _until(func() -> bool: return "Run again" in toasts.fix_labels(), 20.0)
+	await _shot_toasts(theme + "-setup-disconnected")
+	Core.set_ssh_stand_in_down("box.standin", false)
+	_page.disconnected_bar().retry()
+	await _until(func() -> bool: return not _page.disconnected_bar().visible, 20.0)
+	_page.session.set_worktree_setup(PackedStringArray(), "")
+	toasts.close_all()
+	await _frames(20)
+
+
+## The window with its toasts (printed), and a 2x crop of them.
+func _shot_toasts(step: String) -> void:
+	await _frames(40)
+	var toasts: Toasts = _main.toasts()
+	print("  toasts: %s · %s · fixes %s" % [toasts.toast_texts(), toasts.toast_messages(), toasts.fix_labels()])
+	var crop: Rect2 = Rect2()
+	for child: Node in toasts.find_children("*", "PanelContainer", true, false):
+		var rect: Rect2 = (child as Control).get_global_rect()
+		crop = crop.merge(rect) if crop.has_area() else rect
+	await _shot(step, crop.grow(8))
 
 
 ## The Ignore dialog on notes.txt with the host's own file (info/exclude)

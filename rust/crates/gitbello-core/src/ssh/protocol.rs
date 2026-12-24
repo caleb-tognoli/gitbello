@@ -40,6 +40,59 @@ pub fn kill_code(pid: u32) -> String {
     format!("kill -TERM -{pid} 2>/dev/null || kill -TERM {pid} 2>/dev/null; exit 0")
 }
 
+/// Stops request `pid` and all it started for sure: TERM, then KILL to what
+/// is left after 2 s. Not for git, which leaves lock files when killed.
+pub fn stop_code(pid: u32) -> String {
+    format!(
+        "kill -TERM -{pid} 2>/dev/null || kill -TERM {pid} 2>/dev/null\n\
+         gb_n=0\n\
+         while kill -0 -{pid} 2>/dev/null && [ \"$gb_n\" -lt 20 ]; do\n\
+           gb_n=$(( gb_n + 1 )); sleep 0.1 2>/dev/null || sleep 1\n\
+         done\n\
+         kill -KILL -{pid} 2>/dev/null\n\
+         exit 0"
+    )
+}
+
+/// [`stop_code`] for a request whose connection was lost, if it still runs:
+/// `pid` may be another program's by now, so its arguments must hold `mark`.
+pub fn stop_lost_code(pid: u32, mark: &str) -> String {
+    format!(
+        "if [ -r /proc/{pid}/cmdline ]; then gb_a=$(tr '\\000' ' ' < /proc/{pid}/cmdline)\n\
+         else gb_a=$(ps -o args= -p {pid} 2>/dev/null); fi\n\
+         case $gb_a in *{mark}*) ;; *) exit 0 ;; esac\n{}",
+        stop_code(pid)
+    )
+}
+
+/// `code` for a request that must not outlive its connection. sshd sends no
+/// signal when a connection without a terminal closes, so a loop beside the
+/// code writes a byte to stdout every 2 s; once that fails, it stops the
+/// request's process group (TERM, then KILL). The code's stdout goes to
+/// stderr, and what it writes to fd 4 follows the bytes on stdout.
+pub fn held_code(code: &str) -> String {
+    HELD.replace("__CODE__", code)
+}
+
+const HELD: &str = r#"gb_beat() {
+  trap '' PIPE
+  while sleep 2 >/dev/null 2>&1; do printf . 2>/dev/null || break; done
+  trap '' TERM
+  kill -TERM "-$$" 2>/dev/null || kill -TERM "$$" 2>/dev/null
+  sleep 2 >/dev/null 2>&1
+  kill -KILL "-$$" 2>/dev/null
+}
+gb_beat 2>/dev/null 3<&- &
+gb_b=$!
+(
+__CODE__
+) 4>&1 >&2 3<&-
+gb_rc=$?
+kill "$gb_b" 2>/dev/null
+wait "$gb_b" 2>/dev/null
+exit "$gb_rc"
+"#;
+
 /// A new random request mark: `GB` and 32 hex digits.
 pub fn new_mark() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -153,7 +206,7 @@ pub fn bootstrap(mark: &str, probe: &GitProbe) -> String {
 const BOOTSTRAP: &str = r#"gb_m=__MARK__
 gb_dir=$(mktemp -d 2>/dev/null || mktemp -d -t gitbello) || exit 97
 trap 'rm -rf "$gb_dir"' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 1' HUP INT TERM PIPE
 exec 3<&0
 GB_LIB=$gb_dir/lib.sh
 export GB_LIB

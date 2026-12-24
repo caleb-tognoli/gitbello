@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,11 @@ use crate::ops::{
     RESTORE_SHELF_IN_WORKTREE_JOB_LABEL, UNDO_NEW_WORKTREE_JOB_LABEL, WORKTREE_SETUP_JOB_LABEL,
 };
 use crate::repo::FileState;
-use crate::worktree_setup::{copy_entries, run_command, SetupOutcome, WorktreeSetup};
+use crate::ssh::{self, Location, LostRequest};
+use crate::worktree_setup::{
+    self, copy_entries, run_command, stop_lost, HostSetup, SetupOutcome, WorktreeSetup,
+    SETUP_COMMAND,
+};
 use crate::worktrees::free_worktree_path;
 
 /// How long a create waits for its base's fetch before using the remote
@@ -71,12 +75,21 @@ pub struct RestoredShelf {
     pub subject: String,
 }
 
+/// Setups whose connection was lost while they ran, by [`path_key`] of their
+/// worktree.
+pub(super) type LostSetups = Arc<Mutex<HashMap<String, LostRequest>>>;
+
+/// How long an undo waits for the setup it stopped: a host gets
+/// [`crate::ssh`]'s cancel grace, and a little more.
+const SETUP_STOP: Duration = Duration::from_secs(12);
+
 #[derive(Debug, Default)]
 pub(super) struct NewWorktreeState {
     /// Finished creates, newest last, with their job.
     created: Vec<(JobId, CreatedWorktree)>,
-    /// Running setups by [`path_key`] of their worktree.
-    setups: HashMap<String, JobId>,
+    /// Running setups by [`path_key`] of their worktree; the `Weak` ends
+    /// with the job's work (or when it never starts).
+    setups: HashMap<String, (JobId, Weak<()>)>,
     /// Running restores in created worktrees: the worktree's [`path_key`]
     /// and the shelf.
     restores: HashMap<JobId, (String, RestoredShelf)>,
@@ -259,17 +272,34 @@ impl Runtime {
             .chain([normalize(path)])
             .collect();
         let target = path.to_path_buf();
+        if let Some(location) = Location::parse(path) {
+            // Run again on a host that just dropped connects at once.
+            ssh::retry(&location.host);
+        }
+        let running = Arc::new(());
+        let ended = Arc::downgrade(&running);
+        let lost = Arc::clone(&self.lost_setups);
         let job = self.scheduler.submit(
             JobSpec::read(key, WORKTREE_SETUP_JOB_LABEL, move |ctx| {
+                let _running = running;
                 let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
-                setup_job(backend, &main, &target, &worktrees, &setup, cancel)
+                setup_job(backend, &main, &target, &worktrees, &setup, &lost, cancel)
                     .map(|outcome| JobOutput::WorktreeSetupDone(Box::new(outcome)))
+                    .map_err(|mut error| {
+                        if !error.command.starts_with(SETUP_COMMAND) {
+                            error.command = worktree_setup::label(&error.command);
+                        }
+                        error
+                    })
             })
             .refreshing(RefreshSet::EMPTY.with(RefreshKind::WorktreeBadges))
             // Quitting stops the setup command and what it started.
             .finishing(),
         );
-        state.new_worktree.setups.insert(path_key(path), job);
+        state
+            .new_worktree
+            .setups
+            .insert(path_key(path), (job, ended));
         Some(job)
     }
 
@@ -320,9 +350,11 @@ impl Runtime {
     pub fn undo_new_worktree(&mut self, key: &Path, path: &Path) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
         let created = state.created_at(path)?.clone();
-        if let Some(setup) = state.new_worktree.setups.get(&path_key(path)) {
-            self.scheduler.cancel(*setup);
+        let setup = state.new_worktree.setups.get(&path_key(path)).cloned();
+        if let Some((job, _)) = &setup {
+            self.scheduler.cancel(*job);
         }
+        let lost = Arc::clone(&self.lost_setups);
         let leftovers = self.leftover_worktrees.clone();
         Some(self.scheduler.submit(JobSpec::write(
             key,
@@ -330,6 +362,10 @@ impl Runtime {
             worktree_refresh(),
             move |ctx| {
                 let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
+                if let Some((_, running)) = &setup {
+                    wait_for_end(running, cancel);
+                }
+                stop_lost_setup(&lost, &created.path)?;
                 undo_job(backend, repo, &created, &leftovers, cancel)
                     .map(|()| JobOutput::WorktreeUndone(created.path.clone()))
             },
@@ -355,7 +391,7 @@ impl Runtime {
                 }
             }
             WORKTREE_SETUP_JOB_LABEL if finished => {
-                state.new_worktree.setups.retain(|_, id| *id != job);
+                state.new_worktree.setups.retain(|_, (id, _)| *id != job);
             }
             RESTORE_SHELF_IN_WORKTREE_JOB_LABEL if finished => {
                 let restore = state.new_worktree.restores.remove(&job);
@@ -582,26 +618,79 @@ fn setup_job(
     target: &Path,
     worktrees: &[PathBuf],
     setup: &WorktreeSetup,
+    lost: &LostSetups,
     cancel: &CancelToken,
 ) -> Result<SetupOutcome, GitError> {
-    let mut outcome = SetupOutcome::default();
+    stop_lost_setup(lost, target)?;
+    let mut entries: Vec<PathBuf> = Vec::new();
     if !setup.copy.is_empty() {
-        let entries: Vec<PathBuf> = backend
-            .untracked_by_patterns(main, &setup.copy, cancel)?
-            .into_iter()
-            .filter(|entry| {
-                let full = normalize(&main.join(entry));
-                !worktrees
-                    .iter()
-                    .any(|wt| wt.starts_with(&full) || full.starts_with(wt))
-            })
-            .collect();
-        outcome.copied = copy_entries(main, target, &entries, cancel)?;
+        entries = backend.untracked_by_patterns(main, &setup.copy, cancel)?;
+        entries.retain(|entry| {
+            let full = normalize(&main.join(entry));
+            !worktrees
+                .iter()
+                .any(|wt| wt.starts_with(&full) || full.starts_with(wt))
+        });
     }
+    let mut outcome = SetupOutcome::default();
+    if entries.is_empty() && setup.command.is_empty() {
+        return Ok(outcome);
+    }
+    if let (Some(from), Some(to)) = (Location::parse(main), Location::parse(target)) {
+        return on_host(&to, lost, target, cancel, |host| {
+            if !entries.is_empty() {
+                outcome.copied = host.copy(&from, &to, &entries, cancel)?;
+            }
+            if !setup.command.is_empty() {
+                outcome.output = host.command(&to, &setup.command, cancel)?;
+            }
+            Ok(outcome)
+        });
+    }
+    outcome.copied = copy_entries(main, target, &entries, cancel)?;
     if !setup.command.is_empty() {
         outcome.output = run_command(target, &setup.command, cancel)?;
     }
     Ok(outcome)
+}
+
+/// Runs `work` in a session of its own on the host of worktree `target`,
+/// and keeps in `lost` what a dropped connection may have left running.
+fn on_host<T>(
+    location: &Location,
+    lost: &LostSetups,
+    target: &Path,
+    cancel: &CancelToken,
+    work: impl FnOnce(&mut HostSetup) -> Result<T, GitError>,
+) -> Result<T, GitError> {
+    let mut host = HostSetup::open(location, cancel)?;
+    let result = work(&mut host);
+    if let Some(request) = host.take_lost() {
+        lost.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(path_key(&normalize(target)), request);
+    }
+    result
+}
+
+/// Stops what an earlier setup of worktree `path` may still run on its host.
+fn stop_lost_setup(lost: &LostSetups, path: &Path) -> Result<(), GitError> {
+    let key = path_key(&normalize(path));
+    let lock = || lost.lock().unwrap_or_else(PoisonError::into_inner);
+    let request = lock().get(&key).cloned();
+    if let Some(request) = request {
+        stop_lost(&request)?;
+        lock().remove(&key);
+    }
+    Ok(())
+}
+
+/// Waits for a setup that was just stopped, at most [`SETUP_STOP`].
+fn wait_for_end(running: &Weak<()>, cancel: &CancelToken) {
+    let started = Instant::now();
+    while running.strong_count() > 0 && started.elapsed() < SETUP_STOP && !cancel.is_cancelled() {
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The work of [`Runtime::undo_new_worktree`].

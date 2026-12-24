@@ -43,6 +43,8 @@ pub struct Session {
 
 /// One request's progress through its two streams.
 pub struct Exchange {
+    /// The request's mark, in its process's arguments on the host.
+    pub mark: String,
     out: StreamParser,
     err: StreamParser,
 }
@@ -201,6 +203,7 @@ impl Session {
         Ok(Exchange {
             out: StreamParser::new(&mark),
             err: StreamParser::new(&mark),
+            mark,
         })
     }
 
