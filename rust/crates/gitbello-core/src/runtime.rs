@@ -98,6 +98,7 @@ mod host_stamps;
 mod identity;
 mod ignore;
 mod line_history;
+mod locate_file;
 mod merged_branch;
 mod new_worktree;
 mod open_with;
@@ -192,6 +193,7 @@ pub use ignore::{
 };
 use line_history::{apply_line_history, line_histories_after_skip, line_histories_after_status};
 pub use line_history::{LineHistoryState, LINE_HISTORY_JOB_LABEL};
+pub use locate_file::{LocatedFile, LOCATE_FILE_JOB_LABEL};
 pub use merged_branch::MergedBranch;
 use new_worktree::NewWorktreeState;
 pub use new_worktree::{CreatedWorktree, RestoredShelf, StaleBase, FETCH_TIMEOUT};
@@ -529,6 +531,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | REBASE_CHECK_JOB_LABEL
         | PICK_CHECK_JOB_LABEL
         | FIND_REVISION_JOB_LABEL
+        | LOCATE_FILE_JOB_LABEL
         | IGNORE_PREVIEW_JOB_LABEL => (Interactive, true),
         // Each view has its own.
         DEFINITIONS_JOB_LABEL => (Interactive, false),
@@ -819,6 +822,13 @@ pub enum RuntimeEvent {
         repo: PathBuf,
         job: JobId,
         found: Result<Option<FoundCommit>, GitError>,
+    },
+    /// What [`Runtime::locate_file`]'s job found, or why git could not tell.
+    /// Nothing is sent for a cancelled lookup.
+    FileLocated {
+        repo: PathBuf,
+        job: JobId,
+        found: Result<LocatedFile, GitError>,
     },
     /// Progress of jobs other than refreshes and diff loads (graph loads, writes).
     Job {
@@ -7049,6 +7059,15 @@ impl Runtime {
             out.push(RuntimeEvent::RevisionFound { repo, job, found });
             return;
         }
+        if label == LOCATE_FILE_JOB_LABEL {
+            let found = match kind {
+                EventKind::Finished(Ok(JobOutput::Located(found))) => Ok(found),
+                EventKind::Finished(Err(err)) if err.kind != GitErrorKind::Cancelled => Err(err),
+                _ => return,
+            };
+            out.push(RuntimeEvent::FileLocated { repo, job, found });
+            return;
+        }
         if label == COMMIT_TEMPLATE_JOB_LABEL {
             if let EventKind::Finished(result) = kind {
                 // A failed read is no template.
@@ -7700,6 +7719,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::CommitTemplate(_)
         | JobOutput::RecentCommits(_)
         | JobOutput::Revision(_)
+        | JobOutput::Located(_)
         | JobOutput::Amend(_)
         | JobOutput::AmendChanges { .. }
         | JobOutput::Commit(_)

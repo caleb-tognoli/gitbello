@@ -166,6 +166,22 @@ impl Marks {
         marks
     }
 
+    /// The marks of a shelf's new files.
+    pub fn of_new<'a>(paths: impl IntoIterator<Item = &'a String>) -> Self {
+        let mut marks = Self::default();
+        for path in paths {
+            let mark = Mark {
+                code: "?",
+                original_path: None,
+            };
+            marks.by_path.insert(path.clone(), mark);
+            for folder in parents(path) {
+                *marks.folders.entry(folder.to_owned()).or_default() += 1;
+            }
+        }
+        marks
+    }
+
     pub fn of_path(&self, path: &str) -> Option<&Mark> {
         self.by_path.get(path)
     }

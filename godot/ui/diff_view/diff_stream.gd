@@ -40,6 +40,11 @@ signal entries_read(fresh: bool)
 signal group_toggle_requested(name: String, open: bool)
 ## A card's header was right-clicked at `at` (screen).
 signal header_menu_requested(file: int, path: String, at: Vector2)
+## The file name or a folder (`src/app/`) of a card's path was clicked; `rect`
+## is where `label` draws it.
+signal path_clicked(panel: DiffPanel, path: String, label: Control, rect: Rect2)
+## A folder of a card's path was right-clicked at `at` (screen).
+signal folder_menu_requested(panel: DiffPanel, folder: String, at: Vector2)
 ## A card's lines were right-clicked at `at` (screen).
 signal diff_menu_requested(panel: DiffPanel, at: Vector2)
 ## Left at the first column of a card's lines: back to the file list.
@@ -1320,6 +1325,13 @@ func _bind(panel: DiffPanel) -> void:
 			_remeasure([entry_of_file(file)]))
 	panel.header_menu_requested.connect(func(at: Vector2) -> void:
 		header_menu_requested.emit(file_of(panel), path_of(panel), at))
+	panel.path_links = true
+	panel.path_clicked.connect(func(path: String, label: Control, rect: Rect2) -> void:
+		if _live(panel):
+			path_clicked.emit(panel, path, label, rect))
+	panel.folder_menu_requested.connect(func(folder: String, at: Vector2) -> void:
+		if _live(panel):
+			folder_menu_requested.emit(panel, folder, at))
 	panel.card_pick_toggled.connect(func(include: bool) -> void:
 		if _live(panel):
 			pick_toggled.emit(PackedStringArray([path_of(panel)]), include))

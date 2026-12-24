@@ -623,14 +623,7 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::RevisionFound { repo, job, found } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let (commit, error) = match found {
-                    Ok(Some(found)) => {
-                        let commit = vdict! {
-                            "hash" => &gstr(&found.oid),
-                            "subject" => &gstr(&found.subject),
-                            "author" => &gstr(&found.author),
-                        };
-                        (commit, VarDictionary::new())
-                    }
+                    Ok(Some(found)) => (convert::found_commit(&found), VarDictionary::new()),
                     Ok(None) => (VarDictionary::new(), VarDictionary::new()),
                     Err(err) => (VarDictionary::new(), convert::error_dict(&err)),
                 };
@@ -638,6 +631,24 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal(
                     "revision_found",
                     &[job.to_variant(), commit.to_variant(), error.to_variant()],
+                );
+            }
+        }
+        RuntimeEvent::FileLocated { repo, job, found } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let (found, error) = match found {
+                    Ok(found) => (found, VarDictionary::new()),
+                    Err(err) => (Default::default(), convert::error_dict(&err)),
+                };
+                let last = found.last.as_ref().map(convert::found_commit);
+                session.emit_signal(
+                    "file_located",
+                    &[
+                        i64::try_from(job).unwrap_or(-1).to_variant(),
+                        found.in_files.to_variant(),
+                        last.unwrap_or_default().to_variant(),
+                        error.to_variant(),
+                    ],
                 );
             }
         }

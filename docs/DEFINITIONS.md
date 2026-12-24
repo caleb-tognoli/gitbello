@@ -47,10 +47,10 @@ F12 moves it to the matches.
 - **Above the matches:** the name, the version when it is not the working copy ("at 1a2b3c4",
   "staged") and how many definitions there are. The tab opens at once, with the loading line.
 - **Matches** (`DefinitionsList`, on the left): the file and line, the kind at the right, and
-  under them what encloses the definition and its folder. A row's menu: **Open in Files** (that
-  version of the file, on the line), **File history** (that
-  version of the file, on the line; greyed on a file not committed yet), **Open in ▸** and
-  **Show in file manager** (greyed for a commit's version), **Copy path**.
+  under them what encloses the definition and its folder. A row's menu: **Open in ▸** and
+  **Show in file manager** (greyed for a commit's version), **Copy path** | **Open in Files**
+  (that version of the file, on the line), **File history** (that version, on the line; greyed on
+  a file not committed yet).
 - **Code** (on the right): the selected definition whole, with the comments and attributes above
   it, its own line numbers and syntax colours, read-only. Past 2,000 lines it is cut.
 - **Following names:** Ctrl+click and F12 work in the tab's code too, in the same version. The

@@ -464,6 +464,25 @@ fn a_group_and_a_folder_list_their_files_with_line_counts() {
         page(&rt, &key, changes, None, &locks),
         counted(&["web/yarn.lock +2 -0"], (2, 0))
     );
+    // Everything under a folder, in a closed group too, as a tree or not.
+    let under = |folder: &str| PageOf::Under(folder.to_owned());
+    for tree in [false, true] {
+        rt.set_list_tree(changes, tree).unwrap();
+        let (mut rows, totals) = page(&rt, &key, changes, None, &under("src/"));
+        rows.sort();
+        assert_eq!(
+            (rows, totals),
+            counted(
+                &["src/logo.bin", "src/ui/a.txt +0 -2", "src/ui/new.txt +3 -0"],
+                (3, 2)
+            )
+        );
+        assert_eq!(
+            page(&rt, &key, changes, None, &under("web")),
+            counted(&["web/yarn.lock +2 -0"], (2, 0))
+        );
+        assert_eq!(page(&rt, &key, changes, None, &under("we")).0.len(), 0);
+    }
     // A page of nothing listed any more is empty.
     let gone = PageOf::Folder(TreeBlock::Files, "gone".to_owned());
     assert_eq!(page(&rt, &key, changes, None, &gone), (Vec::new(), None));
@@ -521,6 +540,10 @@ fn a_group_and_a_folder_list_their_files_with_line_counts() {
             ],
             (4, 2)
         )
+    );
+    assert_eq!(
+        page(&rt, &key, shelf, Some(&oid), &under("src/ui/")),
+        counted(&["src/ui/a.txt +0 -2", "src/ui/new.txt +3 -0"], (3, 2))
     );
     assert_eq!(
         rt.load_page_counts(&key, shelf, Some(&oid), &src),

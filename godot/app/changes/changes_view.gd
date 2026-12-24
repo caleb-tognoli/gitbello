@@ -167,6 +167,8 @@ var _shelf_from_list: bool = false
 var _diff_shown: bool = true
 ## All files mode of the local changes: every changed file a card.
 var _changes_stream: DiffStream = DiffStream.new()
+## What the path over the diff and the cards does.
+var _paths: HeaderPaths = HeaderPaths.new()
 var _changes_all_files: bool = false
 ## The list follows the stream (the stream must not follow it back), and
 ## the stream follows the list (its top must not select another file).
@@ -305,6 +307,7 @@ func _ready() -> void:
 	_build_held_bar()
 	_build_shelf_stream()
 	_build_changes_stream()
+	_build_header_paths()
 	_build_group_chips()
 
 
@@ -612,6 +615,8 @@ func selected_shelf_file() -> String:
 func selected_shelf_files() -> PackedStringArray:
 	if not _shelves_mode:
 		return PackedStringArray()
+	if FolderTarget.is_set():
+		return FolderTarget.files
 	if _shelf_files.is_folder_row(_shelf_files.cursor):
 		return _shelf_files.folder_paths(_shelf_files.cursor)
 	var path: String = selected_shelf_file()
@@ -646,6 +651,8 @@ func can_shelve() -> bool:
 
 
 func _shelvable_highlighted() -> PackedStringArray:
+	if FolderTarget.is_set():
+		return FolderTarget.files
 	var paths: PackedStringArray = PackedStringArray()
 	for index: int in _list.highlighted_rows():
 		var row: Dictionary = _list.row(index)
@@ -731,11 +738,12 @@ func _show_header_menu(at: Vector2) -> void:
 
 
 ## Opens the shared menu with `ids` at `at`; Shelve… and Discard… in it act
-## on `scope` (see `_scope`).
-func _open_menu(ids: Array, at: Vector2, scope: StringName = &"") -> void:
+## on `scope` (see `_scope`), a folder's items on what `target` sets
+## (`FolderTarget.scope`).
+func _open_menu(ids: Array, at: Vector2, scope: StringName = &"", target: Callable = Callable()) -> void:
 	_menu.scope = func(body: Callable) -> Variant:
 		_scope = scope
-		var result: Variant = body.call()
+		var result: Variant = target.call(body) if target.is_valid() else body.call()
 		_scope = &""
 		return result
 	# Delete takes the highlighted file, not what the header's Discard… takes.
@@ -743,9 +751,7 @@ func _open_menu(ids: Array, at: Vector2, scope: StringName = &"") -> void:
 	if scope == &"header":
 		no_keys.append(&"changes.discard")
 	_menu.hidden_shortcuts = no_keys
-	_scope = scope
-	_menu.open(ids, at)
-	_scope = &""
+	_menu.scope.call(func() -> bool: return _menu.open(ids, at))
 
 
 func context_menu() -> ActionMenu:
@@ -895,9 +901,7 @@ func move_popover() -> BranchPopover:
 func _show_shelf_file_menu(row: int, at: Vector2) -> void:
 	var data: Dictionary = _shelf_files.row(row)
 	if FoldingFileList.is_folder(data):
-		var ids: Array = Menus.folder(String(data["path"]), [&"shelf.restore_file", &"", &"shelf.discard_file"], false, false)
-		ids.push_front(Menus.files_title(int(data.get("count", 0))))
-		_open_menu(ids, _shelf_files.get_screen_position() + at)
+		_open_shelf_folder_menu(String(data["path"]), _shelf_files.folder_paths(row), _shelf_files.get_screen_position() + at)
 		return
 	var path: String = _shelf_files.path_at(row)
 	if path.is_empty():
@@ -908,7 +912,14 @@ func _show_shelf_file_menu(row: int, at: Vector2) -> void:
 
 ## The selected shelved file's menu at `at` (screen).
 func _open_shelf_file_menu(at: Vector2) -> void:
-	_open_menu(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"], false), at)
+	_open_menu(Menus.file_at_commit([&"shelf.restore_file", &"", &"shelf.discard_file"]), at)
+
+
+## The menu of `folder`, holding the shelved files `files`, at `at` (screen).
+func _open_shelf_folder_menu(folder: String, files: PackedStringArray, at: Vector2) -> void:
+	var ids: Array = Menus.folder([&"shelf.restore_file", &"", &"shelf.discard_file"], false)
+	ids.push_front(Menus.files_title(files.size()))
+	_open_menu(ids, at, &"", FolderTarget.scope(folder, files))
 
 
 # --- The shelf's All files mode -------------------------------------------------
@@ -926,10 +937,7 @@ func _build_shelf_stream() -> void:
 		if fresh:
 			_show_shelf_selection_in_stream())
 	_shelf_stream.header_menu_requested.connect(func(_file: int, path: String, at: Vector2) -> void:
-		_shelf_stream.selected_file = _shelf_stream.file_of_path(path)
-		_shelf_syncing = true
-		_shelf_files.choose_path(path)
-		_shelf_syncing = false
+		_paths.select_card.call(path)
 		_open_shelf_file_menu(at))
 	_shelf_stream.diff_menu_requested.connect(func(_panel: DiffPanel, at: Vector2) -> void:
 		_open_menu(Menus.diff(), at))
@@ -1129,6 +1137,8 @@ func _build_changes_stream() -> void:
 	_changes_stream.header_menu_requested.connect(func(file: int, path: String, at: Vector2) -> void:
 		if not bool(_changes_stream.entry(_changes_stream.entry_of_file(file)).get("orphan", false)):
 			_select_card_file(path)
+			# Discard… takes the file, not a card's lines.
+			_list.grab_focus()
 			_show_menu(-1, at - _list.get_screen_position(), _list)
 			return
 		# A card kept only for its unsaved typing (no row in the list): what
@@ -1271,14 +1281,61 @@ func _on_changes_stream_top(index: int) -> void:
 	_changes_syncing = false
 
 
-## A card's menu: its file selected in the list (without moving the stream).
+## A card's menu: its file selected in the list (without moving the stream),
+## the closed folders over it opened.
 func _select_card_file(path: String) -> void:
 	_changes_stream.selected_file = _changes_stream.file_of_path(path)
 	var row: int = _list.shown_row_of(path)
-	if row >= 0 and row != _list.cursor:
-		_changes_syncing = true
+	if row < 0 or (row == _list.cursor and not _list.is_folder_row(row)):
+		return
+	_changes_syncing = true
+	if _list.is_folder_row(row):
+		_list.reveal_file(path)
+	else:
 		_list.select_only(row)
-		_changes_syncing = false
+	_changes_syncing = false
+
+
+## The path over the diff and the cards, in Changes and in Shelves.
+func _build_header_paths() -> void:
+	add_child(_paths)
+	_paths.list = func() -> FoldingFileList:
+		if _shelves_mode:
+			return _shelf_files
+		return _list
+	_paths.select_card = func(path: String) -> void:
+		if not _shelves_mode:
+			_select_card_file(path)
+			return
+		_shelf_stream.selected_file = _shelf_stream.file_of_path(path)
+		_shelf_syncing = true
+		_shelf_files.choose_path(path, true)
+		_shelf_syncing = false
+	_paths.open_file_menu = func(at: Vector2) -> void:
+		if _shelves_mode:
+			_open_shelf_file_menu(at)
+		else:
+			_show_menu(-1, at - _list.get_screen_position(), _list)
+	_paths.open_folder_menu = func(folder: String, at: Vector2) -> void:
+		var files: FoldingFileList = _paths.list.call()
+		var paths: PackedStringArray = session.files_page_paths(files.tree_list(), {"under": folder})
+		if _shelves_mode:
+			_open_shelf_folder_menu(folder, paths, at)
+			return
+		# The conflicted ones can't be shelved, discarded, folded or ignored.
+		var taken: PackedStringArray = PackedStringArray()
+		for change: Dictionary in session.change_codes(paths):
+			if String(change["code"]) != "U":
+				taken.append(String(change["path"]))
+		_open_folder_menu(folder, paths.size(), taken, at)
+	_paths.add_panel(_diff_panel)
+	_paths.add_stream(_shelf_stream)
+	_paths.add_stream(_changes_stream)
+
+
+## What the path over a diff does (tests and screenshots).
+func header_paths() -> HeaderPaths:
+	return _paths
 
 
 ## Ticks the card's highlighted lines, or leaves them out when all are
@@ -1569,12 +1626,6 @@ static func is_on_disk(path: String) -> bool:
 	return not path.is_empty() and (FileAccess.file_exists(path) or DirAccess.dir_exists_absolute(path))
 
 
-func copy_path() -> void:
-	var path: String = current_path()
-	if not path.is_empty():
-		DisplayServer.clipboard_set(_absolute(path))
-
-
 func _absolute(path: String) -> String:
 	return session.toplevel().path_join(path)
 
@@ -1589,6 +1640,9 @@ func discard() -> void:
 	if session == null:
 		return
 	if _acts_on_file():
+		if FolderTarget.is_set():
+			_discard_paths(FolderTarget.files)
+			return
 		if _diff_view.has_focus() or _focused_card() != null:
 			_discard_lines()
 			return
@@ -2317,10 +2371,7 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	# it, then shelve or discard it (the header's Shelve… and Discard… take
 	# the checked files).
 	_menu_on_diff = source is DiffView
-	var ids: Array = Menus.changed_file(_ignore_menu())
-	ids.insert(ids.find(&"changes.shelve"), &"")
-	ids.insert(ids.find(&"changes.shelve") - 1, &"changes.move_to_new_group")
-	ids.insert(ids.find(&"changes.shelve") - 1, _groups.move_menu())
+	var ids: Array = Menus.changed_file(_ignore_menu(), [&"changes.move_to_new_group", _groups.move_menu()])
 	if source is DiffView:
 		ids = Menus.diff([&"changes.move_to_new_group", _groups.move_menu(), &"", &"changes.restore_line_endings",
 				&"changes.restore_bom", &"changes.shelve_lines", &"changes.discard", &"changes.undo_discard"])
@@ -2330,10 +2381,8 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 		ids = Menus.folded_group()
 	elif _list.is_folder_row(_list.cursor):
 		var folder: Dictionary = _list.row(_list.cursor)
-		var extra: Array = [_ignore_menu(), &"", &"changes.shelve", &"changes.discard"] if _folder_of_changes(folder) else []
-		ids = Menus.folder(String(folder["path"]), extra, _folder_of_changes(folder))
-		ids.push_front(Menus.files_title(int(folder.get("count", 0))))
-		_open_menu(ids, source.get_screen_position() + at_position, &"row")
+		_open_folder_menu(String(folder["path"]), int(folder.get("count", 0)), _list.folder_paths(_list.cursor)
+				if _folder_of_changes(folder) else PackedStringArray(), source.get_screen_position() + at_position)
 		return
 	elif _highlights_ignored():
 		# An ignored file is not a change: it can only be opened or brought back.
@@ -2342,6 +2391,17 @@ func _show_menu(_row: int, at_position: Vector2, source: Control) -> void:
 	if not source is DiffView and count > 1:
 		ids.push_front(ActionMenu.title(tr("%d files") % count))
 	_open_menu(ids, source.get_screen_position() + at_position, &"row")
+
+
+## The menu of `folder` with `count` files listed, at `at` (screen): what
+## changes them acts on `files`, and is left out without any.
+func _open_folder_menu(folder: String, count: int, files: PackedStringArray, at: Vector2) -> void:
+	var target: Callable = FolderTarget.scope(folder, files)
+	var ids: Array = target.call(func() -> Array:
+		return Menus.folder([], false) if files.is_empty() \
+				else Menus.folder([&"changes.shelve", &"changes.discard"], true, _ignore_menu()))
+	ids.push_front(Menus.files_title(count))
+	_open_menu(ids, at, &"row", target)
 
 
 ## The Ignore ▸ submenu of the files' menu: the quick rules for the
@@ -2372,6 +2432,8 @@ func _ignore_menu() -> Variant:
 ## The highlighted files that rules can ignore (none while one is conflicted
 ## or already ignored).
 func ignore_paths() -> PackedStringArray:
+	if FolderTarget.is_set():
+		return FolderTarget.files
 	var rows: PackedInt32Array = _list.highlighted_rows()
 	for index: int in rows:
 		var row: Dictionary = _list.row(index)

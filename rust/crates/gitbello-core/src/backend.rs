@@ -1284,6 +1284,18 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<Option<(EntryKind, String)>, GitError> {
         Err(unsupported("the files view"))
     }
+    /// The last commit with a file at `path`, going back from `rev`: `rev`
+    /// itself, else the parent of the commit that deleted it. `None` when
+    /// its history never had one (or git doesn't know `rev`).
+    fn last_commit_with(
+        &self,
+        _toplevel: &Path,
+        _rev: &str,
+        _path: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Option<FoundCommit>, GitError> {
+        Err(unsupported("the files view"))
+    }
     /// Tracked files an ignore rule matches.
     fn tracked_ignored(
         &self,
@@ -4863,6 +4875,16 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Option<(EntryKind, String)>, GitError> {
         self.entry_at_impl(toplevel, rev, path, cancel)
+    }
+
+    fn last_commit_with(
+        &self,
+        toplevel: &Path,
+        rev: &str,
+        path: &str,
+        cancel: &CancelToken,
+    ) -> Result<Option<FoundCommit>, GitError> {
+        self.last_commit_with_impl(toplevel, rev, path, cancel)
     }
 
     fn tracked_ignored(

@@ -162,6 +162,12 @@ func _wire_panel() -> void:
 	_panel.view().gui_input.connect(_on_file_key)
 	_panel.view().context_menu_requested.connect(func(_row: int, at: Vector2) -> void:
 		_menu.open(Menus.files_text(), _panel.view().get_screen_position() + at))
+	_panel.versioned_path().path.path_clicked.connect(show_in_tree)
+	_panel.versioned_path().path.menu_requested.connect(func(path: String, at: Vector2) -> void:
+		if path.ends_with("/"):
+			_open_folder_menu(path, at)
+		else:
+			_menu.open(Menus.files_file(), at))
 	_panel.version_requested.connect(func() -> void: open_version_picker(_panel.versioned_path().chip))
 	_panel.file_link_requested.connect(open_file.bind(false))
 	_panel.open_side_requested.connect(func(_side: String) -> void: _open_externally())
@@ -277,6 +283,32 @@ func open_at(spec: String, path: String, line: int = 0, keep: bool = false) -> v
 		session.files_open_at(spec, path, keep)
 	_on_view_changed()
 	_show_file()
+
+
+## Shows the folder `folder` (`src/app/`) of version `spec` in the tree.
+func open_folder_at(spec: String, folder: String) -> void:
+	if session == null:
+		return
+	if not session.files_shows(spec):
+		# What the filter hides there isn't known yet.
+		_field.set_text("")
+		set_version(spec)
+	show_in_tree(folder)
+
+
+## Shows the file or folder (ending in `/`) at `path` in the tree, the
+## folders over it opened, clearing a filter that hides it. Opens no file.
+func show_in_tree(path: String) -> void:
+	if session == null or path.is_empty():
+		return
+	if not _field.text().strip_edges().is_empty():
+		session.files_tree_reveal(path)
+		var at: String = path.trim_suffix("/")
+		var there: String = String(_list.row(session.files_tree_row_showing(at)).get("path", ""))
+		if there != at and not there.begins_with(at + "/"):
+			_field.set_text("")
+	_list.show_path(path)
+	_list.grab_focus()
 
 
 ## What a restart brings back (`WorktreeView.save_views`): the version, the
@@ -407,7 +439,7 @@ func _show_tab_menu(id: int, at_position: Vector2) -> void:
 
 func _on_tree_changed() -> void:
 	_list.reload()
-	if _list.cursor < 0:
+	if _list.cursor < 0 and not _list.is_waiting():
 		_list.follow(current_path())
 	_show_tree_state()
 	var code: String = _code
@@ -453,9 +485,13 @@ func _open_first_match() -> void:
 func _show_tree_menu(index: int, at_position: Vector2) -> void:
 	var at: Vector2 = _list.get_screen_position() + at_position
 	if _list.is_folder_row(index):
-		_menu.open(Menus.files_folder(String(_list.row(index)["path"])), at)
+		_open_folder_menu(String(_list.row(index)["path"]), at)
 	else:
 		_menu.open(Menus.files_file(), at)
+
+
+func _open_folder_menu(folder: String, at: Vector2) -> void:
+	_menu.open_in_scope(Menus.files_folder(), at, FolderTarget.scope(folder))
 
 
 # --- Version ----------------------------------------------------------------------
@@ -493,12 +529,18 @@ func version() -> String:
 	return String(_info.get("version", ""))
 
 
-## What the version is called: a commit's subject, a ref's short name.
+## Whether the version is a shelf.
+func is_shelf() -> bool:
+	return bool(_info.get("shelf", false))
+
+
+## What the version is called: a commit's subject, a ref's short name, a
+## shelf's name.
 func version_subject() -> String:
 	return "" if version().is_empty() else String(_info.get("name", ""))
 
 
-## Where File history reads from: the version shown.
+## Where File history reads from: the version shown (HEAD for a shelf).
 func history_start() -> String:
 	return VersionButton.history_start(session, version())
 
@@ -548,6 +590,9 @@ func _read_status() -> void:
 			_code = String(_list.row(index).get("code", ""))
 		else:
 			_code = _status_code(path)
+	elif not path.is_empty():
+		# A shelf's files have the codes they had when it was made.
+		_code = String(_info["code"])
 
 
 func _status_code(path: String) -> String:

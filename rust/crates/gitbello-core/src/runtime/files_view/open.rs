@@ -56,11 +56,11 @@ pub(super) struct OpenFiles {
 }
 
 impl OpenFiles {
-    /// Shows the current tab's file of version `oid`; whether it was another
+    /// Shows the current tab's file of `version`; whether it was another
     /// one before.
-    pub(super) fn show_current(&mut self, oid: Option<&str>) -> bool {
+    pub(super) fn show_current(&mut self, version: &Version) -> bool {
         let wanted = self.tabs.current().map(|tab| FileKey {
-            oid: oid.map(str::to_owned),
+            oid: version.oid_of(&tab.path).map(str::to_owned),
             path: tab.path.clone(),
         });
         if wanted.as_ref() == self.shown.as_ref().map(|s| &s.key) {
@@ -310,6 +310,14 @@ impl FilesView {
                 .unwrap_or_else(|| !self.shows_ignored && on_disk())
     }
 
+    /// The status code of the current tab's file, whatever rows the tree
+    /// shows; "" for none.
+    pub fn file_code(&self) -> &str {
+        let tab = self.open.tabs.current().filter(|_| self.listed);
+        tab.and_then(|tab| self.marks.of_path(&tab.path))
+            .map_or("", |mark| mark.code)
+    }
+
     /// Where the current tab's file is kept.
     pub(in crate::runtime) fn file_slot(&mut self) -> &mut Option<DiffState> {
         &mut self.open.diff
@@ -318,7 +326,7 @@ impl FilesView {
     /// Shows the current tab's file, once the version is known; whether it
     /// was another one before.
     pub(super) fn show_current(&mut self) -> bool {
-        !self.is_restoring() && self.open.show_current(self.version.oid())
+        !self.is_restoring() && self.open.show_current(&self.version)
     }
 
     /// The version, tabs and open folders as one text
@@ -515,10 +523,17 @@ impl Runtime {
 mod tests {
     use super::*;
 
+    fn commit(oid: &str) -> Version {
+        Version::Commit {
+            oid: oid.to_owned(),
+            subject: String::new(),
+        }
+    }
+
     /// Opens `path` in commit `a` as if it was read.
     fn show(open: &mut OpenFiles, path: &str) {
         open.tabs.open(path, true);
-        open.show_current(Some("a"));
+        open.show_current(&commit("a"));
         open.shown.as_mut().unwrap().kind = Some(OpenKind::Text);
     }
 
@@ -569,7 +584,7 @@ mod tests {
     fn a_file_followed_to_a_commit_it_was_looked_at_in_is_kept_once() {
         let mut open = OpenFiles::default();
         show(&mut open, "a");
-        open.show_current(Some("b"));
+        open.show_current(&commit("b"));
         open.shown.as_mut().unwrap().kind = Some(OpenKind::Text);
         assert_eq!(kept(&open), ["a"]);
         open.follow(Some("a"));

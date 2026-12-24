@@ -93,6 +93,8 @@ const PANE_NAMES: Array[String] = ["sidebar_width", "shelves_files_width", "deta
 const OLD_SIDEBAR_NAMES: Array[String] = ["history_width", "changes_width", "shelves_width"]
 ## How far from a removed line Open in Files looks for one still there.
 const KEPT_LINE_ROWS: int = 2000
+## The version's name is cut to this on the button that opens a file in it.
+const OPEN_IN_LENGTH: int = 24
 ## Why git refuses a folder for its owner (`safe.directory`).
 const UNTRUSTED_TEXT: String = "Another account owns this folder, so git won't open it."
 
@@ -114,8 +116,11 @@ var _menu_host: Window = null
 var _sync_menu: ActionMenu = ActionMenu.new()
 var _popover: BranchPopover = BranchPopover.new()
 var _switch: HBoxContainer = HBoxContainer.new()
-## Asks before Files switches version (`open_in_files`); made when first asked.
-var _version_question: FormDialog = null
+## Asks before Files switches version (`open_in_files`) and about a deleted
+## file; made when first asked.
+var _files_question: FormDialog = null
+## What the running `RepoSession.locate_file` answers: `{job, view, then}`.
+var _locating: Dictionary = {}
 ## The switch's buttons with the view action each runs.
 var _switch_actions: Dictionary[Button, StringName] = {}
 ## Each view's button and its tab (the × of a view opened on demand).
@@ -447,6 +452,7 @@ func setup(value: RepoSession) -> void:
 	session.reach_changed.connect(_update_header)
 	session.fetch_times_changed.connect(_update_header)
 	session.file_tree_changed.connect(_on_tree_changed)
+	session.file_located.connect(_on_file_located)
 	_on_tree_changed("changes")
 	if not Core.auto_fetch_paused_changed.is_connected(_on_auto_fetch_paused):
 		Core.auto_fetch_paused_changed.connect(_on_auto_fetch_paused)
@@ -579,7 +585,10 @@ func search_in_scope() -> Variant:
 		View.COMPARE:
 			return _compare.search_scope()
 		View.FILES:
-			return {} if _files.is_working() else {"oid": _files.version(), "subject": _files.version_subject()}
+			if _files.is_working():
+				return {}
+			# A shelf's commit has its tracked files.
+			return {"oid": _files.version_oid() if _files.is_shelf() else _files.version(), "subject": _files.version_subject()}
 		View.SEARCH:
 			return null
 	return {}
@@ -756,65 +765,171 @@ func files_close_button() -> Button:
 	return _files_tab.close
 
 
-## Shows Files on the file at `path` of version `spec` ("" for the working
-## copy, a branch's or tag's full name, or a commit's hash) called
-## `version_name` ("" for its short name), on `line` (from 1; 0 for none), in
-## the preview tab. Every way in from another view goes through here. With
-## files open in another version it asks before it switches; then it asks
-## about what is unsaved in the view on screen. Cancel changes nothing.
+## Shows Files on the file or folder (`src/app/`) at `path` of version `spec`
+## ("" for the working copy, a branch's or tag's full name, a commit's hash or
+## `shelf:<hash>`) called `version_name` ("" for its short name), on `line`
+## (from 1; 0 for none), in the preview tab. Every way in from another view
+## goes through here. With files open in another version it asks first: switch,
+## or open it in the version shown when that has it; then it asks about what is
+## unsaved in the view on screen. Cancel changes nothing.
 func open_in_files(path: String, spec: String = "", line: int = 0, version_name: String = "") -> void:
 	if session == null or path.is_empty():
 		return
 	_take_back(View.FILES)
-	var open: Callable = _open_file_in_files.bind(path, spec, line)
-	var count: int = session.files_tabs().size()
-	if count == 0 or session.files_shows(spec):
-		open.call()
+	if session.files_tabs().is_empty() or session.files_shows(spec):
+		_open_now_in_files(path, spec, line)
 		return
-	if _version_question == null:
-		_version_question = (load("res://ui/form_dialog/form_dialog.tscn") as PackedScene).instantiate() as FormDialog
-		add_child(_version_question)
-	var info: Dictionary = session.files_info()
-	var from: String = VersionButton.label_of(String(info["version"]),
-			String(info["name"]) if not String(info["version"]).is_empty() else "")
-	if not String(info["restoring"]).is_empty():
-		from = VersionButton.label_of(String(info["restoring"]), "")
-	_version_question.begin("Switch version in Files", "Switch", func(_values: Dictionary) -> void: open.call())
-	_version_question.narrow()
-	_version_question.set_ok_icon(AppTheme.icon(&"Files"))
-	_version_question.add_subject(&"Files", ShortHash.cut(from),
-			[{"text": tr("1 tab") if count == 1 else tr("%d tabs") % count}], "→",
-			ShortHash.cut(VersionButton.label_of(spec, version_name)))
-	_version_question.open()
+	_locate(path, PackedStringArray(), func(in_files: bool, _last: Dictionary) -> void:
+		_ask_version(path, spec, line, version_name, in_files))
 
 
-func _open_file_in_files(path: String, spec: String, line: int) -> void:
-	if session == null or _asks_to_leave(View.FILES, _open_file_in_files.bind(path, spec, line)):
+func _open_now_in_files(path: String, spec: String, line: int) -> void:
+	if session == null or _asks_to_leave(View.FILES, _open_now_in_files.bind(path, spec, line)):
 		return
 	_open_tab(View.FILES)
+	if path.ends_with("/"):
+		show_view(View.FILES)
+		_files.open_folder_at(spec, path)
+		return
 	_files.open_at(spec, path, line)
 	show_view(View.FILES)
 
 
-## The question before Files switches version (for tests), or null.
+## Looks for `path` in the version Files shows and for the last commit with
+## it going back from `revs` (`RepoSession.locate_file`); `then(in_files:
+## bool, last: Dictionary)` is told, unless another view shows by then or
+## something else was asked.
+func _locate(path: String, revs: PackedStringArray, then: Callable) -> void:
+	_locating = {"view": view, "then": then, "job": session.locate_file(path, revs)}
+	if int(_locating["job"]) < 0:
+		_locating = {}
+
+
+func _on_file_located(job: int, in_files: bool, last: Dictionary, error: Dictionary) -> void:
+	if int(_locating.get("job", -1)) != job:
+		return
+	var asked: Dictionary = _locating
+	_locating = {}
+	if not error.is_empty() and feedback != null and feedback.toasts != null:
+		feedback.toasts.show_toast("Cannot open the file", String(error.get("message", error.get("title", ""))))
+	elif view == int(asked["view"]) and is_visible_in_tree():
+		(asked["then"] as Callable).call(in_files, last)
+
+
+## Asks before Files leaves the version its tabs are open in for `spec`.
+func _ask_version(path: String, spec: String, line: int, version_name: String, in_files: bool) -> void:
+	var question: FormDialog = _begin_question("Switch version in Files", "Switch",
+			_open_now_in_files.bind(path, spec, line))
+	question.set_ok_icon(AppTheme.icon(&"Files"))
+	_add_version_change(question, spec, version_name)
+	if in_files:
+		var here: Button = question.set_alternative("Open in the working copy",
+				_open_now_in_files.bind(path, _files_spec(), line))
+		if not _files_spec().is_empty():
+			here.text = tr("Open in %s") % ShortHash.cut(_files_version_name(), OPEN_IN_LENGTH)
+	question.open()
+
+
+## Says that `path` is deleted, offering the last commit that has it, `last`
+## (`{hash, subject}`).
+func _ask_deleted(path: String, last: Dictionary) -> void:
+	if last.is_empty():
+		if feedback != null and feedback.toasts != null:
+			feedback.toasts.show_toast("Deleted, in no commit", path)
+		return
+	var question: FormDialog = _begin_question("Deleted file", "Open that version",
+			_open_now_in_files.bind(path, String(last["hash"]), 0))
+	question.set_ok_icon(AppTheme.icon(&"Files"))
+	question.add_subject(&"FileDeleted", path, [], "", "", "", "D")
+	var subject: String = String(last["subject"])
+	question.add_subject(&"GitCommit", subject, [{"text": tr("Last commit with it")}], "", "",
+			ShortHash.of(String(last["hash"])))
+	if not session.files_tabs().is_empty():
+		_add_version_change(question, String(last["hash"]), subject)
+	question.open()
+
+
+func _begin_question(title_key: String, ok_key: String, run: Callable) -> FormDialog:
+	if _files_question == null:
+		_files_question = (load("res://ui/form_dialog/form_dialog.tscn") as PackedScene).instantiate() as FormDialog
+		add_child(_files_question)
+	_files_question.begin(title_key, ok_key, func(_values: Dictionary) -> void: run.call())
+	_files_question.narrow()
+	return _files_question
+
+
+## The row of `question` saying that Files goes from its version to `spec`.
+func _add_version_change(question: FormDialog, spec: String, version_name: String) -> void:
+	var count: int = session.files_tabs().size()
+	question.add_subject(&"Files", ShortHash.cut(_files_version_name()),
+			[{"text": tr("1 tab") if count == 1 else tr("%d tabs") % count}], "→",
+			ShortHash.cut(VersionButton.label_of(spec, version_name)))
+
+
+## The version Files shows, or will once it is back after a restart.
+func _files_spec() -> String:
+	var info: Dictionary = session.files_info()
+	return String(info["restoring"]) if not String(info["restoring"]).is_empty() else String(info["version"])
+
+
+func _files_version_name() -> String:
+	var info: Dictionary = session.files_info()
+	return VersionButton.label_of(_files_spec(), "" if not String(info["restoring"]).is_empty()
+			or String(info["version"]).is_empty() else String(info["name"]))
+
+
+## The question Open in Files asks (for tests): before Files switches
+## version, or about a deleted file; null when none is open.
 func version_question() -> FormDialog:
-	return _version_question if _version_question != null and _version_question.visible else null
+	return _files_question if _files_question != null and _files_question.visible else null
 
 
-## The file Open in Files opens from the view on screen: `{path, spec (""
-## the working copy), name (the version's), line (from 1; 0 for where its tab
-## was left)}`; `{path, reason}` for a deleted one; {} without a file and in
-## Files and Shelves. Changes gives the working copy, History its commit,
-## Compare the commit it is narrowed to or its right side, File history the
-## version shown, Search the version searched. The line is the caret's while
-## the text has the focus; from a list there is none, but a match's in
-## Search. In the Definitions tab it is the selected definition's file.
+## The file list beside the view on screen (Changes', a shelf's, a commit's,
+## Compare's or Files' tree), or null.
+func file_list() -> FoldingFileList:
+	match view:
+		View.CHANGES:
+			return _changes.list()
+		View.SHELVES:
+			return _changes.shelf_files()
+		View.HISTORY:
+			return _history.details().files()
+		View.COMPARE:
+			return _compare.file_list()
+		View.FILES:
+			return _files.list()
+	return null
+
+
+## The folder the folder actions act on, `src/app/`: the one a menu opened on
+## (`FolderTarget`), else the one selected in the view's file list unless the
+## focus is in a diff; "" for none.
+func target_folder() -> String:
+	if FolderTarget.is_set():
+		return FolderTarget.path
+	var list: FoldingFileList = file_list()
+	if list == null or get_viewport().gui_get_focus_owner() is DiffView:
+		return ""
+	var data: Dictionary = list.row(list.cursor)
+	return String(data["path"]).trim_suffix("/") + "/" if FoldingFileList.is_folder(data) else ""
+
+
+## The file or folder Open in Files opens from the view on screen: `{path
+## (a folder's ends in `/`), spec ("" the working copy), name (the version's),
+## line (from 1; 0 for where its tab was left)}`, with `deleted` (where to look
+## for the last commit that has it, `RepoSession.locate_file`) for a file that
+## version doesn't have; {} without a file and in Files. Changes gives the
+## working copy, History its commit, Compare the commit it is narrowed to or
+## its right side, Shelves the shelf, File history the version shown, Search
+## the version searched. The line is the caret's while the text has the focus;
+## from a list there is none, but a match's in Search. In the Definitions tab
+## it is the selected definition's file.
 func files_target() -> Dictionary:
-	if session == null or not session.is_ready() or view in [View.FILES, View.SHELVES]:
+	if session == null or not session.is_ready() or view == View.FILES:
 		return {}
 	var definitions: DefinitionsTab = definitions_tab()
 	var focus: Control = get_viewport().gui_get_focus_owner()
-	if definitions != null and focus != null and definitions.is_ancestor_of(focus):
+	if not FolderTarget.is_set() and definitions != null and focus != null and definitions.is_ancestor_of(focus):
 		return definition_files_target()
 	var path: String = ""
 	var spec: String = ""
@@ -822,19 +937,37 @@ func files_target() -> Dictionary:
 	var code: String = ""
 	var line: int = 0
 	var diff: DiffView = null
+	# Where a deleted file still is.
+	var before: PackedStringArray = PackedStringArray()
 	match view:
 		View.CHANGES:
 			path = String(file_history_target().get("path", ""))
 			for change: Dictionary in session.change_codes(PackedStringArray([path])):
 				code = String(change["code"])
 			diff = _focused_diff()
+			before.append("HEAD")
+		View.SHELVES:
+			var shelf: Dictionary = _changes.selected_shelf()
+			var oid: String = String(shelf.get("oid", ""))
+			spec = VersionButton.SHELF + oid
+			version_name = String(shelf.get("name", ""))
+			var panel: DiffPanel = _changes.shown_diff_panel() if _changes.shows_shelf_stream() else null
+			path = panel.shown_path() if panel != null else _changes.selected_shelf_file()
+			code = _shown_code(panel, _changes.shelf_files())
+			diff = _changes.shown_diff_panel().view() if _changes.shown_diff_panel() != null else null
+			before.append(oid + "^1")
+			if oid.is_empty():
+				return {}
 		View.HISTORY:
 			var details: CommitDetails = _history.details()
 			spec = details.commit_oid()
 			version_name = details.summary_text()
-			path = details.shown_file() if not spec.is_empty() else ""
+			if spec.is_empty():
+				return {}
+			path = details.shown_file()
 			code = _shown_code(details.shown_diff_panel() if details.all_files() else null, details.files())
 			diff = details.shown_view()
+			before.append(spec)
 		View.COMPARE:
 			var scope: Dictionary = _compare.search_scope()
 			spec = String(scope.get("oid", ""))
@@ -842,6 +975,8 @@ func files_target() -> Dictionary:
 			path = _compare.shown_file()
 			code = _shown_code(_compare.shown_diff_panel() if _compare.all_files() else null, _compare.file_list())
 			diff = _compare.shown_view()
+			before.append(spec if not spec.is_empty() else "HEAD")
+			before.append(_compare.left_oid())
 		View.FILE:
 			path = _file_view.version_path()
 			spec = _file_view.shown_version()
@@ -850,16 +985,20 @@ func files_target() -> Dictionary:
 				version_name = String(version.get("subject", ""))
 				code = String(version.get("code", ""))
 			diff = _file_view.blame_view()
+			before.append(spec if not spec.is_empty() else "HEAD")
 		View.SEARCH:
 			path = _search.target_path()
 			spec = _search.searched_rev()
 			version_name = _search.searched_subject()
 			diff = _search.preview() if not _search.is_activating() else null
 			line = _search.target_line() + 1
+	var folder: String = target_folder()
+	if not folder.is_empty():
+		return {"path": folder, "spec": spec, "name": version_name, "line": 0}
 	if path.is_empty():
 		return {}
 	if code == "D":
-		return {"path": path, "reason": "Deleted"}
+		return {"path": path, "spec": spec, "name": version_name, "line": 0, "deleted": before}
 	if diff != null and diff.is_visible_in_tree() and diff.has_focus() and diff.cursor >= 0:
 		line = diff.cursor + 1 if view in [View.FILE, View.SEARCH] else _kept_line(diff, diff.cursor)
 	# A repository inside the worktree is listed as a folder.
@@ -900,9 +1039,19 @@ func definition_files_target() -> Dictionary:
 	return {"path": String(row["path"]), "spec": source, "name": "", "line": int(row["line"])}
 
 
-## Opens `target` (`files_target`) in Files.
+## Opens `target` (`files_target`) in Files. A deleted file opens in the
+## version Files shows when that has it; else a question offers the last commit
+## with it.
 func open_files_target(target: Dictionary) -> void:
-	if target.has("spec"):
+	if target.has("deleted") and session != null:
+		var path: String = String(target["path"])
+		_take_back(View.FILES)
+		_locate(path, target["deleted"] as PackedStringArray, func(in_files: bool, last: Dictionary) -> void:
+			if in_files:
+				_open_now_in_files(path, _files_spec(), 0)
+			else:
+				_ask_deleted(path, last))
+	elif target.has("spec"):
 		open_in_files(String(target["path"]), String(target["spec"]), int(target["line"]), String(target["name"]))
 
 
@@ -973,7 +1122,7 @@ func close_file_history() -> void:
 
 ## The file the current view has in focus and where its history would be
 ## read from: `{path, start, start_name, line}` (`start` "" for HEAD), or
-## empty without one. Changes and Shelves read from HEAD, History from the
+## empty without one. Changes and Shelves read from HEAD (Files on a shelf too), History from the
 ## commit shown (HEAD when it is the current one), Compare from the commit
 ## it is narrowed to or its right side, the File history view from where its
 ## history is, Search and Files from the version they read (`{reason}` for a
@@ -1028,7 +1177,7 @@ func file_history_target() -> Dictionary:
 			if not path.is_empty() and not _files.file_history_reason().is_empty():
 				return {"reason": _files.file_history_reason()}
 			start = _files.history_start()
-			start_name = _files.version_subject()
+			start_name = _files.version_subject() if not start.is_empty() else ""
 	if path.is_empty():
 		return {}
 	var line: int = -1

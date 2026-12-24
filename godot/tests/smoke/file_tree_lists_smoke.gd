@@ -78,10 +78,8 @@ func run() -> void:
 	var menu: ActionMenu = details.file_menu()
 	expect_eq(menu.get_item_text(0), "3 files", "the folder's menu is titled with its count")
 	var labels: PackedStringArray = menu.labels()
-	for label: String in ["Copy path", "Fold folder…"]:
+	for label: String in ["Copy path", "Commit history", "Fold folder…"]:
 		expect(labels.has(label), "the commit folder's menu has %s: %s" % [label, labels])
-	var history_of: ActionMenu = menu.submenu("History of")
-	expect(history_of != null and history_of.labels() == PackedStringArray(["src/"]), "History of ▸ the folder")
 	expect(not labels.has("Expand all folders"), "what acts on the whole list is in the header's menu: %s" % labels)
 	menu.hide()
 	expect(Actions.run_action(&"tree.expand_folders"), "Expand all folders runs")

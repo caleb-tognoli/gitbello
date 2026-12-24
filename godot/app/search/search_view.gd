@@ -334,6 +334,19 @@ func _build_bar() -> void:
 	_bar.add_child(row)
 	_versioned_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	row.add_child(_versioned_path)
+	_path.path_links = true
+	_path.folder_tip = "Search in %s"
+	_path.file_tip = "Open %s in Files"
+	_path.path_clicked.connect(func(path: String) -> void:
+		if path.ends_with("/"):
+			SearchIn.request(path)
+		else:
+			Actions.run_by_pointer(&"files.open", _path))
+	_path.menu_requested.connect(func(path: String, at: Vector2) -> void:
+		if path.ends_with("/"):
+			_menu.open_in_scope(Menus.folder([], false), at, FolderTarget.scope(path))
+		else:
+			_menu.open(Menus.search_file(), at))
 	_versioned_path.chip.pressed.connect(func() -> void: _version.open_picker(_versioned_path.chip))
 	# The changed-on-disk strip, as the Changes diff's.
 	_disk_bar.theme_type_variation = &"DiskChangedBar"

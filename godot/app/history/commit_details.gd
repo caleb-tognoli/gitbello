@@ -52,6 +52,8 @@ var _kept_key: Dictionary = {}
 ## menu.
 var _stream: DiffStream = DiffStream.new()
 var _header_menu: ActionMenu = ActionMenu.new()
+## What the path over the diff and the cards does.
+var _paths: HeaderPaths = HeaderPaths.new()
 var _all_files: bool = false
 ## The list's selection follows the scroll (or a card's menu): it opens and
 ## scrolls nothing.
@@ -128,6 +130,14 @@ func _ready() -> void:
 	_files.context_menu_requested.connect(_show_file_menu)
 	add_child(_file_menu)
 	_build_stream()
+	add_child(_paths)
+	_paths.list = file_list
+	_paths.select_card = _select_card_file
+	_paths.open_file_menu = _open_file_menu
+	_paths.open_folder_menu = func(folder: String, at: Vector2) -> void:
+		_open_folder_menu(folder, session.files_page_paths(_files.tree_list(), {"under": folder}), at)
+	_paths.add_panel(_diff_panel)
+	_paths.add_stream(_stream)
 	show_placeholder()
 
 
@@ -314,13 +324,39 @@ func _on_stream_group(group: String, open: bool) -> void:
 
 ## A card's header menu: the file's menu, its row selected in the list.
 func _on_card_menu(_file: int, path: String, at: Vector2) -> void:
-	var row: int = session.commit_file_index(path) if session != null else -1
+	_select_card_file(path)
+	_open_file_menu(at)
+
+
+## Selects a card's file in the list (without moving the stream), the closed
+## folders over it opened.
+func _select_card_file(path: String) -> void:
 	_stream.selected_file = _stream.file_of_path(path)
-	if row >= 0 and row != _files.cursor:
-		_syncing = true
+	var row: int = _files.shown_row_of(path)
+	if row < 0 or (row == _files.cursor and not _files.is_folder_row(row)):
+		return
+	_syncing = true
+	if _files.is_folder_row(row):
+		_files.reveal_file(path)
+	else:
 		_files.select_only(row)
-		_syncing = false
+	_syncing = false
+
+
+func _open_file_menu(at: Vector2) -> void:
 	_file_menu.open(Menus.file_at_commit([&"folded.fold_file"]), at)
+
+
+## The menu of `folder`, holding the commit's files `held`, at `at` (screen).
+func _open_folder_menu(folder: String, held: PackedStringArray, at: Vector2) -> void:
+	var ids: Array = Menus.folder()
+	ids.push_front(Menus.files_title(held.size()))
+	_file_menu.open_in_scope(ids, at, FolderTarget.scope(folder, held))
+
+
+## What the path over a diff does (tests and screenshots).
+func header_paths() -> HeaderPaths:
+	return _paths
 
 
 ## The diff over the view's panel (Line history).
@@ -558,13 +594,13 @@ func diff_menu() -> ActionMenu:
 ## The file list's context menu (the right-clicked file is selected): Open.
 func _show_file_menu(row: int, at_position: Vector2) -> void:
 	var data: Dictionary = _files.row(row)
-	var ids: Array = Menus.file_at_commit([&"folded.fold_file"])
+	var at: Vector2 = _files.get_screen_position() + at_position
 	if FoldingFileList.is_group(data):
-		ids = Menus.folded_group()
+		_file_menu.open(Menus.folded_group(), at)
 	elif FoldingFileList.is_folder(data):
-		ids = Menus.folder(String(data["path"]))
-		ids.push_front(Menus.files_title(int(data.get("count", 0))))
-	_file_menu.open(ids, _files.get_screen_position() + at_position)
+		_open_folder_menu(String(data["path"]), _files.folder_paths(row), at)
+	else:
+		_open_file_menu(at)
 
 
 ## The file list's context menu, for tests.

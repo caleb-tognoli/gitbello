@@ -16,6 +16,8 @@ var session: RepoSession = null
 var list_id: String = ""
 ## Which of its rows they belong to (`FoldingFileList.row_key`).
 var of: Dictionary = {}
+## A folder (`src/app/`) the rows leave out of their paths; "" for none.
+var base: String = ""
 
 var _count: int = 0
 var _cache: Dictionary[int, Dictionary] = {}
@@ -101,13 +103,32 @@ func _fetch(start: int, count: int) -> void:
 
 
 ## `data` as the painter takes it: an edited commit's message (Compare's
-## Versions mode) goes by its name.
+## Versions mode) goes by its name, a file under `base` by its path from there.
 func _shown(data: Dictionary) -> Dictionary:
-	if not bool(data.get("message", false)):
+	var message: bool = bool(data.get("message", false))
+	if not message and base.is_empty():
 		return data
 	var shown: Dictionary = data.duplicate()
-	shown["label"] = tr("Message")
+	shown["label"] = tr("Message") if message else String(data["path"]).trim_prefix(base)
+	if not message:
+		shown["original_path"] = String(data.get("original_path", "")).trim_prefix(base)
 	return shown
+
+
+## The width the first `count` rows take in full.
+func wanted_width(count: int) -> float:
+	var text: float = 0.0
+	for index: int in mini(count, _count):
+		var data: Dictionary = _shown(row(index))
+		var label: String = String(data.get("label", data.get("path", "")))
+		var lead: PackedStringArray = FileRowPainter.path_lead(label, String(data.get("original_path", "")))
+		text = maxf(text, _text_width(lead[0] + lead[1] + label.get_file()))
+	var gap: float = float(get_theme_constant(&"column_gap", TYPE))
+	for column: float in [_added_width, _removed_width]:
+		if column > 0.0:
+			text += column + gap
+	return text + float(get_theme_constant(&"code_width", FileRowPainter.THEME_TYPE)) \
+			+ 3.0 * float(get_theme_constant(&"padding", FileRowPainter.THEME_TYPE)) + _scroll_bar.get_combined_minimum_size().x
 
 
 func _draw_row(index: int, rect: Rect2, _selected_row: bool) -> void:

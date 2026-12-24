@@ -14,6 +14,9 @@ signal file_chosen(path: String, keep: bool)
 var _syncing: bool = false
 ## A file to select once its row is there (`follow`); "" for none.
 var _wanted: String = ""
+## A file or folder (ending in `/`) to show once the version's rows are there
+## (`show_path`); "" for none.
+var _to_show: String = ""
 
 
 func _init() -> void:
@@ -44,7 +47,9 @@ func reload() -> void:
 	_count = _read_row_count()
 	_cache.clear()
 	refresh()
-	if not _wanted.is_empty() and shown_row_of(_wanted) >= 0:
+	if not _to_show.is_empty():
+		_show_wanted_path()
+	elif not _wanted.is_empty() and shown_row_of(_wanted) >= 0:
 		_select(shown_row_of(_wanted), true)
 		_wanted = ""
 	elif not key.is_empty() and row_of_key(key) != cursor:
@@ -55,6 +60,7 @@ func reload() -> void:
 ## when the tree has it. "" selects nothing.
 func follow(path: String) -> void:
 	_wanted = ""
+	_to_show = ""
 	if path.is_empty() or session == null:
 		_select(-1, false)
 		return
@@ -69,9 +75,47 @@ func follow(path: String) -> void:
 	queue_redraw()
 
 
+## Selects the row of the file or folder (ending in `/`) `path` in view, the
+## folders over it and the folder itself opened, and opens no file; the
+## nearest folder over it when the version has none. While the version is
+## still being read, once it is.
+func show_path(path: String) -> void:
+	_wanted = ""
+	_to_show = path
+	if session != null and not path.is_empty():
+		_show_wanted_path()
+
+
+## Whether `show_path` waits for the version's rows.
+func is_waiting() -> bool:
+	return not _to_show.is_empty()
+
+
+func _show_wanted_path() -> void:
+	var path: String = _to_show.trim_suffix("/")
+	if bool(session.files_info()["pending"]):
+		return
+	session.files_tree_reveal(path)
+	_count = _read_row_count()
+	_cache.clear()
+	refresh()
+	var index: int = session.files_tree_row_showing(path)
+	var there: String = String(row(index).get("path", "")) if index >= 0 else ""
+	var found: bool = there == path or there.begins_with(path + "/")
+	if not found and bool(session.files_tree_info()["loading"]):
+		return
+	var opens: bool = found and _to_show.ends_with("/") and not bool(row(index).get("open", true))
+	_to_show = ""
+	if opens:
+		session.files_tree_set_open(there, true)
+		_reread()
+	_select(session.files_tree_row_showing(path), true)
+
+
 ## The rows are of another version or worktree: starts at the top again.
 func forget() -> void:
 	_wanted = ""
+	_to_show = ""
 	_count = 0
 	_cache.clear()
 	_select(-1, false)
@@ -94,6 +138,8 @@ func _select(index: int, reveal: bool) -> void:
 
 
 func _on_selection_changed() -> void:
+	if not _syncing:
+		_to_show = ""
 	if not _syncing and not path_at(cursor).is_empty():
 		_wanted = ""
 		file_chosen.emit(path_at(cursor), false)

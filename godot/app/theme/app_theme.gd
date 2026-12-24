@@ -1986,6 +1986,11 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"width", &"OpenFilesPopover", 300)
 	theme.set_constant(&"max_rows", &"OpenFilesPopover", 16)
 	theme.set_constant(&"padding", &"OpenFilesPopover", 8)
+	_variation(theme, &"FolderPopover", &"PopupPanel")
+	theme.set_stylebox(&"panel", &"FolderPopover", _box(p.surface, 6, Vector4(4, 4, 4, 4), p.border, 1))
+	theme.set_constant(&"min_width", &"FolderPopover", 220)
+	theme.set_constant(&"max_width", &"FolderPopover", 520)
+	theme.set_constant(&"max_rows", &"FolderPopover", 16)
 	# Panes: the left columns, a status line, details
 	_variation(theme, &"PaneColumn", &"VBoxContainer")
 	theme.set_constant(&"separation", &"PaneColumn", 0)

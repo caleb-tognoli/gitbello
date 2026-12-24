@@ -152,6 +152,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/runtime/new_worktree.rs",
         &["worktrees", "stack", "ssh_setup"],
     ),
+    ("src/runtime/locate_file.rs", &["files_view"]),
     ("src/runtime/open_with.rs", &["open_with_runtime"]),
     ("src/runtime/search_replace.rs", &["search"]),
     ("src/runtime/shelf_ops.rs", &["shelf_ops", "shelves"]),

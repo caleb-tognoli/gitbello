@@ -1,10 +1,25 @@
 //! The version of the repository the Files view and Search read: the working
-//! copy, a branch or tag (followed as it moves) or a commit.
+//! copy, a branch or tag (followed as it moves), a commit, or (Files alone)
+//! a shelf.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::repo::Ref;
 
 /// The characters of a commit's hash shown as its name.
 const SHORT_OID: usize = 7;
+/// What asks for a shelf: this and its stash commit.
+const SHELF_SPEC: &str = "shelf:";
+
+/// The new files of a shelf: git keeps them in a commit of their own (the
+/// stash's third parent), beside the one with the rest of the worktree.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShelvedNew {
+    pub oid: String,
+    /// `/`-separated.
+    pub paths: BTreeSet<String>,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Version {
@@ -24,9 +39,50 @@ pub enum Version {
         /// Empty when unknown.
         subject: String,
     },
+    /// The worktree as a shelf has it: what it was made on with its changes,
+    /// its new files included.
+    Shelf {
+        /// `shelf:` and `oid`.
+        spec: String,
+        /// The stash commit.
+        oid: String,
+        name: String,
+        new_files: Option<Arc<ShelvedNew>>,
+    },
 }
 
 impl Version {
+    pub fn shelf(oid: String, name: String, new_files: Option<ShelvedNew>) -> Self {
+        Self::Shelf {
+            spec: format!("{SHELF_SPEC}{oid}"),
+            oid,
+            name,
+            new_files: new_files.map(Arc::new),
+        }
+    }
+
+    /// The stash commit of the shelf `spec` asks for.
+    pub fn shelf_of(spec: &str) -> Option<&str> {
+        spec.trim().strip_prefix(SHELF_SPEC)
+    }
+
+    /// A shelf's new files; `None` for another version or without any.
+    pub fn shelved_new(&self) -> Option<&ShelvedNew> {
+        match self {
+            Self::Shelf { new_files, .. } => new_files.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The commit the file at `path` is read from; `None` for the working
+    /// copy.
+    pub fn oid_of(&self, path: &str) -> Option<&str> {
+        match self.shelved_new() {
+            Some(new) if new.paths.contains(path) => Some(&new.oid),
+            _ => self.oid(),
+        }
+    }
+
     pub fn is_working_copy(&self) -> bool {
         *self == Self::WorkingCopy
     }
@@ -35,7 +91,7 @@ impl Version {
     pub fn oid(&self) -> Option<&str> {
         match self {
             Self::WorkingCopy => None,
-            Self::Ref { oid, .. } | Self::Commit { oid, .. } => Some(oid),
+            Self::Ref { oid, .. } | Self::Commit { oid, .. } | Self::Shelf { oid, .. } => Some(oid),
         }
     }
 
@@ -48,8 +104,11 @@ impl Version {
     }
 
     /// What asks for this version again: empty for the working copy, the
-    /// ref's full name, or the commit.
+    /// ref's full name, the commit, or `shelf:` and the shelf's.
     pub fn spec(&self) -> &str {
+        if let Self::Shelf { spec, .. } = self {
+            return spec;
+        }
         self.ref_name().or(self.oid()).unwrap_or_default()
     }
 
@@ -63,6 +122,7 @@ impl Version {
                 oid.get(..SHORT_OID).unwrap_or(oid)
             }
             Self::Commit { subject, .. } => subject,
+            Self::Shelf { name, .. } => name,
         }
     }
 
@@ -78,12 +138,14 @@ impl Version {
                 oid,
             } => [name, short_name, oid].iter().any(|n| *n == spec),
             Self::Commit { oid, .. } => oid == spec,
+            Self::Shelf { spec: own, .. } => own == spec,
         }
     }
 
     /// The name to show for `spec` when nothing has it any more: without a
     /// ref's namespace, a commit's hash short.
     pub fn name_of(spec: &str) -> &str {
+        let spec = Self::shelf_of(spec).unwrap_or(spec);
         for namespace in ["refs/heads/", "refs/tags/", "refs/remotes/"] {
             if let Some(name) = spec.strip_prefix(namespace) {
                 return name;
@@ -199,5 +261,26 @@ mod tests {
         assert_eq!(Version::name_of("refs/remotes/origin/x"), "origin/x");
         assert_eq!(Version::name_of(&"ab".repeat(20)), "abababa");
         assert_eq!(commit.followed(&refs), Some(commit));
+    }
+
+    #[test]
+    fn a_shelf_reads_its_new_files_from_their_own_commit() {
+        let new = ShelvedNew {
+            oid: "bbbbbbbbbb".to_owned(),
+            paths: BTreeSet::from(["src/new.rs".to_owned()]),
+        };
+        let shelf = Version::shelf("aaaaaaaaaa".to_owned(), "Fix".to_owned(), Some(new));
+        assert_eq!(
+            (shelf.spec(), shelf.display_name()),
+            ("shelf:aaaaaaaaaa", "Fix")
+        );
+        assert_eq!(Version::shelf_of(shelf.spec()), Some("aaaaaaaaaa"));
+        assert_eq!(Version::shelf_of("aaaaaaaaaa"), None);
+        assert!(shelf.is("shelf:aaaaaaaaaa") && !shelf.is("aaaaaaaaaa") && !shelf.is(""));
+        assert_eq!(shelf.oid_of("src/new.rs"), Some("bbbbbbbbbb"));
+        assert_eq!(shelf.oid_of("src/old.rs"), Some("aaaaaaaaaa"));
+        assert_eq!(shelf.followed(&[]), Some(shelf));
+        let spec = format!("shelf:{}", "ab".repeat(20));
+        assert_eq!(Version::name_of(&spec), "abababa");
     }
 }

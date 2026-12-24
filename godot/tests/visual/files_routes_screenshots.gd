@@ -2,7 +2,7 @@ extends Node
 ## The ways into the Files view (docs/FILES_VIEW.md, Open in Files) in
 ## numbered shots, dark then light: the menus with Open in Files (drawn in,
 ## each with a 2x crop, its items printed): a file and a diff of Changes, a
-## deleted file (greyed), a commit's file, Compare's, a shelf's (without it), a
+## deleted file, a commit's file, Compare's, a shelf's, a
 ## version and the blame of File history, a match and the preview of Search, a
 ## definition; Files opened on the caret's line, a Markdown file's text at a
 ## line; the question before the version switches (from the working copy, from
@@ -156,12 +156,12 @@ func _question_shots() -> void:
 	_view.show_in_history(_head, true, "src/payment.gd")
 	await _wait(func() -> bool: return _view.history().details().shown_file() == "src/payment.gd")
 	Actions.run_action(&"files.open")
-	await _question_shot("switch-version", _view.version_question())
+	await _question_shot("switch-version", await _asked())
 	_answer(_view.version_question(), false)
 	_files.set_version("refs/heads/" + LONG)
 	await _wait(func() -> bool: return _files.version().ends_with(LONG))
 	Actions.run_action(&"files.open")
-	await _question_shot("switch-version-long-branch", _view.version_question())
+	await _question_shot("switch-version-long-branch", await _asked())
 	_answer(_view.version_question(), false)
 	# Unsaved typing: asked once the version is settled.
 	_view.show_view(WorktreeView.View.CHANGES)
@@ -180,7 +180,7 @@ func _question_shots() -> void:
 	root.push_input(typed)
 	await _wait(func() -> bool: return changes.unsaved().is_dirty())
 	Actions.run_action(&"files.open")
-	_answer(_view.version_question(), true)
+	_answer(await _asked(), true)
 	await _frames(3)
 	await _question_shot("then-unsaved-typing", changes.unsaved().open_dialog())
 	changes.unsaved().answer("cancel")
@@ -290,6 +290,12 @@ func _question_shot(name_text: String, question: FormDialog) -> void:
 		return
 	_crop(name_text, Rect2i(question.position - Vector2i(0, 36), question.size + Vector2i(0, 36)).grow(8))
 	print("  %s | %s | %s" % [question.title, question.question_text(), question.button_texts()])
+
+
+## The question about the version, once the look for the file is over.
+func _asked() -> FormDialog:
+	await _wait(func() -> bool: return _view.version_question() != null)
+	return _view.version_question()
 
 
 func _answer(question: FormDialog, yes: bool) -> void:

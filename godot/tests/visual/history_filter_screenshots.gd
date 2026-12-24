@@ -9,8 +9,7 @@ extends Node
 ## reading "not"); paths with text; Show All with paths;
 ## qualifiers: `au` offering the author key, the people after `author:`, the
 ## chips (author, since, no merges) listing their commits, the branches
-## after `on:`, the + kinds menu, chips wrapping onto two lines; History of ▸ in the Changes list's menu (the file, then its
-## folders); a folder's history across a merged branch, highlighted (Show
+## after `on:`, the + kinds menu, chips wrapping onto two lines; Commit history in the Changes list's menu; a folder's history across a merged branch, highlighted (Show
 ## All) then listed alone (3x graph crop); a file's history listed alone;
 ## History of… from the palette (the empty field's placeholder, then a
 ## folder typed and added); a tag's name matching (marked in its chips),
@@ -34,8 +33,6 @@ var _day: int = 0
 ## Where the next popup was opened, in window coordinates (popups of the
 ## off-screen window are moved on screen, so they are drawn in here).
 var _anchor: Vector2 = Vector2.ZERO
-## A submenu drawn beside the next shot's menu (its title), or "".
-var _beside: String = ""
 ## The commit made and reset away (on no branch).
 var _lost: String = ""
 
@@ -154,7 +151,7 @@ func _ready() -> void:
 	history.set_filters(PackedStringArray())
 	Actions.run_action(&"history.show_all")
 
-	# History of ▸ in the Changes list's menu.
+	# Commit history in the Changes list's menu.
 	page.show_view(WorktreeView.View.CHANGES)
 	var changes: ChangesView = page.changes()
 	if not await _wait(func() -> bool: return session.change_count() == 1):
@@ -164,8 +161,7 @@ func _ready() -> void:
 	await get_tree().process_frame
 	_anchor = rows.get_global_rect().position + Vector2(120, rows.row_height() * 0.5)
 	rows.context_menu_requested.emit(0, Vector2(120, rows.row_height() * 0.5))
-	_beside = "History of"
-	await _menu_shot(changes.context_menu(), "folder-history-menu")
+	await _menu_shot(changes.context_menu(), "commit-history-menu")
 	changes.context_menu().hide()
 
 	# A folder's history across the merged branch: highlighted while Show is
@@ -431,19 +427,7 @@ func _popup_shot(popup: Window, shot_name: String) -> void:
 	await _settle()
 	var image: Image = get_viewport().get_texture().get_image()
 	if popup.visible:
-		var where: Vector2i = _blit(image, popup.get_texture().get_image(), Vector2i(_anchor))
-		if popup is ActionMenu and not _beside.is_empty():
-			var child: ActionMenu = (popup as ActionMenu).submenu(_beside)
-			if child != null:
-				child.popup(Rect2i(Vector2i(-10000, -10000), Vector2i.ZERO))
-				for frame: int in 5:
-					await get_tree().process_frame
-				var sub_image: Image = child.get_texture().get_image()
-				child.hide()
-				_blit(image, sub_image, where + Vector2i(popup.size.x - 4, 0))
-				for i: int in child.item_count:
-					print("  %s ▸ %s" % [_beside, child.get_item_text(i)])
-		_beside = ""
+		_blit(image, popup.get_texture().get_image(), Vector2i(_anchor))
 	else:
 		printerr("history_filter_screenshots: %s: the popup did not open" % shot_name)
 	_step += 1

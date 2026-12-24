@@ -1743,28 +1743,27 @@ func _tree_list() -> FoldingFileList:
 	var page: RepoTab = current_page()
 	if page == null or page.session == null or not page.session.is_ready():
 		return null
-	match page.view:
-		WorktreeView.View.CHANGES:
-			return page.changes().list()
-		WorktreeView.View.SHELVES:
-			return page.changes().shelf_files()
-		WorktreeView.View.HISTORY:
-			return page.history().details().files()
-		WorktreeView.View.COMPARE:
-			return page.active_view().compare().file_list()
-		WorktreeView.View.FILES:
-			return page.active_view().files_view().list()
-	return null
+	return page.active_view().file_list()
 
 
-## The folder under the cursor of `_tree_list()`, from the top of the
-## worktree, or "".
+## The folder the folder actions act on (`WorktreeView.target_folder`), from
+## the top of the worktree, or "".
 func _tree_folder() -> String:
-	var list: FoldingFileList = _tree_list()
-	if list == null:
+	return current_view().target_folder().trim_suffix("/") if _tree_list() != null or FolderTarget.is_set() else ""
+
+
+## The file the file menus' Copy path and Commit history take: the diff's, a
+## match's, or the one under the cursor.
+func _menu_path() -> String:
+	var page: RepoTab = current_page()
+	if page == null or page.session == null or not page.session.is_ready():
 		return ""
-	var data: Dictionary = list.row(list.cursor)
-	return String(data["path"]) if FoldingFileList.is_folder(data) else ""
+	match page.view:
+		WorktreeView.View.SEARCH:
+			return page.active_view().search().target_path()
+		WorktreeView.View.CHANGES:
+			return String(page.active_view().file_history_target().get("path", ""))
+	return _open_path()
 
 
 ## File lists as a tree (docs/UX.md): a folder row's own actions and the
@@ -1809,10 +1808,13 @@ func _register_tree_actions() -> void:
 	Actions.register(&"tree.show_folder", "Show in file manager", "View",
 			func() -> void: current_page().ops().show_in_file_manager(String(folder_dir.call())), PackedStringArray(),
 			on_disk, not_on_disk)
-	Actions.register(&"tree.copy_folder_path", "Copy path", "View",
-			func() -> void: _copy(String(folder_dir.call())), PackedStringArray(),
+	Actions.register(&"search.in_folder", "Search in the selected folder", "Search",
+			func() -> void: SearchIn.request(_tree_folder() + "/"), PackedStringArray(),
 			func() -> bool: return not _tree_folder().is_empty(),
 			func() -> String: return _or(_repo_block(), "Select a folder"))
+	# Search reads no shelf.
+	Actions.set_visible(&"search.in_folder", func() -> bool:
+		return current_view() == null or current_view().view != WorktreeView.View.SHELVES)
 
 
 ## Changes-panel actions; they run on the current worktree's changes view.
@@ -1951,6 +1953,12 @@ func _register_change_actions() -> void:
 	Actions.register(&"history.folder_history", "History of…", "History",
 			func() -> void: current_view().ask_folder_history(), PackedStringArray(), view_ready,
 			_says("Open a repository"))
+	Actions.register(&"history.of_path", "Commit history of the selected path", "History",
+			func() -> void:
+				FolderHistory.request(_tree_folder() + "/" if not _tree_folder().is_empty() else _menu_path()),
+			PackedStringArray(),
+			func() -> bool: return not _tree_folder().is_empty() or not _menu_path().is_empty(),
+			_says("Select a file"))
 	Actions.register(&"history.add_filter", "Add search filter…", "History",
 			func() -> void: current_view().ask_history_filter(), PackedStringArray(), view_ready,
 			_says("Open a repository"))
@@ -2012,8 +2020,6 @@ func _register_change_actions() -> void:
 			func() -> void: changes.call().show_file(), PackedStringArray(),
 			func() -> bool: return has_file.call() and changes.call().is_file_on_disk(),
 			func() -> String: return NOT_ON_DISK if has_file.call() else no_file.call())
-	Actions.register(&"changes.copy_path", "Copy path", "Changes",
-			func() -> void: changes.call().copy_path(), PackedStringArray(), has_file, no_file)
 	Actions.register(&"changes.focus_message", "Write commit message", "Changes",
 			func() -> void:
 				current_page().show_view(WorktreeView.View.CHANGES)
@@ -2919,13 +2925,23 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 			WorktreeView.View.FILE:
 				oid = page.active_view().file_view().target_commit()
 			WorktreeView.View.FILES:
+				if page.active_view().files_view().is_shelf():
+					return {}
 				oid = page.active_view().files_view().version_oid()
 		return page.session.commit_web_page(oid, path) if not oid.is_empty() else {}
 	_register_web(&"diff.open_web", "Open file on the web", "View", file_page,
 			func() -> String: return "Select a file" if _open_path().is_empty() else "")
+	# The file or folder: from the top of the worktree, as the filters match
+	# it, or in full.
+	var has_path: Callable = func() -> bool: return not _tree_folder().is_empty() or not _menu_path().is_empty()
 	Actions.register(&"diff.copy_path", "Copy file path", "View",
-			func() -> void: _copy(_open_path()), PackedStringArray(),
-			func() -> bool: return not _open_path().is_empty(), _says("Select a file"))
+			func() -> void: _copy(_tree_folder() + "/" if not _tree_folder().is_empty() else _menu_path()),
+			PackedStringArray(), has_path, _says("Select a file"))
+	Actions.register(&"diff.copy_full_path", "Copy full file path", "View",
+			func() -> void:
+				_copy(current_page().session.toplevel().path_join(_tree_folder() if not _tree_folder().is_empty()
+						else _menu_path())),
+			PackedStringArray(), has_path, _says("Select a file"))
 	# The file the diff shows (a commit's, Compare's or a shelf's too), where
 	# the working copy still has it.
 	Actions.register(&"diff.show_file", "Show file in file manager", "View",
@@ -3820,8 +3836,11 @@ func _shows_other_version() -> bool:
 
 ## The files Fold file… adds a pattern for: the highlighted files of the
 ## current view's file list (Changes, the commit's files or Compare's), none
-## while one is conflicted or ignored.
+## while one is conflicted or ignored; the files of the folder a menu opened
+## on.
 func fold_paths() -> PackedStringArray:
+	if FolderTarget.is_set():
+		return FolderTarget.files
 	var page: RepoTab = current_page()
 	if page == null or page.session == null:
 		return PackedStringArray()
@@ -4376,7 +4395,7 @@ func _register_files_actions() -> void:
 	var not_shown: Callable = func() -> String: return _view_block(WorktreeView.View.FILES)
 	Actions.register(&"view.files", "Files", "View",
 			func() -> void: page.call().show_view(WorktreeView.View.FILES), PackedStringArray(), is_ready, _repo_block)
-	# In the file menus, first; from the keyboard also without a file: then
+	# In the file and folder menus; from the keyboard also without a file: then
 	# it shows Files, in Files its tree.
 	var target: Callable = func() -> Dictionary: return page.call().files_target() if is_ready.call() else {}
 	Actions.register(&"files.open", "Open in Files", "Files",
@@ -4385,8 +4404,6 @@ func _register_files_actions() -> void:
 			func() -> String: return _or(_repo_block(), String(target.call().get("reason", "Select a file"))))
 	Actions.get_action(&"files.open").shortcut_else = func() -> StringName:
 		return &"" if target.call().has("path") else &"view.files"
-	Actions.set_visible(&"files.open", func() -> bool:
-		return not is_ready.call() or page.call().view != WorktreeView.View.SHELVES)
 	Actions.register(&"files.close", "Close files", "Files",
 			func() -> void: page.call().close_files(), PackedStringArray(),
 			func() -> bool:
@@ -4561,8 +4578,6 @@ func _register_search_actions() -> void:
 	Actions.register(&"search.show_file", "Show in file manager", "Search",
 			func() -> void: OS.shell_show_in_file_manager(search.call().target_absolute()), PackedStringArray(),
 			on_disk, not_on_disk)
-	Actions.register(&"search.copy_path", "Copy path", "Search",
-			func() -> void: _copy(search.call().target_absolute()), PackedStringArray(), has_target, no_target)
 	var has_results: Callable = func() -> bool: return shown.call() and search.call().has_matches()
 	var no_results: Callable = func() -> String: return _or(not_shown.call(), "No matches")
 	Actions.register(&"search.copy_results", "Copy results", "Search",

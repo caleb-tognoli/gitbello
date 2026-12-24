@@ -22,7 +22,7 @@ use crate::files_view::listing::{
     folder_of, slashed, sort_nodes, working_entries, Entry, EntryKind, Listing, Mark, Marks, Node,
 };
 use crate::files_view::tree::{FilesTree, FolderRead, Row};
-use crate::files_view::version::Version;
+use crate::files_view::version::{ShelvedNew, Version};
 use crate::jobs::JobContext;
 
 mod open;
@@ -147,7 +147,7 @@ struct FolderReads {
 struct PendingVersion {
     spec: String,
     /// `None` until the refs are known.
-    read: Option<Read<Result<Option<FoundCommit>, GitError>>>,
+    read: Option<Read<Result<Option<Version>, GitError>>>,
     /// A saved state's: when it is gone the view reads the working copy
     /// instead ([`RuntimeEvent::FilesVersionLost`]).
     restoring: bool,
@@ -242,8 +242,19 @@ impl FilesView {
         self.tree.rows()
     }
 
+    /// Whether the version shown has the folder `path` (as last listed).
+    pub fn has_folder(&self, path: &str) -> bool {
+        self.listing.kind_of(path.trim_end_matches('/')) == Some(EntryKind::Folder)
+    }
+
     pub fn row_of(&self, path: &str) -> Option<usize> {
         self.tree.row_of(path)
+    }
+
+    /// The row that stands for the file or folder `path`
+    /// ([`FilesTree::row_showing`]).
+    pub fn row_showing(&self, path: &str) -> Option<usize> {
+        self.tree.row_showing(path)
     }
 
     /// The folder row that row `row` is in.
@@ -581,13 +592,19 @@ fn advance_version(scheduler: &JobScheduler, state: &mut RepoState, out: &mut Ve
             None if pending.restoring && pending.spec.starts_with("refs/") => Err(None),
             None => {
                 let spec = pending.spec.clone();
+                // The shelf's own name; its stash's subject once it is gone
+                // from the list.
+                let shelf = Version::shelf_of(&spec).map(|oid| {
+                    let known = state.shelves.iter().find(|s| s.oid == oid);
+                    known.map(|s| s.name.clone())
+                });
                 pending.read = Some(Read::submit(
                     scheduler,
                     &repo,
                     JobPriority::Interactive,
-                    move |ctx| {
-                        ctx.backend()
-                            .find_commit(&toplevel, &spec, ctx.cancel_token())
+                    move |ctx| match shelf {
+                        Some(name) => find_shelf(ctx, &toplevel, &spec, name),
+                        None => find_version(ctx, &toplevel, &spec),
                     },
                 ));
                 return;
@@ -596,10 +613,7 @@ fn advance_version(scheduler: &JobScheduler, state: &mut RepoState, out: &mut Ve
     } else {
         match take(&mut pending.read) {
             None => return,
-            Some(Landed::Done(Ok(Some(found)))) => Ok(Version::Commit {
-                oid: found.oid,
-                subject: found.subject,
-            }),
+            Some(Landed::Done(Ok(Some(found)))) => Ok(found),
             Some(Landed::Done(Ok(None))) => Err(None),
             Some(Landed::Done(Err(err))) => Err(Some(err)),
             Some(_) => Err(None),
@@ -626,6 +640,48 @@ fn advance_version(scheduler: &JobScheduler, state: &mut RepoState, out: &mut Ve
         });
     }
     out.push(RuntimeEvent::FilesViewChanged { repo });
+}
+
+/// The commit `spec` names.
+fn find_version(
+    ctx: &JobContext,
+    toplevel: &Path,
+    spec: &str,
+) -> Result<Option<Version>, GitError> {
+    let found = ctx
+        .backend()
+        .find_commit(toplevel, spec, ctx.cancel_token())?;
+    Ok(found.map(|found| Version::Commit {
+        oid: found.oid,
+        subject: found.subject,
+    }))
+}
+
+/// The shelf `spec` asks for, with its new files' paths.
+fn find_shelf(
+    ctx: &JobContext,
+    toplevel: &Path,
+    spec: &str,
+    name: Option<String>,
+) -> Result<Option<Version>, GitError> {
+    let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
+    let oid = Version::shelf_of(spec).unwrap_or(spec);
+    let Some(found) = backend.find_commit(toplevel, oid, cancel)? else {
+        return Ok(None);
+    };
+    let new = match backend.find_commit(toplevel, &format!("{}^3", found.oid), cancel)? {
+        Some(new) => Some(ShelvedNew {
+            paths: backend
+                .commit_files(toplevel, &new.oid, cancel)?
+                .into_iter()
+                .map(|entry| entry.path)
+                .collect(),
+            oid: new.oid,
+        }),
+        None => None,
+    };
+    let name = name.unwrap_or(found.subject);
+    Ok(Some(Version::shelf(found.oid, name, new)))
 }
 
 fn advance_tree(
@@ -734,7 +790,7 @@ fn advance_tree(
 
     if files.list_read.is_none() {
         let source = match (files.version.oid(), &state.status, &files.base) {
-            (Some(oid), ..) if files.list_stale => Some(Source::Commit(oid.to_owned())),
+            (Some(_), ..) if files.list_stale => Some(Source::Commit(files.version.clone())),
             (None, Some(status), _) if files.list_stale => {
                 Some(Source::WorkingCopy(Box::new(status.clone())))
             }
@@ -816,7 +872,7 @@ enum Source {
     WorkingCopy(Box<RepoStatus>),
     /// The working copy's files as last listed.
     Listed(Arc<Vec<Entry>>),
-    Commit(String),
+    Commit(Version),
 }
 
 /// A listing job.
@@ -842,12 +898,18 @@ impl List {
                 let entries = working_entries(index, &status, &gone);
                 (Some(Arc::new(entries)), Some(Marks::of(&status)))
             }
-            Source::Commit(oid) => {
-                let entries = ctx.backend().commit_files(&self.toplevel, &oid, cancel)?;
+            Source::Commit(version) => {
+                let read = |oid: &str| ctx.backend().commit_files(&self.toplevel, oid, cancel);
+                let mut entries = read(version.oid().unwrap_or_default())?;
+                let mut marks = Marks::default();
+                if let Some(new) = version.shelved_new() {
+                    entries.extend(read(&new.oid)?);
+                    marks = Marks::of_new(&new.paths);
+                }
                 return Ok(Listed {
                     base: None,
                     listing: changed(Listing::build(&entries, &[]), &self.before),
-                    marks: changed(Marks::default(), &self.marks),
+                    marks: changed(marks, &self.marks),
                     ignored: self.ignored_version,
                 });
             }

@@ -51,20 +51,6 @@ static func submenu() -> Dictionary:
 		return _file_rows(SearchIn.request), &"Search")
 
 
-## Search in ▸ for a folder row's menu: the folder `folder` (from the top of
-## the worktree, with or without its last `/`), then the folders it is in.
-static func folder_submenu(folder: String) -> Dictionary:
-	var path: String = folder.trim_suffix("/") + "/"
-	return ActionMenu.dynamic(TranslationServer.translate("Search in"), func() -> Array:
-		var out: Array = []
-		if path == "/":
-			return out
-		out.append({"label": path, "run": SearchIn.request.bind(path), "icon": &"Folder"})
-		for parent: String in FolderHistory.parents(path):
-			out.append({"label": parent, "run": SearchIn.request.bind(parent), "icon": &"Folder"})
-		return out, &"Search")
-
-
 ## Leave out ▸ for Search's match menu: the file the menu acts on, then its
 ## folders innermost first; greyed without a file.
 static func leave_out_submenu() -> Dictionary:

@@ -15,7 +15,7 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 - **One menu per object:** `Menus` (`app/actions/menus.gd`) holds one definition each for a branch, remote branch, tag, worktree, commit, changed file, ignored file, file at a commit, diff, conflict block and Home row, used wherever it is opened (the graph's ref chips, the branch list, the worktree list, History's, Compare's and File history's lists); items that do not apply there are hidden by `visible`.
 - **Order:** primary action → create (New branch…, New tag…) → families → destructive last, behind a separator.
 - **Titles** only where the menu acts on more than what was clicked: a labelled separator on multi-selections ("3 files"). Ref menus have none: they open on the label, chip or row that names the ref.
-- **Open in Files** (`files.open`) is first in every file menu and above Open in ▸ in the menus of text ([FILES_VIEW.md](FILES_VIEW.md#open-in-files)); greyed "Deleted" on a deleted file, left out on a shelf's.
+- **Files and folders** have one menu each, the same in every tab ([below](#files-and-folders)). In the menus of text (a diff, the blame, Search's preview) **Open in Files** is above Open in ▸.
 - **Show in file manager** is beside Open in ▸ on every file and diff menu: `changes.show_file` on Changes' highlighted file, `search.show_file` on a match, `diff.show_file` on the file a diff shows (a commit's, Compare's, a shelf's). Greyed "The file isn't in the working copy" on a deleted file, and "On an SSH host".
 - **Open in ▸** on every file and diff menu (`Menus.open_file`, built by `OpenWith`): the apps as one list, a divider, then the web host:
   - the default app, named after it with its own icon and the tooltip "Default for .txt files" ("Default app" until the type is looked up; left out for a type without one, so the list starts at the other apps);
@@ -29,6 +29,23 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 - **Shortcuts** show in every menu.
 - **Drawing:** a menu opened with `open_at` redraws every frame for `REDRAW_MS` (300 ms). On Windows the right-click that brings the app to the front can show the menu's window after its only frame was drawn (low processor mode), which left it blank.
 - **Icons:** nearly every item has one where it is specific; no repeats inside a family, no forced matches (left without: the conflict side choices, Short hash, Subject). Checkable items show the check mark and the icon. The menu bar's submenus take theirs from `AppMenuBar.SUB_ICONS`. An icon that changes with the app's state comes from `Action.dynamic_icon`: Changes (its tab, View, the views popover, the palette) shows a tree or a list, as its files do.
+
+## Files and folders
+
+A file's menu and a folder's read the same in every tab, from the list's row and from the path over a diff ([DIFF_VIEW.md](DIFF_VIEW.md#the-path)). Each part is there only when it holds items:
+
+```
+A file     Open in ▸, Show in file manager, Copy path ▸ | Open in Files, File history, Commit history | <hides it> | <what the tab does to it>
+A folder   Open in ▸, Copy path ▸ | Open in Files, Commit history, Search in files | <hides it> | <what the tab does to its files>
+```
+
+- **Copy path ▸** Relative (`diff.copy_path`: from the top of the worktree with `/`, a folder's ending in one, as the filters match it) or Absolute (`diff.copy_full_path`).
+- **Open in Files** (`files.open`) opens a file, or shows a folder in the tree, in the version on screen ([FILES_VIEW.md](FILES_VIEW.md#open-in-files)).
+- **Commit history** (`history.of_path`) is History with that path ([HISTORY.md](HISTORY.md#search)); **File history** opens the file's own view.
+- **Search in files** (`search.in_folder`) searches in that folder, in the version on screen. Left out in Shelves, which Search can't read.
+- **What hides it:** Ignore ▸ and Fold file… in Changes, Fold file… and Fold folder… in a commit's and Compare's.
+- **What the tab does:** Changes: conflict choices, Move to group ▸, Shelve…, Discard…, Restore line endings / BOM. Compare: Save as patch…, Restore from ‹side›. Shelves: Restore, Discard. Search: Search in ▸, Leave out ▸, Copy results. Files: Show changes, and Collapse all folders on a folder.
+- **A folder's menu needs no row:** it acts on the folder it opened on (`FolderTarget`, `godot/ui/path_label/folder_target.gd`, set while the menu is filled and while its choice runs: `ActionMenu.open_in_scope`), so it works from the path when the list isn't a tree.
 
 ## Menu bar
 
@@ -55,7 +72,7 @@ Help       Shortcuts…, What's new, Report an issue, Open config folder | About
 
 ## Copy and Open on <host>
 
-- **Copy ▸** Hash, Short hash, Subject, Message on a commit; Copy name on a branch, remote branch or tag; Copy path on a file (repository-relative for a file of a commit).
+- **Copy ▸** Hash, Short hash, Subject, Message on a commit; Copy name on a branch, remote branch or tag; Copy path ▸ on a file or folder ([Files and folders](#files-and-folders)).
 - **Save as patch…** after Copy ▸ on a History commit, and in Compare's commit, All changes and file menus ([COMPARE.md](COMPARE.md) Actions).
 - **Open on <host>** for a commit, a branch with a live upstream, a remote branch, a tag, and a file in History or File history, on GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg and Gitea, recognised by host name (`web_links.rs`, unit-tested; `runtime/web_pages.rs`; `RepoSession.ref_web_page`, `commit_web_page`). A self-hosted server is GitHub (Enterprise), GitLab or Gitea / Forgejo when the first label of its name says so (`gitlab.example.com`), or when Web pages ▸ in Remotes… sets it (`remote.<name>.gitbelloWebHost`: `github`, `gitlab`, `gitea`, or `none` for no pages even on a known host; read with the remotes, cached until the config changes): its pages are https on the same host (an https remote keeps its port, an ssh remote's port is dropped) and are labelled with the kind ("Open on GitLab"). Hidden for unknown hosts, local remotes, branches never pushed, and commits and tags the default remote is known not to have: after each refs refresh a `rev-list` lists the commits of HEAD, the branches and the tags that neither a remote-tracking branch of the default remote nor one of the remote's known tags has (`--stdin --ignore-missing` for the tags; up to 5,000; past that, other commits count as unknown), and after each fetch `git ls-remote --tags` reads the remote's tags (Push tag and deleting a tag on the remote update them; the listing runs again when their commits change). The tags are kept for the next run in `<cache dir>/remote-tags/<hash of the common git dir>` with the remote's name and fetch URL, read off the main thread when the repository opens and used until the next fetch while the URL is the same. While nothing is known yet (no fetch and nothing saved, the listing still running), the entry shows. Push tag is hidden in a tag's menu, and greyed in Tags…, for a tag the remote has at the same commit.
 - **Create pull request** (Create merge request on GitLab, gitbello's own word where no host is known) in a branch's menu (local or remote), the chip's Branch ▸, Sync ▾ and Worktree → Sync ▸ (the current branch), and Compare's bar (**Pull request** / **Merge request** beside Merge…: the right side's branch into the left side's) opens the host's new pull request page (`WebTarget::NewPullRequest`; `RepoState::pull_request`, `RepoSession.pull_request`). Its base is the branch's stack parent, else the remote's default branch (`origin/HEAD`, else its `main` or `master`); hidden where the branch is the base itself or its remote has no web pages. With an `upstream` remote on the same GitHub, Gitea, Forgejo or Codeberg server (a fork), the page is upstream's, into its default branch, with `owner:branch` as the head. A branch never pushed or ahead of its upstream is pushed first, and a stack parent the remote lacks or is behind with it, in one push (`push_branches`); the label says so when a branch on the remote moves ("Push and create pull request", "Push 2 branches and create pull request"; publishing alone keeps "Create pull request") and the page opens once every branch was pushed. Greyed while the branch is behind or diverged from its upstream ("Behind its upstream: pull first").

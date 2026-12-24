@@ -29,11 +29,7 @@ func run() -> void:
 	var search: SearchView = view.search()
 
 	# Which menus have the submenus.
-	expect(_has_submenu(Menus.changed_file(&""), "Search in"), "a changed file's menu has Search in")
-	expect(_has_submenu(Menus.file_at_commit(), "Search in"), "a commit's file has it")
-	expect(not _has_submenu(Menus.file_at_commit([], false), "Search in"), "a shelf's file has not")
-	expect(_has_submenu(Menus.folder("src/"), "Search in"), "a folder row has it")
-	expect(not _has_submenu(Menus.folder("src/", [], false, false), "Search in"), "a shelf's folder has not")
+	expect(&"search.in_folder" in Menus.folder(), "a folder's menu has Search in files")
 	expect(_has_submenu(Menus.search_match(), "Search in") and _has_submenu(Menus.search_match(), "Leave out"),
 			"Search's match menu has Search in and Leave out")
 
@@ -45,8 +41,6 @@ func run() -> void:
 	expect_eq(_labels(submenu), PackedStringArray(["main.gd", "src/app/", "src/"]), "the file, then its folders")
 	expect_eq(_labels(SearchIn.leave_out_submenu()), PackedStringArray(["main.gd", "src/app/", "src/"]),
 			"Leave out lists the same")
-	expect_eq(_labels(SearchIn.folder_submenu("src/app")), PackedStringArray(["src/app/", "src/"]),
-			"a folder row's: the folder, then its parents")
 	SearchIn.file_source = func() -> String: return ""
 	expect(_labels(SearchIn.submenu()).is_empty(), "nothing without a file")
 	SearchIn.file_source = source

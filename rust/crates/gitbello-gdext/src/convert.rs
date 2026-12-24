@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gitbello_core::action_log::clean_output;
 use gitbello_core::askpass::{PromptKind, PromptRequest};
+use gitbello_core::backend::FoundCommit;
 use gitbello_core::blame::BlameLoad;
 use gitbello_core::changes::{change_code, is_conflicted, FilePick};
 use gitbello_core::compare::{
@@ -1764,13 +1765,14 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
 /// kind, link, bytes, submodule}` of the Files view. `version` is what
 /// `files_set_version` takes to show it again, `name` what to show (both ""
 /// for the working copy, `working`), `ref` the branch or tag followed and
-/// `oid` the commit; `pending` whether a version asked for is not resolved
+/// `oid` the commit (a shelf's stash commit, with `shelf` on); `pending` whether a version asked for is not resolved
 /// yet, `restoring` the one a restored state waits for ("" for none).
 /// The rest is of the current tab: its `path` and `tab` id (-1 for none),
 /// and the file's `kind`: "" until it is read, `text`, `image`, `binary`,
 /// `too_large` (`bytes` of it), `missing`, `submodule` (at commit
 /// `submodule`) or `repo`; a `link`'s text is where it points, and git
-/// leaves an `ignored` one out, in the working copy. Its lines and load state are those of diff slot `files` (`slot_diff_info`, …).
+/// leaves an `ignored` one out, in the working copy. `code` is its status
+/// code (`M`, `?`…, "" for none; a shelf's new file has `?`). Its lines and load state are those of diff slot `files` (`slot_diff_info`, …).
 pub fn files_info(files: Option<&FilesView>) -> VarDictionary {
     let none = Version::default();
     let version = files.map_or(&none, FilesView::version);
@@ -1793,6 +1795,7 @@ pub fn files_info(files: Option<&FilesView>) -> VarDictionary {
         "working" => version.is_working_copy(),
         "ref" => &gstr(version.ref_name().unwrap_or_default()),
         "oid" => &gstr(version.oid().unwrap_or_default()),
+        "shelf" => Version::shelf_of(version.spec()).is_some(),
         "pending" => files.is_some_and(|f| f.pending_version().is_some()),
         "restoring" => &gstr(files.and_then(FilesView::restoring_version).unwrap_or_default()),
         "path" => &gstr(tab.map_or("", |t| t.path.as_str())),
@@ -1800,8 +1803,18 @@ pub fn files_info(files: Option<&FilesView>) -> VarDictionary {
         "kind" => kind.map_or("", OpenKind::id),
         "link" => files.is_some_and(FilesView::file_is_link),
         "ignored" => files.is_some_and(FilesView::file_is_ignored),
+        "code" => files.map_or("", FilesView::file_code),
         "bytes" => bytes,
         "submodule" => &gstr(submodule),
+    }
+}
+
+/// `{hash, subject, author}`.
+pub fn found_commit(found: &FoundCommit) -> VarDictionary {
+    vdict! {
+        "hash" => &gstr(&found.oid),
+        "subject" => &gstr(&found.subject),
+        "author" => &gstr(&found.author),
     }
 }
 

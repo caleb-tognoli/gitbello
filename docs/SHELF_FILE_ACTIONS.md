@@ -5,6 +5,7 @@ Operations on a branch's shelves (following a renamed branch, moving a shelf, cl
 ## User-visible behavior
 
 - Right-clicking a file in the Shelves file list selects that file and offers **Restore file** and **Discard file** through the action registry.
+- Its menu starts as every file's and folder's ([MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md#files-and-folders)); **Open in Files** opens the file as the shelf has it.
 - Restore applies only that file's shelved changes to the current worktree, preserving its staged changes when they apply. After success, the file leaves the shelf. Other shelved files and unrelated working-copy changes remain intact. A rename includes its original path.
 - A failed or conflicting restore keeps the original shelf available. Existing local edits must never be silently overwritten: when the file has local edits, its shelved changes go on as a patch, and a patch that does not apply cleanly is refused, touching nothing.
 - Discard asks for confirmation, removes only that file from the shelf, and offers Undo through the existing shelf-discard action. Undo replaces the remaining shelf with its original contents rather than adding a duplicate shelf.

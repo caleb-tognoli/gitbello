@@ -806,3 +806,104 @@ fn an_open_file_is_never_written_from() {
     assert_eq!(text, "one\nchanged\nadded\n");
     assert_eq!(repo.git(&["diff", "--cached", "--name-only"]), "");
 }
+
+#[test]
+fn a_shelf_is_a_version_with_its_new_files() {
+    let repo = TestRepo::init();
+    repo.write("src/a.txt", "one\n");
+    repo.write("src/gone.txt", "gone\n");
+    repo.git(&["add", "src"]);
+    repo.commit("b.txt", "b\n", "base");
+    repo.write("src/a.txt", "shelved\n");
+    repo.write("src/é new.txt", "new\n");
+    std::fs::remove_file(repo.path().join("src/gone.txt")).expect("remove");
+    repo.git(&["stash", "push", "-u", "-m", "Fix it"]);
+    let shelf = format!("shelf:{}", repo.git(&["rev-parse", "stash@{0}"]));
+
+    let (mut rt, key) = open(&repo);
+    show(&mut rt, &key);
+    open_folder(&mut rt, &key, "src");
+    rt.open_in_files_at(&key, &shelf, "src/é new.txt", false);
+    wait(&mut rt, &key);
+    assert_eq!(file(&rt, &key), "new");
+    assert_eq!(view(&rt, &key).file_code(), "?");
+    assert_eq!(
+        rows(&rt, &key),
+        ["src/ 1", "  a.txt", "  é new.txt ?", "b.txt"]
+    );
+    let version = view(&rt, &key).version().clone();
+    assert_eq!(
+        (version.spec(), version.display_name()),
+        (shelf.as_str(), "Fix it")
+    );
+    // The commit that has it is the one its default app and pictures read.
+    let shown = view(&rt, &key).file().expect("a file").target().clone();
+    let untracked = repo.git(&["rev-parse", "stash@{0}^3"]);
+    assert_eq!(shown.commit.map(|side| side.oid), Some(untracked));
+    assert_eq!(open_file(&mut rt, &key, "src/a.txt", false), "shelved");
+    assert_eq!(view(&rt, &key).file_code(), "");
+    assert_eq!(open_file(&mut rt, &key, "src/gone.txt", false), "<missing>");
+
+    // It comes back after a restart, also once the shelf is discarded.
+    let saved = rt.files_state(&key).expect("a state");
+    repo.git(&["stash", "drop"]);
+    rt.close_files(&key);
+    show(&mut rt, &key);
+    rt.restore_files(&key, &saved);
+    refresh(&mut rt, &key);
+    assert_eq!(view(&rt, &key).version().spec(), shelf);
+    assert_eq!(open_file(&mut rt, &key, "src/é new.txt", false), "new");
+}
+
+/// `locate_file` with `last_commit_with`'s answer.
+#[test]
+fn a_file_is_located_in_files_and_in_the_last_commit_with_it() {
+    let repo = TestRepo::init();
+    repo.commit("a b.txt", "a\n", "add a");
+    repo.commit("a b.txt", "a two\n", "edit a");
+    repo.git(&["rm", "--quiet", "a b.txt"]);
+    repo.git(&["commit", "--quiet", "-m", "delete a"]);
+    let deleted = repo.head();
+    repo.commit("b.txt", "b\n", "add b");
+    repo.commit("c.txt", "c\n", "add c");
+    std::fs::remove_file(repo.path().join("c.txt")).expect("remove");
+    repo.write("dir/new.txt", "new\n");
+
+    let (mut rt, key) = open(&repo);
+    let locate = |rt: &mut Runtime, path: &str, revs: &[&str]| {
+        let revs = revs.iter().map(|r| (*r).to_owned()).collect();
+        let asked = rt.locate_file(&key, path, revs).expect("asked");
+        let mut found = None;
+        poll_until(rt, |_, seen| {
+            for event in seen {
+                if let RuntimeEvent::FileLocated { job, found: f, .. } = event {
+                    if *job == asked {
+                        found = Some(f.clone().expect("found"));
+                    }
+                }
+            }
+            found.is_some()
+        });
+        let found = found.expect("found");
+        (found.in_files, found.last.map(|c| c.subject))
+    };
+    let said = |in_files: bool, subject: &str| (in_files, Some(subject.to_owned()));
+    // Files never showed: nothing is open in it.
+    assert_eq!(locate(&mut rt, "b.txt", &[]), (false, None));
+    show(&mut rt, &key);
+    assert_eq!(locate(&mut rt, "b.txt", &[]), (true, None));
+    assert_eq!(locate(&mut rt, "dir/", &[]), (true, None));
+    // Deleted in the working copy, by the commit shown, and long before.
+    assert_eq!(locate(&mut rt, "c.txt", &["HEAD"]), said(false, "add c"));
+    for rev in [deleted.as_str(), "HEAD"] {
+        assert_eq!(locate(&mut rt, "a b.txt", &[rev]), said(false, "edit a"));
+    }
+    // Never there, a revision git doesn't know, then one that has it.
+    assert_eq!(locate(&mut rt, "none.txt", &["HEAD"]), (false, None));
+    let revs = ["no such rev", "HEAD~4"];
+    assert_eq!(locate(&mut rt, "a b.txt", &revs), said(false, "add a"));
+    // Files shows a version that has it.
+    show_version(&mut rt, &key, "HEAD~3");
+    assert_eq!(locate(&mut rt, "a b.txt", &["HEAD"]), said(true, "edit a"));
+    assert_eq!(locate(&mut rt, "dir/", &[]), (false, None));
+}

@@ -292,8 +292,9 @@ func _check_path_widths(label: PathLabel) -> void:
 	expect_eq(label.link_at(1.0), label.path, "which is the link")
 
 
-## The diff header's folders open their history by a click, the mouse coming
-## from the file name, on a path shown whole, cut short and renamed.
+## The links of a diff header's path: a folder's tooltip and click, the mouse
+## coming from the file name, on a path shown whole, cut short and renamed
+## (what the clicks do in each view is path_clicks_smoke's).
 func _check_header_links(history: HistoryView) -> void:
 	expect_eq(FileRowPainter.lead_folders("src/app/", "src/app/main.gd"),
 			[PackedStringArray(["src/", "src/"]), PackedStringArray(["app/", "src/app/"])], "each folder is a link")
@@ -307,22 +308,24 @@ func _check_header_links(history: HistoryView) -> void:
 	var text: RichTextLabel = panel._path
 	await get_tree().process_frame
 	await get_tree().process_frame
-	var opened: Array[String] = []
-	var opener: Callable = FolderHistory.opener
-	FolderHistory.opener = func(path: String) -> void: opened.append(path)
+	var clicked: Array[String] = []
+	var links: DiffPanel = DiffPanel.of(panel.view())
+	for connection: Dictionary in links.path_clicked.get_connections():
+		links.path_clicked.disconnect(connection["callable"] as Callable)
+	links.path_clicked.connect(func(path: String, _label: Control, _rect: Rect2) -> void: clicked.append(path))
 	var origin: Vector2 = text.global_position + Vector2(0.0, text.size.y * 0.5)
 	var end: float = float(text.get_content_width()) - 6.0
 	# The label finds its hovered link from the OS cursor, so its signals
 	# stand in for one.
 	text.meta_hover_started.emit("src/")
-	expect_eq(text.tooltip_text, tr("History of %s") % "src/", "a hovered folder says what a click opens")
+	expect_eq(text.tooltip_text, tr("Changed files in %s") % "src/", "a hovered folder says what a click opens")
 	text.meta_hover_ended.emit("src/")
 	expect_eq(text.tooltip_text, panel.shown_path(), "and the path's tooltip comes back")
 	_click(origin + Vector2(7.0, 0.0))
-	expect_eq(opened, ["src/"] as Array[String], "a click on it opens its history")
+	expect_eq(clicked, ["src/"] as Array[String], "a click on it is the folder's")
+	expect_eq([panel.link_at(7.0), panel.link_at(end)], ["src/", panel.shown_path()], "as a right click finds them")
 	_click(origin + Vector2(end, 0.0))
-	expect_eq(opened.back(), panel.shown_path(), "a click on the file name the file's")
-	FolderHistory.opener = opener
+	expect_eq(clicked.back(), panel.shown_path(), "a click on the file name the file's")
 
 
 func _click(at: Vector2) -> void:

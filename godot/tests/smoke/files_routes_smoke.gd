@@ -1,8 +1,8 @@
 extends SmokeTest
 ## The ways into the Files view (docs/FILES_VIEW.md): Open in Files from
 ## Changes, History, Compare, File history, Search and Definitions, each with
-## its version and line; Ctrl+Shift+E without a file and in Files; a deleted
-## file greyed; none on shelves; the question before the version switches
+## its version and line; Ctrl+Shift+E without a file and in Files; the
+## question about a deleted file; the question before the version switches
 ## (asked, skipped, cancelled) and the one about unsaved edits after it; a
 ## Markdown file opened at a line; and Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab on
 ## the file tabs. Builds its own repository. Skipped without `--fixtures`.
@@ -57,31 +57,33 @@ func run() -> void:
 	await get_tree().process_frame
 
 
-## First in the file menus; under Copy and Find definition, above Open in ▸,
-## in a text's.
+## In every file's menu; under Copy and Find definition, above Open in ▸, in
+## a text's.
 func _check_menus() -> void:
-	for ids: Array in [Menus.changed_file(&""), Menus.file_at_commit(), Menus.search_match(),
-			FileView.VERSION_MENU_ACTIONS]:
-		expect_eq(ids[0], &"files.open", "first in a file's menu")
-	expect_eq(Menus.definition_row("")[0], &"definition.open_in_files", "and in a definition's")
+	for ids: Array in [Menus.changed_file(&""), Menus.file_at_commit(), Menus.search_match(), Menus.file_history_file(),
+			Menus.folder(), FileView.VERSION_MENU_ACTIONS]:
+		expect(&"files.open" in ids, "in a file's and a folder's menu")
+	expect(&"definition.open_in_files" in Menus.definition_row(""), "and in a definition's")
 	for ids: Array in [Menus.diff(), Menus.search_preview(), FileView.BLAME_MENU_ACTIONS]:
 		expect(ids.find(&"files.open") > ids.find(&"definition.uses"), "a text's menu has it after Find uses")
 
 
 ## The working copy's file: from the list where its tab was, from the diff at
-## the caret's line, a removed line's neighbour; a deleted one greyed; the key
-## without a file.
+## the caret's line, a removed line's neighbour; a deleted one asked about; the
+## key without a file.
 func _check_changes() -> void:
 	_view.show_view(SHELVES)
-	expect(not Actions.is_visible(&"files.open"), "not on shelves")
 	press(KEY)
 	expect_eq([_view.view, _files.current_path()], [FILES, ""], "without a file the key shows Files")
 	_view.show_view(CHANGES)
 	_view.changes().reveal_path("old.gd")
-	expect(not Actions.is_enabled(&"files.open"), "a deleted file does not open")
-	expect_eq(Actions.disabled_reason(&"files.open"), "Deleted", "and says why")
 	press(KEY)
-	expect_eq(_view.view, CHANGES, "nor with the key")
+	expect(await _asked(), "a deleted file is asked about")
+	expect_eq([_view.view, _view.version_question().title], [CHANGES, tr("Deleted file")], "with the view left as it is")
+	expect(_view.version_question().question_text().contains("Fix the login loop"),
+			"naming the last commit with it: %s" % _view.version_question().question_text())
+	_cancel(_view.version_question())
+	expect_eq([_view.view, _files.tabs().shown_tabs().size()], [CHANGES, 0], "Cancel changes nothing")
 	_view.changes().reveal_path("app.gd")
 	var diff: DiffView = _view.changes().diff_view()
 	expect(await wait_until(func() -> bool: return _row_of(diff, "removed()") >= 0), "app.gd's diff loads")
@@ -113,7 +115,22 @@ func _check_history() -> void:
 	expect_eq(_files.version(), _head, "as the commit has it")
 	_view.show_in_history(_head, true, "gone.txt")
 	expect(await wait_until(func() -> bool: return details.shown_file() == "gone.txt"), "the file it deleted")
-	expect_eq(Actions.disabled_reason(&"files.open"), "Deleted", "is greyed")
+	Actions.run_action(&"files.open")
+	expect(await _asked(), "is asked about")
+	expect(_view.version_question().question_text().contains("Start"), "with the commit before it: %s"
+			% _view.version_question().question_text())
+	_view.version_question().submit()
+	expect(await _shows("gone.txt"), "Open that version shows it")
+	expect_eq(_files.version(), _first, "in the last commit with it")
+	_view.show_in_history(_head, true, "gone.txt")
+	expect(await wait_until(func() -> bool: return details.shown_file() == "gone.txt"), "the deleted file again")
+	Actions.run_action(&"files.open")
+	expect(await wait_until(func() -> bool: return _view.view == FILES), "with Files where it is, it opens")
+	expect(_view.version_question() == null and _files.version() == _first, "without a question")
+	_files.close()
+	_view.show_in_history(_head, true, "app.gd")
+	expect(await wait_until(func() -> bool: return details.shown_file() == "app.gd"), "HEAD's app.gd again")
+	Actions.run_action(&"files.open")
 
 
 ## With tabs open in another version it asks; the same version is not asked.
@@ -122,8 +139,8 @@ func _check_question() -> void:
 	_view.show_view(CHANGES)
 	_view.changes().reveal_path("notes.md")
 	Actions.run_action(&"files.open")
+	expect(await _asked(), "going to the working copy asks")
 	var question: FormDialog = _view.version_question()
-	expect(question != null, "going to the working copy asks")
 	if question == null:
 		return
 	expect_eq(question.title, tr("Switch version in Files"), "what it does")
@@ -134,6 +151,14 @@ func _check_question() -> void:
 	expect_eq([_files.version(), _files.tabs().shown_tabs().size()], [_head, 1], "and changes nothing")
 	expect(_view.files_button().button_pressed == false and _view.view_tab(CHANGES).button.button_pressed, "nor the switch")
 	Actions.run_action(&"files.open")
+	expect(await _asked(), "asked again")
+	expect(_view.version_question().alternative_button().visible, "HEAD has the file: it can open there")
+	_view.version_question().alternative_button().pressed.emit()
+	expect(await _shows("notes.md"), "Open in the open version")
+	expect_eq(_files.version(), _head, "leaves the version")
+	_view.show_view(CHANGES)
+	Actions.run_action(&"files.open")
+	expect(await _asked(), "and once more")
 	_view.version_question().submit()
 	expect_eq(_view.view, FILES, "Switch opens Files")
 	expect(await _shows("notes.md"), "on the file")
@@ -202,7 +227,7 @@ func _check_search(repo: String) -> void:
 			"HEAD's match")
 	expect_eq(String(_view.files_target().get("spec", "")), _head, "opens as the commit has it")
 	Actions.run_action(&"files.open")
-	expect(_view.version_question() != null, "asking first")
+	expect(await _asked(), "asking first")
 	_cancel(_view.version_question())
 
 
@@ -228,13 +253,14 @@ func _check_unsaved(repo: String) -> void:
 	var unsaved: UnsavedEdits = _view.changes().unsaved()
 	await _type(_view.changes().diff_view(), "changes", "draft ")
 	Actions.run_action(&"files.open")
-	expect(_view.version_question() != null and unsaved.open_dialog() == null, "the version first")
+	expect(await _asked() and unsaved.open_dialog() == null, "the version first")
 	_view.version_question().submit()
 	expect(unsaved.open_dialog() != null, "then the typing")
 	unsaved.answer("cancel")
 	expect_eq([_view.view, _files.version()], [CHANGES, _head], "Cancel leaves both as they were")
 	expect(unsaved.is_dirty(), "the typing too")
 	Actions.run_action(&"files.open")
+	expect(await _asked(), "asked again")
 	_view.version_question().submit()
 	unsaved.answer("ok")
 	expect(await wait_until(func() -> bool: return _view.view == FILES), "Save goes on")
@@ -328,6 +354,11 @@ func _check_keys(main: Main, repo: String) -> void:
 	expect_eq(Actions.action_for_event(Shortcuts.parse("Ctrl+Tab")), &"tab.next", "Ctrl+Tab is the repositories'")
 	press("Ctrl+W")
 	expect_eq(main.tab_count(), tabs, "and Ctrl+W closes the repository's tab")
+
+
+## Waits until Files asks something.
+func _asked() -> bool:
+	return await wait_until(func() -> bool: return _view.version_question() != null)
 
 
 func _cancel(question: FormDialog) -> void:

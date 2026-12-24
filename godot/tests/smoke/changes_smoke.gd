@@ -251,12 +251,12 @@ func run() -> void:
 	var open_in: ActionMenu = view.context_menu().submenu("Open in")
 	expect(open_in != null and open_in.labels() == PackedStringArray(["Default app", "Other app…"]),
 			"Open in ▸ has the default app and Other app…: %s" % view.context_menu().labels())
-	expect(labels.find("Open in Files") == 0 and labels.find("Open in") == 1 \
-			and labels.find("Open in") < labels.find("Show in file manager")
-			and labels.find("Show in file manager") < labels.find("Copy path")
-			and labels.find("Copy path") < labels.find("Ignore") and labels.find("Ignore") < labels.find("Shelve…")
+	expect(labels.find("Open in") == 0 and labels.find("Show in file manager") < labels.find("Copy path")
+			and labels.find("Copy path") < labels.find("Open in Files")
+			and labels.find("Open in Files") < labels.find("Commit history")
+			and labels.find("Commit history") < labels.find("Ignore") and labels.find("Ignore") < labels.find("Shelve…")
 			and labels.find("Shelve…") < labels.find("Discard…"),
-			"the files' menu goes open, ignore, then shelve and discard: %s" % labels)
+			"the files' menu goes open, places, ignore, then shelve and discard: %s" % labels)
 	expect(not "Shelve all…" in labels and not "Discard all…" in labels, "and acts on its file only")
 	view.context_menu().hide()
 

@@ -4,9 +4,12 @@
 //! counts; Changes' and a shelf's are counted in the background
 //! ([`PAGE_COUNTS_JOB_LABEL`]) while their page shows.
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::compare::{count_untracked_lines, UNTRACKED_COUNT_LIMIT};
 use crate::file_tree::{TreeBlock, TreeList};
+use crate::folded::ListRow;
 
 /// Job label of the line counts read for a page.
 pub const PAGE_COUNTS_JOB_LABEL: &str = "count listed files' lines";
@@ -26,6 +29,10 @@ pub enum PageOf {
     Group(String),
     /// The files under a folder of a list shown as a tree.
     Folder(TreeBlock, String),
+    /// Every changed file under a folder, whether the list shows as a tree
+    /// or not: those of Folded files groups and conflicted ones too, not the
+    /// ignored ones.
+    Under(String),
 }
 
 /// The counts read last for Changes and for a shelf.
@@ -47,7 +54,7 @@ pub struct PageCountsOutput {
 impl RepoState {
     /// The files `of` holds in `list` (for a shelf, of shelf `shelf`), as
     /// indices into the list's own files, in its order; open or not.
-    pub fn page_items(&self, list: TreeList, shelf: Option<&str>, of: &PageOf) -> &[usize] {
+    pub fn page_items(&self, list: TreeList, shelf: Option<&str>, of: &PageOf) -> Cow<'_, [usize]> {
         let items = match of {
             PageOf::Group(name) => self
                 .folded_rows(list)
@@ -57,8 +64,38 @@ impl RepoState {
                 .file_tree(list, shelf)
                 .and_then(|tree| tree.folder_at(block, path))
                 .map(|(_, folder)| folder.items.as_slice()),
+            PageOf::Under(folder) => return Cow::Owned(self.items_under(list, shelf, folder)),
         };
-        items.unwrap_or_default()
+        Cow::Borrowed(items.unwrap_or_default())
+    }
+
+    /// The items of `list` under `folder`, in the list's order with every
+    /// group open.
+    fn items_under(&self, list: TreeList, shelf: Option<&str>, folder: &str) -> Vec<usize> {
+        let folder = Path::new(folder.trim_end_matches('/'));
+        let under = |item: &usize| {
+            self.tree_item_path(list, shelf, *item)
+                .is_some_and(|path| path != folder && path.starts_with(folder))
+        };
+        let Some(rows) = self.folded_rows(list) else {
+            let count = shelf.and_then(|oid| self.shelf_files(oid));
+            return (0..count.map_or(0, <[ShelfFile]>::len))
+                .filter(under)
+                .collect();
+        };
+        let (_, tail) = rows.bounds();
+        let shown = rows.rows().len().saturating_sub(tail);
+        let loose = rows.rows()[..shown].iter().filter_map(|row| match row {
+            ListRow::Item(item) => Some(*item),
+            ListRow::Group(_) => None,
+        });
+        let folded = rows.groups().iter().flat_map(|g| g.items.iter().copied());
+        let mut seen = HashSet::new();
+        loose
+            .chain(folded)
+            .filter(under)
+            .filter(|&item| seen.insert(item))
+            .collect()
     }
 
     /// Lines added and removed in `list`'s item `item`; `None` for a binary

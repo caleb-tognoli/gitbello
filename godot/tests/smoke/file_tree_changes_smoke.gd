@@ -145,9 +145,8 @@ func run() -> void:
 			"Collapse and Expand all folders are not in it: %s" % labels)
 	_expect_icons(view.context_menu())
 	expect(view.context_menu().submenu("Open in") != null, "Open in ▸ the folder")
-	var history_of: ActionMenu = view.context_menu().submenu("History of")
-	expect(history_of != null and history_of.labels() == PackedStringArray(["src/"]),
-			"History of ▸ the folder: %s" % (history_of.labels() if history_of != null else PackedStringArray()))
+	expect(labels.has("Commit history") and labels.has("Open in Files") and labels.has("Search in files"),
+			"and the places it opens in: %s" % labels)
 	expect(view.context_menu().submenu("Ignore") != null, "Ignore ▸ the folder's files")
 
 	# Discard… on the folder lists its files.

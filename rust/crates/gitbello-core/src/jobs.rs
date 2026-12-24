@@ -250,6 +250,8 @@ pub enum JobOutput {
     RecentCommits(Vec<(String, String, String)>),
     /// The commit a revision names, `None` for none.
     Revision(Option<crate::backend::FoundCommit>),
+    /// Where a file can be opened from.
+    Located(crate::runtime::LocatedFile),
     Amend(Box<crate::backend::AmendSnapshot>),
     AmendChanges {
         generation: u64,

@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use super::CliBackend;
+use super::{CliBackend, FoundCommit, GitBackend};
 use crate::files_view::listing::{parse_commit_tree, parse_entry, parse_index, Entry, EntryKind};
 use crate::git::{CancelToken, GitError};
 
@@ -34,6 +34,7 @@ impl CliBackend {
         ];
         Ok(parse_commit_tree(&self.read(repo, &args, cancel)?.stdout))
     }
+
     pub(super) fn entry_at_impl(
         &self,
         toplevel: &Path,
@@ -48,5 +49,41 @@ impl CliBackend {
         };
         let out = command.args(["--", path]).cancel_token(cancel).run()?;
         Ok(parse_entry(&out.stdout, path))
+    }
+
+    pub(super) fn last_commit_with_impl(
+        &self,
+        toplevel: &Path,
+        rev: &str,
+        path: &str,
+        cancel: &CancelToken,
+    ) -> Result<Option<FoundCommit>, GitError> {
+        let Some(start) = self.find_commit(toplevel, rev, cancel)? else {
+            return Ok(None);
+        };
+        if self
+            .entry_at_impl(toplevel, Some(&start.oid), path, cancel)?
+            .is_some()
+        {
+            return Ok(Some(start));
+        }
+        // The newest commit that touched it is the one that deleted it.
+        let out = self
+            .runner
+            .read(toplevel)
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(["log", "--max-count=1", "--format=%P", "--end-of-options"])
+            .args([&start.oid, "--", path])
+            .cancel_token(cancel)
+            .run()?;
+        for parent in out.stdout_text().split_whitespace() {
+            if self
+                .entry_at_impl(toplevel, Some(parent), path, cancel)?
+                .is_some()
+            {
+                return self.find_commit(toplevel, parent, cancel);
+            }
+        }
+        Ok(None)
     }
 }

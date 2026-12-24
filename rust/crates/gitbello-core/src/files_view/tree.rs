@@ -74,6 +74,23 @@ impl FilesTree {
         self.rows.iter().position(|r| r.path == path)
     }
 
+    /// The row that stands for the file or folder `path`: its own, that of the
+    /// folder joined with it (`a/b` for `a`), or the nearest folder over it.
+    pub fn row_showing(&self, path: &str) -> Option<usize> {
+        let path = path.trim_end_matches('/');
+        let joined = |folder: &str| {
+            self.rows.iter().position(|r| {
+                r.kind == EntryKind::Folder
+                    && r.path
+                        .strip_prefix(folder)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        std::iter::once(path)
+            .chain(parents(path))
+            .find_map(|p| self.row_of(p).or_else(|| joined(p)))
+    }
+
     /// The row of the folder row `row` is in.
     pub fn parent_row(&self, row: usize) -> Option<usize> {
         let depth = self.rows.get(row)?.depth.checked_sub(1)?;
@@ -415,6 +432,12 @@ mod tests {
         );
         assert_eq!(tree.parent_row(3), Some(1));
         assert_eq!(tree.parent_row(1), None);
+        // A folder joined with another, one gone and a file never there.
+        let showing = |path: &str| tree.row_showing(path).map(|r| tree.rows()[r].path.as_str());
+        assert_eq!(showing("rust/"), Some("rust/crates"));
+        assert_eq!(showing("rust/crates/core/"), Some("rust/crates/core"));
+        assert_eq!(showing("rust/crates/gone/deep/a.rs"), Some("rust/crates"));
+        assert_eq!(showing("gone/a.rs"), None);
         // A file beside `crates` splits the row: both folders stay open.
         let split = Listing::build(
             &[

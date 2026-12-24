@@ -77,6 +77,9 @@ const EMPTY_ICONS: Dictionary[String, StringName] = {
 	"A": &"FileAdded", "D": &"FileDeleted", "R": &"FileRenamed", "C": &"FileAdded",
 }
 ## The diff options' ids (`options_popover`).
+## What a click on a folder and on the file name of the path does.
+const FOLDER_TIP: String = "Changed files in %s"
+const FILE_TIP: String = "Open %s in Files"
 const OPTION_WHITESPACE: String = "show_whitespace"
 const OPTION_MINIMAP: String = "show_minimap"
 ## Why a diff cannot hide its whitespace changes (the greyed chip's tooltip).
@@ -114,8 +117,15 @@ signal disk_action(id: String)
 ## A card (`make_card`): its chevron, or a click on its header's empty
 ## part, asked to collapse or open it.
 signal collapse_toggled()
-## A card's header was right-clicked at `at` (screen coordinates).
+## A card's header, or the path of any, was right-clicked at `at` (screen):
+## the file's menu.
 signal header_menu_requested(at: Vector2)
+## With `path_links`: the file name or a folder (`src/app/`) of the header's
+## path was clicked; `rect` is where `label` draws it.
+signal path_clicked(path: String, label: Control, rect: Rect2)
+## With `path_links`: a folder of the header's path was right-clicked at `at`
+## (screen).
+signal folder_menu_requested(folder: String, at: Vector2)
 ## A card's check box was clicked: include its whole file or leave it out.
 signal card_pick_toggled(include: bool)
 ## A file panel's version chip was clicked (`make_file`).
@@ -189,6 +199,15 @@ var _placeholder_icon: StringName = &"TextFile"
 var _empty: EmptyState = EmptyState.create_compact()
 ## Status code of the diff shown ("A", "M", ...), or "".
 var _code: String = ""
+## The header's path is a link on its file name and each folder
+## (`path_clicked`, `folder_menu_requested`): off where nobody listens.
+var path_links: bool = false:
+	set(value):
+		path_links = value
+		if is_node_ready():
+			_show_path(_path_shown[0], _path_shown[1], _path_shown[2])
+## Link -> where it starts and ends in the header's path, in pixels.
+var _path_links: Dictionary[String, Vector2] = {}
 ## `[path, original_path, similarity]` of the header, redrawn on theme changes.
 var _path_shown: Array = ["", "", -1]
 ## The path's tooltip while the mouse is on none of its links.
@@ -337,12 +356,13 @@ func _ready() -> void:
 	_path.resized.connect(func() -> void:
 		_show_path(_path_shown[0], _path_shown[1], _path_shown[2])
 		_fit_counts())
-	# The file or a folder of the path opens its history (History of).
 	_path.meta_underlined = false
-	_path.meta_clicked.connect(func(meta: Variant) -> void: FolderHistory.request(String(meta)))
+	_path.meta_clicked.connect(func(meta: Variant) -> void:
+		path_clicked.emit(String(meta), _path, link_rect(String(meta))))
 	_path.meta_hover_started.connect(func(meta: Variant) -> void:
 		_path.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		_path.tooltip_text = tr("History of %s") % String(meta))
+		_path.tooltip_text = tr(FOLDER_TIP if String(meta).ends_with("/") else FILE_TIP) % String(meta))
+	_path.gui_input.connect(_on_path_input)
 	_path.meta_hover_ended.connect(func(_meta: Variant) -> void:
 		_path.mouse_default_cursor_shape = Control.CURSOR_ARROW
 		# Only the tooltip: writing the path again here would drop the link
@@ -384,8 +404,7 @@ func make_card() -> void:
 	for control: Control in [_whole_button, _base_button, _switch, _options_button]:
 		control.reparent(_card_tools, false)
 	_header_panel.draw.connect(_draw_card_top_line)
-	_header_panel.gui_input.connect(_on_card_header_input.bind(_header_panel))
-	_path.gui_input.connect(_on_card_header_input.bind(_path))
+	_header_panel.gui_input.connect(_on_card_header_input)
 	_view.shows_scroll_bar = false
 	_view.crosses_edges = true
 	_view.get_parent().clip_contents = true
@@ -409,7 +428,8 @@ func make_file() -> void:
 	_versioned_path = VersionedPath.new()
 	_versioned_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_versioned_path.path.path_links = true
-	_versioned_path.path.path_clicked.connect(FolderHistory.request)
+	_versioned_path.path.folder_tip = "Show %s in the tree"
+	_versioned_path.path.file_tip = "Show %s in the tree"
 	_versioned_path.chip.pressed.connect(version_requested.emit)
 	_path.add_sibling(_versioned_path)
 	_path.hide()
@@ -578,16 +598,52 @@ func header_panel() -> PanelContainer:
 	return _header_panel
 
 
-func _on_card_header_input(event: InputEvent, source: Control) -> void:
+func _on_card_header_input(event: InputEvent) -> void:
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse == null or not mouse.pressed:
 		return
 	if mouse.button_index == MOUSE_BUTTON_RIGHT:
-		header_menu_requested.emit(source.get_screen_position() + mouse.position)
-		source.accept_event()
-	elif mouse.button_index == MOUSE_BUTTON_LEFT and source == _header_panel and not mouse.double_click:
+		header_menu_requested.emit(_header_panel.get_screen_position() + mouse.position)
+		_header_panel.accept_event()
+	elif mouse.button_index == MOUSE_BUTTON_LEFT and not mouse.double_click:
 		collapse_toggled.emit()
-		source.accept_event()
+		_header_panel.accept_event()
+
+
+## A right click on the path: a folder's menu on a folder, else the file's.
+func _on_path_input(event: InputEvent) -> void:
+	var mouse: InputEventMouseButton = event as InputEventMouseButton
+	if mouse == null or not mouse.pressed or mouse.button_index != MOUSE_BUTTON_RIGHT \
+			or String(_path_shown[0]).is_empty() or bool(_info.get("message", false)):
+		return
+	var at: Vector2 = _path.get_screen_position() + mouse.position
+	var link: String = link_at(mouse.position.x)
+	_path.accept_event()
+	if link.ends_with("/"):
+		folder_menu_requested.emit(link, at)
+	else:
+		header_menu_requested.emit(at)
+
+
+## The link drawn at `x` of the header's path: a folder (`src/app/`), the
+## path over the file name, or "". The label finds one by the mouse alone.
+func link_at(x: float) -> String:
+	for link: String in _path_links:
+		var span: Vector2 = _path_links[link]
+		if x >= span.x and x < span.y:
+			return link
+	return ""
+
+
+## Where `link` (`link_at`) is drawn in the header's path (empty: nowhere).
+func link_rect(link: String) -> Rect2:
+	var span: Vector2 = _path_links.get(link, Vector2.ZERO)
+	return Rect2(span.x, 0.0, span.y - span.x, _path.size.y)
+
+
+## The header's path (its tooltip and hit tests are the label's).
+func path_control() -> RichTextLabel:
+	return _path
 
 
 ## The mode a diff described by `info` shows: the saved mode of its viewer
@@ -2356,6 +2412,7 @@ func _show_path(path: String, original: String, similarity: int) -> void:
 ## when narrow (`FileRowPainter.header_path`). The tooltip says where a
 ## renamed or copied file came from and how similar it is.
 func _write_path(path: String, original: String, similarity: int) -> void:
+	_path_links.clear()
 	if path != String(_path_shown[0]):
 		OpenWith.prefetch(OpenWith.absolute(self, path))
 	_path_shown = [path, original, similarity]
@@ -2378,20 +2435,25 @@ func _write_path(path: String, original: String, similarity: int) -> void:
 	var room: float = _path.size.x - 2.0 - (dot * 2.0 if _unsaved else 0.0)
 	var parts: PackedStringArray = FileRowPainter.header_path(path, original, room, measure)
 	_path.push_color(FileRowPainter.dir_color(self))
-	# Each folder of the (new) path links to its history, one cut short too.
+	# Each folder of the (new) path is a link, one cut short too.
 	var folders: Array[PackedStringArray] = []
-	if FolderHistory.opener.is_valid():
+	if path_links:
 		folders = FileRowPainter.lead_folders(parts[0], path)
 	var linked: int = 0
 	for folder: PackedStringArray in folders:
 		linked += folder[0].length()
-	_path.add_text(parts[0].left(parts[0].length() - linked))
+	var drawn: String = parts[0].left(parts[0].length() - linked)
+	_path.add_text(drawn)
 	for folder: PackedStringArray in folders:
+		var from: float = measure.call(drawn)
+		drawn += folder[0]
+		_path_links[folder[1]] = Vector2(from, float(measure.call(drawn)))
 		_path.push_meta(folder[1])
 		_path.add_text(folder[0])
 		_path.pop()
 	_path.pop()
-	if not path.is_empty() and FolderHistory.opener.is_valid():
+	if not path.is_empty() and path_links:
+		_path_links[path] = Vector2(float(measure.call(drawn)), float(measure.call(drawn + parts[1])))
 		_path.push_meta(path)
 		_path.add_text(parts[1])
 		_path.pop()

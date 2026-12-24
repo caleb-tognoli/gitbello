@@ -73,6 +73,8 @@ var _ids: Array[StringName] = []
 ## Item id -> Callable for plain and dynamic items.
 var _runs: Array[Callable] = []
 var _subs: Array[ActionMenu] = []
+## `scope` was set by `open_in_scope`: `open` drops it.
+var _opened_in_scope: bool = false
 ## Ticks until which the open menu redraws every frame (see `REDRAW_MS`).
 var _redraw_until: int = 0
 ## Whether the open menu last heard a mouse button rather than a key: an item
@@ -170,7 +172,21 @@ func fill(entries: Array) -> int:
 ## Fills the menu with `entries` and opens it at screen position `at`; does
 ## nothing when no item shows.
 func open(entries: Array, at: Vector2) -> bool:
+	if _opened_in_scope:
+		_opened_in_scope = false
+		scope = Callable()
 	if fill(entries) == 0:
+		return false
+	open_at(at)
+	return true
+
+
+## Opens the menu as `open` does, its actions acting on the target that
+## `scope_call` sets (see `scope`), this time only.
+func open_in_scope(entries: Array, at: Vector2, scope_call: Callable) -> bool:
+	scope = scope_call
+	_opened_in_scope = true
+	if int(scope.call(func() -> int: return fill(entries))) == 0:
 		return false
 	open_at(at)
 	return true

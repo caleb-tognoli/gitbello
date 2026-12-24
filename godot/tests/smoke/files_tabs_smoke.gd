@@ -61,7 +61,7 @@ func _check_tree(list: FilesTreeList) -> void:
 	press("Right")
 	expect(await wait_until(func() -> bool: return list.shown_row_of("src/main.gd") >= 0), "Right opens src")
 	list.context_menu_requested.emit(list.shown_row_of("src"), Vector2(4.0, 4.0))
-	expect_eq(_items(), PackedStringArray(["Open in", "History of", "Search in", "Copy path",
+	expect_eq(_items(), PackedStringArray(["Open in", "Copy path", "Commit history", "Search in files",
 			"Collapse all folders"]), "a folder's menu")
 	_files.menu().hide()
 	list.select_only(list.shown_row_of("src/main.gd"))
@@ -125,8 +125,8 @@ func _check_tabs() -> void:
 		if String(tab["path"]) == "src/ui/main.gd":
 			expect_eq(String(tab["folder"]), "ui", "its tab names its folder")
 	tabs.menu_requested.emit(int(_files.current_tab()["id"]), Vector2(4.0, 4.0))
-	expect_eq(_items(), PackedStringArray(["Open in", "Show in file manager", "File history",
-			"Copy path", "Close", "Close others", "Close tabs to the right", "Close all"]), "a kept tab's menu")
+	expect_eq(_items(), PackedStringArray(["Open in", "Show in file manager", "Copy path",
+			"File history", "Commit history", "Close", "Close others", "Close tabs to the right", "Close all"]), "a kept tab's menu")
 	_files.menu().hide()
 	for index: int in 12:
 		_files.open_file("many/file_with_a_long_name_%02d.txt" % index, true)
@@ -172,6 +172,7 @@ func _check_commit(list: FilesTreeList, repo: String) -> void:
 	expect(list.shown_row_of("src/ui/main.gd") < 0, "every folder is closed")
 	var oid: String = _git(repo, ["rev-parse", "HEAD"])
 	_view.open_in_files("src/ui/main.gd", oid)
+	expect(await wait_until(func() -> bool: return _view.version_question() != null), "the question opens")
 	expect(_view.version_question() != null, "asking first, with files open")
 	_view.version_question().submit()
 	expect(await _shows("src/ui/main.gd"), "a file opens at a commit")

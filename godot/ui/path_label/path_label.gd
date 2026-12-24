@@ -5,17 +5,26 @@ extends Control
 ## first (`src/compo…/file.rs`), then the name. Colours come from the
 ## `ChangeList` theme type. With `path_links`, a click on a folder emits
 ## `path_clicked` with that folder (`src/app/`; one cut short with the whole
-## folder), and a click on the file name with the whole path. A `mark` (the
-## unsaved dot) follows the path, the path cut to leave it room.
+## folder), and a click on the file name with the whole path; a right click
+## emits `menu_requested` alike. What a click does is the view's to decide,
+## and to say in `folder_tip` and `file_tip`. A `mark` (the unsaved dot)
+## follows the path, the path cut to leave it room.
 
 ## The file name or a folder (ending in `/`) of the path was clicked (with
 ## `path_links`).
 signal path_clicked(path: String)
+## The file name or a folder was right-clicked at `at` (screen), with
+## `path_links`; past the path it is the file.
+signal menu_requested(path: String, at: Vector2)
 
 const THEME_TYPE: StringName = &"ChangeList"
 
 ## The file name and the folders drawn are clickable (`path_clicked`).
 var path_links: bool = false
+## The tooltips (keys) of a folder and of the file name, saying what a click
+## does: "%s" is the folder or the path.
+var folder_tip: String = ""
+var file_tip: String = ""
 
 ## The link under the mouse, and the tooltip it replaced.
 var _hovered: String = ""
@@ -56,7 +65,7 @@ func _gui_input(event: InputEvent) -> void:
 		if not link.is_empty() and _hovered.is_empty():
 			_saved_tip = tooltip_text
 		if link != _hovered:
-			tooltip_text = tr("History of %s") % link if not link.is_empty() else _saved_tip
+			tooltip_text = link_tip(link) if not link.is_empty() else _saved_tip
 			_hovered = link
 	var click: InputEventMouseButton = event as InputEventMouseButton
 	if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
@@ -64,6 +73,16 @@ func _gui_input(event: InputEvent) -> void:
 		if not link.is_empty():
 			accept_event()
 			path_clicked.emit(link)
+	elif click != null and click.pressed and click.button_index == MOUSE_BUTTON_RIGHT and not path.is_empty():
+		var link: String = link_at(click.position.x)
+		accept_event()
+		menu_requested.emit(link if not link.is_empty() else path, get_screen_position() + click.position)
+
+
+## What a click on `link` (a folder ending in `/`, or the path) does.
+func link_tip(link: String) -> String:
+	var tip: String = tr(folder_tip if link.ends_with("/") else file_tip)
+	return tip % link if tip.contains("%s") else tip
 
 
 ## What is drawn at `x`: a folder (ending in `/`), or the whole path over the

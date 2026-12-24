@@ -11,15 +11,32 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   as a tree with a filter, and opens several of them as tabs: text with syntax colours,
   pictures and Markdown. It is read-only. Open it from the view switch's **⋯** or **View**.
 - A file you click opens in one preview tab; Enter or a double-click keeps it open.
-- **Open in Files** (Ctrl+Shift+E) is the first item of the files' menus in Changes, History,
-  Compare, File history, Search and Definitions: it opens the file in the version you are
-  looking at, on the line under the caret. Before it switches the version of files already
-  open it asks.
+- **Open in Files** (Ctrl+Shift+E), in every file's menu, opens the file in the version you
+  are looking at, a shelf's too, on the line under the caret. On a folder it shows the folder
+  in the tree. With files open in another version it asks: switch, or open the file in the
+  version already open.
+- For a deleted file it offers the last commit that still has it.
 - **Enter and double-click in Search, and files picked in the command palette, now open in
   Files.** File history stays on Ctrl+Shift+H; a deleted file picked in the palette still shows
   in Changes.
 - While a file is open in Files, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W act on the file tabs.
 - After a restart each worktree's Files comes back with its version, tabs and open folders.
+
+### Clicks on a diff's path
+- **A click on a folder** of the path over a diff lists its changed files; pick one to go to
+  it. **A click on the file name** opens the file in Files. It works the same in Changes,
+  History, Compare and Shelves, in One file and All files. Before, both opened History.
+- In File history a folder shows its commits, in Search it narrows the search to it, and in
+  Files it shows in the tree.
+- **A right-click** on a folder or the name opens its menu, the same as its row's in the list.
+
+### One menu per file and per folder
+- The files' and folders' menus have the same items in the same order in every tab: open and
+  copy, then Open in Files, File history and **Commit history**, then the tab's own actions.
+- **Copy path ▸** copies a file's or folder's path **Relative** to the repository or
+  **Absolute**.
+- **Commit history** replaces History of ▸, and **Search in files** on a folder replaces
+  Search in ▸ (a match's menu in Search keeps it).
 
 ### Search on any branch or tag
 - Search reads any branch, remote branch or tag as well as a commit: pick the version at the
@@ -166,8 +183,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Middle-click autoscroll shows its direction in the cursor, a dot with triangles, instead
   of a marker on the page, and in All files mode scrolls the whole list of cards from
   anywhere over it: headers, collapsed and short cards too.
-- Every folder shown in a diff header's path and in File history's bar opens its history,
-  also when the path is cut to fit or the file was renamed.
+- Every folder shown in a diff header's path and in File history's bar takes clicks, also
+  when the path is cut to fit or the file was renamed.
 - The spinners in the tabs turn from the first moment of a launch.
 - Settings → Keyboard: section counts and lines sit level with their titles.
 - The row with the view tabs, Branch and Sync has even room above and below it when the
@@ -271,9 +288,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   maximizes it on a double-click, like the title bar.
 
 ### New ways into Search
-- **Search in ▸** on the file menus (Changes, a commit's files, Compare, Search) and
-  folder rows lists the file and the folders it is in: a pick searches only there,
-  keeping the text (a commit's files search that commit).
+- **Search in files** on a folder's menu searches only there, keeping the text (a commit's
+  folder searches that commit). **Search in ▸** in a match's menu lists its file and the
+  folders it is in.
 - **Leave out ▸** in a match's menu leaves the file or one of its folders out of the
   results.
 - The command palette's last row searches the files for what you typed.

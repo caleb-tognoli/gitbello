@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gitbello_core::apply_patch::ApplyHow;
@@ -349,6 +350,12 @@ impl RepoSession {
     /// (`error`, else `{}`). Not sent for a cancelled lookup.
     #[signal]
     fn revision_found(job: i64, commit: VarDictionary, error: VarDictionary);
+    /// What `locate_file`'s `job` found: whether the version Files shows has
+    /// the file (`in_files`) and the last commit that has it (`last`:
+    /// `{hash, subject, author}`, `{}` for none), or why git failed to tell
+    /// (`error`, else `{}`). Not sent for a cancelled lookup.
+    #[signal]
+    fn file_located(job: i64, in_files: bool, last: VarDictionary, error: VarDictionary);
 
     /// The key passed to every core call (the opened path, normalized).
     #[func]
@@ -2612,13 +2619,19 @@ impl RepoSession {
     #[func]
     fn change_codes(&self, paths: PackedStringArray) -> Array<VarDictionary> {
         self.read(|s| {
-            let status = s.changes_status();
+            let changes = s.changes_status().map_or(&[][..], |st| &st.changes);
+            // Many paths (a large folder's): each found without a scan.
+            let by_path: Option<HashMap<&Path, _>> =
+                (paths.len() > 8).then(|| changes.iter().map(|c| (c.path.as_path(), c)).collect());
             paths
                 .as_slice()
                 .iter()
                 .map(|path| {
                     let wanted = PathBuf::from(path.to_string());
-                    let change = status.and_then(|st| st.changes.iter().find(|c| c.path == wanted));
+                    let change = match &by_path {
+                        Some(all) => all.get(wanted.as_path()).copied(),
+                        None => changes.iter().find(|c| c.path == wanted),
+                    };
                     vdict! {
                         "path" => path,
                         "code" => change.map_or("", change_code),
@@ -4137,8 +4150,8 @@ impl RepoSession {
     }
 
     /// Shows version `spec`: "" for the working copy, a branch or tag (by
-    /// its full or short name; followed as it moves) or anything git
-    /// resolves to a commit. `files_view_changed` follows, or
+    /// its full or short name; followed as it moves), `shelf:<oid>` (the
+    /// worktree as that shelf has it) or anything git resolves to a commit. `files_view_changed` follows, or
     /// `files_version_failed`.
     #[func]
     fn files_set_version(&self, spec: GString) {
@@ -4266,6 +4279,17 @@ impl RepoSession {
     fn files_tree_row_of(&self, path: GString) -> i64 {
         let path = path.to_string();
         self.read(|s| s.files_view()?.row_of(&path))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// The row that stands for the file or folder `path` (`src/app` or
+    /// `src/app/`): its own, that of the folder joined with it, or the nearest
+    /// folder over it that shows; -1 for none.
+    #[func]
+    fn files_tree_row_showing(&self, path: GString) -> i64 {
+        let path = path.to_string();
+        self.read(|s| s.files_view()?.row_showing(&path))
             .flatten()
             .map_or(-1, to_i64)
     }
@@ -5931,7 +5955,8 @@ impl RepoSession {
     }
 
     // A group's header or a folder shows a page of its files instead of a
-    // diff. `of` is `{group}` or `{block, folder}` (`FoldingFileList.row_key`).
+    // diff. `of` is `{group}` or `{block, folder}` (`FoldingFileList.row_key`);
+    // `{under}` is every changed file under a folder, in any list.
 
     /// The page of `of` in `list`: `{count, additions, deletions}`, both
     /// line totals -1 while none of its files has a count.
@@ -6009,6 +6034,40 @@ impl RepoSession {
             }
             rows
         })
+        .unwrap_or_default()
+    }
+
+    /// The files of the page of `of` in `list`, in its order.
+    #[func]
+    fn files_page_paths(&self, list: GString, of: VarDictionary) -> PackedStringArray {
+        let (Some((list, shelf)), Some(of)) = (tree_list(&list), page_of(&of)) else {
+            return PackedStringArray::new();
+        };
+        let shelf = shelf.as_deref();
+        self.read(|s| {
+            s.page_items(list, shelf, &of)
+                .iter()
+                .filter_map(|&item| s.tree_item_path(list, shelf, item))
+                .map(path_str)
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The Folded files group of `list` that holds the file `path`, or "".
+    #[func]
+    fn folded_group_of(&self, list: GString, path: GString) -> GString {
+        let Some((list, shelf)) = tree_list(&list) else {
+            return GString::new();
+        };
+        let path = PathBuf::from(path.to_string());
+        self.read(|s| {
+            let item = s.tree_item_of(list, shelf.as_deref(), &path)?;
+            s.folded_rows(list)?
+                .group_of_item(item)
+                .map(|group| gstr(&group.name))
+        })
+        .flatten()
         .unwrap_or_default()
     }
 
@@ -6553,6 +6612,18 @@ impl RepoSession {
     #[func]
     fn find_revision(&self, rev: GString) -> i64 {
         job_id(runtime_cell::with(|rt| rt.find_revision(&self.key, &rev.to_string())).flatten())
+    }
+
+    /// Looks for the file (or folder, ending in `/`) `path` in the version Files shows and, going back
+    /// from each of `revs` in turn, for the last commit that has it (none for
+    /// an empty list); it arrives as `file_located`. A newer lookup cancels
+    /// this one. Returns the job id, or -1 before the repository is open.
+    #[func]
+    fn locate_file(&self, path: GString, revs: PackedStringArray) -> i64 {
+        let revs = revs.as_slice().iter().map(ToString::to_string).collect();
+        job_id(
+            runtime_cell::with(|rt| rt.locate_file(&self.key, &path.to_string(), revs)).flatten(),
+        )
     }
 
     /// Reads the commit message template (`commit.template`); it arrives as
@@ -7540,9 +7611,12 @@ fn tree_list(id: &GString) -> Option<(TreeList, Option<String>)> {
     }
 }
 
-/// What a page lists: `{group}` or `{block, folder}`.
+/// What a page lists: `{group}`, `{block, folder}` or `{under}`.
 fn page_of(of: &VarDictionary) -> Option<PageOf> {
     let text = |key: &str| of.get(key).map(|value| value.to_string());
+    if let Some(folder) = text("under") {
+        return Some(PageOf::Under(folder));
+    }
     if let Some(name) = text("group") {
         return Some(PageOf::Group(name));
     }

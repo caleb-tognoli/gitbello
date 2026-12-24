@@ -239,7 +239,18 @@ func _build_bar() -> void:
 	row.add_child(_icon)
 	_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_path.path_links = true
-	_path.path_clicked.connect(FolderHistory.request)
+	_path.folder_tip = "Commit history of %s"
+	_path.file_tip = "Open %s in Files"
+	_path.path_clicked.connect(func(path: String) -> void:
+		if path.ends_with("/"):
+			FolderHistory.request(path)
+		else:
+			Actions.run_by_pointer(&"files.open", _path))
+	_path.menu_requested.connect(func(path: String, at: Vector2) -> void:
+		if path.ends_with("/"):
+			_version_menu.open_in_scope(Menus.folder([], false), at, FolderTarget.scope(path))
+		else:
+			_version_menu.open(Menus.file_history_file(), at))
 	row.add_child(_path)
 	_start.theme_type_variation = &"FileHistoryStart"
 	_start.icon = AppTheme.icon(&"Clock")

@@ -15,6 +15,25 @@ Everything about showing a file's changes: viewers and modes, moved code, the mi
 - **Markdown preview** renders the file's blocks with how each changed (`gitbello-cli preview <root> <file>` prints them), its pictures and links resolved against the repository (`diff::markdown`); it has its own scroll strip. Every changed block has a soft tint behind a 3 px mark down its left edge (added green, removed red, changed in the modified colour; `MarkdownDiff`'s `*_block_bg`, from the chosen change colours); a removed block's content is faded (`removed_tint`) and its text struck through (not a code block's); in a changed block the removed words are struck through on the removed word tint and the added words on the added one.
 - **Folded blocks:** the preview shows each changed block with one unchanged block on each side (`CONTEXT_BLOCKS`) and the nearest heading above it; other runs of two or more unchanged blocks fold into a gap row ("3 blocks hidden") laid out as the text view's hunk rows: a band across the column on the hunk header background, its buttons at the start as wide as the text view's with the same hover, and a gap with one button (the first, the last, or one that opens at once) that button across the whole row. Its buttons work like the text view's expanders, five blocks a click (`EXPAND_BLOCKS`): the first gap opens upwards, the last downwards, a gap of five or fewer opens at once, a larger one either way. **Show whole file** (`diff.toggle_whole_file`, the header's toggle) shows every block; it is the same switch as the text modes' and turning it off folds every gap again. A link to a heading inside a gap opens that gap and scrolls to it. Added and deleted files have nothing marked and show whole. Core builds the rows (`diff::markdown::fold::{Folds, PreviewLayout, PreviewRow}`) and keeps the open gaps per diff, across reloads of the same file; `RepoSession.markdown_blocks` returns blocks and gap rows, `expand_markdown(slot, gap, how)` opens a gap. The scroll strip spans the rows shown, gap rows included.
 
+## The path
+
+The path over a diff (`PathLabel`) is a row of links: each folder of it, and the file's name. Over one the pointer is a hand and the tooltip says what a click does. A folder cut to fit is whole to its click. A renamed file's new path has links; the old one is plain text.
+
+**A click** does what its tab is about:
+
+| Tab | A folder | The name |
+|---|---|---|
+| Changes, History, Compare, Shelves | lists its changed files under it | opens the file in [Files](FILES_VIEW.md#open-in-files), at that version and on the caret's line |
+| File history | shows the folder's commits in History | opens the version shown in Files |
+| Search | searches in that folder (its path chip in place of the others) | opens the file in Files on the match's line |
+| Files | shows it in the tree, opened | shows the file in the tree |
+
+**A right-click** opens the menu of the folder or the file under the mouse, the one its row in the list has ([MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md#files-and-folders)).
+
+- **The folder's files** (`FolderPopover`, `godot/ui/file_list/folder_popover.gd`): a row per changed file under the folder, with its status icon, its path from the folder and its line counts. Files in closed folders and Folded files groups are there too, whether or not the list is a tree; ignored files are not. Up, Down and Enter or a click select the file in the list, opening what hides it; a right-click opens that file's menu; Escape closes. The rows are the ones of a selected folder's page ([UX.md](UX.md#file-lists-as-a-tree)), read in slices with the counts after them (`files_page` with `{"under": folder}`).
+- **All files mode** has the same clicks on each card's header; a file picked in the popover scrolls to its card. The caret's line counts only in the card that has the focus.
+- **In code** `HeaderPaths` (`godot/ui/file_list/header_paths.gd`) gives a list's one-file diff and its cards these clicks; File history, Search and Files connect their own to `DiffPanel` and `PathLabel` (`path_clicked`, `folder_menu_requested`).
+
 ## Counts
 
 The header counts what the diff adds and removes in up to three units: lines, words and characters. Three lists of `.gitignore`-style patterns in Settings → Diff pick which files show which: **Count lines in** (`*` by default), **Count words in** (`*.md`, `*.markdown`, `*.txt`, `*.rst`, `*.adoc`, `*.tex`) and **Count characters in** (none). A file can be on several lists. The lists are global (`count_lines`, `count_words`, `count_chars` in `config.toml`), matched by the Folded files matcher (`folded::PatternList`, the syntax in [FOLDED_FILES.md §4](FOLDED_FILES.md#4-patterns)); each list shows its patterns as chips with × and a + (`PatternChips`, shared with Folded files), and every edit saves at once.

@@ -4,8 +4,9 @@ The files of a worktree as a tree, several of them open as tabs, read-only: of t
 
 ## Version
 
-- One version for the whole view: the working copy, a ref (a branch, a remote branch or a tag, by its full or short name) or a commit (anything git resolves to one: `GitBackend::find_commit`), named by its subject. Switching it switches the tree and every open tab.
+- One version for the whole view: the working copy, a ref (a branch, a remote branch or a tag, by its full or short name), a commit (anything git resolves to one: `GitBackend::find_commit`), named by its subject, or a shelf (`shelf:<oid>`), named as in Shelves. Switching it switches the tree and every open tab.
 - **A ref is followed:** when it moves, the files shown stay until the new commit's are read. When it is deleted the view goes back to the working copy and says which name is gone (`files_version_lost`), also when that happened between launches: a saved `refs/…` name is never looked for under another name.
+- **A shelf** is the whole tree with the shelf on it, its new files included. The picker doesn't list shelves: Open in Files in Shelves is the way in. A shelf restored or discarded since keeps showing for as long as git has its commit.
 - A version git can't find is reported (`files_version_failed`) and changes nothing.
 - **Version and file in one step:** `files_open_at` reads the file only in the version asked for, never in the one before, and opens nothing when the version isn't there. Any file opened while a version is being resolved waits for it.
 
@@ -54,31 +55,33 @@ Nothing writes from it: picking, staging, discarding and shelving lines, commit 
 - **Tabs** (`FileTabs`): one flat row, the current tab joined to the file under an accent line, × on the current and the hovered one; a middle click closes, a drag reorders. Files of one name show the folder that tells them apart. When they don't fit, the wheel scrolls the row, the current tab stays in view and a **▾** at the end lists every open file with its folder. Without a tab the row is hidden and the file area says "No file open". Each tab keeps its scroll and caret until the view closes.
 - **Tab keys:** Ctrl+Tab and Ctrl+Shift+Tab go round the files (`files.next_tab`, `files.previous_tab`), Ctrl+W closes the current one (`files.close_tab`), while Files shows with a file open; with one file Ctrl+Tab does nothing. Without a file they are the repository tabs' keys again ([shared keys](MENUS_AND_TOOLTIPS.md#settings--keyboard)).
 - **After a restart** the view comes back as it was left, the first time it shows: version, tabs, each with its place, and open folders ([UX.md](UX.md#view-switch)). The filter's text doesn't. Closed with its ×, pinned or not, it saves nothing. A file opened before it has shown again joins the restored tabs.
-- **Path bar** (`DiffPanel.make_file`): the status icon, the path (its folders open their history), the version's chip off the working copy (a click opens the picker), then Text / Preview for Markdown, Find in file and the options (Show minimap). A picture shows its size there. Text or Preview and Show minimap are the diffs' own saved settings: changing them here changes the diffs too.
+- **Path bar** (`DiffPanel.make_file`): the status icon, the path (a click on a folder or on the name shows it in the tree: [DIFF_VIEW.md](DIFF_VIEW.md#the-path)), the version's chip off the working copy (a click opens the picker), then Text / Preview for Markdown, Find in file and the options (Show minimap). A picture shows its size there. Text or Preview and Show minimap are the diffs' own saved settings: changing them here changes the diffs too.
 - **A link in a Markdown preview** to a file opens it in the preview tab.
 - **Cards** in place of what has no text or picture: "Binary · 180.0 KiB" with Open, "Large file · 12.00 MiB" with Load anyway, "Submodule · 1a2b3c4", "Repository", "Deleted", "Not in the working copy", "Not in v2.3".
-- **Menus:** a file's (Open in ▸, Show in file manager, Show changes on a changed file, File history, History of ▸, Search in ▸, Copy path), a folder's (with Collapse all folders), a tab's (Keep open on the preview, Close, Close others, Close tabs to the right, Close all) and the text's (Copy, Find definition, Find uses, File history, Line history). They act on the version shown; what needs the file on disk is greyed "Not the working copy" there, and the history of a new or ignored file is greyed with why.
-- **Find definition and Line history** open in the panel under the file, reading the commit shown; Find uses and Search in ▸ hand Search the version itself, so it follows a branch.
+- **Menus:** a file's and a folder's ([as in every tab](MENUS_AND_TOOLTIPS.md#files-and-folders), with Show changes on a changed file and Collapse all folders on a folder), a tab's (Keep open on the preview, what a file's holds, Close, Close others, Close tabs to the right, Close all) and the text's (Copy, Find definition, Find uses, File history, Line history). They act on the version shown; what needs the file on disk is greyed "Not the working copy" there, and the history of a new or ignored file is greyed with why.
+- **Find definition and Line history** open in the panel under the file, reading the commit shown; Find uses and Search in files hand Search the version itself, so it follows a branch.
 - **A deleted branch or tag** read by Files and Search is said to be gone in one toast (`LostVersions`), once one of them is on screen.
 - The view reads nothing while it is not on screen (`files_set_visible`).
 
 ### Open in Files
 
-**Open in Files** (`files.open`, Ctrl+Shift+E) opens the file in focus in the preview tab. It is the first item of every file menu (Changes, a commit's files, Compare, File history's versions, Search's results, the Definitions rows: `definition.open_in_files`) and sits above Open in ▸ in the menus of text (a diff, the blame, Search's preview). Shelves have none. Enter or a double-click on a result in Search and a file picked in the palette open here too.
+**Open in Files** (`files.open`, Ctrl+Shift+E) opens the file in focus in the preview tab, or shows the folder of a folder's menu in the tree, opened. It is in every file's and folder's menu (the Definitions rows': `definition.open_in_files`) and above Open in ▸ in the menus of text (a diff, the blame, Search's preview). A click on the file name over a diff, Enter or a double-click on a result in Search and a file picked in the palette open here too.
 
 | From | Version |
 |---|---|
 | Changes, the palette | the working copy |
 | History | the commit shown, HEAD's too |
 | Compare | the commit it is narrowed to, else its right side, a branch as the branch |
+| Shelves | the shelf |
 | File history | the version shown |
 | Search | the version searched |
 | Definitions | the version it was found in |
 
 - **Line:** with the focus in the text, the caret's; on a removed line the nearest one still there. A Search result opens on its line. From a list the tab is where it was left. A Markdown file opened on a line shows its text there this once, whatever the saved mode; choosing Preview in the tab ends that.
-- **Greyed** "Deleted" on a file the changes or the commit deleted. Without a file the key shows Files; in Files it goes to the tree.
-- **Another version:** with files open in one version, a file of another asks first: "Switch version in Files", with both versions and the number of tabs. The commit a shown branch is at is the same version: the view stays on the branch. Then the view on screen asks about its unsaved typing or message, as before any switch of views. Cancel on either leaves everything as it was.
-- **In code** every way in goes through `WorktreeView.open_in_files(path, spec, line, version_name)`; `files_target()` says what the view on screen would open.
+- **A file that version deleted** opens at once when the version Files shows has it. Else "Deleted file" asks, naming the last commit that has it, and **Open that version** opens it there. A file no commit ever had says "Deleted, in no commit" in a toast.
+- Without a file the key shows Files; in Files it goes to the tree.
+- **Another version:** with files open in one version, a file of another asks first: "Switch version in Files", with both versions and the number of tabs: **Switch**, or **Open in ‹version›** ("Open in the working copy") when the version shown has the file too, which switches nothing. The commit a shown branch is at is the same version: the view stays on the branch. Then the view on screen asks about its unsaved typing or message, as before any switch of views. Cancel on either leaves everything as it was.
+- **In code** every way in goes through `WorktreeView.open_in_files(path, spec, line, version_name)`; `files_target()` says what the view on screen would open and `open_files_target()` opens it, deleted or not. Both questions first look in the background (`RepoSession.locate_file`): the view only asks if it is still the one on screen.
 
 ## Core
 
@@ -87,7 +90,7 @@ Nothing writes from it: picking, staging, discarding and shelving lines, commit 
 - `files_view/version.rs`: `Version`. `files_view/tabs.rs`: `Tabs`. `files_view/saved.rs`: the saved state as TOML.
 - `files_view/open_file.rs`: `Request::read` reads a file with all its viewer needs: syntax, line states, the Markdown document or the picture.
 - `backend/files_view.rs`: `index_files`, `commit_files` and `entry_at` (what git has at one path).
-- `runtime/files_view.rs`: `FilesView` (`RepoState::files_view`): the version, the lists, their pace. `runtime/files_view/open.rs`: the tabs and the open file. Its jobs (`read files view`) hand their results over a channel, taken in by `Runtime::poll`; a read nobody waits for any more is cancelled.
+- `runtime/files_view.rs`: `FilesView` (`RepoState::files_view`): the version, the lists, their pace. `runtime/files_view/open.rs`: the tabs and the open file. `runtime/locate_file.rs`: whether the version shown has a file, and the last commit that has a deleted one (`GitBackend::last_commit_with`). Its jobs (`read files view`) hand their results over a channel, taken in by `Runtime::poll`; a read nobody waits for any more is cancelled.
 - Every file is read through `gitbello_core::files`, so repositories on SSH hosts show the same. There a file's time is to the second, and files a sparse checkout leaves out are not looked for.
 - `gitbello-cli files <root>` prints the tree, or a file as the view opens it (`--show`), with `--time`.
 
@@ -102,9 +105,10 @@ On `RepoSession`; each call's comment says what it returns.
 | `files_set_version(spec)`, `files_shows(spec)` | switch; whether it is the one shown (or, after a restore, about to be) |
 | `files_open(path, keep)`, `files_open_at(spec, path, keep)` | open a file, here or in another version |
 | `files_tabs()`, `files_select_tab(id)`, `files_step_tab(forward)`, `files_keep_tab(id)`, `files_close_tab(id)`, `files_move_tab(id, to)`, `files_set_tab_view(id, view)` | the tabs |
+| `locate_file(path, revs)` | look for a file in the version shown and in the commits before `revs`; `file_located` follows |
 | `files_load_anyway()` | read a `too_large` file |
 | `files_state()`, `files_restore(state)` | save and restore |
-| `files_tree_info()`, `files_tree_rows(start, count)`, `files_tree_row_of(path)`, `files_tree_parent(row)` | the rows |
+| `files_tree_info()`, `files_tree_rows(start, count)`, `files_tree_row_of(path)`, `files_tree_row_showing(path)`, `files_tree_parent(row)` | the rows (`row_showing`: also the joined row a folder is on) |
 | `files_tree_set_open(path, open)`, `files_tree_collapse_all()`, `files_tree_reveal(path)`, `files_set_filter(text)` | open, close, filter |
 | `slot_diff_info("files")`, `slot_diff_lines("files", …)`, `set_find("files", …)`… | the open file |
 | `Core.files_show_ignored()`, `Core.set_files_show_ignored(on)` | the setting |

@@ -6,8 +6,8 @@ extends Button
 ## accent off the working copy, its name in the tooltip. A click (Alt+Up in
 ## the field, `view.version`) opens the shared picker (`ComparePicker`), as
 ## the preview's `VersionChip` does. A version is its spec ("" for the
-## working copy, a branch's or tag's full name, a commit's hash) and its name
-## (a ref's short name, a commit's subject). The button only asks
+## working copy, a branch's or tag's full name, a commit's hash, a shelf) and
+## its name (a ref's short name, a commit's subject). The button only asks
 ## (`version_chosen`): the view shows the version it reads with
 ## `show_version`.
 
@@ -17,6 +17,8 @@ signal version_chosen(spec: String, version_name: String)
 const HEADS: String = "refs/heads/"
 const REMOTES: String = "refs/remotes/"
 const TAGS: String = "refs/tags/"
+## A shelf, by its hash: Files opens one from Shelves (the picker lists none).
+const SHELF: String = "shelf:"
 
 var session: RepoSession = null:
 	set(value):
@@ -82,6 +84,8 @@ static func icon_name(version_spec: String) -> StringName:
 		return &"GitRemote"
 	if version_spec.begins_with(TAGS):
 		return &"GitTag"
+	if version_spec.begins_with(SHELF):
+		return &"GitShelf"
 	return &"GitCommit"
 
 
@@ -95,13 +99,17 @@ static func label_of(version_spec: String, version_name: String) -> String:
 	for prefix: String in [HEADS, REMOTES, TAGS]:
 		if version_spec.begins_with(prefix):
 			return version_spec.trim_prefix(prefix)
+	if version_spec.begins_with(SHELF):
+		return TranslationServer.translate("Shelf")
 	return ShortHash.of(version_spec)
 
 
 ## Where a file's history reads from for `version_spec`: a branch or tag by
 ## its short name (as File history's own picker gives it) unless a branch and
-## a tag share it; "" for the working copy.
+## a tag share it; "" for the working copy and a shelf.
 static func history_start(in_session: RepoSession, version_spec: String) -> String:
+	if version_spec.begins_with(SHELF):
+		return ""
 	if in_session == null or not version_spec.begins_with("refs/"):
 		return version_spec
 	var short: String = label_of(version_spec, "")
@@ -116,7 +124,7 @@ static func history_start(in_session: RepoSession, version_spec: String) -> Stri
 ## The tooltip of a control showing `version_spec`: its name, the commit it
 ## is at and the picker's shortcut.
 static func tooltip_of(version_spec: String, version_name: String, in_session: RepoSession) -> String:
-	var commit: String = version_spec
+	var commit: String = version_spec if not version_spec.begins_with(SHELF) else ""
 	if version_spec.begins_with(TAGS):
 		commit = ""
 		for tag: Dictionary in in_session.tags() if in_session != null else []:
