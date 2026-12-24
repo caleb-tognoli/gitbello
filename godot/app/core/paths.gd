@@ -22,16 +22,23 @@ static func normalized(path: String) -> String:
 	return slashed.to_lower() if OS.has_feature("windows") else slashed
 
 
-## Folder names of `paths` for a short list (Recent): a name shared with
+## Folder names of `paths` for a list (Home's cards): a name shared with
 ## another entry gets as many parent folders as tell them apart
 ## ("gitbello · Work/clients"), with the drive or server when needed.
 static func short_labels(paths: PackedStringArray) -> PackedStringArray:
 	var labels: PackedStringArray = PackedStringArray()
+	# The entries by name: only those sharing one are compared.
+	var named: Dictionary[String, PackedInt32Array] = {}
+	for i: int in paths.size():
+		var key: String = normalized(folder_name(paths[i]))
+		if not named.has(key):
+			named[key] = PackedInt32Array()
+		named[key].append(i)
 	for i: int in paths.size():
 		var name: String = folder_name(paths[i])
 		var peers: PackedStringArray = PackedStringArray()
-		for j: int in paths.size():
-			if i != j and same(name, folder_name(paths[j])):
+		for j: int in named[normalized(name)]:
+			if i != j:
 				peers.append(paths[j])
 		if peers.is_empty():
 			labels.append(name)

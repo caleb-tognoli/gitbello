@@ -1,7 +1,7 @@
 class_name HostChip
 extends PanelContainer
 ## The SSH host of a repository (docs/SSH.md): a server icon and the host's
-## name, after the repository's name on Home's rows and cards and in
+## name, after the repository's name on Home's cards and in
 ## Activity. Repository tabs draw the same chip themselves (`draw_on`).
 ## Dimmed while the host can't be reached. Style from the `HostChip` theme
 ## type.
@@ -95,6 +95,14 @@ func _init() -> void:
 
 func _ready() -> void:
 	_apply_theme()
+
+
+## Cuts the host's name short when the whole chip is wider than `room`.
+func set_room(room: float) -> void:
+	var over: float = size_of(self, host_name).x - room
+	_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS if over > 0.0 else TextServer.OVERRUN_NO_TRIMMING
+	_label.custom_minimum_size.x = maxf(0.0, _label.get_theme_font(&"font").get_string_size(host_name,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, _label.get_theme_font_size(&"font_size")).x - over) if over > 0.0 else 0.0
 
 
 func _notification(what: int) -> void:

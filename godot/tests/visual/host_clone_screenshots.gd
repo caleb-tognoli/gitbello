@@ -164,7 +164,7 @@ func _build() -> void:
 
 func _button(text: String) -> Button:
 	for button: Node in _main.home().find_children("*", "Button", true, false):
-		if (button as Button).text == text:
+		if (button as Button).text == text or (button as Button).tooltip_text == text:
 			return button as Button
 	printerr("host_clone_screenshots: no button ", text)
 	return null

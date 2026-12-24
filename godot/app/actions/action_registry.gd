@@ -34,6 +34,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"home.row_terminal": &"Terminal",
 	&"home.row_copy_path": &"ActionCopy",
 	&"home.row_remove": &"Remove",
+	&"home.row_worktrees": &"GitWorktree",
+	&"repo.cleanup_library": &"Clear",
 	&"repo.clone": &"GitFetch",
 	&"repo.add_existing": &"FolderAdd",
 	&"repo.open_ssh": &"Server",

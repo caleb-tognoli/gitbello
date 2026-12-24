@@ -6,6 +6,18 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Home
+- **Repositories are one grid of cards** instead of Recent and a list of long rows: each
+  repository is there once, last opened first. A card shows the branch with its changes and
+  commits to push and pull; the path is in the tooltip. The arrow keys move over the cards.
+- A card also counts the repository's **linked worktrees**, with how many have conflicts and
+  how many have changes, read in the background. Click the line to list them and open one.
+- **A failed clone says what is wrong**: the host can't be reached, the sign-in failed, or the
+  URL is wrong. **Retry** clones again at once, **Edit…** opens the form filled in.
+- **Clean up repositories…**, in the list's **⋯** and the palette, removes the repositories
+  whose folder is gone in one step, with Undo. Those on a drive that isn't connected start
+  unticked.
+
 ### Files
 - A new view, **Files**, shows the files of the working copy, or of any branch, tag or commit,
   as a tree with a filter, and opens several of them as tabs: text with syntax colours,

@@ -371,6 +371,6 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [APPLY_PATCH.md](APPLY_PATCH.md): applying patch and mailbox files, as changes or commits.
 - [COMMAND.md](COMMAND.md): the `gitbello` command, what it opens, and how later launches reach the one running app.
 - [ASKPASS.md](ASKPASS.md): sign-in and passphrase prompts: the helper, the prompt broker, scopes, sharing, retries, Remember and the dialog.
-- [SSH.md](SSH.md): repositories on SSH hosts: locations, the session pool and protocol, connect errors and host keys, the file layer, Home's rows and Open on SSH host…, and SSH tabs.
+- [SSH.md](SSH.md): repositories on SSH hosts: locations, the session pool and protocol, connect errors and host keys, the file layer, Home's cards and Open on SSH host…, and SSH tabs.
 - [STARTUP.md](STARTUP.md): what a launch shows until the window can be used (the loading shell, pending tabs, what loads on first use) and how it is measured.
 - [perf.md](perf.md): measured timings.

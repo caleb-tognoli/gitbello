@@ -93,6 +93,8 @@ pub(super) enum LaneRead {
     Events { start: i64 },
     /// Activity's work left behind.
     Left,
+    /// A linked worktree of Home, after every other read of its host.
+    Home(HomeRead),
 }
 
 /// The SSH reads waiting and running ([`SSH_LANE_JOBS`]).
@@ -108,7 +110,7 @@ fn host_key(path: &Path) -> String {
 }
 
 impl SshLane {
-    fn push(&mut self, path: PathBuf, read: LaneRead) {
+    pub(super) fn push(&mut self, path: PathBuf, read: LaneRead) {
         if !self.queue.iter().any(|(p, r)| *p == path && *r == read) {
             self.queue.push_back((path, read));
         }
@@ -120,23 +122,31 @@ impl SshLane {
             .retain(|(_, read)| !matches!(read, LaneRead::Events { .. }));
     }
 
+    /// Drops the queued reads of Home's linked worktrees (Home is hidden).
+    pub(super) fn drop_home_reads(&mut self) {
+        self.queue
+            .retain(|(_, read)| !matches!(read, LaneRead::Home(_)));
+    }
+
     /// The next read whose host has none running, while fewer than
-    /// [`SSH_LANE_JOBS`] run.
+    /// [`SSH_LANE_JOBS`] run; Home's linked worktrees come last.
     fn next(&mut self) -> Option<(PathBuf, LaneRead)> {
         if self.running.len() >= SSH_LANE_JOBS {
             return None;
         }
         let busy: Vec<&String> = self.running.values().map(|(host, _)| host).collect();
-        let index = self
-            .queue
-            .iter()
-            .position(|(path, _)| !busy.contains(&&host_key(path)))?;
+        let first = |home: bool| {
+            self.queue.iter().position(|(path, read)| {
+                matches!(read, LaneRead::Home(_)) == home && !busy.contains(&&host_key(path))
+            })
+        };
+        let index = first(false).or_else(|| first(true))?;
         self.queue.remove(index)
     }
 
     /// Activity reads are queued or running.
     pub(super) fn activity_busy(&self) -> bool {
-        let activity = |read: &LaneRead| !matches!(read, LaneRead::Summary { .. });
+        let activity = |read: &LaneRead| matches!(read, LaneRead::Events { .. } | LaneRead::Left);
         self.queue.iter().any(|(_, read)| activity(read))
             || self.running.values().any(|(_, read)| activity(read))
     }
@@ -188,6 +198,7 @@ impl Runtime {
                 .submit(JobSpec::read(path, SSH_LANE_JOB_LABEL, move |ctx| {
                     let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
                     Ok(match read {
+                        LaneRead::Home(read) => return run_home_read(read, ctx),
                         LaneRead::Summary { root } => {
                             JobOutput::Summary(Box::new(read_summary(backend, repo, root, cancel)))
                         }
@@ -535,6 +546,7 @@ impl Runtime {
                         }
                     }
                     self.summaries.insert(key, (**summary).clone());
+                    self.queue_home_worktrees(repo);
                     out.push(RuntimeEvent::SummaryLoaded {
                         repo: repo.to_path_buf(),
                     });
@@ -551,6 +563,9 @@ impl Runtime {
                         repo: repo.to_path_buf(),
                     });
                 }
+            }
+            (Some(LaneRead::Home(_)), EventKind::Finished(Ok(output))) => {
+                self.apply_home_read(repo, output, out);
             }
             (Some(LaneRead::Left), result) => {
                 self.activity_left_wanted.remove(&key);

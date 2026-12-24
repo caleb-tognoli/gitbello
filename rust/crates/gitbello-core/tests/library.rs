@@ -11,7 +11,7 @@ use gitbello_core::config::Config;
 use gitbello_core::git::{CancelToken, GitErrorKind};
 use gitbello_core::library::{path_key, FILE_NAME};
 use gitbello_core::new_repo::{CloneOptions, CreateOptions, FIRST_COMMIT_MESSAGE};
-use gitbello_core::runtime::{normalize, JobState, Runtime, RuntimeEvent};
+use gitbello_core::runtime::{normalize, JobState, Runtime, RuntimeEvent, SUMMARY_JOBS};
 use gitbello_core::scan;
 use gitbello_core::ssh;
 use support::rt::{finish, poll_until, result, succeed};
@@ -223,6 +223,129 @@ fn summaries_report_branch_changes_upstream_and_missing() {
         plain.error.as_ref().map(|e| e.kind),
         Some(GitErrorKind::NotARepository)
     );
+}
+
+#[test]
+fn home_reads_linked_worktrees_after_every_main_checkout() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let clean = repo.add_worktree("clean", "wt-clean");
+    let changed = repo.add_worktree("changed", "wt-chänged");
+    let merging = repo.add_worktree("merging", "wt-merging");
+    let gone = repo.add_worktree("gone", "wt-gone");
+    fs::remove_dir_all(&gone).unwrap();
+    fs::write(changed.join("a.txt"), "edited\n").unwrap();
+    fs::write(changed.join("new.txt"), "new\n").unwrap();
+    // A merge stopped before its commit: an operation without conflicts.
+    let git = |dir: &Path, args: &[&str]| {
+        repo.command_in(dir)
+            .args(args.iter().copied())
+            .run()
+            .unwrap();
+    };
+    git(
+        &clean,
+        &["commit", "--quiet", "--allow-empty", "-m", "side"],
+    );
+    git(
+        &merging,
+        &["merge", "--quiet", "--no-ff", "--no-commit", "clean"],
+    );
+    let other = repo.sibling("other");
+    fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "--quiet"]);
+
+    let (mut rt, _) = runtime_with_library(&repo);
+    let missing = repo.sibling("missing");
+    for path in [repo.path(), &other, &missing] {
+        rt.library_add(path);
+    }
+    let paths = entry_paths(&rt);
+    let ranks = |rt: &Runtime| -> Vec<(String, u8)> {
+        rt.home_worktrees(repo.path())
+            .iter()
+            .map(|w| (w.name.clone(), w.rank()))
+            .collect()
+    };
+    let all_read = |rt: &Runtime| {
+        let rows = rt.home_worktrees(repo.path());
+        rows.len() == 4 && rows.iter().all(|w| w.missing || w.badge.is_some())
+    };
+    rt.load_summaries(&paths);
+    let events = poll_until(&mut rt, |rt, _| all_read(rt));
+    // No main checkout waits behind a worktree: only one read beside the
+    // first worktree's may still end after it.
+    let first_worktree = events
+        .iter()
+        .position(|e| matches!(e, RuntimeEvent::HomeWorktreesChanged { .. }))
+        .unwrap();
+    let late = events[first_worktree..]
+        .iter()
+        .filter(|e| matches!(e, RuntimeEvent::SummaryLoaded { .. }))
+        .count();
+    assert!(late < SUMMARY_JOBS, "{events:?}");
+    let expected: Vec<(String, u8)> = [
+        ("wt-gone", 0),
+        ("wt-merging", 1),
+        ("wt-chänged", 2),
+        ("wt-clean", 3),
+    ]
+    .map(|(name, rank)| (name.to_owned(), rank))
+    .to_vec();
+    assert_eq!(ranks(&rt), expected);
+    let rows = rt.home_worktrees(repo.path());
+    assert_eq!(rows[2].changed(), 2);
+    assert_eq!(rows[2].branch.as_deref(), Some("changed"));
+    // The main checkout's marker is its own.
+    let main = rt.summary(repo.path()).unwrap();
+    assert!(!main.conflicts && main.changes == 0);
+    assert!(rt.home_worktrees(&other).is_empty());
+
+    // Read again: the last badges stay until the new ones arrive.
+    git(&merging, &["merge", "--abort"]);
+    rt.load_summaries(&paths);
+    let mut seen = Vec::new();
+    poll_until(&mut rt, |rt, _| {
+        assert!(all_read(rt), "a badge was dropped");
+        seen = ranks(rt);
+        seen.iter()
+            .any(|(name, rank)| name == "wt-merging" && *rank == 3)
+    });
+
+    // Hidden, Home reads summaries but no worktree (a read already running
+    // when it hides still ends).
+    rt.set_home_shown(false);
+    poll_until(&mut rt, |rt, _| rt.pending_jobs() == 0);
+    rt.poll(); // what ended since that last poll
+    fs::write(clean.join("more.txt"), "more\n").unwrap();
+    rt.load_summaries(&paths);
+    let events = poll_until(&mut rt, |_, ev| {
+        ev.iter()
+            .filter(|e| matches!(e, RuntimeEvent::SummaryLoaded { .. }))
+            .count()
+            == paths.len()
+    });
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, RuntimeEvent::HomeWorktreesChanged { .. })));
+
+    // Clean up repositories…: the missing folder, removed and brought back.
+    rt.load_missing_repos();
+    assert!(rt.missing_repos().is_none());
+    poll_until(&mut rt, |rt, _| rt.missing_repos().is_some());
+    let found: Vec<PathBuf> = rt
+        .missing_repos()
+        .unwrap()
+        .iter()
+        .map(|m| m.path.clone())
+        .collect();
+    assert_eq!(found.len(), 1);
+    assert!(same(&found[0], &missing));
+    assert!(rt.missing_repos().unwrap()[0].drive.is_none());
+    assert_eq!(rt.library_remove_all(&found), 1);
+    assert_eq!(entry_paths(&rt).len(), 2);
+    assert!(rt.library_undo_remove().is_some());
+    assert_eq!(entry_paths(&rt), paths);
 }
 
 #[test]

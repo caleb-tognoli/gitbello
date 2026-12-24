@@ -101,6 +101,18 @@ fn ssh_rows_and_open_on_ssh_host() {
     // The root commit is recorded as for a local entry.
     assert!(rt.library().get(&on_box).unwrap().root_commit.is_some());
 
+    // A host's linked worktrees are read too, in its lane.
+    poll_until(&mut rt, |rt, _| {
+        let rows = rt.home_worktrees(&on_box);
+        !rows.is_empty() && rows.iter().all(|w| w.badge.is_some())
+    });
+    let rows = rt.home_worktrees(&on_box);
+    assert!(
+        rows.iter().all(|w| w.path.starts_with("ssh://box.standin")),
+        "{rows:?}"
+    );
+    assert!(rt.home_worktrees(&offline).is_empty());
+
     // Retry reads the host's rows again.
     rt.retry_ssh_host("offline.standin");
     let events = poll_until(&mut rt, |_, ev| {

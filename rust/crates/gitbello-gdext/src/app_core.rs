@@ -231,6 +231,12 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::SummaryLoaded { repo } => {
             core.emit_signal("repo_summary_ready", &[path_str(&repo).to_variant()]);
         }
+        RuntimeEvent::HomeWorktreesChanged { repo } => {
+            core.emit_signal("home_worktrees_changed", &[path_str(&repo).to_variant()]);
+        }
+        RuntimeEvent::MissingReposLoaded => {
+            core.emit_signal("missing_repos_ready", &[]);
+        }
         RuntimeEvent::ActivityLoaded { repo } => {
             core.emit_signal("activity_ready", &[path_str(&repo).to_variant()]);
         }
@@ -850,6 +856,15 @@ impl AppCore {
     #[signal]
     fn repo_summary_ready(path: GString);
 
+    /// The linked worktrees of library entry `path` were listed or read
+    /// (see `home_worktrees`).
+    #[signal]
+    fn home_worktrees_changed(path: GString);
+
+    /// `missing_repos` has what `load_missing_repos` found.
+    #[signal]
+    fn missing_repos_ready();
+
     /// The activity of library entry `path` (see `activity`) arrived.
     #[signal]
     fn activity_ready(path: GString);
@@ -1191,6 +1206,40 @@ impl AppCore {
         runtime_cell::with(|rt| rt.library_remove(Path::new(&path.to_string()))).unwrap_or(false)
     }
 
+    /// Removes several entries at once (never their files); one
+    /// `library_undo_remove` brings them all back. Returns how many.
+    #[func]
+    fn library_remove_all(&mut self, paths: PackedStringArray) -> i64 {
+        let paths = path_list(&paths);
+        runtime_cell::with(|rt| rt.library_remove_all(&paths)).map_or(0, to_i64)
+    }
+
+    /// Looks for entries whose folder is gone from this computer, in the
+    /// background; `missing_repos_ready` says when `missing_repos` has them.
+    #[func]
+    fn load_missing_repos(&mut self) {
+        runtime_cell::with(|rt| rt.load_missing_repos());
+    }
+
+    /// The entries whose folder is gone, in the order added: `{path, drive
+    /// (the drive, share or volume that is not connected, or "")}`. Empty
+    /// while it looks.
+    #[func]
+    fn missing_repos(&self) -> Array<VarDictionary> {
+        let missing = runtime_cell::with(|rt| rt.missing_repos().map(<[_]>::to_vec));
+        missing
+            .flatten()
+            .unwrap_or_default()
+            .iter()
+            .map(|m| {
+                vdict! {
+                    "path" => &path_str(&m.path),
+                    "drive" => &gstr(m.drive.as_deref().unwrap_or_default()),
+                }
+            })
+            .collect()
+    }
+
     #[func]
     fn library_can_undo_remove(&self) -> bool {
         runtime_cell::with(|rt| rt.library().can_undo_remove()).unwrap_or(false)
@@ -1309,15 +1358,42 @@ impl AppCore {
         }
     }
 
+    /// The linked worktrees of library entry `path`, read after every
+    /// summary asked for, those that need attention first: `{path, name,
+    /// branch ("" when detached), missing, conflict (or an operation in
+    /// progress), changed}`. Empty until they are listed.
+    #[func]
+    fn home_worktrees(&self, path: GString) -> Array<VarDictionary> {
+        runtime_cell::with(|rt| {
+            rt.home_worktrees(Path::new(&path.to_string()))
+                .into_iter()
+                .map(|w| {
+                    vdict! {
+                        "path" => &path_str(&w.path),
+                        "name" => &gstr(&w.name),
+                        "branch" => &gstr(w.branch.as_deref().unwrap_or_default()),
+                        "missing" => w.missing,
+                        "conflict" => w.conflict(),
+                        "changed" => to_i64(w.changed()),
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Home shows or hides: hidden, linked worktrees are not read.
+    #[func]
+    fn set_home_shown(&mut self, shown: bool) {
+        runtime_cell::with(|rt| rt.set_home_shown(shown));
+    }
+
     /// Reads the summaries of library entries `paths` in the background
-    /// (a few at a time); each one ends with `repo_summary_ready`.
+    /// (a few at a time); each one ends with `repo_summary_ready`, and its
+    /// linked worktrees with `home_worktrees_changed`.
     #[func]
     fn load_repo_summaries(&mut self, paths: PackedStringArray) {
-        let paths: Vec<PathBuf> = paths
-            .as_slice()
-            .iter()
-            .map(|p| PathBuf::from(p.to_string()))
-            .collect();
+        let paths = path_list(&paths);
         runtime_cell::with(|rt| rt.load_summaries(&paths));
     }
 
@@ -3051,6 +3127,15 @@ fn activity_dict(read: &RepoActivity) -> VarDictionary {
         "events" => &events,
         "left" => &left,
     }
+}
+
+/// Paths sent as a `PackedStringArray`.
+fn path_list(paths: &PackedStringArray) -> Vec<PathBuf> {
+    paths
+        .as_slice()
+        .iter()
+        .map(|p| PathBuf::from(p.to_string()))
+        .collect()
 }
 
 fn summary_dict(summary: &RepoSummary) -> VarDictionary {

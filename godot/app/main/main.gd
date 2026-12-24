@@ -25,7 +25,7 @@ const LATER: Dictionary[StringName, String] = {
 	&"activity": "res://app/activity/activity_page.tscn",
 	&"git_log": "res://app/git_log/git_log_page.tscn",
 }
-## How long a row chosen on Activity waits for a tab that is still opening.
+## How long a row chosen on Activity, or a missing worktree on Home, waits for a tab that is still opening.
 const ACTIVITY_OPEN_WAIT_MSEC: int = 5000
 ## At launch, how long a restored tab may take to show its status (and
 ## history) before the next saved tab opens anyway.
@@ -178,6 +178,7 @@ func _ready() -> void:
 	_home.is_open = _library.is_open
 	_home.chosen.connect(_open_from_home)
 	_home.chosen_in_background.connect(func(path: String) -> void: open_repo(path, true))
+	_home.worktree_chosen.connect(_open_home_worktree)
 	# The loading shell's tab spinners go on turning from where they were.
 	_spin_frame = Boot.take_spin_frame()
 	_spinner.wait_time = AppTheme.SPINNER_SECONDS
@@ -701,6 +702,22 @@ func _open_from_home(path: String) -> void:
 		at = _tab_of(_home)
 		_remove_tab(at)
 	open_repo(path, false, at)
+
+
+## A linked worktree chosen on a card of Home. One whose folder is missing
+## shows its missing panel, once the repository's tab has read its worktrees.
+func _open_home_worktree(repo: String, worktree: Dictionary) -> void:
+	var path: String = String(worktree["path"])
+	if not bool(worktree["missing"]):
+		_open_from_home(path)
+		return
+	_open_from_home(repo)
+	var page: RepoTab = page_for(repo)
+	var deadline: int = Time.get_ticks_msec() + ACTIVITY_OPEN_WAIT_MSEC
+	while is_instance_valid(page) and page.worktrees().is_empty() and Time.get_ticks_msec() < deadline:
+		await get_tree().process_frame
+	if is_instance_valid(page) and not page.worktrees().is_empty():
+		page.show_worktree(path)
 
 
 ## A finished clone opens if Home is on screen; else a toast offers it.
@@ -1373,7 +1390,7 @@ func _apply_theme() -> void:
 
 # --- Actions ----------------------------------------------------------------
 
-## Home's row menu acts on the library entry it was opened on, so these are
+## A Home card's menu acts on the library entry it was opened on, so these are
 ## left out of the palette.
 func _register_home_row_actions() -> void:
 	var pinned: Callable = func() -> bool: return bool(_home.menu_row().get("pinned", false))
@@ -1385,12 +1402,16 @@ func _register_home_row_actions() -> void:
 			[&"home.row_terminal", "Open terminal", Home.RowItem.TERMINAL],
 			[&"home.row_copy_path", "Copy path", Home.RowItem.COPY],
 			[&"home.row_remove", "Remove from list", Home.RowItem.REMOVE],
-			[&"home.row_forward_agent", "Forward my ssh agent", Home.RowItem.FORWARD_AGENT]]:
+			[&"home.row_forward_agent", "Forward my ssh agent", Home.RowItem.FORWARD_AGENT],
+			[&"home.row_worktrees", "Worktrees…", Home.RowItem.WORKTREES]]:
 		var item: Home.RowItem = entry[2]
 		Actions.register(entry[0], entry[1], "Home", func() -> void: _home.run_menu_item(item)).hidden = true
 	Actions.get_action(&"home.row_remove").list_key = "Delete"
 	Actions.set_visible(&"home.row_pin", func() -> bool: return not pinned.call())
 	Actions.set_visible(&"home.row_unpin", pinned)
+	Actions.set_visible(&"home.row_worktrees", func() -> bool:
+		var card: HomeCard = _home.row_for(String(_home.menu_row().get("path", "")))
+		return card != null and card.worktrees_button() != null)
 	# A repository on an SSH host (docs/SSH.md): no folder here, and ssh's
 	# agent forwarding per host.
 	var row_host: Callable = func() -> String:
@@ -1517,6 +1538,7 @@ func _register_actions() -> void:
 			func() -> void: _library.open_ssh())
 	Actions.register(&"repo.scan", "Scan folder for repositories…", "Repository",
 			func() -> void: _library.scan())
+	Actions.register(&"repo.cleanup_library", "Clean up repositories…", "Repository", _library.clean_up)
 	Actions.register(&"repo.create", "Create repository…", "Repository", _library.create)
 	Actions.register(&"repo.init", "Initialize folder…", "Repository", func() -> void: _library.init_folder())
 	var can_trust: Callable = func() -> bool: return current_view() != null and current_view().can_trust()
@@ -3468,12 +3490,12 @@ func _error_message(repo_path: String, error: Dictionary, message: String) -> St
 		"wrong_worktree":
 			return tr(message)
 		"offline":
-			return tr("Can't reach %s") % host if not host.is_empty() else tr("Can't reach the remote")
+			return L10n.remote_error(error)
 		"auth_failed":
 			# An auto-fetch never asks: it says where to sign in.
 			if String(error.get("job", "")) == "auto-fetch":
 				return tr("Sign in to %s") % host if not host.is_empty() else tr("Sign in to the remote")
-			return tr("Sign-in to %s failed") % host if not host.is_empty() else tr("Sign-in failed")
+			return L10n.remote_error(error)
 		"non_fast_forward":
 			if String(error.get("command", "")).begins_with("push"):
 				return tr("The remote has new commits")

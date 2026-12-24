@@ -1,8 +1,9 @@
 extends SmokeTest
 ## Home (UX.md Home): the no-tab state and the Home tab (where it sits, saved
 ## and restored, alone), opening from
-## the filter with the keyboard, remove with Undo, a missing folder
-## relocated, scan, clone rows and Create with a template.
+## the filter with the keyboard, the arrows over the cards, a card's linked
+## worktrees, remove with Undo, a missing folder relocated, Clean up
+## repositories…, scan, clone cards (Retry, Edit…) and Create with a template.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -17,7 +18,7 @@ func run() -> void:
 	var repo_3: String = fixtures.path_join("repo-3")
 	for path: String in [repo_1, repo_2, repo_3]:
 		# Closed in the core first: one an earlier test left open is not marked
-		# opened again, and never gets its Recent card.
+		# opened again, and its card keeps its place.
 		var left: RepoSession = Core.open_session(path)
 		Core.close_session(left)
 		left.free()
@@ -78,35 +79,45 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return not Core.repo_summary(repo_1).is_empty()),
 			"Home reads the summaries of visible rows")
 
-	# Right-click on a row or a Recent card opens the same menu where clicked.
+	# Last opened first, in equal columns over the full width.
 	var click: Vector2 = Vector2(40, 6)
-	# A repository counts as opened once git confirmed it (asynchronously).
-	expect(await wait_until(func() -> bool: return home.card_for(repo_3) != null), "opened repositories are Recent")
 	await get_tree().process_frame
-	var card: Control = home.card_for(repo_3)
+	var opened: Dictionary[String, int] = {}
+	for row: Dictionary in Core.library_rows():
+		opened[String(row["path"])] = int(row["last_opened_at"])
+	var newest_first: bool = true
+	for i: int in range(1, home.listed().size()):
+		newest_first = newest_first and opened[home.listed()[i - 1]] >= opened[home.listed()[i]]
+	expect(newest_first, "the repository opened last comes first")
+	var card: HomeCard = home.row_for(home.listed()[0])
 	var grid: GridContainer = card.get_parent() as GridContainer
 	var gap: int = grid.get_theme_constant(&"h_separation")
 	expect(grid.size.x > 0.0 and card.size.x * grid.columns + gap * (grid.columns - 1) >= grid.size.x - 2.0,
-			"Recent's cards stretch to share the full width")
-	# The first row and a card: lower ones may be moved up to stay on screen.
-	for control: Control in [home.row_for(home.listed()[0]), home.card_for(repo_3)]:
-		expect(control != null, "a row and a card to right-click")
-		if control == null:
-			continue
-		var event: InputEventMouseButton = InputEventMouseButton.new()
-		event.button_index = MOUSE_BUTTON_RIGHT
-		event.pressed = true
-		event.position = click
-		control.gui_input.emit(event)
-		var menu: PopupMenu = home.row_menu()
-		expect(menu.visible, "right-click opens the menu")
-		# Where clicked, or moved up just enough to stay on screen.
-		var at: Vector2i = Vector2i(control.get_screen_position() + click)
-		expect(menu.position.x == at.x and menu.position.y <= at.y and menu.position.y + menu.size.y >= at.y,
-				"the menu opens where clicked: %s at %s" % [menu.position, at])
-		expect_eq(menu.get_item_text(0), tr("Open"), "the menu is the repository menu")
-		menu.hide()
+			"the cards stretch to share the full width")
+
+	# Right-click on a card opens the menu where clicked.
+	var event: InputEventMouseButton = InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_RIGHT
+	event.pressed = true
+	event.position = click
+	card.gui_input.emit(event)
+	var menu: PopupMenu = home.row_menu()
+	expect(menu.visible, "right-click opens the menu")
+	# Where clicked, or moved up just enough to stay on screen.
+	var at: Vector2i = Vector2i(card.get_screen_position() + click)
+	expect(menu.position.x == at.x and menu.position.y <= at.y and menu.position.y + menu.size.y >= at.y,
+			"the menu opens where clicked: %s at %s" % [menu.position, at])
+	expect_eq(menu.get_item_text(0), tr("Open"), "the menu is the repository menu")
+	menu.hide()
+	# ⋯ takes the time's place while the card has the focus.
+	home.filter_field().focus_text()
+	await get_tree().process_frame
+	press("Down", home.get_viewport())
+	await get_tree().process_frame
+	await get_tree().process_frame
+	expect(card.has_focus(), "Down goes from the filter to the first card")
 	var more: Button = home.row_for(home.listed()[0]).find_child("More", true, false) as Button
+	expect(more.visible, "the focused card shows ⋯")
 	more.pressed.emit()
 	var menu_rect: Rect2i = Rect2i(home.row_menu().position, home.row_menu().size)
 	var below: int = int(more.get_screen_position().y + more.size.y)
@@ -114,6 +125,8 @@ func run() -> void:
 			and menu_rect.position.y <= below and menu_rect.end.y >= int(more.get_screen_position().y),
 			"⋯ opens the menu under it (or just above, to stay on screen), right edges lined up")
 	home.row_menu().hide()
+	await _check_arrows(home)
+	await _check_worktrees(main, home, repo_1)
 
 	# Remove with Undo.
 	ops.remove(repo_1)
@@ -130,7 +143,9 @@ func run() -> void:
 	home.show_row(moved)
 	expect(await wait_until(func() -> bool:
 		var row: Control = home.row_for(moved)
-		return row != null and _texts(row).has(tr("Folder missing"))), "a missing folder is marked on its row")
+		return row != null and _texts(row).has(tr("Folder missing"))), "a missing folder is marked on its card")
+	expect(home.row_for(moved).find_child("Locate", true, false) != null
+			and home.row_for(moved).find_child("Remove", true, false) != null, "with Locate… and Remove")
 	var copy: String = fixtures.path_join("home relocated")
 	DirAccess.make_dir_recursive_absolute(copy)
 	ops.relocate_to(copy, moved)
@@ -142,6 +157,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return _in_library(fixtures.path_join("repo-4")) and not _in_library(moved)),
 			"Change location points the entry at the repository")
 
+	await _check_cleanup(main, home, fixtures)
 	await _check_default_branch(ops)
 
 	# Create with a template opens the new repository.
@@ -210,28 +226,116 @@ func run() -> void:
 	expect(scan.running(), "Enter in the folder scans it")
 	scan.hide()
 
-	# Clone: a row while it runs, then the clone opens from Home.
+	# Clone: a card while it runs, then the clone opens from Home.
 	Actions.run_action(&"home.open")
 	ops.clone(repo_3, fixtures.path_join("home clone"))
 	expect(ops.form().submit(), "clone starts")
-	expect_eq(ops.clones().size(), 1, "a running clone has a row")
+	expect_eq(ops.clones().size(), 1, "a running clone has a card")
 	var cloned: String = fixtures.path_join("home clone")
 	expect(await wait_until(func() -> bool:
 		return main.current_page() != null and Paths.same(main.current_page().repo_path(), cloned)),
 			"a clone started from Home opens there")
-	expect(ops.clones().is_empty(), "the clone's row goes when it ends")
+	expect(ops.clones().is_empty(), "the clone's card goes when it ends")
 	ops.clone(fixtures.path_join("no such source"), fixtures.path_join("home failed clone"))
 	expect(ops.form().submit(), "a clone of a missing source starts")
 	expect(await wait_until(func() -> bool:
 		return ops.clones().size() == 1 and not String(ops.clones()[0]["error"]).is_empty()),
-			"a failed clone keeps its row with the error")
-	ops.dismiss_clone(int(ops.clones()[0]["job"]))
-	expect(ops.clones().is_empty(), "Dismiss removes the failed row")
+			"a failed clone keeps its card with the error")
+	await _check_failed_clone(home, ops)
 
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## The arrows move over the cards: ←→ in order, ↓↑ between rows of cards, ↑
+## in the top row back to the filter.
+func _check_arrows(home: Home) -> void:
+	home.row_for(home.listed()[0]).grab_focus()
+	press("Right", home.get_viewport())
+	expect(home.row_for(home.listed()[1]).has_focus(), "Right goes to the next card")
+	press("Left", home.get_viewport())
+	expect(home.row_for(home.listed()[0]).has_focus(), "Left goes back")
+	press("Up", home.get_viewport())
+	await get_tree().process_frame
+	await get_tree().process_frame
+	expect(home.get_viewport().gui_get_focus_owner() is LineEdit, "Up in the top row goes to the filter")
+
+
+## A repository's third line counts its linked worktrees; its list opens the
+## repository on one of them. Leaves Home shown, with the tabs it found.
+func _check_worktrees(main: Main, home: Home, repo: String) -> void:
+	home.show_row(repo)
+	expect(await wait_until(func() -> bool:
+		return home.row_for(repo) != null and home.row_for(repo).worktrees_button() != null),
+			"a card counts its linked worktrees")
+	var listed: Array[Dictionary] = Core.home_worktrees(repo)
+	expect_eq((home.row_for(repo).find_child("Total", true, false) as Label).text, str(listed.size()), "all of them")
+	home.show_menu(_row(repo), Vector2(40, 40))
+	expect(&"home.row_worktrees" in home.row_menu().action_ids(), "its menu has Worktrees…")
+	home.row_menu().hide()
+	home.run_row_item(repo, Home.RowItem.WORKTREES)
+	var popover: HomeWorktreesPopover = home.worktrees_popover()
+	expect(popover.visible and popover.texts().size() == listed.size(), "which lists them: %s" % [popover.texts()])
+	var tabs: int = main.tab_count()
+	var was_open: bool = main.page_for(repo) != null
+	popover.choose(0)
+	expect(await wait_until(func() -> bool:
+		return (main.current_page() != null and main.current_page().active_view() != null
+				and Paths.same(main.current_page().active_view().worktree_path(), String(listed[0]["path"])))),
+			"choosing one opens the repository on it")
+	expect_eq(main.tab_count(), tabs if was_open else tabs + 1, "in the repository's tab")
+	if not was_open:
+		main.close_tab(main.tab_bar().current_tab)
+	Actions.run_action(&"home.open")
+	await get_tree().process_frame
+
+
+## Clean up repositories…: lists the missing folders, removes the ticked ones
+## in one step and one Undo brings them back.
+func _check_cleanup(main: Main, home: Home, fixtures: String) -> void:
+	var gone: PackedStringArray = PackedStringArray([fixtures.path_join("gone one"), fixtures.path_join("gone two")])
+	for path: String in gone:
+		Core.library_add(path)
+	home.open_list_menu()
+	expect(home.list_menu().action_ids() == [&"repo.cleanup_library"], "the list's ⋯ menu has Clean up repositories…")
+	home.list_menu().hide()
+	Actions.run_action(&"repo.cleanup_library")
+	var form: FormDialog = main.library_ops().cleanup_form()
+	expect(form.visible and form.get_ok_button().disabled, "the form opens and checks the folders")
+	expect(await wait_until(func() -> bool: return form.item_texts().size() == 2), "it lists the two missing folders")
+	expect_eq(form.get_ok_button().text, tr("Remove %d from list") % 2, "both are ticked")
+	expect(form.submit(), "it removes them")
+	expect(not _in_library(gone[0]) and not _in_library(gone[1]), "both leave the list")
+	expect(main.toasts().press_fix("Undo"), "with one Undo")
+	expect(_in_library(gone[0]) and _in_library(gone[1]), "which brings both back")
+	Core.library_remove_all(gone)
+	Actions.run_action(&"repo.cleanup_library")
+	expect(await wait_until(func() -> bool: return _texts(form).has(tr("No missing folders"))), "then nothing is missing")
+	form.hide()
+
+
+## A failed clone of an address that isn't there: Edit… alone, which keeps the
+## card until the changed clone starts; Retry runs it again as it was.
+func _check_failed_clone(home: Home, ops: LibraryOps) -> void:
+	var job: int = int(ops.clones()[0]["job"])
+	var card: HomeCard = home.clone_card(job)
+	expect_eq(String(ops.clones()[0]["error"]), tr("Check the URL or access"),
+			"the card says what is wrong")
+	expect(card.find_child("Edit", true, false) != null and card.find_child("Retry", true, false) == null,
+			"a wrong address has Edit… and no Retry")
+	ops.edit_clone(job)
+	expect(ops.form().visible and String(ops.form().values()["url"]) == String(ops.clones()[0]["url"]),
+			"Edit… opens the form filled in")
+	expect_eq(ops.clones().size(), 1, "and the card stays")
+	ops.form().hide()
+	ops.retry_clone(job)
+	expect(ops.clones().size() == 1 and int(ops.clones()[0]["job"]) != job
+			and String(ops.clones()[0]["error"]).is_empty(), "Retry clones again in its place")
+	expect(await wait_until(func() -> bool: return not String(ops.clones()[0]["error"]).is_empty()), "and fails again")
+	(home.clone_card(int(ops.clones()[0]["job"])).find_child("Dismiss", true, false) as Button).pressed.emit()
+	expect(ops.clones().is_empty(), "× dismisses the failed clone")
 
 
 ## Create and Initialize prefill Initial branch from git's global
@@ -265,7 +369,7 @@ func _check_default_branch(ops: LibraryOps) -> void:
 	ops.form().hide()
 
 
-## Job progress in the form and in clone rows: indeterminate until git gives
+## Job progress in the form and in clone cards: indeterminate until git gives
 ## a percentage, other jobs ignored, reset when the job ends or is cancelled.
 func _check_progress(main: Main, ops: LibraryOps) -> void:
 	ops.create()
@@ -298,16 +402,16 @@ func _check_progress(main: Main, ops: LibraryOps) -> void:
 		var bars: Array[Node] = main.home().find_children("*", "ProgressBar", true, false)
 		return bars[0] as ProgressBar if not bars.is_empty() else null
 	expect(row_bar.call() != null and (row_bar.call() as ProgressBar).indeterminate,
-			"a clone row starts indeterminate")
+			"a clone card starts indeterminate")
 	ops._on_job_progress(190030, "", "", 45, "Receiving objects: 45%")
 	expect(row_bar.call() != null and not (row_bar.call() as ProgressBar).indeterminate
-			and (row_bar.call() as ProgressBar).value == 45.0, "a clone row shows a known percentage")
+			and (row_bar.call() as ProgressBar).value == 45.0, "a clone card shows a known percentage")
 	ops._on_job_cancelled(190030, "", "")
 	await get_tree().process_frame
-	expect(ops.clones().is_empty() and row_bar.call() == null, "a cancelled clone's row goes")
+	expect(ops.clones().is_empty() and row_bar.call() == null, "a cancelled clone's card goes")
 
 
-## A middle click on a row or card opens the repository in a new tab and
+## A middle click on a card opens the repository in a new tab and
 ## Home stays on screen: Home filling the window becomes the Home tab.
 ## Leaves `repo_2`'s tab and the Home tab open.
 func _check_middle_click(main: Main, home: Home, repo_1: String, repo_2: String) -> void:
@@ -318,7 +422,7 @@ func _check_middle_click(main: Main, home: Home, repo_1: String, repo_2: String)
 	home.filter_field().focus_text()
 	await get_tree().process_frame
 	var focus: Control = home.get_viewport().gui_get_focus_owner()
-	await _middle_click(home, home.row_for(repo_1))
+	await _middle_click(home, repo_1)
 	expect(await wait_until(func() -> bool: return main.tab_count() == 1), "a middle click opens a new tab")
 	expect(main.page_for(repo_1) != null, "the middle-clicked repository opens")
 	expect(main.home_shown() and main.has_home_tab() and main.current_page() == null,
@@ -327,13 +431,12 @@ func _check_middle_click(main: Main, home: Home, repo_1: String, repo_2: String)
 	expect(home.get_viewport().gui_get_focus_owner() == focus, "the focus stays where it was")
 	expect(await wait_until(func() -> bool:
 		var row: Control = home.row_for(repo_1)
-		return row != null and row.find_child("Open", true, false) != null), "the row is marked open")
-	expect(await wait_until(func() -> bool: return home.card_for(repo_2) != null), "a card to middle-click")
-	await _middle_click(home, home.card_for(repo_2))
-	expect(await wait_until(func() -> bool: return main.tab_count() == 2), "a card opens a new tab too")
+		return row != null and row.find_child("Open", true, false) != null), "the card is marked open")
+	await _middle_click(home, repo_2)
+	expect(await wait_until(func() -> bool: return main.tab_count() == 2), "another opens a tab too")
 	expect(main.page_at(1) == main.page_for(repo_2) and main.tab_bar().current_tab == 2 and main.home_shown(),
 			"the new tab goes before the Home tab, which stays selected")
-	await _middle_click(home, home.row_for(repo_1))
+	await _middle_click(home, repo_1)
 	await get_tree().process_frame
 	expect(main.tab_count() == 2 and main.home_shown(), "an open repository opens no tab and Home stays")
 	home.chosen.emit(repo_1)
@@ -416,16 +519,15 @@ func _close_repositories(main: Main) -> void:
 				break
 
 
-## Presses and releases the middle button over `control`, through the
+## Presses and releases the middle button over `path`'s card, through the
 ## viewport (so autoscroll sees it too).
-func _middle_click(home: Home, control: Control) -> void:
-	expect(control != null, "a control to middle-click")
+func _middle_click(home: Home, path: String) -> void:
+	home.show_row(path)
+	await get_tree().process_frame
+	var control: Control = home.row_for(path)
+	expect(control != null, "a card to middle-click")
 	if control == null:
 		return
-	var path: String = String(control.get_meta(&"path", ""))
-	if control.get_parent() is VBoxContainer:
-		home.show_row(path)
-		await get_tree().process_frame
 	var at: Vector2 = control.get_global_rect().get_center()
 	var viewport: Viewport = control.get_viewport()
 	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
@@ -455,6 +557,14 @@ static func _in_library(path: String) -> bool:
 		if Paths.same(String(row["path"]), path):
 			return true
 	return false
+
+
+## The library entry of `path`.
+static func _row(path: String) -> Dictionary:
+	for row: Dictionary in Core.library_rows():
+		if Paths.same(String(row["path"]), path):
+			return row
+	return {}
 
 
 ## Texts of the labels under `node`.

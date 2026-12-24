@@ -227,7 +227,7 @@ func run() -> void:
 		restored.close_tab(0)
 	restored.queue_free()
 	await get_tree().process_frame
-	await _check_home_recent()
+	await _check_home_cards()
 
 
 func _check_window_titles(main: Main) -> void:
@@ -255,45 +255,42 @@ func _check_window_titles(main: Main) -> void:
 	main.tab_bar().current_tab = 0
 
 
-## Home's Recent cards: ordered as the
-## library's recent list, names told apart, full path as tooltip, long names
-## cut with an ellipsis instead of widening the card.
-func _check_home_recent() -> void:
+## Home's cards: names told apart, the full path as tooltip, long names cut
+## with an ellipsis instead of widening the card; one opens its repository.
+func _check_home_cards() -> void:
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
 	for frame: int in 3:
 		await get_tree().process_frame
+	Actions.run_action(&"home.open")
+	await get_tree().process_frame
 	var home: Home = main.home()
 	var chosen: Array[String] = [""]
 	home.chosen.connect(func(path: String) -> void: chosen[0] = path)
-	var recent: PackedStringArray = Core.recent_repos(home.get_theme_constant(&"recent_count", &"Home"))
-	var labels: PackedStringArray = Paths.short_labels(recent)
-	expect_eq(home.recent_paths().size(), recent.size(), "Home shows the library's recent repositories")
-	for i: int in recent.size():
-		var card: Button = home.card_for(recent[i]) as Button
-		expect(card != null and Paths.same(home.recent_paths()[i], recent[i]), "Home keeps recent ordering")
-		if card == null:
-			continue
+	var paths: PackedStringArray = home.listed().duplicate()
+	expect_eq(paths.size(), Core.library_rows().size(), "Home shows every repository once")
+	var labels: PackedStringArray = Paths.short_labels(paths)
+	for i: int in paths.size():
+		var card: HomeCard = home.row_for(paths[i])
 		var title: Label = card.find_child("Name", true, false) as Label
 		expect_eq(title.text, labels[i], "a card's name is told apart from the others'")
-		expect(card.tooltip_text.begins_with(recent[i]), "a card's tooltip starts with its full path")
+		expect(card.tooltip_text.begins_with(paths[i]), "a card's tooltip starts with its full path")
 		expect_eq(title.text_overrun_behavior, TextServer.OVERRUN_TRIM_ELLIPSIS, "long names use an ellipsis")
-	if not recent.is_empty():
-		var card: Control = home.card_for(recent[0])
-		var width: float = card.size.x
+	if not paths.is_empty():
+		var card: HomeCard = home.row_for(paths[0])
+		var size_before: Vector2 = card.size
 		(card.find_child("Name", true, false) as Label).text = "工程 café ".repeat(100) + " · parent"
+		card.resized.emit()
 		for frame: int in 3:
 			await get_tree().process_frame
-		expect(card.size.x <= width, "long Unicode names stay within the card")
+		expect_eq(card.size, size_before, "long Unicode names stay within the card")
 	# Choosing opens the repository, which rebuilds Home: one card at a time
 	# (two cards show the wiring).
-	for path: String in recent.slice(0, 2):
+	for path: String in paths.slice(0, 2):
 		Actions.run_action(&"home.open")
 		await get_tree().process_frame
-		var card: Button = home.card_for(path) as Button
-		if card != null:
-			card.pressed.emit()
-			expect_eq(chosen[0], path, "each card chooses its own path")
+		home.row_for(path).pressed.emit()
+		expect_eq(chosen[0], path, "each card chooses its own path")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()

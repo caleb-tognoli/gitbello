@@ -18,8 +18,9 @@ use crate::backend::GitBackend;
 use crate::config::ConfigError;
 use crate::folded::FoldGroup;
 use crate::git::{CancelToken, GitError, GitErrorKind};
-use crate::repo::{FileState, Head, RepoPaths};
+use crate::repo::{FileState, Head, RepoPaths, Worktree};
 use crate::runtime::normalize;
+use crate::sidebar::Badge;
 use crate::ssh::{self, ConnectError, Host, HostConfig, Location};
 use crate::worktree_setup::WorktreeSetup;
 
@@ -217,8 +218,9 @@ pub struct RepoLibrary {
     hosts: BTreeMap<String, HostEntry>,
     /// Top-level keys this version does not know.
     extra: Table,
-    /// Removed entries with their index, newest last.
-    removed: Vec<(usize, RepoEntry)>,
+    /// Removals, newest last: the entries of each with their index at the
+    /// time.
+    removed: Vec<Vec<(usize, RepoEntry)>>,
 }
 
 impl RepoLibrary {
@@ -353,31 +355,45 @@ impl RepoLibrary {
 
     /// Removes `path`; [`RepoLibrary::undo_remove`] brings it back.
     pub fn remove(&mut self, path: &Path) -> bool {
-        let Some(i) = self.index(path) else {
-            return false;
-        };
-        let entry = self.entries.remove(i);
-        self.removed.push((i, entry));
-        if self.removed.len() > MAX_UNDO {
-            self.removed.remove(0);
+        self.remove_all(&[path.to_path_buf()]) > 0
+    }
+
+    /// Removes every entry of `paths` as one removal: one
+    /// [`RepoLibrary::undo_remove`] brings them all back. Returns how many
+    /// were there.
+    pub fn remove_all(&mut self, paths: &[PathBuf]) -> usize {
+        let mut group = Vec::new();
+        for path in paths {
+            if let Some(i) = self.index(path) {
+                group.push((i, self.entries.remove(i)));
+            }
         }
-        true
+        let count = group.len();
+        if count > 0 {
+            self.removed.push(group);
+            if self.removed.len() > MAX_UNDO {
+                self.removed.remove(0);
+            }
+        }
+        count
     }
 
     pub fn can_undo_remove(&self) -> bool {
         !self.removed.is_empty()
     }
 
-    /// Puts the last removed entry back where it was. Returns its path, or
-    /// `None` when there is nothing to undo (or it was added again since).
+    /// Puts the entries of the last removal back where they were. Returns
+    /// the path of the first, or `None` when there is nothing to undo (or
+    /// all of them were added again since).
     pub fn undo_remove(&mut self) -> Option<PathBuf> {
-        let (i, entry) = self.removed.pop()?;
-        if self.contains(&entry.path) {
-            return None;
+        let mut first = None;
+        for (i, entry) in self.removed.pop()?.into_iter().rev() {
+            if !self.contains(&entry.path) {
+                first = Some(entry.path.clone());
+                self.entries.insert(i.min(self.entries.len()), entry);
+            }
         }
-        let path = entry.path.clone();
-        self.entries.insert(i.min(self.entries.len()), entry);
-        Some(path)
+        first
     }
 
     /// Sets (or with an empty `name`, clears) the display name.
@@ -644,6 +660,7 @@ pub struct RepoSummary {
     pub branch: Option<String>,
     pub detached: bool,
     pub changes: usize,
+    /// Conflicts, or an operation (a merge, a rebase, …) in progress.
     pub conflicts: bool,
     pub upstream: bool,
     pub ahead: u32,
@@ -707,7 +724,7 @@ pub fn read_summary(
             .iter()
             .filter(|c| !matches!(c.state, FileState::Ignored))
             .count(),
-        conflicts: status.has_conflicts(),
+        conflicts: status.has_conflicts() || crate::jobs::worktree_operation(path).is_some(),
         upstream: status.upstream.is_some(),
         ahead: status.ahead,
         behind: status.behind,
@@ -759,6 +776,114 @@ pub fn reach(path: &Path) -> Reach {
 /// never missing here: an unreachable host is not a deleted folder.
 pub fn folder_missing(path: &Path) -> bool {
     !Location::is_ssh(path) && !path.is_dir()
+}
+
+/// A linked worktree as Home lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HomeWorktree {
+    pub path: PathBuf,
+    /// What the worktree row calls it ([`crate::worktrees::short_name`]).
+    pub name: String,
+    /// The checked-out branch; `None` when detached.
+    pub branch: Option<String>,
+    /// Its folder is gone (git calls it prunable).
+    pub missing: bool,
+    /// `None` until it is read, or when it can't be.
+    pub badge: Option<Badge>,
+}
+
+impl HomeWorktree {
+    /// Conflicts, or an operation in progress.
+    pub fn conflict(&self) -> bool {
+        self.badge
+            .as_ref()
+            .is_some_and(|b| b.conflicts > 0 || b.operation.is_some())
+    }
+
+    /// Changed files.
+    pub fn changed(&self) -> usize {
+        self.badge.as_ref().map_or(0, |b| b.changed)
+    }
+
+    /// Its place on Home, most urgent first: a missing folder, a conflict,
+    /// changes, the rest.
+    pub fn rank(&self) -> u8 {
+        if self.missing {
+            0
+        } else if self.conflict() {
+            1
+        } else if self.changed() > 0 {
+            2
+        } else {
+            3
+        }
+    }
+}
+
+/// The linked worktrees among `worktrees`, not read yet.
+pub fn linked_worktrees(worktrees: &[Worktree]) -> Vec<HomeWorktree> {
+    let main = worktrees.iter().find(|w| w.is_main);
+    worktrees
+        .iter()
+        .filter(|w| !w.is_main && !w.bare)
+        .map(|w| HomeWorktree {
+            path: w.path.clone(),
+            name: crate::worktrees::short_name(&w.path, main.map(|m| m.path.as_path())),
+            branch: w.branch_name().map(str::to_owned),
+            missing: w.prunable.is_some(),
+            badge: None,
+        })
+        .collect()
+}
+
+/// A library entry whose folder is gone from this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingRepo {
+    pub path: PathBuf,
+    /// The drive, share or volume it is on, when that is not connected: the
+    /// folder may well be there.
+    pub drive: Option<String>,
+}
+
+/// The entries among `paths` whose folder is gone. An SSH host's are left
+/// out: a host that does not answer says nothing about its folders.
+pub fn missing_repos(paths: &[PathBuf]) -> Vec<MissingRepo> {
+    paths
+        .iter()
+        .filter(|p| folder_missing(p))
+        .map(|p| MissingRepo {
+            path: p.clone(),
+            drive: missing_drive(p, |d| d.exists()),
+        })
+        .collect()
+}
+
+/// The drive (`E:`), share (`//server/share`) or volume (a folder under
+/// `/Volumes`, `/media/<user>`, `/run/media/<user>` or `/mnt`) `path` is on,
+/// when `exists` says it is not there.
+fn missing_drive(path: &Path, exists: impl Fn(&Path) -> bool) -> Option<String> {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let parts: Vec<&str> = text.split('/').collect();
+    let (root, label) = match parts.as_slice() {
+        [drive, ..] if drive.len() == 2 && drive.ends_with(':') => {
+            (format!("{drive}/"), (*drive).to_owned())
+        }
+        ["", "", server, share, ..] => {
+            let root = format!("//{server}/{share}");
+            (format!("{root}/"), root)
+        }
+        ["", "Volumes" | "mnt", volume, _, ..] => {
+            (format!("/{}/{volume}", parts[1]), (*volume).to_owned())
+        }
+        ["", "media", user, volume, _, ..] => {
+            (format!("/media/{user}/{volume}"), (*volume).to_owned())
+        }
+        ["", "run", "media", user, volume, _, ..] => {
+            (format!("/run/media/{user}/{volume}"), (*volume).to_owned())
+        }
+        _ => return None,
+    };
+    (!exists(Path::new(&root))).then_some(label)
 }
 
 /// Where a folder chosen for Add existing folder or Change location leads.
@@ -869,6 +994,55 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_missing_folder_names_the_drive_that_is_not_connected() {
+        let gone = |path: &str| missing_drive(Path::new(path), |_| false);
+        let there = |path: &str| missing_drive(Path::new(path), |_| true);
+        let cases = [
+            ("E:/repos/backup", Some("E:")),
+            ("E:\\repos\\backup", Some("E:")),
+            ("//nas/git/app", Some("//nas/git")),
+            ("/Volumes/Disk/app", Some("Disk")),
+            ("/media/ana/USB stick/app", Some("USB stick")),
+            ("/run/media/ana/USB/app", Some("USB")),
+            ("/mnt/data/app", Some("data")),
+            // A folder right under /mnt is no volume of its own.
+            ("/mnt/app", None),
+            ("/home/ana/app", None),
+        ];
+        for (path, drive) in cases {
+            assert_eq!(gone(path).as_deref(), drive, "{path}");
+            assert_eq!(there(path), None, "{path}");
+        }
+        assert_eq!(
+            missing_repos(&[PathBuf::from("ssh://box/srv/app"), std::env::temp_dir()]),
+            []
+        );
+    }
+
+    #[test]
+    fn a_removal_of_several_comes_back_with_one_undo() {
+        let mut library = RepoLibrary::default();
+        let paths: Vec<PathBuf> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|n| std::env::temp_dir().join(format!("gitbello-remove-{n}")))
+            .collect();
+        for path in &paths {
+            library.add(path, 1);
+        }
+        library.set_pinned(&paths[1], true);
+        library.rename(&paths[3], "Dee");
+        let before = library.entries().to_vec();
+        let gone = [paths[3].clone(), paths[1].clone(), paths[0].join("none")];
+        assert_eq!(library.remove_all(&gone), 2);
+        assert_eq!(library.entries().len(), 2);
+        assert!(library.undo_remove().is_some());
+        assert_eq!(library.entries(), before);
+        assert!(!library.can_undo_remove());
+        assert_eq!(library.remove_all(&[]), 0);
+        assert!(!library.can_undo_remove());
     }
 
     #[test]

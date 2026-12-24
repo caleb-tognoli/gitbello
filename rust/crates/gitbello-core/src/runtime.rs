@@ -94,6 +94,7 @@ mod finished;
 mod folded;
 mod git_log;
 mod history_filter;
+mod home;
 mod host_copies;
 mod host_stamps;
 mod identity;
@@ -185,6 +186,8 @@ pub use finished::FINISHED_SCAN_JOB_LABEL;
 use folded::fold_rules;
 pub use folded::FoldedSettings;
 pub use history_filter::{HistoryIndex, FILTER_JOB_LABEL, TRACKED_PATHS_JOB_LABEL};
+use home::{run_home_read, HomeRead, HomeReads};
+pub use home::{HOME_WORKTREES_JOB_LABEL, MISSING_REPOS_JOB_LABEL};
 use host_copies::{open_copy, HostCopies};
 pub use host_copies::{
     CopiesDone, CopyAction, CopyState, HostCopy, OpenedFile, SEND_COPY_JOB_LABEL,
@@ -578,9 +581,11 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | TRACKED_PATHS_JOB_LABEL
         | HOST_STAMP_JOB_LABEL
         | FILE_NAMED_JOB_LABEL => (Normal, false),
-        SUMMARY_JOB_LABEL | ACTIVITY_JOB_LABEL | AUTO_FETCH_JOB_LABEL | METERED_CHECK_JOB_LABEL => {
-            (Background, false)
-        }
+        SUMMARY_JOB_LABEL
+        | HOME_WORKTREES_JOB_LABEL
+        | ACTIVITY_JOB_LABEL
+        | AUTO_FETCH_JOB_LABEL
+        | METERED_CHECK_JOB_LABEL => (Background, false),
         _ => return None,
     };
     Some(policy)
@@ -989,6 +994,13 @@ pub enum RuntimeEvent {
     SummaryLoaded {
         repo: PathBuf,
     },
+    /// Linked worktrees of library entry `repo` were listed or read again
+    /// ([`Runtime::home_worktrees`]).
+    HomeWorktreesChanged {
+        repo: PathBuf,
+    },
+    /// [`Runtime::missing_repos`] is ready.
+    MissingReposLoaded,
     /// The activity of `repo` asked for with [`Runtime::load_activity`]
     /// arrived.
     ActivityLoaded {
@@ -3178,7 +3190,9 @@ pub struct Runtime {
     summary_queue: VecDeque<PathBuf>,
     /// Keys of queued and running summary reads.
     summary_wanted: HashSet<String>,
+    /// Running reads of Home on this computer: summaries, then worktrees.
     summary_running: usize,
+    home: HomeReads,
     /// The week Activity asked for last (see [`activity::week_start`]) and
     /// what arrived of its events, by [`path_key`].
     activity_week: Option<i64>,
@@ -3294,6 +3308,7 @@ impl Runtime {
             summary_queue: VecDeque::new(),
             summary_wanted: HashSet::new(),
             summary_running: 0,
+            home: HomeReads::default(),
             activity_week: None,
             activity_now: 0,
             activity_events: HashMap::new(),
@@ -3576,6 +3591,7 @@ impl Runtime {
                 self.repair_worktrees(new);
             }
             self.summaries.remove(&path_key(old));
+            self.home.forget(old);
             self.summaries.remove(&path_key(&normalize(new)));
         }
         self.library_changed(moved)
@@ -3707,7 +3723,16 @@ impl Runtime {
     fn submit_summaries(&mut self) {
         while self.summary_running < SUMMARY_JOBS {
             let Some(path) = self.summary_queue.pop_front() else {
-                return;
+                // Every main checkout first, then the linked worktrees.
+                let Some((path, read)) = self.home.next() else {
+                    return;
+                };
+                self.summary_running += 1;
+                self.scheduler
+                    .submit(JobSpec::read(path, HOME_WORKTREES_JOB_LABEL, move |ctx| {
+                        run_home_read(read, ctx)
+                    }));
+                continue;
             };
             let root = self
                 .library
@@ -6441,6 +6466,9 @@ impl Runtime {
             self.apply_metered_check(kind, out);
             return;
         }
+        if self.apply_home_job(&label, &kind, &repo, out) {
+            return;
+        }
         if label == SUMMARY_JOB_LABEL {
             if let EventKind::Finished(_) | EventKind::Cancelled = kind {
                 self.summary_running = self.summary_running.saturating_sub(1);
@@ -6452,6 +6480,7 @@ impl Runtime {
                         }
                     }
                     self.summaries.insert(path_key(&repo), *summary);
+                    self.queue_home_worktrees(&repo);
                     out.push(RuntimeEvent::SummaryLoaded { repo });
                 }
                 self.submit_summaries();
@@ -7769,6 +7798,9 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Finished(_)
         | JobOutput::Done
         | JobOutput::Summary(_)
+        | JobOutput::HomeWorktrees(_)
+        | JobOutput::HomeBadge(_)
+        | JobOutput::MissingRepos(_)
         | JobOutput::Ssh(_)
         | JobOutput::Avatar(_)
         | JobOutput::Scan(_)

@@ -38,7 +38,7 @@ use crate::backend::{GitBackend, ShelfChange};
 use crate::diff::image::ImageSides;
 use crate::diff::FileDiff;
 use crate::git::{CancelToken, GitError, GitErrorKind, Progress};
-use crate::library::{LocationCheck, RepoSummary};
+use crate::library::{HomeWorktree, LocationCheck, MissingRepo, RepoSummary};
 use crate::merge::{
     ConflictFile, HeadInfo, MergePreview, OperationDetails, RebaseCheck, RebaseUndo,
 };
@@ -470,6 +470,12 @@ pub enum JobOutput {
     },
     /// What Home shows of a repository without a tab.
     Summary(Box<RepoSummary>),
+    /// The linked worktrees Home lists for a repository, not read yet.
+    HomeWorktrees(Vec<HomeWorktree>),
+    /// A linked worktree's badge for Home (`None`: it could not be read).
+    HomeBadge(Box<Option<Badge>>),
+    /// The library entries whose folder is gone.
+    MissingRepos(Vec<MissingRepo>),
     /// A profile picture's cache entry or lookup, for the normalized email.
     Avatar(Box<(String, AvatarAnswer)>),
     /// Repositories a folder scan found.
@@ -889,13 +895,27 @@ fn worktree_badges(
             continue;
         }
         // A worktree that cannot be read just has no badge.
-        if let Ok(status) = backend.status(&worktree.path, cancel) {
-            let operation = crate::scan::worktree_git_dir(&worktree.path)
-                .and_then(|dir| crate::repo::detect_operation(&dir).ok().flatten());
-            badges.push((worktree.path, Badge::new(Some(&status), operation)));
+        if let Some(badge) = worktree_badge(backend, &worktree.path, cancel) {
+            badges.push((worktree.path, badge));
         }
     }
     Ok(badges)
+}
+
+/// The badge of the worktree at `path`, or `None` when it can't be read.
+pub(crate) fn worktree_badge(
+    backend: &dyn GitBackend,
+    path: &Path,
+    cancel: &CancelToken,
+) -> Option<Badge> {
+    let status = backend.status(path, cancel).ok()?;
+    Some(Badge::new(Some(&status), worktree_operation(path)))
+}
+
+/// The operation in progress in the worktree at `path`.
+pub(crate) fn worktree_operation(path: &Path) -> Option<crate::repo::Operation> {
+    let dir = crate::scan::worktree_git_dir(path)?;
+    crate::repo::detect_operation(&dir).ok().flatten()
 }
 
 /// Index of the job to start now: the most urgent one allowed to start, the

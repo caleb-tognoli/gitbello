@@ -2,12 +2,12 @@ class_name LibraryOps
 extends Node
 ## The Home flows (UX.md Home): Clone, Add existing folder, Scan,
 ## Create and Initialize folder, and the actions on a library entry. Clones
-## run in the background and show as rows on Home (`clones()`); Create and
+## run in the background and show as cards on Home (`clones()`); Create and
 ## Initialize keep their form open with progress and errors.
 
 ## The shell should open `path` (a repository, or a folder inside one).
 signal open_requested(path: String)
-## A clone started, progressed, failed or ended (Home redraws its rows).
+## A clone started, progressed, failed or ended (Home updates its cards).
 signal clones_changed()
 ## A clone finished; `path` is in the library now.
 signal clone_finished(path: String)
@@ -38,8 +38,16 @@ var _confirm: FormDialog = FORM.instantiate() as FormDialog
 var _scan: ScanDialog = ScanDialog.new()
 ## Open on SSH host… (docs/SSH.md).
 var _ssh: SshOpenForm = SshOpenForm.new()
-## Clone jobs: job id -> `{job, url, path, name, percent, text, error}`.
+## Clone jobs: job id -> `{job, url, path, name, options, percent, text,
+## error (what failed, in a line, or ""), kind (the error's), details (all
+## git said)}`.
 var _clones: Dictionary[int, Dictionary] = {}
+## The failed clone the Clone form is changing (Edit…), or -1.
+var _edited_clone: int = -1
+## Clean up repositories…: its form (its own, so that no other form takes its
+## place while it checks) and the entries it lists (`Core.missing_repos`).
+var _cleanup: FormDialog = FORM.instantiate() as FormDialog
+var _cleanup_list: Array[Dictionary] = []
 ## The Create or Initialize job the form shows, or -1.
 var _form_job: int = -1
 ## The form's job status and progress (made by `_add_status`).
@@ -65,6 +73,7 @@ var _default_branch_job: int = -1
 func _ready() -> void:
 	add_child(_form)
 	add_child(_confirm)
+	add_child(_cleanup)
 	add_child(_scan)
 	add_child(_ssh)
 	_ssh.open_requested.connect(func(path: String) -> void: open_requested.emit(path))
@@ -75,6 +84,7 @@ func _ready() -> void:
 	Core.repository_job_progress.connect(_on_job_progress)
 	Core.repository_job_finished.connect(_on_job_finished)
 	Core.repository_job_cancelled.connect(_on_job_cancelled)
+	Core.missing_repos_ready.connect(_on_missing_repos)
 	_default_branch_job = Core.load_default_branch()
 
 
@@ -103,8 +113,10 @@ func open_ssh(host: String = "", path: String = "") -> void:
 # --- Clone ------------------------------------------------------------------
 
 ## Opens the Clone form, with `url` or a git URL from the clipboard. It
-## starts on this computer unless `destination` is on an SSH host.
-func clone(url: String = "", destination: String = "") -> void:
+## starts on this computer unless `destination` is on an SSH host. `options`
+## fills in the rest (`{branch, submodules}`).
+func clone(url: String = "", destination: String = "", options: Dictionary = {}) -> void:
+	_edited_clone = -1
 	if url.is_empty():
 		var clipboard: String = DisplayServer.clipboard_get().strip_edges()
 		if looks_like_git_url(clipboard):
@@ -124,8 +136,8 @@ func clone(url: String = "", destination: String = "") -> void:
 	_clone_to.submitted.connect(func() -> void: _form.submit())
 	_clone_to.changed.connect(_form.revalidate)
 	_clone_to.layout_changed.connect(_show_clone_fields)
-	_form.add_line("branch", "Branch", "", true, "The remote's default branch")
-	_form.add_check("submodules", "Clone submodules too")
+	_form.add_line("branch", "Branch", String(options.get("branch", "")), true, "The remote's default branch")
+	_form.add_check("submodules", "Clone submodules too", bool(options.get("submodules", false)))
 	_form.validator = _validate_clone
 	_form.set_ok_icon(Actions.icon(&"repo.clone"))
 	_form.wide()
@@ -180,7 +192,7 @@ func cancel_clone(job: int) -> void:
 	Core.cancel_repository_job(job)
 
 
-## Forgets a failed clone's row.
+## Forgets a failed clone.
 func dismiss_clone(job: int) -> void:
 	if _clones.erase(job):
 		clones_changed.emit()
@@ -194,12 +206,20 @@ func open_clone_terminal(job: int) -> void:
 		open_terminal(Core.ssh_url(String(on_host["host"]), "~"))
 
 
-## Opens the form again with a failed clone's values.
+## Runs a failed clone again as it was started, in its place.
 func retry_clone(job: int) -> void:
 	var entry: Dictionary = _clones.get(job, {})
-	dismiss_clone(job)
 	if not entry.is_empty():
-		clone(String(entry["url"]), String(entry["path"]))
+		_run_clone(String(entry["url"]), String(entry["path"]), entry["options"], job)
+
+
+## Opens the form with a failed clone's values. Its card stays until the
+## changed clone starts in its place.
+func edit_clone(job: int) -> void:
+	var entry: Dictionary = _clones.get(job, {})
+	if not entry.is_empty():
+		clone(String(entry["url"]), String(entry["path"]), entry["options"])
+		_edited_clone = job
 
 
 ## The Settings folder for clones, the last one used, or the documents folder.
@@ -249,14 +269,40 @@ func _start_clone(fields: Dictionary) -> void:
 	var host: String = _clone_to.host()
 	if not host.is_empty() and bool(fields["forward"]) != Core.forward_agent(host):
 		Core.set_forward_agent(host, bool(fields["forward"]))
-	var job: int = Core.clone_repository(url, path,
-			{"branch": String(fields["branch"]), "submodules": bool(fields["submodules"])})
+	_run_clone(url, path, {"branch": String(fields["branch"]), "submodules": bool(fields["submodules"])},
+			_edited_clone)
+
+
+## Starts a clone, in the place of the failed clone `instead` (-1: after the
+## others).
+func _run_clone(url: String, path: String, options: Dictionary, instead: int) -> void:
+	var job: int = Core.clone_repository(url, path, options)
 	if job < 0:
 		_toast_error("Cannot clone", L10n.runtime_error(Core.start_error()))
 		return
-	_clones[job] = {"job": job, "url": url, "path": path, "name": path.replace("\\", "/").get_file(),
-		"percent": -1, "text": "", "error": ""}
+	var entry: Dictionary = {"job": job, "url": url, "path": path, "name": path.replace("\\", "/").get_file(),
+		"options": options, "percent": -1, "text": "", "error": "", "kind": "", "details": ""}
+	var kept: Dictionary[int, Dictionary] = {}
+	for other: int in _clones:
+		if other == instead:
+			kept[job] = entry
+		else:
+			kept[other] = _clones[other]
+	kept[job] = entry
+	_clones = kept
 	clones_changed.emit()
+
+
+## What a failed clone's card says: what is wrong with the remote when git's
+## words show it, else git's line.
+static func clone_error(error: Dictionary) -> String:
+	if String(error.get("kind", "")) == "remote_not_found":
+		return TranslationServer.translate("Check the URL or access")
+	var remote: String = L10n.remote_error(error)
+	if not remote.is_empty():
+		return remote
+	var message: String = String(error.get("message", ""))
+	return message if not message.is_empty() else String(TranslationServer.translate("The git operation failed."))
 
 
 # --- Create and Initialize folder -------------------------------------------
@@ -522,6 +568,88 @@ func remove(path: String) -> void:
 	_remove(path)
 
 
+## Clean up repositories…: a form with the entries whose folder is gone,
+## looked for as it opens. All are ticked but those on a drive that is not
+## connected; those on SSH hosts are left out.
+func clean_up() -> void:
+	_cleanup_list.clear()
+	_begin_cleanup()
+	_cleanup.add_subject(&"Folder", tr("Missing folders"), [{"text": tr("Checking…"), "busy": true}])
+	_cleanup.validator = func(_values: Dictionary) -> String: return "Checking…"
+	_cleanup.open()
+	Core.load_missing_repos()
+
+
+## The Clean up form (tests and visual scripts).
+func cleanup_form() -> FormDialog:
+	return _cleanup
+
+
+func _begin_cleanup() -> void:
+	_cleanup.begin("Clean up repositories", "Remove from list", _run_cleanup)
+	_cleanup.narrow()
+	_cleanup.set_ok_icon(AppTheme.icon(&"Remove"))
+
+
+func _on_missing_repos() -> void:
+	if not _cleanup.visible:
+		return
+	_cleanup_list = Core.missing_repos()
+	_begin_cleanup()
+	if _cleanup_list.is_empty():
+		_cleanup.add_note("No missing folders")
+		_cleanup.validator = func(_values: Dictionary) -> String: return "No missing folders"
+	else:
+		var paths: PackedStringArray = PackedStringArray()
+		for entry: Dictionary in _cleanup_list:
+			paths.append(String(entry["path"]))
+		var labels: PackedStringArray = Paths.short_labels(paths)
+		var items: Array[Dictionary] = []
+		for i: int in _cleanup_list.size():
+			var drive: String = String(_cleanup_list[i]["drive"])
+			var facts: Array[Dictionary] = []
+			if not drive.is_empty():
+				facts.append({"text": tr("%s not connected") % drive, "tone": &"warning"})
+			items.append({"key": "repo%d" % i, "value": drive.is_empty(), "icon": &"Folder", "text": labels[i],
+				"tooltip": paths[i], "facts": facts})
+		_cleanup.add_items(items)
+		_cleanup.add_note("Files are not touched.")
+		_cleanup.validator = _check_cleanup
+	_cleanup.revalidate()
+	_cleanup.fit()
+
+
+func _checked_missing(values: Dictionary) -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for i: int in _cleanup_list.size():
+		if bool(values.get("repo%d" % i, false)):
+			out.append(String(_cleanup_list[i]["path"]))
+	return out
+
+
+## The button counts what is ticked.
+func _check_cleanup(values: Dictionary) -> String:
+	var count: int = _checked_missing(values).size()
+	_cleanup.ok_button_text = tr("Remove %d from list") % count if count > 0 else tr("Remove from list")
+	return "" if count > 0 else "Nothing selected"
+
+
+## Removes the ticked entries in one step, with one Undo; then the tabs that
+## showed them close.
+func _run_cleanup(values: Dictionary) -> void:
+	var paths: PackedStringArray = _checked_missing(values)
+	var removed: int = Core.library_remove_all(paths)
+	if removed == 0:
+		return
+	if toasts != null:
+		var title: String = tr("Removed %s from the list") % _folder_name(paths[0]) if removed == 1 \
+				else tr("Removed %d repositories from the list") % removed
+		toasts.show_success(title, func() -> void: Core.library_undo_remove())
+	for path: String in paths:
+		if is_open.is_valid() and bool(is_open.call(path)) and close_repo.is_valid():
+			close_repo.call(path)
+
+
 func set_pinned(path: String, pinned: bool) -> void:
 	Core.library_pin(path, pinned)
 
@@ -649,7 +777,10 @@ func _on_job_finished(job: int, path: String, label: String, ok: bool, error: Di
 			clones_changed.emit()
 			clone_finished.emit(path)
 		else:
-			_clones[job]["error"] = String(error.get("message", "The git operation failed."))
+			_clones[job]["error"] = clone_error(error)
+			_clones[job]["kind"] = String(error.get("kind", ""))
+			var details: String = String(error.get("stderr", "")).strip_edges()
+			_clones[job]["details"] = details if not details.is_empty() else clone_error(error)
 			clones_changed.emit()
 		return
 	if job != _form_job:

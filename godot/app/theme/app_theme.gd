@@ -2663,7 +2663,7 @@ static func _add_home(theme: Theme, p: Palette) -> void:
 	_variation(theme, &"HomeColumn", &"VBoxContainer")
 	theme.set_constant(&"separation", &"HomeColumn", 12)
 	_variation(theme, &"HomeList", &"VBoxContainer")
-	theme.set_constant(&"separation", &"HomeList", 2)
+	theme.set_constant(&"separation", &"HomeList", 8)
 	_variation(theme, &"HomeSection", &"Label")
 	theme.set_color(&"font_color", &"HomeSection", p.text_muted)
 	theme.set_font(&"font", &"HomeSection", bold_font())
@@ -2702,13 +2702,36 @@ static func _add_home(theme: Theme, p: Palette) -> void:
 	for side: String in ["top", "bottom"]:
 		theme.set_constant(&"margin_" + side, &"HomeRowBox", 4)
 	_variation(theme, &"HomeCard", &"ChoiceRow")
+	# A clone's card is disabled (its buttons aren't) and looks the same.
+	theme.set_stylebox(&"disabled", &"HomeCard", theme.get_stylebox(&"normal", &"ChoiceRow"))
 	_variation(theme, &"HomeCardBox", &"ChoiceRowBox")
 	for side: String in ["top", "bottom"]:
 		theme.set_constant(&"margin_" + side, &"HomeCardBox", 8)
-	_variation(theme, &"HomeCloneRow", &"PanelContainer")
-	theme.set_stylebox(&"panel", &"HomeCloneRow", _box(p.surface, 6, Vector4(10, 6, 8, 6), p.border, 1))
-	theme.set_constant(&"recent_count", &"Home", 8)
-	theme.set_constant(&"card_width", &"Home", 210)
+	_variation(theme, &"HomeCardLine", &"HBoxContainer")
+	theme.set_constant(&"separation", &"HomeCardLine", 6)
+	_variation(theme, &"HomeCardFoot", &"HBoxContainer")
+	theme.set_constant(&"separation", &"HomeCardFoot", 16)
+	# The buttons on a card's third line: their text lines up with the lines
+	# above, the hover background reaches past it.
+	_variation(theme, &"HomeCardButton", &"Button")
+	for state: Array in [[&"normal", Color.TRANSPARENT], [&"hover", Color(p.text, 0.1)],
+			[&"pressed", Color(p.accent, 0.25)], [&"hover_pressed", Color(p.accent, 0.35)]]:
+		var card_button: StyleBoxFlat = _box(state[1], 4, Vector4(0, 2, 0, 2))
+		card_button.expand_margin_left = 6.0
+		card_button.expand_margin_right = 6.0
+		theme.set_stylebox(state[0], &"HomeCardButton", card_button)
+	for state: StringName in [&"font_color", &"font_hover_color", &"font_pressed_color", &"font_hover_pressed_color"]:
+		theme.set_color(state, &"HomeCardButton", p.accent_text)
+	_variation(theme, &"HomeCardIconButton", &"ToolbarButton")
+	for state: Array in [[&"normal", Color.TRANSPARENT], [&"hover", Color(p.text, 0.1)],
+			[&"pressed", Color(p.accent, 0.25)], [&"hover_pressed", Color(p.accent, 0.35)]]:
+		theme.set_stylebox(state[0], &"HomeCardIconButton", _box(state[1], 4, Vector4(4, 4, 4, 4)))
+	theme.set_constant(&"card_width", &"Home", 240)
+	theme.set_constant(&"card_line", &"Home", 24)
+	theme.set_constant(&"card_name_min", &"Home", 96)
+	# A card's list of worktrees: scrolls past this height.
+	theme.set_constant(&"worktrees_height", &"Home", 320)
+	theme.set_constant(&"worktrees_width", &"Home", 200)
 	theme.set_constant(&"scrollbar_gap", &"Home", 8)
 	_variation(theme, &"HomeCards", &"GridContainer")
 	theme.set_constant(&"h_separation", &"HomeCards", 8)
@@ -2717,7 +2740,6 @@ static func _add_home(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"margin", &"Home", 24)
 	theme.set_constant(&"icon_size", &"Home", 16)
 	theme.set_constant(&"no_match_height", &"Home", 180)
-	theme.set_constant(&"clone_text_width", &"Home", 220)
 	theme.set_constant(&"width", &"ScanDialog", 760)
 	# Activity (docs/ACTIVITY.md) shares Home's page, rows and sections: its
 	# top bar, a repository's heading within a day and the branch column.

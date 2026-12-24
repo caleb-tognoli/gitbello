@@ -147,7 +147,8 @@ func _check_clone(main: Main, repo: String) -> void:
 	expect(await wait_until(func() -> bool:
 		return ops.clones().size() == 1 and not String(ops.clones()[0]["error"]).is_empty()), "it fails with its row")
 	await get_tree().process_frame
-	expect(_button(main.home(), "Open terminal") != null, "a host's failed clone has Open terminal")
+	expect(main.home().clone_card(int(ops.clones()[0]["job"])).find_child("Terminal", true, false) != null,
+			"a host's failed clone has Open terminal")
 	ops.dismiss_clone(int(ops.clones()[0]["job"]))
 	Core.library_remove(cloned)
 

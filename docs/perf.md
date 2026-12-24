@@ -126,8 +126,27 @@ scan     14 repositories (13 not bare) in 3.1 ms
 summary  13 of 13 in 872 ms, first after 93 ms, 134 ms each
 ```
 
-Home only asks for the rows and cards on screen, a screenful at a time, and
-each status arrives on its own, so the first rows fill in within ~100 ms.
+Home only asks for the cards on screen, a screenful at a time, and
+each status arrives on its own, so the first cards fill in within ~100 ms.
+
+The linked worktrees are read after the summaries, in the same two slots
+(`linked`, 2026-12-24, same machine; the second run, with git's files in the
+disk cache):
+
+```text
+C:\caleb\dev, depth 3
+scan     17 repositories (16 not bare) in 2.6 ms
+summary  16 of 16 in 1091 ms, first after 114 ms, 136 ms each
+linked   7 worktrees of 16 repositories in 494 ms more
+
+7 throwaway repositories, one with 12 linked worktrees and one with 4
+scan     7 repositories (7 not bare) in 73.2 ms
+summary  7 of 7 in 416 ms, first after 99 ms, 119 ms each
+linked   17 worktrees of 7 repositories in 626 ms more
+```
+
+A first run on `C:\caleb\dev` took 1775 ms for the summaries and 672 ms more
+for the worktrees.
 
 ## Activity
 

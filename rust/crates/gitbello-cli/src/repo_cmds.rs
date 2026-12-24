@@ -1,6 +1,7 @@
 //! Repository read commands: status, refs, worktrees, stashes, diff,
 //! compare, op-state, watch and config.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -586,7 +587,8 @@ pub fn config(args: &[String]) -> Result<()> {
 
 /// `home-bench <folder> [--depth N] [--max N]`: what Home does with the
 /// repositories under a folder, read-only: a scan, then the summaries of at
-/// most `--max` of them (default 50) through the runtime, a few at a time.
+/// most `--max` of them (default 50) and their linked worktrees through the
+/// runtime, a few at a time.
 pub fn home_bench(args: &[String]) -> Result<()> {
     use gitbello_core::runtime::{Runtime, RuntimeEvent, SUMMARY_JOBS};
     use gitbello_core::scan;
@@ -639,12 +641,15 @@ pub fn home_bench(args: &[String]) -> Result<()> {
     let started = Instant::now();
     rt.load_summaries(&paths);
     let (mut first, mut loaded) = (None, 0usize);
+    let mut listed: HashSet<PathBuf> = HashSet::new();
     let deadline = started + Duration::from_secs(300);
     while loaded < paths.len() && Instant::now() < deadline {
         for event in rt.poll() {
             if matches!(event, RuntimeEvent::SummaryLoaded { .. }) {
                 loaded += 1;
                 first.get_or_insert_with(|| started.elapsed());
+            } else if let RuntimeEvent::HomeWorktreesChanged { repo } = event {
+                listed.insert(repo);
             }
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -657,6 +662,37 @@ pub fn home_bench(args: &[String]) -> Result<()> {
         all.as_secs_f64() * 1e3,
         first.as_secs_f64() * 1e3,
         all.as_secs_f64() * 1e3 / loaded.max(1) as f64 * SUMMARY_JOBS as f64
+    );
+
+    // The linked worktrees: listed per readable repository, then read.
+    let readable: Vec<&PathBuf> = paths
+        .iter()
+        .filter(|p| {
+            rt.summary(p)
+                .is_some_and(|s| !s.missing && s.error.is_none() && s.connect_error.is_none())
+        })
+        .collect();
+    let read = |rt: &Runtime, listed: &HashSet<PathBuf>| {
+        readable.iter().all(|p| listed.contains(*p))
+            && readable.iter().all(|p| {
+                rt.home_worktrees(p)
+                    .iter()
+                    .all(|w| w.missing || w.badge.is_some())
+            })
+    };
+    while !read(&rt, &listed) && Instant::now() < deadline {
+        for event in rt.poll() {
+            if let RuntimeEvent::HomeWorktreesChanged { repo } = event {
+                listed.insert(repo);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let worktrees: usize = readable.iter().map(|p| rt.home_worktrees(p).len()).sum();
+    println!(
+        "linked   {worktrees} worktrees of {} repositories in {:.0} ms more",
+        readable.len(),
+        (started.elapsed() - all).as_secs_f64() * 1e3
     );
     Ok(())
 }

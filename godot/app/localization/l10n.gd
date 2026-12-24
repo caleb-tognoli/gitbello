@@ -91,3 +91,19 @@ func config_error(error: String) -> String:
 			return TranslationServer.translate("`%s` must be %s") % [
 				error.substr(1, separator - 1), TranslationServer.translate(error.substr(separator + 10))]
 	return error
+
+
+## Why a remote could not be reached or signed in to (`error`'s `kind` and
+## `host`), or "" for other errors.
+func remote_error(error: Dictionary) -> String:
+	var host: String = String(error.get("host", ""))
+	match String(error.get("kind", "")):
+		"offline":
+			if host.is_empty():
+				return TranslationServer.translate("Can't reach the remote")
+			return TranslationServer.translate("Can't reach %s") % host
+		"auth_failed":
+			if host.is_empty():
+				return TranslationServer.translate("Sign-in failed")
+			return TranslationServer.translate("Sign-in to %s failed") % host
+	return ""
