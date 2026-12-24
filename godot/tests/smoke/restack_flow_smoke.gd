@@ -6,13 +6,12 @@ extends SmokeTest
 ## - the dialog's and the undo strip's texts from hand-built checks (no
 ##   repository): up to date, a blocker, merged and leaving rows, a stop,
 ##   after the conflict, restacked and stopped;
-## - a stack across worktrees: the rows, the apply and the undo strip, ×
-##   keeping it closed; a merged bottom branch (the merged strip), the undo
-##   strip in its place with Delete feat-a deleting the branch and its
-##   worktree;
+## - a stack across worktrees with a merged bottom branch: the merged strip,
+##   the rows, the apply, the undo strip in its place with Delete feat-a
+##   opening its form, and Undo;
 ## - a conflict: the rows, "Restack and resolve…", wt-b selected on Changes
-##   with the banner naming the Restack, Continue carrying on (the undo strip
-##   there), Undo.
+##   with the banner naming the Restack, the note in the other worktree with
+##   Show going back there.
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -72,7 +71,7 @@ func _texts() -> void:
 	expect_eq(StackBar.undo_text_of(1, "main", true), "Restack stopped: 1 branch moved", "stopped")
 
 
-## main › feat-a (pushed, wt-a) › feat-b (pushed) › feat-c (wt-c, open).
+## main › feat-a (pushed, wt-a, merged) › feat-b (pushed) › feat-c (wt-c, open).
 func _flow(main: Main, root: String) -> void:
 	var repo: String = root.path_join("repo")
 	var wt_a: String = root.path_join("wt-a")
@@ -80,42 +79,25 @@ func _flow(main: Main, root: String) -> void:
 	_build_chain(root, 3, true)
 	_git(repo, ["worktree", "add", "-q", wt_a, "feat-a"])
 	_git(repo, ["worktree", "add", "-q", wt_c, "feat-c"])
-	_commit(repo, "m.txt", "m\n", "main moves on")
+	_git(repo, ["merge", "-q", "--no-ff", "-m", "Merge feat-a", "feat-a"])
 	var page: RepoTab = main.open_repo(wt_c)
 	var view: WorktreeView = page.active_view()
 	var bar: StackBar = view.stack_bar()
 	var flows: StackFlows = page.ops().stack_flows()
 	page.show_view(WorktreeView.View.HISTORY)
 	expect(await wait_until(func() -> bool: return bar.bar_shown()), "the stack bar shows")
+	expect(await wait_until(func() -> bool: return bar.strip_text() == "feat-a was merged"), "the merged strip")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.restack")), "Restack is enabled")
-
-	# The rows, the apply, the undo strip and ×.
+	var b_before: String = _git(repo, ["rev-parse", "feat-b"])
 	page.ops().restack("feat-c")
 	expect(await wait_until(func() -> bool:
 		return flows.check_form.visible and not flows.check().is_empty() and bool(flows.check()["can_apply"])),
 			"a clean check")
 	var lines: PackedStringArray = flows.dialog_lines()
-	expect(lines.size() == 3 and lines[0] == "feat-a: 1 commit, 1 pushed, wt-a" and lines[1] == "feat-b: 1 commit, 1 pushed"
-			and lines[2] == "feat-c: 1 commit, wt-c", "a row per branch with its facts: %s" % [lines])
-	expect_eq(flows.check_form.get_ok_button().text, "Restack 3 branches", "OK counts them")
-	expect(flows.check_form.submit(), "Restack runs")
-	expect(await wait_until(func() -> bool: return bar.undo_text() == "Restacked 3 branches onto main"), "the undo strip")
-	expect(_is_ancestor(repo, "main", "feat-a") and _is_ancestor(repo, "feat-b", "feat-c"), "the stack is on main")
-	expect(not bar.delete_button().visible, "nothing merged: no Delete")
-	bar.undo_close_button().pressed.emit()
-	expect(bar.undo_text().is_empty(), "× closes it")
-	bar.refresh()
-	expect(bar.undo_text().is_empty(), "not even on a refresh")
-
-	# feat-a merged: the merged strip, then the undo strip in its place with
-	# Delete feat-a, which deletes its worktree too.
-	_git(repo, ["merge", "-q", "--no-ff", "-m", "Merge feat-a", "feat-a"])
-	expect(await wait_until(func() -> bool: return bar.strip_text() == "feat-a was merged"), "the merged strip")
-	page.ops().restack("feat-c")
-	expect(await wait_until(func() -> bool:
-		return flows.check_form.visible and not flows.check().is_empty() and bool(flows.check()["can_apply"])),
-			"the check")
-	expect(flows.dialog_lines()[0] == "feat-a: merged · leaves the stack", "feat-a leaves: %s" % [flows.dialog_lines()])
+	expect(lines.size() == 3 and lines[0] == "feat-a: merged · leaves the stack"
+			and lines[1].begins_with("feat-b: 1 commit, 1 pushed") and lines[2] == "feat-c: 1 commit, wt-c",
+			"a row per branch with its facts: %s" % [lines])
+	expect_eq(flows.check_form.get_ok_button().text, "Restack 2 branches", "OK counts those that move")
 	expect(flows.check_form.submit(), "Restack runs")
 	expect(await wait_until(func() -> bool: return bar.undo_text() == "Restacked 2 branches onto main"),
 			"the undo strip: %s" % bar.undo_text())
@@ -127,28 +109,29 @@ func _flow(main: Main, root: String) -> void:
 	expect(form.item_texts().has("wt-a"), "it deletes feat-a's worktree: %s" % [form.item_texts()])
 	expect(await wait_until(func() -> bool: return bool(form.values().get("delete_branch", false))),
 			"and the merged branch with it")
-	expect(form.submit(), "Delete runs")
-	var gone: bool = await wait_until(func() -> bool: return _git(repo, ["branch", "--list", "feat-a"]).is_empty())
-	expect(gone, "feat-a is deleted: %s %s" % [main.toasts().toast_texts(), main.toasts().toast_messages()])
-	expect(await wait_until(func() -> bool: return not DirAccess.dir_exists_absolute(wt_a)), "with its worktree")
+	form.hide()
+	expect_eq(bar.undo_text(), "Restacked 2 branches onto main", "the strip stays")
+	bar.undo_button().pressed.emit()
+	expect(await wait_until(func() -> bool: return _git(repo, ["rev-parse", "feat-b"]) == b_before), "Undo")
 
 
-## main moves f2.txt so feat-b's replay conflicts; feat-b is in wt-b.
+## main moves f2.txt so feat-b's replay conflicts; feat-b is in wt-b and
+## feat-a in the main worktree.
 func _conflict(main: Main, root: String) -> void:
 	var repo: String = root.path_join("repo")
 	var wt_b: String = root.path_join("wt-b")
 	_build_chain(root, 3, false)
 	_commit(repo, "f2.txt", "main's two\n", "main moves f2")
 	_git(repo, ["worktree", "add", "-q", wt_b, "feat-b"])
+	_git(repo, ["checkout", "-q", "feat-a"])
 	var page: RepoTab = main.open_repo(repo)
 	var flows: StackFlows = page.ops().stack_flows()
 	page.show_view(WorktreeView.View.HISTORY)
 	expect(await wait_until(func() -> bool: return page.session.is_ready()), "the repository opens")
-
-	var a_before: String = _git(repo, ["rev-parse", "feat-a"])
+	var bar: StackBar = page.active_view().stack_bar()
 	await _start_conflict(page, flows)
 	var lines: PackedStringArray = flows.dialog_lines()
-	expect(lines.size() == 3 and lines[0] == "feat-a: 1 commit" and lines[1].begins_with("feat-b: Stops at ")
+	expect(lines.size() == 3 and lines[0] == "feat-a: 1 commit, repo" and lines[1].begins_with("feat-b: Stops at ")
 			and lines[1].ends_with("“f2 b”, wt-b") and lines[2] == "feat-c: after the conflict",
 			"the rows: %s" % [lines])
 	expect_eq(flows.check_form.get_ok_button().text, "Restack and resolve…", "OK says it stops")
@@ -161,17 +144,15 @@ func _conflict(main: Main, root: String) -> void:
 		return (view_b.banner_text().begins_with("Restacking: rebasing feat-b onto feat-a")
 				and view_b.banner_text().contains("feat-c follows after Continue"))), "the banner: %s" % view_b.banner_text())
 
-	write_file(wt_b.path_join("f2.txt"), "both\n")
-	_git(wt_b, ["add", "f2.txt"])
-	view_b.session.refresh()
-	expect(await wait_until(func() -> bool:
-		return view_b.continue_button().visible and not view_b.continue_button().disabled), "resolved: Continue")
-	view_b.continue_operation()
-	expect(await wait_until(func() -> bool: return view_b.stack_bar().undo_text() == "Restacked 3 branches onto main"),
-			"Continue carries on and the undo strip shows there: %s" % view_b.stack_bar().undo_text())
-	expect(_is_ancestor(repo, "main", "feat-a") and _is_ancestor(repo, "feat-b", "feat-c"), "the stack is on main")
-	view_b.stack_bar().undo_button().pressed.emit()
-	expect(await wait_until(func() -> bool: return _git(repo, ["rev-parse", "feat-a"]) == a_before), "Undo")
+	# The other worktree says where the Restack waits.
+	expect(view_b.stack_bar().note_text().is_empty(), "where it waits there is no note")
+	expect(page.show_worktree(repo), "back in the main worktree")
+	expect(await wait_until(func() -> bool: return bar.note_text() == "Restack paused at feat-b"),
+			"the note shows there: %s" % bar.note_text())
+	bar.show_button().pressed.emit()
+	expect(await wait_until(func() -> bool: return Paths.same(page.active_view().session.toplevel(), wt_b)),
+			"Show opens feat-b's worktree")
+	_git(wt_b, ["rebase", "--abort"])
 
 
 func _start_conflict(page: RepoTab, flows: StackFlows) -> void:
@@ -221,11 +202,6 @@ func _commit(repo: String, file: String, text: String, message: String) -> void:
 	write_file(repo.path_join(file), text)
 	_git(repo, ["add", file])
 	_git(repo, ["commit", "-q", "-m", message])
-
-
-static func _is_ancestor(repo: String, ancestor: String, of: String) -> bool:
-	var output: Array = []
-	return OS.execute("git", PackedStringArray(["-C", repo, "merge-base", "--is-ancestor", ancestor, of]), output) == 0
 
 
 ## Runs git in `repo` and returns its output, trimmed.

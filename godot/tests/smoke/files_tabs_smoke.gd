@@ -242,9 +242,7 @@ func _build_repo(repo: String) -> void:
 	_write(repo, "README.md", "# Title\n\nSome text.\n")
 	for index: int in 12:
 		_write(repo, "many/file_with_a_long_name_%02d.txt" % index, "%d\n" % index)
-	var file: FileAccess = FileAccess.open(repo.path_join("data.bin"), FileAccess.WRITE)
-	file.store_buffer(PackedByteArray([0, 1, 2, 3, 0, 255]))
-	file.close()
+	write_bytes(repo.path_join("data.bin"), PackedByteArray([0, 1, 2, 3, 0, 255]))
 	_write(repo, "empty.txt", "")
 	_write(repo, ".gitignore", "logs/\n")
 	DirAccess.make_dir_recursive_absolute(repo.path_join("logs"))
@@ -256,9 +254,7 @@ func _build_repo(repo: String) -> void:
 
 
 func _write(repo: String, path: String, text: String) -> void:
-	var file: FileAccess = FileAccess.open(repo.path_join(path), FileAccess.WRITE)
-	file.store_string(text)
-	file.close()
+	write_file(repo.path_join(path), text)
 
 
 func _git(repo: String, args: Array) -> String:

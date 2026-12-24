@@ -63,7 +63,7 @@ func _check(main: Main, repo: String) -> void:
 	expect(not Actions.is_visible(&"repo.trust_folder"), "Trust this folder leaves the palette")
 	expect(await wait_until(func() -> bool: return not _status_text(home, repo).contains("Not trusted")),
 			"Home's row is read again")
-	var global: String = FileAccess.get_file_as_string(OS.get_environment("GIT_CONFIG_GLOBAL"))
+	var global: String = read_file(OS.get_environment("GIT_CONFIG_GLOBAL"))
 	expect(global.contains("[safe]") and global.contains("untrusted repo"), "the folder is in safe.directory")
 
 

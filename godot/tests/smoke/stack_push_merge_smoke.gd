@@ -12,7 +12,7 @@ extends SmokeTest
 ##   force-pushed").
 ## - Rebasing feat-a onto main: Move branches above (2) with the rows of
 ##   feat-b and feat-c, "Restack 3 branches"; off, a plain rebase; on, OK
-##   restacks (the undo strip).
+##   restacks (the undo strip, × keeping it closed).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -45,7 +45,6 @@ func run() -> void:
 	# feat-a rewritten, feat-c moves on: the confirmation.
 	_git(repo, ["commit", "-q", "--amend", "-m", "a rewritten"])
 	_commit(wt_c, "c2.txt", "c2\n", "c2")
-	var remote_a: String = _git(repo, ["rev-parse", "refs/remotes/origin/feat-a"])
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.push")), "something to push")
 	main.toasts().close_all()
 	Actions.run_action(&"stack.push")
@@ -59,12 +58,8 @@ func run() -> void:
 	expect(await wait_until(func() -> bool:
 		return main.toasts().toast_texts().has("Pushed feat-c  ·  feat-a not force-pushed")),
 			"the toast says what was left out: %s" % [main.toasts().toast_texts()])
-	expect_eq(_git(repo, ["ls-remote", "origin", "refs/heads/feat-a"]).get_slice("\t", 0), remote_a, "feat-a stays")
-	expect_eq(_git(repo, ["ls-remote", "origin", "refs/heads/feat-c"]).get_slice("\t", 0),
-			_git(repo, ["rev-parse", "feat-c"]), "feat-c is pushed")
 
 	# Move branches above.
-	var a_tip: String = _git(repo, ["rev-parse", "feat-a"])
 	var moved: String = _git(repo, ["commit-tree", "-p", "main", "-m", "main moves on", "main^{tree}"])
 	_git(repo, ["update-ref", "refs/heads/main", moved])
 	var ops: RepoOps = page.ops()
@@ -88,21 +83,20 @@ func run() -> void:
 	expect(not ok.disabled, "Restack can run")
 	dialog.stack_box().button_pressed = false
 	expect(dialog.stack_lines().is_empty() and not ok.text.begins_with("Restack"), "off: a plain rebase (%s)" % ok.text)
-	dialog.stack_box().button_pressed = true
-	dialog.hide()
 
 	# On: OK restacks.
-	ops.merge_into_current("refs/heads/main", "main")
-	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "once more")
-	dialog.set_strategy("rebase")
+	dialog.stack_box().button_pressed = true
 	expect(await wait_until(func() -> bool: return ok.text == "Restack 3 branches" and not ok.disabled),
 			"ready (%s)" % _check_state(dialog, page.session, arrived[0]))
 	ok.pressed.emit()
 	var bar: StackBar = page.active_view().stack_bar()
 	expect(await wait_until(func() -> bool: return bar.undo_text() == "Restacked 3 branches onto main"),
 			"Restack runs and the undo strip shows: %s" % bar.undo_text())
-	expect(_git(repo, ["rev-parse", "feat-a"]) != a_tip and _is_ancestor(repo, "main", "feat-a")
-			and _is_ancestor(repo, "feat-b", "feat-c"), "the stack is on main")
+	expect(not bar.delete_button().visible, "nothing merged: no Delete")
+	bar.undo_close_button().pressed.emit()
+	expect(bar.undo_text().is_empty(), "× closes it")
+	bar.refresh()
+	expect(bar.undo_text().is_empty(), "and it stays closed on a refresh")
 
 	while main.tab_count() > 0:
 		main.close_tab(0)
@@ -172,11 +166,6 @@ func _commit(repo: String, file: String, text: String, message: String) -> void:
 	write_file(repo.path_join(file), text)
 	_git(repo, ["add", file])
 	_git(repo, ["commit", "-q", "-m", message])
-
-
-static func _is_ancestor(repo: String, ancestor: String, of: String) -> bool:
-	var output: Array = []
-	return OS.execute("git", PackedStringArray(["-C", repo, "merge-base", "--is-ancestor", ancestor, of]), output) == 0
 
 
 ## Runs git in `repo` and returns its output, trimmed.

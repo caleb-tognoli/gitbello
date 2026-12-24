@@ -11,6 +11,9 @@ extends Node
 const FAKE_APPS: Dictionary = {"apps": {"*": {"default": {"id": "default-app", "name": "Default app"}}}}
 
 var failures: PackedStringArray = PackedStringArray()
+var _began_at: int = int(Time.get_unix_time_from_system())
+## The failed git runs already printed (`Core.git_log_rows` ids).
+var _printed_runs: Dictionary[int, bool] = {}
 
 
 func run() -> void:
@@ -31,6 +34,18 @@ func expect_eq(actual: Variant, expected: Variant, message: String) -> void:
 func _fail(message: String) -> void:
 	failures.append(message)
 	printerr("  ! %s: %s" % [get_script().resource_path.get_file(), message])
+	_print_failed_runs()
+
+
+## Prints the git runs that failed since the test began, once each: often
+## the reason a wait ran out.
+func _print_failed_runs() -> void:
+	for row: Dictionary in Core.git_log_rows(0, 60):
+		var id: int = int(row.get("id", 0))
+		if String(row.get("state", "")) != "failed" or int(row.get("started", 0)) < _began_at or _printed_runs.has(id):
+			continue
+		_printed_runs[id] = true
+		printerr("    git log: %s failed: %s" % [row.get("label", ""), String(row.get("error", "")).c_escape().left(400)])
 
 
 ## Waits up to `timeout_ms` (frames keep running) for `condition`; returns
@@ -71,14 +86,20 @@ func type_text(text: String) -> void:
 		get_viewport().push_input(event)
 
 
+## Reads and writes go through the core, never `FileAccess`, whose open files
+## can make git's own writes fail on Windows (see `TestFiles`).
 static func write_file(path: String, text: String) -> void:
-	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
-	file.store_string(text)
-	file.close()
+	write_bytes(path, text.to_utf8_buffer())
+
+
+static func write_bytes(path: String, bytes: PackedByteArray) -> void:
+	var error: String = TestFiles.write(path, bytes)
+	if not error.is_empty():
+		push_error("cannot write %s: %s" % [path, error])
 
 
 static func read_file(path: String) -> String:
-	return FileAccess.get_file_as_string(path)
+	return TestFiles.read(path)
 
 
 ## The `--fixtures=<dir>` argument from `cargo xtask smoke`, or "".

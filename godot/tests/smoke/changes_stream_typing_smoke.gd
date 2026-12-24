@@ -166,7 +166,7 @@ func run() -> void:
 	bar.replace_all()
 	expect(_dialog_says("|Save|Discard|b.txt"), "Replace all asks about b.txt's typing: %s" % _dialog_text())
 	_unsaved.answer("discard")
-	var read: Callable = func(path: String) -> String: return FileAccess.get_file_as_string(repo.path_join(path))
+	var read: Callable = func(path: String) -> String: return read_file(repo.path_join(path))
 	expect(await wait_until(func() -> bool: return String(read.call("d.txt")).contains("pin"), 10_000),
 			"Replace all writes d.txt")
 	expect(String(read.call("a.txt")).contains("a line 10 pin"), "and a.txt")

@@ -128,12 +128,17 @@ How `quick` picks: a core source picks the test modules named after it
 (`src/runtime/branch_delete.rs` → `branch_delete::`) or listed for it in
 `CORE_ALIASES` in `rust/xtask/src/quick.rs`; a shared core file (`runtime.rs`,
 `backend.rs`, `jobs.rs`, `lib.rs`, … in `CORE_HUBS`) picks the modules that name the
-items around its changed lines, else the items that use them; shared test code, a
-workspace build file or a file no rule covers runs every module. A script or scene picks
-the smoke tests that name its `class_name` or file name, else those named after its
-folder; a gdext function picks the smoke tests of the scripts that call it;
-`project.godot` and the smoke runner pick every smoke test. A new core source needs a
-`CORE_ALIASES` row unless its name already names a module (xtask's tests check).
+items around its changed lines, else those that name what uses them there or the core
+sources that use them; an item that more than one module in six names (`Runtime::new`)
+picks the few in `CORE_BROAD` instead. Shared test code, a workspace build file or a file
+no rule covers runs every module. A script or scene picks the smoke tests that name its
+`class_name` or file name, else those named after its folder. One that more than one test
+in twelve names (`Main`, `AppTheme`) picks only those named after it and those that name a
+function you changed or what calls it, with the shell's four (`SHELL_SMOKE`) for the ones
+over half the tests open. A gdext function picks the smoke tests of the scripts that call
+it (the shell's when over 15 do); `project.godot` and the smoke runner pick every smoke
+test. Names in comments and strings don't count. A new core source needs a `CORE_ALIASES`
+row unless its name already names a module (xtask's tests check).
 
 ### Flaky tests
 
@@ -143,6 +148,8 @@ passes and prints a `FLAKY` line for each with its first failure. Nothing is rep
 more than 5 tests failed, when a unit test or the compile pass failed, or when the output
 does not say which test it was. `smoke --only` and `--tests` never replay: use them to look
 into a failure (each shard prints the `--tests` line that runs it again in the same order).
+Under a failed smoke check, `git log:` lines name the git runs that failed since the test
+began: often the reason a wait ran out.
 
 - A `FLAKY` line is a finding, not a pass: name it in the review summary or pull request.
   If your change touches what the test covers, look into it before landing; a test that
@@ -185,6 +192,9 @@ into a failure (each shard prints the `--tests` line that runs it again in the s
   and UI state the tests before it changed (`Core.restore_settings`) and gives the
   window the app's minimum size, so a test that fails halfway leaves nothing on for
   the next, and none depends on which tests ran before it. Add one for each UI feature.
+  Read and write repository files with `read_file` and `write_file`, never `FileAccess`
+  (an xtask test checks this): Windows lets nobody replace a file open through it, and a
+  git process started meanwhile inherits the open file and keeps it until it ends.
 - **Visual and performance scripts:** `godot/tests/visual/` captures screenshots of a
   feature in both themes and `godot/tests/perf/` times hot paths. Each script's header
   says what it expects; [AGENTS.md](AGENTS.md) lists them all with their arguments.

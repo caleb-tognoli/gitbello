@@ -1343,6 +1343,9 @@ pub struct RepoState {
     /// [`Selection::line_states`] of the Changes diff, per line.
     diff_picks: Vec<PickState>,
     worktree_badges: HashMap<PathBuf, Badge>,
+    /// Badges other open worktrees set from their own status since the last
+    /// read of every badge started: that read may be older.
+    badges_meanwhile: HashMap<PathBuf, Badge>,
     diff: Option<DiffState>,
     /// The Changes diff's file being edited (see [`draft`]).
     draft: Option<DraftSlot>,
@@ -1527,6 +1530,7 @@ impl RepoState {
             amend: None,
             diff_picks: Vec::new(),
             worktree_badges: HashMap::new(),
+            badges_meanwhile: HashMap::new(),
             diff: None,
             draft: None,
             save_undo: Vec::new(),
@@ -7123,6 +7127,9 @@ impl Runtime {
             return;
         }
         if let Some(refresh) = RefreshKind::from_label(&label) {
+            if refresh == RefreshKind::WorktreeBadges && matches!(kind, EventKind::Started) {
+                state.badges_meanwhile.clear();
+            }
             if refresh == RefreshKind::Status
                 && matches!(kind, EventKind::Finished(_) | EventKind::Cancelled)
             {
@@ -7222,7 +7229,8 @@ impl Runtime {
                                     .find(|(path, _)| normalize(path) == top)
                             });
                             match (entry, &badge) {
-                                (Some((_, old)), Some(badge)) => {
+                                (Some((path, old)), Some(badge)) => {
+                                    other.badges_meanwhile.insert(path.clone(), badge.clone());
                                     if old != badge {
                                         *old = badge.clone();
                                         out.push(RuntimeEvent::Updated {
@@ -7736,6 +7744,11 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         }
         JobOutput::WorktreeBadges(badges) => {
             state.worktree_badges = badges.into_iter().collect();
+            for (path, badge) in state.badges_meanwhile.drain() {
+                if let Some(old) = state.worktree_badges.get_mut(&path) {
+                    *old = badge;
+                }
+            }
         }
         JobOutput::Opened { .. }
         | JobOutput::Cleanup(_)
@@ -9886,5 +9899,64 @@ mod refresh_order_tests {
         let refs = JobOutput::Refs(Vec::new(), Vec::new());
         rt.apply(landed(&key, 2, RefreshKind::Refs, refs), &mut out);
         assert!(rt.repo(&key).is_some_and(|s| s.refs().is_some()));
+    }
+
+    /// A read of every worktree's badge that started before another open
+    /// worktree's own status landed may hold that one's older badge.
+    #[test]
+    fn a_slow_badge_read_keeps_the_badges_set_meanwhile() {
+        let mut rt = Runtime::new(Config::default(), None).expect("git");
+        let (main, linked) = (PathBuf::from("badges-main"), PathBuf::from("badges-linked"));
+        for key in [&main, &linked] {
+            let mut state = RepoState::new(key.clone());
+            state.toplevel = Some(key.clone());
+            state.paths = Some(crate::repo::RepoPaths {
+                git_dir: PathBuf::from("badges-git"),
+                common_dir: PathBuf::from("badges-git"),
+                bare: false,
+            });
+            state.worktrees = Some(
+                [&main, &linked]
+                    .map(|path| Worktree {
+                        path: path.clone(),
+                        head: None,
+                        branch: None,
+                        bare: false,
+                        detached: false,
+                        locked: None,
+                        prunable: None,
+                        is_main: path == &main,
+                    })
+                    .into(),
+            );
+            rt.repos.insert(key.clone(), state);
+        }
+        let read = || {
+            let clean = |path: &PathBuf| (path.clone(), Badge::default());
+            JobOutput::WorktreeBadges([&main, &linked].map(clean).into())
+        };
+        let started = |job| Event {
+            kind: EventKind::Started,
+            ..landed(&main, job, RefreshKind::WorktreeBadges, JobOutput::Done)
+        };
+        let changed = |rt: &Runtime| {
+            let badge = rt.repo(&main).and_then(|s| s.worktree_badge(&linked));
+            badge.map(|b| b.changed)
+        };
+        let mut out = Vec::new();
+        let kind = RefreshKind::WorktreeBadges;
+        rt.apply(landed(&main, 1, kind, read()), &mut out);
+
+        rt.apply(started(2), &mut out);
+        let edited = status(&["a.txt"]);
+        rt.apply(landed(&linked, 3, RefreshKind::Status, edited), &mut out);
+        assert_eq!(changed(&rt), Some(1), "from its own status");
+        rt.apply(landed(&main, 2, kind, read()), &mut out);
+        assert_eq!(changed(&rt), Some(1), "the older read does not undo it");
+
+        // One that starts later is newer.
+        rt.apply(started(4), &mut out);
+        rt.apply(landed(&main, 4, kind, read()), &mut out);
+        assert_eq!(changed(&rt), Some(0), "a later read");
     }
 }

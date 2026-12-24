@@ -5,10 +5,9 @@ extends SmokeTest
 ## the commits each adds and the fork's card, only in History and Changes;
 ## Stack ▸ in a member's menu, Stack on… alone in another branch's, none in
 ## the base's; ⋯; the amber mark when feat-a moves on; Restack
-## greyed by local changes in a worktree of the stack but not in another;
-## Stack on… and Remove from stack; the merged strip with × remembered; and
-## "Restack paused at feat-b" with Show in the other worktree while a
-## Restack waits on a conflict. Skipped without `--fixtures`.
+## greyed by local changes in a worktree of the stack; Stack on… and Remove
+## from stack; the merged strip with × remembered (a Restack and its paused
+## note are in `restack_flow_smoke`). Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -21,7 +20,6 @@ func run() -> void:
 	var root: String = fixtures.path_join("stack bar")
 	var repo: String = root.path_join("repo")
 	var wt_a: String = root.path_join("wt-a")
-	var wt_other: String = root.path_join("wt-other")
 	_build_stack(root)
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
@@ -84,21 +82,13 @@ func run() -> void:
 		"Out of date with feat-a · Restack"]), "its card says so")
 	expect(not bool(bar.chips()[1].texts()["out_of_date"]), "feat-a has no mark")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.restack")), "Restack is enabled")
-	# Local changes in an unrelated worktree don't grey Restack; in one of the
-	# stack's they do.
-	# Worktrees not open here are read again on a refresh (or a fetch).
-	write_file(wt_other.path_join("README.md"), "edited\n")
-	session.refresh()
-	expect(await wait_until(func() -> bool: return _tracked(session, "other") > 0), "the other worktree has changes")
-	expect(Actions.is_enabled(&"stack.restack"), "Restack stays enabled")
+	# Local changes in one of the stack's worktrees grey Restack. Worktrees
+	# not open here are read again on a refresh (or a fetch).
 	write_file(wt_a.path_join("a.txt"), "edited\n")
 	session.refresh()
 	expect(await wait_until(func() -> bool: return not Actions.is_enabled(&"stack.restack")),
 			"changes in feat-a's worktree grey Restack")
 	expect(Actions.disabled_reason(&"stack.restack").ends_with("has local changes"), "and it says where")
-	_git(wt_a, ["checkout", "--", "a.txt"])
-	session.refresh()
-	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"stack.restack")), "Restack is back")
 
 	# Stack on… and Remove from stack.
 	view.open_stack_picker("feat-a")
@@ -136,54 +126,13 @@ func run() -> void:
 
 	while main.tab_count() > 0:
 		main.close_tab(0)
-	await get_tree().process_frame
-
-	await _paused(main, fixtures.path_join("stack paused"))
-	while main.tab_count() > 0:
-		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
 
 
-## A Restack stopped on a conflict in feat-b's worktree: the note in the
-## other worktree, and Show going there.
-func _paused(main: Main, root: String) -> void:
-	var repo: String = root.path_join("repo")
-	var wt_b: String = root.path_join("wt-b")
-	DirAccess.make_dir_recursive_absolute(repo)
-	_init_repo(repo)
-	_commit(repo, "f.txt", "one\n", "base")
-	_git(repo, ["checkout", "-q", "-b", "feat-a"])
-	_commit(repo, "a.txt", "a\n", "a")
-	var a_tip: String = _git(repo, ["rev-parse", "HEAD"])
-	_git(repo, ["branch", "feat-b"])
-	_git(repo, ["config", "branch.feat-b.gitbelloParent", "feat-a"])
-	_git(repo, ["config", "branch.feat-b.gitbelloParentTip", a_tip])
-	_git(repo, ["worktree", "add", "-q", wt_b, "feat-b"])
-	_commit(wt_b, "f.txt", "two\n", "b")
-	_commit(repo, "f.txt", "three\n", "a moves on")
-	var page: RepoTab = main.open_repo(repo)
-	var session: RepoSession = page.session
-	var bar: StackBar = page.active_view().stack_bar()
-	page.show_view(WorktreeView.View.HISTORY)
-	expect(await wait_until(func() -> bool:
-		var info: Dictionary = session.stack_info("feat-b")
-		return not info.is_empty() and not bool(info["up_to_date"])), "feat-b is out of date")
-	session.load_restack_check("feat-b", "stack")
-	expect(await wait_until(func() -> bool: return not session.restack_check().is_empty()), "the Restack check")
-	expect(session.restack() >= 0, "Restack starts")
-	expect(await wait_until(func() -> bool: return bar.note_text() == "Restack paused at feat-b"),
-			"the note shows in the other worktree")
-	bar.show_button().pressed.emit()
-	expect(await wait_until(func() -> bool: return Paths.same(page.active_view().session.toplevel(), wt_b)),
-			"Show opens feat-b's worktree")
-	expect(page.active_view().stack_bar().note_text().is_empty(), "where it waits there is no note")
-	_git(wt_b, ["rebase", "--abort"])
-
-
 ## `root`/repo on feat-c with a remote: main (pushed), feat-a (pushed) in
 ## worktree wt-a, feat-b on feat-a, feat-c on feat-b, feat-x also on feat-b,
-## and branch `other` from main in worktree wt-other.
+## and branch `other` from main.
 func _build_stack(root: String) -> void:
 	var repo: String = root.path_join("repo")
 	var remote: String = root.path_join("remote.git")
@@ -210,7 +159,6 @@ func _build_stack(root: String) -> void:
 		_git(repo, ["config", "branch.%s.gitbelloParentTip" % link[0], _git(repo, ["rev-parse", link[1]])])
 	_git(repo, ["branch", "other", "main"])
 	_git(repo, ["worktree", "add", "-q", root.path_join("wt-a"), "feat-a"])
-	_git(repo, ["worktree", "add", "-q", root.path_join("wt-other"), "other"])
 
 
 ## A repository with its own identity, so nothing reads the user's.
@@ -224,14 +172,6 @@ func _commit(repo: String, file: String, text: String, message: String) -> void:
 	write_file(repo.path_join(file), text)
 	_git(repo, ["add", file])
 	_git(repo, ["commit", "-q", "-m", message])
-
-
-## The tracked files changed in the worktree on `branch` (-1 unknown).
-static func _tracked(session: RepoSession, branch: String) -> int:
-	for worktree: Dictionary in session.worktrees():
-		if String(worktree["branch"]) == branch:
-			return int(worktree["tracked_changed"])
-	return -1
 
 
 ## Runs git in `repo` and returns its output, trimmed.

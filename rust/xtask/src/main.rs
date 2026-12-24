@@ -104,6 +104,7 @@ fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     };
+    add_git_tools_to_path();
     if seed::builds_debug(command, rest) {
         seed::maybe_seed(&repo_dir(), &target_dir());
     }
@@ -124,6 +125,34 @@ fn main() -> Result<()> {
             Ok(())
         }
         other => bail!("unknown command `{other}`\n\n{USAGE}"),
+    }
+}
+
+/// On Windows, puts Git's Unix tools first on `PATH` when they aren't on it
+/// (PowerShell, cmd), as Git Bash does: the tests' stand-in SSH hosts run
+/// `sh` scripts, whose `find` is not Windows' own.
+fn add_git_tools_to_path() {
+    if !cfg!(windows) {
+        return;
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = env::split_paths(&path).collect();
+    if dirs.iter().any(|dir| dir.join("sh.exe").is_file()) {
+        return;
+    }
+    // <git>/mingw64/libexec/git-core
+    let Ok(output) = Command::new("git").arg("--exec-path").output() else {
+        return;
+    };
+    let exec_path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    let Some(tools) = exec_path.ancestors().nth(3).map(|git| git.join("usr/bin")) else {
+        return;
+    };
+    if tools.join("sh.exe").is_file() {
+        dirs.insert(0, tools);
+        if let Ok(path) = env::join_paths(dirs) {
+            env::set_var("PATH", path);
+        }
     }
 }
 

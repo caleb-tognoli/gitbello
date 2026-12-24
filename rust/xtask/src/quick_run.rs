@@ -494,14 +494,37 @@ fn load_project(repo: &Path, changes: &[Change]) -> Result<Project> {
     let core_tests = repo.join("rust/crates/gitbello-core/tests");
     for (name, text) in read_dir_texts(&core_tests, ".rs")? {
         if name != "core" {
-            project.core_tests.insert(name, quick::words(&text));
+            project.core_tests.insert(name, quick::rust_words(&text));
+        }
+    }
+    // Read only when a hub changed: the sources that use its items.
+    let core = repo.join("rust/crates/gitbello-core");
+    let is_hub = |c: &Change| {
+        let rest = c.path.strip_prefix("rust/crates/gitbello-core/");
+        rest.is_some_and(|rest| quick::CORE_HUBS.contains(&rest))
+    };
+    let mut stack = Vec::new();
+    if changes.iter().any(is_hub) {
+        stack.push(core.join("src"));
+    }
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = fs::read_to_string(&path).unwrap_or_default();
+                let rel = path.strip_prefix(&core).unwrap_or(&path);
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                project.core_sources.insert(rel, quick::rust_words(&text));
+            }
         }
     }
     let smoke_dir = godot_project_dir().join("tests").join("smoke");
     for (name, text) in read_dir_texts(&smoke_dir, "_smoke.gd")? {
         project
             .smoke_tests
-            .insert(format!("{name}_smoke.gd"), quick::words(&text));
+            .insert(format!("{name}_smoke.gd"), quick::script_words(&text));
     }
     let mut stack = vec![godot_project_dir()];
     while let Some(dir) = stack.pop() {
@@ -521,7 +544,7 @@ fn load_project(repo: &Path, changes: &[Change]) -> Result<Project> {
                         .lines()
                         .find_map(|l| l.strip_prefix("class_name "))
                         .map(|c| c.trim().to_owned()),
-                    words: quick::words(&text),
+                    words: quick::script_words(&text),
                 });
             }
         }
@@ -535,6 +558,8 @@ fn load_project(repo: &Path, changes: &[Change]) -> Result<Project> {
         };
         if hub("rust/crates/gitbello-core/", quick::CORE_HUBS)
             || hub("rust/crates/gitbello-gdext/", quick::GDEXT_HUBS)
+            || change.path == "rust/crates/gitbello-core/tests/core.rs"
+            || (change.path.starts_with("godot/") && change.path.ends_with(".gd"))
         {
             if let Ok(text) = fs::read_to_string(repo.join(&change.path)) {
                 project.texts.insert(change.path.clone(), text);

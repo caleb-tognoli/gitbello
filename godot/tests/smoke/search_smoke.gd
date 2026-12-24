@@ -387,24 +387,24 @@ func run() -> void:
 	list.grab_focus()
 	list.put_cursor(1)
 	press("Enter")
-	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "bar one\nfoo two\n"),
+	expect(await wait_until(func() -> bool: return read_file(rep) == "bar one\nfoo two\n"),
 			"Enter replaced that line only")
 	expect(await wait_until(func() -> bool: return session.newest_undo() == "search_replace"), "Edit → Undo can take it back")
 	expect(not Array(main.toasts().toast_texts()).any(func(text: String) -> bool: return text.begins_with("Replaced")),
 			"one line replaced quietly: %s" % [main.toasts().toast_texts()])
 	expect(Actions.run_action(&"edit.undo"), "Undo runs")
-	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "foo one\nfoo two\n"),
+	expect(await wait_until(func() -> bool: return read_file(rep) == "foo one\nfoo two\n"),
 			"the line is back")
 	Actions.run_action(&"repo.refresh")
 	expect(await wait_until(func() -> bool: return int(search.info()["matches"]) == 2), "both foos listed again")
 	expect(Actions.run_action(&"search.replace_all"), "Replace all runs")
-	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "bar one\nbar two\n"),
+	expect(await wait_until(func() -> bool: return read_file(rep) == "bar one\nbar two\n"),
 			"every foo replaced")
 	var title: String = tr("Replaced %s in 1 file") % "2"
 	expect(await wait_until(func() -> bool: return main.toasts().toast_texts().has(title)),
 			"a toast says so: %s" % [main.toasts().toast_texts()])
 	search.undo_replace()
-	expect(await wait_until(func() -> bool: return FileAccess.get_file_as_string(rep) == "foo one\nfoo two\n"),
+	expect(await wait_until(func() -> bool: return read_file(rep) == "foo one\nfoo two\n"),
 			"its Undo puts the file back")
 	expect(await wait_until(func() -> bool: return not main.toasts().toast_texts().has(title)),
 			"and the toast goes with the undo")
@@ -459,6 +459,11 @@ func run() -> void:
 	expect(Actions.run_action(&"changes.save_file"), "Save file runs")
 	expect(await wait_until(func() -> bool: return read_file(typed) == "alpha alpha one\n"), "Ctrl+S saved typed.txt")
 	expect(await wait_until(func() -> bool: return not search.unsaved_dot_shown()), "the dot goes")
+	# (A search that read the file while it was written finds nothing in it
+	# and moves on to other.txt.)
+	await _settle(search)
+	expect(await wait_until(func() -> bool: return _row_of_path(list, "typed.txt", "line") >= 0), "typed.txt is listed")
+	session.repo_search_select(int(list.row_data(_row_of_path(list, "typed.txt", "line"))["line"]))
 	press("Ctrl+H")
 	search.replace_field().set_text("beta")
 	expect(await wait_until(func() -> bool:

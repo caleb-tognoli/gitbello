@@ -25,9 +25,7 @@ func run() -> void:
 	expect_eq(key, "avatar.smoke@example.com", "emails are trimmed and lowercased")
 	var folder: String = cache.path_join("avatars")
 	DirAccess.make_dir_recursive_absolute(folder)
-	var file: FileAccess = FileAccess.open(folder.path_join(key.sha256_text() + ".gravatar.png"), FileAccess.WRITE)
-	file.store_buffer(_png(Color(0.9, 0.5, 0.1), 40, 40))
-	file.close()
+	write_bytes(folder.path_join(key.sha256_text() + ".gravatar.png"), _png(Color(0.9, 0.5, 0.1), 40, 40))
 
 	var session: RepoSession = Core.open_session(fixtures.path_join("repo-1"))
 	add_child(session)

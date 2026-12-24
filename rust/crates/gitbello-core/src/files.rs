@@ -7,7 +7,8 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -181,6 +182,29 @@ pub fn read_tail(path: impl AsRef<Path>, max: u64) -> io::Result<Vec<u8>> {
     }
 }
 
+/// How long a write here keeps trying while another program (an indexer, a
+/// virus scanner, a git read of ours) has the file open or mapped.
+const HELD_RETRY: Duration = Duration::from_secs(2);
+
+/// Whether Windows refused a write because another program has the file open
+/// or mapped: a sharing violation, a lock violation, a user-mapped section.
+fn is_held(err: &io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33 | 1224))
+}
+
+/// `fs::write`, again while the file is held, for [`HELD_RETRY`].
+fn write_local(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let started = Instant::now();
+    loop {
+        match fs::write(path, contents) {
+            Err(err) if is_held(&err) && started.elapsed() < HELD_RETRY => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// The whole file, written to `to` as it comes: for files of any size.
 /// `cancel` stops it (`Interrupted`); `to` then holds a part.
 pub fn read_to(
@@ -286,11 +310,12 @@ pub fn sha256(path: impl AsRef<Path>, cancel: &CancelToken) -> io::Result<String
 }
 
 /// Writes the whole file, creating or truncating it (its folder must
-/// exist). A link stays one: the file it leads to is written.
+/// exist). A link stays one: the file it leads to is written. A file another
+/// program holds for a moment (Windows) is tried again for two seconds.
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
     match remote(path) {
-        None => fs::write(path, contents),
+        None => write_local(path, contents.as_ref()),
         Some(location) => {
             let location = location?;
             call(
@@ -1075,6 +1100,32 @@ mod tests {
         assert_eq!(settled_stats("1000\n12 5 998 7\n"), None);
         assert_eq!(settled_stats("1000\nd\n12 990 990 7\n"), None);
         assert_eq!(settled_stats("?\n12 990 990 7\n"), None);
+    }
+
+    /// A git read of ours maps the file for a moment while a save, an undo
+    /// or Replace all writes it.
+    #[cfg(windows)]
+    #[test]
+    fn a_write_waits_for_a_file_held_for_a_moment() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("gitbello held ü {}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held.txt");
+        fs::write(&path, "before").unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert!(is_held(&fs::write(&path, "refused").unwrap_err()));
+        let release = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        write(&path, "after").unwrap();
+        release.join().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "after");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

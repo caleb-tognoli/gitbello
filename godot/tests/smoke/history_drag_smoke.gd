@@ -266,9 +266,7 @@ func _build_repo(repo: String, away: String) -> void:
 
 
 func _commit(repo: String, file_name: String, subject: String) -> void:
-	var file: FileAccess = FileAccess.open(repo.path_join(file_name), FileAccess.WRITE)
-	file.store_string(subject + "\n")
-	file.close()
+	write_file(repo.path_join(file_name), subject + "\n")
 	_git(repo, ["add", "."])
 	_git(repo, ["commit", "-q", "-m", subject])
 

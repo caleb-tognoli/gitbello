@@ -184,7 +184,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return FileAccess.file_exists(made_path.path_join("notes.local"))),
 			"the setup copied the matching file")
 	expect(await wait_until(func() -> bool: return strip.chips().size() == 3), "three chips")
-	expect(FileAccess.get_file_as_string(repo.path_join(".git/info/exclude")).contains("/.worktrees/"),
+	expect(read_file(repo.path_join(".git/info/exclude")).contains("/.worktrees/"),
 			"the nested worktrees are excluded from the main repository's status")
 	DirAccess.remove_absolute(repo.path_join("notes.local"))
 	# Cleanup below removes it as a clean worktree.
@@ -470,10 +470,8 @@ func _delete_while_in_use(main: Main, page: RepoTab, session: RepoSession, repo:
 	session.add_worktree(busy, "busy", "main")
 	expect(await wait_until(func() -> bool: return session.worktrees().size() == count + 1), "a busy worktree was added")
 	# Like build output, the program's folder is ignored.
-	var exclude: FileAccess = FileAccess.open(repo.path_join(".git/info/exclude"), FileAccess.READ_WRITE)
-	exclude.seek_end()
-	exclude.store_string("/bin/\n")
-	exclude.close()
+	var exclude: String = repo.path_join(".git/info/exclude")
+	write_file(exclude, read_file(exclude) + "/bin/\n")
 	var exe: String = busy.path_join("bin/held.exe")
 	DirAccess.make_dir_recursive_absolute(exe.get_base_dir())
 	# CI runners cannot start a copy of PING.EXE; findstr works everywhere.

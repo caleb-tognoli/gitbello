@@ -3,8 +3,8 @@ extends SmokeTest
 ## commit `repo-8` has not fetched, so after a fetch `main` has diverged:
 ## Sync (with the default ff-only pulls) offers merge or rebase on a toast,
 ## the rebase choice pulls then pushes, showing its progress on the button,
-## and ends without a success toast (the button shows the result); a push
-## rejected meanwhile offers the same choices. Remote failures: a remote
+## and ends without a success toast (the button shows the result); a
+## rejected push's toast offers the same choices. Remote failures: a remote
 ## that cannot be reached says so on the toast (Try again) and Sync's card,
 ## the other kinds get their fixes. Also: a
 ## fetch from the keyboard shows a progress toast, branches in the palette,
@@ -50,16 +50,6 @@ func run() -> void:
 			"Sync ▾ offers Compare versions")
 	expect_eq(page.active_view().ops().versions_sides(), {"old": "main", "new": "origin/main"},
 			"from the branch to the upstream")
-
-	# A push the remote rejects offers the same choices, not a bare Pull.
-	page.active_view().ops().push()
-	expect(await wait_until(func() -> bool: return "Pull and rebase" in toasts.fix_labels()),
-			"a rejected push offers merge or rebase: %s" % [toasts.fix_labels()])
-	expect("Pull and merge" in toasts.fix_labels() and not "Pull" in toasts.fix_labels(),
-			"each pulls then pushes: %s" % [toasts.fix_labels()])
-	toasts.close_all()
-	await get_tree().process_frame
-	expect(await wait_until(func() -> bool: return toasts.fix_labels().is_empty()), "the rejected push's toast is gone")
 
 	# Sync on diverged branches with ff-only pulls: merge or rebase, then push.
 	expect(Actions.run_action(&"sync.sync", button), "Sync runs")
@@ -117,9 +107,8 @@ func run() -> void:
 	expect(button.counts().ahead == 1 and button.counts().behind == 1, "the counts stay on the button")
 	expect(button.tooltip_text.contains("Replaces 1 rewritten commit on"), "the tooltip says why: %s" % button.tooltip_text)
 	expect(Actions.run_action(&"sync.sync", button), "Sync runs the force push")
-	await _confirm_force_push(ops, session)
-	expect(await wait_until(func() -> bool: return button.text == "Fetch" and not button.is_busy()),
-			"nothing left to sync: %s" % button.text)
+	expect(await wait_until(func() -> bool: return ops.confirm_dialog().visible), "asking first")
+	ops.confirm_dialog().hide()
 	_git(repo, ["switch", "--quiet", "main"])
 	session.refresh()
 	expect(await wait_until(func() -> bool: return session.current_branch() == "main" and _head_ref(session) == "main"),
@@ -200,6 +189,8 @@ func _remote_failures(main: Main, page: RepoTab, session: RepoSession, button: B
 			"a failed sign-in offers to try again and a terminal")
 	expect_eq(labels.call("auth_failed", "push --progress origin refs/tags/v1:refs/tags/v1"), ["Open terminal"],
 			"a tag push's sign-in has no rerun")
+	expect_eq(labels.call("non_fast_forward", "push --progress origin refs/heads/main:refs/heads/main"),
+			["Pull and merge", "Pull and rebase"], "a rejected push offers to pull, then push")
 	expect_eq(labels.call("non_fast_forward", "push --progress origin refs/heads/other:refs/heads/other"), [],
 			"another branch's rejected push offers no pull")
 	expect_eq(main._error_message(repo, {"kind": "auth_failed", "host": "github.com"}, ""),

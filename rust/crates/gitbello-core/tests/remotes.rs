@@ -268,9 +268,9 @@ fn remotes_are_read_listed_edited_and_removed() {
         .map(|r| r.command)
         .collect();
     let count = |text: &str| commands.iter().filter(|c| c.contains(text)).count();
-    assert_eq!(
-        count("for-each-ref --format=%(refname)"),
-        1,
+    // (At least once: the watcher can still report the repository's setup.)
+    assert!(
+        count("for-each-ref --format=%(refname)") >= 1,
         "refs refresh: {commands:?}"
     );
     assert_eq!(count("remote"), 0, "refs refresh: {commands:?}");

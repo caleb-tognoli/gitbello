@@ -429,9 +429,7 @@ func run() -> void:
 
 	# A rejecting pre-commit hook keeps amend mode, its message and output.
 	var hook_path: String = repo.path_join(".git/hooks/pre-commit")
-	var hook: FileAccess = FileAccess.open(hook_path, FileAccess.WRITE)
-	hook.store_string("#!/bin/sh\necho 'hook says no' >&2\nexit 1\n")
-	hook.close()
+	write_file(hook_path, "#!/bin/sh\necho 'hook says no' >&2\nexit 1\n")
 	FileAccess.set_unix_permissions(hook_path, FileAccess.UNIX_EXECUTE_OWNER | FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER)
 	page.show_view(WorktreeView.View.HISTORY)
 	expect(await wait_until(func() -> bool:

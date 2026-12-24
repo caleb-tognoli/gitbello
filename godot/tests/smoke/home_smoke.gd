@@ -239,17 +239,15 @@ func run() -> void:
 func _check_default_branch(ops: LibraryOps) -> void:
 	var global: String = OS.get_environment("GIT_CONFIG_GLOBAL")
 	expect(not global.is_empty(), "the smoke run sets GIT_CONFIG_GLOBAL")
-	var before: String = FileAccess.get_file_as_string(global)
+	var before: String = read_file(global)
 	ops.create()
 	var branch: LineEdit = ops.form().field("branch") as LineEdit
 	expect(await wait_until(func() -> bool: return ops._default_branch_job == -1), "the default branch is read")
 	expect_eq(branch.text, "main", "without init.defaultBranch Create suggests main")
-	var file: FileAccess = FileAccess.open(global, FileAccess.WRITE)
-	file.store_string(before + "
+	write_file(global, before + "
 [init]
 	defaultBranch = trunk
 ")
-	file.close()
 	ops.init_folder()
 	branch = ops.form().field("branch") as LineEdit
 	expect(await wait_until(func() -> bool: return branch.text == "trunk"),
@@ -258,9 +256,7 @@ func _check_default_branch(ops: LibraryOps) -> void:
 	branch = ops.form().field("branch") as LineEdit
 	expect_eq(branch.text, "trunk", "the next form starts from the value read last")
 	branch.text = "edited"
-	file = FileAccess.open(global, FileAccess.WRITE)
-	file.store_string(before)
-	file.close()
+	write_file(global, before)
 	ops.create()
 	branch = ops.form().field("branch") as LineEdit
 	branch.text = "typed"

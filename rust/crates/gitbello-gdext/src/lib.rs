@@ -16,6 +16,7 @@ mod repo_session;
 mod runtime_cell;
 mod ssh_hosts;
 mod stack;
+mod test_files;
 mod title_frame;
 mod window_owner;
 

@@ -38,32 +38,28 @@ const REWRITE_CHECK_LIMIT: usize = 100;
 /// Reflog entries of the branch searched for the upstream's commit.
 const REFLOG_CHECK_LIMIT: usize = 1000;
 
-/// How long a write to a conflicted file keeps trying while another program
-/// (an indexer, a virus scanner, a git read) holds the file or the index.
+/// How long a git command on a conflicted file keeps trying while another
+/// program (an indexer, a virus scanner, a git read) holds the file or the
+/// index.
 const HELD_RETRY: Duration = Duration::from_secs(2);
 
-/// Runs `write` again while it fails on a file that is `held`, for
+/// Runs `git` again while the file or the index is held, for
 /// [`HELD_RETRY`]; then its last result.
-fn retry_held<T, E>(
+fn retry_held<T>(
     cancel: &CancelToken,
-    held: impl Fn(&E) -> bool,
-    mut write: impl FnMut() -> Result<T, E>,
-) -> Result<T, E> {
+    mut git: impl FnMut() -> Result<T, GitError>,
+) -> Result<T, GitError> {
     let started = Instant::now();
     loop {
-        match write() {
-            Err(err) if held(&err) && started.elapsed() < HELD_RETRY && !cancel.is_cancelled() => {
+        match git() {
+            Err(err)
+                if err.is_held() && started.elapsed() < HELD_RETRY && !cancel.is_cancelled() =>
+            {
                 thread::sleep(Duration::from_millis(50));
             }
             result => return result,
         }
     }
-}
-
-/// Whether Windows refused a write because another program has the file open
-/// or mapped: a sharing violation, a lock violation, a user-mapped section.
-fn is_held_file(err: &std::io::Error) -> bool {
-    cfg!(windows) && matches!(err.raw_os_error(), Some(32 | 33 | 1224))
 }
 
 fn io_error(what: impl std::fmt::Display, err: std::io::Error) -> GitError {
@@ -713,7 +709,7 @@ impl CliBackend {
     ) -> Result<(), GitError> {
         // Each of these commands can run again after it failed part-way.
         let git = |args: &[&str], path: &Path| {
-            retry_held(cancel, GitError::is_held, || {
+            retry_held(cancel, || {
                 self.runner
                     .write(toplevel)
                     .env("GIT_LITERAL_PATHSPECS", "1")
@@ -726,8 +722,7 @@ impl CliBackend {
             })
         };
         let put = |target: &Path, content: &[u8]| {
-            retry_held(cancel, is_held_file, || files::write(target, content))
-                .map_err(|err| io_error(target.display(), err))
+            files::write(target, content).map_err(|err| io_error(target.display(), err))
         };
         let write = |path: &Path, expected: &[u8], content: &[u8]| {
             let target = toplevel.join(path);

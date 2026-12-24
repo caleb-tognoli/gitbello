@@ -49,7 +49,7 @@ func run() -> void:
 	expect_eq(_asked[0][1].replace("\\", "/"), repo.get_base_dir().replace("\\", "/"), "first beside the repository")
 	var commit_patch: String = _out_dir.path_join("0001-Improve-login.patch")
 	expect(await wait_until(func() -> bool: return FileAccess.file_exists(commit_patch)), "the patch is written")
-	var text: String = FileAccess.get_file_as_string(commit_patch)
+	var text: String = read_file(commit_patch)
 	expect(text.begins_with("From ") and text.contains("Subject: [PATCH] Improve login"), "a format-patch mail: %s" % text.left(200))
 	expect(await wait_until(func() -> bool: return toasts.toast_texts().has(tr("Saved patch"))),
 			"the toast says so: %s" % [toasts.toast_texts()])
@@ -79,7 +79,7 @@ func run() -> void:
 	expect_eq(_asked[-1][1].replace("\\", "/"), _out_dir.replace("\\", "/"), "starting in the last folder")
 	var all_patch: String = _out_dir.path_join("main-vs-Working-copy.patch")
 	expect(await wait_until(func() -> bool: return FileAccess.file_exists(all_patch)), "the comparison is written")
-	text = FileAccess.get_file_as_string(all_patch)
+	text = read_file(all_patch)
 	expect(text.contains("b/notes.txt") and text.contains("new file mode"), "the untracked file is a new file")
 	expect(text.contains("src/login/auth.rs"), "with the edit")
 	expect(session.change_index("notes.txt") >= 0 and _code(session, "notes.txt") == "?", "notes.txt stays untracked")
@@ -91,7 +91,7 @@ func run() -> void:
 	expect_eq(_asked[-1][0], "notes.txt.patch", "named after the file")
 	var file_patch: String = _out_dir.path_join("notes.txt.patch")
 	expect(await wait_until(func() -> bool: return FileAccess.file_exists(file_patch)), "the file's patch is written")
-	text = FileAccess.get_file_as_string(file_patch)
+	text = read_file(file_patch)
 	expect(text.contains("notes.txt") and not text.contains("auth.rs"), "only that file: %s" % text.left(200))
 
 	# A commit of the comparison: the merge is refused, a commit saves.

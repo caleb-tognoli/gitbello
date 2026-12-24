@@ -105,9 +105,7 @@ func run() -> void:
 		menu.hide()
 
 	# A change made outside the app arrives through the watcher.
-	var file: FileAccess = FileAccess.open(repos[0].path_join("from outside.txt"), FileAccess.WRITE)
-	file.store_string("x")
-	file.close()
+	write_file(repos[0].path_join("from outside.txt"), "x")
 	var updated: bool = await _wait(func() -> bool:
 		var now: Array[WorktreeChip] = main.page_at(0).strip().chips()
 		return not now.is_empty() and now[0].tooltip_text.contains("3 changed files"))

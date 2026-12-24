@@ -60,7 +60,7 @@ func run() -> void:
 			"its draft is read on the host")
 	expect(changes.diff_view().editor.editable(), "typing is on in the diff")
 	var file: String = fixtures.path_join("repo-1/app.txt")
-	var before: String = FileAccess.get_file_as_string(file)
+	var before: String = read_file(file)
 	page.session.draft_replace(Vector2i(0, 0), Vector2i(0, 0), "typed ", "type")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"changes.save_file")), "Save lights up")
 
@@ -92,7 +92,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"changes.save_file")), "Save is back")
 	Actions.run_action(&"changes.save_file")
 	expect(await wait_until(func() -> bool: return not changes.unsaved().is_dirty()), "the save lands")
-	expect_eq(FileAccess.get_file_as_string(file), "typed " + before, "Save writes the host's file")
+	expect_eq(read_file(file), "typed " + before, "Save writes the host's file")
 
 	main.queue_free()
 	await get_tree().process_frame

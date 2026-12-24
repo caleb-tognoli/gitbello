@@ -2068,3 +2068,42 @@ files it names read and scanned; at a commit the files come through `git cat-fil
 
 The first lookup after a boot waits for the disk: `_ready` took 10 s in the working copy and
 3 s at `HEAD` there. Scanning is a small part: a 28 KB GDScript file takes 1.2 ms.
+
+## What `quick` picks, and the slowest smoke tests (2026-12-24)
+
+`cargo xtask quick --dry-run --base <commit>~1` on the last 45 commits of `main` up to
+`4a280adf`, with the picking rules before and after they stopped counting names in comments
+and strings and narrowed what wide scripts and items pick (CONTRIBUTING, "Which check when").
+40 of them pick tests; the test time is the picked smoke tests' recorded times, summed over
+the shards.
+
+| | Before | After |
+|---|---|---|
+| Commits picking 95 smoke tests or more | 25 | 2 |
+| Smoke tests picked, median | 106.5 | 11 |
+| Their test time, median / mean | 521 / 375 s | 62 / 132 s |
+| Commits picking 75 core modules or more | 17 | 3 |
+| Core modules picked, median / mean | 3 / 41 | 3 / 16 |
+
+The smoke tests that ran whole git flows core already tests, cut to the wiring: one full run
+of 127 tests in 8 shards each, on a machine shared with other sessions:
+
+| Test | Before | After |
+|---|---|---|
+| `restack_flow_smoke` | 26.2 s | 15.3 s |
+| `stack_push_merge_smoke` | 15.4 s | 12.2 s |
+| `merge_smoke` | 14.6 s | 11.1 s |
+| `stack_bar_smoke` | 13.6 s | 7.3 s |
+| `sync_smoke` | 12.8 s | 8.8 s |
+| `branches_smoke` | 13.9 s | 11.0 s |
+| All 127 | 559 s | 520 s |
+
+The merge, cherry-pick and shelf flakes ("unable to unlink old '…': Invalid argument", Windows)
+came from the smoke tests reading files through Godot's `FileAccess`. Its open files can't be
+replaced, and every process started meanwhile inherits them: a git started on a job thread at
+that moment held the file until it ended, longer than git's own retry (some 0.1 s). A test that
+read a file while a refresh started git processes, then deleted it: 8 of 40 deletes refused
+with `FileAccess`, none of 40 with `TestFiles`, which reads through the core. git's own reads
+are harmless (2.53): 1,583 `git reset --hard` beside `git diff`, `git status` and `git stash
+create` had none refused for it. They do refuse a write that truncates the file in place, which
+is why the core's writes try again for two seconds.

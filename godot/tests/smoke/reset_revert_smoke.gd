@@ -99,7 +99,7 @@ func run() -> void:
 	expect(await wait_until(func() -> bool:
 		return String(session.status().get("oid", "")) == head and _codes(session) == dirty),
 			"Undo put main and the local changes back")
-	expect_eq(FileAccess.get_file_as_string(repo.path_join("notes.txt")), "untracked\n", "the untracked file is back")
+	expect_eq(read_file(repo.path_join("notes.txt")), "untracked\n", "the untracked file is back")
 
 	# Revert the root commit: asks, then commits at once.
 	expect(await _select(page, root), "the root commit is selected again")

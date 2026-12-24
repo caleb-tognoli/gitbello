@@ -2,8 +2,10 @@ extends SmokeTest
 ## A conflicting merge from the branch list to the merge commit with the
 ## keyboard only (Ctrl+Shift+B, the preview dialog, the banner, the resolver,
 ## Ctrl+Enter), the undo strip offering to delete the merged branch and
-## removing the merge again, and the resolver
-## side by side with Abort. GDScript only writes files; the app runs git.
+## removing the merge again, and the resolver side by side with Abort (a
+## rebase from the dialog is in `stack_push_merge_smoke`, a modify/delete
+## card in `changes_stream_conflicts_smoke`). GDScript only writes files; the
+## app runs git.
 ## Uses fixture `repo-13`. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -193,8 +195,8 @@ func run() -> void:
 			"side by side has the block header")
 	var row: int = diff.find_block_header(-1, true)
 	var pair: Dictionary = diff.row_data(row + 1)
-	expect(String((pair["left"] as Dictionary).get("text", "")) == "ours"
-			and String((pair["right"] as Dictionary).get("text", "")) == "theirs",
+	expect(String((pair.get("left", {}) as Dictionary).get("text", "")) == "ours"
+			and String((pair.get("right", {}) as Dictionary).get("text", "")) == "theirs",
 			"ours on the left, theirs on the right: %s" % pair)
 	diff.press_block(row, "ours")
 	expect(await wait_until(func() -> bool: return int(session.operation_info().get("resolved", 0)) == 1),
@@ -209,71 +211,6 @@ func run() -> void:
 	expect(read_file(conflict_path) == "one\nours\nthree\n", "main is as it was")
 	expect(await wait_until(func() -> bool: return box.summary().is_empty()),
 			"the merge's message goes with it: %s" % box.summary())
-
-	# A clean rebase, then Undo puts the branch back.
-	session.create_branch("side", "main", false)
-	expect(await wait_until(func() -> bool: return _has_branch(session, "side")), "created side")
-	write_file(repo.path_join("main2.txt"), "main\n")
-	expect(await _commit(session, "main2.txt", "Main moves on"), "main moved on")
-	expect(await _switch(ops, session, "side"), "on side")
-	write_file(repo.path_join("side.txt"), "side\n")
-	expect(await _commit(session, "side.txt", "Side work"), "side has its own commit")
-	expect(await wait_until(func() -> bool: return String(session.undoable_commit().get("subject", "")) == "Side work"),
-			"side's commit is HEAD")
-	var before: String = String(session.undoable_commit()["oid"])
-	ops.merge_into_current("refs/heads/main", "main")
-	expect(await wait_until(func() -> bool: return dialog.visible and dialog.strategy_enabled("rebase")), "Rebase again")
-	dialog.set_strategy("rebase")
-	expect(await wait_until(func() -> bool: return dialog.summary_texts().has("No conflicts")),
-			"a clean rebase: %s" % dialog.summary_texts())
-	ok.pressed.emit()
-	expect(await wait_until(func() -> bool: return box.undo_text() == "Rebased side onto main"),
-			"the undo strip offers the rebase: %s" % box.undo_text())
-	expect(FileAccess.file_exists(repo.path_join("main2.txt")), "side has main's commit")
-	expect(_code(session, "notes.txt") == "?", "the local change came back")
-	expect(Actions.run_action(&"commit.undo"), "Undo runs")
-	expect(await wait_until(func() -> bool: return String(session.status().get("oid", "")) == before),
-			"side is back where it was")
-	expect(not FileAccess.file_exists(repo.path_join("main2.txt")), "without main's commit")
-
-	# main deletes a file edit changes: Show changes on the card shows edit's
-	# change under a bar with the choices; Keep from the bar resolves it.
-	expect(await _switch(ops, session, "main"), "on main for the modify/delete")
-	var gone: String = repo.path_join("gone.txt")
-	write_file(gone, "one\ntwo\nthree\n")
-	expect(await _commit(session, "gone.txt", "Add gone.txt"), "committed gone.txt")
-	session.create_branch("edit", "main", false)
-	expect(await wait_until(func() -> bool: return _has_branch(session, "edit")), "created edit")
-	DirAccess.remove_absolute(gone)
-	expect(await _commit(session, "gone.txt", "Delete gone.txt"), "deleted it on main")
-	expect(await _switch(ops, session, "edit"), "on edit")
-	expect(await wait_until(func() -> bool: return FileAccess.file_exists(gone)), "edit has gone.txt")
-	write_file(gone, "one\nTWO\nthree\n")
-	expect(await _commit(session, "gone.txt", "Edit gone.txt"), "changed it on edit")
-	expect(await _switch(ops, session, "main"), "back on main to merge edit")
-	ops.merge_into_current("refs/heads/edit", "edit")
-	expect(await wait_until(func() -> bool: return dialog.visible and ok.text == "Merge and resolve…"),
-			"the dialog previews the modify/delete: %s" % ok.text)
-	ok.pressed.emit()
-	var panel: DiffPanel = changes.diff_panel()
-	expect(await wait_until(func() -> bool: return panel.card_buttons().has("Show changes")),
-			"the card offers Show changes: %s" % panel.card_buttons())
-	panel.card_action.emit("show_changes")
-	expect(await wait_until(func() -> bool: return panel.side_bar_text() == "main deleted it · edit changed it · Keep edit's version · Delete it, as main did"),
-			"the card became a bar: %s" % panel.side_bar_text())
-	var shown: Dictionary = session.diff_info()
-	expect(await wait_until(func() -> bool: return int(session.diff_info().get("additions", 0)) == 1),
-			"the diff is edit's change: %s" % shown)
-	expect(not bool(session.diff_info().get("pickable", true)), "it is read-only")
-	panel.card_action.emit("keep")
-	expect(await wait_until(func() -> bool: return int(session.operation_info().get("conflicts", -1)) == 0),
-			"Keep from the bar resolved it")
-	expect(read_file(gone) == "one\nTWO\nthree\n", "edit's version was kept")
-	expect(await wait_until(func() -> bool: return panel.side_bar_text().is_empty()), "the bar goes with the conflict")
-	expect(Actions.run_action(&"operation.abort"), "Abort the modify/delete merge")
-	expect(await wait_until(func() -> bool: return confirm.visible), "Abort asks first")
-	confirm.get_ok_button().pressed.emit()
-	expect(await wait_until(func() -> bool: return session.operation().is_empty()), "the merge was aborted")
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()

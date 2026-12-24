@@ -32,6 +32,26 @@ pub const GDEXT_HUBS: &[&str] = &[
     "src/lib.rs",
 ];
 
+/// The modules that run for a changed item nearly every module goes through
+/// (`Runtime::new`, say): which of them names it says nothing.
+pub const CORE_BROAD: &[&str] = &[
+    "backend",
+    "changes",
+    "graph_load",
+    "polling",
+    "runtime",
+    "worktrees",
+];
+
+/// The smoke tests that run for a change in the app's shell (`Main`,
+/// `RepoTab`, …), which nearly every smoke test opens and names.
+pub const SHELL_SMOKE: &[&str] = &[
+    "main_scene_smoke.gd",
+    "shell_smoke.gd",
+    "startup_smoke.gd",
+    "views_smoke.gd",
+];
+
 /// Core sources whose file name names no test module (or the wrong one),
 /// with the modules that test them. A path ending in `/` covers its folder.
 /// An empty list: its own unit tests (which always run) are its tests.
@@ -204,9 +224,11 @@ pub struct Project {
     pub core_tests: BTreeMap<String, BTreeSet<String>>,
     /// Smoke test file name -> the identifiers in it.
     pub smoke_tests: BTreeMap<String, BTreeSet<String>>,
+    /// Core source (`src/...`) -> the identifiers in it.
+    pub core_sources: BTreeMap<String, BTreeSet<String>>,
     /// Every non-test GDScript file.
     pub scripts: Vec<Script>,
-    /// The current text of each changed hub file.
+    /// The current text of each changed hub file and script.
     pub texts: BTreeMap<String, String>,
 }
 
@@ -324,13 +346,17 @@ fn pick(project: &Project, change: &Change) -> Found {
     } else if let Some(rest) = path.strip_prefix(CLI) {
         cli_file(project, rest, &mut found);
     } else if let Some(rest) = path.strip_prefix(GODOT) {
-        godot_file(project, rest, &mut found);
+        godot_file(project, change, rest, &mut found);
     }
     found
 }
 
 fn core_file(project: &Project, change: &Change, rest: &str, found: &mut Found) {
     let modules = &project.core_tests;
+    if rest == "tests/core.rs" && only_lists_modules(project, change) {
+        found.notes.push("lists the test modules".to_owned());
+        return;
+    }
     if matches!(rest, "Cargo.toml" | "build.rs" | "tests/core.rs")
         || rest.starts_with("tests/support/")
     {
@@ -389,7 +415,34 @@ pub fn alias(rest: &str) -> Option<&'static [&'static str]> {
         .map(|(_, targets)| *targets)
 }
 
-/// A hub's changed items, then the modules that name them.
+/// Whether every changed line of `tests/core.rs` is a `mod x;`: the module's
+/// own file picks it.
+fn only_lists_modules(project: &Project, change: &Change) -> bool {
+    let Some(text) = project.texts.get(&change.path) else {
+        return false;
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    !change.lines.is_empty()
+        && change.lines.iter().all(|&n| {
+            let line = lines.get((n as usize).saturating_sub(1)).copied();
+            let line = line.unwrap_or_default().trim();
+            line.is_empty() || (line.starts_with("mod ") && line.ends_with(';'))
+        })
+}
+
+/// The modules a core source picks by its alias row or name.
+fn modules_of(project: &Project, rest: &str) -> Vec<String> {
+    if let Some(targets) = alias(rest) {
+        return targets.iter().map(|m| (*m).to_owned()).collect();
+    }
+    let modules = project.core_tests.keys().map(String::as_str);
+    let named = named_after(file_key(rest), modules);
+    named.into_iter().map(str::to_owned).collect()
+}
+
+/// A hub's changed items, then the modules that name them; failing that,
+/// those that name what uses them in the hub, and those of the other core
+/// sources that name them.
 fn hub_core(project: &Project, change: &Change, found: &mut Found) {
     let Some(text) = project.texts.get(&change.path) else {
         found.all_core = Some("hub file deleted".to_owned());
@@ -399,15 +452,43 @@ fn hub_core(project: &Project, change: &Change, found: &mut Found) {
         found.all_core = Some("new hub file".to_owned());
         return;
     }
-    let items = rust_items(text);
-    let lines: Vec<&str> = text.lines().collect();
-    let (names, loose) = changed_names(&items, &lines, &change.lines);
+    let source = Source::rust(text);
+    let (names, loose) = source.changed(&change.lines);
+    let tests = Naming::new(&project.core_tests, 6);
+    let mut broad: Option<String> = None;
+    let by_source = |name: &str| -> Vec<(String, String)> {
+        project
+            .core_sources
+            .iter()
+            .filter(|(rest, words)| {
+                !CORE_HUBS.contains(&rest.as_str())
+                    && (words.contains(name) || file_key(rest) == name)
+            })
+            .flat_map(|(rest, _)| {
+                let why = format!("{} uses `{name}`", rest.trim_start_matches("src/"));
+                let modules = modules_of(project, rest);
+                modules.into_iter().map(move |m| (m, why.clone()))
+            })
+            .collect()
+    };
     if !loose.is_empty() {
         let mut any = false;
         for word in &loose {
-            for module in naming(&project.core_tests, word) {
-                found.core.push((module, format!("names `{word}`")));
-                any = true;
+            match tests.of(word) {
+                Named::By(modules) => {
+                    any = true;
+                    let why = format!("names `{word}`");
+                    found
+                        .core
+                        .extend(modules.into_iter().map(|m| (m, why.clone())));
+                }
+                // A type or folder everything uses, on an import line.
+                Named::Broad => any = true,
+                Named::Nowhere => {
+                    let users = by_source(word);
+                    any |= !users.is_empty();
+                    found.core.extend(users);
+                }
             }
         }
         if !any {
@@ -416,26 +497,32 @@ fn hub_core(project: &Project, change: &Change, found: &mut Found) {
         }
     }
     for name in names {
-        let direct = naming(&project.core_tests, &name);
-        if !direct.is_empty() {
-            for module in direct {
-                found.core.push((module, format!("names `{name}`")));
-            }
-            continue;
-        }
-        // One level up: the items in this file that use it.
-        let mut any = false;
-        for caller in callers(&items, &lines, &name) {
-            for module in naming(&project.core_tests, &caller) {
-                found
+        let picked = found.core.len();
+        let mut wide = false;
+        for (reached, why) in source.reach(&name, |n| !matches!(tests.of(n), Named::Nowhere)) {
+            match tests.of(&reached) {
+                Named::By(modules) => found
                     .core
-                    .push((module, format!("names `{caller}`, which uses `{name}`")));
-                any = true;
+                    .extend(modules.into_iter().map(|m| (m, why.clone()))),
+                Named::Broad => wide = true,
+                Named::Nowhere => {}
             }
         }
-        if !any {
+        if matches!(tests.of(&name), Named::Nowhere) {
+            found.core.extend(by_source(&name));
+        }
+        if wide {
+            broad.get_or_insert_with(|| format!("nearly every module goes through `{name}`"));
+        } else if found.core.len() == picked {
             found.all_core = Some(format!("no test names `{name}` or its callers"));
             return;
+        }
+    }
+    if let Some(why) = broad {
+        for module in CORE_BROAD {
+            if project.core_tests.contains_key(*module) {
+                found.core.push(((*module).to_owned(), why.clone()));
+            }
         }
     }
 }
@@ -454,21 +541,31 @@ fn gdext_file(project: &Project, change: &Change, rest: &str, found: &mut Found)
         found.notes.push("deleted: compile pass only".to_owned());
         return;
     };
-    let items = rust_items(text);
-    let lines: Vec<&str> = text.lines().collect();
+    let source = Source::rust(text);
     let names: BTreeSet<String> = if change.lines.is_empty() {
-        items.iter().map(|item| item.name.clone()).collect()
+        source.items.iter().map(|item| item.name.clone()).collect()
     } else {
-        let (names, loose) = changed_names(&items, &lines, &change.lines);
+        let (names, loose) = source.changed(&change.lines);
         names.into_iter().chain(loose).collect()
     };
+    let tests = Naming::new(&project.smoke_tests, WIDE_SMOKE);
     for name in names {
-        for test in naming(&project.smoke_tests, &name) {
-            found.smoke.push((test, format!("calls `{name}`")));
+        if let Named::By(calling) = tests.of(&name) {
+            for test in calling {
+                found.smoke.push((test, format!("calls `{name}`")));
+            }
         }
-        for script in project.scripts.iter().filter(|s| s.words.contains(&name)) {
+        let users = project.scripts.iter().filter(|s| s.words.contains(&name));
+        let users: Vec<&Script> = users.collect();
+        if users.len() > WIDE_CALL {
+            let why = format!("{} scripts use `{name}`", users.len());
+            found.smoke.extend(shell_tests(project, &why));
+            continue;
+        }
+        for script in users {
             let stem = script_stem(&script.path);
-            for (test, _) in script_tests(project, &script.path, script.class_name.as_deref()) {
+            for (test, _) in script_tests(project, &script.path, script.class_name.as_deref(), None)
+            {
                 found
                     .smoke
                     .push((test, format!("{stem}.gd calls `{name}`")));
@@ -500,7 +597,7 @@ fn cli_file(project: &Project, rest: &str, found: &mut Found) {
     }
 }
 
-fn godot_file(project: &Project, rest: &str, found: &mut Found) {
+fn godot_file(project: &Project, change: &Change, rest: &str, found: &mut Found) {
     let file = rest.rsplit('/').next().unwrap_or(rest);
     if matches!(rest, "project.godot" | "gitbello.gdextension")
         || rest.starts_with("tests/smoke/smoke_runner.")
@@ -532,7 +629,7 @@ fn godot_file(project: &Project, rest: &str, found: &mut Found) {
             .and_then(|s| s.class_name.clone());
         found
             .smoke
-            .extend(script_tests(project, rest, class.as_deref()));
+            .extend(script_tests(project, rest, class.as_deref(), Some(change)));
     }
     if found.smoke.is_empty() && found.all_smoke.is_none() && found.notes.is_empty() {
         found.notes.push("compile pass only".to_owned());
@@ -540,8 +637,15 @@ fn godot_file(project: &Project, rest: &str, found: &mut Found) {
 }
 
 /// Smoke tests for a script: those naming its class or stem, else those
-/// named after its folder.
-fn script_tests(project: &Project, path: &str, class: Option<&str>) -> Vec<(String, String)> {
+/// named after its folder. A script that more than one in [`WIDE_SMOKE`]
+/// tests names picks those named after it or its folder and those that name
+/// what `change` touched in it (or what calls that).
+fn script_tests(
+    project: &Project,
+    path: &str,
+    class: Option<&str>,
+    change: Option<&Change>,
+) -> Vec<(String, String)> {
     let stem = script_stem(path);
     let mut tests: Vec<(String, String)> = Vec::new();
     for (test, words) in &project.smoke_tests {
@@ -551,10 +655,56 @@ fn script_tests(project: &Project, path: &str, class: Option<&str>) -> Vec<(Stri
             tests.push((test.clone(), format!("names {stem}")));
         }
     }
-    if tests.is_empty() {
-        let folder = path.rsplit('/').nth(1).unwrap_or_default();
+    let folder = path.rsplit('/').nth(1).unwrap_or_default();
+    let all = project.smoke_tests.len();
+    let wide = all >= MIN_WIDE_SMOKE && tests.len() * WIDE_SMOKE > all;
+    let shell = wide && tests.len() * 2 > all;
+    if wide {
+        tests.clear();
+        if shell {
+            tests.extend(shell_tests(project, "the app's shell"));
+        }
+        for test in named_after(stem, smoke_keys(project)) {
+            tests.push((test.to_owned(), format!("named after {stem}")));
+        }
+        if let Some(change) = change {
+            tests.extend(changed_script_tests(project, change));
+        }
+    }
+    if tests.is_empty() || (wide && !shell) {
         for test in named_after(folder, smoke_keys(project)) {
             tests.push((test.to_owned(), format!("named after {folder}/")));
+        }
+    }
+    if wide && tests.is_empty() {
+        tests = shell_tests(project, &format!("many tests name {stem}"));
+    }
+    tests
+}
+
+fn shell_tests(project: &Project, why: &str) -> Vec<(String, String)> {
+    SHELL_SMOKE
+        .iter()
+        .filter(|test| project.smoke_tests.contains_key(**test))
+        .map(|test| ((*test).to_owned(), why.to_owned()))
+        .collect()
+}
+
+/// The smoke tests that name a function `change` touched in its script, or
+/// one that calls it there. One that everything names picks none.
+fn changed_script_tests(project: &Project, change: &Change) -> Vec<(String, String)> {
+    let Some(text) = project.texts.get(&change.path) else {
+        return Vec::new();
+    };
+    let source = Source::script(text);
+    let naming = Naming::new(&project.smoke_tests, WIDE_SMOKE);
+    let (names, loose) = source.changed(&change.lines);
+    let mut tests = Vec::new();
+    for name in names.iter().chain(&loose) {
+        for (reached, why) in source.reach(name, |n| !matches!(naming.of(n), Named::Nowhere)) {
+            if let Named::By(found) = naming.of(&reached) {
+                tests.extend(found.into_iter().map(|t| (t, why.clone())));
+            }
         }
     }
     tests
@@ -616,19 +766,176 @@ fn contains_parts(big: &str, small: &str) -> bool {
     big.windows(small.len()).any(|w| w == small.as_slice())
 }
 
-fn naming(map: &BTreeMap<String, BTreeSet<String>>, name: &str) -> Vec<String> {
-    map.iter()
-        .filter(|(_, words)| words.contains(name))
-        .map(|(key, _)| key.clone())
-        .collect()
+/// A script that more than one in this many smoke tests names is wide.
+const WIDE_SMOKE: usize = 12;
+/// A gdext name that more scripts than this use says nothing.
+const WIDE_CALL: usize = 15;
+/// Fewer smoke tests than this have no wide script.
+const MIN_WIDE_SMOKE: usize = 24;
+
+/// Which tests name an identifier.
+struct Naming<'a> {
+    tests: &'a BTreeMap<String, BTreeSet<String>>,
+    most: usize,
+}
+
+enum Named {
+    By(Vec<String>),
+    /// By so many that it tells nothing.
+    Broad,
+    Nowhere,
+}
+
+impl<'a> Naming<'a> {
+    /// More than one in `share` tests is broad (in a suite of some size).
+    fn new(tests: &'a BTreeMap<String, BTreeSet<String>>, share: usize) -> Self {
+        Self {
+            tests,
+            most: (tests.len() / share).max(8),
+        }
+    }
+
+    fn of(&self, name: &str) -> Named {
+        let naming = self.tests.iter().filter(|(_, words)| words.contains(name));
+        let tests: Vec<String> = naming.map(|(test, _)| test.clone()).collect();
+        match tests.len() {
+            0 => Named::Nowhere,
+            n if n > self.most => Named::Broad,
+            _ => Named::By(tests),
+        }
+    }
 }
 
 /// The identifiers in `text`.
-pub fn words(text: &str) -> BTreeSet<String> {
+fn words(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
         .filter(|w| !w.is_empty() && !w.starts_with(|c: char| c.is_ascii_digit()))
         .map(str::to_owned)
         .collect()
+}
+
+/// The identifiers in Rust code, outside comments and strings: prose would
+/// match every test that says "the".
+pub fn rust_words(text: &str) -> BTreeSet<String> {
+    Source::rust(text).words.into_iter().flatten().collect()
+}
+
+/// The identifiers in GDScript code, outside comments and strings.
+pub fn script_words(text: &str) -> BTreeSet<String> {
+    text.lines().flat_map(|l| words(&script_code(l))).collect()
+}
+
+/// A GDScript line without its strings and comment.
+fn script_code(line: &str) -> String {
+    let mut code = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(_) if c == '\\' => {
+                chars.next();
+            }
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '#' => break,
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                code.push(' ');
+            }
+            None => code.push(c),
+        }
+    }
+    code
+}
+
+/// A source's items and the identifiers on each of its lines.
+struct Source {
+    items: Vec<Item>,
+    words: Vec<BTreeSet<String>>,
+}
+
+impl Source {
+    fn rust(text: &str) -> Self {
+        let mut lexer = Lexer::default();
+        Self {
+            items: rust_items(text),
+            words: text
+                .lines()
+                .map(|l| words(&lexer.code_chars(l).into_iter().collect::<String>()))
+                .collect(),
+        }
+    }
+
+    fn script(text: &str) -> Self {
+        Self {
+            items: script_items(text),
+            words: text.lines().map(|l| words(&script_code(l))).collect(),
+        }
+    }
+
+    fn changed(&self, lines: &[u32]) -> (BTreeSet<String>, BTreeSet<String>) {
+        changed_names(&self.items, &self.words, lines)
+    }
+
+    /// `name`, or when `known` says no to it, what uses it in this source,
+    /// step by step up to the first users `known` says yes to; each with why.
+    fn reach(&self, name: &str, known: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        if known(name) {
+            return vec![(name.to_owned(), format!("names `{name}`"))];
+        }
+        let mut seen = BTreeSet::from([name.to_owned()]);
+        let mut next = vec![name.to_owned()];
+        let mut reached = Vec::new();
+        while let Some(used) = next.pop() {
+            for caller in callers(&self.items, &self.words, &used) {
+                if !seen.insert(caller.clone()) {
+                    continue;
+                }
+                if known(&caller) {
+                    let why = format!("names `{caller}`, which uses `{name}`");
+                    reached.push((caller, why));
+                } else {
+                    next.push(caller);
+                }
+            }
+        }
+        reached
+    }
+}
+
+/// The top-level items of a GDScript file, each up to its last indented line.
+fn script_items(text: &str) -> Vec<Item> {
+    let mut items: Vec<Item> = Vec::new();
+    for (line, n) in text.lines().zip(1u32..) {
+        if line.starts_with(['\t', ' ', ')', ']', '}']) {
+            if let Some(item) = items.last_mut().filter(|_| !line.trim().is_empty()) {
+                item.end = n;
+            }
+            continue;
+        }
+        let mut rest = line;
+        while let Some(after) = rest.strip_prefix('@') {
+            // An annotation, with its arguments.
+            let end = after.find([' ', '(']).unwrap_or(after.len());
+            rest = &after[end..];
+            if rest.starts_with('(') {
+                rest = rest.find(')').map_or("", |i| &rest[i + 1..]);
+            }
+            rest = rest.trim_start();
+        }
+        rest = rest.strip_prefix("static ").unwrap_or(rest);
+        let name = ["func ", "var ", "const ", "signal ", "enum ", "class "]
+            .iter()
+            .find_map(|k| ident(rest.strip_prefix(k)?));
+        if let Some(name) = name {
+            items.push(Item {
+                name,
+                start: n,
+                end: n,
+            });
+        }
+    }
+    items
 }
 
 /// A named item of a Rust file and its lines (1-based, inclusive).
@@ -640,18 +947,19 @@ pub struct Item {
 }
 
 /// The innermost item around each changed line, and the identifiers on
-/// changed lines outside every item. Lines in a `tests` module are its unit
-/// tests, which always run.
+/// changed lines outside every item. Lines in a `tests` or `…_tests` module
+/// are its unit tests, which always run.
 fn changed_names(
     items: &[Item],
-    lines: &[&str],
+    words: &[BTreeSet<String>],
     changed: &[u32],
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let (mut names, mut loose) = (BTreeSet::new(), BTreeSet::new());
     for &line in changed {
-        let in_tests = items
-            .iter()
-            .any(|item| item.name == "tests" && item.start <= line && line <= item.end);
+        let in_tests = items.iter().any(|item| {
+            let named = item.name == "tests" || item.name.ends_with("_tests");
+            named && item.start <= line && line <= item.end
+        });
         if in_tests {
             continue;
         }
@@ -660,11 +968,14 @@ fn changed_names(
                 names.insert(item.name.clone());
             }
             None => {
-                let text = lines
-                    .get((line as usize).saturating_sub(1))
-                    .copied()
-                    .unwrap_or_default();
-                loose.extend(words(text).into_iter().filter(|w| !is_keyword(w)));
+                let words = words.get((line as usize).saturating_sub(1));
+                loose.extend(
+                    words
+                        .into_iter()
+                        .flatten()
+                        .filter(|w| !is_keyword(w))
+                        .cloned(),
+                );
             }
         }
     }
@@ -679,13 +990,13 @@ fn innermost(items: &[Item], line: u32) -> Option<&Item> {
 }
 
 /// The innermost items of the lines (outside its own) that name `name`.
-fn callers(items: &[Item], lines: &[&str], name: &str) -> BTreeSet<String> {
+fn callers(items: &[Item], words: &[BTreeSet<String>], name: &str) -> BTreeSet<String> {
     let own = items.iter().find(|item| item.name == name);
-    lines
+    words
         .iter()
         .zip(1u32..)
-        .filter(|(text, n)| {
-            own.is_none_or(|own| *n < own.start || *n > own.end) && words(text).contains(name)
+        .filter(|(line, n)| {
+            own.is_none_or(|own| *n < own.start || *n > own.end) && line.contains(name)
         })
         .filter_map(|(_, n)| innermost(items, n))
         .map(|item| item.name.clone())
@@ -1260,6 +1571,145 @@ fn lonely() {}
         );
         assert!(s.smoke.names.is_empty());
         assert!(s.report[0].ends_with("compile pass only"));
+    }
+
+    #[test]
+    fn comments_and_strings_are_not_names() {
+        let rust = rust_words("// the merge\nlet a = \"text\"; /* its */ run();\n");
+        assert_eq!(rust, words("let a run"));
+        let script = script_words("var a: int = 1 # the merge\nprint(\"# text\", b)\n");
+        assert_eq!(script, words("var a int print b"));
+    }
+
+    #[test]
+    fn a_line_listing_a_module_picks_nothing_more() {
+        let path = "rust/crates/gitbello-core/tests/core.rs";
+        let mut p = project();
+        p.texts
+            .insert(path.to_owned(), "mod merge;\nfn shared() {}\n".to_owned());
+        let s = select(&p, &[change(path, 'M', &[1])]);
+        assert!(s.core.all.is_none() && s.core.names.is_empty());
+        let s = select(&p, &[change(path, 'M', &[1, 2])]);
+        assert!(s.core.all.is_some());
+    }
+
+    #[test]
+    fn a_hub_item_no_test_names_picks_the_sources_using_it() {
+        let mut p = hub_project();
+        p.core_sources.insert(
+            "src/runtime/branch_delete.rs".to_owned(),
+            words("lonely().run()"),
+        );
+        let path = "rust/crates/gitbello-core/src/runtime.rs";
+        let s = select(&p, &[change(path, 'M', &[17])]);
+        assert_eq!(core_names(&s), ["branch_delete"]);
+        assert!(s.core.all.is_none());
+        assert!(s.core.names["branch_delete"].contains("uses `lonely`"));
+    }
+
+    #[test]
+    fn a_hubs_unit_tests_pick_nothing() {
+        let mut p = project();
+        let path = "rust/crates/gitbello-core/src/runtime.rs";
+        let text = "mod tests {\n    fn one() {}\n}\nmod order_tests {\n    fn two() {}\n}\n";
+        p.texts.insert(path.to_owned(), text.to_owned());
+        let s = select(&p, &[change(path, 'M', &[2, 5])]);
+        assert!(s.core.all.is_none() && s.core.names.is_empty());
+    }
+
+    #[test]
+    fn an_item_nearly_every_module_names_picks_the_broad_ones() {
+        let mut p = hub_project();
+        for i in 0..20 {
+            p.core_tests.insert(format!("m{i}"), words("rt.stage()"));
+        }
+        p.core_tests.insert("runtime".to_owned(), words("rt"));
+        let path = "rust/crates/gitbello-core/src/runtime.rs";
+        let s = select(&p, &[change(path, 'M', &[9])]);
+        assert_eq!(core_names(&s), ["changes", "runtime"]);
+        assert!(s.core.all.is_none());
+    }
+
+    /// `wide.gd` with a function a test names, one it calls and one nothing
+    /// names, among thirty tests that name its class.
+    fn wide_project() -> Project {
+        let mut p = project();
+        for i in 0..30 {
+            p.smoke_tests
+                .insert(format!("t{i}_smoke.gd"), words("Wide"));
+        }
+        p.smoke_tests
+            .insert("shell_smoke.gd".to_owned(), words("Wide"));
+        p.smoke_tests
+            .insert("zoom_smoke.gd".to_owned(), words("Wide zoom_in"));
+        p.scripts.push(Script {
+            path: "godot/app/main/wide.gd".to_owned(),
+            class_name: Some("Wide".to_owned()),
+            words: words("session.load_diff"),
+        });
+        p.texts.insert(
+            "godot/app/main/wide.gd".to_owned(),
+            "class_name Wide\n\nfunc zoom_in() -> void:\n\t_step()\n\n\nfunc _step() -> void:\n\tpass\n\n\nfunc _quiet() -> void:\n\tpass\n"
+                .to_owned(),
+        );
+        p
+    }
+
+    #[test]
+    fn a_wide_script_picks_the_shell_and_the_tests_naming_what_changed() {
+        let p = wide_project();
+        let path = "godot/app/main/wide.gd";
+        let s = select(&p, &[change(path, 'M', &[8])]);
+        assert_eq!(smoke_names(&s), ["shell_smoke.gd", "zoom_smoke.gd"]);
+        assert!(s.smoke.names["zoom_smoke.gd"].contains("uses `_step`"));
+        let s = select(&p, &[change(path, 'M', &[12])]);
+        assert_eq!(smoke_names(&s), ["shell_smoke.gd"]);
+    }
+
+    #[test]
+    fn a_gdext_name_every_script_uses_picks_the_shell() {
+        let mut p = wide_project();
+        for i in 0..20 {
+            p.scripts.push(Script {
+                path: format!("godot/app/merge/s{i}.gd"),
+                class_name: None,
+                words: words("session.refresh"),
+            });
+        }
+        let path = "rust/crates/gitbello-gdext/src/repo_session.rs";
+        p.texts
+            .insert(path.to_owned(), "fn refresh() {\n}\n".to_owned());
+        let s = select(&p, &[change(path, 'M', &[1])]);
+        assert_eq!(smoke_names(&s), ["shell_smoke.gd"]);
+    }
+
+    /// A file open through `FileAccess` can't be replaced on Windows, and
+    /// every process started meanwhile inherits the handle: a git started on
+    /// a job thread then fails another git's write of it.
+    #[test]
+    fn smoke_tests_open_repository_files_through_the_core() {
+        const OPENS: [&str; 2] = ["FileAccess.open(", "FileAccess.get_file_as_"];
+        // The app's own files, and versions in the cache: no git writes them.
+        const FINE: [&str; 2] = ["CATALOG", "_last()"];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../godot/tests/smoke");
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !name.ends_with(".gd") {
+                continue;
+            }
+            let text = std::fs::read_to_string(entry.path()).unwrap();
+            for (at, line) in text.lines().enumerate() {
+                let fine = FINE.iter().any(|name| line.contains(name));
+                if !fine && OPENS.iter().any(|open| line.contains(open)) {
+                    found.push(format!("{name}:{}", at + 1));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "use SmokeTest's read_file and write_file in {found:?}"
+        );
     }
 
     #[test]

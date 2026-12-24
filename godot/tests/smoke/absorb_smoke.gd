@@ -157,13 +157,11 @@ func _card_code(card: TooltipCard) -> String:
 
 
 func _write(path: String, text: String) -> void:
-	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
-	file.store_string(text)
-	file.close()
+	write_file(path, text)
 
 
 func _read(path: String) -> String:
-	return FileAccess.get_file_as_string(path)
+	return read_file(path)
 
 
 ## Path → status code of the local changes.

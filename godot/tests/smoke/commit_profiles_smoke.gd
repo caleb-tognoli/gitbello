@@ -87,9 +87,9 @@ func _check(main: Main, repo: String, inside: String, folder: String, global: St
 	(form.field("email") as LineEdit).text = "sam@work.example"
 	(form.field("label") as LineEdit).text = "Work"
 	(form.field("email") as LineEdit).text_changed.emit("sam@work.example")
-	expect(await wait_until(func() -> bool: return bool(Core.signing_keys().get("loaded", false))), "the keys are read")
 	form.set_signing("ssh")
-	expect(form.key_items().has("id_work.pub · sam@work.example"), "SSH lists the public keys: %s" % ", ".join(form.key_items()))
+	# (A test before this one may have loaded the keys of another folder.)
+	expect(await wait_until(func() -> bool: return form.key_items().has("id_work.pub · sam@work.example")), "SSH lists the public keys: %s" % ", ".join(form.key_items()))
 	expect(form.key_items().has(tr("Browse…")), "and Browse…")
 	form.set_ssh_key(ssh.path_join("id_work.pub"))
 	form.add_folder(folder)
