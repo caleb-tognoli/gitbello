@@ -47,7 +47,7 @@ Nothing writes from it: picking, staging, discarding and shelving lines, commit 
 
 ## The view
 
-`godot/app/files/`, in the view switch after History, on demand by default. It opens from ⋯, View → Files, the palette, Alt+number and the files of the other views ([below](#open-in-files)). Its × (and **Close files**, `files.close`) forgets its tabs, version, filter and open folders, as Compare's and Search's do.
+`godot/app/files/`, in the view switch after History, on demand by default. It opens from ⋯, the palette, Alt+number and the files of the other views ([below](#open-in-files)). Its × (and **Close files**, `files.close`) forgets its tabs, version, filter and open folders, as Compare's and Search's do.
 
 - **Left:** the filter field over the tree. The field's left end is the version (`VersionButton`, as in Search: its icon, accented off the working copy, its name in the tooltip); a click or Alt+Up anywhere in the view opens the picker. Its options hold **Show ignored files**, greyed off the working copy.
 - **Tree rows:** a folder's or a file's name; a status icon only on changed files, so the others start where a folder's icon does; a folder's chip counts the changed files in it; ignored files are dimmed. A click on a folder opens or closes it, as in every file tree. The tree goes to the current file's row; while the cursor is elsewhere, that row stays marked.

@@ -109,10 +109,6 @@ func run() -> void:
 	await get_tree().process_frame
 	expect(not history_panel.picker_visible(), "an added file in a commit has no picker")
 
-	# The View menu no longer has the side-by-side toggle.
-	var menu_labels: PackedStringArray = main.menu_bar().labels("View")
-	expect(not menu_labels.has("Side-by-side diff") and not menu_labels.has("Next diff mode"),
-			"the View menu has no mode entry: %s" % [menu_labels])
 	expect_eq(Actions.shortcut_label(&"diff.cycle_mode"), Shortcuts.display("Ctrl+Shift+D"), "the cycle action keeps Ctrl+Shift+D")
 	expect(Actions.get_action(&"diff.toggle_side_by_side") == null, "the old toggle is gone")
 

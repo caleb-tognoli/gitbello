@@ -47,6 +47,12 @@ func run() -> void:
 
 	expect(menu.press("Alpha"), "an item runs its action")
 	expect_eq(_ran, [&"test.menu_a"] as Array[StringName], "Alpha ran")
+	var by_pointer: Array[bool] = []
+	Actions.register(&"test.menu_f", "Foxtrot", "Test", func() -> void: by_pointer.append(Actions.by_pointer()))
+	menu.fill([&"test.menu_f"])
+	menu.press_id(&"test.menu_f", true)
+	menu.press_id(&"test.menu_f")
+	expect_eq(by_pointer, [true, false] as Array[bool], "the action knows a mouse pick from the keyboard's")
 
 	var chosen: Array[StringName] = []
 	menu.auto_run = false
@@ -102,7 +108,7 @@ func run() -> void:
 	expect(not menu.is_redrawing(), "and stops after a moment")
 	menu.hide()
 
-	for id: StringName in [&"test.menu_a", &"test.menu_b", &"test.menu_c", &"test.menu_d", &"test.menu_e"]:
+	for id: StringName in [&"test.menu_a", &"test.menu_b", &"test.menu_c", &"test.menu_d", &"test.menu_e", &"test.menu_f"]:
 		Actions.unregister(id)
 	menu.queue_free()
 	await get_tree().process_frame

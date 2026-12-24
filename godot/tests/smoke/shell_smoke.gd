@@ -535,32 +535,16 @@ func _check_menus(main: Main) -> void:
 	expect(bar.menu("Edit").action_ids()[0] == &"edit.undo" and (tr("Undo") + " (disabled)") in edit_labels,
 			"Edit starts with one Undo: %s" % [edit_labels])
 	expect_eq(Actions.disabled_reason(&"edit.undo"), tr("Nothing to undo"), "a disabled action says why")
-	var view_labels: PackedStringArray = bar.labels("View")
-	expect(not "Theme: System" in view_labels and not "Theme: Dark" in view_labels and not "Theme: Light" in view_labels,
-			"theme choices live outside View")
-	expect("Command palette" in view_labels, "Command palette moved to View")
+	# The views are in the view switch and the palette, their settings in the
+	# options popovers.
+	bar.labels("View")
+	var view_ids: Array[StringName] = [&"nav.back", &"nav.forward", &"view.activity", &"view.git_log", &"app.command_palette"]
+	expect_eq(bar.menu("View").action_ids(), view_ids, "View holds the places to go and the palette")
 	expect_eq(Actions.shortcuts(&"app.command_palette")[0], "Ctrl+Shift+P", "the primary palette shortcut is displayed")
 	expect_eq(Actions.shortcuts(&"app.settings"), PackedStringArray(["Ctrl+Comma"]), "Settings has the conventional shortcut")
 	expect_eq(Actions.shortcuts(&"app.keyboard_shortcuts"), PackedStringArray(["Ctrl+Slash"]),
 			"Keyboard shortcuts opens with Ctrl+/")
 	expect(Actions.conflicts(&"app.keyboard_shortcuts", "Ctrl+Slash").is_empty(), "Ctrl+/ is free")
-
-	expect(bar.press("View", "Changes"), "a menu entry runs its action")
-	expect_eq(main.current_page().view, WorktreeView.View.CHANGES, "View → Changes shows the changes")
-	var view: PopupMenu = bar.menu("View")
-	bar.labels("View")
-	var changes_index: int = _menu_item(view, "Changes")
-	expect(changes_index >= 0 and view.is_item_radio_checkable(changes_index) and view.is_item_checked(changes_index),
-			"the current view has a selected radio mark")
-	var diff_menu: ActionMenu = bar.menu("View").submenu(tr("Diff"))
-	var minimap_index: int = _menu_item(diff_menu, "Minimap") if diff_menu != null else -1
-	expect(minimap_index >= 0 and diff_menu.is_item_checkable(minimap_index) \
-			and diff_menu.is_item_checked(minimap_index) == Core.diff_minimap(), "the minimap toggle reflects its state")
-	expect(bar.press("View", "History"), "View → History")
-	bar.labels("View")
-	var history_index: int = _menu_item(view, "History")
-	changes_index = _menu_item(view, "Changes")
-	expect(view.is_item_checked(history_index) and not view.is_item_checked(changes_index), "view radio marks follow the selection")
 
 	press("Ctrl+Comma")
 	expect(main.settings_window().visible, "Ctrl+, opens Settings")
@@ -573,13 +557,6 @@ func _check_menus(main: Main) -> void:
 	expect(not main.has_home_tab(), "Ctrl+W closes the active Home tab")
 	expect(main.current_page() != null, "closing Home returns to a repository")
 	await _check_menu_keyboard(bar)
-
-
-func _menu_item(popup: PopupMenu, label: String) -> int:
-	for i: int in popup.item_count:
-		if popup.get_item_text(i) == label:
-			return i
-	return -1
 
 
 func _check_menu_keyboard(bar: AppMenuBar) -> void:

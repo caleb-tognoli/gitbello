@@ -19,16 +19,7 @@ const MENUS: Array[Array] = [
 		&"view.find", &"diff.find", &"diff.replace", &"diff.replace_all", &"diff.find_next", &"diff.find_previous",
 		&"search.open", &"search.replace", &"search.replace_all", &"definition.open", &"definition.uses",
 		&"history.next_match", &"history.previous_match", &"search.next_match", &"search.previous_match"]],
-	["View", [&"nav.back", &"nav.forward", &"", &"view.changes", &"view.history", &"view.files", &"view.shelves", &"view.compare", &"view.file_history",
-		&"view.search", &"", &"view.manage", &"view.toggle_pin", &"view.close", &"", &"view.activity", &"view.git_log", &"",
-		["Diff", [&"diff.toggle_whole_file", &"diff.ignore_whitespace", &"diff.toggle_minimap", &"",
-			&"diff.cycle_mode"]],
-		["History", [&"history.current_branch", &"history.all_branches", &"", &"history.compact_rows",
-			&"history.detailed_rows", &"", &"history.toggle_graph", &"", &"history.show_all",
-			&"history.show_matches", &"", &"history.all_files", &"history.collapse_all", &"history.expand_all", &"",
-			&"history.folder_history"]],
-		["Changes", [&"changes.all_files", &"changes.collapse_all", &"changes.expand_all"]], &"",
-		&"app.command_palette"]],
+	["View", [&"nav.back", &"nav.forward", &"", &"view.activity", &"view.git_log", &"", &"app.command_palette"]],
 	["Repository", [&"sync.fetch", "Fast-forward", "Push", &"",
 		&"repo.remotes", &"repo.tags", &"tag.push_all", &"repo.ignore_rules", &"repo.folded_files", &"", &"changes.shelve", &"shelf.restore_left", &"repo.apply_patch", &"",
 		["Open in", [&"repo.open_terminal", &"repo.show_in_file_manager"], {&"repo.open_terminal": "Terminal",
@@ -219,8 +210,7 @@ func _fill(popup: ActionMenu, ids: Array) -> void:
 ## by `dynamic_menus`, an Array is a static submenu.
 ## Icons of the submenus, by title.
 const SUB_ICONS: Dictionary[String, StringName] = {
-	"Open recent": &"Clock", "Diff": &"Panels2", "History": &"RowsTwoLine", "Changes": &"GitCommit",
-	"Open in": &"ExternalLink", "Copy": &"ActionCopy", "Sync": &"Reload", "Fast-forward": &"GitFastForward",
+	"Open recent": &"Clock", "Open in": &"ExternalLink", "Copy": &"ActionCopy", "Sync": &"Reload", "Fast-forward": &"GitFastForward",
 	"Push": &"GitPush",
 }
 

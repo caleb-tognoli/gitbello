@@ -231,15 +231,6 @@ func _ready() -> void:
 	_home.refresh_texts()
 	_update_localized_actions()
 	_menu_bar.dynamic_menus["Open recent"] = _recent_entries
-	var view_is: Callable = func(view: WorktreeView.View) -> bool:
-		return current_page() != null and current_page().view == view
-	Actions.set_checked(&"view.changes", view_is.bind(WorktreeView.View.CHANGES), true)
-	Actions.set_checked(&"view.history", view_is.bind(WorktreeView.View.HISTORY), true)
-	Actions.set_checked(&"view.shelves", view_is.bind(WorktreeView.View.SHELVES), true)
-	Actions.set_checked(&"view.compare", view_is.bind(WorktreeView.View.COMPARE), true)
-	Actions.set_checked(&"view.file_history", view_is.bind(WorktreeView.View.FILE), true)
-	Actions.set_checked(&"view.search", view_is.bind(WorktreeView.View.SEARCH), true)
-	Actions.set_checked(&"view.files", view_is.bind(WorktreeView.View.FILES), true)
 	Actions.set_checked(&"files.show_ignored", func() -> bool: return Core.files_show_ignored())
 	Actions.set_checked(&"diff.toggle_minimap", func() -> bool: return Core.diff_minimap())
 	# Checked while whitespace changes show (the setting hides them).

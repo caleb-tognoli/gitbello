@@ -6,7 +6,7 @@ extends SmokeTest
 ## whose only changes are whitespace (also a renamed one) shows "Only
 ## whitespace changed" with Show changes, which shows that file's
 ## whitespace for the session (the chip keeps the setting); the setting is
-## saved and View → Diff's Show whitespace changes is checked while they
+## saved and the action (Show whitespace changes) is checked while they
 ## show. Uses the `whitespace` fixture (read-only). Skipped without
 ## `--fixtures`.
 
@@ -47,7 +47,6 @@ func run() -> void:
 	var action: ActionRegistry.Action = Actions.get_action(&"diff.ignore_whitespace")
 	expect(action != null and action.is_checkable() and action.is_checked(), "the action is checked")
 	expect_eq(action.label, "Show whitespace changes", "and named for what it shows")
-	expect(_menu_has(&"diff.ignore_whitespace"), "View → Diff lists it")
 	panel.options_button().pressed.emit()
 	await get_tree().process_frame
 	expect(popover.visible, "the button opens the popover")
@@ -132,15 +131,4 @@ func _select(details: CommitDetails, session: RepoSession, path: String) -> bool
 			return await wait_until(func() -> bool:
 				var info: Dictionary = session.commit_diff_info()
 				return String(info.get("state", "")) == "ready" and String(info.get("path", "")) == path)
-	return false
-
-
-## Whether View → Diff lists `id`.
-func _menu_has(id: StringName) -> bool:
-	for menu: Array in AppMenuBar.MENUS:
-		if String(menu[0]) != "View":
-			continue
-		for entry: Variant in menu[1]:
-			if entry is Array and String((entry as Array)[0]) == "Diff":
-				return ((entry as Array)[1] as Array).has(id)
 	return false

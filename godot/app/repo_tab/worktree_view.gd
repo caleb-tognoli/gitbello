@@ -2273,10 +2273,9 @@ func cycle_view(step: int) -> void:
 	_focus_history_search()
 
 
-## Shows History (its action: the palette, a shortcut, Alt+N, View → History
-## or the switch's button). From the keyboard its search field takes the
-## focus, ready for a hash, a branch or a tag; a click or a mouse pick in a
-## menu keeps the list focused.
+## Shows History (its action: the palette, a shortcut, Alt+N or the switch's
+## button). From the keyboard its search field takes the focus, ready for a
+## hash, a branch or a tag; a click keeps the list focused.
 func show_history() -> void:
 	show_view(View.HISTORY)
 	if not Actions.by_pointer():

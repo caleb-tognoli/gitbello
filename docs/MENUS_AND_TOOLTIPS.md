@@ -28,7 +28,7 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
   - Flat when only one of them shows ("Open", "Open on GitHub"). Folder menus (Repository, Worktree, a worktree chip, a Home row) have their own: Terminal, File manager.
 - **Shortcuts** show in every menu.
 - **Drawing:** a menu opened with `open_at` redraws every frame for `REDRAW_MS` (300 ms). On Windows the right-click that brings the app to the front can show the menu's window after its only frame was drawn (low processor mode), which left it blank.
-- **Icons:** nearly every item has one where it is specific; no repeats inside a family, no forced matches (left without: the conflict side choices, Short hash, Subject). Checkable items show the check mark and the icon. The menu bar's submenus take theirs from `AppMenuBar.SUB_ICONS`. An icon that changes with the app's state comes from `Action.dynamic_icon`: Changes (its tab, View, the views popover, the palette) shows a tree or a list, as its files do.
+- **Icons:** nearly every item has one where it is specific; no repeats inside a family, no forced matches (left without: the conflict side choices, Short hash, Subject). Checkable items show the check mark and the icon. The menu bar's submenus take theirs from `AppMenuBar.SUB_ICONS`. An icon that changes with the app's state comes from `Action.dynamic_icon`: Changes (its tab, the views popover, the palette) shows a tree or a list, as its files do.
 
 ## Files and folders
 
@@ -52,7 +52,7 @@ A folder   Open in ▸, Copy path ▸ | Open in Files, Commit history, Search in
 ```
 File       Home, Open…, Open recent ▸, Clone…, Scan…, New ▸ | Close tab | Settings… | Quit
 Edit       Copy, Select all | Undo | Find, Next / Previous match
-View       Back, Forward | Changes, History, Files, Shelves, Compare, File history | Activity, Git log | Diff ▸ | History ▸ | Palette
+View       Back, Forward | Activity, Git log | Command palette
 Repository Fetch, Fast-forward ▸, Push ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Prune missing worktrees, Refresh
 Worktree   New…, Setup… | Sync ▸, Stack ▸ | Terminal, File manager, Copy path | Move… / Locate…, Lock / Unlock | Clean up…, Delete…
 Branch     Switch…, New… | Merge / Rebase…, Compare… | Rename…, Upstream…
@@ -60,7 +60,7 @@ Commit     Commit, Amend…, Undo last | Cherry-pick…, Revert…, Reset to her
 Help       Shortcuts…, What's new, Report an issue, Open config folder | About
 ```
 
-- Branch has no Delete…: the bar's target is the current branch, which cannot be deleted. The Worktree items act on the selected worktree when no chip was right-clicked (`RepoTab.current_worktree_ref`). View → History ▸ has Current / All branches as radio items. Help → What's new and Report an issue open the project's GitHub pages; Open config folder uses `Core.config_folder()`.
+- Branch has no Delete…: the bar's target is the current branch, which cannot be deleted. The Worktree items act on the selected worktree when no chip was right-clicked (`RepoTab.current_worktree_ref`). View holds only places to go: the views are in the view switch, on Alt+number and in the palette, and their settings in the options popovers and the palette. Help → What's new and Report an issue open the project's GitHub pages; Open config folder uses `Core.config_folder()`.
 - Definitions: `godot/app/main/app_menu_bar.gd` (`&""` is a separator).
 - **Stack ▸** (Restack…, Push stack | Stack on…, Remove from stack; `StackActions`) sits in the Worktree menu, every local branch's menu (the branch list, History's labels, the stack bar's chips) and the bar's ⋯, and its items are in the palette. It acts on the menu's branch, else the checked-out one. A branch outside any stack shows Stack on… alone, flat; the base, remote branches and tags show none. Greyed reasons: "Not in a stack", "Stack is up to date", "Restack paused at feat-b", "wt-b has local changes", "wt-b: rebasing", "Nothing to push", "No remote (Repository → Remotes…)", "main is a base for stacks" ([STACKS.md](STACKS.md)).
 

@@ -178,7 +178,7 @@ func _check_rows(main: Main, page: RepoTab, fixtures: String) -> void:
 	await _check_chips(list, history, page)
 	await _check_details(list, history, page)
 
-	# Rows (Compact | Detailed) in the search field's options, and the View menu's radios.
+	# Rows (Compact | Detailed) in the search field's options, with the palette's actions.
 	var options: OptionsPopover = history.options_popover()
 	var rows: SegmentedControl = options.control("rows") as SegmentedControl
 	expect(rows != null, "the options have the rows choice")

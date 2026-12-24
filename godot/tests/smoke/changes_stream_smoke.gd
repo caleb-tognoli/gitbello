@@ -1,6 +1,6 @@
 extends SmokeTest
 ## Changes' All files mode (docs/DIFF_VIEW.md): off by default, Diff in the
-## filter's options popover and View → Changes ▸ (saved), a card per changed
+## filter's options popover (saved), a card per changed
 ## file in the list's order with a closed Folded files group as its row,
 ## ticks both ways (the list's box, a card's box and line boxes, a group
 ## row's box), no boxes on a rename or an image card, the card menus acting
@@ -43,8 +43,6 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return list.row_count() == 7), "the lockfiles fold: %d rows" % list.row_count())
 	expect(not _view.changes_all_files(), "one file is the default")
 	expect(not Actions.is_enabled(&"changes.collapse_all"), "Collapse all waits for All files")
-	expect("Collapse all (disabled)" in main.menu_bar().labels("View"),
-			"View → Changes ▸ greys Collapse all: %s" % [main.menu_bar().labels("View")])
 
 	# On from the filter's options popover.
 	var field: FilterField = _view.filter_field()
@@ -249,10 +247,9 @@ func run() -> void:
 	expect_eq(list.path_at(list.cursor), "e.txt", "the selection stays")
 	expect_eq(_top_path(stream), "e.txt", "its card at the top")
 
-	# View → Changes ▸.
-	expect(main.menu_bar().press("View", "Collapse all"), "View → Changes ▸ Collapse all")
+	expect(Actions.run_action(&"changes.collapse_all"), "Collapse all runs")
 	expect(await wait_until(func() -> bool: return _all_collapsed(stream, true)), "every card collapses")
-	expect(main.menu_bar().press("View", "Expand all"), "Expand all")
+	expect(Actions.run_action(&"changes.expand_all"), "Expand all runs")
 	expect(await wait_until(func() -> bool: return _all_collapsed(stream, false)), "every card opens")
 
 	# Shelves show their own diff, not the changes' cards.

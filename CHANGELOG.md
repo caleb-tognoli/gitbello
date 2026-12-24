@@ -9,7 +9,7 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Files
 - A new view, **Files**, shows the files of the working copy, or of any branch, tag or commit,
   as a tree with a filter, and opens several of them as tabs: text with syntax colours,
-  pictures and Markdown. It is read-only. Open it from the view switch's **⋯** or **View**.
+  pictures and Markdown. It is read-only. Open it from the view switch's **⋯** or the palette.
 - A file you click opens in one preview tab; Enter or a double-click keeps it open.
 - **Open in Files** (Ctrl+Shift+E), in every file's menu, opens the file in the version you
   are looking at, a shelf's too, on the line under the caret. On a folder it shows the folder
@@ -50,6 +50,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - **A right-click** on a folder or the name opens its menu, the same as its row's in the list.
 
 ### Smaller things to click
+- **The View menu is short:** Back, Forward, Activity, Git log and Command palette. The views
+  are in the view switch, on Alt+number and in the palette; their settings are in the options
+  popovers and the palette.
 - **Enter picks the highlighted row** of the list under Search's and History's fields while
   you type a filter (`path:`, `author:`…), or after Up or Down. On plain text it still goes to
   the next match.

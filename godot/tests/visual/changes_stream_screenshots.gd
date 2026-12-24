@@ -9,7 +9,7 @@ extends Node
 ## match), Replace all's toast (then undone), a refresh adding a
 ## card above and below the top one and dropping one (before, after), a
 ## commit of the top card's file and the one above it, the view moving
-## onto the next card (before, after), View → Changes (drawn in), the
+## onto the next card (before, after), the
 ## Save / Discard / Cancel question before turning on (drawn in), typing
 ## in a card (the dot on its header and row, 2x crops), the question a
 ## click in another card asks (drawn in), Find counting the unsaved text,
@@ -219,19 +219,6 @@ func _walk(repo: String, conflicted: String, prefix: String) -> bool:
 	if not await _wait(func() -> bool: return not _has("src/config.gd") and not _has("src/app.gd")):
 		return false
 	await _shot(prefix + "commit-two-after")
-
-	# View → Changes ▸, drawn beside the View menu.
-	var bar_menu: AppMenuBar = _main.menu_bar()
-	var view_index: int = 0
-	for i: int in bar_menu.get_menu_count():
-		if String(AppMenuBar.MENUS[i][0]) == "View":
-			view_index = i
-	var view_menu: ActionMenu = bar_menu.menu("View")
-	bar_menu.labels("View")
-	_anchor = Vector2(8 + 60 * view_index, bar_menu.size.y)
-	view_menu.popup(Rect2i(Vector2i(bar_menu.get_screen_position()) + Vector2i(_anchor), Vector2i.ZERO))
-	await _popup_shot(view_menu, prefix + "view-menu-changes", "Changes")
-	view_menu.hide()
 
 	# Turning on with unsaved typing asks first.
 	Actions.run_action(&"changes.all_files")
