@@ -6830,7 +6830,10 @@ impl RepoSession {
     /// remote or tag; `remote` names a remote branch's remote; `remotes` lists
     /// the remote branches merged into a local one)
     /// `match` (whether the history search matches it; false without one),
-    /// `in_head`, `outgoing` and `merge` (two or more parents).
+    /// `in_head`, `outgoing`, `merge` (two or more parents), and for a commit
+    /// HEAD lacks `other_refs`, how many branches have it (or tags, when no
+    /// branch does; 0 otherwise), and `other_ref`, the first one's label
+    /// (`commit_other_refs` lists them).
     #[func]
     fn graph_rows(&self, start: i64, count: i64) -> Array<VarDictionary> {
         let start = usize::try_from(start).unwrap_or(0);
@@ -6848,6 +6851,7 @@ impl RepoSession {
                     break;
                 };
                 let hash = to_hex(commit.hash);
+                let others = state.branches_outside_head(&hash);
                 let mut segments = PackedInt32Array::new();
                 for segment in &layout.segments {
                     segments.push(segment.kind as i32 | if segment.gap { 4 } else { 0 });
@@ -6872,11 +6876,22 @@ impl RepoSession {
                     "in_head" => state.in_head(&hash),
                     "outgoing" => state.is_outgoing(&hash),
                     "merge" => index.is_merge(row),
+                    "other_refs" => to_i64(others.len()),
+                    "other_ref" => &others.first().map(convert::label).unwrap_or_default(),
                 });
             }
             rows
         })
         .unwrap_or_default()
+    }
+
+    /// The branches that have commit `hash`, which HEAD lacks, as labels
+    /// (see `graph_rows`' `refs`; a local branch and its remote branch are
+    /// one), or the tags when no branch has it.
+    #[func]
+    fn commit_other_refs(&self, hash: GString) -> Array<VarDictionary> {
+        self.read(|state| convert::labels(state.branches_outside_head(&hash.to_string())))
+            .unwrap_or_default()
     }
 
     /// Finds the commits whose subject, author or co-author name or email contains `query`
@@ -6920,10 +6935,11 @@ impl RepoSession {
     }
 
     /// The history search: `{query, paths, matches, searched, done,
-    /// filtered, pending, error, elsewhere, unreachable}` (match count, rows
+    /// filtered, pending, error, unknown_refs, elsewhere, unreachable}` (match count, rows
     /// searched from the top; `filtered`: History lists only the matches;
     /// `pending`: a new list of them is on its way; `error`: a git pass
-    /// failed; `elsewhere`: hashes of the commits the text names as a
+    /// failed, kept while it runs again; `unknown_refs`: the `on:` names
+    /// that are no branch or tag; `elsewhere`: hashes of the commits the text names as a
     /// revision or a branch or tag name that the history doesn't list but a
     /// ref reaches; `unreachable`: the text resolves to a commit no ref
     /// reaches); `{}` without a search.
@@ -6948,7 +6964,8 @@ impl RepoSession {
                 "done" => search.is_done(),
                 "filtered" => state.history_filter().is_some(),
                 "pending" => rt.history_filter_pending(&self.key),
-                "error" => &gstr(&search.pass_error().unwrap_or_default()),
+                "error" => &gstr(&state.search_error().unwrap_or_default()),
+                "unknown_refs" => &search.unknown_refs().iter().map(|name| gstr(name)).collect::<PackedStringArray>(),
                 "elsewhere" => &search.elsewhere().iter().map(|oid| gstr(oid)).collect::<PackedStringArray>(),
                 "unreachable" => search.unreachable(),
             })

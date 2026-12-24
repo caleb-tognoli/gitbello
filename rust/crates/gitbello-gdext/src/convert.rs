@@ -2471,23 +2471,23 @@ fn same_path(a: &Path, b: &Path) -> bool {
 }
 
 pub fn labels(labels: &[RefLabel]) -> Array<VarDictionary> {
-    let mut out = Array::new();
-    for label in labels {
-        let kind = match label.kind {
-            LabelKind::Branch => "branch",
-            LabelKind::RemoteBranch => "remote",
-            LabelKind::Tag => "tag",
-        };
-        let remotes: PackedStringArray = label.remotes.iter().map(|r| gstr(r)).collect();
-        out.push(&vdict! {
-            "name" => &gstr(&label.name),
-            "kind" => kind,
-            "is_head" => label.is_head,
-            "remote" => &gstr(label.remote.as_deref().unwrap_or("")),
-            "remotes" => &remotes,
-        });
+    labels.iter().map(label).collect()
+}
+
+pub fn label(label: &RefLabel) -> VarDictionary {
+    let kind = match label.kind {
+        LabelKind::Branch => "branch",
+        LabelKind::RemoteBranch => "remote",
+        LabelKind::Tag => "tag",
+    };
+    let remotes: PackedStringArray = label.remotes.iter().map(|r| gstr(r)).collect();
+    vdict! {
+        "name" => &gstr(&label.name),
+        "kind" => kind,
+        "is_head" => label.is_head,
+        "remote" => &gstr(label.remote.as_deref().unwrap_or("")),
+        "remotes" => &remotes,
     }
-    out
 }
 
 /// `{kind, pattern, subject, level}` per suggestion; `kind` is `file`,

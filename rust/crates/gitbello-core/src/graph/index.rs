@@ -18,13 +18,13 @@ const NO_ROW: u32 = u32::MAX;
 
 /// Raw object id bytes (20 for SHA-1, 32 for SHA-256).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Oid {
+pub(crate) struct Oid {
     len: u8,
     bytes: [u8; 32],
 }
 
 impl Oid {
-    fn from_hex(hex: &str) -> Result<Self, LogParseError> {
+    pub(crate) fn from_hex(hex: &str) -> Result<Self, LogParseError> {
         let bad = || LogParseError::BadObjectId(hex.to_owned());
         let len = hex.len() / 2;
         if !hex.len().is_multiple_of(2) || !(len == 20 || len == 32) {
@@ -332,6 +332,17 @@ impl GraphIndex {
     /// Object id bytes of `row` (which must be loaded).
     pub fn hash(&self, row: usize) -> &[u8] {
         &self.hashes[row * self.hash_len..(row + 1) * self.hash_len]
+    }
+
+    /// Object id of `row` (which must be loaded), as a key.
+    pub(crate) fn oid(&self, row: usize) -> Oid {
+        let hash = self.hash(row);
+        let mut bytes = [0u8; 32];
+        bytes[..hash.len()].copy_from_slice(hash);
+        Oid {
+            len: hash.len() as u8,
+            bytes,
+        }
     }
 
     /// Subject of `row` (which must be loaded).

@@ -27,6 +27,8 @@ signal cancelled()
 signal option_changed(id: String, value: Variant)
 
 const THEME_TYPE: StringName = &"FilterField"
+## Share of the field's width the count may take before it is cut.
+const COUNT_SHARE: float = 0.5
 
 @export var placeholder: String = "":
 	set(value):
@@ -73,6 +75,7 @@ func _ready() -> void:
 	_search_icon.texture = AppTheme.icon(&"Search")
 	_search_icon.visible = show_icon
 	_divider.hide()
+	resized.connect(_fit_count)
 	_apply_theme()
 
 
@@ -105,12 +108,35 @@ func text_box() -> LineEdit:
 
 
 ## Shows `value` after the text ("3/41", "No matches"), in the error colour
-## when `error`; "" hides it.
+## when `error`; "" hides it. A text wider than `COUNT_SHARE` of the field
+## is cut, with all of it in its tooltip.
 func set_count(value: String, error: bool = false) -> void:
 	_count.text = value
 	_count.tooltip_text = ""
 	_count.theme_type_variation = &"FilterFieldCountError" if error else &"FilterFieldCount"
 	_count.visible = not value.is_empty()
+	_fit_count()
+
+
+## Gives the count its text's width, or cuts it to what the field can spare:
+## a long one never makes the field (and its pane) wider.
+func _fit_count() -> void:
+	if not _count.visible:
+		return
+	_count.custom_minimum_size.x = 0.0
+	_count.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	var needed: float = _count.get_combined_minimum_size().x
+	_count.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var spare: float = size.x - (get_combined_minimum_size().x - _count.get_combined_minimum_size().x)
+	var room: float = minf(size.x * COUNT_SHARE, spare)
+	var cut: bool = size.x > 0.0 and needed > room
+	_count.custom_minimum_size.x = maxf(0.0, room) if cut else 0.0
+	if not cut:
+		_count.text_overrun_behavior = TextServer.OVERRUN_NO_TRIMMING
+	if cut and _count.tooltip_text.is_empty():
+		_count.tooltip_text = _count.text
+	elif not cut and _count.tooltip_text == _count.text:
+		_count.tooltip_text = ""
 
 
 ## The count's label (to give it a tooltip after `set_count`).

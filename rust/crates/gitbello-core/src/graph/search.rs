@@ -571,6 +571,8 @@ struct Shared {
     named: Mutex<Pass>,
     /// The commits the `on:` refs reach (`git rev-list`).
     refs: Mutex<Pass>,
+    /// The `on:` names that are no branch, tag or commit.
+    unknown_refs: Mutex<Vec<String>>,
     /// What the named pass found that the history does not list.
     outside: Mutex<Outside>,
     /// The matches: text rows and body rows, within the rows of each part
@@ -706,6 +708,7 @@ impl CommitSearch {
                 paths: Mutex::new(Pass::needed(!query.paths.is_empty())),
                 named: Mutex::new(Pass::needed(has_text)),
                 refs: Mutex::new(Pass::needed(!query.refs.is_empty())),
+                unknown_refs: Mutex::new(Vec::new()),
                 outside: Mutex::new(Outside::default()),
                 matches: Mutex::new(Vec::new()),
                 searched: AtomicUsize::new(0),
@@ -778,6 +781,12 @@ impl CommitSearch {
             Pass::Failed(error) => Some(error.clone()),
             _ => None,
         })
+    }
+
+    /// The `on:` names that are no branch, tag or commit, once their pass is
+    /// done.
+    pub fn unknown_refs(&self) -> Vec<String> {
+        Shared::lock(&self.shared.unknown_refs).clone()
     }
 
     /// Changes whenever matches or progress change; never the same for
@@ -1013,7 +1022,7 @@ fn run_pass(
 ) {
     let result = match kind {
         PassKind::Named => named_rows(shared, graph, runner, repo, query),
-        PassKind::Refs => ref_rows(graph, runner, repo, query, &shared.cancel),
+        PassKind::Refs => ref_rows(shared, graph, runner, repo, query),
         PassKind::Paths | PassKind::Body => {
             pass_rows(graph, runner, repo, query, kind, &shared.cancel)
         }
@@ -1074,15 +1083,18 @@ fn pass_rows(
 }
 
 /// The rows of the commits the `on:` refs reach (`git rev-list`); a name
-/// that is no branch, tag or commit reaches nothing.
+/// that is no branch, tag or commit reaches nothing and is kept in
+/// `unknown_refs`.
 fn ref_rows(
+    shared: &Shared,
     graph: &GraphReader,
     runner: &GitRunner,
     repo: &Path,
     query: &HistoryQuery,
-    cancel: &CancelToken,
 ) -> Result<Vec<u32>, GitError> {
+    let cancel = &shared.cancel;
     let mut revs = Vec::new();
+    let mut unknown = Vec::new();
     for name in &query.refs {
         let spec = format!("{name}^{{commit}}");
         let found = runner
@@ -1098,10 +1110,12 @@ fn ref_rows(
             .run();
         match found {
             Ok(out) => revs.push(out.stdout_text().trim().to_owned()),
-            Err(error) if error.exit_code.is_some() => {}
+            // `--quiet`: 1 for a name that doesn't exist, 128 when git fails.
+            Err(error) if error.exit_code == Some(1) => unknown.push(name.clone()),
             Err(error) => return Err(error),
         }
     }
+    *Shared::lock(&shared.unknown_refs) = unknown;
     revs.retain(|rev| !rev.is_empty());
     if revs.is_empty() {
         return Ok(Vec::new());

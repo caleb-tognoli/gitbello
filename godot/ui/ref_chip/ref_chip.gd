@@ -248,13 +248,22 @@ static func tooltip(ref_label: Dictionary) -> String:
 	return "%s\n%s" % [title,TranslationServer.translate("Also on %s") % ", ".join(PackedStringArray(remotes))]
 
 
-## The tooltip of an icon-only chip: the one ref's, or every name.
+## Names a tooltip of several refs lists before "N more".
+const TOOLTIP_NAMES: int = 20
+
+
+## The tooltip of an icon-only chip: the one ref's, or every name (the first
+## ones of many).
 static func group_tooltip(group: Array) -> String:
 	if group.size() == 1:
 		return RefChip.tooltip(group[0])
 	var names: PackedStringArray = PackedStringArray()
-	for ref_label: Dictionary in group:
+	# One name too many to list is no shorter as "1 more".
+	var shown: int = group.size() if group.size() <= TOOLTIP_NAMES + 1 else TOOLTIP_NAMES
+	for ref_label: Dictionary in group.slice(0, shown):
 		names.append(String(ref_label["name"]))
+	if shown < group.size():
+		names.append(TranslationServer.translate("%d more") % (group.size() - shown))
 	return "
 ".join(names)
 

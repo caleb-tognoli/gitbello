@@ -3,7 +3,8 @@ use crate::support;
 use gitbello_core::backend::{CliBackend, GitBackend};
 use gitbello_core::git::CancelToken;
 use gitbello_core::graph::{HistoryScope, LoadState};
-use gitbello_core::runtime::RuntimeEvent;
+use gitbello_core::jobs::RefreshSet;
+use gitbello_core::runtime::{Runtime, RuntimeEvent};
 use support::rt::{open, poll_until, settle};
 use support::TestRepo;
 
@@ -221,6 +222,34 @@ fn switching_scope_rebuilds_the_graph_and_search_without_checkout() {
     assert_eq!(state.graph().unwrap().row_count(), 3);
     assert!(state.graph().unwrap().index().row_for_oid(&other).is_some());
     assert_eq!(repo.head(), head);
+
+    // The commit HEAD lacks names its branches, following refs and HEAD.
+    let others = |rt: &Runtime, oid: &str| -> Vec<String> {
+        let labels = rt.repo(&key).unwrap().branches_outside_head(oid);
+        labels.iter().map(|l| l.name.clone()).collect()
+    };
+    poll_until(&mut rt, |rt, _| others(rt, &other) == ["other"]);
+    assert!(others(&rt, &head).is_empty(), "HEAD has its own commits");
+    repo.git(&["branch", "copy", "other"]);
+    rt.refresh(&key, RefreshSet::all());
+    let events = poll_until(&mut rt, |rt, _| others(rt, &other) == ["copy", "other"]);
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, RuntimeEvent::HeadInfoChanged { .. })));
+    repo.checkout("other");
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| {
+        others(rt, &other).is_empty() && others(rt, &head) == ["main"]
+    });
+    // Detached on the commit before main's: main has the one above it.
+    repo.git(&["checkout", "--quiet", "--detach", "main~1"]);
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| {
+        others(rt, &head) == ["main"] && others(rt, &other) == ["copy", "other"]
+    });
+    repo.checkout("main");
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| others(rt, &head).is_empty());
     rt.set_history_scope(&key, HistoryScope::CurrentBranch);
     poll_until(&mut rt, |rt, events| {
         events
@@ -238,5 +267,6 @@ fn switching_scope_rebuilds_the_graph_and_search_without_checkout() {
                 .is_some_and(|s| s.is_done() && s.match_count() == 0)
     });
     assert_eq!(rt.repo(&key).unwrap().graph().unwrap().row_count(), 2);
+    assert!(others(&rt, &other).is_empty(), "only All branches has them");
     assert_eq!(repo.head(), head);
 }

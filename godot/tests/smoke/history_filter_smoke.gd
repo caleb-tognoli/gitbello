@@ -210,6 +210,32 @@ func run() -> void:
 	expect(Core.history_only_matches(), "clearing the field keeps Show on Matches")
 	expect_eq(options.value("show"), "matches", "and the options say so")
 
+	# Nothing matches: the empty list says why and offers Show all.
+	var selected: String = String(history.selected_commit()["hash"])
+	field.set_text("no-such-words")
+	expect(await wait_until(func() -> bool: return list.row_count() == 0 and history.empty_text() == "No matches"),
+			"an empty list says No matches: %s" % history.empty_text())
+	var pane_width: float = history.left_pane().size.x
+	field.set_text("on:no-such-branch-with-a-long-name")
+	var unknown: String = "No branch or tag no-such-branch-with-a-long-name"
+	expect(await wait_until(func() -> bool: return history.empty_text() == unknown), "or the name on: doesn't know: %s" % history.empty_text())
+	expect_eq(history.status_text(), unknown, "and so does the field")
+	await get_tree().process_frame
+	await get_tree().process_frame
+	expect_eq(history.left_pane().size.x, pane_width, "cut there, so the list's pane keeps its width")
+	expect_eq(field.count_label().tooltip_text, unknown, "with all of it in the tooltip")
+	expect(history.empty_state().press("Show all"), "Show all is there")
+	expect(not Core.history_only_matches(), "it shows every commit again")
+	expect(await wait_until(func() -> bool: return list.row_count() == 5 and history.empty_text().is_empty()), "which are listed: %d" % list.row_count())
+	expect(await wait_until(func() -> bool: return history.status_text() == unknown), "the field still says it")
+	field.set_text("on:main")
+	expect(await wait_until(func() -> bool: return history.status_text().ends_with("/5")), "another on: finds commits: %s" % history.status_text())
+	press("Escape")
+	press("Escape")
+	expect(history.filters().is_empty(), "the chips are cleared")
+	list.select_only(session.graph_find_commit(selected))
+	Actions.run_action(&"history.show_matches")
+
 	# History of a file or folder.
 	expect_eq(FolderHistory.parents("src/app/main.gd"), PackedStringArray(["src/app/", "src/"]), "a file's folders, innermost first")
 	var source: Callable = FolderHistory.file_source

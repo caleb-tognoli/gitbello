@@ -769,6 +769,20 @@ read (`cat-file`, ~130 ms for 20 MB) plus decoding on the workers before
 both sides show. Shown again, a picture now waits only for the sides' read
 (the decoded images are kept by blob id), not for `git diff`.
 
+## Branches of the commits HEAD lacks
+
+2026-12-24, git/git (85,790 commits, 1,022 refs), git 2.53.0, release
+`gitbello-cli graph-bench`, two runs. The walk behind History's icon on
+commits of other branches (`OutsideHead::find`), for the checked-out commit
+and as if one halfway down the history were checked out:
+
+```text
+HEAD        3,227 commits in  10 sets of refs   1.9 to 2.1 ms
+halfway    43,392 commits in 423 sets of refs   6.3 to 6.4 ms
+```
+
+It runs in a background read job once per graph load, HEAD or ref change.
+
 ## Co-authors in the graph load
 
 2026-11-07, git/git (fresh clone, 86,059 commits, 238 `Co-authored-by`

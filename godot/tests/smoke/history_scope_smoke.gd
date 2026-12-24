@@ -69,6 +69,7 @@ func run() -> void:
 	var remote: String = list.hash_at(list.cursor)
 	expect(remote != head, "the remote commit is selected")
 	expect(not bool(session.graph_rows(list.cursor, 1)[0]["outgoing"]), "remote-only commits are not outgoing")
+	await _check_other_branches(history, page, remote)
 	list.grab_focus()
 	press("F")
 	expect(await wait_until(func() -> bool: return list.hash_at(list.cursor) == head), "F selects the current commit")
@@ -131,6 +132,52 @@ func run() -> void:
 		main.close_tab(0)
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## The icon of a commit the current branch lacks: its branches in the
+## tooltip, the popover on a click, the branch's menu on a right-click.
+func _check_other_branches(history: HistoryView, page: RepoTab, remote: String) -> void:
+	var list: CommitList = history.commit_list()
+	var row: int = page.session.graph_find_commit(remote)
+	expect(await wait_until(func() -> bool: return int(list.row_data(row).get("other_refs", 0)) == 1), "the remote-only commit is on one other branch")
+	for other: int in list.row_count():
+		if other != row:
+			expect_eq(int(list.row_data(other)["other_refs"]), 0, "the current branch's commits have no icon")
+	expect(await wait_until(func() -> bool: return list.others_rect(row).has_area()), "its row draws the icon")
+	var at: Vector2 = list.others_rect(row).get_center()
+	expect_eq(list.get_tooltip(at), "origin/main", "hovering it names the branch")
+	expect(not list.more_at(row, at) and list.label_at(row, at).is_empty(), "it is no label: dragging it drags the commit")
+	var asked: Array[Dictionary] = []
+	var on_menu: Callable = func(label: Dictionary, _at: Vector2, _over: Window) -> void: asked.append(label)
+	history.label_menu_requested.connect(on_menu)
+	_click(list, at, MOUSE_BUTTON_LEFT)
+	expect(history.refs_popover().visible, "a click lists its branches")
+	expect_eq(history.refs_popover().names(), PackedStringArray(["origin/main"]), "the one it is on")
+	history.refs_popover().hide()
+	expect(asked.is_empty(), "without its menu")
+	_click(list, at, MOUSE_BUTTON_RIGHT)
+	expect(asked.size() == 1 and String(asked[0]["name"]) == "refs/remotes/origin/main", "a right-click opens its menu: %s" % [asked])
+	page.close_menu()
+	history.label_menu_requested.disconnect(on_menu)
+	list.set_compact(true)
+	expect(await wait_until(func() -> bool: return list.others_rect(row).has_area() and list.others_rect(row).end.x < list.size.x * 0.5),
+			"a compact row has it before the subject")
+	list.set_compact(false)
+	Actions.run_action(&"history.show_matches")
+	expect(await wait_until(func() -> bool: return list.row_count() == 1 and int(list.row_data(0).get("other_refs", 0)) == 1),
+			"the list of matches alone has it too")
+	Actions.run_action(&"history.show_all")
+	expect(await wait_until(func() -> bool: return list.row_count() == 4 and history.status_text() == "1/1"), "every commit is back")
+
+
+func _click(list: CommitList, at: Vector2, button: MouseButton) -> void:
+	for pressed: bool in [true, false]:
+		var event: InputEventMouseButton = InputEventMouseButton.new()
+		event.button_index = button
+		event.position = at
+		event.global_position = list.get_global_transform() * at
+		event.pressed = pressed
+		list._gui_input(event)
 
 
 func _pick_scope(history: HistoryView, id: int) -> void:

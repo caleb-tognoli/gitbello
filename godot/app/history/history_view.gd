@@ -101,6 +101,8 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 var _empty_label: Label = null
 ## Over the list of a repository without commits: "No commits yet".
 var _empty: EmptyState = null
+## What `_empty` was last filled with (`_show_empty`).
+var _empty_shown: Array = []
 ## Asks Reword / Discard / Cancel before an inline reword's edits would be
 ## left (`leave_reword`); `_reselecting` while the list goes back to the
 ## edited commit.
@@ -118,7 +120,6 @@ func _ready() -> void:
 	_details.date_format = _commit_list.date_text
 	_empty = EmptyState.create_compact()
 	_commit_list.add_child(_empty)
-	_empty.show_compact(&"GitCommit", "No commits yet")
 	_commit_list.add_child(_loading)
 	_empty_label = Label.new()
 	_empty_label.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -136,6 +137,9 @@ func _ready() -> void:
 	_commit_list.gui_input.connect(_on_list_key)
 	_commit_list.context_menu_requested.connect(func(row: int, at: Vector2) -> void:
 		var label: Dictionary = _commit_list.label_at(row, at)
+		if label.is_empty() and _commit_list.others_at(row, at):
+			# One branch has the commit (several open the popover).
+			label = RefChip.ref_target(_commit_list.other_refs(row)[0])
 		if label.is_empty():
 			commit_menu_requested.emit(_commit_list.get_screen_position() + at)
 		else:
@@ -812,7 +816,7 @@ func status_text() -> String:
 	return _search.count_text()
 
 
-## The load's error or "No commits yet" shown over the empty list, or "".
+## What shows over the empty list (`_update_empty`), or "".
 func empty_text() -> String:
 	if _empty != null and _empty.visible:
 		return _empty.title()
@@ -1070,7 +1074,8 @@ func _on_search_changed() -> void:
 ## The search field's count: nothing until the search finishes (the list's
 ## loading line shows meanwhile), then "3/41" (the selected commit is the third match), "41" when the selection
 ## is not a match, "On another branch" (Enter shows All branches with it
-## selected), "Not on any branch" or "No matches"; nothing without a search.
+## selected), "Not on any branch", "No branch or tag x" (an `on:` naming
+## nothing) or "No matches"; nothing without a search.
 func _update_header() -> void:
 	_update_scope()
 	var info: Dictionary = session.search_info() if session != null else {}
@@ -1089,10 +1094,8 @@ func _update_header() -> void:
 	elif not elsewhere_commit().is_empty():
 		_search.set_count(tr("On another branch"))
 		_search.count_label().tooltip_text = TooltipCard.text_for(tr("Show all branches"), "Enter")
-	elif matches == 0 and bool(info.get("unreachable", false)):
-		_search.set_count(tr("Not on any branch"), true)
 	elif matches == 0:
-		_search.set_count(tr("No matches"), true)
+		_search.set_count(_no_match_text(info), true)
 	elif bool(info.get("filtered", false)):
 		_search.set_count(ListHeader.number_text(matches))
 	elif index >= 0:
@@ -1101,8 +1104,25 @@ func _update_header() -> void:
 		_search.set_count(ListHeader.number_text(matches))
 
 
-## Over the empty list once it has loaded: the load's error, or "No commits
-## yet". Nothing while it loads.
+## Why a finished search matches nothing: "Not on any branch", "No branch or
+## tag x" when an `on:` names nothing, or "No matches".
+func _no_match_text(info: Dictionary) -> String:
+	if bool(info.get("unreachable", false)):
+		return tr("Not on any branch")
+	var unknown: PackedStringArray = info.get("unknown_refs", PackedStringArray())
+	if not unknown.is_empty():
+		return tr("No branch or tag %s") % ", ".join(unknown)
+	return tr("No matches")
+
+
+## The compact empty state over the list, for tests.
+func empty_state() -> EmptyState:
+	return _empty
+
+
+## Over the empty list once it has loaded: the load's error, "No commits yet",
+## or with Show on Matches why the search lists nothing, with Show all.
+## Nothing while the list loads or the search runs.
 func _update_empty() -> void:
 	if _empty_label == null:
 		return
@@ -1110,6 +1130,34 @@ func _update_empty() -> void:
 	_empty_label.visible = nothing and not _load_error.is_empty()
 	_empty_label.text = tr(_load_error)
 	_empty.visible = nothing and _load_error.is_empty()
+	if not _empty.visible:
+		return
+	var info: Dictionary = session.search_info()
+	# An empty history has nothing to search, whatever is typed.
+	if not bool(info.get("filtered", false)) or (bool(info["done"]) and int(info["searched"]) == 0):
+		_show_empty(&"GitCommit", "No commits yet")
+	elif not String(info["error"]).is_empty():
+		_show_empty(&"Search", "Search failed", "Show all", _show_all)
+	elif bool(info["pending"]) or not bool(info["done"]):
+		_empty.hide()
+	elif not elsewhere_commit().is_empty():
+		_show_empty(&"Search", "On another branch", "Show all branches", show_elsewhere)
+	else:
+		_show_empty(&"Search", _no_match_text(info), "Show all", _show_all)
+
+
+## Fills the empty state unless it says so already: the search reports often,
+## and a new button would drop a press on the old one.
+func _show_empty(icon: StringName, heading: String, button: String = "", pressed: Callable = Callable()) -> void:
+	var shown: Array = [icon, heading, button, TranslationServer.get_locale()]
+	if shown == _empty_shown:
+		return
+	_empty_shown = shown
+	_empty.show_compact(icon, heading, button, pressed)
+
+
+func _show_all() -> void:
+	Actions.run_action(&"history.show_all")
 
 
 func _on_list_key(event: InputEvent) -> void:

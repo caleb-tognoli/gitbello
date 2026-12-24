@@ -41,7 +41,7 @@ use anyhow::{bail, Context, Result};
 use gitbello_core::git::GitRunner;
 use gitbello_core::graph::{
     CommitMatcher, CommitSearch, FilteredGraph, GraphIndex, GraphLoader, HistoryFilter, LoadState,
-    RowLayout, SegmentKind, SEARCH_CHUNK_ROWS,
+    OutsideHead, RowLayout, SegmentKind, SEARCH_CHUNK_ROWS,
 };
 
 const USAGE: &str = "usage: gitbello-cli <command>
@@ -564,6 +564,7 @@ fn graph_bench(args: &[String]) -> Result<()> {
             took.as_secs_f64() * 1e3
         );
     }
+    time_outside_head(&loader, &path)?;
     println!(
         "search chunk    max {:.1} us per {SEARCH_CHUNK_ROWS} rows (read lock held)",
         max_chunk
@@ -590,6 +591,36 @@ fn graph_bench(args: &[String]) -> Result<()> {
         ("fix", &[author.as_str(), "since:5y", "merges:none"][..]),
     ] {
         time_filter(&loader, &runner, &path, text, filters);
+    }
+    Ok(())
+}
+
+/// Finding which branches have the commits HEAD lacks: for HEAD, then as if a
+/// commit halfway down were checked out.
+fn time_outside_head(loader: &GraphLoader, path: &Path) -> Result<()> {
+    use gitbello_core::backend::{CliBackend, GitBackend};
+
+    let backend = CliBackend::new(repo_cmds::runner()?);
+    let cancel = gitbello_core::git::CancelToken::new();
+    let refs = backend.refs(path, &cancel)?;
+    let head = backend.status(path, &cancel)?.oid.unwrap_or_default();
+    let index = loader.index();
+    let halfway = index
+        .commit(index.row_count() / 2)
+        .map(|c| c.hash_hex())
+        .unwrap_or_default();
+    for (name, head) in [("HEAD", head), ("halfway", halfway)] {
+        let started = Instant::now();
+        let Some(found) = OutsideHead::find(&index, &head, &refs) else {
+            continue;
+        };
+        println!(
+            "outside {name:<8}{} commits in {} sets of {} refs in {:.1} ms",
+            found.commit_count(),
+            found.set_count(),
+            refs.len(),
+            started.elapsed().as_secs_f64() * 1e3
+        );
     }
     Ok(())
 }

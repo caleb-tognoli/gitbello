@@ -31,7 +31,8 @@ const FETCH_MARGIN: int = 64
 const INK_ASCENT: float = 0.75
 
 ## A counted chip of `row` (or a compact row's ref icons) was clicked: show
-## its refs, `labels`, at `at_position` (local), under the chip.
+## its refs, `labels`, at `at_position` (local), under the chip. The icon of
+## a commit the current branch lacks lists the branches that have it.
 signal refs_requested(row: int, at_position: Vector2, labels: Array)
 
 var session: RepoSession = null:
@@ -60,7 +61,8 @@ var drag: HistoryDrag = null:
 	set(value):
 		drag = value
 		drags_selection = value != null
-## The icon of one ref a press landed on: `[row, Rect2, labels]`, listed in
+## The icon of one ref, or of the branches that have a commit the current
+## branch lacks, a press landed on: `[row, Rect2, labels]`, listed in
 ## the popover when the button is released there (a drag takes it instead).
 var _pressed_icon: Array = []
 ## A search runs (text or paths): rows it does not match are dimmed.
@@ -78,6 +80,9 @@ class RowText:
 	var labels_width: float = 0.0
 	## "Author +N · 3 h ago" (two-line rows only).
 	var meta: TextLine = null
+	## How many branches have a commit the current branch lacks, beside their
+	## icon, or null for one or none.
+	var others: TextLine = null
 	## Width of the subclass's marks after the chips (`_trailing_width`).
 	var trailing_width: float = 0.0
 
@@ -111,6 +116,9 @@ var _dim_node_alpha: float = 1.0
 var _match_color: Color = Color.WHITE
 ## Ref chips drawn last frame: row -> `[[Rect2, summarize entry], ...]`.
 var _label_rects: Dictionary[int, Array] = {}
+## The icon of the branches that have a commit the current branch lacks,
+## drawn last frame with its count: row -> Rect2.
+var _others_rects: Dictionary[int, Rect2] = {}
 ## The author line drawn last frame (avatars and text): row -> Rect2.
 var _meta_rects: Dictionary[int, Rect2] = {}
 var _meta_font_size: int = 0
@@ -286,6 +294,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return RefChip.tooltip(item["label"])
 	if item.has("labels"):
 		return RefChip.group_tooltip(item["labels"])
+	if others_at(row, at_position):
+		return RefChip.group_tooltip(other_refs(row))
 	if not bool(data.get("outgoing", false)):
 		return ""
 	return CommitList.outgoing_text(session.history_info())
@@ -345,6 +355,24 @@ func more_at(row: int, at: Vector2) -> bool:
 	return _chip_item_at(row, at).has("labels")
 
 
+## Whether `at` (local coordinates) is on the icon of the branches that have
+## `row`'s commit, which the current branch lacks.
+func others_at(row: int, at: Vector2) -> bool:
+	return (_others_rects.get(row, Rect2()) as Rect2).has_point(at)
+
+
+## Where that icon was drawn last frame, with its count; empty without one.
+func others_rect(row: int) -> Rect2:
+	return _others_rects.get(row, Rect2())
+
+
+## The labels of the branches that have `row`'s commit, which the current
+## branch lacks (the tags when no branch has it).
+func other_refs(row: int) -> Array[Dictionary]:
+	var none: Array[Dictionary] = []
+	return session.commit_other_refs(hash_at(row)) if session != null and follows_graph else none
+
+
 ## Where `row`'s chips were drawn last frame: `[[Rect2, summarize entry]]`.
 func chip_rects(row: int) -> Array:
 	return _label_rects.get(row, [])
@@ -361,6 +389,17 @@ func _gui_input(event: InputEvent) -> void:
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse != null and mouse.pressed and mouse.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 		var row: int = row_at(mouse.position)
+		# A right-click on the icon of one branch is that branch's menu.
+		if others_at(row, mouse.position) and (mouse.button_index == MOUSE_BUTTON_LEFT
+				or int(row_data(row).get("other_refs", 0)) > 1):
+			accept_event()
+			var others: Rect2 = _others_rects[row]
+			if drag != null and mouse.button_index == MOUSE_BUTTON_LEFT:
+				# Dragging it drags the commit.
+				_pressed_icon = [row, others, other_refs(row)]
+			else:
+				refs_requested.emit(row, Vector2(others.position.x, others.end.y), other_refs(row))
+			return
 		for hit: Array in _label_rects.get(row, []):
 			var rect: Rect2 = hit[0]
 			var item: Dictionary = hit[1]
@@ -508,8 +547,8 @@ func _draw_row(row: int, rect: Rect2, _selected_row: bool) -> void:
 		_graph.draw(self, geometry, rect.position, _dim_node_alpha if dimmed else 1.0)
 	var subject_x: float = rect.position.x + text_left()
 	var icon_size: float = float(get_theme_constant(&"outgoing_icon_size", LIST_THEME_TYPE))
-	# Two-line rows keep a column for the push icon; compact ones put it
-	# before the subject, only on the commits to push.
+	# Two-line rows keep a column for the push icon or the other branches';
+	# compact ones put it before the subject, only on the commits with one.
 	var subject_width: float = rect.end.x - _padding - subject_x
 	if not compact:
 		subject_width -= icon_size + _label_gap
@@ -542,11 +581,40 @@ func _draw_row(row: int, rect: Rect2, _selected_row: bool) -> void:
 		if dimmed:
 			color.a *= _dim_node_alpha
 		draw_texture_rect(AppTheme.icon(&"GitPush"), icon_rect, false, color)
+	elif int(data.get("other_refs", 0)) > 0:
+		_draw_others(row, data, text, subject_x if compact else rect.end.x - _padding - _others_width(text), band, dimmed)
 	if compact:
 		_draw_compact_text(row, data, text, rect, subject_x, subject_width, dimmed)
 	else:
-		_draw_two_line_text(row, data, text, band, meta_band, subject_x, subject_width, dimmed, _selected_row)
+		_draw_two_line_text(row, data, text, band, meta_band, subject_x, dimmed, _selected_row)
 		_draw_divider(row, rect, subject_x)
+
+
+## The icon of the branches that have `row`'s commit, which the current
+## branch lacks, from `x` on the subject's `band`: the one branch's or tag's
+## own, or for several their kind's and how many.
+func _draw_others(row: int, data: Dictionary, text: RowText, x: float, band: Rect2, dimmed: bool) -> void:
+	var icon_size: float = float(get_theme_constant(&"outgoing_icon_size", LIST_THEME_TYPE))
+	var first: Dictionary = data["other_ref"]
+	var icon: StringName = RefChip.icon_name(first)
+	if text.others != null:
+		icon = &"GitTag" if String(first["kind"]) == "tag" else &"GitBranch"
+	var color: Color = _meta_color
+	if dimmed:
+		color.a *= _dim_node_alpha
+	draw_texture_rect(AppTheme.tintable_icon(icon),
+			Rect2(x, band.position.y + (band.size.y - icon_size) * 0.5, icon_size, icon_size), false, color)
+	if text.others != null:
+		text.others.draw(get_canvas_item(), Vector2(x + icon_size + _label_gap * 0.5,
+				band.position.y + (band.size.y - text.others.get_size().y) * 0.5), color)
+	# A little larger than the icon, to hit it easily.
+	_others_rects[row] = Rect2(x - _label_gap * 0.5, band.position.y, _others_width(text) + _label_gap, band.size.y)
+
+
+## Width of the icon `_draw_others` draws, with its count.
+func _others_width(text: RowText) -> float:
+	var width: float = float(get_theme_constant(&"outgoing_icon_size", LIST_THEME_TYPE))
+	return width + (_label_gap * 0.5 + text.others.get_size().x if text.others != null else 0.0)
 
 
 ## The line under a two-line row, from where its text starts (the graph
@@ -563,11 +631,11 @@ func _draw_divider(row: int, rect: Rect2, subject_x: float) -> void:
 ## The two-line row's text: the subject on `band`; on `meta_band` the
 ## avatars, "Author +N · when" and the ref labels on the right.
 func _draw_two_line_text(row: int, data: Dictionary, text: RowText, band: Rect2, meta_band: Rect2,
-		subject_x: float, subject_width: float, dimmed: bool, selected: bool) -> void:
+		subject_x: float, dimmed: bool, selected: bool) -> void:
 	var canvas: RID = get_canvas_item()
 	var origin: Vector2 = Vector2(subject_x, band.position.y)
 	if not _query.is_empty() and not dimmed:
-		_draw_match(text.subject, String(data["subject"]), origin, subject_width)
+		_draw_match(text.subject, String(data["subject"]), origin, text.subject.width)
 	text.subject.draw(canvas, origin, _dim_subject_color if dimmed else _subject_color)
 
 	var alpha: float = _dim_node_alpha if dimmed else 1.0
@@ -599,7 +667,8 @@ func _draw_two_line_text(row: int, data: Dictionary, text: RowText, band: Rect2,
 			meta_x - subject_x + text.meta.get_size().x, meta_band.size.y)
 
 
-## The compact row: the subject (after the push icon on a commit to push),
+## The compact row: the subject (after the push icon on a commit to push, or
+## the icon of the branches that have one the current branch lacks),
 ## then on the right the ref icons and the author's avatar (its tooltip
 ## names the people).
 func _draw_compact_text(row: int, data: Dictionary, text: RowText, rect: Rect2,
@@ -617,7 +686,7 @@ func _draw_compact_text(row: int, data: Dictionary, text: RowText, rect: Rect2,
 		_draw_trailing(row, data, Rect2(right - _compact_avatar_size - _avatar_gap - text.trailing_width,
 				rect.position.y, text.trailing_width, rect.size.y), _dim_node_alpha if dimmed else 1.0)
 	var top: float = rect.position.y + (rect.size.y - text.subject.get_size().y) * 0.5
-	var origin: Vector2 = Vector2(subject_x + _outgoing_width(data), top)
+	var origin: Vector2 = Vector2(subject_x + _lead_width(data, text), top)
 	if not _query.is_empty() and not dimmed:
 		_draw_match(text.subject, String(data["subject"]), origin, text.subject.width)
 	text.subject.draw(canvas, origin, _dim_subject_color if dimmed else _subject_color)
@@ -658,6 +727,9 @@ func _draw_chips(row: int, text: RowText, x: float, band: Rect2, dimmed: bool) -
 func _shape_row(data: Dictionary, subject_width: float, line_width: float) -> RowText:
 	var text: RowText = RowText.new()
 	var refs: Array = data.get("refs", [])
+	var others: int = int(data.get("other_refs", 0))
+	if others > 1:
+		text.others = _shape(str(others), subject_width, _meta_font_size)
 	for item: Dictionary in RefChip.group_kinds(refs) if compact else RefChip.summarize(refs):
 		var chip: RefChip.Shaped
 		if item.has("labels"):
@@ -671,10 +743,12 @@ func _shape_row(data: Dictionary, subject_width: float, line_width: float) -> Ro
 	if text.trailing_width > 0.0:
 		text.labels_width += text.trailing_width + _label_gap
 	if compact:
-		text.subject = _shape(data["subject"], subject_width - _outgoing_width(data)
+		text.subject = _shape(data["subject"], subject_width - _lead_width(data, text)
 				- text.labels_width - _compact_avatar_size - _avatar_gap)
 		return text
-	text.subject = _shape(data["subject"], subject_width)
+	# The count beside the other branches' icon takes from the subject.
+	var count_width: float = _others_width(text) - float(get_theme_constant(&"outgoing_icon_size", LIST_THEME_TYPE))
+	text.subject = _shape(data["subject"], subject_width - count_width)
 	var coauthors: int = (data.get("coauthors", []) as Array).size()
 	var avatars: int = mini(1 + coauthors, MAX_AVATARS)
 	var avatars_width: float = _avatar_size + (avatars - 1) * _avatar_step + _avatar_gap
@@ -699,6 +773,15 @@ func _draw_trailing(_row: int, _data: Dictionary, _rect: Rect2, _alpha: float) -
 ## Whether `row` is drawn faded: by default, a row the search does not match.
 func _is_dimmed(_row: int, data: Dictionary) -> bool:
 	return _searching and not bool(data.get("match", false))
+
+
+## Room the icons before a compact row's subject take: the push icon, or the
+## other branches' with its count.
+func _lead_width(data: Dictionary, text: RowText) -> float:
+	var width: float = _outgoing_width(data)
+	if int(data.get("other_refs", 0)) > 0:
+		width += _others_width(text) + _label_gap
+	return width
 
 
 ## Room the push icon takes before a compact row's subject: none unless the
@@ -743,6 +826,7 @@ func _offset() -> int:
 
 func _clear_window() -> void:
 	_label_rects.clear()
+	_others_rects.clear()
 	_meta_rects.clear()
 	_rows.clear()
 	_geometry.clear()

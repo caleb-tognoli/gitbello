@@ -10,7 +10,7 @@ extends PopupPanel
 ## are on a bar down its left edge. A click, Enter, the menu key or a
 ## right-click on a row emits `menu_requested` for the ref's menu, which
 ## opens over the popover (`over`): it stays open until one of the menu's
-## entries runs.
+## entries runs. More rows than half the window holds scroll.
 
 ## Show the menu of `ref` (`RefChip.ref_target`) at `at_position` (screen),
 ## over `over` (this popover).
@@ -18,8 +18,11 @@ signal menu_requested(ref: Dictionary, at_position: Vector2, over: Window)
 
 ## Share of the window's width a row's name may take before it is cut.
 const MAX_WIDTH_SHARE: float = 0.5
+## Share of the window's height the rows may take before they scroll.
+const MAX_HEIGHT_SHARE: float = 0.5
 const THEME_TYPE: StringName = &"RefList"
 
+var _scroll: ScrollContainer = ScrollContainer.new()
 var _rows: VBoxContainer = VBoxContainer.new()
 var _buttons: Array[Button] = []
 
@@ -148,7 +151,11 @@ static func other_remotes(ref_label: Dictionary) -> PackedStringArray:
 func _ready() -> void:
 	theme_type_variation = &"WorktreeListPanel"
 	_rows.theme_type_variation = &"WorktreeListRows"
-	add_child(_rows)
+	_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_scroll.follow_focus = true
+	_scroll.add_child(_rows)
+	add_child(_scroll)
 
 
 ## Opens at `at_position` (screen) with a row per label of `refs`, `search`
@@ -169,7 +176,8 @@ func fill(refs: Array, search: String = "") -> void:
 		_rows.remove_child(child)
 		child.queue_free()
 	_buttons.clear()
-	var name_width: float = get_parent().get_viewport().get_visible_rect().size.x * MAX_WIDTH_SHARE
+	var window: Vector2 = get_parent().get_viewport().get_visible_rect().size
+	var name_width: float = window.x * MAX_WIDTH_SHARE
 	var tags: bool = false
 	for ref_label: Dictionary in refs:
 		var tag: bool = String(ref_label.get("kind", "")) == "tag"
@@ -180,6 +188,8 @@ func fill(refs: Array, search: String = "") -> void:
 		_rows.add_child(row)
 		_buttons.append(row)
 		_fit(row)
+	_scroll.scroll_vertical = 0
+	_scroll.custom_minimum_size.y = minf(_rows.get_combined_minimum_size().y, window.y * MAX_HEIGHT_SHARE)
 
 
 ## The rows' ref names, for tests.

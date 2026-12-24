@@ -219,8 +219,9 @@ pub fn labels_by_commit(refs: &[Ref]) -> HashMap<String, Vec<RefLabel>> {
         .collect()
 }
 
-/// The labels of the refs at one commit, sorted for display.
-fn commit_labels(refs: &[&Ref]) -> Vec<RefLabel> {
+/// The labels of `refs` (those at one commit, or those that have it), sorted
+/// for display.
+pub(crate) fn commit_labels(refs: &[&Ref]) -> Vec<RefLabel> {
     let mut merged: HashSet<&str> = HashSet::new();
     let mut labels = Vec::with_capacity(refs.len());
     for local in refs.iter().filter(|r| r.kind == RefKind::Branch) {

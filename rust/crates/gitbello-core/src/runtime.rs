@@ -105,6 +105,7 @@ mod merged_branch;
 mod new_worktree;
 mod open_with;
 mod oplog;
+mod outside_head;
 mod patch;
 mod polling;
 mod profiles;
@@ -920,7 +921,8 @@ pub enum RuntimeEvent {
         repo: PathBuf,
         job: JobId,
     },
-    /// The undo strip's commit or the commits HEAD lacks changed.
+    /// The undo strip's commit, the commits HEAD lacks or the branches that
+    /// have them changed.
     HeadInfoChanged {
         repo: PathBuf,
     },
@@ -1443,6 +1445,11 @@ pub struct RepoState {
     search_reported: (u64, bool),
     /// The search's matches alone, while History shows only them.
     history_filter: history_filter::HistoryFilterState,
+    /// The branches of the commits HEAD lacks (see [`outside_head`]).
+    outside_head: outside_head::OutsideHeadState,
+    /// The error of a failed history search that is running again, until it
+    /// is done.
+    search_retried: Option<String>,
     open_error: Option<GitError>,
     /// The job resolving the worktree ([`OPEN_JOB_LABEL`]), queued or running.
     open_job: Option<JobId>,
@@ -1589,6 +1596,8 @@ impl RepoState {
             search: None,
             search_reported: (0, false),
             history_filter: Default::default(),
+            outside_head: Default::default(),
+            search_retried: None,
             open_error: None,
             open_job: None,
             open_failed_at: None,
@@ -2126,9 +2135,28 @@ impl RepoState {
         &self.search_query
     }
 
+    /// The error of the history search's git, also while the search that
+    /// failed runs again ([`Self::retry_failed_search`]).
+    pub fn search_error(&self) -> Option<String> {
+        let search = self.search.as_ref()?;
+        search
+            .pass_error()
+            .or_else(|| self.search_retried.clone().filter(|_| !search.is_done()))
+    }
+
+    /// Runs a history search whose git failed again: called once git works.
+    fn retry_failed_search(&mut self) {
+        let failed = self.search.as_ref().filter(|search| search.is_done());
+        if let Some(error) = failed.and_then(CommitSearch::pass_error) {
+            self.restart_search();
+            self.search_retried = Some(error);
+        }
+    }
+
     /// Starts the search over (new query or new graph); the next poll
     /// submits its first job and reports it.
     fn restart_search(&mut self) {
+        self.search_retried = None;
         self.search = self
             .graph
             .as_ref()
@@ -6365,6 +6393,7 @@ impl Runtime {
         self.report_refreshing(&mut out);
         self.advance_searches(&mut out);
         self.advance_history_filters(&mut out);
+        self.advance_outside_heads(&mut out);
         self.advance_file_histories(&mut out);
         self.advance_blames(&mut out);
         self.advance_repo_searches(&mut out);
@@ -7174,6 +7203,9 @@ impl Runtime {
             {
                 state.poll.status_landed();
             }
+            if refresh == RefreshKind::Status && matches!(kind, EventKind::Finished(Ok(_))) {
+                state.retry_failed_search();
+            }
             if let EventKind::Finished(result) = &kind {
                 if state.refresh_overtaken(refresh, job, result.is_ok()) {
                     return;
@@ -7751,6 +7783,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
                 state.head_info_stale = true;
             }
             state.labels = labels_by_commit(&refs);
+            state.outside_head.refs_changed();
             state.stack.refs_changed();
             state.refs = Some(refs);
             state.remotes = Some(remotes.iter().map(|r| r.name.clone()).collect());

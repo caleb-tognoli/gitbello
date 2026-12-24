@@ -274,6 +274,11 @@ pub struct GraphReader {
 }
 
 impl GraphReader {
+    /// Whether both read the same load.
+    pub fn same_load(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// Rows indexed so far.
     pub fn row_count(&self) -> usize {
         self.shared.rows.load(Ordering::Acquire)

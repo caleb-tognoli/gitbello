@@ -179,6 +179,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   URLs. **Clear log…** in the tab's menu forgets them.
 - An error's **Details** has **Copy** and **Show in Git log**.
 
+### Whose commit it is in History
+- In All branches, a commit the current branch doesn't have shows a branch icon at its right
+  end, with a count when several branches have it. Hover it for their names, click it to list
+  them with their menus, or right-click it for the menu of the only one. A commit only a tag
+  reaches shows its tags.
+
 ### Drag and drop in History
 - Drag the selected commits between two others to move them there, or onto a commit to squash
   them into it: one edit, one Undo. It checks for conflicts first and asks when there are any.
@@ -224,6 +230,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   scanned last; Enter or **Scan** starts it.
 
 ### Fixes and polish
+- History showing only matches says "No matches" with **Show all** when a search finds nothing,
+  instead of "No commits yet".
+- Filtering History by a branch or tag that doesn't exist says "No branch or tag x".
+- A History search that failed runs again by itself once git works.
 - **Commit profiles…** shows Use as global, Remove and their Undo at once, without waiting for
   Home's repositories, and keeps what you were typing.
 - Shelves without any shelf is one empty page, with **Shelve…** when there are changes,

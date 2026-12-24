@@ -5,6 +5,7 @@ mod index;
 mod lanes;
 mod loader;
 mod log;
+mod outside;
 mod qualifiers;
 mod search;
 
@@ -16,6 +17,7 @@ pub use loader::{
     GRAPH_JOB_LABEL,
 };
 pub use log::{LogParseError, LogRecord, RecordSplitter, ALL_REFS_ARGS, LOG_ARGS};
+pub use outside::OutsideHead;
 pub use qualifiers::{
     exclude_pathspec, filter_completions, split_text, split_text_keys, CompletionSource, DateSpec,
     FilterCompletion, HistoryFilter, DATE_PRESETS, FILTER_KEYS, MERGES_VALUES, PATH_KEYS,

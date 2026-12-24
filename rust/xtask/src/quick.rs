@@ -180,6 +180,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ),
     ("src/runtime/locate_file.rs", &["files_view"]),
     ("src/runtime/open_with.rs", &["open_with_runtime"]),
+    ("src/runtime/outside_head.rs", &["history"]),
     ("src/runtime/search_replace.rs", &["search"]),
     ("src/runtime/shelf_ops.rs", &["shelf_ops", "shelves"]),
     ("src/runtime/shelve_lines.rs", &["shelf_lines"]),

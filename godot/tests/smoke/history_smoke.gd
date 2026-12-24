@@ -377,6 +377,21 @@ func _check_chips(list: CommitList, history: HistoryView, page: RepoTab) -> void
 	page.show_view(WorktreeView.View.HISTORY)
 	history.label_menu_requested.disconnect(on_menu)
 
+	# A commit on many branches: the rows scroll, the tooltip is cut.
+	var many: Array = []
+	for i: int in 60:
+		many.append({"name": "topic-%d" % i, "kind": "branch", "is_head": false, "remote": "", "remotes": []})
+	popover.open_at(many, Vector2(100, 100))
+	await get_tree().process_frame
+	var window: Vector2 = popover.get_parent().get_viewport().get_visible_rect().size
+	expect(popover.names().size() == 60 and popover.size.y < window.y * 0.6,
+			"sixty branches fit in the window: %d of %d" % [popover.size.y, window.y])
+	popover.row_button(59).grab_focus()
+	await get_tree().process_frame
+	expect(popover.row_button(59).get_global_rect().end.y <= popover.size.y, "and the keys reach the last one")
+	popover.hide()
+	expect_eq(RefChip.group_tooltip(many).get_slice_count("\n"), RefChip.TOOLTIP_NAMES + 1, "twenty names, then how many more")
+
 
 func _check_details(list: CommitList, history: HistoryView, page: RepoTab) -> void:
 	var details: CommitDetails = history.details()

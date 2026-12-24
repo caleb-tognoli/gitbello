@@ -226,6 +226,58 @@ fn runtime_searches_reruns_after_a_reload_and_clears() {
     assert!(rt.repo(&key).and_then(|s| s.search()).is_none());
 }
 
+/// A search whose git failed runs again by itself once a refresh works,
+/// and says it failed until then.
+#[test]
+fn a_failed_search_runs_again_once_git_works() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "1\n", "Add parser");
+    let temp = support::TempDir::new("search retry");
+    let config = temp.path().join("global.gitconfig");
+    std::fs::write(&config, "").expect("global config");
+    let mut settings = gitbello_core::config::Config::default();
+    settings.auto_fetch_minutes = 0;
+    let runner = repo.app_runner().with_env("GIT_CONFIG_GLOBAL", &config);
+    let mut rt = Runtime::with_runner(settings, None, runner);
+    let key = rt.open(repo.path());
+    let state = |rt: &Runtime| -> Option<(bool, usize, bool)> {
+        let state = rt.repo(&key)?;
+        let search = state.search()?;
+        let failed = state.search_error().is_some();
+        Some((search.is_done(), search.match_count(), failed))
+    };
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| {
+            s.status().is_some() && s.graph().is_some_and(|g| g.progress().is_finished())
+        }) && rt.pending_jobs() == 0
+    });
+
+    std::fs::write(&config, "[broken\n").expect("break git");
+    let on_main = HistoryFilter::parse("on:main").expect("a filter");
+    rt.search_history(&key, HistoryQuery::with_filters("", &[on_main], 0, 0));
+    poll_until(&mut rt, |rt, _| state(rt) == Some((true, 0, true)));
+    let search = rt.repo(&key).and_then(|s| s.search()).expect("a search");
+    assert!(
+        search.unknown_refs().is_empty(),
+        "git failed: nobody knows whether main exists"
+    );
+
+    std::fs::write(&config, "").expect("repair git");
+    rt.refresh(&key, gitbello_core::jobs::RefreshSet::all());
+    let mut before = state(&rt);
+    poll_until(&mut rt, |rt, _| {
+        let now = state(rt);
+        if now != Some((true, 1, false)) {
+            before = now;
+        }
+        now == Some((true, 1, false))
+    });
+    assert!(
+        before.is_some_and(|(_, _, failed)| failed),
+        "the error stays until the new search is done"
+    );
+}
+
 /// A finished load of `repo`'s current branch.
 fn loaded(repo: &TestRepo) -> GraphLoader {
     let loader = GraphLoader::start(repo.runner().clone(), repo.path().to_path_buf());
@@ -679,6 +731,19 @@ fn qualifiers_narrow_the_search_and_complete() {
         ["Add docs", "Add parser", "Login form"]
     );
     assert!(found("", &["on:nope"]).is_empty());
+    // The unknown names are told apart, also beside one that exists.
+    let query = |filters: &[&str]| {
+        let filters: Vec<HistoryFilter> = filters
+            .iter()
+            .filter_map(|t| HistoryFilter::parse(t))
+            .collect();
+        HistoryQuery::with_filters("", &filters, 0, 0)
+    };
+    let filters = query(&["on:v1", "on:nope", "on:no/such"]);
+    let mixed = CommitSearch::new(&filters, loader.reader()).expect("a query");
+    finish(&mixed, &repo);
+    assert_eq!(mixed.unknown_refs(), ["nope", "no/such"]);
+    assert_eq!(mixed.match_count(), 2);
     // Kinds narrow each other and the text; the text still reads messages.
     assert_eq!(found("", &["author:ada", "since:2023-11-16"]), ["Fix typo"]);
     assert_eq!(found("add", &["on:feature", "author:grace"]), ["Add docs"]);

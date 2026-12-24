@@ -1970,6 +1970,8 @@ keys,en,it
 "Up to %s","Up to %s","Fino a %s"
 "On another branch","On another branch","Su un altro ramo"
 "Not on any branch","Not on any branch","Su nessun ramo"
+"No branch or tag %s","No branch or tag %s","Nessun ramo o tag %s"
+"Show all","Show all","Mostra tutti"
 "Show all branches","Show all branches","Mostra tutti i rami"
 "Expand","Expand","Apri"
 "Collapse","Collapse","Chiudi"
