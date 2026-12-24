@@ -1312,7 +1312,7 @@ func _bind(panel: DiffPanel) -> void:
 			session.show_whitespace(slot_of(panel)))
 	panel.open_side_requested.connect(func(side: String) -> void:
 		if _live(panel):
-			session.open_version(slot_of(panel), side))
+			OpenWith.open_side(self, slot_of(panel), side))
 	panel.file_link_requested.connect(func(path: String) -> void: file_link_requested.emit(path))
 	panel.collapse_toggled.connect(func() -> void:
 		if _live(panel):

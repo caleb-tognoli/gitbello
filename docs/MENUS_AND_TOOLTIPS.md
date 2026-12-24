@@ -17,7 +17,7 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 - **Titles** only where the menu acts on more than what was clicked: a labelled separator on multi-selections ("3 files"). Ref menus have none: they open on the label, chip or row that names the ref.
 - **Files and folders** have one menu each, the same in every tab ([below](#files-and-folders)). In the menus of text (a diff, the blame, Search's preview) **Open in Files** is above Open in ▸.
 - **Show in file manager** is beside Open in ▸ on every file and diff menu: `changes.show_file` on Changes' highlighted file, `search.show_file` on a match, `diff.show_file` on the file a diff shows (a commit's, Compare's, a shelf's). Greyed "The file isn't in the working copy" on a deleted file, and "On an SSH host".
-- **Open in ▸** on every file and diff menu (`Menus.open_file`, built by `OpenWith`): the apps as one list, a divider, then the web host:
+- **Open in ▸** (on an SSH host, on a copy: [SSH.md](SSH.md#opening-files-in-apps)) on every file and diff menu (`Menus.open_file`, built by `OpenWith`): the apps as one list, a divider, then the web host:
   - the default app, named after it with its own icon and the tooltip "Default for .txt files" ("Default app" until the type is looked up; left out for a type without one, so the list starts at the other apps);
   - up to five other apps the OS lists for the type, in its order, then **Other app…** (`file.open_with_other`, "Open with other app…" in the palette): Windows' "How do you want to open this file?" dialog over the window, elsewhere an app picked in a native file dialog in the applications folder;
   - after the divider, the file's web host, named after it ("GitHub": `Action.family_label`; hidden off a known host).
@@ -66,7 +66,7 @@ Help       Shortcuts…, What's new, Report an issue, Open config folder | About
 
 ## Undo
 
-- **Edit → Undo** (`edit.undo`, Ctrl+Z) runs the newest file-level undo in the active view: a discard (including Restore line endings and restores from Compare or File history), an ignore rule, a shelf discard or a conflict choice. Core tracks which is newest (`undo_order.rs`, `RepoState::newest_undo`), with the job whose result pushed each entry; each stack stays the source of truth, and entries a stack drops on its own are skipped. The item is labelled with what it takes back ("Undo discard"). The four undos have no Ctrl+Z of their own and show it while they are the newest.
+- **Edit → Undo** (`edit.undo`, Ctrl+Z) runs the newest file-level undo in the active view: a discard (including Restore line endings and restores from Compare or File history), an ignore rule, a shelf discard, a conflict choice, or what was chosen for a file opened from an SSH host ([SSH.md](SSH.md#opening-files-in-apps)). Core tracks which is newest (`undo_order.rs`, `RepoState::newest_undo`), with the job whose result pushed each entry; each stack stays the source of truth, and entries a stack drops on its own are skipped. The item is labelled with what it takes back ("Undo discard"). The four undos have no Ctrl+Z of their own and show it while they are the newest.
 - **Undo last commit** stays its own item (the undo strip) and never runs on Ctrl+Z.
 - A toast's Undo closes the toast as soon as its entry is gone: taken back by Edit → Undo or any other path, or dropped by its stack (`RepoState::undo_live(job)`, checked by `Feedback` whenever that repository's jobs start or end).
 

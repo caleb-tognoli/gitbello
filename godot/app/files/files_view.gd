@@ -771,9 +771,9 @@ func _open_externally() -> void:
 	if session == null:
 		return
 	if is_working():
-		RepoOps.opener.call(session.toplevel().path_join(current_path()))
+		OpenWith.open_path(session.toplevel().path_join(current_path()))
 	else:
-		session.open_version(SLOT, "shown")
+		OpenWith.open_side(self, SLOT, "shown")
 
 
 ## Reads the current file again after an error.

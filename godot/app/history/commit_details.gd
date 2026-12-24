@@ -125,7 +125,7 @@ func _ready() -> void:
 	_diff_panel.view().context_menu_requested.connect(_show_diff_menu)
 	_diff_panel.open_side_requested.connect(func(side: String) -> void:
 		if session != null:
-			session.open_version("commit", side))
+			OpenWith.open_side(self, "commit", side))
 	add_child(_menu)
 	_files.context_menu_requested.connect(_show_file_menu)
 	add_child(_file_menu)

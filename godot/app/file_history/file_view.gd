@@ -797,7 +797,7 @@ func version_path() -> String:
 ## working copy itself for the uncommitted changes).
 func open_version() -> void:
 	if session != null and can_open_version():
-		session.open_version(SLOT, "shown")
+		OpenWith.open_side(self, SLOT, "shown")
 
 
 ## The commit that Open in History and Copy commit hash act on: the blamed

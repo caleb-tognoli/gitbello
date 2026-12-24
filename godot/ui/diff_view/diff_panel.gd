@@ -1202,6 +1202,8 @@ static func show_linked_file(list: VirtualList, toplevel: String, path: String) 
 				list.scroll_to_row(row)
 				return true
 	var full: String = toplevel.path_join(path)
+	if full.begins_with("ssh://"):
+		return OpenWith.open_path(full) == OK
 	if toplevel.is_empty() or not (FileAccess.file_exists(full) or DirAccess.dir_exists_absolute(full)):
 		return false
 	return RepoOps.opener.call(full) == OK
@@ -1951,8 +1953,9 @@ func _touch(id: String) -> void:
 ## The image viewer's context menu over `side` (OLD or NEW) at `at`: Open.
 func _show_image_menu(side: int, at: Vector2) -> void:
 	_image_menu_side = "old" if side == ImageDiffView.OLD else "new"
+	var why: String = ActionRegistry.gated(&"diff.open_file")
 	_image_menu.open([ActionMenu.item(tr("Open"), func() -> void: open_side_requested.emit(_image_menu_side),
-		&"ExternalLink")], _image_view.get_screen_position() + at)
+		&"ExternalLink", not why.is_empty(), why)], _image_view.get_screen_position() + at)
 
 
 ## The image viewer's context menu (for tests).

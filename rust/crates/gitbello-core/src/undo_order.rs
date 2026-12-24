@@ -18,10 +18,13 @@ pub enum UndoKind {
     SearchReplace,
     /// A commit group deleted.
     DeleteGroup,
+    /// An SSH host's file written over (or created) from its copy, or a
+    /// copy's text discarded.
+    HostCopy,
 }
 
 impl UndoKind {
-    pub const ALL: [UndoKind; 7] = [
+    pub const ALL: [UndoKind; 8] = [
         UndoKind::Discard,
         UndoKind::IgnoreRule,
         UndoKind::ShelfDiscard,
@@ -29,6 +32,7 @@ impl UndoKind {
         UndoKind::Save,
         UndoKind::SearchReplace,
         UndoKind::DeleteGroup,
+        UndoKind::HostCopy,
     ];
 
     /// The id GDScript maps to the kind's action.
@@ -41,6 +45,7 @@ impl UndoKind {
             UndoKind::Save => "save",
             UndoKind::SearchReplace => "search_replace",
             UndoKind::DeleteGroup => "delete_group",
+            UndoKind::HostCopy => "host_copy",
         }
     }
 
@@ -53,6 +58,7 @@ impl UndoKind {
             UndoKind::Save => 4,
             UndoKind::SearchReplace => 5,
             UndoKind::DeleteGroup => 6,
+            UndoKind::HostCopy => 7,
         }
     }
 }
@@ -82,6 +88,11 @@ impl UndoOrder {
     pub fn popped(&mut self, kind: UndoKind) -> Option<JobId> {
         let at = self.entries.iter().rposition(|(k, _)| *k == kind)?;
         Some(self.entries.remove(at).1)
+    }
+
+    /// The entry `job` pushed was taken off its stack, wherever it was there.
+    pub fn removed(&mut self, kind: UndoKind, job: JobId) {
+        self.entries.retain(|entry| *entry != (kind, job));
     }
 
     /// The kind of the newest entry still on its stack, given each kind's

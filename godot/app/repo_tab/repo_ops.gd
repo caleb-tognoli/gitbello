@@ -88,6 +88,8 @@ const REWRITE_BLOCKS: Dictionary[String, String] = {
 	"no_parent": "The commit below cannot be edited",
 	"at_head": "Already the newest commit",
 }
+## How long a file coming from an SSH host takes before a toast says so.
+const OPEN_TOAST_SECONDS: float = 1.0
 ## How long a branch switched to may take to show as the current one.
 const BRANCH_WAIT_MSEC: int = 10000
 ## Reset to here's git flags by mode, for the rows' tooltips.
@@ -167,8 +169,9 @@ var _folder_label: Label = null
 ## ✎ and the folder button of the preview line (hidden while the folder is typed).
 var _folder_buttons: HBoxContainer = null
 var _cleanup_requested: bool = false
-## How the next file `version_ready` brings opens (`open_version_with`).
-var _open_how: Dictionary = {}
+## The files being read to open: job -> `{how (see `OpenWith.open_path`),
+## toast (its progress, once it takes long)}`.
+var _opens: Dictionary[int, Dictionary] = {}
 var _cleanup_list: Array[Dictionary] = []
 ## Clean up shelves…: the branch it lists ("" for all) and its rows.
 var _shelf_cleanup_branch: String = ""
@@ -256,6 +259,8 @@ func _ready() -> void:
 
 
 func set_session(value: RepoSession) -> void:
+	for job: int in _opens.keys():
+		_end_open(job)
 	if session != null and session.job_finished.is_connected(_on_job_finished):
 		session.job_finished.disconnect(_on_job_finished)
 		session.cleanup_loaded.disconnect(_on_cleanup_loaded)
@@ -2521,23 +2526,54 @@ func _write_patch(out: String, write: Callable, origin: Control) -> void:
 					"Show in folder"))
 
 
-## Open (or Open in ▸'s app, `how`: see `OpenWith.open_path`) on the file
-## `slot` shows: the working copy, or a version written to the cache.
-func open_version_with(slot: String, how: Dictionary) -> void:
-	_open_how = how
-	session.open_version(slot, "shown")
+## Open (or Open in ▸'s app, `how`: see `OpenWith.open_path`) on `side` of
+## the file `slot` shows: the working copy, or a version written to the cache.
+func open_version_with(slot: String, how: Dictionary, side: String = "shown") -> void:
+	var file: String = String(OpenWith.target.call()).get_file() if OpenWith.target.is_valid() else ""
+	_follow_open(session.open_version(slot, side), how, file)
 
 
-func _on_version_ready(path: String, error: Dictionary) -> void:
-	var how: Dictionary = _open_how
-	_open_how = {}
+## Opens the file at `url` on the repository's SSH host with `how`, through
+## a copy on this computer (docs/SSH.md, Opening files in apps).
+func open_host_file(url: String, how: Dictionary) -> void:
+	if session != null:
+		_follow_open(session.open_host_file(url), how, url.get_file())
+
+
+## A file coming from an SSH host shows its progress once it takes a moment.
+func _follow_open(job: int, how: Dictionary, file: String) -> void:
+	if job < 0:
+		return
+	_opens[job] = {"how": how, "toast": null}
+	if session.is_ssh():
+		get_tree().create_timer(OPEN_TOAST_SECONDS).timeout.connect(_show_opening.bind(job, file))
+
+
+func _show_opening(job: int, file: String) -> void:
+	if _opens.has(job) and feedback != null and feedback.toasts != null:
+		_opens[job]["toast"] = feedback.toasts.show_progress((tr("Opening %s") % file).strip_edges() + "…", func() -> void:
+			session.cancel_job(job)
+			_opens.erase(job))
+
+
+## Forgets open job `job` with its toast; returns how it opens.
+func _end_open(job: int) -> Dictionary:
+	var open: Dictionary = _opens.get(job, {})
+	_opens.erase(job)
+	if open.get("toast") != null and is_instance_valid(open["toast"]):
+		feedback.toasts.finish_progress(open["toast"] as PanelContainer)
+	return open.get("how", {})
+
+
+func _on_version_ready(job: int, path: String, error: Dictionary) -> void:
+	# Cancelled as it arrived, or another view's.
+	if not _opens.has(job):
+		return
+	var how: Dictionary = _end_open(job)
 	if path.is_empty():
 		notice.emit("Cannot open the file", String(error.get("stderr", "")).strip_edges())
 		return
-	if not how.is_empty():
-		OpenWith.open_path(path, how)
-		return
-	var result: Error = opener.call(path)
+	var result: Error = OpenWith.open_path(path, how)
 	if result != OK:
 		notice.emit("Cannot open the file", error_string(result))
 

@@ -23,7 +23,7 @@ const REPEAT_WINDOW_MSEC: int = 10_000
 ## Jobs that write files the user asked for: a dropped SSH host is their
 ## toast's to tell (Replace in files has a toast of its own).
 const HOST_WRITES: PackedStringArray = ["save file", "undo save", "ignore", "undo ignore",
-	"remove ignore rule", "stop ignoring", "undo replace in files"]
+	"remove ignore rule", "stop ignoring", "undo replace in files", "undo send file"]
 ## Fix and Undo buttons are in this group (for tests and `fix_labels`).
 const ACTION_GROUP: StringName = &"toast_actions"
 ## Seconds of the fade in, and of the fade out of an expiring success.
@@ -127,10 +127,10 @@ func _layout() -> void:
 ## Shows an error toast; `details` (if any), what git printed running
 ## `command`, opens in a window (`ErrorDetails`) that also shows `run` in the
 ## Git log (0 for none); each of `fixes` (`{label, run}`) is a button that
-## runs it and closes the toast.
+## runs it and closes the toast; `names` as in `show_progress`.
 func show_toast(title: String, message: String, details: String = "", fixes: Array[Dictionary] = [],
-		command: String = "", run: int = 0) -> void:
-	var panel: PanelContainer = _panel(&"ToastPanel", title, message)
+		command: String = "", run: int = 0, names: Array[Dictionary] = []) -> PanelContainer:
+	var panel: PanelContainer = _panel(&"ToastPanel", title, message, true, names)
 	if not details.is_empty() or not command.is_empty():
 		var more: Button = Button.new()
 		more.name = "Details"
@@ -146,6 +146,7 @@ func show_toast(title: String, message: String, details: String = "", fixes: Arr
 	# be several, with longer labels.
 	_add_actions(panel, fixes, panel.get_child(0) as VBoxContainer)
 	_add(panel)
+	return panel
 
 
 ## Shows a short success message, pausing its remaining lifetime while
@@ -211,10 +212,15 @@ func finish_progress(panel: PanelContainer, text: String = "", undo: Callable = 
 	names.assign(panel.get_meta(&"names", []))
 	panel.queue_free()
 	var done: PanelContainer = show_success(text, undo, "Undo", names)
-	# The progress card was already showing: no second fade in.
-	done.modulate.a = 1.0
-	_stack.move_child(done, at)
+	replace_at(done, at)
 	return done
+
+
+## Puts `panel` in the place `at` of one that was showing, without a second
+## fade in.
+func replace_at(panel: PanelContainer, at: int) -> void:
+	panel.modulate.a = 1.0
+	_stack.move_child(panel, at)
 
 
 ## Closes toast `panel` (an Undo whose change was taken back elsewhere).

@@ -141,6 +141,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"edit.undo": &"Undo",
 	&"changes.undo_discard": &"Undo",
 	&"changes.save_file": &"Save",
+	&"changes.undo_host_file": &"Undo",
 	&"changes.undo_save": &"Undo",
 	&"changes.restore_line_endings": &"LineEndings",
 	&"changes.restore_bom": &"Undo",
@@ -717,6 +718,11 @@ func register(id: StringName, label: String, category: String, run: Callable,
 ## Callable removes it.
 static func set_gate(gate: Callable) -> void:
 	Action.gate = gate
+
+
+## Why the gate greys `id` now, or "" (for a menu row that isn't an action).
+static func gated(id: StringName) -> String:
+	return String(Action.gate.call(id)) if Action.gate.is_valid() else ""
 
 
 func unregister(id: StringName) -> void:

@@ -30,6 +30,7 @@ pub mod git;
 pub mod graph;
 pub mod highlight;
 pub mod history_edit;
+pub mod host_copies;
 pub mod identity;
 pub mod ignore;
 pub mod in_use;

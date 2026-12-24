@@ -310,7 +310,7 @@ func _on_generated_menu(id: String) -> void:
 	var sources: Array = generated.get("sources", [])
 	var index: int = int(id.trim_prefix("open:"))
 	if id.begins_with("open:") and index < sources.size():
-		RepoOps.opener.call(String((sources[index] as Dictionary).get("file", "")))
+		OpenWith.open_path(String((sources[index] as Dictionary).get("file", "")))
 
 
 func _on_renamed(new_name: String, section: String, index: int) -> void:

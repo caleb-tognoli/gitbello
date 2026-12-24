@@ -54,6 +54,8 @@ const NOT_CAPTURED: &[&str] = &[
     "undo discard",
     "save file",
     "undo save",
+    "send file",
+    "undo send file",
     "ignore",
     "undo ignore",
     "remove ignore rule",

@@ -17,6 +17,7 @@ const AUTOMATIC_WRITES: &[&str] = &[
     REPAIR_WORKTREES_JOB_LABEL,
     MARK_RESOLVED_JOB_LABEL,
     FORGET_SHELF_UNDO_JOB_LABEL,
+    SEND_COPY_JOB_LABEL,
 ];
 
 /// Read jobs the user asked for by name: they change the refs a fetch

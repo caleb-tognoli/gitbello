@@ -9,6 +9,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
+
+use crate::git::CancelToken;
 use crate::ssh::{self, quote_path, Location, RemoteError};
 
 /// What a path is (links followed).
@@ -85,10 +88,11 @@ fn call(location: &Location, code: &str, stdin: &[u8]) -> io::Result<Vec<u8>> {
     }
     let kind = exit_kind(output.code);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let detail = if stderr.trim().is_empty() {
-        format!("exit {}", output.code)
-    } else {
-        stderr.trim().to_owned()
+    let detail = match (stderr.trim(), kind) {
+        ("", io::ErrorKind::Other) => format!("exit {}", output.code),
+        // "permission denied", "is a directory"…
+        ("", _) => kind.to_string(),
+        (said, _) => said.to_owned(),
     };
     Err(io::Error::new(kind, format!("{location}: {detail}")))
 }
@@ -175,6 +179,110 @@ pub fn read_tail(path: impl AsRef<Path>, max: u64) -> io::Result<Vec<u8>> {
             )
         }
     }
+}
+
+/// The whole file, written to `to` as it comes: for files of any size.
+/// `cancel` stops it (`Interrupted`); `to` then holds a part.
+pub fn read_to(
+    path: impl AsRef<Path>,
+    to: &mut dyn io::Write,
+    cancel: &CancelToken,
+) -> io::Result<()> {
+    let path = path.as_ref();
+    let Some(location) = remote(path) else {
+        let mut file = fs::File::open(path)?;
+        return copy_until(&mut file, to, cancel);
+    };
+    let location = location?;
+    let lost = |err: RemoteError| {
+        let kind = match err {
+            RemoteError::Connect(_) | RemoteError::Lost(_) => io::ErrorKind::NotConnected,
+            RemoteError::Cancelled { .. } => io::ErrorKind::Interrupted,
+        };
+        io::Error::new(kind, err.to_string())
+    };
+    let code = format!("gb_read {}", quote_path(&location.path));
+    let mut stream = ssh::stream(&location.host, &code, b"")
+        .map_err(lost)?
+        .cancel_with(cancel.clone());
+    let copied = copy_until(&mut stream, to, cancel);
+    // A write that failed here (the disk is full) stops the host's side; a
+    // read that failed says why below.
+    if copied.is_err() {
+        stream.kill();
+    }
+    let ended = stream.finish();
+    if cancel.is_cancelled() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
+    match ended {
+        Err(err @ (RemoteError::Lost(_) | RemoteError::Connect(_))) => Err(lost(err)),
+        Err(err @ RemoteError::Cancelled { .. }) => copied.and(Err(lost(err))),
+        Ok((0, _)) => copied,
+        Ok((code, stderr)) => Err(io::Error::new(
+            exit_kind(code),
+            format!("{location}: {}", String::from_utf8_lossy(&stderr).trim()),
+        )),
+    }
+}
+
+fn copy_until(
+    from: &mut dyn io::Read,
+    to: &mut dyn io::Write,
+    cancel: &CancelToken,
+) -> io::Result<()> {
+    let mut buffer = vec![0u8; 1 << 16];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+        }
+        match from.read(&mut buffer)? {
+            0 => return Ok(()),
+            n => to.write_all(&buffer[..n])?,
+        }
+    }
+}
+
+/// The SHA-256 of `bytes`, in hex.
+pub fn sha256_of(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Takes what is written to it as a hash.
+struct HashWriter(Sha256);
+
+impl io::Write for HashWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The SHA-256 of the file's content, in hex. A host works it out itself
+/// where it has a tool for it (`sha256sum` or `shasum`), else sends the file.
+pub fn sha256(path: impl AsRef<Path>, cancel: &CancelToken) -> io::Result<String> {
+    let path = path.as_ref();
+    if let Some(location) = remote(path) {
+        let location = location?;
+        let code = format!("gb_sha256 {}", quote_path(&location.path));
+        let printed = call(&location, &code, b"")?;
+        let printed = String::from_utf8_lossy(&printed);
+        let hash = printed.split_whitespace().next().unwrap_or("");
+        if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(hash.to_ascii_lowercase());
+        }
+    }
+    let mut hash = HashWriter(Sha256::new());
+    read_to(path, &mut hash, cancel)?;
+    Ok(hex(&hash.0.finalize()))
 }
 
 /// Writes the whole file, creating or truncating it (its folder must

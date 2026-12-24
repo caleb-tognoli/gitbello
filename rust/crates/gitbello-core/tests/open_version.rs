@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use gitbello_core::backend::CliBackend;
-use gitbello_core::diff::version::{open_version, VersionSide};
+use gitbello_core::diff::version::{open_version, OpenedVersion, VersionSide};
 use gitbello_core::diff::{CommitSide, DiffKind, DiffTarget};
 use gitbello_core::git::CancelToken;
 use gitbello_core::runtime::{DiffSlot, FileHistoryRequest, FileSelection, Runtime, RuntimeEvent};
@@ -69,7 +69,12 @@ fn versions_come_from_commits_parents_the_index_and_the_working_tree() {
     let backend = CliBackend::new(repo.app_runner());
     let cancel = CancelToken::new();
     let version = |target: &DiffTarget, side: VersionSide| {
-        open_version(&backend, repo.path(), target, side, &dir, &cancel)
+        open_version(&backend, repo.path(), target, side, &dir, &cancel).map(
+            |opened| match opened {
+                OpenedVersion::Here(path) => path,
+                OpenedVersion::OnHost(url) => panic!("on a host: {url:?}"),
+            },
+        )
     };
 
     // A commit's file: the commit's version, its parent's as the old side,

@@ -267,6 +267,14 @@ done
 const LIBRARY: &str = r#"
 gb_read() { [ -e "$1" ] || exit 2; [ -d "$1" ] && exit 4; [ -r "$1" ] || exit 3; exec cat -- "$1"; }
 gb_head() { [ -e "$1" ] || exit 2; [ -d "$1" ] && exit 4; [ -r "$1" ] || exit 3; exec head -c "$2" -- "$1"; }
+gb_sha256() {
+  [ -e "$1" ] || exit 2
+  [ -d "$1" ] && exit 4
+  [ -r "$1" ] || exit 3
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum < "$1"
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 < "$1"
+  else echo none; fi
+}
 gb_mode() {
   if [ -n "$gb_stat_gnu" ]; then stat -L -c %a -- "$1"; else stat -L -f %Lp -- "$1"; fi
 }

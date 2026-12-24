@@ -178,6 +178,12 @@ fn a_real_ssh_host_in_docker() {
         .collect();
     files::write(repo.join("data.bin"), &bytes).unwrap();
     assert_eq!(files::read(repo.join("data.bin")).unwrap(), bytes);
+    let cancel = CancelToken::new();
+    let hash = files::sha256(repo.join("data.bin"), &cancel).unwrap();
+    assert_eq!(hash, files::sha256_of(&bytes));
+    let mut streamed = Vec::new();
+    files::read_to(repo.join("data.bin"), &mut streamed, &cancel).unwrap();
+    assert_eq!(streamed, bytes);
     // Execute bits on a Linux host (the Windows stand-in can't set them):
     // set, kept by an atomic rewrite, cleared.
     let script = repo.join("hook.sh");

@@ -226,10 +226,10 @@ impl RepoSession {
     /// The worktree folder is gone; the session no longer refreshes.
     #[signal]
     fn missing();
-    /// The file `open_version` asked for: `path`, or `error` (`error_dict`)
+    /// The file `open_version` or `open_host_file` returned `job` for: `path`, or `error` (`error_dict`)
     /// when it could not be read.
     #[signal]
-    fn version_ready(path: GString, error: VarDictionary);
+    fn version_ready(job: i64, path: GString, error: VarDictionary);
     /// `load_cleanup` finished (`cleanup_candidates`).
     #[signal]
     fn cleanup_loaded();
@@ -687,7 +687,8 @@ impl RepoSession {
     /// The newest undo, for Edit → Undo: `discard`, `ignore_rule`,
     /// `shelf_discard`, `conflict_choice`, `save`, `worktree_move` (a move
     /// of one of the repository's worktrees), `apply_patch` (a discard's
-    /// undo that takes back an applied patch), or empty when there is none.
+    /// undo that takes back an applied patch), `host_copy` (what was chosen
+    /// for an opened host file: `host_copy_undo_kind`), or empty when there is none.
     #[func]
     fn newest_undo(&self) -> GString {
         runtime_cell::with(|rt| rt.newest_undo_id(&self.key).map(gstr))
@@ -4833,18 +4834,19 @@ impl RepoSession {
     /// (`changes`, where a conflict shows its file, `commit` or `compare`),
     /// or of File history's selected version (`file`, no diff loaded): the
     /// working copy, or a version written to the cache. `version_ready`
-    /// follows. Returns whether it started.
+    /// follows. Returns its job, or -1.
     #[func]
-    fn open_version(&self, slot: GString, side: GString) -> bool {
+    fn open_version(&self, slot: GString, side: GString) -> i64 {
         let Some(side) = VersionSide::parse(&side.to_string()) else {
-            return false;
+            return -1;
         };
         if slot == "file" {
-            return runtime_cell::with(|rt| rt.open_file_version(&self.key, side).is_some())
-                .unwrap_or(false);
+            return job_id(
+                runtime_cell::with(|rt| rt.open_file_version(&self.key, side)).flatten(),
+            );
         }
         let slot = self.slot(&slot);
-        runtime_cell::with(|rt| rt.open_version(&self.key, slot, side).is_some()).unwrap_or(false)
+        job_id(runtime_cell::with(|rt| rt.open_version(&self.key, slot, side)).flatten())
     }
 
     #[func]

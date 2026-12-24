@@ -400,6 +400,7 @@ pub fn stream(host: &Host, code: &str, stdin: &[u8]) -> Result<RemoteStream, Rem
         code: None,
         lost: None,
         cancelling: Cancel::default(),
+        token: None,
     })
 }
 
@@ -414,6 +415,7 @@ pub struct RemoteStream {
     code: Option<i32>,
     lost: Option<String>,
     cancelling: Cancel,
+    token: Option<CancelToken>,
 }
 
 impl fmt::Debug for RemoteStream {
@@ -426,6 +428,13 @@ impl fmt::Debug for RemoteStream {
 }
 
 impl RemoteStream {
+    /// Stops the request once `token` is cancelled, also while the host sends
+    /// nothing; [`RemoteStream::finish`] then says so.
+    pub fn cancel_with(mut self, token: CancelToken) -> Self {
+        self.token = Some(token);
+        self
+    }
+
     /// Asks the host to stop the request.
     pub fn kill(&mut self) {
         if self.code.is_none() && self.lost.is_none() {
@@ -437,6 +446,9 @@ impl RemoteStream {
     fn advance(&mut self) -> bool {
         if self.code.is_some() || self.lost.is_some() {
             return false;
+        }
+        if self.token.as_ref().is_some_and(CancelToken::is_cancelled) {
+            self.cancelling.request();
         }
         match self.lease.step(&mut self.exchange, POLL) {
             Step::Out(bytes) => {

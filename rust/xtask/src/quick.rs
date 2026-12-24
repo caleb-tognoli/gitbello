@@ -95,6 +95,8 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/diff/viewer.rs",
         &["image_diffs", "markdown_diffs", "open_version"],
     ),
+    ("src/host_copies.rs", &["host_copies", "open_version"]),
+    ("src/host_copies/", &["host_copies"]),
     ("src/draft/", &["draft_diff", "drafts"]),
     (
         "src/files.rs",

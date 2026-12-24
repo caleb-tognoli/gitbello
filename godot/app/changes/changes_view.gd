@@ -276,7 +276,7 @@ func _ready() -> void:
 	_diff_panel.conflict_step_requested.connect(step_conflict)
 	_diff_panel.conflict_changes_requested.connect(func(on: bool) -> void: session.show_conflict_changes("changes", on))
 	_diff_view.undo_choice_requested.connect(func() -> void: Actions.run_action(&"conflict.undo"))
-	_diff_panel.open_side_requested.connect(func(side: String) -> void: session.open_version("changes", side))
+	_diff_panel.open_side_requested.connect(func(side: String) -> void: OpenWith.open_side(self, "changes", side))
 	add_child(_both_menu)
 	_diff_panel.clear("No file selected")
 	add_child(_unsaved)

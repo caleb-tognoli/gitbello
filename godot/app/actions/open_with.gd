@@ -19,6 +19,10 @@ static var target: Callable = Callable()
 ## open action `open_id` opens, with `how` = `{id}` (an app) or `{other:
 ## true}` (Other app…). Set by the main window.
 static var launcher: Callable = Callable()
+## `func(url: String, how: Dictionary) -> void`: opens a file on an SSH
+## host (its `ssh://` URL) through a copy on this computer. Set by the main
+## window.
+static var host_opener: Callable = Callable()
 ## `func(start_dir: String, picked: Callable)`: asks for an app for Other
 ## app… where the OS has no dialog of its own, calling `picked(app_path)`.
 ## Empty uses the native file dialog; tests replace it.
@@ -39,10 +43,7 @@ static func prefetch(path: String) -> void:
 ## `path` (worktree-relative) in the worktree `node` is shown in, or `path`
 ## itself outside one.
 static func absolute(node: Node, path: String) -> String:
-	var at: Node = node
-	while at != null and not at is WorktreeView:
-		at = at.get_parent()
-	var view: WorktreeView = at as WorktreeView
+	var view: WorktreeView = _view_of(node)
 	if view == null or view.session == null or path.is_empty() or path.is_absolute_path():
 		return path
 	return view.session.toplevel().path_join(path)
@@ -105,15 +106,35 @@ static func launch(open: StringName, how: Dictionary) -> void:
 		launcher.call(open, how)
 
 
-## Opens `path` (absolute, on disk) with `how`: `{}` its default app, `{id}`
-## an app, `{other: true}` Other app….
-static func open_path(path: String, how: Dictionary) -> void:
-	if how.has("id"):
+static func _view_of(node: Node) -> WorktreeView:
+	var at: Node = node
+	while at != null and not at is WorktreeView:
+		at = at.get_parent()
+	return at as WorktreeView
+
+
+## Opens `path` (absolute; an `ssh://` URL goes through a copy) with `how`:
+## `{}` its default app, `{id}` an app, `{other: true}` Other app…. Returns
+## what the OS said of the default app.
+static func open_path(path: String, how: Dictionary = {}) -> Error:
+	if path.begins_with("ssh://"):
+		if host_opener.is_valid():
+			host_opener.call(path, how)
+	elif how.has("id"):
 		Core.open_with_app(path, String(how["id"]))
 	elif bool(how.get("other", false)):
 		open_with_other(path)
 	else:
-		RepoOps.opener.call(path)
+		return RepoOps.opener.call(path)
+	return OK
+
+
+## Opens `side` (`shown`, `old` or `new`) of the file the diff `slot` shows,
+## in the worktree `node` is shown in.
+static func open_side(node: Node, slot: String, side: String) -> void:
+	var view: WorktreeView = _view_of(node)
+	if view != null:
+		view.ops().open_version_with(slot, {}, side)
 
 
 ## Other app…: the OS's dialog over the main window (Windows), else an app

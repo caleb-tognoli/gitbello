@@ -24,7 +24,7 @@ use crate::changes::{self, ChangeFilter, ChangeList, FilePick, PickState, PickSu
 use crate::config::{ChangeCounts, Config, ConfigError};
 use crate::diff::image::{self, ImageSides, MAX_IMAGE_BYTES};
 use crate::diff::markdown::{self, Folds, ImageRef, MarkdownDiff, MarkdownImage, PreviewLayout};
-use crate::diff::version::{self, VersionSide};
+use crate::diff::version::{self, OpenedVersion, VersionSide};
 use crate::diff::{
     build_patch, display_text, CommitSide, DiffContent, DiffKind, DiffLayout, DiffTarget, Expand,
     Expansion, FileDiff, LineKind, OldFile, PatchMode, LARGE_DIFF_BYTES,
@@ -94,6 +94,7 @@ mod finished;
 mod folded;
 mod git_log;
 mod history_filter;
+mod host_copies;
 mod host_stamps;
 mod identity;
 mod ignore;
@@ -183,6 +184,11 @@ pub use finished::FINISHED_SCAN_JOB_LABEL;
 use folded::fold_rules;
 pub use folded::FoldedSettings;
 pub use history_filter::{HistoryIndex, FILTER_JOB_LABEL, TRACKED_PATHS_JOB_LABEL};
+use host_copies::{open_copy, HostCopies};
+pub use host_copies::{
+    CopiesDone, CopyAction, CopyState, HostCopy, OpenedFile, SEND_COPY_JOB_LABEL,
+    UNDO_SEND_COPY_JOB_LABEL,
+};
 use host_stamps::HOST_STAMP_JOB_LABEL;
 pub use identity::{IDENTITIES_JOB_LABEL, IDENTITY_JOB_LABEL, IDENTITY_WRITE_JOB_LABEL};
 use ignore::{apply_ignore_picks, reload_ignore_rules, IgnoreState};
@@ -994,8 +1000,14 @@ pub enum RuntimeEvent {
     /// could not be read.
     VersionReady {
         repo: PathBuf,
+        job: JobId,
         result: Result<PathBuf, GitError>,
     },
+    /// The copies of files on SSH hosts with something unsent changed
+    /// ([`Runtime::host_copies`]).
+    HostCopiesChanged,
+    /// Copies were sent late, written over a host's file or given up.
+    HostCopiesDone(Box<CopiesDone>),
     /// The apps of a file type asked for with [`Runtime::request_apps`]
     /// arrived ([`Runtime::apps`]); `extension` is its [`app_type_key`].
     AppsLoaded {
@@ -1336,6 +1348,8 @@ pub struct RepoState {
     draft: Option<DraftSlot>,
     /// Saves Edit → Undo can take back, newest last.
     save_undo: Vec<SaveUndo>,
+    /// Undos of copies of this host's files ([`host_copies`]).
+    host_copy_undo: Vec<JobId>,
     /// Undos of a save running: the job, the save's job and the undo, put
     /// back when it could not reach the file.
     save_undoing: Vec<(JobId, Option<JobId>, SaveUndo)>,
@@ -1516,6 +1530,7 @@ impl RepoState {
             diff: None,
             draft: None,
             save_undo: Vec::new(),
+            host_copy_undo: Vec::new(),
             save_undoing: Vec::new(),
             commit: None,
             commit_requested: None,
@@ -2506,6 +2521,7 @@ impl RepoState {
             UndoKind::Save => self.save_undo.len(),
             UndoKind::SearchReplace => self.search_replace.undo_len(),
             UndoKind::DeleteGroup => self.group_views.deleted_len(),
+            UndoKind::HostCopy => self.host_copy_undo.len(),
         }
     }
 
@@ -2527,6 +2543,11 @@ impl RepoState {
     /// The job that pushed the entry taken off.
     pub(crate) fn undo_popped(&mut self, kind: UndoKind) -> Option<JobId> {
         self.undo_order.popped(kind)
+    }
+
+    /// The entry of `job` was taken off, wherever it was on its stack.
+    pub(crate) fn undo_removed(&mut self, kind: UndoKind, job: JobId) {
+        self.undo_order.removed(kind, job);
     }
 
     /// Names of the configured remotes (empty until refs are read).
@@ -3184,6 +3205,8 @@ pub struct Runtime {
     fetch_timeout: Duration,
     /// Where Open writes versions from the index and commits.
     versions_dir: Option<PathBuf>,
+    /// Copies of files on SSH hosts, for apps on this computer.
+    host_copies: HostCopies,
     /// Where the remotes' tags are kept between runs (`None`: not kept).
     remote_tags_dir: Option<PathBuf>,
     avatars: AvatarBook,
@@ -3280,6 +3303,7 @@ impl Runtime {
             worktree_moves: Arc::default(),
             fetch_timeout: FETCH_TIMEOUT,
             versions_dir: crate::paths::versions_dir(),
+            host_copies: HostCopies::default(),
             remote_tags_dir: crate::paths::cache_dir().map(|dir| dir.join("remote-tags")),
             avatars: AvatarBook::from_env(),
             apps: AppBook::system(),
@@ -3315,7 +3339,8 @@ impl Runtime {
 
     /// Open: the file of `side` in diff `slot` (in Changes, the conflicted
     /// file when one shows), as [`RuntimeEvent::VersionReady`]. The working
-    /// copy is used as it is; other versions are written to the versions
+    /// copy is used as it is, on an SSH host through a copy
+    /// ([`Self::host_copies`]); other versions are written to the versions
     /// folder.
     pub fn open_version(&self, key: &Path, slot: DiffSlot, side: VersionSide) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
@@ -3348,18 +3373,29 @@ impl Runtime {
         side: VersionSide,
     ) -> Option<JobId> {
         let dir = self.versions_dir.clone()?;
+        let copies = self.host_copies_store();
         Some(
             self.scheduler
                 .submit(JobSpec::read(key, VERSION_JOB_LABEL, move |ctx| {
-                    version::open_version(
+                    let opened = version::open_version(
                         ctx.backend(),
                         ctx.repo(),
                         &target,
                         side,
                         &dir,
                         ctx.cancel_token(),
-                    )
-                    .map(JobOutput::Version)
+                    )?;
+                    match (opened, copies) {
+                        (OpenedVersion::Here(path), _) => {
+                            Ok(JobOutput::Version(OpenedFile { path, copy: None }))
+                        }
+                        (OpenedVersion::OnHost(url), Some(store)) => open_copy(&store, &url, ctx),
+                        (OpenedVersion::OnHost(_), None) => Err(GitError::new(
+                            VERSION_JOB_LABEL,
+                            GitErrorKind::Other,
+                            "no folder to keep copies of the host's files in",
+                        )),
+                    }
                 })),
         )
     }
@@ -6298,6 +6334,7 @@ impl Runtime {
         self.run_auto_fetch(&mut out);
         self.run_polls();
         self.open_on_hosts();
+        self.advance_host_copies(&mut out);
         self.advance_stacks();
         self.advance_apps(&mut out);
         for event in self.prompts.take_events() {
@@ -6354,6 +6391,7 @@ impl Runtime {
         }
         if self.apply_tags_event(&label, &kind, &repo, out)
             || self.apply_ssh_event(job, &label, &kind, &repo, out)
+            || self.apply_host_copy_event(job, &label, &kind, &repo, out)
         {
             return;
         }
@@ -6757,15 +6795,20 @@ impl Runtime {
         }
         if label == VERSION_JOB_LABEL {
             match kind {
-                EventKind::Finished(Ok(JobOutput::Version(path))) => {
+                EventKind::Finished(Ok(JobOutput::Version(opened))) => {
                     out.push(RuntimeEvent::VersionReady {
                         repo,
-                        result: Ok(path),
+                        job,
+                        result: Ok(opened.path),
                     });
+                    if let Some(copy) = &opened.copy {
+                        self.host_copy_opened(copy);
+                    }
                 }
                 EventKind::Finished(Err(error)) if error.kind != GitErrorKind::Cancelled => {
                     out.push(RuntimeEvent::VersionReady {
                         repo,
+                        job,
                         result: Err(error),
                     });
                 }
@@ -7706,6 +7749,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::ActivityLeft(_)
         | JobOutput::Location(_)
         | JobOutput::Version(_)
+        | JobOutput::HostCopySent(_)
         | JobOutput::MarkdownImages { .. }
         | JobOutput::ImageSides { .. }
         | JobOutput::Diff { .. }

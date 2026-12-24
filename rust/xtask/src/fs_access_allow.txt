@@ -6,9 +6,11 @@ avatars/                    # the avatar cache in the app's cache folder
 backend/profiles.rs         # commit profiles' config files in the app's config folder
 backend/read_cache.rs       # local stamps only: SSH repositories skip the cache
 config.rs                   # the app's settings file
-diff/version.rs             # file versions for Open in ▸, which is greyed on SSH hosts
+diff/version.rs             # file versions written for Open in ▸, in the app's cache folder
 git/runner.rs               # finds the local git executable
 git/tally.rs                # a test tally file named by GITBELLO_GIT_TALLY
+host_copies.rs              # copies of hosts' files in the app's data folder (the host's side goes through files)
+host_copies/                # the same copies, looked at once a second
 launch.rs                   # terminals and scripts started on this computer
 library.rs                  # the app's repository library file
 new_repo.rs                 # Create and Initialize folder, on this computer

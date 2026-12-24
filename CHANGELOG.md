@@ -22,6 +22,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - While a file is open in Files, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W act on the file tabs.
 - After a restart each worktree's Files comes back with its version, tabs and open folders.
 
+### Open files from SSH hosts in your apps
+- **Open** and **Open in ▸** work on files of repositories on SSH hosts: your app gets a copy
+  on this computer, and each save goes back to the host by itself.
+- When the file changed on the host too, nothing is overwritten: a toast offers **Overwrite**
+  or **Discard**, both with Undo. A file deleted there can be recreated.
+- With the host away, saves wait and go out once it answers. What was never sent is still
+  there after a restart, and gitbello asks before sending it.
+- Copies are deleted 7 days after their last use, except those with something unsent.
+- An old version of a file (a commit's, a shelf's, the index's) now opens **read-only**, in
+  every repository: what was saved there was lost.
+
 ### Back and forward
 - **Alt+Left** and **Alt+Right**, or the mouse's side buttons, go back and forward through the
   places you jumped from: links, definitions, search results, files, and changes of view or

@@ -189,7 +189,9 @@ into a failure (each shard prints the `--tests` line that runs it again in the s
   feature in both themes and `godot/tests/perf/` times hot paths. Each script's header
   says what it expects; [AGENTS.md](AGENTS.md) lists them all with their arguments.
   Run them on throwaway fixtures with `GITBELLO_CONFIG` set to a scratch file, never your
-  real config. Attach the screenshots to UI pull requests.
+  real config. Attach the screenshots to UI pull requests. A script that replaces a
+  static hook with a lambda (`RepoOps.opener`) puts the old one back before it quits:
+  otherwise Godot ends with exit code -1, though every shot was saved.
 - **Removing or merging tests:** the change carries a mapping table in its pull request
   (or review summary): each removed or merged core test or smoke check beside what still
   covers it, a test name or "wiring only, dropped by rule".

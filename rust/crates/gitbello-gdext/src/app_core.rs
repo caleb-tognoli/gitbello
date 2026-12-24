@@ -16,6 +16,7 @@ use gitbello_core::diff::viewer::{DiffMode, Viewer};
 use gitbello_core::file_tree::TreeList;
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::graph::{split_text, split_text_keys, HistoryFilter, PATH_KEYS};
+use gitbello_core::host_copies::{self, keeper::Pace};
 use gitbello_core::jobs::RefreshKind;
 use gitbello_core::launch;
 use gitbello_core::library::{self, RepoSummary};
@@ -28,7 +29,7 @@ use gitbello_core::patch;
 use gitbello_core::paths;
 use gitbello_core::runtime::{
     DiffSlot, JobState, Runtime, RuntimeEvent, WatchMode, WindowFocus, FALLBACK_DEFAULT_BRANCH,
-    PROFILES_WRITE_JOB_LABEL, REPOSITORY_JOB_LABELS,
+    PROFILES_WRITE_JOB_LABEL, REPOSITORY_JOB_LABELS, UNDO_SEND_COPY_JOB_LABEL,
 };
 use gitbello_core::ui_state::{self, UiState};
 
@@ -123,6 +124,10 @@ impl INode for AppCore {
                 if let Some(dir) = &ui_dir {
                     runtime.set_git_log_file(dir.join(action_log::FILE_NAME));
                 }
+                runtime.set_host_copies_dir(
+                    ui_dir.as_ref().map(|dir| dir.join(host_copies::DIR_NAME)),
+                    Pace::default(),
+                );
                 let library = ui_dir.map(|dir| dir.join(library::FILE_NAME));
                 if let Some(warning) = runtime.load_library(library) {
                     self.library_warning = warning.to_string();
@@ -569,13 +574,24 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 );
             }
         }
-        RuntimeEvent::VersionReady { repo, result } => {
+        RuntimeEvent::HostCopiesChanged => {
+            core.emit_signal("host_copies_changed", &[]);
+        }
+        RuntimeEvent::HostCopiesDone(done) => {
+            let done = crate::host_copies::done_dict(&done);
+            core.emit_signal("host_copies_done", &[done.to_variant()]);
+        }
+        RuntimeEvent::VersionReady { repo, job, result } => {
             if let Some(mut session) = find(sessions, &repo) {
                 let (path, error) = match &result {
                     Ok(path) => (path_str(path), VarDictionary::new()),
                     Err(error) => (GString::new(), convert::error_dict(error)),
                 };
-                session.emit_signal("version_ready", &[path.to_variant(), error.to_variant()]);
+                let job = i64::try_from(job).unwrap_or(i64::MAX);
+                session.emit_signal(
+                    "version_ready",
+                    &[job.to_variant(), path.to_variant(), error.to_variant()],
+                );
             }
         }
         RuntimeEvent::FoldedChanged { repo } => {
@@ -718,6 +734,16 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 return;
             }
             let Some(mut session) = find(sessions, &repo) else {
+                // The Undo of a copy's toast works with its tab closed.
+                if let (JobState::Finished(Some(error)), UNDO_SEND_COPY_JOB_LABEL) =
+                    (&state, label.as_str())
+                {
+                    let error = convert::error_dict(error);
+                    core.emit_signal(
+                        "git_error",
+                        &[path_str(&repo).to_variant(), error.to_variant()],
+                    );
+                }
                 return;
             };
             let label = gstr(&label).to_variant();
@@ -803,6 +829,16 @@ impl AppCore {
     /// end (`auto_fetch_paused`).
     #[signal]
     fn auto_fetch_paused_changed(paused: bool);
+
+    /// The files on SSH hosts opened in apps with something unsent changed
+    /// (`host_copies`).
+    #[signal]
+    fn host_copies_changed();
+    /// Saves were sent once their host answered, or what the user chose for
+    /// one is done: `{action (sent, overwrite, recreate or discard), host,
+    /// names, undo (for `undo_host_copies`, -1 for none)}`.
+    #[signal]
+    fn host_copies_done(done: VarDictionary);
 
     /// The repository library changed; `error` is why saving it failed, or "".
     #[signal]

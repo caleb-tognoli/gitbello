@@ -34,7 +34,7 @@ func run() -> void:
 	expect("SSH host" in card.texts(), "the tab card says SSH host")
 	card.free()
 
-	for id: StringName in [&"repo.show_in_file_manager", &"diff.open_file"]:
+	for id: StringName in [&"repo.show_in_file_manager", &"diff.show_file"]:
 		expect_eq(Actions.disabled_reason(id), "On an SSH host", "%s is greyed on an SSH host" % id)
 
 	for id: StringName in [&"search.replace_all", &"changes.save_file", &"changes.ignore", &"worktree.setup"]:

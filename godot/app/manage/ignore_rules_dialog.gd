@@ -338,14 +338,19 @@ func press(id: String) -> void:
 				_ops.confirm_untrack(_source, _line, int(line["tracked_count"]), String(line["text"]))
 
 
-## Opens source `index`'s file in its default app (like Open); a file on an
-## SSH host isn't on this computer to open.
+## Opens source `index`'s file in its default app (like Open).
 func open_source(index: int) -> void:
 	if index < 0 or index >= _source_rows.size() or not bool(_source_rows[index]["exists"]):
 		return
-	if not IgnoreSourceChip.host_of(_source_rows[index]).is_empty():
+	if not _host_block(index).is_empty():
 		return
-	RepoOps.opener.call(String(_source_rows[index]["path"]))
+	OpenWith.open_path(String(_source_rows[index]["path"]))
+
+
+## Why source `index`'s file can't be opened from its host now, or "".
+func _host_block(index: int) -> String:
+	var on_host: bool = not IgnoreSourceChip.host_of(_source_rows[index]).is_empty()
+	return ActionRegistry.gated(&"diff.open_file") if on_host else ""
 
 
 func _chip_nodes() -> Array[IgnoreSourceChip]:
@@ -484,7 +489,7 @@ func _open_chip_menu(at_position: Vector2, index: int) -> void:
 	var on_host: bool = not IgnoreSourceChip.host_of(_source_rows[index]).is_empty()
 	var why: String = tr("On an SSH host") if on_host else ""
 	_chip_menu.open([ActionMenu.item(tr("Open file"), open_source.bind(index), &"ExternalLink",
-			missing or on_host, why),
+			missing or not _host_block(index).is_empty(), _host_block(index)),
 		ActionMenu.item(tr("Show in file manager"), OS.shell_show_in_file_manager.bind(path), &"Folder",
 			missing or on_host, why)],
 		at_position)

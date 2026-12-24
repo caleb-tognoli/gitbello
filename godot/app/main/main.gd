@@ -42,7 +42,7 @@ const RECENT_MENU: int = 12
 ## the folder isn't on this computer.
 const SSH_LOCAL_ONLY: Array[StringName] = [&"repo.show_in_file_manager", &"worktree.show_in_file_manager",
 	&"tab.show_in_file_manager", &"tree.show_folder", &"changes.show_file", &"diff.show_file", &"search.show_file",
-	&"definition.show_file", &"definition.open_file", &"diff.open_file", &"search.open_file"]
+	&"definition.show_file"]
 ## Why Show in file manager is greyed on a deleted file.
 const NOT_ON_DISK: String = "The file isn't in the working copy"
 ## While an SSH tab's host can't be reached, the actions of these families
@@ -65,6 +65,8 @@ var _current: int = -1
 ## merging, a switch taken back): no unsaved edits question.
 var _quiet_tabs: bool = false
 var _feedback: Feedback = Feedback.new()
+## What became of files on SSH hosts opened in apps (docs/SSH.md).
+var _copy_toasts: HostCopyToasts = HostCopyToasts.new()
 ## Sign-in and passphrase prompts (docs/ASKPASS.md).
 var _prompts: Prompts = Prompts.new()
 ## The window's place and size across launches; null when another scene
@@ -156,6 +158,8 @@ func _ready() -> void:
 
 	_feedback.name = "Feedback"
 	_feedback.toasts = _toasts
+	_copy_toasts.toasts = _toasts
+	add_child(_copy_toasts)
 	_feedback.busy_changed.connect(func(_session: RepoSession) -> void: _update_tab_icons())
 	add_child(_feedback)
 	_library.name = "Library"
@@ -344,6 +348,7 @@ func _exit_tree() -> void:
 	if OpenWith.target.get_object() == self:
 		OpenWith.target = Callable()
 		OpenWith.launcher = Callable()
+		OpenWith.host_opener = Callable()
 	if ActionRegistry.Action.gate.get_object() == self:
 		ActionRegistry.set_gate(Callable())
 
@@ -1999,6 +2004,10 @@ func _register_change_actions() -> void:
 			path = current_view().files_view().current_path()
 		return current_view().session.toplevel().path_join(path) if not path.is_empty() else ""
 	OpenWith.launcher = _open_with
+	OpenWith.host_opener = func(url: String, how: Dictionary) -> void:
+		var page: RepoTab = current_page()
+		if page != null:
+			page.ops().open_host_file(url, how)
 	ActionRegistry.set_gate(_ssh_gate)
 	var current_commit: ActionRegistry.Action = Actions.register(&"history.go_to_current_commit", "Go to current commit", "History",
 			func() -> void: current_page().history().go_to_current_commit(), PackedStringArray(["F"]),
@@ -3241,13 +3250,20 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 			func() -> void: current_view().search().undo_replace(), PackedStringArray(),
 			func() -> bool: return is_ready.call() and session.call().newest_undo() == "search_replace",
 			_says("No replace to undo"))
+	# Overwrite, Recreate or Discard on a file opened from an SSH host.
+	Actions.register(&"changes.undo_host_file", "Undo choice about an opened file", "Changes",
+			func() -> void: session.call().undo_host_copy(), PackedStringArray(),
+			func() -> bool: return is_ready.call() and session.call().newest_undo() == "host_copy",
+			_says("Nothing to undo"))
 	var kinds: Dictionary[String, StringName] = {
+		"host_copy": &"changes.undo_host_file",
 		"discard": &"changes.undo_discard", "apply_patch": &"changes.undo_discard",
 		"ignore_rule": &"changes.undo_ignore",
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
 		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move",
 		"search_replace": &"search.undo_replace", "delete_group": &"changes.undo_delete_group"}
 	var labels: Dictionary[String, String] = {
+		"overwrite": "Undo overwrite", "recreate": "Undo recreate",
 		"discard": "Undo discard", "apply_patch": "Undo apply patch",
 		"ignore_rule": "Undo ignore rule", "save": "Undo save",
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
@@ -3258,6 +3274,8 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 	# The ignore stack also holds hidden and shown edits: name what Undo takes back.
 	var label_of: Callable = func() -> String:
 		var kind: String = newest.call()
+		if kind == "host_copy":
+			kind = String(session.call().host_copy_undo_kind())
 		if kind == "ignore_rule":
 			var flagged: String = String(session.call().ignore_undo_kind())
 			if flagged in ["hide", "show"]:
@@ -3794,10 +3812,12 @@ func _ssh_gate(id: StringName) -> String:
 	if host.is_empty():
 		return ""
 	var text: String = String(id)
+	# Past the family: "definition" holds "init".
+	var verb: String = text.substr(text.find(".") + 1)
 	for family: String in SSH_HOST_FAMILIES:
 		if text.begins_with(family):
 			for word: String in SSH_OFFLINE_WORDS:
-				if text.contains(word):
+				if verb.contains(word):
 					return ""
 			return tr("Disconnected from %s") % host
 	return ""
@@ -4616,7 +4636,7 @@ func _register_search_actions() -> void:
 		var why: String = no_target.call()
 		return why if not why.is_empty() else ("Not the working copy" if not search.call().searched_rev().is_empty() else "")
 	Actions.register(&"search.open_file", "Open", "Search",
-			func() -> void: OS.shell_open(search.call().target_absolute()), PackedStringArray(), on_disk, not_on_disk)
+			func() -> void: _open_with(&"search.open_file", {}), PackedStringArray(), on_disk, not_on_disk)
 	Actions.register(&"search.show_file", "Show in file manager", "Search",
 			func() -> void: OS.shell_show_in_file_manager(search.call().target_absolute()), PackedStringArray(),
 			on_disk, not_on_disk)

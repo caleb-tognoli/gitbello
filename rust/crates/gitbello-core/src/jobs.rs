@@ -482,9 +482,11 @@ pub enum JobOutput {
     Location(Box<LocationCheck>),
     /// A job of Open on SSH host… (`runtime::ssh_hosts`).
     Ssh(Box<crate::runtime::SshOutput>),
-    /// The file Open hands to the default app (a working copy, or a version
+    /// The file Open hands to an app (a working copy, or a version or a copy
     /// written for it).
-    Version(PathBuf),
+    Version(crate::runtime::OpenedFile),
+    /// A copy of a host's file was sent, or why not.
+    HostCopySent(Box<crate::host_copies::Sent>),
     /// git's global `init.defaultBranch`, or `None` when it is not set.
     DefaultBranch(Option<String>),
     /// Who a worktree commits as (`None`: git has no name and email).
