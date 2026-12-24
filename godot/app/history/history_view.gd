@@ -88,6 +88,9 @@ var _last_text: String = ""
 ## The completion list found nothing for the text: asks again when the
 ## tracked paths arrive (they are listed when the field takes the focus).
 var _completion_waiting: bool = false
+## The text before what the completion list completes: the words before the
+## last, or "" when it completes the whole text (a path with spaces).
+var _completed_after: String = ""
 ## The field waits for a path (History of…): its placeholder says so until
 ## it loses the focus or a path is added.
 var _path_entry: bool = false
@@ -418,7 +421,7 @@ func _pick(entry: Dictionary) -> void:
 		start_filter(String(entry["key"]), true)
 		return
 	_completion.hide()
-	_set_field(_text_before_word().strip_edges())
+	_set_field(_completed_after.strip_edges())
 	_filters.add(String(entry["token"]))
 	_set_path_entry(false)
 	_on_search_text()
@@ -487,6 +490,7 @@ func _searched_text() -> String:
 func _update_completion() -> void:
 	var typed: String = _typed_word().strip_edges()
 	_completion_waiting = false
+	_completed_after = _text_before_word()
 	if session == null or typed.is_empty() or not _search.text_box().has_focus():
 		_completion.hide()
 		return
@@ -495,6 +499,7 @@ func _update_completion() -> void:
 	if found.is_empty() and whole != typed and not _is_filter_word(typed):
 		found = session.history_filter_completions(whole, 8)
 		typed = whole
+		_completed_after = ""
 	var keep: Array[Dictionary] = []
 	for entry: Dictionary in found:
 		if String(entry["key"]) == "path" and not typed.contains(":"):
@@ -503,7 +508,7 @@ func _update_completion() -> void:
 				continue
 		keep.append(entry)
 	_completion_waiting = keep.is_empty()
-	_completion.show_for(_search, keep)
+	_completion.show_for(_search, keep, typed, _is_filter_word(typed) or _path_entry)
 	_update_header()
 
 

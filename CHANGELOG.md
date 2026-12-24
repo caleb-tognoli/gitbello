@@ -49,6 +49,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   Files it shows in the tree.
 - **A right-click** on a folder or the name opens its menu, the same as its row's in the list.
 
+### Smaller things to click
+- **Enter picks the highlighted row** of the list under Search's and History's fields while
+  you type a filter (`path:`, `author:`…), or after Up or Down. On plain text it still goes to
+  the next match.
+
 ### One menu per file and per folder
 - The files' and folders' menus have the same items in the same order in every tab: open and
   copy, then Open in Files, File history and **Commit history**, then the tab's own actions.

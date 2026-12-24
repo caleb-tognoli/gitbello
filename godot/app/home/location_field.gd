@@ -369,7 +369,7 @@ func _complete_folder() -> void:
 	var found: Array[Dictionary] = []
 	if is_remote() and _folder.has_focus():
 		found = _folders.rows(host(), folder())
-	_completion.show_for(_folder, found.slice(0, MAX_ROWS))
+	_completion.show_for(_folder, found.slice(0, MAX_ROWS), folder())
 	fit_list()
 
 

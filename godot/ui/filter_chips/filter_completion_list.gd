@@ -4,17 +4,23 @@ extends PanelContainer
 ## under it: qualifier keys (`author:`), their values (people, branches and
 ## tags, dates) and tracked paths, each with its icon
 ## (`RepoSession.history_filter_completions`, `search_filter_completions`). It never takes the focus:
-## the field passes it Up, Down, Tab and Escape (`handle_key`), and a click
-## on a row picks it. One row is current (the first when it opens). Enter
-## is left to the field.
+## the field passes it Up, Down, Tab, Enter and Escape (`handle_key`), and a
+## click on a row picks it. One row is current (the first when it opens).
+## Enter picks only when it is meant for the list: a filter is being typed,
+## or Up or Down moved the current row. Otherwise it is left to the field.
 
 ## The row of `completion` (`{token, key, value, detail}`, and optionally
-## `text` and `icon` shown in place of the key's) was picked (Tab or a
-## click).
+## `text` and `icon` shown in place of the key's) was picked (Tab,
+## Enter or a click).
 signal picked(completion: Dictionary)
 
 var _rows_data: Array[Dictionary] = []
 var _current: int = 0
+## Up or Down moved the current row since the text was typed.
+var _moved: bool = false
+## What the rows complete, and whether it is a filter (`path:sr`).
+var _typed: String = ""
+var _typed_filter: bool = false
 var _rows: VBoxContainer = VBoxContainer.new()
 
 
@@ -27,10 +33,16 @@ func _ready() -> void:
 	hide()
 
 
-## Lists `found` under `field` (hidden when there are none).
-func show_for(field: Control, found: Array[Dictionary]) -> void:
+## Lists `found`, which complete `typed` (`is_filter`: a filter being typed,
+## not plain text), under `field` (hidden when there are none). The same rows
+## for the same text keep the current one.
+func show_for(field: Control, found: Array[Dictionary], typed: String = "", is_filter: bool = false) -> void:
+	if not visible or typed != _typed or found != _rows_data:
+		_current = 0
+		_moved = false
 	_rows_data = found
-	_current = 0
+	_typed = typed
+	_typed_filter = is_filter
 	for child: Node in _rows.get_children():
 		_rows.remove_child(child)
 		child.queue_free()
@@ -89,20 +101,42 @@ func current() -> Dictionary:
 	return _rows_data[_current] if visible and _current < _rows_data.size() else {}
 
 
+## The row Enter picks, or `{}` when Enter is the field's: the current one
+## after Up or Down moved it; while a filter is typed the row it names in
+## full, else the current one.
+func enter_row() -> Dictionary:
+	if _moved:
+		return current()
+	if not _typed_filter or not visible:
+		return {}
+	for entry: Dictionary in _rows_data:
+		if String(entry["token"]).nocasecmp_to(_typed) == 0:
+			return entry
+	return current()
+
+
 ## Handles a key pressed in the field: Up and Down move the current row, Tab
-## picks it, Escape closes the list. Returns true when handled.
+## picks it, Enter too when it is meant for the list (`enter_row`), Escape
+## closes the list. Returns true when handled.
 func handle_key(key: InputEventKey) -> bool:
 	if not visible or _rows_data.is_empty():
 		return false
 	match key.keycode:
 		KEY_DOWN:
 			_current = (_current + 1) % _rows_data.size()
+			_moved = true
 			_highlight()
 		KEY_UP:
 			_current = (_current + _rows_data.size() - 1) % _rows_data.size()
+			_moved = true
 			_highlight()
 		KEY_TAB:
 			picked.emit(current())
+		KEY_ENTER, KEY_KP_ENTER:
+			var row: Dictionary = {} if key.shift_pressed else enter_row()
+			if row.is_empty():
+				return false
+			picked.emit(row)
 		KEY_ESCAPE:
 			hide()
 		_:

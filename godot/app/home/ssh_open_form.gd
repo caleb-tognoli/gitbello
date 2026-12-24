@@ -183,7 +183,7 @@ func _complete(key: String) -> void:
 				found.append({"token": host, "key": "", "value": "", "text": host, "icon": &"Server"})
 	else:
 		found = _folders.rows(String(_form.values()["host"]), typed)
-	_completion.show_for(line, found.slice(0, MAX_ROWS))
+	_completion.show_for(line, found.slice(0, MAX_ROWS), typed)
 	_fit_list()
 
 

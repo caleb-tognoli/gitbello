@@ -317,6 +317,15 @@ func run() -> void:
 	expect(search.filters().is_empty(), "the chip's × removes it")
 	await _settle(search)
 	expect_eq(int(search.info()["matches"]), 1, "app.txt is searched again")
+	search.start_filter("path")
+	await _type_keys("ap")
+	expect(await wait_until(func() -> bool: return search.filter_completion().tokens().has("path:app.txt")),
+			"the paths complete the filter typed: %s" % search.filter_completion().tokens())
+	press("Enter")
+	expect_eq(search.filters(), PackedStringArray(["path:app.txt"]), "Enter picks the current path")
+	expect_eq(search.field().text(), "edit", "the text searched stays")
+	_chip_remove(search.filter_chips().chips()[0]).pressed.emit()
+	await _settle(search)
 
 	# Without text a path chip lists its files; only left-out paths, nothing.
 	await _search(search, "path:app.txt ")
@@ -597,3 +606,11 @@ func _settle(search: SearchView) -> void:
 		return String(info.get("state", "")) in ["done", "error", "idle"])
 	expect(done, "the search of %s ends" % search.field().text())
 	await get_tree().process_frame
+
+
+## Types `text` a key per frame: a field that gains it all in one takes it for
+## a paste.
+func _type_keys(text: String) -> void:
+	for key: String in text:
+		type_text(key)
+		await get_tree().process_frame

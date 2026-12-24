@@ -3,7 +3,8 @@ extends SmokeTest
 ## match in the body), the options' Show Matches (`history.show_matches`)
 ## lists only the matches linked by dotted edges with the options badge on
 ## while searching, paths are chips under the field added with Tab (from
-## the completion list) or pasted (Tab leaves plain text alone), a `-path:`
+## the completion list, as Enter does while a filter is typed or after Down)
+## or pasted (Tab leaves plain text alone), a `-path:`
 ## chip leaves a folder out, qualifiers (`author:`, `merges:`,
 ## `since:`) are completed, picked, typed with Enter or pasted, a chip's body
 ## goes back into the field, the + and Add search filter… open the kinds menu,
@@ -184,6 +185,24 @@ func run() -> void:
 	field.set_text("")
 	press("Escape")
 	expect(history.filters().is_empty(), "Escape clears every chip")
+	# Enter picks the current row while a filter is typed; on plain text only
+	# after Down moved it.
+	history.start_filter("path")
+	await _type_keys("src/a")
+	expect(await wait_until(func() -> bool: return completion.tokens().has("path:src/app/")), "the folder is offered: %s" % completion.tokens())
+	press("Enter")
+	expect_eq(history.paths(), PackedStringArray(["src/app/"]), "Enter picks the offered folder, not the word typed")
+	press("Backspace")
+	await _type_keys("src/a")
+	expect(await wait_until(func() -> bool: return completion.tokens().size() > 1), "a plain word is completed too: %s" % completion.tokens())
+	press("Enter")
+	expect(history.filters().is_empty(), "Enter on a plain word is the field's")
+	expect_eq(field.text(), "src/a", "the word stays")
+	press("Down")
+	var second: String = String(completion.current()["token"])
+	press("Enter")
+	expect_eq(history.filters(), PackedStringArray([second]), "after Down it picks the row")
+	press("Backspace")
 	expect(await wait_until(func() -> bool: return list.row_count() == 5), "without a search every commit is listed")
 	expect_eq(field.options_badge().count, 0, "no badge without a search")
 	expect(not field.options_button().button_pressed, "nor a pressed options button")
@@ -374,3 +393,11 @@ static func _git(repo: String, args: PackedStringArray) -> String:
 	var output: Array = []
 	OS.execute("git", PackedStringArray(["-C", repo]) + args, output, true)
 	return String(output[0]).strip_edges() if not output.is_empty() else ""
+
+
+## Types `text` a key per frame: a field that gains it all in one takes it for
+## a paste.
+func _type_keys(text: String) -> void:
+	for key: String in text:
+		type_text(key)
+		await get_tree().process_frame
