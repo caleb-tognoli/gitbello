@@ -60,11 +60,12 @@ func run() -> void:
 	var message: RichTextLabel = header.find_child("Body", true, false) as RichTextLabel
 	expect(message != null, "the commit details have a message")
 	if message != null:
-		# A long message, as a commit's body shows (the fixture's are short).
+		# A long message, as a commit's body shows (the fixture's are short):
+		# cut, so the details scroll it.
 		header._show_body(lines)
 		await get_tree().process_frame
 		await get_tree().process_frame
-		await _expect_scrolls(auto, message, func() -> float: return message.get_v_scroll_bar().value,
+		await _expect_scrolls(auto, header, func() -> float: return message.get_v_scroll_bar().value,
 				"the commit message")
 
 	# Changes: the Markdown preview of README.md.

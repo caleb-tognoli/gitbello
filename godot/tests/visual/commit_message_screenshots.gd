@@ -4,8 +4,10 @@ extends Node
 ## in `<work>`: "Base" pushed, then "Parse the tail" (a message with
 ## paragraphs, bullets and trailers, one a co-author) and HEAD "Tidy the
 ## reader" not pushed. Shots: the message with its trailer block, the split
-## dragged up (the hint row), the hover outline on HEAD's summary, the summary
-## being edited, Shift+Enter's message field, the Reword / Discard / Cancel
+## dragged up (the message cut, with room for one to five lines), the "+N
+## lines" chip hovered, the message scrolled by the wheel, Base's longer
+## message cut and then scrolling after the chip's click, the hover outline on
+## HEAD's summary, the summary being edited, Shift+Enter's message field, the Reword / Discard / Cancel
 ## question before leaving History (drawn in), the reworded commit selected,
 ## and a pushed commit (no outline); each shot prints what the header shows.
 ## The message names a web page and Base's short hash: both are links (their
@@ -22,6 +24,11 @@ const MESSAGE: String = "Parse the tail\n\nThe last token was dropped when the i
 		+ "https://example.com/reader/issues/12.\n\n- read the tail before closing\n" \
 		+ "- add a test for the end of input\n  (and one for an empty file)\n\n" \
 		+ "Co-authored-by: Ada Lovelace <ada@example.com>\nSigned-off-by: Shots <shots@example.com>\nFixes: #12"
+
+## Base's: longer than the chip's click shows.
+const LONG_MESSAGE: String = "Base\n\n- read a word\n- read a number\n- read a string\n- read a comment\n" \
+		+ "- read a list\n- read a map\n- read a date\n- read a path\n- read a colour\n- read a flag\n" \
+		+ "- read an empty line\n- read a tab\n- read a quote\n- read an escape\n\nNothing reads the tail yet."
 
 var _out: String = ""
 var _step: int = 1
@@ -53,6 +60,9 @@ func _ready() -> void:
 		var tip: String = String(session.status().get("oid", ""))
 		return session.is_ready() and not tip.is_empty() and not session.rewrite_messages(tip).is_empty()):
 		return
+	# The off-screen window never has the OS mouse over it: say it has, so
+	# pushed motion finds what is under it.
+	get_window().notify_mouse_entered()
 	var view: WorktreeView = page.active_view()
 	var history: HistoryView = view.history()
 	var details: CommitDetails = history.details()
@@ -94,23 +104,56 @@ func _ready() -> void:
 		await _shot("link-menu-" + mode, menu, menu_at)
 		menu.hide()
 		body.meta_hover_ended.emit(web)
-		# The split dragged up: the hint row stands in for the message.
+		# The split dragged up: the message is cut after its last whole line,
+		# with a line of room, then with two to five.
 		details.split_offset = 0
 		details.clamp_split_offset()
-		if not await _wait(func() -> bool: return header.hint_shown()):
+		if not await _wait(func() -> bool: return header.is_cut()):
 			return
-		print("  hint: ", header.hint_texts())
-		await _shot("hint-" + mode, null)
-		await _crop("hint-crop-" + mode, header, 2)
-		# The hint row under the mouse: shaded, its text brighter.
-		header.hint_row().mouse_entered.emit()
-		print("  hint hovered: ", header.hint_hovered(), " tooltip: ", header.hint_row().tooltip_text)
-		await _crop("hint-hover-crop-" + mode, header, 2)
-		header.hint_row().mouse_exited.emit()
+		await _shot("cut-" + mode, null)
+		var least: int = int(header.size.y)
+		for room: int in [1, 5, 4, 3, 2]:
+			details.split_offset = least + (room - 1) * 22 + (9 if room > 1 else 0)
+			for frame: int in 5:
+				await get_tree().process_frame
+			print("  cut: ", header.cut_text().c_escape(), " [", header.more_button().text, "]")
+			await _crop("cut-%d-crop-%s" % [room, mode], header, 2)
+		var chip: Vector2 = header.more_button().get_global_rect().get_center()
+		# Pushed motion hovers only in a window that embeds its popups (else
+		# the OS mouse says what is under it).
+		get_window().gui_embed_subwindows = true
+		_move_mouse(chip)
+		await _crop("chip-hover-crop-" + mode, header, 2)
+		print("  chip hovered: ", header.more_button().is_hovered(), " tooltip: ", header.more_button().tooltip_text)
+		# The wheel over it scrolls the message where it is.
+		var wheel: InputEventMouseButton = InputEventMouseButton.new()
+		wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+		wheel.factor = 1.0
+		wheel.pressed = true
+		wheel.position = chip
+		wheel.global_position = chip
+		get_viewport().push_input(wheel, true)
+		for frame: int in 5:
+			await get_tree().process_frame
+		print("  after the wheel: cut ", header.is_cut(), ", scrolled ", header.body_label().get_v_scroll_bar().value)
+		_move_mouse(Vector2(700, 800))
+		await _crop("wheel-crop-" + mode, header, 2)
+		get_window().gui_embed_subwindows = false
 		header.fit_body()
-		if not await _wait(func() -> bool: return not header.hint_shown()):
+		if not await _wait(func() -> bool: return not header.body_label().scroll_active):
 			return
 		print("  fitted: split at ", details.split_offset)
+		# A message longer than the chip's click shows: cut, then scrolling.
+		if not await _show(view, page, header, base):
+			return
+		if not await _wait(func() -> bool: return header.is_cut()):
+			return
+		await _crop("long-cut-crop-" + mode, header, 2)
+		header.more_button().pressed.emit()
+		for frame: int in 5:
+			await get_tree().process_frame
+		print("  long: cut ", header.is_cut(), ", scrolls ", header.body_label().scroll_active, ", split at ", details.split_offset)
+		await _shot("long-scrolls-" + mode, null)
 		# HEAD: the outline under the mouse, then editing in place.
 		if not await _show(view, page, header, head) or not await _wait(func() -> bool: return header.can_edit()):
 			return
@@ -178,7 +221,7 @@ func _build(work: String) -> String:
 	_git(repo, ["config", "user.name", "Shots"])
 	_git(repo, ["config", "user.email", "shots@example.com"])
 	_git(repo, ["remote", "add", "origin", remote])
-	_commit(repo, "reader.txt", "read\n", "Base")
+	_commit(repo, "reader.txt", "read\n", LONG_MESSAGE)
 	_git(repo, ["push", "-q", "-u", "origin", "main"])
 	_commit(repo, "reader.txt", "read\ntail\n", MESSAGE % _git(repo, ["rev-parse", "--short=7", "HEAD"]))
 	_commit(repo, "reader.txt", "read tail\n", "Tidy the reader")
@@ -214,6 +257,13 @@ func _print_header(header: CommitHeader) -> void:
 	print("  summary: ", header.summary_text())
 	for line: String in header.shown_body().split("\n"):
 		print("  | ", line)
+
+
+func _move_mouse(at: Vector2) -> void:
+	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.position = at
+	motion.global_position = at
+	get_viewport().push_input(motion, true)
 
 
 func _click(label: Control, at: Vector2) -> void:

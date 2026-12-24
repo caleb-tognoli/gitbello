@@ -4,10 +4,10 @@ extends SmokeTest
 ## edits it, Escape cancels, an empty summary is refused, Shift+Enter opens the
 ## message, Ctrl+Enter rewords and History keeps the new commit selected; a
 ## pushed commit stays read-only with its reason. The message then shows its
-## trailers apart, and a split too short for it shows the hint row, whose click
-## fits it. Leaving an edit asks Reword / Discard / Cancel: another commit
-## (Cancel goes back), another view (Discard, then Reword). Then a message's
-## links: a web address and a hash, a click on a link not editing, the hash
+## trailers apart, and a split too short for it cuts it after its last whole
+## line with a "+N lines" chip: the wheel scrolls it, the chip's click fits it.
+## Leaving an edit asks Reword / Discard / Cancel: another commit (Cancel goes
+## back), another view (Discard, then Reword). Then a message's links: a web address and a hash, a click on a link not editing, the hash
 ## going to its commit. The app runs git.
 ## Uses fixture `repo-17`: on `main`, "Initial commit" and "Add app" are
 ## pushed, HEAD "Improve app" is not. Skipped without `--fixtures`.
@@ -96,18 +96,44 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return header.body_marks().size() == 1), "a match in a trailer is marked")
 	history.search_field().set_text("")
 
-	# The hint row: a split too short for the message shows its first line.
+	# A split too short for the message cuts it at its last whole line.
 	details.split_offset = 0
 	details.clamp_split_offset()
-	expect(await wait_until(func() -> bool: return header.hint_shown()), "a hidden message shows the hint row")
-	expect_eq(header.hint_texts(), PackedStringArray(["Why it changed.", "+3 lines"]), "its first line and the rest")
-	expect_eq(header.hint_row().tooltip_text, "Show message", "the row says what its click does")
-	header.hint_row().mouse_entered.emit()
-	expect(header.hint_hovered(), "the row under the mouse is shaded")
+	expect(await wait_until(func() -> bool: return header.is_cut()), "a message without room is cut")
+	expect_eq([header.cut_text(), header.more_button().text], ["Why it changed. …", "+3 lines"], "its first line and the rest")
+	expect_eq(header.more_button().tooltip_text, "Show message", "the chip says what its click does")
+	expect(not header.body_label().scroll_active, "a cut message does not scroll")
+	for step: int in 30:
+		if header.more_button().text != "+3 lines":
+			break
+		details.split_offset += 4
+		await get_tree().process_frame
+		await get_tree().process_frame
+	expect_eq([header.cut_text(), header.more_button().text], ["Why it changed.\n\u200b\n• one …", "+2 lines"],
+			"more room, fewer lines left out")
+	# The wheel scrolls it where it is; the chip's click fits it.
+	var wheel: InputEventMouseButton = InputEventMouseButton.new()
+	wheel.button_index = MOUSE_BUTTON_WHEEL_DOWN
+	wheel.pressed = true
+	header.body_label().gui_input.emit(wheel)
+	expect(not header.is_cut() and header.body_label().scroll_active, "the wheel scrolls the whole message")
+	var low: int = details.split_offset
 	header.fit_body()
-	expect(await wait_until(func() -> bool: return not header.hint_shown()), "its click fits the message")
-	expect(not header.hint_hovered(), "the shade goes with the row")
-	expect(details.split_offset > 0, "the split grew: %d" % details.split_offset)
+	expect(await wait_until(func() -> bool: return not header.is_cut() and not header.body_label().scroll_active),
+			"the message fits, without a scroll bar")
+	expect(details.split_offset > low, "the split grew: %d" % details.split_offset)
+	details.split_offset = 0
+	details.clamp_split_offset()
+	expect(await wait_until(func() -> bool: return header.is_cut()), "made short again, it is cut again")
+	for pressed: bool in [true, false]:
+		var click: InputEventMouseButton = InputEventMouseButton.new()
+		click.button_index = MOUSE_BUTTON_LEFT
+		click.pressed = pressed
+		click.position = header.more_button().get_global_rect().get_center()
+		click.global_position = click.position
+		get_viewport().push_input(click, true)
+	expect(await wait_until(func() -> bool: return not header.is_cut()), "the chip's click fits it")
+	expect(not header.is_editing(), "and edits nothing")
 
 	# Leaving an edit asks: another commit (Cancel goes back to the edit).
 	parent = String(session.rewrite_messages(reworded)["parent"])

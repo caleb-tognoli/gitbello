@@ -1374,13 +1374,10 @@ static func _add_commit_details(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"trailer_key_color", &"CommitDetails", Color(p.text_muted, 0.7))
 	# Links in the summary and the message (as the Markdown preview's).
 	theme.set_color(&"link_color", &"CommitDetails", p.accent_text)
-	# The row standing in for a message the split hides: its first line, muted,
-	# then "+N lines".
-	_variation(theme, &"DetailsHint", &"HBoxContainer")
-	theme.set_constant(&"separation", &"DetailsHint", 8)
-	_variation(theme, &"DetailsHintText", &"Label")
-	theme.set_color(&"font_color", &"DetailsHintText", p.text_muted)
-	theme.set_font_size(&"font_size", &"DetailsHintText", 14)
+	# A cut message's "…" and the space before its "+N lines" chip
+	_variation(theme, &"CommitBodyDots", &"Label")
+	theme.set_font_size(&"font_size", &"CommitBodyDots", 14)
+	theme.set_constant(&"cut_gap", &"CommitBody", 8)
 	# Rewording in place: an outline around the summary or message under the
 	# mouse, then fields drawn around the same text (no margins inside, so
 	# the text stays where it was).
@@ -1390,14 +1387,6 @@ static func _add_commit_details(theme: Theme, p: Palette) -> void:
 	hover.expand_margin_top = 3
 	hover.expand_margin_bottom = 3
 	theme.set_stylebox(&"edit_hover", &"CommitDetails", hover)
-	# The hint row under the mouse: shaded like a hovered list row, text brighter.
-	var hint_hover: StyleBoxFlat = _box(p.hovered, 4)
-	hint_hover.expand_margin_left = 6
-	hint_hover.expand_margin_right = 6
-	hint_hover.expand_margin_top = 2
-	hint_hover.expand_margin_bottom = 2
-	theme.set_stylebox(&"hint_hover", &"CommitDetails", hint_hover)
-	theme.set_color(&"hint_hover_color", &"CommitDetails", p.text)
 	var edit: StyleBoxFlat = _box(p.raised, 4, Vector4.ZERO, p.accent, 1)
 	edit.expand_margin_left = 6
 	edit.expand_margin_right = 6
@@ -1906,6 +1895,11 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"font_color", &"CountBadge", p.text)
 	theme.set_font_size(&"font_size", &"CountBadge", 11)
 	theme.set_constant(&"gap", &"CountBadge", 6)
+	# A count to click ("+5 lines")
+	_variation(theme, &"CountBadgeButton", &"Button")
+	for state: Array in [[&"normal", 0.16], [&"hover", 0.28], [&"pressed", 0.36], [&"hover_pressed", 0.36]]:
+		theme.set_stylebox(state[0], &"CountBadgeButton", _box(Color(p.text, state[1]), 8, Vector4(6, 0, 6, 1)))
+	theme.set_font_size(&"font_size", &"CountBadgeButton", 11)
 	# Its colour a status (the worktree list's button)
 	for entry: Array in [[&"CountBadgeChanges", p.modified], [&"CountBadgeConflict", p.error]]:
 		var tint: Color = entry[1]

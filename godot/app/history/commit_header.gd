@@ -6,9 +6,11 @@ extends PanelContainer
 ## hash, a merge's parents, the commit's refs as chips and the full message.
 ## Fill it with `show_info` from a `commit_info`-shaped dictionary.
 ## The message's text shows its paragraphs and bullets, then its trailers
-## (bar the co-authors, shown as people) in a muted block. When the split
-## above the files leaves the message less than a line, a row shows its first
-## line and how many follow; a click on it grows the split to fit.
+## (bar the co-authors, shown as people) in a muted block. A message taller
+## than the split above the files leaves it is cut: its last whole line ends
+## in "…" and a "+N lines" chip. A click on the chip grows the split to fit;
+## a message still too tall then scrolls, as does a cut one under the wheel,
+## until another commit shows.
 ## Where `edit_check` allows (History, unpushed commits), a click on the
 ## summary or the message edits them in place: Enter (Ctrl+Enter in the
 ## message) asks to reword (`reword_requested`), Escape cancels.
@@ -21,9 +23,13 @@ extends PanelContainer
 const THEME_TYPE: StringName = &"CommitDetails"
 ## Refs shown by name; more fold into counted chips (`_show_refs`).
 const MAX_REF_CHIPS: int = 6
-## Lines of message the hint row's click (and an edit) fits the split to,
+## Lines of message the "+N lines" chip (and an edit) fits the split to,
 ## at most.
 const FIT_LINES: int = 12
+## Lines a step of the wheel scrolls a message by, at most.
+const WHEEL_LINES: float = 3.0
+## How much of a font's ascent its capitals take.
+const CAPITALS: float = 0.67
 
 ## A merge's parent link was clicked: show commit `oid` (from `source`).
 signal parent_requested(source: String, oid: String, origin: LinkButton)
@@ -75,11 +81,16 @@ var _shown_body: String = ""
 var _line_kinds: PackedInt32Array = PackedInt32Array()
 var _line_indents: PackedInt32Array = PackedInt32Array()
 var _line_keys: PackedInt32Array = PackedInt32Array()
-## The hint row: the message's first line and "+N lines" (made in `_ready`,
-## like the fields, so a header never in the tree leaks none of them).
-var _hint: HBoxContainer = null
-var _hint_text: Label = null
-var _hint_count: Label = null
+## The "…" and the "+N lines" chip over a cut message, after its last shown
+## character (made in `_ready`, like the fields, so a header never in the
+## tree leaks none of them).
+var _cut_dots: Label = null
+var _cut_more: Button = null
+## A message too tall for its place scrolls instead of being cut (the chip
+## was clicked or the wheel turned), until another commit shows or it fits.
+var _scrolls: bool = false
+## The message's lines are laid out again at the same size (`_set_scroll`).
+var _laying_out: bool = false
 ## The inline edit's fields, the commit it edits, and the split's offset
 ## before an edit grew it (-1: it did not).
 var _summary_edit: TextEdit = null
@@ -89,7 +100,6 @@ var _edit_oid: String = ""
 var _grown_from: int = -1
 ## The summary or message under the mouse while it can be edited.
 var _hovered: Control = null
-var _hint_hovered: bool = false
 ## The message's hashes that name commits (`linked_commits` of the info).
 var _linked_commits: Dictionary = {}
 ## The links of the summary and of `_shown_body`, as
@@ -145,7 +155,7 @@ func _ready() -> void:
 	(_parents as Container).sort_children.connect(func() -> void:
 		for link: LinkButton in _parent_links:
 			_align_baseline(link))
-	_build_hint()
+	_build_cut()
 	_build_edits()
 	for label: RichTextLabel in [_summary, _body]:
 		label.gui_input.connect(_on_text_input.bind(label))
@@ -155,7 +165,9 @@ func _ready() -> void:
 		label.meta_hover_ended.connect(_on_link_hover.bind(false))
 		label.meta_clicked.connect(_on_link_clicked)
 		label.get_menu().id_pressed.connect(_on_text_menu)
-	_body.resized.connect(_update_hint.call_deferred)
+	_body.resized.connect(func() -> void:
+		if not _laying_out:
+			_update_cut.call_deferred())
 	_apply_theme()
 	show_text("")
 
@@ -167,8 +179,8 @@ func _notification(what: int) -> void:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_copy_hash.tooltip_text = tr("Copy hash")
-		_hint.tooltip_text = tr("Show message")
-		_update_hint()
+		_cut_more.tooltip_text = tr("Show message")
+		_update_cut()
 
 
 func _draw() -> void:
@@ -176,16 +188,13 @@ func _draw() -> void:
 	if _hovered != null and _hovered.visible and not _editing:
 		var box: StyleBox = get_theme_stylebox(&"edit_hover", THEME_TYPE)
 		draw_style_box(box, Rect2(_hovered.global_position - global_position, _hovered.size))
-	# The hint row under the mouse: shaded like a hovered list row.
-	if _hint_hovered and _hint.visible:
-		var shade: StyleBox = get_theme_stylebox(&"hint_hover", THEME_TYPE)
-		draw_style_box(shade, Rect2(_hint.global_position - global_position, _hint.size))
 
 
 ## Shows `text` in place of a commit (or nothing).
 func show_text(text: String) -> void:
 	end_edit()
 	_shown_oid = ""
+	_scrolls = false
 	_clear_parents()
 	_summary_text = text
 	_linked_commits = {}
@@ -204,6 +213,8 @@ func show_info(info: Dictionary) -> void:
 	var oid: String = String(info["oid"])
 	if _editing and oid != _edit_oid:
 		end_edit()
+	if oid != _shown_oid:
+		_scrolls = false
 	_shown_oid = oid
 	_hash.text = ShortHash.of(oid)
 	_hash.tooltip_text = oid
@@ -264,37 +275,47 @@ func body_marks() -> Array[Vector2i]:
 	return CommitHeader.spans(_shown_body, highlight)
 
 
-## Whether the hint row stands in for a message the split hides.
-func hint_shown() -> bool:
-	return _hint != null and _hint.visible
+## Whether the message is cut, its "+N lines" chip shown.
+func is_cut() -> bool:
+	return _cut_more != null and _cut_more.visible
 
 
-## The hint row's texts, `[first line, "+N lines"]`, for tests.
-func hint_texts() -> PackedStringArray:
-	return PackedStringArray([_hint_text.text, _hint_count.text if _hint_count.visible else ""])
+## The part of a cut message that shows, with its "…" (for tests).
+func cut_text() -> String:
+	return _drawn_body().left(_body.visible_characters) + _cut_dots.text
 
 
-## The hint row itself (its tooltip and hover), for tests.
-func hint_row() -> Control:
-	return _hint
-
-
-## Whether the hint row is shaded as under the mouse.
-func hint_hovered() -> bool:
-	return _hint_hovered
+## The "+N lines" chip of a cut message.
+func more_button() -> Button:
+	return _cut_more
 
 
 ## Grows the split above the files (the header's parent) until the message
 ## fits, up to `FIT_LINES` lines, and saves that height (as a drag does).
+## What still does not fit scrolls.
 func fit_body() -> void:
 	var split: SplitContainer = get_parent() as SplitContainer
 	if split == null or _shown_body.is_empty():
 		return
 	var line: float = _body_line_height()
 	var want: float = minf(_body.get_content_height(), FIT_LINES * line)
-	split.split_offset = int(ceilf(size.y + want - _body_room()))
+	split.split_offset = int(ceilf(size.y + want - _body.size.y))
 	split.clamp_split_offset()
 	split.drag_ended.emit()
+	_scroll_body()
+
+
+## What autoscroll (`AutoScroll`) moves from anywhere over the details: the
+## message, a cut one too.
+func scroll_axes() -> Vector2i:
+	return Vector2i(0, 1 if is_cut() or _scrolls else 0)
+
+
+func scroll_by(delta: Vector2) -> void:
+	if is_cut() and delta.y > 0.0:
+		_scroll_body()
+	if _scrolls:
+		_body.get_v_scroll_bar().value += delta.y
 
 
 # --- Inline reword ------------------------------------------------------------
@@ -378,7 +399,7 @@ func end_edit() -> void:
 		split.clamp_split_offset()
 	_grown_from = -1
 	body_shown.emit(_body.visible)
-	_update_hint.call_deferred()
+	_update_cut.call_deferred()
 	editing_changed.emit(false)
 
 
@@ -428,12 +449,11 @@ func _build_edits() -> void:
 	info.move_child(_body_edit, _body.get_index() + 1)
 
 
-## Shows the message's field (`shown`) in place of the message and its hint,
+## Shows the message's field (`shown`) in place of the message,
 ## growing the split while it is too short to type in.
 func _show_body_edit(shown: bool) -> void:
 	_body_edit.visible = shown
 	_body.hide()
-	_set_hint(false)
 	_body_separator.visible = shown
 	if shown:
 		body_shown.emit(true)
@@ -509,6 +529,9 @@ static func _at_start(field: TextEdit) -> bool:
 
 
 func _on_text_input(event: InputEvent, label: RichTextLabel) -> void:
+	if label == _body and _on_wheel(event):
+		_body.accept_event()
+		return
 	var click: InputEventMouseButton = event as InputEventMouseButton
 	if click == null or not click.pressed:
 		return
@@ -574,46 +597,24 @@ func _on_text_hover(label: RichTextLabel, inside: bool) -> void:
 		queue_redraw()
 
 
-# --- The message and its hint row ------------------------------------------------
+# --- The message and its cut ------------------------------------------------------
 
-func _build_hint() -> void:
-	_hint = HBoxContainer.new()
-	_hint_text = Label.new()
-	_hint_count = Label.new()
-	_hint.theme_type_variation = &"DetailsHint"
-	_hint.mouse_filter = Control.MOUSE_FILTER_STOP
-	_hint.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	_hint.tooltip_text = tr("Show message")
-	_hint.mouse_entered.connect(_set_hint_hover.bind(true))
-	_hint.mouse_exited.connect(_set_hint_hover.bind(false))
-	_hint.hide()
-	_hint_text.theme_type_variation = &"DetailsHintText"
-	_hint_text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_hint_text.clip_text = true
-	_hint_text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_hint_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hint_count.theme_type_variation = &"CountBadge"
-	_hint_count.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hint.add_child(_hint_text)
-	_hint.add_child(_hint_count)
-	_hint.gui_input.connect(func(event: InputEvent) -> void:
-		var click: InputEventMouseButton = event as InputEventMouseButton
-		if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
-			_hint.accept_event()
-			fit_body())
-	var info: Control = _body.get_parent()
-	info.add_child(_hint)
-	info.move_child(_hint, _body.get_index())
-
-
-## The hint row under the mouse: the row shaded and its text brighter.
-func _set_hint_hover(on: bool) -> void:
-	_hint_hovered = on and _hint.visible
-	if _hint_hovered:
-		_hint_text.add_theme_color_override(&"font_color", get_theme_color(&"hint_hover_color", THEME_TYPE))
-	else:
-		_hint_text.remove_theme_color_override(&"font_color")
-	queue_redraw()
+func _build_cut() -> void:
+	_cut_dots = Label.new()
+	_cut_dots.theme_type_variation = &"CommitBodyDots"
+	_cut_dots.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_cut_dots.hide()
+	_cut_more = Button.new()
+	_cut_more.theme_type_variation = &"CountBadgeButton"
+	_cut_more.focus_mode = Control.FOCUS_NONE
+	_cut_more.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	_cut_more.tooltip_text = tr("Show message")
+	_cut_more.hide()
+	_cut_more.pressed.connect(fit_body)
+	_body.add_child(_cut_dots)
+	_body.add_child(_cut_more)
+	# Hiding the characters past the cut leaves the lines as they are.
+	_body.visible_characters_behavior = TextServer.VC_CHARS_AFTER_SHAPING
 
 
 func _body_line_height() -> float:
@@ -622,48 +623,147 @@ func _body_line_height() -> float:
 			+ _body.get_theme_constant(&"line_separation")
 
 
-## The height the message gets (with the hint row's when it shows).
-func _body_room() -> float:
-	var room: float = _body.size.y
-	if hint_shown():
-		room += _hint.size.y + float((_body.get_parent() as BoxContainer).get_theme_constant(&"separation"))
-	return room
+## Scrolls the message by the wheel or two fingers on a trackpad, a cut one
+## from its start; false when `event` is neither. A label's own step is a
+## part of its height: a few pixels in a short one.
+func _on_wheel(event: InputEvent) -> bool:
+	var lines: float = 0.0
+	var button: InputEventMouseButton = event as InputEventMouseButton
+	var pan: InputEventPanGesture = event as InputEventPanGesture
+	if pan != null:
+		lines = pan.delta.y
+	elif button != null and button.pressed and not button.ctrl_pressed and not button.shift_pressed \
+			and button.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		var room: float = floorf(_body.size.y / _body_line_height())
+		lines = clampf(room - 1.0, 1.0, WHEEL_LINES) * (button.factor if button.factor > 0.0 else 1.0)
+		if button.button_index == MOUSE_BUTTON_WHEEL_UP:
+			lines = -lines
+	if lines == 0.0 or not (_scrolls or is_cut()):
+		return false
+	if lines > 0.0 and is_cut():
+		_scroll_body()
+	if _scrolls:
+		_body.get_v_scroll_bar().value += lines * _body_line_height()
+	return true
 
 
-## Shows the hint row while the message has less than a line, and hides it
-## once it has a line and a half (so the row's own height does not flip it).
-func _update_hint() -> void:
-	if _hint == null:
+## Shows the whole message in a scroll in place of its cut.
+func _scroll_body() -> void:
+	_scrolls = true
+	_update_cut()
+
+
+## `_shown_body` as the label counts its characters: a blank line holds one
+## (`_draw_body`).
+func _drawn_body() -> String:
+	var lines: PackedStringArray = _shown_body.split("\n")
+	for i: int in lines.size():
+		if _line_kinds[i] == _LINE_BLANK:
+			lines[i] = "\u200b"
+	return "\n".join(lines)
+
+
+## Cuts a message taller than its place after its last whole line (not a
+## blank one), which gives up its end to the "…" and the chip; the chip
+## counts the lines below as drawn, without the blank ones.
+func _update_cut() -> void:
+	if _cut_more == null:
 		return
+	# Never less than a line, so there is always one to cut.
+	_body.custom_minimum_size.y = ceilf(_body_line_height())
 	if _editing or _shown_body.is_empty() or not _body.is_visible_in_tree():
-		_set_hint(false)
+		_end_cut()
 		return
-	var room: float = _body_room()
-	var line: float = _body_line_height()
-	if _hint.visible:
-		_set_hint(room < line * 1.5)
-	else:
-		_set_hint(room < line)
+	# Measured without the scroll bar, which would take its width from the
+	# lines.
+	var scrolled: float = _body.get_v_scroll_bar().value
+	_set_scroll(false)
+	var gap: float = float(_body.get_theme_constant(&"line_separation"))
+	var room: float = _body.size.y + gap
+	if float(_body.get_content_height()) <= room:
+		_scrolls = false
+	if _scrolls or float(_body.get_content_height()) <= room:
+		_end_cut()
+		_set_scroll(_scrolls)
+		_body.get_v_scroll_bar().value = scrolled if _scrolls else 0.0
+		return
+	var count: int = _body.get_line_count()
+	var last: int = clampi(floori(room / _body_line_height()), 1, count) - 1
+	while last + 1 < count and _body.get_line_offset(last + 1) + _body.get_line_height(last + 1) <= room:
+		last += 1
+	while last > 0 and _body.get_line_offset(last) + _body.get_line_height(last) > room:
+		last -= 1
+	while last > 0 and _line_kinds[_body.get_character_paragraph(_body.get_line_range(last).x)] == _LINE_BLANK:
+		last -= 1
+	var span: Vector2i = _body.get_line_range(last)
+	var paragraph: int = _body.get_character_paragraph(span.x)
+	var left_out: int = count - last - 1
+	for i: int in range(paragraph + 1, _line_kinds.size()):
+		if _line_kinds[i] == _LINE_BLANK:
+			left_out -= 1
+	_cut_more.text = tr("+%d lines") % left_out if left_out != 1 else tr("+1 line")
+	_cut_more.size = _cut_more.get_combined_minimum_size()
+	_place_cut(last, span, paragraph)
 
 
-func _set_hint(shown: bool) -> void:
-	if _hint == null:
+## Turns the label's scrolling on or off, and lays its lines out again beside
+## its scroll bar (or without it), which the label leaves to its next resize.
+func _set_scroll(on: bool) -> void:
+	if _body.scroll_active == on:
 		return
-	if shown:
-		var lines: PackedStringArray = PackedStringArray()
-		for line: String in _shown_body.split("\n"):
-			if not line.strip_edges().is_empty():
-				lines.append(line.strip_edges())
-		_hint_text.text = lines[0] if not lines.is_empty() else ""
-		_hint_count.text = tr("+%d lines") % (lines.size() - 1) if lines.size() > 2 \
-				else tr("+1 line")
-		_hint_count.visible = lines.size() > 1
-	_hint.visible = shown
-	if not shown and _hint_hovered:
-		_set_hint_hover(false)
-	# The message keeps its (too small) place, so the row knows when to go.
-	_body.modulate.a = 0.0 if shown else 1.0
-	_body.mouse_filter = Control.MOUSE_FILTER_IGNORE if shown else Control.MOUSE_FILTER_STOP
+	_body.scroll_active = on
+	# The notification says `resized` too, which is not a new size here.
+	_laying_out = true
+	_body.notification(NOTIFICATION_RESIZED)
+	_laying_out = false
+	_body.get_content_height()
+
+
+## Ends line `line` (the characters `span`, of `paragraph`) with the "…" and
+## the chip, leaving out the characters they need the room of.
+func _place_cut(line: int, span: Vector2i, paragraph: int) -> void:
+	var trailer: bool = _line_kinds[paragraph] == _LINE_TRAILER
+	var font: Font = _body.get_theme_font(&"normal_font")
+	var font_size: int = _body.get_theme_font_size(&"normal_font_size") - (1 if trailer else 0)
+	var width: Callable = func(part: String) -> float:
+		return font.get_string_size(part, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+	var text: String = _drawn_body().substr(span.x, span.y - span.x).strip_edges(false)
+	# As `RichTextLabel` indents a bullet.
+	var left: float = float(_line_indents[paragraph] * _body.tab_size) \
+			* font.get_char_size(" ".unicode_at(0), _body.get_theme_font_size(&"normal_font_size")).x
+	var space: float = float(_body.get_theme_constant(&"cut_gap"))
+	var room: float = _body.size.x - left - space - _cut_more.size.x
+	_cut_dots.text = " …"
+	if width.call(text + _cut_dots.text) > room:
+		_cut_dots.text = "…"
+		var low: int = 0
+		var high: int = text.length()
+		while low < high:
+			var middle: int = ceili((low + high) / 2.0)
+			if width.call(text.left(middle) + "…") <= room:
+				low = middle
+			else:
+				high = middle - 1
+		text = text.left(low).strip_edges(false)
+	_body.visible_characters = span.x + text.length()
+	_cut_dots.add_theme_font_size_override(&"font_size", font_size)
+	_cut_dots.add_theme_color_override(&"font_color", get_theme_color(&"trailer_color", THEME_TYPE) if trailer
+			else _body.get_theme_color(&"default_color"))
+	var top: float = _body.get_line_offset(line)
+	_cut_dots.position = Vector2(left + float(width.call(text)), top)
+	_cut_dots.size = _cut_dots.get_combined_minimum_size()
+	# Level with the line's capitals, not with its box.
+	var capitals: float = top + font.get_ascent(font_size) * (1.0 - CAPITALS / 2.0)
+	_cut_more.position = Vector2(left + float(width.call(text + _cut_dots.text)) + space,
+			roundf(capitals - _cut_more.size.y / 2.0))
+	_cut_dots.show()
+	_cut_more.show()
+
+
+func _end_cut() -> void:
+	_cut_dots.hide()
+	_cut_more.hide()
+	_body.visible_characters = -1
 
 
 func has_body() -> bool:
@@ -870,7 +970,7 @@ func _show_body(raw: String, text: String = raw, trailers: Array = []) -> void:
 	_body.visible = not _shown_body.is_empty()
 	_body_separator.visible = _body.visible
 	body_shown.emit(_body.visible)
-	_update_hint.call_deferred()
+	_update_cut.call_deferred()
 
 
 ## `_shown_body` and its line kinds from the message's text and trailers.
@@ -1050,3 +1150,4 @@ func _apply_theme() -> void:
 		rect.self_modulate = tint
 	if is_node_ready():
 		_show_texts()  # The match colour follows the theme.
+		_update_cut.call_deferred()

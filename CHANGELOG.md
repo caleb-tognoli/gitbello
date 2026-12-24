@@ -55,6 +55,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   popovers and the palette.
 - **The worktree row starts with a button** that counts the worktrees without a chip. The
   count is amber when one of them has changes and red when one has conflicts.
+- **A commit message that doesn't fit** ends in "…" with a **+N lines** chip right after its
+  last line. Click the chip for the rest, or scroll.
 - **Enter picks the highlighted row** of the list under Search's and History's fields while
   you type a filter (`path:`, `author:`…), or after Up or Down. On plain text it still goes to
   the next match.
