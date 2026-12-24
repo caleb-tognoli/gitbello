@@ -194,6 +194,12 @@ func show_entry(data: Dictionary, kind: String) -> void:
 	set_overrides([], "")
 
 
+## Whether the shown profile is the global identity (its ⋯ menu), without
+## touching the values being edited.
+func set_global(on: bool) -> void:
+	_global = on and mode == "profile"
+
+
 ## Puts the values back to what the entry started from.
 func revert() -> void:
 	_load(_start)

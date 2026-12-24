@@ -91,6 +91,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   scanned last; Enter or **Scan** starts it.
 
 ### Fixes and polish
+- **Commit profiles…** shows Use as global, Remove and their Undo at once, without waiting for
+  Home's repositories, and keeps what you were typing.
 - With several worktrees open, the one on screen loads first: History opens sooner in a
   worktree, and a new commit shows without waiting for the other worktrees' refreshes.
 - The command palette lists the command named after your search first ("shelve" finds

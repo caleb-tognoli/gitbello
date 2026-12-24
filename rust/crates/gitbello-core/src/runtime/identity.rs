@@ -120,6 +120,7 @@ impl Runtime {
     /// Reads, in the background, the global identity and the identity of
     /// every Home repository, with its profile link ([`RuntimeEvent::IdentitiesLoaded`],
     /// then [`Runtime::identities`] and [`Runtime::profiles_overview`]).
+    /// It replaces a read still running.
     pub fn load_identities(&mut self) -> JobId {
         let repos = self.home_repos();
         // Links and git dirs only matter to profiles: none, no extra reads.
@@ -176,7 +177,11 @@ impl Runtime {
             })))
         })
         .with_priority(JobPriority::Interactive);
-        self.scheduler.submit(spec)
+        let job = self.scheduler.submit(spec);
+        if let Some(before) = self.profile_state.start_scan(job) {
+            self.scheduler.cancel(before);
+        }
+        job
     }
 
     /// The identities [`Runtime::load_identities`] read last, the global
@@ -195,6 +200,11 @@ impl Runtime {
         out: &mut Vec<RuntimeEvent>,
     ) -> bool {
         if label == IDENTITIES_JOB_LABEL {
+            // Reads run side by side: an older one, or one from before the
+            // last profile change, would put the old identities back.
+            if !self.profile_state.takes_scan(job) {
+                return true;
+            }
             if let EventKind::Finished(Ok(JobOutput::Identities(scan))) = kind {
                 let mut scan = scan.as_ref().clone();
                 scan.known.sort_by_key(|k| !k.global);

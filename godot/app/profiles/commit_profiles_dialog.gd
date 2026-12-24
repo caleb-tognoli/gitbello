@@ -155,7 +155,9 @@ func refresh() -> void:
 	if data.is_empty():
 		_select_first()
 		return
-	if not _form.has_unsaved():
+	if _form.has_unsaved():
+		_form.set_global(bool(data.get("global", false)))
+	else:
 		_form.show_entry(data, _kind(_selected))
 	_update_overrides()
 
@@ -291,6 +293,7 @@ func use_as_global() -> void:
 		return
 	var job: int = Core.use_profile_as_global(String(data["id"]))
 	undoable.emit(job, tr("%s is the global identity") % String(data["label"]))
+	refresh()
 
 
 ## Remove on the selected profile, after its confirmation naming what is set

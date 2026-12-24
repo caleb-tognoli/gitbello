@@ -18,7 +18,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::git::CancelToken;
-use crate::identity::{CommitIdentity, IdentitySource, KnownIdentity};
+use crate::identity::{add_known, CommitIdentity, IdentitySource, KnownIdentity};
 
 /// The root file's name in the profiles folder.
 pub const ROOT_FILE: &str = "root.gitconfig";
@@ -486,6 +486,71 @@ impl HomeIdentity {
 pub struct IdentityScan {
     pub known: Vec<KnownIdentity>,
     pub repos: Vec<HomeIdentity>,
+}
+
+impl IdentityScan {
+    /// What the scan reads once `profile` is the global identity: the
+    /// global config's own name and email are gone, and the repositories
+    /// that took them commit as the profile.
+    pub fn use_as_global(&mut self, dir: &Path, profile: &Profile) {
+        for home in &mut self.repos {
+            if home
+                .identity
+                .as_ref()
+                .is_some_and(|i| i.source == IdentitySource::Global)
+            {
+                let file = profile_file(dir, &profile.id);
+                home.identity = Some(CommitIdentity {
+                    name: profile.name.clone(),
+                    email: profile.email.clone(),
+                    source: IdentitySource::Include(format!("{}.{PROFILE_EXTENSION}", profile.id)),
+                    origin_file: Some(file),
+                });
+            }
+        }
+        self.known.clear();
+        self.add_repo_identities();
+    }
+
+    /// What the scan reads once profile `id` is gone: no repository links
+    /// to it, and those that committed as it fall back to the global
+    /// identity.
+    pub fn remove_profile(&mut self, dir: &Path, id: &str) {
+        self.known.retain(|k| k.global);
+        let global = self.known.first().cloned();
+        for home in &mut self.repos {
+            home.includes
+                .retain(|v| included_profile_id(dir, v).as_deref() != Some(id));
+            let from_it = home
+                .identity
+                .as_ref()
+                .and_then(|i| i.origin_file.as_deref())
+                .and_then(|file| included_profile_id(dir, &git_path(file)))
+                .is_some_and(|from| from == id);
+            if from_it {
+                home.identity = global.as_ref().map(|g| CommitIdentity {
+                    name: g.name.clone(),
+                    email: g.email.clone(),
+                    source: IdentitySource::Global,
+                    origin_file: None,
+                });
+            }
+        }
+        self.add_repo_identities();
+    }
+
+    fn add_repo_identities(&mut self) {
+        for identity in self.repos.iter().filter_map(|r| r.identity.as_ref()) {
+            add_known(
+                &mut self.known,
+                KnownIdentity {
+                    name: identity.name.clone(),
+                    email: identity.email.clone(),
+                    global: false,
+                },
+            );
+        }
+    }
 }
 
 /// A profile with the Home repositories linked to it.

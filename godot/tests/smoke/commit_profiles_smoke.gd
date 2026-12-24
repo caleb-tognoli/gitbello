@@ -199,18 +199,21 @@ func _check(main: Main, repo: String, inside: String, folder: String, global: St
 	expect(ask.item_texts().has("Sam Home <sam@home.example>"), "naming what leaves the global config: %s"
 			% ", ".join(ask.item_texts()))
 	expect(ask.submit(), "it is confirmed")
+	expect(dialog.lines().has("* Work <sam@work.example> [Global, SSH]"),
+			"Work is Global at once: %s" % ", ".join(dialog.lines()))
+	expect(dialog.row(home_key) == null, "and the old global identity is gone")
 	expect(await wait_until(func() -> bool: return not read_file(global).contains("sam@home.example")),
 			"the global config's own email goes: %s" % ", ".join(_errors))
 	expect(await wait_until(func() -> bool: return String(session.commit_identity().get("email", "")) == "sam@work.example"),
 			"the repository commits as Work: %s" % session.commit_identity())
-	expect(await wait_until(func() -> bool: return dialog.lines().has("* Work <sam@work.example> [Global, SSH]")),
-			"Work is Global: %s" % ", ".join(dialog.lines()))
 	expect(form.menu_labels().has(tr("Use as global") + " (disabled)"), "and can't be made global again")
 	expect(await wait_until(func() -> bool: return not undo_jobs.is_empty() and Core.can_undo_profiles(undo_jobs.back())),
 			"it can be undone")
 	Core.undo_profiles(undo_jobs.back())
 	expect(await wait_until(func() -> bool: return read_file(global).contains("sam@home.example")),
 			"Undo puts the global identity back")
+	expect(await wait_until(func() -> bool: return dialog.lines().has("* Work <sam@work.example> [SSH]") \
+			and dialog.row(home_key) != null), "the window follows Undo: %s" % ", ".join(dialog.lines()))
 	expect(await wait_until(func() -> bool: return String(session.commit_identity().get("email", "")) == "sam@home.example"),
 			"the repository commits as before")
 

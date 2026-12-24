@@ -440,6 +440,77 @@ fn use_as_global_moves_the_global_identity_and_undo_restores_every_key() {
 }
 
 #[test]
+fn a_profile_change_shows_at_once_and_an_older_read_never_undoes_it() {
+    let dir = TempDir::new("profiles");
+    let global = global_config(
+        dir.path(),
+        "[user]\n\tname = Sam Global\n\temail = sam@global.example\n",
+    );
+    let plain = init(&global, &dir.path().join("plain"));
+    let own = init(&global, &dir.path().join("own"));
+    runner(&global)
+        .write(&own)
+        .args(["config", "user.email", "sam@own.example"])
+        .run()
+        .unwrap();
+    let mut rt = runtime(dir.path(), &global);
+    for repo in [&plain, &own] {
+        rt.library_add(repo);
+    }
+    let (work, job) = rt
+        .save_profile(&profile("Work", "sam@work.example", &[]))
+        .unwrap();
+    wait(&mut rt, job);
+    let in_use = |rt: &Runtime| -> Vec<String> {
+        rt.profiles_overview()
+            .in_use
+            .into_iter()
+            .map(|k| k.email)
+            .collect()
+    };
+
+    // The first read has not ended when the write starts: it is dropped,
+    // and the write starts one of its own.
+    rt.load_identities();
+    let job = rt.use_profile_as_global(&work).unwrap();
+    assert!(rt.profiles_overview().profiles[0].profile.global);
+    let undo = wait(&mut rt, job).expect("undo data");
+    poll_until(&mut rt, |rt, _| {
+        let emails = in_use(rt);
+        assert!(!emails.contains(&"sam@global.example".to_owned()));
+        rt.home_identities().is_some()
+    });
+    assert_eq!(in_use(&rt), ["sam@own.example"]);
+    let job = rt.undo_profiles(undo).unwrap();
+    assert!(!rt.profiles_overview().profiles[0].profile.global);
+    wait(&mut rt, job);
+    poll_until(&mut rt, |rt, _| in_use(rt).len() == 2);
+
+    // With a read done, the old global identity goes with the change, and
+    // the reads around it never bring it back.
+    rt.load_identities();
+    let job = rt.use_profile_as_global(&work).unwrap();
+    assert_eq!(in_use(&rt), ["sam@own.example"]);
+    let mut done = false;
+    let mut reads = 0;
+    poll_until(&mut rt, |rt, events| {
+        assert_eq!(in_use(rt), ["sam@own.example"]);
+        done = result(events, job).is_some();
+        reads = events
+            .iter()
+            .filter(|e| matches!(e, RuntimeEvent::IdentitiesLoaded))
+            .count();
+        done && reads >= 2
+    });
+
+    // Removing the profile in use leaves no row of its identity behind.
+    let job = rt.remove_profile(&work).unwrap();
+    assert_eq!(in_use(&rt), ["sam@own.example"]);
+    wait(&mut rt, job);
+    assert_eq!(in_use(&rt), ["sam@own.example"]);
+}
+
+#[test]
 fn removing_a_profile_unlinks_it_everywhere_and_undo_puts_it_back() {
     let dir = TempDir::new("profiles");
     let global = global_config(dir.path(), "");

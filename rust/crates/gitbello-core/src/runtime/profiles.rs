@@ -27,8 +27,14 @@ const PROFILES_FOLDER: &str = "profiles";
 /// What the runtime keeps for profiles.
 #[derive(Debug, Default)]
 pub(super) struct ProfileState {
-    /// The last read of Home's identities.
+    /// The last read of Home's identities, with what the profile changes
+    /// since then do to it.
     scan: Option<IdentityScan>,
+    /// The read of Home's identities asked for last (0: none yet).
+    last_scan: JobId,
+    /// The last write of the profiles: a read started before it may have
+    /// read the old files.
+    last_write: JobId,
     signing_keys: Option<SigningKeys>,
     /// Where SSH keys are listed from; `None` uses `~/.ssh`.
     ssh_dir: Option<PathBuf>,
@@ -37,6 +43,17 @@ pub(super) struct ProfileState {
 impl ProfileState {
     pub(super) fn set_scan(&mut self, scan: IdentityScan) {
         self.scan = Some(scan);
+    }
+
+    /// Notes identities read `job`; the one it replaces, if any.
+    pub(super) fn start_scan(&mut self, job: JobId) -> Option<JobId> {
+        let before = std::mem::replace(&mut self.last_scan, job);
+        (before != 0).then_some(before)
+    }
+
+    /// Whether identities read `job` is the newest and saw the last write.
+    pub(super) fn takes_scan(&self, job: JobId) -> bool {
+        job == self.last_scan && job > self.last_write
     }
 }
 
@@ -91,11 +108,26 @@ impl Runtime {
                 ..p.clone()
             })
             .collect();
-        self.write_profiles(list, true, |backend, _, cancel| {
+        let global = list.iter().find(|p| p.global).cloned();
+        let job = self.write_profiles(list, true, |backend, _, cancel| {
             let mut undo = ProfileUndo::default();
             remove_keys(backend, &ConfigTarget::Global, &mut undo, cancel)?;
             Ok(undo)
-        })
+        })?;
+        // Shown at once: reading every Home repository again takes a while.
+        let dir = self.profiles_dir();
+        if let (Some(profile), Some(dir)) = (global, dir) {
+            self.change_scan(|scan| scan.use_as_global(&dir, &profile));
+        }
+        Ok(job)
+    }
+
+    /// Applies a profile change to the last read of Home's identities.
+    fn change_scan(&mut self, change: impl FnOnce(&mut IdentityScan)) {
+        if let Some(scan) = &mut self.profile_state.scan {
+            change(scan);
+            self.identities = Some(scan.known.clone());
+        }
     }
 
     /// Removes profile `id`: its folders and the global identity, if it
@@ -115,7 +147,8 @@ impl Runtime {
             .collect();
         let repos = self.home_repos();
         let id = id.to_owned();
-        self.write_profiles(list, true, move |backend, dir, cancel| {
+        let removed = id.clone();
+        let job = self.write_profiles(list, true, move |backend, dir, cancel| {
             let mut undo = ProfileUndo::default();
             let file = profile_file(dir, &id);
             for repo in &repos {
@@ -131,7 +164,11 @@ impl Runtime {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(undo),
                 Err(err) => Err(io_error(&err)),
             }
-        })
+        })?;
+        if let Some(dir) = self.profiles_dir() {
+            self.change_scan(|scan| scan.remove_profile(&dir, &removed));
+        }
+        Ok(job)
     }
 
     /// The Home repositories under profile `id`'s folders that commit as
@@ -322,7 +359,7 @@ impl Runtime {
     }
 
     fn submit_profiles_job(
-        &self,
+        &mut self,
         dir: &Path,
         run: impl FnOnce(&dyn GitBackend, &Path, &CancelToken) -> Result<JobOutput, GitError>
             + Send
@@ -339,7 +376,9 @@ impl Runtime {
             },
         )
         .with_priority(JobPriority::Interactive);
-        self.scheduler.submit(spec)
+        let job = self.scheduler.submit(spec);
+        self.profile_state.last_write = job;
+        job
     }
 
     /// Home's repository folders that exist.
@@ -370,15 +409,21 @@ impl Runtime {
                 true
             }
             PROFILES_WRITE_JOB_LABEL | PROFILE_LINK_JOB_LABEL => {
-                if let EventKind::Finished(Ok(output)) = kind {
-                    if let JobOutput::ProfileUndo(undo) = output {
-                        out.push(RuntimeEvent::ProfileUndo {
-                            job,
-                            undo: undo.clone(),
-                        });
-                    }
+                // The profiles changed when the write was asked for: lists
+                // on screen follow without waiting for Home's repositories.
+                if label == PROFILES_WRITE_JOB_LABEL && matches!(kind, EventKind::Started) {
+                    out.push(RuntimeEvent::IdentitiesLoaded);
+                }
+                if let EventKind::Finished(Ok(JobOutput::ProfileUndo(undo))) = kind {
+                    out.push(RuntimeEvent::ProfileUndo {
+                        job,
+                        undo: undo.clone(),
+                    });
+                }
+                // A failed write may have changed some files too.
+                if matches!(kind, EventKind::Finished(_)) {
                     self.reread_identities();
-                    if self.profile_state.scan.is_some() {
+                    if self.profile_state.last_scan != 0 {
                         self.load_identities();
                     }
                 }
