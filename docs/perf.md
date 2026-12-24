@@ -1956,6 +1956,21 @@ git commands a minute, at most        144                  180
 The changed files' times cost one more request, without git; the fewer git calls also come
 from keeping the host repository's paths for 30 s.
 
+On a real Linux host (Alpine in Docker, git 2.47.3, busybox's `stat`; docs/SSH.md): a clone of
+this repository (2,069 files, one edited, one new), `--runs 10`, debug build, as it is (3 ms
+round trips) and with `tools/ssh_test_host.sh latency 40`. The stand-in runs the same number
+of git commands on the same clone.
+
+```text
+step                                  3 ms round trips      40 ms more
+status refresh                        159 ms (184)          323 ms (398)
+diff                                    6 ms (7)             48 ms (51)
+tab refresh, everything read          182 ms (196), 8 git   556 ms (635), 8 git
+poll that finds nothing new           166 ms (277), 5 git   366 ms (378), 5 git
+```
+
+macOS (BSD `stat`) is not measured.
+
 ## The shown worktree's jobs first
 
 The scheduler starts the reads of the worktree on screen before the other
