@@ -133,18 +133,12 @@ func _check_band() -> void:
 	press("Enter")
 	expect_eq(files_asked[0], 2, "Enter asks for the files")
 
-	# A click on a row's name selects its newest shelf; right-click asks for
-	# the row's menu.
-	var row_menus: Array[String] = []
-	band.row_menu_requested.connect(func(branch: String, _at: Vector2) -> void: row_menus.append(branch))
+	# A click on a row's name selects its newest shelf.
 	var name_click: InputEventMouseButton = InputEventMouseButton.new()
 	name_click.button_index = MOUSE_BUTTON_LEFT
 	name_click.pressed = true
 	band.row_control("topic").get_child(0).gui_input.emit(name_click)
 	expect_eq(String(band.selected_shelf()["oid"]), "a3", "a click on a row's name selects its newest shelf")
-	name_click.button_index = MOUSE_BUTTON_RIGHT
-	band.row_control("dead").get_child(0).gui_input.emit(name_click)
-	expect_eq(row_menus, ["dead"] as Array[String], "right-click on a row's name asks for its menu")
 	var more: Array[int] = [0]
 	band.more_requested.connect(func(_at: Vector2) -> void: more[0] += 1)
 	band.more_button().pressed.emit()
@@ -527,8 +521,8 @@ func _check_app(repo: String) -> void:
 	# The menus: ⋯ and a chip's.
 	shelves.more_button().pressed.emit()
 	expect(view.context_menu().visible, "⋯ opens its menu")
-	expect_eq(view.context_menu().action_ids(), [&"shelf.rename", &"shelf.cleanup", &"shelf.undo_discard"] as Array[StringName],
-			"⋯ has Rename, Clean up and Undo shelf discard")
+	expect_eq(view.context_menu().action_ids(), [&"shelf.rename", &"shelf.undo_discard"] as Array[StringName],
+			"⋯ has Rename and Undo shelf discard")
 	view.context_menu().hide()
 	final_chip = shelves.chip(String(view.selected_shelf()["oid"]))
 	final_chip.clicked.emit(MOUSE_BUTTON_RIGHT, final_chip.get_screen_position(), false)

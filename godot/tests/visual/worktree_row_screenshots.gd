@@ -120,9 +120,9 @@ func _walk() -> void:
 		await _shot_list("list-no-match")
 		list.set_filter("")
 		await _settle()
-		_move_mouse(Vector2(list.position) + list.footer_button(&"worktree.cleanup").get_global_rect().get_center())
+		_move_mouse(Vector2(list.position) + list.footer_button(&"task.new").get_global_rect().get_center())
 		await _rest()
-		await _shot_list("list-hover-cleanup")
+		await _shot_list("list-hover-new")
 	list.hide()
 
 	for name_text: String in NAMES:

@@ -97,7 +97,6 @@ const NOT_CAPTURED: &[&str] = &[
     "delete remote branch",
     "lock worktree",
     "unlock worktree",
-    "prune worktrees",
     "worktree setup",
     "prepare amend",
 ];

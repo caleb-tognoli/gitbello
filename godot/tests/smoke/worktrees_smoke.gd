@@ -7,9 +7,7 @@ extends SmokeTest
 ## list) with Undo, New worktree here…, Enter on an unmatched worktree filter, the setup's
 ## settings and a failed setup; a chip's menu
 ## locks and unlocks; deleting is refused on Windows while a program runs from the
-## worktree; cleanup removes merged worktrees with their
-## branches and closes their views. Uses fixture
-## `repo-10`. Skipped without `--fixtures`.
+## worktree. Clean up is `cleanup_smoke`'s. Uses fixture `repo-10`. Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 
@@ -39,9 +37,6 @@ func run() -> void:
 	strip.list_button().pressed.emit()
 	var all_list: WorktreeListPopover = strip.all_list()
 	expect_eq(all_list.rows().size(), 2, "the list has both real worktrees")
-	expect(all_list.footer_button(&"worktree.prune") == null, "Prune is in the Repository menu, not the footer")
-	var cleanup: Button = all_list.footer_button(&"worktree.cleanup")
-	expect(cleanup.visible and not cleanup.disabled and cleanup.text.is_empty(), "Clean up is an icon in the footer")
 	expect_eq(all_list.footer_button(&"task.new").text, "New", "the footer's New worktree is labelled New")
 	var right_click: InputEventMouseButton = InputEventMouseButton.new()
 	right_click.button_index = MOUSE_BUTTON_RIGHT
@@ -187,7 +182,6 @@ func run() -> void:
 	expect(read_file(repo.path_join(".git/info/exclude")).contains("/.worktrees/"),
 			"the nested worktrees are excluded from the main repository's status")
 	DirAccess.remove_absolute(repo.path_join("notes.local"))
-	# Cleanup below removes it as a clean worktree.
 	DirAccess.remove_absolute(made_path.path_join("notes.local"))
 	DirAccess.remove_absolute(task_path.path_join("keep.txt"))
 	DirAccess.remove_absolute(task_path)
@@ -378,42 +372,6 @@ func run() -> void:
 	if OS.get_name() == "Windows":
 		await _delete_while_in_use(main, page, session, repo, fixtures.path_join("repo-10-busy"))
 
-	# Cleanup: feature/login and task-one each get a commit of their own,
-	# merged into origin/main (a branch with nothing of its own is not done).
-	for wt: Dictionary in session.worktrees():
-		var branch: String = String(wt["branch"])
-		if branch in ["feature/login", "task-one"]:
-			_git(String(wt["path"]), ["commit", "--quiet", "--allow-empty", "-m", "own work"])
-			_git(repo, ["merge", "--quiet", "--no-ff", "-m", "Merge " + branch, branch])
-	_git(repo, ["push", "--quiet", "origin", "main"])
-	expect(await wait_until(func() -> bool:
-		return session.worktrees().filter(func(wt: Dictionary) -> bool:
-			return StatusMarker.is_finished(wt)).size() == 2), "both show as finished once merged")
-	write_file(String(_worktree(session, "repo-10-feature")["path"]).path_join("draft.txt"), "draft\n")
-	session.refresh()
-	expect(await wait_until(func() -> bool: return int(_worktree(session, "repo-10-feature").get("changed", 0)) == 1),
-			"one has a change")
-	expect(Actions.run_action(&"worktree.cleanup"), "cleanup runs")
-	expect(await wait_until(func() -> bool: return form.visible and form.field("delete_branches") != null),
-			"cleanup lists merged worktrees")
-	expect(form.field("wt0") != null and form.field("wt1") != null, "both worktrees are offered")
-	var dirty: String = "0" if form.field("shelve0") != null else "1"
-	var pick: CheckBox = form.field("wt" + dirty) as CheckBox
-	var shelve: CheckBox = form.field("shelve" + dirty) as CheckBox
-	expect(shelve != null and not pick.button_pressed and not shelve.is_visible_in_tree(),
-			"the one with a change is not ticked")
-	pick.button_pressed = true
-	expect(shelve != null and shelve.button_pressed and shelve.is_visible_in_tree(),
-			"ticked, it offers to shelve the change")
-	expect(form.submit(), "cleanup submitted")
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == 1), "both worktrees were removed")
-	expect(await wait_until(func() -> bool: return page.views().size() == 1), "their views closed")
-	expect(await wait_until(func() -> bool: return strip.chips().size() == 1), "one chip left")
-	expect(await wait_until(func() -> bool: return not _has_branch(session, "task-one") and not _has_branch(session, "feature/login")),
-			"their branches were deleted")
-	expect(await wait_until(func() -> bool: return toasts.toast_names().has("1 file shelved")),
-			"the toast says the change was shelved: %s" % [toasts.toast_names()])
-
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()
@@ -459,8 +417,8 @@ func _deleted_outside(main: Main, page: RepoTab, session: RepoSession, repo: Str
 	expect_eq(page.views().size(), views - 1, "the deleted worktree's view closed")
 	expect(not page.has_error(), "no error panel")
 	expect(main.toasts().toast_count() <= toasts, "no toast")
-	session.prune_worktrees()
-	expect(await wait_until(func() -> bool: return session.worktrees().size() == count), "pruned")
+	_git(repo, ["worktree", "prune"])
+	expect(await wait_until(func() -> bool: return session.worktrees().size() == count), "git forgets it")
 
 
 static func _remove_tree(path: String) -> void:
@@ -749,7 +707,6 @@ func _overflow_presentation() -> void:
 		expect_eq([listed[6]["name"], listed[6]["marker"]], ["a-done", "GitMerge"],
 				"a finished worktree comes last, with the merge marker")
 		expect(String(listed[6]["tooltip"]).contains("Merged into origin/main"), "and says what it is merged into")
-		expect_eq(list.footer_button(&"worktree.cleanup").text, "1 merged · Clean up…", "Clean up counts the finished ones")
 		expect_eq([listed[3]["name"], listed[3]["changes"], listed[3]["ahead"], listed[3]["behind"]],
 				["dirty", "3", 1, 2], "the dirty row has its changes and both counts, in pills")
 		expect(listed[3]["selected"] and not listed[0]["selected"], "the shown worktree's row is marked")

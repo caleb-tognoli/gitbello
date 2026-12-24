@@ -1,7 +1,6 @@
 //! Shelf operations (docs/SHELF_OPERATIONS.md): shelves follow a branch
-//! renamed in gitbello and back on its undo, a shelf moves to another
-//! branch, Clean up shelves' classification and dropping several shelves
-//! in one step, on real temporary repositories.
+//! renamed in gitbello and back on its undo, and a shelf moves to
+//! another branch, on real temporary repositories.
 
 use crate::support;
 
@@ -11,7 +10,6 @@ use gitbello_core::git::GitErrorKind;
 use gitbello_core::ops::RefOp;
 use gitbello_core::repo::Shelf;
 use gitbello_core::runtime::{JobState, Runtime, RuntimeEvent, MOVE_SHELVES_JOB_LABEL};
-use gitbello_core::undo_order::UndoKind;
 use support::rt::{ok, open, outcome, poll_until, settle};
 use support::TestRepo;
 
@@ -35,13 +33,7 @@ fn listed(rt: &Runtime, key: &Path) -> Vec<(String, Option<String>)> {
 }
 
 /// Stashes the change of `file` with `message`, as gitbello does
-/// (`stash push -m`), on the fixture's clock (2023: an old shelf).
-fn stash_old(repo: &TestRepo, file: &str, message: &str) {
-    repo.write(file, &format!("{message}\n"));
-    repo.git(&["stash", "push", "--quiet", "-m", message]);
-}
-
-/// Like [`stash_old`], dated now.
+/// (`stash push -m`), dated now.
 fn stash_new(repo: &TestRepo, file: &str, message: &str) {
     repo.write(file, &format!("{message}\n"));
     repo.app_runner()
@@ -260,96 +252,4 @@ fn a_shelf_moves_to_another_branch_and_back() {
         Some("third"),
         "moved on: left where it is"
     );
-}
-
-#[test]
-fn cleanup_lists_gone_old_and_merged_shelves_with_their_reasons() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    repo.commit("b.txt", "b\n", "second file");
-    // `live` has work of its own; `merged` is merged; `squashed` was
-    // cherry-picked onto main.
-    repo.git(&["switch", "--quiet", "-c", "live"]);
-    repo.commit("live.txt", "l\n", "live work");
-    repo.git(&["switch", "--quiet", "-c", "merged", "main"]);
-    repo.commit("m.txt", "m\n", "merged work");
-    repo.git(&["switch", "--quiet", "-c", "squashed", "main"]);
-    let squash = repo.commit("s.txt", "s\n", "squashed work");
-    repo.checkout("main");
-    repo.merge("merged", "Merge merged");
-    repo.git(&["cherry-pick", &squash]);
-
-    stash_new(&repo, "a.txt", "gitbello-shelf: live: fresh live");
-    stash_old(&repo, "a.txt", "gitbello-shelf (auto): live: old live");
-    stash_new(&repo, "a.txt", "gitbello-shelf: merged: merged work");
-    stash_new(&repo, "a.txt", "gitbello-shelf: squashed: squashed work");
-    // Two files: the count says so.
-    repo.write("b.txt", "b2\n");
-    stash_new(&repo, "a.txt", "gitbello-shelf: deleted: gone work");
-    stash_old(&repo, "a.txt", "gitbello-shelf: deleted: old gone work");
-    stash_new(&repo, "a.txt", "gitbello-shelf: HEAD: detached");
-    stash_old(&repo, "a.txt", "gitbello-shelf: HEAD: old detached");
-    stash_old(&repo, "a.txt", "gitbello-shelf: main: old main");
-    let (mut rt, key) = open(&repo);
-
-    rt.load_shelf_cleanup(&key).expect("job");
-    poll_until(&mut rt, |_, ev| {
-        ev.iter()
-            .any(|e| matches!(e, RuntimeEvent::ShelfCleanupLoaded { .. }))
-    });
-    let found: Vec<(String, usize, bool, bool, bool)> = rt
-        .repo(&key)
-        .and_then(|s| s.shelf_cleanup())
-        .expect("loaded")
-        .iter()
-        .map(|c| (c.shelf.name.clone(), c.files, c.gone, c.old, c.merged))
-        .collect();
-    let row = |name: &str, files, gone, old, merged| (name.to_owned(), files, gone, old, merged);
-    assert_eq!(
-        found,
-        [
-            row("old main", 1, false, true, false),
-            row("old detached", 1, false, true, false),
-            row("old gone work", 1, true, true, false),
-            row("gone work", 2, true, false, false),
-            row("squashed work", 1, false, false, true),
-            row("merged work", 1, false, false, true),
-            row("old live", 1, false, true, false),
-        ],
-        "each listed shelf once, newest first; fresh live and detached are not"
-    );
-}
-
-#[test]
-fn several_shelves_go_in_one_step_and_come_back_with_one_undo() {
-    let repo = TestRepo::init();
-    repo.commit("a.txt", "a\n", "base");
-    for name in ["one", "two", "keep", "three"] {
-        stash_new(&repo, "a.txt", &format!("gitbello-shelf: main: {name}"));
-    }
-    let (mut rt, key) = open(&repo);
-    let before = shelves(&rt, &key);
-    let oid = |name: &str| named(&rt, &key, name).oid;
-    let picked = vec![
-        oid("one"),
-        oid("three"),
-        oid("two"),
-        // Dropped from elsewhere meanwhile: skipped.
-        "0123456789abcdef0123456789abcdef01234567".to_owned(),
-    ];
-
-    ok(&mut rt, &key, |rt| rt.discard_shelves(&key, picked));
-    assert_eq!(listed(&rt, &key), [("keep".into(), Some("main".into()))]);
-    let state = rt.repo(&key).expect("open");
-    assert!(state.can_undo_shelf_discard());
-    assert_eq!(state.newest_undo(), Some(UndoKind::ShelfDiscard));
-
-    ok(&mut rt, &key, |rt| rt.undo_shelf_discard(&key));
-    let after: Vec<String> = shelves(&rt, &key).into_iter().map(|s| s.oid).collect();
-    let mut want: Vec<String> = before.iter().map(|s| s.oid.clone()).collect();
-    // The others came back above `keep`, in their order.
-    let keep = want.remove(1);
-    want.push(keep);
-    assert_eq!(after, want);
-    assert!(!rt.repo(&key).expect("open").can_undo_shelf_discard());
 }

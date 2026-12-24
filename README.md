@@ -54,8 +54,9 @@ gitbello needs **git 2.40 or newer**.
   each. Clone, create, add a folder, or scan a folder for all the repositories inside.
 - **Worktree strip:** the worktrees you pin are chips with their branch, changes and state;
   Ctrl+1…9 switch between them.
-- **New task** makes a branch and its worktree in one step. **Clean up merged** removes
-  worktrees whose branch is merged or gone.
+- **New task** makes a branch and its worktree in one step. **Clean up**
+  lists the branches, worktrees and shelves finished work left behind and deletes them in
+  one step.
 
 **Committing**
 - Tick files, hunks or single lines. The commit is built from your selection in a

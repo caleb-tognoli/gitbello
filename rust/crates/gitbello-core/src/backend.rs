@@ -851,6 +851,16 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<HashMap<String, (i64, String)>, GitError> {
         Err(unsupported("commit summaries"))
     }
+    /// Whether `remote` has `branch` now (asks the remote: network).
+    fn remote_has_branch(
+        &self,
+        _repo: &Path,
+        _remote: &str,
+        _branch: &str,
+        _cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        Err(unsupported("remote branches"))
+    }
     /// The tags `remote` has, each with the commit it names (asks the
     /// remote: network).
     fn remote_tags(
@@ -3909,7 +3919,6 @@ impl GitBackend for CliBackend {
                 cmd.arg(worktree_arg(path))
             }
             WorktreeOp::Unlock { path } => cmd.arg("unlock").arg(worktree_arg(path)),
-            WorktreeOp::Prune => cmd.arg("prune"),
             WorktreeOp::Move { path, to } => cmd
                 .arg("move")
                 .arg(worktree_arg(path))
@@ -4008,6 +4017,18 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<HashMap<String, (i64, String)>, GitError> {
         self.commit_summaries_impl(repo, oids, cancel)
+    }
+
+    fn remote_has_branch(
+        &self,
+        repo: &Path,
+        remote: &str,
+        branch: &str,
+        cancel: &CancelToken,
+    ) -> Result<bool, GitError> {
+        let name = format!("refs/heads/{branch}");
+        let out = self.read(repo, &["ls-remote", remote, &name], cancel)?;
+        Ok(!out.stdout.is_empty())
     }
 
     fn remote_tags(

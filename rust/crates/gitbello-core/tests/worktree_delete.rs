@@ -1,6 +1,6 @@
 //! Deleting worktrees with their changes shelved first: alone, with the
-//! branch, detached, through Clean up, and what stops a delete before or
-//! after the shelf is made, on temporary repositories.
+//! branch, detached, and what stops a delete before or after the shelf is
+//! made, on temporary repositories.
 
 use crate::support;
 
@@ -63,7 +63,7 @@ fn assert_shelved(
 }
 
 /// Alone, with its branch (and the branch's undo), detached with its commits
-/// kept as a branch, without changes, and Clean up over a mix.
+/// kept as a branch, and without changes.
 #[test]
 fn shelves_a_worktrees_changes_before_deleting_it() {
     let repo = TestRepo::init();
@@ -73,11 +73,6 @@ fn shelves_a_worktrees_changes_before_deleting_it() {
     let detached = repo.add_worktree("tmp", "detached");
     repo.git(&["-C", &path_arg(&detached), "switch", "--quiet", "--detach"]);
     let clean = repo.add_worktree("clean", "clean");
-    let mixed = [
-        repo.add_worktree("mix-shelved", "mix-shelved"),
-        repo.add_worktree("mix-dropped", "mix-dropped"),
-        repo.add_worktree("mix-clean", "mix-clean"),
-    ];
     let (mut rt, key) = open(&repo);
 
     // Case: the worktree alone; its branch stays.
@@ -119,26 +114,6 @@ fn shelves_a_worktrees_changes_before_deleting_it() {
     assert!(!clean.exists(), "clean");
     assert_eq!(rt.deleted_worktree_shelf(&clean), None, "clean");
     assert_eq!(shelves(&rt, &key).len(), 3, "clean");
-
-    // Case: Clean up, one shelved, one not, one without changes.
-    dirty(&repo, &mixed[0], "mixed");
-    dirty(&repo, &mixed[1], "dropped");
-    let items = vec![
-        (shelving(&mixed[0]), "mix-shelved".to_owned()),
-        (
-            WorktreeRemoval::new(mixed[1].clone(), true),
-            "mix-dropped".to_owned(),
-        ),
-        (
-            WorktreeRemoval::new(mixed[2].clone(), false),
-            "mix-clean".to_owned(),
-        ),
-    ];
-    ok(&mut rt, &key, |rt| rt.cleanup(&key, items, true, false));
-    assert!(mixed.iter().all(|path| !path.exists()), "clean up");
-    assert_eq!(shelves(&rt, &key).len(), 4, "clean up: one shelf");
-    assert_shelved(&rt, &key, &repo, &mixed[0], "mix-shelved", "mixed");
-    assert_eq!(rt.deleted_worktree_shelf(&mixed[1]), None, "clean up");
 }
 
 /// Conflicts, which git can't stash; a removal git refuses; and, on

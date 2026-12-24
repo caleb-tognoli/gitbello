@@ -778,7 +778,7 @@ func _refresh_strip() -> void:
 	if _active == null or not is_node_ready():
 		return
 	var list: Array[Dictionary] = worktrees()
-	# The missing worktree was deleted, pruned or found: back to the view.
+	# The missing worktree was deleted or found: back to the view.
 	if not _missing.is_empty() and not list.is_empty() \
 			and not bool(_listed(String(_missing["path"])).get("prunable", false)):
 		_missing_left = String(_missing["path"])

@@ -1,7 +1,6 @@
 //! Deleting branches with their remote branch and worktree, what the delete
 //! dialog is told first, undo, deleting remote branches and tags on the
-//! remote, and cleanup with remote branches, on temporary repositories with
-//! a local bare remote.
+//! remote, on temporary repositories with a local bare remote.
 
 use crate::support;
 
@@ -176,7 +175,7 @@ fn deletes_branches_remote_branches_and_tags_and_undoes() {
 }
 
 /// What the delete dialog is told first; a worktree deleted with its
-/// branch and remote branch; cleanup with remote branches; and an undo
+/// branch and remote branch; and an undo
 /// that never overwrites a branch made since.
 #[test]
 fn tells_what_is_lost_deletes_worktrees_and_never_overwrites_on_undo() {
@@ -230,19 +229,6 @@ fn tells_what_is_lost_deletes_worktrees_and_never_overwrites_on_undo() {
         "worktree: undone"
     );
     assert!(!worktree.exists(), "worktree: the folder stays gone");
-
-    // Case: cleanup deletes remote branches too.
-    let merged = repo.add_worktree("merged", "mérged");
-    repo.git(&["push", "--quiet", "-u", "origin", "merged"]);
-    support::rt::settle(&mut rt, &key);
-    let items = vec![(
-        WorktreeRemoval::new(merged.clone(), false),
-        "merged".to_owned(),
-    )];
-    ok(&mut rt, &key, |rt| rt.cleanup(&key, items, true, true));
-    assert!(!merged.exists(), "cleanup");
-    assert!(!has_ref(&rt, &key, "refs/heads/merged"), "cleanup");
-    assert_eq!(remote_has(&repo, &remote, "merged"), None, "cleanup");
 
     // Case: the form's check of unmerged `topic`, still running when the
     // delete starts, is cancelled rather than failing on the deleted branch.

@@ -94,8 +94,6 @@ var _hint_menu: ActionMenu = ActionMenu.new()
 var _showing_shelf: bool = false
 ## Opened by `pick_move_branch`.
 var _move_popover: BranchPopover = null
-## The branch of the shelf row whose menu opened last (`row_menu_branch`).
-var _row_menu_branch: String = ""
 var _shelves_mode: bool = false
 var _shelf_oid: String = ""
 var _shelf_path: String = ""
@@ -291,7 +289,6 @@ func _ready() -> void:
 	_shelves.shelf_selected.connect(_on_shelf_selected)
 	_shelves.more_requested.connect(func(at: Vector2) -> void: _open_menu(_shelves.more_items, at))
 	_shelves.restore_menu_requested.connect(func(at: Vector2) -> void: _open_menu(_shelves.restore_items, at))
-	_shelves.row_menu_requested.connect(_show_shelf_row_menu)
 	_shelves.move_requested.connect(func(shelf: Dictionary, branch: String) -> void:
 		if ops != null:
 			ops.move_shelf(shelf, branch))
@@ -844,19 +841,6 @@ func _show_shelf_file(oid: String, path: String) -> void:
 func _show_shelf_menu(shelf: Dictionary, at: Vector2) -> void:
 	_open_menu([&"shelf.restore", &"shelf.restore_new_worktree", &"shelf.rename", move_menu(shelf), &"",
 			&"shelf.discard"], at)
-
-
-## A row's menu: a deleted branch's row offers Clean up these shelves….
-func _show_shelf_row_menu(branch: String, at: Vector2) -> void:
-	if branch.is_empty() or not _shelves.row_gone(branch):
-		return
-	_row_menu_branch = branch
-	_open_menu([&"shelf.cleanup_branch"], at)
-
-
-## The deleted branch whose row's menu is open (or last was), "" for none.
-func row_menu_branch() -> String:
-	return _row_menu_branch if _shelves.row_gone(_row_menu_branch) else ""
 
 
 ## Move to branch ▸ for `shelf`: the current branch and the ones last checked

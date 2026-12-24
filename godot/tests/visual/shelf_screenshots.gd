@@ -8,10 +8,10 @@ extends Node
 ## and a chip's menu (drawn in, items printed), the minimum window width;
 ## then the actions: a chip's menu with Move to branch ▸ open, the move pick
 ## list (Other branch…, then filtered), a chip dragged over another row
-## (tinted), Clean up shelves…, Restore's ▾ and New worktree prefilled by
+## (tinted), Restore's ▾ and New worktree prefilled by
 ## Restore in new worktree… (From main's tip, shown as main, then an older
 ## commit, shown by its subject); then the band, the hovered card, renaming,
-## no match, the Move submenu, a drag, Clean up shelves… and both New
+## no match, the Move submenu, a drag and both New
 ## worktrees in the light theme; All files mode on a four-file shelf after
 ## each theme's actions: the files header's menu (drawn in), the cards,
 ## Find across them and Collapse all. Each shot prints the rows with their chips, and the menus'
@@ -151,7 +151,7 @@ func _run() -> void:
 
 
 ## The shelf actions' shots, named with `suffix`: Move to branch ▸, the move
-## pick list, a drag over another row, Clean up shelves…, Restore's ▾ and
+## pick list, a drag over another row, Restore's ▾ and
 ## New worktree from Restore in new worktree… (all cancelled).
 func _actions(view: ChangesView, band: ShelfBand, suffix: String) -> void:
 	var light: bool = not suffix.is_empty()
@@ -207,11 +207,6 @@ func _actions(view: ChangesView, band: ShelfBand, suffix: String) -> void:
 	await _frames(4)
 
 	var form: FormDialog = _page.ops().form()
-	Actions.run_action(&"shelf.cleanup")
-	await _until(func() -> bool: return form.visible, 10.0)
-	await _shot("cleanup" + suffix, form)
-	form.hide()
-
 	if not light:
 		var split: SplitButton = band.restore_button() as SplitButton
 		_anchor = split.get_global_rect().position + Vector2(0, split.size.y)

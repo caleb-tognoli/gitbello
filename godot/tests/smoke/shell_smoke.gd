@@ -502,12 +502,12 @@ func _check_menus(main: Main) -> void:
 	var repository: PackedStringArray = bar.labels("Repository")
 	var repository_ids: Array[StringName] = bar.menu("Repository").action_ids()
 	for id: StringName in [&"repo.remotes", &"repo.tags", &"repo.ignore_rules", &"changes.shelve",
-			&"repo.open_terminal", &"repo.show_in_file_manager"]:
+			&"repo.open_terminal", &"repo.show_in_file_manager", &"repo.clean_up"]:
 		expect(id in repository_ids, "Repository has %s: %s" % [id, repository_ids])
 	expect("Shelve… (disabled)" in repository, "Shelve is greyed without changes: %s" % [repository])
 	bar.labels("Worktree")
 	var worktree_ids: Array[StringName] = bar.menu("Worktree").action_ids()
-	expect(&"task.new" in worktree_ids and &"worktree.setup" in worktree_ids and &"worktree.cleanup" in worktree_ids,
+	expect(&"task.new" in worktree_ids and &"worktree.setup" in worktree_ids and &"worktree.copy_path" in worktree_ids,
 			"Worktree has the worktree management: %s" % [worktree_ids])
 	for id: StringName in [&"sync.pull", &"sync.push", &"sync.force_push"]:
 		expect(id in worktree_ids and not id in repository_ids,

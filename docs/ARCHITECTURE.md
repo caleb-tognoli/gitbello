@@ -362,7 +362,8 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [ACTIVITY.md](ACTIVITY.md): a week of your work across the library and the work left behind.
 - [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md): `ActionMenu`, the menu bar, undo, tooltip cards, options popovers, Settings → Keyboard.
 - [IGNORE_RULES.md](IGNORE_RULES.md) and [SHELF_FILE_ACTIONS.md](SHELF_FILE_ACTIONS.md): those two features in depth.
-- [SHELF_OPERATIONS.md](SHELF_OPERATIONS.md): shelves following a renamed branch, moving a shelf, cleaning up shelves.
+- [SHELF_OPERATIONS.md](SHELF_OPERATIONS.md): shelves following a renamed branch, moving a shelf, restoring one in a new worktree.
+- [CLEANUP.md](CLEANUP.md): Repository → Clean up…: finished branches, worktrees and shelves in one window.
 - [FOLDED_FILES.md](FOLDED_FILES.md): pattern groups that fold files under a header in Changes, a commit's files and Compare.
 - [OPERATION_LOG.md](OPERATION_LOG.md): the log of ref changes per repository and Restore.
 - [GIT_LOG.md](GIT_LOG.md): what gitbello did: the Git log tab, what is kept and how commands find their action.

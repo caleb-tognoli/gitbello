@@ -1,7 +1,7 @@
-//! Worktrees through the runtime: add, lock, remove and prune,
+//! Worktrees through the runtime: add, lock and remove,
 //! creating worktrees (bases, fetch fallback, free folders, rollback, setup
-//! and undo), a shelf restored in a new worktree and its undo, the cleanup
-//! flow, missing folders and badges across open worktrees.
+//! and undo), a shelf restored in a new worktree and its undo, the
+//! finished ones, missing folders and badges across open worktrees.
 //!
 //! Tests that build the same repository walk their cases in one test, each
 //! case under a comment naming it and in its assert messages.
@@ -18,7 +18,7 @@ use gitbello_core::jobs::{RefreshKind, RefreshSet};
 use gitbello_core::ops::{NewWorktree, WorktreeOp, WorktreeStart};
 use gitbello_core::repo::Operation;
 use gitbello_core::runtime::{
-    normalize, CreatedWorktree, JobState, Runtime, RuntimeEvent, WorktreeRemoval, FETCH_TIMEOUT,
+    normalize, CreatedWorktree, JobState, Runtime, RuntimeEvent, FETCH_TIMEOUT,
 };
 use gitbello_core::worktree_setup::WorktreeSetup;
 use gitbello_core::worktrees::{worktree_path, CleanupReason};
@@ -47,7 +47,7 @@ fn settle_worktrees(rt: &mut Runtime, key: &Path) {
 }
 
 #[test]
-fn adds_locks_removes_and_prunes_worktrees() {
+fn adds_locks_and_removes_worktrees() {
     let repo = TestRepo::init();
     let mut b = repo.build();
     b.commit("a.txt", "a\n", "first");
@@ -111,19 +111,19 @@ fn adds_locks_removes_and_prunes_worktrees() {
     ok(&mut rt, &key, |rt| rt.worktree_op(&key, remove(true)));
     assert!(!fresh.exists());
 
-    // Prune: a deleted folder shows as prunable until pruned.
+    // A deleted folder shows as missing; removing it forgets it.
     fs::remove_dir_all(&existing).unwrap();
     settle_worktrees(&mut rt, &key);
-    let prunable = rt
-        .repo(&key)
-        .unwrap()
-        .worktrees()
-        .unwrap()
-        .iter()
-        .filter(|wt| wt.prunable.is_some())
-        .count();
-    assert_eq!(prunable, 1, "the deleted one is prunable");
-    ok(&mut rt, &key, |rt| rt.worktree_op(&key, WorktreeOp::Prune));
+    let missing = |rt: &Runtime| {
+        let list = rt.repo(&key).unwrap().worktrees().unwrap();
+        list.iter().filter(|wt| wt.prunable.is_some()).count()
+    };
+    assert_eq!(missing(&rt), 1, "the deleted one is missing");
+    let forget = WorktreeOp::Remove {
+        path: existing.clone(),
+        force: false,
+    };
+    ok(&mut rt, &key, |rt| rt.worktree_op(&key, forget));
     settle_worktrees(&mut rt, &key);
     assert_eq!(worktree_paths(&rt, &key).len(), 1);
 
@@ -698,9 +698,9 @@ fn merge_own_commit(repo: &TestRepo, path: &Path, branch: &str) {
 
 /// The finished worktrees (the chips' quiet marker) are read in the
 /// background after the refs or the worktree list change, never after a
-/// status refresh alone; Clean up lists and removes them.
+/// status refresh alone.
 #[test]
-fn finished_worktrees_follow_the_refs_and_cleanup_removes_them() {
+fn finished_worktrees_follow_the_refs() {
     use gitbello_core::runtime::FINISHED_SCAN_JOB_LABEL;
 
     let repo = TestRepo::init();
@@ -772,58 +772,6 @@ fn finished_worktrees_follow_the_refs_and_cleanup_removes_them() {
     });
     settle(&mut rt, &key);
     assert_eq!(scans, 0, "a status refresh reads no finished worktrees");
-
-    // Clean up lists merged and gone worktrees, the dirty one included.
-    rt.load_cleanup(&key).expect("scan starts");
-    poll_until(&mut rt, |_, ev| {
-        ev.iter()
-            .any(|e| matches!(e, RuntimeEvent::CleanupLoaded { .. }))
-    });
-    let mut found: Vec<(String, CleanupReason)> = rt
-        .repo(&key)
-        .unwrap()
-        .cleanup()
-        .unwrap()
-        .iter()
-        .map(|c| (c.branch.clone(), c.reason))
-        .collect();
-    found.sort_by(|a, b| a.0.cmp(&b.0));
-    assert_eq!(
-        found,
-        [
-            ("dirty".to_owned(), CleanupReason::Merged),
-            ("gone".to_owned(), CleanupReason::UpstreamGone),
-            ("merged".to_owned(), CleanupReason::Merged),
-        ],
-        "cleanup: candidates"
-    );
-
-    // Without force the dirty one fails; the others still go.
-    let items = vec![
-        (
-            WorktreeRemoval::new(merged.clone(), false),
-            "merged".to_owned(),
-        ),
-        (WorktreeRemoval::new(gone.clone(), false), "gone".to_owned()),
-        (
-            WorktreeRemoval::new(dirty.clone(), false),
-            "dirty".to_owned(),
-        ),
-    ];
-    let err =
-        outcome(&mut rt, &key, |rt| rt.cleanup(&key, items, true, false)).expect("dirty refuses");
-    assert!(
-        err.stderr.contains("modified or untracked"),
-        "cleanup: {err}"
-    );
-    settle_worktrees(&mut rt, &key);
-    let state = rt.repo(&key).unwrap();
-    assert!(
-        !merged.exists() && !gone.exists() && dirty.exists(),
-        "cleanup"
-    );
-    assert!(state.branch("merged").is_none() && state.branch("gone").is_none());
-    assert!(state.branch("dirty").is_some() && state.branch("active").is_some());
 
     // Merging the active branch makes it finished once the refs move.
     repo.git(&["merge", "--quiet", "--no-ff", "-m", "Merge", "active"]);

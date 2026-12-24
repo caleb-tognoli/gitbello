@@ -21,17 +21,6 @@ git cannot insert into the stash list, so a re-stored shelf moves to `stash@{0}`
 
 `Runtime::move_shelf(oid, branch)` re-stores one shelf on another branch (`move shelf`; refused when the shelf is unknown or already there). The last 20 moves are remembered, and `Runtime::undo_shelf_move(oid)` moves the shelf back to where its last move took it from (`undo shelf move`). It is refused as stale when the shelf has moved since or is gone. This undo is for the toast only: it is not on Edit → Undo.
 
-## Clean up shelves
-
-- **Which shelves** (`Runtime::load_shelf_cleanup`, read job `check shelves`, then `RuntimeEvent::ShelfCleanupLoaded`, then `RepoState::shelf_cleanup()`): every shelf is listed once, newest first, with all of its reasons and its file count:
-  - **gone:** it names a branch and no local branch has that name;
-  - **old:** its commit is more than 90 days old (`OLD_SHELF_SECONDS`);
-  - **merged:** its branch is merged into the default base (`RepoState::default_base`, such as `origin/main`), by the rule of Clean up merged worktrees: `for-each-ref --merged`, plus branches whose change the base has (squashed or rebased, `merged_by_content`). A branch still at the base's commit counts as merged. The base's own branch never does.
-
-  A shelf made on a detached HEAD (branch `HEAD`, or git's `(no branch)`) is listed only when it is old.
-- **Discard several** (`Runtime::discard_shelves(oids)`, write job `discard shelves`): drops the shelves in one job, newest first. Each stash index is looked up right before its drop, as every shelf write does. Shelves already gone (dropped from another worktree) are skipped. If a drop fails, the shelves already dropped are stored back and the job reports the error.
-- **Undo:** the drop is one entry on the shelf-discard undo stack (`UndoKind::ShelfDiscard`). The toast's Undo and Edit → Undo ("Undo shelf discard") go through `Runtime::undo_shelf_discard`, which stores every shelf back, oldest first, so they return in their order.
-
 ## Restore in new worktree
 
 `Runtime::restore_shelf_in_new_worktree(key, path, oid)` (write job `restore shelf in new worktree`) restores a known shelf in the worktree at `path`, which must be one this session just created (`created_worktree`). It applies the shelf there as Restore does and drops it, and remembers the shelf (`RestoredShelf { oid, subject }`) on that create. The UI runs it after the create job, before the setup.
@@ -50,14 +39,13 @@ Undoing that create (`undo_new_worktree`) first checks that the worktree still h
 | `move_shelf(oid, branch)` | job id, -1 when unknown or already there | `move shelf` |
 | `can_undo_shelf_move(oid)` | bool | |
 | `undo_shelf_move(oid)` | job id | `undo shelf move` |
-| `load_shelf_cleanup()` | job id; signal `shelf_cleanup_loaded()` follows | `check shelves` |
-| `shelf_cleanup()` | `Array[Dictionary]`: `oid, name, branch` ("" when none)`, auto, made_here, time` (Unix seconds)`, files, gone, old, merged` | |
-| `discard_shelves(oids: PackedStringArray)` | job id; `undo_shelf_discard()` undoes it | `discard shelves` |
 | `restore_shelf_in_new_worktree(path, oid)` | job id, -1 when `path` is not a just-created worktree or the shelf is unknown; `undo_new_worktree(path)` then stores the shelf back | `restore shelf in new worktree` |
 
-Shelves (`shelves()`) also carry `base`, the commit a shelf was made on (its first parent), which New worktree takes as From, and `base_subject`, its subject, which From shows when no branch or tag points at it. The subject comes with the file counts: the count's `git log` also prints each commit's subject, and the index commit's (`index on <branch>: <hash> <subject>`) names the base's, so it costs no extra git call ("" until counted). All of them are write jobs except `check shelves`. Every shelf write job refreshes the stash list of each open worktree of the repository.
+Shelves (`shelves()`) also carry `base`, the commit a shelf was made on (its first parent), which New worktree takes as From, and `base_subject`, its subject, which From shows when no branch or tag points at it. The subject comes with the file counts: the count's `git log` also prints each commit's subject, and the index commit's (`index on <branch>: <hash> <subject>`) names the base's, so it costs no extra git call ("" until counted). All of them are write jobs. Every shelf write job refreshes the stash list of each open worktree of the repository.
 
-`gitbello-cli`: `shelf-cleanup <root>` (read-only, timed), `shelf-move <root> <oid> <branch>`, `shelf-drop <root> <oid>...` and `rename-branch <root> <old> <new>` (a commit prefix is enough). The last three rewrite the stash list: use throwaway repositories only.
+Old shelves and those of deleted branches are listed by Repository → Clean up… ([CLEANUP.md](CLEANUP.md)).
+
+`gitbello-cli`: `shelf-move <root> <oid> <branch>`, `shelf-drop <root> <oid>...` and `rename-branch <root> <old> <new>` (a commit prefix is enough). They rewrite the stash list: use throwaway repositories only.
 
 ## Tests
 

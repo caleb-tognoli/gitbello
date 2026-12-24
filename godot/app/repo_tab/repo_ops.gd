@@ -6,8 +6,8 @@ extends Node
 ## local changes (bring them along, or leave them on the branch as a shelf),
 ## shelving, the Sync button's choice, the merge with its preview, finishing
 ## or aborting an operation, resolving conflicts, undoing a commit, and the
-## new-task and cleanup flows for worktrees. Every job it starts goes to
-## `feedback`, with the control that started the flow.
+## new-task flow and Clean up. Every job it starts goes to `feedback`, with
+## the control that started the flow.
 
 ## Something the user should read (an editor that did not start, ...).
 signal notice(title: String, message: String)
@@ -154,7 +154,7 @@ var _setups: Dictionary[int, String] = {}
 ## The shelf the New worktree form restores once it creates (see
 ## `new_worktree`), "" for none.
 var _restore_after: String = ""
-## Which flow the form shows (`task`, `cleanup`, ...), for field changes.
+## Which flow the form shows (`task`, `branch`, ...), for field changes.
 var _form_kind: String = ""
 ## The new-task folder was edited by hand: stop following the branch name.
 var _folder_edited: bool = false
@@ -172,14 +172,9 @@ var _base_popover: BasePopover = BasePopover.new()
 var _folder_label: Label = null
 ## ✎ and the folder button of the preview line (hidden while the folder is typed).
 var _folder_buttons: HBoxContainer = null
-var _cleanup_requested: bool = false
 ## The files being read to open: job -> `{how (see `OpenWith.open_path`),
 ## toast (its progress, once it takes long)}`.
 var _opens: Dictionary[int, Dictionary] = {}
-var _cleanup_list: Array[Dictionary] = []
-## Clean up shelves…: the branch it lists ("" for all) and its rows.
-var _shelf_cleanup_branch: String = ""
-var _shelf_cleanup_list: Array[Dictionary] = []
 ## Switching with local changes: bring them (OK) or leave them (the
 ## alternative at the left).
 var _switch: FormDialog = null
@@ -267,7 +262,6 @@ func set_session(value: RepoSession) -> void:
 		_end_open(job)
 	if session != null and session.job_finished.is_connected(_on_job_finished):
 		session.job_finished.disconnect(_on_job_finished)
-		session.cleanup_loaded.disconnect(_on_cleanup_loaded)
 		session.version_ready.disconnect(_on_version_ready)
 		session.branch_delete_info_ready.disconnect(_on_delete_info)
 		session.worktree_delete_info_ready.disconnect(_on_worktree_info)
@@ -284,7 +278,6 @@ func set_session(value: RepoSession) -> void:
 		_apply_patch.session = value
 	if session != null:
 		session.job_finished.connect(_on_job_finished)
-		session.cleanup_loaded.connect(_on_cleanup_loaded)
 		session.version_ready.connect(_on_version_ready)
 		session.branch_delete_info_ready.connect(_on_delete_info)
 		session.worktree_delete_info_ready.connect(_on_worktree_info)
@@ -1057,89 +1050,6 @@ func undo_shelf_discard() -> void:
 		_track(session.undo_shelf_discard(), "Restoring the shelf")
 
 
-## Clean up shelves… (UX.md Shelves): once the shelves are checked, a form
-## listing those whose branch is gone (ticked), older than three months
-## (ticked when automatic) or merged into the default branch (unticked),
-## newest first; the ticked ones are discarded in one step, with Undo.
-## `branch` (unless "") lists only that branch's shelves.
-func cleanup_shelves(branch: String = "") -> void:
-	if session.load_shelf_cleanup() < 0:
-		return
-	_shelf_cleanup_branch = branch
-	if not session.shelf_cleanup_loaded.is_connected(_on_shelf_cleanup_loaded):
-		session.shelf_cleanup_loaded.connect(_on_shelf_cleanup_loaded, CONNECT_ONE_SHOT)
-
-
-func _on_shelf_cleanup_loaded() -> void:
-	_shelf_cleanup_list.clear()
-	for shelf: Dictionary in session.shelf_cleanup():
-		if _shelf_cleanup_branch.is_empty() or String(shelf["branch"]) == _shelf_cleanup_branch:
-			_shelf_cleanup_list.append(shelf)
-	if _shelf_cleanup_list.is_empty():
-		if feedback != null and feedback.toasts != null:
-			feedback.toasts.show_success(tr("No shelves to clean up"))
-		return
-	_begin_form("cleanup_shelves", "Clean up shelves", "Discard", _run_shelf_cleanup)
-	_form.narrow()
-	var items: Array[Dictionary] = []
-	for i: int in _shelf_cleanup_list.size():
-		var shelf: Dictionary = _shelf_cleanup_list[i]
-		var auto: bool = bool(shelf["auto"])
-		var ticked: bool = bool(shelf["gone"]) or (bool(shelf["old"]) and auto)
-		items.append({"key": "shelf%d" % i, "value": ticked, "icon": &"GitShelf", "text": String(shelf["name"]),
-				"facts": _cleanup_shelf_facts(shelf)})
-	_form.add_items(items)
-	_form.validator = _check_shelf_cleanup
-	_form.make_destructive()
-	_show_shelf_cleanup_count()
-	_form.open()
-
-
-## A cleanup row's badges: its branch, age (a warning past three months),
-## file count, auto, then gone or merged.
-func _cleanup_shelf_facts(shelf: Dictionary) -> Array[Dictionary]:
-	var out: Array[Dictionary] = []
-	var branch: String = String(shelf["branch"])
-	if not branch.is_empty():
-		out.append(_fact(branch, &"", "", &"GitBranch"))
-	var age: int = int(Time.get_unix_time_from_system()) - int(shelf["time"])
-	out.append(_fact(ago(age), &"warning" if bool(shelf["old"]) else &"",
-			tr("Older than three months") if bool(shelf["old"]) else ""))
-	out.append(_fact(_files(int(shelf["files"]))))
-	if bool(shelf["auto"]):
-		out.append(_fact(tr("auto"), &"", tr("Shelved automatically")))
-	if bool(shelf["gone"]):
-		out.append(_fact(tr("Shelf branch gone"), &"warning", tr("Branch deleted")))
-	elif bool(shelf["merged"]):
-		out.append(_fact(tr("merged"), &"success", tr("Merged into %s") % base_branch()))
-	return out
-
-
-func _shelf_cleanup_oids(values: Dictionary) -> PackedStringArray:
-	var oids: PackedStringArray = PackedStringArray()
-	for i: int in _shelf_cleanup_list.size():
-		if bool(values.get("shelf%d" % i, false)):
-			oids.append(String(_shelf_cleanup_list[i]["oid"]))
-	return oids
-
-
-## Discard counts the ticked shelves.
-func _show_shelf_cleanup_count() -> void:
-	var count: int = _shelf_cleanup_oids(_form.values()).size()
-	_form.ok_button_text = tr("Discard %d") % count if count > 1 else tr("Discard")
-
-
-func _check_shelf_cleanup(values: Dictionary) -> String:
-	return "" if not _shelf_cleanup_oids(values).is_empty() else tr("Select a shelf")
-
-
-func _run_shelf_cleanup(values: Dictionary) -> void:
-	var oids: PackedStringArray = _shelf_cleanup_oids(values)
-	_track(session.discard_shelves(oids), "Discarding shelves",
-			tr("Discarded 1 shelf") if oids.size() == 1 else tr("Discarded %d shelves") % oids.size(),
-			Callable(), null, undo_shelf_discard)
-
-
 # --- Branches -----------------------------------------------------------------
 
 ## Asks for a name and creates a branch at `start` (a ref or hash, shown as
@@ -1448,7 +1358,7 @@ func _run_branch_delete(branch: String, remote: String, worktree: String, force:
 ## changes of `worktrees` first: a row with the files on their shelves and
 ## Show shelf, beside `undo`'s button when valid. Nothing when it failed.
 func _show_shelved(ok: bool, job: int, text: String, names: Array[Dictionary], worktrees: PackedStringArray,
-		undo: Callable = Callable()) -> void:
+		undo: Callable = Callable(), message: String = "", actions: Array[Dictionary] = []) -> void:
 	if not ok or feedback == null or feedback.toasts == null:
 		return
 	var files: int = 0
@@ -1459,13 +1369,13 @@ func _show_shelved(ok: bool, job: int, text: String, names: Array[Dictionary], w
 			files += int(shelf["files"])
 			oids.append(String(shelf["oid"]))
 	var rows: Array[Dictionary] = names.duplicate()
-	var more: Array[Dictionary] = []
+	var more: Array[Dictionary] = actions.duplicate()
 	if not oids.is_empty():
 		rows.append({"icon": &"GitShelf", "text": tr("1 file shelved") if files == 1
 				else tr("%d files shelved") % files})
 		more.append({"label": "Show shelf" if oids.size() == 1 else "Show shelves",
 			"run": func() -> void: shelf_requested.emit(oids[0])})
-	var panel: PanelContainer = feedback.toasts.show_success(text, undo, "Undo", rows, "", more)
+	var panel: PanelContainer = feedback.toasts.show_success(text, undo, "Undo", rows, message, more)
 	if undo.is_valid():
 		feedback.tie_undo(session, job, panel)
 
@@ -3220,12 +3130,6 @@ func _on_form_field(key: String) -> void:
 		if key == "shelve":
 			_form.set_item_facts("shelve", _shelve_facts(_branch_worktree, bool(_form.values()["shelve"])))
 		return
-	if _form_kind == "cleanup":
-		_show_cleanup_choices()
-		return
-	if _form_kind == "cleanup_shelves":
-		_show_shelf_cleanup_count()
-		return
 	if _form_kind != "task" and _form_kind != "move_worktree":
 		return
 	if key == "folder":
@@ -3242,7 +3146,7 @@ func open_worktree(path: String) -> void:
 func lock_worktree(path: String) -> void:
 	_begin_form("lock", "Lock worktree", "Lock", func(values: Dictionary) -> void:
 		_track(session.lock_worktree(path, String(values["reason"])), "Locking"))
-	_form.add_note("A locked worktree is kept by prune and cleanup, for example while its folder is on a removable disk.")
+	_form.add_note("A locked worktree is not offered as missing by Clean up, for example while its folder is on a removable disk.")
 	_form.add_line("reason", "Reason", "", false, "Optional")
 	_form.open()
 
@@ -3532,123 +3436,97 @@ static func removed_worktree(error: Dictionary) -> String:
 	return command.trim_prefix("worktree remove ").trim_prefix("-f -f ")
 
 
-func prune_worktrees() -> int:
-	# Missing worktrees leave with their commit groups.
-	for wt: Dictionary in session.worktrees():
-		if bool(wt.get("prunable", false)):
-			Core.forget_commit_groups(String(wt["path"]))
-	return _track(session.prune_worktrees(), "Pruning worktrees")
+# --- Clean up -------------------------------------------------------------------
 
-
-## The cleanup flow (UX.md): lists worktrees whose branch is merged or
-## whose upstream is gone, with warnings, and removes the chosen ones.
-func cleanup_worktrees() -> void:
-	if session.load_cleanup() < 0:
-		notice.emit("Nothing to compare with", "There is no main or master branch to check worktrees against.")
+## Deletes what the Clean up window has selected (`CleanupParts.picked`), in
+## one step with one Undo (the folders do not come back). With local changes
+## in a folder it asks first: shelve them or discard them, for all of them.
+## `started` runs once it is under way (the window closes).
+func clean_up(pick: Dictionary, started: Callable = Callable()) -> void:
+	var changed: Array[Dictionary] = []
+	changed.assign(pick["changed"])
+	if changed.is_empty():
+		_run_clean_up(pick, false, started)
 		return
-	_cleanup_requested = true
-
-
-func _on_cleanup_loaded() -> void:
-	if not _cleanup_requested:
-		return
-	_cleanup_requested = false
-	_cleanup_list = session.cleanup_candidates()
-	var base: String = session.default_base()
-	if _cleanup_list.is_empty():
-		notice.emit("Nothing to clean up", tr("No worktree's branch is merged into %s or has lost its upstream.") % base)
-		return
-	_begin_form("cleanup", "Clean up worktrees", "Delete", _run_cleanup)
-	_form.narrow()
-	for i: int in _cleanup_list.size():
-		var item: Dictionary = _cleanup_list[i]
-		var safe: bool = int(item["changed"]) == 0 and int(item["ahead"]) == 0 and not bool(item["locked"])
-		_form.add_item("wt%d" % i, &"GitWorktree", String(item["branch"]), safe, false, _cleanup_facts(item, safe),
-				false, String(item["path"]))
-		_add_shelve_row("shelve%d" % i, item)
-	var toggles: Array[Dictionary] = [{"key": "delete_branches", "icon": &"GitBranch", "label": "Branches"}]
-	var remote: String = session.default_remote()
-	if not remote.is_empty():
-		toggles.append({"key": "delete_remotes", "icon": &"GitRemote", "label": tr("On %s") % remote})
-	_form.add_toggles(toggles)
-	_form.validator = _check_cleanup
-	_form.make_destructive()
-	_show_cleanup_choices()
-	_form.open()
-
-
-## Why worktree `item` can go and what goes with it; while it is `picked`,
-## the row under it says what happens to its changes.
-func _cleanup_facts(item: Dictionary, picked: bool) -> Array[Dictionary]:
-	var facts: Array[Dictionary] = []
-	if String(item["reason"]) == "merged":
-		facts.append(_fact(tr("merged"), &"success", tr("Merged into %s") % base_branch()))
-	elif String(item["reason"]) == "squashed":
-		facts.append(_fact(tr("squash-merged"), &"success",
-				tr("Its changes are in %s, squashed into one commit") % base_branch()))
-	else:
-		facts.append(_fact(tr("upstream gone"), &"", "", &"GitRemote"))
-	if int(item["ahead"]) > 0:
-		facts.append(_fact(tr("1 not pushed") if int(item["ahead"]) == 1
-				else tr("%d not pushed") % int(item["ahead"]), &"warning"))
-	facts.append_array(_worktree_facts(item, picked))
-	return facts
-
-
-## The cleanup form's remote toggle (only with branches), the shelve row of
-## each ticked worktree with changes and the count on Delete.
-func _show_cleanup_choices() -> void:
-	var values: Dictionary = _form.values()
-	var remotes: Control = _form.field("delete_remotes")
-	if remotes != null:
-		remotes.visible = bool(values["delete_branches"])
-	var count: int = 0
-	for i: int in _cleanup_list.size():
-		var item: Dictionary = _cleanup_list[i]
-		var picked: bool = bool(values.get("wt%d" % i, false))
-		if picked:
-			count += 1
-		if _can_shelve(item):
-			_form.set_field_visible("shelve%d" % i, picked)
-			_form.set_item_facts("shelve%d" % i, _shelve_facts(item, bool(values["shelve%d" % i])))
-			_form.set_item_facts("wt%d" % i, _cleanup_facts(item, picked))
-	_form.ok_button_text = tr("Delete %d") % count if count > 1 else tr("Delete")
-
-
-func _check_cleanup(values: Dictionary) -> String:
-	for i: int in _cleanup_list.size():
-		if bool(values.get("wt%d" % i, false)):
-			return ""
-	return tr("Select a worktree")
-
-
-func _run_cleanup(values: Dictionary) -> void:
+	var question: FormDialog = _question("Local changes", "Shelve and delete", &"GitShelf",
+			_run_clean_up.bind(pick, true, started))
 	var items: Array[Dictionary] = []
+	var stays: bool = false
+	for folder: Dictionary in changed:
+		var facts: Array[Dictionary] = []
+		if int(folder["conflicts"]) > 0:
+			stays = true
+			facts.append(_fact(tr("conflicts"), &"error", tr("Conflicts: can't be shelved")))
+		var count: int = int(folder["changed"])
+		facts.append(_fact(tr("1 changed file") if count == 1 else tr("%d changed files") % count, &"warning"))
+		items.append({"icon": &"GitWorktree", "text": _folder_name(String(folder["path"])), "facts": facts,
+				"tooltip": String(folder["path"]), "plain": true})
+	question.add_items(items)
+	if stays:
+		question.add_note("Changes with conflicts can't be shelved: Shelve and delete keeps that worktree.")
+	question.set_alternative("Discard and delete", _run_clean_up.bind(pick, false, started), true)
+	question.open()
+
+
+func _run_clean_up(pick: Dictionary, keep: bool, started: Callable) -> void:
 	var shelved: PackedStringArray = PackedStringArray()
-	for i: int in _cleanup_list.size():
-		if not bool(values["wt%d" % i]):
+	# Shelving can't take conflicts: core leaves these where they are.
+	var kept: PackedStringArray = PackedStringArray()
+	for folder: Dictionary in pick["changed"]:
+		if keep:
+			(kept if int(folder["conflicts"]) > 0 else shelved).append(String(folder["path"]))
+	var folders: PackedStringArray = PackedStringArray(pick["folders"])
+	for path: String in folders:
+		if kept.has(path):
 			continue
-		var item: Dictionary = _cleanup_list[i]
-		var shelving: bool = bool(values.get("shelve%d" % i, false))
-		if shelving:
-			shelved.append(String(item["path"]))
-		close_requested.emit(String(item["path"]))
-		Core.forget_commit_groups(String(item["path"]))
-		_worktree_deletes[String(item["path"]).replace("\\", "/")] = {
-			"force": int(item["changed"]) > 0 or bool(item["locked"]),
-			"branch": String(item["branch"]) if bool(values["delete_branches"]) else "",
-			"shelve": shelving,
-		}
-		items.append({
-			"path": String(item["path"]),
-			"branch": String(item["branch"]),
-			"force": int(item["changed"]) > 0 or bool(item["locked"]),
-			"shelve": shelving,
-		})
-	var job: int = session.cleanup(items, bool(values["delete_branches"]), bool(values.get("delete_remotes", false)))
+		close_requested.emit(path)
+		# What Try again repeats when git could not delete the folder.
+		_worktree_deletes[path.replace("\\", "/")] = {"force": shelved.has(path), "branch": "",
+				"shelve": shelved.has(path)}
+	var job: int = session.clean_up(folders, PackedStringArray(pick["branches"]),
+			PackedStringArray(pick["remotes"]), PackedStringArray(pick["shelves"]), keep)
+	_track(job, "Cleaning up", "", _show_cleaned.bind(job, shelved))
+	if job >= 0 and started.is_valid():
+		started.call()
+
+
+## The toast of clean up `job`: what went, by kind, what stayed (with why in
+## Details), the shelf made of local changes, and Undo.
+func _show_cleaned(ok: bool, job: int, shelved: PackedStringArray) -> void:
+	if not ok:
+		return
+	var done: Dictionary = session.cleaned_up(job)
+	for path: String in PackedStringArray(done["folders"]):
+		Core.forget_commit_groups(path)
 	var names: Array[Dictionary] = []
-	_track(job, "Cleaning up", "", _show_shelved.bind(job, tr("Deleted worktree") if items.size() == 1
-			else tr("Deleted %d worktrees") % items.size(), names, shelved) if not shelved.is_empty() else Callable())
+	for entry: Array in [["branches", &"GitBranch", "%d branches"], ["folders", &"GitWorktree", "%d worktrees"],
+			["remotes", &"GitRemote", "%d remote branches"]]:
+		var list: PackedStringArray = PackedStringArray(done[entry[0]])
+		if list.size() == 1:
+			names.append({"icon": entry[1], "text": _folder_name(list[0]) if entry[0] == "folders" else list[0]})
+		elif not list.is_empty():
+			names.append({"icon": entry[1], "text": tr(String(entry[2])) % list.size()})
+	var shelves: int = int(done["shelves"])
+	if shelves > 0:
+		names.append({"icon": &"GitShelf", "text": tr("1 shelf") if shelves == 1 else tr("%d shelves") % shelves})
+	var undoable: bool = shelves > 0 or not PackedStringArray(done["branches"]).is_empty() \
+			or not PackedStringArray(done["remotes"]).is_empty()
+	var kept: PackedStringArray = PackedStringArray()
+	var reasons: PackedStringArray = PackedStringArray()
+	for failed: Dictionary in done["failed"]:
+		kept.append(String(failed["name"]))
+		reasons.append("%s\n%s" % [failed["name"], String(failed["error"]["stderr"]).strip_edges()])
+	var more: Array[Dictionary] = []
+	if not kept.is_empty():
+		more.append({"label": "Details", "run": func() -> void:
+			feedback.toasts.show_details(tr("Not deleted"), "\n\n".join(reasons))})
+	_show_shelved(true, job, tr("Cleaned up"), names, shelved, undo_clean_up if undoable else Callable(),
+			tr("Kept: %s") % ", ".join(kept) if not kept.is_empty() else "", more)
+
+
+## Takes back the newest clean up, but for its folders.
+func undo_clean_up() -> void:
+	_track(session.undo_cleanup(), "Restoring", "Restored")
 
 
 # --- Follow-ups ---------------------------------------------------------------

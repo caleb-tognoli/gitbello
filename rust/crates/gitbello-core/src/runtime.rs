@@ -59,8 +59,8 @@ use crate::metered::Metered;
 use crate::new_repo::{self, CloneOptions, CreateOptions, FIRST_COMMIT_MESSAGE};
 use crate::ops::{
     CheckoutChanges, CheckoutTarget, PullMode, PushSpec, RefOp, SyncOp, UpstreamRewrite,
-    WorktreeOp, AUTO_FETCH_JOB_LABEL, CHECKOUT_JOB_LABEL, CLEANUP_JOB_LABEL, FETCH_JOB_LABEL,
-    PULL_JOB_LABEL, PUSH_JOB_LABEL, REMOVE_WORKTREE_JOB_LABEL,
+    WorktreeOp, AUTO_FETCH_JOB_LABEL, CHECKOUT_JOB_LABEL, FETCH_JOB_LABEL, PULL_JOB_LABEL,
+    PUSH_JOB_LABEL, REMOVE_WORKTREE_JOB_LABEL,
 };
 use crate::repo::{
     shelf_message, shelves, Change, CommitDetails, FileChange, FileState, Head, Operation, Ref,
@@ -70,7 +70,7 @@ use crate::scan::{self, ScanHit};
 use crate::sidebar::{labels_by_commit, Badge, RefLabel};
 use crate::undo_order::{UndoKind, UndoOrder};
 use crate::watch::{RepoWatcher, WatchTarget, DEFAULT_DEBOUNCE};
-use crate::worktrees::{cleanup_candidates, default_base, CleanupCandidate};
+use crate::worktrees::default_base;
 
 mod absorb;
 mod amend;
@@ -79,6 +79,7 @@ mod arrange;
 mod avatars;
 mod blame;
 mod branch_delete;
+mod cleanup;
 mod commit_groups;
 mod compare;
 mod definitions;
@@ -145,6 +146,13 @@ pub use branch_delete::{
     BranchDelete, BranchDeleteInfo, DeletedBranch, RemoteBranch, WorktreeDeleteInfo,
     BRANCH_DELETE_INFO_JOB_LABEL, DELETE_BRANCH_JOB_LABEL, DELETE_REMOTE_BRANCH_JOB_LABEL,
     MAX_BRANCH_UNDO, UNDO_BRANCH_DELETE_JOB_LABEL, WORKTREE_DELETE_INFO_JOB_LABEL,
+};
+use cleanup::CleanupState;
+pub use cleanup::{
+    folder_size, scan_cleanup, unix_now, CleanedBranch, CleanedUp, CleanupBranch, CleanupFolder,
+    CleanupPick, CleanupRemote, CleanupRow, CleanupScope, CleanupSection, CleanupShelf,
+    CleanupUndo, CleanupWhy, CLEANUP_JOB_LABEL, CLEANUP_SCAN_JOB_LABEL, CLEANUP_SIZE_JOB_LABEL,
+    IDLE_SECONDS, MAX_CLEANUP_UNDO, UNDO_CLEANUP_JOB_LABEL,
 };
 pub use commit_groups::{GroupRun, LandedGroup, UNDO_COMMIT_GROUPS_JOB_LABEL};
 use compare::{apply_compare, compare_after_refs, compare_after_status};
@@ -241,13 +249,12 @@ pub use search_replace::{
     ReplaceScope, ReplaceSummary, MAX_REPLACE_UNDO_BYTES, SEARCH_REPLACE_JOB_LABEL,
     UNDO_SEARCH_REPLACE_JOB_LABEL,
 };
+use shelf_ops::ShelfOpsState;
 pub use shelf_ops::{
-    cleanup_scan, drop_shelves, move_branch_shelves, move_one_shelf, moved_message, BranchRename,
-    DroppedShelf, MovedShelf, ShelfCandidate, DISCARD_SHELVES_JOB_LABEL, MAX_SHELF_OPS_UNDO,
-    MOVE_SHELF_JOB_LABEL, MOVE_SHELVES_JOB_LABEL, OLD_SHELF_SECONDS, SHELF_CLEANUP_JOB_LABEL,
-    UNDO_RENAME_BRANCH_JOB_LABEL, UNDO_SHELF_MOVE_JOB_LABEL,
+    drop_shelves, move_branch_shelves, move_one_shelf, moved_message, BranchRename, DroppedShelf,
+    MovedShelf, MAX_SHELF_OPS_UNDO, MOVE_SHELF_JOB_LABEL, MOVE_SHELVES_JOB_LABEL,
+    OLD_SHELF_SECONDS, UNDO_RENAME_BRANCH_JOB_LABEL, UNDO_SHELF_MOVE_JOB_LABEL,
 };
-use shelf_ops::{ShelfOpsState, ShelfUndo};
 pub use ssh_hosts::{
     form_location, host_state, SshCheck, SshFolder, SshOutput, SSH_CHECK_JOB_LABEL,
     SSH_FOLDERS_JOB_LABEL, SSH_FOLDER_JOB_LABEL, SSH_LANE_JOB_LABEL, SSH_TRUST_JOB_LABEL,
@@ -417,9 +424,6 @@ pub const SUMMARY_JOBS: usize = 2;
 /// Activity reads running at once, for the same reason.
 pub const ACTIVITY_JOBS: usize = 2;
 
-/// Label of the read that finds worktrees to clean up.
-pub const CLEANUP_SCAN_JOB_LABEL: &str = "find merged worktrees";
-
 /// Label of tag pushes (branch pushes use [`PUSH_JOB_LABEL`]).
 pub const PUSH_TAG_JOB_LABEL: &str = "push tag";
 
@@ -451,6 +455,8 @@ const REFRESH_ON_FAILURE: &[&str] = &[
     DELETE_BRANCH_JOB_LABEL,
     DELETE_REMOTE_BRANCH_JOB_LABEL,
     UNDO_BRANCH_DELETE_JOB_LABEL,
+    CLEANUP_JOB_LABEL,
+    UNDO_CLEANUP_JOB_LABEL,
     PULL_JOB_LABEL,
     "cherry-pick",
     "abort",
@@ -492,6 +498,8 @@ const PROMPTING_LABELS: &[&str] = &[
     tags::FETCH_TAG_JOB_LABEL,
     tags::DELETE_REMOTE_TAG_JOB_LABEL,
     branch_delete::DELETE_REMOTE_BRANCH_JOB_LABEL,
+    cleanup::CLEANUP_JOB_LABEL,
+    cleanup::UNDO_CLEANUP_JOB_LABEL,
     // RefOp labels: deleting a branch or tag can delete it on a remote too,
     // and an annotated tag is signed when tag.gpgSign is on.
     "delete branch",
@@ -586,7 +594,8 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | HOME_WORKTREES_JOB_LABEL
         | ACTIVITY_JOB_LABEL
         | AUTO_FETCH_JOB_LABEL
-        | METERED_CHECK_JOB_LABEL => (Background, false),
+        | METERED_CHECK_JOB_LABEL
+        | CLEANUP_SIZE_JOB_LABEL => (Background, false),
         _ => return None,
     };
     Some(policy)
@@ -788,13 +797,13 @@ pub enum RuntimeEvent {
     Missing {
         repo: PathBuf,
     },
-    /// The candidates requested with [`Runtime::load_cleanup`] arrived.
+    /// What [`Runtime::load_cleanup`] looked for arrived (nothing when the
+    /// scan failed).
     CleanupLoaded {
         repo: PathBuf,
     },
-    /// The shelves requested with [`Runtime::load_shelf_cleanup`] arrived
-    /// (none when the check failed).
-    ShelfCleanupLoaded {
+    /// One of its folders was measured ([`RepoState::cleanup_size`]).
+    CleanupSized {
         repo: PathBuf,
     },
     /// The files of a shelf, requested with [`Runtime::load_shelf_files`].
@@ -1296,7 +1305,7 @@ pub struct RepoState {
     /// Files of shelves, by commit (a shelf's content never changes).
     shelf_files: HashMap<String, Vec<ShelfFile>>,
     /// Discarded shelves and shelf files, newest last, for undo.
-    dropped_shelves: Vec<ShelfUndo>,
+    dropped_shelves: Vec<ShelfChange>,
     operation: Option<Operation>,
     operation_details: Option<OperationDetails>,
     /// The conflicted file selected in the Changes view.
@@ -1475,7 +1484,7 @@ pub struct RepoState {
     sign_in: Option<String>,
     /// The worktree folder disappeared.
     missing: bool,
-    cleanup: Option<Vec<CleanupCandidate>>,
+    cleanup: CleanupState,
     /// Linked worktrees whose work is finished ([`finished`]).
     finished: Vec<crate::worktrees::FinishedWorktree>,
     ignore: IgnoreState,
@@ -1610,7 +1619,7 @@ impl RepoState {
             fetch_times: FetchTimes::new(),
             sign_in: None,
             missing: false,
-            cleanup: None,
+            cleanup: CleanupState::default(),
             finished: Vec::new(),
             ignore: IgnoreState::default(),
             reset: ResetState::default(),
@@ -1685,15 +1694,10 @@ impl RepoState {
             .map(|wt| wt.path.as_path())
     }
 
-    /// Where new tasks start and what cleanup compares against (short ref
+    /// Where new tasks start and what clean up compares against (short ref
     /// name, such as `origin/main`).
     pub fn default_base(&self) -> Option<String> {
         default_base(self.refs.as_deref()?, self.default_remote().as_deref())
-    }
-
-    /// Worktrees the cleanup flow offers, once [`Runtime::load_cleanup`] answered.
-    pub fn cleanup(&self) -> Option<&[CleanupCandidate]> {
-        self.cleanup.as_deref()
     }
 
     pub fn is_ready(&self) -> bool {
@@ -2569,6 +2573,7 @@ impl RepoState {
             UndoKind::SearchReplace => self.search_replace.undo_len(),
             UndoKind::DeleteGroup => self.group_views.deleted_len(),
             UndoKind::HostCopy => self.host_copy_undo.len(),
+            UndoKind::Cleanup => self.cleanup.undo.len(),
         }
     }
 
@@ -5183,10 +5188,7 @@ impl Runtime {
     pub fn undo_shelf_discard(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         // Keep a failed/stale Undo available; only remove it after success.
-        let change = match self.repos.get(key)?.dropped_shelves.last()?.clone() {
-            ShelfUndo::Change(change) => change,
-            ShelfUndo::Dropped(group) => return self.undo_shelf_drops(key, group),
-        };
+        let change = self.repos.get(key)?.dropped_shelves.last()?.clone();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_SHELF_DISCARD_JOB_LABEL,
@@ -6029,7 +6031,7 @@ impl Runtime {
         )))
     }
 
-    /// Adds, removes, locks, unlocks or prunes worktrees (job label
+    /// Adds, removes, locks or unlocks worktrees (job label
     /// [`WorktreeOp::label`]). Removing goes through [`remove_worktree`].
     pub fn worktree_op(&self, key: &Path, op: WorktreeOp) -> Option<JobId> {
         self.repos.get(key).filter(|s| s.is_ready())?;
@@ -6048,119 +6050,6 @@ impl Runtime {
                     _ => backend.worktree_op(repo, &op, cancel),
                 }
                 .map(|()| JobOutput::Done)
-            },
-        )))
-    }
-
-    /// Finds the worktrees whose branch is merged into the default base or
-    /// whose upstream is gone; they arrive as [`RuntimeEvent::CleanupLoaded`].
-    pub fn load_cleanup(&mut self, key: &Path) -> Option<JobId> {
-        let state = self.repos.get_mut(key).filter(|s| s.is_ready())?;
-        let base = state.default_base()?;
-        let current = state.toplevel.clone()?;
-        let badges = state.worktree_badges.clone();
-        state.cleanup = None;
-        Some(
-            self.scheduler
-                .submit(JobSpec::read(key, CLEANUP_SCAN_JOB_LABEL, move |ctx| {
-                    let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
-                    let worktrees = backend.worktrees(repo, cancel)?;
-                    let refs = backend.refs(repo, cancel)?;
-                    let merged = backend.merged_branches(repo, &base, cancel)?;
-                    // Branches squashed or rebased into the base count too.
-                    let tips: Vec<String> = worktrees
-                        .iter()
-                        .filter(|wt| !wt.is_main && wt.prunable.is_none())
-                        .filter_map(|wt| wt.branch.clone())
-                        .filter(|b| !merged.contains(b))
-                        .collect();
-                    let bases = [base.clone()];
-                    let content = backend.merged_by_content(
-                        repo,
-                        &bases,
-                        &tips,
-                        CONTENT_MERGE_LIMIT,
-                        cancel,
-                    )?;
-                    let squashed: Vec<String> = tips
-                        .into_iter()
-                        .zip(content)
-                        .filter(|(_, c)| c.missing == 0)
-                        .map(|(tip, _)| tip)
-                        .collect();
-                    let line = backend.first_parent_line(
-                        repo,
-                        &base,
-                        finished::FIRST_PARENT_LIMIT,
-                        cancel,
-                    )?;
-                    let into = crate::worktrees::MergedInto {
-                        base: &base,
-                        merged: &merged,
-                        squashed: &squashed,
-                        line: &line,
-                    };
-                    Ok(JobOutput::Cleanup(cleanup_candidates(
-                        &worktrees, &refs, &into, &badges, &current,
-                    )))
-                })),
-        )
-    }
-
-    /// Removes worktrees (each with its branch) and, with `delete_branches`, their branches, with
-    /// `delete_remotes` also on their remote (where it still has them). Goes
-    /// on past a failure and reports the first one.
-    pub fn cleanup(
-        &self,
-        key: &Path,
-        items: Vec<(WorktreeRemoval, String)>,
-        delete_branches: bool,
-        delete_remotes: bool,
-    ) -> Option<JobId> {
-        let state = self.repos.get(key).filter(|s| s.is_ready())?;
-        let toplevel = state.toplevel.clone()?;
-        let refresh = if items.iter().any(|(removal, _)| removal.shelve) {
-            worktree_refresh().with(RefreshKind::Stashes)
-        } else {
-            worktree_refresh()
-        };
-        let items: Vec<(WorktreeRemoval, String, Option<RemoteBranch>)> = items
-            .into_iter()
-            .map(|(removal, branch)| {
-                let remote = (delete_branches && delete_remotes)
-                    .then(|| state.live_upstream(&branch))
-                    .flatten();
-                (removal, branch, remote)
-            })
-            .collect();
-        let removals = self.removals();
-        Some(self.scheduler.submit(JobSpec::write(
-            key,
-            CLEANUP_JOB_LABEL,
-            refresh,
-            move |ctx| {
-                let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
-                let mut first_error = None;
-                for (removal, branch, remote) in items {
-                    let result = if delete_branches {
-                        let delete = BranchDelete {
-                            branch: Some(branch),
-                            remote,
-                            worktree: Some(removal),
-                        };
-                        let progress = Box::new(ctx.progress_sink());
-                        branch_delete::delete_job(
-                            backend, repo, &toplevel, &delete, None, &removals, progress, cancel,
-                        )
-                        .map(drop)
-                    } else {
-                        remove_shelving(backend, repo, &removal, None, &removals, cancel)
-                    };
-                    if let Err(err) = result {
-                        first_error.get_or_insert(err);
-                    }
-                }
-                first_error.map_or(Ok(JobOutput::Done), Err)
             },
         )))
     }
@@ -6463,7 +6352,10 @@ impl Runtime {
         {
             return;
         }
-        self.apply_shelf_ops_event(job, &label, &kind, &repo, out);
+        if self.apply_cleanup_event(job, &label, &kind, &repo, out) {
+            return;
+        }
+        self.apply_shelf_ops_event(&kind, &repo);
         if label == ACTIVITY_JOB_LABEL {
             if let EventKind::Finished(_) | EventKind::Cancelled = kind {
                 self.activity_running = self.activity_running.saturating_sub(1);
@@ -6931,13 +6823,6 @@ impl Runtime {
             }
             return;
         }
-        if label == CLEANUP_SCAN_JOB_LABEL {
-            if let EventKind::Finished(Ok(JobOutput::Cleanup(list))) = kind {
-                state.cleanup = Some(list);
-                out.push(RuntimeEvent::CleanupLoaded { repo });
-                return;
-            }
-        }
         if label == SHELF_FILES_JOB_LABEL {
             if let EventKind::Finished(Ok(JobOutput::ShelfFiles(oid, files))) = kind {
                 state.shelf_files.insert(oid.clone(), files);
@@ -7368,23 +7253,21 @@ impl Runtime {
             self.scheduler.request_refresh(&repo, RefreshSet::all());
         }
         if let EventKind::Finished(Ok(JobOutput::ShelfDropped { oid, subject })) = &kind {
-            state.dropped_shelves.push(ShelfUndo::Change(ShelfChange {
+            state.dropped_shelves.push(ShelfChange {
                 old_oid: oid.clone(),
                 new_oid: None,
                 subject: subject.clone(),
-            }));
+            });
             state.undo_pushed(UndoKind::ShelfDiscard, job);
         }
         if let EventKind::Finished(Ok(JobOutput::ShelfChanged { change, remember })) = &kind {
             if *remember {
-                state
-                    .dropped_shelves
-                    .push(ShelfUndo::Change(change.clone()));
+                state.dropped_shelves.push(change.clone());
                 state.undo_pushed(UndoKind::ShelfDiscard, job);
             }
         }
         if let EventKind::Finished(Ok(JobOutput::ShelfUndone(change))) = &kind {
-            if state.dropped_shelves.last() == Some(&ShelfUndo::Change(change.clone())) {
+            if state.dropped_shelves.last() == Some(change) {
                 state.dropped_shelves.pop();
                 state.undo_popped(UndoKind::ShelfDiscard);
             }
@@ -7403,14 +7286,7 @@ impl Runtime {
         // Bound the Undo history and release its old protection refs on a
         // worker. A failed/crashed edit keeps its recovery reference.
         let excess = state.dropped_shelves.len().saturating_sub(MAX_SHELF_UNDO);
-        let expired: Vec<ShelfChange> = state
-            .dropped_shelves
-            .drain(..excess)
-            .filter_map(|undo| match undo {
-                ShelfUndo::Change(change) => Some(change),
-                ShelfUndo::Dropped(_) => None,
-            })
-            .collect();
+        let expired: Vec<ShelfChange> = state.dropped_shelves.drain(..excess).collect();
         if let Some(toplevel) = state.toplevel.clone() {
             for change in expired {
                 self.scheduler.submit(JobSpec::write(
@@ -7455,11 +7331,11 @@ impl Runtime {
             MOVE_SHELVES_JOB_LABEL,
             MOVE_SHELF_JOB_LABEL,
             UNDO_SHELF_MOVE_JOB_LABEL,
-            DISCARD_SHELVES_JOB_LABEL,
             // A delete can shelve the worktree's changes first.
             DELETE_BRANCH_JOB_LABEL,
             REMOVE_WORKTREE_JOB_LABEL,
             CLEANUP_JOB_LABEL,
+            UNDO_CLEANUP_JOB_LABEL,
         ]
         .contains(&label.as_str());
         let ignore_job = IGNORE_WRITE_LABELS.contains(&label.as_str());
@@ -7881,9 +7757,9 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::ShelfDropped { .. }
         | JobOutput::ShelfMoved(_)
         | JobOutput::ShelfMoveUndone(_)
-        | JobOutput::ShelvesDropped(_)
-        | JobOutput::ShelfDropsUndone(_)
-        | JobOutput::ShelfCleanup(_)
+        | JobOutput::FolderSize(_)
+        | JobOutput::CleanedUp(_)
+        | JobOutput::CleanupUndone(_)
         | JobOutput::BranchRenamed(_)
         | JobOutput::BranchRenameUndone(_)
         | JobOutput::MergePreview(_)

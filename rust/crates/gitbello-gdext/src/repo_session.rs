@@ -31,17 +31,17 @@ use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::ReplaceScope;
 use gitbello_core::runtime::{
-    BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
-    FileSelection, FindSlot, PageOf, RepoState, Runtime, StreamEntry, StreamFrom, StreamHost,
-    WorktreeRemoval,
+    BranchDelete, CardRows, ChangeStop, CleanupPick, DiffSlot, DiffState, DraftOp,
+    FileHistoryRequest, FileSelection, FindSlot, PageOf, RepoState, Runtime, StreamEntry,
+    StreamFrom, StreamHost, WorktreeRemoval,
 };
 use gitbello_core::search::{PathFilter, ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
 use gitbello_core::worktree_setup::WorktreeSetup;
-use gitbello_core::worktrees::{worktree_path, CleanupReason};
+use gitbello_core::worktrees::worktree_path;
 use godot::prelude::*;
 
-use crate::convert::{self, gstr, path_str, to_i64};
+use crate::convert::{self, cleanup_row_dict, error_dict, gstr, path_str, to_i64};
 use crate::runtime_cell;
 
 /// One open repository or worktree tab (ARCHITECTURE §3.5). Created by
@@ -231,13 +231,12 @@ impl RepoSession {
     /// when it could not be read.
     #[signal]
     fn version_ready(job: i64, path: GString, error: VarDictionary);
-    /// `load_cleanup` finished (`cleanup_candidates`).
+    /// `load_cleanup` finished (`cleanup_rows`, empty when the scan failed).
     #[signal]
     fn cleanup_loaded();
-    /// `load_shelf_cleanup` finished (`shelf_cleanup`, empty when the
-    /// check failed).
+    /// One of its folders was measured (`cleanup_sizes`).
     #[signal]
-    fn shelf_cleanup_loaded();
+    fn cleanup_sized();
     /// The info `load_branch_delete_info` returned `job` for arrived
     /// (`branch_delete_info`).
     #[signal]
@@ -1084,49 +1083,6 @@ impl RepoSession {
     #[func]
     fn undo_shelf_move(&self, oid: GString) -> i64 {
         job_id(runtime_cell::with(|rt| rt.undo_shelf_move(&self.key, &oid.to_string())).flatten())
-    }
-
-    /// Looks for shelves to clean up; `shelf_cleanup_loaded` follows.
-    /// Label `check shelves`.
-    #[func]
-    fn load_shelf_cleanup(&self) -> i64 {
-        job_id(runtime_cell::with(|rt| rt.load_shelf_cleanup(&self.key)).flatten())
-    }
-
-    /// The shelves Clean up shelves offers, newest first: `{oid, name,
-    /// branch, auto, made_here, time, files, gone, old, merged}`; branch is
-    /// "" for a shelf without one, time is Unix seconds. Each shelf once,
-    /// with all its reasons.
-    #[func]
-    fn shelf_cleanup(&self) -> Array<VarDictionary> {
-        self.read(|s| {
-            let mut out = Array::new();
-            for c in s.shelf_cleanup().unwrap_or_default() {
-                out.push(&vdict! {
-                    "oid" => &gstr(&c.shelf.oid),
-                    "name" => &gstr(&c.shelf.name),
-                    "branch" => &gstr(c.shelf.branch.as_deref().unwrap_or_default()),
-                    "auto" => c.shelf.auto,
-                    "made_here" => c.shelf.made_here,
-                    "time" => c.shelf.time,
-                    "files" => to_i64(c.files),
-                    "gone" => c.gone,
-                    "old" => c.old,
-                    "merged" => c.merged,
-                });
-            }
-            out
-        })
-        .unwrap_or_default()
-    }
-
-    /// Drops the shelves `oids` in one step (those gone meanwhile are
-    /// skipped); one `undo_shelf_discard` (and Edit → Undo) stores them all
-    /// back. Label `discard shelves`.
-    #[func]
-    fn discard_shelves(&self, oids: PackedStringArray) -> i64 {
-        let oids: Vec<String> = oids.as_slice().iter().map(GString::to_string).collect();
-        job_id(runtime_cell::with(|rt| rt.discard_shelves(&self.key, oids)).flatten())
     }
 
     /// Creates branch `name` at `start` (a branch, ref or hash), optionally
@@ -2459,77 +2415,118 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.locate_worktree(&self.key, &old, &picked)).flatten())
     }
 
-    /// Forgets worktrees whose folders are gone. Label `prune worktrees`.
-    #[func]
-    fn prune_worktrees(&self) -> i64 {
-        self.worktree_op(WorktreeOp::Prune)
-    }
-
-    /// Looks for worktrees to clean up; `cleanup_loaded` follows.
+    /// Looks for what Clean up offers; `cleanup_loaded` follows, then
+    /// `cleanup_sized` for each folder's size. Label `check clean up`.
     #[func]
     fn load_cleanup(&self) -> i64 {
         job_id(runtime_cell::with(|rt| rt.load_cleanup(&self.key)).flatten())
     }
 
-    /// `{path, branch, reason, changed, ahead, locked}`; reason is
-    /// `merged`, `squashed` (its changes squashed or rebased into the base)
-    /// or `upstream_gone`, changed is -1 when unknown.
+    /// Stops the scan and the measuring (the window closed).
     #[func]
-    fn cleanup_candidates(&self) -> Array<VarDictionary> {
+    fn stop_cleanup(&self) {
+        runtime_cell::with(|rt| rt.stop_cleanup(&self.key));
+    }
+
+    /// What Clean up offers, in the window's order: `{section, why, since}`
+    /// (section `finished`, `idle`, `missing` or `shelves`; why `merged`,
+    /// `squashed`, `upstream_gone`, `idle`, `detached`, `missing`,
+    /// `branch_gone` or `old`; since Unix seconds, 0 when unknown) and the
+    /// parts it has: `branch` `{name, not_in_base}`, `folder` `{path,
+    /// missing, changed, conflicts, locked}`, `remote` `{name, extra}`,
+    /// `shelves` `[{oid, name, files, auto}]`; `on` in each part: selected
+    /// at first.
+    #[func]
+    fn cleanup_rows(&self) -> Array<VarDictionary> {
         self.read(|s| {
-            let mut out = Array::new();
-            for c in s.cleanup().unwrap_or_default() {
-                out.push(&vdict! {
-                    "path" => &path_str(&c.path),
-                    "branch" => &gstr(&c.branch),
-                    "reason" => match c.reason {
-                        CleanupReason::Merged => "merged",
-                        CleanupReason::Squashed => "squashed",
-                        CleanupReason::UpstreamGone => "upstream_gone",
-                    },
-                    "changed" => c.changed.map_or(-1, to_i64),
-                    "conflicts" => to_i64(c.conflicts),
-                    "ahead" => i64::from(c.ahead),
-                    "locked" => c.locked,
-                });
+            s.cleanup_rows()
+                .unwrap_or_default()
+                .iter()
+                .map(cleanup_row_dict)
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The bytes of each folder measured so far, by path.
+    #[func]
+    fn cleanup_sizes(&self) -> VarDictionary {
+        self.read(|s| {
+            let mut out = VarDictionary::new();
+            for row in s.cleanup_rows().unwrap_or_default() {
+                let Some(folder) = &row.folder else {
+                    continue;
+                };
+                if let Some(bytes) = s.cleanup_size(&folder.path) {
+                    out.set(
+                        &path_str(&folder.path),
+                        i64::try_from(bytes).unwrap_or(i64::MAX),
+                    );
+                }
             }
             out
         })
         .unwrap_or_default()
     }
 
-    /// Removes worktrees (`{path, branch, force, shelve}` each; `shelve`
-    /// puts its changes on a shelf first) and, with
-    /// `delete_branches`, their branches, with `delete_remotes` on their
-    /// remote too. Label `clean up worktrees`.
+    /// Deletes parts of the last scan's rows in one step: `folders` (paths;
+    /// with `shelve` their changes go on a shelf first), local `branches`,
+    /// `remotes` (as `origin/topic`) and `shelves` (commits). `cleaned_up`
+    /// says what went. Label `clean up`.
     #[func]
-    fn cleanup(
+    fn clean_up(
         &self,
-        items: Array<VarDictionary>,
-        delete_branches: bool,
-        delete_remotes: bool,
+        folders: PackedStringArray,
+        branches: PackedStringArray,
+        remotes: PackedStringArray,
+        shelves: PackedStringArray,
+        shelve: bool,
     ) -> i64 {
-        let items: Vec<(WorktreeRemoval, String)> = items
-            .iter_shared()
-            .map(|item| {
-                let text = |key: &str| item.get(key).map(|v| v.to_string()).unwrap_or_default();
-                let on = |key: &str| {
-                    item.get(key)
-                        .and_then(|v| v.try_to::<bool>().ok())
-                        .unwrap_or(false)
-                };
-                let removal = WorktreeRemoval {
-                    path: PathBuf::from(text("path")),
-                    force: on("force"),
-                    shelve: on("shelve"),
-                };
-                (removal, text("branch"))
+        let list = |names: PackedStringArray| -> Vec<String> {
+            names.as_slice().iter().map(GString::to_string).collect()
+        };
+        let pick = CleanupPick {
+            folders: list(folders).into_iter().map(PathBuf::from).collect(),
+            branches: list(branches),
+            remotes: list(remotes),
+            shelves: list(shelves),
+            shelve,
+        };
+        job_id(runtime_cell::with(|rt| rt.clean_up(&self.key, pick)).flatten())
+    }
+
+    /// What clean up `job` did, once it finished: `{branches, remotes,
+    /// folders, shelves}` (the names, the shelves' count) and `failed`
+    /// `[{name, error}]`, what stayed. Empty for another job.
+    #[func]
+    fn cleaned_up(&self, job: i64) -> VarDictionary {
+        self.read(|s| {
+            let done = u64::try_from(job).ok().and_then(|j| s.cleaned_up(j))?;
+            let names = |list: Vec<String>| -> PackedStringArray {
+                list.iter().map(|name| gstr(name)).collect()
+            };
+            let mut failed: Array<VarDictionary> = Array::new();
+            for (name, err) in &done.failed {
+                failed.push(&vdict! { "name" => &gstr(name), "error" => &error_dict(err) });
+            }
+            let undo = &done.undo;
+            Some(vdict! {
+                "branches" => &names(undo.branches.iter().map(|b| b.name.clone()).collect()),
+                "remotes" => &names(undo.remotes.iter().map(|(r, _)| r.short_name()).collect()),
+                "folders" => &done.folders.iter().map(|p| path_str(p)).collect::<PackedStringArray>(),
+                "shelves" => to_i64(undo.shelves.len()),
+                "failed" => &failed,
             })
-            .collect();
-        job_id(
-            runtime_cell::with(|rt| rt.cleanup(&self.key, items, delete_branches, delete_remotes))
-                .flatten(),
-        )
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// Puts back what the newest clean up deleted, but for the folders.
+    /// Label `undo clean up`.
+    #[func]
+    fn undo_cleanup(&self) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.undo_cleanup(&self.key)).flatten())
     }
 
     // --- Changes view ---------------------------------------------------------
@@ -6706,6 +6703,12 @@ impl RepoSession {
     #[func]
     fn has_status(&self) -> bool {
         self.read(|state| state.status().is_some()).unwrap_or(false)
+    }
+
+    /// Whether the branches and tags have been read.
+    #[func]
+    fn has_refs(&self) -> bool {
+        self.read(|state| state.refs().is_some()).unwrap_or(false)
     }
 
     /// Whether the status is being read again (after a file change, a job or

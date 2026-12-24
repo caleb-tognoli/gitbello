@@ -17,8 +17,6 @@ extends VBoxContainer
 signal shelf_selected(shelf: Dictionary)
 ## A chip's menu; `at` is on the screen.
 signal menu_requested(shelf: Dictionary, at: Vector2)
-## Right-click on a row's branch name; `branch` is "" for "No branch".
-signal row_menu_requested(branch: String, at: Vector2)
 ## The ⋯ button, to open `more_items` below `at` (on the screen).
 signal more_requested(at: Vector2)
 ## Restore's ▾, to open `restore_items` below `at` (on the screen).
@@ -37,7 +35,7 @@ const MAX_LINES: int = 4
 const AUTOSCROLL_SPEED: float = 600.0
 
 ## The ⋯ menu's actions, in order (`&""` is a separator).
-var more_items: Array[StringName] = [&"shelf.rename", &"", &"shelf.cleanup", &"shelf.undo_discard"]
+var more_items: Array[StringName] = [&"shelf.rename", &"shelf.undo_discard"]
 ## Restore's ▾ menu's actions.
 var restore_items: Array[StringName] = [&"shelf.restore_new_worktree"]
 ## Unix seconds the chips count their age to; 0 for now (tests).
@@ -450,7 +448,7 @@ func _make_row(row: Dictionary) -> HBoxContainer:
 	label.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	label.mouse_filter = Control.MOUSE_FILTER_STOP
 	label.tooltip_text = _row_tooltip(branch, gone, (row["shelves"] as Array).size())
-	label.gui_input.connect(_on_label_input.bind(branch, label))
+	label.gui_input.connect(_on_label_input.bind(branch))
 	var icon: TextureRect = TextureRect.new()
 	icon.texture = AppTheme.icon(&"GitBranch")
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
@@ -680,9 +678,8 @@ func _on_chip_clicked(button: MouseButton, at: Vector2, double: bool, item: Shel
 		Actions.run_action(&"shelf.rename", item)
 
 
-## A click on a row's name selects its newest shelf; right-click asks for
-## the row's menu.
-func _on_label_input(event: InputEvent, branch: String, label: Control) -> void:
+## A click on a row's name selects its newest shelf.
+func _on_label_input(event: InputEvent, branch: String) -> void:
 	var click: InputEventMouseButton = event as InputEventMouseButton
 	if click == null or not click.pressed:
 		return
@@ -691,8 +688,6 @@ func _on_label_input(event: InputEvent, branch: String, label: Control) -> void:
 		if not row_chips.is_empty():
 			_select(row_chips[0].oid())
 			grab_focus()
-	elif click.button_index == MOUSE_BUTTON_RIGHT:
-		row_menu_requested.emit(branch, label.get_screen_position() + click.position)
 
 
 func _on_band_click(event: InputEvent) -> void:

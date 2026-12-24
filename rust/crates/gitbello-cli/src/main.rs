@@ -3,6 +3,7 @@
 mod apply_patch_cmd;
 mod askpass_cmd;
 mod busy_bench;
+mod cleanup_cmd;
 mod definitions_cmd;
 mod encoding_fixture;
 mod eol_fixture;
@@ -55,9 +56,10 @@ commands:
   refs <path>                      branches, remote branches, tags
   worktrees <path>                 worktrees of the repository
   stashes <path>                   stash list
-  shelf-cleanup <root>             the shelves Clean up shelves offers (branch
-                                   gone, old, merged) with file counts, timed
-                                   (read-only)
+  cleanup <root> [--time]          what Clean up offers: finished branches with
+                                   their folder, remote branch and shelves, idle
+                                   and missing worktrees, shelves; * marks what
+                                   starts selected (read-only)
   shelf-move <root> <oid> <branch> moves a shelf to another branch
   shelf-drop <root> <oid>...       drops several shelves in one step
   rename-branch <root> <old> <new> renames a branch; its shelves follow
@@ -246,7 +248,7 @@ fn main() -> Result<()> {
         Some("refs") => repo_cmds::refs(rest),
         Some("worktrees") => repo_cmds::worktrees(rest),
         Some("stashes") => repo_cmds::stashes(rest),
-        Some("shelf-cleanup") => shelf_cmds::cleanup(rest),
+        Some("cleanup") => cleanup_cmd::run(rest),
         Some("shelf-move") => shelf_cmds::move_shelf(rest),
         Some("shelf-drop") => shelf_cmds::drop(rest),
         Some("rename-branch") => shelf_cmds::rename_branch(rest),

@@ -157,7 +157,8 @@ func show_rows(items: Array[Dictionary], filtered_out: bool) -> void:
 
 ## Sizes and shows the window, the filter focused.
 func popup_window() -> void:
-	popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), get_theme_constant(&"height", THEME_TYPE)))
+	var type: StringName = _size_type()
+	popup_centered(Vector2i(get_theme_constant(&"width", type), get_theme_constant(&"height", type)))
 	OwnedWindow.keep_above(self)
 	_filter.focus_text()
 
@@ -180,6 +181,11 @@ func _notification(what: int) -> void:
 
 
 # --- What a window fills in ---------------------------------------------------
+
+## The theme type whose `width` and `height` the window opens at.
+func _size_type() -> StringName:
+	return THEME_TYPE
+
 
 ## Builds the rows from the window's data and calls `show_rows`.
 func _rebuild() -> void:

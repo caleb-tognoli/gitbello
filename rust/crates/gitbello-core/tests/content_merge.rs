@@ -13,7 +13,6 @@ use gitbello_core::repo::Operation;
 use gitbello_core::runtime::{
     BranchDeleteInfo, Runtime, RuntimeEvent, WorktreeDeleteInfo, WorktreeRemoval,
 };
-use gitbello_core::worktrees::CleanupReason;
 use support::rt::{open, poll_until, settle, succeed};
 use support::{path_arg, TestRepo};
 
@@ -163,32 +162,6 @@ fn squashed_and_rebased_branches_are_merged_by_content() {
         )
         .unwrap();
     assert_eq!(found[0].missing, 2, "newest only");
-}
-
-#[test]
-fn cleanup_offers_squashed_branches() {
-    let repo = repo_with_topic();
-    let _remote = repo.add_remote();
-    let wt = repo.sibling("wt topic");
-    repo.git(&["worktree", "add", "--quiet", &path_arg(&wt), "topic"]);
-    squash_into_main(&repo, "topic");
-    repo.git(&["push", "--quiet", "origin", "main"]);
-    let (mut rt, key) = open(&repo);
-    settle(&mut rt, &key);
-    rt.load_cleanup(&key).expect("scan starts");
-    poll_until(&mut rt, |_, ev| {
-        ev.iter()
-            .any(|e| matches!(e, RuntimeEvent::CleanupLoaded { .. }))
-    });
-    let found: Vec<(String, CleanupReason)> = rt
-        .repo(&key)
-        .unwrap()
-        .cleanup()
-        .unwrap()
-        .iter()
-        .map(|c| (c.branch.clone(), c.reason))
-        .collect();
-    assert_eq!(found, [("topic".to_owned(), CleanupReason::Squashed)]);
 }
 
 /// The worktree delete dialog's info: a rebasing worktree names its

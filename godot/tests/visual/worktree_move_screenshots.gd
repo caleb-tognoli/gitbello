@@ -5,8 +5,7 @@ extends Node
 ## a detached worktree (the field on its folder, "Already here"), a locked
 ## worktree's menu (Move… greyed), the toast with Undo after a move; a folder
 ## moved by hand: the missing panel, its menu with Locate…, a wrong folder
-## refused, the worktree located; Delete… on a missing worktree and the
-## Repository menu with Prune. Menus are drawn in and their items printed.
+## refused, the worktree located; Delete… on a missing worktree. Menus are drawn in and their items printed.
 ## Builds its own repository in `--work` and moves worktrees there: an empty
 ## throwaway folder only, with `GITBELLO_CONFIG` set to a scratch file.
 ## `-- --work=<empty dir> --out=<dir>`
@@ -114,7 +113,7 @@ func _walk(theme: String) -> void:
 	await _frames(20)
 	await _shot(theme + "-located", "shown: %s" % _page.active_view().worktree_path())
 
-	# Delete… on a missing worktree, then Prune in the Repository menu.
+	# Delete… on a missing worktree.
 	_page.show_worktree(_page.main_worktree())
 	await _until(func() -> bool: return _page.session.is_ready(), 20.0)
 	var doomed: String = String(_worktree("wt-doomed").get("path", ""))
@@ -127,14 +126,6 @@ func _walk(theme: String) -> void:
 	await _until(func() -> bool: return form.visible, 10.0)
 	await _shot_window(form, theme + "-delete-missing")
 	form.hide()
-	var bar: AppMenuBar = _main.menu_bar()
-	var popup: ActionMenu = bar.menu("Repository")
-	bar.labels("Repository")
-	# Under its title (File, Edit, View, then Repository at 1280 px in English).
-	var anchor: Vector2 = Vector2(140, bar.size.y)
-	popup.popup(Rect2i(Vector2i(bar.get_screen_position() + anchor), Vector2i.ZERO))
-	await _shot_menu(theme + "-repository-menu", popup, bar.get_global_rect().position + anchor)
-	popup.hide()
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
 	_main.toasts().close_all()

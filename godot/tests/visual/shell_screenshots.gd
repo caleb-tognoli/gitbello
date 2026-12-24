@@ -249,7 +249,7 @@ func _ready() -> void:
 	await _shot_window(main.tags_dialog(), out, "tags")
 	main.tags_dialog().hide()
 
-	# A worktree chip's menu, the new-task form, cleanup and settings.
+	# A worktree chip's menu, the new-task form, Clean up and settings.
 	page.strip().worktree_menu_requested.emit(page.session.worktrees()[1],
 			page.strip().get_screen_position() + Vector2(160.0, 30.0))
 	await _shot_window(page.context_menu(), out, "worktree_menu")
@@ -273,12 +273,13 @@ func _ready() -> void:
 	name_line.text_changed.emit(name_line.text)
 	await _shot_window(form, out, "new_task")
 	form.hide()
-	page.ops().cleanup_worktrees()
+	Actions.run_action(&"repo.clean_up")
+	var clean_up: CleanupDialog = main.cleanup_dialog() as CleanupDialog
 	deadline = Time.get_ticks_msec() + WAIT_MS
-	while Time.get_ticks_msec() < deadline and not form.visible:
+	while Time.get_ticks_msec() < deadline and clean_up.is_loading():
 		await get_tree().process_frame
-	await _shot_window(form, out, "cleanup")
-	form.hide()
+	await _shot_window(clean_up, out, "cleanup")
+	clean_up.hide()
 	Actions.run_action(&"app.settings")
 	await _shot_window(main.settings_window(), out, "settings")
 	main.settings_window().show_category("Interface")

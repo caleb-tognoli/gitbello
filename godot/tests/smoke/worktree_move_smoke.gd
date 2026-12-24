@@ -5,8 +5,7 @@ extends SmokeTest
 ## taken back with Edit → Undo; the shown worktree moved and reopened at its
 ## new folder; Move… greyed on a locked worktree; a folder moved by hand
 ## chosen (the missing panel), a wrong folder refused and the right one
-## located; a missing worktree deleted with Delete…; Prune in the Repository
-## menu only.
+## located; a missing worktree deleted with Delete….
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const AUTHOR: PackedStringArray = ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.com"]
@@ -32,7 +31,6 @@ func run() -> void:
 	_locked(page, session)
 	await _locate(page, work)
 	await _delete_missing(page)
-	_prune_in_repository_menu(main)
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()
@@ -169,16 +167,6 @@ func _delete_missing(page: RepoTab) -> void:
 	expect(await wait_until(func() -> bool: return _worktree(page.session, "/doomed").is_empty()),
 			"git forgets the worktree")
 	expect(await wait_until(func() -> bool: return page.missing_worktree().is_empty()), "the panel goes away")
-
-
-func _prune_in_repository_menu(main: Main) -> void:
-	expect(main.menu_bar() != null, "the menu bar is there")
-	var menus: Dictionary = {}
-	for entry: Array in AppMenuBar.MENUS:
-		menus[String(entry[0])] = entry[1]
-	expect(&"worktree.prune" in (menus.get("Repository", []) as Array), "Prune is in the Repository menu")
-	expect(not &"worktree.prune" in (menus.get("Worktree", []) as Array), "and not in the Worktree menu")
-	expect(&"worktree.move" in (menus.get("Worktree", []) as Array), "the Worktree menu has Move…")
 
 
 ## Opens the menu of the worktree whose path ends with `suffix`.

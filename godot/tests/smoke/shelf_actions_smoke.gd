@@ -2,12 +2,10 @@ extends SmokeTest
 ## The Shelves band's actions on a repository it builds in the fixtures
 ## folder: Move to branch ▸ in a chip's menu (the current and recently checked
 ## out branches, then Other branch…) with its toast's Undo, a drop on another
-## row and the palette's move pick list; Undo on the rename-branch toast; Clean
-## up shelves… (a deleted branch's row, the ticks, the count, a one-step
-## discard, nothing to clean); Restore's ▾ and Restore in new worktree (the
-## prefilled form, a base no ref points at, the shelf restored there). Undo of
-## a cleanup and of a restore in a new worktree is core's (`shelf_ops`,
-## `worktrees`).
+## row and the palette's move pick list; Undo on the rename-branch toast;
+## Restore's ▾ and Restore in new worktree (the prefilled form, a base no ref
+## points at, the shelf restored there). Undo of a restore in a new worktree
+## is core's (`worktrees`).
 ## Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -40,7 +38,6 @@ func run() -> void:
 	var toasts: Toasts = main.toasts()
 	await _move(session, view, band, toasts)
 	await _rename_branch(session, ops, form, toasts)
-	await _cleanup(session, view, band, ops, form, toasts)
 	await _restore_in_new_worktree(repo, session, view, band, ops, form, toasts)
 	expect(errors.is_empty(), "no operation failed: %s" % [errors])
 	main.queue_free()
@@ -108,59 +105,6 @@ func _rename_branch(session: RepoSession, ops: RepoOps, form: FormDialog, toasts
 			and _branch(session, "Left when switching") == "topic"), "Undo renames it back, shelves too")
 
 
-# --- Clean up shelves -------------------------------------------------------------
-
-func _cleanup(session: RepoSession, view: ChangesView, band: ShelfBand, ops: RepoOps, form: FormDialog,
-		toasts: Toasts) -> void:
-	# A deleted branch's row: Clean up these shelves…, that branch's only.
-	await wait_until(func() -> bool: return band.row_control("dead") != null)
-	var click: InputEventMouseButton = InputEventMouseButton.new()
-	click.button_index = MOUSE_BUTTON_RIGHT
-	click.pressed = true
-	band.row_control("dead").get_child(0).gui_input.emit(click)
-	expect_eq(view.context_menu().action_ids(), [&"shelf.cleanup_branch"] as Array[StringName],
-			"a deleted branch's row has Clean up these shelves…")
-	expect(view.context_menu().press_id(&"shelf.cleanup_branch"), "run it")
-	expect(await wait_until(func() -> bool: return form.visible), "the form opens")
-	expect_eq(form.item_texts(), PackedStringArray(["Dead work"]), "listing that branch's shelves only")
-	form.hide()
-	view.context_menu().hide()
-	band.row_control("main").get_child(0).gui_input.emit(click)
-	expect(not view.context_menu().visible, "an existing branch's row has no menu")
-
-	# Clean up shelves…: the ticks, the count and a one-step discard.
-	band.more_button().pressed.emit()
-	expect(&"shelf.cleanup" in view.context_menu().action_ids(), "⋯ has Clean up…")
-	view.context_menu().hide()
-	expect(Actions.run_action(&"shelf.cleanup"), "Clean up shelves… runs")
-	expect(await wait_until(func() -> bool: return form.visible), "the cleanup form opens once checked")
-	expect_eq(form.title, "Clean up shelves", "titled")
-	var texts: PackedStringArray = form.item_texts()
-	var ticks: Dictionary = _ticks(form)
-	expect(texts.has("Dead work") and texts.has("Left when switching") and texts.has("Old notes"),
-			"the deleted branch's, the old automatic and the old hand-made shelves: %s" % [texts])
-	expect_eq(ticks.get("Dead work"), true, "a deleted branch's shelf is ticked")
-	expect_eq(ticks.get("Left when switching"), true, "an old automatic shelf is ticked")
-	expect_eq(ticks.get("Old notes"), false, "an old hand-made one is not")
-	expect(not ticks.get("Login form", false), "a recent shelf is never ticked")
-	expect_eq(form.get_ok_button().text, "Discard 2", "the button counts the ticked shelves")
-	var key: String = _key(form, "Left when switching")
-	(form.field(key) as CheckBox).button_pressed = false
-	expect_eq(form.get_ok_button().text, "Discard", "and follows the ticks")
-	var before: int = session.shelves().size()
-	expect(form.submit(), "Discard")
-	expect(await wait_until(func() -> bool: return session.shelves().size() == before - 1), "one shelf discarded")
-	expect(_shelf(session, "Dead work").is_empty(), "the ticked one")
-	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("Discarded 1 shelf")),
-			"a toast says so: %s" % [toasts.toast_texts()])
-
-	# Nothing to clean: a toast instead of the form.
-	ops.cleanup_shelves("main")
-	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("No shelves to clean up")),
-			"a branch with nothing to clean says so: %s" % [toasts.toast_texts()])
-	expect(not form.visible, "without the form")
-
-
 # --- Restore in new worktree ------------------------------------------------------
 
 func _restore_in_new_worktree(repo: String, session: RepoSession, view: ChangesView, band: ShelfBand,
@@ -185,7 +129,7 @@ func _restore_in_new_worktree(repo: String, session: RepoSession, view: ChangesV
 	expect_eq((form.field("name") as LineEdit).text, prefix + "login-form", "the branch named after the shelf")
 	expect_eq(ops.new_worktree_base(), String(shelf["base"]), "From the commit the shelf was made on")
 	expect_eq(ops.base_text(), "main", "shown as the shelf's branch, whose tip it is")
-	# After the one-column cleanup form, the hidden folder field hides its label too.
+	# After a one-column form, the hidden folder field hides its label too.
 	var folder: Control = form.field("folder")
 	while folder != null and not folder.get_parent() is GridContainer:
 		folder = folder.get_parent() as Control
@@ -259,20 +203,6 @@ func _stash(repo: String, message: String, text: String, untracked: bool = false
 	if untracked:
 		args.insert(3, "--include-untracked")
 	_git(repo, PackedStringArray(args))
-
-
-## The cleanup form's rows: name -> ticked.
-func _ticks(form: FormDialog) -> Dictionary:
-	var out: Dictionary = {}
-	var values: Dictionary = form.values()
-	var texts: PackedStringArray = form.item_texts()
-	for i: int in texts.size():
-		out[texts[i]] = bool(values.get("shelf%d" % i, false))
-	return out
-
-
-func _key(form: FormDialog, text: String) -> String:
-	return "shelf%d" % form.item_texts().find(text)
 
 
 func _shelf(session: RepoSession, shelf_name: String) -> Dictionary:

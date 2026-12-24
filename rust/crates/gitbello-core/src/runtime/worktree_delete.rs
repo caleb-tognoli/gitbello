@@ -175,6 +175,18 @@ fn shelve_worktree(
     if files == 0 {
         return Ok(None);
     }
+    // git's own refusal ("could not write index") does not say why.
+    if status
+        .changes
+        .iter()
+        .any(|c| matches!(c.state, FileState::Unmerged(_)))
+    {
+        return Err(GitError::new(
+            "shelve",
+            GitErrorKind::Conflict,
+            "error: changes with conflicts can't be shelved",
+        ));
+    }
     let key = normalize(path);
     let checked_out = backend
         .worktrees(repo, cancel)?

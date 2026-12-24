@@ -2,7 +2,7 @@ extends Node
 ## The delete flows in the real app, one numbered screenshot per step: a
 ## merged, published branch (its dialog, the toast, Undo), an unmerged one,
 ## the current branch, a branch checked out in another worktree, a remote
-## branch, the Delete key in the branch list, a worktree, the cleanup, a tag,
+## branch, the Delete key in the branch list, a worktree, a tag,
 ## the palette's reason for a delete it cannot run, and the dialog and its
 ## toast in the light theme. Each shot's line in the log says what the repository holds
 ## then (local and remote branches). Steps the build cannot do are shot as
@@ -119,14 +119,6 @@ func _run() -> void:
 	await _until(_dialog_open)
 	await _shot_window(_dialog(), "worktree-dialog")
 	_dialog().hide()
-
-	# The cleanup.
-	Actions.run_action(&"worktree.cleanup")
-	await _until(_dialog_open)
-	await _shot_window(_dialog(), "cleanup-dialog")
-	await _submit_and_wait(func() -> bool: return _worktree_with("task").is_empty())
-	await _frames(30)
-	await _shot("cleanup-done", "")
 
 	# A pushed tag.
 	_page.ops().delete_tag("v1.0")

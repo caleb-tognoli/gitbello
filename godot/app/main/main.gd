@@ -15,6 +15,7 @@ const LATER: Dictionary[StringName, String] = {
 	&"settings": "res://app/settings/settings_window.gd",
 	&"remotes": "res://app/manage/remotes_dialog.gd",
 	&"tags": "res://app/manage/tags_dialog.gd",
+	&"cleanup": "res://app/manage/cleanup_dialog.gd",
 	&"operation_log": "res://app/manage/operation_log_dialog.gd",
 	&"ignore_rules": "res://app/manage/ignore_rules_dialog.gd",
 	&"folded_files": "res://app/manage/folded_files_dialog.gd",
@@ -965,6 +966,10 @@ func remotes_dialog() -> Variant:
 
 func tags_dialog() -> Variant:
 	return _later(&"tags")
+
+
+func cleanup_dialog() -> Variant:
+	return _later(&"cleanup")
 
 
 func operation_log_dialog() -> Variant:
@@ -2229,19 +2234,6 @@ func _register_change_actions() -> void:
 			PackedStringArray(),
 			func() -> bool: return has_shelf.call() and not current_page().session.main_worktree().is_empty(),
 			no_shelf)
-	var in_shelves: Callable = func() -> bool:
-		return repo_ready.call() and current_page().view == WorktreeView.View.SHELVES
-	Actions.register(&"shelf.cleanup", "Clean up shelves…", "Shelves",
-			func() -> void: current_page().ops().cleanup_shelves(), PackedStringArray(),
-			func() -> bool: return in_shelves.call() and current_page().changes().shelf_band().shelf_count() > 0,
-			func() -> String: return _or(_view_block(WorktreeView.View.SHELVES), "No shelves"))
-	var cleanup_branch: ActionRegistry.Action = Actions.register(&"shelf.cleanup_branch",
-			"Clean up these shelves…", "Shelves",
-			func() -> void: current_page().ops().cleanup_shelves(changes.call().row_menu_branch()),
-			PackedStringArray(),
-			func() -> bool: return in_shelves.call() and not changes.call().row_menu_branch().is_empty(),
-			_says("Right-click a deleted branch's row"))
-	cleanup_branch.hidden = true
 	# All files mode: every file of the shelf in one scroll of cards.
 	Actions.register(&"shelf.all_files", "Show all files of the shelf", "Shelves",
 			func() -> void: _set_shelf_all_files(not Core.shelf_all_files()))
@@ -2451,6 +2443,11 @@ func _register_sync_actions() -> void:
 			func() -> void: remotes_dialog().open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
 	Actions.register(&"repo.tags", "Tags…", "Repository",
 			func() -> void: tags_dialog().open(ops.call(), current_page()), PackedStringArray(), is_ready, not_ready)
+	# What finished work left over: branches, worktrees, remote branches and shelves.
+	Actions.register(&"repo.clean_up", "Clean up…", "Repository",
+			func() -> void: cleanup_dialog().open(ops.call()), PackedStringArray(),
+			func() -> bool: return is_ready.call() and session.call().has_refs(),
+			func() -> String: return _or(_repo_block(), "Loading the repository"))
 	var patch_block: Callable = func() -> String:
 		var block: String = _repo_block()
 		return block if not block.is_empty() else String(session.call().apply_patch_block())
@@ -3268,6 +3265,11 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 			func() -> void: current_page().ops().undo_worktree_move(), PackedStringArray(),
 			func() -> bool: return is_ready.call() and not session.call().newest_worktree_move().is_empty(),
 			_says("No moved worktree"))
+	# What Clean up deleted, but for its worktrees' folders.
+	Actions.register(&"repo.undo_clean_up", "Undo clean up", "Repository",
+			func() -> void: current_page().ops().undo_clean_up(), PackedStringArray(),
+			func() -> bool: return is_ready.call() and session.call().newest_undo() == "cleanup",
+			_says("Nothing to undo"))
 	# A replace in Search's files, undone from any view.
 	Actions.register(&"search.undo_replace", "Undo replace in files", "Search",
 			func() -> void: current_view().search().undo_replace(), PackedStringArray(),
@@ -3284,14 +3286,16 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 		"ignore_rule": &"changes.undo_ignore",
 		"shelf_discard": &"shelf.undo_discard", "conflict_choice": &"conflict.undo",
 		"save": &"changes.undo_save", "worktree_move": &"worktree.undo_move",
-		"search_replace": &"search.undo_replace", "delete_group": &"changes.undo_delete_group"}
+		"search_replace": &"search.undo_replace", "delete_group": &"changes.undo_delete_group",
+		"cleanup": &"repo.undo_clean_up"}
 	var labels: Dictionary[String, String] = {
 		"overwrite": "Undo overwrite", "recreate": "Undo recreate",
 		"discard": "Undo discard", "apply_patch": "Undo apply patch",
 		"ignore_rule": "Undo ignore rule", "save": "Undo save",
 		"shelf_discard": "Undo shelf discard", "conflict_choice": "Undo conflict choice",
 		"hide": "Undo hide edits", "show": "Undo show edits", "worktree_move": "Undo move worktree",
-		"search_replace": "Undo replace in files", "delete_group": "Undo delete group"}
+		"search_replace": "Undo replace in files", "delete_group": "Undo delete group",
+		"cleanup": "Undo clean up"}
 	var newest: Callable = func() -> String:
 		return String(session.call().newest_undo()) if is_ready.call() else ""
 	# The ignore stack also holds hidden and shown edits: name what Undo takes back.
@@ -3320,8 +3324,8 @@ func _register_edit_undo(is_ready: Callable, session: Callable) -> void:
 			return &"edit.undo" if newest.call() == kind_name else &""
 
 
-## Worktree actions: the new-task and cleanup flows, and a chip's show,
-## open, lock, move, locate, remove and prune.
+## Worktree actions: the new-task flow, and a chip's show, open, lock,
+## move, locate and remove.
 func _register_worktree_actions() -> void:
 	var is_ready: Callable = func() -> bool:
 		var page: RepoTab = current_page()
@@ -3338,27 +3342,13 @@ func _register_worktree_actions() -> void:
 	var openable: Callable = func() -> bool:
 		var wt: Dictionary = worktree.call()
 		return not wt.is_empty() and not bool(wt["prunable"])
-	var has_missing: Callable = func() -> bool:
-		if not is_ready.call():
-			return false
-		for wt: Dictionary in current_page().session.worktrees():
-			if bool(wt["prunable"]):
-				return true
-		return false
 	var no_main: Callable = func() -> String: return _or(_repo_block(), "Loading worktrees")
 	Actions.register(&"task.new", "New worktree…", "Worktrees",
 			func() -> void: ops.call().new_worktree(), PackedStringArray(["Ctrl+T"]),
 			func() -> bool: return is_ready.call() and not current_page().session.main_worktree().is_empty(), no_main)
-	Actions.register(&"worktree.cleanup", "Clean up merged worktrees…", "Worktrees",
-			func() -> void: ops.call().cleanup_worktrees(), PackedStringArray(),
-			func() -> bool: return is_ready.call() and current_page().session.worktrees().size() > 1,
-			_says("No other worktrees"))
 	Actions.register(&"worktree.setup", "Worktree setup…", "Worktrees",
 			func() -> void: ops.call().edit_worktree_setup(), PackedStringArray(),
 			func() -> bool: return is_ready.call() and not current_page().session.main_worktree().is_empty(), no_main)
-	Actions.register(&"worktree.prune", "Prune missing worktrees", "Worktrees",
-			func() -> void: ops.call().prune_worktrees(), PackedStringArray(), has_missing,
-			_says("No missing worktrees"))
 	# Why the menu's worktree cannot be opened: none, or its folder is gone.
 	var not_openable: Callable = func() -> String:
 		var wt: Dictionary = worktree.call()

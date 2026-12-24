@@ -410,7 +410,6 @@ impl WorktreeOp {
             | Self::Lock { path, .. }
             | Self::Unlock { path }
             | Self::Move { path, .. } => worktree_object(path),
-            Self::Prune => None,
             Self::Repair { paths } => worktree_object(paths.first()?),
         }
     }
@@ -438,8 +437,6 @@ pub enum WorktreeOp {
     Unlock {
         path: PathBuf,
     },
-    /// Forgets worktrees whose folders are gone.
-    Prune,
     /// Moves linked worktree `path` to `to` (its parent must exist).
     Move {
         path: PathBuf,
@@ -460,7 +457,6 @@ impl WorktreeOp {
             Self::Remove { .. } => REMOVE_WORKTREE_JOB_LABEL,
             Self::Lock { .. } => "lock worktree",
             Self::Unlock { .. } => "unlock worktree",
-            Self::Prune => "prune worktrees",
             Self::Move { .. } => "move worktree",
             Self::Repair { .. } => "repair worktrees",
         }
@@ -494,7 +490,6 @@ pub const WORKTREE_SETUP_JOB_LABEL: &str = "worktree setup";
 pub const UNDO_NEW_WORKTREE_JOB_LABEL: &str = "undo new worktree";
 /// Restore in new worktree's step: the shelf restored in the created worktree.
 pub const RESTORE_SHELF_IN_WORKTREE_JOB_LABEL: &str = "restore shelf in new worktree";
-pub const CLEANUP_JOB_LABEL: &str = "clean up worktrees";
 pub const REMOVE_WORKTREE_JOB_LABEL: &str = "remove worktree";
 pub const FETCH_JOB_LABEL: &str = "fetch";
 pub const AUTO_FETCH_JOB_LABEL: &str = "auto-fetch";

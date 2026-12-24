@@ -8,10 +8,8 @@ extends PopupPanel
 ## (always in the strip, the main one first) above a line and the others
 ## below it. A row drags to another place, across the line to pin or unpin
 ## its worktree, as do Alt+Up and Alt+Down on a focused row and the pin a
-## hovered row shows at its end (not while a filter hides rows). Then the
-## worktree actions: New worktree and Clean up, which counts the finished
-## worktrees ("2 merged · Clean up…") when there are any (a missing folder's
-## row offers Locate… and Delete… in its menu; Prune is in the Repository menu).
+## hovered row shows at its end (not while a filter hides rows). Then New
+## worktree (a missing folder's row offers Locate… and Delete… in its menu).
 ## Typing filters by folder or branch; Enter chooses the first match (the
 ## shown worktree when there is no filter; with no match, New worktree with
 ## the text as the branch name), Down moves into the rows and Up on
@@ -41,8 +39,7 @@ const DRAG_SCROLL: int = 12
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
 ## The footer's actions: `[id, icon, label]` (the label's translation key, ""
 ## for an icon alone).
-const FOOTER: Array[Array] = [[&"task.new", &"Add", "New (worktree list)"], [&"", &"", ""],
-[&"worktree.cleanup", &"Clear", ""]]
+const FOOTER: Array[Array] = [[&"task.new", &"Add", "New (worktree list)"]]
 
 var _box: VBoxContainer = VBoxContainer.new()
 var _filter: FilterField = FILTER_FIELD.instantiate() as FilterField
@@ -75,8 +72,6 @@ var _anchor: Control = null
 var _chose: bool = false
 ## The anchor window's UI scale, for the popup's size.
 var _scale: float = 1.0
-## How many of the listed worktrees are finished (Clean up's label).
-var _finished: int = 0
 
 
 func _ready() -> void:
@@ -113,12 +108,6 @@ func _ready() -> void:
 	_box.add_child(_footer)
 	for entry: Array in FOOTER:
 		var id: StringName = entry[0]
-		if id == &"":
-			var spacer: Control = Control.new()
-			spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			_footer.add_child(spacer)
-			continue
 		var button: Button = Button.new()
 		button.icon = AppTheme.icon(entry[1])
 		button.theme_type_variation = &"ToolbarButton"
@@ -198,11 +187,8 @@ func _build(worktrees: Array[Dictionary], selected_path: String, pinned: int) ->
 	_line = null
 	_stop_drag()
 	_selected_row = null
-	_finished = 0
 	var first: Button = null
 	for wt: Dictionary in worktrees:
-		if StatusMarker.is_finished(wt):
-			_finished += 1
 		if _row_buttons.size() == pinned:
 			_line = HSeparator.new()
 			_rows.add_child(_line)
@@ -349,15 +335,11 @@ func _update_texts() -> void:
 	for id: StringName in _footer_buttons:
 		var button: Button = _footer_buttons[id]
 		var action: ActionRegistry.Action = Actions.get_action(id)
-		# Clean up counts the finished worktrees, when there are any.
-		var counted: bool = id == &"worktree.cleanup" and _finished > 0
-		button.text = tr("%d merged · Clean up…") % _finished if counted else ""
 		if action == null:
 			button.hide()
 			continue
 		var enabled: bool = action.is_enabled()
-		if not counted:
-			button.text = tr(String(button.get_meta(&"label")))
+		button.text = tr(String(button.get_meta(&"label")))
 		button.tooltip_text = Actions.tooltip(id)
 		button.disabled = not enabled
 

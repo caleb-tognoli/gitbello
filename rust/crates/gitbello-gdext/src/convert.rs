@@ -45,8 +45,8 @@ use gitbello_core::repo::{
 };
 use gitbello_core::runtime::ReplaceSummary;
 use gitbello_core::runtime::{
-    BlameState, CompareState, ConflictState, DiffState, FileHistoryState, FileSelection, FilesView,
-    RepoSearch, RepoState, SearchRow, TagRow, WorkingVersion,
+    BlameState, CleanupRow, CompareState, ConflictState, DiffState, FileHistoryState,
+    FileSelection, FilesView, RepoSearch, RepoState, SearchRow, TagRow, WorkingVersion,
 };
 use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
 use gitbello_core::search_files::preview_replace;
@@ -153,6 +153,60 @@ pub fn patch_check(
 /// Stable snake_case id for an error kind, for GDScript to match on.
 pub fn error_kind_id(kind: GitErrorKind) -> &'static str {
     kind.id()
+}
+
+/// A row of Clean up (`RepoSession::cleanup_rows`).
+pub fn cleanup_row_dict(row: &CleanupRow) -> VarDictionary {
+    let mut shelves: Array<VarDictionary> = Array::new();
+    for shelf in &row.shelves {
+        shelves.push(&vdict! {
+            "oid" => &gstr(&shelf.oid),
+            "name" => &gstr(&shelf.name),
+            "files" => to_i64(shelf.files),
+            "auto" => shelf.auto,
+            "on" => shelf.on,
+        });
+    }
+    let mut out = vdict! {
+        "section" => row.section.id(),
+        "why" => row.why.id(),
+        "since" => row.since.unwrap_or(0),
+        "shelves" => &shelves,
+    };
+    if let Some(branch) = &row.branch {
+        out.set(
+            "branch",
+            &vdict! {
+                "name" => &gstr(&branch.name),
+                "not_in_base" => i64::from(branch.not_in_base),
+                "on" => branch.on,
+            },
+        );
+    }
+    if let Some(folder) = &row.folder {
+        out.set(
+            "folder",
+            &vdict! {
+                "path" => &path_str(&folder.path),
+                "missing" => folder.missing,
+                "changed" => to_i64(folder.changed),
+                "conflicts" => to_i64(folder.conflicts),
+                "locked" => folder.locked,
+                "on" => folder.on,
+            },
+        );
+    }
+    if let Some(remote) = &row.remote {
+        out.set(
+            "remote",
+            &vdict! {
+                "name" => &gstr(&remote.branch.short_name()),
+                "extra" => i64::from(remote.extra),
+                "on" => remote.on,
+            },
+        );
+    }
+    out
 }
 
 /// `{kind, title, message, command, stderr, exit_code, host}`; `message` is

@@ -48,7 +48,7 @@ use crate::repo::{
 };
 use crate::scan::ScanHit;
 use crate::sidebar::Badge;
-use crate::worktrees::{CleanupCandidate, FinishedWorktree};
+use crate::worktrees::FinishedWorktree;
 
 pub type JobId = u64;
 
@@ -273,8 +273,12 @@ pub enum JobOutput {
         /// (the comparison narrowed to it).
         details: Option<Box<crate::repo::CommitDetails>>,
     },
-    /// Worktrees the cleanup flow can offer.
-    Cleanup(Vec<CleanupCandidate>),
+    /// What Clean up offers (`Runtime::load_cleanup`), one folder's bytes,
+    /// what a clean up did and its undo.
+    Cleanup(Vec<crate::runtime::CleanupRow>),
+    FolderSize(u64),
+    CleanedUp(Box<crate::runtime::CleanedUp>),
+    CleanupUndone(Box<crate::runtime::CleanupUndo>),
     /// The linked worktrees whose work is finished.
     Finished(Vec<FinishedWorktree>),
     /// A discard finished; these `(path, blob id)` backups can undo it.
@@ -333,12 +337,6 @@ pub enum JobOutput {
     /// move undone.
     ShelfMoved(Box<crate::runtime::MovedShelf>),
     ShelfMoveUndone(Box<crate::runtime::MovedShelf>),
-    /// Shelves dropped in one step (`Runtime::discard_shelves`), and stored
-    /// back by its undo.
-    ShelvesDropped(Vec<crate::runtime::DroppedShelf>),
-    ShelfDropsUndone(Vec<crate::runtime::DroppedShelf>),
-    /// The shelves Clean up shelves offers (`Runtime::load_shelf_cleanup`).
-    ShelfCleanup(Vec<crate::runtime::ShelfCandidate>),
     /// A branch renamed in gitbello (its shelves follow), and the rename
     /// undone (`Runtime::undo_rename_branch`).
     BranchRenamed(Box<crate::runtime::BranchRename>),
@@ -1355,16 +1353,17 @@ fn worker(inner: &Inner) {
         let succeeded = result.is_ok();
         // A shelf swap completes without cancellation once it starts writing.
         // Deliver that committed result (including Undo) even if cancellation
-        // was requested during its final steps; and a run of commit groups'
-        // outcome, which says which commits landed before it stopped.
+        // was requested during its final steps; a clean up's, which says what
+        // went before it stopped; and a run of commit groups' outcome,
+        // which says which commits landed.
         let committed_shelf = matches!(
             &result,
             Ok(JobOutput::ShelfChanged { .. }
                 | JobOutput::ShelfUndone(_)
                 | JobOutput::ShelfMoved(_)
                 | JobOutput::ShelfMoveUndone(_)
-                | JobOutput::ShelvesDropped(_)
-                | JobOutput::ShelfDropsUndone(_)
+                | JobOutput::CleanedUp(_)
+                | JobOutput::CleanupUndone(_)
                 | JobOutput::BranchRenamed(_)
                 | JobOutput::BranchRenameUndone(_)
                 | JobOutput::RemoteRenamed { .. }

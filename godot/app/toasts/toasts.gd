@@ -528,6 +528,11 @@ func _on_git_error(repo_path: String, error: Dictionary) -> void:
 			int(error.get("run", 0)))
 
 
+## Opens `output` in the details window titled `title` (a toast's Details).
+func show_details(title: String, output: String) -> void:
+	_show_details(title, "", output, 0)
+
+
 func _show_details(title: String, command: String, output: String, run: int) -> void:
 	var details: ErrorDetails = ErrorDetails.new()
 	add_child(details)

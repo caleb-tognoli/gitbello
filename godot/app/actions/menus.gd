@@ -60,7 +60,7 @@ static func web_pages() -> Dictionary:
 ## checked out there, with `branch_scope`: see `ActionMenu.scope`), Pin (Unpin
 ## while it is pinned; the main one always is), then Move…
 ## (Locate… while its folder is missing), Lock beside Delete (a lock keeps the
-## worktree from being moved, deleted or pruned). A `finished` worktree (its
+## worktree from being moved or deleted). A `finished` worktree (its
 ## branch merged or gone) has Delete… first.
 static func worktree(branch_scope: Callable = Callable(), finished: bool = false) -> Array:
 	var out: Array = [&"worktree.remove", &""] if finished else []

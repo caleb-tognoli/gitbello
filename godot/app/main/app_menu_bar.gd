@@ -25,7 +25,7 @@ const MENUS: Array[Array] = [
 		["Open in", [&"repo.open_terminal", &"repo.show_in_file_manager"], {&"repo.open_terminal": "Terminal",
 			&"repo.show_in_file_manager": "File manager"}], &"",
 		&"operation.continue", &"operation.skip", &"operation.open_resolver", &"operation.abort", &"",
-		&"worktree.prune", &"repo.refresh"]],
+		&"repo.clean_up", &"repo.refresh"]],
 	["Worktree", [&"task.new", &"worktree.setup", &"",
 		["Sync", [&"sync.pull", &"sync.pull_merge", &"sync.pull_rebase", &"sync.pull_ff_only", &"", &"sync.push",
 			&"sync.force_push", &"sync.create_pr"]],
@@ -35,7 +35,7 @@ const MENUS: Array[Array] = [
 		["Open in", [&"worktree.open_terminal", &"worktree.show_in_file_manager"], {
 			&"worktree.open_terminal": "Terminal", &"worktree.show_in_file_manager": "File manager"}],
 		&"worktree.copy_path", &"", &"worktree.pin", &"worktree.unpin", &"", &"worktree.move", &"worktree.locate", &"worktree.lock", &"worktree.unlock", &"",
-		&"worktree.cleanup", &"worktree.remove"]],
+		&"worktree.remove"]],
 	["Branch", [&"branch.switch", &"branch.new", &"", &"branch.merge", &"branch.compare", &"", &"branch.rename",
 		&"branch.set_upstream"]],
 	["Commit", [&"changes.commit", &"changes.commit_push", &"changes.commit_empty", &"commit.amend", &"changes.sign_off", &"changes.absorb", &"changes.new_group", &"commit.undo", &"changes.commit_identity", &"changes.commit_profiles", &"", &"commit.squash_selected", &"commit.cherry_pick_selected", &"commit.cherry_pick", &"commit.revert",

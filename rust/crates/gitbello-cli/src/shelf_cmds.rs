@@ -1,17 +1,16 @@
 //! Shelf operations as the app runs them (docs/SHELF_OPERATIONS.md):
-//! `shelf-cleanup` (read-only), `shelf-move`, `shelf-drop` and
-//! `rename-branch`, which rewrite the stash list: throwaway repos only.
+//! `shelf-move`, `shelf-drop` and `rename-branch`, which rewrite the stash
+//! list: throwaway repos only.
 
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 use anyhow::{bail, Result};
 use gitbello_core::backend::{CliBackend, GitBackend};
 use gitbello_core::git::CancelToken;
 use gitbello_core::ops::RefOp;
 use gitbello_core::repo::{shelves, Shelf};
-use gitbello_core::runtime::{cleanup_scan, drop_shelves, move_branch_shelves, move_one_shelf};
-use gitbello_core::worktrees::default_base;
+use gitbello_core::runtime::{drop_shelves, move_branch_shelves, move_one_shelf};
 
 use crate::repo_cmds::{print_command_log, runner};
 
@@ -48,68 +47,6 @@ fn print_shelves(backend: &CliBackend, repo: &Path) -> Result<()> {
     for shelf in shelves(&backend.stashes(repo, &CancelToken::new())?) {
         println!("  {}", describe(&shelf));
     }
-    Ok(())
-}
-
-/// `shelf-cleanup <root>`: what Clean up shelves offers, with the time.
-pub fn cleanup(args: &[String]) -> Result<()> {
-    let [repo] = args else {
-        bail!("shelf-cleanup needs exactly one repository path");
-    };
-    let repo = PathBuf::from(repo);
-    let backend = CliBackend::new(runner()?);
-    let cancel = CancelToken::new();
-    let started = Instant::now();
-    let refs = backend.refs(&repo, &cancel)?;
-    let remotes: Vec<String> = backend
-        .remotes(&repo, &cancel)?
-        .into_iter()
-        .map(|r| r.name)
-        .collect();
-    let remote = remotes
-        .iter()
-        .find(|r| *r == "origin")
-        .or_else(|| remotes.first())
-        .cloned();
-    let base = default_base(&refs, remote.as_deref());
-    let own = base.as_deref().map(|b| {
-        remote
-            .as_deref()
-            .and_then(|r| b.strip_prefix(&format!("{r}/")))
-            .unwrap_or(b)
-            .to_owned()
-    });
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    let found = cleanup_scan(
-        &backend,
-        &repo,
-        base.as_deref().zip(own.as_deref()),
-        now,
-        &cancel,
-    )?;
-    println!("base: {}", base.as_deref().unwrap_or("none"));
-    if found.is_empty() {
-        println!("Nothing to clean up");
-    }
-    for c in &found {
-        let mut reasons = Vec::new();
-        for (on, reason) in [(c.gone, "gone"), (c.old, "old"), (c.merged, "merged")] {
-            if on {
-                reasons.push(reason);
-            }
-        }
-        let days = (now - c.shelf.time) / 86_400;
-        println!(
-            "{}  [{}] {} files, {days} days",
-            describe(&c.shelf),
-            reasons.join(", "),
-            c.files
-        );
-    }
-    println!("{} shelves in {:.0} ms", found.len(), ms(started));
-    print_command_log(&backend);
     Ok(())
 }
 

@@ -6,6 +6,17 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Clean up the repository
+- **Repository → Clean up…** lists what finished work leaves behind in one window: merged
+  branches with their worktree, remote branch and shelves, worktrees unused for two weeks,
+  worktrees whose folder is gone, and shelves that are old or whose branch was deleted.
+- Each part is a chip you turn on or off. What can't lose anything starts on, and Delete says
+  how much disk space the folders free.
+- With local changes in a worktree it asks once: shelve them or discard them.
+- **Undo** brings back every branch, remote branch and shelf in one step. The folders don't
+  come back.
+- It replaces Clean up merged worktrees, Prune missing worktrees and Clean up shelves.
+
 ### Home
 - **Repositories are one grid of cards** instead of Recent and a list of long rows: each
   repository is there once, last opened first. A card shows the branch with its changes and
@@ -96,9 +107,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   left end of its field, or with Alt+Up. It follows a branch as it moves.
 
 ### Deleting worktrees
-- Deleting a worktree that has changes can **shelve them first**, on by default: Delete worktree,
-  Delete branch and Clean up get a **Shelve changes** row, and the toast's **Show shelf** opens
-  the shelf. Untracked files are kept too, ignored ones not.
+- Deleting a worktree that has changes can **shelve them first**, on by default: Delete worktree
+  and Delete branch get a **Shelve changes** row, and the toast's **Show shelf** opens the shelf. Untracked files are kept too, ignored ones not.
 - Deleting the worktree on screen brings back the one you were in before, not always the main one.
 
 ### Pinned worktrees

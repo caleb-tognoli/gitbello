@@ -2061,6 +2061,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"text_color", &"ManageList", p.text_muted)
 	# A row only the remote has
 	theme.set_color(&"muted_color", &"ManageList", Color(p.text_muted, 0.7))
+	_add_cleanup(theme, p)
 	# Repository → Ignore rules…
 	theme.set_constant(&"width", &"IgnoreRulesDialog", 960)
 	theme.set_constant(&"height", &"IgnoreRulesDialog", 560)
@@ -3413,6 +3414,47 @@ static func _add_commit_group_chips(theme: Theme, p: Palette, margins: Vector4) 
 		theme.set_color(&"font_color", entry[0], entry[1])
 		theme.set_font_size(&"font_size", entry[0], 11)
 		theme.set_font(&"font", entry[0], bold_font())
+
+
+## Repository → Clean up… (`CleanupDialog`): sections of rows whose parts are
+## chips, filled while they go and dashed while they stay.
+static func _add_cleanup(theme: Theme, p: Palette) -> void:
+	theme.set_constant(&"width", &"CleanupDialog", 860)
+	theme.set_constant(&"height", &"CleanupDialog", 560)
+	_variation(theme, &"CleanupList", &"VBoxContainer")
+	theme.set_constant(&"separation", &"CleanupList", 0)
+	var ring: StyleBoxFlat = _box(Color.TRANSPARENT, 4, Vector4.ZERO, p.accent, 1)
+	_variation(theme, &"CleanupLine", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CleanupLine", _box(Color.TRANSPARENT, 0, Vector4(6, 4, 8, 4)))
+	theme.set_stylebox(&"focus", &"CleanupLine", ring)
+	theme.set_constant(&"line_height", &"CleanupLine", 24)
+	_variation(theme, &"CleanupLineRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"CleanupLineRow", 10)
+	_variation(theme, &"CleanupChipFlow", &"HFlowContainer")
+	theme.set_constant(&"h_separation", &"CleanupChipFlow", 6)
+	theme.set_constant(&"v_separation", &"CleanupChipFlow", 6)
+	var margins: Vector4 = Vector4(7, 2, 8, 2)
+	_variation(theme, &"CleanupChipOn", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CleanupChipOn", _box(Color(p.accent, 0.22), 4, margins, Color(p.accent, 0.55), 1))
+	_variation(theme, &"CleanupChipOnHover", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CleanupChipOnHover", _box(Color(p.accent, 0.32), 4, margins, p.accent, 1))
+	_variation(theme, &"CleanupChipOff", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CleanupChipOff", _box(Color.TRANSPARENT, 4, margins))
+	_variation(theme, &"CleanupChipOffHover", &"PanelContainer")
+	theme.set_stylebox(&"panel", &"CleanupChipOffHover", _box(p.hovered, 4, margins))
+	theme.set_stylebox(&"focus", &"CleanupChip", ring)
+	theme.set_color(&"outline_color", &"CleanupChip", Color(p.text_muted, 0.6))
+	theme.set_constant(&"icon_size", &"CleanupChip", 16)
+	theme.set_constant(&"off_percent", &"CleanupChip", 65)
+	theme.set_constant(&"dash", &"CleanupChip", 3)
+	_variation(theme, &"CleanupChipRow", &"HBoxContainer")
+	theme.set_constant(&"separation", &"CleanupChipRow", 6)
+	for entry: Array in [[&"CleanupChipName", p.text], [&"CleanupChipNote", p.text_muted],
+			[&"CleanupChipWarning", p.modified], [&"CleanupReason", p.text_muted],
+			[&"CleanupReasonDone", p.added], [&"CleanupSection", p.text]]:
+		_variation(theme, entry[0], &"Label")
+		theme.set_color(&"font_color", entry[0], entry[1])
+	theme.set_font(&"font", &"CleanupSection", bold_font())
 
 
 static func _box(color: Color, radius: int = 0, margins: Vector4 = Vector4.ZERO,

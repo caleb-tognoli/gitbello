@@ -1,6 +1,6 @@
 # Per-file shelf actions
 
-Operations on a branch's shelves (following a renamed branch, moving a shelf, cleanup) are in [SHELF_OPERATIONS.md](SHELF_OPERATIONS.md).
+Operations on a branch's shelves (following a renamed branch, moving a shelf) are in [SHELF_OPERATIONS.md](SHELF_OPERATIONS.md).
 
 ## User-visible behavior
 

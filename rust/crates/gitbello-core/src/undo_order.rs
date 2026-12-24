@@ -1,8 +1,8 @@
 //! Which file-level undo is the newest: Edit → Undo (Ctrl+Z) takes
 //! back the latest of a discard, an ignore rule, a shelf discard, a
-//! conflict choice, a save of an edited file, a replace in Search and a
-//! deleted commit group. Each kind keeps its own stack in the repository's state;
-//! this records the order the entries were pushed in, and the job whose
+//! conflict choice, a save of an edited file, a replace in Search, a deleted
+//! commit group and a clean up. Each kind keeps its own stack in the
+//! repository's state; this records the order the entries were pushed in, and the job whose
 //! result pushed each one (a toast's Undo closes once its entry is gone).
 
 use crate::jobs::JobId;
@@ -21,10 +21,12 @@ pub enum UndoKind {
     /// An SSH host's file written over (or created) from its copy, or a
     /// copy's text discarded.
     HostCopy,
+    /// Branches, remote branches and shelves deleted by Clean up.
+    Cleanup,
 }
 
 impl UndoKind {
-    pub const ALL: [UndoKind; 8] = [
+    pub const ALL: [UndoKind; 9] = [
         UndoKind::Discard,
         UndoKind::IgnoreRule,
         UndoKind::ShelfDiscard,
@@ -33,6 +35,7 @@ impl UndoKind {
         UndoKind::SearchReplace,
         UndoKind::DeleteGroup,
         UndoKind::HostCopy,
+        UndoKind::Cleanup,
     ];
 
     /// The id GDScript maps to the kind's action.
@@ -46,6 +49,7 @@ impl UndoKind {
             UndoKind::SearchReplace => "search_replace",
             UndoKind::DeleteGroup => "delete_group",
             UndoKind::HostCopy => "host_copy",
+            UndoKind::Cleanup => "cleanup",
         }
     }
 
@@ -59,6 +63,7 @@ impl UndoKind {
             UndoKind::SearchReplace => 5,
             UndoKind::DeleteGroup => 6,
             UndoKind::HostCopy => 7,
+            UndoKind::Cleanup => 8,
         }
     }
 }

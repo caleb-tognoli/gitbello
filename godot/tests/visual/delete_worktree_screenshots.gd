@@ -4,11 +4,9 @@ extends Node
 ## loading spinner) and once it is (ticked, with its remote branch), an
 ## unmerged branch (unticked) and a click right on its check box, a detached
 ## worktree's commits kept as a renamed branch (and unticked: what is lost),
-## a rebasing worktree, Delete branch and Clean up on the squash-merged
-## branch, and the light theme (checking, with a crop, then checked); then a
+## a rebasing worktree, Delete branch on the squash-merged branch, and the light theme (checking, with a crop, then checked); then a
 ## worktree with changes, dark and light: Shelve changes ticked and not, in
-## Delete worktree, Delete branch and Clean up (its row there once the
-## worktree is ticked), the toast after the delete (2x crop) and the shelf
+## Delete worktree and Delete branch, the toast after the delete (2x crop) and the shelf
 ## its Show shelf opens. Each shot's line in the log says what the dialog's
 ## rows show.
 ## Builds its own repository (with a bare remote) in `--work` and deletes a
@@ -107,14 +105,10 @@ func _run() -> void:
 	await _shot_window(form, "rebasing")
 	form.hide()
 
-	# Delete branch and Clean up say the same of the squash-merged branch.
+	# Delete branch says the same of the squash-merged branch.
 	_page.ops().delete_branch("squashed")
 	await _until(func() -> bool: return form.visible and not "Checking…" in form.item_facts("branch"), 10.0)
 	await _shot_window(form, "delete-branch-squashed")
-	form.hide()
-	Actions.run_action(&"worktree.cleanup")
-	await _until(func() -> bool: return form.visible and form.field("delete_branches") != null, 20.0)
-	await _shot_window(form, "cleanup")
 	form.hide()
 
 	Actions.run_action(&"view.theme_light")
@@ -144,14 +138,6 @@ func _shelving(prefix: String, folder: String, branch: String) -> void:
 	_page.ops().delete_branch(branch)
 	await _until(func() -> bool: return form.visible and not "Checking…" in form.item_facts("branch"), 10.0)
 	await _shot_window(form, prefix + "shelve-delete-branch")
-	form.hide()
-	Actions.run_action(&"worktree.cleanup")
-	await _until(func() -> bool: return form.visible and form.field("delete_branches") != null, 20.0)
-	await _shot_window(form, prefix + "shelve-cleanup")
-	for i: int in 3:
-		if form.field("shelve%d" % i) != null:
-			(form.field("wt%d" % i) as CheckBox).button_pressed = true
-	await _shot_window(form, prefix + "shelve-cleanup-ticked")
 	form.hide()
 	await _open_delete(folder)
 	await _until(func() -> bool: return not "Checking…" in form.item_facts("delete_branch"), 10.0)

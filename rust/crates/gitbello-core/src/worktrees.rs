@@ -1,8 +1,6 @@
-//! Worktree helpers for the new-task and cleanup flows (UX.md): where a
-//! new task's worktree goes, which branch tasks start from, and which
-//! worktrees cleanup offers to remove.
+//! Worktree helpers (UX.md): where a new task's worktree goes, which branch
+//! tasks start from, and which worktrees' work is finished.
 
-use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -10,7 +8,6 @@ use crate::config::DEFAULT_WORKTREE_TEMPLATE;
 use crate::library::has_drive_letter;
 use crate::profiles::same_path;
 use crate::repo::{Ref, RefKind, Worktree};
-use crate::sidebar::Badge;
 use crate::ssh::Location;
 
 /// `feature/Login page` → `feature-Login-page`: one folder name, keeping
@@ -152,7 +149,7 @@ fn folder_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// Where new tasks start and what cleanup compares against, as a short ref
+/// Where new tasks start and what clean up compares against, as a short ref
 /// name: `remote`'s default branch (its `HEAD`, else `main` or `master`),
 /// else a local `main` or `master`.
 pub fn default_base(refs: &[Ref], remote: Option<&str>) -> Option<String> {
@@ -176,7 +173,7 @@ pub fn default_base(refs: &[Ref], remote: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why cleanup offers a worktree.
+/// Why a branch's work is finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CleanupReason {
     /// Its branch is merged into the base.
@@ -185,22 +182,6 @@ pub enum CleanupReason {
     Squashed,
     /// Its branch's upstream was deleted (often after a squash merge).
     UpstreamGone,
-}
-
-/// A worktree the cleanup flow offers to remove.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CleanupCandidate {
-    pub path: PathBuf,
-    /// Short branch name.
-    pub branch: String,
-    pub reason: CleanupReason,
-    /// Changed files, when known (removing it shelves or discards them).
-    pub changed: Option<usize>,
-    /// Of them, the conflicted ones: git can't shelve while there are any.
-    pub conflicts: usize,
-    /// Commits not on the upstream (when it still has one).
-    pub ahead: u32,
-    pub locked: bool,
 }
 
 /// What tells finished work: the base (`origin/main`), the full names of the
@@ -298,36 +279,6 @@ pub fn finished_worktrees(
                 path: wt.path.clone(),
                 reason,
                 into,
-            })
-        })
-        .collect()
-}
-
-/// Linked worktrees whose work is finished (see [`finish_reason`]), except
-/// `current`, with what removing them would discard.
-pub fn cleanup_candidates(
-    worktrees: &[Worktree],
-    refs: &[Ref],
-    into: &MergedInto,
-    badges: &HashMap<PathBuf, Badge>,
-    current: &Path,
-) -> Vec<CleanupCandidate> {
-    let same = |a: &Path, b: &Path| a.components().eq(b.components());
-    worktrees
-        .iter()
-        .filter(|wt| !same(&wt.path, current))
-        .filter_map(|wt| {
-            let reason = finish_reason(wt, refs, into)?;
-            let full = wt.branch.as_deref()?;
-            let r = branch_ref(refs, full);
-            Some(CleanupCandidate {
-                path: wt.path.clone(),
-                branch: wt.branch_name()?.to_owned(),
-                reason,
-                changed: badges.get(&wt.path).map(|b| b.changed),
-                conflicts: badges.get(&wt.path).map_or(0, |b| b.conflicts),
-                ahead: r.map_or(0, |r| r.tracking.ahead),
-                locked: wt.locked.is_some(),
             })
         })
         .collect()
@@ -630,7 +581,7 @@ mod tests {
     }
 
     #[test]
-    fn cleanup_offers_merged_and_gone_linked_worktrees() {
+    fn finished_marks_merged_and_gone_linked_worktrees() {
         let wt = |path: &str, branch: Option<&str>| Worktree {
             path: PathBuf::from(path),
             head: Some("a".into()),
@@ -676,14 +627,6 @@ mod tests {
         .iter()
         .map(|b| format!("refs/heads/{b}"))
         .collect();
-        let badges: HashMap<PathBuf, Badge> = [(
-            PathBuf::from("/w/done"),
-            Badge {
-                changed: 3,
-                ..Badge::default()
-            },
-        )]
-        .into();
         let squashed = ["refs/heads/squash-merged".to_owned()];
         // `fresh` was made from the base and has no commit yet.
         let line = ["fresh-tip".to_owned()];
@@ -693,21 +636,6 @@ mod tests {
             squashed: &squashed,
             line: &line,
         };
-        let found = cleanup_candidates(&worktrees, &refs, &into, &badges, Path::new("/w/current"));
-        let summary: Vec<(&str, CleanupReason, Option<usize>, u32, bool)> = found
-            .iter()
-            .map(|c| (c.branch.as_str(), c.reason, c.changed, c.ahead, c.locked))
-            .collect();
-        assert_eq!(
-            summary,
-            [
-                ("done", CleanupReason::Merged, Some(3), 0, false),
-                ("squashed", CleanupReason::UpstreamGone, None, 2, false),
-                ("squash-merged", CleanupReason::Squashed, None, 0, false),
-                ("done-too", CleanupReason::Merged, None, 0, true),
-            ]
-        );
-        // The marker's list: the same worktrees, the current one too.
         let finished: Vec<(String, CleanupReason, String)> =
             finished_worktrees(&worktrees, &refs, &into)
                 .into_iter()

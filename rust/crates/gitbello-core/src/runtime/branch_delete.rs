@@ -579,9 +579,49 @@ fn push_delete(
     });
     match backend.sync(toplevel, &push, progress, cancel) {
         Ok(()) => Ok(true),
-        Err(err) if err.stderr.contains("remote ref does not exist") => Ok(false),
+        Err(err) if gone_on_remote(&err) => Ok(false),
         Err(err) => Err(err),
     }
+}
+
+/// The delete push failed because the remote does not have the branch.
+fn gone_on_remote(err: &GitError) -> bool {
+    err.stderr.contains("remote ref does not exist")
+}
+
+/// `result` of the push that deleted `target`: one the remote had lost
+/// already counts as deleted, and its stale remote branch is forgotten. A
+/// push with a lease says `stale info` for that and for one that moved
+/// alike, so the remote is asked.
+pub(super) fn push_deleted(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    target: &RemoteBranch,
+    result: Result<(), GitError>,
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
+    let Err(err) = result else {
+        return Ok(());
+    };
+    let refused = err.stderr.contains("stale info");
+    if refused && backend.remote_has_branch(toplevel, &target.remote, &target.branch, cancel)? {
+        return Err(GitError::new(
+            err.command,
+            GitErrorKind::Stale,
+            format!(
+                "error: '{}' changed since the last fetch",
+                target.short_name()
+            ),
+        ));
+    }
+    if !refused && !gone_on_remote(&err) {
+        return Err(err);
+    }
+    let forget = RefOp::DeleteRef {
+        name: target.tracking_ref(),
+    };
+    let _ = backend.ref_op(toplevel, &forget, cancel);
+    Ok(())
 }
 
 /// The work of [`Runtime::undo_branch_delete`].
@@ -593,24 +633,7 @@ fn undo_job(
     cancel: &CancelToken,
 ) -> Result<(), GitError> {
     if let Some((name, oid)) = &deleted.branch {
-        match backend.resolve(toplevel, &format!("refs/heads/{name}"), cancel)? {
-            Some(now) if now == *oid => {}
-            Some(_) => {
-                return Err(GitError::new(
-                    "undo branch delete",
-                    GitErrorKind::AlreadyExists,
-                    format!("fatal: a branch named '{name}' already exists"),
-                ))
-            }
-            None => {
-                let create = RefOp::CreateBranch {
-                    name: name.clone(),
-                    start: oid.clone(),
-                    checkout: false,
-                };
-                backend.ref_op(toplevel, &create, cancel)?;
-            }
-        }
+        restore_branch(backend, toplevel, name, oid, cancel)?;
     }
     if let Some((target, oid)) = &deleted.remote {
         let push = SyncOp::Push(PushSpec {
@@ -622,16 +645,55 @@ fn undo_job(
         backend.sync(toplevel, &push, progress, cancel)?;
     }
     if let (Some((name, _)), Some(upstream)) = (&deleted.branch, &deleted.upstream) {
-        if backend
-            .resolve(toplevel, &upstream.tracking_ref(), cancel)?
-            .is_some()
-        {
-            let track = RefOp::SetUpstream {
-                branch: name.clone(),
-                upstream: Some(upstream.short_name()),
-            };
-            backend.ref_op(toplevel, &track, cancel)?;
-        }
+        restore_upstream(backend, toplevel, name, upstream, cancel)?;
     }
     Ok(())
+}
+
+/// Makes branch `name` at `oid` again (fine when it is there already),
+/// refused when another branch took the name.
+pub(super) fn restore_branch(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    name: &str,
+    oid: &str,
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
+    match backend.resolve(toplevel, &format!("refs/heads/{name}"), cancel)? {
+        Some(now) if now == oid => Ok(()),
+        Some(_) => Err(GitError::new(
+            "undo branch delete",
+            GitErrorKind::AlreadyExists,
+            format!("fatal: a branch named '{name}' already exists"),
+        )),
+        None => {
+            let create = RefOp::CreateBranch {
+                name: name.to_owned(),
+                start: oid.to_owned(),
+                checkout: false,
+            };
+            backend.ref_op(toplevel, &create, cancel).map(drop)
+        }
+    }
+}
+
+/// Makes branch `name` follow `upstream` again, while that exists.
+pub(super) fn restore_upstream(
+    backend: &dyn GitBackend,
+    toplevel: &Path,
+    name: &str,
+    upstream: &RemoteBranch,
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
+    if backend
+        .resolve(toplevel, &upstream.tracking_ref(), cancel)?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let track = RefOp::SetUpstream {
+        branch: name.to_owned(),
+        upstream: Some(upstream.short_name()),
+    };
+    backend.ref_op(toplevel, &track, cancel).map(drop)
 }

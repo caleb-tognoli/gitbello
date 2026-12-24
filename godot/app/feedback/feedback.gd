@@ -47,7 +47,8 @@ const VERBS: Dictionary[String, String] = {
 	"undo commit": "Undoing the commit",
 	"commit": "Committing",
 	"new task": "Creating the worktree",
-	"clean up worktrees": "Cleaning up",
+	"clean up": "Cleaning up",
+	"undo clean up": "Restoring",
 	"add worktree": "Adding the worktree",
 	"remove worktree": "Removing the worktree",
 }
