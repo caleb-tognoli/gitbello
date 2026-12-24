@@ -18,7 +18,7 @@ use gitbello_core::jobs::{RefreshKind, RefreshSet};
 use gitbello_core::ops::{NewWorktree, WorktreeOp, WorktreeStart};
 use gitbello_core::repo::Operation;
 use gitbello_core::runtime::{
-    normalize, CreatedWorktree, JobState, Runtime, RuntimeEvent, FETCH_TIMEOUT,
+    normalize, CreatedWorktree, JobState, Runtime, RuntimeEvent, WorktreeRemoval, FETCH_TIMEOUT,
 };
 use gitbello_core::worktree_setup::WorktreeSetup;
 use gitbello_core::worktrees::{worktree_path, CleanupReason};
@@ -800,9 +800,15 @@ fn finished_worktrees_follow_the_refs_and_cleanup_removes_them() {
 
     // Without force the dirty one fails; the others still go.
     let items = vec![
-        (merged.clone(), "merged".to_owned(), false),
-        (gone.clone(), "gone".to_owned(), false),
-        (dirty.clone(), "dirty".to_owned(), false),
+        (
+            WorktreeRemoval::new(merged.clone(), false),
+            "merged".to_owned(),
+        ),
+        (WorktreeRemoval::new(gone.clone(), false), "gone".to_owned()),
+        (
+            WorktreeRemoval::new(dirty.clone(), false),
+            "dirty".to_owned(),
+        ),
     ];
     let err =
         outcome(&mut rt, &key, |rt| rt.cleanup(&key, items, true, false)).expect("dirty refuses");

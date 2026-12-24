@@ -389,16 +389,30 @@ func run() -> void:
 	expect(await wait_until(func() -> bool:
 		return session.worktrees().filter(func(wt: Dictionary) -> bool:
 			return StatusMarker.is_finished(wt)).size() == 2), "both show as finished once merged")
+	write_file(String(_worktree(session, "repo-10-feature")["path"]).path_join("draft.txt"), "draft\n")
+	session.refresh()
+	expect(await wait_until(func() -> bool: return int(_worktree(session, "repo-10-feature").get("changed", 0)) == 1),
+			"one has a change")
 	expect(Actions.run_action(&"worktree.cleanup"), "cleanup runs")
 	expect(await wait_until(func() -> bool: return form.visible and form.field("delete_branches") != null),
 			"cleanup lists merged worktrees")
 	expect(form.field("wt0") != null and form.field("wt1") != null, "both worktrees are offered")
+	var dirty: String = "0" if form.field("shelve0") != null else "1"
+	var pick: CheckBox = form.field("wt" + dirty) as CheckBox
+	var shelve: CheckBox = form.field("shelve" + dirty) as CheckBox
+	expect(shelve != null and not pick.button_pressed and not shelve.is_visible_in_tree(),
+			"the one with a change is not ticked")
+	pick.button_pressed = true
+	expect(shelve != null and shelve.button_pressed and shelve.is_visible_in_tree(),
+			"ticked, it offers to shelve the change")
 	expect(form.submit(), "cleanup submitted")
 	expect(await wait_until(func() -> bool: return session.worktrees().size() == 1), "both worktrees were removed")
 	expect(await wait_until(func() -> bool: return page.views().size() == 1), "their views closed")
 	expect(await wait_until(func() -> bool: return strip.chips().size() == 1), "one chip left")
 	expect(await wait_until(func() -> bool: return not _has_branch(session, "task-one") and not _has_branch(session, "feature/login")),
 			"their branches were deleted")
+	expect(await wait_until(func() -> bool: return toasts.toast_names().has("1 file shelved")),
+			"the toast says the change was shelved: %s" % [toasts.toast_names()])
 
 	while main.tab_count() > 0:
 		main.close_tab(0)

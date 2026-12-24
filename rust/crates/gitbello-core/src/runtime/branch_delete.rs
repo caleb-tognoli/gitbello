@@ -80,12 +80,12 @@ pub struct WorktreeDeleteInfo {
 
 /// One delete ([`Runtime::delete_branch`]): the local `branch` (none for a
 /// remote branch alone), `remote` on its remote too, after removing
-/// `worktree` (`(path, force)`).
+/// `worktree`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BranchDelete {
     pub branch: Option<String>,
     pub remote: Option<RemoteBranch>,
-    pub worktree: Option<(PathBuf, bool)>,
+    pub worktree: Option<WorktreeRemoval>,
 }
 
 impl BranchDelete {
@@ -312,46 +312,6 @@ impl Runtime {
         Some(job)
     }
 
-    /// Removes worktree `path` (`force` discarding its changes or lock) as
-    /// [`WorktreeOp::Remove`] does, first keeping commit `oid` as new branch
-    /// `keep` (unless it already is: trying again after a failure). Label
-    /// `remove worktree`.
-    pub fn remove_worktree_keeping(
-        &self,
-        key: &Path,
-        path: PathBuf,
-        force: bool,
-        keep: String,
-        oid: String,
-    ) -> Option<JobId> {
-        let toplevel = self.toplevel_of(key)?;
-        self.repos.get(key).filter(|s| s.is_ready())?;
-        let leftovers = self.leftover_worktrees.clone();
-        let label = WorktreeOp::Remove {
-            path: path.clone(),
-            force,
-        }
-        .label();
-        Some(
-            self.scheduler
-                .submit(JobSpec::write(key, label, worktree_refresh(), move |ctx| {
-                    let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
-                    ctx.about(crate::ops::worktree_object(&path));
-                    let full = format!("refs/heads/{keep}");
-                    if backend.resolve(&toplevel, &full, cancel)?.as_deref() != Some(oid.as_str()) {
-                        let create = RefOp::CreateBranch {
-                            name: keep,
-                            start: oid,
-                            checkout: false,
-                        };
-                        backend.ref_op(&toplevel, &create, cancel)?;
-                    }
-                    remove_worktree(backend, repo, &path, force, &leftovers, cancel)
-                        .map(|()| JobOutput::Done)
-                })),
-        )
-    }
-
     /// Deletes what `delete` names: its worktree first (stopping if that
     /// fails), then the remote branch (a remote that no longer has it is
     /// fine; a failure keeps the local branch), then the local branch, merged
@@ -373,17 +333,16 @@ impl Runtime {
             .as_deref()
             .and_then(|b| state.upstream_of(b))
             .map(|(remote, branch)| RemoteBranch { remote, branch });
-        let leftovers = self.leftover_worktrees.clone();
+        let removals = self.removals();
         let label = if delete.branch.is_some() {
             DELETE_BRANCH_JOB_LABEL
         } else {
             DELETE_REMOTE_BRANCH_JOB_LABEL
         };
-        let refresh = if delete.worktree.is_some() {
-            worktree_refresh()
-        } else {
-            RefreshSet::EMPTY.with(RefreshKind::Refs)
-        };
+        let refresh = delete.worktree.as_ref().map_or_else(
+            || RefreshSet::EMPTY.with(RefreshKind::Refs),
+            WorktreeRemoval::refresh,
+        );
         Some(
             self.scheduler
                 .submit(JobSpec::write(key, label, refresh, move |ctx| {
@@ -391,7 +350,7 @@ impl Runtime {
                     let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
                     let progress = Box::new(ctx.progress_sink());
                     delete_job(
-                        backend, repo, &toplevel, &delete, upstream, &leftovers, progress, cancel,
+                        backend, repo, &toplevel, &delete, upstream, &removals, progress, cancel,
                     )
                     .map(|deleted| JobOutput::BranchDeleted(Box::new(deleted)))
                 })),
@@ -544,7 +503,7 @@ pub(super) fn delete_job(
     toplevel: &Path,
     delete: &BranchDelete,
     upstream: Option<RemoteBranch>,
-    leftovers: &Mutex<HashSet<PathBuf>>,
+    removals: &Removals,
     progress: crate::backend::ProgressSink,
     cancel: &CancelToken,
 ) -> Result<DeletedBranch, GitError> {
@@ -562,8 +521,8 @@ pub(super) fn delete_job(
         }
         None => None,
     };
-    if let Some((path, force)) = &delete.worktree {
-        remove_worktree(backend, repo, path, *force, leftovers, cancel)?;
+    if let Some(removal) = &delete.worktree {
+        remove_shelving(backend, repo, removal, None, removals, cancel)?;
     }
     let mut remote = None;
     if let Some(target) = &delete.remote {

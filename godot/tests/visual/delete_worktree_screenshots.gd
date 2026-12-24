@@ -5,8 +5,12 @@ extends Node
 ## unmerged branch (unticked) and a click right on its check box, a detached
 ## worktree's commits kept as a renamed branch (and unticked: what is lost),
 ## a rebasing worktree, Delete branch and Clean up on the squash-merged
-## branch, and the light theme (checking, with a crop, then checked). Each
-## shot's line in the log says what the dialog's rows show.
+## branch, and the light theme (checking, with a crop, then checked); then a
+## worktree with changes, dark and light: Shelve changes ticked and not, in
+## Delete worktree, Delete branch and Clean up (its row there once the
+## worktree is ticked), the toast after the delete (2x crop) and the shelf
+## its Show shelf opens. Each shot's line in the log says what the dialog's
+## rows show.
 ## Builds its own repository (with a bare remote) in `--work` and deletes a
 ## worktree there: an empty throwaway folder only, with `GITBELLO_CONFIG`
 ## and `GIT_CONFIG_GLOBAL` set to scratch files.
@@ -49,7 +53,7 @@ func _run() -> void:
 	Actions.run_action(&"view.theme_dark")
 	_page = _main.open_repo(repo)
 	var loaded: Callable = func() -> bool:
-		return _session().is_ready() and _session().worktrees().size() == 5 and not _session().branch_refs().is_empty()
+		return _session().is_ready() and _session().worktrees().size() == 7 and not _session().branch_refs().is_empty()
 	await _until(loaded)
 	await _frames(30)
 	var form: FormDialog = _page.ops().form()
@@ -91,7 +95,7 @@ func _run() -> void:
 	rename.text_changed.emit(rename.text)
 	await _shot_window(form, "detached-renamed")
 	form.submit()
-	await _until(func() -> bool: return _session().worktrees().size() == 4 and _has_branch("spike/kept"), 30.0)
+	await _until(func() -> bool: return _session().worktrees().size() == 6 and _has_branch("spike/kept"), 30.0)
 	await _frames(20)
 	await _shot("detached-kept", "branches: %s" % [_branches()])
 
@@ -121,8 +125,57 @@ func _run() -> void:
 	await _until(func() -> bool: return not "Checking…" in form.item_facts("delete_branch"), 10.0)
 	await _shot_window(form, "light")
 	form.hide()
+
+	for theme: String in ["dark", "light"]:
+		Actions.run_action(StringName("view.theme_" + theme))
+		await _frames(10)
+		await _shelving("" if theme == "dark" else "light-", "wt-login-form" if theme == "dark" else "wt-theme-colors",
+				"login-form" if theme == "dark" else "theme-colors")
 	Actions.run_action(&"view.theme_dark")
 	get_tree().quit(0)
+
+
+## Deleting worktree `folder` of `branch`, squash-merged with three changed
+## files, through every form, then its toast and its shelf.
+func _shelving(prefix: String, folder: String, branch: String) -> void:
+	var form: FormDialog = _page.ops().form()
+	_session().refresh()
+	await _until(func() -> bool: return int(_worktree(folder).get("changed", 0)) == 3)
+	_page.ops().delete_branch(branch)
+	await _until(func() -> bool: return form.visible and not "Checking…" in form.item_facts("branch"), 10.0)
+	await _shot_window(form, prefix + "shelve-delete-branch")
+	form.hide()
+	Actions.run_action(&"worktree.cleanup")
+	await _until(func() -> bool: return form.visible and form.field("delete_branches") != null, 20.0)
+	await _shot_window(form, prefix + "shelve-cleanup")
+	for i: int in 3:
+		if form.field("shelve%d" % i) != null:
+			(form.field("wt%d" % i) as CheckBox).button_pressed = true
+	await _shot_window(form, prefix + "shelve-cleanup-ticked")
+	form.hide()
+	await _open_delete(folder)
+	await _until(func() -> bool: return not "Checking…" in form.item_facts("delete_branch"), 10.0)
+	(form.field("shelve") as CheckBox).button_pressed = false
+	await _shot_window(form, prefix + "shelve-unticked")
+	(form.field("shelve") as CheckBox).button_pressed = true
+	await _shot_window(form, prefix + "shelve")
+	_main.toasts().close_all()
+	form.submit()
+	await _until(func() -> bool: return "Show shelf" in _main.toasts().fix_labels())
+	await _frames(30)
+	await _shot(prefix + "shelved-toast", "%s · %s" % [_main.toasts().toast_names(), _main.toasts().fix_labels()])
+	var image: Image = root.get_texture().get_image()
+	var size: Vector2i = image.get_size()
+	var part: Image = image.get_region(Rect2i(size.x - 520, size.y - 220, 520, 220))
+	part.resize(1040, 440, Image.INTERPOLATE_NEAREST)
+	_step += 1
+	part.save_png(_out.path_join("%02d-%sshelved-toast-crop.png" % [_step, prefix]))
+	_main.toasts().press_fix("Show shelf")
+	var changes: ChangesView = _page.active_view().changes()
+	await _until(func() -> bool: return changes.diff_view().row_count() > 0, 10.0)
+	await _shot(prefix + "shelf-shown", "%s · %s, %d diff rows" % [changes.selected_shelf().get("name", ""),
+			changes.selected_shelf_file(), changes.diff_view().row_count()])
+	_page.active_view().show_view(WorktreeView.View.HISTORY)
 
 
 ## Opens the Delete worktree dialog of the worktree in folder `folder` the
@@ -131,7 +184,8 @@ func _open_delete(folder: String) -> void:
 	var wt: Dictionary = _worktree(folder)
 	_page.strip().worktree_menu_requested.emit(wt, Vector2(400, 60))
 	await _frames(2)
-	_page.press_menu("Delete…")
+	# By id: the Branch submenu has a Delete… of its own, listed first.
+	_page.press_menu_id(&"worktree.remove")
 	await _until(func() -> bool: return _page.ops().form().visible, 10.0)
 
 
@@ -178,6 +232,19 @@ func _build_repo(work: String, repo: String) -> void:
 	_commit(repo, "Login (#12)")
 	_write(repo, "README.md", "# App\n\nA git client.\n")
 	_commit(repo, "Describe the app")
+	# Squash-merged too, their worktrees with three changed files.
+	for branch: String in ["login-form", "theme-colors"]:
+		_git(repo, ["switch", "-q", "-c", branch, "main"])
+		_write(repo, branch + ".txt", "1\n2\n")
+		_commit(repo, "Add " + branch)
+		_git(repo, ["switch", "-q", "main"])
+		_git(repo, ["merge", "--squash", "-q", branch])
+		_commit(repo, "Add %s (#13)" % branch)
+		_git(repo, ["worktree", "add", "-q", "../wt-" + branch, branch])
+		var worktree: String = work.path_join("wt-" + branch)
+		_write(worktree, branch + ".txt", "1\n2\nedited\n")
+		_write(worktree, "README.md", "# App, edited\n")
+		_write(worktree, "notes.txt", "a new file\n")
 	_git(repo, ["push", "-q", "origin", "main"])
 	_git(repo, ["worktree", "add", "-q", "../wt-squashed", "squashed"])
 	_git(repo, ["worktree", "add", "-q", "../wt-feature", "feature"])
@@ -232,7 +299,8 @@ func _has_branch(branch: String) -> bool:
 ## What the dialog's rows show: each field's tick and facts.
 func _rows(form: FormDialog) -> String:
 	var parts: PackedStringArray = PackedStringArray()
-	for key: String in ["folder", "branch", "delete_branch", "remote", "keep"]:
+	for key: String in ["folder", "branch", "shelve", "delete_branch", "remote", "keep", "wt0", "shelve0", "wt1", "shelve1",
+			"wt2", "shelve2"]:
 		var check: CheckBox = form.field(key) as CheckBox
 		if check != null and check.is_visible_in_tree():
 			parts.append("%s %s %s %s" % [key, "[x]" if check.button_pressed else "[ ]",

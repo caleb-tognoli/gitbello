@@ -10,7 +10,9 @@ use std::path::Path;
 use gitbello_core::backend::{CliBackend, ContentMerge, GitBackend};
 use gitbello_core::git::CancelToken;
 use gitbello_core::repo::Operation;
-use gitbello_core::runtime::{BranchDeleteInfo, Runtime, RuntimeEvent, WorktreeDeleteInfo};
+use gitbello_core::runtime::{
+    BranchDeleteInfo, Runtime, RuntimeEvent, WorktreeDeleteInfo, WorktreeRemoval,
+};
 use gitbello_core::worktrees::CleanupReason;
 use support::rt::{open, poll_until, settle, succeed};
 use support::{path_arg, TestRepo};
@@ -240,7 +242,11 @@ fn rebasing_and_detached_worktrees_tell_the_delete_dialog() {
     assert_eq!(info.operation, None, "detached");
     assert_eq!(info.branch, None, "detached");
     assert_eq!(info.head.as_deref(), Some(head.as_str()), "detached");
-    let job = rt.remove_worktree_keeping(&key, wt.clone(), false, "rescued".into(), head.clone());
+    let job = rt.delete_worktree(
+        &key,
+        WorktreeRemoval::new(wt.clone(), false),
+        Some(("rescued".into(), head.clone())),
+    );
     succeed(&mut rt, &key, job);
     assert!(!wt.exists(), "detached: removed");
     assert_eq!(

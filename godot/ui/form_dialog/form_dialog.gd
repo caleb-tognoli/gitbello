@@ -520,6 +520,16 @@ func add_item(key: String, icon: StringName, text: String, value: bool = true, f
 	return row.get_meta(&"check") as CheckBox
 
 
+## A row like `add_item`'s for something the form also does ("Shelve
+## changes"): its text reads as a label, not as a name in a chip.
+func add_option(key: String, icon: StringName, text: String, value: bool = true, facts: Array = [],
+		indent: bool = false, tooltip: String = "") -> CheckBox:
+	var row: HBoxContainer = _item_row(key, icon, text, value, false, facts, indent, tooltip, "", "", "", false)
+	_add_label("")
+	_box.add_child(row)
+	return row.get_meta(&"check") as CheckBox
+
+
 ## A row like `add_item`'s without a check box: something a confirmation
 ## names that cannot be left out (nothing there to tick).
 func add_plain_item(icon: StringName, text: String, facts: Array = [], tooltip: String = "") -> void:
@@ -635,7 +645,7 @@ func _collect_item_icon_colors(node: Node, out: Array[Color]) -> void:
 
 func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: bool,
 		facts: Array, indent: bool, tooltip: String, rename_key: String = "", lead: String = "",
-		code: String = "") -> HBoxContainer:
+		code: String = "", chip_shown: bool = true) -> HBoxContainer:
 	var row: HBoxContainer = HBoxContainer.new()
 	row.tooltip_text = tooltip
 	var check: CheckBox = CheckBox.new()
@@ -660,6 +670,8 @@ func _item_row(key: String, icon: StringName, text: String, value: bool, fixed: 
 	row.set_meta(&"icon", icon_rect)
 	var chip: PanelContainer = PanelContainer.new()
 	chip.theme_type_variation = &"RefChip"
+	if not chip_shown:
+		chip.add_theme_stylebox_override(&"panel", StyleBoxEmpty.new())
 	chip.mouse_filter = Control.MOUSE_FILTER_PASS
 	var chip_row: HBoxContainer = HBoxContainer.new()
 	chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE

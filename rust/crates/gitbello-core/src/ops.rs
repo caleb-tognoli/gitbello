@@ -457,7 +457,7 @@ impl WorktreeOp {
     pub fn label(&self) -> &'static str {
         match self {
             Self::Add { .. } => "add worktree",
-            Self::Remove { .. } => "remove worktree",
+            Self::Remove { .. } => REMOVE_WORKTREE_JOB_LABEL,
             Self::Lock { .. } => "lock worktree",
             Self::Unlock { .. } => "unlock worktree",
             Self::Prune => "prune worktrees",
@@ -495,6 +495,7 @@ pub const UNDO_NEW_WORKTREE_JOB_LABEL: &str = "undo new worktree";
 /// Restore in new worktree's step: the shelf restored in the created worktree.
 pub const RESTORE_SHELF_IN_WORKTREE_JOB_LABEL: &str = "restore shelf in new worktree";
 pub const CLEANUP_JOB_LABEL: &str = "clean up worktrees";
+pub const REMOVE_WORKTREE_JOB_LABEL: &str = "remove worktree";
 pub const FETCH_JOB_LABEL: &str = "fetch";
 pub const AUTO_FETCH_JOB_LABEL: &str = "auto-fetch";
 pub const PULL_JOB_LABEL: &str = "pull";

@@ -100,5 +100,6 @@ mod tags;
 mod tree_stream;
 mod trust;
 mod watch;
+mod worktree_delete;
 mod worktree_move;
 mod worktrees;

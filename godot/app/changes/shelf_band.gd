@@ -67,6 +67,8 @@ var _branch: String = ""
 var _remote_branches: PackedStringArray = PackedStringArray()
 var _selected_oid: String = ""
 var _replacement_oid: String = ""
+## The shelf to select once the stash list has it (`show_shelf`).
+var _wanted_oid: String = ""
 ## The rows shown: `{branch, shelves, gone}`, in order.
 var _shown_rows: Array[Dictionary] = []
 var _row_nodes: Array[HBoxContainer] = []
@@ -204,6 +206,17 @@ func select_shelf(oid: String) -> bool:
 	_select(oid)
 	reveal_selection()
 	return true
+
+
+## Selects shelf `oid` and scrolls it into view, as soon as the list has it
+## (a shelf just made arrives with the next stash list), without the filter
+## when that hides it.
+func show_shelf(oid: String) -> void:
+	_wanted_oid = oid
+	if _filter.text().is_empty():
+		_rebuild()
+	else:
+		_filter.set_text("")
 
 
 # --- What shows (tests, and the later Move to branch drag) ---------------------
@@ -362,6 +375,11 @@ func _rebuild() -> void:
 				_selected_oid = _replacement_oid
 				_replacement_oid = ""
 				break
+	var arrived: bool = not _wanted_oid.is_empty() and _shelves.any(func(shelf: Dictionary) -> bool:
+		return String(shelf["oid"]) == _wanted_oid)
+	if arrived:
+		_selected_oid = _wanted_oid
+		_wanted_oid = ""
 	var query: String = _filter.text().strip_edges().to_lower()
 	var rows: Array[Dictionary] = _rows_for(query)
 	var key: String = var_to_str([rows, _branch, _remote_branches, now])
@@ -372,6 +390,9 @@ func _rebuild() -> void:
 	if not _chips.has(_selected_oid):
 		_selected_oid = String((rows[0]["shelves"] as Array)[0]["oid"]) if not rows.is_empty() else ""
 	_select(_selected_oid)
+	# New rows are laid out by the next frame.
+	if arrived and not get_tree().process_frame.is_connected(reveal_selection):
+		get_tree().process_frame.connect(reveal_selection, CONNECT_ONE_SHOT)
 
 
 func _build(rows: Array[Dictionary]) -> void:

@@ -194,8 +194,10 @@ pub struct CleanupCandidate {
     /// Short branch name.
     pub branch: String,
     pub reason: CleanupReason,
-    /// Changed files, when known (removing it discards them).
+    /// Changed files, when known (removing it shelves or discards them).
     pub changed: Option<usize>,
+    /// Of them, the conflicted ones: git can't shelve while there are any.
+    pub conflicts: usize,
     /// Commits not on the upstream (when it still has one).
     pub ahead: u32,
     pub locked: bool,
@@ -323,6 +325,7 @@ pub fn cleanup_candidates(
                 branch: wt.branch_name()?.to_owned(),
                 reason,
                 changed: badges.get(&wt.path).map(|b| b.changed),
+                conflicts: badges.get(&wt.path).map_or(0, |b| b.conflicts),
                 ahead: r.map_or(0, |r| r.tracking.ahead),
                 locked: wt.locked.is_some(),
             })

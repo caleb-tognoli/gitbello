@@ -510,6 +510,7 @@ func open_repo(path: String, background: bool = false, at: int = -1) -> RepoTab:
 	page.setup(session)
 	page.state_changed.connect(_on_page_state.bind(page))
 	page.notice.connect(func(title: String, message: String) -> void: _toasts.show_toast(title, message))
+	page.front_requested.connect(func() -> void: _tabs.current_tab = _tab_of(page))
 	if background:
 		# Home filling the window gets its tab first, so it stays on screen.
 		if _tabs.tab_count == 0:

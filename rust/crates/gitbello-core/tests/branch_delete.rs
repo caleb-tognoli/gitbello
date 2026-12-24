@@ -9,7 +9,7 @@ use std::path::Path;
 
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::runtime::{
-    BranchDelete, BranchDeleteInfo, JobState, RemoteBranch, Runtime, RuntimeEvent,
+    BranchDelete, BranchDeleteInfo, JobState, RemoteBranch, Runtime, RuntimeEvent, WorktreeRemoval,
 };
 use support::rt::{finish, ok, open, poll_until, result};
 use support::{path_arg, TestRepo};
@@ -217,7 +217,7 @@ fn tells_what_is_lost_deletes_worktrees_and_never_overwrites_on_undo() {
     let delete = BranchDelete {
         branch: Some("wt".into()),
         remote: Some(origin("wt")),
-        worktree: Some((worktree.clone(), false)),
+        worktree: Some(WorktreeRemoval::new(worktree.clone(), false)),
     };
     ok(&mut rt, &key, |rt| rt.delete_branch(&key, delete));
     assert!(!worktree.exists(), "worktree: deleted");
@@ -235,7 +235,10 @@ fn tells_what_is_lost_deletes_worktrees_and_never_overwrites_on_undo() {
     let merged = repo.add_worktree("merged", "mérged");
     repo.git(&["push", "--quiet", "-u", "origin", "merged"]);
     support::rt::settle(&mut rt, &key);
-    let items = vec![(merged.clone(), "merged".to_owned(), false)];
+    let items = vec![(
+        WorktreeRemoval::new(merged.clone(), false),
+        "merged".to_owned(),
+    )];
     ok(&mut rt, &key, |rt| rt.cleanup(&key, items, true, true));
     assert!(!merged.exists(), "cleanup");
     assert!(!has_ref(&rt, &key, "refs/heads/merged"), "cleanup");

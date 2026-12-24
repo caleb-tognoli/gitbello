@@ -7,7 +7,9 @@ extends SmokeTest
 ## "Deleted worktree and branch" with both names; a detached worktree offers
 ## to keep its commits on no branch as a branch (renamed here); a rebasing
 ## worktree offers its branch, unticked, and says the rebase goes (those two
-## forms are cancelled: what a delete keeps is core's).
+## forms are cancelled: what a delete keeps is core's). A worktree with
+## changes, deleted while it shows, offers Shelve changes, ticked; the one
+## shown before it comes back, and its toast's Show shelf opens the shelf.
 
 const FORM: PackedScene = preload("res://ui/form_dialog/form_dialog.tscn")
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -33,6 +35,7 @@ func run() -> void:
 	await _squashed(page, session, form, main.toasts())
 	await _detached(page, session, form)
 	await _rebasing(page, session, form)
+	await _shelved(page, repo, main.toasts())
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	main.queue_free()
@@ -147,6 +150,42 @@ func _rebasing(page: RepoTab, session: RepoSession, form: FormDialog) -> void:
 	expect_eq(form.item_facts("delete_branch"), PackedStringArray(["1 not in main"]), "and says what is not in main")
 	expect("rebasing" in form.item_facts("folder"), "the folder says the rebase goes")
 	form.hide()
+
+
+func _shelved(page: RepoTab, repo: String, toasts: Toasts) -> void:
+	var rebasing: String = repo.path_join("../wt-rebasing").simplify_path()
+	var detached: String = repo.path_join("../wt-detached").simplify_path()
+	for path: String in [rebasing, detached]:
+		expect(page.show_worktree(path), "%s shows" % path.get_file())
+		expect(await wait_until(func() -> bool: return page.active_view().session.is_ready()), "and loads")
+	write_file(detached.path_join("draft.txt"), "draft\n")
+	var session: RepoSession = page.active_view().session
+	session.refresh()
+	expect(await wait_until(func() -> bool: return int(_worktree(session, "wt-detached").get("changed", 0)) == 1),
+			"the new file counts as a change")
+	expect(await _menu_for(page, session, "wt-detached"), "the shown worktree can be deleted")
+	var form: FormDialog = page.ops().form()
+	expect(await wait_until(func() -> bool: return form.visible and form.field("keep") != null), "the dialog opens")
+	var shelve: CheckBox = form.field("shelve") as CheckBox
+	expect(shelve != null and shelve.button_pressed, "shelving its changes is offered, ticked")
+	if shelve == null:
+		form.hide()
+		return
+	expect_eq(form.item_facts("shelve"), PackedStringArray(["1 file"]), "with the files it keeps")
+	expect(not "1 changed file" in form.item_facts("folder"), "the folder says nothing is lost")
+	shelve.button_pressed = false
+	expect_eq(form.item_facts("shelve"), PackedStringArray(["1 file lost"]), "unticked, it says what is lost")
+	shelve.button_pressed = true
+	expect(form.submit(), "delete submitted")
+	expect(await wait_until(func() -> bool: return toasts.toast_names().has("wt-detached, 1 file shelved")),
+			"the toast says the file is shelved: %s" % [toasts.toast_names()])
+	expect(Paths.same(page.active_view().worktree_path(), rebasing),
+			"the worktree shown before comes back: %s" % page.active_view().worktree_path())
+	expect(toasts.press_fix("Show shelf"), "it offers Show shelf: %s" % [toasts.fix_labels()])
+	expect(page.active_view().view == WorktreeView.View.SHELVES, "which opens Shelves")
+	expect(await wait_until(func() -> bool:
+		return String(page.active_view().changes().selected_shelf().get("name", "")) == "Left when deleting wt-detached"),
+			"on that shelf, once the list has it")
 
 
 ## `repo`: `main`; `squashed`, squash-merged into main, in worktree

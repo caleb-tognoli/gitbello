@@ -60,7 +60,7 @@ use crate::new_repo::{self, CloneOptions, CreateOptions, FIRST_COMMIT_MESSAGE};
 use crate::ops::{
     CheckoutChanges, CheckoutTarget, PullMode, PushSpec, RefOp, SyncOp, UpstreamRewrite,
     WorktreeOp, AUTO_FETCH_JOB_LABEL, CHECKOUT_JOB_LABEL, CLEANUP_JOB_LABEL, FETCH_JOB_LABEL,
-    PULL_JOB_LABEL, PUSH_JOB_LABEL,
+    PULL_JOB_LABEL, PUSH_JOB_LABEL, REMOVE_WORKTREE_JOB_LABEL,
 };
 use crate::repo::{
     shelf_message, shelves, Change, CommitDetails, FileChange, FileState, Head, Operation, Ref,
@@ -122,6 +122,7 @@ mod stream;
 mod tags;
 mod trust;
 mod web_pages;
+mod worktree_delete;
 mod worktree_move;
 use absorb::AbsorbState;
 pub use absorb::{ABSORB_CHECK_JOB_LABEL, FOLD_IN_CHECK_JOB_LABEL};
@@ -274,6 +275,8 @@ pub use tags::{
 pub use trust::TRUST_FOLDER_JOB_LABEL;
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
 pub use web_pages::{PullRequest, TagOnRemote, LOCAL_ONLY_JOB_LABEL};
+use worktree_delete::{remove_shelving, DeletedShelves, Removals};
+pub use worktree_delete::{DeletedWorktreeShelf, WorktreeRemoval};
 use worktree_move::SharedMoves;
 pub use worktree_move::{
     located_error, MovedWorktree, LOCATE_WORKTREE_JOB_LABEL, MOVE_WORKTREE_JOB_LABEL,
@@ -3201,6 +3204,8 @@ pub struct Runtime {
     /// Folders (normalized) of removed worktrees that git could not fully
     /// delete; removing one again deletes the rest.
     leftover_worktrees: Arc<Mutex<HashSet<PathBuf>>>,
+    /// The shelves deleted worktrees' changes went to.
+    deleted_shelves: DeletedShelves,
     /// Setups on SSH hosts that may still run after their connection was lost.
     lost_setups: new_worktree::LostSetups,
     /// Worktree moves and locates: results, and what Edit → Undo takes back.
@@ -3303,6 +3308,7 @@ impl Runtime {
             locations: HashMap::new(),
             default_branch: FALLBACK_DEFAULT_BRANCH.to_owned(),
             leftover_worktrees: Arc::default(),
+            deleted_shelves: DeletedShelves::default(),
             lost_setups: Arc::default(),
             worktree_moves: Arc::default(),
             fetch_timeout: FETCH_TIMEOUT,
@@ -6048,50 +6054,54 @@ impl Runtime {
         )
     }
 
-    /// Removes worktrees (`(path, branch, force)`; force discards local
-    /// changes) and, with `delete_branches`, their branches, with
+    /// Removes worktrees (each with its branch) and, with `delete_branches`, their branches, with
     /// `delete_remotes` also on their remote (where it still has them). Goes
     /// on past a failure and reports the first one.
     pub fn cleanup(
         &self,
         key: &Path,
-        items: Vec<(PathBuf, String, bool)>,
+        items: Vec<(WorktreeRemoval, String)>,
         delete_branches: bool,
         delete_remotes: bool,
     ) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
         let toplevel = state.toplevel.clone()?;
-        let items: Vec<(PathBuf, String, bool, Option<RemoteBranch>)> = items
+        let refresh = if items.iter().any(|(removal, _)| removal.shelve) {
+            worktree_refresh().with(RefreshKind::Stashes)
+        } else {
+            worktree_refresh()
+        };
+        let items: Vec<(WorktreeRemoval, String, Option<RemoteBranch>)> = items
             .into_iter()
-            .map(|(path, branch, force)| {
+            .map(|(removal, branch)| {
                 let remote = (delete_branches && delete_remotes)
                     .then(|| state.live_upstream(&branch))
                     .flatten();
-                (path, branch, force, remote)
+                (removal, branch, remote)
             })
             .collect();
-        let leftovers = self.leftover_worktrees.clone();
+        let removals = self.removals();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             CLEANUP_JOB_LABEL,
-            worktree_refresh(),
+            refresh,
             move |ctx| {
                 let (backend, repo, cancel) = (ctx.backend(), ctx.repo(), ctx.cancel_token());
                 let mut first_error = None;
-                for (path, branch, force, remote) in items {
+                for (removal, branch, remote) in items {
                     let result = if delete_branches {
                         let delete = BranchDelete {
                             branch: Some(branch),
                             remote,
-                            worktree: Some((path, force)),
+                            worktree: Some(removal),
                         };
                         let progress = Box::new(ctx.progress_sink());
                         branch_delete::delete_job(
-                            backend, repo, &toplevel, &delete, None, &leftovers, progress, cancel,
+                            backend, repo, &toplevel, &delete, None, &removals, progress, cancel,
                         )
                         .map(drop)
                     } else {
-                        remove_worktree(backend, repo, &path, force, &leftovers, cancel)
+                        remove_shelving(backend, repo, &removal, None, &removals, cancel)
                     };
                     if let Err(err) = result {
                         first_error.get_or_insert(err);
@@ -7385,6 +7395,10 @@ impl Runtime {
             MOVE_SHELF_JOB_LABEL,
             UNDO_SHELF_MOVE_JOB_LABEL,
             DISCARD_SHELVES_JOB_LABEL,
+            // A delete can shelve the worktree's changes first.
+            DELETE_BRANCH_JOB_LABEL,
+            REMOVE_WORKTREE_JOB_LABEL,
+            CLEANUP_JOB_LABEL,
         ]
         .contains(&label.as_str());
         let ignore_job = IGNORE_WRITE_LABELS.contains(&label.as_str());
@@ -7906,10 +7920,29 @@ fn remove_worktree(
     leftovers: &Mutex<HashSet<PathBuf>>,
     cancel: &CancelToken,
 ) -> Result<(), GitError> {
+    refuse_in_use(path)?;
+    remove_unused_worktree(backend, repo, path, force, leftovers, cancel)
+}
+
+/// Fails with [`GitErrorKind::InUse`] while programs run files from `path`.
+fn refuse_in_use(path: &Path) -> Result<(), GitError> {
     let users = processes_using(path);
-    if !users.is_empty() {
-        return Err(folder_error(path, GitErrorKind::InUse, &users, None));
+    if users.is_empty() {
+        Ok(())
+    } else {
+        Err(folder_error(path, GitErrorKind::InUse, &users, None))
     }
+}
+
+/// [`remove_worktree`] once nothing runs from the folder.
+fn remove_unused_worktree(
+    backend: &dyn GitBackend,
+    repo: &Path,
+    path: &Path,
+    force: bool,
+    leftovers: &Mutex<HashSet<PathBuf>>,
+    cancel: &CancelToken,
+) -> Result<(), GitError> {
     let key = normalize(path);
     let left = leftovers
         .lock()

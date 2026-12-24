@@ -9,6 +9,8 @@ extends Control
 signal state_changed()
 ## Something the user should read.
 signal notice(title: String, message: String)
+## Something in this tab was asked for from elsewhere (a toast): show it.
+signal front_requested()
 
 const WORKTREE_VIEW: PackedScene = preload("res://app/repo_tab/worktree_view.tscn")
 ## The selected worktree's session.
@@ -218,9 +220,10 @@ func has_worktree(path: String) -> bool:
 
 
 ## Closes the view (and session) of worktree `path`, if open; a closed
-## selected worktree hands over to the main one. Its views stay saved (a
-## moved worktree takes them along); `forget_worktree` drops them.
-func close_worktree(path: String) -> void:
+## selected worktree hands over to the main one, or `to_previous` to the one
+## shown before it while that is still there. Its views stay saved (a moved
+## worktree takes them along); `forget_worktree` drops them.
+func close_worktree(path: String, to_previous: bool = false) -> void:
 	var v: WorktreeView = view_for(path)
 	if v == null:
 		return
@@ -228,11 +231,16 @@ func close_worktree(path: String) -> void:
 	var was_active: bool = v == _active
 	# Read before the view goes: it may be the only one that knows.
 	var main: String = main_worktree()
+	var previous: String = previous_worktree() if to_previous else ""
+	if not previous.is_empty() and (Paths.same(previous, path) or bool(_listed(previous).get("prunable", false))):
+		previous = ""
 	_views.erase(v)
 	Core.close_session(v.session)
 	v.queue_free()
 	if was_active:
 		_active = null
+		if not previous.is_empty() and show_worktree(previous):
+			return
 		if not main.is_empty() and not Paths.same(main, path) and show_worktree(main):
 			return
 		if not _views.is_empty():
@@ -264,7 +272,7 @@ func close_all() -> void:
 ## the views saved for it.
 func forget_worktree(path: String) -> void:
 	var v: WorktreeView = view_for(path)
-	close_worktree(path)
+	close_worktree(path, true)
 	if v != null:
 		v.forget_views()
 
@@ -604,6 +612,7 @@ func _connect(v: WorktreeView) -> void:
 	v.worktree_run_requested.connect(_on_run_requested)
 	v.worktree_close_requested.connect(forget_worktree)
 	v.worktree_delete_requested.connect(_delete_worktree)
+	v.worktree_shelf_requested.connect(_show_shelf)
 	v.worktree_move_requested.connect(_move_worktree)
 	v.worktree_located.connect(_on_worktree_located)
 	v.worktree_missing.connect(_on_worktree_missing.bind(v))
@@ -611,7 +620,8 @@ func _connect(v: WorktreeView) -> void:
 
 func _disconnect(v: WorktreeView) -> void:
 	for sig: Signal in [v.state_changed, v.notice, v.worktree_open_requested, v.worktree_conflicts_requested,
-			v.worktree_run_requested, v.worktree_close_requested, v.worktree_delete_requested, v.worktree_move_requested, v.worktree_located,
+			v.worktree_run_requested, v.worktree_close_requested, v.worktree_delete_requested,
+			v.worktree_shelf_requested, v.worktree_move_requested, v.worktree_located,
 			v.worktree_missing]:
 		for connection: Dictionary in sig.get_connections():
 			var callable: Callable = connection["callable"]
@@ -662,7 +672,7 @@ func _activate(v: WorktreeView) -> void:
 
 
 ## A linked worktree deleted outside gitbello (a task cleaning up after
-## itself) closes without a word, showing the main worktree if it was shown;
+## itself) closes without a word, showing the previous worktree if it was shown;
 ## only a missing main worktree says so. Deferred: the session closes once
 ## the core has delivered its events.
 func _on_worktree_missing(path: String, v: WorktreeView) -> void:
@@ -688,12 +698,21 @@ func _on_view_state(v: WorktreeView) -> void:
 	state_changed.emit()
 
 
+## Shows shelf `oid` in the worktree on screen: shelves are the repository's.
+func _show_shelf(oid: String) -> void:
+	front_requested.emit()
+	if _active != null:
+		_active.show_shelf(oid)
+
+
 ## Deletes worktree `path` (with `branch` and remote branch `remote` unless
-## empty) from another worktree: its own view closes first, showing the main
-## worktree if it was the one shown.
-func _delete_worktree(path: String, force: bool, branch: String, remote: String, keep: Dictionary) -> void:
+## empty; `shelve` its changes first) from another worktree: its own view
+## closes first, showing the previous worktree if it was the one shown.
+func _delete_worktree(path: String, force: bool, branch: String, remote: String, keep: Dictionary,
+		shelve: bool) -> void:
 	_drop_worktree(path)
-	_pending_delete = {"path": path, "force": force, "branch": branch, "remote": remote, "keep": keep}
+	_pending_delete = {"path": path, "force": force, "branch": branch, "remote": remote, "keep": keep,
+		"shelve": shelve}
 	_run_pending_delete()
 
 
@@ -704,7 +723,7 @@ func _run_pending_delete() -> void:
 	var pending: Dictionary = _pending_delete
 	_pending_delete = {}
 	_active.ops().delete_worktree(String(pending["path"]), bool(pending["force"]), String(pending["branch"]),
-			String(pending["remote"]), pending["keep"] as Dictionary)
+			String(pending["remote"]), pending["keep"] as Dictionary, bool(pending["shelve"]))
 
 
 ## Moves worktree `from` to folder `to` from another worktree (`undo`: takes

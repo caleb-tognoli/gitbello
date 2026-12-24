@@ -33,6 +33,7 @@ use gitbello_core::runtime::ReplaceScope;
 use gitbello_core::runtime::{
     BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
     FileSelection, FindSlot, PageOf, RepoState, Runtime, StreamEntry, StreamFrom, StreamHost,
+    WorktreeRemoval,
 };
 use gitbello_core::search::{PathFilter, ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
@@ -1220,7 +1221,8 @@ impl RepoSession {
 
     /// Deletes local branch `branch` (unless "", merged or not), remote
     /// branch `remote` (`origin/x`, unless "") and first worktree `worktree`
-    /// (unless "", `force_worktree` discarding its changes or lock). A
+    /// (unless "", `force_worktree` past its changes or lock,
+    /// `shelve_worktree` putting the changes on a shelf first). A
     /// failure stops before the local branch goes. Label `delete branch`, or
     /// `delete remote branch` without a local branch; Undo with
     /// `undo_branch_delete(branch, else remote)`.
@@ -1231,6 +1233,7 @@ impl RepoSession {
         remote: GString,
         worktree: GString,
         force_worktree: bool,
+        shelve_worktree: bool,
     ) -> i64 {
         let (branch, remote, worktree) =
             (branch.to_string(), remote.to_string(), worktree.to_string());
@@ -1244,8 +1247,11 @@ impl RepoSession {
                 let delete = BranchDelete {
                     branch: (!branch.is_empty()).then_some(branch),
                     remote,
-                    worktree: (!worktree.is_empty())
-                        .then(|| (PathBuf::from(worktree), force_worktree)),
+                    worktree: (!worktree.is_empty()).then(|| WorktreeRemoval {
+                        path: PathBuf::from(worktree),
+                        force: force_worktree,
+                        shelve: shelve_worktree,
+                    }),
                 };
                 rt.delete_branch(&self.key, delete)
             })
@@ -2301,13 +2307,28 @@ impl RepoSession {
         })
     }
 
-    /// `force` also removes one with local changes or a lock. Label `remove worktree`.
+    /// `force` also removes one with local changes or a lock; `shelve` first
+    /// puts its changes on an automatic shelf (`deleted_worktree_shelf`).
+    /// Label `remove worktree`.
     #[func]
-    fn remove_worktree(&self, path: GString, force: bool) -> i64 {
-        self.worktree_op(WorktreeOp::Remove {
+    fn remove_worktree(&self, path: GString, force: bool, shelve: bool) -> i64 {
+        let removal = WorktreeRemoval {
             path: PathBuf::from(path.to_string()),
             force,
-        })
+            shelve,
+        };
+        job_id(runtime_cell::with(|rt| rt.delete_worktree(&self.key, removal, None)).flatten())
+    }
+
+    /// The shelf the last delete of the worktree at `path` made, `{oid,
+    /// files}`; empty when it shelved nothing.
+    #[func]
+    fn deleted_worktree_shelf(&self, path: GString) -> VarDictionary {
+        runtime_cell::with(|rt| rt.deleted_worktree_shelf(&PathBuf::from(path.to_string())))
+            .flatten()
+            .map_or_else(VarDictionary::new, |shelf| {
+                vdict! { "oid" => &gstr(&shelf.oid), "files" => to_i64(shelf.files) }
+            })
     }
 
     /// Removes worktree `path` like `remove_worktree`, first keeping commit
@@ -2317,18 +2338,19 @@ impl RepoSession {
         &self,
         path: GString,
         force: bool,
+        shelve: bool,
         keep: GString,
         oid: GString,
     ) -> i64 {
         job_id(
             runtime_cell::with(|rt| {
-                rt.remove_worktree_keeping(
-                    &self.key,
-                    PathBuf::from(path.to_string()),
+                let removal = WorktreeRemoval {
+                    path: PathBuf::from(path.to_string()),
                     force,
-                    keep.to_string(),
-                    oid.to_string(),
-                )
+                    shelve,
+                };
+                let keep = (keep.to_string(), oid.to_string());
+                rt.delete_worktree(&self.key, removal, Some(keep))
             })
             .flatten(),
         )
@@ -2466,6 +2488,7 @@ impl RepoSession {
                         CleanupReason::UpstreamGone => "upstream_gone",
                     },
                     "changed" => c.changed.map_or(-1, to_i64),
+                    "conflicts" => to_i64(c.conflicts),
                     "ahead" => i64::from(c.ahead),
                     "locked" => c.locked,
                 });
@@ -2475,7 +2498,8 @@ impl RepoSession {
         .unwrap_or_default()
     }
 
-    /// Removes worktrees (`{path, branch, force}` each) and, with
+    /// Removes worktrees (`{path, branch, force, shelve}` each; `shelve`
+    /// puts its changes on a shelf first) and, with
     /// `delete_branches`, their branches, with `delete_remotes` on their
     /// remote too. Label `clean up worktrees`.
     #[func]
@@ -2485,15 +2509,21 @@ impl RepoSession {
         delete_branches: bool,
         delete_remotes: bool,
     ) -> i64 {
-        let items: Vec<(PathBuf, String, bool)> = items
+        let items: Vec<(WorktreeRemoval, String)> = items
             .iter_shared()
             .map(|item| {
                 let text = |key: &str| item.get(key).map(|v| v.to_string()).unwrap_or_default();
-                let force = item
-                    .get("force")
-                    .and_then(|v| v.try_to::<bool>().ok())
-                    .unwrap_or(false);
-                (PathBuf::from(text("path")), text("branch"), force)
+                let on = |key: &str| {
+                    item.get(key)
+                        .and_then(|v| v.try_to::<bool>().ok())
+                        .unwrap_or(false)
+                };
+                let removal = WorktreeRemoval {
+                    path: PathBuf::from(text("path")),
+                    force: on("force"),
+                    shelve: on("shelve"),
+                };
+                (removal, text("branch"))
             })
             .collect();
         job_id(

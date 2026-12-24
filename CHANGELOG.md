@@ -83,6 +83,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Search reads any branch, remote branch or tag as well as a commit: pick the version at the
   left end of its field, or with Alt+Up. It follows a branch as it moves.
 
+### Deleting worktrees
+- Deleting a worktree that has changes can **shelve them first**, on by default: Delete worktree,
+  Delete branch and Clean up get a **Shelve changes** row, and the toast's **Show shelf** opens
+  the shelf. Untracked files are kept too, ignored ones not.
+- Deleting the worktree on screen brings back the one you were in before, not always the main one.
+
 ### Pinned worktrees
 - The worktree row shows the worktrees you **pin**, with the main one always first, on as
   many lines as they need. **At first only the main worktree is pinned**, in every

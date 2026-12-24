@@ -151,16 +151,19 @@ func show_toast(title: String, message: String, details: String = "", fixes: Arr
 
 ## Shows a short success message, pausing its remaining lifetime while
 ## hovered or focused. `undo` adds an Undo button (or a `label` one, such as
-## Open) and a longer lifetime; `message` a muted line under the text.
+## Open) and a longer lifetime; `message` a muted line under the text; `more`
+## (`[{label, run}]`) further buttons.
 func show_success(text: String, undo: Callable = Callable(), label: String = "Undo",
-		names: Array[Dictionary] = [], message: String = "") -> PanelContainer:
+		names: Array[Dictionary] = [], message: String = "", more: Array[Dictionary] = []) -> PanelContainer:
 	var panel: PanelContainer = _panel(&"SuccessToastPanel", text, message, true, names)
 	var actions: Array[Dictionary] = []
 	if undo.is_valid():
 		actions.append({"label": label, "run": undo})
-	_add_actions(panel, actions)
+	actions.append_array(more)
+	# One button fits beside the text; more get a row under it, as an error's.
+	_add_actions(panel, actions, panel.get_child(0) as Container if actions.size() > 1 else null)
 	_add(panel)
-	_expire(panel, undo.is_valid())
+	_expire(panel, not actions.is_empty())
 	return panel
 
 

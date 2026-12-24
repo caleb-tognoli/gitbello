@@ -20,7 +20,9 @@ signal close_requested(path: String)
 ## unless empty): run it from another worktree (see `delete_worktree`).
 ## `keep` (`{name, oid}`, unless empty) keeps a detached worktree's commit
 ## as a new branch first.
-signal delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary)
+signal delete_requested(path: String, force: bool, branch: String, remote: String, keep: Dictionary, shelve: bool)
+## Show shelf on a delete's toast: the Shelves view with shelf `oid` selected.
+signal shelf_requested(oid: String)
 ## Remote `old` was renamed to `new` (Remotes… keeps it selected).
 signal remote_renamed(old: String, new: String)
 ## The user asked to move worktree `from` to folder `to` (`-2`… when taken);
@@ -156,6 +158,8 @@ var _restore_after: String = ""
 var _form_kind: String = ""
 ## The new-task folder was edited by hand: stop following the branch name.
 var _folder_edited: bool = false
+## The worktree that goes with the branch in the delete branch form, or {}.
+var _branch_worktree: Dictionary = {}
 ## A folder picked for new tasks to go in (its name still follows the
 ## branch), or "" for the template's.
 var _folder_parent: String = ""
@@ -1309,12 +1313,14 @@ func _open_branch_delete(info: Dictionary) -> void:
 	if here and not bool(_this_worktree().get("is_main", true)):
 		wt = _this_worktree()
 	_delete_branch_remote = ""
+	_branch_worktree = wt
 	_begin_form("delete_branch", "Delete branch", "Delete", _submit_branch_delete.bind(info, wt))
 	_form.narrow()
 	_form.add_item("branch", &"GitBranch", branch, true, true, _branch_facts(info, _delete_info_pending()))
 	if not wt.is_empty():
 		_form.add_item("", &"Folder", _folder_name(String(wt["path"])), true, true, _worktree_facts(wt),
 				false, String(wt["path"]))
+		_add_shelve_row("shelve", wt)
 	var remote: String = String(info["remote"])
 	if not remote.is_empty():
 		_form.add_item("remote", &"GitRemote", remote, _merged(info))
@@ -1354,12 +1360,35 @@ func _branch_facts(info: Dictionary, pending: bool = false) -> Array[Dictionary]
 	return out
 
 
+## Whether deleting worktree `wt` (`changed`, `conflicts`) can shelve its
+## changes first: git can't while files are in conflict.
+static func _can_shelve(wt: Dictionary) -> bool:
+	return int(wt.get("changed", 0)) > 0 and int(wt.get("conflicts", 0)) == 0 and not bool(wt.get("prunable", false))
+
+
+## The row under worktree `wt`'s that shelves its changes before the delete,
+## ticked, as field `key`; none when there is nothing it could shelve.
+func _add_shelve_row(key: String, wt: Dictionary) -> void:
+	if _can_shelve(wt):
+		_form.add_option(key, &"GitShelf", tr("Shelve changes"), true, _shelve_facts(wt, true), true)
+
+
+## The shelve row's badge: the files it keeps, or (unticked) loses.
+func _shelve_facts(wt: Dictionary, kept: bool) -> Array[Dictionary]:
+	var count: int = int(wt["changed"])
+	if kept:
+		return [_fact(_files(count), &"success")]
+	return [_fact(tr("1 file lost") if count == 1 else tr("%d files lost") % count, &"warning",
+			tr("Changes that are not committed go with the folder"))]
+
+
 ## What deleting worktree `wt` (`changed`, `locked`) loses: its changed
-## files (a warning) and its lock.
-func _worktree_facts(wt: Dictionary) -> Array[Dictionary]:
+## files (a warning, unless `own_row` and they have a shelve row) and its
+## lock.
+func _worktree_facts(wt: Dictionary, own_row: bool = true) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var changed: int = int(wt.get("changed", 0))
-	if changed > 0:
+	if changed > 0 and not (own_row and _can_shelve(wt)):
 		out.append(_fact(tr("1 changed file") if changed == 1 else tr("%d changed files") % changed, &"warning",
 				tr("Changes that are not committed go with the folder")))
 	if bool(wt.get("locked", false)):
@@ -1377,7 +1406,7 @@ func _submit_branch_delete(values: Dictionary, info: Dictionary, wt: Dictionary)
 	var remote: String = shown_remote if bool(values.get("remote", false)) else ""
 	if not wt.is_empty():
 		var force: bool = int(wt.get("changed", 0)) > 0 or bool(wt.get("locked", false))
-		delete_requested.emit(String(wt["path"]), force, branch, remote, {})
+		delete_requested.emit(String(wt["path"]), force, branch, remote, {}, bool(values.get("shelve", false)))
 	elif bool(info["is_head"]):
 		_switch_then = func(ok: bool) -> void:
 			if ok:
@@ -1394,7 +1423,9 @@ func _submit_branch_delete(values: Dictionary, info: Dictionary, wt: Dictionary)
 ## Deletes `branch` (unless "") with remote branch `remote` (unless "") and
 ## worktree `worktree` (unless ""), offering Undo. The toast says what kind
 ## of thing goes ("Deleting worktree and branch") and names each.
-func _run_branch_delete(branch: String, remote: String, worktree: String, force: bool) -> int:
+## `shelving` puts the worktree's changes on a shelf first, which the toast
+## then names.
+func _run_branch_delete(branch: String, remote: String, worktree: String, force: bool, shelving: bool = false) -> int:
 	var kind: String = "worktree and branch" if not worktree.is_empty() and not branch.is_empty() \
 			else "remote branch" if branch.is_empty() else "branch"
 	var names: Array[Dictionary] = []
@@ -1405,9 +1436,38 @@ func _run_branch_delete(branch: String, remote: String, worktree: String, force:
 	if not remote.is_empty():
 		names.append(remote_name_row(remote))
 	var id: String = branch if not branch.is_empty() else remote
-	var job: int = session.delete_branch_with(branch, remote, worktree, force)
-	return _track(job, DELETING[kind], DELETED[kind], Callable(), null,
-			_undo_branch_delete.bind(id, kind, names), "", names)
+	var job: int = session.delete_branch_with(branch, remote, worktree, force, shelving)
+	var undo: Callable = _undo_branch_delete.bind(id, kind, names)
+	if shelving:
+		return _track(job, DELETING[kind], "", _show_shelved.bind(job, DELETED[kind], names,
+				PackedStringArray([worktree]), undo), null, Callable(), "", names)
+	return _track(job, DELETING[kind], DELETED[kind], Callable(), null, undo, "", names)
+
+
+## The success toast of delete `job` (`text`, with `names`) that shelved the
+## changes of `worktrees` first: a row with the files on their shelves and
+## Show shelf, beside `undo`'s button when valid. Nothing when it failed.
+func _show_shelved(ok: bool, job: int, text: String, names: Array[Dictionary], worktrees: PackedStringArray,
+		undo: Callable = Callable()) -> void:
+	if not ok or feedback == null or feedback.toasts == null:
+		return
+	var files: int = 0
+	var oids: PackedStringArray = PackedStringArray()
+	for path: String in worktrees:
+		var shelf: Dictionary = session.deleted_worktree_shelf(path)
+		if not shelf.is_empty():
+			files += int(shelf["files"])
+			oids.append(String(shelf["oid"]))
+	var rows: Array[Dictionary] = names.duplicate()
+	var more: Array[Dictionary] = []
+	if not oids.is_empty():
+		rows.append({"icon": &"GitShelf", "text": tr("1 file shelved") if files == 1
+				else tr("%d files shelved") % files})
+		more.append({"label": "Show shelf" if oids.size() == 1 else "Show shelves",
+			"run": func() -> void: shelf_requested.emit(oids[0])})
+	var panel: PanelContainer = feedback.toasts.show_success(text, undo, "Undo", rows, "", more)
+	if undo.is_valid():
+		feedback.tie_undo(session, job, panel)
 
 
 func _undo_branch_delete(id: String, kind: String, names: Array[Dictionary]) -> void:
@@ -3153,6 +3213,12 @@ func _on_form_field(key: String) -> void:
 		elif key == "keep":
 			_form.set_item_facts("folder", _folder_facts())
 			_form.set_item_facts("keep", _keep_facts(bool(_form.values()["keep"])))
+		elif key == "shelve":
+			_form.set_item_facts("shelve", _shelve_facts(_worktree_delete, bool(_form.values()["shelve"])))
+		return
+	if _form_kind == "delete_branch":
+		if key == "shelve":
+			_form.set_item_facts("shelve", _shelve_facts(_branch_worktree, bool(_form.values()["shelve"])))
 		return
 	if _form_kind == "cleanup":
 		_show_cleanup_choices()
@@ -3305,6 +3371,7 @@ func remove_worktree(worktree: Dictionary) -> void:
 	var listed: Dictionary = _worktree_at(path)
 	var branch: String = "" if bool(worktree.get("detached", false)) else String(worktree.get("branch", ""))
 	_worktree_delete = {"path": path, "changed": int(worktree.get("changed", 0)),
+		"conflicts": int(listed.get("conflicts", 0)), "prunable": bool(worktree.get("prunable", false)),
 		"missing": bool(worktree.get("prunable", false)),
 		"locked": bool(worktree.get("locked", false)), "operation": String(listed.get("operation", "")),
 		"head": String(listed.get("head", "")), "unreferenced": 0, "branch_info": {}, "rebasing": false}
@@ -3312,6 +3379,7 @@ func remove_worktree(worktree: Dictionary) -> void:
 	_form.narrow()
 	_form.add_item("folder", &"Folder", String(worktree.get("short", _folder_name(path))), true, true,
 			_folder_facts(), false, path)
+	_add_shelve_row("shelve", _worktree_delete)
 	if not branch.is_empty():
 		_add_branch_rows(_start_delete_info(branch, {"kind": "worktree"}))
 	# A missing folder has nothing to check: no changes, operation or HEAD left.
@@ -3424,24 +3492,27 @@ func _submit_worktree_delete(values: Dictionary) -> void:
 	# An operation in progress (a stopped rebase, say) goes with the folder.
 	var force: bool = int(_worktree_delete["changed"]) > 0 or bool(_worktree_delete["locked"]) \
 			or not String(_worktree_delete["operation"]).is_empty()
-	delete_requested.emit(String(_worktree_delete["path"]), force, branch, remote, keep)
+	delete_requested.emit(String(_worktree_delete["path"]), force, branch, remote, keep,
+			bool(values.get("shelve", false)))
 
 
 ## Deletes worktree `path` from this worktree, with `branch` unless empty
 ## (merged or not: the dialog said what goes) and remote branch `remote`
 ## unless empty; deleting the branch offers Undo. `keep` (`{name, oid}`,
-## unless empty) first keeps a detached worktree's commit as a new branch.
+## unless empty) first keeps a detached worktree's commit as a new branch;
+## `shelving` first puts its changes on a shelf.
 func delete_worktree(path: String, force: bool, branch: String, remote: String = "",
-		keep: Dictionary = {}) -> void:
-	_worktree_deletes[path.replace("\\", "/")] = {"force": force, "branch": branch, "remote": remote, "keep": keep}
+		keep: Dictionary = {}, shelving: bool = false) -> void:
+	_worktree_deletes[path.replace("\\", "/")] = {"force": force, "branch": branch, "remote": remote, "keep": keep,
+		"shelve": shelving}
 	var names: Array[Dictionary] = [{"icon": &"GitWorktree", "text": _folder_name(path)}]
-	if not keep.is_empty():
-		_track(session.remove_worktree_keeping(path, force, String(keep["name"]), String(keep["oid"])),
-				"Deleting worktree", "", Callable(), null, Callable(), "", names)
-	elif branch.is_empty():
-		_track(session.remove_worktree(path, force), "Deleting worktree", "", Callable(), null, Callable(), "", names)
-	else:
-		_run_branch_delete(branch, remote, path, force)
+	if keep.is_empty() and not branch.is_empty():
+		_run_branch_delete(branch, remote, path, force, shelving)
+		return
+	var job: int = session.remove_worktree(path, force, shelving) if keep.is_empty() \
+			else session.remove_worktree_keeping(path, force, shelving, String(keep["name"]), String(keep["oid"]))
+	_track(job, "Deleting worktree", "", _show_shelved.bind(job, "Deleted worktree", names,
+			PackedStringArray([path])) if shelving else Callable(), null, Callable(), "", names)
 
 
 ## Deletes again the worktree whose deletion failed with `error` (a program
@@ -3450,7 +3521,7 @@ func retry_worktree_delete(error: Dictionary) -> void:
 	var path: String = removed_worktree(error)
 	var choice: Dictionary = _worktree_deletes.get(path, {})
 	delete_worktree(path, bool(choice.get("force", false)), String(choice.get("branch", "")),
-			String(choice.get("remote", "")), choice.get("keep", {}) as Dictionary)
+			String(choice.get("remote", "")), choice.get("keep", {}) as Dictionary, bool(choice.get("shelve", false)))
 
 
 ## The worktree a failed `git worktree remove` was deleting, or "".
@@ -3491,21 +3562,10 @@ func _on_cleanup_loaded() -> void:
 	_form.narrow()
 	for i: int in _cleanup_list.size():
 		var item: Dictionary = _cleanup_list[i]
-		var facts: Array[Dictionary] = []
-		if String(item["reason"]) == "merged":
-			facts.append(_fact(tr("merged"), &"success", tr("Merged into %s") % base_branch()))
-		elif String(item["reason"]) == "squashed":
-			facts.append(_fact(tr("squash-merged"), &"success",
-					tr("Its changes are in %s, squashed into one commit") % base_branch()))
-		else:
-			facts.append(_fact(tr("upstream gone"), &"", "", &"GitRemote"))
 		var safe: bool = int(item["changed"]) == 0 and int(item["ahead"]) == 0 and not bool(item["locked"])
-		if int(item["ahead"]) > 0:
-			facts.append(_fact(tr("1 not pushed") if int(item["ahead"]) == 1
-					else tr("%d not pushed") % int(item["ahead"]), &"warning"))
-		facts.append_array(_worktree_facts(item))
-		_form.add_item("wt%d" % i, &"GitWorktree", String(item["branch"]), safe, false, facts, false,
-				String(item["path"]))
+		_form.add_item("wt%d" % i, &"GitWorktree", String(item["branch"]), safe, false, _cleanup_facts(item, safe),
+				false, String(item["path"]))
+		_add_shelve_row("shelve%d" % i, item)
 	var toggles: Array[Dictionary] = [{"key": "delete_branches", "icon": &"GitBranch", "label": "Branches"}]
 	var remote: String = session.default_remote()
 	if not remote.is_empty():
@@ -3517,8 +3577,26 @@ func _on_cleanup_loaded() -> void:
 	_form.open()
 
 
-## The cleanup form's remote toggle (only with branches) and its count on
-## Delete.
+## Why worktree `item` can go and what goes with it; while it is `picked`,
+## the row under it says what happens to its changes.
+func _cleanup_facts(item: Dictionary, picked: bool) -> Array[Dictionary]:
+	var facts: Array[Dictionary] = []
+	if String(item["reason"]) == "merged":
+		facts.append(_fact(tr("merged"), &"success", tr("Merged into %s") % base_branch()))
+	elif String(item["reason"]) == "squashed":
+		facts.append(_fact(tr("squash-merged"), &"success",
+				tr("Its changes are in %s, squashed into one commit") % base_branch()))
+	else:
+		facts.append(_fact(tr("upstream gone"), &"", "", &"GitRemote"))
+	if int(item["ahead"]) > 0:
+		facts.append(_fact(tr("1 not pushed") if int(item["ahead"]) == 1
+				else tr("%d not pushed") % int(item["ahead"]), &"warning"))
+	facts.append_array(_worktree_facts(item, picked))
+	return facts
+
+
+## The cleanup form's remote toggle (only with branches), the shelve row of
+## each ticked worktree with changes and the count on Delete.
 func _show_cleanup_choices() -> void:
 	var values: Dictionary = _form.values()
 	var remotes: Control = _form.field("delete_remotes")
@@ -3526,8 +3604,14 @@ func _show_cleanup_choices() -> void:
 		remotes.visible = bool(values["delete_branches"])
 	var count: int = 0
 	for i: int in _cleanup_list.size():
-		if bool(values.get("wt%d" % i, false)):
+		var item: Dictionary = _cleanup_list[i]
+		var picked: bool = bool(values.get("wt%d" % i, false))
+		if picked:
 			count += 1
+		if _can_shelve(item):
+			_form.set_field_visible("shelve%d" % i, picked)
+			_form.set_item_facts("shelve%d" % i, _shelve_facts(item, bool(values["shelve%d" % i])))
+			_form.set_item_facts("wt%d" % i, _cleanup_facts(item, picked))
 	_form.ok_button_text = tr("Delete %d") % count if count > 1 else tr("Delete")
 
 
@@ -3540,23 +3624,31 @@ func _check_cleanup(values: Dictionary) -> String:
 
 func _run_cleanup(values: Dictionary) -> void:
 	var items: Array[Dictionary] = []
+	var shelved: PackedStringArray = PackedStringArray()
 	for i: int in _cleanup_list.size():
 		if not bool(values["wt%d" % i]):
 			continue
 		var item: Dictionary = _cleanup_list[i]
+		var shelving: bool = bool(values.get("shelve%d" % i, false))
+		if shelving:
+			shelved.append(String(item["path"]))
 		close_requested.emit(String(item["path"]))
 		Core.forget_commit_groups(String(item["path"]))
 		_worktree_deletes[String(item["path"]).replace("\\", "/")] = {
 			"force": int(item["changed"]) > 0 or bool(item["locked"]),
 			"branch": String(item["branch"]) if bool(values["delete_branches"]) else "",
+			"shelve": shelving,
 		}
 		items.append({
 			"path": String(item["path"]),
 			"branch": String(item["branch"]),
 			"force": int(item["changed"]) > 0 or bool(item["locked"]),
+			"shelve": shelving,
 		})
-	_track(session.cleanup(items, bool(values["delete_branches"]), bool(values.get("delete_remotes", false))),
-			"Cleaning up")
+	var job: int = session.cleanup(items, bool(values["delete_branches"]), bool(values.get("delete_remotes", false)))
+	var names: Array[Dictionary] = []
+	_track(job, "Cleaning up", "", _show_shelved.bind(job, tr("Deleted worktree") if items.size() == 1
+			else tr("Deleted %d worktrees") % items.size(), names, shelved) if not shelved.is_empty() else Callable())
 
 
 # --- Follow-ups ---------------------------------------------------------------
