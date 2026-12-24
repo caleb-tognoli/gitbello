@@ -2499,9 +2499,7 @@ static func _add_markdown(theme: Theme, p: Palette) -> void:
 	theme.set_font_size(&"code_font_size", t, 13)
 	# The text of each block: bold, italic and code fonts of their own.
 	_variation(theme, &"MarkdownText", &"RichTextLabel")
-	var italic: FontVariation = FontVariation.new()
-	italic.base_font = ThemeDB.fallback_font
-	italic.variation_transform = Transform2D(Vector2(1.0, 0.0), Vector2(0.2, 1.0), Vector2.ZERO)
+	var italic: FontVariation = italic_font()
 	var bold_italic: FontVariation = italic.duplicate() as FontVariation
 	bold_italic.variation_embolden = 0.6
 	theme.set_font(&"bold_font", &"MarkdownText", bold_font())
@@ -3061,6 +3059,15 @@ static func bold_font() -> Font:
 	var font: FontVariation = FontVariation.new()
 	font.base_font = ThemeDB.fallback_font
 	font.variation_embolden = 0.6
+	return font
+
+
+## The interface font, slanted: names that are there for now. Godot reads the
+## slant from the x axis (the y one would raise each letter's right side).
+static func italic_font() -> FontVariation:
+	var font: FontVariation = FontVariation.new()
+	font.base_font = ThemeDB.fallback_font
+	font.variation_transform = Transform2D(Vector2(1.0, 0.2), Vector2(0.0, 1.0), Vector2.ZERO)
 	return font
 
 
