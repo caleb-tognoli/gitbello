@@ -65,6 +65,7 @@ mod merged_branch;
 mod minimap;
 mod moved_code;
 mod moves;
+mod open_request;
 mod open_version;
 mod open_with;
 mod open_with_runtime;

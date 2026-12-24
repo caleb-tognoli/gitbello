@@ -6,6 +6,7 @@ mod commit_groups;
 mod convert;
 mod git_log;
 mod host_copies;
+mod instance;
 mod jumps;
 mod live_resize;
 mod open_with;
@@ -30,7 +31,15 @@ mod entry {
 
     #[gdextension]
     unsafe impl ExtensionLibrary for GitbelloExtension {
+        /// `Core` comes before Godot's window (`instance::start`).
+        fn min_level() -> InitLevel {
+            InitLevel::Core
+        }
+
         fn on_stage_init(stage: InitStage) {
+            if stage == InitStage::Core {
+                crate::instance::start();
+            }
             if stage == InitStage::Scene {
                 ignore_sigpipe();
             }

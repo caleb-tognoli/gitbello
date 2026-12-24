@@ -78,6 +78,8 @@ File, hunk and line selection for commits · commit and amend · fetch, pull and
 
 `gitbello-askpass` is a small std-only executable (a bin of `gitbello-core` that uses nothing from its library) shipped beside the gdext library. git and ssh run it for sign-in and passphrase prompts, and it passes each prompt to the core's prompt broker over a loopback connection ([ASKPASS.md](ASKPASS.md)).
 
+The `gitbello` command (another bin of `gitbello-core`) opens a path or a view in the running app, or starts it. One app runs per user: it holds a lock and takes later launches' requests over a loopback connection ([COMMAND.md](COMMAND.md)).
+
 ### 3.2 GitRunner
 
 There is one place that spawns git processes. Every call goes through it.
@@ -315,7 +317,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 
 ## 4. Distribution
 
-- **Releases:** `.github/workflows/release.yml` builds the gdext library and `gitbello-askpass` on Windows (static CRT), Linux (ubuntu-22.04) and macOS (both universal; the `[dependencies]` of `godot/gitbello.gdextension` put the helper beside the app, in `Contents/Frameworks` on macOS), exports the three presets in `godot/export_presets.cfg` with Godot's stock templates, and attaches them to a draft release whose notes are the `CHANGELOG.md` section of the tag's version. The steps to cut one are in CONTRIBUTING.md.
+- **Releases:** `.github/workflows/release.yml` builds the gdext library, `gitbello-askpass` and the `gitbello` command on Windows (static CRT), Linux (ubuntu-22.04) and macOS (both universal; the `[dependencies]` of `godot/gitbello.gdextension` put the helper beside the app, in `Contents/Frameworks` on macOS), exports the three presets in `godot/export_presets.cfg` with Godot's stock templates, and attaches them to a draft release whose notes are the `CHANGELOG.md` section of the tag's version. The steps to cut one are in CONTRIBUTING.md.
 - **Windows:** a zip plus an Inno Setup installer (`packaging/windows/installer.iss`, current user, offers to download Git for Windows pinned by URL and SHA-256 when git is missing or older than 2.40).
 - **Windows taskbar ID:** Godot gives every window the AppUserModelID `Godot.<name>.<config/version>`, and a taskbar pin keeps the ID it was made with, so an ID that changes with the version opens a second button beside the pin after an update. `config/version.windows="app"` in `project.godot` overrides the version there and keeps the ID at `Godot.Gitbello.app` (nothing else reads that setting at run time: the app's version comes from core). The installer gives its Start menu shortcut the same ID and moves pins of the installed app to it. Don't change the ID.
 - **Linux:** a `.tar.gz` with `install.sh` (as spritesheetbelli).
@@ -367,6 +369,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [COMMIT_GROUPS.md](COMMIT_GROUPS.md): several planned commits from the local changes: the chips, group views and their number buttons, the run and its undo.
 - [STACKS.md](STACKS.md): stacked branches: links, the stack bar, Restack, Push stack and the merge dialog's Move branches above.
 - [APPLY_PATCH.md](APPLY_PATCH.md): applying patch and mailbox files, as changes or commits.
+- [COMMAND.md](COMMAND.md): the `gitbello` command, what it opens, and how later launches reach the one running app.
 - [ASKPASS.md](ASKPASS.md): sign-in and passphrase prompts: the helper, the prompt broker, scopes, sharing, retries, Remember and the dialog.
 - [SSH.md](SSH.md): repositories on SSH hosts: locations, the session pool and protocol, connect errors and host keys, the file layer, Home's rows and Open on SSH host…, and SSH tabs.
 - [STARTUP.md](STARTUP.md): what a launch shows until the window can be used (the loading shell, pending tabs, what loads on first use) and how it is measured.

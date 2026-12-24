@@ -18,8 +18,10 @@ else
 	install -Dm755 "$here/libgitbello_gdext.so" "$(dirname "$app")/libgitbello_gdext.so"
 	# The helper git and ssh run for sign-in prompts, found beside the app
 	install -Dm755 "$here/gitbello-askpass" "$(dirname "$app")/gitbello-askpass"
+	# The gitbello command, which finds the app from where it really is
+	install -Dm755 "$here/bin/gitbello" "$(dirname "$app")/bin/gitbello"
 	mkdir -p "$(dirname "$bin")"
-	ln -sf "$app" "$bin"
+	ln -sf "$(dirname "$app")/bin/gitbello" "$bin"
 	install -Dm644 "$here/gitbello.svg" "$icon"
 	mkdir -p "$(dirname "$desktop")"
 	sed "s|^Exec=gitbello|Exec=\"$app\"|" "$here/gitbello.desktop" > "$desktop"

@@ -95,7 +95,7 @@ impl Reply {
     }
 }
 
-fn put_field(buf: &mut Vec<u8>, field: &[u8]) -> io::Result<()> {
+pub fn put_field(buf: &mut Vec<u8>, field: &[u8]) -> io::Result<()> {
     if field.len() > MAX_FIELD {
         return Err(invalid("field too long"));
     }
@@ -105,7 +105,7 @@ fn put_field(buf: &mut Vec<u8>, field: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-fn read_field(input: &mut impl Read) -> io::Result<Vec<u8>> {
+pub fn read_field(input: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut len = [0u8; 4];
     input.read_exact(&mut len)?;
     let len = usize::try_from(u32::from_le_bytes(len)).map_err(|_| invalid("field length"))?;

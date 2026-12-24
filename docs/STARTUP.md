@@ -17,6 +17,8 @@ status at about 2.4 s (perf.md, Startup).
 
 ## The sequence
 
+0. **Before there is a window**, a launch while gitbello already runs hands over what it was
+   asked to open and ends, with nothing shown ([COMMAND.md](COMMAND.md)).
 1. **Before any script runs**, the OS window opens in the saved theme's
    background colour: `project.godot` shows no splash image and reads
    `user://startup.cfg` (`application/config/project_settings_override`), where

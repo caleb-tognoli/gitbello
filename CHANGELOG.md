@@ -22,6 +22,16 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - While a file is open in Files, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W act on the file tabs.
 - After a restart each worktree's Files comes back with its version, tabs and open folders.
 
+### Open from the terminal
+- The **`gitbello`** command opens things in the window already open, or starts gitbello:
+  `gitbello` in a repository's folder opens that repository, `gitbello src/main.rs:42` opens
+  the file in Files on the line, and `--history <file>`, `--blame <file>:<line>` and
+  `--compare main..feature` open those views. `gitbello --help` lists them.
+- The Windows installer can add it to your PATH; on Linux `install.sh` already does
+  ([docs/COMMAND.md](docs/COMMAND.md) has macOS).
+- **Only one gitbello runs at a time.** Starting it again brings the open window to the front
+  instead of opening a second one, which used to overwrite the first one's settings and tabs.
+
 ### Open files from SSH hosts in your apps
 - **Open** and **Open in ▸** work on files of repositories on SSH hosts: your app gets a copy
   on this computer, and each save goes back to the host by itself.

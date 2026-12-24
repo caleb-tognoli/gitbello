@@ -1,9 +1,15 @@
-//! Owner windows on Windows (`godot/ui/owned_window`): Windows keeps an owned
+//! The app's window on Windows: coming to the front for a later launch
+//! (docs/COMMAND.md), and owner windows (`godot/ui/owned_window`): Windows keeps an owned
 //! window above its owner. Godot sets the owner only of an exclusive window,
 //! which also blocks its parent.
 
 #[cfg(windows)]
-pub use imp::{get, set};
+pub use imp::{come_forward, get, set};
+
+#[cfg(not(windows))]
+pub fn come_forward(_hwnd: isize) -> bool {
+    false
+}
 
 #[cfg(not(windows))]
 pub fn set(_hwnd: isize, _owner: isize) -> bool {
@@ -27,10 +33,30 @@ mod imp {
         fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
         fn GetWindow(hwnd: Hwnd, command: u32) -> Hwnd;
         fn IsWindow(hwnd: Hwnd) -> i32;
+        fn IsIconic(hwnd: Hwnd) -> i32;
+        fn ShowWindow(hwnd: Hwnd, command: i32) -> i32;
+        fn SetForegroundWindow(hwnd: Hwnd) -> i32;
     }
 
     const GWLP_HWNDPARENT: i32 = -8;
     const GW_OWNER: u32 = 4;
+    const SW_RESTORE: i32 = 9;
+
+    /// Brings `hwnd` to the front, out of the taskbar as it was (maximized
+    /// too). Without the right to, Windows flashes its taskbar button.
+    pub fn come_forward(hwnd: isize) -> bool {
+        // SAFETY: all of them accept any handle and fail for a bad one.
+        unsafe {
+            if IsWindow(hwnd as Hwnd) == 0 {
+                return false;
+            }
+            if IsIconic(hwnd as Hwnd) != 0 {
+                ShowWindow(hwnd as Hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd as Hwnd);
+        }
+        true
+    }
 
     /// Makes `owner` the owner of `hwnd`; whether it is after.
     pub fn set(hwnd: isize, owner: isize) -> bool {

@@ -2688,3 +2688,4 @@ keys,en,it
 "Undo recreate","Undo recreate","Annulla ricreazione"
 "Undo choice about an opened file","Undo choice about an opened file","Annulla la scelta su un file aperto"
 "Opening %s","Opening %s","Apertura di %s"
+"gitbello is already running but doesn't answer. Close it and try again.","gitbello is already running but doesn't answer. Close it and try again.","gitbello è già in esecuzione ma non risponde. Chiudilo e riprova."

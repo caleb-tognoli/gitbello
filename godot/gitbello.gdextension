@@ -15,14 +15,16 @@ linux.release = "res://bin/linux/release/libgitbello_gdext.so"
 macos.debug = "res://bin/macos/debug/libgitbello_gdext.dylib"
 macos.release = "res://bin/macos/release/libgitbello_gdext.dylib"
 
-; The askpass helper git and ssh run for sign-in prompts (docs/ASKPASS.md),
-; also built and copied by `cargo xtask build`. Exports put it beside the app
-; (in a macOS bundle, beside the library in Contents/Frameworks).
+; Also built and copied by `cargo xtask build`: the askpass helper git and ssh
+; run for sign-in prompts (docs/ASKPASS.md), which exports put beside the app,
+; and the `gitbello` command (docs/COMMAND.md), which goes in its bin folder (on
+; Windows both are called gitbello.exe). In a macOS bundle both are beside the
+; library in Contents/Frameworks.
 [dependencies]
 
-windows.debug = { "res://bin/windows/debug/gitbello-askpass.exe": "" }
-windows.release = { "res://bin/windows/release/gitbello-askpass.exe": "" }
-linux.debug = { "res://bin/linux/debug/gitbello-askpass": "" }
-linux.release = { "res://bin/linux/release/gitbello-askpass": "" }
-macos.debug = { "res://bin/macos/debug/gitbello-askpass": "Contents/Frameworks" }
-macos.release = { "res://bin/macos/release/gitbello-askpass": "Contents/Frameworks" }
+windows.debug = { "res://bin/windows/debug/gitbello-askpass.exe": "", "res://bin/windows/debug/gitbello.exe": "bin" }
+windows.release = { "res://bin/windows/release/gitbello-askpass.exe": "", "res://bin/windows/release/gitbello.exe": "bin" }
+linux.debug = { "res://bin/linux/debug/gitbello-askpass": "", "res://bin/linux/debug/gitbello": "bin" }
+linux.release = { "res://bin/linux/release/gitbello-askpass": "", "res://bin/linux/release/gitbello": "bin" }
+macos.debug = { "res://bin/macos/debug/gitbello-askpass": "Contents/Frameworks", "res://bin/macos/debug/gitbello": "Contents/Frameworks" }
+macos.release = { "res://bin/macos/release/gitbello-askpass": "Contents/Frameworks", "res://bin/macos/release/gitbello": "Contents/Frameworks" }

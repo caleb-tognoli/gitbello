@@ -533,7 +533,7 @@ fn parse_run(run: &str) -> Option<(u64, u64)> {
 }
 
 /// Compares tokens in time that does not depend on where they differ.
-fn same_token(given: &str, expected: &str) -> bool {
+pub(crate) fn same_token(given: &str, expected: &str) -> bool {
     let (given, expected) = (given.as_bytes(), expected.as_bytes());
     given.len() == expected.len()
         && given
@@ -546,7 +546,7 @@ fn same_token(given: &str, expected: &str) -> bool {
 /// 128 random bits as 32 hex digits. std seeds each thread's hash keys
 /// from the OS's random source; two fresh threads give two independent
 /// 64-bit draws.
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let draw = || {
         thread::spawn(|| {
             let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();

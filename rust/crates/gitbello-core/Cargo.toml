@@ -31,6 +31,12 @@ name = "gitbello-askpass"
 path = "src/bin/gitbello-askpass.rs"
 test = false
 
+# The `gitbello` command (docs/COMMAND.md), shipped with the app too.
+[[bin]]
+name = "gitbello"
+path = "src/bin/gitbello.rs"
+test = false
+
 [[test]]
 name = "core"
 path = "tests/core.rs"

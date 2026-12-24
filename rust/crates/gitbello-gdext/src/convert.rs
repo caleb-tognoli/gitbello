@@ -37,6 +37,7 @@ use gitbello_core::merge::{
     ConflictFile, ConflictKind, ConflictRow, ConflictRowKind, MergePreview, PickCheck,
     PreviewCommit, PreviewConflict, RebaseCheck, RebaseStop,
 };
+use gitbello_core::open_request::OpenRequest;
 use gitbello_core::range_diff::{PairKind, VersionPair};
 use gitbello_core::repo::{
     Change, CommitDetails, CommitFile, Conflict, FileChange, FileState, Head, Operation, Ref,
@@ -188,6 +189,43 @@ pub fn error_dict(error: &GitError) -> VarDictionary {
         "stderr" => &gstr(&clean_output(&error.stderr)),
         "exit_code" => error.exit_code.map_or(-1, i64::from),
         "host" => &gstr(&error.remote_host().unwrap_or_default()),
+    }
+}
+
+/// `AppCore::take_open_requests`' entries.
+pub fn open_request_dict(request: &OpenRequest) -> VarDictionary {
+    match request {
+        OpenRequest::Focus => vdict! { "kind" => "focus" },
+        OpenRequest::Repo { repo } => vdict! { "kind" => "repo", "repo" => &gstr(repo) },
+        OpenRequest::File { repo, file, line } => vdict! {
+            "kind" => "file",
+            "repo" => &gstr(repo),
+            "file" => &gstr(file),
+            "line" => i64::from(*line),
+        },
+        OpenRequest::History { repo, file } => vdict! {
+            "kind" => "history",
+            "repo" => &gstr(repo),
+            "file" => &gstr(file),
+        },
+        OpenRequest::Blame { repo, file, line } => vdict! {
+            "kind" => "blame",
+            "repo" => &gstr(repo),
+            "file" => &gstr(file),
+            "line" => i64::from(*line),
+        },
+        OpenRequest::Compare {
+            repo,
+            left,
+            right,
+            mode,
+        } => vdict! {
+            "kind" => "compare",
+            "repo" => &gstr(repo),
+            "left" => &gstr(left),
+            "right" => &gstr(right.as_deref().unwrap_or_default()),
+            "mode" => mode.map_or("", CompareMode::id),
+        },
     }
 }
 

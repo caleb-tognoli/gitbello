@@ -2,7 +2,8 @@
 ;   python wizard_images.py <images>
 ;   iscc /DVersion=1.0.0 /DBuild=<folder of the exported app> /DImages=<images>
 ;        [/DGitUrl=<Git for Windows installer URL> /DGitSha256=<its SHA-256>] /O<output folder> installer.iss
-; Installs for the current user (no administrator rights needed). gitbello needs git 2.40 or
+; Installs for the current user (no administrator rights needed) and, unless unticked, puts
+; the gitbello command (bin\gitbello.exe) on the user's PATH. gitbello needs git 2.40 or
 ; newer: when it isn't found, a page offers to download Git for Windows (the release pinned
 ; by GitUrl and checked against GitSha256) and runs its installer, which asks for
 ; administrator rights itself. Without GitUrl the page links to git-scm.com instead.
@@ -34,6 +35,8 @@ PrivilegesRequired=lowest
 DefaultDirName={autopf}\{#App}
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
+; Tells open programs that PATH changed; the ticked tasks of an earlier install are kept
+ChangesEnvironment=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 WizardStyle=modern
@@ -52,9 +55,9 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "it"; MessagesFile: "compiler:Languages\Italian.isl"
 
 [Messages]
-; Choosing the folder is the last step before installing, see CurPageChanged
-en.SelectDirBrowseLabel=To install, click Install. If you would like to select a different folder, click Browse.
-it.SelectDirBrowseLabel=Per installare seleziona "Installa".%nPer scegliere un'altra cartella seleziona "Sfoglia".
+; Choosing the tasks is the last step before installing, see CurPageChanged
+en.SelectTasksLabel2=Select the additional tasks you would like Setup to perform while installing [name], then click Install.
+it.SelectTasksLabel2=Seleziona le attività aggiuntive da eseguire durante l'installazione di [name], quindi seleziona "Installa".
 
 [CustomMessages]
 en.GitCaption=Git
@@ -73,12 +76,19 @@ it.GitOffer=Scarica e installa Git for Windows (circa 70 MB)
 it.GitManual=Installa Git for Windows da https://git-scm.com/download/win prima di aprire gitbello.
 it.GitInstalling=Installazione di Git for Windows...
 it.GitFailed=Git for Windows non è stato installato (%1). Installalo da https://git-scm.com/download/win prima di aprire gitbello.
+en.PathTask=Add the gitbello command to PATH
+it.PathTask=Aggiungi il comando gitbello al PATH
+
+[Tasks]
+Name: "path"; Description: "{cm:PathTask}"
 
 [Files]
 Source: "{#Build}\{#App}.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Build}\gitbello_gdext.dll"; DestDir: "{app}"; Flags: ignoreversion
 ; The helper git and ssh run for sign-in prompts
 Source: "{#Build}\gitbello-askpass.exe"; DestDir: "{app}"; Flags: ignoreversion
+; The gitbello command, in a folder of its own: PATH gets nothing else
+Source: "{#Build}\bin\{#App}.exe"; DestDir: "{app}\bin"; Flags: ignoreversion; AfterInstall: UpdatePath
 
 [Icons]
 Name: "{autoprograms}\{#App}"; Filename: "{app}\{#App}.exe"; AppUserModelID: "{#AppUserModelID}"; AfterInstall: UpdateTaskbarPins
@@ -195,6 +205,67 @@ begin
 	end;
 end;
 
+// The gitbello command's folder on the user's PATH
+
+// Path without Dir, whatever its case or a closing backslash
+function WithoutDir(Path, Dir: String): String;
+var
+	Part: String;
+	Cut: Integer;
+begin
+	Result := '';
+	while Path <> '' do
+	begin
+		Cut := Pos(';', Path);
+		if Cut = 0 then
+			Cut := Length(Path) + 1;
+		Part := Copy(Path, 1, Cut - 1);
+		Path := Copy(Path, Cut + 1, Length(Path));
+		if (Part <> '') and (CompareText(RemoveBackslash(Part), Dir) <> 0) then
+		begin
+			if Result <> '' then
+				Result := Result + ';';
+			Result := Result + Part;
+		end;
+	end;
+end;
+
+// Puts the command's folder at the end of the user's PATH, or takes it out
+procedure SetOnPath(Wanted: Boolean);
+var
+	Old, New, Dir: String;
+begin
+	Dir := ExpandConstant('{app}\bin');
+	// A PATH that is there but can't be read is left alone
+	if not RegQueryStringValue(HKCU, 'Environment', 'Path', Old) then
+	begin
+		if RegValueExists(HKCU, 'Environment', 'Path') then
+			Exit;
+		Old := '';
+	end;
+	if Wanted = (WithoutDir(Old, Dir) <> WithoutDir(Old, '')) then
+		Exit;
+	if not Wanted then
+		New := WithoutDir(Old, Dir)
+	else if (Old = '') or (Old[Length(Old)] = ';') then
+		New := Old + Dir
+	else
+		New := Old + ';' + Dir;
+	if not RegWriteExpandStringValue(HKCU, 'Environment', 'Path', New) then
+		Log('PATH could not be changed');
+end;
+
+procedure UpdatePath();
+begin
+	SetOnPath(WizardIsTaskSelected('path'));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+	if CurUninstallStep = usUninstall then
+		SetOnPath(False);
+end;
+
 // Git
 const
 	MinMajor = 2;
@@ -305,10 +376,10 @@ begin
 	Result := (PageID = GitPage.ID) and (GitOk or WizardSilent());
 end;
 
-// With no Ready page, choosing the folder is the last step before installing
+// With no Ready page, choosing the tasks is the last step before installing
 procedure CurPageChanged(CurPageID: Integer);
 begin
-	if CurPageID = wpSelectDir then
+	if CurPageID = wpSelectTasks then
 		WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
 end;
 
@@ -322,7 +393,7 @@ end;
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
 	Result := True;
-	if (CurPageID <> wpSelectDir) or not WantsGit() then
+	if (CurPageID <> wpSelectTasks) or not WantsGit() then
 		Exit;
 	DownloadPage.Clear();
 	DownloadPage.Add('{#GitUrl}', 'git-setup.exe', '{#GitSha256}');

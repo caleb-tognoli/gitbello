@@ -231,13 +231,13 @@ fn build(profile: Profile) -> Result<()> {
     build_with(profile, &[])
 }
 
-/// Builds gitbello-gdext and the askpass helper, and `others` in the same
-/// cargo run, then copies the library and the helper into godot/bin.
+/// Builds gitbello-gdext, the askpass helper and the `gitbello` command, and
+/// `others` in the same cargo run, then copies the first three into godot/bin.
 fn build_with(profile: Profile, others: &[&str]) -> Result<()> {
     let mut cmd = cargo();
     cmd.args(["build", "--package", "gitbello-gdext"]);
-    // The helper git and ssh run for prompts (docs/ASKPASS.md): a bin of
-    // gitbello-core, which gdext builds anyway. Libraries and bins only,
+    // The helper git and ssh run for prompts (docs/ASKPASS.md) and the
+    // command (docs/COMMAND.md): bins of gitbello-core, which gdext builds anyway. Libraries and bins only,
     // not the packages' examples or tests.
     cmd.args(["--package", "gitbello-core"]);
     for package in others {
@@ -261,7 +261,8 @@ fn build_with(profile: Profile, others: &[&str]) -> Result<()> {
     fs::create_dir_all(&dest_dir)
         .with_context(|| format!("failed to create {}", dest_dir.display()))?;
     let helper = format!("gitbello-askpass{}", env::consts::EXE_SUFFIX);
-    for name in [&lib_name, &helper] {
+    let command = format!("gitbello{}", env::consts::EXE_SUFFIX);
+    for name in [&lib_name, &helper, &command] {
         let source = target_dir().join(profile.dir_name()).join(name);
         let dest = dest_dir.join(name);
         fs::copy(&source, &dest).with_context(|| {

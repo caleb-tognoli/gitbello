@@ -24,7 +24,7 @@ pub use broker::{PromptBroker, PromptEvent, Scope, ScopeInfo, ScopeMode, ScopeRe
 pub use prompt::PromptKind;
 
 pub use broker::current;
-pub(crate) use broker::current_env;
+pub(crate) use broker::{current_env, random_token, same_token};
 pub(crate) use ssh_version::ssh_may_ask;
 
 use crate::jobs::JobId;

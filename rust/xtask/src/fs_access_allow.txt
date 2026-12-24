@@ -14,6 +14,7 @@ host_copies/                # the same copies, looked at once a second
 launch.rs                   # terminals and scripts started on this computer
 library.rs                  # the app's repository library file
 new_repo.rs                 # Create and Initialize folder, on this computer
+open_request.rs             # paths typed on this computer's command line
 open_with.rs                # apps that open files on this computer
 open_with/                  # apps that open files on this computer
 profiles.rs                 # commit profiles' config files and keys on this computer
@@ -21,6 +22,7 @@ remote_fs.rs                # tells network folders on this computer apart
 runtime/apply_patch.rs      # the patch files a user drops, on this computer
 runtime/profiles.rs         # commit profiles' config files on this computer
 runtime/web_pages.rs        # saved remote tags in the app's cache folder
+single_instance.rs          # the running app's lock and port files in the app's data folder
 ssh/                        # the ssh client's own files (config, known_hosts, keys)
 ui_state.rs                 # the app's window and view state file
 watch.rs                    # the file watcher of local repositories

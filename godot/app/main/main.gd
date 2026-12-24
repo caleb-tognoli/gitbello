@@ -98,6 +98,8 @@ var _clear_form: FormDialog = null
 var _spinner: Timer = Timer.new()
 var _spin_frame: int = 0
 var _fit_queued: bool = false
+## What this launch and later ones ask to open.
+var _open_requests: OpenRequests = OpenRequests.new()
 ## What Reopen closed tab brings back.
 var _closed: ClosedTabs = ClosedTabs.new()
 ## The tab a tab's menu was opened on, while that menu fills and runs (the
@@ -277,6 +279,9 @@ func _ready() -> void:
 			_toasts.show_toast("Cannot save the repository list", L10n.config_error(error)))
 	Core.open_with_failed.connect(func(error: String) -> void: _toasts.show_toast("Cannot open the file", error))
 	_restore_tabs()
+	_open_requests.name = "OpenRequests"
+	_open_requests.open_repo = open_repo
+	add_child(_open_requests)
 	var repo: String = repo_from_args(OS.get_cmdline_user_args())
 	if not repo.is_empty():
 		open_repo(repo)
@@ -547,6 +552,10 @@ func open_home() -> void:
 
 func home() -> Home:
 	return _home
+
+
+func open_requests() -> OpenRequests:
+	return _open_requests
 
 
 ## The Activity page (an `ActivityPage`), loaded the first time it is asked

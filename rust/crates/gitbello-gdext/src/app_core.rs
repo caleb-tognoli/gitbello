@@ -140,6 +140,8 @@ impl INode for AppCore {
     }
 
     fn exit_tree(&mut self) {
+        // Autoloads leave the tree last: every view has saved by now.
+        crate::instance::release();
         runtime_cell::uninstall();
     }
 
@@ -1984,7 +1986,35 @@ impl AppCore {
     /// cannot hide its main window). Elsewhere they stay until the end.
     #[func]
     fn hide_windows(&self) {
+        // Past here a launch gets an app of its own (`exit_tree`).
+        crate::instance::close();
         crate::quitting::hide_windows();
+    }
+
+    /// What this launch and later ones asked to open since the last call
+    /// (docs/COMMAND.md), oldest first: `{kind, repo, file, line, left,
+    /// right, mode}` with the keys of its kind (`focus`, `repo`, `file`,
+    /// `history`, `blame`, `compare`); `line` from 1, 0 for none; `right` ""
+    /// for the working copy, `mode` "" for the default.
+    #[func]
+    fn take_open_requests(&self) -> Array<VarDictionary> {
+        crate::instance::take()
+            .iter()
+            .map(convert::open_request_dict)
+            .collect()
+    }
+
+    /// Whether another gitbello runs and does not answer: this one must end.
+    #[func]
+    fn is_shut_out(&self) -> bool {
+        crate::instance::no_answer()
+    }
+
+    /// Restores the window `hwnd` if it is minimized and brings it to the
+    /// front, on Windows; elsewhere false (`DisplayServer` does it).
+    #[func]
+    fn come_forward(&self, hwnd: i64) -> bool {
+        crate::window_owner::come_forward(hwnd as isize)
     }
 
     /// Makes the window `hwnd` (`DisplayServer.window_get_native_handle`)

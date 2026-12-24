@@ -80,8 +80,9 @@ them back when you return.
 
 **Everywhere:** a command palette, menus and rebindable shortcuts for every action; light
 and dark themes that follow the system, with your accent colour; English and Italian
-(Settings > Interface > Language); open in your editor or terminal; and the log of every
-git command gitbello ran.
+(Settings > Interface > Language); open in your editor or terminal; a
+[`gitbello` command](docs/COMMAND.md) that opens the folder you are in; and the log of
+every git command gitbello ran.
 
 See the [changelog](CHANGELOG.md) for everything in each release.
 

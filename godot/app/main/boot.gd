@@ -43,6 +43,10 @@ func _init() -> void:
 func _ready() -> void:
 	var window: Window = get_window()
 	get_tree().auto_accept_quit = false
+	if Core.is_shut_out():
+		OS.alert(tr("gitbello is already running but doesn't answer. Close it and try again."), "gitbello")
+		get_tree().quit()
+		return
 	window.min_size = MIN_WINDOW_SIZE
 	# The frame hooked before the saved place, which `WindowMemory`
 	# corrects for the title bar no longer shown (`TitleRow`).

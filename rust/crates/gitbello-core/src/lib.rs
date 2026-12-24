@@ -45,6 +45,7 @@ pub mod metered;
 pub mod moves;
 pub mod new_repo;
 
+pub mod open_request;
 pub mod open_with;
 pub mod oplog;
 pub mod ops;
@@ -64,6 +65,7 @@ pub mod scan;
 pub mod search;
 pub mod search_files;
 pub mod sidebar;
+pub mod single_instance;
 pub mod ssh;
 pub mod stack;
 pub mod ui_state;

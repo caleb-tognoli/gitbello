@@ -60,6 +60,8 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/action_log/", &["git_log"]),
     ("src/askpass/", &["askpass"]),
     ("src/bin/gitbello-askpass.rs", &["askpass"]),
+    ("src/bin/gitbello.rs", &["open_request"]),
+    ("src/single_instance.rs", &["open_request"]),
     ("src/avatars/", &["avatars"]),
     (
         "src/backend/amend.rs",
