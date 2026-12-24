@@ -4,9 +4,11 @@ extends PanelContainer
 ## (missing, conflict, lock, changed files, finished), then its short folder
 ## name (the repository's name left out), or for the main worktree the branch
 ## checked out there (the folder is the tab's name) after a home icon, which
-## the marker replaces when there is one. The
-## folder, branch, path and counts are in its tooltip card. Click or Enter/Space shows the
-## worktree, middle-click its folder; right-click or the context-menu key
+## the marker replaces when there is one. A temporary chip (a worktree that is
+## not pinned) has its name in italics. The folder, branch, path and counts are
+## in its tooltip card. A click (on release, so a drag shows nothing) or
+## Enter/Space shows the worktree, a double click pins a temporary one,
+## middle-click shows its folder; right-click or the context-menu key
 ## opens its menu; Alt+Left/Right asks to move it (`WorktreeStrip`, which
 ## also drags it).
 
@@ -17,6 +19,8 @@ signal menu_requested(at_position: Vector2)
 signal reveal_requested()
 ## Alt+Left (`step` -1) or Alt+Right (1): move the chip one place.
 signal move_requested(step: int)
+## A double click on a temporary chip: pin its worktree.
+signal pin_requested()
 
 const THEME_TYPE: StringName = &"WorktreeChip"
 
@@ -27,7 +31,16 @@ var selected: bool = false:
 		selected = value
 		_update_style()
 
+## Whether the chip leaves the row once another worktree that isn't pinned
+## is shown.
+var temporary: bool = false:
+	set(value):
+		temporary = value
+		_update_style()
+
 var _hovered: bool = false
+## The left button went down here and hasn't started a drag.
+var _pressed: bool = false
 var _row: HBoxContainer = HBoxContainer.new()
 ## The main worktree's home icon, before its branch.
 var _home: TextureRect = TextureRect.new()
@@ -90,6 +103,8 @@ func _notification(what: int) -> void:
 		_show()
 	elif what == NOTIFICATION_THEME_CHANGED and is_node_ready():
 		_show()
+	elif what == NOTIFICATION_DRAG_BEGIN:
+		_pressed = false
 
 
 func _show() -> void:
@@ -256,6 +271,10 @@ func _update_name_style() -> void:
 		_name.theme_type_variation = &"WorktreeChipNameSelected"
 	else:
 		_name.theme_type_variation = &"WorktreeChipName"
+	if temporary:
+		_name.add_theme_font_override(&"font", get_theme_font(&"temporary_font", THEME_TYPE))
+	else:
+		_name.remove_theme_font_override(&"font")
 	_home.modulate = _name.get_theme_color(&"font_color")
 	var widest: float = float(get_theme_constant(&"max_width", THEME_TYPE))
 	var natural: float = _name.get_theme_font(&"font").get_string_size(_name.text, HORIZONTAL_ALIGNMENT_LEFT, -1.0,
@@ -297,14 +316,27 @@ func _gui_input(event: InputEvent) -> void:
 			menu_requested.emit(get_screen_position() + Vector2(0.0, size.y))
 		return
 	var click: InputEventMouseButton = event as InputEventMouseButton
-	if click == null or not click.pressed:
+	if click == null:
 		return
 	if click.button_index == MOUSE_BUTTON_LEFT:
 		accept_event()
-		chosen.emit()
+		_on_left_click(click)
+	elif not click.pressed:
+		return
 	elif click.button_index == MOUSE_BUTTON_MIDDLE:
 		accept_event()
 		reveal_requested.emit()
 	elif click.button_index == MOUSE_BUTTON_RIGHT:
 		accept_event()
 		menu_requested.emit(get_screen_position() + click.position)
+
+
+func _on_left_click(click: InputEventMouseButton) -> void:
+	if click.pressed:
+		_pressed = not (click.double_click and temporary)
+		if not _pressed:
+			pin_requested.emit()
+	elif _pressed:
+		_pressed = false
+		if Rect2(Vector2.ZERO, size).has_point(click.position):
+			chosen.emit()

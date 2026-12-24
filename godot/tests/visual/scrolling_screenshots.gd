@@ -1,23 +1,17 @@
 extends Node
-## Scrolling, in numbered shots with any open tooltip drawn in: a worktree
-## chip's tooltip, closed when the strip scrolls under the resting mouse (no
-## new one while it rests), back once the mouse moves and rests, closed by
-## what middle-click autoscroll does as it starts and by the wheel;
-## middle-click autoscroll in the commit description, the hook output,
-## History's commit message and the Markdown preview; K bringing History's and
-## Changes' selected rows back, and K typing in the search field; then the
-## light theme. Each shot prints whether a tooltip is open and what it says.
-## Only tooltips that do not depend on where the mouse is show here (a list
-## row's reads the OS cursor, far from the off-screen window). Pass --repo=<the repository of
-## tests/visual/scrolling_prep.sh> --out=<directory>, with GITBELLO_CONFIG set
-## to a scratch config, windowed (it saves the Markdown mode; read-only on
-## the repository). While it autoscrolls the speed follows the OS cursor,
-## which is far from the off-screen window: those shots scroll at full speed.
+## Scrolling, in numbered shots: middle-click autoscroll in the commit
+## description, the hook output, History's commit message and the Markdown
+## preview; K bringing History's and Changes' selected rows back, and K
+## typing in the search field; then the light theme. (That a scroll closes
+## the tooltip under the mouse is checked by `tooltip_scroll_smoke`.) Pass
+## --repo=<the repository of tests/visual/scrolling_prep.sh>
+## --out=<directory>, with GITBELLO_CONFIG set to a scratch config, windowed
+## (it saves the Markdown mode; read-only on the repository). While it
+## autoscrolls the speed follows the OS cursor, which is far from the
+## off-screen window: those shots scroll at full speed.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
-## Frames that cover a tooltip's delay and more.
-const REST_FRAMES: int = 90
 
 var _out: String = ""
 var _step: int = 1
@@ -53,36 +47,6 @@ func _ready() -> void:
 	await _settle(30)
 	get_viewport().notify_mouse_entered()
 	var auto: AutoScroll = AutoScroll.of(get_viewport())
-
-	# #26: a tooltip closes when what is under it scrolls (Godot alone closes
-	# it only on a button press) and shows again once the mouse moves and rests.
-	# Narrow enough that the worktree chips wrap past the strip's two lines.
-	var window_size: Vector2i = get_window().size
-	get_window().size = Vector2i(760, window_size.y)
-	await _settle(30)
-	var strip: WorktreeStrip = page.strip()
-	var flow: ChipFlow = strip.flow()
-	print("strip: %d lines of chips, overflows %s" % [flow.line_count(), strip.overflows()])
-	var on_chip: Vector2 = strip.chips()[2].get_global_rect().get_center()
-	await _hover(on_chip)
-	_shot("chip-tooltip")
-	flow.scroll_vertical += roundi(strip.chips()[1].size.y)
-	await _settle(REST_FRAMES)
-	_shot("strip-scroll-closes-tooltip")
-	await _hover(on_chip + Vector2(12.0, 0.0))
-	_shot("moved-and-rested-shows-again")
-	# What middle-click autoscroll does as it starts (a chip keeps its own
-	# middle click: it shows the folder).
-	TooltipCard.dismiss(get_viewport())
-	await _settle(REST_FRAMES)
-	_shot("autoscroll-start-closes-tooltip")
-	await _hover(on_chip + Vector2(24.0, 0.0))
-	_button(MOUSE_BUTTON_WHEEL_DOWN)
-	await _settle(REST_FRAMES)
-	_shot("wheel-closes-tooltip")
-	flow.scroll_vertical = 0
-	get_window().size = window_size
-	await _settle(10)
 
 	# #27: the long texts autoscroll.
 	var box: CommitBox = changes.commit_box()
@@ -160,14 +124,8 @@ func _ready() -> void:
 	_shot("changes-k-reveals-selection")
 
 	Actions.run_action(&"view.theme_light")
-	get_window().size = Vector2i(760, window_size.y)
 	await _settle(30)
-	on_chip = strip.chips()[2].get_global_rect().get_center()
-	await _hover(on_chip)
-	_shot("light-chip-tooltip")
-	flow.scroll_vertical += roundi(strip.chips()[1].size.y)
-	await _settle(REST_FRAMES)
-	_shot("light-strip-scroll-closes-tooltip")
+	_shot("light-changes")
 
 	while _main.tab_count() > 0:
 		_main.close_tab(0)
@@ -199,43 +157,11 @@ func _lines(prefix: String, count: int) -> String:
 	return "\n".join(lines)
 
 
-## Moves to `at` and waits there for a tooltip.
-func _hover(at: Vector2) -> void:
-	for i: int in 3:
-		_move(at + Vector2(float(i), 0.0))
-		await get_tree().process_frame
-	var deadline: int = Time.get_ticks_msec() + 4000
-	while _tooltip_popup() == null and Time.get_ticks_msec() < deadline:
-		await get_tree().process_frame
-	await _settle(4)
-
-
 func _shot(file_name: String) -> void:
-	var image: Image = get_viewport().get_texture().get_image()
-	var popup: PopupPanel = _tooltip_popup()
-	var tip: String = "none"
-	if popup != null:
-		var card: Image = popup.get_texture().get_image()
-		card.convert(image.get_format())
-		var where: Vector2i = popup.position - get_window().position
-		where.x = clampi(where.x, 0, maxi(0, image.get_width() - card.get_width()))
-		where.y = clampi(where.y, 0, maxi(0, image.get_height() - card.get_height()))
-		image.blit_rect(card, Rect2i(Vector2i.ZERO, card.get_size()), where)
-		var tooltip_card: TooltipCard = popup.find_child("TooltipCard", true, false) as TooltipCard
-		var label: Label = popup.find_child("*", true, false) as Label
-		tip = str(tooltip_card.texts()) if tooltip_card != null else label.text if label != null else "?"
 	var path: String = _out.path_join("%02d-%s.png" % [_step, file_name])
 	_step += 1
-	image.save_png(path)
-	print("SHOT %s (tooltip: %s)" % [path, tip])
-
-
-func _tooltip_popup() -> PopupPanel:
-	for node: Node in get_tree().root.find_children("*", "PopupPanel", true, false):
-		var popup: PopupPanel = node as PopupPanel
-		if popup.visible and not popup.is_queued_for_deletion() and popup.theme_type_variation == &"TooltipPanel":
-			return popup
-	return null
+	get_viewport().get_texture().get_image().save_png(path)
+	print("SHOT ", path)
 
 
 func _move(at: Vector2) -> void:
@@ -245,17 +171,6 @@ func _move(at: Vector2) -> void:
 	motion.relative = at - _mouse
 	_mouse = at
 	get_viewport().push_input(motion, true)
-
-
-func _button(index: MouseButton) -> void:
-	for pressed: bool in [true, false]:
-		var click: InputEventMouseButton = InputEventMouseButton.new()
-		click.button_index = index
-		click.pressed = pressed
-		click.factor = 1.0
-		click.position = _mouse
-		click.global_position = _mouse
-		get_viewport().push_input(click, true)
 
 
 func _middle_click() -> void:

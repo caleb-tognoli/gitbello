@@ -3319,6 +3319,20 @@ func _register_worktree_actions() -> void:
 			func() -> void: ops.call().locate_worktree(worktree.call()), PackedStringArray(),
 			func() -> bool: return bool(worktree.call().get("prunable", false)),
 			func() -> String: return _or(_repo_block(), "Worktree folder is not missing"))
+	var is_pinned: Callable = func() -> bool:
+		var wt: Dictionary = worktree.call()
+		return not wt.is_empty() and current_page().strip().is_pinned(String(wt["path"]))
+	Actions.register(&"worktree.pin", "Pin", "Worktrees",
+			func() -> void: current_page().strip().set_pinned(String(worktree.call()["path"]), true), PackedStringArray(),
+			func() -> bool: return not worktree.call().is_empty() and not is_pinned.call(),
+			func() -> String: return _or(_repo_block(), "Already pinned"))
+	Actions.register(&"worktree.unpin", "Unpin", "Worktrees",
+			func() -> void: current_page().strip().set_pinned(String(worktree.call()["path"]), false), PackedStringArray(),
+			func() -> bool: return is_pinned.call() and not bool(worktree.call()["is_main"]),
+			func() -> String:
+				if bool(worktree.call().get("is_main", false)):
+					return "The main worktree is always pinned"
+				return _or(_repo_block(), "Not pinned"))
 	# The main worktree cannot be locked, moved or deleted; Lock and Unlock
 	# show by turns, and Locate… takes Move…'s place while the folder is missing.
 	var not_main: Callable = func() -> bool: return not bool(worktree.call().get("is_main", false))
@@ -3326,6 +3340,8 @@ func _register_worktree_actions() -> void:
 	Actions.set_visible(&"worktree.move", func() -> bool:
 		return not_main.call() and not bool(worktree.call().get("prunable", false)))
 	Actions.set_visible(&"worktree.locate", func() -> bool: return bool(worktree.call().get("prunable", false)))
+	Actions.set_visible(&"worktree.pin", func() -> bool: return not_main.call() and not is_pinned.call())
+	Actions.set_visible(&"worktree.unpin", func() -> bool: return not_main.call() and is_pinned.call())
 	Actions.set_visible(&"worktree.lock", func() -> bool:
 		return not_main.call() and not bool(worktree.call().get("locked", false)))
 	Actions.set_visible(&"worktree.unlock", func() -> bool: return bool(worktree.call().get("locked", false)))

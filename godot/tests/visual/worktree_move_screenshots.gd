@@ -57,6 +57,8 @@ func _walk(theme: String) -> void:
 	Actions.run_action(StringName("view.theme_" + theme))
 	_page = _main.open_repo(repo)
 	await _until(func() -> bool: return _session().is_ready() and _session().worktrees().size() == 6)
+	for wt: Dictionary in _page.worktrees():
+		_page.strip().set_pinned(String(wt["path"]), true)
 	# Something else already lives where `search` would go.
 	var search_folder: String = _session().worktree_path_for("search")
 	DirAccess.make_dir_recursive_absolute(search_folder)

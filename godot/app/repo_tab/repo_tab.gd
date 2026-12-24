@@ -637,7 +637,7 @@ func _run_pending_move() -> void:
 func _after_move(moved: Dictionary, pending: Dictionary) -> void:
 	if not moved.is_empty():
 		Core.move_ui_state(String(moved["from"]), String(moved["to"]))
-		Core.rename_in_worktree_order(key(), String(moved["from"]), String(moved["to"]))
+		_strip.worktree_moved(String(moved["from"]), String(moved["to"]))
 		if bool(pending["shown"]):
 			show_worktree(String(moved["to"]))
 	elif bool(pending["shown"]):
@@ -648,7 +648,7 @@ func _after_move(moved: Dictionary, pending: Dictionary) -> void:
 ## missing panel shows it at its new folder.
 func _on_worktree_located(from: String, to: String) -> void:
 	Core.move_ui_state(from, to)
-	Core.rename_in_worktree_order(key(), from, to)
+	_strip.worktree_moved(from, to)
 	var shown: String = String(_missing.get("path", _missing_left))
 	if not shown.is_empty() and Paths.same(shown, from):
 		_hide_missing()

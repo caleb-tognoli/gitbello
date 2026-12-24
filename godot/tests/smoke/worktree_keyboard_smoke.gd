@@ -12,9 +12,11 @@ func run() -> void:
 	add_child(main)
 	await get_tree().process_frame
 	var page: RepoTab = main.open_repo(fixtures_dir().path_join("repo-10"))
-	expect(await wait_until(func() -> bool: return page.strip().chips().size() == 2 and page.session.is_ready()),
-			"two worktree chips are ready")
+	expect(await wait_until(func() -> bool: return page.session.worktrees().size() == 2 and page.session.is_ready()),
+			"two worktrees are ready")
 	var strip: WorktreeStrip = page.strip()
+	expect(await wait_until(func() -> bool: return strip.visible), "the strip shows")
+	expect(strip.set_pinned(String(page.session.worktrees()[1]["path"]), true), "the linked one is pinned")
 	expect_eq(strip.order_key, page.key(), "the strip keeps its order under the repository's key")
 	var first: WorktreeChip = strip.chips()[0]
 	var second: WorktreeChip = strip.chips()[1]
@@ -92,6 +94,7 @@ func _overflow(source: WorktreeStrip) -> void:
 	var strip: WorktreeStrip = WorktreeStrip.new()
 	add_child(strip)
 	strip.size = Vector2(600.0, 60.0)
+	strip.order_key = "/keyboard/worktree-00"
 	var worktrees: Array[Dictionary] = []
 	for i: int in 14:
 		var wt: Dictionary = template.duplicate()
@@ -100,6 +103,8 @@ func _overflow(source: WorktreeStrip) -> void:
 		wt["is_main"] = i == 0
 		worktrees.append(wt)
 	strip.show_worktrees(worktrees, String(worktrees[0]["path"]))
+	for wt: Dictionary in worktrees:
+		strip.set_pinned(String(wt["path"]), true)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	strip.chips()[0].grab_focus()
@@ -107,9 +112,6 @@ func _overflow(source: WorktreeStrip) -> void:
 		press("Tab")
 		await get_tree().process_frame
 	expect(strip.chips()[13].has_focus(), "Tab reaches worktrees beyond the nine numbered shortcuts")
-	await get_tree().process_frame
-	var scroll: ScrollContainer = strip.chips()[13].get_parent().get_parent() as ScrollContainer
-	expect(scroll.scroll_vertical > 0, "a focused chip past the shown lines scrolls into view")
 	strip.chips()[0].grab_focus()
 	press("Shift+Tab")
 	var all: Button = get_viewport().gui_get_focus_owner() as Button
@@ -154,13 +156,14 @@ func _overflow(source: WorktreeStrip) -> void:
 	strip.size.x = 10000.0
 	await get_tree().process_frame
 	await get_tree().process_frame
-	expect(not strip.overflows() and all.visible and all.has_focus(), "resizing away overflow keeps the worktree icon and its focus")
+	expect(strip.flow().line_count() == 1 and all.visible and all.has_focus(), "resizing to one line keeps the worktree icon and its focus")
 	strip.queue_free()
 	await get_tree().process_frame
 
 
 ## Alt+Left/Right moves a focused linked chip, the order is kept under the
-## repository's key and a new worktree goes last.
+## repository's key and a new worktree has no chip until it is shown;
+## Alt+Left on its temporary chip pins it.
 func _reorder(source: WorktreeStrip) -> void:
 	var template: Dictionary = source.chips()[0].worktree.duplicate()
 	var worktrees: Array[Dictionary] = []
@@ -174,7 +177,9 @@ func _reorder(source: WorktreeStrip) -> void:
 	strip.order_key = "/reorder/main"
 	add_child(strip)
 	strip.show_worktrees(worktrees, "/reorder/main")
-	expect_eq(_names(strip), ["main", "a", "b", "c"], "chips start in folder order")
+	for folder: String in ["a", "b", "c"]:
+		strip.set_pinned("/reorder/" + folder, true)
+	expect_eq(_names(strip), ["main", "a", "b", "c"], "chips are in the order they were pinned")
 	strip.chips()[1].grab_focus()
 	press("Alt+Right")
 	expect_eq(_names(strip), ["main", "b", "a", "c"], "Alt+Right moves the focused chip on")
@@ -193,7 +198,13 @@ func _reorder(source: WorktreeStrip) -> void:
 	added["is_main"] = false
 	worktrees.append(added)
 	strip.show_worktrees(worktrees, "/reorder/main")
-	expect_eq(_names(strip), ["main", "c", "a", "b", "0-new"], "the order is kept and a new worktree goes last")
+	expect_eq(_names(strip), ["main", "c", "a", "b"], "the order is kept and a new worktree isn't pinned")
+	strip.show_worktrees(worktrees, "/reorder/0-new")
+	expect_eq(_names(strip), ["main", "c", "a", "b", "0-new"], "its chip goes last once it shows")
+	strip.chips()[4].grab_focus()
+	press("Alt+Left")
+	expect(strip.is_pinned("/reorder/0-new"), "Alt+Left on the temporary chip pins it")
+	expect_eq(_names(strip), ["main", "c", "a", "b", "0-new"], "in its place")
 	strip.queue_free()
 	await get_tree().process_frame
 

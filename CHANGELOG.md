@@ -6,6 +6,20 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Pinned worktrees
+- The worktree row shows the worktrees you **pin**, with the main one always first, on as
+  many lines as they need. **At first only the main worktree is pinned**, in every
+  repository: pin the ones you want to keep.
+- Opening a worktree that isn't pinned adds one temporary chip at the end, its name in
+  italics; the next one you open takes its place. Double-click it, drag it among the others
+  or choose **Pin** in its menu to keep it. **Unpin** takes a chip out.
+- The worktree list has the pinned worktrees above a line and the others below it. Drag a
+  row, press Alt+Up or Alt+Down, or click the pin a hovered row shows.
+- The worktree icon shows a conflict mark or a changes dot when a worktree without a chip has
+  conflicts or changed files; its tooltip names them.
+- A chip opens its worktree when you release the button, so you can drag chips without
+  switching worktree.
+
 ### Folders and folded files at a glance
 - Selecting a **Folded files** header, or a folder in a list shown as a tree, lists its files
   in place of the diff, with the lines added and removed in each and in total. Click a file to

@@ -52,7 +52,7 @@ func _check_view_memory(main: Main, fixtures: String) -> void:
 	expect_eq(second.view, WorktreeView.View.CHANGES, "another tab shows the view chosen in the last one")
 
 	second.show_view(WorktreeView.View.SHELVES)
-	expect(second.select_chip(1), "the linked worktree shows")
+	expect(second.show_worktree(fixtures.path_join("repo-3-feature")), "the linked worktree shows")
 	expect(second.active_view().worktree_path().ends_with("repo-3-feature"), "it is the feature worktree")
 	expect(await wait_until(func() -> bool: return second.view == WorktreeView.View.SHELVES),
 			"a newly opened worktree shows Shelves once its shelves are read")

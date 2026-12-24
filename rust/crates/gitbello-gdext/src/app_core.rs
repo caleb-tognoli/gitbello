@@ -53,9 +53,9 @@ const HISTORY_FILTERS_KEY: &str = "history_filters";
 const LAST_VIEW_KEY: &str = "last_view";
 /// The UI state list of a repository's linked worktrees in the strip's order.
 const WORKTREE_ORDER_KEY: &str = "worktree_order";
-use gitbello_core::worktrees::{
-    arrange_order, free_worktree_path, new_worktree_path_error, place_in_order, rename_in_order,
-};
+/// The linked worktrees pinned to a repository's strip.
+const PINNED_WORKTREES_KEY: &str = "pinned_worktrees";
+use gitbello_core::worktrees::{free_worktree_path, new_worktree_path_error, WorktreeLayout};
 use godot::prelude::*;
 
 use crate::convert::{self, gstr, path_str, to_i64};
@@ -1147,62 +1147,62 @@ impl AppCore {
     }
 
     /// The linked worktrees `linked` (paths in the default order) of
-    /// repository `repo` (its main worktree) in the strip's order
-    /// (`worktrees::arrange_order`): the saved order first, new ones last.
-    /// The order is saved when it changed, so a worktree seen once keeps
-    /// its place.
+    /// repository `repo` (its main worktree) as the strip has them
+    /// (`WorktreeLayout`): `{order, pinned}`, the first `pinned` of `order`
+    /// pinned. The layout is saved when it changed, so a worktree seen once
+    /// keeps its place and a deleted one loses its pin.
     #[func]
-    fn worktree_order(&mut self, repo: GString, linked: PackedStringArray) -> PackedStringArray {
+    fn worktree_layout(&mut self, repo: GString, linked: PackedStringArray) -> VarDictionary {
         let repo = PathBuf::from(repo.to_string());
-        let current: Vec<String> = linked.as_slice().iter().map(|p| p.to_string()).collect();
-        let saved = self.ui_state.list(&repo, WORKTREE_ORDER_KEY);
-        let order = arrange_order(&saved, &current);
-        self.save_worktree_order(&repo, &saved, &order);
-        order.iter().map(|p| gstr(p)).collect()
+        let layout = self.read_worktree_layout(&repo, &linked);
+        self.save_worktree_layout(&repo, &layout);
+        layout_dict(&layout)
     }
 
-    /// Moves linked worktree `path` of `repo` to place `index` among
-    /// `linked` (the default order) and saves the strip's order. Returns the
-    /// new order.
+    /// Moves linked worktree `path` of `repo` to place `index` (counted
+    /// without it) among `linked` (the default order), pinned or not, and
+    /// saves the layout (`WorktreeLayout::place`).
     #[func]
-    fn move_in_worktree_order(
+    fn place_worktree(
         &mut self,
         repo: GString,
         linked: PackedStringArray,
         path: GString,
         index: i64,
-    ) -> PackedStringArray {
+        pinned: bool,
+    ) {
         let repo = PathBuf::from(repo.to_string());
-        let current: Vec<String> = linked.as_slice().iter().map(|p| p.to_string()).collect();
-        let saved = self.ui_state.list(&repo, WORKTREE_ORDER_KEY);
-        let order = place_in_order(
-            &arrange_order(&saved, &current),
+        let layout = self.read_worktree_layout(&repo, &linked).place(
             &path.to_string(),
             usize::try_from(index).unwrap_or(0),
+            pinned,
         );
-        self.save_worktree_order(&repo, &saved, &order);
-        order.iter().map(|p| gstr(p)).collect()
+        self.save_worktree_layout(&repo, &layout);
     }
 
-    /// Linked worktree `old` of `repo` moved to `new`: its chip keeps its
-    /// place.
-    #[func]
-    fn rename_in_worktree_order(&mut self, repo: GString, old: GString, new: GString) {
-        let repo = PathBuf::from(repo.to_string());
-        let saved = self.ui_state.list(&repo, WORKTREE_ORDER_KEY);
-        let order = rename_in_order(&saved, &old.to_string(), &new.to_string());
-        self.save_worktree_order(&repo, &saved, &order);
+    fn read_worktree_layout(&self, repo: &Path, linked: &PackedStringArray) -> WorktreeLayout {
+        let current: Vec<String> = linked.as_slice().iter().map(|p| p.to_string()).collect();
+        WorktreeLayout::arrange(
+            &self.ui_state.list(repo, WORKTREE_ORDER_KEY),
+            &self.ui_state.list(repo, PINNED_WORKTREES_KEY),
+            &current,
+        )
     }
 
-    fn save_worktree_order(&mut self, repo: &Path, saved: &[String], order: &[String]) {
-        if order == saved {
+    fn save_worktree_layout(&mut self, repo: &Path, layout: &WorktreeLayout) {
+        self.save_paths(repo, WORKTREE_ORDER_KEY, &layout.order);
+        self.save_paths(repo, PINNED_WORKTREES_KEY, layout.pins());
+    }
+
+    /// Saves the paths kept for `repo` under `key` when they changed.
+    fn save_paths(&mut self, repo: &Path, key: &str, paths: &[String]) {
+        if self.ui_state.list(repo, key) == paths {
             return;
         }
-        let result = if order.is_empty() {
-            self.ui_state.remove_list(repo, WORKTREE_ORDER_KEY)
+        let result = if paths.is_empty() {
+            self.ui_state.remove_list(repo, key)
         } else {
-            self.ui_state
-                .set_list(repo, WORKTREE_ORDER_KEY, order.to_vec())
+            self.ui_state.set_list(repo, key, paths.to_vec())
         };
         if let Err(e) = result {
             godot_warn!("{e}");
@@ -2840,6 +2840,12 @@ impl AppCore {
 /// A job id for GDScript; -1 when the runtime is not running.
 fn job_id(job: Option<u64>) -> i64 {
     job.map_or(-1, |job| i64::try_from(job).unwrap_or(i64::MAX))
+}
+
+/// A strip's layout: `{order, pinned}`.
+fn layout_dict(layout: &WorktreeLayout) -> VarDictionary {
+    let order: PackedStringArray = layout.order.iter().map(|p| gstr(p)).collect();
+    vdict! { "order" => &order, "pinned" => to_i64(layout.pinned) }
 }
 
 fn activity_dict(read: &RepoActivity) -> VarDictionary {

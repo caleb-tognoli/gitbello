@@ -867,6 +867,11 @@ static func _add_menus(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"max_height", &"WorktreeList", 400)
 	theme.set_constant(&"empty_height", &"WorktreeList", 48)
 	theme.set_constant(&"branch_width", &"WorktreeList", 240)
+	theme.set_constant(&"icon_size", &"WorktreeList", 16)
+	# A row's grip and its pin, which brightens under the mouse
+	theme.set_color(&"grip_color", &"WorktreeList", Color(1, 1, 1, 0.5))
+	theme.set_color(&"pin_color", &"WorktreeList", Color(1, 1, 1, 0.6))
+	theme.set_color(&"drop_color", &"WorktreeList", p.accent)
 
 
 ## Trees and item lists: sunk into the background, rows shaded with the text
@@ -1786,6 +1791,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"panel", &"WorktreeStrip", _box(p.surface, 0, Vector4(8, 6, 8, 2)))
 	# The bar where a dragged chip would drop.
 	theme.set_color(&"drop_color", &"WorktreeStrip", p.accent)
+	theme.set_constant(&"marker_gap", &"WorktreeStrip", 4)
 	_variation(theme, &"ChipRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"ChipRow", 2)
 	# Chips that wrap (`ChipFlow`): the gaps between chips and between lines
@@ -1811,6 +1817,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_constant(&"max_width", &"WorktreeChip", 200)
 	theme.set_constant(&"separation", &"WorktreeChip", 7)
 	theme.set_constant(&"icon_size", &"WorktreeChip", 16)
+	theme.set_font(&"temporary_font", &"WorktreeChip", italic_font())
 	for entry: Array in [[&"WorktreeChipName", p.text_muted], [&"WorktreeChipNameSelected", p.text],
 			[&"WorktreeChipNameMissing", Color(p.text_muted, 0.55)]]:
 		_variation(theme, entry[0], &"Label")

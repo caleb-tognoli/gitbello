@@ -57,7 +57,7 @@ func run() -> void:
 	session.add_worktree(linked, "topic", "main")
 	expect(await wait_until(func() -> bool: return session.worktrees().size() == 2 and strip.visible),
 			"the first linked worktree shows the strip")
-	expect_eq(strip.chips().size(), 2, "with both chips")
+	expect_eq(strip.chips().size(), 1, "with the main worktree's chip: the new one isn't pinned")
 	expect(not icon.visible, "and takes the icon away")
 	expect_eq(view.header_bar().theme_type_variation, &"ViewBar", "and the row sits close under it")
 

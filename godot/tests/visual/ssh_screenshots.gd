@@ -132,6 +132,8 @@ func _walk(theme: String, repo: String, on_box: String) -> void:
 	# The tab: its host chip and its card.
 	_page = _main.open_repo(on_box)
 	await _until(func() -> bool: return _page.worktrees().size() >= 2 and _page.session.is_ready(), 20.0)
+	for wt: Dictionary in _page.worktrees():
+		_page.strip().set_pinned(String(wt["path"]), true)
 	await _frames(20)
 	var tabs: RepoTabBar = _main.tab_bar()
 	var tab: Rect2 = tabs.get_tab_rect(tabs.current_tab)

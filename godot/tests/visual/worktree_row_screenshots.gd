@@ -1,164 +1,175 @@
 extends Node
-## Saves numbered screenshots of the worktree strip for visual review (not
-## part of the smoke run): the strip in both themes, hovered chips with their
-## tooltip cards, the hovered worktree icon and the worktree list: open,
-## filtered, matching nothing, a hovered footer action and in the light theme
-## (Prune shows in its footer when one of the worktrees' folders is missing);
-## then the last chip dragged before the first linked one (in flight, with its
-## drop bar, then dropped) in each theme, printing the chips' order.
+## The worktree row and list (docs/UX.md, Worktree strip) in numbered shots,
+## dark then light, each with a 3x crop of the row (or a 2x crop of the
+## list): the row with only the main worktree pinned, the worktree icon's
+## marker and tooltip, a temporary chip, its menu, the chip dragged between
+## pinned ones (in flight with its drop bar, then dropped), a pinned chip's
+## tooltip card; the list with its two sections, a hovered row's pin, a row
+## dragged across the line (in flight, then dropped), filtered, matching
+## nothing and a hovered footer action; then every worktree pinned at the
+## minimum window width (all their lines, no scroll bar). Each shot prints the
+## chips (`~`: temporary) and the list's rows (`*`: pinned).
 ## Usage: godot --path godot res://tests/visual/worktree_row_screenshots.tscn --
-##        --repo=<worktree of a throwaway repo with several worktrees> --out=<dir>
-## Run with GITBELLO_CONFIG pointing at a scratch config file (the drag saves
-## the chips' order there). Read-only on the repository.
+##        --work=<empty dir> --out=<dir>
+## Builds a repository with twelve worktrees in <work>, one with changes and
+## one in a conflicted merge. Launch with GITBELLO_CONFIG set to a scratch
+## file (it saves the pins there).
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
+const IDENTITY: PackedStringArray = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]
+const NAMES: PackedStringArray = ["login", "checkout-redesign", "docs-refresh", "payment-retries", "search-filters",
+	"api-v2", "cart-performance", "gift-cards", "mobile-layout", "tax-rules", "order-history", "returns-portal"]
 const WAIT_MS: int = 30_000
+
+var _out: String = ""
+var _step: int = 0
+var _theme: String = "dark"
+var _work: String = ""
+var _page: RepoTab = null
+@onready var root: Window = get_tree().root
 
 
 func _ready() -> void:
 	DisplayServer.window_set_position(Vector2i(-10000, -10000))
-	var repo: String = ""
-	var out: String = ""
+	OS.low_processor_usage_mode = false
+	_run.call_deferred()
+
+
+func _run() -> void:
 	for arg: String in OS.get_cmdline_user_args():
-		if arg.begins_with("--repo="):
-			repo = arg.trim_prefix("--repo=")
+		if arg.begins_with("--work="):
+			_work = arg.trim_prefix("--work=")
 		elif arg.begins_with("--out="):
-			out = arg.trim_prefix("--out=")
-	if repo.is_empty() or out.is_empty():
-		printerr("worktree_row_screenshots: pass -- --repo=<path> --out=<dir>")
+			_out = arg.trim_prefix("--out=")
+	if _work.is_empty() or _out.is_empty() or OS.get_environment("GITBELLO_CONFIG").is_empty():
+		printerr("worktree_row_screenshots: pass --work=<empty dir> --out=<dir>, with GITBELLO_CONFIG set")
 		get_tree().quit(2)
 		return
-	DirAccess.make_dir_recursive_absolute(out)
-	get_tree().root.gui_embed_subwindows = true
+	DirAccess.make_dir_recursive_absolute(_out)
+	_build(_work.path_join("shop"))
+	root.gui_embed_subwindows = true
 	var main: Main = MAIN.instantiate() as Main
-	add_child(main)
-	await get_tree().process_frame
-	get_window().size = Vector2i(1280, 720)
-	var page: RepoTab = main.open_repo(repo)
-	var deadline: int = Time.get_ticks_msec() + WAIT_MS
-	while Time.get_ticks_msec() < deadline:
-		var known: bool = page.worktrees().size() > 1
-		for wt: Dictionary in page.worktrees():
-			if not bool(wt["prunable"]) and int(wt["changed"]) < 0:
-				known = false
-		if known:
-			break
-		await get_tree().process_frame
-	var strip: WorktreeStrip = page.strip()
-	Actions.run_action(&"view.theme_dark")
-	await _shot(out, "01-strip-dark")
-	var step: int = 2
-	for chip: WorktreeChip in strip.chips():
-		if chip.selected or chip.texts()["marker"] != "" or chip == strip.chips()[strip.chips().size() - 1]:
-			# Past the strip's two lines a chip is scrolled into view first.
-			strip.flow().reveal(chip)
-			await _hover(chip)
-			await _shot(out, "%02d-hover-%s" % [step, String(chip.texts()["name"]).left(20)])
-			step += 1
-	await _hover(strip.list_button())
-	await _shot(out, "%02d-hover-worktree-icon" % step)
-	step += 1
-	_move_mouse(Vector2(640, 600))
-	var list: WorktreeListPopover = strip.all_list()
-	_open_list(strip)
-	await _shot(out, "%02d-worktree-list" % step)
-	step += 1
-	# Part of the last branch's name (folder names share the repository's).
-	var query: String = String(list.rows()[list.rows().size() - 1]["branch"]).get_file().left(4)
-	list.set_filter(query)
-	await _shot(out, "%02d-worktree-list-filtered-%s" % [step, query])
-	step += 1
-	list.set_filter("no such worktree")
-	await _shot(out, "%02d-worktree-list-no-match" % step)
-	step += 1
-	list.set_filter("")
-	await _settle()
-	# The list is an embedded window: its controls are placed in its own viewport.
-	_move_mouse(Vector2(list.position) + list.footer_button(&"worktree.cleanup").get_global_rect().get_center())
-	var until: int = Time.get_ticks_msec() + 1500
-	while Time.get_ticks_msec() < until:
-		await get_tree().process_frame
-	await _shot(out, "%02d-worktree-list-hover-cleanup" % step)
-	step += 1
-	list.hide()
-	step = await _drag_shots(strip, out, step, "dark")
-	Actions.run_action(&"view.theme_light")
-	# Back to the first lines, which the hovers above scrolled away from.
-	strip.flow().scroll_vertical = 0
-	await _shot(out, "%02d-strip-light" % step)
-	step += 1
-	_open_list(strip)
-	await _shot(out, "%02d-worktree-list-light" % step)
-	step += 1
-	list.hide()
-	step = await _drag_shots(strip, out, step, "light")
-	Actions.run_action(&"view.theme_dark")
-	while main.tab_count() > 0:
-		main.close_tab(0)
+	root.add_child(main)
+	root.content_scale_factor = 1.0
+	_page = main.open_repo(_work.path_join("shop"))
+	if not await _wait(func() -> bool:
+		return _page.worktrees().size() == NAMES.size() + 1 and _page.worktrees().all(
+				func(wt: Dictionary) -> bool: return int(wt["changed"]) >= 0)):
+		return
+	# The off-screen window never has the OS mouse over it: say it has, so
+	# pushed motion finds what is under it.
+	root.notify_mouse_entered()
+	for theme: String in ["dark", "light"]:
+		_theme = theme
+		Actions.run_action(StringName("view.theme_" + theme))
+		await _walk()
 	get_tree().quit(0)
 
 
-## Drags the last chip before the first linked chip with pushed mouse
-## events: a shot while it is in flight (the drop bar) and one once dropped.
-## Returns the next step.
-func _drag_shots(strip: WorktreeStrip, out: String, step: int, theme_name: String) -> int:
-	strip.flow().scroll_vertical = 0
+func _walk() -> void:
+	root.size = Vector2i(1280, 760)
+	var strip: WorktreeStrip = _page.strip()
+	for name_text: String in NAMES:
+		strip.set_pinned(_path(name_text), false)
+	_move_mouse(Vector2(640, 600))
+	if _theme == "dark":
+		await _shot_row("only-main-pinned")
+	await _hover(strip.list_button())
+	await _shot_row("icon-tooltip")
+
+	# A worktree that isn't pinned: its temporary chip, last.
+	strip.set_pinned(_path("login"), true)
+	strip.set_pinned(_path("docs-refresh"), true)
+	_page.show_worktree(_path("payment-retries"))
+	await _wait(func() -> bool: return _page.session.is_ready())
+	_move_mouse(Vector2(640, 600))
+	await _shot_row("temporary-chip")
+	var chip: WorktreeChip = strip.chips()[3]
+	strip.worktree_menu_requested.emit(chip.worktree, chip.get_global_rect().position + Vector2(0, chip.size.y))
+	await _shot_row("temporary-chip-menu", Vector2(420, 340))
+	print("  menu: ", ", ".join(_page.menu_labels()))
+	_page.close_menu()
+	await _drag_chip(chip, strip.chips()[2])
+	await _hover(strip.chips()[1])
+	await _shot_row("chip-card", Vector2(420, 260))
+	_move_mouse(Vector2(640, 600))
+
+	var list: WorktreeListPopover = strip.all_list()
+	_open_list(strip)
+	await _shot_list("list")
+	await _hover_row(list, 6)
+	await _shot_list("list-hovered-pin")
+	await _drag_row(list, 7, 2)
+	_move_mouse(Vector2(900, 700))
+	list.set_filter("re")
+	await _shot_list("list-filtered")
+	if _theme == "dark":
+		list.set_filter("no such worktree")
+		await _shot_list("list-no-match")
+		list.set_filter("")
+		await _settle()
+		_move_mouse(Vector2(list.position) + list.footer_button(&"worktree.cleanup").get_global_rect().get_center())
+		await _rest()
+		await _shot_list("list-hover-cleanup")
+	list.hide()
+
+	for name_text: String in NAMES:
+		strip.set_pinned(_path(name_text), true)
+	_move_mouse(Vector2(640, 600))
+	await _shot_row("all-pinned")
+	root.size = root.min_size
+	await _shot_row("all-pinned-minimum-width")
+	_page.show_worktree(_work.path_join("shop"))
 	await _settle()
-	var chips: Array[WorktreeChip] = strip.chips()
-	if chips.size() < 3:
-		print("DRAG skipped: fewer than two linked worktrees")
-		return step
-	print("ORDER before ", _names(strip))
-	var dragged: WorktreeChip = chips[chips.size() - 1]
-	strip.flow().reveal(dragged)
-	await _settle()
-	var from: Vector2 = dragged.get_global_rect().get_center()
-	# The off-screen window never has the OS mouse over it: say it has, so
-	# pushed motion finds the drop targets under it.
-	get_tree().root.notify_mouse_entered()
+
+
+## Drags `chip` onto the left quarter of `target`: a shot in flight (the drop
+## bar) and one once dropped.
+func _drag_chip(chip: WorktreeChip, target: WorktreeChip) -> void:
+	var strip: WorktreeStrip = _page.strip()
+	var from: Vector2 = chip.get_global_rect().get_center()
+	var to: Vector2 = target.get_global_rect().position + target.size * Vector2(0.25, 0.5)
 	_move_mouse(from)
 	_mouse_button(from, true)
 	await _settle()
-	var target: Rect2 = strip.chips()[1].get_global_rect()
-	var to: Vector2 = Vector2(target.position.x + target.size.x * 0.25, target.get_center().y)
 	for i: int in range(1, 13):
 		_move_mouse(from.lerp(to, float(i) / 12.0), true, (to - from) / 12.0)
 		await get_tree().process_frame
-	var data: Variant = get_viewport().gui_get_drag_data()
-	print("DRAGGING ", get_viewport().gui_is_dragging(), " ", (data as Dictionary).get("path", "") if data is Dictionary else "")
+	var data: Variant = root.gui_get_drag_data()
+	print("  dragging: ", root.gui_is_dragging(), ", shown: ", _page.active_view().worktree_path().get_file())
 	# Drop targets get the OS cursor's place, far from this off-screen window:
-	# hover and drop where the pointer is drawn, in the chips' own coordinates.
-	var local: Vector2 = strip.chips()[1].get_rect().position + strip.chips()[1].size * Vector2(0.25, 0.5)
+	# hover and drop where the pointer is drawn, in the chips' coordinates.
+	var local: Vector2 = target.position + target.size * Vector2(0.25, 0.5)
 	strip._can_drop_on_flow(local, data)
-	await _shot(out, "%02d-drag-%s" % [step, theme_name])
-	print("DROP BAR ", strip.drop_bar())
+	await _shot_row("chip-dragged")
 	strip._drop_on_flow(local, data)
 	# Ends the real drag over nothing.
 	_move_mouse(Vector2(640, 600), true)
 	_mouse_button(Vector2(640, 600), false)
 	await get_tree().process_frame
 	_move_mouse(Vector2(640, 600))
-	await _shot(out, "%02d-dropped-%s" % [step + 1, theme_name])
-	print("ORDER after ", _names(strip))
-	return step + 2
+	await _shot_row("chip-dropped")
 
 
-static func _names(strip: WorktreeStrip) -> PackedStringArray:
-	var out: PackedStringArray = PackedStringArray()
-	for chip: WorktreeChip in strip.chips():
-		out.append(String(chip.texts()["name"]))
-	return out
+## Drags the list's row `index` to the top of row `to`.
+func _drag_row(list: WorktreeListPopover, index: int, to: int) -> void:
+	var rows: Array[Button] = list._shown_rows()
+	var from: Vector2 = Vector2(list.position) + rows[index].get_global_rect().position + Vector2(16, 12)
+	var target: Vector2 = Vector2(list.position) + rows[to].get_global_rect().position + Vector2(16, 3)
+	_move_mouse(from)
+	_mouse_button(from, true)
+	for i: int in range(1, 9):
+		_move_mouse(from.lerp(target, float(i) / 8.0), true, (target - from) / 8.0)
+		await get_tree().process_frame
+	await _shot_list("list-row-dragged")
+	_mouse_button(target, false)
+	await _shot_list("list-row-dropped")
 
 
-func _mouse_button(at: Vector2, pressed: bool) -> void:
-	var click: InputEventMouseButton = InputEventMouseButton.new()
-	click.button_index = MOUSE_BUTTON_LEFT
-	click.pressed = pressed
-	if pressed:
-		click.button_mask = MOUSE_BUTTON_MASK_LEFT
-	click.position = at
-	click.global_position = at
-	get_viewport().push_input(click, true)
+func _hover_row(list: WorktreeListPopover, index: int) -> void:
+	var row: Rect2 = list._shown_rows()[index].get_global_rect()
+	_move_mouse(Vector2(list.position) + Vector2(row.end.x - 60.0, row.get_center().y))
+	await _settle()
 
 
 ## Opens the worktree list under the icon (embedded here, so in viewport
@@ -169,10 +180,69 @@ func _open_list(strip: WorktreeStrip) -> void:
 	strip.all_list().position = Vector2i(under.position + Vector2(0.0, under.size.y))
 
 
+## A shot with a 3x crop of the row (as large as `room` from its corner, for
+## what opens under it), printing the chips.
+func _shot_row(name_text: String, room: Vector2 = Vector2.ZERO) -> void:
+	var image: Image = await _shot(name_text)
+	var strip: WorktreeStrip = _page.strip()
+	var rect: Rect2 = strip.get_global_rect()
+	if room != Vector2.ZERO:
+		rect.size = room
+	else:
+		rect.size.x = minf(rect.size.x, 640.0)
+		if name_text == "icon-tooltip":
+			rect.size.y += 70.0
+	_crop(image, name_text, rect, 2 if room != Vector2.ZERO or rect.size.y > 60.0 else 3)
+	var names: PackedStringArray = PackedStringArray()
+	for chip: WorktreeChip in strip.chips():
+		names.append(String(chip.texts()["name"]) + ("~" if chip.temporary else ""))
+	print("  row: ", " | ".join(names), "; lines ", strip.flow().line_count(), ", scroll bar ",
+			strip.flow().get_v_scroll_bar().visible, "; icon ", strip.list_button().tooltip_text.replace("\n", " / "))
+
+
+func _shot_list(name_text: String) -> void:
+	var image: Image = await _shot(name_text)
+	var list: WorktreeListPopover = _page.strip().all_list()
+	_crop(image, name_text, Rect2(Vector2(list.position), Vector2(list.size)).grow(6.0), 2)
+	var names: PackedStringArray = PackedStringArray()
+	for row: Dictionary in list.rows():
+		names.append(String(row["name"]) + ("*" if bool(row["pinned"]) else ""))
+	print("  list: ", " | ".join(names), " ", list.empty_text().replace("\n", " / "))
+
+
+func _shot(name_text: String) -> Image:
+	await _settle()
+	_step += 1
+	var image: Image = root.get_texture().get_image()
+	var path: String = _out.path_join("%02d-%s-%s.png" % [_step, _theme, name_text])
+	image.save_png(path)
+	print("SHOT ", path)
+	return image
+
+
+func _crop(image: Image, name_text: String, area: Rect2, scale: int) -> void:
+	var rect: Rect2i = Rect2i(area).intersection(Rect2i(Vector2i.ZERO, image.get_size()))
+	var crop: Image = image.get_region(rect)
+	crop.resize(rect.size.x * scale, rect.size.y * scale, Image.INTERPOLATE_NEAREST)
+	crop.save_png(_out.path_join("%02d-%s-%s-%dx.png" % [_step, _theme, name_text, scale]))
+
+
+func _path(name_text: String) -> String:
+	for wt: Dictionary in _page.worktrees():
+		if String(wt["path"]).get_file() == "shop-" + name_text:
+			return String(wt["path"])
+	return ""
+
+
 func _hover(control: Control) -> void:
 	_move_mouse(Vector2(640, 600))
 	await _settle()
 	_move_mouse(control.get_global_rect().get_center())
+	await _rest()
+
+
+## Long enough for a tooltip.
+func _rest() -> void:
 	var until: int = Time.get_ticks_msec() + 1500
 	while Time.get_ticks_msec() < until:
 		await get_tree().process_frame
@@ -185,7 +255,18 @@ func _move_mouse(at: Vector2, held: bool = false, relative: Vector2 = Vector2.ZE
 		motion.button_mask = MOUSE_BUTTON_MASK_LEFT
 	motion.position = at
 	motion.global_position = at
-	get_viewport().push_input(motion, true)
+	root.push_input(motion, true)
+
+
+func _mouse_button(at: Vector2, pressed: bool) -> void:
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = pressed
+	if pressed:
+		click.button_mask = MOUSE_BUTTON_MASK_LEFT
+	click.position = at
+	click.global_position = at
+	root.push_input(click, true)
 
 
 func _settle() -> void:
@@ -193,8 +274,43 @@ func _settle() -> void:
 		await get_tree().process_frame
 
 
-func _shot(dir: String, file_name: String) -> void:
-	await _settle()
-	var path: String = dir.path_join(file_name + ".png")
-	get_viewport().get_texture().get_image().save_png(path)
-	print("SHOT ", path)
+func _wait(done: Callable) -> bool:
+	var deadline: int = Time.get_ticks_msec() + WAIT_MS
+	while Time.get_ticks_msec() < deadline:
+		if bool(done.call()):
+			return true
+		await get_tree().process_frame
+	printerr("worktree_row_screenshots: timed out after shot %d" % _step)
+	get_tree().quit(1)
+	return false
+
+
+func _build(repo: String) -> void:
+	DirAccess.make_dir_recursive_absolute(repo)
+	_git(repo, ["init", "-q", "-b", "main"])
+	_git(repo, ["config", "commit.gpgsign", "false"])
+	_write(repo.path_join("README.md"), "# Shop\n")
+	_write(repo.path_join("price.txt"), "10\n")
+	_git(repo, ["add", "-A"])
+	_git(repo, IDENTITY + PackedStringArray(["commit", "-q", "-m", "Start the shop"]))
+	for name_text: String in NAMES:
+		_git(repo, ["worktree", "add", "-q", "-b", name_text, "../shop-" + name_text])
+	_write(repo.path_join("price.txt"), "12\n")
+	_git(repo, IDENTITY + PackedStringArray(["commit", "-q", "-am", "Raise the price"]))
+	var clash: String = _work.path_join("shop-checkout-redesign")
+	_write(clash.path_join("price.txt"), "9\n")
+	_git(clash, IDENTITY + PackedStringArray(["commit", "-q", "-am", "Lower the price"]))
+	_git(clash, IDENTITY + PackedStringArray(["merge", "-q", "main"]))
+	for name_text: String in ["login", "api-v2", "gift-cards"]:
+		_write(_work.path_join("shop-" + name_text).path_join("README.md"), "# Shop\n\nNotes on %s.\n" % name_text)
+
+
+static func _write(path: String, text: String) -> void:
+	var file: FileAccess = FileAccess.open(path, FileAccess.WRITE)
+	file.store_string(text)
+	file.close()
+
+
+static func _git(dir: String, args: PackedStringArray) -> void:
+	var output: Array = []
+	OS.execute("git", PackedStringArray(["-C", dir]) + args, output, true)

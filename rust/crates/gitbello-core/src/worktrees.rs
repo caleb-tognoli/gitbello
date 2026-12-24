@@ -320,31 +320,55 @@ pub fn arrange_order(saved: &[String], current: &[String]) -> Vec<String> {
     out
 }
 
-/// `order` with `path` moved to place `index` (clamped to the end); `order`
-/// as it is when `path` is not in it.
-pub fn place_in_order(order: &[String], path: &str, index: usize) -> Vec<String> {
-    let Some(from) = order.iter().position(|o| same_path(o, path)) else {
-        return order.to_vec();
-    };
-    let mut out = order.to_vec();
-    let moved = out.remove(from);
-    out.insert(index.min(out.len()), moved);
-    out
+/// A repository's linked worktrees as the strip and the worktree list have
+/// them (UX.md): the pinned ones first, always in the strip, then the
+/// others. The main worktree is always pinned and first, so it is not here.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WorktreeLayout {
+    pub order: Vec<String>,
+    /// How many of `order` are pinned.
+    pub pinned: usize,
 }
 
-/// `order` with `from` renamed to `to` in its place (a worktree moved or
-/// found at another folder keeps its chip's place).
-pub fn rename_in_order(order: &[String], from: &str, to: &str) -> Vec<String> {
-    order
-        .iter()
-        .map(|o| {
-            if same_path(o, from) {
-                to.to_owned()
-            } else {
-                o.clone()
-            }
-        })
-        .collect()
+impl WorktreeLayout {
+    /// The layout of the linked worktrees `current` from the saved order
+    /// (see [`arrange_order`]) and the saved pins; one never pinned is not.
+    pub fn arrange(saved: &[String], pins: &[String], current: &[String]) -> Self {
+        let (mut order, others): (Vec<_>, Vec<_>) = arrange_order(saved, current)
+            .into_iter()
+            .partition(|path| pins.iter().any(|pin| same_path(pin, path)));
+        let pinned = order.len();
+        order.extend(others);
+        Self { order, pinned }
+    }
+
+    /// The pinned worktrees, in order.
+    pub fn pins(&self) -> &[String] {
+        &self.order[..self.pinned]
+    }
+
+    /// Moves `path` before what is then at `index` (counted without it),
+    /// among the pinned worktrees or the others: an index past its side of
+    /// the line goes to that side's nearest end. The layout as it is when
+    /// `path` is not in it.
+    pub fn place(&self, path: &str, index: usize, pinned: bool) -> Self {
+        let Some(from) = self.order.iter().position(|o| same_path(o, path)) else {
+            return self.clone();
+        };
+        let mut order = self.order.clone();
+        let moved = order.remove(from);
+        let line = self.pinned - usize::from(from < self.pinned);
+        let index = if pinned {
+            index.min(line)
+        } else {
+            index.clamp(line, order.len())
+        };
+        order.insert(index, moved);
+        Self {
+            order,
+            pinned: line + usize::from(pinned),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -380,26 +404,44 @@ mod tests {
     }
 
     #[test]
-    fn placing_and_renaming_keep_the_rest_in_order() {
-        let order = paths(&["/r/a", "/r/b", "/r/c"]);
+    fn pins_come_first_and_new_worktrees_start_unpinned() {
+        let layout = |order: &[&str], pinned| WorktreeLayout {
+            order: paths(order),
+            pinned,
+        };
+        // First sight: nothing is pinned.
+        let current = paths(&["/r/a", "/r/b", "/r/c", "/r/d"]);
+        let start = WorktreeLayout::arrange(&[], &[], &current);
+        assert_eq!(start, layout(&["/r/a", "/r/b", "/r/c", "/r/d"], 0));
+        // Pinned ones go first in the saved order, however they are written;
+        // a new worktree goes last, unpinned.
+        let saved = paths(&["/r/c", "/r/b", "/r/a"]);
+        let read = WorktreeLayout::arrange(&saved, &paths(&["\\r\\a\\", "/r/c"]), &current);
+        assert_eq!(read, layout(&["/r/c", "/r/a", "/r/b", "/r/d"], 2));
+        assert_eq!(read.pins(), paths(&["/r/c", "/r/a"]));
+        // A deleted one drops its pin.
+        let read = WorktreeLayout::arrange(&saved, read.pins(), &paths(&["/r/a", "/r/b"]));
+        assert_eq!(read, layout(&["/r/a", "/r/b"], 1));
+
+        // Pinning goes before the line, unpinning past it.
+        let one = start.place("/r/c", 0, true);
+        assert_eq!(one, layout(&["/r/c", "/r/a", "/r/b", "/r/d"], 1));
+        let two = one.place("/r/b", usize::MAX, true);
+        assert_eq!(two, layout(&["/r/c", "/r/b", "/r/a", "/r/d"], 2));
         assert_eq!(
-            place_in_order(&order, "/r/c", 0),
-            paths(&["/r/c", "/r/a", "/r/b"])
+            two.place("/r/c", 0, false),
+            layout(&["/r/b", "/r/c", "/r/a", "/r/d"], 1)
+        );
+        // Within a side the line stays; an index past it stops there.
+        assert_eq!(
+            two.place("/r/c", 3, true),
+            layout(&["/r/b", "/r/c", "/r/a", "/r/d"], 2)
         );
         assert_eq!(
-            place_in_order(&order, "/r/a", 1),
-            paths(&["/r/b", "/r/a", "/r/c"])
+            two.place("/r/d", 2, false),
+            layout(&["/r/c", "/r/b", "/r/d", "/r/a"], 2)
         );
-        assert_eq!(
-            place_in_order(&order, "/r/a", 9),
-            paths(&["/r/b", "/r/c", "/r/a"])
-        );
-        assert_eq!(place_in_order(&order, "/r/x", 0), order);
-        assert_eq!(
-            rename_in_order(&order, "/r/b/", "/s/b"),
-            paths(&["/r/a", "/s/b", "/r/c"])
-        );
-        assert_eq!(rename_in_order(&order, "/r/x", "/s/x"), order);
+        assert_eq!(two.place("/r/x", 0, true), two);
     }
 
     #[test]

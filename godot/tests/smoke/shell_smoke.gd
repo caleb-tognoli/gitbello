@@ -69,8 +69,10 @@ func run() -> void:
 	Core.force_watch_mode("")
 
 	var strip: WorktreeStrip = main.page_at(0).strip()
+	expect_eq(strip.chips().size(), 1, "only the main worktree is pinned at first")
+	strip.set_pinned(_fixtures.path_join("repo-1-feature"), true)
 	var chips: Array[WorktreeChip] = strip.chips()
-	expect_eq(chips.size(), 2, "two worktree chips")
+	expect_eq(chips.size(), 2, "two worktree chips once the other is pinned")
 	if chips.size() == 2:
 		expect_eq(chips[0].texts(), {"name": "main", "home": false, "marker": "dot"},
 				"the main worktree's chip: its branch after a changes dot, which takes the home icon's place")

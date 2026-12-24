@@ -57,7 +57,8 @@ static func web_pages() -> Dictionary:
 
 
 ## A worktree's menu: its own items, then Branch ▸ (the menu of the branch
-## checked out there, with `branch_scope`: see `ActionMenu.scope`), then Move…
+## checked out there, with `branch_scope`: see `ActionMenu.scope`), Pin (Unpin
+## while it is pinned; the main one always is), then Move…
 ## (Locate… while its folder is missing), Lock beside Delete (a lock keeps the
 ## worktree from being moved, deleted or pruned). A `finished` worktree (its
 ## branch merged or gone) has Delete… first.
@@ -66,7 +67,8 @@ static func worktree(branch_scope: Callable = Callable(), finished: bool = false
 	out.append_array([_open(&"worktree.open_terminal", &"worktree.show_in_file_manager"), &"worktree.copy_path", &""])
 	if branch_scope.is_valid():
 		out.append_array([ActionMenu.scoped(_t("Branch"), ref("branch"), branch_scope, &"GitBranch"), &""])
-	out.append_array([&"worktree.move", &"worktree.locate", &"worktree.lock", &"worktree.unlock"])
+	out.append_array([&"worktree.pin", &"worktree.unpin", &"", &"worktree.move", &"worktree.locate", &"worktree.lock",
+		&"worktree.unlock"])
 	if not finished:
 		out.append(&"worktree.remove")
 	return out

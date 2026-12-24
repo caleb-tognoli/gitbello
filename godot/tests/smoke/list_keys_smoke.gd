@@ -27,7 +27,7 @@ func run() -> void:
 	var page: RepoTab = _main.open_repo(repo)
 	expect(await wait_until(func() -> bool:
 		return page.session.is_ready() and page.session.change_count() == 1 \
-				and page.session.shelves().size() == 1 and page.strip().chips().size() == 2), "the repository loads")
+				and page.session.shelves().size() == 1 and page.session.worktrees().size() == 2 and page.strip().visible), "the repository loads")
 	await _check_changes(page)
 	await _check_shelves(page)
 	await _check_branches(page)

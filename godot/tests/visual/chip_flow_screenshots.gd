@@ -1,15 +1,14 @@
 extends Node
 ## Numbered screenshots of the chip rows that wrap (`ChipFlow`), each with a
-## 2x crop: the worktree strip at full width, narrow on two lines with its
-## thin scroll bar, scrolled to a selected last chip, at the minimum window
-## width; Ignore rules with more files than three lines hold, then its last
+## 2x crop: the worktree strip with every worktree pinned at full width,
+## narrow and at the minimum window width (all its lines, no scroll bar); Ignore rules with more files than three lines hold, then its last
 ## file chosen; the Shelves band with a branch's shelves wrapped under its
 ## name and scrolled; then the strip, Ignore rules and Shelves in the light
 ## theme. Each shot prints the lines, whether they overflow and the scroll.
 ## Usage: godot --path godot res://tests/visual/chip_flow_screenshots.tscn --
 ##        --dir=<directory built by tests/visual/chip_flow_prep.sh> --out=<dir>
-## Run with GITBELLO_CONFIG pointing at a scratch config file. Read-only on
-## the repositories.
+## Run with GITBELLO_CONFIG pointing at a scratch config file (it saves the
+## pins there). Read-only on the repositories.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const WAIT_MS: int = 30_000
@@ -52,6 +51,8 @@ func _strip(repo: String, theme: String) -> void:
 	var page: RepoTab = _main.open_repo(repo)
 	await _wait(func() -> bool: return page.worktrees().size() >= 29)
 	var strip: WorktreeStrip = page.strip()
+	for wt: Dictionary in page.worktrees():
+		strip.set_pinned(String(wt["path"]), true)
 	var flow: ChipFlow = strip.flow()
 	if theme == "dark":
 		await _shot("strip-wide", strip, _describe.bind(flow))
@@ -60,10 +61,6 @@ func _strip(repo: String, theme: String) -> void:
 	if theme == "light":
 		_close_tabs()
 		return
-	var chips: Array[WorktreeChip] = strip.chips()
-	strip.worktree_chosen.emit(chips[chips.size() - 1].path())
-	await _wait(func() -> bool: return chips[chips.size() - 1].selected)
-	await _shot("strip-last-selected", strip, _describe.bind(flow))
 	get_window().size = get_window().min_size
 	await _shot("strip-minimum-width", strip, func() -> String: return "window %s, %s" % [get_window().size, _describe(flow)])
 	get_window().size = Vector2i(1280, 720)

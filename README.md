@@ -52,7 +52,7 @@ gitbello needs **git 2.40 or newer**.
 **Repositories and worktrees**
 - **Home** lists every repository you've added, with branch, changes and ahead/behind for
   each. Clone, create, add a folder, or scan a folder for all the repositories inside.
-- **Worktree strip:** each worktree is a chip with its branch, changes and state;
+- **Worktree strip:** the worktrees you pin are chips with their branch, changes and state;
   Ctrl+1…9 switch between them.
 - **New task** makes a branch and its worktree in one step. **Clean up merged** removes
   worktrees whose branch is merged or gone.

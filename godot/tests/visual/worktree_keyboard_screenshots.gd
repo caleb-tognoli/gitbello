@@ -21,9 +21,11 @@ func _ready() -> void:
 	var page: RepoTab = main.open_repo(repo)
 	var deadline: int = Time.get_ticks_msec() + 30_000
 	while Time.get_ticks_msec() < deadline:
-		if page.strip().chips().size() > 1 and page.history().commit_list().row_count() > 0:
+		if page.worktrees().size() > 1 and page.history().commit_list().row_count() > 0:
 			break
 		await get_tree().process_frame
+	for wt: Dictionary in page.worktrees():
+		page.strip().set_pinned(String(wt["path"]), true)
 	if page.strip().chips().size() < 2:
 		get_tree().quit(1)
 		return
@@ -46,7 +48,10 @@ func _ready() -> void:
 		wt["name"] = "worktree-%02d-long-name" % i
 		wt["is_main"] = i == 0
 		worktrees.append(wt)
+	page.strip().order_key = "/preview/worktree-00"
 	page.strip().show_worktrees(worktrees, String(worktrees[0]["path"]))
+	for wt: Dictionary in worktrees:
+		page.strip().set_pinned(String(wt["path"]), true)
 	for mode: String in ["dark", "light"]:
 		Actions.run_action(StringName("view.theme_" + mode))
 		page.focus_view()

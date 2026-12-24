@@ -35,7 +35,7 @@ File, hunk and line selection for commits · commit and amend · fetch, pull and
 | D3 | Native layer | Rust through gdext (`godot` crate, pinned version) |
 | D4 | Git access | System `git` CLI behind a `GitBackend` trait; `gix` may replace hot reads later |
 | D5 | Minimum git | **2.40** (needs `worktree list -z`, `merge-tree --write-tree`); checked at startup |
-| D6 | Multi-project model | One tab per repo; its worktrees are chips in a strip inside the tab. Opening a linked worktree's path focuses its repo's tab with that chip selected |
+| D6 | Multi-project model | One tab per repo; its pinned worktrees are chips in a strip inside the tab, with a temporary chip for one that isn't. Opening a linked worktree's path focuses its repo's tab with that chip selected |
 | D7 | Themes | Light and dark themes built at runtime from one palette each plus a user accent colour, following the OS setting |
 | D8 | Testing | Rust core tests on temp repos, parser unit tests, headless Godot smoke tests, screenshot scripts |
 | D9 | Distribution | Open source on GitHub, MIT license |

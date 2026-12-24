@@ -21,7 +21,6 @@ func run() -> void:
 	if fixtures.is_empty():
 		print("worktrees_smoke: no --fixtures, skipped")
 		return
-	await _overflow_selection()
 	var repo: String = fixtures.path_join("repo-10")
 	var main: Main = MAIN.instantiate() as Main
 	add_child(main)
@@ -32,7 +31,10 @@ func run() -> void:
 			"the fixture's linked worktree is listed")
 	expect_eq(session.default_base(), "origin/main", "tasks start from the remote's main")
 	var strip: WorktreeStrip = page.strip()
-	expect(await wait_until(func() -> bool: return strip.chips().size() == 2), "two chips")
+	expect(await wait_until(func() -> bool: return strip.visible and strip.chips().size() == 1),
+			"the linked worktree has no chip until it is shown or pinned")
+	# With the app open: the list's footer asks its actions.
+	await _pinned_row()
 	await _overflow_presentation()
 	strip.list_button().pressed.emit()
 	var all_list: WorktreeListPopover = strip.all_list()
@@ -44,7 +46,7 @@ func run() -> void:
 	var right_click: InputEventMouseButton = InputEventMouseButton.new()
 	right_click.button_index = MOUSE_BUTTON_RIGHT
 	right_click.pressed = true
-	(all_list._rows.get_child(1) as Button).gui_input.emit(right_click)
+	all_list._row_buttons[1].gui_input.emit(right_click)
 	await get_tree().process_frame
 	await get_tree().process_frame
 	expect("Delete…" in page.menu_labels() and page.context_menu().get_parent() == all_list,
@@ -54,7 +56,8 @@ func run() -> void:
 	expect(page.context_menu().get_parent() != all_list and all_list.visible, "the menu goes back once it closes")
 	all_list.choose(1)
 	expect(await wait_until(func() -> bool: return page.active_view().worktree_path().ends_with("repo-10-feature")),
-			"overflow selection opens the linked fixture worktree")
+			"choosing it in the list opens the linked fixture worktree")
+	expect(strip.chips().size() == 2 and strip.chips()[1].temporary, "on a temporary chip")
 	strip.chips()[0].chosen.emit()
 
 	# A branch checked out in a worktree: the list says where, deleting it
@@ -88,9 +91,9 @@ func run() -> void:
 	await get_tree().process_frame
 	var branch_menu: ActionMenu = page.context_menu().submenu("Branch")
 	var chip_menu: ActionMenu = page.context_menu()
-	expect_eq(chip_menu.top_labels(), PackedStringArray(["Open in", "Copy path", "Branch", "Move…", "Lock…", "Delete…"]),
-			"the chip's menu: its own items, Branch ▸, then Move, Lock and Delete")
-	expect(chip_menu.item_count == 8 and chip_menu.is_item_separator(2) and chip_menu.is_item_separator(4),
+	expect_eq(chip_menu.top_labels(), PackedStringArray(["Open in", "Copy path", "Branch", "Pin", "Move…", "Lock…", "Delete…"]),
+			"the chip's menu: its own items, Branch ▸, Pin, then Move, Lock and Delete")
+	expect(chip_menu.item_count == 10 and chip_menu.is_item_separator(2) and chip_menu.is_item_separator(4),
 			"Branch ▸ in a group of its own")
 	if branch_menu != null:
 		expect(&"branch.rename" in branch_menu.action_ids() and &"branch.copy_name" in branch_menu.action_ids(),
@@ -107,7 +110,10 @@ func run() -> void:
 	strip.worktree_menu_requested.emit(main_wt, Vector2.ZERO)
 	await get_tree().process_frame
 	expect(page.context_menu().submenu("Branch") != null, "the current worktree's chip has Branch ▸ too")
+	expect(not "Pin" in page.menu_labels() and not "Unpin" in page.menu_labels(), "and no Pin: it always is")
 	page.close_menu()
+	expect(await _menu_for(page, session, "repo-10-feature", "Pin"), "Pin runs from the chip's menu")
+	expect(strip.chips().size() == 2 and not strip.chips()[1].temporary, "and keeps the chip")
 
 	# Ctrl+T: New worktree. With no name the branches are listed to check
 	# out; a new name offers Create first, and the folder preview follows it.
@@ -504,93 +510,186 @@ func _delete_while_in_use(main: Main, page: RepoTab, session: RepoSession, repo:
 	expect(await wait_until(func() -> bool: return not _has_branch(session, "busy")), "with its branch, as chosen")
 
 
-func _overflow_selection() -> void:
+## The row: the main worktree, the pinned ones and one temporary chip; it
+## wraps without scrolling. Pins come from the strip, a double click and a
+## drag; a chip shows its worktree on release.
+func _pinned_row() -> void:
 	var strip: WorktreeStrip = WorktreeStrip.new()
-	# The chips' widths come from the theme (`max_width` caps each name; 0
-	# without it), and the project theme is only filled in once a Main runs.
 	strip.theme = AppTheme.build(false)
+	strip.order_key = "C:/fixture/worktree-00"
 	strip.size.x = 480.0
 	add_child(strip)
 	var rows: Array[Dictionary] = []
 	for i: int in 14:
 		rows.append({"path": "C:/fixture/worktree-%02d" % i, "name": "worktree-%02d" % i,
 			"branch": "feature-%d" % i, "head": "", "detached": false, "bare": false,
-			"locked": false, "lock_reason": "", "prunable": false, "is_main": i == 0, "changed": 0})
-	var first: String = String(rows[0]["path"])
-	var last: String = String(rows[13]["path"])
-	strip.worktree_chosen.connect(func(path: String) -> void: strip.show_worktrees(rows, path))
-	strip.show_worktrees(rows, last)
+			"locked": false, "lock_reason": "", "prunable": false, "is_main": i == 0, "changed": 1 if i == 9 else 0})
+	var chosen: Array[String] = []
+	strip.worktree_chosen.connect(func(path: String) -> void:
+		chosen.append(path)
+		strip.show_worktrees(rows, path))
+	strip.show_worktrees(rows, _fixture(0))
+	expect_eq(_row_of(strip), ["feature-0"], "at first only the main worktree is pinned")
+	expect_eq(strip.list_button().get_meta(&"marker"), "dot", "the worktree icon marks changes in a worktree without a chip")
+	expect_eq(strip.list_button().tooltip_text, "Worktrees\nChanges: worktree-09", "and its tooltip names it")
+	expect(not strip.set_pinned(_fixture(0), false), "the main worktree can't be unpinned")
+	strip.show_worktrees(rows, _fixture(9))
+	expect_eq(_row_of(strip), ["feature-0", "worktree-09~"], "showing one that isn't pinned adds a temporary chip")
+	expect_eq(strip.list_button().get_meta(&"marker"), "", "and the icon has nothing left to mark")
+	strip.show_worktrees(rows, _fixture(0))
+	expect_eq(_row_of(strip), ["feature-0", "worktree-09~"], "which stays while a pinned one shows")
+	strip.show_worktrees(rows, _fixture(5))
+	expect_eq(_row_of(strip), ["feature-0", "worktree-05~"], "until another one that isn't pinned shows")
+	expect_eq(strip.path_at(1), _fixture(5), "Ctrl+2 is the temporary chip")
+
+	# A click shows on release; a press alone doesn't, nor one let go outside.
 	await _settle_strip()
-	var flow: ChipFlow = strip.flow()
-	expect(flow.line_count() > WorktreeStrip.MAX_LINES, "the chips wrap past two lines (%d)" % flow.line_count())
-	expect(strip.overflows(), "the test strip overflows")
-	var line: float = strip.chips()[1].size.y
-	expect(flow.size.y < line * 2.0 + 8.0, "the strip shows two lines of chips (%.0f, a chip %.0f)" % [flow.size.y, line])
-	expect(_chip_in_view(strip, last), "an initially selected last chip scrolls into view")
-	var main_chip: WorktreeChip = strip.chips()[0]
-	expect(main_chip.get_parent() == flow.content() and main_chip.get_index() == 0,
-			"the main worktree's chip leads the flow")
-	expect_eq(main_chip.texts(), {"name": "feature-0", "home": true, "marker": ""}, "with the home icon and its branch")
-	expect(not _chip_in_view(strip, first), "and scrolls away with the others")
-	var scrolled: int = flow.scroll_vertical
-	expect(scrolled > 0, "revealing the last chip scrolled the strip")
-	strip.show_worktrees(rows, first)
+	var home: WorktreeChip = strip.chips()[0]
+	_click_chip(home, true)
+	expect(chosen.is_empty(), "a press shows nothing yet")
+	home.notification(NOTIFICATION_DRAG_BEGIN)
+	_click_chip(home, false)
+	expect(chosen.is_empty(), "nor does the end of a drag")
+	_click_chip(home, true)
+	_click_chip(home, false)
+	expect_eq(chosen, [_fixture(0)] as Array[String], "a click shows the worktree")
+	_click_chip(strip.chips()[1], true, true)
+	expect_eq(_row_of(strip), ["feature-0", "worktree-05"], "a double click on the temporary chip pins it")
+
+	# Drags: a pinned chip moves, the temporary one is pinned where it drops.
+	strip.set_pinned(_fixture(3), true)
+	expect_eq(_row_of(strip), ["feature-0", "worktree-05", "worktree-03"], "a pinned worktree goes after the others")
+	strip.show_worktrees(rows, _fixture(7))
 	await _settle_strip()
-	expect(_chip_in_view(strip, first), "choosing the main worktree scrolls its chip back into view")
-	expect(flow.scroll_vertical < scrolled, "to the top (%d)" % flow.scroll_vertical)
-	# Filled, not opened: the actions its footer reads left with the test's Main.
-	strip.all_list().fill(rows, first)
-	strip.all_list().choose(13)
+	var data: Variant = {"kind": WorktreeStrip.DRAG_KIND, "path": _fixture(7), "strip": strip}
+	var temporary: WorktreeChip = strip.chips()[3]
+	expect(not strip._can_drop_on_chip(Vector2(4, 4), data, temporary), "the temporary chip doesn't drop on itself")
+	expect(strip._can_drop_on_chip(Vector2(2, 4), data, strip.chips()[2]), "it drops before a pinned one")
+	strip._drop_on_chip(Vector2(2, 4), data, strip.chips()[2])
+	expect_eq(_row_of(strip), ["feature-0", "worktree-05", "worktree-07", "worktree-03"], "and is pinned there")
+	strip.set_pinned(_fixture(7), false)
+	expect_eq(_row_of(strip), ["feature-0", "worktree-05", "worktree-03", "worktree-07~"],
+			"unpinning the shown worktree makes its chip temporary")
+	strip.set_pinned(_fixture(5), false)
+	expect_eq(_row_of(strip), ["feature-0", "worktree-03", "worktree-07~"], "unpinning another takes it out")
+
+	# Every pinned chip shows, on as many lines as they need.
+	for i: int in range(1, 14):
+		strip.set_pinned(_fixture(i), true)
 	await _settle_strip()
-	expect(_chip_in_view(strip, last), "the all-worktrees choice reveals its chip")
-	flow.scroll_vertical = 0
+	expect(strip.flow().line_count() > 2 and not strip.flow().get_v_scroll_bar().visible,
+			"fourteen chips take all their lines, without a scroll bar (%d)" % strip.flow().line_count())
+	var last: Rect2 = strip.chips()[13].get_global_rect()
+	expect(strip.flow().get_global_rect().grow(1.0).encloses(last), "the last chip is in view")
+
+	# The list: pinned rows above the line; keys, drags and the pin move them.
+	# (An unpinned one goes first below it.)
+	for i: int in range(13, 2, -1):
+		strip.set_pinned(_fixture(i), false)
+	strip.show_worktrees(rows.slice(0, 5), _fixture(0))
+	strip.list_button().pressed.emit()
 	await _settle_strip()
-	strip.show_worktrees(rows, last)
+	var list: WorktreeListPopover = strip.all_list()
+	expect_eq(_listed(list), ["feature-0*", "worktree-01*", "worktree-02*", "worktree-03", "worktree-04"],
+			"the list has the pinned worktrees first")
+	list._row_buttons[2].grab_focus()
+	list._move_by_key(list._row_buttons[2], 1)
+	expect_eq(_listed(list), ["feature-0*", "worktree-01*", "worktree-02", "worktree-03", "worktree-04"],
+			"Alt+Down past the line unpins")
+	expect_eq(list.focused_index(), 2, "the row keeps the focus")
+	list._move_by_key(list._row_buttons[2], 1)
+	expect_eq(_listed(list), ["feature-0*", "worktree-01*", "worktree-03", "worktree-02", "worktree-04"], "then moves it")
 	await _settle_strip()
-	expect_eq(flow.scroll_vertical, 0, "an unchanged refresh preserves manual scrolling")
-	strip.show_worktrees(rows, first)
-	strip.show_worktrees(rows, last)
-	strip.show_worktrees(rows, first)
+	_drag_row(list, 4, list._row_buttons[1].position.y + 2.0)
 	await _settle_strip()
-	expect(_chip_in_view(strip, first), "rapid selections reveal only the latest chip")
-	strip.show_worktrees(rows, last)
+	expect_eq(_listed(list), ["feature-0*", "worktree-04*", "worktree-01*", "worktree-03", "worktree-02"],
+			"a row dragged across the line is pinned where it drops")
+	expect_eq(_row_of(strip), ["feature-0", "worktree-04", "worktree-01"], "and the strip follows")
+	var pin: TextureRect = list._row_buttons[3].find_child("Pin", true, false) as TextureRect
+	expect_eq(pin.self_modulate.a, 0.0, "a row's pin is hidden")
+	list._row_buttons[3].mouse_entered.emit()
+	expect(pin.self_modulate.a > 0.0 and pin.tooltip_text == "Pin", "until the row is hovered")
+	expect(list._row_buttons[0].find_child("Pin", true, false) == null, "the main worktree has none")
+	pin.gui_input.emit(_left(Vector2(4, 4), false))
 	await _settle_strip()
-	strip.size.x = 340.0
-	await _settle_strip()
-	expect(_chip_in_view(strip, last), "narrowing the strip keeps its selection in view")
-	strip.size.x = 520.0
-	await _settle_strip()
-	rows[0]["branch"] = "a-longer-main-worktree-branch"
-	strip.show_worktrees(rows, last)
-	await _settle_strip()
-	expect(_chip_in_view(strip, last), "a preceding chip growing keeps the selection in view")
-	rows[13]["name"] = "a-first"
-	strip.show_worktrees(rows, last)
-	await _settle_strip()
-	expect(_chip_in_view(strip, last), "reordering resolves the selection by path")
-	rows[13]["name"] = "an-oversized-worktree-".repeat(8)
-	strip.show_worktrees(rows, last)
-	await _settle_strip()
-	expect(_chip_in_view(strip, last), "an oversized selected chip shows")
-	rows[0]["branch"] = "feature-0"
-	rows.remove_at(13)
-	strip.show_worktrees(rows, first)
-	await _settle_strip()
-	expect(_chip_in_view(strip, first), "removing a chip does not leave a stale reveal target")
-	strip.show_worktrees(rows.slice(0, 3), first)
-	strip.size.x = 800.0
-	await _settle_strip()
-	expect(not strip.overflows() and flow.line_count() == 1, "the chips fit one line again")
-	expect(not flow.get_v_scroll_bar().visible, "with no scroll bar")
-	expect(_chip_in_view(strip, first), "a fitting selection remains visible")
+	expect_eq(_row_of(strip), ["feature-0", "worktree-04", "worktree-01", "worktree-03"], "a click on it pins")
+	list.set_filter("worktree")
+	list._move_by_key(list._row_buttons[1], 1)
+	expect_eq(_row_of(strip), ["feature-0", "worktree-04", "worktree-01", "worktree-03"], "a filtered list doesn't move rows")
+	list.hide()
+
+	# A moved worktree keeps its pin; a deleted one drops it, also when it comes back.
+	strip.worktree_moved(_fixture(4), "C:/fixture/moved")
+	strip.show_worktrees(rows.slice(0, 5), _fixture(0))
+	# While a list is read, the shown worktree is there alone.
+	var alone: Array[Dictionary] = [rows[4].merged({"path": "C:/fixture/moved", "is_main": true}, true)]
+	strip.order_key = ""
+	strip.show_worktrees(alone, "C:/fixture/moved")
+	strip.order_key = "C:/fixture/worktree-00"
+	# (Copies: the strip keeps the rows it was given.)
+	rows[4] = rows[4].merged({"path": "C:/fixture/moved"}, true)
+	strip.show_worktrees(rows.slice(0, 5), _fixture(0))
+	expect(strip.is_pinned("C:/fixture/moved"), "a moved worktree stays pinned, also when an old list comes in between")
+	strip.show_worktrees(rows.slice(0, 4), _fixture(0))
+	strip.show_worktrees(rows.slice(0, 5), _fixture(0))
+	expect(not strip.is_pinned("C:/fixture/moved"), "a deleted one's pin goes with it")
+	rows[1] = rows[1].merged({"path": "C:/fixture/found"}, true)
+	strip.show_worktrees(rows.slice(0, 5), _fixture(0))
+	strip.worktree_moved(_fixture(1), "C:/fixture/found")
+	expect(strip.is_pinned("C:/fixture/found"), "one listed at its new folder first keeps its pin too")
 	strip.queue_free()
 	await get_tree().process_frame
+
+
+static func _fixture(index: int) -> String:
+	return "C:/fixture/worktree-%02d" % index
+
+
+## The chips' names, `~` after a temporary one's.
+static func _row_of(strip: WorktreeStrip) -> Array[String]:
+	var out: Array[String] = []
+	for chip: WorktreeChip in strip.chips():
+		out.append(String(chip.texts()["name"]) + ("~" if chip.temporary else ""))
+	return out
+
+
+## The list's names, `*` after a pinned one's.
+static func _listed(list: WorktreeListPopover) -> Array[String]:
+	var out: Array[String] = []
+	for row: Dictionary in list.rows():
+		out.append(String(row["name"]) + ("*" if bool(row["pinned"]) else ""))
+	return out
+
+
+static func _left(at: Vector2, pressed: bool, double: bool = false) -> InputEventMouseButton:
+	var click: InputEventMouseButton = InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.pressed = pressed
+	click.double_click = double
+	click.position = at
+	return click
+
+
+static func _click_chip(chip: WorktreeChip, pressed: bool, double: bool = false) -> void:
+	chip._gui_input(_left(Vector2(4, 4), pressed, double))
+
+
+## Drags row `index` of the list to `y` (in the rows' coordinates).
+static func _drag_row(list: WorktreeListPopover, index: int, y: float) -> void:
+	var row: Button = list._row_buttons[index]
+	var to: Vector2 = Vector2(20.0, y - row.position.y)
+	row.gui_input.emit(_left(Vector2(20, 8), true))
+	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
+	motion.position = to
+	row.gui_input.emit(motion)
+	row.gui_input.emit(_left(to, false))
 
 
 func _overflow_presentation() -> void:
 	var strip: WorktreeStrip = WorktreeStrip.new()
 	add_child(strip)
 	strip.size = Vector2(240.0, 40.0)
+	strip.order_key = "/fixture/main"
 	var base: Dictionary = {"path": "/fixture/main", "name": "main", "branch": "main", "head": "abcdef1234",
 		"detached": false, "bare": false, "locked": false, "lock_reason": "", "prunable": false,
 		"is_main": true, "changed": 0, "conflicts": 0, "ahead": 0, "behind": 0, "operation": ""}
@@ -609,19 +708,16 @@ func _overflow_presentation() -> void:
 	done.merge({"path": "/fixture/a-done", "name": "a-done", "is_main": false, "branch": "a-done",
 		"finished": "merged", "finished_into": "origin/main"}, true)
 	var rows: Array[Dictionary] = [missing, done, dirty, locked, detached, conflict, base]
-	strip.show_worktrees(rows, "/fixture/dirty")
-	await get_tree().process_frame
-	await get_tree().process_frame
-	expect(strip.overflows(), "a narrow strip overflows")
+	strip.show_worktrees(rows, "/fixture/a-done")
 	var chips: Array[WorktreeChip] = strip.chips()
 	expect_eq(chips[chips.size() - 1].texts(), {"name": "a-done", "home": false, "marker": "GitMerge"},
-			"a finished worktree's chip comes last, with the quiet merge marker")
+			"a finished worktree's chip has the quiet merge marker")
 	expect(chips[chips.size() - 1].tooltip_text.contains("Merged into origin/main"), "its card says where it went")
-	var dirty_marker: String = ""
-	for chip: WorktreeChip in chips:
-		if chip.texts()["name"] == "dirty":
-			dirty_marker = String(chip.texts()["marker"])
-	expect_eq(dirty_marker, "dot", "changed files: the dot")
+	expect_eq(strip.list_button().get_meta(&"marker"), "GitConflict", "a conflict outranks changes on the worktree icon")
+	expect_eq(strip.list_button().tooltip_text, "Worktrees\nConflicts: conflict, missing\nChanges: dirty", "its tooltip has both")
+	strip.show_worktrees(rows, "/fixture/dirty")
+	chips = strip.chips()
+	expect_eq(chips[chips.size() - 1].texts(), {"name": "dirty", "home": false, "marker": "dot"}, "changed files: the dot")
 	var finished_menu: Array = Menus.worktree(Callable(), true)
 	expect(finished_menu[0] == &"worktree.remove" and not finished_menu.slice(1).has(&"worktree.remove"),
 			"a finished worktree's menu has Delete… first")
@@ -679,34 +775,25 @@ func _settle_strip() -> void:
 		await get_tree().process_frame
 
 
-static func _chip_in_view(strip: WorktreeStrip, path: String) -> bool:
-	for chip: WorktreeChip in strip.chips():
-		if Paths.same(chip.path(), path):
-			var view: Rect2 = strip.flow().get_global_rect()
-			var rect: Rect2 = chip.get_global_rect()
-			return rect.position.y >= view.position.y - 1.0 and rect.end.y <= view.end.y + 1.0 					and rect.position.x >= view.position.x - 1.0
-	return false
-
-
 func _test_worktree_list() -> void:
 	var list: WorktreeListPopover = WorktreeListPopover.new()
 	add_child(list)
 	var base: Dictionary = {"head": "abcdef1234", "detached": false, "prunable": false, "locked": false,
 		"lock_reason": "", "conflicts": 0, "operation": ""}
 	var main_wt: Dictionary = base.merged({"path": "C:/test/repo", "name": "repo", "branch": "main",
-		"changed": 2, "ahead": 1, "behind": 0}, true)
+		"changed": 2, "ahead": 1, "behind": 0, "is_main": true}, true)
 	var login: Dictionary = base.merged({"path": "C:/test/repo-login", "name": "repo-login", "branch": "feature/login",
 		"changed": 0, "ahead": 0, "behind": 3, "locked": true}, true)
 	var worktrees: Array[Dictionary] = [main_wt, login]
-	list.fill(worktrees, "C:/test/repo-login")
+	list.fill(worktrees, "C:/test/repo-login", 1)
 	var rows: Array[Dictionary] = list.rows()
 	expect_eq(rows.size(), 2, "one row per worktree")
 	if rows.size() == 2:
-		expect_eq(rows[0], {"name": "repo", "branch": "main", "changes": "2", "ahead": 1, "behind": 0,
-				"marker": "dot", "tooltip": "C:/test/repo\n2 changed files\n1 commit ahead", "selected": false},
+		expect_eq(rows[0], {"name": "main", "branch": "main", "changes": "2", "ahead": 1, "behind": 0,
+				"marker": "dot", "tooltip": "C:/test/repo\n2 changed files\n1 commit ahead", "selected": false, "pinned": true},
 				"the main row has its changes and the commit to push, with no arrows in its text")
 		expect_eq(rows[1], {"name": "repo-login", "branch": "feature/login", "changes": "", "ahead": 0, "behind": 3,
-				"marker": "Lock", "tooltip": "C:/test/repo-login\n3 commits behind\nLocked", "selected": true},
+				"marker": "Lock", "tooltip": "C:/test/repo-login\n3 commits behind\nLocked", "selected": true, "pinned": false},
 				"the shown worktree's row is marked, with the commits to pull and its lock")
 	var picked: Array[String] = []
 	list.chosen.connect(func(path: String) -> void: picked.append(path))

@@ -262,7 +262,7 @@ func _ready() -> void:
 	page.ops().delete_branch("feature/login")
 	await _shot_window(page.ops().confirm_dialog(), out, "delete_branch")
 	page.ops().confirm_dialog().hide()
-	page.select_chip(1)
+	page.show_worktree(String(page.worktrees()[1]["path"]))
 	await _settle()
 	await _shot(out, "second_worktree")
 	page.select_chip(0)

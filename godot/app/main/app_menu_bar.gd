@@ -43,7 +43,7 @@ const MENUS: Array[Array] = [
 			&"stack.remove": "Remove from stack"}], &"",
 		["Open in", [&"worktree.open_terminal", &"worktree.show_in_file_manager"], {
 			&"worktree.open_terminal": "Terminal", &"worktree.show_in_file_manager": "File manager"}],
-		&"worktree.copy_path", &"", &"worktree.move", &"worktree.locate", &"worktree.lock", &"worktree.unlock", &"",
+		&"worktree.copy_path", &"", &"worktree.pin", &"worktree.unpin", &"", &"worktree.move", &"worktree.locate", &"worktree.lock", &"worktree.unlock", &"",
 		&"worktree.cleanup", &"worktree.remove"]],
 	["Branch", [&"branch.switch", &"branch.new", &"", &"branch.merge", &"branch.compare", &"", &"branch.rename",
 		&"branch.set_upstream"]],
