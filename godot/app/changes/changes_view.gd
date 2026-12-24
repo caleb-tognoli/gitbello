@@ -473,7 +473,8 @@ func filter_field() -> FilterField:
 ## Focuses the filter's text box.
 func focus_filter() -> void:
 	if _shelves_mode:
-		_shelves.focus_filter()
+		if _shelves.visible:
+			_shelves.focus_filter()
 		return
 	_filter.focus_text()
 
@@ -535,8 +536,6 @@ func show_shelves_view(enabled: bool) -> void:
 	_showing_shelf = enabled
 	# The band and the shelf's files take the whole width.
 	_files.visible = not enabled
-	_shelves.visible = enabled
-	_shelf_files_box.visible = enabled
 	_update_header()
 	_update_offer()
 	_update_empty()
@@ -596,6 +595,7 @@ func reload_shelves() -> void:
 			break
 	_shelves.show_shelves(shelves, session.current_branch(), remote_branches)
 	_update_offer()
+	_update_empty()
 
 
 ## The selected shelf in the dedicated browser, or {}.
@@ -1409,6 +1409,10 @@ func loading_indicator() -> LoadingIndicator:
 ## Focuses the list (cursor on its first row if none), the filter when it
 ## hides every file, or the summary when there is nothing to list.
 func focus_files() -> void:
+	if _has_no_shelves():
+		if _empty.first_button() != null:
+			_empty.first_button().grab_focus()
+		return
 	if _shelves_mode:
 		_shelves.focus_band()
 		return
@@ -2219,11 +2223,21 @@ func _apply_filter() -> void:
 
 ## With no changes, suggested actions replace the diff (UX.md empty state).
 func _update_empty() -> void:
+	var no_shelves: bool = _has_no_shelves()
+	var focused: Control = get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	var lost_focus: bool = no_shelves and _shelves.visible and focused != null \
+			and (focused == _shelves or _shelves.is_ancestor_of(focused) or _shelf_files_box.is_ancestor_of(focused))
+	_shelves.visible = _shelves_mode and not no_shelves
+	_shelf_files_box.visible = _shelves_mode and not no_shelves
 	if _shelves_mode:
-		_empty.hide()
 		var has_shelf: bool = not _shelf_oid.is_empty()
-		_shelf_files_split.visible = has_shelf
-		_update_diff_area(has_shelf)
+		_empty.visible = no_shelves
+		_shelf_files_split.visible = has_shelf or no_shelves
+		_update_diff_area(has_shelf and not no_shelves)
+		if no_shelves:
+			_show_no_shelves()
+			if lost_focus:
+				focus_files()
 		return
 	# Until the first status arrives nothing is known: the list shows loading.
 	var empty: bool = session != null and session.has_status() and session.change_count() == 0
@@ -2247,6 +2261,24 @@ func _update_empty() -> void:
 	actions.append({"id": &"task.new", "label": "New worktree"})
 	_empty.set_icon(&"StatusSuccess")
 	_empty.show_state("No local changes", "", actions)
+
+
+## Whether Shelves is shown for a repository without shelves (read, and
+## none): one empty state takes the whole page.
+func _has_no_shelves() -> bool:
+	return _shelves_mode and session != null and session.shelves_read() and _shelves.shelf_count() == 0
+
+
+## "No shelves", with Shelve… while there are local changes. Shelve… is a
+## Changes action, so the button calls it here.
+func _show_no_shelves() -> void:
+	var offers: bool = session.shown_change_count() > 0
+	if _empty.title_key() == "No shelves" and (_empty.first_button() != null) == offers:
+		return
+	_empty.set_icon(&"GitShelf")
+	_empty.show_state("No shelves", "", [])
+	if offers:
+		_empty.add_button("Shelve…", ActionRegistry.ICONS[&"changes.shelve"], shelve)
 
 
 ## A merge or other operation started or ended: the list's order, locked

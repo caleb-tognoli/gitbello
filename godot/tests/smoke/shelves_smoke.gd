@@ -450,6 +450,24 @@ func _check_app(repo: String) -> void:
 	# Shelves opened on demand stays open with no shelves left; Close takes it out.
 	expect_eq(page.view, WorktreeView.View.SHELVES, "discarding the last shelf keeps Shelves shown")
 	expect(page.active_view().shelves_button().visible, "its tab stays with no shelves left")
+	var none: EmptyState = view.empty_state()
+	expect(await wait_until(func() -> bool: return none.is_visible_in_tree() and not shelves.visible),
+			"one empty state takes the page, without the band")
+	expect_eq(none.title_key(), "No shelves", "it says No shelves")
+	expect(not view.shelf_files().is_visible_in_tree() and not view.diff_panel().is_visible_in_tree(),
+			"without the files column and the diff")
+	expect_eq(none.button_labels(), PackedStringArray(["Shelve…"]), "local changes offer Shelve…")
+	expect(none.press("Shelve…"), "it runs from Shelves")
+	expect(await wait_until(func() -> bool: return form.visible), "and asks for a name")
+	(form.field("name") as LineEdit).text = "from the empty page"
+	expect(form.submit(), "Shelve submits")
+	expect(await wait_until(func() -> bool: return shelves.is_visible_in_tree() and shelves.shelf_count() == 1),
+			"the first shelf brings the band back")
+	expect(not none.visible, "and hides No shelves")
+	expect(await wait_until(func() -> bool: return session.change_count() == 0), "nothing is left to shelve")
+	shelves.restore_button().pressed.emit()
+	expect(await wait_until(func() -> bool: return none.is_visible_in_tree() and session.change_count() > 0),
+			"restoring the last shelf empties the page again")
 	expect(Actions.is_enabled(&"view.shelves"), "View → Shelves still runs without shelves")
 	expect(Actions.run_action(&"view.close"), "Close view closes Shelves")
 	expect(not page.active_view().shelves_button().visible, "closing takes Shelves out of the switch")

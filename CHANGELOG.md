@@ -93,6 +93,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Fixes and polish
 - **Commit profiles…** shows Use as global, Remove and their Undo at once, without waiting for
   Home's repositories, and keeps what you were typing.
+- Shelves without any shelf is one empty page, with **Shelve…** when there are changes,
+  instead of empty panes.
 - Italics in the Markdown preview slant instead of stepping up along each letter.
 - With several worktrees open, the one on screen loads first: History opens sooner in a
   worktree, and a new commit shows without waiting for the other worktrees' refreshes.
