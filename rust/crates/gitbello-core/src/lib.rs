@@ -23,6 +23,7 @@ pub mod draft;
 pub mod file_history;
 pub mod file_tree;
 pub mod files;
+pub mod files_view;
 pub mod folded;
 pub mod fuzzy;
 pub mod git;

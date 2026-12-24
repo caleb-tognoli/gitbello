@@ -82,9 +82,10 @@ pub fn snap_interface_size(percent: u32) -> u32 {
 
 /// The views of a repository tab's switch (UX.md View switch), in their
 /// default order.
-pub const VIEWS: [&str; 6] = [
+pub const VIEWS: [&str; 7] = [
     "changes",
     "history",
+    "files",
     "shelves",
     "compare",
     "file_history",
@@ -321,6 +322,8 @@ pub struct Config {
     /// lines, words and characters (`count_lines`, `count_words`,
     /// `count_chars`; see `diff::counts`).
     pub change_counts: ChangeCounts,
+    /// The Files view's tree lists ignored files too.
+    pub files_show_ignored: bool,
     /// Which file lists show as a folder tree (`changes_tree`,
     /// `commit_tree`, `compare_tree`, `shelf_tree`; off: a flat list).
     pub file_tree: crate::file_tree::TreeModes,
@@ -441,6 +444,7 @@ impl Default for Config {
             folded_files: Vec::new(),
             change_counts: ChangeCounts::default(),
             profiles: Vec::new(),
+            files_show_ignored: true,
             file_tree: crate::file_tree::TreeModes::default(),
             views: ViewLayout::default(),
             extra: Table::new(),
@@ -596,6 +600,7 @@ const KEYS: &[&str] = &[
     "count_words",
     "count_chars",
     "profiles",
+    "files_show_ignored",
     "changes_tree",
     "commit_tree",
     "compare_tree",
@@ -746,6 +751,7 @@ impl Config {
                 chars: take_list_or(&mut table, "count_chars", counts::DEFAULT_CHARS)?,
             },
             profiles: crate::profiles::parse_profiles(table.remove("profiles")),
+            files_show_ignored: take_bool(&mut table, "files_show_ignored")?.unwrap_or(true),
             file_tree: crate::file_tree::TreeModes {
                 changes: take_bool(&mut table, "changes_tree")?.unwrap_or(false),
                 commit: take_bool(&mut table, "commit_tree")?.unwrap_or(false),
@@ -941,6 +947,7 @@ impl Config {
             );
         }
         for (key, on) in [
+            ("files_show_ignored", self.files_show_ignored),
             ("changes_tree", self.file_tree.changes),
             ("commit_tree", self.file_tree.commit),
             ("compare_tree", self.file_tree.compare),
@@ -1175,6 +1182,7 @@ mod tests {
                 "search",
                 "history",
                 "changes",
+                "files",
                 "shelves",
                 "compare",
                 "file_history"
@@ -1342,6 +1350,7 @@ mod tests {
                 folders: vec!["C:/my repos/wörk".into()],
                 global: true,
             }],
+            files_show_ignored: false,
             file_tree: crate::file_tree::TreeModes {
                 changes: true,
                 commit: false,

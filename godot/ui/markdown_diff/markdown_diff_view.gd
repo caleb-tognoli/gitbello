@@ -105,6 +105,9 @@ var _changes: PackedInt64Array = PackedInt64Array()
 var _current: int = -1
 var _follow_block: int = -1
 var _follow_frames: int = 0
+## The scroll to go back to while the document is built that far again
+## (`scroll_back_to`), or -1.
+var _back_to: int = -1
 ## A heading the last link pointed to inside a gap: scrolled to once the
 ## gap opened.
 var _pending_anchor: String = ""
@@ -201,6 +204,7 @@ func show_blocks(count: int, changed_blocks: PackedInt64Array, keep: bool, image
 		_current = -1
 		_follow_block = -1
 		_follow_frames = 0
+		_back_to = -1
 		_pending_anchor = ""
 		scroll_vertical = 0
 	_drop_controls(same)
@@ -223,6 +227,7 @@ func clear() -> void:
 	_current = -1
 	_follow_block = -1
 	_follow_frames = 0
+	_back_to = -1
 	_pending_anchor = ""
 	_ids.clear()
 	_show_strip()
@@ -318,6 +323,15 @@ func scroll_to_anchor(anchor: String) -> bool:
 	return false
 
 
+## Scrolls to `offset` (a `scroll_vertical` the same document had), once it
+## is built that far.
+func scroll_back_to(offset: int) -> void:
+	_back_to = offset
+	_follow_block = -1
+	_follow_frames = FOLLOW_FRAMES
+	set_process(true)
+
+
 ## The gap rows' indices (tests).
 func gap_rows() -> PackedInt64Array:
 	var out: PackedInt64Array = PackedInt64Array()
@@ -391,7 +405,13 @@ func jump_to_change(forward: bool) -> void:
 
 
 func _process(_delta: float) -> void:
-	if _follow_frames > 0:
+	if _back_to >= 0:
+		scroll_vertical = _back_to
+		if scroll_vertical >= _back_to or _built == _blocks.size():
+			_follow_frames -= 1
+		if _follow_frames <= 0:
+			_back_to = -1
+	elif _follow_frames > 0:
 		_follow_frames -= 1
 		_follow()
 	if _built < _blocks.size():

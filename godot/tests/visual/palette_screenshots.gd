@@ -1,8 +1,8 @@
 extends Node
 ## Walks the command palette in numbered shots, dark then light, each with a
 ## 2x crop of the palette: a search listing files with the commands (a
-## changed file's status icon, folders as details), an unchanged file's pick
-## (File history), a changed file's (Changes), the empty palette with the
+## changed file's status icon, folders as details), an unchanged and a changed
+## file's pick (Files), a deleted one's (Changes), the empty palette with the
 ## recent picks above their line and a search where a recent pick ranks
 ## first, a search nothing matches (its Search files row alone), and
 ## "shelve" listing Shelve… first, then "discard" in Italian. Each shot
@@ -53,20 +53,27 @@ func _ready() -> void:
 	await _shot("search-files-dark")
 	_palette.set_query("quaternion")
 	await _shot("search-row-dark")
-	# An unchanged file opens its File history.
+	# A file opens in Files.
 	_palette.set_query("guide")
 	await _shot("unchanged-file-dark")
 	_palette.run_selected()
-	if not await _wait(func() -> bool: return view.view == WorktreeView.View.FILE):
+	if not await _wait(func() -> bool: return view.view == WorktreeView.View.FILES):
 		return
-	await _shot("file-history-dark")
-	# A changed file opens Changes with its row selected.
+	await _shot("unchanged-in-files-dark")
+	# A changed file too.
 	_palette.open()
 	_palette.set_query("main.gd")
 	_palette.run_selected()
+	if not await _wait(func() -> bool: return view.files_view().current_path() == "src/app/main.gd"):
+		return
+	await _shot("changed-in-files-dark")
+	# A deleted one opens Changes with its row selected.
+	_palette.open()
+	_palette.set_query("setup.md")
+	_palette.run_selected()
 	if not await _wait(func() -> bool: return view.view == WorktreeView.View.CHANGES):
 		return
-	await _shot("changes-dark")
+	await _shot("deleted-in-changes-dark")
 	# An action, so the recent picks mix kinds.
 	_palette.open()
 	_palette.set_query("view: history")

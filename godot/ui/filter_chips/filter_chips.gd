@@ -4,8 +4,7 @@ extends MarginContainer
 ## second line and scrolling past it: one chip per qualifier (`author:`,
 ## `since:`, `until:`, `on:`, `merges:`) or path (`path:`, or `-path:` with a
 ## muted "not"), with its icon, its key muted and its value, then a + that
-## asks for the kinds menu. Search's commit scope comes first, when set: the
-## commit's subject. Hidden without chips. A click on a chip's body asks to
+## asks for the kinds menu. Hidden without chips. A click on a chip's body asks to
 ## edit it (it goes back into the field); its × removes it. Filters are
 ## tokens (`author:Max`, `path:src/`), as `Core.history_filter` reads them.
 
@@ -15,8 +14,6 @@ signal filters_changed(tokens: PackedStringArray)
 signal edit_requested(token: String)
 ## The + was clicked; `at_position` is on the screen, under it.
 signal add_requested(at_position: Vector2)
-## The scope chip's × was clicked (the scope is cleared first).
-signal scope_removed
 
 ## Lines shown before the row scrolls.
 const LINES: int = 2
@@ -38,7 +35,6 @@ var ref_kind: Callable = Callable()
 var add_tooltip: Callable = func() -> String:
 	return TooltipCard.text_for(tr("Add filter"), Actions.shortcut_text(&"history.add_filter"))
 var _tokens: PackedStringArray = PackedStringArray()
-var _scope: Dictionary = {}
 var _flow: ChipFlow = ChipFlow.new()
 var _add: Button = Button.new()
 
@@ -66,26 +62,6 @@ func _notification(what: int) -> void:
 ## The filters, in the order added.
 func filters() -> PackedStringArray:
 	return _tokens.duplicate()
-
-
-## Shows the commit `value` (`{oid, subject}`) as the first chip, or none
-## when it is empty (no signal).
-func set_scope(value: Dictionary) -> void:
-	_scope = value.duplicate()
-	_update()
-
-
-## The commit shown first (`{oid, subject}`), or `{}`.
-func scope() -> Dictionary:
-	return _scope.duplicate()
-
-
-## The scope's chip, or null, for tests.
-func scope_chip() -> PanelContainer:
-	for chip: PanelContainer in chips():
-		if chip.has_meta(&"scope"):
-			return chip
-	return null
 
 
 ## The paths among the filters.
@@ -121,7 +97,7 @@ func remove_last() -> bool:
 	return true
 
 
-## The chips, the scope's first and then one per filter, for tests.
+## The chips, one per filter, for tests.
 func chips() -> Array[PanelContainer]:
 	var out: Array[PanelContainer] = []
 	for child: Node in _flow.content().get_children():
@@ -202,12 +178,10 @@ static func icon_for(key: String, value: String, kind: String = "") -> StringNam
 func _update() -> void:
 	if _add.get_parent() == null:
 		return  # Not set up yet (a theme change during `_ready`).
-	visible = not _tokens.is_empty() or not _scope.is_empty()
+	visible = not _tokens.is_empty()
 	for chip: PanelContainer in chips():
 		_flow.content().remove_child(chip)
 		chip.queue_free()
-	if not _scope.is_empty():
-		_flow.content().add_child(_scope_chip())
 	for token: String in _tokens:
 		_flow.content().add_child(_chip(token))
 	_flow.content().move_child(_add, -1)
@@ -231,24 +205,6 @@ func _chip(token: String) -> PanelContainer:
 		if click != null and click.pressed and click.button_index == MOUSE_BUTTON_LEFT:
 			chip.accept_event()
 			_edit(token))
-	return chip
-
-
-## The commit scope's chip: the subject (its end elided), the subject and
-## hash in the tooltip, × back to the working copy.
-func _scope_chip() -> PanelContainer:
-	var subject: String = String(_scope.get("subject", ""))
-	var oid: String = String(_scope.get("oid", ""))
-	var shown: String = subject if not subject.is_empty() else ShortHash.of(oid)
-	if shown.length() > MAX_CHARS:
-		shown = shown.left(MAX_CHARS - 1) + "…"
-	var chip: PanelContainer = _make_chip(&"GitCommit", "", shown, tr("Search the working copy instead"),
-			func() -> void:
-				_scope = {}
-				_update()
-				scope_removed.emit())
-	chip.set_meta(&"scope", true)
-	chip.tooltip_text = TooltipCard.text_for(subject, ShortHash.of(oid))
 	return chip
 
 

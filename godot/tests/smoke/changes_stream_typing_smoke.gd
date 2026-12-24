@@ -9,7 +9,7 @@ extends SmokeTest
 ## asks about the unsaved typing, writes the files as one undo step; Replace
 ## edits the current match's card's draft); keys pressed while a card's draft is read
 ## land in order; a filter or a closed group that would hide the card asks
-## once; a file reverted outside keeps its card (no box, a
+## once, as does a click closing its folder in a tree; a file reverted outside keeps its card (no box, a
 ## file-only menu) with the changed-on-disk strip, Overwrite making it a
 ## change again and Reload closing it; side by side. Skipped without
 ## `--fixtures`.
@@ -287,6 +287,25 @@ func run() -> void:
 	_session.discard_draft()
 	(await _card("d.txt")).choose_mode("unified")
 
+	# In a tree, a click that closes the folder of the card typed in asks.
+	DirAccess.make_dir_recursive_absolute(repo.path_join("sub"))
+	write_file(repo.path_join("sub/z.txt"), "z\n")
+	Core.set_list_tree("changes", true)
+	_session.refresh()
+	expect(await wait_until(func() -> bool: return list.folder_row("files", "sub") >= 0 and _paths().has("sub/z.txt")),
+			"the new folder's row and card: %s" % _paths())
+	await _type(await _card("sub/z.txt"), 0, "Z")
+	var folder: int = list.folder_row("files", "sub")
+	_click_row(list, folder)
+	expect(_dialog_says("|Save|Discard|z.txt"), "a click on its folder asks: %s" % _dialog_text())
+	_unsaved.answer("cancel")
+	await get_tree().process_frame
+	expect(bool(list.row(folder).get("open", false)) and _unsaved.is_dirty(), "Cancel keeps it open")
+	_click_row(list, folder)
+	_unsaved.answer("discard")
+	expect(await wait_until(func() -> bool: return not bool(list.row(folder).get("open", true))), "Discard closes it")
+	Core.set_list_tree("changes", false)
+
 	# Off again, and the group gone: the tests after this one start in One
 	# file without folded files.
 	Actions.run_action(&"changes.all_files")
@@ -294,6 +313,15 @@ func run() -> void:
 	expect_eq(_session.set_global_folded([] as Array[Dictionary]), "", "the Lockfiles group goes")
 	main.queue_free()
 	await get_tree().process_frame
+
+
+## A left click on row `index` of `list`, past its name.
+static func _click_row(list: ChangeList, index: int) -> void:
+	var event: InputEventMouseButton = InputEventMouseButton.new()
+	event.button_index = MOUSE_BUTTON_LEFT
+	event.pressed = true
+	event.position = Vector2(list.content_width() - 20.0, list.row_top(index) - list.scroll_offset() + 4.0)
+	list._gui_input(event)
 
 
 ## Waits up to 10 s for `condition`, recording `message` when it stays

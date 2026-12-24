@@ -2,7 +2,7 @@ extends SmokeTest
 ## Changes as a folder tree (docs/UX.md, "File lists as a tree") on a
 ## repository built here in the fixtures folder: folder rows with their
 ## counts, a compacted chain, the tri-state check box and Space on a folder,
-## Right / Left / Enter and the arrow, a closed folder keeping the cursor,
+## Right / Left / Enter, a click on a folder, a closed folder keeping the cursor,
 ## the folder empty state, a folder's menu (its files' Shelve…, Discard…, an
 ## icon on every item) and Discard… on a folder's files, Collapse / Expand all
 ## folders in the header's menu, the Changes tab's icon following the mode,
@@ -96,11 +96,19 @@ func run() -> void:
 	expect_eq(list.row_count(), 9, "Enter opens src again, ui still closed")
 	list.set_group_open(7, true)
 
-	# A click on a folder's arrow toggles it; the name only selects it.
+	# A click anywhere on a folder selects it and opens or closes it; with
+	# Ctrl it only selects.
 	var row_rect: Rect2 = Rect2(0.0, list.row_top(5) - list.scroll_offset(), list.content_width(), list.row_height())
-	_click(list, Vector2(row_rect.size.x - 20.0, row_rect.get_center().y))
-	expect_eq(list.row_count(), 11, "a click on the name only selects the folder")
-	expect_eq(list.cursor, 5, "core is selected")
+	var on_name: Vector2 = Vector2(row_rect.size.x - 20.0, row_rect.get_center().y)
+	_click(list, on_name)
+	expect_eq(list.row_count(), 10, "a click on the name closes the folder")
+	expect_eq(list.cursor, 5, "and selects it")
+	_click(list, on_name)
+	_click(list, on_name, true)
+	expect_eq(list.row_count(), 11, "a double-click opens it once")
+	_click(list, on_name, false, true)
+	expect_eq(list.row_count(), 11, "Ctrl+click leaves it open")
+	list.select_only(5)
 	var arrow_x: float = 0.0
 	while arrow_x < row_rect.size.x and not list.is_on_arrow(Vector2(arrow_x, list.row_top(5) - list.scroll_offset() + 1.0)):
 		arrow_x += 1.0
@@ -116,7 +124,15 @@ func run() -> void:
 	session.refresh()
 	expect(await wait_until(func() -> bool: return list.row_count() == 12), "a new file joins ui")
 	expect_eq(String(list.row(list.cursor).get("path", "")), "src/ui", "the cursor stays on the folder")
+	expect(list.is_selected(list.cursor), "still selected")
 	expect_eq(int(list.row(list.cursor).get("count", 0)), 3, "which counts it")
+	# With nothing selected a refresh selects nothing: on a file, then a folder.
+	for index: int in [list.row_count() - 1, 7]:
+		list.select_only(index)
+		list.clear_selection()
+		list.reload()
+		expect(list.selected_rows().is_empty(), "a refresh leaves row %d deselected" % index)
+		expect_eq(list.cursor, index, "with the cursor on it")
 
 	# A folder's menu: its files' actions, nothing that acts on the whole list.
 	list.select_only(4)
@@ -197,8 +213,11 @@ static func _pick_of(list: ChangeList, row: int) -> String:
 	return String(list.row(row).get("pick", ""))
 
 
-func _click(control: Control, at: Vector2) -> void:
+func _click(control: Control, at: Vector2, double: bool = false, ctrl: bool = false) -> void:
 	var event: InputEventMouseButton = InputEventMouseButton.new()
+	event.double_click = double
+	event.ctrl_pressed = ctrl
+	event.meta_pressed = ctrl
 	event.button_index = MOUSE_BUTTON_LEFT
 	event.pressed = true
 	event.position = at

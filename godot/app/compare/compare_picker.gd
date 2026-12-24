@@ -1,25 +1,35 @@
 class_name ComparePicker
 extends PopupPanel
-## Picks one side of a comparison: a filter, then Working copy
-## (right side only; File history's start picker relabels that row Current
-## branch, `working_label`), the local branches, remote branches, tags and recent
-## commits (recent comparisons have their own popover); branch names
-## show their prefix muted (`BranchNameLayer`). While the
-## filter has text, the matching rows come first and the last row uses the
-## text itself as a revision (`HEAD~3`, a hash, `v1.2^`);
-## Enter takes the selected row. A revision git does not know shows as the
-## comparison's error. Sizes and colours are the `BranchPopover` theme's.
+## Picks a version: a side of a comparison, File history's start, what Search
+## reads (`VersionButton`). A filter, then Working copy (Compare's right side
+## only; File history relabels that row Current branch, `working_label`), the
+## local branches, remote branches, tags and recent commits, the current one
+## added when it is not among them; branch names show their prefix muted
+## (`BranchNameLayer`). The filter's text only picks among the rows, but a
+## revision git knows (`HEAD~3`, a hash, `v1.2^`) lists its commit under
+## Commit. Nothing matching lists nothing, and closing the picker then
+## changes nothing. Enter takes the selected row; before git answered about
+## the text, and with no row listed, it takes the commit once found. Sizes
+## and colours are the `BranchPopover` theme's.
 
-## A side was chosen: a revision, or the working copy when `working`.
+## A version was chosen: a branch's or tag's name (`full_names`: the whole
+## one), a commit's hash, or the working copy when `working`.
 signal side_chosen(spec: String, working: bool)
 
 const THEME_TYPE: StringName = &"BranchPopover"
+const TAGS: String = "refs/tags/"
 const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.tscn")
 ## Recent commits listed (from the top of the history, or read for the
 ## picker while History has loaded none).
 const RECENT_COMMITS: int = 20
+## How long typing pauses before git is asked about the text (ms).
+const LOOKUP_MSEC: int = 150
 
-var session: RepoSession = null
+var session: RepoSession = null:
+	set = set_session
+## Whether branches and tags are chosen by their full names
+## (`refs/heads/main`), which say what they are; else by their short ones.
+var full_names: bool = false
 ## The working-copy row's label, icon and tooltip (keys).
 var working_label: String = "Working copy"
 var working_icon: StringName = &"FileList"
@@ -31,15 +41,23 @@ var _tree: Tree = Tree.new()
 var _names: BranchNameLayer = null
 ## Whether the working copy can be chosen (the right side only).
 var _allow_working: bool = false
-## The side shown when the picker opened, selected when listed.
+## The version shown when the picker opened, selected.
 var _current: String = ""
 var _scale: float = 1.0
 ## What the row chosen last names (`chosen_name`).
 var _chosen_name: String = ""
 ## HEAD's newest commits read for the picker while History has none
-## (`RepoSession.load_recent_commits`), and the session they come from.
+## (`RepoSession.load_recent_commits`).
 var _recent: Array[Dictionary] = []
-var _recent_session: RepoSession = null
+## The commits git found since the picker opened, by the revision asked (`{}`
+## for one it does not know).
+var _found: Dictionary[String, Dictionary] = {}
+## The revision asked about and its job (-1 while `_lookup_timer` waits).
+var _asked: String = ""
+var _lookup_job: int = -1
+var _lookup_timer: Timer = Timer.new()
+## Enter was pressed on `_asked` before git answered.
+var _take_found: bool = false
 
 
 func _ready() -> void:
@@ -47,7 +65,7 @@ func _ready() -> void:
 	add_child(box)
 	_filter.placeholder = tr("Branch, tag or revision")
 	_filter.changed.connect(_rebuild)
-	_filter.submitted.connect(func(_backwards: bool) -> void: _choose(_tree.get_selected()))
+	_filter.submitted.connect(func(_backwards: bool) -> void: _submit())
 	_filter.done.connect(func() -> void:
 		_tree.grab_focus()
 		_select_first())
@@ -60,6 +78,11 @@ func _ready() -> void:
 	_tree.gui_input.connect(_on_tree_input)
 	box.add_child(_tree)
 	_names = BranchNameLayer.new(_tree)
+	_lookup_timer.one_shot = true
+	_lookup_timer.wait_time = LOOKUP_MSEC / 1000.0
+	_lookup_timer.timeout.connect(_ask_git)
+	add_child(_lookup_timer)
+	popup_hide.connect(_stop_lookup)
 
 
 func _notification(what: int) -> void:
@@ -68,13 +91,32 @@ func _notification(what: int) -> void:
 		_rebuild()
 
 
-## Opens under `anchor` with an empty filter, `current` selected.
-func open_below(anchor: Control, allow_working: bool, current: String) -> void:
+func set_session(value: RepoSession) -> void:
+	if value == session:
+		return
+	if session != null and is_instance_valid(session):
+		_stop_lookup()
+		session.recent_commits_loaded.disconnect(_on_recent_loaded)
+		session.revision_found.disconnect(_on_revision_found)
+	session = value
+	_recent = []
+	_found.clear()
+	if session != null:
+		session.recent_commits_loaded.connect(_on_recent_loaded)
+		session.revision_found.connect(_on_revision_found)
+
+
+## Opens under `anchor` with an empty filter, `current` (as chosen; "" the
+## working copy) selected. A commit's subject is `current_name`; without it
+## git is asked.
+func open_below(anchor: Control, allow_working: bool, current: String, current_name: String = "") -> void:
 	_allow_working = allow_working
 	_current = current
+	_found.clear()
+	if not current_name.is_empty() and current.length() >= 40 and current.is_valid_hex_number():
+		_found[current] = {"hash": current, "subject": current_name, "author": ""}
 	_filter.set_text("")
 	_load_recent()
-	_rebuild()
 	_scale = anchor.get_window().content_scale_factor
 	var at: Vector2 = anchor.get_screen_transform() * Vector2(0.0, anchor.size.y)
 	popup(Rect2i(Vector2i(at), Vector2i(Vector2(get_theme_constant(&"width", THEME_TYPE),
@@ -87,8 +129,8 @@ func set_filter(text: String) -> void:
 	_rebuild()
 
 
-## What the row chosen last names: a commit's subject, a ref's name, the
-## revision typed, or the working-copy row's label.
+## What the row chosen last names: a commit's subject, a ref's short name or
+## the working-copy row's label.
 func chosen_name() -> String:
 	return _chosen_name
 
@@ -107,9 +149,19 @@ func row_labels() -> PackedStringArray:
 	return out
 
 
-## Chooses the selected row, as Enter does (for tests).
+## The selected row's label, or "" (for tests).
+func selected_label() -> String:
+	return _tree.get_selected().get_text(0) if _tree.get_selected() != null else ""
+
+
+## Whether git was asked about a revision and has not answered (for tests).
+func is_looking_up() -> bool:
+	return not _asked.is_empty()
+
+
+## Does what Enter in the filter does (for tests).
 func choose_selected() -> void:
-	_choose(_tree.get_selected())
+	_submit()
 
 
 ## Chooses the row labelled `label`, as a click does (for tests).
@@ -127,6 +179,7 @@ func _rebuild() -> void:
 	_names.prefix_color = get_theme_color(&"prefix_color", THEME_TYPE)
 	var root: TreeItem = _tree.create_item()
 	if session == null or not session.is_ready():
+		_look_up("")
 		return
 	var query: String = _filter.text().strip_edges()
 	var lower: String = query.to_lower()
@@ -137,9 +190,14 @@ func _rebuild() -> void:
 	var local: Array[Dictionary] = []
 	var remote: Array[Dictionary] = []
 	for ref: Dictionary in session.branch_refs():
-		if matches.call(String(ref["short_name"])):
+		if matches.call(String(ref["short_name"])) or String(ref["name"]) == query:
 			(local if String(ref["kind"]) == "branch" else remote).append(ref)
-	var exact: bool = false
+	# A ref's own name needs no commit of its own.
+	var is_ref: Callable = func(rev: String) -> bool:
+		return session.branch_refs().any(func(ref: Dictionary) -> bool:
+				return rev in [String(ref["short_name"]), String(ref["name"])]) \
+				or session.tags().any(func(tag: Dictionary) -> bool:
+				return rev in [String(tag["name"]), TAGS + String(tag["name"])])
 	for entry: Array in [["Branches", local, &"GitBranch"], ["Remote branches", remote, &"GitRemote"]]:
 		var refs: Array[Dictionary] = entry[1]
 		if refs.is_empty():
@@ -147,26 +205,29 @@ func _rebuild() -> void:
 		var section: TreeItem = _section(root, entry[0])
 		for ref: Dictionary in refs:
 			var short: String = String(ref["short_name"])
-			exact = exact or short == query
-			var item: TreeItem = _add(section, short, entry[2], {"spec": short, "working": false}, String(ref["name"]))
+			var item: TreeItem = _add(section, short, entry[2], _ref_side(short, String(ref["name"])),
+					String(ref["name"]))
 			_names.add(item)
 			if bool(ref["is_head"]):
 				item.set_icon(0, AppTheme.icon(&"StatusSuccess"))
 				item.set_icon_modulate(0, get_theme_color(&"head_color", THEME_TYPE))
 	var tags: Array[Dictionary] = []
 	for tag: Dictionary in session.tags():
-		if matches.call(String(tag["name"])):
+		if matches.call(String(tag["name"])) or TAGS + String(tag["name"]) == query:
 			tags.append(tag)
 	if not tags.is_empty():
 		var section: TreeItem = _section(root, "Tags")
 		for tag: Dictionary in tags:
-			exact = exact or String(tag["name"]) == query
-			_add(section, String(tag["name"]), &"GitTag", {"spec": String(tag["name"]), "working": false},
-					String(tag["commit"]))
+			_add(section, String(tag["name"]), &"GitTag",
+					_ref_side(String(tag["name"]), TAGS + String(tag["name"])), String(tag["commit"]))
 	var commits: Array[Dictionary] = []
 	var recent: Array[Dictionary] = session.graph_rows(0, RECENT_COMMITS)
-	if recent.is_empty() and _recent_session == session:
+	if recent.is_empty():
 		recent = _recent
+	recent = recent.duplicate()
+	var current: Dictionary = _found.get(_current, {})
+	if not current.is_empty() and not is_ref.call(_current) and not _lists(recent, String(current["hash"])):
+		recent.push_front(current)
 	for row: Dictionary in recent:
 		var oid: String = String(row["hash"])
 		if matches.call(String(row["subject"])) or (not lower.is_empty() and oid.begins_with(lower)):
@@ -174,14 +235,104 @@ func _rebuild() -> void:
 	if not commits.is_empty():
 		var section: TreeItem = _section(root, "Recent commits")
 		for row: Dictionary in commits:
-			var oid: String = String(row["hash"])
-			_add(section, String(row["subject"]), &"GitCommit",
-					{"spec": oid, "working": false, "name": String(row["subject"])},
-					"%s\n%s" % [String(row["subject"]), String(row["author"])])
-	if not query.is_empty() and not exact:
-		_add(root, tr("Use revision “%s”") % query, &"Search", {"spec": query, "working": false},
-				tr("Any revision git knows: a hash, HEAD~3, v1.2^…"))
+			_add_commit(section, row, "")
+	var typed: Dictionary = {} if query.is_empty() or is_ref.call(query) else _found.get(query, {})
+	var known: bool = _lists(commits, String(typed.get("hash", "")))
+	if not typed.is_empty() and not known:
+		_add_commit(_section(root, "Commit"), typed, ShortHash.of(String(typed["hash"])))
 	_select_current()
+	if known:
+		_select_spec(String(typed["hash"]))
+	if query.is_empty():
+		_look_up("" if _current.is_empty() or is_ref.call(_current) else _current)
+	else:
+		_look_up("" if is_ref.call(query) else query)
+
+
+func _ref_side(short: String, full: String) -> Dictionary:
+	return {"spec": full if full_names else short, "working": false, "name": short, "ref": full}
+
+
+## A commit's row: its subject, after it `note` (the typed one's hash).
+func _add_commit(section: TreeItem, row: Dictionary, note: String) -> void:
+	var subject: String = String(row["subject"])
+	var oid: String = String(row["hash"])
+	if subject.is_empty():
+		subject = ShortHash.of(oid)
+	var lines: PackedStringArray = PackedStringArray([subject])
+	for fact: String in [String(row["author"]), ShortHash.of(oid)]:
+		if not fact.is_empty():
+			lines.append(fact)
+	_add(section, subject + ("  " + note if not note.is_empty() and note != subject else ""), &"GitCommit",
+			{"spec": oid, "working": false, "name": subject}, "\n".join(lines))
+
+
+static func _lists(commits: Array[Dictionary], oid: String) -> bool:
+	return commits.any(func(row: Dictionary) -> bool: return String(row["hash"]) == oid)
+
+
+# --- Revisions ------------------------------------------------------------------
+
+## Asks git which commit `rev` names, unless it is known or asked already;
+## "" asks nothing. What is typed waits for a pause.
+func _look_up(rev: String) -> void:
+	if rev == _asked:
+		return
+	_stop_lookup()
+	if rev.is_empty() or _found.has(rev):
+		return
+	_asked = rev
+	if _filter.text().is_empty():
+		_ask_git()
+	else:
+		_lookup_timer.start()
+
+
+func _ask_git() -> void:
+	_lookup_timer.stop()
+	if session != null and _lookup_job < 0 and not _asked.is_empty():
+		_lookup_job = session.find_revision(_asked)
+
+
+## Forgets the revision asked about, and an Enter waiting for it.
+func _stop_lookup() -> void:
+	_lookup_timer.stop()
+	if _lookup_job >= 0 and session != null and is_instance_valid(session):
+		session.cancel_job(_lookup_job)
+	_lookup_job = -1
+	_asked = ""
+	_take_found = false
+
+
+func _on_revision_found(job: int, commit: Dictionary, error: Dictionary) -> void:
+	if job != _lookup_job or not visible:
+		return
+	var rev: String = _asked
+	var take: bool = _take_found
+	_lookup_job = -1
+	_take_found = false
+	# A git that failed has not said the revision is unknown: it is asked
+	# again when the text changes back.
+	if not error.is_empty():
+		return
+	_found[rev] = commit.duplicate()
+	_asked = ""
+	if commit.is_empty():
+		return
+	_rebuild_keeping_selection()
+	if take:
+		_select_spec(String(commit["hash"]))
+		_choose(_tree.get_selected())
+
+
+## Enter in the filter: the selected row, or the commit the text names once
+## git answered.
+func _submit() -> void:
+	if _tree.get_selected() != null:
+		_choose(_tree.get_selected())
+	elif not _asked.is_empty():
+		_take_found = true
+		_ask_git()
 
 
 ## Reads HEAD's newest commits when History has not loaded its own (a tab
@@ -189,13 +340,6 @@ func _rebuild() -> void:
 func _load_recent() -> void:
 	if session == null or not session.is_ready() or session.graph_row_count() > 0:
 		return
-	if _recent_session != session:
-		if _recent_session != null and is_instance_valid(_recent_session) \
-				and _recent_session.recent_commits_loaded.is_connected(_on_recent_loaded):
-			_recent_session.recent_commits_loaded.disconnect(_on_recent_loaded)
-		_recent = []
-		_recent_session = session
-		session.recent_commits_loaded.connect(_on_recent_loaded)
 	session.load_recent_commits(RECENT_COMMITS)
 
 
@@ -204,14 +348,27 @@ func _on_recent_loaded(commits: Array) -> void:
 	for row: Variant in commits:
 		_recent.append(row as Dictionary)
 	if visible:
-		var selected: TreeItem = _tree.get_selected()
-		var kept: Variant = selected.get_metadata(0) if selected != null else null
-		_rebuild()
-		if kept is Dictionary:
-			for item: TreeItem in _rows():
-				if item.get_metadata(0) == kept:
-					item.select(0)
-					break
+		_rebuild_keeping_selection()
+
+
+## Rebuilds the rows as more arrive: a row the user moved to stays selected.
+func _rebuild_keeping_selection() -> void:
+	var rows: Array[TreeItem] = _rows()
+	var selected: TreeItem = _tree.get_selected()
+	var moved: bool = selected != null and selected != rows[0]
+	var kept: String = String((selected.get_metadata(0) as Dictionary)["spec"]) if moved else ""
+	_rebuild()
+	if moved:
+		_select_spec(kept)
+
+
+## Selects the row that chooses `spec`, when listed.
+func _select_spec(spec: String) -> void:
+	for item: TreeItem in _rows():
+		if String((item.get_metadata(0) as Dictionary)["spec"]) == spec:
+			item.select(0)
+			_tree.scroll_to_item(item)
+			return
 
 
 func _section(parent: TreeItem, text: String) -> TreeItem:
@@ -232,14 +389,15 @@ func _add(parent: TreeItem, text: String, icon: StringName, side: Dictionary, to
 	return item
 
 
-## Selects the side the picker opened on when listed (and no filter is
+## Selects the version the picker opened on when listed (and no filter is
 ## typed), else the first row.
 func _select_current() -> void:
 	if _filter.text().strip_edges().is_empty():
+		var oid: String = String((_found.get(_current, {}) as Dictionary).get("hash", _current))
 		for item: TreeItem in _rows():
 			var side: Dictionary = item.get_metadata(0)
 			if (bool(side["working"]) and _current.is_empty() and _allow_working) or \
-					(not _current.is_empty() and String(side["spec"]) == _current):
+					(not _current.is_empty() and (String(side["spec"]) in [_current, oid] or side.get("ref") == _current)):
 				item.select(0)
 				_tree.scroll_to_item(item)
 				return

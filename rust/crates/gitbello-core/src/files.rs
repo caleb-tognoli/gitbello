@@ -349,6 +349,31 @@ fn parse_stat(line: &str) -> Option<Metadata> {
     })
 }
 
+/// Where the symbolic link (or junction) `path` points, as it is written,
+/// `/`-separated; an error when it is not a link.
+pub fn link_target(path: impl AsRef<Path>) -> io::Result<String> {
+    let path = path.as_ref();
+    match remote(path) {
+        None => {
+            let target = fs::read_link(path)?.to_string_lossy().into_owned();
+            Ok(if cfg!(windows) {
+                let target = target.strip_prefix(r"\\?\").unwrap_or(&target);
+                target.replace('\\', "/")
+            } else {
+                target
+            })
+        }
+        Some(location) => {
+            let location = location?;
+            let path = quote_path(&location.path);
+            let code = format!("[ -L {path} ] || exit 2; readlink {path}");
+            let out = call(&location, &code, b"")?;
+            let target = String::from_utf8_lossy(&out);
+            Ok(target.strip_suffix('\n').unwrap_or(&target).to_owned())
+        }
+    }
+}
+
 /// The names in a folder (without `.` and `..`), in no set order.
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<Vec<DirEntry>> {
     let path = path.as_ref();

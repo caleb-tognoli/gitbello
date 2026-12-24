@@ -34,6 +34,7 @@ mod encoding;
 mod fast_forward;
 mod file_history;
 mod file_tree;
+mod files_view;
 mod find_in_file;
 mod folded;
 mod git_log;

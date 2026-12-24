@@ -37,7 +37,7 @@ pub const MAX_DISPLAY_CHARS: usize = 2000;
 pub const TAB_WIDTH: usize = 4;
 
 /// git treats a file as binary when this prefix contains a NUL byte.
-const BINARY_SNIFF_BYTES: usize = 8000;
+pub(crate) const BINARY_SNIFF_BYTES: usize = 8000;
 
 /// Which side of the working copy a diff compares.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,6 +69,10 @@ pub enum DiffKind {
     /// (`git range-diff`, see [`crate::range_diff`]): `commit.parent` is the
     /// old version, `commit.oid` the new one. Read-only.
     Interdiff,
+    /// The Files view's open file: no diff at all, the file as it is in the
+    /// commit `commit.oid`, or in the working tree without one. git never
+    /// reads it ([`crate::files_view::open_file`] does). Read-only.
+    File,
 }
 
 /// The commit or amend selection snapshot a diff reads.
@@ -88,7 +92,7 @@ pub struct DiffTarget {
     /// Source of a staged rename or copy.
     pub original_path: Option<PathBuf>,
     /// Set for [`DiffKind::Commit`], [`DiffKind::Working`], [`DiffKind::Amend`]
-    /// and [`DiffKind::AmendStaged`].
+    /// and [`DiffKind::AmendStaged`], and for a commit's [`DiffKind::File`].
     pub commit: Option<CommitSide>,
     /// Leave out changes that only touch whitespace (`git diff -w`). Only
     /// read-only diffs take it (see [`DiffKind::ignores_whitespace`]).
@@ -104,7 +108,8 @@ impl DiffKind {
         matches!(self, Self::Commit | Self::Working)
     }
 
-    /// Whether the new side is the file in the working tree.
+    /// Whether the new side is the file in the working tree (a
+    /// [`Self::File`] depends on its commit: see [`version::new_source`]).
     pub fn reads_working_tree(self) -> bool {
         matches!(
             self,
@@ -159,6 +164,11 @@ pub fn side_specs(target: &DiffTarget) -> (String, Option<String>) {
         DiffKind::ConflictSide { stage } => {
             (format!(":1:{old_path}"), Some(format!(":{stage}:{path}")))
         }
+        // One version: the old side names nothing git could find.
+        DiffKind::File => (
+            String::new(),
+            target.commit.as_ref().map(|c| format!("{}:{path}", c.oid)),
+        ),
     }
 }
 
@@ -374,6 +384,29 @@ impl FileDiff {
         Self {
             content: DiffContent::TooLarge {
                 bytes: bytes as u64,
+            },
+            ..Self::default()
+        }
+    }
+
+    /// A text file as it is, for [`DiffKind::File`]: nothing changed, its
+    /// lines are the old file's (`id`, see [`OldFile::oid`]) shown whole.
+    pub fn whole_file(id: &str) -> Self {
+        Self {
+            header: DiffHeader {
+                old_oid: Some(id.to_owned()),
+                ..DiffHeader::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// A binary file or a picture of `bytes` bytes, for [`DiffKind::File`].
+    pub fn binary_file(bytes: u64) -> Self {
+        Self {
+            content: DiffContent::Binary {
+                old_size: None,
+                new_size: Some(bytes),
             },
             ..Self::default()
         }

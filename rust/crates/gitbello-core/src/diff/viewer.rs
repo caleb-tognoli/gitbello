@@ -207,6 +207,24 @@ pub fn offered_patch(diff: &FileDiff) -> Offered {
     }
 }
 
+/// How the Files view's open file (`DiffKind::File`) is shown: text in one
+/// column, a Markdown file also as its preview, a picture alone.
+pub fn offered_file(diff: &FileDiff, path: &Path, images: Option<&ImageSides>) -> Offered {
+    if let Some(images) = images {
+        return offered_images(images);
+    }
+    match diff.content {
+        // Without an id nothing was read: no such file, or a repository.
+        DiffContent::Text if diff.header.old_oid.is_none() => Offered::none(),
+        DiffContent::Text if markdown::is_markdown_path(path) => Offered {
+            viewer: Viewer::Markdown,
+            modes: vec![DiffMode::Unified, DiffMode::Preview],
+        },
+        DiffContent::Text => Offered::text(false),
+        _ => Offered::none(),
+    }
+}
+
 /// How image sides read before their diff (see
 /// [`super::image::read_sides_early`]) are shown: as [`offered`] shows their
 /// diff once it loads, the image modes, or `single` with one side.
@@ -248,6 +266,24 @@ mod tests {
             offered.viewer,
             offered.modes.iter().map(|m| m.id()).collect(),
         )
+    }
+
+    #[test]
+    fn an_open_file_offers_one_side() {
+        let offered = |diff: &FileDiff, path: &str| {
+            let offered = offered_file(diff, Path::new(path), None);
+            let modes: Vec<&str> = offered.modes.iter().map(|m| m.id()).collect();
+            (offered.viewer, modes)
+        };
+        let text = FileDiff::whole_file("abc");
+        assert_eq!(offered(&text, "a.rs"), (Viewer::Text, vec!["unified"]));
+        assert_eq!(
+            offered(&text, "a.md"),
+            (Viewer::Markdown, vec!["unified", "preview"])
+        );
+        for nothing in [FileDiff::default(), FileDiff::binary_file(3)] {
+            assert_eq!(offered(&nothing, "a.md"), (Viewer::None, vec![]));
+        }
     }
 
     #[test]

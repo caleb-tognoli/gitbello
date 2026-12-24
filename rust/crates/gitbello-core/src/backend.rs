@@ -19,6 +19,7 @@ use crate::compare::{CompareRequest, Comparison};
 use crate::diff::{
     parse_diff, untracked_diff, DiffContent, DiffKind, DiffTarget, FileDiff, PatchMode,
 };
+use crate::files_view::listing::{Entry, EntryKind};
 use crate::git::{
     CancelToken, GitCommand, GitError, GitErrorKind, GitOutput, GitRunner, GitStream, Progress,
 };
@@ -52,6 +53,7 @@ mod commit_chunk;
 mod commit_run;
 mod compare;
 mod decoded;
+mod files_view;
 mod grep;
 mod identity;
 mod ignore;
@@ -141,6 +143,14 @@ pub enum BlobAt {
 /// A path with its lines added and removed (`None`: binary), as
 /// `git diff --numstat` gives them.
 pub type FileNumstat = (PathBuf, Option<(u32, u32)>);
+
+/// The commit a typed revision names ([`GitBackend::find_commit`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundCommit {
+    pub oid: String,
+    pub subject: String,
+    pub author: String,
+}
 
 /// Read access to a repository. `repo` is any directory inside a worktree (or
 /// a bare repository). Implementations must be usable from worker threads.
@@ -291,6 +301,16 @@ pub trait GitBackend: Send + Sync {
         _cancel: &CancelToken,
     ) -> Result<Vec<(String, String, String)>, GitError> {
         Ok(Vec::new())
+    }
+    /// The commit `rev` names (anything git resolves to one); `None` when it
+    /// names none, or several (`a..b`). One git process.
+    fn find_commit(
+        &self,
+        _repo: &Path,
+        _rev: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Option<FoundCommit>, GitError> {
+        Ok(None)
     }
     /// The commit message template (`commit.template`, a path relative to
     /// `toplevel` when not absolute) cleaned as `git commit` shows it (see
@@ -1235,6 +1255,35 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<Vec<PathBuf>, GitError> {
         Err(unsupported("ignore rules"))
     }
+    /// The index's files, a conflicted one once, and which of them git skips
+    /// in the worktree (hidden edits, a sparse checkout).
+    fn index_files(
+        &self,
+        _toplevel: &Path,
+        _cancel: &CancelToken,
+    ) -> Result<(Vec<Entry>, HashSet<String>), GitError> {
+        Err(unsupported("the files view"))
+    }
+    /// The files of commit `oid`.
+    fn commit_files(
+        &self,
+        _repo: &Path,
+        _oid: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<Entry>, GitError> {
+        Err(unsupported("the files view"))
+    }
+    /// What git has at `path` in commit `rev` (`None`: in the index), a
+    /// file, a link or a submodule, with its object id.
+    fn entry_at(
+        &self,
+        _toplevel: &Path,
+        _rev: Option<&str>,
+        _path: &str,
+        _cancel: &CancelToken,
+    ) -> Result<Option<(EntryKind, String)>, GitError> {
+        Err(unsupported("the files view"))
+    }
     /// Tracked files an ignore rule matches.
     fn tracked_ignored(
         &self,
@@ -2138,6 +2187,23 @@ fn unexpected(args: &[&str], err: ParseError) -> GitError {
     )
 }
 
+/// Whether `rev` is written as a set of commits (`a..b`, `^a`, `a^!`), not as
+/// one. What braces hold is a search's text (`HEAD^{/fix..me}`).
+fn names_several(rev: &str) -> bool {
+    let has_mark = |text: &str| ["..", "^-", "^!", "^@"].iter().any(|m| text.contains(m));
+    let mut rest = rev;
+    while let Some(open) = rest.find("^{").into_iter().chain(rest.find("@{")).min() {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        if has_mark(&rest[..open]) {
+            return true;
+        }
+        rest = &rest[open + close + 1..];
+    }
+    rev.starts_with('^') || has_mark(rest)
+}
+
 impl GitBackend for CliBackend {
     fn diff_algorithm(&self, repo: &Path, cancel: &CancelToken) -> DiffAlgorithm {
         self.algorithm(repo, cancel)
@@ -2324,6 +2390,9 @@ impl GitBackend for CliBackend {
         }
         if target.kind == DiffKind::Interdiff {
             return self.interdiff_diff(toplevel, target, limit, cancel);
+        }
+        if target.kind == DiffKind::File {
+            return Err(unsupported("a diff of an open file"));
         }
         let amend_index = if target.kind == DiffKind::Amend {
             let base = target
@@ -2596,6 +2665,42 @@ impl GitBackend for CliBackend {
         ];
         let out = self.read(repo, &args, cancel)?;
         Ok(crate::repo::parse_recent_commits(&out.stdout))
+    }
+
+    fn find_commit(
+        &self,
+        repo: &Path,
+        rev: &str,
+        cancel: &CancelToken,
+    ) -> Result<Option<FoundCommit>, GitError> {
+        // A revision never reaches git as a flag, and `rev-list` would take
+        // a range for its end.
+        if rev.is_empty() || rev.starts_with('-') || names_several(rev) {
+            return Ok(None);
+        }
+        let rev = format!("{rev}^{{commit}}");
+        // With `--ignore-missing` an unknown revision lists nothing, and
+        // only a real failure is an error.
+        let args = [
+            "rev-list",
+            "--no-walk",
+            "--max-count=1",
+            "--ignore-missing",
+            "--no-commit-header",
+            "--format=%H%x1f%s%x1f%an",
+            &rev,
+            "--",
+        ];
+        let out = self.read(repo, &args, cancel)?;
+        let found = crate::repo::parse_recent_commits(&out.stdout);
+        Ok(found
+            .into_iter()
+            .next()
+            .map(|(oid, subject, author)| FoundCommit {
+                oid,
+                subject,
+                author: author.trim_end().to_owned(),
+            }))
     }
 
     fn commit_template(
@@ -4731,6 +4836,33 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Vec<PathBuf>, GitError> {
         self.ignored_entries_impl(toplevel, cancel)
+    }
+
+    fn index_files(
+        &self,
+        toplevel: &Path,
+        cancel: &CancelToken,
+    ) -> Result<(Vec<Entry>, HashSet<String>), GitError> {
+        self.index_files_impl(toplevel, cancel)
+    }
+
+    fn commit_files(
+        &self,
+        repo: &Path,
+        oid: &str,
+        cancel: &CancelToken,
+    ) -> Result<Vec<Entry>, GitError> {
+        self.commit_files_impl(repo, oid, cancel)
+    }
+
+    fn entry_at(
+        &self,
+        toplevel: &Path,
+        rev: Option<&str>,
+        path: &str,
+        cancel: &CancelToken,
+    ) -> Result<Option<(EntryKind, String)>, GitError> {
+        self.entry_at_impl(toplevel, rev, path, cancel)
     }
 
     fn tracked_ignored(

@@ -1,19 +1,20 @@
 class_name SearchView
 extends VBoxContainer
 ## Search in repo (SEARCH.md): the text of every file of the working copy,
-## or of one commit's tree, searched with `git grep` as you type (the
-## working copy's untracked files included). On the left a field (with Match
-## case, Regex, Whole word and Include ignored in its options) over its
-## chips, as History's: the commit searched (its subject; × goes back to the
-## working copy) and the paths searched (`path:`) or left out (`-path:`),
-## typed in the field with History's completions or added from the + (without
-## text, the files they pick are listed); then
-## the results, grouped by file, with Settings' context lines around the
-## matches. On the right the selected match's file, as the searched source
-## has it, every match tinted. A search of the working copy runs again when
-## the files change, keeping the selected match; a commit's never does. Its
-## options and each repository's last search (text, paths, commit) outlive
-## a restart.
+## or of a branch, a tag or a commit, searched with `git grep` as you type
+## (the working copy's untracked files included). On the left a field (at its
+## left end the version searched, `VersionButton`; Match case, Regex, Whole
+## word and Include ignored in its options) over its chips, as History's: the
+## paths searched (`path:`) or left out (`-path:`), typed in the field with
+## History's completions or added from the + (without text, the files they
+## pick are listed); then the results, grouped by file, with Settings'
+## context lines around the matches. On the right the selected match's file, as the version searched
+## has it, every match tinted, that version in a chip after its path off the
+## working copy. A search of the working copy runs again when the files
+## change, keeping the selected match, a branch's or tag's when it moves (one
+## that is gone gives way to the working copy, with a toast); a commit's never
+## does. Its options and each repository's last search (text, paths, version)
+## outlive a restart.
 ##
 ## In the working copy, Ctrl+H opens a replace row under the field
 ## (`open_replace`): every match then shows struck through with what it
@@ -28,8 +29,8 @@ extends VBoxContainer
 ## (DIFF_VIEW.md "Typing in the diff", through the worktree's one draft):
 ## its matches and its file's results follow the typing, a dot after its
 ## path marks unsaved edits, Ctrl+S saves. While they are unsaved the
-## preview stays on its file; picking a match of another file, a commit to
-## search or closing the view asks Save / Discard / Cancel first.
+## preview stays on its file; picking a match of another file, another version
+## to search or closing the view asks Save / Discard / Cancel first.
 
 ## The user closed the view.
 signal closed()
@@ -50,7 +51,7 @@ const OPTION_CHIPS: Array[Dictionary] = [
 ]
 ## The options kept across restarts (`Core.search_options`).
 const SAVED_OPTIONS: Array[String] = ["match_case", "regex", "whole_word", "ignored", "names"]
-## The options that only apply to the working copy (greyed for a commit).
+## The options that only apply to the working copy (greyed off it).
 const WORKING_COPY_OPTIONS: Array[String] = ["ignored"]
 ## The kinds of filter, in the kinds menu's order (as History's paths).
 const KINDS: Array[Dictionary] = [
@@ -73,11 +74,27 @@ var _open: bool = false
 ## saved, so it saves the same until then.
 var _restoring: bool = false
 var _restored: Dictionary = {}
-## The commit searched came back with the last search (`open`) until its
+## The version searched came back with the last search (`open`) until its
 ## search ends: a commit that is gone gives way to the working copy.
 var _scope_restored: bool = false
-## The commit searched (`{oid, subject}`), or empty for the working copy.
+## The version searched (`{oid, subject}`: a commit with its subject, or a
+## branch's or tag's full name with its short one), or empty for the working
+## copy.
 var _scope: Dictionary = {}
+## The version the results and the preview shown are of, for the preview's
+## chip: `_scope`, but for a moment after a ref that is gone gave way to the
+## working copy.
+var _shown_scope: Dictionary = {}
+## Whether what is shown may be written (`info`'s `working`).
+var _working: bool = true
+## The lookup of a restored commit that could not be searched: is it gone?
+var _gone_job: int = -1
+## Which gone versions were said, shared with Files (the worktree view hands
+## it on).
+var lost_versions: LostVersions = LostVersions.new()
+## The versions lost while the view was not on screen, to say when it is.
+## (`[spec, name]` each).
+var _lost: Array[PackedStringArray] = []
 ## `RepoSession.repo_search_info()` as last shown.
 var _info: Dictionary = {}
 ## The preview's file (`path|rev`) and the line it was last scrolled to.
@@ -108,8 +125,9 @@ var _asking: bool = false
 
 var _split: HSplitContainer = HSplitContainer.new()
 var _left: VBoxContainer = VBoxContainer.new()
-## The commit searched and the path filters, under the field (made in
-## `_build_field`).
+## The version searched, at the field's left end.
+var _version: VersionButton = VersionButton.new()
+## The path filters, under the field (made in `_build_field`).
 var _filters: FilterChips = null
 ## What completes the word typed: `path:` and `-path:` with the tracked paths.
 var _completion: FilterCompletionList = null
@@ -134,7 +152,9 @@ var _empty: EmptyState = EmptyState.create_compact()
 var _capped: Label = Label.new()
 var _right: VBoxContainer = VBoxContainer.new()
 var _bar: PanelContainer = PanelContainer.new()
-var _path: PathLabel = PathLabel.new()
+## The preview's path and, off the working copy, its version.
+var _versioned_path: VersionedPath = VersionedPath.new()
+var _path: PathLabel = _versioned_path.path
 ## The unsaved dot drawn after the path (`PathLabel.mark`), and whether it shows.
 var _dot: Texture2D = null
 var _dot_shown: bool = false
@@ -176,18 +196,14 @@ func _ready() -> void:
 		if session != null:
 			session.repo_search_select_name(file)
 			_check_edits_left())
-	_list.name_activated.connect(func(_file: int) -> void:
-		# A file matching only by name: File history opens on its first line.
-		_activated_number = 1
-		Actions.run_action(&"file_history.open", _list)
-		_activated_number = 0)
+	_list.name_activated.connect(func(_file: int) -> void: Actions.run_action(&"files.open", _list))
 	_list.fold_requested.connect(func(path: String, folded: bool) -> void:
 		if session != null:
 			session.repo_search_fold(PackedStringArray([path]), folded))
 	_list.line_activated.connect(func(_line: int, number: int) -> void:
-		# File history opens on the line activated, a context line's too.
+		# Files opens on the line activated, a context line's too.
 		_activated_number = number
-		Actions.run_action(&"file_history.open", _list)
+		Actions.run_action(&"files.open", _list)
 		_activated_number = 0)
 	_list.context_menu_requested.connect(_show_menu)
 	_list.replace_requested.connect(func(scope: String, index: int, path: String) -> void:
@@ -261,6 +277,9 @@ func _build_field() -> void:
 	_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_field.placeholder = tr("Search files")
 	row.add_child(_field)
+	_field.set_lead_button(_version)
+	_version.version_chosen.connect(func(spec: String, version_name: String) -> void:
+		set_scope({"oid": spec, "subject": version_name} if not spec.is_empty() else {}))
 	_field.changed.connect(_on_field_changed)
 	_field.submitted.connect(func(backwards: bool) -> void: step(not backwards))
 	_field.done.connect(func() -> void: _list.grab_focus())
@@ -282,7 +301,6 @@ func _build_field() -> void:
 	_filters.filters_changed.connect(func(_now: PackedStringArray) -> void: _on_filters_changed())
 	_filters.edit_requested.connect(_edit_filter)
 	_filters.add_requested.connect(open_filter_menu)
-	_filters.scope_removed.connect(func() -> void: set_scope({}))
 	_completion = FilterCompletionList.new()
 	add_child(_completion)
 	_completion.picked.connect(_pick)
@@ -314,8 +332,9 @@ func _build_bar() -> void:
 	var row: HBoxContainer = HBoxContainer.new()
 	row.theme_type_variation = &"HeaderRow"
 	_bar.add_child(row)
-	_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(_path)
+	_versioned_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(_versioned_path)
+	_versioned_path.chip.pressed.connect(func() -> void: _version.open_picker(_versioned_path.chip))
 	# The changed-on-disk strip, as the Changes diff's.
 	_disk_bar.theme_type_variation = &"DiskChangedBar"
 	_right.add_child(_disk_bar)
@@ -362,6 +381,8 @@ func _notification(what: int) -> void:
 		return
 	if what == NOTIFICATION_THEME_CHANGED:
 		_apply_theme()
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		_say_lost()
 	if what == NOTIFICATION_TRANSLATION_CHANGED:
 		_field.placeholder = tr("Search files")
 		_update_replace_tooltips()
@@ -375,18 +396,26 @@ func set_session(value: RepoSession) -> void:
 		session.search_changed.disconnect(_on_paths_maybe_listed)
 		session.repo_search_changed.disconnect(_on_search_changed)
 		session.repo_search_preview_changed.disconnect(_show_preview)
+		session.repo_search_version_lost.disconnect(_on_version_lost)
+		session.revision_found.disconnect(_on_revision_found)
 		session.job_finished.disconnect(_on_job_finished)
 	save_query()
 	_query_repo = ""
 	_replace_jobs.clear()
+	_gone_job = -1
+	_lost.clear()
 	session = value
 	_list.session = session
+	_version.session = session
+	_versioned_path.chip.session = session
 	if _preview.editor != null:
 		_preview.editor.session = session
 	if session != null:
 		session.search_changed.connect(_on_paths_maybe_listed)
 		session.repo_search_changed.connect(_on_search_changed)
 		session.repo_search_preview_changed.connect(_show_preview)
+		session.repo_search_version_lost.connect(_on_version_lost)
+		session.revision_found.connect(_on_revision_found)
 		session.job_finished.connect(_on_job_finished)
 
 
@@ -394,11 +423,12 @@ func set_session(value: RepoSession) -> void:
 
 ## Opens the search (the worktree shows its tab), searching `text` when it
 ## is not empty, else the last search's text. `scope` (`{oid, subject}`)
-## searches that commit, an empty one the working copy; null keeps the scope.
+## searches that version (`_scope`), an empty one the working copy; null
+## keeps the version.
 ## `paths` (files and folders ending in `/`) replace the path chips; null
 ## keeps them.
 func open(text: String = "", scope: Variant = null, paths: Variant = null) -> void:
-	# A commit's search shows no file typed in: its edits are saved first.
+	# Another version's search shows no file typed in: its edits are saved first.
 	if scope is Dictionary and not (scope as Dictionary).is_empty() and has_unsaved_edits():
 		unsaved.leave(open.bind(text, scope, paths))
 		return
@@ -413,7 +443,9 @@ func open(text: String = "", scope: Variant = null, paths: Variant = null) -> vo
 				scope = saved["scope"]
 				_scope_restored = not (scope as Dictionary).is_empty()
 	if scope is Dictionary:
+		_gone_job = -1
 		_scope = (scope as Dictionary).duplicate()
+		lost_versions.found(searched_rev())
 		_update_scope()
 	if paths is PackedStringArray:
 		set_path_filters(paths as PackedStringArray)
@@ -475,7 +507,7 @@ func _end() -> void:
 	_show_preview()
 
 
-## What a restart brings back (text values): the text, the commit searched
+## What a restart brings back (text values): the text, the version searched
 ## and the match selected; empty without a search.
 func saved_state() -> Dictionary:
 	if not _open or not _has_query():
@@ -489,8 +521,8 @@ func saved_state() -> Dictionary:
 
 
 ## Searches what `state` describes (`saved_state`), with today's options,
-## and selects its match once listed (else the first one). A commit that is
-## gone gives way to the working copy.
+## and selects its match once listed (else the first one). A version that is
+## gone gives way to the working copy, with a toast.
 func restore_state(state: Dictionary) -> void:
 	var text: String = String(state.get("text", ""))
 	var paths: PackedStringArray = String(state.get("paths", "")).split("\n", false)
@@ -520,14 +552,16 @@ func focus_files() -> void:
 		_field.focus_text()
 
 
-## Searches the commit `scope` names (`{oid, subject}`), or the working copy
-## when it is empty.
+## Searches the version `scope` names (`{oid, subject}`, as `_scope`), or the
+## working copy when it is empty.
 func set_scope(scope: Dictionary) -> void:
-	# A commit's search shows no file typed in: its edits are saved first.
+	# Another version's search shows no file typed in: its edits are saved first.
 	if not scope.is_empty() and has_unsaved_edits():
 		unsaved.leave(set_scope.bind(scope))
 		return
+	_gone_job = -1
 	_scope = scope.duplicate()
+	lost_versions.found(searched_rev())
 	_update_scope()
 	_run()
 
@@ -755,11 +789,61 @@ func _on_paths_maybe_listed() -> void:
 func _update_scope() -> void:
 	if _filters == null:
 		return  # Not built yet: `_ready` shows it.
-	var oid: String = String(_scope.get("oid", ""))
-	_filters.set_scope(_scope if not oid.is_empty() else {})
+	_version.show_version(searched_rev(), searched_subject())
 	for id: String in WORKING_COPY_OPTIONS:
-		(_options.control(id) as ToggleChip).disabled = not oid.is_empty()
+		(_options.control(id) as ToggleChip).disabled = not searched_rev().is_empty()
+	_update_shown_version()
 	_apply_replace()
+
+
+## The chip after the preview's path, and what the version shown allows.
+func _update_shown_version() -> void:
+	var working: bool = session == null or bool(session.repo_search_info().get("working", true))
+	if working or not searched_rev().is_empty():
+		_shown_scope = _scope
+	_versioned_path.chip.show_version(String(_shown_scope.get("oid", "")), String(_shown_scope.get("subject", "")))
+	if working != _working:
+		_working = working
+		_apply_replace()
+
+
+## The branch or tag searched is gone: the core searches the working copy.
+func _on_version_lost(version_name: String) -> void:
+	# Another version was picked meanwhile.
+	if version_name not in [searched_rev(), VersionButton.label_of(searched_rev(), "")]:
+		return
+	_lose_version()
+	# Its options count again: Include ignored was off for the ref.
+	if _options.value("ignored"):
+		_run()
+
+
+## Goes back to the working copy, and says that the version is gone once the
+## view is on screen.
+func _lose_version() -> void:
+	_lost.append(PackedStringArray([searched_rev(), VersionButton.label_of(searched_rev(), searched_subject())]))
+	_scope = {}
+	_update_scope()
+	_say_lost()
+
+
+func _say_lost() -> void:
+	if not is_visible_in_tree() or feedback == null:
+		return
+	for lost: PackedStringArray in _lost:
+		lost_versions.say(feedback, lost[0], lost[1])
+	_lost.clear()
+
+
+## Whether the restored commit that could not be searched is gone: the
+## working copy instead. When git failed to tell, its error stays.
+func _on_revision_found(job: int, commit: Dictionary, error: Dictionary) -> void:
+	if job != _gone_job:
+		return
+	_gone_job = -1
+	if commit.is_empty() and error.is_empty() and not _scope.is_empty():
+		_lose_version()
+		_run()
 
 
 ## File names is greyed while Regex is on: a pattern never matches names.
@@ -786,7 +870,7 @@ func query() -> Array:
 	return [_searched_text(), options]
 
 
-## Saves the search (text, paths, commit) as the repository's last one
+## Saves the search (text, paths, version) as the repository's last one
 ## (none forgets it), once the view opened on it.
 func save_query() -> void:
 	if _query_repo.is_empty() or not is_node_ready():
@@ -813,7 +897,7 @@ func _run() -> void:
 	session.search_repo(String(asked[0]), asked[1] as Dictionary)
 	# A search closed and opened again starts without the replacement.
 	if _replacing:
-		session.repo_search_set_replace(_replace_field.text(), searched_rev().is_empty())
+		session.repo_search_set_replace(_replace_field.text(), replace_reason().is_empty())
 	_on_search_changed()
 
 
@@ -831,10 +915,8 @@ func _on_search_changed() -> void:
 				_restoring = false
 				_scope_restored = false
 				if not _scope.is_empty():
-					# Brought back, but the commit searched is gone: the
-					# working copy instead.
-					set_scope({})
-					return
+					# Brought back: the commit searched may be gone.
+					_gone_job = session.find_revision(searched_rev())
 			"done":
 				_restoring = false
 				_scope_restored = false
@@ -847,6 +929,7 @@ func _on_search_changed() -> void:
 		_header = {}
 		_list.put_cursor(int(_info.get("selected_row", -1)))
 	_show_results()
+	_update_shown_version()
 	OpenWith.prefetch(target_absolute())
 	# The preview goes without matches, and comes back with them (the file
 	# previewed may be the same, which sends no preview change).
@@ -920,10 +1003,13 @@ func _show_results() -> void:
 		_empty.show_compact(&"Search", "Search the files")
 		_empty.show()
 	elif state == "done" and rows == 0:
+		var heading: String = "No matches"
+		if not searched_rev().is_empty():
+			heading = tr("No matches in %s") % VersionButton.label_of(searched_rev(), searched_subject())
 		if not has_options():
-			_empty.show_compact(&"Search", "No matches")
+			_empty.show_compact(&"Search", heading)
 		else:
-			_empty.show_compact(&"Search", "No matches", "Clear options",
+			_empty.show_compact(&"Search", heading, "Clear options",
 					func() -> void: Actions.run_action(&"search.clear_options"), &"Clear")
 		_empty.show()
 	if state in ["idle", "error"] or not _has_query():
@@ -982,14 +1068,15 @@ func is_replacing() -> bool:
 	return _replacing
 
 
-## Whether the search can replace: open, of the working copy.
+## Whether the search can replace: open, of the working copy (and what is
+## shown is its own).
 func can_replace() -> bool:
-	return session != null and _open and searched_rev().is_empty()
+	return session != null and _open and replace_reason().is_empty()
 
 
 ## Why Replace is greyed (a key), or "" when it is not.
 func replace_reason() -> String:
-	return "Searched a commit" if not searched_rev().is_empty() else ""
+	return "Not the working copy" if not searched_rev().is_empty() or not _working else ""
 
 
 ## Whether there are matching lines to replace (not only names).
@@ -1005,7 +1092,7 @@ func replacement() -> String:
 ## Shows the replacement in the results and the preview while the row is
 ## open on a working copy's search, and stops otherwise.
 func _apply_replace() -> void:
-	var on: bool = _replacing and searched_rev().is_empty()
+	var on: bool = _replacing and replace_reason().is_empty()
 	_list.replacing = on
 	_preview.replacing = on
 	if session != null:
@@ -1184,7 +1271,8 @@ func _show_preview() -> void:
 		return
 	var path: String = String(shown.get("path", ""))
 	var rev: String = String(shown.get("rev", ""))
-	_path.path = path
+	_versioned_path.show_path(path)
+	_update_shown_version()
 	var key: String = path + "|" + rev
 	if state == "loading":
 		if key != _preview_key:
@@ -1343,17 +1431,24 @@ func target_path() -> String:
 	return String(selected_match().get("path", ""))
 
 
-## The commit searched, or "" for the working copy.
+## The version searched (a commit's hash, a branch's or tag's full name), or
+## "" for the working copy.
 func searched_rev() -> String:
 	return String(_scope.get("oid", ""))
 
 
+## Where File history reads from: the version searched.
+func history_start() -> String:
+	return VersionButton.history_start(session, searched_rev())
+
+
+## What the version searched is called: a commit's subject, a ref's short name.
 func searched_subject() -> String:
 	return String(_scope.get("subject", ""))
 
 
-## The line Blame opens on (0-based): the line just activated in the
-## results, else the selected match's when it is in the target file, else -1.
+## The line File history and Files open on (0-based): the line just
+## activated in the results, else the selected match's when it is in the target file, else -1.
 func target_line() -> int:
 	if _activated_number > 0:
 		return _activated_number - 1
@@ -1361,6 +1456,12 @@ func target_line() -> int:
 	if found.is_empty() or String(found["path"]) != target_path():
 		return -1
 	return int(found["number"]) - 1
+
+
+## Whether a result was just activated (Enter, a double-click) and its
+## action runs: then `target_line` is its line, wherever the focus is.
+func is_activating() -> bool:
+	return _activated_number > 0
 
 
 ## Why File history cannot open the target file (a key), or "" when it can.
@@ -1478,7 +1579,17 @@ func preview_bar() -> Control:
 	return _bar
 
 
-## The commit's and paths' chips under the field.
+## The version's button at the field's left end.
+func version_button() -> VersionButton:
+	return _version
+
+
+## The version's chip after the preview's path.
+func version_chip() -> VersionChip:
+	return _versioned_path.chip
+
+
+## The paths' chips under the field.
 func filter_chips() -> FilterChips:
 	return _filters
 

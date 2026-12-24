@@ -164,14 +164,15 @@ One big button whose action follows the active branch's state:
 
 ## Main panes
 
-The panes switch between **Changes**, **History**, **Shelves**, **Compare**, **File history** and **Search** with a segmented switch that shows counts, in the header row after the Branch and Sync buttons (which cut long captions short so the switch stays visible). Each view is either **pinned** (always in the switch, no ×) or **on demand** (in the switch only in the repository tabs where it was opened, with a close × on its tab, `ClosableViewTab`); the layout is app-wide and saved in the config (`view_order`, `pinned_views`). By default Changes and History are pinned and the others on demand. The switch shows the pinned views first, then the open on-demand ones; dragging a tab reorders it within its group.
+The panes switch between **Changes**, **History**, **Files**, **Shelves**, **Compare**, **File history** and **Search** with a segmented switch that shows counts, in the header row after the Branch and Sync buttons (which cut long captions short so the switch stays visible). Each view is either **pinned** (always in the switch, no ×) or **on demand** (in the switch only in the repository tabs where it was opened, with a close × on its tab, `ClosableViewTab`); the layout is app-wide and saved in the config (`view_order`, `pinned_views`). By default Changes and History are pinned and the others on demand. The switch shows the pinned views first, then the open on-demand ones; dragging a tab reorders it within its group.
 - **Shelves** on demand opens by itself when the repository has shelves or a shelf is created, stays open when empty ("No shelves"), and after its × stays closed until a new shelf appears. Without any shelf the whole page is that one empty state, with **Shelve…** when there are local changes: no filter, band, files or diff.
 - **Compare**, **File history** and **Search** pinned show an empty state when nothing is open (Compare with…, Choose file… with a palette that lists files only, Search's field); Close on a pinned one clears it to that state.
+- **Files** shows the files of the working copy or of any version, a tab each ([FILES_VIEW.md](FILES_VIEW.md)); Close forgets its tabs and version. **Open in Files** (Ctrl+Shift+E) opens the file in focus there from the other views.
 - **⋯** at the end of the switch opens Manage views: a row per view with a grip, its icon, name and count, and an eye on on-demand rows (in the switch or not). A line separates pinned from on-demand rows; dragging a row across it pins or unpins the view (one view always stays pinned). Clicking a row opens its view. Up/Down select, Enter opens, Space toggles the eye, Alt+Up/Down move a row. View → Manage views…, Pin view / Unpin view and Close view are actions too.
-- **After a restart** each worktree comes back with the views it was left with: the on-demand views that were open (Shelves closed by hand stays closed; the shelves-open-it rule only applies to a worktree with nothing saved, and to a new shelf) and what Compare, File history and Search showed, with the commit, file, version or match selected in them (File history's blame with its caret's line too); each loads the first time it shows. A request that no longer reads (a branch, commit or start revision gone) comes back on that view's empty state, except Search, whose gone commit gives way to the working copy; a selection that is gone falls back to the first one. The views are saved per worktree when they change and when the app quits, follow a moved worktree, and are forgotten when its chip or the repository tab is closed (or the worktree is deleted). History's and Changes' selections are not restored.
+- **After a restart** each worktree comes back with the views it was left with: the on-demand views that were open (Shelves closed by hand stays closed; the shelves-open-it rule only applies to a worktree with nothing saved, and to a new shelf) and what Compare, File history, Search and Files showed, with the commit, file, version or match selected in them (File history's blame with its caret's line, Files' tabs with their places); each loads the first time it shows. A request that no longer reads (a branch, commit or start revision gone) comes back on that view's empty state, except Search and Files, whose gone branch, tag or commit gives way to the working copy with a toast; a selection that is gone falls back to the first one. The views are saved per worktree when they change and when the app quits, follow a moved worktree, and are forgotten when its chip or the repository tab is closed (or the worktree is deleted). History's and Changes' selections are not restored.
 - The app starts on the last view; a worktree that does not show it starts on its first pinned view. When the header is too narrow, the tabs show only their icons, the current one keeping its label if it fits; only the current tab keeps its ×.
 
-Alt+1 … Alt+6 pick the switch's shown tabs by place; Alt+PageDown / Alt+PageUp go round them.
+Alt+1 … Alt+7 pick the switch's shown tabs by place; Alt+PageDown / Alt+PageUp go round them.
 - **Changes:** the file list and commit box on the left, the selected file's diff on the right; with **Diff: All files** every changed file as a card in one scroll instead (see **Changes view**).
 - **History:** the graph list on the left; on the right, the selected commit's details above its file list, which sits beside the diff of the selected file. See [HISTORY.md](HISTORY.md). **Diff: All files** in the files header's options popover shows every file of the commit as cards in one scroll instead (All files), with Find, F7 and a strip of every file's changes across them. Compare and a shelf's files have the same mode (their options popover and the palette).
 - **Shelves:** see **Shelves** below.
@@ -222,7 +223,7 @@ One list of changed files with checkboxes: [x] included in the commit, [ ] left 
 
 Changes, a commit's files (History), Compare's files and a shelf's files can each show as a folder tree instead of a flat list. Each list has its own setting, saved app-wide: **Show: List / Tree** in its options popover (Changes' and Compare's filter field, the sliders button at the end of the commit and shelf files headers), and an action each (**Show changes as a tree**, **Show commit files as a tree**, **Show compared files as a tree**, **Show shelved files as a tree**) in the palette and Settings → Keyboard (no default shortcut). The files headers' right-click menus hold no view toggles: Changes' has Absorb…, Shelve… and Discard…; Changes', a commit's, Compare's and a shelf's have Collapse all and Expand all (the cards) in All files mode; each adds Collapse all folders and Expand all folders while its list is a tree; and a one-file list without a tree opens none. The same popovers hold **Diff: One file / All files** where the list has All files mode. View settings put no badge on the options button: Changes' badge counts only its filters.
 - **Rows.** Folders come first, A–Z, then files by name; a folder row has an arrow, a folder icon, its name and a chip counting the files under it; files show their name only (their path in the tooltip) under indent guides, 16 px a level. A folder holding a single folder and nothing else joins it on one row (`src/ui/`), its name trimmed from the left when too wide. Conflicts, Folded files groups and ignored files keep their blocks, each a tree of its own.
-- **Opening and closing.** A click on the arrow, Enter or a double-click opens or closes a folder; Right opens it, then goes to its first row; Left closes it, then goes to its parent. **Collapse all folders** and **Expand all folders** (the files header's menu while the tree is on, the palette) act on the list in front. Closed folders stay closed for the session, per list; the selected file or folder stays selected across a refresh, and a selected file that a folder closes over hands the selection to that folder.
+- **Opening and closing.** A click anywhere on a folder's row selects it and opens or closes it (a double-click counts as one click; Ctrl+click and Shift+click only select, the check box only ticks), and so does Enter; Right opens it, then goes to its first row; Left closes it, then goes to its parent. **Collapse all folders** and **Expand all folders** (the files header's menu while the tree is on, the palette) act on the list in front. Closed folders stay closed for the session, per list; the selected file or folder stays selected across a refresh, and a selected file that a folder closes over hands the selection to that folder.
 - **A selected folder** shows its files in place of the diff (`FilesPage`, also a Folded files group's): a header with the folder's path, its file count and its added and removed lines, then a row per file with its status icon, path and line counts. A click on a file selects it in the list, opening what hides it. Rows load as they scroll into view; in Changes and shelves the files come first and the counts follow (`runtime/files_page.rs`). In All files mode the cards show instead. The actions that take files take the folder's files: in Changes its check box is all, some or none of them (Space toggles them), Shelve…, Discard… and Ignore ▸ take them; in a shelf, Restore files and Discard files (one rewrite, one Undo); in Compare, Save as patch… and Restore from ‹side›.
 - **A folder's menu:** Open in ▸ (the working copy's folder), History of ▸ (the folder, then its parents: History filtered to that path), Copy path, then the list's own actions on its files, and Fold folder… (Folded files, not on a shelf). It holds only what acts on that folder.
 
@@ -399,7 +400,7 @@ Shelves replace the classic stash workflow (D11).
 
 `Ctrl/Cmd+K` (and `Ctrl/Cmd+Shift+P`) opens a fuzzy search over all actions, branches (to check out), repos and their worktrees (to switch), recent repositories and the selected worktree's files. With no search text, it lists only available commands. A search also reveals unavailable commands, dimmed with a compact hint and the full disabled reason in a tooltip. Hints wrap rather than being truncated. Unavailable rows cannot be selected or executed, and keyboard navigation skips them.
 
-- **Files.** A search lists up to 8 files among the other matches, ranked on one score: the tracked files (`git ls-files`, listed when the palette opens and kept for a while, the list History's path field uses) and the changed ones, untracked included. Core ranks them (`RepoSession.palette_files`: a match in the file name beats one across the path, and shallower files come first on a tie), so the palette never holds the file list. A row shows the file's name, its folder as the detail and, for a changed file, its status icon. Picking a changed file opens Changes with its row selected, clearing the filter when it hides the file and opening the Folded files group that folds it; any other file opens its File history.
+- **Files.** A search lists up to 8 files among the other matches, ranked on one score: the tracked files (`git ls-files`, listed when the palette opens and kept for a while, the list History's path field uses) and the changed ones, untracked included. Core ranks them (`RepoSession.palette_files`: a match in the file name beats one across the path, and shallower files come first on a tie), so the palette never holds the file list. A row shows the file's name, its folder as the detail and, for a changed file, its status icon. Picking a file opens it in [Files](FILES_VIEW.md#open-in-files), as the working copy has it. A deleted one shows in Changes with its row selected, clearing the filter when it hides the file and opening the Folded files group that folds it.
 - **Recent picks.** Running an entry remembers it (an app-wide list in UI state, newest first, 50 kept). With no search text up to 6 of them lead the list, newest first, above a thin line, then the commands without them: only those available now, and a branch, worktree or file only in the repository it was picked in while it still exists. While searching, the newest picks get a few points more (6 for the newest, one less for each older one), enough to settle near ties.
 - **Ranking.** A command ranks on "Category: label" and on its own label alone, whichever scores better, with a little more when the search is in it as whole words: "shelve" lists "Shelves: Shelve all…" before the other Shelves commands and "View: Shelves". A counted label ("Discard 3 files…") ranks as its plain one ("Discard…"). In another language the English label and category count too; the row shows the translated ones.
 
@@ -420,7 +421,8 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Keys | Action |
 |---|---|
 | Ctrl+K / Ctrl+Shift+P | command palette |
-| Ctrl+Tab / Ctrl+Shift+Tab | next / previous repo tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | next / previous repo tab; in Files with a file open, next / previous file |
+| Ctrl+W | close the repo tab; in Files with a file open, the file |
 | Ctrl+Shift+T | reopen closed tab |
 | Ctrl+Alt+T | open a terminal in the shown worktree |
 | Ctrl+1 … Ctrl+9 | select worktree chip 1–9 |
@@ -429,7 +431,7 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Alt+Left / Alt+Right | move the focused worktree chip (Alt+Left pins the temporary one) |
 | Alt+Up / Alt+Down | in the worktree list: move the focused row, across the line to pin or unpin it |
 | Ctrl+B | branch popover |
-| Alt+1 … Alt+6 | the first … sixth view of the switch as it shows |
+| Alt+1 … Alt+7 | the first … seventh view of the switch as it shows |
 | Alt+PageDown / Alt+PageUp | next / previous view |
 | Ctrl+T | new worktree |
 | Ctrl+N | Home tab |
@@ -438,9 +440,10 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+/ | Settings → Keyboard |
 | Ctrl+F | find: in the focused diff or Blame, Find in file; else the current view's filter or search field |
 | Ctrl+Shift+F | Search in files (the selected text, else the last search) |
-| F12, Ctrl+click | find the definition of the name at the caret, or clicked, in a diff, Blame or Search's preview |
+| F12, Ctrl+click | find the definition of the name at the caret, or clicked, in a diff, Blame, Files or Search's preview |
 | Shift+F12 | find its uses, in Search |
 | Alt+Down | the focused field's options popover |
+| Alt+Up | the picker of the version Search reads (its field focused) or Files shows |
 | Ctrl+Enter | commit |
 | Ctrl+Shift+Enter | commit and push |
 | Ctrl+Shift+A | amend |
@@ -451,6 +454,7 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+Shift+B | Merge / Rebase… |
 | Ctrl+Shift+C | Compare… |
 | Ctrl+Shift+D | next diff mode |
+| Ctrl+Shift+E | open the file in focus in Files, at the caret's line; without a file, show Files |
 | Ctrl+Shift+H | File history of the file in focus, its blame at the caret's line |
 | F7 / Shift+F7 | next / previous change in the diff |
 | Ctrl+F7 | the other end of the moved lines under the caret |

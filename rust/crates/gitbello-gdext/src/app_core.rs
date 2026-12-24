@@ -318,6 +318,7 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     DiffSlot::Changes => "diff_changed",
                     DiffSlot::Commit => "commit_diff_changed",
                     DiffSlot::Compare => "compare_diff_changed",
+                    DiffSlot::Files => "files_file_changed",
                     // The preview's lines and its file's results.
                     DiffSlot::Search => {
                         session.emit_signal("repo_search_changed", &[]);
@@ -370,6 +371,35 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
         RuntimeEvent::RepoSearchPreviewChanged { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("repo_search_preview_changed", &[]);
+            }
+        }
+        RuntimeEvent::RepoSearchVersionLost { repo, name } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("repo_search_version_lost", &[gstr(&name).to_variant()]);
+            }
+        }
+        RuntimeEvent::FilesTreeChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("files_tree_changed", &[]);
+            }
+        }
+        RuntimeEvent::FilesViewChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("files_view_changed", &[]);
+            }
+        }
+        RuntimeEvent::FilesVersionLost { repo, name } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("files_version_lost", &[gstr(&name).to_variant()]);
+            }
+        }
+        RuntimeEvent::FilesVersionFailed { repo, spec, error } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let error = error.as_ref().map(convert::error_dict).unwrap_or_default();
+                session.emit_signal(
+                    "files_version_failed",
+                    &[gstr(&spec).to_variant(), error.to_variant()],
+                );
             }
         }
         RuntimeEvent::LineHistoryChanged { repo, view } => {
@@ -588,6 +618,27 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                     });
                 }
                 session.emit_signal("recent_commits_loaded", &[rows.to_variant()]);
+            }
+        }
+        RuntimeEvent::RevisionFound { repo, job, found } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let (commit, error) = match found {
+                    Ok(Some(found)) => {
+                        let commit = vdict! {
+                            "hash" => &gstr(&found.oid),
+                            "subject" => &gstr(&found.subject),
+                            "author" => &gstr(&found.author),
+                        };
+                        (commit, VarDictionary::new())
+                    }
+                    Ok(None) => (VarDictionary::new(), VarDictionary::new()),
+                    Err(err) => (VarDictionary::new(), convert::error_dict(&err)),
+                };
+                let job = i64::try_from(job).unwrap_or(-1);
+                session.emit_signal(
+                    "revision_found",
+                    &[job.to_variant(), commit.to_variant(), error.to_variant()],
+                );
             }
         }
         RuntimeEvent::HeadMessage { repo, message } => {
@@ -2171,8 +2222,9 @@ impl AppCore {
     }
 
     /// The last search in files in repository `repo`: `{text, filters,
-    /// scope}`, its text, its path chips' tokens and the commit searched
-    /// (`{oid, subject}`, `{}` for the working copy).
+    /// scope}`, its text, its path chips' tokens and the version searched
+    /// (`{oid, subject}`: a commit with its subject, or a ref's full name with
+    /// its short one; `{}` for the working copy).
     #[func]
     fn search_state(&self, repo: GString) -> VarDictionary {
         let repo = PathBuf::from(repo.to_string());
@@ -2196,8 +2248,8 @@ impl AppCore {
     }
 
     /// Remembers `repo`'s last search in files: its `text`, its path chips'
-    /// `filters` and the commit `scope` searched (`{oid, subject}`, `{}`
-    /// for the working copy). Returns an error message, or an empty string.
+    /// `filters` and the version `scope` searched (`{oid, subject}` as
+    /// `search_state` gives it, `{}` for the working copy). Returns an error message, or an empty string.
     #[func]
     fn set_search_state(
         &mut self,
@@ -2330,6 +2382,22 @@ impl AppCore {
     fn set_history_graph(&mut self, value: bool) -> bool {
         runtime_cell::with(|rt| {
             rt.config_mut().history_graph = value;
+            rt.save_config().is_ok()
+        })
+        .unwrap_or(false)
+    }
+
+    /// Whether the Files view's tree lists ignored files (saved in the
+    /// config). Setting it, `files_tree_changed` follows in each session.
+    #[func]
+    fn files_show_ignored(&self) -> bool {
+        runtime_cell::with(|rt| rt.config().files_show_ignored).unwrap_or(true)
+    }
+
+    #[func]
+    fn set_files_show_ignored(&mut self, value: bool) -> bool {
+        runtime_cell::with(|rt| {
+            rt.config_mut().files_show_ignored = value;
             rt.save_config().is_ok()
         })
         .unwrap_or(false)

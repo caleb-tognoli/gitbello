@@ -15,6 +15,7 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 - **One menu per object:** `Menus` (`app/actions/menus.gd`) holds one definition each for a branch, remote branch, tag, worktree, commit, changed file, ignored file, file at a commit, diff, conflict block and Home row, used wherever it is opened (the graph's ref chips, the branch list, the worktree list, History's, Compare's and File history's lists); items that do not apply there are hidden by `visible`.
 - **Order:** primary action → create (New branch…, New tag…) → families → destructive last, behind a separator.
 - **Titles** only where the menu acts on more than what was clicked: a labelled separator on multi-selections ("3 files"). Ref menus have none: they open on the label, chip or row that names the ref.
+- **Open in Files** (`files.open`) is first in every file menu and above Open in ▸ in the menus of text ([FILES_VIEW.md](FILES_VIEW.md#open-in-files)); greyed "Deleted" on a deleted file, left out on a shelf's.
 - **Show in file manager** is beside Open in ▸ on every file and diff menu: `changes.show_file` on Changes' highlighted file, `search.show_file` on a match, `diff.show_file` on the file a diff shows (a commit's, Compare's, a shelf's). Greyed "The file isn't in the working copy" on a deleted file, and "On an SSH host".
 - **Open in ▸** on every file and diff menu (`Menus.open_file`, built by `OpenWith`): the apps as one list, a divider, then the web host:
   - the default app, named after it with its own icon and the tooltip "Default for .txt files" ("Default app" until the type is looked up; left out for a type without one, so the list starts at the other apps);
@@ -34,7 +35,7 @@ Every user-facing operation is an action in `ActionRegistry` (golden rule 10). M
 ```
 File       Home, Open…, Open recent ▸, Clone…, Scan…, New ▸ | Close tab | Settings… | Quit
 Edit       Copy, Select all | Undo | Find, Next / Previous match
-View       Changes, History, Shelves, Compare, File history | Activity, Git log | Diff ▸ | History ▸ | Palette
+View       Changes, History, Files, Shelves, Compare, File history | Activity, Git log | Diff ▸ | History ▸ | Palette
 Repository Fetch, Fast-forward ▸, Push ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Prune missing worktrees, Refresh
 Worktree   New…, Setup… | Sync ▸, Stack ▸ | Terminal, File manager, Copy path | Move… / Locate…, Lock / Unlock | Clean up…, Delete…
 Branch     Switch…, New… | Merge / Rebase…, Compare… | Rename…, Upstream…
@@ -105,4 +106,6 @@ The filter fields' options are one themed popover per field, opened by a sliders
 - **Recording:** a click on a chip, or Enter on it, records: the chip pulses "Press keys…", modifiers alone wait for the key, Escape cancels (the window does not close on Escape meanwhile). A key that another action uses in an overlapping context opens a strip under the row ("Ctrl+K is already used by App → Command palette") with **Reassign** (focused; takes the key from the other action, which keeps any other shortcut) and **Cancel**. Choosing the defaults clears the override; Meta must match (not on macOS).
 - **Contexts:** `Action.context` comes from the id prefix (`ActionRegistry.CONTEXT_PREFIXES`): Global, Changes, History, Shelves, Diff and Resolver. Two contexts overlap when they are the same, one is Global, or the diff sits inside the other (Changes, History, Shelves); the resolver replaces the diff, so a key can be shared by a diff action and a resolver action.
 - Overrides stay one shortcut per action; saved shortcuts of renamed actions move over (`RENAMED_ACTIONS`). Multiple bindings, chords and import/export are not offered.
+- **Shared keys** (`ActionRegistry.KEY_PARTNERS`): three actions of the Files view have the key of a repository tab's: Close file and Close tab (Ctrl+W), Next file tab and Next tab (Ctrl+Tab), Previous file tab and Previous tab (Ctrl+Shift+Tab). While the Files one can run the key is its own, else the tab's. A pair is no conflict and Reassign leaves the partner alone; each can be rebound without the other. A third action given the key conflicts with both.
+- **Open in Files** has one row for its two behaviours: `Action.shortcut_else` names the action a key runs while its own cannot (`view.files` without a file), so a new key moves both.
 - Registry calls: `conflicts`, `release_shortcut`, `reset_all_shortcuts`, `with_shortcuts`.

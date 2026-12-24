@@ -224,7 +224,8 @@ func run() -> void:
 	expect_eq(label.link_at(label.full_width() + 1.0), "", "nothing past the path")
 	label.size.x = label.full_width() - 4.0
 	expect_eq(label.link_at(1.0), "src/", "a path cut short keeps its folders' links")
-	expect_eq(label.link_at(label.size.x - 2.0), "src/app/main.gd", "and the file's")
+	expect_eq(label.link_at(label.drawn_width() - 2.0), "src/app/main.gd", "and the file's")
+	_check_path_widths(label)
 	label.queue_free()
 	await _check_header_links(history)
 
@@ -259,6 +260,36 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return history.status_text().ends_with("/2")), "the folder's two commits are highlighted: %s" % history.status_text())
 	expect_eq(list.row_count(), 5, "among every commit")
 	main.queue_free()
+
+
+## What a path label draws: all of a path that just fits, however short its
+## folder; a narrower one cuts the folder first, then drops it.
+func _check_path_widths(label: PathLabel) -> void:
+	label.path = "src/payment.gd"
+	label.size.x = 600.0
+	var folder: float = label.folder_width()
+	var whole: float = label.drawn_width()
+	label.size.x = label.full_width()
+	expect(label.fits() and folder > 0.0, "the label is exactly as wide as the path")
+	expect_eq(label.folder_width(), folder, "a short folder is drawn when the path just fits")
+	expect_eq([label.link_at(1.0), label.link_at(folder + 1.0), label.link_at(whole - 1.0)],
+			["src/", "src/", "src/payment.gd"], "its links are where it is drawn")
+	label.mark_size = Vector2(8.0, 8.0)
+	label.mark = AppTheme.icon(&"Files")
+	label.size.x = label.full_width() + 12.0
+	expect_eq(label.drawn_width(), whole, "the mark follows the whole path")
+	label.mark = null
+	label.path = "src/interface/components/payment.gd"
+	label.size.x = 600.0
+	folder = label.folder_width()
+	var name_width: float = label.drawn_width() - folder
+	label.size.x = name_width + folder * 0.5
+	expect(label.folder_width() > 0.0 and label.folder_width() <= folder * 0.5 + 1.0,
+			"a narrow label cuts the folder: %.0f of %.0f" % [label.folder_width(), folder])
+	expect_eq(label.link_at(label.folder_width() + name_width - 1.0), label.path, "the whole name after it")
+	label.size.x = name_width + 4.0
+	expect_eq(label.folder_width(), 0.0, "a really narrow one draws the name alone")
+	expect_eq(label.link_at(1.0), label.path, "which is the link")
 
 
 ## The diff header's folders open their history by a click, the mouse coming

@@ -6,6 +6,25 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Files
+- A new view, **Files**, shows the files of the working copy, or of any branch, tag or commit,
+  as a tree with a filter, and opens several of them as tabs: text with syntax colours,
+  pictures and Markdown. It is read-only. Open it from the view switch's **⋯** or **View**.
+- A file you click opens in one preview tab; Enter or a double-click keeps it open.
+- **Open in Files** (Ctrl+Shift+E) is the first item of the files' menus in Changes, History,
+  Compare, File history, Search and Definitions: it opens the file in the version you are
+  looking at, on the line under the caret. Before it switches the version of files already
+  open it asks.
+- **Enter and double-click in Search, and files picked in the command palette, now open in
+  Files.** File history stays on Ctrl+Shift+H; a deleted file picked in the palette still shows
+  in Changes.
+- While a file is open in Files, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W act on the file tabs.
+- After a restart each worktree's Files comes back with its version, tabs and open folders.
+
+### Search on any branch or tag
+- Search reads any branch, remote branch or tag as well as a commit: pick the version at the
+  left end of its field, or with Alt+Up. It follows a branch as it moves.
+
 ### Pinned worktrees
 - The worktree row shows the worktrees you **pin**, with the main one always first, on as
   many lines as they need. **At first only the main worktree is pinned**, in every
@@ -134,6 +153,9 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Shelves without any shelf is one empty page, with **Shelve…** when there are changes,
   instead of empty panes.
 - Italics in the Markdown preview slant instead of stepping up along each letter.
+- File history's bar shows a file's folder also when its name is as short as `src`.
+- A click on a folder opens or closes it, in every file tree.
+- A refresh of Changes no longer selects a file when none was selected.
 - With several worktrees open, the one on screen loads first: History opens sooner in a
   worktree, and a new commit shows without waiting for the other worktrees' refreshes.
 - The command palette lists the command named after your search first ("shelve" finds

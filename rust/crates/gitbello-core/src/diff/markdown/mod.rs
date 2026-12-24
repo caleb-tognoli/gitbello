@@ -453,6 +453,22 @@ pub fn read_sides_over(
     ))))
 }
 
+/// The document of the file `text` at the repository-relative `path`, when
+/// it is a Markdown file.
+pub fn file_document(path: &Path, text: &[u8]) -> Option<MarkdownDiff> {
+    if !is_markdown_path(path) {
+        return None;
+    }
+    Some(if text.len() > MAX_MARKDOWN_BYTES {
+        MarkdownDiff {
+            too_large: true,
+            ..MarkdownDiff::default()
+        }
+    } else {
+        diff_document(path, None, Some(&String::from_utf8_lossy(text)))
+    })
+}
+
 enum Side {
     Missing,
     TooLarge,

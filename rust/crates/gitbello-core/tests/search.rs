@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use gitbello_core::backend::CliBackend;
 use gitbello_core::draft::EditKind;
 use gitbello_core::git::GitErrorKind;
-use gitbello_core::jobs::JobId;
+use gitbello_core::jobs::{JobId, RefreshSet};
 use gitbello_core::runtime::{
     DiffSlot, DraftOp, ReplaceScope, ReplaceSummary, Runtime, RuntimeEvent, SearchRow,
 };
@@ -1237,4 +1237,145 @@ fn typing_in_the_preview_finds_its_file_again() {
     assert!(state.search_draft().is_none());
     assert!(!state.draft_editable_in(DiffSlot::Search));
     assert!(!rt.begin_draft(&key, DiffSlot::Search));
+}
+
+/// A search's version on one sample: a branch by its full or short name, a
+/// tag and a branch of one name, a branch that moves (the results and the
+/// selection carried over) and is deleted (nothing can be written until the
+/// working copy's results and preview are in), and refs gone before the
+/// search.
+#[test]
+fn a_searched_branch_is_followed_until_it_is_deleted() {
+    fn state<'a>(rt: &'a Runtime, key: &Path) -> &'a gitbello_core::runtime::RepoSearch {
+        rt.repo(key).and_then(|s| s.repo_search()).expect("search")
+    }
+    fn at(rev: &str) -> SearchQuery {
+        SearchQuery {
+            rev: Some(rev.to_owned()),
+            ..query("needle")
+        }
+    }
+    fn first_line(rt: &Runtime, key: &Path) -> String {
+        let search = state(rt, key);
+        let preview = search.preview().expect("preview");
+        let text = preview.text();
+        if text.line_count() == 0 {
+            return String::new();
+        }
+        String::from_utf8_lossy(text.line_text(0)).into_owned()
+    }
+    let repo = sample();
+    let main = repo.head();
+    repo.git(&["tag", "topic"]);
+    repo.checkout("main");
+    repo.git(&["checkout", "--quiet", "-b", "topic"]);
+    let topic = repo.commit(
+        "src/main.rs",
+        "// topic\nfn main() {\n    let needle = 1;\n}\n",
+        "Topic",
+    );
+    repo.checkout("main");
+    let (mut rt, key) = open(&repo);
+    settle(&mut rt, &key);
+
+    // A branch and a tag of one name, each by its full name.
+    rt.search_repo(&key, at("refs/tags/topic"));
+    assert_eq!(state(&rt, &key).version().oid(), Some(main.as_str()));
+    rt.search_repo(&key, at("refs/heads/topic"));
+    wait_search(&mut rt, &key);
+    let search = state(&rt, &key);
+    assert_eq!(search.version().spec(), "refs/heads/topic");
+    assert_eq!(search.query().rev.as_deref(), Some(topic.as_str()));
+    assert!(!search.shows_working_copy());
+    rt.select_search_line(&key, Some(line_index(&rt, &key, "src/main.rs", 3)));
+    wait_preview(&mut rt, &key, "src/main.rs");
+    assert_eq!(first_line(&rt, &key), "// topic");
+
+    // It moves: the results and the preview stay until the new run is in.
+    repo.checkout("topic");
+    let moved = repo.commit(
+        "src/main.rs",
+        "// moved\n\nfn main() {\n    let needle = 1;\n}\n",
+        "Move",
+    );
+    repo.checkout("main");
+    rt.refresh(&key, RefreshSet::all());
+    poll_until(&mut rt, |rt, _| {
+        let search = state(rt, &key);
+        if search.query().rev.as_deref() == Some(topic.as_str()) {
+            assert_eq!(first_line(rt, &key), "// topic");
+            assert_eq!(selected(rt, &key), Some((PathBuf::from("src/main.rs"), 3)));
+        }
+        search.query().rev.as_deref() == Some(moved.as_str()) && first_line(rt, &key) == "// moved"
+    });
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from("src/main.rs"), 4)));
+    // The same search again changes nothing.
+    let rows = state(&rt, &key).row_count();
+    rt.search_repo(&key, at("refs/heads/topic"));
+    assert_eq!(state(&rt, &key).row_count(), rows);
+
+    // It is deleted: the working copy takes over, never writable while the
+    // branch's results or preview are still shown.
+    settle(&mut rt, &key);
+    repo.git(&["branch", "--quiet", "-D", "topic"]);
+    rt.refresh(&key, RefreshSet::all());
+    let lost = |seen: &[RuntimeEvent], name: &str| {
+        seen.iter()
+            .any(|e| matches!(e, RuntimeEvent::RepoSearchVersionLost { name: n, .. } if n == name))
+    };
+    let mut written_early = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut seen = Vec::new();
+    loop {
+        assert!(std::time::Instant::now() < deadline, "timed out: {seen:#?}");
+        seen.extend(rt.poll());
+        let editable = rt
+            .repo(&key)
+            .is_some_and(|s| s.draft_editable_in(DiffSlot::Search));
+        let of_branch = first_line(&rt, &key) != "fn main() {";
+        if of_branch {
+            written_early |= editable || rt.begin_draft(&key, DiffSlot::Search);
+            written_early |= rt.replace_search(&key, ReplaceScope::All, "pin").is_some();
+        } else if editable {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!written_early);
+    assert!(lost(&seen, "topic"));
+    assert!(state(&rt, &key).version().is_working_copy());
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from("src/main.rs"), 2)));
+
+    // A saved search of a ref that is gone: the working copy's at once.
+    rt.search_repo(&key, at("refs/heads/topic"));
+    assert!(lost(&rt.poll(), "topic"));
+    assert!(state(&rt, &key).shows_working_copy());
+    // By a short name only the tag has now.
+    rt.search_repo(&key, at("topic"));
+    assert_eq!(
+        state(&rt, &key).version().ref_name(),
+        Some("refs/tags/topic")
+    );
+    // A commit is never followed.
+    rt.search_repo(&key, at(&main));
+    assert_eq!(state(&rt, &key).version().spec(), main);
+
+    // The picker's lookup: only the newest one answers.
+    rt.find_revision(&key, "HEAD~1");
+    let newest = rt.find_revision(&key, " topic ").expect("a job");
+    let seen = poll_until(&mut rt, |_, seen| {
+        seen.iter().any(
+            |e| matches!(e, RuntimeEvent::RevisionFound { job, found: Ok(Some(c)), .. } if *job == newest && c.oid == main),
+        )
+    });
+    let unknown = rt.find_revision(&key, "v9.9").expect("a job");
+    poll_until(&mut rt, |_, seen| {
+        seen.iter().any(
+            |e| matches!(e, RuntimeEvent::RevisionFound { job, found: Ok(None), .. } if *job == unknown),
+        )
+    });
+    let answers = seen
+        .iter()
+        .filter(|e| matches!(e, RuntimeEvent::RevisionFound { .. }));
+    assert!(answers.count() <= 2);
 }

@@ -6,7 +6,7 @@ Reading a diff, two questions come up about a name: what is it, and what else us
 ## Picking a name
 
 - **Where:** every text diff (Changes, History, Compare, Shelves; One file and All files),
-  File history's blame and Search's preview; not the conflict resolver, nor Compare's
+  File history's blame, Files' text and Search's preview; not the conflict resolver, nor Compare's
   Versions mode.
 - **Ctrl held** underlines the name under the mouse at once, whatever it is: nothing is
   looked up before the click. Keywords, numbers, strings and comments are not names.
@@ -17,7 +17,7 @@ Reading a diff, two questions come up about a name: what is it, and what else us
   caret on a name" without one.
 - **Version:** the one clicked. A diff's new side reads what it shows (the working copy, the
   index for a staged file, the commit), a removed line the version before; the blame its
-  version, Search's preview the searched one. Unsaved typing counts as the file's text.
+  version, Files and Search's preview the one they show. Unsaved typing counts as the file's text.
 
 ## Finding definitions
 
@@ -47,7 +47,8 @@ F12 moves it to the matches.
 - **Above the matches:** the name, the version when it is not the working copy ("at 1a2b3c4",
   "staged") and how many definitions there are. The tab opens at once, with the loading line.
 - **Matches** (`DefinitionsList`, on the left): the file and line, the kind at the right, and
-  under them what encloses the definition and its folder. A row's menu: **File history** (that
+  under them what encloses the definition and its folder. A row's menu: **Open in Files** (that
+  version of the file, on the line), **File history** (that
   version of the file, on the line; greyed on a file not committed yet), **Open in ▸** and
   **Show in file manager** (greyed for a commit's version), **Copy path**.
 - **Code** (on the right): the selected definition whole, with the comments and attributes above

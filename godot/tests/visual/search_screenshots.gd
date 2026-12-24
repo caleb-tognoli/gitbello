@@ -20,9 +20,9 @@ extends Node
 ## and a hovered file's Replace button (2x crops), Replace in file's toast
 ## (then undone), a regex replacement with `$1`, the capped search and Replace
 ## all's toast with the rest listed (then undone); History's commit menu with
-## Search in this commit… and that commit's search with its subject's chip
-## and the greyed replace row, then with a path chip beside it (2x crops of
-## the field and chips and of the preview's header); then the results, the
+## Search in this commit… and that commit's search with its version's button
+## and chip and the greyed replace row, then with a path chip (2x crops of the
+## field and chips and of the preview's bar with the commit); then the results, the
 ## match menu with Leave out, a
 ## name-only match (2x crop), Context lines, the options, the path chips, the
 ## cap, the replace shots (but the regex and the cap) and the commit's search
@@ -278,9 +278,9 @@ func _path_chip_shots(suffix: String) -> bool:
 	return true
 
 
-## The commit's chip with a path chip beside it, and 2x crops of the field
-## with its chips and of the preview's header (the file alone); the path
-## chip goes again.
+## The commit's search with a path chip, and 2x crops of the field with its
+## chip and of the preview's bar (the file, then the commit); the path chip
+## goes again.
 func _commit_chip_shots(suffix: String) -> bool:
 	_search.add_filter("path:src/")
 	if not await _settled():

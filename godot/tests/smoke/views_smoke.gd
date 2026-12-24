@@ -12,6 +12,7 @@ const SHELVES: WorktreeView.View = WorktreeView.View.SHELVES
 const COMPARE: WorktreeView.View = WorktreeView.View.COMPARE
 const FILE: WorktreeView.View = WorktreeView.View.FILE
 const SEARCH: WorktreeView.View = WorktreeView.View.SEARCH
+const FILES: WorktreeView.View = WorktreeView.View.FILES
 
 
 func run() -> void:
@@ -110,10 +111,11 @@ func _check_view_memory(main: Main, fixtures: String) -> void:
 
 
 ## Views come back after a restart, per worktree: the views open on demand
-## (Shelves closed by hand stays closed), what Compare, File history and
-## Search showed with the selection in them, and the view shown last; a
-## request gone stale comes back empty (Search's gone commit: the working
-## copy); closing the tab forgets them.
+## (Shelves closed by hand stays closed), what Compare, File history, Search
+## and Files showed with the selection in them, and the view shown last; a
+## request gone stale comes back empty (Search's gone commit and Files' gone
+## branch: the working copy); a view not shown since stays saved; Files
+## closed saves nothing; closing the tab forgets them.
 func _check_view_restore(main: Main, fixtures: String) -> void:
 	var repo: String = fixtures.path_join("repo-2")
 
@@ -155,6 +157,18 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 	search.results().line_selected.emit(search.results().line_at(_row_of(search, "notes.txt")))
 	expect(await wait_until(func() -> bool: return String(search.selected_match().get("path", "")) == "notes.txt"),
 			"notes.txt's match is selected")
+	# Files: two files of a commit open, the first one on its last line.
+	var commit: String = _oid(view, "HEAD")
+	view.open_in_files("app.txt", commit)
+	var files: FilesView = view.files_view()
+	expect(await _files_show(files, "app.txt"), "app.txt opens in Files")
+	files.keep_tab(int(files.current_tab()["id"]))
+	files.panel().view().select_only(files.panel().view().row_count() - 1)
+	var files_caret: int = files.panel().view().cursor
+	files.open_file("README.md", false)
+	expect(await _files_show(files, "README.md"), "README.md opens beside it")
+	files.select_tab(int(files.tabs().shown_tabs()[0]["id"]))
+	expect(await _files_show(files, "app.txt"), "app.txt again")
 	view.close_view(SHELVES)
 	expect(not view.is_shown(SHELVES), "Shelves closed by hand")
 	view.show_view(FILE)
@@ -162,7 +176,7 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 	# The app quits: every worktree's views are saved.
 	main.save_open_views()
 	var saved: Dictionary = Core.saved_views(view.session.repo_path())
-	expect_eq(Array(saved.get("open", PackedStringArray())).size(), 3, "three views open on demand: %s" % [saved])
+	expect_eq(Array(saved.get("open", PackedStringArray())).size(), 4, "four views open on demand: %s" % [saved])
 	# Closing the tab forgets them; a quit keeps them (put back as it saved).
 	main.close_tab(0)
 	expect(Core.saved_views(repo).is_empty(), "closing the tab forgets its views")
@@ -175,8 +189,8 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 	expect(await wait_until(func() -> bool: return view.session.is_ready() and view.session.shelves().size() > 0),
 			"repo-2 loads again")
 	await get_tree().process_frame
-	expect(view.is_shown(COMPARE) and view.is_shown(FILE) and view.is_shown(SEARCH),
-			"Compare, File history and Search are back in the switch")
+	expect(view.is_shown(COMPARE) and view.is_shown(FILE) and view.is_shown(SEARCH) and view.is_shown(FILES),
+			"Compare, File history, Search and Files are back in the switch")
 	expect(not view.is_shown(SHELVES), "Shelves stays closed though the worktree has a shelf")
 	expect_eq(view.view, FILE, "the app starts on the view shown last")
 	file_view = view.file_view()
@@ -203,16 +217,47 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 			"Search shows its results with notes.txt's match selected")
 	expect_eq(search.field().text(), "e", "the same text")
 
+	# Files, not shown since the restart: another quit keeps it saved.
+	var kept: Variant = (saved.get("views", {}) as Dictionary).get("files", {})
+	view.save_views()
+	expect_eq((Core.saved_views(repo).get("views", {}) as Dictionary).get("files", {}), kept,
+			"Files stays saved until it shows")
+	files = view.files_view()
+	expect(files.tabs().shown_tabs().is_empty(), "it loads only once it shows")
+	view.show_view(FILES)
+	expect(await _files_show(files, "app.txt"), "Files shows app.txt")
+	expect_eq(files.version(), commit, "of the same commit")
+	expect_eq(files.tabs().shown_tabs().size(), 2, "with both tabs")
+	expect_eq(files.panel().view().cursor, files_caret, "and the caret where it was")
+
+	# Closed, it saves nothing, on demand or pinned.
+	view.close_view(FILES)
+	expect(not (Core.saved_views(repo).get("views", {}) as Dictionary).has("files") \
+			and not (Core.saved_views(repo).get("open", PackedStringArray()) as PackedStringArray).has("files"),
+			"closed, Files is not saved: %s" % [Core.saved_views(repo)])
+	WorktreeView.set_layout(WorktreeView.view_order(), [CHANGES, HISTORY, FILES] as Array[WorktreeView.View])
+	view.open_in_files("app.txt")
+	expect(await _files_show(files, "app.txt"), "pinned, it opens a file")
+	view.save_views()
+	expect((Core.saved_views(repo).get("views", {}) as Dictionary).has("files"), "which is saved")
+	view.close_view(FILES)
+	view.save_views()
+	expect(not (Core.saved_views(repo).get("views", {}) as Dictionary).has("files"),
+			"closed and pinned, nothing is: %s" % [Core.saved_views(repo)])
+	WorktreeView.set_layout(WorktreeView.view_order(), [CHANGES, HISTORY] as Array[WorktreeView.View])
+
 	# Stale requests come back empty, their tabs still open; the last view
 	# not shown in the worktree: its first pinned view.
 	main.close_tab(0)
-	Core.set_saved_views(repo, {"open": PackedStringArray(["compare", "file_history", "search"]), "views": {
+	var gone_files: String = String((kept as Dictionary).get("state", "")).replace(commit, "refs/heads/no-such-branch")
+	Core.set_saved_views(repo, {"open": PackedStringArray(["compare", "file_history", "search", "files"]), "views": {
 		"compare": {"left": "no-such-branch", "right": "HEAD", "working": "false", "mode": "", "filter": "",
 			"focus": "", "file": ""},
 		"file_history": {"path": "app.txt", "start": "0123456789abcdef0123456789abcdef01234567",
 			"start_name": "gone", "version": ""},
 		"search": {"text": "e", "rev": "0123456789abcdef0123456789abcdef01234567", "subject": "gone",
 			"path": "", "line": "0"},
+		"files": {"state": gone_files},
 	}})
 	Core.set_last_view("shelves")
 	WorktreeView.shared_view = WorktreeView.start_view()
@@ -221,7 +266,7 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 	expect(await wait_until(func() -> bool: return view.session.is_ready()), "repo-2 loads a third time")
 	await get_tree().process_frame
 	expect_eq(view.view, WorktreeView.pinned_views()[0], "Shelves closed here: the first pinned view")
-	for which: WorktreeView.View in [COMPARE, FILE, SEARCH]:
+	for which: WorktreeView.View in [COMPARE, FILE, SEARCH, FILES]:
 		view.show_view(which)
 		expect(view.is_shown(which), "%s is back" % WorktreeView.VIEW_IDS[which])
 	compare = view.compare()
@@ -234,6 +279,10 @@ func _check_view_restore(main: Main, fixtures: String) -> void:
 	expect(await wait_until(func() -> bool:
 		return search.is_open() and search.searched_rev().is_empty() and search.field().text() == "e"),
 			"a gone commit: Search falls back to the working copy")
+	files = view.files_view()
+	expect(await wait_until(func() -> bool: return files.is_working() and files.tabs().shown_tabs().size() == 2),
+			"a gone branch: Files keeps its tabs on the working copy")
+	expect(await _files_show(files, "app.txt"), "and shows the file there")
 	view.save_views()
 	saved = Core.saved_views(view.session.repo_path())
 	var views: Dictionary = saved.get("views", {})
@@ -268,16 +317,16 @@ func _check_view_switch(main: Main, fixtures: String) -> void:
 	expect(Actions.run_action(&"view.manage"), "Manage views… runs")
 	var popover: ViewsPopover = view.views_popover()
 	expect(popover != null and popover.visible, "⋯ opens the views popover")
-	expect_eq(_labels(popover), PackedStringArray(["Changes", "History", "Shelves", "Compare", "File history",
+	expect_eq(_labels(popover), PackedStringArray(["Changes", "History", "Files", "Shelves", "Compare", "File history",
 			"Search"]), "the popover lists every view in the switch's order")
 	expect_eq(popover.pinned_rows(), 2, "two of them pinned")
-	expect(int(popover.shown_rows()[2]["count"]) > 0, "Shelves' row counts the shelves")
-	expect(bool(popover.shown_rows()[2]["open"]) and not bool(popover.shown_rows()[3]["open"]),
+	expect(int(popover.shown_rows()[3]["count"]) > 0, "Shelves' row counts the shelves")
+	expect(bool(popover.shown_rows()[3]["open"]) and not bool(popover.shown_rows()[4]["open"]),
 			"the eyes say which on-demand views are in the switch")
 
 	# Space turns Compare's eye on: its tab shows, empty, without switching.
 	var list: Control = popover.list()
-	for step: int in 2:
+	for step: int in 3:
 		_key(list, KEY_DOWN)
 	_key(list, KEY_SPACE)
 	expect(view.compare_button().visible, "the eye puts Compare in the switch")
@@ -294,8 +343,8 @@ func _check_view_switch(main: Main, fixtures: String) -> void:
 	expect(not view.compare_button().visible, "Close view takes Compare out")
 	expect_eq(view.view, HISTORY, "and returns to the view it was opened from")
 
-	# The × of an empty Compare, File history or Search closes it the same way.
-	for which: WorktreeView.View in [COMPARE, FILE, SEARCH] as Array[WorktreeView.View]:
+	# The × of an empty Compare, File history, Search or Files closes it the same way.
+	for which: WorktreeView.View in [COMPARE, FILE, SEARCH, FILES] as Array[WorktreeView.View]:
 		view.show_view(which)
 		var tab_of: ClosableViewTab = view.view_tab(which)
 		expect(tab_of.button.visible and tab_of.close.visible, "an empty view opened on demand has its ×")
@@ -305,11 +354,12 @@ func _check_view_switch(main: Main, fixtures: String) -> void:
 	view.show_view(COMPARE)
 	view.close_view(COMPARE)
 
-	# Alt+Up twice: Compare above Shelves, then across the line (pinned).
+	# Alt+Up three times: Compare above Shelves and Files, then across the line (pinned).
 	Actions.run_action(&"view.manage")
 	list = popover.list()
-	for step: int in 2:
+	for step: int in 3:
 		_key(list, KEY_DOWN)
+	_key(list, KEY_UP, true)
 	_key(list, KEY_UP, true)
 	expect_eq(_labels(popover)[2], "Compare", "Alt+Up moves a row up")
 	_key(list, KEY_UP, true)
@@ -398,6 +448,13 @@ func _check_view_switch(main: Main, fixtures: String) -> void:
 	while main.tab_count() > 0:
 		main.close_tab(0)
 	await get_tree().process_frame
+
+
+## Waits until Files has read and shows the file at `path`.
+func _files_show(files: FilesView, path: String) -> bool:
+	return await wait_until(func() -> bool:
+		return files.current_path() == path and files.panel().shown_path() == path \
+				and files.panel().view().row_count() > 0 and String(files.info()["kind"]) == "text")
 
 
 ## Selects `page`'s tab, wherever it is.

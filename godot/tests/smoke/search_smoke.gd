@@ -8,13 +8,13 @@ extends SmokeTest
 ## chips (pasted `path:` and `-path:`, the + menu, ×), folding (a header click, Left, Collapse all / Expand all),
 ## Copy results and Copy file paths, F3 / Shift+F3, the menu, Blame at this
 ## line opening File history, a commit's search from History's menu with
-## its subject's chip, in the preview's header too (no status icons), the quiet rerun after an edit, Context lines
+## its subject's chip in the preview's bar (no status icons), the quiet rerun after an edit, Context lines
 ## (muted rows around the matches, a gap between groups, Up/Down skipping
 ## them, a click selecting the match, Copy results), files matching by name
 ## (a name-only row with its marks, selected first and previewed from the
 ## top, Enter opening Blame, Whole word, File names off and Clear options,
 ## greyed under Regex, F3 from a name to a line), the tab's ×, and the
-## options and last search (text, path chips, commit) a new view starts with, Replace (Ctrl+H, the
+## options and last search (text, path chips, version) a new view starts with, Replace (Ctrl+H, the
 ## struck matches and their replacements, Enter, Undo, Replace all's toast,
 ## greyed in a commit), typing in the preview (the draft, the dots, a match
 ## in another file asking, Save file, the replacements' columns, a commit's
@@ -130,8 +130,8 @@ func run() -> void:
 	list.grab_focus()
 	list.put_cursor(0)
 	press("Enter")
-	expect_eq(page.view, WorktreeView.View.FILE, "Enter on the name opens File history")
-	expect(await wait_until(func() -> bool: return worktree.file_view().shown_path() == "README.md"), "on README.md")
+	expect_eq(page.view, WorktreeView.View.FILES, "Enter on the name opens Files")
+	expect_eq(worktree.files_view().current_path(), "README.md", "on README.md")
 	page.show_view(WorktreeView.View.SEARCH)
 	search.field().set_option("whole_word", true)
 	await _search(search, "readme")
@@ -254,13 +254,12 @@ func run() -> void:
 	expect_eq(worktree.file_view().shown_path(), "app.txt", "on the match's file")
 	page.show_view(WorktreeView.View.SEARCH)
 
-	# A commit's tree: from History's menu, with its chip.
+	# A commit's tree: from History's menu, with the version's chip.
 	var head: String = String(session.status().get("oid", ""))
 	worktree.open_search("v2", {"oid": head, "subject": "Improve app"})
 	await _settle(search)
-	var chips: FilterChips = search.filter_chips()
-	expect(chips.visible and chips.scope_chip() != null, "the commit's chip shows under the field")
-	expect_eq(FilterChips.chip_text(chips.scope_chip()), "Improve app", "named by its subject")
+	var chip: VersionChip = search.version_chip()
+	expect(chip.visible and chip.text == "Improve app", "the preview's bar names the commit by its subject")
 	expect_eq(int(search.info()["matches"]), 1, "HEAD's app.txt says v2")
 	expect_eq(String(search.info()["rev"]), head, "searched in HEAD")
 	expect_eq(String(list.row_data(0).get("code", "")), "", "a commit's files have no status icon")
@@ -274,9 +273,9 @@ func run() -> void:
 	expect(not Actions.is_enabled(OpenWith.OTHER_APP), "Open with other app… is greyed too")
 	expect_eq(Actions.get_action(OpenWith.OTHER_APP).disabled_reason(),
 			Actions.get_action(&"search.open_file").disabled_reason(), "saying why Open is")
-	_remove_scope(search)
+	search.set_scope({})
 	await _settle(search)
-	expect(chips.scope_chip() == null and not chips.visible, "the chip's × goes back to the working copy")
+	expect(not chip.visible, "the working copy has no chip")
 	expect_eq(int(search.info()["matches"]), 0, "where app.txt says local edit")
 	page.show_view(WorktreeView.View.HISTORY)
 	var history: HistoryView = page.history()
@@ -290,8 +289,8 @@ func run() -> void:
 	expect(Menus.commit().has(&"commit.search"), "in the commit's menu")
 	expect(Actions.run_action(&"commit.search"), "it runs")
 	expect_eq(page.view, WorktreeView.View.SEARCH, "and shows Search")
-	expect(search.filter_chips().scope_chip() != null, "on that commit")
-	_remove_scope(search)
+	expect(not search.searched_rev().is_empty(), "on that commit")
+	search.set_scope({})
 
 	# Path chips: pasted, read back by the field, removed by their ×.
 	await _search(search, "edit")
@@ -403,9 +402,9 @@ func run() -> void:
 	worktree.open_search("foo", {"oid": head, "subject": "Improve app"})
 	await _settle(search)
 	expect(not Actions.is_enabled(&"search.replace"), "no replace in a commit")
-	expect_eq(Actions.disabled_reason(&"search.replace"), tr("Searched a commit"), "and it says why")
+	expect_eq(Actions.disabled_reason(&"search.replace"), tr("Not the working copy"), "and it says why")
 	expect(search.replace_buttons()[1].disabled, "the row's buttons grey")
-	_remove_scope(search)
+	search.set_scope({})
 	await _settle(search)
 	search.replace_field().cancelled.emit()
 	expect(not search.is_replacing() and not search.replace_field().visible, "Escape closes the row")
@@ -468,7 +467,7 @@ func run() -> void:
 		return String(session.repo_search_preview_info().get("state", "")) == "text"), "a commit's file is previewed")
 	expect(not bool(session.repo_search_preview_info().get("editable", true)), "a commit's preview takes no typing")
 	expect(not session.draft_editable("search"), "nor the draft")
-	_remove_scope(search)
+	search.set_scope({})
 	await _settle(search)
 	DirAccess.remove_absolute(typed)
 	DirAccess.remove_absolute(other)
@@ -579,18 +578,13 @@ func _selected_path(session: RepoSession) -> String:
 	return String((rows[0] as Dictionary).get("path", "")) if not rows.is_empty() else ""
 
 
-## Types `text` into the field and waits for its search to end.
-## Clicks the × of the commit's chip.
-func _remove_scope(search: SearchView) -> void:
-	_chip_remove(search.filter_chips().scope_chip()).pressed.emit()
-
-
 ## A chip's × button.
 func _chip_remove(chip: PanelContainer) -> Button:
 	var row: Node = chip.get_child(0)
 	return row.get_child(row.get_child_count() - 1) as Button
 
 
+## Types `text` into the field and waits for its search to end.
 func _search(search: SearchView, text: String) -> void:
 	search.field().set_text(text)
 	await _settle(search)

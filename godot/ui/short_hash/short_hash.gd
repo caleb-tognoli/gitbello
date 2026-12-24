@@ -20,6 +20,9 @@ static func subject(text: String, oid: String = "", length: int = SUBJECT_LENGTH
 	var line: String = text.strip_edges().get_slice("\n", 0)
 	if line.is_empty():
 		return of(oid)
-	if line.length() > length:
-		line = line.left(length - 1).strip_edges() + "…"
-	return "“%s”" % line
+	return "“%s”" % cut(line, length)
+
+
+## `text` cut to `length` characters with "…".
+static func cut(text: String, length: int = SUBJECT_LENGTH) -> String:
+	return text if text.length() <= length else text.left(length - 1).strip_edges() + "…"

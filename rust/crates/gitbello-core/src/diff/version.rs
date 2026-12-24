@@ -59,6 +59,10 @@ pub fn new_source(target: &DiffTarget) -> Option<VersionSource> {
             .commit
             .as_ref()
             .map(|c| VersionSource::Blob(format!("{}:{path}", c.oid))),
+        DiffKind::File => Some(match &target.commit {
+            Some(commit) => VersionSource::Blob(format!("{}:{path}", commit.oid)),
+            None => VersionSource::Working(target.path.clone()),
+        }),
     }
 }
 
@@ -68,7 +72,7 @@ pub fn new_source(target: &DiffTarget) -> Option<VersionSource> {
 pub fn old_source(target: &DiffTarget) -> Option<VersionSource> {
     let path = slashed(target.original_path.as_deref().unwrap_or(&target.path));
     match target.kind {
-        DiffKind::Untracked | DiffKind::Interdiff => None,
+        DiffKind::Untracked | DiffKind::Interdiff | DiffKind::File => None,
         DiffKind::Unstaged => Some(VersionSource::Blob(format!(":{path}"))),
         DiffKind::Staged | DiffKind::Head => Some(VersionSource::Blob(format!("HEAD:{path}"))),
         DiffKind::ConflictSide { .. } => Some(VersionSource::Blob(format!(":1:{path}"))),
@@ -200,6 +204,13 @@ mod tests {
             Some(VersionSource::Blob("HEAD:dir/ä b.txt".into()))
         );
         assert_eq!(old_source(&target(DiffKind::Untracked, None)), None);
+        let file = target(DiffKind::File, None);
+        assert_eq!(new_source(&file), new_source(&unstaged));
+        assert_eq!(old_source(&file), None);
+        assert_eq!(
+            new_source(&target(DiffKind::File, Some(("abc", None)))),
+            new_source(&target(DiffKind::Commit, Some(("abc", None))))
+        );
         let commit = target(DiffKind::Commit, Some(("abc", Some("def"))));
         assert_eq!(
             new_source(&commit),

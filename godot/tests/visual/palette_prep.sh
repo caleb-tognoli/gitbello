@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the repository `palette_screenshots.tscn` captures: a few docs and
 # source files in folders, two of them named main (an app script and a Rust
-# entry point), one commit, then a local edit to src/app/main.gd and an
-# untracked notes file.
+# entry point), one commit, then a local edit to src/app/main.gd, an
+# untracked notes file and docs/setup.md deleted.
 #
 #   tests/visual/palette_prep.sh <new directory>
 #
@@ -23,6 +23,7 @@ git config commit.gpgsign false
 printf '# Palette demo\n' > README.md
 printf '# Guide\n\nHow to use it.\n' > docs/guide.md
 printf '# Mainline\n' > docs/mainline.md
+printf '# Setup\n' > docs/setup.md
 printf 'extends Node\n\nfunc _ready() -> void:\n\tpass\n' > src/app/main.gd
 printf 'extends Control\n' > src/app/palette.gd
 printf 'fn main() {}\n' > src/core/main.rs
@@ -34,4 +35,5 @@ GIT_COMMITTER_NAME="Ada Lovelace" GIT_COMMITTER_EMAIL="ada@example.com" GIT_COMM
 
 printf 'extends Node\n\nfunc _ready() -> void:\n\tprint("ready")\n' > src/app/main.gd
 printf 'Main ideas\n' > "notes/main ideas.txt"
+rm docs/setup.md
 echo "palette_prep: built $repo"

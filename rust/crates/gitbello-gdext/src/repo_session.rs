@@ -14,6 +14,8 @@ use gitbello_core::diff::version::VersionSide;
 use gitbello_core::diff::{Expand, PatchMode};
 use gitbello_core::draft::{Caret, EditKind};
 use gitbello_core::file_tree::{TreeBlock, TreeList, TreeRow};
+use gitbello_core::files_view::tabs::TabId;
+use gitbello_core::files_view::version::Version;
 use gitbello_core::folded::{self, FoldGroup, FoldList, FoldedRows};
 use gitbello_core::graph::{to_hex, HistoryFilter, HistoryQuery, LoadState};
 use gitbello_core::history_edit::{self, Arrange, ArrangePlace, RewriteAction, RewriteBlock};
@@ -29,7 +31,7 @@ use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::ReplaceScope;
 use gitbello_core::runtime::{
     BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
-    FileSelection, FindSlot, PageOf, RepoState, StreamEntry, StreamFrom, StreamHost,
+    FileSelection, FindSlot, PageOf, RepoState, Runtime, StreamEntry, StreamFrom, StreamHost,
 };
 use gitbello_core::search::{PathFilter, ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
@@ -195,6 +197,31 @@ impl RepoSession {
     /// (`repo_search_preview_info`).
     #[signal]
     fn repo_search_preview_changed();
+    /// The branch or tag searched is gone (`name`, as shown): the working
+    /// copy is searched now.
+    #[signal]
+    fn repo_search_version_lost(name: GString);
+    /// The Files view's rows, or whether they are loading, changed
+    /// (`files_tree_info`, `files_tree_rows`).
+    #[signal]
+    fn files_tree_changed();
+    /// The Files view's version or tabs changed, or a version is being
+    /// resolved (`files_info`, `files_tabs`).
+    #[signal]
+    fn files_view_changed();
+    /// The Files view's open file was read, read again or failed, or another
+    /// one shows (`files_info`; its lines as those of diff slot `files`).
+    #[signal]
+    fn files_file_changed();
+    /// The branch, tag or commit the Files view read is gone, and it shows
+    /// the working copy now; `name` is what it was shown as.
+    #[signal]
+    fn files_version_lost(name: GString);
+    /// The version `spec` asked of the Files view names no commit (`error`
+    /// as in `Core.git_error`, empty when git only didn't find it); the view
+    /// stays as it was.
+    #[signal]
+    fn files_version_failed(spec: GString, error: VarDictionary);
     /// The worktree folder is gone; the session no longer refreshes.
     #[signal]
     fn missing();
@@ -317,6 +344,11 @@ impl RepoSession {
     /// names them), after `load_recent_commits`.
     #[signal]
     fn recent_commits_loaded(commits: Array<VarDictionary>);
+    /// What `find_revision`'s `job` found: the commit (`{hash, subject,
+    /// author}`), `{}` when the revision names none or git failed to tell
+    /// (`error`, else `{}`). Not sent for a cancelled lookup.
+    #[signal]
+    fn revision_found(job: i64, commit: VarDictionary, error: VarDictionary);
 
     /// The key passed to every core call (the opened path, normalized).
     #[func]
@@ -3818,7 +3850,8 @@ impl RepoSession {
     // --- Search in repo ----------------------------------------------
 
     /// Searches the files for `text` (`git grep`), with `options`: `{rev
-    /// (a commit whose tree to search, "" for the working copy), match_case,
+    /// (the version to search: "" for the working copy, a branch or tag by
+    /// its full name, followed as it moves, or a commit), match_case,
     /// regex, whole_word, ignored (ignored files too; untracked ones are
     /// always searched), context (lines shown around each match, 0 to
     /// `MAX_CONTEXT`), paths (the path chips' tokens, `path:src/` or
@@ -4078,6 +4111,199 @@ impl RepoSession {
         self.read(|s| s.search_replaced(job).map(convert::replace_summary))
             .flatten()
             .unwrap_or_default()
+    }
+
+    // --- Files view (docs/FILES_VIEW.md) ------------------------------
+
+    /// The Files view started or stopped showing: its files are only listed
+    /// and read (again) while it shows.
+    #[func]
+    fn files_set_visible(&self, visible: bool) {
+        runtime_cell::with(|rt| rt.set_files_visible(&self.key, visible));
+    }
+
+    /// Forgets the Files view's version, tree and tabs (`files_state` first
+    /// to keep them).
+    #[func]
+    fn files_close(&self) {
+        runtime_cell::with(|rt| rt.close_files(&self.key));
+    }
+
+    /// See `convert::files_info`.
+    #[func]
+    fn files_info(&self) -> VarDictionary {
+        self.read(|s| convert::files_info(s.files_view()))
+            .unwrap_or_else(|| convert::files_info(None))
+    }
+
+    /// Shows version `spec`: "" for the working copy, a branch or tag (by
+    /// its full or short name; followed as it moves) or anything git
+    /// resolves to a commit. `files_view_changed` follows, or
+    /// `files_version_failed`.
+    #[func]
+    fn files_set_version(&self, spec: GString) {
+        runtime_cell::with(|rt| rt.set_files_version(&self.key, &spec.to_string()));
+    }
+
+    /// Whether the Files view shows what `spec` asks for, a commit also when
+    /// it is the one of the branch or tag shown, or will once a restored
+    /// state's version is known; false while another version is being
+    /// resolved.
+    #[func]
+    fn files_shows(&self, spec: GString) -> bool {
+        let spec = spec.to_string();
+        self.read(|s| match s.files_view() {
+            Some(files) => files.shows(&spec),
+            None => Version::default().is(&spec),
+        })
+        .unwrap_or(false)
+    }
+
+    /// Opens the file at `path`: its tab when it has one, else the preview
+    /// tab, or a tab that stays (`keep`; also makes its preview tab stay).
+    /// `files_view_changed` and `files_file_changed` follow.
+    #[func]
+    fn files_open(&self, path: GString, keep: bool) {
+        runtime_cell::with(|rt| rt.open_in_files(&self.key, &path.to_string(), keep));
+    }
+
+    /// `files_set_version` and `files_open` in one step: the file is only
+    /// read in version `spec`, and not opened when that isn't there.
+    #[func]
+    fn files_open_at(&self, spec: GString, path: GString, keep: bool) {
+        let (spec, path) = (spec.to_string(), path.to_string());
+        runtime_cell::with(|rt| rt.open_in_files_at(&self.key, &spec, &path, keep));
+    }
+
+    /// The open files in the order of their tabs: `{id, path, preview,
+    /// current, view}`, `view` as set with `files_set_tab_view`.
+    #[func]
+    fn files_tabs(&self) -> Array<VarDictionary> {
+        self.read(|s| s.files_view().map(convert::files_tabs))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    #[func]
+    fn files_select_tab(&self, id: i64) {
+        self.files_tab(id, |rt, tab| rt.select_files_tab(&self.key, tab));
+    }
+
+    /// Selects the next tab, or the one before, around the row's end.
+    #[func]
+    fn files_step_tab(&self, forward: bool) {
+        runtime_cell::with(|rt| rt.step_files_tab(&self.key, forward));
+    }
+
+    /// Makes a preview tab stay.
+    #[func]
+    fn files_keep_tab(&self, id: i64) {
+        self.files_tab(id, |rt, tab| rt.keep_files_tab(&self.key, tab));
+    }
+
+    /// Closes a tab; when it is the current one, the last one looked at
+    /// before it shows.
+    #[func]
+    fn files_close_tab(&self, id: i64) {
+        self.files_tab(id, |rt, tab| rt.close_files_tab(&self.key, tab));
+    }
+
+    /// Moves a tab to index `to` of the row.
+    #[func]
+    fn files_move_tab(&self, id: i64, to: i64) {
+        let to = usize::try_from(to).unwrap_or(0);
+        self.files_tab(id, |rt, tab| rt.move_files_tab(&self.key, tab, to));
+    }
+
+    /// Keeps `view` (a text of the UI's, such as the scroll position) with a
+    /// tab, also in `files_state`. No signal follows.
+    #[func]
+    fn files_set_tab_view(&self, id: i64, view: GString) {
+        let view = view.to_string();
+        self.files_tab(id, |rt, tab| rt.set_files_tab_view(&self.key, tab, &view));
+    }
+
+    /// Reads the current file although it is `too_large`.
+    #[func]
+    fn files_load_anyway(&self) {
+        runtime_cell::with(|rt| rt.load_file_anyway(&self.key));
+    }
+
+    /// The version, tabs and open folders as one text to save; "" with
+    /// nothing to keep (never shown, closed, or no tab, version or open folder).
+    #[func]
+    fn files_state(&self) -> GString {
+        let state = runtime_cell::with(|rt| rt.files_state(&self.key)).flatten();
+        gstr(state.as_deref().unwrap_or_default())
+    }
+
+    /// Takes back a `files_state`. The tabs show at once; when the version
+    /// is gone, `files_version_lost` follows.
+    #[func]
+    fn files_restore(&self, state: GString) {
+        runtime_cell::with(|rt| rt.restore_files(&self.key, &state.to_string()));
+    }
+
+    /// See `convert::files_tree_info`.
+    #[func]
+    fn files_tree_info(&self) -> VarDictionary {
+        self.read(|s| convert::files_tree_info(s.files_view()))
+            .unwrap_or_else(|| convert::files_tree_info(None))
+    }
+
+    /// See `convert::files_tree_rows`.
+    #[func]
+    fn files_tree_rows(&self, start: i64, count: i64) -> Array<VarDictionary> {
+        let start = usize::try_from(start).unwrap_or(0);
+        let count = usize::try_from(count).unwrap_or(0);
+        self.read(|s| Some(convert::files_tree_rows(s.files_view()?, start, count)))
+            .flatten()
+            .unwrap_or_default()
+    }
+
+    /// The row of the file or folder at `path`, -1 when none shows it.
+    #[func]
+    fn files_tree_row_of(&self, path: GString) -> i64 {
+        let path = path.to_string();
+        self.read(|s| s.files_view()?.row_of(&path))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// The row of the folder that row `row` is in, -1 at the top.
+    #[func]
+    fn files_tree_parent(&self, row: i64) -> i64 {
+        let Ok(row) = usize::try_from(row) else {
+            return -1;
+        };
+        self.read(|s| s.files_view()?.parent_row(row))
+            .flatten()
+            .map_or(-1, to_i64)
+    }
+
+    /// Opens or closes the folder row `path`. `files_tree_changed` follows.
+    #[func]
+    fn files_tree_set_open(&self, path: GString, open: bool) {
+        runtime_cell::with(|rt| rt.open_files_folder(&self.key, &path.to_string(), open));
+    }
+
+    /// Closes every folder. `files_tree_changed` follows.
+    #[func]
+    fn files_tree_collapse_all(&self) {
+        runtime_cell::with(|rt| rt.close_files_folders(&self.key));
+    }
+
+    /// Opens the folders holding `path` (then `files_tree_row_of`).
+    #[func]
+    fn files_tree_reveal(&self, path: GString) {
+        runtime_cell::with(|rt| rt.reveal_in_files(&self.key, &path.to_string()));
+    }
+
+    /// Shows only the files whose path holds `text`, ignoring case, with
+    /// their folders open; "" for all. `files_tree_changed` follows.
+    #[func]
+    fn files_set_filter(&self, text: GString) {
+        runtime_cell::with(|rt| rt.set_files_filter(&self.key, &text.to_string()));
     }
 
     // --- Blame --------------------------------------------------------
@@ -4410,7 +4636,7 @@ impl RepoSession {
     }
 
     /// Like `diff_info`, for the diff in `slot` (`changes`, `commit` or
-    /// `compare`).
+    /// `compare`), or the Files view's open file (`files`, of kind `file`).
     /// A conflicted Changes card's is its resolver's, as `diff_info`'s
     /// (`edited` when the draft typed in it has unsaved edits), or its
     /// changed side's diff with `conflict_bar`.
@@ -6321,6 +6547,14 @@ impl RepoSession {
         job_id(runtime_cell::with(|rt| rt.load_recent_commits(&self.key, count)).flatten())
     }
 
+    /// Finds the commit `rev` names (a hash, `HEAD~3`, `v1.2^`…); it arrives
+    /// as `revision_found`. A newer lookup cancels this one, as `cancel_job`
+    /// does. Returns the job id, or -1 before the repository is open.
+    #[func]
+    fn find_revision(&self, rev: GString) -> i64 {
+        job_id(runtime_cell::with(|rt| rt.find_revision(&self.key, &rev.to_string())).flatten())
+    }
+
     /// Reads the commit message template (`commit.template`); it arrives as
     /// `commit_template_loaded` (empty when there is none). Returns the job
     /// id, or -1 before the repository is open.
@@ -6774,7 +7008,8 @@ fn parse_find_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> Find
 /// reads as (nothing).
 const NO_STREAM_FILE: u32 = u32::MAX;
 
-/// The diff slot `id` names: `changes`, `commit`, `compare`, `search`, or
+/// The diff slot `id` names: `changes`, `commit`, `compare`, `search`,
+/// `files` (the Files view's open file), or
 /// an All files card's `<host>#<generation>:<file>`, which names its file
 /// only while the host's stream is at `generation(host)`.
 fn parse_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> DiffSlot {
@@ -6784,6 +7019,8 @@ fn parse_slot(id: &GString, generation: impl Fn(StreamHost) -> u64) -> DiffSlot 
         return DiffSlot::Compare;
     } else if *id == "search" {
         return DiffSlot::Search;
+    } else if *id == "files" {
+        return DiffSlot::Files;
     }
     let text = id.to_string();
     let Some((host, card)) = text.split_once('#') else {
@@ -6809,7 +7046,9 @@ fn draft_slot_id(s: &RepoState, target: Option<DiffSlot>) -> GString {
             usize::try_from(file).unwrap_or(usize::MAX),
         ),
         Some(DiffSlot::Search) => gstr("search"),
-        Some(_) => gstr("changes"),
+        // Never drafted: see `draft_editable_in`.
+        Some(DiffSlot::Commit | DiffSlot::Compare | DiffSlot::Files) => GString::new(),
+        Some(DiffSlot::Changes) => gstr("changes"),
     }
 }
 
@@ -7082,6 +7321,13 @@ impl RepoSession {
         let current = self.read(|s| s.stream_generation(host))?;
         u64::try_from(generation).ok().filter(|g| *g == current)?;
         Some((host, usize::try_from(file).ok()?))
+    }
+
+    /// Runs `edit` on the Files view's tab `id` (nothing for no tab's id).
+    fn files_tab(&self, id: i64, edit: impl FnOnce(&mut Runtime, TabId)) {
+        if let Ok(tab) = TabId::try_from(id) {
+            runtime_cell::with(|rt| edit(rt, tab));
+        }
     }
 
     fn read<R>(&self, f: impl FnOnce(&RepoState) -> R) -> Option<R> {

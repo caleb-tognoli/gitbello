@@ -1971,6 +1971,63 @@ poll that finds nothing new           166 ms (277), 5 git   366 ms (378), 5 git
 
 macOS (BSD `stat`) is not measured.
 
+## Files view
+
+`gitbello-cli files <repo> --time` (release build, exclusive), Windows, git
+2.53.0, 2026-12-23, on the repository of `godot/tests/perf/files_bench_prep.sh`:
+20,001 tracked files in 220 folders, 50,000 ignored ones in `node_modules`, and
+two ignored files and an ignored folder in each of 200 folders (20,401 files
+listed with the ignored ones). Medians of 3 runs (max):
+
+| | Working copy | A commit (`--rev HEAD`) |
+|---|---|---|
+| Files shown | 101 (116) ms | 59 (59) ms |
+| Ignored files added beside them | 150 (201) ms | none |
+| Open every folder (2,220 rows) | 2.2 (2.6) ms | 3.1 (3.3) ms |
+| Filter (2,000 files match) | 2.1 (2.8) ms | 2.4 (3.5) ms |
+| Open `node_modules` (500 folders) | 51 (62) ms | |
+
+A status refresh while the view shows: the status itself 37 (38) ms, the files
+48 (53) ms after it and the ignored ones 207 (292) ms after it, most of that the
+rest the view takes between two ignored lists; with `node_modules` open 57 (59)
+and 185 (205) ms. With Show ignored files off the files take 54 ms (one run).
+Opening a small file takes 11 ms (one run). git alone: `status` 46 ms,
+`ls-files` 47 ms, the ignored list 66 ms (one run each).
+
+On screen, `res://tests/perf/files_view_bench.tscn` on the same repository: windowed
+off screen at 1280x800, a release library, alone on the machine, 2026-12-24, three
+runs. A game was open, so the runs were kept on the fast cores. The screen refreshes
+at 170 Hz, so 5.9 ms is one refresh and the shortest a frame can be.
+
+| | Median | Worst |
+|---|---|---|
+| Open the view, to the rows / to the ignored files | 65 / 100 ms | 71 / 124 ms |
+| Scroll 20,822 rows, a row a frame | 5.9 ms a frame | 7.2 ms |
+| Scroll them a page a frame | 5.9 ms a frame | 7.1 ms |
+| Hold Down, a file shown per row, 240 rows | 5.9 ms a frame | 6.2 ms |
+| Last file's text after Down is let go | 2.0 ms | 2.4 ms |
+| Filter, each change of its text | 6.1 ms | 9.4 ms |
+| Open a file in a new tab | 17.7 ms | 25.1 ms |
+| Go to another open tab | 5.9 ms | 11.6 ms |
+
+Opening all 220 folders one after another takes 458 ms, 2 ms each. An ordinary diff
+in Changes loads in 70.6 ms before the view was added and after it (three runs of 20
+each, worst 82.3 and 82.4 ms), and Godot's static memory with that diff open goes from
+164.1 to 168.8 MB.
+
+The ways into the view, the same script and repository, 2026-12-24, three runs of 10
+each (medians of the runs' medians, worst of all):
+
+| | Median | Worst |
+|---|---|---|
+| Enter on a match in Search, to its file on screen | 17.6 ms | 23.5 ms |
+| The same with Files closed (three runs of one) | 47.1 ms | 51.7 ms |
+| Open the worktree on History, without / with ten saved file tabs | 275 / 264 ms | 305 / 328 ms |
+| Open it on Files, without / with ten saved file tabs | 311 / 311 ms | 346 / 352 ms |
+
+Ten restored tabs add nothing that shows beside the runs' own spread: only the current
+one's file is read.
+
 ## The shown worktree's jobs first
 
 The scheduler starts the reads of the worktree on screen before the other

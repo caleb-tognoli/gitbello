@@ -125,7 +125,7 @@ impl Runtime {
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
         let search = state.repo_search.as_ref()?;
         let query = search.query();
-        if query.rev.is_some() {
+        if !search.shows_working_copy() {
             return None;
         }
         let replacer = Replacer::new(query, template).ok()?;

@@ -11,7 +11,8 @@ extends VirtualList
 ## the session (`fold_list`).
 ## Shown as a folder tree (docs/UX.md, "File lists as a tree"), the list
 ## also has folder rows (`{kind: "folder", block, path, name, depth, open,
-## count}`): they open and close the same way, Left on a row goes to the
+## count}`): they open and close the same way and with a plain click anywhere
+## on the row (a double-click counts as one), Left on a row goes to the
 ## folder (or group) above it, and a folder stands for its files
 ## (`row_paths`). Folders stay closed per list for the session.
 ## Subclasses override `_read_row_count()` and `_fetch_rows()`.
@@ -337,9 +338,11 @@ func _gui_input(event: InputEvent) -> void:
 	var mouse: InputEventMouseButton = event as InputEventMouseButton
 	if mouse != null and mouse.pressed and mouse.button_index == MOUSE_BUTTON_LEFT:
 		var index: int = row_at(mouse.position)
-		if is_header(row(index)) and (mouse.double_click or is_on_arrow(mouse.position)):
+		if is_header(row(index)) and (mouse.double_click or is_on_arrow(mouse.position) or _opens_on(index, mouse)):
 			grab_focus()
-			toggle_group(index)
+			# A folder's first click toggled it: the second leaves it so.
+			if not (mouse.double_click and is_folder_row(index)):
+				toggle_group(index)
 			accept_event()
 			return
 	var key: InputEventKey = event as InputEventKey
@@ -347,6 +350,12 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 		return
 	super(event)
+
+
+## Whether a click anywhere on row `index` opens or closes it: a folder's,
+## unless Ctrl or Shift extends the selection.
+func _opens_on(index: int, mouse: InputEventMouseButton) -> bool:
+	return is_folder_row(index) and not mouse.shift_pressed and not mouse.is_command_or_control_pressed()
 
 
 func _fold_key(key: InputEventKey) -> bool:

@@ -83,7 +83,7 @@ static func commit() -> Array:
 ## A changed file's menu in Changes (`ignore` is the Ignore ▸ submenu, or
 ## &"" when the files cannot be ignored).
 static func changed_file(ignore: Variant) -> Array:
-	return [open_file(), &"changes.show_file", &"file_history.open", FolderHistory.submenu(), SearchIn.submenu(),
+	return [&"files.open", open_file(), &"changes.show_file", &"file_history.open", FolderHistory.submenu(), SearchIn.submenu(),
 		&"changes.copy_path", &"", &"conflict.file_ours", &"conflict.file_theirs", &"conflict.reopen", &"",
 		ignore, &"folded.fold_file", &"changes.restore_line_endings", &"changes.restore_bom", &"", &"changes.shelve", &"changes.discard", &"changes.undo_discard"]
 
@@ -91,26 +91,27 @@ static func changed_file(ignore: Variant) -> Array:
 ## The menu of a Changes card kept only for its unsaved typing (its file no
 ## longer a change): what works on the file itself.
 static func kept_file() -> Array:
-	return [open_file(), &"diff.show_file", FolderHistory.submenu(), &"diff.copy_path"]
+	return [&"files.open", open_file(), &"diff.show_file", FolderHistory.submenu(), &"diff.copy_path"]
 
 
 ## An ignored file's menu ("Ignored files"): open it or bring it back.
 static func ignored_file() -> Array:
-	return [open_file(), &"changes.show_file", &"changes.copy_path", &"",
+	return [&"files.open", open_file(), &"changes.show_file", &"changes.copy_path", &"",
 		&"changes.stop_ignoring", &"changes.undo_ignore"]
 
 
 ## The menu of a file whose edits are hidden ("Ignored files"): open it
 ## or show its edits again.
 static func hidden_edits_file() -> Array:
-	return [open_file(), &"changes.show_file", &"changes.copy_path", &"",
+	return [&"files.open", open_file(), &"changes.show_file", &"changes.copy_path", &"",
 		&"changes.show_edits", &"changes.undo_ignore"]
 
 
 ## A file of a commit, a comparison or a shelf, then `extra` (what restores
-## or removes it); Search in ▸ with `search` (not on a shelf's files).
+## or removes it); Search in ▸ with `search` (not on a shelf's files, where
+## Open in Files hides itself).
 static func file_at_commit(extra: Array = [], search: bool = true) -> Array:
-	var out: Array = [open_file(), &"diff.show_file", &"file_history.open", FolderHistory.submenu()]
+	var out: Array = [&"files.open", open_file(), &"diff.show_file", &"file_history.open", FolderHistory.submenu()]
 	if search:
 		out.append(SearchIn.submenu())
 	out.append_array([&"diff.copy_path", &""])
@@ -201,7 +202,7 @@ static func folded_group() -> Array:
 ## A diff's menu: copy, open, view, then `extra` (what changes the file).
 static func diff(extra: Array = [], file_history: bool = true) -> Array:
 	var out: Array = [&"diff.copy", &"diff.select_all", &"diff.go_to_moved", &"", &"definition.open", &"definition.uses", &"",
-		open_file(), &"diff.show_file"]
+		&"files.open", open_file(), &"diff.show_file"]
 	if file_history:
 		out.append_array([&"file_history.open", FolderHistory.submenu(true)])
 	out.append(&"")
@@ -212,21 +213,45 @@ static func diff(extra: Array = [], file_history: bool = true) -> Array:
 ## The resolver's menu on a conflict block.
 static func conflict_block() -> Array:
 	return [&"conflict.use_ours", &"conflict.use_theirs", &"conflict.use_both", &"conflict.use_both_reversed",
-		&"", &"conflict.undo", &"", &"diff.copy", &"diff.select_all", &"", open_file(), &"changes.show_file",
-		&"file_history.open"]
+		&"", &"conflict.undo", &"", &"diff.copy", &"diff.select_all", &"", &"files.open", open_file(),
+		&"changes.show_file", &"file_history.open"]
 
 
 ## A match's menu in Search.
 static func search_match() -> Array:
-	return [&"file_history.open", &"", SearchIn.submenu(), SearchIn.leave_out_submenu(), &"",
+	return [&"files.open", &"file_history.open", &"", SearchIn.submenu(), SearchIn.leave_out_submenu(), &"",
 		open_file(&"search.open_file", &""), &"search.show_file", &"search.copy_path", &"", &"search.copy_results", &"search.copy_paths", &"", &"search.collapse_all",
 		&"search.expand_all"]
 
 
 ## Search's preview menu.
 static func search_preview() -> Array:
-	return [&"diff.copy", &"diff.select_all", &"", &"definition.open", &"definition.uses", &"", &"file_history.open", &"line_history.open",
-		open_file(&"search.open_file", &""), &"search.show_file"]
+	return [&"diff.copy", &"diff.select_all", &"", &"definition.open", &"definition.uses", &"", &"files.open",
+		&"file_history.open", &"line_history.open", open_file(&"search.open_file", &""), &"search.show_file"]
+
+
+## A file's menu in the Files view's tree.
+static func files_file() -> Array:
+	return [open_file(), &"diff.show_file", &"files.show_changes", &"file_history.open", FolderHistory.submenu(),
+		SearchIn.submenu(), &"diff.copy_path"]
+
+
+## A folder's menu there. It has no files header, so Collapse all folders is
+## here.
+static func files_folder(folder_path: String) -> Array:
+	return folder(folder_path, [&"tree.collapse_folders"], false)
+
+
+## A tab's menu there.
+static func files_tab() -> Array:
+	return [&"files.keep_tab", &"", open_file(), &"diff.show_file", &"file_history.open", &"diff.copy_path", &"",
+		&"files.close_tab", &"files.close_others", &"files.close_right", &"files.close_all"]
+
+
+## The menu of its file's text.
+static func files_text() -> Array:
+	return [&"diff.copy", &"diff.select_all", &"", &"definition.open", &"definition.uses", &"", &"file_history.open",
+		&"line_history.open", FolderHistory.submenu(), &"", open_file(), &"diff.show_file"]
 
 
 ## Open in ▸ for a file (`OpenWith`): the default app (`open`, named after
@@ -320,7 +345,7 @@ static func line_history_row() -> Array:
 
 ## A definition's menu in the Definitions tab; `path` is its file (absolute).
 static func definition_row(path: String) -> Array:
-	return [&"definition.file_history", &"", open_file(&"definition.open_file", &"", path),
+	return [&"definition.open_in_files", &"definition.file_history", &"", open_file(&"definition.open_file", &"", path),
 		&"definition.show_file", &"definition.copy_path"]
 
 

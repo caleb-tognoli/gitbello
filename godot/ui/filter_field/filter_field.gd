@@ -9,7 +9,9 @@ extends PanelContainer
 ## while the text has focus. Enter and Shift+Enter submit, Down leaves the
 ## field, Escape clears the text (then leaves; with `escape_cancels`, it
 ## emits `cancelled` instead); Alt+Down opens the options
-## (the `view.options` action). Controls added with `add_leading` sit
+## (the `view.options` action). `set_lead_button` puts a button
+## at the left end in place of the search icon (the version the view reads,
+## `VersionButton`). Controls added with `add_leading` sit
 ## before the text (History's path chips), and `key_handler` sees the text's
 ## keys first (a completion list). Styles are the `FilterField*` theme types.
 
@@ -41,6 +43,7 @@ var show_icon: bool = true
 ## first; true when it handled it (the field then ignores it).
 var key_handler: Callable = Callable()
 
+var _lead_button: Button = null
 var _options_button: Button = null
 var _popover: OptionsPopover = null
 ## The count on the options button (made by `add_options`).
@@ -162,6 +165,28 @@ func add_options() -> OptionsPopover:
 	_options_button.add_child(_badge)
 	_options_button.pressed.connect(open_options)
 	return _popover
+
+
+## Puts `button` at the left end in place of the search icon, a divider
+## after it (once).
+func set_lead_button(button: Button) -> void:
+	_lead_button = button
+	show_icon = false
+	theme_type_variation = _style()
+	if is_node_ready():
+		_search_icon.hide()
+	var row: Node = get_node(^"Row")
+	row.add_child(button)
+	row.move_child(button, 0)
+	var divider: VSeparator = VSeparator.new()
+	divider.theme_type_variation = &"FilterFieldDivider"
+	row.add_child(divider)
+	row.move_child(divider, 1)
+
+
+## The button at the left end, or null.
+func lead_button() -> Button:
+	return _lead_button
 
 
 ## The options popover, or null without options.
@@ -305,7 +330,16 @@ func _update_divider() -> void:
 
 
 func _update_focus() -> void:
-	theme_type_variation = &"FilterFieldFocus" if _text.has_focus() else THEME_TYPE
+	theme_type_variation = _style()
+
+
+## The field's style; with a button at its left end, the padding there is the
+## right end's.
+func _style() -> StringName:
+	var focused: bool = is_node_ready() and _text.has_focus()
+	if _lead_button != null:
+		return &"FilterFieldLeadFocus" if focused else &"FilterFieldLead"
+	return &"FilterFieldFocus" if focused else THEME_TYPE
 
 
 func _apply_theme() -> void:

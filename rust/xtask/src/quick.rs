@@ -101,6 +101,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         &["ssh", "ssh_editing", "ssh_files", "ssh_hosts"],
     ),
     ("src/runtime/files_page.rs", &["file_tree"]),
+    ("src/files_view/", &["files_view"]),
     ("src/fuzzy.rs", &[]),
     ("src/message_links.rs", &["commit_details"]),
     ("src/git/cancel.rs", &["git_runner", "jobs"]),
@@ -141,6 +142,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/repo/worktree.rs", &["worktrees"]),
     ("src/runtime/amend.rs", &["selection", "moves", "changes"]),
     ("src/runtime/commit_groups.rs", &["commit_groups"]),
+    ("src/runtime/files_view/", &["files_view"]),
     ("src/runtime/finished.rs", &["worktrees"]),
     (
         "src/runtime/history_filter.rs",

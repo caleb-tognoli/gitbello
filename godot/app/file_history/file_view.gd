@@ -41,7 +41,7 @@ const FILTER_FIELD: PackedScene = preload("res://ui/filter_field/filter_field.ts
 ## loaded: File history shows the blame).
 const SLOT: String = "file"
 ## A version's context menu.
-const VERSION_MENU_ACTIONS: Array[StringName] = [&"file_history.compare_versions", &"",
+const VERSION_MENU_ACTIONS: Array[StringName] = [&"files.open", &"", &"file_history.compare_versions", &"",
 	&"file_history.open_version", &"file_history.show_in_history", &"file_history.copy_hash", &"",
 	&"blame.toggle_skip", &"", &"file_history.restore"]
 ## The blame's slot for the minimap and the next and previous change.
@@ -50,7 +50,7 @@ const BLAME_SLOT: String = "blame"
 const BLAME_MENU_ACTIONS: Array[StringName] = [&"blame.before", &"blame.show_changes", &"line_history.open",
 	&"blame.toggle_skip", &"", &"definition.open", &"definition.uses", &"",
 	&"file_history.show_in_history", &"file_history.copy_hash", &"", &"diff.copy", &"diff.select_all", &"",
-	&"file_history.open_version"]
+	&"files.open", &"file_history.open_version"]
 ## The blame options' chips: id, icon, label and action.
 const BLAME_OPTIONS: Array[Dictionary] = [
 	{"id": "ignore_whitespace", "icon": "TextFile", "label": "Ignore whitespace",
@@ -656,6 +656,11 @@ func current_version() -> Dictionary:
 ## Whether the cursor is on the uncommitted changes.
 func on_working_row() -> bool:
 	return _list.cursor >= 0 and _list.is_working_row(_list.cursor)
+
+
+## The version shown: a commit's hash, "" for the uncommitted changes.
+func shown_version() -> String:
+	return "" if _selected == "working" else _selected
 
 
 ## The selected commits, oldest first.
@@ -1306,12 +1311,11 @@ static func _cut(text: String) -> String:
 
 
 ## Opens the picker of where the history is read from under the chip: a
-## branch, tag, recent commit or typed revision, or Current branch to follow
-## HEAD again.
+## branch, tag or commit, or Current branch to follow HEAD again.
 func choose_start() -> void:
 	if session == null or not has_history():
 		return
-	_picker.open_below(_start, true, String(_request["start"]))
+	_picker.open_below(_start, true, String(_request["start"]), String(_request.get("start_name", "")))
 
 
 ## Reads the history from the start picked (`spec`; Current branch when

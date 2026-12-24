@@ -30,7 +30,7 @@ signal worktree_move_requested(from: String, to: String, undo: bool)
 ## A missing worktree was found (see `RepoOps.worktree_located`).
 signal worktree_located(from: String, to: String)
 
-enum View { HISTORY, CHANGES, SHELVES, COMPARE, FILE, SEARCH }
+enum View { HISTORY, CHANGES, SHELVES, COMPARE, FILE, SEARCH, FILES }
 
 const SYNC_MENU: Array[StringName] = [&"sync.fetch", &"", &"sync.pull_merge", &"sync.pull_rebase", &"",
 	&"sync.push", &"sync.force_push", &"sync.create_pr", &"", &"sync.compare_versions"]
@@ -73,11 +73,11 @@ const SYNC_ICONS: Dictionary[String, StringName] = {
 ## worktree that does not show it shows its first pinned view.
 static var shared_view: View = View.HISTORY
 ## The views whose content a restart brings back (`save_views`).
-const RESTORED_VIEWS: Array[View] = [View.COMPARE, View.FILE, View.SEARCH]
+const RESTORED_VIEWS: Array[View] = [View.COMPARE, View.FILE, View.SEARCH, View.FILES]
 ## Each view's id in the saved layout (`Core.view_layout()`).
 const VIEW_IDS: Dictionary[View, String] = {
 	View.CHANGES: "changes", View.HISTORY: "history", View.SHELVES: "shelves", View.COMPARE: "compare",
-	View.FILE: "file_history", View.SEARCH: "search",
+	View.FILE: "file_history", View.SEARCH: "search", View.FILES: "files",
 }
 ## The switch's layout, read once from the config: every view in its order,
 ## and the pinned ones (always shown; the others show while open).
@@ -91,6 +91,8 @@ const GROUP: StringName = &"worktree_views"
 ## Sizes once saved per repository, read once to start the app-wide ones.
 const PANE_NAMES: Array[String] = ["sidebar_width", "shelves_files_width", "details_height", "details_files_width"]
 const OLD_SIDEBAR_NAMES: Array[String] = ["history_width", "changes_width", "shelves_width"]
+## How far from a removed line Open in Files looks for one still there.
+const KEPT_LINE_ROWS: int = 2000
 ## Why git refuses a folder for its owner (`safe.directory`).
 const UNTRUSTED_TEXT: String = "Another account owns this folder, so git won't open it."
 
@@ -112,6 +114,8 @@ var _menu_host: Window = null
 var _sync_menu: ActionMenu = ActionMenu.new()
 var _popover: BranchPopover = BranchPopover.new()
 var _switch: HBoxContainer = HBoxContainer.new()
+## Asks before Files switches version (`open_in_files`); made when first asked.
+var _version_question: FormDialog = null
 ## The switch's buttons with the view action each runs.
 var _switch_actions: Dictionary[Button, StringName] = {}
 ## Each view's button and its tab (the × of a view opened on demand).
@@ -128,8 +132,8 @@ var _shelf_count: int = -1
 ## Whether the worktree was left with saved views (`_restore_views`): then
 ## Shelves is open or closed as it was, rather than opening on its shelves.
 var _has_saved_views: bool = false
-## What Compare, File history and Search showed when the worktree was left,
-## brought back the first time each shows (`_restore_shown`).
+## What `RESTORED_VIEWS` showed when the worktree was left, brought back the
+## first time each shows (`_restore_shown`).
 var _pending_restore: Dictionary[View, Dictionary] = {}
 ## Each view's name (the English key its button shows), and whether its
 ## button shows it now: when the header row does not fit, the tabs show
@@ -153,6 +157,9 @@ var _file_view: FileView = FileView.new()
 var _search_button: Button = Button.new()
 var _search_tab: ClosableViewTab = null
 var _search: SearchView = SearchView.new()
+var _files_button: Button = Button.new()
+var _files_tab: ClosableViewTab = null
+var _files: FilesView = FilesView.new()
 ## The shared view this worktree could not show yet (Shelves before its
 ## shelves are read), shown once it can.
 var _wanted: View = View.HISTORY
@@ -232,6 +239,7 @@ func _ready() -> void:
 	_shelves_button.add_child(_shelves_badge)
 	for entry: Array in [[_changes_button, "Changes", View.CHANGES, &"view.changes", &""],
 			[_history_button, "History", View.HISTORY, &"view.history", &""],
+			[_files_button, "Files", View.FILES, &"view.files", &"files.close"],
 			[_shelves_button, "Shelves", View.SHELVES, &"view.shelves", &""],
 			[_compare_button, "Compare", View.COMPARE, &"view.compare", &"compare.close"],
 			[_file_button, "File history", View.FILE, &"view.file_history", &"file_history.close"],
@@ -265,6 +273,7 @@ func _ready() -> void:
 	_compare_tab = _tabs[View.COMPARE]
 	_file_tab = _tabs[View.FILE]
 	_search_tab = _tabs[View.SEARCH]
+	_files_tab = _tabs[View.FILES]
 	_manage_button.icon = AppTheme.icon(&"More")
 	_manage_button.theme_type_variation = &"ViewTab"
 	_manage_button.focus_mode = Control.FOCUS_NONE
@@ -277,7 +286,7 @@ func _ready() -> void:
 	row.resized.connect(_queue_fit_switch)
 	row.minimum_size_changed.connect(_queue_fit_switch)
 	resized.connect(_queue_fit_switch)
-	for pane: Control in [_file_view, _compare, _search]:
+	for pane: Control in [_file_view, _compare, _search, _files]:
 		pane.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pane.hide()
 		_changes.add_sibling(pane)
@@ -290,6 +299,7 @@ func _ready() -> void:
 		open_compare(left, right, false, "exact", "", "\"%s\"" % path))
 	_file_view.history_requested.connect(show_in_history)
 	_search.closed.connect(_on_closable_closed.bind(_search_tab, View.SEARCH))
+	_files.closed.connect(_on_closable_closed.bind(_files_tab, View.FILES))
 	add_child(_ops)
 	_ops.notice.connect(func(title_text: String, message: String) -> void: notice.emit(title_text, message))
 	_ops.open_requested.connect(func(path: String) -> void: worktree_open_requested.emit(path))
@@ -385,7 +395,8 @@ func _ready() -> void:
 			session.cancel_job(_overlay_job))
 	var panes: Array[SplitContainer] = [_history, _changes, _history.details(), _history.details().files_split(),
 			_changes.shelf_files_split(), _compare.files_split(), _compare.details_split(),
-			_compare.files_diff_split(), _file_view.files_split(), _file_view.details_split(), _search.files_split()]
+			_compare.files_diff_split(), _file_view.files_split(), _file_view.details_split(), _search.files_split(),
+			_files.files_split()]
 	for pane: SplitContainer in panes:
 		pane.drag_ended.connect(_on_split_dragged.bind(pane))
 	if not _started:
@@ -412,6 +423,10 @@ func setup(value: RepoSession) -> void:
 	_search.session = session
 	_search.feedback = feedback
 	_search.unsaved = _changes.unsaved()
+	_files.session = session
+	_files.feedback = feedback
+	# A deleted branch that both read is said to be gone once.
+	_files.lost_versions = _search.lost_versions
 	_changes.feedback = feedback
 	_changes.ops = _ops
 	_ops.session = session
@@ -552,8 +567,8 @@ func open_search(text: String = "", scope: Variant = null, paths: Variant = null
 
 ## What Search in ▸ searches from the view on screen's file menus: the
 ## commit History shows (`{oid, subject}`), Compare's right side (a commit,
-## or `{}` for the working copy), `{}` for Changes; null in Search (it keeps
-## its own).
+## or `{}` for the working copy), the version Files shows, `{}` for Changes;
+## null in Search (it keeps its own).
 func search_in_scope() -> Variant:
 	match view:
 		View.HISTORY:
@@ -562,10 +577,9 @@ func search_in_scope() -> Variant:
 				return {}
 			return {"oid": details.commit_oid(), "subject": details.summary_text()}
 		View.COMPARE:
-			var from: Dictionary = _compare.file_history_start()
-			if String(from["start"]).is_empty():
-				return {}
-			return {"oid": String(from["start"]), "subject": String(from["start_name"])}
+			return _compare.search_scope()
+		View.FILES:
+			return {} if _files.is_working() else {"oid": _files.version(), "subject": _files.version_subject()}
 		View.SEARCH:
 			return null
 	return {}
@@ -625,7 +639,7 @@ func definition_reason(on_disk: bool) -> String:
 		return "Find a definition first"
 	var source: String = String(row["source"])
 	if on_disk:
-		return "Searched a commit" if not source.is_empty() and not source.begins_with(":") else ""
+		return "Not the working copy" if not source.is_empty() and not source.begins_with(":") else ""
 	return "Not committed yet" if source.is_empty() and _search.is_untracked(String(row["path"])) else ""
 
 
@@ -679,7 +693,7 @@ func _version_of(diff: DiffView, old_side: bool) -> Dictionary:
 		var blamed: Dictionary = session.blame_info()
 		return {"path": String(blamed.get("path", "")), "source": String(blamed.get("oid", ""))}
 	if diff is SearchPreview:
-		return {"path": _search.target_path(), "source": _search.searched_rev()}
+		return {"path": _search.target_path(), "source": String(session.repo_search_preview_info().get("rev", ""))}
 	if DefinitionsTab.of(diff) != null:
 		return DefinitionsTab.of(diff).menu_row()
 	var lines_tab: LineHistoryTab = line_history_tab()
@@ -701,6 +715,8 @@ func _version_of(diff: DiffView, old_side: bool) -> Dictionary:
 		source = ":index"
 	elif kind == "commit":
 		source = String(info.get("oid", ""))
+	elif kind == "file":
+		source = _files.version_oid()
 	return {"path": String(info.get("old_path" if old_side else "path", "")), "source": source}
 
 
@@ -709,6 +725,8 @@ func _version_of(diff: DiffView, old_side: bool) -> Dictionary:
 func search_in_file() -> String:
 	if view == View.SEARCH:
 		return _search.target_path()
+	if view == View.FILES:
+		return _files.current_path()
 	return String(file_history_target().get("path", ""))
 
 
@@ -722,6 +740,174 @@ func ask_search_filter() -> void:
 
 func close_search() -> void:
 	_search.close()
+
+
+# --- Files --------------------------------------------------------------
+
+func files_view() -> FilesView:
+	return _files
+
+
+func files_button() -> Button:
+	return _files_button
+
+
+func files_close_button() -> Button:
+	return _files_tab.close
+
+
+## Shows Files on the file at `path` of version `spec` ("" for the working
+## copy, a branch's or tag's full name, or a commit's hash) called
+## `version_name` ("" for its short name), on `line` (from 1; 0 for none), in
+## the preview tab. Every way in from another view goes through here. With
+## files open in another version it asks before it switches; then it asks
+## about what is unsaved in the view on screen. Cancel changes nothing.
+func open_in_files(path: String, spec: String = "", line: int = 0, version_name: String = "") -> void:
+	if session == null or path.is_empty():
+		return
+	_take_back(View.FILES)
+	var open: Callable = _open_file_in_files.bind(path, spec, line)
+	var count: int = session.files_tabs().size()
+	if count == 0 or session.files_shows(spec):
+		open.call()
+		return
+	if _version_question == null:
+		_version_question = (load("res://ui/form_dialog/form_dialog.tscn") as PackedScene).instantiate() as FormDialog
+		add_child(_version_question)
+	var info: Dictionary = session.files_info()
+	var from: String = VersionButton.label_of(String(info["version"]),
+			String(info["name"]) if not String(info["version"]).is_empty() else "")
+	if not String(info["restoring"]).is_empty():
+		from = VersionButton.label_of(String(info["restoring"]), "")
+	_version_question.begin("Switch version in Files", "Switch", func(_values: Dictionary) -> void: open.call())
+	_version_question.narrow()
+	_version_question.set_ok_icon(AppTheme.icon(&"Files"))
+	_version_question.add_subject(&"Files", ShortHash.cut(from),
+			[{"text": tr("1 tab") if count == 1 else tr("%d tabs") % count}], "→",
+			ShortHash.cut(VersionButton.label_of(spec, version_name)))
+	_version_question.open()
+
+
+func _open_file_in_files(path: String, spec: String, line: int) -> void:
+	if session == null or _asks_to_leave(View.FILES, _open_file_in_files.bind(path, spec, line)):
+		return
+	_open_tab(View.FILES)
+	_files.open_at(spec, path, line)
+	show_view(View.FILES)
+
+
+## The question before Files switches version (for tests), or null.
+func version_question() -> FormDialog:
+	return _version_question if _version_question != null and _version_question.visible else null
+
+
+## The file Open in Files opens from the view on screen: `{path, spec (""
+## the working copy), name (the version's), line (from 1; 0 for where its tab
+## was left)}`; `{path, reason}` for a deleted one; {} without a file and in
+## Files and Shelves. Changes gives the working copy, History its commit,
+## Compare the commit it is narrowed to or its right side, File history the
+## version shown, Search the version searched. The line is the caret's while
+## the text has the focus; from a list there is none, but a match's in
+## Search. In the Definitions tab it is the selected definition's file.
+func files_target() -> Dictionary:
+	if session == null or not session.is_ready() or view in [View.FILES, View.SHELVES]:
+		return {}
+	var definitions: DefinitionsTab = definitions_tab()
+	var focus: Control = get_viewport().gui_get_focus_owner()
+	if definitions != null and focus != null and definitions.is_ancestor_of(focus):
+		return definition_files_target()
+	var path: String = ""
+	var spec: String = ""
+	var version_name: String = ""
+	var code: String = ""
+	var line: int = 0
+	var diff: DiffView = null
+	match view:
+		View.CHANGES:
+			path = String(file_history_target().get("path", ""))
+			for change: Dictionary in session.change_codes(PackedStringArray([path])):
+				code = String(change["code"])
+			diff = _focused_diff()
+		View.HISTORY:
+			var details: CommitDetails = _history.details()
+			spec = details.commit_oid()
+			version_name = details.summary_text()
+			path = details.shown_file() if not spec.is_empty() else ""
+			code = _shown_code(details.shown_diff_panel() if details.all_files() else null, details.files())
+			diff = details.shown_view()
+		View.COMPARE:
+			var scope: Dictionary = _compare.search_scope()
+			spec = String(scope.get("oid", ""))
+			version_name = String(scope.get("subject", ""))
+			path = _compare.shown_file()
+			code = _shown_code(_compare.shown_diff_panel() if _compare.all_files() else null, _compare.file_list())
+			diff = _compare.shown_view()
+		View.FILE:
+			path = _file_view.version_path()
+			spec = _file_view.shown_version()
+			var version: Dictionary = _file_view.current_version()
+			if String(version.get("oid", "")) == spec:
+				version_name = String(version.get("subject", ""))
+				code = String(version.get("code", ""))
+			diff = _file_view.blame_view()
+		View.SEARCH:
+			path = _search.target_path()
+			spec = _search.searched_rev()
+			version_name = _search.searched_subject()
+			diff = _search.preview() if not _search.is_activating() else null
+			line = _search.target_line() + 1
+	if path.is_empty():
+		return {}
+	if code == "D":
+		return {"path": path, "reason": "Deleted"}
+	if diff != null and diff.is_visible_in_tree() and diff.has_focus() and diff.cursor >= 0:
+		line = diff.cursor + 1 if view in [View.FILE, View.SEARCH] else _kept_line(diff, diff.cursor)
+	# A repository inside the worktree is listed as a folder.
+	return {"path": path.trim_suffix("/"), "spec": spec, "name": version_name, "line": line}
+
+
+## The status code of the file on screen: `panel`'s in All files mode, else
+## the row's under the cursor of `list`.
+func _shown_code(panel: DiffPanel, list: FoldingFileList) -> String:
+	if panel != null:
+		return String(panel.diff_info().get("code", ""))
+	return String(list.row(list.cursor).get("code", ""))
+
+
+## The line (from 1) of `diff`'s row `row` in the new version; for a removed
+## line the nearest one still there, 0 without one.
+func _kept_line(diff: DiffView, row: int) -> int:
+	for step: int in [1, -1]:
+		var at: int = row
+		while at >= 0 and at < diff.row_count() and absi(at - row) < KEPT_LINE_ROWS:
+			var number: int = int(diff.line(at).get("new", 0))
+			if number > 0:
+				return number
+			at += step
+	return 0
+
+
+## What Open in Files opens of the selected definition (`files_target`).
+func definition_files_target() -> Dictionary:
+	var row: Dictionary = definition_row()
+	if row.is_empty():
+		return {}
+	var source: String = String(row["source"])
+	if source.begins_with(":"):
+		source = ""
+	elif source == "HEAD":
+		source = String(session.status().get("oid", ""))
+	return {"path": String(row["path"]), "spec": source, "name": "", "line": int(row["line"])}
+
+
+## Opens `target` (`files_target`) in Files.
+func open_files_target(target: Dictionary) -> void:
+	if target.has("spec"):
+		open_in_files(String(target["path"]), String(target["spec"]), int(target["line"]), String(target["name"]))
+
+
+func close_files() -> void:
+	_files.close()
 
 
 ## A one-line text selection in the diff or blame on screen (what Search
@@ -739,6 +925,8 @@ func selected_line_text() -> String:
 			diff = _file_view.blame_view()
 		View.SEARCH:
 			diff = _search.preview()
+		View.FILES:
+			diff = _files.panel().view()
 	if diff == null or not diff.is_visible_in_tree():
 		return ""
 	if not diff.has_selection():
@@ -788,8 +976,8 @@ func close_file_history() -> void:
 ## empty without one. Changes and Shelves read from HEAD, History from the
 ## commit shown (HEAD when it is the current one), Compare from the commit
 ## it is narrowed to or its right side, the File history view from where its
-## history is, Search from the commit searched (`{reason}` for an untracked
-## file: it has no history). `line` is the file's line the diff's caret is
+## history is, Search and Files from the version they read (`{reason}` for a
+## file without history: untracked or ignored). `line` is the file's line the diff's caret is
 ## on (0-based), where a blame starts; -1 without one.
 func file_history_target() -> Dictionary:
 	if session == null or not session.is_ready():
@@ -832,8 +1020,15 @@ func file_history_target() -> Dictionary:
 			if not path.is_empty() and not reason.is_empty():
 				return {"reason": reason}
 			if not path.is_empty():
-				return {"path": path, "start": _search.searched_rev(), "start_name": _search.searched_subject(),
+				return {"path": path, "start": _search.history_start(), "start_name": _search.searched_subject(),
 					"line": _search.target_line()}
+		View.FILES:
+			path = _files.current_path()
+			diff = _files.panel().view()
+			if not path.is_empty() and not _files.file_history_reason().is_empty():
+				return {"reason": _files.file_history_reason()}
+			start = _files.history_start()
+			start_name = _files.version_subject()
 	if path.is_empty():
 		return {}
 	var line: int = -1
@@ -894,6 +1089,8 @@ func line_history_target() -> Dictionary:
 	if news.is_empty() and olds.is_empty():
 		return {"reason": "Select a line"}
 	var kind: String = String(info.get("kind", ""))
+	if kind == "file" and _files.is_new():
+		return {"reason": "No history yet"}
 	var old_side: bool = news.is_empty()
 	var source: String = ""
 	if not old_side:
@@ -904,6 +1101,8 @@ func line_history_target() -> Dictionary:
 				source = ":index"
 			"commit":
 				source = String(info.get("oid", ""))
+			"file":
+				source = _files.version_oid()
 	else:
 		match kind:
 			"unstaged":
@@ -1032,6 +1231,8 @@ func _panel_split(which: View) -> BottomSplit:
 			return _file_view.panel_split()
 		View.SEARCH:
 			return _search.panel_split()
+		View.FILES:
+			return _files.panel_split()
 	return _changes.panel_split()
 
 
@@ -1132,6 +1333,11 @@ func _go_to_lines(which: View) -> void:
 				there = _history.details().shown_file() == path or _select_file(_history.details().files(), path)
 		View.SEARCH:
 			there = _search.target_path() == path
+		View.FILES:
+			# Another version shows now: its lines are not these.
+			if _files.history_start() == String(target["start"]):
+				_files.open_file(path, false)
+				there = true
 	var until: int = Time.get_ticks_msec() + LINE_JUMP_MSEC
 	while there and Time.get_ticks_msec() < until:
 		if _show_diff_line(which, path, line, old_side):
@@ -1239,6 +1445,8 @@ func _focused_diff() -> DiffView:
 			return shelf.view() if shelf != null else null
 		View.SEARCH:
 			return _search.preview()
+		View.FILES:
+			return _files.panel().view()
 	return null
 
 
@@ -1796,11 +2004,7 @@ func _sync_explanation(id: StringName) -> String:
 ## with unsaved edits in its diff, or Search with unsaved edits in its
 ## preview, asks first (Save / Discard / Cancel).
 func show_view(which: View) -> void:
-	if view in [View.CHANGES, View.SEARCH] and which != view and has_unsaved_edits():
-		leave_edits(show_view.bind(which), func() -> void: _apply_view(view))
-		return
-	if view == View.HISTORY and which != View.HISTORY and _history.reword_dirty():
-		_history.leave_reword(show_view.bind(which), func() -> void: _apply_view(view))
+	if _asks_to_leave(which, show_view.bind(which)):
 		return
 	_has_wanted = false
 	if not is_shown(which):
@@ -1811,6 +2015,24 @@ func show_view(which: View) -> void:
 		Core.set_last_view(VIEW_IDS[view])
 	save_views()
 	focus_view()
+
+
+## Whether going to view `which` has to ask first about what is unsaved in
+## the view on screen: then `proceed` runs once that is settled (Cancel
+## leaves all as it is).
+func _asks_to_leave(which: View, proceed: Callable) -> bool:
+	if which == view:
+		return false
+	var stay: Callable = func() -> void: _apply_view(view)
+	if view in [View.CHANGES, View.SEARCH] and has_unsaved_edits():
+		# One question at a time (Search's own, about another file's match).
+		if _changes.unsaved().open_dialog() == null:
+			leave_edits(proceed, stay)
+		return true
+	if view == View.HISTORY and _history.reword_dirty():
+		_history.leave_reword(proceed, stay)
+		return true
+	return false
 
 
 ## The action of the switch's button at `index` among the shown ones
@@ -1990,7 +2212,7 @@ func _open_tab(which: View) -> void:
 	save_views()
 
 
-## Closes view `which` (its × or Close): Compare, File history and Search
+## Closes view `which` (its × or Close): Compare, File history, Search and Files
 ## end what they show (pinned, they stay with their empty state); another
 ## view opened on demand leaves the switch.
 func close_view(which: View) -> void:
@@ -2001,6 +2223,8 @@ func close_view(which: View) -> void:
 			_file_view.close()
 		View.SEARCH:
 			_search.close()
+		View.FILES:
+			_files.close()
 		_:
 			if not is_pinned(which):
 				_close_tab(which)
@@ -2020,7 +2244,7 @@ func _close_tab(which: View) -> void:
 
 
 ## Whether the current view can close: one opened on demand, or a pinned
-## Compare, File history or Search with something open.
+## Compare, File history, Search or Files with something open.
 func can_close_view() -> bool:
 	if not is_pinned(view):
 		return true
@@ -2031,6 +2255,8 @@ func can_close_view() -> bool:
 			return _file_view.has_history()
 		View.SEARCH:
 			return _search.is_open()
+		View.FILES:
+			return _files.has_content()
 	return false
 
 
@@ -2246,6 +2472,7 @@ func _apply_view(which: View) -> void:
 	_compare.visible = which == View.COMPARE
 	_file_view.visible = which == View.FILE
 	_search.visible = which == View.SEARCH
+	_files.visible = which == View.FILES
 	_changes.show_shelves_view(which == View.SHELVES)
 	# Changes and Shelves share a diff area, with a panel each.
 	for each: View in _panels:
@@ -2270,6 +2497,8 @@ func focus_view() -> void:
 		_file_view.focus_files()
 	elif view == View.SEARCH:
 		_search.focus_files()
+	elif view == View.FILES:
+		_files.focus_files()
 	elif view != View.HISTORY:
 		_changes.focus_files()
 	else:
@@ -2292,7 +2521,8 @@ func _set_sidebar_width(width: int) -> void:
 
 ## The splits whose first part is the shared left pane.
 func _sidebar_panes() -> Array[SplitContainer]:
-	return [_history, _changes, _compare.files_split(), _file_view.files_split(), _search.files_split()]
+	return [_history, _changes, _compare.files_split(), _file_view.files_split(), _search.files_split(),
+		_files.files_split()]
 
 
 func _split_key(pane: SplitContainer) -> String:
@@ -2365,8 +2595,8 @@ func _repo_key() -> String:
 # --- Saved views ----------------------------------------------------------------
 
 ## Brings back the views this worktree was left with (`Core.saved_views`):
-## the views open on demand, and what Compare, File history and Search
-## showed, each loaded the first time it shows.
+## the views open on demand, and what `RESTORED_VIEWS` showed, each loaded
+## the first time it shows.
 func _restore_views() -> void:
 	var saved: Dictionary = Core.saved_views(session.repo_path())
 	if saved.is_empty():
@@ -2389,20 +2619,29 @@ func _restore_views() -> void:
 func _restore_shown() -> void:
 	if not _pending_restore.has(view) or session == null or not session.is_ready():
 		return
-	var state: Dictionary = _pending_restore[view]
-	_pending_restore.erase(view)
-	match view:
+	_take_back(view)
+
+
+## Loads what view `which` was left with, unless it is there already.
+func _take_back(which: View) -> void:
+	if not _pending_restore.has(which):
+		return
+	var state: Dictionary = _pending_restore[which]
+	_pending_restore.erase(which)
+	match which:
 		View.COMPARE:
 			_compare.restore_state(state)
 		View.FILE:
 			_file_view.restore_state(state)
 		View.SEARCH:
 			_search.restore_state(state)
+		View.FILES:
+			_files.restore_state(state)
 
 
 ## Saves the views this worktree is left with (`Core.set_saved_views`): the
-## views open on demand and what Compare, File history and Search show,
-## with what is selected in them.
+## views open on demand and what `RESTORED_VIEWS` show, with what is
+## selected in them.
 func save_views() -> void:
 	# Commit groups a moment from being saved are saved now.
 	_changes.group_chips().save_now()
@@ -2439,6 +2678,8 @@ func _saved_state(which: View) -> Dictionary:
 			return _file_view.saved_state()
 		View.SEARCH:
 			return _search.saved_state()
+		View.FILES:
+			return _files.saved_state()
 	return {}
 
 

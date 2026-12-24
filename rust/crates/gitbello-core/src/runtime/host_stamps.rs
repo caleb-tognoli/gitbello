@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use super::files_view::files_after_quiet_poll;
 use super::repo_search::repo_search_after_status;
 use super::{after_same_status, amend, ignore, RepoState, RuntimeEvent};
 use crate::files::{self, HostStamp};
@@ -106,6 +107,7 @@ pub(super) fn apply_host_stamp(
     }
     amend::refresh_amend(scheduler, state);
     ignore::reload_ignore_rules(scheduler, state);
+    files_after_quiet_poll(state);
     if state
         .repo_search
         .as_ref()

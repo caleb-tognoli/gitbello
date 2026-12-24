@@ -68,7 +68,6 @@ func run() -> void:
 	var oid: String = details.commit_oid()
 	SearchIn.request("docs/")
 	expect_eq(search.searched_rev(), oid, "a commit's file searches that commit")
-	expect(search.filter_chips().scope_chip() != null, "with its chip")
 	expect_eq(search.filters(), PackedStringArray(["path:docs/"]), "and the folder's")
 
 	# From Search: its own scope kept.

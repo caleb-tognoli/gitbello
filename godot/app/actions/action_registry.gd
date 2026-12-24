@@ -107,6 +107,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"shelf.collapse_all": &"CollapseAll",
 	&"shelf.expand_all": &"ExpandAll",
 	&"view.options": &"Sliders",
+	&"view.version": &"GitBranch",
 	&"history.go_to_current_commit": &"GitCommit",
 	&"diff.copy": &"ActionCopy",
 	&"diff.retry": &"Reload",
@@ -179,6 +180,13 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"compare.all_changes": &"FileList",
 	&"view.file_history": &"FileHistory",
 	&"view.search": &"Search",
+	&"view.files": &"Files",
+	&"files.open": &"Files",
+	&"files.close": &"Close",
+	&"files.show_ignored": &"GitIgnore",
+	&"files.show_changes": &"FileList",
+	&"files.keep_tab": &"Pin",
+	&"files.close_tab": &"Close",
 	&"search.open": &"Search",
 	&"search.close": &"Close",
 	&"search.next_match": &"ChevronDown",
@@ -209,6 +217,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"definition.open": &"Definition",
 	&"definition.uses": &"Search",
 	&"definition.back": &"ChevronLeft",
+	&"definition.open_in_files": &"Files",
 	&"definition.file_history": &"FileHistory",
 	&"definition.open_file": &"ExternalLink",
 	&"definition.show_file": &"Folder",
@@ -466,6 +475,14 @@ const MENU_LABELS: Dictionary[StringName, String] = {
 	&"compare.restore_right": "Restore from right",
 	&"blame.before": "Blame before",
 	&"search.open": "Search in files…",
+	&"files.open": "Open in Files",
+	&"definition.open_in_files": "Open in Files",
+	&"files.show_changes": "Show changes",
+	&"files.keep_tab": "Keep open",
+	&"files.close_tab": "Close",
+	&"files.close_others": "Close others",
+	&"files.close_right": "Close tabs to the right",
+	&"files.close_all": "Close all",
 	&"search.collapse_all": "Collapse all",
 	&"search.expand_all": "Expand all",
 	&"stack.restack": "Restack…",
@@ -489,6 +506,7 @@ const CONTEXT_PREFIXES: Dictionary[String, StringName] = {
 	"file_history.": &"File history",
 	"blame.": &"File history",
 	"search.": &"Search",
+	"files.": &"Files",
 }
 ## Ids whose context differs from their prefix's.
 const CONTEXT_IDS: Dictionary[StringName, StringName] = {
@@ -500,6 +518,8 @@ const CONTEXT_IDS: Dictionary[StringName, StringName] = {
 	&"file_history.close": GLOBAL,
 	&"search.open": GLOBAL,
 	&"search.close": GLOBAL,
+	&"files.open": GLOBAL,
+	&"files.close": GLOBAL,
 	&"commit.search": &"History",
 	# The find bar's keys work over the diff's context while it is open.
 	&"diff.find_next": &"Find",
@@ -510,10 +530,18 @@ const CONTEXT_IDS: Dictionary[StringName, StringName] = {
 	# row there.
 	&"diff.replace": &"Changes",
 }
+## Actions of a view that share their key with a global one on purpose, and
+## which: while the view's action can run, the key is its own (Ctrl+W closes
+## a file in Files, else the repository tab). The pair is no conflict.
+const KEY_PARTNERS: Dictionary[StringName, StringName] = {
+	&"files.close_tab": &"tab.close",
+	&"files.next_tab": &"tab.next",
+	&"files.previous_tab": &"tab.previous",
+}
 ## Contexts shown inside others: the diff sits in Changes, History and
 ## Shelves. The resolver replaces the diff, so it overlaps only `GLOBAL`.
 const CONTEXTS_INSIDE: Dictionary[StringName, Array] = {
-	&"Diff": [&"Changes", &"History", &"Shelves", &"Compare", &"File history", &"Search"],
+	&"Diff": [&"Changes", &"History", &"Shelves", &"Compare", &"File history", &"Search", &"Files"],
 }
 
 
@@ -552,6 +580,9 @@ class Action:
 	## action has none of its own. Alt+3 shows the third view of the switch,
 	## whichever it is.
 	var shortcut_from: Callable = Callable()
+	## Returns the id of the action its shortcut runs while this one cannot
+	## (&"" for none): Open in Files without a file just shows Files.
+	var shortcut_else: Callable = Callable()
 	## The key its own list takes for it while the list has the keyboard
 	## (Delete on a shelf), shown while it has no shortcut; the registry
 	## does not handle it.
@@ -916,7 +947,8 @@ func reset_all_shortcuts() -> void:
 
 
 ## The other actions that `text` would clash with if `id` used it: those
-## with the same key in a context that can show at the same time.
+## with the same key in a context that can show at the same time, but its
+## partner (`KEY_PARTNERS`).
 func conflicts(id: StringName, text: String) -> Array[StringName]:
 	var out: Array[StringName] = []
 	var event: InputEventKey = Shortcuts.parse(text)
@@ -925,6 +957,8 @@ func conflicts(id: StringName, text: String) -> Array[StringName]:
 		return out
 	for other: StringName in _actions:
 		if other == id or not contexts_overlap(action.context, _actions[other].context):
+			continue
+		if KEY_PARTNERS.get(id, &"") == other or KEY_PARTNERS.get(other, &"") == id:
 			continue
 		for shortcut: InputEventKey in _shortcut_events(other):
 			if Shortcuts.matches(event, shortcut):
@@ -950,17 +984,33 @@ func release_shortcut(id: StringName, text: String) -> void:
 
 ## The action whose shortcut `event` presses, or &"".
 func action_for_event(event: InputEventKey) -> StringName:
+	# A view's action goes before the global one it shares its key with.
+	for id: StringName in KEY_PARTNERS:
+		if _actions.has(id) and _is_pressed(id, event) and _actions[id].is_enabled():
+			return id
 	# Actions may share a key (Ctrl+Z undoes a discard or a conflict choice):
 	# the first enabled one wins.
 	var first: StringName = &""
 	for id: StringName in _actions:
-		for shortcut: InputEventKey in _shortcut_events(id):
-			if Shortcuts.matches(event, shortcut):
-				if _actions[id].is_enabled():
-					return id
-				if first == &"":
-					first = id
+		if not _is_pressed(id, event):
+			continue
+		if _actions[id].is_enabled():
+			return id
+		if first == &"":
+			first = id
+	if first != &"" and _actions[first].shortcut_else.is_valid():
+		var instead: StringName = _actions[first].shortcut_else.call()
+		if instead != &"":
+			return instead
 	return first
+
+
+## Whether `event` presses a shortcut of `id`.
+func _is_pressed(id: StringName, event: InputEventKey) -> bool:
+	for shortcut: InputEventKey in _shortcut_events(id):
+		if Shortcuts.matches(event, shortcut):
+			return true
+	return false
 
 
 ## Text fields swallow most keys. Before the focused one sees a key, run the

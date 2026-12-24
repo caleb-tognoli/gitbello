@@ -167,7 +167,7 @@ impl SideImage {
         }
     }
 
-    fn from_bytes(format: ImageFormat, bytes: Vec<u8>, id: String) -> Self {
+    pub(crate) fn from_bytes(format: ImageFormat, bytes: Vec<u8>, id: String) -> Self {
         let size = bytes.len() as u64;
         if !format.matches(&bytes) {
             return Self::Unreadable { size };
@@ -269,7 +269,7 @@ pub fn reads_early(target: &DiffTarget) -> bool {
     ImageFormat::for_path(&target.path).is_some()
         && !matches!(
             target.kind,
-            DiffKind::ConflictSide { .. } | DiffKind::Interdiff
+            DiffKind::ConflictSide { .. } | DiffKind::Interdiff | DiffKind::File
         )
 }
 

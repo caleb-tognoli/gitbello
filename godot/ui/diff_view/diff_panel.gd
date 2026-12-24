@@ -31,6 +31,9 @@ extends VBoxContainer
 ## not apply, and Show minimap; its badge shows while whitespace changes
 ## are hidden. An image whose sides decode to the same pixels gets a Same
 ## pixels chip after its sizes.
+## The Files view shows a whole file in one (`make_file`): the header has the
+## path with its version's chip, Text and Preview for Markdown, a find button
+## and only Show minimap in its options.
 
 const GROUP: StringName = &"diff_panels"
 ## Nodes told `diff_mode_changed(viewer)` after a mode is chosen (a
@@ -47,6 +50,11 @@ const MODES: Dictionary[String, Array] = {
 	"image:onion": [&"ImageOnion", "Onion skin", "New image over the old one, faded with the slider or Left/Right"],
 	"image:swipe": [&"ImageSwipe", "Swipe", "Drag the divider: old image on its left, new on its right"],
 	"image:difference": [&"ImageDifference", "Difference", "Changed pixels highlighted"],
+}
+## The modes of a file shown without changes (`make_file`), by mode.
+const FILE_MODES: Dictionary[String, Array] = {
+	"unified": [&"TextFile", "Text", "The file as it is written"],
+	"preview": [&"MarkdownPreview", "Preview", "The document as it reads"],
 }
 ## Decoded images kept, by side `id` (most recent last).
 const IMAGE_CACHE: int = 6
@@ -110,6 +118,8 @@ signal collapse_toggled()
 signal header_menu_requested(at: Vector2)
 ## A card's check box was clicked: include its whole file or leave it out.
 signal card_pick_toggled(include: bool)
+## A file panel's version chip was clicked (`make_file`).
+signal version_requested()
 ## A card's sideways bar showed or hid, so the room under its last line
 ## changed (`card_bar_room`).
 signal card_bar_toggled()
@@ -153,6 +163,11 @@ var _files_page: FilesPage = null
 ## A card of `DiffStream` (`make_card`): a chevron leads the header, an
 ## outer scroll drives the lines, and there is no scroll column or minimap.
 var is_card: bool = false
+## A panel of the Files view (`make_file`): it shows whole files, not diffs.
+var is_file: bool = false
+## A file panel's path with its version's chip, and its find button.
+var _versioned_path: VersionedPath = null
+var _find_button: Button = null
 var _chevron: Button = null
 var _card_check: PickBox = null
 var _collapsed: bool = false
@@ -226,6 +241,10 @@ var _info: Dictionary = {}
 var _viewer: String = "none"
 var _modes: PackedStringArray = PackedStringArray()
 var _mode: String = ""
+## A mode shown in place of the saved one, where the diff offers it, until
+## one is chosen; "" for the saved one. A Markdown file opened at a line
+## shows its text.
+var mode_once: String = ""
 var _image_view: ImageDiffView = ImageDiffView.new()
 ## The binary conflict card's ours | theirs previews.
 var _preview: ImageDiffView = ImageDiffView.new()
@@ -378,6 +397,57 @@ func make_card() -> void:
 		card_bar_toggled.emit())
 	show_collapsed(false)
 	_apply_theme()
+
+
+## Makes this panel show whole files (once, when ready).
+func make_file() -> void:
+	if is_file:
+		return
+	is_file = true
+	_view.number_columns = 1
+	var row: HBoxContainer = _path.get_parent() as HBoxContainer
+	_versioned_path = VersionedPath.new()
+	_versioned_path.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_versioned_path.path.path_links = true
+	_versioned_path.path.path_clicked.connect(FolderHistory.request)
+	_versioned_path.chip.pressed.connect(version_requested.emit)
+	_path.add_sibling(_versioned_path)
+	_path.hide()
+	_layout_gap.hide()
+	_find_button = Button.new()
+	_find_button.icon = AppTheme.icon(&"Search")
+	_find_button.focus_mode = Control.FOCUS_NONE
+	_find_button.theme_type_variation = &"DetailsIconButton"
+	_find_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_find_button.pressed.connect(func() -> void: Actions.run_action(&"diff.find", _find_button))
+	_find_button.hide()
+	row.add_child(_find_button)
+	row.move_child(_find_button, _options_button.get_index())
+	_options.set_heading(0, "File")
+	_options.control(OPTION_WHITESPACE).hide()
+	_update_layout_tooltips()
+
+
+## A file panel's path and version chip.
+func versioned_path() -> VersionedPath:
+	return _versioned_path
+
+
+func find_button() -> Button:
+	return _find_button
+
+
+## A file panel's card in place of a file it cannot show: `heading` under
+## `icon`, with a button calling `pressed` when `button_label` is given. The
+## header keeps the file's path and status.
+func show_file_card(path: String, code: String, icon: StringName, heading: String, button_label: String = "",
+		pressed: Callable = Callable(), button_icon: StringName = &"") -> void:
+	clear()
+	_show_code(code)
+	_show_path(path, "", -1)
+	_message.hide()
+	_empty.show_compact(icon, heading, button_label, pressed, button_icon)
+	_empty.show()
 
 
 ## Shows or hides the line between files on the card header's top edge.
@@ -926,7 +996,6 @@ func _notification(what: int) -> void:
 		_apply_theme()
 	elif what == NOTIFICATION_TRANSLATION_CHANGED:
 		_update_layout_tooltips()
-		_options_button.tooltip_text = tr("Diff options")
 		_update_same_pixels()
 		if not _info.is_empty():
 			show_info(_info)
@@ -939,11 +1008,14 @@ func _notification(what: int) -> void:
 
 func _update_layout_tooltips() -> void:
 	_retry.text = tr("Retry")
+	_options_button.tooltip_text = tr("Options") if is_file else tr("Diff options")
+	if _find_button != null:
+		_find_button.tooltip_text = Actions.tooltip(&"diff.find")
 	var shortcut: String = Actions.shortcut_text(&"diff.cycle_mode")
 	var cycle: ActionRegistry.Action = Actions.get_action(&"diff.cycle_mode")
 	for child: Node in _switch.get_children():
 		var button: Button = child as Button
-		var entry: Array = MODES.get("%s:%s" % [_viewer, String(button.get_meta(&"mode"))], [])
+		var entry: Array = _mode_entry(String(button.get_meta(&"mode")))
 		if entry.is_empty():
 			continue
 		var tip: String = TooltipCard.text_for(tr(String(entry[1])), "", PackedStringArray([tr(String(entry[2]))]))
@@ -951,6 +1023,11 @@ func _update_layout_tooltips() -> void:
 			tip += "\n%s%s%s" % [cycle.menu_label, TooltipCard.SHORTCUT_SEPARATOR, shortcut]
 		button.tooltip_text = tip
 
+
+
+## Icon, title and description of `mode_id` in this panel's viewer, or [].
+func _mode_entry(mode_id: String) -> Array:
+	return FILE_MODES.get(mode_id, []) if is_file else MODES.get("%s:%s" % [_viewer, mode_id], [])
 
 
 ## The diff info shown (`RepoSession.diff_info`'s shape), or empty.
@@ -1024,6 +1101,7 @@ func choose_mode(mode_id: String) -> void:
 ## Shows `viewer_id`'s saved mode again (after it changed) if it is the viewer shown.
 func apply_saved_mode(viewer_id: String) -> void:
 	if viewer_id == _viewer:
+		mode_once = ""
 		var previewed: bool = _markdown.visible
 		_set_offered(_viewer, _modes)
 		# Preview and the lines are drawn by different views.
@@ -1081,6 +1159,8 @@ func _set_offered(viewer_id: String, offered: PackedStringArray) -> void:
 	_modes = offered
 	var saved: String = Core.diff_mode(viewer_id) if viewer_id != "none" else ""
 	_mode = saved if saved in offered else (offered[0] if not offered.is_empty() else "")
+	if mode_once in offered:
+		_mode = mode_once
 	if rebuild:
 		_build_switch()
 	for child: Node in _switch.get_children():
@@ -1113,7 +1193,7 @@ func _build_switch() -> void:
 		else:
 			button.theme_type_variation = &"IconSegmentMiddle"
 		button.set_meta(&"mode", id)
-		var entry: Array = MODES.get("%s:%s" % [_viewer, id], [])
+		var entry: Array = _mode_entry(id)
 		if not entry.is_empty():
 			button.icon = AppTheme.icon(entry[0])
 		button.pressed.connect(func() -> void:
@@ -1215,6 +1295,8 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	_show_header_counts({})
 	_show_whole_button(false, false)
 	_options_button.hide()
+	if is_file:
+		_find_button.hide()
 	_base_button.hide()
 	_show_conflict_bar(0, PackedStringArray())
 	_show_side_bar({}, PackedStringArray())
@@ -1331,7 +1413,7 @@ func show_info(info: Dictionary) -> void:
 				_hide_images()
 				_hide_markdown()
 				_hide_message()
-				_loading.show_loading(true, tr("Loading diff…"))
+				_loading.show_loading(true, tr("Loading file…") if is_file else tr("Loading diff…"))
 			else:
 				_loading.show_loading(false, tr("Updating…"))
 			return
@@ -1343,7 +1425,8 @@ func show_info(info: Dictionary) -> void:
 			_hide_markdown()
 			_show_whole_button(false, false)
 			_show_side_bar({}, PackedStringArray())
-			show_message(tr("Cannot show this diff.\n%s") % tr(String(error.get("message", error.get("title", "")))))
+			show_message((tr("Cannot show this file.\n%s") if is_file else tr("Cannot show this diff.\n%s"))
+					% tr(String(error.get("message", error.get("title", "")))))
 			_retry.show()
 			_options_button.hide()
 			_set_offered("none", PackedStringArray())
@@ -1385,6 +1468,10 @@ func _show_ready(info: Dictionary, key: String, code: String, notes: PackedStrin
 			_show_conflict(info, keep)
 		"text", "combined", "empty" when bool(info.get("eol_only", false)) and not _eol_full.has(key):
 			_show_eol_card(info, content, code)
+		"text" when is_file and int(info["line_count"]) == 0:
+			_hide_markdown()
+			_view.show_lines(0, 0, false)
+			show_empty(&"TextFile", "Empty file")
 		"text", "combined":
 			if showing_preview() and content == "text":
 				_show_markdown(info.get("markdown", {}), keep)
@@ -1979,6 +2066,11 @@ func _show_options(info: Dictionary) -> void:
 	_whitespace_reason = whitespace_reason(info)
 	_options_button.visible = _viewer != "image" and String(info.get("viewer", "")) != "image" \
 			and String(info.get("state", "none")) not in ["none", "error"]
+	if is_file:
+		_find_button.visible = _options_button.visible
+		# Find works on the text, not on the document drawn; the button keeps
+		# its place so the mode picker does not move.
+		_find_button.disabled = showing_preview()
 	update_options()
 
 
@@ -2022,7 +2114,8 @@ func same_pixels_chip() -> Label:
 
 
 func _show_whole_button(shown: bool, pressed: bool) -> void:
-	_whole_button.visible = shown
+	# A file of the Files view is always whole.
+	_whole_button.visible = shown and not is_file
 	_whole_button.set_pressed_no_signal(pressed)
 	var tip: String = tr("Show only the changes") if pressed else tr("Show the whole file")
 	_whole_button.tooltip_text = TooltipCard.text_for(tip, Actions.shortcut_text(&"diff.toggle_whole_file"))
@@ -2266,6 +2359,10 @@ func _write_path(path: String, original: String, similarity: int) -> void:
 	if path != String(_path_shown[0]):
 		OpenWith.prefetch(OpenWith.absolute(self, path))
 	_path_shown = [path, original, similarity]
+	if is_file:
+		_versioned_path.show_path(path)
+		_versioned_path.path.tooltip_text = path
+		return
 	_path.clear()
 	if bool(_info.get("message", false)):
 		# Compare's Versions mode: an edited commit's message, not a file.

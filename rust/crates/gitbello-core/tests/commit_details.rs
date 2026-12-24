@@ -181,6 +181,42 @@ fn details_of_root_normal_rename_and_merge_commits() {
         .recent_commits(empty.path(), 20, &CancelToken::new())
         .unwrap()
         .is_empty());
+
+    // The commit a typed revision names; an unknown one is no error, a
+    // folder that is no repository is.
+    let find = |rev: &str| {
+        b.find_commit(repo.path(), rev, &CancelToken::new())
+            .unwrap()
+    };
+    let parent = find("HEAD~1").expect("a commit");
+    assert_eq!(parent.oid, recent[1].0);
+    assert_eq!(parent.subject, "Merge side");
+    assert_eq!(find(&parent.oid[..9]), Some(parent));
+    assert_eq!(find("HEAD").expect("a commit").author, recent[0].2);
+    let searched = find("HEAD^{/^Merge..ide}").expect("a commit");
+    assert_eq!(searched.subject, "Merge side");
+    for unknown in ["v9.9", "HEAD~99", "", "--all", "HEAD:a.txt", "deadbeef"] {
+        assert_eq!(find(unknown), None, "{unknown}");
+    }
+    // Several commits are no version, whatever they end at.
+    for several in [
+        "HEAD~1..HEAD",
+        "HEAD~1...HEAD",
+        "..HEAD",
+        "HEAD~1..",
+        "HEAD^{/Merge}..HEAD",
+        "HEAD~1..HEAD^{/Merge}",
+        "^HEAD~1",
+        "HEAD^!",
+        "HEAD^@",
+        "HEAD^-",
+    ] {
+        assert_eq!(find(several), None, "{several}");
+    }
+    let outside = repo.non_repo_dir();
+    assert!(b
+        .find_commit(&outside, "HEAD", &CancelToken::new())
+        .is_err());
 }
 
 #[test]

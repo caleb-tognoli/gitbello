@@ -1958,6 +1958,34 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 		panel_tab.border_color = state[2]
 		panel_tab.border_width_top = 2
 		theme.set_stylebox(state[0], &"BottomPanelTabs", panel_tab)
+	# The Files view: its tree's marks, and the open files' tabs, which look
+	# like the panel's, a preview tab's name in italics.
+	theme.set_color(&"current_color", &"FilesTree", Color(p.text, 0.07))
+	theme.set_color(&"changed_bg", &"FilesTree", Color(p.modified, 0.2))
+	for state: Array in [[&"tab_selected", p.background, p.accent], [&"tab_hovered", Color(p.text, 0.06), Color.TRANSPARENT],
+			[&"tab_unselected", Color.TRANSPARENT, Color.TRANSPARENT]]:
+		var file_tab: StyleBoxFlat = _box(state[1], 0, Vector4(10, 4, 6, 4))
+		file_tab.border_color = state[2]
+		file_tab.border_width_top = 2
+		theme.set_stylebox(state[0], &"FileTabs", file_tab)
+	theme.set_font(&"preview_font", &"FileTabs", italic_font())
+	theme.set_font_size(&"folder_font_size", &"FileTabs", 11)
+	theme.set_color(&"font_color", &"FileTabs", p.text_muted)
+	theme.set_color(&"current_font_color", &"FileTabs", p.text)
+	theme.set_color(&"folder_color", &"FileTabs", Color(p.text_muted, 0.8))
+	theme.set_color(&"line_color", &"FileTabs", p.border)
+	theme.set_color(&"background_color", &"FileTabs", p.surface)
+	theme.set_color(&"drop_color", &"FileTabs", p.accent)
+	theme.set_color(&"close_hover_color", &"FileTabs", p.hover)
+	theme.set_constant(&"height", &"FileTabs", 30)
+	theme.set_constant(&"gap", &"FileTabs", 6)
+	theme.set_constant(&"close_size", &"FileTabs", 16)
+	theme.set_constant(&"max_tab_width", &"FileTabs", 260)
+	_variation(theme, &"OpenFilesPopover", &"PopupPanel")
+	theme.set_stylebox(&"panel", &"OpenFilesPopover", _box(p.surface, 6, Vector4(4, 4, 4, 4), p.border, 1))
+	theme.set_constant(&"width", &"OpenFilesPopover", 300)
+	theme.set_constant(&"max_rows", &"OpenFilesPopover", 16)
+	theme.set_constant(&"padding", &"OpenFilesPopover", 8)
 	# Panes: the left columns, a status line, details
 	_variation(theme, &"PaneColumn", &"VBoxContainer")
 	theme.set_constant(&"separation", &"PaneColumn", 0)
@@ -2241,8 +2269,10 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	# Where File history reads from, a chip that opens the picker: muted while
 	# it follows the current branch, in the accent once read from elsewhere.
 	var start_margins: Vector4 = Vector4(6, 1, 4, 1)
+	# The version a preview shows is a chip of the same accent.
 	for chip: Array in [[&"FileHistoryStart", p.text_muted, p.text_muted, p.text],
-			[&"FileHistoryStartFixed", p.accent, p.accent_text, p.accent_text]]:
+			[&"FileHistoryStartFixed", p.accent, p.accent_text, p.accent_text],
+			[&"VersionChip", p.accent, p.accent_text, p.accent_text]]:
 		var type: StringName = chip[0]
 		var tint: Color = chip[1]
 		_variation(theme, type, &"Button")
@@ -2268,6 +2298,12 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	filter_focus.border_width_bottom = 2
 	_variation(theme, &"FilterFieldFocus", &"FilterField")
 	theme.set_stylebox(&"panel", &"FilterFieldFocus", filter_focus)
+	# With a button at its left end (the version read), padded as at the right.
+	for field: Array in [[&"FilterFieldLead", filter], [&"FilterFieldLeadFocus", filter_focus]]:
+		var padded: StyleBoxFlat = (field[1] as StyleBoxFlat).duplicate() as StyleBoxFlat
+		padded.content_margin_left = padded.content_margin_right
+		_variation(theme, field[0], &"FilterField")
+		theme.set_stylebox(&"panel", field[0], padded)
 	theme.set_color(&"icon_color", &"FilterField", p.text_muted)
 	theme.set_constant(&"icon_size", &"FilterField", 14)
 	_variation(theme, &"FilterFieldRow", &"HBoxContainer")
@@ -2347,6 +2383,7 @@ static func _add_changes_p3(theme: Theme, p: Palette) -> void:
 	theme.set_font_size(&"font_size", &"SuggestionButton", 15)
 	theme.set_constant(&"h_separation", &"SuggestionButton", 10)
 	theme.set_constant(&"button_width", &"EmptyState", 340)
+	theme.set_constant(&"title_margin", &"EmptyState", 12)
 	theme.set_constant(&"logo_size", &"EmptyState", 96)
 	theme.set_constant(&"icon_size", &"EmptyState", 48)
 	theme.set_constant(&"compact_icon_size", &"EmptyState", 36)

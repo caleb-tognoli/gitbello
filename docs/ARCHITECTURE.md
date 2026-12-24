@@ -202,7 +202,7 @@ Models (`RepoStatus`, `FileChange`, `Ref`, `Worktree`, `Commit`, `Hunk`, `StashE
   scene uses it, so smoke tests and screenshot scripts keep their windows where they
   put them.
 - **Launch:** the main scene is `Boot`, a loading shell drawn at once while `main.tscn` loads on a thread; saved repository tabs come back pending and open one by one, the shown one first, and Main's windows and Activity load on first use ([STARTUP.md](STARTUP.md)).
-- **Shell:** `Main` holds the tab strip (repo tabs plus at most one Home tab, always last) and the menu bar. A `RepoTab` holds the worktree strip (hidden without linked worktrees) and one `WorktreeView` per opened worktree (its Changes, History, Shelves, Compare and File history views). Two tabs found to be one repository merge. Jobs report to `Feedback` through `RepoOps`, with the control that started the flow (see UX.md, Feedback).
+- **Shell:** `Main` holds the tab strip (repo tabs plus at most one Home tab, always last) and the menu bar. A `RepoTab` holds the worktree strip (hidden without linked worktrees) and one `WorktreeView` per opened worktree (its Changes, History, Files, Shelves, Compare, File history and Search views). Two tabs found to be one repository merge. Jobs report to `Feedback` through `RepoOps`, with the control that started the flow (see UX.md, Feedback).
 - **Custom controls** (in `godot/ui/`):
   - **`VirtualList`:** draws only visible rows with `_draw()`, handles selection, keyboard navigation, multi-select and context menus, and rows of other heights (`row_top`, `row_extent`, `row_at_offset`). It is the base for the commit list, file lists, the diff and the blame.
   - **`GraphView`:** draws lanes and nodes for visible rows from the lane data supplied by core, inside the commit list.
@@ -353,6 +353,7 @@ Open in ▸ names the apps the OS lists for a file's type (`gitbello_core::open_
 - [HISTORY.md](HISTORY.md): history rows, refs, authors and avatars, search, file history and blame.
 - [COMPARE.md](COMPARE.md): comparing branches, commits and the working copy.
 - [SEARCH.md](SEARCH.md): searching the text of the files (`git grep`).
+- [FILES_VIEW.md](FILES_VIEW.md): the files of the working copy, a branch, a tag or a commit as a tree with tabs, and Open in Files from the other views.
 - [DEFINITIONS.md](DEFINITIONS.md): finding where a name in a diff is defined and what uses it.
 - [ACTIVITY.md](ACTIVITY.md): a week of your work across the library and the work left behind.
 - [MENUS_AND_TOOLTIPS.md](MENUS_AND_TOOLTIPS.md): `ActionMenu`, the menu bar, undo, tooltip cards, options popovers, Settings → Keyboard.

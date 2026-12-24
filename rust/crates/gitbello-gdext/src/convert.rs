@@ -23,6 +23,9 @@ use gitbello_core::diff::{
 };
 use gitbello_core::file_history::FileVersion;
 use gitbello_core::file_tree::{FileTree, TreeFolder};
+use gitbello_core::files_view::open_file::OpenKind;
+use gitbello_core::files_view::tabs::TabId;
+use gitbello_core::files_view::version::Version;
 use gitbello_core::folded::{FoldGroup, FoldedGroup};
 use gitbello_core::git::{GitError, GitErrorKind};
 use gitbello_core::highlight::{DiffStates, LineState, Syntax, TokenKind};
@@ -40,7 +43,7 @@ use gitbello_core::repo::{
 };
 use gitbello_core::runtime::ReplaceSummary;
 use gitbello_core::runtime::{
-    BlameState, CompareState, ConflictState, DiffState, FileHistoryState, FileSelection,
+    BlameState, CompareState, ConflictState, DiffState, FileHistoryState, FileSelection, FilesView,
     RepoSearch, RepoState, SearchRow, TagRow, WorkingVersion,
 };
 use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
@@ -1641,6 +1644,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
         DiffKind::Commit | DiffKind::Interdiff => "commit",
         DiffKind::Working => "working",
         DiffKind::ConflictSide { .. } => "conflict_side",
+        DiffKind::File => "file",
     };
     let mut info = vdict! {
         "path" => &path_str(&target.path),
@@ -1697,7 +1701,12 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
                 DiffContent::Text | DiffContent::Combined => (-1, -1, -1),
             };
             // No lines: a rename or mode change without edits shows a card.
-            let content = if diff.line_count() == 0 && diff.content == DiffContent::Text {
+            // The Files view's open file never has any: its lines are the
+            // file's own.
+            let content = if diff.line_count() == 0
+                && diff.content == DiffContent::Text
+                && target.kind != DiffKind::File
+            {
                 "empty"
             } else {
                 diff_content_id(diff.content)
@@ -1726,6 +1735,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
             info.set("bytes", bytes);
             let offered = match target.kind {
                 DiffKind::Interdiff => viewer::offered_patch(diff),
+                DiffKind::File => viewer::offered_file(diff, &target.path, state.images()),
                 _ => viewer::offered(diff, &target.path),
             };
             set_offered(&mut info, &offered);
@@ -1748,6 +1758,134 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
         }
     }
     info
+}
+
+/// `{visible, version, name, working, ref, oid, pending, restoring, path, tab,
+/// kind, link, bytes, submodule}` of the Files view. `version` is what
+/// `files_set_version` takes to show it again, `name` what to show (both ""
+/// for the working copy, `working`), `ref` the branch or tag followed and
+/// `oid` the commit; `pending` whether a version asked for is not resolved
+/// yet, `restoring` the one a restored state waits for ("" for none).
+/// The rest is of the current tab: its `path` and `tab` id (-1 for none),
+/// and the file's `kind`: "" until it is read, `text`, `image`, `binary`,
+/// `too_large` (`bytes` of it), `missing`, `submodule` (at commit
+/// `submodule`) or `repo`; a `link`'s text is where it points, and git
+/// leaves an `ignored` one out, in the working copy. Its lines and load state are those of diff slot `files` (`slot_diff_info`, …).
+pub fn files_info(files: Option<&FilesView>) -> VarDictionary {
+    let none = Version::default();
+    let version = files.map_or(&none, FilesView::version);
+    let tab = files.and_then(|f| f.tabs().current());
+    let kind = files.and_then(FilesView::file_kind);
+    let bytes = match kind {
+        Some(OpenKind::Binary { bytes } | OpenKind::TooLarge { bytes }) => {
+            i64::try_from(*bytes).unwrap_or(i64::MAX)
+        }
+        _ => -1,
+    };
+    let submodule = match kind {
+        Some(OpenKind::Submodule { oid }) => oid.as_str(),
+        _ => "",
+    };
+    vdict! {
+        "visible" => files.is_some_and(FilesView::is_visible),
+        "version" => &gstr(version.spec()),
+        "name" => &gstr(version.display_name()),
+        "working" => version.is_working_copy(),
+        "ref" => &gstr(version.ref_name().unwrap_or_default()),
+        "oid" => &gstr(version.oid().unwrap_or_default()),
+        "pending" => files.is_some_and(|f| f.pending_version().is_some()),
+        "restoring" => &gstr(files.and_then(FilesView::restoring_version).unwrap_or_default()),
+        "path" => &gstr(tab.map_or("", |t| t.path.as_str())),
+        "tab" => tab.map_or(-1, |t| tab_id(t.id)),
+        "kind" => kind.map_or("", OpenKind::id),
+        "link" => files.is_some_and(FilesView::file_is_link),
+        "ignored" => files.is_some_and(FilesView::file_is_ignored),
+        "bytes" => bytes,
+        "submodule" => &gstr(submodule),
+    }
+}
+
+fn tab_id(id: TabId) -> i64 {
+    i64::try_from(id).unwrap_or(-1)
+}
+
+/// See `RepoSession.files_tabs`.
+pub fn files_tabs(files: &FilesView) -> Array<VarDictionary> {
+    let current = files.tabs().current().map(|t| t.id);
+    let tabs = files.tabs().all().iter();
+    tabs.map(|tab| {
+        vdict! {
+            "id" => tab_id(tab.id),
+            "path" => &gstr(&tab.path),
+            "preview" => tab.preview,
+            "current" => Some(tab.id) == current,
+            "view" => &gstr(&tab.view),
+        }
+    })
+    .collect()
+}
+
+/// `{rows, files, loading, error, filter, matches}` of the Files view's
+/// tree: how many rows it shows, how many files the version has (what
+/// ignored folders hold left out), whether its files are still being listed
+/// (the rows are the ones before meanwhile), why they could not be (`error`
+/// as in `Core.git_error`, else empty), the filter as typed and how many
+/// files match it.
+pub fn files_tree_info(files: Option<&FilesView>) -> VarDictionary {
+    let Some(files) = files else {
+        return vdict! {
+            "rows" => 0i64,
+            "files" => 0i64,
+            "loading" => false,
+            "error" => &VarDictionary::new(),
+            "filter" => "",
+            "matches" => 0i64,
+        };
+    };
+    let error = files.tree_error().map(error_dict).unwrap_or_default();
+    vdict! {
+        "rows" => to_i64(files.rows().len()),
+        "files" => to_i64(files.file_count()),
+        "loading" => files.is_tree_loading(),
+        "error" => &error,
+        "filter" => &gstr(files.filter()),
+        "matches" => to_i64(files.match_count()),
+    }
+}
+
+/// Rows `start..start + count` of the Files view's tree: `{kind, path, name,
+/// depth, open, loading, error, ignored, code, original_path, changed,
+/// current}`. `kind` is `folder`, `file`, `link`, `submodule` or `repo` (only
+/// a folder opens); `name` holds several folders (`a/b`) when each holds just
+/// the next, and `path` is the deepest one's. `loading` and `error` (a text)
+/// are of an open ignored folder's read. `code` is a file's status (`M`,
+/// `A`, `?`, `R` from `original_path`…, "" for none), `changed` how many
+/// changed files a folder holds, and `current` marks the current tab's file.
+pub fn files_tree_rows(files: &FilesView, start: usize, count: usize) -> Array<VarDictionary> {
+    let current = files.tabs().current().map(|t| t.path.as_str());
+    let rows = files.rows();
+    let end = start.saturating_add(count).min(rows.len());
+    rows[start.min(end)..end]
+        .iter()
+        .map(|row| {
+            let mark = files.mark(row);
+            let original = mark.and_then(|m| m.original_path.as_deref());
+            vdict! {
+                "kind" => row.kind.id(),
+                "path" => &gstr(&row.path),
+                "name" => &gstr(&row.name),
+                "depth" => to_i64(row.depth),
+                "open" => row.open,
+                "loading" => row.loading,
+                "error" => &gstr(row.error.as_deref().unwrap_or_default()),
+                "ignored" => row.ignored,
+                "code" => mark.map_or("", |m| m.code),
+                "original_path" => &gstr(original.unwrap_or_default()),
+                "changed" => to_i64(files.changed_in(row)),
+                "current" => current == Some(row.path.as_str()),
+            }
+        })
+        .collect()
 }
 
 /// `{blocks, total, changes, can_expand, too_large, limit, images,
@@ -2909,6 +3047,7 @@ pub fn search_info(search: Option<&RepoSearch>) -> VarDictionary {
         "error" => &error,
         "text" => &gstr(&query.text),
         "rev" => &gstr(query.rev.as_deref().unwrap_or_default()),
+        "working" => search.shows_working_copy(),
         "files" => to_i64(files),
         "lines" => to_i64(lines),
         "context_lines" => to_i64(context_lines),

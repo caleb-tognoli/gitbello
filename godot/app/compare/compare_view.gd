@@ -693,7 +693,7 @@ func pick_side(which: String) -> void:
 	_picking = which
 	var right: bool = which == "right"
 	var current: String = String(_request["right"] if right else _request["left"])
-	_picker.open_below(_right_button if right else _left_button, right, current)
+	_picker.open_below(_right_button if right else _left_button, right, current, _side_name(which))
 
 
 func picker() -> ComparePicker:
@@ -1078,6 +1078,25 @@ func current_files() -> PackedStringArray:
 		return _files.folder_paths(_files.cursor)
 	var path: String = current_file()
 	return PackedStringArray([path]) if not path.is_empty() else PackedStringArray()
+
+
+## The version of the files on the right, for Search in ▸: `{oid, subject}` as
+## Search keeps it (a branch or tag by its full name, so it is followed), `{}`
+## for the working copy.
+func search_scope() -> Dictionary:
+	var from: Dictionary = file_history_start()
+	if String(from["start"]).is_empty():
+		return {}
+	var asked: String = String(_request.get("right", ""))
+	if focused_commit().is_empty() and session != null:
+		for ref: Dictionary in session.branch_refs():
+			if asked in [String(ref["short_name"]), String(ref["name"])]:
+				return {"oid": String(ref["name"]), "subject": String(ref["short_name"])}
+		for tag: Dictionary in session.tags():
+			var full: String = VersionButton.TAGS + String(tag["name"])
+			if asked in [String(tag["name"]), full]:
+				return {"oid": full, "subject": String(tag["name"])}
+	return {"oid": String(from["start"]), "subject": String(from["start_name"])}
 
 
 ## Where the current file's history is read from: `{start, start_name}`,

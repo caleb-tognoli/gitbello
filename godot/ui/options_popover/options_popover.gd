@@ -43,6 +43,8 @@ var _texts: Array[Array] = []
 ## The flow rows of chips and the scrolls of check rows, sized in `_fit`.
 var _flows: Array[HFlowContainer] = []
 var _scrolls: Array[ScrollContainer] = []
+## The sections' titles.
+var _titles: Array[Label] = []
 ## The sections' title icons, tinted from the theme.
 var _icons: Array[TextureRect] = []
 ## Rows without a name, across their section (their chips get the full width).
@@ -96,6 +98,7 @@ func add_section(heading: String, clear_action: StringName = &"", icon: StringNa
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	header.add_child(label)
+	_titles.append(label)
 	_track(label, &"text", heading)
 	var clear: Button = null
 	if clear_action != &"":
@@ -118,6 +121,14 @@ func add_section(heading: String, clear_action: StringName = &"", icon: StringNa
 	_clear_buttons.append(clear)
 	_clear_actions.append(clear_action)
 	_apply_icon_theme()
+
+
+## Titles section `index` (0: the first) `heading` instead.
+func set_heading(index: int, heading: String) -> void:
+	for text: Array in _texts:
+		if text[0] == _titles[index]:
+			text[2] = heading
+	_refresh_texts()
 
 
 ## Adds an either/or row named `label`: `choices` are `{id, icon, label}`

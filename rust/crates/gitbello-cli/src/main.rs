@@ -7,6 +7,7 @@ mod definitions_cmd;
 mod encoding_fixture;
 mod eol_fixture;
 mod fast_forward_cmd;
+mod files_cmd;
 mod fixture;
 mod group_view_cmd;
 mod highlight_cmds;
@@ -150,6 +151,13 @@ commands:
                                    --fold adds a Folded files group,
                                    --close closes a folder, --time times
                                    the tree's build
+  files <root> [--rev <rev>] [--filter <text>] [--open <folder>]... [--no-ignored] [--show <file>] [--rows a..b] [--time]
+                                   the Files view's tree, of the working
+                                   copy or of --rev, with --open's folders
+                                   open (*: all); --show prints a file as
+                                   the view opens it; --time times the list,
+                                   the ignored files, the filter and a
+                                   refresh (read-only)
   search <root> <text> [--rev <rev>] [--case] [--regex] [--word] [--ignored] [--no-names] [--context N] [--paths <filter>] [--lines a..b] [--time] [--replace <text> [--dry-run]] [--ssh-config <file>]
                                    Search's matches (the working copy
                                    without --rev; default lines 0..50);
@@ -247,6 +255,7 @@ fn main() -> Result<()> {
         Some("find") => repo_cmds::find(rest),
         Some("stream") => stream_cmd::run(rest),
         Some("file-tree") => tree_cmd::run(rest),
+        Some("files") => files_cmd::run(rest),
         Some("compare") => repo_cmds::compare(rest),
         Some("patch") => repo_cmds::patch(rest),
         Some("apply-patch") => apply_patch_cmd::run(rest),

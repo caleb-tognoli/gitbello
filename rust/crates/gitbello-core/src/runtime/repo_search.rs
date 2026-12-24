@@ -7,7 +7,9 @@
 //! A search of the working copy runs again after every status refresh (an
 //! edit, a checkout): the new results load behind the ones shown and
 //! replace them once done, keeping the selected line (the nearest one of the
-//! same file). A commit's search never runs again.
+//! same file). A branch's or tag's runs again the same way when it moves, and
+//! when it is deleted the working copy is searched instead; a commit's never
+//! runs again.
 //!
 //! The preview of a working-copy file takes typing through the worktree's
 //! draft ([`DiffSlot::Search`]): its lines are read from the draft, and its
@@ -21,6 +23,7 @@ use std::sync::RwLockReadGuard;
 use super::*;
 use crate::changes::{change_code, is_conflicted};
 use crate::draft::Draft;
+use crate::files_view::version::Version;
 use crate::search::{
     PreviewLoad, PreviewLoader, PreviewText, ResultLine, SearchLoad, SearchLoader, SearchQuery,
     SearchResults, SearchStop,
@@ -55,15 +58,24 @@ pub struct SearchPreview {
     rev: Option<String>,
     path: PathBuf,
     loader: PreviewLoader,
-    /// The same file read again (the working copy changed); it replaces
-    /// `loader` once read, so the text shown never blanks.
-    next: Option<PreviewLoader>,
+    /// The same file read again (the working copy changed, or the ref
+    /// searched moved), with the commit it is read from; it replaces `loader`
+    /// once read, so the text shown never blanks.
+    next: Option<(Option<String>, PreviewLoader)>,
     reported: u64,
 }
 
 impl SearchPreview {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The commit the file will be read from once `next` lands.
+    fn coming_rev(&self) -> Option<&str> {
+        match &self.next {
+            Some((rev, _)) => rev.as_deref(),
+            None => self.rev(),
+        }
     }
 
     /// The commit the file is read from; `None` for the working copy.
@@ -84,10 +96,16 @@ impl SearchPreview {
 /// A worktree's search and what is selected in it.
 #[derive(Debug, Default)]
 pub struct RepoSearch {
+    /// The version searched. Its commit is the one `asked` reads.
+    version: Version,
+    /// The search as asked for last: `query`, but for the commit read while
+    /// `next` still loads the one the version is at now.
+    asked: SearchQuery,
+    /// The search the results shown are of.
     query: SearchQuery,
     /// The search shown; `None` for an empty query.
     loader: Option<SearchLoader>,
-    /// A run of the same search behind `loader`; it replaces it once done.
+    /// A run of `asked` behind `loader`; it replaces it once done.
     next: Option<SearchLoader>,
     /// Bumped when `next` replaces `loader`.
     swaps: u64,
@@ -141,8 +159,23 @@ impl RepoSearch {
         };
     }
 
+    /// The version searched: the working copy, a branch or tag followed as it
+    /// moves, or a commit. The results shown may still be of the version
+    /// before ([`Self::query`]).
+    pub fn version(&self) -> &Version {
+        &self.version
+    }
+
+    /// The search the results shown are of.
     pub fn query(&self) -> &SearchQuery {
         &self.query
+    }
+
+    /// The results and the preview shown are the working copy's, so typing
+    /// and replacing may write its files. After a deleted ref gave way to the
+    /// working copy they still are of its last commit for a moment.
+    pub fn shows_working_copy(&self) -> bool {
+        self.query.rev.is_none() && self.preview.as_ref().is_none_or(|p| p.rev.is_none())
     }
 
     /// The results shown, while there is a query. Keep the guard
@@ -352,10 +385,7 @@ impl RepoState {
         let Some(preview) = search.preview.as_ref() else {
             return false;
         };
-        if search.query.rev.is_some()
-            || preview.rev.is_some()
-            || preview.load() != PreviewLoad::Text
-        {
+        if !search.shows_working_copy() || preview.load() != PreviewLoad::Text {
             return false;
         }
         !self.status.as_ref().is_some_and(|status| {
@@ -415,27 +445,43 @@ impl RepoState {
 
 impl Runtime {
     /// Searches the files `query` names; results arrive as
-    /// [`RuntimeEvent::RepoSearchChanged`]. The same query as the one shown
-    /// (that did not fail) does nothing; an empty one clears the results.
-    pub fn search_repo(&mut self, key: &Path, query: SearchQuery) {
+    /// [`RuntimeEvent::RepoSearchChanged`]. Its `rev` is a version's
+    /// ([`Version::spec`]): a ref by its full name (or a short one only one
+    /// ref has) is followed as it moves, one that is gone gives way to the
+    /// working copy ([`RuntimeEvent::RepoSearchVersionLost`]). The same query
+    /// as the one asked last (that did not fail) does nothing; an empty one
+    /// clears the results.
+    pub fn search_repo(&mut self, key: &Path, mut query: SearchQuery) {
         let Some(state) = self.repos.get_mut(key).filter(|s| s.is_ready()) else {
             return;
         };
         let Some(toplevel) = state.toplevel.clone() else {
             return;
         };
+        let spec = query.rev.take().unwrap_or_default();
+        let version = search_version(&spec, state.refs.as_deref());
+        if version.is_none() {
+            self.pending.push(RuntimeEvent::RepoSearchVersionLost {
+                repo: key.to_path_buf(),
+                name: Version::name_of(&spec).to_owned(),
+            });
+        }
+        let version = version.unwrap_or_default();
+        query.rev = version.oid().map(str::to_owned);
         let search = state.repo_search.get_or_insert_with(RepoSearch::default);
+        search.version = version;
         let failed = matches!(
             search.load(),
             Some(SearchLoad::Failed(_) | SearchLoad::Cancelled)
         );
-        if search.query == query && !failed && (search.loader.is_some() || query.is_empty()) {
+        if search.asked == query && !failed && (search.loader.is_some() || query.is_empty()) {
             return;
         }
         let same_files = search.query.rev == query.rev;
         search.next = None;
         search.loader = (!query.is_empty())
             .then(|| SearchLoader::submit(&self.scheduler, key, toplevel, query.clone()).0);
+        search.asked = query.clone();
         search.query = query;
         search.refresh_replacer();
         search.swaps += 1;
@@ -634,6 +680,10 @@ impl Runtime {
                 // A failed run (a file being written) keeps the results shown.
                 if let Some(next) = next.filter(|n| n.state() == SearchLoad::Done) {
                     search.loader = Some(next);
+                    if search.query != search.asked {
+                        search.query = search.asked.clone();
+                        search.refresh_replacer();
+                    }
                     search.swaps += 1;
                     search.reselect();
                     reload_preview(&self.scheduler, state);
@@ -709,9 +759,10 @@ impl Runtime {
                 if preview
                     .next
                     .as_ref()
-                    .is_some_and(|n| n.state() != PreviewLoad::Loading)
+                    .is_some_and(|(_, n)| n.state() != PreviewLoad::Loading)
                 {
-                    if let Some(next) = preview.next.take() {
+                    if let Some((rev, next)) = preview.next.take() {
+                        preview.rev = rev;
                         preview.loader = next;
                     }
                 }
@@ -743,7 +794,7 @@ fn update_preview(scheduler: &JobScheduler, state: &mut RepoState) {
     if search
         .preview
         .as_ref()
-        .is_some_and(|p| p.path == path && p.rev == rev)
+        .is_some_and(|p| p.path == path && p.coming_rev() == rev.as_deref())
     {
         return;
     }
@@ -765,8 +816,9 @@ fn update_preview(scheduler: &JobScheduler, state: &mut RepoState) {
     });
 }
 
-/// Reads the previewed file again (the working copy changed), behind the
-/// text shown; or previews the selected file when it is another one.
+/// Reads the previewed file again as the results shown have it (the working
+/// copy changed, or the ref searched moved), behind the text shown; or
+/// previews the selected file when it is another one.
 fn reload_preview(scheduler: &JobScheduler, state: &mut RepoState) {
     let Some(toplevel) = state.toplevel.clone() else {
         return;
@@ -776,25 +828,47 @@ fn reload_preview(scheduler: &JobScheduler, state: &mut RepoState) {
         return;
     };
     let same = match (&search.preview, &search.selected) {
-        (Some(preview), Some((path, _))) => preview.path == *path && preview.rev.is_none(),
+        (Some(preview), Some((path, _))) => preview.path == *path,
         _ => false,
     };
     if !same {
         update_preview(scheduler, state);
         return;
     }
+    let rev = search.query.rev.clone();
     if let Some(preview) = search.preview.as_mut() {
-        preview.next = Some(PreviewLoader::submit(
-            scheduler,
-            &key,
-            toplevel,
-            None,
-            preview.path.clone(),
-        ));
+        let path = preview.path.clone();
+        let loader = PreviewLoader::submit(scheduler, &key, toplevel, rev.clone(), path);
+        preview.next = Some((rev, loader));
     }
 }
 
-/// After a status refresh: a search of the working copy runs again.
+/// The version `spec` asks for; `None` for a ref that is gone.
+fn search_version(spec: &str, refs: Option<&[Ref]>) -> Option<Version> {
+    let spec = spec.trim();
+    let is_ref = spec.starts_with("refs/");
+    match refs {
+        Some(refs) => Version::find(spec, refs).or_else(|| {
+            (!is_ref).then(|| Version::Commit {
+                oid: spec.to_owned(),
+                subject: String::new(),
+            })
+        }),
+        None if spec.is_empty() => Some(Version::WorkingCopy),
+        // Not read yet: git finds the ref by its name until they are.
+        None if is_ref => Some(Version::Ref {
+            name: spec.to_owned(),
+            short_name: Version::name_of(spec).to_owned(),
+            oid: spec.to_owned(),
+        }),
+        None => Some(Version::Commit {
+            oid: spec.to_owned(),
+            subject: String::new(),
+        }),
+    }
+}
+
+/// After a status refresh: the working copy's search runs again.
 pub(super) fn repo_search_after_status(scheduler: &JobScheduler, state: &mut RepoState) {
     let Some(toplevel) = state.toplevel.clone() else {
         return;
@@ -803,12 +877,51 @@ pub(super) fn repo_search_after_status(scheduler: &JobScheduler, state: &mut Rep
     let Some(search) = state.repo_search.as_mut() else {
         return;
     };
-    if search.query.rev.is_some() || search.loader.is_none() {
+    if search.version.is_working_copy() {
+        // The run under way may have read files before they changed.
+        rerun(scheduler, &key, toplevel, search);
+    }
+}
+
+/// Runs the search asked for behind the results shown, which it replaces
+/// once done.
+fn rerun(scheduler: &JobScheduler, key: &Path, toplevel: PathBuf, search: &mut RepoSearch) {
+    if search.loader.is_some() {
+        let (next, _) = SearchLoader::submit(scheduler, key, toplevel, search.asked.clone());
+        search.next = Some(next);
+    }
+}
+
+/// After the refs changed: the search of a branch or tag that moved runs
+/// again at its commit, a deleted one's searches the working copy.
+pub(super) fn repo_search_after_refs(
+    scheduler: &JobScheduler,
+    state: &mut RepoState,
+    out: &mut Vec<RuntimeEvent>,
+) {
+    let (Some(search), Some(refs), Some(toplevel)) = (
+        state.repo_search.as_mut(),
+        state.refs.as_deref(),
+        state.toplevel.clone(),
+    ) else {
+        return;
+    };
+    let followed = search.version.followed(refs);
+    if followed.as_ref() == Some(&search.version) {
         return;
     }
-    // The run under way may have read files before they changed.
-    let (next, _) = SearchLoader::submit(scheduler, &key, toplevel, search.query.clone());
-    search.next = Some(next);
+    if followed.is_none() {
+        out.push(RuntimeEvent::RepoSearchVersionLost {
+            repo: state.key.clone(),
+            name: search.version.display_name().to_owned(),
+        });
+    }
+    search.version = followed.unwrap_or_default();
+    search.asked.rev = search.version.oid().map(str::to_owned);
+    if search.loader.is_none() {
+        search.query = search.asked.clone();
+    }
+    rerun(scheduler, &state.key, toplevel, search);
 }
 
 /// Drops a draft of Search's preview without unsaved edits (its file is no
@@ -876,7 +989,8 @@ pub(super) fn search_draft_changed(scheduler: &JobScheduler, state: &mut RepoSta
     else {
         return;
     };
-    preview.next = Some(PreviewLoader::submit_text(scheduler, &key, path, bytes));
+    let loader = PreviewLoader::submit_text(scheduler, &key, path, bytes);
+    preview.next = Some((None, loader));
 }
 
 /// After Search's draft went with its unsaved edits (Discard): the search

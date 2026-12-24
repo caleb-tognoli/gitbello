@@ -42,6 +42,8 @@ var _kept_cursor: String = ""
 var _kept_group: String = ""
 ## The folder that had the cursor: `[block, path]`, or empty.
 var _kept_folder: PackedStringArray = PackedStringArray()
+## Whether the cursor's row was selected (`clear_selection` leaves the cursor).
+var _kept_selected: bool = false
 var _reloading: bool = false
 var _divider_color: Color = Color.WHITE
 
@@ -88,6 +90,10 @@ func reload() -> void:
 			_selected[index] = true
 	if new_cursor < 0 and old_cursor >= 0 and row_count() > 0:
 		new_cursor = mini(old_cursor, row_count() - 1)
+		_selected[new_cursor] = true
+	elif _kept_selected and is_header(row(new_cursor)):
+		# A folder, a group's header or the folder standing for a file: not in
+		# the kept paths.
 		_selected[new_cursor] = true
 	cursor = new_cursor
 	_anchor = new_cursor
@@ -283,6 +289,7 @@ func _on_selection_changed() -> void:
 	if _reloading:
 		return
 	_kept_cursor = path_at(cursor)
+	_kept_selected = is_selected(cursor)
 	_kept_group = group_name(cursor)
 	var data: Dictionary = row(cursor)
 	_kept_folder = PackedStringArray([String(data["block"]), String(data["path"])]) if is_folder(data) \

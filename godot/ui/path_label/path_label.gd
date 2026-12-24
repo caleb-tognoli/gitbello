@@ -69,29 +69,46 @@ func _gui_input(event: InputEvent) -> void:
 ## What is drawn at `x`: a folder (ending in `/`), or the whole path over the
 ## file name; "" past the path.
 func link_at(x: float) -> String:
-	if path.is_empty() or x < 0.0 or x >= minf(full_width(), _room()):
+	if path.is_empty() or x < 0.0 or x >= drawn_width():
 		return ""
-	var font: Font = get_theme_font(&"font", &"Label")
-	var font_size: int = get_theme_font_size(&"font_size", &"Label")
-	var folder: String = path.get_base_dir()
-	if folder.is_empty() or (not fits() and _folder_room() <= 0.0):
+	var folder_end: float = folder_width()
+	# The separator before the name belongs to the folder.
+	if folder_end <= 0.0 or x >= folder_end + _width("/"):
 		return path
-	if not fits() and x >= _folder_room():
-		# The separator before the name belongs to the folder.
-		return path if x >= _folder_room() + _width("/") else folder + "/"
+	var folder: String = path.get_base_dir()
 	var at: String = ""
 	for segment: String in folder.split("/", false):
 		at += segment + "/"
-		if x < font.get_string_size(at, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x:
+		if x < _width(at):
 			return at
-	return path if fits() else at
+	return at
 
 
-## The width left for the folder when the path is cut; 0 when only the file
-## name is drawn.
-func _folder_room() -> float:
+## The width the folder is drawn in, its separator left out: its own when the
+## whole path fits, cut to what the name leaves when it does not; 0 when only
+## the file name is drawn.
+func folder_width() -> float:
+	var lead: TextLine = _folder_line()
+	return minf(lead.get_line_width(), lead.width) if lead != null else 0.0
+
+
+## The width the path is drawn in; the mark follows it.
+func drawn_width() -> float:
+	var folder_end: float = folder_width()
+	var name_width: float = _width(path.get_file())
+	return folder_end + _width("/") + name_width if folder_end > 0.0 else minf(name_width, _room())
+
+
+## The folder as it is drawn; null when the path has none or is too narrow
+## for it.
+func _folder_line() -> TextLine:
+	var folder: String = path.get_base_dir()
+	if folder.is_empty():
+		return null
+	if fits():
+		return _line(folder, _width(folder))
 	var room: float = _room() - _width(path.get_file()) - _width("/")
-	return room if room >= _width("…") * 3.0 else 0.0
+	return _line(folder, room) if room >= _width("…") * 3.0 else null
 
 
 func _width(text: String) -> float:
@@ -143,37 +160,25 @@ func _mark_width() -> float:
 func _draw() -> void:
 	if path.is_empty():
 		return
-	var font: Font = get_theme_font(&"font", &"Label")
-	var font_size: int = get_theme_font_size(&"font_size", &"Label")
 	var name_color: Color = get_theme_color(&"path_color", THEME_TYPE)
 	var dir_color: Color = get_theme_color(&"dir_color", THEME_TYPE)
 	var file: String = path.get_file()
-	var folder: String = path.get_base_dir()
-	var top: float = (size.y - font.get_height(font_size)) * 0.5
-	var name_width: float = font.get_string_size(file, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var separator: float = font.get_string_size("/", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var ellipsis: float = font.get_string_size("…", HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
-	var room: float = _room()
-	var folder_room: float = room - name_width - separator
-	var end: float = 0.0
-	if folder.is_empty() or folder_room < ellipsis * 3.0:
-		var whole: TextLine = _line(file, font, font_size, room)
-		whole.draw(get_canvas_item(), Vector2(0.0, top), name_color)
-		end = minf(whole.get_line_width(), room)
+	var top: float = (size.y - get_minimum_size().y) * 0.5
+	var lead: TextLine = _folder_line()
+	if lead == null:
+		_line(file, _room()).draw(get_canvas_item(), Vector2(0.0, top), name_color)
 	else:
-		var lead: TextLine = _line(folder, font, font_size, folder_room)
+		var folder_end: float = folder_width()
 		lead.draw(get_canvas_item(), Vector2(0.0, top), dir_color)
-		var x: float = minf(lead.get_line_width(), folder_room)
-		_line("/", font, font_size, separator).draw(get_canvas_item(), Vector2(x, top), dir_color)
-		_line(file, font, font_size, name_width).draw(get_canvas_item(), Vector2(x + separator, top), name_color)
-		end = x + separator + name_width
+		_line("/", _width("/")).draw(get_canvas_item(), Vector2(folder_end, top), dir_color)
+		_line(file, _width(file)).draw(get_canvas_item(), Vector2(folder_end + _width("/"), top), name_color)
 	if mark != null:
-		draw_texture_rect(mark, Rect2(Vector2(end + mark_size.y * 0.5, (size.y - mark_size.y) * 0.5), mark_size), false)
+		draw_texture_rect(mark, Rect2(Vector2(drawn_width() + mark_size.y * 0.5, (size.y - mark_size.y) * 0.5), mark_size), false)
 
 
-func _line(text: String, font: Font, font_size: int, width: float) -> TextLine:
+func _line(text: String, width: float) -> TextLine:
 	var line: TextLine = TextLine.new()
-	line.add_string(text, font, font_size)
+	line.add_string(text, get_theme_font(&"font", &"Label"), get_theme_font_size(&"font_size", &"Label"))
 	line.width = maxf(1.0, ceilf(width))
 	line.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	return line

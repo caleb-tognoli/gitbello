@@ -29,6 +29,24 @@ fn count(commands: &[String], name: &str) -> usize {
     commands.iter().filter(|c| *c == name).count()
 }
 
+/// Polls until two statuses in a row leave the open diff alone: how often it
+/// was read before, and the commands of the quiet stretch.
+fn until_quiet(rt: &mut Runtime, runner: &GitRunner) -> (usize, Vec<String>) {
+    let mut diffs = (0, runner.log().latest_seq());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        rt.poll();
+        let ran = commands(runner, diffs.1);
+        if count(&ran, "diff") > 0 {
+            diffs = (diffs.0 + 1, runner.log().latest_seq());
+        } else if count(&ran, "status") >= 2 {
+            return (diffs.0, ran);
+        }
+        assert!(Instant::now() < deadline, "never quiet: {ran:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_poll_that_finds_nothing_new_reads_nothing_more() {
     ssh::enable_stand_in();
@@ -60,21 +78,7 @@ fn a_poll_that_finds_nothing_new_reads_nothing_more() {
     // The edit is a moment old: polls read the diff again until its time
     // can tell a later edit, then they leave it alone.
     rt.set_foreground(Some(&key), WindowFocus::Focused);
-    let (diffs, ran) = {
-        let mut diffs = (0, runner.log().latest_seq());
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            rt.poll();
-            let ran = commands(&runner, diffs.1);
-            if count(&ran, "diff") > 0 {
-                diffs = (diffs.0 + 1, runner.log().latest_seq());
-            } else if count(&ran, "status") >= 2 {
-                break (diffs.0, ran);
-            }
-            assert!(Instant::now() < deadline, "never quiet: {ran:?}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    };
+    let (diffs, ran) = until_quiet(&mut rt, &runner);
     assert!(diffs > 0, "the first polls read the diff");
     // Its folders' paths are not asked for again by each of its jobs.
     assert!(count(&ran, "rev-parse") <= 1, "{ran:?}");
@@ -101,4 +105,21 @@ fn a_poll_that_finds_nothing_new_reads_nothing_more() {
     };
     assert!(shows(&rt, "TWO") && !shows(&rt, "2nd"));
     poll_until(&mut rt, |rt, _| shows(rt, "2nd"));
+
+    // The Files view still finds what no status tells of: a new ignored file.
+    repo.write(".git/info/exclude", "*.log\n");
+    rt.set_files_visible(&key, true);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.files_view())
+            .is_some_and(|f| f.is_settled())
+            && rt.pending_jobs() == 0
+    });
+    until_quiet(&mut rt, &runner);
+    repo.write("build.log", "done\n");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.files_view())
+            .is_some_and(|f| f.row_of("build.log").is_some())
+    });
 }

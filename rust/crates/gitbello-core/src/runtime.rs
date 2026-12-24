@@ -17,7 +17,8 @@ use crate::action_log::{Object, ObjectKind};
 use crate::activity::{self, RepoActivity, RepoEvents, RepoLeft};
 use crate::askpass::{PromptAnswer, PromptBroker, PromptEvent, PromptRequest, ScopeMode, Secret};
 use crate::backend::{
-    CliBackend, CommitOptions, GitBackend, IndexWrite, PatchGuard, ShelfChange, CONTENT_MERGE_LIMIT,
+    CliBackend, CommitOptions, FoundCommit, GitBackend, IndexWrite, PatchGuard, ShelfChange,
+    CONTENT_MERGE_LIMIT,
 };
 use crate::changes::{self, ChangeFilter, ChangeList, FilePick, PickState, PickSummary, Selection};
 use crate::config::{ChangeCounts, Config, ConfigError};
@@ -87,6 +88,7 @@ mod fetch_times;
 mod file_history;
 mod file_tree;
 mod files_page;
+mod files_view;
 mod find;
 mod finished;
 mod folded;
@@ -171,6 +173,8 @@ pub use file_history::{
 };
 use files_page::{apply_page_counts, PageCounts};
 pub use files_page::{PageCountsOutput, PageOf, PAGE_COUNTS_JOB_LABEL};
+use files_view::{files_after_refs, files_after_status};
+pub use files_view::{FilesView, FILES_VIEW_JOB_LABEL};
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
 use finished::submit_finished_scan;
@@ -205,7 +209,9 @@ pub use push_branches::{
     plan_branch_push, push_branches_job, push_candidates, PushCandidate, PUSH_BRANCHES_JOB_LABEL,
 };
 pub use remotes::ADD_REMOTE_JOB_LABEL;
-use repo_search::{repo_search_after_status, search_draft_changed, search_draft_dropped};
+use repo_search::{
+    repo_search_after_refs, repo_search_after_status, search_draft_changed, search_draft_dropped,
+};
 pub use repo_search::{
     RepoSearch, SearchFileChange, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL,
     SEARCH_PREVIEW_JOB_LABEL,
@@ -323,6 +329,8 @@ pub const COMMIT_DETAILS_JOB_LABEL: &str = "read commit";
 pub const HEAD_MESSAGE_JOB_LABEL: &str = "read HEAD message";
 pub const COMMIT_TEMPLATE_JOB_LABEL: &str = "read commit template";
 pub const RECENT_COMMITS_JOB_LABEL: &str = "read recent commits";
+/// Label of [`Runtime::find_revision`]'s jobs (superseding).
+pub const FIND_REVISION_JOB_LABEL: &str = "find revision";
 pub const STAGE_JOB_LABEL: &str = "stage";
 pub const UNSTAGE_JOB_LABEL: &str = "unstage";
 pub const COMMIT_JOB_LABEL: &str = "commit";
@@ -520,6 +528,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         | MERGE_PREVIEW_JOB_LABEL
         | REBASE_CHECK_JOB_LABEL
         | PICK_CHECK_JOB_LABEL
+        | FIND_REVISION_JOB_LABEL
         | IGNORE_PREVIEW_JOB_LABEL => (Interactive, true),
         // Each view has its own.
         DEFINITIONS_JOB_LABEL => (Interactive, false),
@@ -710,6 +719,35 @@ pub enum RuntimeEvent {
     RepoSearchPreviewChanged {
         repo: PathBuf,
     },
+    /// The branch or tag searched is gone (`name`, as shown): the search is
+    /// the working copy's now, its results behind the ones shown until read.
+    RepoSearchVersionLost {
+        repo: PathBuf,
+        name: String,
+    },
+    /// The Files view's rows, or whether they are loading, changed.
+    FilesTreeChanged {
+        repo: PathBuf,
+    },
+    /// The Files view's version or tabs changed, or a version is being
+    /// resolved. Its open file is [`DiffSlot::Files`]'s
+    /// [`RuntimeEvent::DiffChanged`].
+    FilesViewChanged {
+        repo: PathBuf,
+    },
+    /// The branch, tag or commit the Files view read is gone (`name`, as
+    /// shown): it reads the working copy now.
+    FilesVersionLost {
+        repo: PathBuf,
+        name: String,
+    },
+    /// The version asked for with [`Runtime::set_files_version`] names no
+    /// commit (`error`: git failed to tell); the view stays as it was.
+    FilesVersionFailed {
+        repo: PathBuf,
+        spec: String,
+        error: Option<GitError>,
+    },
     /// The line history opened in `view` with [`Runtime::open_line_history`]
     /// started, was read (again), failed or was cancelled.
     LineHistoryChanged {
@@ -773,6 +811,14 @@ pub enum RuntimeEvent {
     RecentCommits {
         repo: PathBuf,
         commits: Vec<(String, String, String)>,
+    },
+    /// What [`Runtime::find_revision`]'s job found: the commit its revision
+    /// names, `None` when git knows none, or why git could not tell. Nothing
+    /// is sent for a cancelled lookup.
+    RevisionFound {
+        repo: PathBuf,
+        job: JobId,
+        found: Result<Option<FoundCommit>, GitError>,
     },
     /// Progress of jobs other than refreshes and diff loads (graph loads, writes).
     Job {
@@ -1300,6 +1346,7 @@ pub struct RepoState {
     /// What each diff and the blame find (see [`find`]).
     finds: Finds,
     repo_search: Option<RepoSearch>,
+    files_view: Option<Box<FilesView>>,
     /// Backups of recent discards (and applied patches), newest last.
     discards: Vec<DiscardBackup>,
     /// Apply patch's check.
@@ -1472,6 +1519,7 @@ impl RepoState {
             blame: None,
             finds: Finds::default(),
             repo_search: None,
+            files_view: None,
             discards: Vec::new(),
             apply_patch: ApplyPatchState::default(),
             undo_order: UndoOrder::default(),
@@ -2361,6 +2409,7 @@ impl RepoState {
             DiffSlot::Commit => Some(&mut self.commit_diff),
             DiffSlot::Compare => Some(&mut self.compare_diff),
             DiffSlot::Stream(host, file) => self.streams.file_slot(host, file),
+            DiffSlot::Files => Some(self.files_view.as_mut()?.file_slot()),
             DiffSlot::Search => None,
         }
     }
@@ -2379,6 +2428,9 @@ impl RepoState {
     /// Every slot with a diff kept: the fixed ones, then the stream's files.
     fn diff_slots(&self) -> Vec<DiffSlot> {
         let mut slots = DIFF_SLOTS.to_vec();
+        if self.files_view.is_some() {
+            slots.push(DiffSlot::Files);
+        }
         slots.extend(self.streams.loaded_slots());
         slots
     }
@@ -2673,7 +2725,8 @@ impl RepoState {
 
 /// Which of a repository's diffs: the changes panel's, the commit details
 /// panel's, Compare's or an All files card's; or Search's preview, which
-/// shows a file (no diff) and only takes a draft.
+/// shows a file (no diff) and only takes a draft; or the Files view's open
+/// file, shown as a diff without changes that nothing picks from or writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiffSlot {
     Changes,
@@ -2684,6 +2737,9 @@ pub enum DiffSlot {
     Stream(StreamHost, u32),
     /// Search's preview of a working-copy file ([`RepoSearch::preview`]).
     Search,
+    /// The Files view's open file ([`FilesView::file`], a
+    /// [`DiffKind::File`]), read-only.
+    Files,
 }
 
 impl DiffSlot {
@@ -2694,6 +2750,7 @@ impl DiffSlot {
             Self::Compare => COMPARE_DIFF_JOB_LABEL,
             Self::Stream(..) => STREAM_DIFF_JOB_LABEL,
             Self::Search => SEARCH_PREVIEW_JOB_LABEL,
+            Self::Files => FILES_VIEW_JOB_LABEL,
         }
     }
 }
@@ -3862,6 +3919,10 @@ impl Runtime {
                 let Some(shown) = state.diff_mut(slot) else {
                     continue;
                 };
+                // An open file has no changes to count.
+                if shown.target.kind == DiffKind::File {
+                    continue;
+                }
                 let path = shown.target.path.clone();
                 let Some(diff) = shown.diff.as_mut() else {
                     continue;
@@ -4011,7 +4072,11 @@ impl Runtime {
         let Some(state) = self.repos.get_mut(key) else {
             return;
         };
-        let Some(diff) = state.diff_mut(slot) else {
+        // An open file always shows whole.
+        let Some(diff) = state
+            .diff_mut(slot)
+            .filter(|d| d.target.kind != DiffKind::File)
+        else {
             return;
         };
         change(&mut diff.expansion);
@@ -4641,6 +4706,21 @@ impl Runtime {
                     ctx.backend()
                         .recent_commits(ctx.repo(), count, ctx.cancel_token())
                         .map(JobOutput::RecentCommits)
+                })),
+        )
+    }
+
+    /// Finds the commit `rev` names; it arrives as
+    /// [`RuntimeEvent::RevisionFound`]. A newer lookup cancels this one.
+    pub fn find_revision(&self, key: &Path, rev: &str) -> Option<JobId> {
+        self.repos.get(key).filter(|s| s.is_ready())?;
+        let rev = rev.trim().to_owned();
+        Some(
+            self.scheduler
+                .submit(JobSpec::read(key, FIND_REVISION_JOB_LABEL, move |ctx| {
+                    ctx.backend()
+                        .find_commit(ctx.repo(), &rev, ctx.cancel_token())
+                        .map(JobOutput::Revision)
                 })),
         )
     }
@@ -6203,6 +6283,7 @@ impl Runtime {
         self.advance_file_histories(&mut out);
         self.advance_blames(&mut out);
         self.advance_repo_searches(&mut out);
+        self.advance_files_views(&mut out);
         self.share_with_siblings();
         self.run_auto_fetch(&mut out);
         self.run_polls();
@@ -6417,6 +6498,7 @@ impl Runtime {
             || label == TRACKED_PATHS_JOB_LABEL
             || label == FILE_HISTORY_JOB_LABEL
             || label == BLAME_JOB_LABEL
+            || label == FILES_VIEW_JOB_LABEL
         {
             return;
         }
@@ -6958,6 +7040,15 @@ impl Runtime {
             }
             return;
         }
+        if label == FIND_REVISION_JOB_LABEL {
+            let found = match kind {
+                EventKind::Finished(Ok(JobOutput::Revision(found))) => Ok(found),
+                EventKind::Finished(Err(err)) if err.kind != GitErrorKind::Cancelled => Err(err),
+                _ => return,
+            };
+            out.push(RuntimeEvent::RevisionFound { repo, job, found });
+            return;
+        }
         if label == COMMIT_TEMPLATE_JOB_LABEL {
             if let EventKind::Finished(result) = kind {
                 // A failed read is no template.
@@ -7033,9 +7124,12 @@ impl Runtime {
                         blame_after_status(&self.scheduler, state, out);
                         line_histories_after_status(&self.scheduler, state);
                         repo_search_after_status(&self.scheduler, state);
+                        files_after_status(state);
                     }
                     if refresh == RefreshKind::Refs {
                         compare_after_refs(&self.scheduler, state, &mut self.diff_generation);
+                        repo_search_after_refs(&self.scheduler, state, out);
+                        files_after_refs(state, out);
                     }
                     if refresh == RefreshKind::Status {
                         self.diff_generation += 1;
@@ -7481,6 +7575,7 @@ fn after_same_status(
     blame_after_status(scheduler, state, out);
     line_histories_after_status(scheduler, state);
     repo_search_after_status(scheduler, state);
+    files_after_status(state);
     // Conflict markers live in the files, not the status.
     if state.conflict.is_some()
         || state.operation.is_some()
@@ -7604,6 +7699,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::HeadMessage(_)
         | JobOutput::CommitTemplate(_)
         | JobOutput::RecentCommits(_)
+        | JobOutput::Revision(_)
         | JobOutput::Amend(_)
         | JobOutput::AmendChanges { .. }
         | JobOutput::Commit(_)

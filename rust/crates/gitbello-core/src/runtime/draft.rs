@@ -646,7 +646,9 @@ fn target_diff<'a>(
 ) -> Option<&'a mut DiffState> {
     match target {
         DiffSlot::Stream(host, file) => streams.file_slot(host, file)?.as_mut(),
-        _ => diff.as_mut(),
+        DiffSlot::Changes => diff.as_mut(),
+        // No draft of these shows as a diff.
+        DiffSlot::Commit | DiffSlot::Compare | DiffSlot::Search | DiffSlot::Files => None,
     }
 }
 
@@ -658,7 +660,8 @@ pub(super) fn target_diff_ref<'a>(
 ) -> Option<&'a DiffState> {
     match target {
         DiffSlot::Stream(host, file) => streams.file(host, file),
-        _ => diff.as_ref(),
+        DiffSlot::Changes => diff.as_ref(),
+        DiffSlot::Commit | DiffSlot::Compare | DiffSlot::Search | DiffSlot::Files => None,
     }
 }
 

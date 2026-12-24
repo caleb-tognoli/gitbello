@@ -32,8 +32,8 @@ const ACTIVITY_OPEN_WAIT_MSEC: int = 5000
 const READY_WAIT_SEC: float = 3.0
 ## Worktree chips Ctrl+1 … Ctrl+9 select.
 const CHIP_SHORTCUTS: int = 9
-## Alt+1 … Alt+5 show the switch's first … fifth view.
-const VIEW_SHORTCUTS: int = 6
+## Alt+1 … Alt+7 show the switch's first … seventh view.
+const VIEW_SHORTCUTS: int = 7
 ## Branches Repository → Fast-forward ▸ lists one by one (All covers the rest).
 const FAST_FORWARD_ROWS: int = 15
 ## Repositories File → Open recent lists.
@@ -50,7 +50,7 @@ const NOT_ON_DISK: String = "The file isn't in the working copy"
 const SSH_HOST_FAMILIES: PackedStringArray = ["repo.", "worktree.", "branch.", "commit.", "changes.",
 	"history.", "shelf.", "tag.", "remote.", "search.", "compare.", "file_history.", "blame.",
 	"line_history.", "definition.", "conflict.", "stack.", "sync.", "operation.", "oplog.", "folded.", "tree.", "diff.",
-	"image.", "edit.undo", "edit.operation_log"]
+	"image.", "files.open", "edit.undo", "edit.operation_log"]
 ## … except those that only show, select, move or copy what is shown, or
 ## work without the host.
 const SSH_OFFLINE_WORDS: PackedStringArray = ["copy", "open_terminal", "next", "previous", "select",
@@ -230,6 +230,8 @@ func _ready() -> void:
 	Actions.set_checked(&"view.compare", view_is.bind(WorktreeView.View.COMPARE), true)
 	Actions.set_checked(&"view.file_history", view_is.bind(WorktreeView.View.FILE), true)
 	Actions.set_checked(&"view.search", view_is.bind(WorktreeView.View.SEARCH), true)
+	Actions.set_checked(&"view.files", view_is.bind(WorktreeView.View.FILES), true)
+	Actions.set_checked(&"files.show_ignored", func() -> bool: return Core.files_show_ignored())
 	Actions.set_checked(&"diff.toggle_minimap", func() -> bool: return Core.diff_minimap())
 	# Checked while whitespace changes show (the setting hides them).
 	Actions.set_checked(&"diff.ignore_whitespace", func() -> bool: return not Core.diff_ignore_whitespace())
@@ -1593,10 +1595,11 @@ func _register_actions() -> void:
 	_register_compare_actions()
 	_register_file_history_actions()
 	_register_search_actions()
+	_register_files_actions()
 	_register_tree_actions()
 	# The views' own actions show the number of their place in the switch.
 	for id: StringName in [&"view.changes", &"view.history", &"view.shelves", &"view.compare", &"view.file_history",
-			&"view.search"]:
+			&"view.search", &"view.files"]:
 		var view_id: StringName = id
 		Actions.get_action(id).shortcut_from = func() -> StringName:
 			var place: int = current_view().view_position(view_id) if current_view() != null else -1
@@ -1651,6 +1654,11 @@ func _register_actions() -> void:
 				var field: FilterField = _focused_filter_field()
 				return field != null and field.options_popover() != null,
 			_says("Focus a filter or search field"))
+	# Alt+Up in a field that says which version it reads, and anywhere in
+	# Files: its picker.
+	Actions.register(&"view.version", "Choose version…", "View",
+			func() -> void: _shown_version_button().open_picker(), PackedStringArray(["Alt+Up"]),
+			func() -> bool: return _shown_version_button() != null, _says("Focus Search's field"))
 	Actions.register(&"history.toggle_graph", "Show history graph", "View", _toggle_history_graph)
 	var can_jump: Callable = func() -> bool:
 		var stream: DiffStream = _all_files_stream()
@@ -1677,6 +1685,8 @@ func _register_actions() -> void:
 					page.history().details().retry_diff()
 				elif page.view == WorktreeView.View.COMPARE:
 					page.active_view().compare().retry()
+				elif page.view == WorktreeView.View.FILES:
+					page.active_view().files_view().retry()
 				else:
 					page.changes().retry_diff(),
 			PackedStringArray(), func() -> bool:
@@ -1728,7 +1738,7 @@ func _view_block(view: WorktreeView.View) -> String:
 
 
 ## The file list of the current view (Changes', a shelf's, the commit's
-## files or Compare's), or null.
+## files, Compare's or Files' tree), or null.
 func _tree_list() -> FoldingFileList:
 	var page: RepoTab = current_page()
 	if page == null or page.session == null or not page.session.is_ready():
@@ -1742,6 +1752,8 @@ func _tree_list() -> FoldingFileList:
 			return page.history().details().files()
 		WorktreeView.View.COMPARE:
 			return page.active_view().compare().file_list()
+		WorktreeView.View.FILES:
+			return page.active_view().files_view().list()
 	return null
 
 
@@ -1776,18 +1788,21 @@ func _register_tree_actions() -> void:
 		return _or(_repo_block(), "Show the files as a tree")
 	Actions.register(&"tree.collapse_folders", "Collapse all folders", "View",
 			func() -> void: _tree_list().set_folders_open(false), PackedStringArray(), in_tree, not_tree)
+	# Not in Files: it would read every ignored folder.
 	Actions.register(&"tree.expand_folders", "Expand all folders", "View",
-			func() -> void: _tree_list().set_folders_open(true), PackedStringArray(), in_tree, not_tree)
+			func() -> void: _tree_list().set_folders_open(true), PackedStringArray(),
+			func() -> bool: return in_tree.call() and not _tree_list() is FilesTreeList,
+			func() -> String: return "Not in this view" if _tree_list() is FilesTreeList else String(not_tree.call()))
 	var folder_dir: Callable = func() -> String:
 		var folder: String = _tree_folder()
 		return current_page().session.toplevel().path_join(folder) if not folder.is_empty() else ""
 	var on_disk: Callable = func() -> bool:
 		var dir: String = String(folder_dir.call())
-		return not dir.is_empty() and DirAccess.dir_exists_absolute(dir)
+		return not dir.is_empty() and not _shows_other_version() and DirAccess.dir_exists_absolute(dir)
 	var not_on_disk: Callable = func() -> String:
 		if _tree_folder().is_empty():
 			return _or(_repo_block(), "Select a folder")
-		return "The folder isn't in the working copy"
+		return "Not the working copy" if _shows_other_version() else "The folder isn't in the working copy"
 	Actions.register(&"tree.open_terminal", "Open terminal", "View",
 			func() -> void: current_page().ops().open_terminal(String(folder_dir.call())), PackedStringArray(),
 			on_disk, not_on_disk)
@@ -1874,6 +1889,8 @@ func _register_change_actions() -> void:
 					current_view().compare().filter_field().focus_text()
 				elif page.view == WorktreeView.View.SEARCH:
 					current_view().search().focus_field()
+				elif page.view == WorktreeView.View.FILES:
+					current_view().files_view().focus_filter()
 				else:
 					changes.call().focus_filter(),
 			PackedStringArray(["Ctrl+F"]),
@@ -1956,6 +1973,9 @@ func _register_change_actions() -> void:
 			current_view().search().leave_out(path)
 	OpenWith.target = func() -> String:
 		var path: String = String(FolderHistory.file_source.call())
+		# A new or ignored file has no history, but it opens.
+		if path.is_empty() and view_ready.call() and current_view().view == WorktreeView.View.FILES:
+			path = current_view().files_view().current_path()
 		return current_view().session.toplevel().path_join(path) if not path.is_empty() else ""
 	OpenWith.launcher = _open_with
 	ActionRegistry.set_gate(_ssh_gate)
@@ -2898,6 +2918,8 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 				oid = String(page.session.commit_info().get("oid", ""))
 			WorktreeView.View.FILE:
 				oid = page.active_view().file_view().target_commit()
+			WorktreeView.View.FILES:
+				oid = page.active_view().files_view().version_oid()
 		return page.session.commit_web_page(oid, path) if not oid.is_empty() else {}
 	_register_web(&"diff.open_web", "Open file on the web", "View", file_page,
 			func() -> String: return "Select a file" if _open_path().is_empty() else "")
@@ -2908,8 +2930,11 @@ func _register_copy_and_web(is_ready: Callable, ref: Callable, commit: Callable)
 	# the working copy still has it.
 	Actions.register(&"diff.show_file", "Show file in file manager", "View",
 			func() -> void: current_page().ops().show_in_file_manager(_open_file_on_disk()), PackedStringArray(),
-			func() -> bool: return ChangesView.is_on_disk(_open_file_on_disk()),
-			func() -> String: return "Select a file" if _open_path().is_empty() else NOT_ON_DISK)
+			func() -> bool: return not _shows_other_version() and ChangesView.is_on_disk(_open_file_on_disk()),
+			func() -> String:
+				if _open_path().is_empty():
+					return "Select a file"
+				return "Not the working copy" if _shows_other_version() else NOT_ON_DISK)
 
 
 ## Repository → Remotes… (UX.md): Add remote…, and the actions of a remote's
@@ -3773,6 +3798,8 @@ func _open_path() -> String:
 		return ""
 	if page.view == WorktreeView.View.FILE:
 		return page.active_view().file_view().version_path()
+	if page.view == WorktreeView.View.FILES:
+		return page.active_view().files_view().current_path()
 	var panel: DiffPanel = _view_diff_panel(page)
 	return panel.shown_path() if panel != null else ""
 
@@ -3782,6 +3809,13 @@ func _open_path() -> String:
 func _open_file_on_disk() -> String:
 	var path: String = _open_path()
 	return current_page().session.toplevel().path_join(path) if not path.is_empty() else ""
+
+
+## Whether Files shows another version than the working copy: its files are
+## not the ones on disk.
+func _shows_other_version() -> bool:
+	var view: WorktreeView = current_view()
+	return view != null and view.view == WorktreeView.View.FILES and not view.files_view().is_working()
 
 
 ## The files Fold file… adds a pattern for: the highlighted files of the
@@ -3846,6 +3880,8 @@ func _view_diff_panel(page: RepoTab) -> DiffPanel:
 			return page.active_view().compare().shown_diff_panel()
 		WorktreeView.View.SHELVES:
 			return page.changes().shown_diff_panel()
+		WorktreeView.View.FILES:
+			return page.active_view().files_view().panel()
 	return page.changes().diff_panel()
 
 
@@ -3860,6 +3896,8 @@ static func _diff_slot(page: RepoTab) -> String:
 			return page.changes().shown_slot()
 		WorktreeView.View.FILE:
 			return FileView.SLOT
+		WorktreeView.View.FILES:
+			return FilesView.SLOT
 	return "changes"
 
 
@@ -3984,6 +4022,18 @@ func _focused_filter_field() -> FilterField:
 	while node != null and not node is FilterField:
 		node = node.get_parent()
 	return node as FilterField
+
+
+## The button Alt+Up opens: the focused field's version, else Files'; null
+## without one.
+func _shown_version_button() -> VersionButton:
+	var field: FilterField = _focused_filter_field()
+	if field != null:
+		return field.lead_button() as VersionButton
+	var view: WorktreeView = current_view()
+	if view == null or view.view != WorktreeView.View.FILES or view.session == null or not view.session.is_ready():
+		return null
+	return view.files_view().version_button()
 
 
 ## History's search lists only the matching commits, or highlights them.
@@ -4129,8 +4179,8 @@ func _palette_recent_files(keys: PackedStringArray) -> Array[Dictionary]:
 
 ## A palette entry for file `path` of `view`'s worktree (change code `code`,
 ## "" when unchanged): its name, its folder as the detail and, for a changed
-## file, the status icon. Running it shows a changed file in Changes and any
-## other file's File history.
+## file, the status icon. Running it opens the working copy's file in Files,
+## a deleted one in Changes.
 func _palette_file_entry(view: WorktreeView, repo: String, path: String, code: String) -> Dictionary:
 	var entry: Dictionary = {
 		"label": path.get_file(),
@@ -4150,11 +4200,11 @@ func _palette_open_file(view: WorktreeView, path: String) -> void:
 	if not is_instance_valid(view) or view.session == null:
 		return
 	var changed: Array[Dictionary] = view.session.change_codes(PackedStringArray([path]))
-	if not changed.is_empty() and not String(changed[0]["code"]).is_empty():
+	if not changed.is_empty() and String(changed[0]["code"]) == "D":
 		view.show_view(WorktreeView.View.CHANGES)
 		if view.changes().reveal_path(path):
 			return
-	view.open_file_history(path)
+	view.open_in_files(path)
 
 
 ## Lists the selected worktree's tracked files for the palette (again when
@@ -4314,6 +4364,78 @@ func _register_file_history_actions() -> void:
 			_says("Select a version"))
 
 
+## The Files view (FILES_VIEW.md): showing and closing it, its tree's option
+## and what its tabs offer.
+func _register_files_actions() -> void:
+	var page: Callable = func() -> WorktreeView: return current_view()
+	var is_ready: Callable = func() -> bool:
+		return page.call() != null and page.call().session != null and page.call().session.is_ready()
+	var files: Callable = func() -> FilesView: return page.call().files_view()
+	var shown: Callable = func() -> bool:
+		return is_ready.call() and page.call().view == WorktreeView.View.FILES
+	var not_shown: Callable = func() -> String: return _view_block(WorktreeView.View.FILES)
+	Actions.register(&"view.files", "Files", "View",
+			func() -> void: page.call().show_view(WorktreeView.View.FILES), PackedStringArray(), is_ready, _repo_block)
+	# In the file menus, first; from the keyboard also without a file: then
+	# it shows Files, in Files its tree.
+	var target: Callable = func() -> Dictionary: return page.call().files_target() if is_ready.call() else {}
+	Actions.register(&"files.open", "Open in Files", "Files",
+			func() -> void: page.call().open_files_target(target.call()), PackedStringArray(["Ctrl+Shift+E"]),
+			func() -> bool: return target.call().has("spec"),
+			func() -> String: return _or(_repo_block(), String(target.call().get("reason", "Select a file"))))
+	Actions.get_action(&"files.open").shortcut_else = func() -> StringName:
+		return &"" if target.call().has("path") else &"view.files"
+	Actions.set_visible(&"files.open", func() -> bool:
+		return not is_ready.call() or page.call().view != WorktreeView.View.SHELVES)
+	Actions.register(&"files.close", "Close files", "Files",
+			func() -> void: page.call().close_files(), PackedStringArray(),
+			func() -> bool:
+				return is_ready.call() and page.call().is_shown(WorktreeView.View.FILES) \
+						and (not WorktreeView.is_pinned(WorktreeView.View.FILES) or files.call().has_content()),
+			func() -> String: return _or(_repo_block(), "No file open"))
+	Actions.register(&"files.show_ignored", "Show ignored files", "Files",
+			func() -> void: Core.set_files_show_ignored(not Core.files_show_ignored()), PackedStringArray(),
+			func() -> bool: return shown.call() and files.call().is_working(),
+			func() -> String: return _or(not_shown.call(), "Only in the working copy"))
+	var changed: Callable = func() -> bool:
+		return shown.call() and files.call().is_working() and files.call().is_changed()
+	Actions.register(&"files.show_changes", "Show the file's changes", "Files",
+			func() -> void:
+				var view: WorktreeView = page.call()
+				var path: String = view.files_view().current_path()
+				view.show_view(WorktreeView.View.CHANGES)
+				view.changes().reveal_path(path),
+			PackedStringArray(), changed, func() -> String: return _or(not_shown.call(), "Select a changed file"))
+	Actions.set_visible(&"files.show_changes", changed)
+	# The tabs' menu; it opens on the current tab.
+	var tab: Callable = func() -> Dictionary: return files.call().current_tab() if shown.call() else {}
+	var has_tab: Callable = func() -> bool: return not tab.call().is_empty()
+	var no_tab: Callable = func() -> String: return _or(not_shown.call(), "No file open")
+	var is_preview: Callable = func() -> bool: return bool(tab.call().get("preview", false))
+	Actions.register(&"files.keep_tab", "Keep file open", "Files",
+			func() -> void: files.call().keep_tab(int(tab.call()["id"])), PackedStringArray(), is_preview,
+			func() -> String: return "Already kept open" if has_tab.call() else String(no_tab.call()))
+	Actions.set_visible(&"files.keep_tab", is_preview)
+	Actions.register(&"files.close_tab", "Close file", "Files",
+			func() -> void: files.call().close_tab(int(tab.call()["id"])), PackedStringArray(["Ctrl+W"]), has_tab,
+			no_tab)
+	# Also with one file open, where they do nothing: the keys don't go on to
+	# the repository tabs.
+	Actions.register(&"files.next_tab", "Next file tab", "Files", func() -> void: files.call().step_tab(true),
+			PackedStringArray(["Ctrl+Tab"]), has_tab, no_tab)
+	Actions.register(&"files.previous_tab", "Previous file tab", "Files",
+			func() -> void: files.call().step_tab(false), PackedStringArray(["Ctrl+Shift+Tab"]), has_tab, no_tab)
+	for entry: Array in [[&"files.close_others", "Close other files", "others", "No other files open"],
+			[&"files.close_right", "Close files to the right", "right", "No files to the right"],
+			[&"files.close_all", "Close all files", "all", "No file open"]]:
+		var which: String = entry[2]
+		var none: String = entry[3]
+		Actions.register(entry[0], entry[1], "Files",
+				func() -> void: files.call().close_tabs(which), PackedStringArray(),
+				func() -> bool: return shown.call() and not files.call().tabs_to_close(which).is_empty(),
+				func() -> String: return none if has_tab.call() else String(no_tab.call()))
+
+
 ## Search in repo (SEARCH.md): opening it (Ctrl+Shift+F with the selected
 ## text, History's commit menu), stepping through its matches, folding its
 ## files and what a match offers.
@@ -4356,6 +4478,10 @@ func _register_search_actions() -> void:
 	var no_file: Callable = func() -> String:
 		return page.call().definition_reason(true) if is_ready.call() else _repo_block()
 	var file_there: Callable = func() -> bool: return String(no_file.call()).is_empty()
+	Actions.register(&"definition.open_in_files", "Open definition in Files", "Search",
+			func() -> void: page.call().open_files_target(page.call().definition_files_target()), PackedStringArray(),
+			func() -> bool: return is_ready.call() and not page.call().definition_row().is_empty(),
+			_says("Find a definition first"))
 	Actions.register(&"definition.file_history", "File history", "Search",
 			func() -> void: page.call().show_definition_history(), PackedStringArray(),
 			func() -> bool: return String(no_history.call()).is_empty(), no_history)
@@ -4429,7 +4555,7 @@ func _register_search_actions() -> void:
 		return bool(has_target.call()) and search.call().searched_rev().is_empty()
 	var not_on_disk: Callable = func() -> String:
 		var why: String = no_target.call()
-		return why if not why.is_empty() else ("Searched a commit" if not search.call().searched_rev().is_empty() else "")
+		return why if not why.is_empty() else ("Not the working copy" if not search.call().searched_rev().is_empty() else "")
 	Actions.register(&"search.open_file", "Open", "Search",
 			func() -> void: OS.shell_open(search.call().target_absolute()), PackedStringArray(), on_disk, not_on_disk)
 	Actions.register(&"search.show_file", "Show in file manager", "Search",

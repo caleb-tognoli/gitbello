@@ -47,6 +47,7 @@ func _ready() -> void:
 	if not _pending.is_empty():
 		show_compact.callv(_pending)
 		_pending = []
+	resized.connect(_fit_title)
 
 
 func _notification(what: int) -> void:
@@ -54,6 +55,7 @@ func _notification(what: int) -> void:
 		return
 	if what == NOTIFICATION_TRANSLATION_CHANGED:
 		_title.text = tr(_heading_key)
+		_fit_title()
 		_hint.text = tr(_hint_key)
 	elif what == NOTIFICATION_THEME_CHANGED:
 		_apply_icon()
@@ -192,8 +194,24 @@ func _set_text(heading: String, hint: String) -> void:
 	_heading_key = heading
 	_hint_key = hint
 	_title.text = tr(heading)
+	_fit_title()
 	_hint.text = tr(hint)
 	_hint.visible = not hint.is_empty()
+
+
+## Cuts the compact form's title with "…" when it is wider than the panel
+## (a long branch's name in it); its tooltip then has all of it.
+func _fit_title() -> void:
+	if not compact:
+		return
+	var needed: float = _title.get_theme_font(&"font").get_string_size(_title.text, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			_title.get_theme_font_size(&"font_size")).x
+	var room: float = size.x - 2.0 * float(get_theme_constant(&"title_margin", &"EmptyState"))
+	var cut: bool = room > 0.0 and needed > room and not _title.text.contains("\n")
+	_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS if cut else TextServer.OVERRUN_NO_TRIMMING
+	_title.custom_minimum_size.x = room if cut else 0.0
+	_title.tooltip_text = _title.text if cut else ""
+	_title.mouse_filter = Control.MOUSE_FILTER_PASS if cut else Control.MOUSE_FILTER_IGNORE
 
 
 func _apply_form() -> void:
