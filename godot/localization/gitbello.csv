@@ -2558,6 +2558,8 @@ keys,en,it
 "%d tags","%d tags","%d tag"
 "%d remotes","%d remotes","%d remoti"
 "%d worktrees","%d worktrees","%d worktree"
+"1 more worktree","1 more worktree","1 altro worktree"
+"%d more worktrees","%d more worktrees","Altri %d worktree"
 "%d in background","%d in background","%d in background"
 "%d checks","%d checks","%d controlli"
 "1 check","1 check","1 controllo"

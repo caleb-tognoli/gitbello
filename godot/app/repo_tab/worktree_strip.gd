@@ -1,16 +1,16 @@
 class_name WorktreeStrip
 extends PanelContainer
 ## The row of worktree chips at the top of a repository tab (UX.md): a
-## worktree icon that opens the worktree list (a filter, every worktree and
-## the worktree actions), then a chip per pinned worktree: the main one first
-## (a home icon and its branch; always pinned), then the linked ones in the
-## repository's saved order. Showing a worktree that isn't pinned adds one
+## button that opens the worktree list (a filter, every worktree and the
+## worktree actions) and counts the worktrees without a chip, then a chip per
+## pinned worktree: the main one first (a home icon and its branch; always
+## pinned), then the linked ones in the repository's saved order. Showing a worktree that isn't pinned adds one
 ## temporary chip last, its name in italics, until another such one is shown;
 ## a double click on it, Pin in its menu or dragging it among the others pins
 ## it. Dragging a pinned chip, or Alt+Left/Right on a focused one, moves it.
-## The chips wrap onto as many lines as they need, the icon at the start of
-## the first. The icon also carries the marker of the worktrees that have no
-## chip: a conflict, else changed files.
+## The chips wrap onto as many lines as they need, the button at the start of
+## the first. Its count's colour says when one of the worktrees without a chip
+## has a conflict, else changed files.
 
 ## A chip was activated: show worktree `path`.
 signal worktree_chosen(path: String)
@@ -27,7 +27,10 @@ signal worktree_reveal_requested(worktree: Dictionary)
 
 ## Drag data's kind for a dragged chip.
 const DRAG_KIND: String = "worktree_chip"
-## Names per line of the icon's tooltip.
+## The count's look by the marker of the worktrees without a chip.
+const COUNT_LOOKS: Dictionary[StringName, StringName] = {&"": &"CountBadge",
+	StatusMarker.CHANGES: &"CountBadgeChanges", StatusMarker.CONFLICT: &"CountBadgeConflict"}
+## Names per line of the button's tooltip.
 const MAX_NAMES: int = 6
 
 var _row: HBoxContainer = HBoxContainer.new()
@@ -38,10 +41,12 @@ var order_key: String = ""
 var _flow: ChipFlow = ChipFlow.new()
 ## The worktrees' chips, which wrap.
 var _chips: HFlowContainer = _flow.content()
-## The worktree icon starting the row: lists every worktree.
+## The button starting the row: lists every worktree.
 var _list_button: Button = Button.new()
-## The marker of the worktrees without a chip, beside the icon.
-var _list_marker: TextureRect = TextureRect.new()
+## How many worktrees have no chip, after the button's icon.
+var _list_count: CountBadge = CountBadge.new()
+## The ▾ at the button's end.
+var _list_arrow: TextureRect = TextureRect.new()
 var _all_list: WorktreeListPopover = WorktreeListPopover.new()
 ## Every worktree, the pinned ones (`_pinned` of them, the main one among
 ## them) first.
@@ -77,14 +82,17 @@ func _ready() -> void:
 	_chips.draw.connect(_draw_drop_bar)
 	_chips.set_drag_forwarding(Callable(), _can_drop_on_flow, _drop_on_flow)
 	_list_button.icon = AppTheme.icon(&"GitWorktree")
-	_list_button.theme_type_variation = &"WorktreeRowIcon"
+	_list_button.theme_type_variation = &"WorktreeListButton"
 	_list_button.focus_mode = Control.FOCUS_ALL
 	_list_button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	# On the first line when the chips wrap.
 	_list_button.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_list_button.pressed.connect(_open_all_menu)
-	_list_marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_list_button.add_child(_list_marker)
+	_list_arrow.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_list_arrow.texture = AppTheme.ARROW_DOWN
+	_list_arrow.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+	_list_button.add_child(_list_arrow)
+	_list_button.add_child(_list_count)
 	_row.add_child(_list_button)
 	_row.add_child(_flow)
 	_update_list_button()
@@ -106,31 +114,26 @@ func _notification(what: int) -> void:
 			_open_all_menu()
 
 
-## The icon's marker and tooltip: which worktrees without a chip have
-## conflicts or changed files.
+## The button's count, its colour and its tooltip: how many worktrees have no
+## chip, and which of them have conflicts or changed files.
 func _update_list_button() -> void:
 	var others: Array[Dictionary] = []
 	for wt: Dictionary in _all.slice(_pinned):
 		if not Paths.same(String(wt["path"]), _temporary):
 			others.append(wt)
 	var marker: StringName = StatusMarker.of_worktrees(others)
-	StatusMarker.show_in(_list_marker, marker)
 	_list_button.set_meta(&"marker", String(marker))
-	# The marker stands after the icon, which keeps its place; as tall as a
-	# chip, so both sit on the first line's middle.
+	_list_count.theme_type_variation = COUNT_LOOKS[marker]
+	# As tall as a chip, so both sit on the first line's middle.
 	var shown: Array[WorktreeChip] = chips()
-	_list_button.custom_minimum_size = Vector2(0.0, 0.0 if shown.is_empty() else shown[0].get_combined_minimum_size().y)
-	_list_button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER if marker == &"" else HORIZONTAL_ALIGNMENT_LEFT
-	if marker != &"":
-		var side: float = _list_marker.custom_minimum_size.x
-		var margin: float = _list_button.get_theme_stylebox(&"normal").get_margin(SIDE_RIGHT)
-		_list_button.custom_minimum_size.x = _list_button.get_combined_minimum_size().x + side \
-				+ float(get_theme_constant(&"marker_gap", &"WorktreeStrip"))
-		_list_marker.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
-		_list_marker.offset_left = -margin - side
-		_list_marker.offset_right = -margin
-		_list_marker.offset_top = -side / 2.0
-		_list_marker.offset_bottom = side / 2.0
+	_list_button.custom_minimum_size.y = 0.0 if shown.is_empty() else shown[0].get_combined_minimum_size().y
+	var arrow: float = float(_list_arrow.texture.get_width())
+	var margin: float = _list_button.get_theme_stylebox(&"normal").get_margin(SIDE_RIGHT)
+	_list_arrow.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
+	_list_arrow.offset_left = -margin - arrow
+	_list_arrow.offset_right = -margin
+	_list_count.trailing = arrow + float(get_theme_constant(&"arrow_gap", &"WorktreeListButton"))
+	_list_count.count = others.size()
 	var conflicts: PackedStringArray = PackedStringArray()
 	var changes: PackedStringArray = PackedStringArray()
 	for wt: Dictionary in others:
@@ -139,7 +142,12 @@ func _update_list_button() -> void:
 				conflicts.append(WorktreeChip.text_of(wt))
 			StatusMarker.CHANGES:
 				changes.append(WorktreeChip.text_of(wt))
-	var lines: PackedStringArray = PackedStringArray([tr("Worktrees")])
+	var title: String = tr("Worktrees")
+	if others.size() == 1:
+		title = tr("1 more worktree")
+	elif not others.is_empty():
+		title = tr("%d more worktrees") % others.size()
+	var lines: PackedStringArray = PackedStringArray([title])
 	for entry: Array in [["Conflicts", conflicts], ["Changes", changes]]:
 		var names: PackedStringArray = entry[1]
 		if not names.is_empty():
@@ -232,6 +240,11 @@ func path_at(index: int) -> String:
 
 func list_button() -> Button:
 	return _list_button
+
+
+## How many worktrees have no chip, as the button counts them (for tests).
+func list_count() -> CountBadge:
+	return _list_count
 
 
 ## The worktrees' wrapping chips (for tests).

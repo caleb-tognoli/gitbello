@@ -1,8 +1,8 @@
 extends Node
 ## The worktree row and list (docs/UX.md, Worktree strip) in numbered shots,
 ## dark then light, each with a 3x crop of the row (or a 2x crop of the
-## list): the row with only the main worktree pinned, the worktree icon's
-## marker and tooltip, a temporary chip, its menu, the chip dragged between
+## list): the row with only the main worktree pinned, the worktree button's
+## count and tooltip (dark: its count amber, then neutral), a temporary chip, its menu, the chip dragged between
 ## pinned ones (in flight with its drop bar, then dropped), a pinned chip's
 ## tooltip card; the list with its two sections, a hovered row's pin, a row
 ## dragged across the line (in flight, then dropped), filtered, matching
@@ -19,6 +19,8 @@ const MAIN: PackedScene = preload("res://app/main/main.tscn")
 const IDENTITY: PackedStringArray = ["-c", "user.name=Ada", "-c", "user.email=ada@example.com"]
 const NAMES: PackedStringArray = ["login", "checkout-redesign", "docs-refresh", "payment-retries", "search-filters",
 	"api-v2", "cart-performance", "gift-cards", "mobile-layout", "tax-rules", "order-history", "returns-portal"]
+const CONFLICTED: String = "checkout-redesign"
+const CHANGED: PackedStringArray = ["login", "api-v2", "gift-cards"]
 const WAIT_MS: int = 30_000
 
 var _out: String = ""
@@ -75,7 +77,17 @@ func _walk() -> void:
 	if _theme == "dark":
 		await _shot_row("only-main-pinned")
 	await _hover(strip.list_button())
-	await _shot_row("icon-tooltip")
+	await _shot_row("button-tooltip")
+	if _theme == "dark":
+		# The count wears what the worktrees without a chip have, the worst first.
+		_move_mouse(Vector2(640, 600))
+		strip.set_pinned(_path(CONFLICTED), true)
+		await _shot_row("count-changes")
+		for name_text: String in CHANGED:
+			strip.set_pinned(_path(name_text), true)
+		await _shot_row("count-quiet")
+		for name_text: String in CHANGED + PackedStringArray([CONFLICTED]):
+			strip.set_pinned(_path(name_text), false)
 
 	# A worktree that isn't pinned: its temporary chip, last.
 	strip.set_pinned(_path("login"), true)
@@ -172,7 +184,7 @@ func _hover_row(list: WorktreeListPopover, index: int) -> void:
 	await _settle()
 
 
-## Opens the worktree list under the icon (embedded here, so in viewport
+## Opens the worktree list under the button (embedded here, so in viewport
 ## coordinates).
 func _open_list(strip: WorktreeStrip) -> void:
 	strip.list_button().pressed.emit()
@@ -190,14 +202,14 @@ func _shot_row(name_text: String, room: Vector2 = Vector2.ZERO) -> void:
 		rect.size = room
 	else:
 		rect.size.x = minf(rect.size.x, 640.0)
-		if name_text == "icon-tooltip":
+		if name_text == "button-tooltip":
 			rect.size.y += 70.0
 	_crop(image, name_text, rect, 2 if room != Vector2.ZERO or rect.size.y > 60.0 else 3)
 	var names: PackedStringArray = PackedStringArray()
 	for chip: WorktreeChip in strip.chips():
 		names.append(String(chip.texts()["name"]) + ("~" if chip.temporary else ""))
 	print("  row: ", " | ".join(names), "; lines ", strip.flow().line_count(), ", scroll bar ",
-			strip.flow().get_v_scroll_bar().visible, "; icon ", strip.list_button().tooltip_text.replace("\n", " / "))
+			strip.flow().get_v_scroll_bar().visible, "; count ", strip.list_count().count, ", button ", strip.list_button().tooltip_text.replace("\n", " / "))
 
 
 func _shot_list(name_text: String) -> void:
@@ -297,11 +309,11 @@ func _build(repo: String) -> void:
 		_git(repo, ["worktree", "add", "-q", "-b", name_text, "../shop-" + name_text])
 	_write(repo.path_join("price.txt"), "12\n")
 	_git(repo, IDENTITY + PackedStringArray(["commit", "-q", "-am", "Raise the price"]))
-	var clash: String = _work.path_join("shop-checkout-redesign")
+	var clash: String = _work.path_join("shop-" + CONFLICTED)
 	_write(clash.path_join("price.txt"), "9\n")
 	_git(clash, IDENTITY + PackedStringArray(["commit", "-q", "-am", "Lower the price"]))
 	_git(clash, IDENTITY + PackedStringArray(["merge", "-q", "main"]))
-	for name_text: String in ["login", "api-v2", "gift-cards"]:
+	for name_text: String in CHANGED:
 		_write(_work.path_join("shop-" + name_text).path_join("README.md"), "# Shop\n\nNotes on %s.\n" % name_text)
 
 

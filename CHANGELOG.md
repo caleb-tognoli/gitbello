@@ -53,6 +53,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - **The View menu is short:** Back, Forward, Activity, Git log and Command palette. The views
   are in the view switch, on Alt+number and in the palette; their settings are in the options
   popovers and the palette.
+- **The worktree row starts with a button** that counts the worktrees without a chip. The
+  count is amber when one of them has changes and red when one has conflicts.
 - **Enter picks the highlighted row** of the list under Search's and History's fields while
   you type a filter (`path:`, `author:`…), or after Up or Down. On plain text it still goes to
   the next match.

@@ -115,7 +115,7 @@ func _overflow(source: WorktreeStrip) -> void:
 	strip.chips()[0].grab_focus()
 	press("Shift+Tab")
 	var all: Button = get_viewport().gui_get_focus_owner() as Button
-	expect(all == strip.list_button() and all.tooltip_text == "Worktrees", "the worktree icon is in the Tab order before the chips")
+	expect(all == strip.list_button() and all.tooltip_text == "Worktrees", "the worktree list's button is in the Tab order before the chips")
 	press("Enter")
 	var list: WorktreeListPopover = strip.all_list()
 	await get_tree().process_frame

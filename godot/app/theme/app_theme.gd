@@ -1791,7 +1791,6 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_stylebox(&"panel", &"WorktreeStrip", _box(p.surface, 0, Vector4(8, 6, 8, 2)))
 	# The bar where a dragged chip would drop.
 	theme.set_color(&"drop_color", &"WorktreeStrip", p.accent)
-	theme.set_constant(&"marker_gap", &"WorktreeStrip", 4)
 	_variation(theme, &"ChipRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"ChipRow", 2)
 	# Chips that wrap (`ChipFlow`): the gaps between chips and between lines
@@ -1833,9 +1832,15 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_font(&"font", &"WorktreeTooltipTitle", bold_font())
 	_variation(theme, &"WorktreeTooltipDim", &"TooltipLabel")
 	theme.set_color(&"font_color", &"WorktreeTooltipDim", p.text_muted)
-	# The worktree icon that starts the strip
-	_variation(theme, &"WorktreeRowIcon", &"ToolbarButton")
-	theme.set_color(&"icon_normal_color", &"WorktreeRowIcon", Color(1, 1, 1, 0.7))
+	# The button that starts the strip: a chip's corners and height
+	_variation(theme, &"WorktreeListButton", &"Button")
+	var list_button: Vector4 = Vector4(8, 3, 6, 3)
+	theme.set_stylebox(&"normal", &"WorktreeListButton", _box(p.raised, 6, list_button, p.border, 1))
+	theme.set_stylebox(&"hover", &"WorktreeListButton", _box(p.hover, 6, list_button, p.border, 1))
+	theme.set_stylebox(&"pressed", &"WorktreeListButton", _box(Color(p.accent, 0.35), 6, list_button, p.accent, 1))
+	theme.set_stylebox(&"hover_pressed", &"WorktreeListButton", _box(Color(p.accent, 0.35), 6, list_button, p.accent, 1))
+	theme.set_stylebox(&"focus", &"WorktreeListButton", _box(Color.TRANSPARENT, 6, Vector4.ZERO, p.accent, 2))
+	theme.set_constant(&"arrow_gap", &"WorktreeListButton", 2)
 	# Branch and Sync: big raised buttons with room for a ▾ part
 	_variation(theme, &"HeaderRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"HeaderRow", 8)
@@ -1901,6 +1906,12 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	theme.set_color(&"font_color", &"CountBadge", p.text)
 	theme.set_font_size(&"font_size", &"CountBadge", 11)
 	theme.set_constant(&"gap", &"CountBadge", 6)
+	# Its colour a status (the worktree list's button)
+	for entry: Array in [[&"CountBadgeChanges", p.modified], [&"CountBadgeConflict", p.error]]:
+		var tint: Color = entry[1]
+		_variation(theme, entry[0], &"CountBadge")
+		theme.set_stylebox(&"normal", entry[0], _box(tint, 8, Vector4(6, 0, 6, 1)))
+		theme.set_color(&"font_color", entry[0], readable_text([tint], p.text))
 	# Commits to push and to pull in pills (an arrow and the count): outgoing
 	# in the accent, incoming in amber, wherever ahead/behind shows
 	theme.set_font(&"font", &"SyncCounts", bold_font())
