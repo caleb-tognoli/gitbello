@@ -4283,6 +4283,15 @@ impl RepoSession {
             .map_or(-1, to_i64)
     }
 
+    /// Whether the version shown has no file at `path`; false while that is
+    /// not known (`FilesView::lacks`).
+    #[func]
+    fn files_lacks(&self, path: GString) -> bool {
+        let path = path.to_string();
+        self.read(|s| s.files_view().is_some_and(|f| f.lacks(&path)))
+            .unwrap_or_default()
+    }
+
     /// The row that stands for the file or folder `path` (`src/app` or
     /// `src/app/`): its own, that of the folder joined with it, or the nearest
     /// folder over it that shows; -1 for none.

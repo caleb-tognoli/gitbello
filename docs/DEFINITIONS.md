@@ -47,15 +47,18 @@ F12 moves it to the matches.
 - **Above the matches:** the name, the version when it is not the working copy ("at 1a2b3c4",
   "staged") and how many definitions there are. The tab opens at once, with the loading line.
 - **Matches** (`DefinitionsList`, on the left): the file and line, the kind at the right, and
-  under them what encloses the definition and its folder. A row's menu: **Open in ▸** and
-  **Show in file manager** (greyed for a commit's version), **Copy path** | **Open in Files**
-  (that version of the file, on the line), **File history** (that version, on the line; greyed on
-  a file not committed yet).
+  under them what encloses the definition and its folder. **Enter** or a double-click opens the
+  definition in [Files](FILES_VIEW.md#open-in-files): that version of the file, the caret on the
+  name; [Back](UX.md#back-and-forward) (Alt+Left) returns to the view and the panel. A row's menu:
+  **Open in ▸** and **Show in file manager** (greyed for a commit's version), **Copy path** |
+  **Open in Files** (the same as Enter), **File history** (that version, on the line; greyed on a
+  file not committed yet).
 - **Code** (on the right): the selected definition whole, with the comments and attributes above
   it, its own line numbers and syntax colours, read-only. Past 2,000 lines it is cut.
 - **Following names:** Ctrl+click and F12 work in the tab's code too, in the same version. The
-  name goes on top of the one shown, and **Back** (`definition.back`, `<`) returns to that one's
-  row and scroll. Ctrl+click in Line history's code looks the name up in that commit.
+  name goes on top of the one shown, and **Back** (`definition.back`, `<`; Alt+Left with the
+  keyboard in the tab) returns to that one's row and scroll. The name already shown is not
+  underlined and leads nowhere ("Already shown"); Find uses still takes it. Ctrl+click in Line history's code looks the name up in that commit.
 - **Nothing found:** "No definition found" with **Find uses**.
 - It stays on its name while other files or commits are selected, and does not follow edits: F12
   again reads the files as they are.

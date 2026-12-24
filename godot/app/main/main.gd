@@ -144,6 +144,11 @@ func _ready() -> void:
 	ThemeManager.install_rounded_corners(get_tree())
 	TooltipCard.install(get_tree())
 	AutoScroll.install(get_tree())
+	DiffView.jump_runner = func(jump: Callable) -> void:
+		if current_view() != null:
+			current_view().steps.run(jump)
+		else:
+			jump.call()
 	if DisplayServer.has_method(&"set_system_theme_change_callback"):
 		DisplayServer.set_system_theme_change_callback(_on_system_theme_changed)
 	window.files_dropped.connect(_on_files_dropped)
@@ -1530,6 +1535,14 @@ func _register_actions() -> void:
 	Actions.register(&"view.changes", "Changes", "View",
 			func() -> void: current_page().show_view(WorktreeView.View.CHANGES),
 			PackedStringArray(), has_repo, no_repo)
+	# Through the places left by jumps and changes of view (`Steps`).
+	Actions.register(&"nav.back", "Back", "View", func() -> void: _go_back(), PackedStringArray(["Alt+Left"]),
+			func() -> bool: return _goes_back_in_definitions() or (current_page() != null and current_page().can_go(false)),
+			func() -> String: return "Nowhere to go back to" if current_page() != null else "No repository")
+	Actions.register(&"nav.forward", "Forward", "View",
+			func() -> void: current_page().go(true), PackedStringArray(["Alt+Right"]),
+			func() -> bool: return current_page() != null and current_page().can_go(true),
+			func() -> String: return "Nowhere to go forward to" if current_page() != null else "No repository")
 	# Next and previous go round the switch's shown buttons.
 	Actions.register(&"view.next", "Next view", "View",
 			func() -> void: current_view().cycle_view(1), PackedStringArray(["Alt+PageDown"]), has_repo, no_repo)
@@ -4219,11 +4232,12 @@ func _palette_open_file(view: WorktreeView, path: String) -> void:
 	if not is_instance_valid(view) or view.session == null:
 		return
 	var changed: Array[Dictionary] = view.session.change_codes(PackedStringArray([path]))
-	if not changed.is_empty() and String(changed[0]["code"]) == "D":
-		view.show_view(WorktreeView.View.CHANGES)
-		if view.changes().reveal_path(path):
-			return
-	view.open_in_files(path)
+	view.steps.run(func() -> void:
+		if not changed.is_empty() and String(changed[0]["code"]) == "D":
+			view.show_view(WorktreeView.View.CHANGES)
+			if view.changes().reveal_path(path):
+				return
+		view.open_in_files(path))
 
 
 ## Lists the selected worktree's tracked files for the palette (again when
@@ -4453,6 +4467,30 @@ func _register_files_actions() -> void:
 				func() -> String: return none if has_tab.call() else String(no_tab.call()))
 
 
+## Whether Back returns to the name before in the Definitions tab: it has
+## the keyboard, and a name was followed there.
+func _goes_back_in_definitions() -> bool:
+	var view: WorktreeView = current_view()
+	return view != null and view.focused_panel() == DefinitionsTab.ID and view.definitions_tab().can_go_back()
+
+
+func _go_back() -> void:
+	if _goes_back_in_definitions():
+		current_view().definitions_tab().go_back()
+	else:
+		current_page().go(false)
+
+
+## The mouse's back and forward buttons, wherever the pointer is.
+func _input(event: InputEvent) -> void:
+	var button: InputEventMouseButton = event as InputEventMouseButton
+	if button == null or not button.button_index in [MOUSE_BUTTON_XBUTTON1, MOUSE_BUTTON_XBUTTON2]:
+		return
+	get_viewport().set_input_as_handled()
+	if button.pressed:
+		Actions.run_by_pointer(&"nav.back" if button.button_index == MOUSE_BUTTON_XBUTTON1 else &"nav.forward")
+
+
 ## Search in repo (SEARCH.md): opening it (Ctrl+Shift+F with the selected
 ## text, History's commit menu), stepping through its matches, folding its
 ## files and what a match offers.
@@ -4479,7 +4517,11 @@ func _register_search_actions() -> void:
 	var unnamed: Callable = func() -> String: return String(named.call().get("reason", ""))
 	Actions.register(&"definition.open", "Find definition", "Search",
 			func() -> void: page.call().find_definition(named.call(), not Actions.by_pointer()),
-			PackedStringArray(["F12"]), func() -> bool: return named.call().has("name"), unnamed)
+			PackedStringArray(["F12"]),
+			func() -> bool:
+				var target: Dictionary = named.call()
+				return target.has("name") and not bool(target["shown"]),
+			func() -> String: return "Already shown" if bool(named.call().get("shown", false)) else unnamed.call())
 	Actions.register(&"definition.uses", "Find uses", "Search",
 			func() -> void: page.call().find_uses(String(named.call()["name"])),
 			PackedStringArray(["Shift+F12"]), func() -> bool: return named.call().has("name"), unnamed)

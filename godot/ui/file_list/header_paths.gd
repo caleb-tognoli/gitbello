@@ -59,7 +59,11 @@ func open_folder(folder: String, label: Control, rect: Rect2) -> void:
 	if _popover == null:
 		_popover = FolderPopover.new()
 		add_child(_popover)
-		_popover.file_chosen.connect(func(path: String) -> void: _reveal(path))
+		_popover.file_chosen.connect(func(path: String) -> void:
+			if DiffView.jump_runner.is_valid():
+				DiffView.jump_runner.call(_reveal.bind(path))
+			else:
+				_reveal(path))
 		_popover.menu_requested.connect(func(path: String, at: Vector2) -> void:
 			# Unsaved typing may keep the diff where it is: then no menu.
 			if _reveal(path):

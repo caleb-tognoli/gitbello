@@ -617,6 +617,47 @@ func restore_state(state: Dictionary) -> void:
 			String(state.get("filter", "")))
 
 
+## What tells the comparison, commit and file on screen from others (Back).
+func place_key() -> String:
+	var saved: Dictionary = saved_state()
+	if saved.is_empty():
+		return ""
+	# One a restart brought back lacks what was empty.
+	var parts: PackedStringArray = PackedStringArray()
+	for id: String in ["left", "right", "working", "mode", "filter", "focus", "file"]:
+		parts.append(String(saved.get(id, "")))
+	return "|".join(parts)
+
+
+## Whether what `show_place` or a restart brings back is still loading.
+func is_restoring() -> bool:
+	return _restoring
+
+
+## Shows `state` (`saved_state`) again; a comparison still open keeps what
+## it read.
+func show_place(state: Dictionary) -> void:
+	if session == null or state.is_empty():
+		return
+	var now: Dictionary = saved_state()
+	for id: String in ["left", "right", "working", "mode", "filter"]:
+		if String(now.get(id, "")) != String(state.get(id, "")):
+			restore_state(state)
+			return
+	var file: String = String(state.get("file", ""))
+	if String(state.get("focus", "")) != focused_commit():
+		_restored = state.duplicate()
+		_restoring = true
+		_restore_focus = ""
+		_restore_file = file
+		focus_commit(String(state.get("focus", "")))
+		return
+	var row: int = _files.shown_row_of(file)
+	if row >= 0 and row != _files.cursor:
+		_files.select_only(row)
+		_files.scroll_to_row(row)
+
+
 ## Whether the sides can swap: not while the working copy is a side (it is
 ## always on the right).
 func can_swap() -> bool:

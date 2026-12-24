@@ -230,6 +230,8 @@ fn the_tree_lists_the_working_copy_and_commits() {
     refresh(&mut rt, &key);
     assert!(rows(&rt, &key).iter().all(|r| !r.contains("(ignored)")));
     assert!(ignored(&mut rt, "build/out/y.o"));
+    // Not listed, but there: Back may still show it.
+    assert!(!view(&rt, &key).lacks("build/out/y.o"));
     assert!(!ignored(&mut rt, "rust/crates/é/ü.rs"));
     assert!(!ignored(&mut rt, "nowhere.txt"));
     rt.config_mut().files_show_ignored = true;
@@ -503,8 +505,11 @@ fn open_files_follow_the_version() {
     rt.select_files_tab(&key, late);
     wait(&mut rt, &key);
     assert_eq!(file(&rt, &key), "<missing>");
+    let lacks = |rt: &Runtime, path: &str| view(rt, &key).lacks(path);
+    assert!(lacks(&rt, "late.txt") && !lacks(&rt, "docs/é.md"));
     show_version(&mut rt, &key, "");
     assert_eq!(file(&rt, &key), "late");
+    assert!(!lacks(&rt, "late.txt") && lacks(&rt, "docs/gone.md"));
     let path = tab(&rt, &key, "src/a b.rs");
     rt.select_files_tab(&key, path);
     // Kept from before, so it shows at once.

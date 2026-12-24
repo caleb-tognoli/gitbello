@@ -21,6 +21,8 @@ const CARD_KINDS: PackedStringArray = ["binary", "too_large", "missing", "submod
 const SLOT: String = "files"
 const OPTION_IGNORED: String = "ignored"
 
+## Runs what Back returns from (the worktree view's).
+var steps: Steps = Steps.new()
 var session: RepoSession = null:
 	set = set_session
 ## Shows toasts; set by the worktree view.
@@ -41,6 +43,10 @@ var _shown: Dictionary = {}
 ## The line (from 1) to go to once the file of `_go_path` shows, or 0.
 var _go_line: int = 0
 var _go_path: String = ""
+## The name on `_go_line` that takes the caret, or "" for the whole line.
+var _go_word: String = ""
+## Where the file of `_go_path` was left, put back once it shows (Back), or "".
+var _go_view: String = ""
 ## Opened on a line: the keys go to the text once it shows, not to the tree.
 var _focus_text: bool = false
 ## The file whose Markdown shows as text this once: it was opened at a line.
@@ -77,7 +83,7 @@ func _ready() -> void:
 	_left.add_child(_list_area)
 	_list.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_list_area.add_child(_list)
-	_list.file_chosen.connect(open_file)
+	_list.file_chosen.connect(_on_file_chosen)
 	_list.gui_input.connect(_on_list_key)
 	_list.context_menu_requested.connect(_show_tree_menu)
 	_list_area.add_child(_loading)
@@ -169,7 +175,7 @@ func _wire_panel() -> void:
 		else:
 			_menu.open(Menus.files_file(), at))
 	_panel.version_requested.connect(func() -> void: open_version_picker(_panel.versioned_path().chip))
-	_panel.file_link_requested.connect(open_file.bind(false))
+	_panel.file_link_requested.connect(func(path: String) -> void: steps.run(open_file.bind(path, false)))
 	_panel.open_side_requested.connect(func(_side: String) -> void: _open_externally())
 	_panel.clear("No file open", &"Files")
 
@@ -245,6 +251,7 @@ func has_content() -> bool:
 func close() -> void:
 	_shown = {}
 	_go_line = 0
+	_go_view = ""
 	_focus_text = false
 	_text_path = ""
 	_lost.clear()
@@ -263,26 +270,94 @@ func open_file(path: String, keep: bool) -> void:
 		return
 	_remember()
 	_go_line = 0
+	_go_view = ""
 	_focus_text = false
 	session.files_open(path, keep)
 	_on_view_changed()
 
 
 ## Shows the file at `path` of version `spec` ("" for the working copy), on
-## `line` (from 1; 0 keeps the tab's place).
-func open_at(spec: String, path: String, line: int = 0, keep: bool = false) -> void:
+## `line` (from 1; 0 keeps the tab's place), the caret on the name `word`
+## there ("" for the whole line).
+func open_at(spec: String, path: String, line: int = 0, word: String = "") -> void:
 	if session == null or path.is_empty():
 		return
 	_remember()
 	_go_line = line
+	_go_word = word
 	_go_path = path
+	_go_view = ""
 	_focus_text = line > 0
+	_open_in(spec, path)
+
+
+func _open_in(spec: String, path: String) -> void:
 	if session.files_shows(spec):
-		session.files_open(path, keep)
+		session.files_open(path, false)
 	else:
-		session.files_open_at(spec, path, keep)
+		session.files_open_at(spec, path, false)
 	_on_view_changed()
 	_show_file()
+
+
+# --- Back and forward (`ViewPlaces`) --------------------------------------------
+
+## A file chosen in the tree: a click is a step, moving through the rows is not.
+func _on_file_chosen(path: String, keep: bool) -> void:
+	if _list.is_clicked():
+		steps.run(open_file.bind(path, keep))
+	else:
+		open_file(path, keep)
+
+
+## Whether the file `show_place` went to is still loading.
+func is_returning() -> bool:
+	return not _go_view.is_empty() and _go_path == current_path()
+
+
+## What tells the version, file and line on screen from others.
+func place_key() -> String:
+	var line: int = _panel.view().cursor if not _shown.is_empty() else -1
+	return "|".join([version(), current_path(), str(line)])
+
+
+## What `show_place` shows again.
+func place() -> Dictionary:
+	_remember()
+	return {"spec": version(), "path": current_path(), "focus": _panel.view().has_focus(),
+		"view": _tab_view(int(_shown["id"])) if not _shown.is_empty() else ""}
+
+
+## Shows `state` (`place()`): its version and file, where the file was left.
+func show_place(state: Dictionary) -> void:
+	if session == null:
+		return
+	var path: String = String(state["path"])
+	if path.is_empty():
+		if not session.files_shows(String(state["spec"])):
+			set_version(String(state["spec"]))
+		return
+	_remember()
+	_go_line = 0
+	_go_path = path
+	_go_view = String(state["view"])
+	_focus_text = bool(state["focus"])
+	_open_in(String(state["spec"]), path)
+
+
+## Whether the version shown is `state`'s and has its file no more.
+func lacks_place(state: Dictionary) -> bool:
+	var path: String = String(state["path"])
+	return session != null and not path.is_empty() and session.files_shows(String(state["spec"])) \
+			and session.files_lacks(path)
+
+
+## The text saved with tab `id`: where its file was left.
+func _tab_view(id: int) -> String:
+	for tab: Dictionary in session.files_tabs():
+		if int(tab["id"]) == id:
+			return String(tab["view"])
+	return ""
 
 
 ## Shows the folder `folder` (`src/app/`) of version `spec` in the tree.
@@ -345,7 +420,7 @@ func focus_filter() -> void:
 ## The text of a file just opened on a line, else the tree when it has rows,
 ## else the filter.
 func focus_files() -> void:
-	if _go_line == 0 and _take_text_focus():
+	if _go_line == 0 and _go_view.is_empty() and _take_text_focus():
 		return
 	if _list.row_count() > 0 or _field.text().is_empty():
 		_list.grab_focus()
@@ -367,22 +442,24 @@ func _take_text_focus() -> bool:
 # --- Tabs ----------------------------------------------------------------------
 
 func select_tab(id: int) -> void:
-	if session != null:
-		_remember()
-		_go_line = 0
-		_focus_text = false
-		session.files_select_tab(id)
-		_on_view_changed()
+	_go_to_tab(func() -> void: session.files_select_tab(id))
 
 
 ## Shows the next tab (`forward`) or the previous one, wrapping.
 func step_tab(forward: bool) -> void:
-	if session != null:
+	_go_to_tab(func() -> void: session.files_step_tab(forward))
+
+
+func _go_to_tab(choose: Callable) -> void:
+	if session == null:
+		return
+	steps.run(func() -> void:
 		_remember()
 		_go_line = 0
+		_go_view = ""
 		_focus_text = false
-		session.files_step_tab(forward)
-		_on_view_changed()
+		choose.call()
+		_on_view_changed())
 
 
 ## A preview tab stays open.
@@ -475,10 +552,11 @@ func _open_first_match() -> void:
 	if row < 0:
 		return
 	_list.grab_focus()
-	if _list.cursor == row:
-		open_file(_list.path_at(row), false)
-	else:
-		_list.select_only(row)
+	steps.run(func() -> void:
+		if _list.cursor == row:
+			open_file(_list.path_at(row), false)
+		else:
+			_list.select_only(row))
 	_list.scroll_to_row(row)
 
 
@@ -648,8 +726,14 @@ func _show_file() -> void:
 	if _shown.is_empty():
 		_shown = {"id": tab, "path": path}
 		_bring_back(String(current_tab().get("view", "")))
+	if not _go_view.is_empty() and _go_path == path:
+		_bring_back(_go_view)
+		_go_view = ""
+		if _list.has_focus():
+			_take_text_focus()
 	if _go_line > 0 and _go_path == path and _panel.view().row_count() > 0:
 		go_to_line(_go_line)
+		_panel.view().put_caret_on(_go_line - 1, _go_word)
 		_go_line = 0
 		if _list.has_focus():
 			_take_text_focus()
@@ -710,10 +794,7 @@ func _remember() -> void:
 	if _shown.is_empty() or session == null:
 		return
 	var view: DiffView = _panel.view()
-	var state: Dictionary = {}
-	for tab: Dictionary in session.files_tabs():
-		if int(tab["id"]) == int(_shown["id"]):
-			state = _parse(String(tab["view"]))
+	var state: Dictionary = _parse(_tab_view(int(_shown["id"])))
 	# Also while the view is off screen (a restart saves it from any view).
 	if _panel.showing_preview():
 		state["document"] = _panel.markdown_view().scroll_vertical

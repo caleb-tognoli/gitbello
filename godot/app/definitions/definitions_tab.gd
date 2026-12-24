@@ -7,8 +7,8 @@ extends PanelContent
 ## from the code here goes on top of the one shown: Back (`definition.back`),
 ## in the line above the matches, returns to that one's row and scroll. That
 ## line names what was looked up, the version searched when it is not the
-## working copy, and how many definitions there are. A row's menu (`Menus.definition_row`) is all that
-## opens other views.
+## working copy, and how many definitions there are. Enter, a double-click
+## and the row's menu (`Menus.definition_row`) open other views.
 
 ## Nothing was found and Find uses was asked for the name.
 signal uses_requested(name_text: String)
@@ -89,6 +89,8 @@ func _ready() -> void:
 	_list.context_menu_requested.connect(func(_row: int, at: Vector2) -> void:
 		_menu.open(Menus.definition_row(absolute_path()), _list.get_screen_position() + at))
 	_list.gui_input.connect(_on_list_key)
+	# Enter or a double-click opens it in Files, on the name.
+	_list.row_activated.connect(func(_row: int) -> void: Actions.run_action(&"definition.open_in_files", _list))
 	_list.add_child(_loading)
 	_list.add_child(_empty)
 	_code_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -236,6 +238,7 @@ func _refresh() -> void:
 	if not is_node_ready():
 		return
 	_info = session.definitions_info(_view_id) if session != null else {"open": false}
+	_code.unmarked_name = String(_info.get("name", ""))
 	var open: bool = bool(_info["open"])
 	var loading: bool = bool(_info.get("loading", false))
 	var error: Dictionary = _info.get("error", {})

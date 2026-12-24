@@ -70,6 +70,8 @@ const FOLLOW_ACTIONS: Dictionary[String, StringName] = {
 ## Characters of the start's name on its chip (the tooltip has all of it).
 const MAX_START_CHARS: int = 40
 
+## Runs what Back returns from (the worktree view's).
+var steps: Steps = Steps.new()
 var session: RepoSession = null:
 	set = set_session
 ## Shows Restore's progress and its Undo; set by the worktree view.
@@ -531,6 +533,57 @@ func restore_state(state: Dictionary) -> void:
 	_pending_version = String(state.get("version", ""))
 	_restore_line = int(String(state.get("line", "-1")))
 	_on_history_changed()
+
+
+# --- Back and forward (`ViewPlaces`) --------------------------------------------
+
+## What tells the file, version and line on screen from others.
+func place_key() -> String:
+	if _request.is_empty():
+		return ""
+	var version: String = _pending_version if not _pending_version.is_empty() else _selected
+	return "|".join([_request["path"], _request["start"], version, _filter.text(), str(_place_line())])
+
+
+## What `show_place` shows again.
+func place() -> Dictionary:
+	var state: Dictionary = saved_state()
+	if not state.is_empty():
+		state["filter"] = _filter.text()
+	return state
+
+
+## Shows `state` (`place()`): the file's history, its filter, then the
+## version's blame with the caret on its line.
+func show_place(state: Dictionary) -> void:
+	if session == null or state.is_empty():
+		return
+	var filter: String = String(state.get("filter", ""))
+	if not has_history() or String(state.get("path", "")) != shown_path() or String(state.get("start", "")) != String(_request["start"]):
+		var saved: Dictionary = state.duplicate()
+		saved.erase("filter")
+		restore_state(saved)
+	else:
+		var version: String = String(state.get("version", ""))
+		var line: int = int(String(state.get("line", "-1")))
+		if version == _selected or _list.row_of(version) >= 0:
+			_pending_version = ""
+			blame_version(version, line)
+		else:
+			# Listed once the filter it was under is back.
+			_pending_version = version
+			_restore_line = line
+	if filter != _filter.text():
+		_filter.set_text(filter)
+		_on_filter()
+
+
+func _place_line() -> int:
+	if _restore_line >= 0:
+		return _restore_line
+	if _pending_line >= 0:
+		return _pending_line
+	return _blame_view.cursor if _blame_view.visible else -1
 
 
 # --- State ----------------------------------------------------------------------
@@ -1047,18 +1100,19 @@ func _on_blame_version(oid: String) -> void:
 		_blame_note = tr("No earlier version in this file's history.")
 		_update_blame_status()
 		return
-	# The version's blame puts the caret back on the line.
-	_pending_line = line
-	var row: int = _list.row_of(oid)
-	if row >= 0:
-		_list.select_only(row)
-		_list.scroll_to_row(row)
-		return
-	# Hidden by the filter, or not listed yet.
-	_pending_version = oid
-	if is_filtered():
-		_filter.set_text("")
-		_on_filter()
+	steps.run(func() -> void:
+		# The version's blame puts the caret back on the line.
+		_pending_line = line
+		var row: int = _list.row_of(oid)
+		if row >= 0:
+			_list.select_only(row)
+			_list.scroll_to_row(row)
+			return
+		# Hidden by the filter, or not listed yet.
+		_pending_version = oid
+		if is_filtered():
+			_filter.set_text("")
+			_on_filter())
 
 
 # --- Line history -----------------------------------------------------------------
@@ -1083,6 +1137,10 @@ func line_history_lines() -> Dictionary:
 ## Blames the version `which` (a commit's hash, or `working`), the caret on
 ## its line `line` (0-based).
 func blame_version(which: String, line: int) -> void:
+	steps.run(_blame_version.bind(which, line))
+
+
+func _blame_version(which: String, line: int) -> void:
 	if which == _selected:
 		go_to_line(line)
 		return

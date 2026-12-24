@@ -12,6 +12,8 @@ signal file_chosen(path: String, keep: bool)
 
 ## A selection made here, not by the user: nothing opens.
 var _syncing: bool = false
+## Inside a click on the rows.
+var _clicked: bool = false
 ## A file to select once its row is there (`follow`); "" for none.
 var _wanted: String = ""
 ## A file or folder (ending in `/`) to show once the version's rows are there
@@ -33,6 +35,17 @@ func _ready() -> void:
 	row_activated.connect(func(index: int) -> void:
 		if not path_at(index).is_empty():
 			file_chosen.emit(path_at(index), true))
+
+
+func _gui_input(event: InputEvent) -> void:
+	_clicked = event is InputEventMouseButton
+	super(event)
+	_clicked = false
+
+
+## Whether what is being chosen was clicked, not reached with the keys.
+func is_clicked() -> bool:
+	return _clicked
 
 
 func _notification(what: int) -> void:

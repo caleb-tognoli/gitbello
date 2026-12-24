@@ -74,6 +74,8 @@ const SYNC_ICONS: Dictionary[String, StringName] = {
 static var shared_view: View = View.HISTORY
 ## The views whose content a restart brings back (`save_views`).
 const RESTORED_VIEWS: Array[View] = [View.COMPARE, View.FILE, View.SEARCH, View.FILES]
+## The views of diffs, whose caret and scroll Back puts back (`ViewPlaces`).
+const DIFF_VIEWS: Array[View] = [View.HISTORY, View.CHANGES, View.SHELVES, View.COMPARE]
 ## Each view's id in the saved layout (`Core.view_layout()`).
 const VIEW_IDS: Dictionary[View, String] = {
 	View.CHANGES: "changes", View.HISTORY: "history", View.SHELVES: "shelves", View.COMPARE: "compare",
@@ -102,6 +104,15 @@ var session: RepoSession = null
 var view: View = View.HISTORY
 ## Shows job progress and results; set before `setup`.
 var feedback: Feedback = null
+## Runs what Back returns from; the repository tab gives all its worktrees one.
+var steps: Steps = Steps.new():
+	set(value):
+		steps = value
+		_history.steps = value
+		_file_view.steps = value
+		_files.steps = value
+## Where this view is, and going back there.
+var places: ViewPlaces = ViewPlaces.new(self)
 
 var _ops: RepoOps = RepoOps.new()
 var _menu: ActionMenu = ActionMenu.new()
@@ -392,7 +403,7 @@ func _ready() -> void:
 		other.commit_link_clicked.connect(func(oid: String) -> void: show_in_history(oid, false))
 	_ops.reworded.connect(func(oid: String) -> void:
 		if view == View.HISTORY:
-			_history.reveal_commit(oid, true))
+			steps.quietly(_history.reveal_commit.bind(oid, true)))
 	_ops.message_suggested.connect(func(summary: String, body: String) -> void:
 		_changes.commit_box().suggest_message(summary, body))
 	_overlay_cancel.pressed.connect(func() -> void:
@@ -507,10 +518,11 @@ func open_compare(left: String, right: String, working: bool, mode: String = "",
 		filter: String = "") -> void:
 	if session == null:
 		return
-	_open_tab(View.COMPARE)
-	_pending_restore.erase(View.COMPARE)
-	_compare.open(left, right, working, mode, filter)
-	show_view(View.COMPARE)
+	steps.run(func() -> void:
+		_open_tab(View.COMPARE)
+		_pending_restore.erase(View.COMPARE)
+		_compare.open(left, right, working, mode, filter)
+		show_view(View.COMPARE))
 	if not pick.is_empty():
 		_compare.pick_side.call_deferred(pick)
 
@@ -522,7 +534,7 @@ func current_side() -> String:
 
 
 func close_compare() -> void:
-	_compare.close()
+	close_view(View.COMPARE)
 
 
 func compare_close_button() -> Button:
@@ -564,10 +576,11 @@ func search_close_button() -> Button:
 func open_search(text: String = "", scope: Variant = null, paths: Variant = null) -> void:
 	if session == null:
 		return
-	_open_tab(View.SEARCH)
-	_pending_restore.erase(View.SEARCH)
-	_search.open(text, scope, paths)
-	show_view(View.SEARCH)
+	steps.run(func() -> void:
+		_open_tab(View.SEARCH)
+		_pending_restore.erase(View.SEARCH)
+		_search.open(text, scope, paths)
+		show_view(View.SEARCH))
 	_search.focus_field()
 
 
@@ -600,10 +613,11 @@ func find_uses(name_text: String) -> void:
 	if session == null:
 		return
 	var scope: Variant = search_in_scope()
-	_open_tab(View.SEARCH)
-	_pending_restore.erase(View.SEARCH)
-	_search.open_uses(name_text, scope)
-	show_view(View.SEARCH)
+	steps.run(func() -> void:
+		_open_tab(View.SEARCH)
+		_pending_restore.erase(View.SEARCH)
+		_search.open_uses(name_text, scope)
+		show_view(View.SEARCH))
 	_search.focus_field()
 
 
@@ -667,8 +681,8 @@ func show_definition_history() -> void:
 ## The name at the caret of the focused diff, blame or preview (or the one
 ## its menu was opened on) and the version it is read in: `{name, path,
 ## source ("" the working copy, ":index", or a commit), line (from 1),
-## column, follow (picked in the code of the Definitions tab)}`; `{reason}`
-## without one. A removed line is read in the old version.
+## column, follow (picked in the code of the Definitions tab), shown (it is
+## the name that tab shows)}`; `{reason}` without one. A removed line is read in the old version.
 func name_target() -> Dictionary:
 	if session == null or not session.is_ready():
 		return {"reason": "Loading the repository"}
@@ -683,9 +697,10 @@ func name_target() -> Dictionary:
 	var shown: Dictionary = diff.side_line(row, side)
 	var old_side: bool = int(shown.get("new", 0)) <= 0 or (diff.side_by_side and side == 0 and int(shown.get("old", 0)) > 0)
 	var version: Dictionary = _version_of(diff, old_side)
+	var tab: DefinitionsTab = DefinitionsTab.of(diff)
 	return {"name": found["name"], "path": version["path"], "source": version["source"],
 		"line": int(shown.get("old" if old_side else "new", 0)), "column": diff.file_column(row, int(found["start"])),
-		"follow": DefinitionsTab.of(diff) != null}
+		"follow": tab != null, "shown": tab != null and tab.info().get("name") == found["name"]}
 
 
 ## The diff names are read in: the focused one, else the view's.
@@ -693,7 +708,7 @@ func _named_diff() -> DiffView:
 	var focused: DiffView = get_viewport().gui_get_focus_owner() as DiffView
 	if focused != null and is_ancestor_of(focused):
 		return focused
-	return _search.preview() if view == View.SEARCH else _focused_diff()
+	return _search.preview() if view == View.SEARCH else focused_diff()
 
 
 ## The file and version `diff` shows on its old or new side: `{path, source}`.
@@ -748,7 +763,7 @@ func ask_search_filter() -> void:
 
 
 func close_search() -> void:
-	_search.close()
+	close_view(View.SEARCH)
 
 
 # --- Files --------------------------------------------------------------
@@ -768,31 +783,34 @@ func files_close_button() -> Button:
 ## Shows Files on the file or folder (`src/app/`) at `path` of version `spec`
 ## ("" for the working copy, a branch's or tag's full name, a commit's hash or
 ## `shelf:<hash>`) called `version_name` ("" for its short name), on `line`
-## (from 1; 0 for none), in the preview tab. Every way in from another view
+## (from 1; 0 for none) with the caret on the name `word` there ("" for the
+## line), in the preview tab. Every way in from another view
 ## goes through here. With files open in another version it asks first: switch,
 ## or open it in the version shown when that has it; then it asks about what is
 ## unsaved in the view on screen. Cancel changes nothing.
-func open_in_files(path: String, spec: String = "", line: int = 0, version_name: String = "") -> void:
+func open_in_files(path: String, spec: String = "", line: int = 0, version_name: String = "",
+		word: String = "") -> void:
 	if session == null or path.is_empty():
 		return
-	_take_back(View.FILES)
+	take_back(View.FILES)
 	if session.files_tabs().is_empty() or session.files_shows(spec):
-		_open_now_in_files(path, spec, line)
+		_open_now_in_files(path, spec, line, word)
 		return
 	_locate(path, PackedStringArray(), func(in_files: bool, _last: Dictionary) -> void:
-		_ask_version(path, spec, line, version_name, in_files))
+		_ask_version(path, spec, line, version_name, word, in_files))
 
 
-func _open_now_in_files(path: String, spec: String, line: int) -> void:
-	if session == null or _asks_to_leave(View.FILES, _open_now_in_files.bind(path, spec, line)):
+func _open_now_in_files(path: String, spec: String, line: int, word: String = "") -> void:
+	if session == null or _asks_to_leave(View.FILES, _open_now_in_files.bind(path, spec, line, word)):
 		return
-	_open_tab(View.FILES)
-	if path.ends_with("/"):
-		show_view(View.FILES)
-		_files.open_folder_at(spec, path)
-		return
-	_files.open_at(spec, path, line)
-	show_view(View.FILES)
+	steps.run(func() -> void:
+		_open_tab(View.FILES)
+		if path.ends_with("/"):
+			show_view(View.FILES)
+			_files.open_folder_at(spec, path)
+			return
+		_files.open_at(spec, path, line, word)
+		show_view(View.FILES))
 
 
 ## Looks for `path` in the version Files shows and for the last commit with
@@ -817,14 +835,15 @@ func _on_file_located(job: int, in_files: bool, last: Dictionary, error: Diction
 
 
 ## Asks before Files leaves the version its tabs are open in for `spec`.
-func _ask_version(path: String, spec: String, line: int, version_name: String, in_files: bool) -> void:
+func _ask_version(path: String, spec: String, line: int, version_name: String, word: String,
+		in_files: bool) -> void:
 	var question: FormDialog = _begin_question("Switch version in Files", "Switch",
-			_open_now_in_files.bind(path, spec, line))
+			_open_now_in_files.bind(path, spec, line, word))
 	question.set_ok_icon(AppTheme.icon(&"Files"))
 	_add_version_change(question, spec, version_name)
 	if in_files:
 		var here: Button = question.set_alternative("Open in the working copy",
-				_open_now_in_files.bind(path, _files_spec(), line))
+				_open_now_in_files.bind(path, _files_spec(), line, word))
 		if not _files_spec().is_empty():
 			here.text = tr("Open in %s") % ShortHash.cut(_files_version_name(), OPEN_IN_LENGTH)
 	question.open()
@@ -944,7 +963,7 @@ func files_target() -> Dictionary:
 			path = String(file_history_target().get("path", ""))
 			for change: Dictionary in session.change_codes(PackedStringArray([path])):
 				code = String(change["code"])
-			diff = _focused_diff()
+			diff = focused_diff()
 			before.append("HEAD")
 		View.SHELVES:
 			var shelf: Dictionary = _changes.selected_shelf()
@@ -1036,7 +1055,8 @@ func definition_files_target() -> Dictionary:
 		source = ""
 	elif source == "HEAD":
 		source = String(session.status().get("oid", ""))
-	return {"path": String(row["path"]), "spec": source, "name": "", "line": int(row["line"])}
+	return {"path": String(row["path"]), "spec": source, "name": "", "line": int(row["line"]),
+		"word": String(definitions_tab().info()["name"])}
 
 
 ## Opens `target` (`files_target`) in Files. A deleted file opens in the
@@ -1045,18 +1065,19 @@ func definition_files_target() -> Dictionary:
 func open_files_target(target: Dictionary) -> void:
 	if target.has("deleted") and session != null:
 		var path: String = String(target["path"])
-		_take_back(View.FILES)
+		take_back(View.FILES)
 		_locate(path, target["deleted"] as PackedStringArray, func(in_files: bool, last: Dictionary) -> void:
 			if in_files:
 				_open_now_in_files(path, _files_spec(), 0)
 			else:
 				_ask_deleted(path, last))
 	elif target.has("spec"):
-		open_in_files(String(target["path"]), String(target["spec"]), int(target["line"]), String(target["name"]))
+		open_in_files(String(target["path"]), String(target["spec"]), int(target["line"]), String(target["name"]),
+				String(target.get("word", "")))
 
 
 func close_files() -> void:
-	_files.close()
+	close_view(View.FILES)
 
 
 ## A one-line text selection in the diff or blame on screen (what Search
@@ -1110,14 +1131,15 @@ func file_history_close_button() -> Button:
 func open_file_history(path: String, start: String = "", start_name: String = "", line: int = -1) -> void:
 	if session == null or path.is_empty():
 		return
-	_open_tab(View.FILE)
-	_pending_restore.erase(View.FILE)
-	_file_view.open(path, start, start_name, line)
-	show_view(View.FILE)
+	steps.run(func() -> void:
+		_open_tab(View.FILE)
+		_pending_restore.erase(View.FILE)
+		_file_view.open(path, start, start_name, line)
+		show_view(View.FILE))
 
 
 func close_file_history() -> void:
-	_file_view.close()
+	close_view(View.FILE)
 
 
 ## The file the current view has in focus and where its history would be
@@ -1217,7 +1239,7 @@ func line_history_target() -> Dictionary:
 		file.merge({"lines_path": file["path"], "source": String(file["start"]),
 			"from": picked[0] + 1, "to": picked[picked.size() - 1] + 1})
 		return file
-	var diff: DiffView = _focused_diff()
+	var diff: DiffView = focused_diff()
 	var panel: DiffPanel = DiffPanel.of(diff)
 	if diff == null or panel == null or not diff.is_visible_in_tree():
 		return {"reason": "Select a line"}
@@ -1277,7 +1299,7 @@ func open_line_history(target: Dictionary, move_focus: bool = true) -> void:
 	if session == null or not target.has("from"):
 		return
 	var panel: BottomPanel = panel_of(view)
-	_panel_diffs[view] = weakref(_focused_diff())
+	_panel_diffs[view] = weakref(focused_diff())
 	(panel.content_of(LineHistoryTab.ID) as LineHistoryTab).open_on(target)
 	panel.show_content(LineHistoryTab.ID, move_focus)
 
@@ -1364,10 +1386,11 @@ func _lines_in_head() -> bool:
 ## The blame of version `which` of `target`'s file on line `line` (0-based).
 func _blame_lines(which: String, line: int, target: Dictionary) -> void:
 	var shown: Dictionary = _file_view.shown_request()
-	if view != View.FILE or String(shown.get("path", "")) != String(target["path"]) \
-			or String(shown.get("start", "")) != String(target["start"]):
-		open_file_history(String(target["path"]), String(target["start"]), String(target["start_name"]))
-	_file_view.blame_version(which, line)
+	steps.run(func() -> void:
+		if view != View.FILE or String(shown.get("path", "")) != String(target["path"]) \
+				or String(shown.get("start", "")) != String(target["start"]):
+			open_file_history(String(target["path"]), String(target["start"]), String(target["start_name"]))
+		_file_view.blame_version(which, line))
 
 
 func _panel_split(which: View) -> BottomSplit:
@@ -1489,7 +1512,7 @@ func _go_to_lines(which: View) -> void:
 				there = true
 	var until: int = Time.get_ticks_msec() + LINE_JUMP_MSEC
 	while there and Time.get_ticks_msec() < until:
-		if _show_diff_line(which, path, line, old_side):
+		if show_diff_line(which, path, line, old_side):
 			return
 		await get_tree().process_frame
 		if jump != _line_jump or view != which:
@@ -1506,10 +1529,34 @@ static func _select_file(files: FoldingFileList, path: String) -> bool:
 	return true
 
 
+## Whether the diffs on screen are cards of All files mode.
+func shows_cards() -> bool:
+	match view:
+		View.CHANGES, View.SHELVES:
+			return _changes.shown_stream() != null
+		View.HISTORY:
+			return _history.details().all_files()
+		View.COMPARE:
+			return _compare.all_files()
+	return false
+
+
+## Puts the keyboard back in the panel under the view's diff, on `content`
+## while it is open there.
+func focus_panel(content: StringName) -> void:
+	if _panels.has(view) and _panels[view].open_contents().has(content):
+		_panels[view].show_content(content, true)
+
+
+## The content of the panel under the view's diff that has the keyboard, or &"".
+func focused_panel() -> StringName:
+	return _panels[view].current() if _panels.has(view) and _panels[view].holds_focus() else &""
+
+
 ## Puts the caret of view `which`'s diff on line `line` of `path` (of the
 ## old side with `old_side`), in the middle of the view; false while the
 ## diff does not show that file.
-func _show_diff_line(which: View, path: String, line: int, old_side: bool) -> bool:
+func show_diff_line(which: View, path: String, line: int, old_side: bool) -> bool:
 	if which == View.SEARCH:
 		if _search.preview().row_count() == 0:
 			return false
@@ -1531,17 +1578,17 @@ func _show_diff_line(which: View, path: String, line: int, old_side: bool) -> bo
 			var panel: DiffPanel = stream.panel_of_file(file)
 			if panel == null:
 				return
-			var at: int = _row_of_line(panel.view(), line, old_side)
+			var at: int = row_of_line(panel.view(), line, old_side)
 			stream.center_card_row(file, at)
 			_panel_diffs[which] = weakref(panel.view())
 			panel.view().select_only(at)
 			panel.view().grab_focus())
 		return true
-	var diff: DiffView = _focused_diff()
+	var diff: DiffView = focused_diff()
 	var shown: DiffPanel = DiffPanel.of(diff)
 	if shown == null or shown.shown_path() != path or not diff.is_visible_in_tree() or diff.row_count() == 0:
 		return false
-	var row: int = _row_of_line(diff, line, old_side)
+	var row: int = row_of_line(diff, line, old_side)
 	diff.select_only(row)
 	diff.set_scroll_offset(row * diff.row_height() - (diff.size.y - diff.row_height()) / 2.0)
 	diff.grab_focus()
@@ -1550,7 +1597,7 @@ func _show_diff_line(which: View, path: String, line: int, old_side: bool) -> bo
 
 ## The row of line `line` in `diff`, else of the next line it shows (the
 ## line is in a closed gap): the numbers of a side only grow.
-static func _row_of_line(diff: DiffView, line: int, old_side: bool) -> int:
+static func row_of_line(diff: DiffView, line: int, old_side: bool) -> int:
 	var side: String = "old" if old_side else "new"
 	var low: int = 0
 	var high: int = diff.row_count()
@@ -1558,19 +1605,19 @@ static func _row_of_line(diff: DiffView, line: int, old_side: bool) -> int:
 		var middle: int = (low + high) >> 1
 		# Headers and the other side's lines have no number: the next that has.
 		var at: int = middle
-		while at < high and _side_line(diff.row_data(at), side) == 0:
+		while at < high and side_line(diff.row_data(at), side) == 0:
 			at += 1
-		if at < high and _side_line(diff.row_data(at), side) < line:
+		if at < high and side_line(diff.row_data(at), side) < line:
 			low = at + 1
 		else:
 			high = middle
-	while low < diff.row_count() - 1 and _side_line(diff.row_data(low), side) == 0:
+	while low < diff.row_count() - 1 and side_line(diff.row_data(low), side) == 0:
 		low += 1
 	return mini(low, diff.row_count() - 1)
 
 
 ## A row's line number on `side`; side by side, the old side is the left.
-static func _side_line(data: Dictionary, side: String) -> int:
+static func side_line(data: Dictionary, side: String) -> int:
 	if data.has("left") or data.has("right"):
 		data = data.get("left" if side == "old" else "right", {})
 	return int(data.get(side, 0))
@@ -1578,7 +1625,7 @@ static func _side_line(data: Dictionary, side: String) -> int:
 
 ## The diff the current view has in focus (Changes' diff or focused card,
 ## History's, Compare's, the blame, Search's preview), or null.
-func _focused_diff() -> DiffView:
+func focused_diff() -> DiffView:
 	match view:
 		View.CHANGES:
 			var panel: DiffPanel = _changes.shown_diff_panel()
@@ -1606,8 +1653,9 @@ func _focused_diff() -> DiffView:
 func show_in_history(oid: String, in_head: bool, file: String = "") -> void:
 	if session == null or oid.is_empty():
 		return
-	show_view(View.HISTORY)
-	_history.reveal_commit(oid, in_head, file)
+	steps.run(func() -> void:
+		show_view(View.HISTORY)
+		_history.reveal_commit(oid, in_head, file))
 
 
 ## Shows History listing only the commits that touched `path` (a file, or
@@ -1615,8 +1663,9 @@ func show_in_history(oid: String, in_head: bool, file: String = "") -> void:
 func show_folder_history(path: String) -> void:
 	if session == null:
 		return
-	show_view(View.HISTORY)
-	_history.show_folder(path)
+	steps.run(func() -> void:
+		show_view(View.HISTORY)
+		_history.show_folder(path))
 
 
 ## Shows History with its field ready for a file or folder (History of…).
@@ -2156,14 +2205,15 @@ func show_view(which: View) -> void:
 	if _asks_to_leave(which, show_view.bind(which)):
 		return
 	_has_wanted = false
-	if not is_shown(which):
-		_open_tab(which)
-	_apply_view(which)
-	if is_visible_in_tree():
-		shared_view = view
-		Core.set_last_view(VIEW_IDS[view])
-	save_views()
-	focus_view()
+	steps.run(func() -> void:
+		if not is_shown(which):
+			_open_tab(which)
+		_apply_view(which)
+		if is_visible_in_tree():
+			shared_view = view
+			Core.set_last_view(VIEW_IDS[view])
+		save_views()
+		focus_view())
 
 
 ## Whether going to view `which` has to ask first about what is unsaved in
@@ -2365,6 +2415,10 @@ func _open_tab(which: View) -> void:
 ## end what they show (pinned, they stay with their empty state); another
 ## view opened on demand leaves the switch.
 func close_view(which: View) -> void:
+	steps.run(_close_view.bind(which))
+
+
+func _close_view(which: View) -> void:
 	match which:
 		View.COMPARE:
 			_compare.close()
@@ -2768,11 +2822,11 @@ func _restore_views() -> void:
 func _restore_shown() -> void:
 	if not _pending_restore.has(view) or session == null or not session.is_ready():
 		return
-	_take_back(view)
+	take_back(view)
 
 
 ## Loads what view `which` was left with, unless it is there already.
-func _take_back(which: View) -> void:
+func take_back(which: View) -> void:
 	if not _pending_restore.has(which):
 		return
 	var state: Dictionary = _pending_restore[which]
@@ -2979,9 +3033,9 @@ func _update_banner() -> void:
 	var restacking: PackedStringArray = _restack_banner() if operation == "rebase" else PackedStringArray()
 	if not restacking.is_empty():
 		text = restacking[0]
-	var steps: int = int(info.get("steps", 0)) if operation in ["rebase", "am"] else 0
-	_banner_step.visible = steps > 0
-	_banner_step.text = "%d / %d" % [int(info.get("step", 0)), steps] if steps > 0 else ""
+	var total: int = int(info.get("steps", 0)) if operation in ["rebase", "am"] else 0
+	_banner_step.visible = total > 0
+	_banner_step.text = "%d / %d" % [int(info.get("step", 0)), total] if total > 0 else ""
 	var subject: String = ""
 	if operation in ["cherry_pick", "revert", "am"]:
 		subject = other

@@ -445,13 +445,13 @@ func _on_key(key: InputEventKey) -> bool:
 		if row >= 0:
 			_move_to(row)
 		return true
-	if key.is_action("ui_left") and cursor >= 0:
+	if key.is_action("ui_left") and not key.alt_pressed and cursor >= 0:
 		var header: int = _header_of(cursor)
 		if header >= 0 and not bool(row_data(header).get("folded", false)):
 			_move_to(header)
 			fold_requested.emit(path_at(header), true)
 		return true
-	if key.is_action("ui_right") and cursor >= 0 and is_file_row(cursor):
+	if key.is_action("ui_right") and not key.alt_pressed and cursor >= 0 and is_file_row(cursor):
 		if bool(row_data(cursor).get("folded", false)):
 			fold_requested.emit(path_at(cursor), false)
 		return true

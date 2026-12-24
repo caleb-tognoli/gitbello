@@ -65,7 +65,7 @@ Nothing writes from it: picking, staging, discarding and shelving lines, commit 
 
 ### Open in Files
 
-**Open in Files** (`files.open`, Ctrl+Shift+E) opens the file in focus in the preview tab, or shows the folder of a folder's menu in the tree, opened. It is in every file's and folder's menu (the Definitions rows': `definition.open_in_files`) and above Open in ▸ in the menus of text (a diff, the blame, Search's preview). A click on the file name over a diff, Enter or a double-click on a result in Search and a file picked in the palette open here too.
+**Open in Files** (`files.open`, Ctrl+Shift+E) opens the file in focus in the preview tab, or shows the folder of a folder's menu in the tree, opened. It is in every file's and folder's menu (the Definitions rows': `definition.open_in_files`) and above Open in ▸ in the menus of text (a diff, the blame, Search's preview). A click on the file name over a diff, Enter or a double-click on a result in Search or on a definition and a file picked in the palette open here too. [Back](UX.md#back-and-forward) (Alt+Left) returns to where it was opened from; clicks in the tree, changes of tab and Markdown links are steps of their own.
 
 | From | Version |
 |---|---|

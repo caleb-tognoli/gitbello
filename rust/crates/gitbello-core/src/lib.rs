@@ -34,6 +34,7 @@ pub mod identity;
 pub mod ignore;
 pub mod in_use;
 pub mod jobs;
+pub mod jumps;
 pub mod launch;
 pub mod library;
 pub mod line_log;

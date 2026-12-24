@@ -180,6 +180,19 @@ Alt+1 … Alt+7 pick the switch's shown tabs by place; Alt+PageDown / Alt+PageUp
 - All views share one saved sidebar width, so switching views does not move the divider. It is app-wide, so switching tabs or worktrees does not move it either. History also remembers the details' height and the file list's width, app-wide as well (Compare and File history follow them). The [panel under the diff](DIFF_VIEW.md#the-panel-under-the-diff) has one height in every view.
 - Empty and loading states use `EmptyState` and `LoadingIndicator` ([ARCHITECTURE.md](ARCHITECTURE.md) §3.7).
 
+## Back and forward
+
+**Back** (`nav.back`, Alt+Left, the mouse's back button) returns to where the last step left from, and **Forward** (`nav.forward`, Alt+Right, its forward button) goes on again. Both are at the top of the View menu and in the palette, greyed with nowhere to go. There are no header buttons.
+
+- **A step** is a change of view, a change of worktree, or a jump: a commit link, Go to parent and Go to current commit, Open in Files, a definition or a search result opened, Find uses, a Line history pick, Blame before this commit, Go to moved lines, a file picked in the palette or in the list a folder of a diff's path opens. In Files, also a click on a file in the tree, a change of tab and a Markdown link. Moving through a list's rows is no step, with the keys or the mouse; nor is it in the Files tree with the keys. One jump that goes through several places is one step.
+- **A place** is the worktree, the view and what it shows: the file with its caret and scroll, and History's commit, filter and branches, Compare's sides, commit and filter, File history's version and filter, Search's text, options, paths and version, Files' version. Back returns to the row, file and line reached just before the step, and to the panel under the diff when it had the keyboard. In All files mode the caret's line goes to the middle.
+- **It asks nothing**, not even before Files switches version, except about unsaved typing or an unsaved message (Save / Discard / Cancel); Cancel stays, with the places as they were. A view closed since opens again.
+- **One list per repository tab**, across its worktrees: 50 places, forgotten when the app closes. A new step drops the ones ahead, and the same place twice in a row counts once.
+- **What is gone is passed over:** a deleted worktree, a commit no longer in the history it was seen in, a discarded shelf, a file no longer in the version Files shows.
+- **Keys:** with the keyboard in the Definitions tab, Alt+Left is its `<` first, while there is a name to return to. A focused worktree chip keeps Alt+Left and Alt+Right (they move it).
+
+The list is `jumps.rs` in core (`Jumps` in GDScript, one per `RepoTab`). A jump runs through `Steps.run`, which compares the place before and after it; `ViewPlaces` reads and shows the places.
+
 ## Operation banner
 
 While a merge, rebase or cherry-pick is in progress, a full-width banner sits under the Branch/Sync row: "Merging feature/login into main · 2 of 3 conflicts left" (cherry-pick: "Cherry-picking 'subject'", the subject dimmed; rebase: "Rebasing fix onto main · commit 2 of 5"; an interactive rebase, which history edits run as: "Editing history of fix"); a rebase a Restack stopped on: "Restacking: rebasing feat-b onto feat-a", the dimmed part "feat-c follows after Continue" ([STACKS.md](STACKS.md#applying)). It is the only red element in the UI, and the chip shows a marker too. Buttons:
@@ -428,7 +441,8 @@ Every shortcut is rebindable in Settings → Keyboard ([MENUS_AND_TOOLTIPS.md](M
 | Ctrl+1 … Ctrl+9 | select worktree chip 1–9 |
 | Ctrl+` | previous worktree |
 | Ctrl+Shift+W | worktree list |
-| Alt+Left / Alt+Right | move the focused worktree chip (Alt+Left pins the temporary one) |
+| Alt+Left / Alt+Right, the mouse's side buttons | back / forward through [where you've been](#back-and-forward) |
+| Alt+Left / Alt+Right on a worktree chip | move it (Alt+Left pins the temporary one) |
 | Alt+Up / Alt+Down | in the worktree list: move the focused row, across the line to pin or unpin it |
 | Ctrl+B | branch popover |
 | Alt+1 … Alt+7 | the first … seventh view of the switch as it shows |

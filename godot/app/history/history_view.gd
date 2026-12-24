@@ -58,6 +58,8 @@ var _pending_parent_source: String = ""
 var _pending_parent_session: RepoSession = null
 
 
+## Runs what Back returns from (the worktree view's).
+var steps: Steps = Steps.new()
 var session: RepoSession = null:
 	set = set_session
 
@@ -651,11 +653,12 @@ func go_to_current_commit() -> void:
 	if not can_go_to_current_commit():
 		return
 	_cancel_parent_navigation()
-	_restore_oid = ""
-	_head_pending = true
-	_jump_pending = false
-	_select_newest_if_none()
-	_commit_list.grab_focus()
+	steps.run(func() -> void:
+		_restore_oid = ""
+		_head_pending = true
+		_jump_pending = false
+		_select_newest_if_none()
+		_commit_list.grab_focus())
 
 
 ## Selects and reveals commit `oid`. A commit the list does not have yet is
@@ -664,8 +667,11 @@ func go_to_current_commit() -> void:
 ## branch then lists all branches, where the commit may be. `file` (a path in
 ## the commit) is the file its details select, instead of the first.
 func reveal_commit(oid: String, in_head: bool, file: String = "") -> void:
-	if session == null or oid.is_empty():
-		return
+	if session != null and not oid.is_empty():
+		steps.run(_reveal.bind(oid, in_head, file))
+
+
+func _reveal(oid: String, in_head: bool, file: String) -> void:
 	_details.prefer_file(oid, file)
 	_cancel_parent_navigation()
 	_commit_list.grab_focus()
@@ -690,6 +696,58 @@ func reveal_commit(oid: String, in_head: bool, file: String = "") -> void:
 		if _restore_oid == oid and _commit_list.cursor < 0 and not _graph_loading \
 				and session != null and not session.graph_reloading():
 			_select_newest_if_none())
+
+
+# --- Back and forward (`ViewPlaces`) --------------------------------------------
+
+## What tells the commit, file and search on screen from others.
+func place_key() -> String:
+	return "|".join([_selected_oid, _place_file(), _searched_text(), " ".join(_filters.filters()),
+		str(_lists_all_branches())])
+
+
+## What `show_place` shows again.
+func place() -> Dictionary:
+	return {"oid": _selected_oid, "file": _place_file(), "text": _searched_text(), "filters": _filters.filters(),
+		"all": _lists_all_branches()}
+
+
+## Shows `state` (`place()`): its search and branches, then its commit and file.
+func show_place(state: Dictionary) -> void:
+	if session == null:
+		return
+	var tokens: PackedStringArray = state["filters"]
+	if String(state["text"]) != _searched_text() or tokens != _filters.filters():
+		_filters.set_filters(tokens)
+		_set_field(String(state["text"]))
+		_on_search_text()
+		# The commit is the place's, not the search's first match.
+		_jump_pending = false
+	if bool(state["all"]) != _lists_all_branches():
+		_graph_loading = true
+		set_all_branches(bool(state["all"]))
+	reveal_commit(String(state["oid"]), true, String(state["file"]))
+
+
+## Whether the history that `state` was seen in no longer has its commit (an
+## amend, a rebase); false while that can't be told from what is listed.
+func lacks_place(state: Dictionary) -> bool:
+	var oid: String = String(state["oid"])
+	if session == null or oid.is_empty() or _graph_loading or session.graph_reloading() \
+			or (Core.history_only_matches() and _searching()) or bool(state["all"]) != _lists_all_branches():
+		return false
+	return session.graph_find_commit(oid) < 0
+
+
+func _lists_all_branches() -> bool:
+	return session != null and bool(session.history_info().get("all_branches", false))
+
+
+## The file selected in the commit on screen, or "" while it loads.
+func _place_file() -> String:
+	if _selected_oid.is_empty() or _details.commit_oid() != _selected_oid:
+		return ""
+	return _details.files().path_at(_details.files().cursor)
 
 
 ## The search field's options popover.
@@ -911,7 +969,7 @@ func _try_parent_navigation() -> void:
 	if row >= 0 and _commit_list.hash_at(row) == _pending_parent_oid:
 		_commit_list.refresh()
 		_cancel_parent_navigation()
-		_select(row)
+		steps.run(_select.bind(row))
 		_commit_list.grab_focus()
 	elif not _graph_loading:
 		var oid: String = _pending_parent_oid

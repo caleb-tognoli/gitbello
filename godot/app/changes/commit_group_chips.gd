@@ -239,8 +239,8 @@ func _gui_input(event: InputEvent) -> void:
 	var all: Array[CommitGroupChip] = chips()
 	var current: CommitGroupChip = _selected_chip()
 	var at: int = all.find(current)
-	if event.is_action_pressed("ui_left", true) or event.is_action_pressed("ui_right", true):
-		var step: int = -1 if event.is_action_pressed("ui_left", true) else 1
+	if event.is_action_pressed("ui_left", true, true) or event.is_action_pressed("ui_right", true, true):
+		var step: int = -1 if event.is_action_pressed("ui_left", true, true) else 1
 		var next: int = clampi(at + step, 0, all.size() - 1)
 		if next != at and next >= 0:
 			pick(all[next].id())

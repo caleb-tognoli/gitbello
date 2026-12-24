@@ -552,6 +552,54 @@ func restore_state(state: Dictionary) -> void:
 		session.repo_search_select_match(path, line)
 
 
+# --- Back and forward (`ViewPlaces`) --------------------------------------------
+
+## What tells the search and the match on screen from others.
+func place_key() -> String:
+	var saved: Dictionary = saved_state()
+	if saved.is_empty():
+		return ""
+	# One a restart brought back lacks what was empty.
+	var parts: PackedStringArray = PackedStringArray()
+	for id: String in ["text", "rev", "paths", "path", "line"]:
+		parts.append(String(saved.get(id, "")))
+	return "%s|%s" % ["|".join(parts), JSON.stringify(_option_values())]
+
+
+## What `show_place` shows again.
+func place() -> Dictionary:
+	return {"search": saved_state(), "options": _option_values()}
+
+
+## Searches what `state` (`place()`) describes again and selects its match;
+## a search still open only goes to the match.
+func show_place(state: Dictionary) -> void:
+	var saved: Dictionary = state["search"]
+	if session == null or saved.is_empty():
+		return
+	var now: Dictionary = saved_state()
+	var same: bool = _option_values() == state["options"]
+	for id: String in ["text", "rev", "paths"]:
+		same = same and String(now.get(id, "")) == String(saved.get(id, ""))
+	if same:
+		var line: int = int(String(saved.get("line", "0")))
+		if line > 0:
+			session.repo_search_select_match(String(saved.get("path", "")), line)
+		return
+	var options: Dictionary = state["options"]
+	for id: String in options:
+		_options.set_value(id, options[id])
+	_update_names_chip()
+	restore_state(saved)
+
+
+func _option_values() -> Dictionary:
+	var out: Dictionary = {}
+	for chip: Dictionary in OPTION_CHIPS:
+		out[String(chip["id"])] = bool(_options.value(String(chip["id"])))
+	return out
+
+
 ## Focuses the field, its text selected.
 func focus_field() -> void:
 	_field.focus_text()

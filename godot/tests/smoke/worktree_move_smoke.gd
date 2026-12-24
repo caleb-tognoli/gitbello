@@ -106,7 +106,9 @@ func _locate(page: RepoTab, work: String) -> void:
 	var wt: Dictionary = _worktree(page.session, "/gone")
 	var old: String = String(wt.get("path", ""))
 	var moved: String = work.path_join("moved by hand")
-	expect_eq(DirAccess.rename_absolute(old, moved), OK, "the folder is moved by hand")
+	# Windows refuses while a read's git still runs in it.
+	expect(await wait_until(func() -> bool: return DirAccess.rename_absolute(old, moved) == OK),
+			"the folder is moved by hand")
 	page.session.refresh()
 	expect(await wait_until(func() -> bool: return bool(_worktree(page.session, "/gone").get("prunable", false))),
 			"git sees the folder missing")

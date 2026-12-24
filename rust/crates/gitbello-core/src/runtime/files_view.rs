@@ -308,6 +308,21 @@ impl FilesView {
         self.list_stale || self.list_read.is_some()
     }
 
+    /// Whether the version has no file at `path`; false while its files are
+    /// being listed, and for one that may be ignored: in an ignored folder,
+    /// or not listed while the ignored files are hidden or being read.
+    pub fn lacks(&self, path: &str) -> bool {
+        let may_be_ignored = self.version.is_working_copy()
+            && (!self.shows_ignored
+                || self.ignored_read.is_some()
+                || self.ignored_listed != self.ignored_version);
+        !self.is_tree_loading()
+            && !self.is_listing()
+            && !may_be_ignored
+            && self.listing.kind_of(path).is_none()
+            && self.listing.is_ignored(path) != Some(true)
+    }
+
     /// While the view shows: nothing is being read or waits to be, so the
     /// rows are those of the last refresh.
     pub fn is_settled(&self) -> bool {

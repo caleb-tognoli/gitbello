@@ -5,6 +5,7 @@ mod app_core;
 mod commit_groups;
 mod convert;
 mod git_log;
+mod jumps;
 mod live_resize;
 mod open_with;
 mod profiles;

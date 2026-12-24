@@ -21,6 +21,8 @@ var view: WorktreeView.View:
 		return _active.view if _active != null else WorktreeView.View.HISTORY
 ## Shows job progress and results; set before `setup`.
 var feedback: Feedback = null
+## Runs what Back returns from, in every worktree.
+var steps: Steps = Steps.new()
 
 var _views: Array[WorktreeView] = []
 var _active: WorktreeView = null
@@ -39,6 +41,10 @@ var _missing_left: String = ""
 ## The worktree shown before the one shown now (Previous worktree), or "";
 ## kept for this run only.
 var _previous: String = ""
+## The places Back and Forward go to, across the worktrees; for this run only.
+var _jumps: Jumps = Jumps.new()
+## Counts Back and Forward, so that a newer one ends the wait of the one before.
+var _going: int = 0
 var _missing_panel: CenterContainer = CenterContainer.new()
 var _missing_label: Label = Label.new()
 var _locate_button: Button = Button.new()
@@ -51,6 +57,10 @@ var _disconnected: DisconnectedBar = DisconnectedBar.new()
 
 
 func _ready() -> void:
+	steps.place = _here
+	steps.spot = _spot
+	steps.taken.connect(func(from: Dictionary) -> void:
+		_jumps.record(from["worktree"], from["view"], from["key"], from["state"]))
 	_strip.worktree_chosen.connect(func(path: String) -> void: show_worktree(path))
 	_strip.worktree_menu_requested.connect(_on_chip_menu)
 	_strip.list_menu_requested.connect(func(wt: Dictionary, at: Vector2) -> void:
@@ -176,7 +186,8 @@ func _show_missing(wt: Dictionary) -> void:
 		_active.leave_edits(_show_missing.bind(wt), _refresh_strip)
 		return
 	_remember_previous(String(wt["path"]))
-	_missing = wt
+	steps.run(func() -> void:
+		_missing = wt)
 	_missing_left = ""
 	for v: WorktreeView in _views:
 		v.visible = false
@@ -278,6 +289,7 @@ func release_views() -> Array[WorktreeView]:
 ## Takes over `v` from another tab.
 func adopt(v: WorktreeView) -> void:
 	_pages.add_child(v)
+	v.steps = steps
 	_connect(v)
 	_views.append(v)
 	v.hide()
@@ -490,12 +502,92 @@ func press_menu_id(id: StringName) -> bool:
 	return _active.press_menu_id(id)
 
 
+# --- Back and forward -----------------------------------------------------------
+
+## How long a worktree Back opens may take to be read (ms).
+const OPEN_MSEC: int = 10000
+
+
+## Whether Back (or `forward`) has somewhere to go.
+func can_go(forward: bool) -> bool:
+	return not _next_place(forward).is_empty()
+
+
+## Shows the place the last step left, or `forward` the one Back left; asks
+## about unsaved edits first, and Cancel stays.
+func go(forward: bool) -> void:
+	if not can_go(forward):
+		return
+	if _missing.is_empty() and _active != null and _active.has_unsaved_edits():
+		_active.leave_edits(go.bind(forward))
+		return
+	var here: Dictionary = _here()
+	var spot: Dictionary = _spot_or_none()
+	var state: Dictionary = here.get("state", {})
+	var place: Dictionary = _jumps.go(forward, spot["worktree"], spot["view"], spot["key"], state)
+	_going += 1
+	var turn: int = _going
+	var path: String = String(place["worktree"])
+	if _active == null or not _missing.is_empty() or view_for(path) != _active:
+		var shown: Array[bool] = [false]
+		steps.quietly(func() -> void: shown[0] = show_worktree(path))
+		if not shown[0]:
+			return
+	var v: WorktreeView = view_for(path)
+	var until: int = Time.get_ticks_msec() + OPEN_MSEC
+	while v != null and not v.session.is_ready():
+		await get_tree().process_frame
+		if turn != _going or not is_instance_valid(v) or v != _active or Time.get_ticks_msec() > until:
+			return
+	if v != null:
+		v.places.go_to(place)
+
+
+## The place `go` shows; those that are gone are dropped on the way.
+func _next_place(forward: bool) -> Dictionary:
+	var spot: Dictionary = _spot_or_none()
+	while true:
+		var place: Dictionary = _jumps.next(forward, spot["worktree"], spot["view"], spot["key"])
+		if place.is_empty() or not _is_gone(place):
+			return place
+		_jumps.drop_next(forward, spot["worktree"], spot["view"], spot["key"])
+	return {}
+
+
+## Whether `place` can't be shown any more, its worktree deleted say.
+func _is_gone(place: Dictionary) -> bool:
+	var path: String = String(place["worktree"])
+	if path.is_empty():
+		return true
+	var v: WorktreeView = view_for(path)
+	if v != null:
+		return v.places.is_gone(place)
+	var listed: Dictionary = _listed(path)
+	return not worktrees().is_empty() and (listed.is_empty() \
+			or (bool(listed.get("prunable", false)) and not bool(listed.get("is_main", false))))
+
+
+## The place on screen (`ViewPlaces.here`); empty on the missing panel.
+func _here() -> Dictionary:
+	return _active.places.here() if _active != null and _missing.is_empty() else {}
+
+
+func _spot() -> Dictionary:
+	return _active.places.spot() if _active != null and _missing.is_empty() else {}
+
+
+func _spot_or_none() -> Dictionary:
+	var spot: Dictionary = _spot()
+	return spot if not spot.is_empty() else {"worktree": "", "view": "", "key": ""}
+
+
 # --- Internals ------------------------------------------------------------------
 
 func _add_view(opened: RepoSession) -> WorktreeView:
 	var v: WorktreeView = WORKTREE_VIEW.instantiate() as WorktreeView
 	v.feedback = feedback
 	_pages.add_child(v)
+	v.steps = steps
 	v.setup(opened)
 	_connect(v)
 	_views.append(v)
@@ -537,8 +629,9 @@ func _on_open_requested(path: String) -> void:
 
 ## A Restack stopped on conflicts in worktree `path`: show it on its resolver.
 func _on_conflicts_requested(path: String) -> void:
-	if show_worktree(path) and view_for(path) != null:
-		view_for(path).show_conflicts()
+	steps.run(func() -> void:
+		if show_worktree(path) and view_for(path) != null:
+			view_for(path).show_conflicts())
 
 
 ## Shows worktree `path`, then runs `run` with its operations once `branch`
@@ -555,14 +648,15 @@ func _activate(v: WorktreeView) -> void:
 		_active.leave_edits(_activate.bind(v), _refresh_strip)
 		return
 	_remember_previous(v.worktree_path())
-	_missing = {}
-	_missing_left = ""
-	_missing_panel.hide()
-	_active = v
-	for other: WorktreeView in _views:
-		other.visible = other == v
-	_refresh_strip()
-	v.show_shared_view()
+	steps.run(func() -> void:
+		_missing = {}
+		_missing_left = ""
+		_missing_panel.hide()
+		_active = v
+		for other: WorktreeView in _views:
+			other.visible = other == v
+		_refresh_strip()
+		v.show_shared_view())
 	_disconnected.watch(is_ssh())
 	state_changed.emit()
 

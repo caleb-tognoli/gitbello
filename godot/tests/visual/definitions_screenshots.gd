@@ -4,7 +4,9 @@ extends Node
 ## the mouse marked while Ctrl is held, the Definitions tab a Ctrl+click
 ## opens under the Changes diff (three definitions, best first), another one
 ## selected, a row's menu (drawn in), a name followed from the code (Back in
-## the line above the matches) and back again, a removed line's name looked up in HEAD, a
+## the line above the matches) and back again, Ctrl over the name shown (not
+## marked) and over another in that code, the definition Enter opens in Files
+## and Changes again after Alt+Left, a removed line's name looked up in HEAD, a
 ## name without a definition, a commit's in History, the diff's menu (drawn
 ## in), the tab beside Line history's, Find uses' results in Search, a local
 ## variable under the blame, then the tab at the minimum window width. Each
@@ -154,6 +156,8 @@ func _shoot_changes(mode: String) -> bool:
 	Actions.run_action(&"definition.back")
 	diff.grab_focus()
 	await _shot("back-%s" % mode)
+	if not await _shoot_open_in_files(tab, mode):
+		return false
 	_click(diff, _row_of(diff, "old_open(door)"), "door)")
 	if not await _found():
 		return false
@@ -173,6 +177,34 @@ func _shoot_changes(mode: String) -> bool:
 	Actions.run_action(&"line_history.open")
 	await _shot("beside-line-history-%s" % mode)
 	_close()
+	return true
+
+
+func _shoot_open_in_files(tab: DefinitionsTab, mode: String) -> bool:
+	tab.list().select_only(1)
+	var code: DiffView = tab.code()
+	if not await _wait(func() -> bool: return _row_of(code, "func open(key") >= 0):
+		return false
+	_point(code, _row_of(code, "func open(key"), "open(")
+	print("  MARKED ", code.marked_name())
+	await _shot("shown-name-%s" % mode)
+	_point(code, _row_of(code, "key.fits("), "fits(")
+	print("  MARKED ", code.marked_name())
+	await _shot("other-name-%s" % mode)
+	tab.list().grab_focus()
+	tab.list().row_activated.emit(1)
+	var files: FilesView = _worktree.files_view()
+	if not await _wait(func() -> bool:
+			return files.current_path().ends_with("door.gd") and files.panel().view().cursor > 0):
+		return false
+	print("  CARET ", files.panel().view().caret_name())
+	await _shot("in-files-%s" % mode, [], [], files.panel().get_global_rect())
+	Actions.run_action(&"nav.back")
+	if not await _wait(func() -> bool: return _worktree.places.has_settled() and tab.list().has_focus()):
+		return false
+	print("  VIEW ", WorktreeView.VIEW_IDS[_worktree.view])
+	await _shot("back-from-files-%s" % mode)
+	_worktree.close_files()
 	return true
 
 

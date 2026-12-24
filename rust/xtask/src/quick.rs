@@ -124,6 +124,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/new_repo.rs", &["add_repository", "library"]),
     ("src/open_with/", &["open_with"]),
     ("src/path_log.rs", &["file_history"]),
+    ("src/jumps.rs", &[]),
     ("src/paths.rs", &[]),
     ("src/png.rs", &["image_diffs"]),
     ("src/remote_fs.rs", &["watch"]),

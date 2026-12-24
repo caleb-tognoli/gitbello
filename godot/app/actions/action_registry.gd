@@ -216,6 +216,8 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"definition.open": &"Definition",
 	&"definition.uses": &"Search",
 	&"definition.back": &"ChevronLeft",
+	&"nav.back": &"ChevronLeft",
+	&"nav.forward": &"ChevronRight",
 	&"definition.open_in_files": &"Files",
 	&"definition.file_history": &"FileHistory",
 	&"definition.open_file": &"ExternalLink",

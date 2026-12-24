@@ -315,6 +315,9 @@ func select_all() -> void:
 ## Whether `key` edits or moves the caret (so it waits for the draft to be
 ## read rather than going to the app's shortcuts).
 static func _holds(key: InputEventKey) -> bool:
+	# Alt+Left and Alt+Right are Back and Forward.
+	if key.alt_pressed and key.keycode in [KEY_LEFT, KEY_RIGHT]:
+		return false
 	if key.unicode >= 32 and key.unicode != 127:
 		return true
 	if key.keycode in [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN, KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN,

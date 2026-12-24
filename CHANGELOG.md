@@ -22,6 +22,14 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - While a file is open in Files, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W act on the file tabs.
 - After a restart each worktree's Files comes back with its version, tabs and open folders.
 
+### Back and forward
+- **Alt+Left** and **Alt+Right**, or the mouse's side buttons, go back and forward through the
+  places you jumped from: links, definitions, search results, files, and changes of view or
+  worktree. Each comes back as you left it, down to the line. They are in the View menu too.
+- **Enter or a double-click on a definition opens it in Files**, with the caret on the name;
+  Alt+Left returns to the diff and the panel.
+- In the Definitions panel's code, the name already shown is no longer a link to itself.
+
 ### Clicks on a diff's path
 - **A click on a folder** of the path over a diff lists its changed files; pick one to go to
   it. **A click on the file name** opens the file in Files. It works the same in Changes,

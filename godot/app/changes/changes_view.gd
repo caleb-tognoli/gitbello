@@ -99,6 +99,8 @@ var _row_menu_branch: String = ""
 var _shelves_mode: bool = false
 var _shelf_oid: String = ""
 var _shelf_path: String = ""
+## The file to select once the shelf's files are listed (`show_shelf_file`).
+var _wanted_shelf_file: String = ""
 ## After a block choice, the cursor goes to the next conflict once it reloads.
 var _jump_to_block: bool = false
 ## What the last block choice wrote, shown once the file reloads: `[first
@@ -784,11 +786,28 @@ func _update_offer() -> void:
 	_offer_button.tooltip_text = Actions.tooltip(&"shelf.restore_left")
 
 
+## Selects shelf `oid` and, once its files are listed, `path` (Back).
+func show_shelf_file(oid: String, path: String) -> void:
+	_wanted_shelf_file = path
+	if String(selected_shelf().get("oid", "")) != oid and not _shelves.select_shelf(oid):
+		_wanted_shelf_file = ""
+	elif _shelf_files.oid == oid:
+		_wanted_shelf_file = ""
+		_shelf_files.choose_path(path, true)
+
+
+## Whether no shelf is `oid` any more.
+func lacks_shelf(oid: String) -> bool:
+	return not oid.is_empty() and session != null \
+			and not session.shelves().any(func(shelf: Dictionary) -> bool: return String(shelf["oid"]) == oid)
+
+
 func _on_shelf_files_loaded(oid: String) -> void:
 	if _shelves_mode and oid == _shelf_oid:
 		var files: Array[Dictionary] = session.shelf_files(oid)
 		_shelf_files_header.set_text(ListHeader.count_text(files.size(), "changed file"))
-		_shelf_files.show_shelf(oid, _shelf_path)
+		_shelf_files.show_shelf(oid, _wanted_shelf_file if not _wanted_shelf_file.is_empty() else _shelf_path)
+		_wanted_shelf_file = ""
 	if String(left_shelf().get("oid", "")) == oid:
 		_update_offer()
 

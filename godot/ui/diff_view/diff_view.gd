@@ -125,6 +125,9 @@ var split_source: Callable = Callable()
 ## block after `from_row`, or before it, wrapping; -1 without changes
 ## (`RepoSession.diff_change_row`).
 var change_source: Callable = Callable()
+## Runs a jump within the diff or from its path, so that Back returns from it
+## (set by the app).
+static var jump_runner: Callable = Callable()
 ## `(split, row, side) -> Dictionary`: where a moved line's other end is,
 ## `{row, first, last}`, or empty (`RepoSession.diff_moved_target`).
 var moved_source: Callable = Callable()
@@ -230,6 +233,8 @@ static var _nameless: Dictionary[int, bool] = {}
 ## Whether Ctrl marks the name under the mouse and Ctrl+click looks up its
 ## definition (`definition.open`); off in the resolver.
 var follows_names: bool = true
+## A name Ctrl doesn't mark: the one whose definition this shows.
+var unmarked_name: String = ""
 ## The name marked under the mouse while Ctrl is held (`name_at`), or empty.
 var _link: Dictionary = {}
 ## The name the menu was opened on, until the next input.
@@ -584,6 +589,15 @@ func jump_to_moved(row: int, side: int) -> bool:
 	var target: Dictionary = moved_source.call(side_by_side, row, side)
 	if target.is_empty():
 		return false
+	var jump: Callable = _jump_to_end.bind(target, row, side)
+	if jump_runner.is_valid():
+		jump_runner.call(jump)
+	else:
+		jump.call()
+	return true
+
+
+func _jump_to_end(target: Dictionary, row: int, side: int) -> void:
 	var to_row: int = int(target["row"])
 	var on_screen: float = row * row_height() - target_scroll_offset()
 	if on_screen < 0.0 or on_screen > size.y - row_height():
@@ -596,7 +610,6 @@ func jump_to_moved(row: int, side: int) -> bool:
 	_anchor = int(target["first"])
 	if editor != null:
 		editor.pointer_selected()
-	return true
 
 
 ## The moved line under the caret or selection jumps to its other end.
@@ -923,6 +936,20 @@ func name_at(row: int, side: int, column: int) -> Dictionary:
 	return {"row": row, "side": side, "start": start, "end": end, "name": text.substr(start, end - start)}
 
 
+## Puts the caret, drawn, at the start of the name `word` in `row`; false
+## when the row has none.
+func put_caret_on(row: int, word: String) -> bool:
+	var text: String = String(side_line(row, 0).get("text", ""))
+	var at: int = text.find(word) if not word.is_empty() else -1
+	while at >= 0:
+		if String(name_at(row, 0, at).get("name", "")) == word:
+			set_text_selection(Vector2i(row, at), Vector2i(row, at), false)
+			_scroll_to_column(at)
+			return true
+		at = text.find(word, at + 1)
+	return false
+
+
 ## The name the menu was opened on, else the one the caret is in or just
 ## after, or a selection starts in (`name_at`); empty without one.
 func caret_name() -> Dictionary:
@@ -973,6 +1000,12 @@ func _name_under(at: Vector2) -> Dictionary:
 	if row < 0 or at.x < left:
 		return {}
 	return name_at(row, side, floori((at.x - left) / _char_width) + int(_h_scroll.value / _char_width))
+
+
+## The name under `at` that Ctrl marks and a Ctrl+click follows, or empty.
+func _link_under(at: Vector2) -> Dictionary:
+	var found: Dictionary = _name_under(at)
+	return found if found.get("name", "") != unmarked_name else {}
 
 
 func _set_link(found: Dictionary) -> void:
@@ -1966,7 +1999,7 @@ func _input(event: InputEvent) -> void:
 	if key == null or key.echo or _mouse_at.x < 0.0 or not key.keycode in [KEY_CTRL, KEY_META]:
 		return
 	if key.keycode == (KEY_META if OS.has_feature("macos") else KEY_CTRL):
-		_set_link(_name_under(_mouse_at) if key.pressed and is_visible_in_tree() else {})
+		_set_link(_link_under(_mouse_at) if key.pressed and is_visible_in_tree() else {})
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -2055,7 +2088,7 @@ func _on_left_press(mouse: InputEventMouseButton) -> void:
 		return
 	_keyboard_caret = false
 	if mouse.is_command_or_control_pressed():
-		var picked: Dictionary = _name_under(at)
+		var picked: Dictionary = _link_under(at)
 		if not picked.is_empty():
 			_follow(picked, _position_at(at, int(picked["side"])))
 			return
@@ -2138,7 +2171,7 @@ func _on_mouse_motion(motion: InputEventMouseMotion) -> void:
 	_mouse_at = motion.position
 	var expander: Array = _expander_at(motion.position)
 	_set_hover(expander)
-	_set_link(_name_under(motion.position) if motion.is_command_or_control_pressed() else {})
+	_set_link(_link_under(motion.position) if motion.is_command_or_control_pressed() else {})
 	var block_button: Array = _block_at(motion.position)
 	if block_button != _block_hover:
 		_block_hover = block_button

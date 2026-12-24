@@ -52,7 +52,7 @@ A folder   Open in ▸, Copy path ▸ | Open in Files, Commit history, Search in
 ```
 File       Home, Open…, Open recent ▸, Clone…, Scan…, New ▸ | Close tab | Settings… | Quit
 Edit       Copy, Select all | Undo | Find, Next / Previous match
-View       Changes, History, Files, Shelves, Compare, File history | Activity, Git log | Diff ▸ | History ▸ | Palette
+View       Back, Forward | Changes, History, Files, Shelves, Compare, File history | Activity, Git log | Diff ▸ | History ▸ | Palette
 Repository Fetch, Fast-forward ▸, Push ▸ | Remotes…, Tags…, Ignore rules… | Shelve…, Restore left | Terminal, File manager | Continue / Resolve / Abort | Prune missing worktrees, Refresh
 Worktree   New…, Setup… | Sync ▸, Stack ▸ | Terminal, File manager, Copy path | Move… / Locate…, Lock / Unlock | Clean up…, Delete…
 Branch     Switch…, New… | Merge / Rebase…, Compare… | Rename…, Upstream…
