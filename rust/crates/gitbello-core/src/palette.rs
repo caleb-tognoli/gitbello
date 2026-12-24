@@ -120,7 +120,7 @@ pub fn rank_files<'a>(
         .collect()
 }
 
-fn keep_best(best: &mut Vec<(i32, &str)>, limit: usize) {
+fn keep_best<K: Ord>(best: &mut Vec<(K, &str)>, limit: usize) {
     best.sort_by(|a, b| {
         b.0.cmp(&a.0)
             .then(a.1.len().cmp(&b.1.len()))
@@ -146,14 +146,18 @@ pub struct NameMatch {
     /// Repository-relative, with `/` separators.
     pub path: String,
     pub score: i32,
+    /// The path has every typed word unbroken (or, with `whole_word`, as
+    /// whole sections), not only the letters scattered through it.
+    pub contains: bool,
     /// The matched characters, as `[start, end)` character offsets in `path`.
     pub ranges: Vec<(u32, u32)>,
 }
 
 /// The best `limit` of `paths` whose path matches `query` (fuzzily, as the
-/// palette ranks files, or by whole sections with `whole_word`), best first;
-/// ties go to the shorter path, then in path order. Nothing for an empty
-/// query.
+/// palette ranks files, or by whole sections with `whole_word`): those that
+/// contain the typed words first, then those with only the letters in order,
+/// each best first; ties go to the shorter path, then in path order. Nothing
+/// for an empty query.
 pub fn match_names<'a>(
     query: &str,
     paths: impl IntoIterator<Item = &'a str>,
@@ -163,11 +167,11 @@ pub fn match_names<'a>(
     if query.trim().is_empty() || limit == 0 {
         return Vec::new();
     }
-    let ranked: Vec<(i32, &str)> = if options.whole_word {
-        let mut best: Vec<(i32, &str)> = Vec::new();
+    let ranked: Vec<((bool, i32), &str)> = if options.whole_word {
+        let mut best: Vec<((bool, i32), &str)> = Vec::new();
         for path in paths {
             if let Some((score, _)) = section_match(query, path, options.match_case) {
-                best.push((score, path));
+                best.push(((true, score), path));
                 if best.len() >= limit * 64 {
                     keep_best(&mut best, limit);
                 }
@@ -181,13 +185,14 @@ pub fn match_names<'a>(
             .filter(|c| !c.is_whitespace())
             .flat_map(char::to_lowercase)
             .collect();
-        let mut best: Vec<(i32, &str)> = Vec::new();
+        let mut best: Vec<((bool, i32), &str)> = Vec::new();
         for path in paths {
             if !may_match(&wanted, path) {
                 continue;
             }
             if let Some((score, _)) = file_match(query, path, options.match_case) {
-                best.push((score, path));
+                let contains = contained(query, path, options.match_case).is_some();
+                best.push(((contains, score), path));
                 if best.len() >= limit * 64 {
                     keep_best(&mut best, limit);
                 }
@@ -199,23 +204,58 @@ pub fn match_names<'a>(
     // Positions only for the few kept: cheaper than for every candidate.
     ranked
         .into_iter()
-        .map(|(score, path)| {
+        .map(|((contains, score), path)| {
             let ranges = if options.whole_word {
                 section_match(query, path, options.match_case)
                     .map(|(_, range)| vec![range])
                     .unwrap_or_default()
             } else {
-                file_match(query, path, options.match_case)
-                    .map(|(_, positions)| ranges_of(&positions))
+                contained(query, path, options.match_case)
+                    .or_else(|| {
+                        file_match(query, path, options.match_case).map(|(_, positions)| positions)
+                    })
+                    .map(|positions| ranges_of(&positions))
                     .unwrap_or_default()
             };
             NameMatch {
                 path: path.to_owned(),
                 score,
+                contains,
                 ranges,
             }
         })
         .collect()
+}
+
+/// The character indices of the words of `query` in `path`, each unbroken
+/// and one after the other: in the file's name when it has them all, else
+/// anywhere in the path; `None` when a word is missing or broken up.
+fn contained(query: &str, path: &str, case_sensitive: bool) -> Option<Vec<usize>> {
+    let same =
+        |a: char, b: char| a == b || (!case_sensitive && a.to_lowercase().eq(b.to_lowercase()));
+    let words: Vec<Vec<char>> = query
+        .split_whitespace()
+        .map(|word| word.chars().collect())
+        .collect();
+    if words.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = path.chars().collect();
+    let find_from = |start: usize| -> Option<Vec<usize>> {
+        let mut from = start;
+        let mut positions = Vec::new();
+        for word in &words {
+            let at = chars
+                .get(from..)?
+                .windows(word.len())
+                .position(|run| run.iter().zip(word).all(|(&a, &b)| same(a, b)))?;
+            positions.extend(from + at..from + at + word.len());
+            from += at + word.len();
+        }
+        Some(positions)
+    };
+    let name = chars.iter().rposition(|&c| c == '/').map_or(0, |i| i + 1);
+    find_from(name).or_else(|| find_from(0))
 }
 
 /// Added when a whole-section match ends at the file's name, so `player`
@@ -392,6 +432,64 @@ mod tests {
         // Non-ASCII paths count characters, not bytes.
         let found = match_names("guide", ["docs/è/guide.md"], NameOptions::default(), 20);
         assert_eq!(found[0].ranges, [(7, 12)]);
+    }
+
+    #[test]
+    fn names_containing_the_words_come_before_scattered_letters() {
+        // "stop": `st_op.rs` scores well as letters at word starts.
+        let paths = [
+            "st_op.rs",
+            "docs/tooltips/unstoppable.md",
+            "src/stop/state.rs",
+            "History.svg.import",
+        ];
+        let found = match_names("stop", paths, NameOptions::default(), 20);
+        let contains: Vec<(&str, bool)> = found
+            .iter()
+            .map(|f| (f.path.as_str(), f.contains))
+            .collect();
+        assert_eq!(
+            contains,
+            [
+                ("src/stop/state.rs", true),
+                ("docs/tooltips/unstoppable.md", true),
+                ("st_op.rs", false),
+                ("History.svg.import", false)
+            ]
+        );
+        assert_eq!(found[1].ranges, [(16, 20)], "the unbroken word");
+        // They take the places there are.
+        let found = match_names("stop", paths, NameOptions::default(), 2);
+        assert!(found.iter().all(|f| f.contains));
+
+        let one = |query: &str, path: &str, options: NameOptions| {
+            let found = match_names(query, [path], options, 20);
+            found.first().map(|f| (f.contains, f.ranges.clone()))
+        };
+        let any = NameOptions::default();
+        // Each typed word unbroken, in order, the file's name first.
+        assert_eq!(
+            one("search view", "search/search_view.gd", any),
+            Some((true, vec![(7, 13), (14, 18)]))
+        );
+        assert_eq!(
+            one("src view", "src/search_view.gd", any),
+            Some((true, vec![(0, 3), (11, 15)]))
+        );
+        assert!(!one("srch view", "src/search_view.gd", any).unwrap().0);
+        // Any case, or as typed.
+        assert!(one("STOP", "src/stop.rs", any).unwrap().0);
+        let case = NameOptions {
+            match_case: true,
+            whole_word: false,
+        };
+        assert!(one("STOP", "src/stop.rs", case).is_none());
+        // Whole word only takes whole sections: they contain it.
+        let word = NameOptions {
+            match_case: false,
+            whole_word: true,
+        };
+        assert!(one("stop", "src/stop.rs", word).unwrap().0);
     }
 
     #[test]

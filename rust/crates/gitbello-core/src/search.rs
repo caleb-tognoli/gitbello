@@ -12,16 +12,19 @@
 //! Before the lines, a name pass lists the files searched (`git ls-files`,
 //! or a diff of a commit's tree from the empty tree) and ranks the best
 //! [`MAX_NAME_MATCHES`] whose path matches the text as the command palette
-//! ranks files ([`crate::palette::match_names`]); those files come first.
+//! ranks files ([`crate::palette::match_names`]). The files whose path
+//! contains the text come first; those with only its letters in order are
+//! listed when nothing else matches.
 //!
 //! With Regex on, the lines come from Rust instead, matched with Find in
 //! file's matcher ([`crate::search_files`]), as the same records.
 //!
 //! A [`SearchLoader`] reads that stream on a job into a [`SearchResults`]
-//! table, the files matching by name first, then the others in git's order,
-//! each with its lines in order (the context lines apart from the matches),
-//! while readers take short read locks. It stops
-//! at [`MAX_MATCHES`]. A [`PreviewLoader`] reads
+//! table, each file with its lines in order (the context lines apart from
+//! the matches), while readers take short read locks. The files are listed
+//! ([`SearchResults::order`]) by name match first, then those with a match
+//! that is a whole word, then the others, each group in git's order. It
+//! stops at [`MAX_MATCHES`]. A [`PreviewLoader`] reads
 //! one file's text, coloured, for the preview beside the results.
 
 use std::collections::{HashMap, HashSet};
@@ -521,6 +524,9 @@ pub struct SearchFile {
     pub matches: usize,
     /// Its context lines among [`SearchResults::context_line`].
     pub context: Range<usize>,
+    /// Listed before the files with only partial matches: its name matches,
+    /// or a match in its lines is a whole word.
+    pub leads: bool,
 }
 
 /// A line of a file's results: a match or a context line, by its index.
@@ -647,7 +653,13 @@ pub enum SearchStop {
 /// What a search found so far.
 #[derive(Debug, Default)]
 pub struct SearchResults {
+    /// In the order they were found.
     files: Vec<SearchFile>,
+    /// Indices of `files` as they are listed: those that lead, then the
+    /// others.
+    order: Vec<usize>,
+    /// How many of `order` lead ([`SearchFile::leads`]).
+    leading: usize,
     lines: Vec<SearchLine>,
     context: Vec<ContextLine>,
     matches: usize,
@@ -661,8 +673,8 @@ pub struct SearchResults {
 }
 
 impl SearchResults {
-    /// Lists the files matching by name, best first, before any line; each
-    /// counts as a match.
+    /// Lists the files matching by name, best first, before the files with
+    /// only lines; each counts as a match.
     pub fn set_names(&mut self, names: Vec<NameMatch>, listed: usize) {
         self.names_listed = listed;
         for name in names {
@@ -675,7 +687,10 @@ impl SearchResults {
                 lines: 0..0,
                 matches: 1,
                 context: 0..0,
+                leads: true,
             });
+            self.order.insert(self.leading, self.files.len() - 1);
+            self.leading += 1;
             self.matches += 1;
         }
     }
@@ -690,6 +705,7 @@ impl SearchResults {
                 path,
                 ranges: Vec::new(),
                 score: 0,
+                contains: true,
             })
             .collect();
         self.set_names(names, total);
@@ -701,7 +717,8 @@ impl SearchResults {
     }
 
     /// Adds a line; a file's lines come together, so a new path is a new
-    /// file (or one already listed by name). Past the cap nothing is added
+    /// file (or one already listed by name). A file moves before those with
+    /// only partial matches at its first whole word. Past the cap nothing is added
     /// (the context after the last match).
     pub fn push(&mut self, record: GrepRecord) {
         if self.capped {
@@ -722,7 +739,9 @@ impl SearchResults {
                         lines: 0..0,
                         matches: 0,
                         context: 0..0,
+                        leads: false,
                     });
+                    self.order.push(self.files.len() - 1);
                     self.files.len() - 1
                 }
             };
@@ -739,6 +758,9 @@ impl SearchResults {
             self.files[file].context.end = self.context.len();
             return;
         }
+        if !self.files[file].leads && has_whole_word(&record) {
+            self.lead(file);
+        }
         let count = record.ranges.len().max(1);
         self.lines.push(SearchLine::new(file, record));
         let entry = &mut self.files[file];
@@ -747,6 +769,16 @@ impl SearchResults {
         self.matches += count;
         if self.matches >= MAX_MATCHES {
             self.capped = true;
+        }
+    }
+
+    /// Lists file `file` after the files that lead, before the others.
+    fn lead(&mut self, file: usize) {
+        if let Some(at) = self.order.iter().rposition(|&index| index == file) {
+            self.order.remove(at);
+            self.order.insert(self.leading, file);
+            self.leading += 1;
+            self.files[file].leads = true;
         }
     }
 
@@ -766,7 +798,9 @@ impl SearchResults {
                     lines: self.lines.len()..self.lines.len(),
                     matches: 0,
                     context: self.context.len()..self.context.len(),
+                    leads: false,
                 });
+                self.order.push(self.files.len() - 1);
                 self.files.len() - 1
             }
         };
@@ -804,10 +838,10 @@ impl SearchResults {
 
     /// The first of [`Self::stops`].
     pub fn first_stop(&self) -> Option<SearchStop> {
-        let file = self
-            .files
-            .iter()
-            .position(|f| f.named || !f.lines.is_empty())?;
+        let file = self.order.iter().copied().find(|&index| {
+            let file = &self.files[index];
+            file.named || !file.lines.is_empty()
+        })?;
         let entry = &self.files[file];
         Some(if entry.named {
             SearchStop::Name(file)
@@ -820,7 +854,7 @@ impl SearchResults {
     /// then its matching lines.
     pub fn stops(&self) -> Vec<SearchStop> {
         let mut out = Vec::with_capacity(self.files.len() + self.lines.len());
-        for (index, file) in self.files.iter().enumerate() {
+        for (index, file) in self.listed() {
             if file.named {
                 out.push(SearchStop::Name(index));
             }
@@ -829,8 +863,21 @@ impl SearchResults {
         out
     }
 
+    /// The files in the order they were found, which their indices follow;
+    /// [`Self::order`] is how they are listed.
     pub fn files(&self) -> &[SearchFile] {
         &self.files
+    }
+
+    /// The files' indices as they are listed: those matching by name, those
+    /// with a match that is a whole word, then the others.
+    pub fn order(&self) -> &[usize] {
+        &self.order
+    }
+
+    /// The files as they are listed, with their indices.
+    pub fn listed(&self) -> impl Iterator<Item = (usize, &SearchFile)> {
+        self.order.iter().map(|&index| (index, &self.files[index]))
     }
 
     pub fn context_line(&self, index: usize) -> Option<&ContextLine> {
@@ -936,7 +983,7 @@ impl SearchResults {
         let mut out = String::new();
         let count = match kind {
             ResultsText::Paths => {
-                for file in &self.files {
+                for (_, file) in self.listed() {
                     out.push_str(&slashed(file));
                     out.push('\n');
                 }
@@ -944,7 +991,7 @@ impl SearchResults {
             }
             ResultsText::Lines => {
                 let mut names = 0;
-                for (index, file) in self.files.iter().enumerate() {
+                for (index, file) in self.listed() {
                     let path = slashed(file);
                     if file.lines.is_empty() && file.named {
                         out.push_str(&path);
@@ -978,6 +1025,22 @@ impl SearchResults {
         };
         (out, count)
     }
+}
+
+/// Whether a match of `record` is a whole word, as Whole word takes it: no
+/// letter, digit or `_` goes on past a word character at its ends.
+fn has_whole_word(record: &GrepRecord) -> bool {
+    let chars: Vec<char> = record.text.chars().collect();
+    let word = |at: Option<usize>| {
+        at.and_then(|at| chars.get(at))
+            .is_some_and(|&c| crate::diff::find::is_word(c))
+    };
+    record.ranges.iter().any(|&(from, to)| {
+        let (from, to) = (from as usize, to as usize);
+        from < to
+            && !(word(Some(from)) && word(from.checked_sub(1)))
+            && !(word(Some(to - 1)) && word(Some(to)))
+    })
 }
 
 /// Puts `items` in place of `items[old]` (at the end when `old` is empty)
@@ -1301,13 +1364,17 @@ fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &
         });
         return end(shared, result);
     }
+    // Names with only the text's letters in order, for a search that finds
+    // nothing else.
+    let mut scattered = Vec::new();
     if query.matches_names() {
         let named = name_pass(backend, toplevel, query, &shared.cancel);
         let mut status = shared.status();
         status.names_time = Some(shared.started.elapsed());
         drop(status);
         match named {
-            Ok((found, listed)) => {
+            Ok((mut found, listed)) => {
+                scattered = found.split_off(found.partition_point(|name| name.contains));
                 shared
                     .results
                     .write()
@@ -1359,6 +1426,16 @@ fn run(backend: &dyn GitBackend, toplevel: &Path, query: &SearchQuery, shared: &
         Err(err) if err.kind == GitErrorKind::Cancelled => SearchLoad::Cancelled,
         Err(err) => SearchLoad::Failed(err),
     };
+    if state == SearchLoad::Done && !scattered.is_empty() {
+        let mut results = shared
+            .results
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        if results.match_count() == 0 {
+            let listed = results.names_listed();
+            results.set_names(scattered, listed);
+        }
+    }
     let mut status = shared.status();
     status.state = state;
     status.total = Some(shared.started.elapsed());
@@ -1695,6 +1772,82 @@ mod tests {
             results.push(record("c", u32::try_from(n).unwrap()));
         }
         assert!(results.is_capped());
+    }
+
+    #[test]
+    fn files_with_a_whole_word_come_before_partial_matches() {
+        let mut results = SearchResults::default();
+        results.set_names(
+            vec![NameMatch {
+                path: "stop.rs".to_owned(),
+                score: 1,
+                contains: true,
+                ranges: vec![(0, 4)],
+            }],
+            9,
+        );
+        let mut push = |path: &str, number: u32, text: &str| {
+            let at = u32::try_from(text.find("stop").unwrap()).unwrap();
+            results.push(GrepRecord {
+                path: PathBuf::from(path),
+                number,
+                text: text.to_owned(),
+                ranges: vec![(at, at + 4)],
+                context: false,
+            });
+        };
+        push("a", 1, "stopped");
+        push("b", 1, "stop_all()");
+        push("c", 1, "unstoppable");
+        push("c", 7, "if (stop) {");
+        push("d", 1, "stop");
+        push("e", 1, "nonstop");
+        push("stop.rs", 3, "stops");
+        let paths = |results: &SearchResults| -> Vec<String> {
+            let path = |(_, f): (usize, &SearchFile)| f.path.to_string_lossy().into_owned();
+            results.listed().map(path).collect()
+        };
+        assert_eq!(paths(&results), ["stop.rs", "c", "d", "a", "b", "e"]);
+        // Indices and lines stay as found; stops and texts follow the list.
+        assert_eq!(results.files()[1].path, Path::new("a"));
+        assert_eq!(results.files()[3].lines, 2..4);
+        assert_eq!(
+            results.stops()[..5],
+            [
+                SearchStop::Name(0),
+                SearchStop::Line(6),
+                SearchStop::Line(2),
+                SearchStop::Line(3),
+                SearchStop::Line(4)
+            ]
+        );
+        let (text, _) = results.to_text(ResultsText::Paths);
+        assert_eq!(text, "stop.rs\nc\nd\na\nb\ne\n");
+        // Typed away: the file keeps its place, a new one goes last.
+        results.replace_file(Path::new("c"), Vec::new());
+        results.replace_file(Path::new("z"), vec![record("z", 1, "stop")]);
+        assert_eq!(paths(&results), ["stop.rs", "c", "d", "a", "b", "e", "z"]);
+    }
+
+    #[test]
+    fn a_whole_word_ends_at_other_characters() {
+        let whole = |text: &str, from: u32, to: u32| {
+            let mut line = record("a", 1, text);
+            line.ranges = vec![(from, to)];
+            has_whole_word(&line)
+        };
+        assert!(whole("stop", 0, 4));
+        assert!(whole("é stop.", 2, 6));
+        assert!(!whole("éstop", 1, 5));
+        assert!(!whole("stop2", 0, 4));
+        assert!(!whole("stop_x", 0, 4));
+        // A text that ends with punctuation ends there.
+        assert!(whole("stop(x)", 0, 5));
+        assert!(!whole("x", 0, 0), "an empty regex match");
+        // Any of a line's matches will do.
+        let mut line = record("a", 1, "stops stop");
+        line.ranges = vec![(0, 4), (6, 10)];
+        assert!(has_whole_word(&line));
     }
 
     #[test]

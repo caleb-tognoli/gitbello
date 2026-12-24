@@ -551,13 +551,12 @@ fn names_query(text: &str) -> SearchQuery {
     }
 }
 
-/// Each file of the results in order, `path` and `*` when its name matches.
+/// Each file of the results as listed, `path` and `*` when its name matches.
 fn listed(loader: &SearchLoader) -> Vec<String> {
     let results = loader.results();
     results
-        .files()
-        .iter()
-        .map(|f| {
+        .listed()
+        .map(|(_, f)| {
             let path = f.path.to_string_lossy().replace('\\', "/");
             if f.name_ranges.is_empty() {
                 path
@@ -695,8 +694,8 @@ fn selected_name(rt: &Runtime, key: &Path) -> Option<PathBuf> {
 
 /// Files matching by name in one repository: the runtime's selection and
 /// steps first, then the backend's order, counts and options, a commit's
-/// tree, and untracked, ignored and deleted files (which change the
-/// working copy: last).
+/// tree, untracked, ignored and deleted files, and files with a whole word
+/// before partial matches (which change the working copy: last).
 #[test]
 fn files_matching_by_name_in_the_runtime_and_the_backend() {
     let repo = named();
@@ -762,7 +761,7 @@ fn files_matching_by_name_in_the_runtime_and_the_backend() {
             "src/main.rs",
             "tests/t.rs"
         ],
-        "the whole stem first, then the content files in git's order"
+        "the whole stem first, then the files with the word in git's order"
     );
     let results = loader.results();
     let first = results.file(0).expect("needle.rs");
@@ -803,9 +802,19 @@ fn files_matching_by_name_in_the_runtime_and_the_backend() {
     assert!(listed(&search(&repo, &regex))
         .iter()
         .all(|p| !p.ends_with('*')));
-    // Fuzzy: letters in order.
+    // Fuzzy, letters in order: only when nothing else matches.
     let fuzzy = search(&repo, &names_query("ndltl"));
     assert_eq!(listed(&fuzzy), ["src/needle_tools.rs*"]);
+    assert_eq!(fuzzy.progress().names_listed, 5);
+    let beside_a_line = search(&repo, &names_query("let"));
+    assert_eq!(
+        listed(&beside_a_line),
+        ["src/main.rs"],
+        "needle_tools has l, e and t"
+    );
+    assert_eq!(beside_a_line.results().match_count(), 1);
+    let beside_a_name = search(&repo, &names_query("tools"));
+    assert_eq!(listed(&beside_a_name), ["src/needle_tools.rs*"]);
     // Whole word: whole sections only, the folder or the name.
     let word = SearchQuery {
         whole_word: true,
@@ -884,6 +893,50 @@ fn files_matching_by_name_in_the_runtime_and_the_backend() {
     };
     let found = listed(&search(&repo, &ignored));
     assert!(found.contains(&"build/needle.o*".to_owned()), "{found:?}");
+
+    // A file with only part of a word goes last, though git finds it first;
+    // with Regex too.
+    repo.write("aaa.txt", "needles\nneedle_2\n");
+    let content = [
+        SPACED,
+        "src/main.rs",
+        "src/needle.rs",
+        "tests/t.rs",
+        "aaa.txt",
+    ];
+    assert_eq!(listed(&search(&repo, &query("needle"))), content);
+    let regex = SearchQuery {
+        regex: true,
+        ..query("need.e")
+    };
+    assert_eq!(listed(&search(&repo, &regex)), content);
+
+    // The runtime lists and selects in that order, and F3 follows it; a
+    // caret left in the preview by the search before keeps nothing.
+    let (mut rt, key) = open(&repo);
+    rt.search_repo(&key, query("needle_"));
+    wait_search(&mut rt, &key);
+    wait_preview(&mut rt, &key, "aaa.txt");
+    assert!(rt.begin_draft(&key, DiffSlot::Search));
+    draft_ready(&mut rt, &key);
+    rt.search_repo(&key, query("needle"));
+    wait_search(&mut rt, &key);
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from(SPACED), 1)));
+    let state = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    assert_eq!(state.selected_row(), Some(1));
+    rt.step_search(&key, false);
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from("aaa.txt"), 2)));
+    // A rerun that ranks another file first leaves the selection.
+    rt.step_search(&key, true);
+    repo.write("aaa.txt", "a needle\n");
+    settle(&mut rt, &key);
+    wait_search(&mut rt, &key);
+    let state = rt.repo(&key).and_then(|s| s.repo_search()).expect("search");
+    let results = state.results().expect("results");
+    let first = results.listed().next().map(|(_, f)| f.path.clone());
+    assert_eq!(first, Some(PathBuf::from("aaa.txt")));
+    drop(results);
+    assert_eq!(selected(&rt, &key), Some((PathBuf::from(SPACED), 1)));
 }
 
 // --- Replace ---------------------------------------------------------------

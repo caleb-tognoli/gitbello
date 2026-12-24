@@ -3,7 +3,7 @@ extends Node
 ## Ctrl+Shift+F, a search's results with the selected match's file (the file
 ## rows' status icons: modified, renamed in its folder, untracked notes), the
 ## results narrow, files matching by name (`session`'s name on top of its
-## lines, `lgn` matching login.rs by name only with its file previewed from
+## lines, `user` found in lines only, `lgn` matching login.rs by name only with its file previewed from
 ## the top, Whole word `auth` taking a folder, each with a 2x crop of the
 ## list), the options popover with File names, Include ignored finding the
 ## build log, path chips (a folder's files and a bare name's listed without
@@ -211,6 +211,11 @@ func _ready() -> void:
 	list.context_menu_requested.emit(light_row, light_at)
 	await _shot("menu-leave-out-light", _search.menu(), list.get_global_rect().position + light_at, tr("Leave out"))
 	_search.menu().hide()
+	if not await _query("user"):
+		return
+	await _shot("whole-words-light")
+	await _crop("whole-words-crop-light", Rect2(list.get_global_rect().position,
+			Vector2(list.size.x, minf(list.size.y, 200.0))), 2)
 	if not await _query("lgn"):
 		return
 	await _shot("name-only-light")
@@ -402,11 +407,12 @@ func _shot(file_name: String, popup: Window = null, anchor: Vector2 = Vector2(-1
 				"off" if _search.replace_buttons()[1].disabled else "on", " | ".join(lines)])
 
 
-## Files matching by name: `session` (its name above its lines), `lgn`
+## Files matching by name: `session` (its name above its lines), `user` (in
+## no name: the letters scattered in session.rs's path don't list it), `lgn`
 ## (login.rs by name only, previewed from the top), Whole word `auth` (a
 ## folder), each with a 2x crop of the list's top; then `token` again.
 func _name_shots(suffix: String, list: SearchResultsList) -> void:
-	for entry: Array in [["session", "names"], ["lgn", "name-only"]]:
+	for entry: Array in [["session", "names"], ["user", "whole-words"], ["lgn", "name-only"]]:
 		if not await _query(String(entry[0])):
 			return
 		await _wait(func() -> bool: return String(_session.repo_search_preview_info().get("state", "")) == "text")

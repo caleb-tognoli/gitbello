@@ -105,6 +105,9 @@ pub struct RepoSearch {
     rows_stamp: Option<(u64, u64, u64)>,
     /// The selection: its file and line number, 0 for the file's name.
     selected: Option<(PathBuf, u32)>,
+    /// The search made the selection, not the user: while it loads, the
+    /// selection moves to the first result as files are listed above it.
+    follows_first: bool,
     /// The line to select once the results list it (a search restored at
     /// launch): its file and number. The nearest line of that file is taken;
     /// without the file, the first line once the results are read.
@@ -227,6 +230,12 @@ impl RepoSearch {
         self.preview.as_ref()
     }
 
+    /// The user took up the file previewed: the selection no longer follows
+    /// the first result.
+    pub(super) fn keep_selection(&mut self) {
+        self.follows_first = false;
+    }
+
     fn stamp(&self) -> (u64, u64, u64) {
         let version = self.loader.as_ref().map_or(0, SearchLoader::version);
         (self.swaps, version, self.folds)
@@ -241,7 +250,7 @@ impl RepoSearch {
         let mut gaps = Vec::new();
         let with_context = self.query.context > 0;
         if let Some(results) = self.results() {
-            for (index, file) in results.files().iter().enumerate() {
+            for (index, file) in results.listed() {
                 rows.push(SearchRow::File(index));
                 gaps.push(false);
                 if self.folded.contains(&file.path) {
@@ -431,6 +440,7 @@ impl Runtime {
         search.refresh_replacer();
         search.swaps += 1;
         search.selected = None;
+        search.follows_first = false;
         search.wanted = None;
         if !same_files {
             search.preview = None;
@@ -478,6 +488,7 @@ impl Runtime {
         let Some(search) = state.repo_search.as_mut() else {
             return;
         };
+        search.follows_first = false;
         let selected = line.and_then(|line| search.line_key(line));
         if search.selected == selected {
             // A preview kept on unsaved edits catches up once they went.
@@ -500,6 +511,7 @@ impl Runtime {
         let Some(search) = state.repo_search.as_mut() else {
             return;
         };
+        search.follows_first = false;
         let selected = file.and_then(|file| search.name_key(file));
         if search.selected == selected {
             // A preview kept on unsaved edits catches up once they went.
@@ -523,6 +535,7 @@ impl Runtime {
         let Some(search) = state.repo_search.as_mut() else {
             return;
         };
+        search.follows_first = false;
         search.wanted = Some((path, number));
         if let Some(found) = search.take_wanted() {
             if found.is_some() && search.selected != found {
@@ -644,6 +657,8 @@ impl Runtime {
             let Some(search) = state.repo_search.as_mut() else {
                 continue;
             };
+            // Read before the results: once it is over they are all there.
+            let loading = search.loader.as_ref().is_some_and(SearchLoader::is_loading);
             search.refresh_rows();
             let first = search.results().and_then(|r| r.first_stop());
             let has_lines = first.is_some();
@@ -667,7 +682,17 @@ impl Runtime {
                     }
                     None => first.and_then(|stop| search.stop_key(stop)),
                 };
+                search.follows_first = pinned.is_none();
                 update_preview(&self.scheduler, state);
+            } else if search.follows_first && pinned.is_none() {
+                let first = first.and_then(|stop| search.stop_key(stop));
+                if first.is_some() && search.selected != first {
+                    search.selected = first;
+                    update_preview(&self.scheduler, state);
+                }
+            }
+            if let Some(search) = state.repo_search.as_mut().filter(|_| !loading) {
+                search.follows_first = false;
             }
             let Some(search) = state.repo_search.as_mut() else {
                 continue;

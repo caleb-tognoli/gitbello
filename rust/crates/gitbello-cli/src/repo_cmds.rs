@@ -995,7 +995,7 @@ pub fn search(args: &[String]) -> Result<()> {
         SearchLoad::Loading | SearchLoad::Cancelled => bail!("the search did not finish"),
     }
     let results = loader.results();
-    for file in results.files().iter().filter(|f| f.named) {
+    for (_, file) in results.listed().filter(|(_, f)| f.named) {
         let chars: Vec<char> = file
             .path
             .to_string_lossy()
@@ -1018,7 +1018,7 @@ pub fn search(args: &[String]) -> Result<()> {
         shown.extend(&chars[at..]);
         println!("name: {shown}");
     }
-    let entries = (0..results.files().len()).flat_map(|file| {
+    let entries = results.order().iter().flat_map(|&file| {
         results
             .file_lines(file)
             .into_iter()

@@ -1203,6 +1203,11 @@ impl Runtime {
         if !state.draft_editable_in(slot) {
             return false;
         }
+        if slot == DiffSlot::Search {
+            if let Some(search) = state.repo_search.as_mut() {
+                search.keep_selection();
+            }
+        }
         // A card's resolver: the draft is of its conflicted file.
         let conflict = state.conflict_editable_in(slot);
         let path = if slot == DiffSlot::Search {

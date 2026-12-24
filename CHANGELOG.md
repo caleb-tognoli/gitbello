@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Search puts whole words first
+- Files that contain the word you search for now come before files with only part of it
+  (`stop` before `stopped`), right after the files with it in their name.
+- Files whose name only has the letters scattered through it no longer fill the top of the
+  results: they are listed only when nothing else matches.
+
 ### Edit files on SSH hosts
 - In a repository on an SSH host you can type and save in the diffs, the All files cards,
   Search's preview and the resolver, use Replace, and add or remove ignore rules, as in a
