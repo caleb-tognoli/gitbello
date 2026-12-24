@@ -67,7 +67,7 @@ fn is_held_file(err: &std::io::Error) -> bool {
 }
 
 fn io_error(what: impl std::fmt::Display, err: std::io::Error) -> GitError {
-    GitError::new(what.to_string(), GitErrorKind::Io, err.to_string())
+    GitError::file(what.to_string(), &err)
 }
 
 fn stale_conflict(path: &Path) -> GitError {
