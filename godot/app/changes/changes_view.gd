@@ -797,8 +797,7 @@ func _on_shelf_file_changed(path: String) -> void:
 				if not _shelf_syncing:
 					_show_shelf_selection_in_stream()
 			else:
-				_clear_diff()
-				_show_folder_of(_shelf_files)
+				_show_files_of(_shelf_files)
 		return
 	if _shelf_all_files:
 		_shelf_path = path
@@ -960,6 +959,8 @@ func set_shelf_all_files(on: bool) -> void:
 	if _shelves_mode and not path.is_empty():
 		_shelf_path = ""
 		_show_shelf_file(_shelf_oid, path)
+	elif _shelves_mode and _shelf_files.is_header_row(_shelf_files.cursor):
+		_show_files_of(_shelf_files)
 
 
 func shelf_all_files() -> bool:
@@ -1201,6 +1202,9 @@ func set_changes_all_files(on: bool) -> void:
 		_showing_shelf = false
 		session.select_change(path, false)
 		_on_diff_changed()
+	elif not _shelves_mode and _list.is_header_row(_list.cursor):
+		_showing_shelf = false
+		_show_files_of(_list)
 
 
 func changes_all_files() -> bool:
@@ -2593,10 +2597,10 @@ func _on_current_changed(path: String) -> void:
 		if not _changes_syncing:
 			_show_changes_selection_in_stream()
 		return
-	if path.is_empty():
+	var header: bool = _list.is_header_row(_list.cursor)
+	if path.is_empty() and not header:
 		if not _showing_shelf:
 			_clear_diff()
-			_show_folder_of(_list)
 		return
 	var edited: String = _unsaved.path()
 	if not edited.is_empty() and path != edited:
@@ -2606,6 +2610,9 @@ func _on_current_changed(path: String) -> void:
 				_list.select_only(index))
 		return
 	_showing_shelf = false
+	if header:
+		_show_files_of(_list)
+		return
 	session.select_change(path, false)
 	_on_diff_changed()
 
@@ -2662,11 +2669,12 @@ func _on_shelf_files_key(event: InputEvent) -> void:
 		_shelf_files.accept_event()
 
 
-## The folder empty state in the diff while `files`' cursor is on a folder.
-func _show_folder_of(files: FoldingFileList) -> void:
-	var data: Dictionary = files.row(files.cursor)
-	if FoldingFileList.is_folder(data):
-		_diff_panel.show_folder(String(data["path"]), int(data.get("count", 0)))
+## The files of the group's header or folder at `files`' cursor, in place
+## of the diff.
+func _show_files_of(files: FoldingFileList) -> void:
+	session.clear_diff()
+	_diff_view.pickable = false
+	_diff_panel.show_files_of(files)
 
 
 func _clear_diff() -> void:

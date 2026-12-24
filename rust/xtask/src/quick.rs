@@ -100,6 +100,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
         "src/files.rs",
         &["ssh", "ssh_editing", "ssh_files", "ssh_hosts"],
     ),
+    ("src/runtime/files_page.rs", &["file_tree"]),
     ("src/fuzzy.rs", &[]),
     ("src/message_links.rs", &["commit_details"]),
     ("src/git/cancel.rs", &["git_runner", "jobs"]),

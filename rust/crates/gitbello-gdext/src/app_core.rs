@@ -553,6 +553,11 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("folded_changed", &[]);
             }
         }
+        RuntimeEvent::PageCounted { repo, list } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("page_counted", &[list.id().to_variant()]);
+            }
+        }
         RuntimeEvent::FileTreeChanged { repo, list } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("file_tree_changed", &[list.id().to_variant()]);

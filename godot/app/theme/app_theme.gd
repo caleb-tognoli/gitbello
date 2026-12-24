@@ -1430,6 +1430,11 @@ static func _add_changes(theme: Theme, p: Palette) -> void:
 	for entry: Array in [[&"StatAdded", p.added], [&"StatRemoved", p.removed]]:
 		_variation(theme, entry[0], &"Label")
 		theme.set_color(&"font_color", entry[0], entry[1])
+	# A group's or a folder's files in place of a diff (`FilesPage`)
+	theme.set_color(&"hover_color", &"FilesPage", p.hovered)
+	theme.set_color(&"added_color", &"FilesPage", p.added)
+	theme.set_color(&"removed_color", &"FilesPage", p.removed)
+	theme.set_constant(&"column_gap", &"FilesPage", 10)
 	_variation(theme, &"StatRow", &"HBoxContainer")
 	theme.set_constant(&"separation", &"StatRow", 4)
 	# Between a diff header's line, word and character counts

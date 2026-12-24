@@ -57,6 +57,22 @@ func run() -> void:
 	expect_eq(list.cursor, 2, "Down reaches the header")
 	press("Down")
 	expect_eq(list.cursor, 2, "and stops there: its files are not rows")
+
+	# The header shows its files with their lines instead of a diff; a click
+	# on one opens the group on it.
+	var panel: DiffPanel = view.diff_panel()
+	expect(await wait_until(func() -> bool: return panel.files_text() == "Lockfiles 2 +2 −1"),
+			"the group's files show, their lines counted: %s" % panel.files_text())
+	var page_list: FilesPageList = panel.files_page().list()
+	expect_eq([page_list.row_text(0), page_list.row_text(1)], ["Cargo.lock +1 −1", "web/yarn.lock +1"], "a row each")
+	expect(panel.files_page().manage_button().visible, "with Folded files…")
+	page_list.file_chosen.emit("web/yarn.lock")
+	expect_eq(list.path_at(list.cursor), "web/yarn.lock", "a click on a file opens the group on it")
+	expect(await wait_until(func() -> bool: return panel.shown_path() == "web/yarn.lock"), "with its diff")
+	expect(not panel.shows_files(), "in place of the files")
+	list.select_only(2)
+	expect(panel.shows_files(), "the header shows them again")
+	list.set_group_open(2, false)
 	press("Right")
 	expect_eq(_describe(list), ["a.rs", "z.rs", "[Lockfiles 2 open]", "Cargo.lock", "web/yarn.lock"], "Right opens it")
 	expect_eq(list.cursor, 2, "the cursor stays on the header")
@@ -112,6 +128,7 @@ func run() -> void:
 	expect_eq(_describe(files), ["b.rs", "[Lockfiles 1 closed]"], "its lockfile folds")
 	files.grab_focus()
 	files.select_only(1)
+	expect_eq(details.diff_panel().files_text(), "Lockfiles 1 +1", "a commit's group shows its files at once")
 	press("Right")
 	expect_eq(_describe(files), ["b.rs", "[Lockfiles 1 open]", "Cargo.lock"], "Right opens it")
 	page.show_view(WorktreeView.View.CHANGES)
@@ -123,6 +140,8 @@ func run() -> void:
 	var compare_files: CompareFileList = worktree.compare().file_list()
 	expect(await wait_until(func() -> bool: return compare_files.row_count() == 2), "Compare's files load")
 	expect_eq(_describe(compare_files), ["b.rs", "[Lockfiles 1 closed]"], "Compare folds it too")
+	compare_files.select_only(1)
+	expect_eq(worktree.compare().diff_panel().files_text(), "Lockfiles 1 +1", "and shows its files")
 
 	# Switching the group off unfolds every list.
 	expect_eq(session.set_global_folded([] as Array[Dictionary]), "", "the group goes")

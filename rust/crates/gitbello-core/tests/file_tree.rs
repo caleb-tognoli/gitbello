@@ -10,7 +10,7 @@ use gitbello_core::compare::{CompareRequest, CompareSide};
 use gitbello_core::config::Config;
 use gitbello_core::file_tree::{FileTree, TreeBlock, TreeList, TreeRow};
 use gitbello_core::folded::{FoldGroup, FoldList, FoldedRows};
-use gitbello_core::runtime::{RepoState, Runtime, RuntimeEvent};
+use gitbello_core::runtime::{PageOf, RepoState, Runtime, RuntimeEvent};
 use support::rt::{open, poll_until};
 use support::TestRepo;
 
@@ -373,4 +373,158 @@ fn tree_modes_are_saved_in_the_config() {
     let saved = Config::load(&path).unwrap();
     assert!(saved.file_tree.compare);
     assert!(!saved.file_tree.changes);
+}
+
+/// The files of a page with their counts (`path +a -r`, the path alone
+/// without a count), then its totals.
+fn page(
+    rt: &Runtime,
+    key: &Path,
+    list: TreeList,
+    shelf: Option<&str>,
+    of: &PageOf,
+) -> (Vec<String>, Option<(u64, u64)>) {
+    let state = rt.repo(key).expect("open repository");
+    let rows = state
+        .page_items(list, shelf, of)
+        .iter()
+        .map(|&item| {
+            let path = state.tree_item_path(list, shelf, item).expect("path");
+            let path = path.to_string_lossy().replace('\\', "/");
+            match state.page_count(list, shelf, item) {
+                Some((a, r)) => format!("{path} +{a} -{r}"),
+                None => path,
+            }
+        })
+        .collect();
+    (rows, state.page_totals(list, shelf, of))
+}
+
+/// Counts the page's lines and waits for them.
+fn count_page(rt: &mut Runtime, key: &Path, list: TreeList, shelf: Option<&str>, of: &PageOf) {
+    rt.load_page_counts(key, list, shelf, of).expect("counting");
+    poll_until(rt, |_, events| {
+        events
+            .iter()
+            .any(|e| matches!(e, RuntimeEvent::PageCounted { list: l, .. } if *l == list))
+    });
+}
+
+#[test]
+fn a_group_and_a_folder_list_their_files_with_line_counts() {
+    let repo = TestRepo::init();
+    repo.write("src/ui/a.txt", "one\ntwo\n");
+    repo.write("src/staged.txt", "s\n");
+    repo.write("web/yarn.lock", "l1\nl2\n");
+    repo.write("top.txt", "t\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "Base"]);
+    repo.write("src/ui/a.txt", "one\nTWO\nthree\n");
+    repo.write("web/yarn.lock", "l1\n");
+    repo.write("top.txt", "T\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "--quiet", "-m", "Edit"]);
+    let edit = repo.head();
+    repo.write("src/ui/a.txt", "one\n");
+    repo.write("src/ui/new.txt", "n1\nn2\nno newline");
+    std::fs::write(repo.path().join("src/logo.bin"), b"\0\0").unwrap();
+    repo.write("web/yarn.lock", "l1\nl2\nl3\n");
+    repo.write("top.txt", "again\n");
+    let (mut rt, key) = open(&repo);
+    rt.set_global_folded(vec![FoldGroup::new("Lockfiles", &["*.lock"])])
+        .unwrap();
+    for list in TreeList::ALL {
+        rt.set_list_tree(list, true).unwrap();
+    }
+    let locks = PageOf::Group("Lockfiles".to_owned());
+    let src = PageOf::Folder(TreeBlock::Files, "src".to_owned());
+
+    // Changes: the files show before their lines are counted, a closed
+    // group's and a closed folder's too.
+    let changes = TreeList::Changes;
+    let shown = ["src/ui/a.txt", "src/ui/new.txt", "src/logo.bin"];
+    assert_eq!(
+        page(&rt, &key, changes, None, &src),
+        (shown.map(str::to_owned).to_vec(), None)
+    );
+    count_page(&mut rt, &key, changes, None, &src);
+    rt.set_tree_folder_open(&key, changes, None, &TreeBlock::Files, "src", false);
+    let counted = |rows: &[&str], totals| {
+        let rows: Vec<String> = rows.iter().map(|r| (*r).to_owned()).collect();
+        (rows, Some(totals))
+    };
+    assert_eq!(
+        page(&rt, &key, changes, None, &src),
+        counted(
+            &["src/ui/a.txt +0 -2", "src/ui/new.txt +3 -0", "src/logo.bin"],
+            (3, 2)
+        )
+    );
+    assert_eq!(
+        page(&rt, &key, changes, None, &locks),
+        counted(&["web/yarn.lock +2 -0"], (2, 0))
+    );
+    // A page of nothing listed any more is empty.
+    let gone = PageOf::Folder(TreeBlock::Files, "gone".to_owned());
+    assert_eq!(page(&rt, &key, changes, None, &gone), (Vec::new(), None));
+
+    // A commit's and a comparison's files carry their counts.
+    load_commit(&mut rt, &key, &edit);
+    rt.open_compare(
+        &key,
+        CompareRequest {
+            left: format!("{edit}^"),
+            right: CompareSide::Rev(edit.clone()),
+            mode: None,
+        },
+    );
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.file_tree(TreeList::Compare, None))
+            .is_some_and(|t| !t.is_empty())
+    });
+    for list in [TreeList::Commit, TreeList::Compare] {
+        assert_eq!(rt.load_page_counts(&key, list, None, &src), None);
+        assert_eq!(
+            page(&rt, &key, list, None, &src),
+            counted(&["src/ui/a.txt +2 -1"], (2, 1)),
+            "{list:?}"
+        );
+        assert_eq!(
+            page(&rt, &key, list, None, &locks),
+            counted(&["web/yarn.lock +0 -1"], (0, 1)),
+            "{list:?}"
+        );
+    }
+
+    // A shelf's: its new files, and one whose staged edit the working copy
+    // took back.
+    repo.write("src/staged.txt", "s\nmore\n");
+    repo.git(&["add", "src/staged.txt"]);
+    repo.write("src/staged.txt", "s\n");
+    repo.git(&["stash", "push", "--quiet", "--include-untracked"]);
+    let oid = repo.git(&["rev-parse", "stash@{0}"]).trim().to_owned();
+    rt.load_shelf_files(&key, &oid).expect("load");
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).and_then(|s| s.shelf_files(&oid)).is_some()
+    });
+    let shelf = TreeList::Shelf;
+    count_page(&mut rt, &key, shelf, Some(&oid), &src);
+    assert_eq!(
+        page(&rt, &key, shelf, Some(&oid), &src),
+        counted(
+            &[
+                "src/ui/a.txt +0 -2",
+                "src/ui/new.txt +3 -0",
+                "src/logo.bin",
+                "src/staged.txt +1 -0"
+            ],
+            (4, 2)
+        )
+    );
+    assert_eq!(
+        rt.load_page_counts(&key, shelf, Some(&oid), &src),
+        None,
+        "a shelf is counted once"
+    );
 }

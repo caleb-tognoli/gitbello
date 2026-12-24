@@ -72,6 +72,11 @@ func is_folder_row(index: int) -> bool:
 	return is_folder(row(index))
 
 
+## Whether row `index` is a group's header or a folder.
+func is_header_row(index: int) -> bool:
+	return is_header(row(index))
+
+
 static func is_folder(data: Dictionary) -> bool:
 	return String(data.get("kind", "")) == "folder"
 
@@ -244,6 +249,23 @@ func parent_of(index: int) -> int:
 		if is_header(data) and int(data.get("depth", 0)) < depth:
 			return above
 	return -1
+
+
+## Selects file `path` and scrolls to it, opening `group` (the Folded files
+## group holding it, if any) and the closed folders over it. False when no
+## row shows it.
+func reveal_file(path: String, group: String = "") -> bool:
+	if session == null or path.is_empty():
+		return false
+	var opened: bool = not group.is_empty() and session.set_folded_open(fold_list, group, true)
+	if session.reveal_tree_path(tree_list(), path) or opened:
+		_reread()
+	var index: int = shown_row_of(path)
+	if index < 0:
+		return false
+	select_only(index)
+	scroll_to_row(index)
+	return true
 
 
 ## Opens or closes the group or folder of row `index`; the cursor goes to

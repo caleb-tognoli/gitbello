@@ -48,21 +48,22 @@ func run() -> void:
 	# A file's diff still loading when its folder is picked stays off it.
 	commit_files.select_only(4)
 	commit_files.select_only(3)
-	expect(await wait_until(func() -> bool: return details.diff_panel().message_text() == "src/ui · 2 files"),
-			"a folder shows its empty state: %s" % details.diff_panel().message_text())
+	expect(await wait_until(func() -> bool: return details.diff_panel().files_text().begins_with("src/ui 2")),
+			"a folder shows its files: %s" % details.diff_panel().files_text())
+	var folder: String = details.diff_panel().files_text()
 	expect(await wait_until(func() -> bool: return String(session.commit_diff_info().get("state", "")) != "loading"),
 			"the file's diff is dropped or done")
 	await get_tree().process_frame
-	expect_eq(details.diff_panel().message_text(), "src/ui · 2 files", "the file's diff stays off the folder")
+	expect_eq(details.diff_panel().files_text(), folder, "the file's diff stays off the folder")
 	# The commit showing again keeps the folder: History selecting it once its
 	# rows land or clicked again, and a refresh's placeholder before it.
 	details.show_commit(head)
 	expect_eq(commit_files.cursor, 3, "the same commit again keeps ui: %s" % [commit_files.row(commit_files.cursor)])
-	expect_eq(details.diff_panel().message_text(), "src/ui · 2 files", "with its empty state")
+	expect_eq(details.diff_panel().files_text(), folder, "with its files")
 	details.show_placeholder()
 	details.show_commit(head)
 	expect_eq(commit_files.cursor, 3, "a refresh keeps ui: %s" % [commit_files.row(commit_files.cursor)])
-	expect_eq(details.diff_panel().message_text(), "src/ui · 2 files", "with its empty state again")
+	expect_eq(details.diff_panel().files_text(), folder, "with its files again")
 	commit_files.grab_focus()
 	expect(commit_files.has_focus(), "the commit's files take the focus: %s" % get_viewport().gui_get_focus_owner())
 	expect_eq(commit_files.cursor, 3, "ui is still selected: %s" % [commit_files.row(commit_files.cursor)])
@@ -110,8 +111,8 @@ func run() -> void:
 			"Compare's tree: %s" % [ChangesSmoke.describe(compare_files)])
 	expect_eq(ChangesSmoke.describe(compare_files), COMMIT_ROWS, "the same tree")
 	compare_files.select_only(3)
-	expect(await wait_until(func() -> bool: return compare.diff_panel().message_text() == "src/ui · 2 files"),
-			"a folder shows its empty state: %s" % compare.diff_panel().message_text())
+	expect(await wait_until(func() -> bool: return compare.diff_panel().files_text().begins_with("src/ui 2")),
+			"a folder shows its files: %s" % compare.diff_panel().files_text())
 	expect_eq(compare.current_files(), PackedStringArray(["src/ui/b.gd", "src/ui/c.gd"]), "the folder's files are current")
 	expect(Actions.is_enabled(&"compare.save_file_patch"), "Save as patch… takes the folder")
 	compare_files.context_menu_requested.emit(3, Vector2(4.0, 4.0))
@@ -136,8 +137,8 @@ func run() -> void:
 			["docs/ (1)", "  readme.md", "src/ (2)", "  core/ (1)", "    a.rs", "  ui/ (1)", "    b.gd", "top.txt"],
 			"the shelf's tree rows")
 	shelf_files.select_only(0)
-	expect(await wait_until(func() -> bool: return view.diff_panel().message_text() == "docs · 1 file"),
-			"a shelved folder shows its empty state: %s" % view.diff_panel().message_text())
+	expect(await wait_until(func() -> bool: return view.diff_panel().files_text().begins_with("docs 1 +")),
+			"a shelved folder shows its files, their lines counted: %s" % view.diff_panel().files_text())
 	shelf_files.context_menu_requested.emit(0, Vector2(4.0, 4.0))
 	var shelf_menu: ActionMenu = view.context_menu()
 	expect_eq(shelf_menu.get_item_text(0), "1 file", "titled with its count")

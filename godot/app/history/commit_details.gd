@@ -212,6 +212,8 @@ func set_all_files(on: bool) -> void:
 	if not path.is_empty() and not _shown_oid.is_empty():
 		session.select_commit_file(path, false)
 		_on_diff_changed()
+	elif _files.is_header_row(_files.cursor):
+		_diff_panel.show_files_of(_files)
 
 
 func all_files() -> bool:
@@ -511,11 +513,10 @@ func _on_file_changed(path: String) -> void:
 			_show_selection_in_stream()
 		return
 	if path.is_empty():
-		var data: Dictionary = _files.row(_files.cursor)
-		if FoldingFileList.is_folder(data):
-			# Drops a file's diff still loading, so it can't land over the folder.
+		if _files.is_header_row(_files.cursor):
+			# Drops a file's diff still loading, so it can't land over them.
 			session.clear_commit_diff()
-			_diff_panel.show_folder(String(data["path"]), int(data.get("count", 0)))
+			_diff_panel.show_files_of(_files)
 		return
 	session.select_commit_file(path, false)
 	_on_diff_changed()
@@ -537,8 +538,8 @@ func retry_diff() -> void:
 
 
 func _on_diff_changed() -> void:
-	# A folder row keeps its empty state.
-	if not _all_files and _files.is_folder_row(_files.cursor):
+	# A group's header or a folder keeps its files.
+	if not _all_files and _files.is_header_row(_files.cursor):
 		return
 	_diff_panel.show_info(session.commit_diff_info())
 

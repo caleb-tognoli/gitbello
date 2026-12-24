@@ -258,6 +258,8 @@ pub enum JobOutput {
     StreamFind(Box<crate::runtime::StreamFindOutput>),
     /// The Changes stream's line counts and new files' sizes.
     StreamStats(Box<crate::runtime::StreamStatsOutput>),
+    /// The line counts of a file list's page.
+    PageCounts(crate::runtime::PageCountsOutput),
     /// A comparison (`Runtime::open_compare`); `generation` as for diffs.
     Compare {
         generation: u64,

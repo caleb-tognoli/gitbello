@@ -77,8 +77,9 @@ func run() -> void:
 	expect_eq(list.cursor, 7, "the cursor stays on it")
 	expect_eq(session.change_index("src/ui/b.gd"), -1, "a file in a closed folder has no row")
 	expect_eq(list.shown_row_of("src/ui/b.gd"), 7, "the folder row stands for it")
-	expect(await wait_until(func() -> bool: return view.diff_panel().message_text() == "src/ui · 2 files"),
-			"the diff shows the folder: %s" % view.diff_panel().message_text())
+	expect(await wait_until(func() -> bool: return view.diff_panel().files_text().begins_with("src/ui 2 +")),
+			"the folder's files show, their lines counted: %s" % view.diff_panel().files_text())
+	expect(not view.diff_panel().files_page().manage_button().visible, "without Folded files…")
 	press("Right")
 	expect_eq(list.row_count(), 11, "Right opens it")
 	press("Right")

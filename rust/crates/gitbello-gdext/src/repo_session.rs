@@ -29,7 +29,7 @@ use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::ReplaceScope;
 use gitbello_core::runtime::{
     BranchDelete, CardRows, ChangeStop, DiffSlot, DiffState, DraftOp, FileHistoryRequest,
-    FileSelection, FindSlot, RepoState, StreamEntry, StreamFrom, StreamHost,
+    FileSelection, FindSlot, PageOf, RepoState, StreamEntry, StreamFrom, StreamHost,
 };
 use gitbello_core::search::{PathFilter, ResultsText, SearchQuery};
 use gitbello_core::sidebar::{local_branch_tree, remote_branch_tree};
@@ -142,6 +142,10 @@ impl RepoSession {
     /// folder tree and a flat list (`AppCore.set_list_tree`): its rows changed.
     #[signal]
     fn file_tree_changed(list: GString);
+    /// The lines of `list`'s files (`changes` or `shelf`) were counted
+    /// (`load_page_counts`): `files_page` and its rows have them.
+    #[signal]
+    fn page_counted(list: GString);
     /// The commit file diff loaded or failed (`commit_diff_info`).
     #[signal]
     fn commit_diff_changed();
@@ -5700,6 +5704,99 @@ impl RepoSession {
         .unwrap_or(false)
     }
 
+    // A group's header or a folder shows a page of its files instead of a
+    // diff. `of` is `{group}` or `{block, folder}` (`FoldingFileList.row_key`).
+
+    /// The page of `of` in `list`: `{count, additions, deletions}`, both
+    /// line totals -1 while none of its files has a count.
+    #[func]
+    fn files_page(&self, list: GString, of: VarDictionary) -> VarDictionary {
+        let (Some((list, shelf)), Some(of)) = (tree_list(&list), page_of(&of)) else {
+            return VarDictionary::new();
+        };
+        self.read(|s| {
+            let (additions, deletions) =
+                s.page_totals(list, shelf.as_deref(), &of)
+                    .map_or((-1, -1), |(a, r)| {
+                        (
+                            i64::try_from(a).unwrap_or(i64::MAX),
+                            i64::try_from(r).unwrap_or(i64::MAX),
+                        )
+                    });
+            vdict! {
+                "count" => to_i64(s.page_items(list, shelf.as_deref(), &of).len()),
+                "additions" => additions,
+                "deletions" => deletions,
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// Files `start..start + count` of the page of `of` in `list`:
+    /// `{path, original_path, code, additions, deletions}`, the line counts
+    /// -1 for a binary file or one not counted yet.
+    #[func]
+    fn files_page_rows(
+        &self,
+        list: GString,
+        of: VarDictionary,
+        start: i64,
+        count: i64,
+    ) -> Array<VarDictionary> {
+        let (Some((list, shelf)), Some(of)) = (tree_list(&list), page_of(&of)) else {
+            return Array::new();
+        };
+        let shelf = shelf.as_deref();
+        let (start, count) = span(start, count);
+        self.read(|s| {
+            let mut rows = Array::new();
+            for &item in s
+                .page_items(list, shelf, &of)
+                .iter()
+                .skip(start)
+                .take(count)
+            {
+                let row = match list {
+                    TreeList::Changes => s
+                        .changes_status()
+                        .and_then(|status| status.changes.get(item))
+                        .map(|change| convert::change_row(change, s)),
+                    TreeList::Commit => s
+                        .commit()
+                        .and_then(|commit| commit.files.get(item))
+                        .map(convert::commit_file_row),
+                    TreeList::Compare => s
+                        .compare()
+                        .and_then(|compare| compare.shown_file(item))
+                        .map(convert::compare_file_row),
+                    TreeList::Shelf => shelf
+                        .and_then(|oid| s.shelf_files(oid)?.get(item))
+                        .map(convert::shelf_file),
+                };
+                let Some(mut row) = row else { continue };
+                let (additions, deletions) = s
+                    .page_count(list, shelf, item)
+                    .map_or((-1, -1), |(a, r)| (i64::from(a), i64::from(r)));
+                row.set("additions", additions);
+                row.set("deletions", deletions);
+                rows.push(&row);
+            }
+            rows
+        })
+        .unwrap_or_default()
+    }
+
+    /// Counts the lines of the files of `of` in `list` in the background
+    /// when their rows do not carry them (Changes, a shelf); `page_counted`
+    /// follows.
+    #[func]
+    fn load_page_counts(&self, list: GString, of: VarDictionary) {
+        let (Some((list, shelf)), Some(of)) = (tree_list(&list), page_of(&of)) else {
+            return;
+        };
+        runtime_cell::with(|rt| rt.load_page_counts(&self.key, list, shelf.as_deref(), &of));
+    }
+
     /// Opens (Expand all) or closes (Collapse all) every folder `list` shows
     /// now; whether its rows changed.
     #[func]
@@ -7195,6 +7292,18 @@ fn tree_list(id: &GString) -> Option<(TreeList, Option<String>)> {
         Some(_) => None,
         None => TreeList::parse(&id).map(|list| (list, None)),
     }
+}
+
+/// What a page lists: `{group}` or `{block, folder}`.
+fn page_of(of: &VarDictionary) -> Option<PageOf> {
+    let text = |key: &str| of.get(key).map(|value| value.to_string());
+    if let Some(name) = text("group") {
+        return Some(PageOf::Group(name));
+    }
+    Some(PageOf::Folder(
+        TreeBlock::parse(&text("block")?)?,
+        text("folder")?,
+    ))
 }
 
 fn group_items<'a>(rows: &'a FoldedRows, name: &'a str) -> impl Iterator<Item = usize> + 'a {

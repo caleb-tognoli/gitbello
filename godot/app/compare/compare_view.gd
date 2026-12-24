@@ -401,6 +401,8 @@ func set_all_files(on: bool) -> void:
 	if not path.is_empty() and has_comparison():
 		session.select_compare_file(path, false)
 		_on_diff_changed()
+	elif _files.is_header_row(_files.cursor):
+		_diff_panel.show_files_of(_files)
 
 
 func all_files() -> bool:
@@ -916,9 +918,8 @@ func _on_file_changed(path: String) -> void:
 		return
 	if path.is_empty():
 		session.clear_compare_diff()
-		var data: Dictionary = _files.row(_files.cursor)
-		if FoldingFileList.is_folder(data):
-			_diff_panel.show_folder(String(data["path"]), int(data.get("count", 0)))
+		if _files.is_header_row(_files.cursor):
+			_diff_panel.show_files_of(_files)
 		return
 	session.select_compare_file(path, false)
 	_on_diff_changed()

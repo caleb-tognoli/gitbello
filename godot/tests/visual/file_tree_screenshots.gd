@@ -2,8 +2,8 @@ extends Node
 ## File lists as a folder tree (docs/UX.md, "File lists as a tree") in
 ## numbered shots, dark then light, each with a 2x crop of the list (or of
 ## the popover or menu with the list): Changes as a tree with a folder
-## partly checked and a compacted chain, a folder selected (its empty
-## state), a closed folder, the folder's menu (drawn in), Changes' options
+## partly checked and a compacted chain, a folder selected (its files'
+## page), a closed folder, the folder's menu (drawn in), Changes' options
 ## with Show on top; a commit's files as a tree with the files header's
 ## options, a folder's menu and All files with its cards in the tree's
 ## order; Compare's with its options and a folder's
@@ -84,9 +84,10 @@ func _walk(page: RepoTab) -> void:
 
 	var ui: int = _folder(list, "src/ui")
 	list.select_only(ui)
-	await _wait(func() -> bool: return changes.diff_panel().message_text().begins_with("src/ui"))
+	# The line counts follow the files.
+	await _wait(func() -> bool: return changes.diff_panel().files_text().begins_with("src/ui 3 +"))
 	await _shot_list("changes-folder", list)
-	print("  diff: ", changes.diff_panel().message_text())
+	print("  diff: ", changes.diff_panel().files_text())
 
 	list.set_group_open(_folder(list, "assets/sprites/enemies"), false)
 	list.select_only(_folder(list, "assets/sprites/enemies"))

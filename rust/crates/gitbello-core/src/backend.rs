@@ -1559,6 +1559,17 @@ pub trait GitBackend: Send + Sync {
     ) -> Result<Vec<FileNumstat>, GitError> {
         Err(unsupported("working line counts"))
     }
+    /// Lines added and removed in each file of shelf `oid`, `None` for a
+    /// binary file; `untracked` when it holds untracked files. Read-only.
+    fn shelf_numstat(
+        &self,
+        _repo: &Path,
+        _oid: &str,
+        _untracked: bool,
+        _cancel: &CancelToken,
+    ) -> Result<Vec<FileNumstat>, GitError> {
+        Err(unsupported("shelf line counts"))
+    }
     /// The newest commit on `remote`'s branches that `email` authored, or
     /// else committed: one the remote's host knows (for profile pictures).
     fn published_commit_by(
@@ -4392,6 +4403,16 @@ impl GitBackend for CliBackend {
         cancel: &CancelToken,
     ) -> Result<Vec<FileNumstat>, GitError> {
         self.read_working_numstat(toplevel, base, cancel)
+    }
+
+    fn shelf_numstat(
+        &self,
+        repo: &Path,
+        oid: &str,
+        untracked: bool,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileNumstat>, GitError> {
+        self.read_shelf_numstat(repo, oid, untracked, cancel)
     }
 
     fn published_commit_by(

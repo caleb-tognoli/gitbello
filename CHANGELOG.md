@@ -6,6 +6,12 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 
 ## Unreleased
 
+### Folders and folded files at a glance
+- Selecting a **Folded files** header, or a folder in a list shown as a tree, lists its files
+  in place of the diff, with the lines added and removed in each and in total. Click a file to
+  go to it. A group's page has a button for **Folded files…**.
+- In Changes, selecting one with unsaved typing in the diff asks to save it first.
+
 ### Search puts whole words first
 - Files that contain the word you search for now come before files with only part of it
   (`stop` before `stopped`), right after the files with it in their name.

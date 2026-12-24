@@ -1,7 +1,8 @@
 extends Node
 ## Folded files (docs/FOLDED_FILES.md) in numbered shots, dark then light,
 ## each list shot with a 2x crop of the list: Changes with closed groups, a
-## group open with a folded file selected, a header partly checked, the
+## group open with a folded file selected, a header partly checked (its
+## files' page in the diff's place, as in the two lists after), the
 ## header's menu, a filter opening a group, a commit's files and Compare's;
 ## then Repository → Folded files… (this repository's group, every
 ## repository's with one off here and one stored off everywhere), New's ▾
@@ -82,7 +83,9 @@ func _walk(main: Main, page: RepoTab) -> void:
 	session.pick_files(PackedStringArray(["Cargo.lock"]), false)
 	await _wait(func() -> bool: return _pick(list, "Lockfiles") == "partial")
 	list.select_only(list.group_row("Lockfiles"))
+	await _wait(func() -> bool: return changes.diff_panel().files_text().contains("+"))
 	await _shot_list("header-partly-checked", list)
+	print("  page: ", changes.diff_panel().files_text())
 	session.pick_files(PackedStringArray(["Cargo.lock"]), true)
 	await _wait(func() -> bool: return _pick(list, "Lockfiles") == "all")
 
@@ -105,12 +108,18 @@ func _walk(main: Main, page: RepoTab) -> void:
 	await _wait(func() -> bool: return files.group_row("Lockfiles") >= 0)
 	files.select_only(0)
 	await _shot_list("commit-files", files)
+	files.select_only(files.group_row("Lockfiles"))
+	await _shot_list("commit-group-page", files)
+	print("  page: ", details.diff_panel().files_text())
 	var worktree: WorktreeView = page.active_view()
 	worktree.open_compare("HEAD~1", "", true)
 	var compare_files: CompareFileList = worktree.compare().file_list()
 	await _wait(func() -> bool: return compare_files.group_row("Lockfiles") >= 0)
 	compare_files.select_only(0)
 	await _shot_list("compare-files", compare_files)
+	compare_files.select_only(compare_files.group_row("Lockfiles"))
+	await _shot_list("compare-group-page", compare_files)
+	print("  page: ", worktree.compare().diff_panel().files_text())
 	Actions.run_action(&"compare.close")
 	page.show_view(WorktreeView.View.CHANGES)
 

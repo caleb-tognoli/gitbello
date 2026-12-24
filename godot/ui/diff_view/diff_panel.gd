@@ -18,6 +18,8 @@ extends VBoxContainer
 ## ImageDiffView with a Fit / 100% toggle and the sizes in the header; its
 ## bytes come from `set_image_source` and decode on worker threads, kept by
 ## side `id`. A binary image conflict's card previews ours and theirs.
+## A Folded files group's header or a folder of a file list shows its files
+## instead of a diff (`show_files_of`).
 ## A Markdown file (`viewer` `markdown`) also offers Preview: the document
 ## drawn with its changes marked (`MarkdownDiffView`, blocks from
 ## `set_markdown_source`).
@@ -144,6 +146,9 @@ var _loading: LoadingIndicator = LoadingIndicator.new()
 @onready var _switch: HBoxContainer = %LayoutSwitch
 @onready var _whole_button: Button = %WholeFileButton
 @onready var _header_panel: PanelContainer = $DiffHeaderPanel
+@onready var _stack: Control = $DiffStack
+## The files of the group or folder selected in the file list, made on first use.
+var _files_page: FilesPage = null
 
 ## A card of `DiffStream` (`make_card`): a chevron leads the header, an
 ## outer scroll drives the lines, and there is no scroll column or minimap.
@@ -1198,6 +1203,7 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	if not placeholder.is_empty():
 		_placeholder = placeholder
 		_placeholder_icon = icon if icon != &"" else &"TextFile"
+	_hide_files()
 	_info = {}
 	_shown = ""
 	_unsaved = false
@@ -1219,11 +1225,39 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	_show_placeholder()
 
 
-## Clears the diff for a folder row of a file list shown as a tree: its
-## path and file count under a folder icon (`src/ui · 5 files`).
-func show_folder(path: String, count: int) -> void:
-	clear()
-	show_empty(&"Folder", "%s · %s" % [path, tr("%d file" if count == 1 else "%d files") % count])
+## Shows the files of the group's header or folder at `files`' cursor in
+## place of the diff (`FilesPage`).
+func show_files_of(files: FoldingFileList) -> void:
+	if not shows_files():
+		clear()
+		if _files_page == null:
+			_files_page = FilesPage.new()
+			add_child(_files_page)
+		_header_panel.hide()
+		_stack.hide()
+	_files_page.show_of(files)
+
+
+## Whether a group's or a folder's files show instead of a diff.
+func shows_files() -> bool:
+	return _files_page != null and _files_page.visible
+
+
+## The page of a group's or a folder's files, null before the first.
+func files_page() -> FilesPage:
+	return _files_page
+
+
+## The header of the files shown (`src/ui 2 +3 −1`), "" for a diff (tests).
+func files_text() -> String:
+	return _files_page.header_text() if shows_files() else ""
+
+
+func _hide_files() -> void:
+	if shows_files():
+		_files_page.hide()
+		_header_panel.show()
+		_stack.show()
 
 
 ## Clears the diff and shows nothing at all (no empty state).
@@ -1242,12 +1276,16 @@ func _show_placeholder() -> void:
 ## Shows a diff described by `info` (`state`, `path`, `kind`, `content`,
 ## `code`, `original_path`, `similarity`, `notes`, `additions`, `deletions`,
 ## `line_count`, `max_line`, `can_expand`, `whole`, sizes, `error`).
+## No diff (`state` `none`) leaves a group's or a folder's files showing.
 func show_info(info: Dictionary) -> void:
-	_info = info.duplicate(true)
 	var state: String = String(info.get("state", "none"))
+	if state == "none" and shows_files():
+		return
+	_info = info.duplicate(true)
 	if state == "none":
 		clear()
 		return
+	_hide_files()
 	var path: String = String(info["path"])
 	var key: String = String(info["kind"]) + ":" + path
 	var code: String = String(info.get("code", ""))

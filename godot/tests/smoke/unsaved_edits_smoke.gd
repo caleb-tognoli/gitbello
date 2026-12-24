@@ -96,6 +96,18 @@ func run() -> void:
 	await get_tree().process_frame
 	expect_eq(list.path_at(list.cursor), "app.txt", "Cancel goes back to app.txt")
 	expect(_unsaved.is_dirty(), "the edits stay")
+	# So does a Folded files header, which would show its files.
+	var groups: Array[Dictionary] = [{"name": "Notes", "patterns": PackedStringArray(["notes.txt"]), "on": true}]
+	_session.set_global_folded(groups)
+	expect(await wait_until(func() -> bool: return list.group_row("Notes") >= 0), "notes.txt folds")
+	list.select_only(list.group_row("Notes"))
+	expect(_dialog_says("|Save|Discard|app.txt"), "a group's header asks: %s" % _dialog_text())
+	expect(not panel.shows_files(), "app.txt stays until the answer")
+	_unsaved.answer("cancel")
+	expect_eq(list.path_at(list.cursor), "app.txt", "Cancel goes back to app.txt")
+	_session.set_global_folded([] as Array[Dictionary])
+	expect(await wait_until(func() -> bool: return _session.change_index("notes.txt") >= 0), "notes.txt unfolds")
+	expect(_unsaved.is_dirty(), "the edits still stay")
 	_select(list, "notes.txt")
 	_unsaved.answer("discard")
 	expect(await wait_until(func() -> bool: return String(_session.diff_info().get("path", "")) == "notes.txt", 5000),

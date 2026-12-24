@@ -4,6 +4,7 @@
 //! a file's uncommitted changes.
 
 use crate::files;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -256,6 +257,52 @@ impl CliBackend {
             .cancel_token(cancel)
             .run()?;
         Ok(parse_numstat(&out.stdout))
+    }
+
+    /// [`GitBackend::shelf_numstat`]: the shelf's working copy against its
+    /// base, the staged edits its working copy took back, then its
+    /// untracked files, as `shelf_files` lists them.
+    pub(super) fn read_shelf_numstat(
+        &self,
+        repo: &Path,
+        oid: &str,
+        untracked: bool,
+        cancel: &CancelToken,
+    ) -> Result<Vec<FileNumstat>, GitError> {
+        let base = format!("{oid}^1");
+        let read = |args: &[&str]| -> Result<Vec<FileNumstat>, GitError> {
+            let out = self
+                .runner
+                .read(repo)
+                .args(args)
+                .cancel_token(cancel)
+                .run()?;
+            Ok(parse_numstat(&out.stdout))
+        };
+        let trees = |side: &str| -> Result<Vec<FileNumstat>, GitError> {
+            let mut args = WORKING_DIFF_ARGS.to_vec();
+            args.extend(["--numstat", &base, side, "--"]);
+            read(&args)
+        };
+        let mut counts = trees(oid)?;
+        let known: HashSet<PathBuf> = counts.iter().map(|(path, _)| path.clone()).collect();
+        counts.extend(
+            trees(&format!("{oid}^2"))?
+                .into_iter()
+                .filter(|(path, _)| !known.contains(path)),
+        );
+        if untracked {
+            counts.extend(read(&[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--root",
+                "--no-commit-id",
+                "--numstat",
+                &format!("{oid}^3"),
+            ])?);
+        }
+        Ok(counts)
     }
 
     pub(super) fn count_working_lines(

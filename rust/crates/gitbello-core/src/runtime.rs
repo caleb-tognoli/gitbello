@@ -86,6 +86,7 @@ mod fast_forward;
 mod fetch_times;
 mod file_history;
 mod file_tree;
+mod files_page;
 mod find;
 mod finished;
 mod folded;
@@ -168,6 +169,8 @@ pub use file_history::{
     FileHistoryRequest, FileHistoryState, FileSelection, WorkingVersion, FILE_COMMIT_JOB_LABEL,
     FILE_HISTORY_JOB_LABEL, FILE_NAMED_JOB_LABEL, FILE_STATS_JOB_LABEL,
 };
+use files_page::{apply_page_counts, PageCounts};
+pub use files_page::{PageCountsOutput, PageOf, PAGE_COUNTS_JOB_LABEL};
 pub use find::FindSlot;
 use find::{Finds, FoundCache};
 use finished::submit_finished_scan;
@@ -538,6 +541,7 @@ fn job_policy(label: &str) -> Option<(JobPriority, bool)> {
         HEAD_INFO_JOB_LABEL
         | CONFLICT_SCAN_JOB_LABEL
         | FILE_STATS_JOB_LABEL
+        | PAGE_COUNTS_JOB_LABEL
         | LOCAL_ONLY_JOB_LABEL => (Normal, true),
         ENDINGS_SCAN_JOB_LABEL
         | GENERATED_SCAN_JOB_LABEL
@@ -737,6 +741,12 @@ pub enum RuntimeEvent {
     ShelfLoaded {
         repo: PathBuf,
         oid: String,
+    },
+    /// The lines of a file list's page were counted
+    /// ([`Runtime::load_page_counts`]).
+    PageCounted {
+        repo: PathBuf,
+        list: crate::file_tree::TreeList,
     },
     ShelfReplaced {
         repo: PathBuf,
@@ -1254,6 +1264,8 @@ pub struct RepoState {
     commit_tree: crate::file_tree::FileTree,
     /// Each loaded shelf's files as shown.
     shelf_trees: HashMap<String, crate::file_tree::FileTree>,
+    /// The line counts of Changes' and a shelf's files (see [`PageOf`]).
+    page_counts: PageCounts,
     selection: Selection,
     amend: Option<AmendSession>,
     /// [`Selection::line_states`] of the Changes diff, per line.
@@ -1431,6 +1443,7 @@ impl RepoState {
             tree_closed: crate::file_tree::TreeClosed::default(),
             commit_tree: crate::file_tree::FileTree::default(),
             shelf_trees: HashMap::new(),
+            page_counts: PageCounts::default(),
             selection: Selection::default(),
             amend: None,
             diff_picks: Vec::new(),
@@ -6536,6 +6549,10 @@ impl Runtime {
             apply_file_commit(state, kind, &repo, out);
             return;
         }
+        if label == PAGE_COUNTS_JOB_LABEL {
+            apply_page_counts(state, kind, &repo, out);
+            return;
+        }
         if label == FILE_STATS_JOB_LABEL {
             apply_working_stats(state, kind, &repo, out);
             return;
@@ -7541,6 +7558,7 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::Commit(_)
         | JobOutput::StreamFind(_)
         | JobOutput::StreamStats(_)
+        | JobOutput::PageCounts(_)
         | JobOutput::Compare { .. }
         | JobOutput::Discarded(_)
         | JobOutput::PatchCheck(_)
