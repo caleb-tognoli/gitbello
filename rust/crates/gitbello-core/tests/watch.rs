@@ -142,6 +142,27 @@ fn each_change_requests_its_refresh() {
     h.expect(repo.path(), RefreshKind::Operation);
 }
 
+/// Quitting while the watcher waits for git: the git call is cancelled.
+#[test]
+fn stopping_ends_the_git_call_it_waits_for() {
+    let dir = support::TempDir::new("watch-stop");
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    let backend = Arc::new(crate::jobs::FakeBackend::default());
+    let watcher = RepoWatcher::with_mode(backend.clone(), DEBOUNCE, true, |_, _| {}).unwrap();
+    let paths = backend
+        .repo_paths(dir.path(), &CancelToken::new())
+        .expect("repo paths");
+    watcher
+        .watch(&WatchTarget::new(dir.path(), dir.path(), &paths))
+        .expect("watch");
+    let deadline = Instant::now() + WAIT;
+    while backend.ignored_calls.load(Ordering::SeqCst) == 0 {
+        assert!(Instant::now() < deadline, "never asked git");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(watcher.stop(WAIT), "still waiting for git");
+}
+
 /// Rewrites a file every 20 ms until stopped, and measures its own pauses: a
 /// busy machine can stall it for longer than a debounce, and a file left alone
 /// that long has settled as far as anyone can tell.

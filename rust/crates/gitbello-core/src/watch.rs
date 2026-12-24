@@ -183,9 +183,15 @@ impl PerFolder {
     /// Watches `starts` and the folders below them in `target`'s worktree,
     /// skipping `.git` and the folders git ignores. Gives up on the first
     /// folder that cannot be watched and marks the repository degraded.
-    fn walk(&self, backend: &dyn GitBackend, target: &WatchTarget, starts: Vec<PathBuf>) {
+    fn walk(
+        &self,
+        backend: &dyn GitBackend,
+        target: &WatchTarget,
+        starts: Vec<PathBuf>,
+        stop: &CancelToken,
+    ) {
         let skip: HashSet<PathBuf> = backend
-            .ignored_entries(&target.worktree, &CancelToken::new())
+            .ignored_entries(&target.worktree, stop)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|path| {
@@ -203,6 +209,9 @@ impl PerFolder {
                 continue;
             }
             // Closed meanwhile: stop.
+            if stop.is_cancelled() {
+                return;
+            }
             if !self
                 .targets
                 .lock()
@@ -404,6 +413,8 @@ pub struct RepoWatcher {
     per_folder: bool,
     held: Held,
     tx: Sender<Message>,
+    /// Cancelled when the watcher stops: ends the thread's git calls.
+    stop: CancelToken,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -442,6 +453,8 @@ impl RepoWatcher {
         let held: Held = Arc::default();
         let thread_targets = Arc::clone(&targets);
         let thread_held = Arc::clone(&held);
+        let stop = CancelToken::new();
+        let thread_stop = stop.clone();
         let walker = per_folder.then(|| PerFolder {
             watcher: Arc::clone(&watcher),
             targets: Arc::clone(&targets),
@@ -452,15 +465,16 @@ impl RepoWatcher {
             .name("gitbello-watch".into())
             .spawn(move || {
                 let backend: &dyn GitBackend = backend.as_ref();
+                let stop = &thread_stop;
                 let walk = walker.as_ref().map(|walker| {
                     move |target: &WatchTarget, starts: Vec<PathBuf>| {
-                        walker.walk(backend, target, starts)
+                        walker.walk(backend, target, starts, stop)
                     }
                 });
                 Debouncer {
                     targets: &thread_targets,
                     held: &thread_held,
-                    git: &backend,
+                    git: &Asker { backend, stop },
                     walk: walk.as_ref().map(|walk| walk as _),
                     debounce,
                     on_change: &on_change,
@@ -477,6 +491,7 @@ impl RepoWatcher {
             per_folder,
             held,
             tx,
+            stop,
             thread,
         })
     }
@@ -571,9 +586,34 @@ impl RepoWatcher {
     }
 }
 
+impl RepoWatcher {
+    /// Stops watching and waits `grace` at most for the thread (reading the
+    /// files of a dead network folder can hold it). Returns whether it ended.
+    pub fn stop(mut self, grace: Duration) -> bool {
+        self.signal_stop();
+        let deadline = Instant::now() + grace;
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        while !thread.is_finished() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        let _ = thread.join();
+        true
+    }
+
+    fn signal_stop(&self) {
+        self.stop.cancel();
+        let _ = self.tx.send(Message::Stop);
+    }
+}
+
 impl Drop for RepoWatcher {
     fn drop(&mut self) {
-        let _ = self.tx.send(Message::Stop);
+        self.signal_stop();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -586,13 +626,19 @@ trait AskGit {
     fn ask_ignored(&self, repo: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError>;
 }
 
-impl AskGit for &dyn GitBackend {
+/// Asks the backend until the watcher stops.
+struct Asker<'a> {
+    backend: &'a dyn GitBackend,
+    stop: &'a CancelToken,
+}
+
+impl AskGit for Asker<'_> {
     fn ask_tracked(&self, repo: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError> {
-        self.tracked(repo, paths, &CancelToken::new())
+        self.backend.tracked(repo, paths, self.stop)
     }
 
     fn ask_ignored(&self, repo: &Path, paths: &[PathBuf]) -> Result<Vec<PathBuf>, GitError> {
-        self.ignored(repo, paths, &CancelToken::new())
+        self.backend.ignored(repo, paths, self.stop)
     }
 }
 

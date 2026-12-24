@@ -422,15 +422,14 @@ fn submit_save_remote_tags(
         return;
     };
     let (dir, common_dir) = (dir.to_path_buf(), paths.common_dir.clone());
-    scheduler.submit(JobSpec::read(
-        &state.key,
-        SAVE_REMOTE_TAGS_JOB_LABEL,
-        move |_| {
+    scheduler.submit(
+        JobSpec::read(&state.key, SAVE_REMOTE_TAGS_JOB_LABEL, move |_| {
             // Best effort: without the file the next run waits for a fetch.
             let _ = write_replacing(&saved_tags_file(&dir, &common_dir), &text);
             Ok(JobOutput::Done)
-        },
-    ));
+        })
+        .finishing(),
+    );
 }
 
 /// Writes `text` to `file` through a temporary file beside it, so a reader

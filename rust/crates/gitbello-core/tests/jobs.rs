@@ -22,9 +22,11 @@ use gitbello_core::ops::{RefOp, SyncOp, WorktreeOp};
 use gitbello_core::repo::{Operation, Ref, Remote, RepoPaths, RepoStatus, StashEntry, Worktree};
 
 #[derive(Default)]
-struct FakeBackend {
+pub struct FakeBackend {
     status_calls: AtomicUsize,
     refs_calls: AtomicUsize,
+    /// [`GitBackend::ignored_entries`] calls, which answer only once cancelled.
+    pub ignored_calls: AtomicUsize,
 }
 
 impl GitBackend for FakeBackend {
@@ -53,6 +55,14 @@ impl GitBackend for FakeBackend {
         Ok(None)
     }
     fn stashes(&self, _: &Path, _: &CancelToken) -> Result<Vec<StashEntry>, GitError> {
+        Ok(Vec::new())
+    }
+    fn ignored_entries(&self, _: &Path, cancel: &CancelToken) -> Result<Vec<PathBuf>, GitError> {
+        self.ignored_calls.fetch_add(1, Ordering::SeqCst);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !cancel.is_cancelled() && Instant::now() < deadline {
+            sleep(Duration::from_millis(5));
+        }
         Ok(Vec::new())
     }
     fn ignored(&self, _: &Path, _: &[PathBuf], _: &CancelToken) -> Result<Vec<PathBuf>, GitError> {
@@ -812,6 +822,46 @@ fn dropping_the_scheduler_cancels_running_jobs_and_joins() {
     drop(scheduler);
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(observed.load(Ordering::SeqCst), 1);
+}
+
+/// Quitting: a read that ignores its cancel is left behind after the grace,
+/// a write or a finishing read is waited for past it, and what is queued
+/// never starts.
+#[test]
+fn shutting_down_waits_for_what_must_finish_and_not_for_slow_reads() {
+    let grace = Duration::from_millis(100);
+    // Runs for `ms` whatever its token says, then counts itself.
+    let slow = |ms: u64, ended: &Arc<AtomicUsize>| {
+        let ended = Arc::clone(ended);
+        move |_: &gitbello_core::jobs::JobContext| {
+            sleep(Duration::from_millis(ms));
+            ended.fetch_add(1, Ordering::SeqCst);
+            Ok(JobOutput::Done)
+        }
+    };
+    let ended = Arc::new(AtomicUsize::new(0));
+
+    let (stuck, _events, _) = scheduler(1);
+    stuck.submit(JobSpec::read("/repo/a", "stuck", slow(10_000, &ended)));
+    stuck.submit(JobSpec::read("/repo/a", "queued", slow(0, &ended)));
+    sleep(Duration::from_millis(50));
+    let started = Instant::now();
+    assert!(!stuck.shut_down(grace));
+    drop(stuck);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(ended.load(Ordering::SeqCst), 0);
+
+    let (busy, _events, _) = scheduler(2);
+    busy.submit(JobSpec::write(
+        "/repo/a",
+        "write",
+        RefreshSet::EMPTY,
+        slow(500, &ended),
+    ));
+    busy.submit(JobSpec::read("/repo/b", "save", slow(700, &ended)).finishing());
+    sleep(Duration::from_millis(50));
+    assert!(busy.shut_down(grace));
+    assert_eq!(ended.load(Ordering::SeqCst), 2);
 }
 
 #[test]

@@ -1859,6 +1859,24 @@ saved about 0.15 s of it). Most of what is left is the repository tab's views,
 one cycle of about 100 scripts (about 2.1 s on the editor binary, 0.85 s
 exported): the target of under 2 s to a usable tab needs those untangled.
 
+### Closing
+
+Measured 2026-12-24 on exported builds (release library, Godot 4.7.1, Windows),
+median ms from the close request to the window gone and to the process gone.
+Before, the window went with the process (ARCHITECTURE §3.4, Quitting, has what
+changed). The first row is `cargo xtask bench-startup --export` (4 runs, fixture
+tabs); the others open throwaway clones (gitbello with 6 worktrees as tabs and
+another repository; 2 or 3 runs) through the same marks.
+
+| Closed | Before | Window gone | Process gone |
+|---|---|---|---|
+| 3 small tabs, as soon as they are open | 334 | 8 | 346 |
+| 8 tabs, as soon as they are open | 277 | 16 | 296 |
+| 8 tabs, while auto-fetch runs | 294 | 18 | 286 |
+| While an SSH host does not answer | 9443 | 26 to 67 | 893 |
+
+Of the 0.3 s left, about 0.2 s is Godot freeing the scene and the engine.
+
 ## Repositories on SSH hosts
 
 `gitbello-cli ssh-bench <repo>... --file README.md --search GitRunner --runs 10`,

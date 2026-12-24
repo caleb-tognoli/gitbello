@@ -73,4 +73,13 @@ static func _quit(tree: SceneTree) -> void:
 	if _quitting or tree == null:
 		return
 	_quitting = true
-	tree.quit.call_deferred()
+	var settle: float = OS.get_environment("GITBELLO_STARTUP_SETTLE").to_float()
+	if settle > 0.0:
+		await tree.create_timer(settle / 1000.0).timeout
+	_close.call_deferred(tree)
+
+
+## Closes the window as the user does, so the bench times the real way out.
+static func _close(tree: SceneTree) -> void:
+	mark("close")
+	tree.root.propagate_notification(Node.NOTIFICATION_WM_CLOSE_REQUEST)

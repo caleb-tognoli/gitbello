@@ -388,6 +388,30 @@ fn auto_fetch_starts(
     starts
 }
 
+/// Quitting does not wait for a read that cannot be cancelled.
+#[test]
+fn shutting_down_leaves_a_stuck_read_behind() {
+    let (repo, _other) = shared();
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let mut rt = Runtime::with_runner(config, None, repo.app_runner());
+    let asked = Arc::new(AtomicBool::new(false));
+    rt.set_metered_probe({
+        let asked = Arc::clone(&asked);
+        move || {
+            asked.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(20));
+            Metered::No
+        }
+    });
+    rt.set_auto_fetch_interval(Some(Duration::from_millis(50)));
+    rt.open(repo.path());
+    poll_until(&mut rt, |_, _| asked.load(Ordering::SeqCst));
+    let started = Instant::now();
+    rt.shut_down();
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
 #[test]
 fn auto_fetch_waits_while_the_connection_is_metered() {
     let (repo, _other) = shared();

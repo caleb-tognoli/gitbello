@@ -32,6 +32,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Files whose name only has the letters scattered through it no longer fill the top of the
   results: they are listed only when nothing else matches.
 
+### Closes at once
+- On Windows the window goes away as soon as you close it; gitbello finishes in the background.
+- Quitting no longer waits for slow reads, such as connecting to an SSH host that does not
+  answer (about 10 seconds). A change being written is still stopped cleanly first.
+
 ### Edit files on SSH hosts
 - In a repository on an SSH host you can type and save in the diffs, the All files cards,
   Search's preview and the resolver, use Replace, and add or remove ignore rules, as in a

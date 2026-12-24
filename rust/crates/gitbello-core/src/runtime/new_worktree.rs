@@ -265,7 +265,9 @@ impl Runtime {
                 setup_job(backend, &main, &target, &worktrees, &setup, cancel)
                     .map(|outcome| JobOutput::WorktreeSetupDone(Box::new(outcome)))
             })
-            .refreshing(RefreshSet::EMPTY.with(RefreshKind::WorktreeBadges)),
+            .refreshing(RefreshSet::EMPTY.with(RefreshKind::WorktreeBadges))
+            // Quitting stops the setup command and what it started.
+            .finishing(),
         );
         state.new_worktree.setups.insert(path_key(path), job);
         Some(job)

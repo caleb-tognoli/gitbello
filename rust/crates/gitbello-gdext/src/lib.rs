@@ -9,6 +9,7 @@ mod live_resize;
 mod open_with;
 mod profiles;
 mod push_branches;
+mod quitting;
 mod repo_session;
 mod runtime_cell;
 mod ssh_hosts;

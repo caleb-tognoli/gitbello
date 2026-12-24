@@ -17,10 +17,15 @@ pub fn install(runtime: Runtime) {
     RUNTIME.with(|cell| *cell.borrow_mut() = Some(runtime));
 }
 
+/// Ends the runtime (the app quits).
 pub fn uninstall() {
-    // Take it out first so the runtime drops (joining threads) outside the borrow.
+    // Taken out first, so it waits for its threads outside the borrow.
     let runtime = RUNTIME.with(|cell| cell.borrow_mut().take());
-    drop(runtime);
+    if let Some(runtime) = runtime {
+        // A read slow to stop may outlive it, and Godot unloads the library.
+        crate::quitting::keep_loaded();
+        runtime.shut_down();
+    }
 }
 
 /// Runs `f` with the runtime. `None` when it is not started or (by mistake)

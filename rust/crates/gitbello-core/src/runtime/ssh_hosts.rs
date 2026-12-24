@@ -432,7 +432,8 @@ impl Runtime {
             crate::ssh::trust(&parsed, &fingerprint).map_err(|e| connect_git_error("trust", &e))?;
             Ok(JobOutput::Ssh(Box::new(SshOutput::Trusted)))
         })
-        .with_priority(JobPriority::Interactive);
+        .with_priority(JobPriority::Interactive)
+        .finishing();
         Some(self.scheduler.submit(spec))
     }
 

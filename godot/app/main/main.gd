@@ -1185,6 +1185,11 @@ func request_quit() -> void:
 	save_open_views()
 	if _window_memory != null:
 		_window_memory.save()
+	StartupTrace.mark("close_saved")
+	# Everything is saved: the rest (stopping jobs, freeing the scene) runs
+	# out of sight.
+	Core.hide_windows()
+	StartupTrace.mark("hidden")
 	get_tree().quit()
 
 

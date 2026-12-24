@@ -50,6 +50,9 @@ const MARKS: &[(&str, &str)] = &[
     ("tab_history", "active tab's history drawn"),
     ("tab_ready", "active tab ready"),
     ("tabs_loaded", "every tab loaded"),
+    ("close", "window closed"),
+    ("close_saved", "state saved"),
+    ("hidden", "windows hidden"),
     ("timeout", "timed out"),
 ];
 
@@ -325,6 +328,8 @@ struct Run {
     marks: BTreeMap<String, f64>,
     /// Launch to the first drawn frame, measured outside the process.
     first_frame_wall: Option<f64>,
+    /// Closing the window to the process gone.
+    close_wall: Option<f64>,
 }
 
 impl Run {
@@ -337,7 +342,10 @@ impl Run {
             .get("tab_ready")
             .or_else(|| self.marks.get("window_frame"))
             .map_or("?".to_owned(), |ms| format!("{ms:.0}"));
-        format!("first frame {first} ms (wall), ready {usable} ms")
+        let close = self
+            .close_wall
+            .map_or("?".to_owned(), |ms| format!("{ms:.0}"));
+        format!("first frame {first} ms (wall), ready {usable} ms, close {close} ms")
     }
 }
 
@@ -392,12 +400,14 @@ fn launch(app: &Launch, dir: &Path, fixtures: &Path, tabs: &[PathBuf]) -> Result
                 dir.display()
             );
         }
-        thread::sleep(Duration::from_millis(20));
+        thread::sleep(Duration::from_millis(5));
     }
+    let ended = unix_ms();
     let text = fs::read_to_string(&trace)
         .with_context(|| format!("no marks written; see {}", dir.join("godot.log").display()))?;
     let mut marks = BTreeMap::new();
     let mut first_drawn: Option<f64> = None;
+    let mut close_wall = None;
     for line in text.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         let [label, ms, unix] = fields[..] else {
@@ -410,11 +420,15 @@ fn launch(app: &Launch, dir: &Path, fixtures: &Path, tabs: &[PathBuf]) -> Result
             let wall = unix - started;
             first_drawn = Some(first_drawn.map_or(wall, |seen| seen.min(wall)));
         }
+        if label == "close" {
+            close_wall = Some(ended - unix);
+        }
         marks.insert(label.to_owned(), ms);
     }
     Ok(Run {
         marks,
         first_frame_wall: first_drawn,
+        close_wall,
     })
 }
 
@@ -462,6 +476,10 @@ fn table(name: &str, runs: &[Run]) -> String {
     row(
         "first frame, wall clock",
         runs.iter().filter_map(|run| run.first_frame_wall).collect(),
+    );
+    row(
+        "close to process end, wall",
+        runs.iter().filter_map(|run| run.close_wall).collect(),
     );
     out
 }

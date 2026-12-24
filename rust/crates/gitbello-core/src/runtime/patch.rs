@@ -61,7 +61,8 @@ impl Runtime {
                 .write_patch(&toplevel, &source, &out, ctx.cancel_token())?;
             Ok(JobOutput::Done)
         })
-        .with_priority(JobPriority::Interactive);
+        .with_priority(JobPriority::Interactive)
+        .finishing();
         Some(self.scheduler.submit(spec))
     }
 }

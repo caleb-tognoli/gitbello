@@ -76,7 +76,12 @@ status at about 2.4 s (perf.md, Startup).
   app writes each mark's time since the engine started, keeps the window off
   screen and quits once its tabs are open. `shell_frame` is the loading shell
   drawn, `window_frame` the real window drawn, `tab_ready` the shown tab's
-  status (and history) drawn, `tabs_loaded` every tab open.
+  status (and history) drawn, `tabs_loaded` every tab open. The app then
+  closes its window as the user does: `close` is the request, `close_saved`
+  the state saved and `hidden` the windows off the screen; the bench adds the
+  time from `close` to the end of the process (ARCHITECTURE §3.4, Quitting).
+  `GITBELLO_STARTUP_SETTLE=<ms>` waits that long first, to time closing an app
+  at rest.
 - `cargo xtask bench-startup --chains [--after <res path>]` loads each script
   alone in a fresh headless process (`tests/perf/load_chain.gd`) and lists the
   slowest with how many scripts each pulled in; `--after` loads that script

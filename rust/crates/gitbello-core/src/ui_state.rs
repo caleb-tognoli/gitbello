@@ -289,12 +289,12 @@ impl UiState {
     }
 
     /// Sets one value for `repo` and saves the file (atomically: a temporary
-    /// file, then a rename).
+    /// file, then a rename); nothing is written when it is that already.
     pub fn set(&mut self, repo: &Path, name: &str, value: i64) -> Result<(), ConfigError> {
-        self.repos
-            .entry(key(repo))
-            .or_default()
-            .insert(name.to_owned(), value);
+        let values = self.repos.entry(key(repo)).or_default();
+        if values.insert(name.to_owned(), value) == Some(value) {
+            return Ok(());
+        }
         self.save()
     }
 

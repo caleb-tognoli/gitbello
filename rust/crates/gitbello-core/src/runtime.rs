@@ -404,6 +404,10 @@ pub const PUSH_TAG_JOB_LABEL: &str = "push tag";
 /// (or the interval, if shorter), so opening many tabs does not stampede.
 const AUTO_FETCH_FIRST_DELAY: Duration = Duration::from_secs(5);
 
+/// How long quitting waits for reads and the watcher: enough for a cancelled
+/// git process to be killed and its pipes to close.
+const QUIT_GRACE: Duration = Duration::from_millis(500);
+
 /// Label of the question whether the connection is metered, asked before
 /// an auto-fetch (see [`crate::metered`]).
 pub const METERED_CHECK_JOB_LABEL: &str = "metered check";
@@ -3211,6 +3215,21 @@ impl Runtime {
             apps: AppBook::system(),
             polling: Polling::default(),
         }
+    }
+
+    /// Ends the runtime as the app quits: cancels everything, waits for
+    /// writes to end and [`QUIT_GRACE`] at most for the rest. Reads that did
+    /// not stop by then go on until the process ends, so their code must stay
+    /// loaded. (Dropping the runtime waits for all of them.)
+    pub fn shut_down(mut self) {
+        // Told first, so everything winds down while the watcher stops; the
+        // loads and searches of open repositories stop as they are dropped.
+        self.scheduler.cancel_all();
+        self.repos.clear();
+        if let Some(watcher) = self.watcher.take() {
+            watcher.stop(QUIT_GRACE);
+        }
+        self.scheduler.shut_down(QUIT_GRACE);
     }
 
     /// Where Open writes versions (tests use a temporary folder).

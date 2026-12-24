@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use crate::action_log::{ActionLog, NewRun, Object};
 use crate::activity::{RepoEvents, RepoLeft};
@@ -611,6 +612,9 @@ pub struct JobSpec {
     pub priority: JobPriority,
     /// Cancel the queued and running jobs of the same repository and label.
     pub supersede: bool,
+    /// Quitting waits until it has ended, however long its cancel takes (see
+    /// [`JobScheduler::shut_down`]).
+    pub finishes: bool,
     pub run: JobFn,
 }
 
@@ -628,6 +632,7 @@ impl JobSpec {
             cancel: None,
             priority: JobPriority::Normal,
             supersede: false,
+            finishes: false,
             run: Box::new(run),
         }
     }
@@ -643,6 +648,7 @@ impl JobSpec {
             refresh_after,
             // Someone pressed a button and waits for it.
             priority: JobPriority::Interactive,
+            finishes: true,
             ..Self::read(repo, label, run)
         }
     }
@@ -655,6 +661,13 @@ impl JobSpec {
     /// Replaces the queued and running jobs with this repository and label.
     pub fn superseding(mut self) -> Self {
         self.supersede = true;
+        self
+    }
+
+    /// Quitting waits for its end, as for a write's: for reads of the
+    /// repository that write files elsewhere or start programs of their own.
+    pub fn finishing(mut self) -> Self {
+        self.finishes = true;
         self
     }
 
@@ -685,6 +698,7 @@ struct Running {
     cancel: CancelToken,
     refresh: Option<RefreshKind>,
     priority: JobPriority,
+    finishes: bool,
 }
 
 #[derive(Default)]
@@ -911,10 +925,12 @@ fn next_runnable(state: &State, workers: usize) -> Option<usize> {
 }
 
 /// Runs jobs on a fixed pool of worker threads. Dropping it cancels running
-/// jobs, drops queued ones and joins the workers.
+/// jobs, drops queued ones and joins the workers; [`JobScheduler::shut_down`]
+/// does not wait for reads that are slow to stop.
 pub struct JobScheduler {
     inner: Arc<Inner>,
-    workers: Vec<JoinHandle<()>>,
+    /// Empty once shut down.
+    workers: Mutex<Vec<JoinHandle<()>>>,
 }
 
 impl JobScheduler {
@@ -941,6 +957,7 @@ impl JobScheduler {
                     .ok()
             })
             .collect();
+        let workers = Mutex::new(workers);
         (Self { inner, workers }, receiver)
     }
 
@@ -1131,10 +1148,9 @@ impl JobScheduler {
         let state = self.inner.lock();
         state.queue.len() + state.running.len()
     }
-}
 
-impl Drop for JobScheduler {
-    fn drop(&mut self) {
+    /// Cancels running jobs and drops queued ones; none starts any more.
+    pub fn cancel_all(&self) {
         {
             let mut state = self.inner.lock();
             state.shutdown = true;
@@ -1146,7 +1162,58 @@ impl Drop for JobScheduler {
             }
         }
         self.inner.wake.notify_all();
-        for handle in self.workers.drain(..) {
+    }
+
+    /// Cancels everything and waits for the running jobs to end: writes and
+    /// other jobs that [finish](JobSpec::finishes) however long they take,
+    /// plain reads for `grace` at most (an SSH connect or a dead network
+    /// folder can hold one for many seconds). Returns whether every worker
+    /// ended; the ones left go on until the process ends.
+    pub fn shut_down(&self, grace: Duration) -> bool {
+        self.cancel_all();
+        let deadline = Instant::now() + grace;
+        let mut state = self.inner.lock();
+        while !state.running.is_empty() {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let finishing = state.running.values().any(|job| job.finishes);
+            if left.is_zero() && !finishing {
+                break;
+            }
+            // Each job that ends wakes this.
+            state = if finishing {
+                self.inner
+                    .wake
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner)
+            } else {
+                self.inner
+                    .wake
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            };
+        }
+        let ended = state.running.is_empty();
+        drop(state);
+        let workers =
+            std::mem::take(&mut *self.workers.lock().unwrap_or_else(PoisonError::into_inner));
+        if ended {
+            for handle in workers {
+                let _ = handle.join();
+            }
+        }
+        ended
+    }
+}
+
+impl Drop for JobScheduler {
+    fn drop(&mut self) {
+        self.cancel_all();
+        let workers = self
+            .workers
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        for handle in workers.drain(..) {
             let _ = handle.join();
         }
     }
@@ -1171,6 +1238,7 @@ fn worker(inner: &Inner) {
                             cancel: job.cancel.clone(),
                             refresh: job.refresh,
                             priority: job.spec.priority,
+                            finishes: job.spec.finishes,
                         },
                     );
                     if job.spec.access == JobAccess::Write {

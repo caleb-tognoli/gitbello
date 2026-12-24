@@ -95,7 +95,7 @@ func _notification(what: int) -> void:
 func _close() -> void:
 	if _requested:
 		_quit_when_loaded = true
-		get_window().hide()
+		Core.hide_windows()
 	else:
 		get_tree().quit()
 

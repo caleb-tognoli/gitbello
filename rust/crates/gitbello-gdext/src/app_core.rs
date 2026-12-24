@@ -1882,6 +1882,13 @@ impl AppCore {
         crate::window_owner::get(hwnd as isize) as i64
     }
 
+    /// Takes the app's windows off the screen as it quits, on Windows (Godot
+    /// cannot hide its main window). Elsewhere they stay until the end.
+    #[func]
+    fn hide_windows(&self) {
+        crate::quitting::hide_windows();
+    }
+
     /// Makes the window `hwnd` (`DisplayServer.window_get_native_handle`)
     /// draw its title bar itself (`on`), or gives it back the system's, on
     /// Windows (`title_frame`); whether its frame is hooked after. Elsewhere
