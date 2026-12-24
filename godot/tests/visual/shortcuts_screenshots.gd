@@ -25,6 +25,7 @@ func _ready() -> void:
 		get_tree().quit(2)
 		return
 	DirAccess.make_dir_recursive_absolute(_out)
+	get_window().gui_embed_subwindows = true
 	get_window().size = Vector2i(1200, 760)
 	Actions.reset_all_shortcuts()
 	Actions.run_action(&"view.theme_dark")
@@ -116,48 +117,42 @@ func _frames(count: int) -> void:
 		await get_tree().process_frame
 
 
-## Moves the real pointer there (pushed motion alone does not put the mouse
-## inside a separate window), then sends the motion too.
-func _motion(at: Vector2, window: Viewport) -> void:
-	window.warp_mouse(at)
-	await _frames(3)
+## Points at `at` in `window`, without moving the real pointer. The event goes
+## through the main window, which the other windows are embedded in: sent to
+## `window` itself, it hovers and presses nothing.
+func _motion(at: Vector2, window: Window) -> void:
 	var motion: InputEventMouseMotion = InputEventMouseMotion.new()
-	motion.position = at
-	motion.global_position = at
-	window.push_input(motion)
+	motion.position = at + Vector2(window.position)
+	motion.global_position = motion.position
+	get_viewport().push_input(motion)
+
+
+## Points at `at` in `window` and clicks.
+func _click_at(at: Vector2, window: Window) -> void:
+	_motion(at, window)
+	for pressed: bool in [true, false]:
+		var button: InputEventMouseButton = InputEventMouseButton.new()
+		button.button_index = MOUSE_BUTTON_LEFT
+		button.pressed = pressed
+		button.position = at + Vector2(window.position)
+		button.global_position = button.position
+		get_viewport().push_input(button)
 
 
 ## Waits for a scroll to settle, then points at `control`.
 func _hover(control: Control) -> void:
 	await _frames(3)
-	await _motion(control.get_global_rect().get_center(), _settings)
+	_motion(control.get_global_rect().get_center(), _settings)
 
 
-func _click(control: Control, window: Viewport = null) -> void:
-	var target: Viewport = window if window != null else _settings
+func _click(control: Control, window: Window = null) -> void:
 	await _frames(3)
-	var at: Vector2 = control.get_global_rect().get_center()
-	await _motion(at, target)
-	for pressed: bool in [true, false]:
-		var button: InputEventMouseButton = InputEventMouseButton.new()
-		button.button_index = MOUSE_BUTTON_LEFT
-		button.pressed = pressed
-		button.position = at
-		button.global_position = at
-		target.push_input(button)
+	_click_at(control.get_global_rect().get_center(), window if window != null else _settings)
 
 
 func _click_item(list: ItemList, index: int) -> void:
-	var rect: Rect2 = list.get_item_rect(index)
-	var at: Vector2 = list.get_global_rect().position + rect.get_center()
-	await _motion(at, _settings)
-	for pressed: bool in [true, false]:
-		var button: InputEventMouseButton = InputEventMouseButton.new()
-		button.button_index = MOUSE_BUTTON_LEFT
-		button.pressed = pressed
-		button.position = at
-		button.global_position = at
-		_settings.push_input(button)
+	await _frames(3)
+	_click_at(list.get_global_rect().position + list.get_item_rect(index).get_center(), _settings)
 
 
 func _key(shortcut: String, window: Viewport = null) -> void:
