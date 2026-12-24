@@ -414,6 +414,12 @@ func has_error() -> bool:
 	return _active != null and _active.has_error()
 
 
+## Whether the repository has not opened because its SSH host can't be
+## reached: the core opens it once the host answers (docs/SSH.md).
+func awaits_host() -> bool:
+	return is_ssh() and String(session.open_error().get("kind", "")) == "ssh_connect"
+
+
 # --- The selected worktree's parts (what the shell's actions act on) -----------
 
 func ops() -> RepoOps:

@@ -11,6 +11,10 @@ extends Node
 ##
 ##   --repos=<a>;<b>;<c> (CLI fixture repos) --out=<dir>
 ##
+## A repository can be an `ssh://<name>.standin/…` URL with
+## `GITBELLO_SSH_STANDIN=1` set (docs/SSH.md): `offline.standin` as the second
+## one shoots a launch whose shown tab's host can't be reached.
+##
 ## Nothing here names `Main`: loading main.gd on this thread while `Boot` loads
 ## main.tscn on another stalls the launch.
 
@@ -97,7 +101,7 @@ func _launch(theme: String, repos: PackedStringArray) -> void:
 	while true:
 		var page: Node = main.call(&"current_page") as Node
 		if (main.get(&"_pending") as Array).is_empty() and page != null \
-				and (page.get(&"session") as RepoSession).is_ready():
+				and ((page.get(&"session") as RepoSession).is_ready() or not String(page.call(&"disconnected_host")).is_empty()):
 			break
 		if Time.get_ticks_msec() > deadline:
 			printerr("startup_screenshots: timed out waiting for the tabs")

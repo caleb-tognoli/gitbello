@@ -30,6 +30,14 @@ pub const SSH_FOLDERS_JOB_LABEL: &str = "ssh folders";
 /// SSH reads running at once, over every host.
 pub const SSH_LANE_JOBS: usize = 4;
 
+/// Worktrees opening at once on hosts that have not answered yet: each can
+/// hold a worker for the whole connect timeout, and local worktrees need the
+/// others.
+const CONNECTING_OPENS: usize = 2;
+/// The least time between two tries to open a worktree: a host that connects
+/// and then drops the request never makes the pool back off.
+const OPEN_PAUSE: Duration = Duration::from_secs(1);
+
 /// What Open on SSH host… found at a location ([`Runtime::check_ssh`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SshCheck {
@@ -192,6 +200,62 @@ impl Runtime {
                     })
                 }));
             self.ssh_lane.running.insert(job, (key, read));
+        }
+    }
+
+    /// Opens the SSH worktrees waiting for it: those just asked for, and those
+    /// whose host could not be reached, once its backoff is over, Retry
+    /// cleared it or another request got through. While a host has not
+    /// answered, one worktree at a time tries it (the others follow its
+    /// result), [`CONNECTING_OPENS`] over every host beside the one on screen.
+    pub(super) fn open_on_hosts(&mut self) {
+        let mut waiting: Vec<(PathBuf, String)> = Vec::new();
+        let mut connecting: Vec<String> = Vec::new();
+        for (key, state) in &self.repos {
+            if state.is_ready() {
+                continue;
+            }
+            let Some((host, conn)) = host_state(key) else {
+                continue;
+            };
+            let connected = conn == ConnState::Connected;
+            if state.open_job.is_some() {
+                if !connected {
+                    connecting.push(host.key());
+                }
+                continue;
+            }
+            let due = match &state.open_error {
+                None => true,
+                Some(error) if error.kind == GitErrorKind::SshConnect => {
+                    let rested = state
+                        .open_failed_at
+                        .is_none_or(|at| at.elapsed() >= OPEN_PAUSE);
+                    rested
+                        && match conn {
+                            ConnState::Reconnecting { .. } => false,
+                            ConnState::Disconnected { retry_in, .. } => retry_in.is_zero(),
+                            ConnState::Connected | ConnState::NotConnected => true,
+                        }
+                }
+                Some(_) => false,
+            };
+            if due {
+                let gate = if connected { String::new() } else { host.key() };
+                waiting.push((key.clone(), gate));
+            }
+        }
+        let shown = self.polling.shown.clone();
+        waiting.sort_by_key(|(key, _)| shown.as_ref() != Some(key));
+        for (key, gate) in waiting {
+            if !gate.is_empty() {
+                let full = connecting.len() >= CONNECTING_OPENS && shown.as_ref() != Some(&key);
+                if full || connecting.contains(&gate) {
+                    continue;
+                }
+                connecting.push(gate);
+            }
+            self.submit_open(&key);
         }
     }
 

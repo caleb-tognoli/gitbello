@@ -1351,6 +1351,10 @@ pub struct RepoState {
     /// The search's matches alone, while History shows only them.
     history_filter: history_filter::HistoryFilterState,
     open_error: Option<GitError>,
+    /// The job resolving the worktree ([`OPEN_JOB_LABEL`]), queued or running.
+    open_job: Option<JobId>,
+    /// When that job last failed.
+    open_failed_at: Option<Instant>,
     /// The fetch running or queued (manual or automatic), if any.
     fetch_job: Option<JobId>,
     /// Whether that fetch is an auto-fetch (a fetch the user starts
@@ -1490,6 +1494,8 @@ impl RepoState {
             search_reported: (0, false),
             history_filter: Default::default(),
             open_error: None,
+            open_job: None,
+            open_failed_at: None,
             fetch_job: None,
             fetch_auto: false,
             fetch_gate: None,
@@ -3636,14 +3642,23 @@ impl Runtime {
         }
         let mut state = RepoState::new(key.clone());
         state.tree_modes = self.config.file_tree;
+        let ssh = crate::ssh::Location::is_ssh(&key);
+        if ssh {
+            state.poll.mode = self.polling.forced.unwrap_or(WatchMode::Ssh);
+        }
         self.repos.insert(key.clone(), state);
-        self.submit_open(&key);
+        if ssh {
+            self.open_on_hosts();
+        } else {
+            self.submit_open(&key);
+        }
         key
     }
 
     /// Resolves worktree `key` (label [`OPEN_JOB_LABEL`]).
-    fn submit_open(&self, key: &Path) {
-        self.scheduler
+    fn submit_open(&mut self, key: &Path) {
+        let job = self
+            .scheduler
             .submit(JobSpec::read(key, OPEN_JOB_LABEL, |ctx| {
                 let (repo, cancel, backend) = (ctx.repo(), ctx.cancel_token(), ctx.backend());
                 let paths = backend.repo_paths(repo, cancel)?;
@@ -3661,6 +3676,9 @@ impl Runtime {
                     remote,
                 })
             }));
+        if let Some(state) = self.repos.get_mut(key) {
+            state.open_job = Some(job);
+        }
     }
 
     /// Closes a repository: cancels its jobs, stops watching, drops its state.
@@ -6166,6 +6184,7 @@ impl Runtime {
         self.share_with_siblings();
         self.run_auto_fetch(&mut out);
         self.run_polls();
+        self.open_on_hosts();
         self.advance_stacks();
         self.advance_apps(&mut out);
         for event in self.prompts.take_events() {
@@ -6380,6 +6399,10 @@ impl Runtime {
             return;
         }
         if label == OPEN_JOB_LABEL {
+            let ended = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
+            if ended && state.open_job == Some(job) {
+                state.open_job = None;
+            }
             match kind {
                 EventKind::Finished(Ok(JobOutput::Opened {
                     toplevel,
@@ -6411,6 +6434,7 @@ impl Runtime {
                     self.library.touch(&root, crate::library::now());
                     let error = self.library.save().err().map(|e| e.to_string());
                     out.push(RuntimeEvent::LibraryChanged { error });
+                    state.open_error = None;
                     state.toplevel = Some(toplevel);
                     state.paths = Some(paths);
                     state.fold = Arc::new(fold_rules(&self.config, &self.library, state));
@@ -6445,8 +6469,13 @@ impl Runtime {
                     out.push(RuntimeEvent::Opened { repo });
                 }
                 EventKind::Finished(Err(error)) => {
-                    state.open_error = Some(error.clone());
-                    out.push(RuntimeEvent::OpenFailed { repo, error });
+                    state.open_failed_at = Some(Instant::now());
+                    // Tries again while its host is away (`open_on_hosts`)
+                    // say something only when the reason changes.
+                    if state.open_error.as_ref() != Some(&error) {
+                        state.open_error = Some(error.clone());
+                        out.push(RuntimeEvent::OpenFailed { repo, error });
+                    }
                 }
                 EventKind::Finished(Ok(_)) | EventKind::Started | EventKind::Progress(_) => {}
                 EventKind::Cancelled => {}

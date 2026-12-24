@@ -26,7 +26,7 @@ status at about 2.4 s (perf.md, Startup).
 2. **The loading shell** (`app/main/boot.tscn`, the main scene) restores the
    window's size and place (`WindowMemory`, after hooking its frame for the
    title row on Windows), builds the theme and draws the menu titles in their
-   title row (with its window buttons) and the saved tabs (folder names, a turning spinner in each repository tab's
+   title row (with its window buttons) and the saved tabs (folder names, SSH host chips, a turning spinner in each repository tab's
    marker place) where the real window has them, with the loading line in the
    content area. It takes nothing a click could open. It uses only scripts that
    load on their own in a few milliseconds; its copies of the menu titles, the
@@ -46,7 +46,11 @@ status at about 2.4 s (perf.md, Startup).
    the one before shows its status (and its first history rows when History
    shows), or after 3 s, one at a time so the window never stalls for long. A
    pending tab chosen, asked for (Home, the command line) or closed early opens
-   or closes at once; pending tabs are saved as they were.
+   or closes at once; pending tabs are saved as they were. A tab on an SSH host
+   comes back with its host chip, without asking the host
+   (`PendingTab.comes_back`; a local folder must still exist), and the next tab
+   opens right after it instead of waiting for the network; one whose host is
+   away stays, disconnected, until it answers (docs/SSH.md).
 5. **Settings → Keyboard builds its rows only when shown.** Registering the
    actions used to rebuild a hidden row per action before the first frame
    (about 350 ms and 7,000 nodes).

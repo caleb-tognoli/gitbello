@@ -989,7 +989,7 @@ func _restore_tabs() -> void:
 			if page != null and _tab_of(page.node) < 0:
 				_add_page_tab(page)
 				node = page.node
-		elif DirAccess.dir_exists_absolute(String(entry.get("path", ""))):
+		elif PendingTab.comes_back(String(entry.get("path", ""))):
 			node = _add_pending(String(entry["path"]), line_started)
 		if i == active:
 			shown = node
@@ -1011,7 +1011,8 @@ func _add_pending(path: String, line_started: int) -> PendingTab:
 	_content.add_child(pending)
 	_pending.append(pending)
 	_insert_tab(pending, pending.title(), null, _new_tab_index())
-	_tabs.set_tab_tooltip(_tab_of(pending), path)
+	_tabs.set_tab_tooltip(_tab_of(pending), String(Core.ssh_location(path).get("display", path)))
+	_tabs.set_host(_tab_of(pending), PendingTab.host_of(path))
 	return pending
 
 
@@ -1026,7 +1027,8 @@ func _open_pending_later() -> void:
 
 ## Opens the shown pending tab, else the first; the next one follows once
 ## this one is ready (`READY_WAIT_SEC` at most), so the shown tab gets the
-## machine first and the others never stall the window for long.
+## machine first and the others never stall the window for long. A tab on an
+## SSH host waits on the network, not the machine: the next one follows at once.
 func _open_next_pending() -> void:
 	_pending_queued = false
 	_pending_started = true
@@ -1038,7 +1040,7 @@ func _open_next_pending() -> void:
 	var page: RepoTab = _open_pending(next)
 	if _pending.is_empty():
 		return
-	if page == null or page.session == null:
+	if page == null or page.session == null or page.is_ssh():
 		_open_pending_later()
 		return
 	var done: Array[bool] = [false]
@@ -1092,7 +1094,7 @@ func _save_tabs() -> void:
 		var kind: TabPage = _kind_of(node) if page == null else null
 		if node is PendingTab:
 			tabs.append({"path": (node as PendingTab).path})
-		elif page != null and not page.has_error() and not page.repo_path().is_empty():
+		elif page != null and (not page.has_error() or page.awaits_host()) and not page.repo_path().is_empty():
 			tabs.append({"path": page.repo_path()})
 		elif kind != null:
 			tabs.append({"page": String(kind.kind)})

@@ -1,7 +1,8 @@
 //! Repositories on SSH hosts in the library, on Home and in a tab, over the
 //! stand-in (docs/SSH.md): summaries in their own lane, opening with the
 //! host's paths mapped back to URLs, polling, Open on SSH host…'s check
-//! and folder completion, Forward my ssh agent, and a dropped connection.
+//! and folder completion, Forward my ssh agent, a dropped connection, and
+//! opening while the host is away.
 
 use crate::support;
 
@@ -351,4 +352,64 @@ fn ssh_tab_polls_and_reconnects() {
     poll_until(&mut rt, |_, _| {
         matches!(host_state(&key), Some((_, ConnState::Connected)))
     });
+}
+
+/// Tabs restored while their host is away (`reopen.standin`): each says why
+/// once, keeps trying at the pool's backoff without holding up a local one,
+/// and opens once the host answers.
+#[test]
+fn opens_once_an_unreachable_host_answers() {
+    ssh::enable_stand_in();
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let linked = repo.add_worktree("topic", "linked");
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let mut rt = Runtime::with_runner(config, None, repo.app_runner());
+    let host = Host::parse("reopen.standin").unwrap();
+    ssh::set_stand_in_down(&host, true);
+
+    let keys = [
+        rt.open(&url("reopen.standin", repo.path())),
+        rt.open(&url("reopen.standin", &linked)),
+    ];
+    let local = rt.open(repo.path());
+    let failures = |events: &[RuntimeEvent]| {
+        events
+            .iter()
+            .filter(|e| matches!(e, RuntimeEvent::OpenFailed { .. }))
+            .count()
+    };
+    let failed = |rt: &Runtime, key: &Path| {
+        rt.repo(key)
+            .and_then(|s| s.open_error())
+            .is_some_and(|e| e.kind == GitErrorKind::SshConnect)
+    };
+    let events = poll_until(&mut rt, |rt, _| {
+        keys.iter().all(|key| failed(rt, key)) && rt.repo(&local).is_some_and(|s| s.is_ready())
+    });
+    assert_eq!(failures(&events), 2, "{events:#?}");
+    assert_eq!(rt.watch_mode(&keys[0]), WatchMode::Ssh);
+
+    // Retry while it is still away: tried again, nothing new to say.
+    ssh::retry(&host);
+    let events = poll_until(&mut rt, |rt, _| {
+        matches!(
+            host_state(&keys[0]),
+            Some((_, ConnState::Disconnected { retry_in, .. })) if !retry_in.is_zero()
+        ) && rt.pending_jobs() == 0
+    });
+    assert_eq!(failures(&events), 0, "{events:#?}");
+    assert!(keys.iter().all(|key| failed(&rt, key)));
+
+    // It answers: both open by themselves.
+    ssh::set_stand_in_down(&host, false);
+    ssh::retry(&host);
+    poll_until(&mut rt, |rt, _| {
+        keys.iter()
+            .all(|key| rt.repo(key).is_some_and(|s| s.status().is_some()))
+    });
+    assert!(keys
+        .iter()
+        .all(|key| rt.repo(key).unwrap().open_error().is_none()));
 }

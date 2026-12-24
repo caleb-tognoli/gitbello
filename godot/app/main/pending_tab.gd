@@ -24,7 +24,24 @@ func _ready() -> void:
 
 ## The tab's title until it opens: the folder's name.
 func title() -> String:
-	return path.replace("\\", "/").trim_suffix("/").get_file()
+	return title_of(path)
+
+
+## The title of saved path `saved_path`'s tab until it opens.
+static func title_of(saved_path: String) -> String:
+	return saved_path.replace("\\", "/").trim_suffix("/").get_file()
+
+
+## Whether saved path `saved_path` comes back at launch: a folder that still
+## exists, or a location on an SSH host. The host is not asked here: its tab
+## opens like the others and waits for it (docs/SSH.md).
+static func comes_back(saved_path: String) -> bool:
+	return not host_of(saved_path).is_empty() or DirAccess.dir_exists_absolute(saved_path)
+
+
+## The host chip of saved path `saved_path`'s tab, "" for a local folder.
+static func host_of(saved_path: String) -> String:
+	return String(Core.ssh_location(saved_path).get("name", ""))
 
 
 ## The loading line, for tests.

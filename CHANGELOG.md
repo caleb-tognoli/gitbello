@@ -40,6 +40,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   back. A replace cut off halfway says so, and Undo takes back what it wrote.
 - Ignore rules there are the host's own files, and "My computer" is the host's name.
 
+### Tabs on SSH hosts come back
+- Tabs of repositories on SSH hosts are restored when gitbello starts; they were lost.
+- When the host can't be reached the tab stays, says it is disconnected and opens the
+  repository by itself once the host answers. Before, it had to be closed and opened again.
+
 ### Faster refreshes on SSH hosts
 - Changes made on an SSH host show within about 2 seconds in the tab on screen (it was 5), and
   within 10 while you work in another window (it was a minute).

@@ -130,8 +130,8 @@ static func take_spin_frame() -> int:
 	return frame
 
 
-## The saved tabs as the tab bar will show them: `[title, icon]` for each
-## that will open (a repository's folder, an app page), and which is shown;
+## The saved tabs as the tab bar will show them: `[title, icon, host chip]`
+## for each that will open (a repository, an app page), and which is shown;
 ## none when Home alone is saved (it fills the window).
 static func saved_tabs() -> Dictionary:
 	var tabs: Array[Array] = []
@@ -144,11 +144,11 @@ static func saved_tabs() -> Dictionary:
 		if entry.has("page"):
 			var page: Array = PAGES.get(String(entry["page"]), [])
 			if not page.is_empty():
-				tab = [page[0], page[1]]
+				tab = [page[0], page[1], ""]
 		else:
 			var path: String = String(entry.get("path", ""))
-			if DirAccess.dir_exists_absolute(path):
-				tab = [path.replace("\\", "/").trim_suffix("/").get_file(), &""]
+			if PendingTab.comes_back(path):
+				tab = [PendingTab.title_of(path), &"", PendingTab.host_of(path)]
 		if tab.is_empty():
 			continue
 		if i == active:
@@ -234,6 +234,8 @@ func _add_tabs(saved: Dictionary) -> void:
 		# A key of its own for the bar's spinner (the real tab's node later):
 		# only a repository's tab has one.
 		_tabs.set_tab_metadata(index, index if icon_name.is_empty() else -1)
+		if not String(tab[2]).is_empty():
+			_tabs.set_host(index, String(tab[2]))
 	if int(saved["shown"]) >= 0:
 		_tabs.current_tab = int(saved["shown"])
 	_show_spinners()
