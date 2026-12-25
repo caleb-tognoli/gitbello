@@ -22,7 +22,8 @@ already open, or starts gitbello with it. Only one gitbello runs per user.
 - A folder git can't read (another owner's, a bare repository) is opened anyway: the app says
   what is wrong and what helps.
 - What is asked while a dialog is open waits until it closes; the window comes up at once.
-  Unsaved edits are asked about as for any change of view.
+  Unsaved edits stay as they are. When the dialog asked about them before quitting, the app
+  stays open for what was asked.
 - Files asks before it switches version ([FILES_VIEW.md](FILES_VIEW.md)): the command always
   means the working copy.
 

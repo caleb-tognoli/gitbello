@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{folder_error, normalize, worktree_refresh, Runtime};
+use super::{folder_error, normalize, worktree_refresh, Runtime, WriteReach};
 use crate::git::{GitError, GitErrorKind};
 use crate::in_use::processes_using;
 use crate::jobs::{JobId, JobOutput, JobSpec, RefreshSet};
@@ -80,6 +80,7 @@ impl Runtime {
     /// (command `worktree move <from>`), before anything moved.
     pub fn move_worktree(&self, key: &Path, from: &Path, to: &Path) -> Option<JobId> {
         let repo_key = self.repo_key(key)?;
+        self.clear_of_unsaved(key, &WriteReach::Worktrees(vec![from.to_path_buf()]))?;
         let (from, to) = (from.to_path_buf(), to.to_path_buf());
         let moves = self.worktree_moves.clone();
         let gone = vec![from.clone()];
@@ -106,6 +107,7 @@ impl Runtime {
     pub fn undo_worktree_move(&self, key: &Path) -> Option<JobId> {
         let repo_key = self.repo_key(key)?;
         let moves = self.worktree_moves.clone();
+        self.clear_of_unsaved(key, &WriteReach::UndoMove)?;
         let (made_by, moved) = lock(&moves).undo.get_mut(&repo_key)?.pop()?;
         let gone = vec![moved.to.clone()];
         let job = JobSpec::write(

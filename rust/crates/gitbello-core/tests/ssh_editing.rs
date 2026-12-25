@@ -14,7 +14,9 @@ use gitbello_core::files;
 use gitbello_core::git::{CancelToken, GitErrorKind};
 use gitbello_core::ignore::{IgnoreRule, IgnoreTarget, Untrack};
 use gitbello_core::jobs::{RefreshKind, RefreshSet};
-use gitbello_core::runtime::{DraftOp, DraftStatus, ReplaceScope, ReplaceSummary, Runtime};
+use gitbello_core::runtime::{
+    DiffSlot, DraftOp, DraftStatus, ReplaceScope, ReplaceSummary, Runtime,
+};
 use gitbello_core::search::{SearchLoad, SearchQuery};
 use gitbello_core::search_files::{replace_all_in_files, undo_replace, WholeFileEdit};
 use gitbello_core::ssh::{self, Host};
@@ -78,7 +80,7 @@ fn up(host: &Host) {
 /// The host drops with unsaved typing: typing goes on, a save fails and
 /// keeps the edits (never "changed on disk"), a refresh leaves them, and
 /// the save, its undo and an undo cut off by a drop all work once the host
-/// answers.
+/// answers. The Files view types in the same text the same way.
 #[test]
 fn typing_and_saves_survive_a_dropped_host() {
     let repo = TestRepo::init();
@@ -133,6 +135,34 @@ fn typing_and_saves_survive_a_dropped_host() {
     // before, and the draft still follows the file.
     let s = status(&rt, &key);
     assert!(s.dirty && !s.conflict, "the text stays, unsaved: {s:?}");
+    rt.discard_draft(&key);
+    poll_until(&mut rt, |rt, _| status(rt, &key).ready);
+
+    // In Files: typed while the host is down, refused, then saved.
+    rt.set_files_visible(&key, true);
+    rt.open_in_files(&key, "a.txt", false);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key)
+            .and_then(|s| s.files_view())
+            .is_some_and(|f| f.is_settled() && f.file().is_some())
+    });
+    assert!(rt.begin_draft(&key, DiffSlot::Files));
+    poll_until(&mut rt, |rt, _| status(rt, &key).ready);
+    ssh::set_stand_in_down(&host, true);
+    rt.edit_draft_in(&key, DiffSlot::Files, typed("#", (0, 0)));
+    let err = outcome(&mut rt, &key, |rt| rt.save_draft(&key, false)).expect("the save fails");
+    assert_eq!(err.kind, GitErrorKind::SshConnect, "{err:?}");
+    let files = rt.repo(&key).and_then(|s| s.files_view()).unwrap();
+    let shown = files.file().and_then(|f| f.old_file()).unwrap();
+    assert_eq!(shown.line(1), Some(b"#one".as_slice()), "it stays");
+    up(&host);
+    let job = rt.save_draft(&key, false);
+    succeed(&mut rt, &key, job);
+    settle(&mut rt, &key);
+    assert_eq!(on_disk(), "#one\ntwo\nthree\n");
+    let job = rt.undo_save(&key);
+    succeed(&mut rt, &key, job);
+    settle(&mut rt, &key);
     rt.discard_draft(&key);
     poll_until(&mut rt, |rt, _| status(rt, &key).ready);
 

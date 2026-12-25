@@ -52,12 +52,23 @@ impl ChangeList {
         resolved: &[PathBuf],
         endings_only: &HashSet<PathBuf>,
     ) -> Self {
-        Self::viewed(status, selection, filter, resolved, endings_only, None)
+        let none = HashSet::new();
+        Self::viewed(
+            status,
+            selection,
+            filter,
+            resolved,
+            endings_only,
+            None,
+            &none,
+        )
     }
 
     /// [`Self::grouped`] in commit group view `view`: of the files with
     /// changes, only those the view holds lines of (conflicted, resolved and
-    /// ignored files show as without a view).
+    /// ignored files show as without a view). The ignored files among
+    /// `unsaved`, listed for their unsaved edits, show whatever
+    /// [`ChangeFilter::ignored`] says.
     pub fn viewed(
         status: &RepoStatus,
         selection: &Selection,
@@ -65,6 +76,7 @@ impl ChangeList {
         resolved: &[PathBuf],
         endings_only: &HashSet<PathBuf>,
         view: Option<GroupView>,
+        unsaved: &HashSet<PathBuf>,
     ) -> Self {
         let total = status
             .changes
@@ -79,7 +91,10 @@ impl ChangeList {
                 let viewed = in_conflicts
                     || change.state == FileState::Ignored
                     || view.is_none_or(|v| selection.view_holds(v, &change.path));
-                viewed && filter.matches(change, selection, in_conflicts, endings)
+                let edited = change.state == FileState::Ignored && unsaved.contains(&change.path);
+                viewed
+                    && (edited && filter.matches_text(change)
+                        || filter.matches(change, selection, in_conflicts, endings))
             })
             .collect();
         // Conflicted (and resolved) files, the other changes, then ignored ones.
@@ -238,12 +253,7 @@ impl ChangeFilter {
         in_conflicts: bool,
         endings_only: bool,
     ) -> bool {
-        let text = self.text.trim().to_lowercase();
-        let has_text = |path: &PathBuf| path.to_string_lossy().to_lowercase().contains(&text);
-        if !text.is_empty()
-            && !has_text(&change.path)
-            && !change.original_path.as_ref().is_some_and(has_text)
-        {
+        if !self.matches_text(change) {
             return false;
         }
         if change.state == FileState::Ignored {
@@ -266,6 +276,14 @@ impl ChangeFilter {
             "M" | "T" | "R" | "C" => !self.hide_modified,
             _ => true,
         }
+    }
+
+    fn matches_text(&self, change: &FileChange) -> bool {
+        let text = self.text.trim().to_lowercase();
+        let has_text = |path: &PathBuf| path.to_string_lossy().to_lowercase().contains(&text);
+        text.is_empty()
+            || has_text(&change.path)
+            || change.original_path.as_ref().is_some_and(has_text)
     }
 }
 

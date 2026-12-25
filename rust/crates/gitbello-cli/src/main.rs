@@ -5,6 +5,7 @@ mod askpass_cmd;
 mod busy_bench;
 mod cleanup_cmd;
 mod definitions_cmd;
+mod draft_cmd;
 mod encoding_fixture;
 mod eol_fixture;
 mod fast_forward_cmd;
@@ -208,6 +209,11 @@ commands:
                                    (icons written, then reused); --open opens
                                    with app n (0 is the default), --other
                                    shows Other app...
+  draft-bench --work <empty dir> [--files N] [--size KiB]
+                                   builds a repository and times typing: a
+                                   key in a ~4 MB file shown in Changes, then
+                                   in Search too; memory with N files unsaved
+                                   (20 of 1024 KiB), Save all and its undo
   group-view --work <empty dir> [--whole N]
                                    builds a repository with a ~4 MB file
                                    split over three commit groups and N
@@ -291,6 +297,7 @@ fn main() -> Result<()> {
         Some("activity") => repo_cmds::activity(rest),
         Some("busy-bench") => busy_bench::run(rest),
         Some("group-view") => group_view_cmd::run(rest),
+        Some("draft-bench") => draft_cmd::run(rest),
         Some("worktree-bench") => worktree_bench::run(rest),
         Some("write-race") => write_race::run(rest),
         Some("in-use") => in_use(rest),

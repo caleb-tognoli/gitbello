@@ -10,6 +10,14 @@ extends FoldingFileList
 ## The file at `path` should show on the right: in the preview tab, or kept.
 signal file_chosen(path: String, keep: bool)
 
+## The files with unsaved edits, whose rows end with a dot.
+var unsaved: PackedStringArray = PackedStringArray():
+	set(value):
+		if value != unsaved:
+			unsaved = value
+			_cache.clear()
+			queue_redraw()
+
 ## A selection made here, not by the user: nothing opens.
 var _syncing: bool = false
 ## Inside a click on the rows.
@@ -172,6 +180,8 @@ func _fetch_rows(start: int, count: int) -> Array[Dictionary]:
 	for data: Dictionary in rows:
 		if is_folder(data):
 			data["block"] = fold_list
+		elif unsaved.has(String(data["path"])):
+			data["unsaved"] = true
 	return rows
 
 
@@ -201,7 +211,7 @@ func row_paths(rows: PackedInt32Array) -> PackedStringArray:
 	return out
 
 
-func _set_group_open_now(index: int, open: bool) -> void:
+func set_group_open(index: int, open: bool) -> void:
 	var data: Dictionary = row(index)
 	if not is_folder(data) or bool(data["open"]) == open or session == null:
 		return
@@ -213,7 +223,7 @@ func _set_group_open_now(index: int, open: bool) -> void:
 
 ## Collapse all folders; there is no Expand all (it would read every ignored
 ## folder).
-func _set_folders_open_now(open: bool) -> void:
+func set_folders_open(open: bool) -> void:
 	if session == null or open:
 		return
 	var path: String = String(row(cursor).get("path", ""))
@@ -259,4 +269,6 @@ func _get_tooltip(at_position: Vector2) -> String:
 		lines.append(status)
 	if bool(data["ignored"]):
 		lines.append(tr("Ignored"))
+	if bool(data.get("unsaved", false)):
+		lines.append(tr("Unsaved edits"))
 	return "\n".join(lines)

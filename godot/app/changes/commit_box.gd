@@ -179,7 +179,7 @@ func _ready() -> void:
 	_commit_anyway.text = tr("Commit anyway")
 	_commit_anyway.tooltip_text = tr("Skips pre-commit and commit-msg hooks")
 	_commit_anyway.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_commit_anyway.pressed.connect(func() -> void: _submit_commit(_commit_anyway, true))
+	_commit_anyway.pressed.connect(func() -> void: commit_anyway(_commit_anyway))
 	_commit_anyway.hide()
 	_commit_unsigned.hide()
 	_output.add_sibling(_commit_anyway)
@@ -348,7 +348,7 @@ func can_commit_anyway() -> bool:
 ## whether it started.
 func commit_anyway(origin: Control = null) -> bool:
 	_drop_empty_once_ticked()
-	return can_commit_anyway() and _submit_commit(origin, true)
+	return can_commit_anyway() and _saved_first(commit_anyway.bind(origin)) and _submit_commit(origin, true)
 
 
 ## Whether Commit unsigned shows (signing failed on the last commit).
@@ -361,7 +361,8 @@ func can_commit_unsigned() -> bool:
 ## started.
 func commit_unsigned(origin: Control = null) -> bool:
 	_drop_empty_once_ticked()
-	return can_commit_unsigned() and _submit_commit(origin, _skipped_hooks, true)
+	return can_commit_unsigned() and _saved_first(commit_unsigned.bind(origin)) \
+			and _submit_commit(origin, _skipped_hooks, true)
 
 
 ## Saves the unsent message for this worktree (an empty box or the
@@ -898,7 +899,7 @@ func commit_group_only(id: int, origin: Control = null) -> bool:
 	if not can_commit_group_only():
 		_only_group = -1
 		return false
-	return _submit_commit(origin)
+	return _saved_first(commit_group_only.bind(id, origin)) and _submit_commit(origin)
 
 
 ## Whether Commit this group only can commit `group` (a row of
@@ -1076,8 +1077,7 @@ func commit(origin: Control = null, push: bool = false) -> bool:
 	_only_group = -1
 	_push_after = push
 	_empty = false
-	if _commits_unsaved():
-		unsaved.before_action(func() -> void: commit(origin, push))
+	if not _saved_first(commit.bind(origin, push)):
 		return false
 	if _amending and session.amend_requires_force_push():
 		ask_amend_pushed(origin)
@@ -1147,15 +1147,22 @@ func more_menu() -> ActionMenu:
 	return _more_menu
 
 
-## Whether the file typed in the diff has unsaved edits and is in the
-## commit (ticked in whole or in part).
-func _commits_unsaved() -> bool:
-	var edited: String = unsaved.path() if unsaved != null else ""
-	if edited.is_empty():
+## Whether the commit can start now: none of the files it takes has unsaved
+## edits, and none at all while it goes on picking or reverting commits.
+## Else `run` runs once the question about them is answered.
+func _saved_first(run: Callable) -> bool:
+	if unsaved == null:
+		return true
+	if session.commit_mode() == "cherry_pick":
+		if session.unsaved_in_reach("worktree", PackedStringArray()).is_empty():
+			return true
+		unsaved.clear("worktree", PackedStringArray(), run)
 		return false
-	var index: int = session.change_index(edited)
-	var rows: Array[Dictionary] = session.change_rows(index, 1) if index >= 0 else []
-	return rows.is_empty() or String(rows[0].get("pick", "none")) != "none"
+	var files: PackedStringArray = session.unsaved_in_commit(_only_group)
+	if files.is_empty():
+		return true
+	unsaved.before_action(run, files)
+	return false
 
 
 func _submit_commit(origin: Control = null, skip_hooks: bool = false, unsigned: bool = false) -> bool:

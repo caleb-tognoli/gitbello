@@ -19,11 +19,9 @@ extends RefCounted
 ## (Ctrl+C or Ctrl+X without a selection) paste as new lines below the
 ## caret's line.
 ##
-## In Changes' All files mode every card has one, on its card's `slot`; the
-## session's one draft edits one card at a time. Putting the caret in a
-## card takes the draft (`RepoSession.draft_begin`); while another card
-## holds unsaved edits, `ask_leave` asks about them first (Save / Discard /
-## Cancel), and the caret lands only after Save or Discard. Up on the
+## In Changes' All files mode every card has one, on its card's `slot`.
+## Putting the caret in a card aims the session's typing at it
+## (`RepoSession.draft_begin`); what other files hold unsaved stays. Up on the
 ## file's first line and Down on its last go on into the neighbouring card
 ## (`cross_host`).
 ##
@@ -53,10 +51,6 @@ var session: RepoSession = null
 ## The diff slot whose file the keys edit: `changes` (One file), or an All
 ## files card's (`DiffStream` sets it as its panel shows a card).
 var slot: String = "changes"
-## Asks about another card's unsaved edits before this card takes the
-## draft: called with `(proceed, cancelled)`, it runs one of them once
-## answered (`UnsavedEdits.leave`). Unset in One file.
-var ask_leave: Callable = Callable()
 ## Up on the file's first line or Down on its last: called with `(forward,
 ## column)` to go on into the neighbouring card at that display column.
 ## Unset: the caret goes to the line's start or end.
@@ -78,8 +72,6 @@ var _scroll: bool = false
 var _opening: int = -1
 ## The selection is being set from here.
 var _own: bool = false
-## Another card's unsaved edits are being asked about.
-var _claiming: bool = false
 ## Keys pressed while the draft is still being read (a card just taken):
 ## replayed in order once it is, so End, the arrows and typed characters
 ## act on the file's text.
@@ -129,27 +121,20 @@ func can_take() -> bool:
 	return session != null and not editable() and session.draft_editable(slot)
 
 
-## Whether another card's unsaved edits are being asked about before this
-## one takes the draft.
-func is_claiming() -> bool:
-	return _claiming
-
-
 ## Forgets the caret (its panel shows another card now).
 func reset() -> void:
 	_held.clear()
 	_active = false
 	_stale = false
 	_awaiting = false
-	_claiming = false
 	_goal = -1
 
 
 ## Arrives from the neighbouring card: the caret on the first line the rows
 ## show (the last with `last`), at display column `column`, once this card
-## holds the draft (asking about another card's unsaved edits first).
+## holds the draft.
 func arrive(last: bool, column: int) -> void:
-	_take(func() -> void:
+	claim(func() -> void:
 		var count: int = _view.row_count()
 		var row: int = _prev_editable(count - 1) if last else _next_editable(0)
 		if row < 0 or row >= count:
@@ -163,7 +148,7 @@ func arrive(last: bool, column: int) -> void:
 		_show())
 
 
-## Puts the caret at draft position `at` (back to this card after Cancel).
+## Puts the caret at draft position `at`.
 func place(at: Vector2i) -> void:
 	if not editable():
 		return
@@ -176,40 +161,11 @@ func place(at: Vector2i) -> void:
 	_show()
 
 
-## Shows the caret again, scrolled into view.
-func reveal() -> void:
-	_scroll = true
-	_show()
-
-
-## Runs `then` once this card's file holds the draft (Find's Replace in a
-## card), asking about another card's unsaved edits first.
+## Aims typing at this card's file and runs `then` (Find's Replace in a card
+## too); nothing when the file can't be edited.
 func claim(then: Callable) -> void:
-	_take(then)
-
-
-## Runs `then` once this card's file holds the draft: at once when it does
-## or can take it, else after the question about another card's unsaved
-## edits is answered Save or Discard (nothing on Cancel).
-func _take(then: Callable) -> void:
-	if editable():
+	if editable() or (session != null and session.draft_begin(slot)):
 		then.call()
-		return
-	if _claiming or session == null:
-		return
-	if session.draft_begin(slot):
-		then.call()
-		return
-	if not ask_leave.is_valid() or not bool(session.draft_status().get("dirty", false)) \
-			or not session.draft_editable(slot):
-		return
-	_claiming = true
-	ask_leave.call(func() -> void:
-		_claiming = false
-		if session != null and session.draft_begin(slot):
-			then.call(),
-	func() -> void:
-		_claiming = false)
 
 
 ## Leaves the text: the caret's line is selected, and the diff's keys work.
@@ -232,12 +188,11 @@ func pointer_selected() -> void:
 		_active = false
 		if not can_take() or _view.editable_line(_view.selection_caret().x) < 0:
 			return
-		# Takes the draft first (asking about another card's unsaved
-		# edits), then puts the caret where the mouse did.
+		# Takes the draft first, then puts the caret where the mouse did.
 		var side: int = _view.selection_side()
 		var sel_from: Vector2i = _view.selection_anchor()
 		var sel_to: Vector2i = _view.selection_caret()
-		_take(func() -> void:
+		claim(func() -> void:
 			_view.set_text_selection(sel_from, sel_to, false, side)
 			if editable():
 				pointer_selected())

@@ -16,7 +16,7 @@
 //! to the stand-in's own known_hosts in the temp folder, never the user's.
 //! On Windows, host paths are Git Bash paths (`/c/Users/…`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::io;
 use std::path::PathBuf;
@@ -87,6 +87,27 @@ pub fn is_down(host: &Host) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .contains(&host.key())
+}
+
+/// The requests of the stand-in hosts being recorded, by [`Host::key`].
+fn recorded() -> &'static Mutex<HashMap<String, Vec<String>>> {
+    static RECORDED: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    RECORDED.get_or_init(Mutex::default)
+}
+
+/// Notes a request to stand-in `host` when it is recorded.
+pub fn note(host: &Host, code: &str) {
+    let mut all = recorded().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(requests) = all.get_mut(&host.key()) {
+        requests.push(code.to_owned());
+    }
+}
+
+/// The requests to stand-in `host` since the last call; it is recorded from
+/// the first on.
+pub fn take_requests(host: &Host) -> Vec<String> {
+    let mut all = recorded().lock().unwrap_or_else(PoisonError::into_inner);
+    std::mem::take(all.entry(host.key()).or_default())
 }
 
 fn fake(host: &Host) -> String {

@@ -68,6 +68,8 @@ var _quiet_tabs: bool = false
 var _feedback: Feedback = Feedback.new()
 ## What became of files on SSH hosts opened in apps (docs/SSH.md).
 var _copy_toasts: HostCopyToasts = HostCopyToasts.new()
+## Asks about unsaved edits before tabs close or the app quits.
+var _unsaved: UnsavedEdits = UnsavedEdits.new()
 ## Sign-in and passphrase prompts (docs/ASKPASS.md).
 var _prompts: Prompts = Prompts.new()
 ## The window's place and size across launches; null when another scene
@@ -162,6 +164,9 @@ func _ready() -> void:
 	_feedback.name = "Feedback"
 	_feedback.toasts = _toasts
 	_copy_toasts.toasts = _toasts
+	_unsaved.name = "UnsavedEdits"
+	_unsaved.feedback = _feedback
+	add_child(_unsaved)
 	add_child(_copy_toasts)
 	_feedback.busy_changed.connect(func(_session: RepoSession) -> void: _update_tab_icons())
 	add_child(_feedback)
@@ -283,6 +288,7 @@ func _ready() -> void:
 	_restore_tabs()
 	_open_requests.name = "OpenRequests"
 	_open_requests.open_repo = open_repo
+	_open_requests.is_held = func() -> bool: return UnsavedEdits.any_asking(get_tree())
 	add_child(_open_requests)
 	var repo: String = repo_from_args(OS.get_cmdline_user_args())
 	if not repo.is_empty():
@@ -730,8 +736,7 @@ func _on_clone_finished(path: String) -> void:
 	_toasts.show_success(tr("Cloned %s") % shown, func() -> void: open_repo(path), "Open")
 
 
-## Closes tab `index` (a tab-bar index). A repository with unsaved edits asks
-## first.
+## Closes tab `index` (a tab-bar index), after asking about its unsaved edits.
 func close_tab(index: int) -> void:
 	var node: Control = _node_at(index)
 	if node != null:
@@ -740,33 +745,50 @@ func close_tab(index: int) -> void:
 
 
 ## Closes the tabs showing `nodes`, in order, as one entry of Reopen closed
-## tab. A repository with unsaved edits asks first; Cancel keeps it and the
-## tabs after it open. `done` runs once every tab is closed.
+## tab, after one question about the unsaved edits in all of them; Cancel
+## closes none. `done` runs once every tab is closed.
 func close_tabs(nodes: Array[Control], done: Callable = Callable()) -> void:
-	_close_next(nodes, _closed.begin(), _node_at(_tabs.current_tab), done)
+	var pages: Array[RepoTab] = []
+	for node: Control in nodes:
+		if node is RepoTab:
+			pages.append(node as RepoTab)
+	_leave_pages(pages, _close_now.bind(nodes, done))
 
 
-func _close_next(nodes: Array[Control], entry: Array, shown: Control, done: Callable) -> void:
-	for i: int in nodes.size():
-		var item: Variant = nodes[i]
-		if not is_instance_valid(item):
-			continue
-		var node: Control = item as Control
-		var index: int = _tab_of(node)
-		if index < 0:
-			continue
-		var page: RepoTab = node as RepoTab
-		if page != null:
-			var unsaved: WorktreeView = page.unsaved_view()
-			if unsaved != null:
-				var rest: Array[Control] = []
-				rest.assign(nodes.slice(i))
-				unsaved.leave_edits(func() -> void: _close_next(rest, entry, shown, done))
-				return
-		ClosedTabs.add(entry, _closed_record(index, node == shown))
-		_close_node(node, index)
+func _close_now(nodes: Array[Control], done: Callable) -> void:
+	var entry: Array = _closed.begin()
+	var shown: Control = _node_at(_tabs.current_tab)
+	for item: Variant in nodes:
+		var index: int = _tab_of(item as Control) if is_instance_valid(item) else -1
+		if index >= 0:
+			ClosedTabs.add(entry, _closed_record(index, item == shown))
+			_close_node(item as Control, index)
 	if done.is_valid():
 		done.call()
+
+
+## Runs `proceed` once nothing typed in `pages`' worktrees is left unsaved:
+## one question about all their files, then one about each inline reword in
+## History, shown first.
+func _leave_pages(pages: Array[RepoTab], proceed: Callable) -> void:
+	var sessions: Array[RepoSession] = []
+	for page: RepoTab in pages:
+		sessions.append_array(page.sessions())
+	_unsaved.leave(sessions, _leave_rewords.bind(pages, proceed))
+
+
+func _leave_rewords(pages: Array[RepoTab], proceed: Callable) -> void:
+	for page: RepoTab in pages:
+		var view: WorktreeView = page.reword_view()
+		if view == null:
+			continue
+		if page != current_page():
+			_tabs.current_tab = _tab_of(page)
+		if view != page.active_view():
+			page.show_worktree(view.worktree_path())
+		view.leave_reword(_leave_rewords.bind(pages, proceed))
+		return
+	proceed.call()
 
 
 ## What Reopen closed tab needs to bring tab `index` back.
@@ -950,6 +972,11 @@ func about_dialog() -> Variant:
 ## The sign-in and passphrase prompts' dialog and queue.
 func prompts() -> Prompts:
 	return _prompts
+
+
+## The question before tabs close and the app quits, for tests.
+func unsaved() -> UnsavedEdits:
+	return _unsaved
 
 
 func feedback() -> Feedback:
@@ -1199,24 +1226,22 @@ func _fit_tabs() -> void:
 	_tab_spacer.size_flags_stretch_ratio = maxf(room - natural, 1.0)
 
 
-## Quits once no worktree has unsaved edits in its Changes diff: each one
-## shows and asks first (Save / Discard / Cancel).
+## Quits, after one question about the unsaved edits of every tab.
 func request_quit() -> void:
 	var current: RepoTab = current_page()
 	var pages: Array[RepoTab] = _pages.duplicate()
 	if current != null:
 		pages.erase(current)
 		pages.push_front(current)
-	for page: RepoTab in pages:
-		var unsaved: WorktreeView = page.unsaved_view()
-		if unsaved == null:
-			continue
-		if page != current:
-			_tabs.current_tab = _tab_of(page)
-		if unsaved != page.active_view():
-			page.show_worktree(unsaved.worktree_path())
-		unsaved.leave_edits(request_quit)
-		return
+	var asked: int = _open_requests.request_count()
+	_leave_pages(pages, func() -> void:
+		# A launch asked this window to open something while the question was
+		# open, and ended: it stays for it.
+		if _open_requests.request_count() == asked:
+			_quit())
+
+
+func _quit() -> void:
 	save_open_views()
 	if _window_memory != null:
 		_window_memory.save()
@@ -1235,16 +1260,16 @@ func save_open_views() -> void:
 
 
 func _on_tab_changed(index: int) -> void:
-	# Leaving a tab whose diff has unsaved edits asks first; the tab bar
+	# Leaving a tab with an inline reword not saved asks first; the tab bar
 	# goes back meanwhile.
 	var leaving: RepoTab = _node_at(_current) as RepoTab
 	if not _quiet_tabs and leaving != null and index != _current and leaving.active_view() != null \
-			and leaving.active_view().has_unsaved_edits():
+			and leaving.active_view().reword_dirty():
 		var target: Node = _tabs.get_tab_metadata(index) as Node
 		_quiet_tabs = true
 		_tabs.current_tab = _current
 		_quiet_tabs = false
-		leaving.active_view().leave_edits(func() -> void:
+		leaving.active_view().leave_reword(func() -> void:
 			for i: int in _tabs.tab_count:
 				if _tabs.get_tab_metadata(i) == target:
 					_tabs.current_tab = i)
@@ -1887,18 +1912,18 @@ func _register_change_actions() -> void:
 	var not_in_changes: Callable = func() -> String: return _view_block(WorktreeView.View.CHANGES)
 	var not_ready: Callable = _repo_block
 	Actions.register(&"changes.include_all", "Include all", "Changes",
-			func() -> void: changes.call().pick_all(true), PackedStringArray(["Ctrl+Shift+S"]), repo_ready, not_ready)
+			func() -> void: changes.call().pick_all(true), PackedStringArray(["Ctrl+Alt+S"]), repo_ready, not_ready)
 	Actions.register(&"changes.exclude_all", "Leave out all", "Changes",
 			func() -> void: changes.call().pick_all(false), PackedStringArray(["Ctrl+Shift+U"]), repo_ready, not_ready)
 	# Find in file: Ctrl+F in a diff or a blame opens its find bar (below);
 	# F3 and Shift+F3 step while one is open, before History's and Search's.
 	Actions.register(&"diff.find", "Find in file", "Edit", func() -> void: _shown_find().open(),
 			PackedStringArray(), func() -> bool: return _shown_find() != null, _says("Select a file"))
-	# Ctrl+H: the find bar with its replace row, where the diff's file can
-	# be typed in (Changes' One file).
+	# Ctrl+H: the find bar with its replace row, where the file shown can be
+	# typed in (Changes' One file, Files).
 	Actions.register(&"diff.replace", "Replace in file", "Edit", func() -> void: _replace_find().open_replace(),
 			PackedStringArray(["Ctrl+H"]), func() -> bool: return _replace_find() != null,
-			_says("Only in a changed file's diff")).in_text_fields = true
+			_says("Only in a file you can type in")).in_text_fields = true
 	var replacing: Callable = func() -> bool:
 		return _open_find() != null and _open_find().is_replacing()
 	var replace_all: ActionRegistry.Action = Actions.register(&"diff.replace_all", "Replace all in file", "Edit",
@@ -2111,19 +2136,19 @@ func _register_change_actions() -> void:
 	Actions.get_action(&"changes.undo_discard").dynamic_label = func() -> String:
 		return "Undo apply patch" if in_changes.call() and current_page().changes().undo_discard_is_patch() else ""
 	Actions.get_action(&"changes.undo_discard").palette_dynamic = true
-	# Typing in the diff (DIFF_VIEW.md): Ctrl+S saves; Edit → Undo takes a
-	# save back (the file as before it; the edits stay, unsaved again).
-	# Search's preview takes typing too (the same draft).
-	var in_search: Callable = func() -> bool:
-		var page: RepoTab = current_page()
-		return page != null and page.session != null and page.session.is_ready() \
-				and page.view == WorktreeView.View.SEARCH
-	var save_file: ActionRegistry.Action = Actions.register(&"changes.save_file", "Save file", "Changes",
-			func() -> void: changes.call().save_file(), PackedStringArray(["Ctrl+S"]),
-			func() -> bool: return (in_changes.call() or in_search.call()) and current_page().changes().can_save_file(),
-			func() -> String:
-				return "No unsaved edits" if in_search.call() else _or(_view_block(WorktreeView.View.CHANGES), "No unsaved edits"))
+	# Typing in a file (DIFF_VIEW.md): Ctrl+S saves the one shown, Ctrl+Shift+S
+	# every one of the worktree; Edit → Undo takes a save back (the files as
+	# before it; the edits stay, unsaved again).
+	var save_file: ActionRegistry.Action = Actions.register(&"changes.save_file", "Save file", "File",
+			func() -> void: current_view().unsaved().save(current_view().typed_path()), PackedStringArray(["Ctrl+S"]),
+			func() -> bool: return repo_ready.call() and current_view().unsaved().is_unsaved(current_view().typed_path()),
+			func() -> String: return _or(_repo_block(), "No unsaved edits"))
 	save_file.in_text_fields = true
+	var save_all: ActionRegistry.Action = Actions.register(&"changes.save_all", "Save all", "File",
+			func() -> void: current_view().unsaved().save_all(), PackedStringArray(["Ctrl+Shift+S"]),
+			func() -> bool: return repo_ready.call() and current_view().unsaved().has_any(),
+			func() -> String: return _or(_repo_block(), "No unsaved edits"))
+	save_all.in_text_fields = true
 	Actions.register(&"changes.undo_save", "Undo save", "Changes",
 			func() -> void: changes.call().undo_save(), PackedStringArray(),
 			func() -> bool: return repo_ready.call() and current_page().session.newest_undo() == "save",
@@ -3200,8 +3225,7 @@ func _register_merge_actions() -> void:
 			func() -> void: changes.call().step_conflict(false), PackedStringArray(["Shift+F8"]), steps, no_blocks)
 	# Choices write the file: its unsaved edits are saved first (UnsavedEdits).
 	var saved_first: Callable = func(action: Callable, path: String) -> void:
-		changes.call().unsaved().before_action(action,
-				PackedStringArray() if path.is_empty() else PackedStringArray([path]))
+		changes.call().unsaved().before_action(action, PackedStringArray([path]))
 	Actions.register(&"conflict.undo", "Undo last conflict choice", "Conflicts",
 			func() -> void:
 				saved_first.call(func() -> void: changes.call().undo_block_choice(), session.call().last_block_choice_path()),
@@ -3409,7 +3433,8 @@ func _register_worktree_actions() -> void:
 				return "Locked: unlock it first")
 	Actions.register(&"worktree.locate", "Locate…", "Worktrees",
 			func() -> void: ops.call().locate_worktree(worktree.call()), PackedStringArray(),
-			func() -> bool: return bool(worktree.call().get("prunable", false)),
+			func() -> bool:
+				return bool(worktree.call().get("prunable", false)) and not bool(worktree.call().get("unlisted", false)),
 			func() -> String: return _or(_repo_block(), "Worktree folder is not missing"))
 	var is_pinned: Callable = func() -> bool:
 		var wt: Dictionary = worktree.call()
@@ -3431,7 +3456,8 @@ func _register_worktree_actions() -> void:
 	Actions.set_visible(&"worktree.remove", not_main)
 	Actions.set_visible(&"worktree.move", func() -> bool:
 		return not_main.call() and not bool(worktree.call().get("prunable", false)))
-	Actions.set_visible(&"worktree.locate", func() -> bool: return bool(worktree.call().get("prunable", false)))
+	Actions.set_visible(&"worktree.locate", func() -> bool:
+		return bool(worktree.call().get("prunable", false)) and not bool(worktree.call().get("unlisted", false)))
 	Actions.set_visible(&"worktree.pin", func() -> bool: return not_main.call() and not is_pinned.call())
 	Actions.set_visible(&"worktree.unpin", func() -> bool: return not_main.call() and is_pinned.call())
 	Actions.set_visible(&"worktree.lock", func() -> bool:
@@ -3561,7 +3587,8 @@ func _error_fixes(repo_path: String, error: Dictionary) -> Array[Dictionary]:
 			fixes.append({"label": "Pull and rebase", "run": func() -> void: ops.pull("rebase")})
 		"conflict":
 			if command.begins_with("pull"):
-				fixes.append({"label": "Abort", "run": func() -> void: view.session.abort_operation()})
+				fixes.append({"label": "Abort", "run": func() -> void:
+					ops.when_clear("worktree", PackedStringArray(), view.session.abort_operation)})
 		"checked_out_elsewhere":
 			var stderr: String = String(error.get("stderr", ""))
 			var at: int = stderr.find(" at '")
@@ -4038,28 +4065,8 @@ func _set_compare_all_files(value: bool) -> void:
 	get_tree().call_group(CompareView.GROUP, &"set_all_files", value)
 
 
-## All files mode in Changes, saved. Turning it on hides One file's diff in
-## every tab, and turning it off every tab's cards, so the typing not saved
-## in any worktree's diff or card is asked about first, as quitting does:
-## each one shows and asks (Save / Discard / Cancel), the current tab's
-## first. Cancel leaves every tab as it was.
+## All files mode in Changes, saved.
 func _set_changes_all_files(value: bool) -> void:
-	if value != Core.changes_all_files():
-		var current: RepoTab = current_page()
-		var pages: Array[RepoTab] = _pages.duplicate()
-		if current != null:
-			pages.erase(current)
-			pages.push_front(current)
-		for page: RepoTab in pages:
-			for view: WorktreeView in [page.active_view()] + page.views():
-				if view == null or view.changes() == null or not view.changes().unsaved().is_dirty():
-					continue
-				if page != current:
-					_tabs.current_tab = _tab_of(page)
-				if view != page.active_view():
-					page.show_worktree(view.worktree_path())
-				view.changes().unsaved().leave(_set_changes_all_files.bind(value))
-				return
 	Core.set_changes_all_files(value)
 	get_tree().call_group(ChangesView.GROUP, &"set_changes_all_files", value)
 

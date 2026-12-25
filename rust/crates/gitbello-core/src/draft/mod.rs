@@ -1,7 +1,8 @@
-//! An unsaved edit of a working-copy file: the text typed into its diff,
-//! kept in core and diffed against the file's base (the blob the diff
-//! compares with, or nothing for a new file) in memory as it changes, the
-//! way `git diff` would print it once saved (see [`xdiff`]).
+//! An unsaved edit of a working-copy file: the text typed into it, kept in
+//! core ([`Draft`]) whatever views show the file. A view that shows a diff
+//! has a [`DraftBase`] (the blob its diff compares with, or nothing for a
+//! new file) and diffs the text against it in memory as it changes, the way
+//! `git diff` would print it once saved (see [`xdiff`]).
 //!
 //! Lines keep their own endings, so a file with mixed endings, a BOM or no
 //! final newline saves back byte for byte where it was not edited. A new
@@ -40,6 +41,9 @@ pub enum DraftError {
     TooLarge,
     /// The file or its base could not be read.
     Unreadable,
+    /// The worktree's unsaved edits are at their limit: another file takes
+    /// none until some are saved or discarded.
+    NoRoom,
 }
 
 impl DraftError {
@@ -49,6 +53,7 @@ impl DraftError {
             Self::NotText => "Only UTF-8 text files can be edited here",
             Self::TooLarge => "Too large to edit here",
             Self::Unreadable => "The file could not be read",
+            Self::NoRoom => "Save some files first: unsaved edits fill 256 MB",
         }
     }
 }
@@ -125,33 +130,126 @@ pub enum DiskChange {
     Conflict,
 }
 
+/// The text of one file, unsaved edits and undo history included.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     path: PathBuf,
-    header: DiffHeader,
-    base: Vec<u8>,
     lines: Vec<Line>,
     bom: bool,
     /// The ending new line breaks get.
     eol: Ending,
-    /// git compares the file with CRLF endings turned into LF (autocrlf or
-    /// a `text` attribute), so the diff does too.
-    clean_crlf: bool,
     /// What the file held when last read or written.
     disk: Vec<u8>,
     dirty: bool,
     /// The file changed on disk under unsaved edits.
     conflict: bool,
-    /// The unedited draft's diff equals the diff git printed.
-    matches_git: bool,
     indent_unit: String,
-    options: xdiff::Options,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// The last undo step can take more typing or deleting.
     group_open: bool,
     /// Matches the last [`Draft::replace_found`] replaced.
     last_replaced: usize,
+}
+
+/// What one view diffs a [`Draft`] against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftBase {
+    header: DiffHeader,
+    bytes: Vec<u8>,
+    /// git compares the file with CRLF endings turned into LF (autocrlf or
+    /// a `text` attribute), so the diff does too.
+    clean_crlf: bool,
+    /// The unedited file's diff equals the diff git printed.
+    matches_git: bool,
+    options: xdiff::Options,
+}
+
+impl DraftBase {
+    /// The base `bytes` with `header` (from the diff git printed, `git` when
+    /// it is at hand: with `file`, the file git read, it tells whether git
+    /// turns CRLF endings into LF before comparing), diffed by `algorithm`,
+    /// the one git ran; `None` when git ran one the draft has no port of
+    /// (patience), so it cannot match git and diffs with Myers.
+    pub fn new(
+        header: DiffHeader,
+        bytes: &[u8],
+        file: &Draft,
+        git: Option<&FileDiff>,
+        algorithm: Option<xdiff::Algorithm>,
+    ) -> Result<Self, DraftError> {
+        check_base(bytes)?;
+        let mut base = Self {
+            header,
+            bytes: bytes.to_vec(),
+            clean_crlf: false,
+            matches_git: true,
+            options: xdiff::Options {
+                algorithm: algorithm.unwrap_or_default(),
+                ..xdiff::Options::default()
+            },
+        };
+        if git.is_some() && algorithm.is_none() {
+            base.matches_git = false;
+        } else if let Some(git) = git {
+            // The counts are the runtime's, set on git's diff alone.
+            let same = |base: &Self| {
+                let mut diff = file.diff(base);
+                diff.counts = git.counts;
+                diff == *git
+            };
+            base.matches_git = same(&base);
+            if !base.matches_git && file.lines.iter().any(|l| l.ending == Ending::CrLf) {
+                base.clean_crlf = true;
+                base.matches_git = same(&base);
+                if !base.matches_git {
+                    base.clean_crlf = false;
+                }
+            }
+            // git before 2.54 left histogram's shifted groups alone.
+            if !base.matches_git && base.options.algorithm == xdiff::Algorithm::Histogram {
+                base.options.rediff_shifted = false;
+                base.matches_git = same(&base);
+                if !base.matches_git {
+                    base.options.rediff_shifted = true;
+                }
+            }
+        }
+        Ok(base)
+    }
+
+    /// Another blob to compare with (a commit, a checkout).
+    pub fn set(&mut self, header: DiffHeader, bytes: &[u8]) -> Result<(), DraftError> {
+        check_base(bytes)?;
+        self.header = header;
+        self.bytes = bytes.to_vec();
+        Ok(())
+    }
+
+    pub fn header(&self) -> &DiffHeader {
+        &self.header
+    }
+
+    /// The blob's bytes (empty for a new file).
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Whether the unedited file diffed exactly as git did (false for a
+    /// file with a custom diff driver or algorithm, or a clean filter).
+    pub fn matches_git(&self) -> bool {
+        self.matches_git
+    }
+}
+
+fn check_base(bytes: &[u8]) -> Result<(), DraftError> {
+    if bytes.len() > MAX_DRAFT_BYTES {
+        return Err(DraftError::TooLarge);
+    }
+    if looks_binary(bytes) {
+        return Err(DraftError::NotText);
+    }
+    Ok(())
 }
 
 /// The text of `bytes` as lines, with whether it starts with a BOM.
@@ -258,75 +356,26 @@ fn class(ch: char) -> u8 {
 }
 
 impl Draft {
-    /// A draft of `working` (the file's bytes), diffed against `base` with
-    /// `header` (from the diff git printed, `git` when it is at hand: it
-    /// tells whether git turns CRLF endings into LF before comparing) by
-    /// `algorithm`, the one git ran; `None` when git ran one the draft has
-    /// no port of (patience), so it cannot match git and diffs with Myers.
-    pub fn new(
-        path: &Path,
-        header: DiffHeader,
-        base: &[u8],
-        working: &[u8],
-        git: Option<&FileDiff>,
-        algorithm: Option<xdiff::Algorithm>,
-    ) -> Result<Self, DraftError> {
-        if working.len() > MAX_DRAFT_BYTES || base.len() > MAX_DRAFT_BYTES {
+    /// A draft of `working` (the file's bytes).
+    pub fn new(path: &Path, working: &[u8]) -> Result<Self, DraftError> {
+        if working.len() > MAX_DRAFT_BYTES {
             return Err(DraftError::TooLarge);
         }
-        if looks_binary(base) {
-            return Err(DraftError::NotText);
-        }
         let (lines, bom) = split(working)?;
-        let mut draft = Self {
+        Ok(Self {
             path: path.to_path_buf(),
-            header,
-            base: base.to_vec(),
             eol: common_ending(&lines),
             indent_unit: detect_indent(&lines),
             lines,
             bom,
-            clean_crlf: false,
             disk: working.to_vec(),
             dirty: false,
             conflict: false,
-            matches_git: true,
-            options: xdiff::Options {
-                algorithm: algorithm.unwrap_or_default(),
-                ..xdiff::Options::default()
-            },
             undo: Vec::new(),
             redo: Vec::new(),
             group_open: false,
             last_replaced: 0,
-        };
-        if git.is_some() && algorithm.is_none() {
-            draft.matches_git = false;
-        } else if let Some(git) = git {
-            // The counts are the runtime's, set on git's diff alone.
-            let same = |draft: &Draft| {
-                let mut diff = draft.diff();
-                diff.counts = git.counts;
-                diff == *git
-            };
-            draft.matches_git = same(&draft);
-            if !draft.matches_git && draft.lines.iter().any(|l| l.ending == Ending::CrLf) {
-                draft.clean_crlf = true;
-                draft.matches_git = same(&draft);
-                if !draft.matches_git {
-                    draft.clean_crlf = false;
-                }
-            }
-            // git before 2.54 left histogram's shifted groups alone.
-            if !draft.matches_git && draft.options.algorithm == xdiff::Algorithm::Histogram {
-                draft.options.rediff_shifted = false;
-                draft.matches_git = same(&draft);
-                if !draft.matches_git {
-                    draft.options.rediff_shifted = true;
-                }
-            }
-        }
-        Ok(draft)
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -340,12 +389,6 @@ impl Draft {
     /// The file changed on disk under unsaved edits.
     pub fn has_conflict(&self) -> bool {
         self.conflict
-    }
-
-    /// Whether the unedited draft diffed exactly as git did (false for a
-    /// file with a custom diff driver or algorithm, or a clean filter).
-    pub fn matches_git(&self) -> bool {
-        self.matches_git
     }
 
     /// Lines a diff row can show: the empty line after a final newline is
@@ -417,8 +460,39 @@ impl Draft {
         &self.disk
     }
 
+    /// The bytes of its text.
+    pub fn text_len(&self) -> usize {
+        let bom = if self.bom { BOM.len() } else { 0 };
+        let lines = self.lines.iter();
+        bom + lines
+            .map(|l| l.text.len() + l.ending.bytes().len())
+            .sum::<usize>()
+    }
+
+    /// About how many bytes it takes: its text, the file's and its undo
+    /// history.
+    pub fn heap_bytes(&self) -> usize {
+        let lines = |lines: &[Line]| -> usize {
+            lines
+                .iter()
+                .map(|l| std::mem::size_of::<Line>() + l.text.len())
+                .sum()
+        };
+        let steps = self.undo.iter().chain(&self.redo);
+        let steps: usize = steps
+            .flat_map(|step| &step.edits)
+            .map(|edit| std::mem::size_of::<Edit>() + lines(&edit.lines))
+            .sum();
+        lines(&self.lines) + self.disk.len() + steps
+    }
+
     fn same_as_disk(&self) -> bool {
-        let mut rest = self.disk.as_slice();
+        self.is_text(&self.disk)
+    }
+
+    /// Whether it would be written as `bytes`.
+    pub fn is_text(&self, bytes: &[u8]) -> bool {
+        let mut rest = bytes;
         let mut take = |bytes: &[u8]| -> bool {
             match rest.strip_prefix(bytes) {
                 Some(tail) => {
@@ -439,8 +513,8 @@ impl Draft {
         rest.is_empty()
     }
 
-    /// The draft against its base, as `git diff` would print it, parsed.
-    pub fn diff(&self) -> FileDiff {
+    /// The draft against `base`, as `git diff` would print it, parsed.
+    pub fn diff(&self, base: &DraftBase) -> FileDiff {
         let mut new = Vec::with_capacity(self.disk.len() + 16);
         let mut ends = Vec::with_capacity(self.lines.len());
         let shown = self.line_count();
@@ -450,7 +524,7 @@ impl Draft {
             }
             new.extend_from_slice(line.text.as_bytes());
             let ending = match line.ending {
-                Ending::CrLf if self.clean_crlf => Ending::Lf,
+                Ending::CrLf if base.clean_crlf => Ending::Lf,
                 ending => ending,
             };
             new.extend_from_slice(ending.bytes());
@@ -462,10 +536,10 @@ impl Draft {
             records.push(&new[start..end]);
             start = end;
         }
-        let old = xdiff::records(&self.base);
-        let text = xdiff::unified(&old, &records, &self.options);
+        let old = xdiff::records(&base.bytes);
+        let text = xdiff::unified(&old, &records, &base.options);
         let mut diff = parse_diff(&text).unwrap_or_default();
-        diff.header = self.header.clone();
+        diff.header = base.header.clone();
         diff
     }
 
@@ -555,6 +629,9 @@ impl Draft {
 
     /// Replaces the text from `from` to `to` with `text` (line breaks in any
     /// ending: they take the file's); returns the caret after it.
+    ///
+    /// Enter at the very end of a file without a final newline gives it one:
+    /// the caret's new line is one the rows can show ([`Draft::line_count`]).
     pub fn replace(
         &mut self,
         from: Caret,
@@ -597,6 +674,14 @@ impl Draft {
         let after = (from.0 + last, display_width(&lines[last].text));
         lines[last].text.push_str(&tail);
         lines[last].ending = tail_ending;
+        let at_end = to.0 + 1 == self.lines.len() && lines[last].text.is_empty();
+        if kind == EditKind::Type && last > 0 && at_end {
+            lines[last].ending = self.eol;
+            lines.push(Line {
+                text: String::new(),
+                ending: tail_ending,
+            });
+        }
         if lines[..] == self.lines[from.0..=to.0] {
             return after;
         }
@@ -1090,29 +1175,6 @@ impl Draft {
         self.group_open = false;
         Ok(())
     }
-
-    /// A new base: the blob the file's diff compares with changed (a
-    /// commit, a checkout).
-    pub fn set_base(&mut self, header: DiffHeader, base: &[u8]) -> Result<(), DraftError> {
-        if base.len() > MAX_DRAFT_BYTES {
-            return Err(DraftError::TooLarge);
-        }
-        if looks_binary(base) {
-            return Err(DraftError::NotText);
-        }
-        self.header = header;
-        self.base = base.to_vec();
-        Ok(())
-    }
-
-    pub fn header(&self) -> &DiffHeader {
-        &self.header
-    }
-
-    /// The base's bytes (empty for a new file).
-    pub fn base_bytes(&self) -> &[u8] {
-        &self.base
-    }
 }
 
 #[cfg(test)]
@@ -1120,16 +1182,13 @@ mod tests {
     use super::*;
     use crate::diff::LineKind;
 
-    fn draft(base: &str, working: &str) -> Draft {
-        Draft::new(
-            Path::new("f.txt"),
-            DiffHeader::default(),
-            base.as_bytes(),
-            working.as_bytes(),
-            None,
-            Some(xdiff::Algorithm::Myers),
-        )
-        .unwrap()
+    fn draft(working: &str) -> Draft {
+        Draft::new(Path::new("f.txt"), working.as_bytes()).unwrap()
+    }
+
+    fn base(bytes: &str, file: &Draft) -> DraftBase {
+        let myers = Some(xdiff::Algorithm::Myers);
+        DraftBase::new(DiffHeader::default(), bytes.as_bytes(), file, None, myers).unwrap()
     }
 
     fn text(d: &Draft) -> String {
@@ -1145,7 +1204,7 @@ mod tests {
     #[test]
     fn find_replaces_one_match_or_all_in_one_step() {
         let plain = FindQuery::new("foo", false, false).unwrap();
-        let mut d = draft("", "foo x\n\tFoo foo\r\nbar\n");
+        let mut d = draft("foo x\n\tFoo foo\r\nbar\n");
         // One: the match between its display columns (a tab before it).
         let (n, c) = d.replace_found(&plain, "quux", Some((1, 4, 7)), (1, 4), at(0));
         assert_eq!((n, c), (1, (1, 8)));
@@ -1170,7 +1229,7 @@ mod tests {
     #[test]
     fn regex_replacements_expand_groups_and_break_lines() {
         let re = |p: &str| FindQuery::regex(p, true, false).unwrap().unwrap();
-        let mut d = draft("", "let a = f(1);\nlet b = f(22);\n");
+        let mut d = draft("let a = f(1);\nlet b = f(22);\n");
         let (n, c) = d.replace_found(&re(r"f\((\d+)\)"), "g($1, $$x)", None, (0, 0), at(0));
         assert_eq!((n, c), (2, (1, 17)));
         assert_eq!(text(&d), "let a = g(1, $x);\nlet b = g(22, $x);\n");
@@ -1193,7 +1252,7 @@ mod tests {
 
     #[test]
     fn typing_merges_until_a_pause_a_jump_or_a_newline() {
-        let mut d = draft("", "ab\n");
+        let mut d = draft("ab\n");
         let mut c = (0, 2);
         for (i, ch) in ["x", "y", "z"].iter().enumerate() {
             c = d.replace(c, c, ch, EditKind::Type, at(i as u64 * 100));
@@ -1224,7 +1283,7 @@ mod tests {
 
     #[test]
     fn deleting_merges_but_not_with_typing_and_joins_stand_alone() {
-        let mut d = draft("", "one\ntwo\n");
+        let mut d = draft("one\ntwo\n");
         let mut c = (1, 3);
         c = d.delete(c, false, false, at(0));
         c = d.delete(c, false, false, at(10));
@@ -1243,7 +1302,7 @@ mod tests {
 
     #[test]
     fn word_deletes() {
-        let mut d = draft("", "let value = compute(x);  \n");
+        let mut d = draft("let value = compute(x);  \n");
         let c = d.delete((0, 25), false, true, at(0));
         assert_eq!(text(&d), "let value = compute(x\n");
         let c = d.delete(c, false, true, at(10));
@@ -1259,7 +1318,7 @@ mod tests {
 
     #[test]
     fn keeps_each_lines_ending_the_bom_and_no_final_newline() {
-        let mut d = draft("", "\u{feff}a\r\nb\nc\r\nd");
+        let mut d = draft("\u{feff}a\r\nb\nc\r\nd");
         assert_eq!(d.line_count(), 4);
         let c = d.replace((0, 1), (0, 1), "\nnew", EditKind::Type, at(0));
         assert_eq!(c, (1, 3));
@@ -1273,21 +1332,43 @@ mod tests {
 
     #[test]
     fn the_line_after_a_final_newline_is_not_shown() {
-        let d = draft("", "a\nb\n");
+        let d = draft("a\nb\n");
         assert_eq!(d.line_count(), 2);
-        let d = draft("", "a\nb");
+        let d = draft("a\nb");
         assert_eq!(d.line_count(), 2);
-        let d = draft("", "");
+        let d = draft("");
         assert_eq!(d.line_count(), 0);
-        let mut d = draft("", "a\nb\n");
+        let mut d = draft("a\nb\n");
         // Deleting at the end of the last row drops the final newline.
         d.delete((1, 1), true, false, at(0));
         assert_eq!(text(&d), "a\nb");
     }
 
     #[test]
+    fn enter_at_the_end_opens_a_line_that_shows() {
+        let mut d = draft("");
+        assert_eq!(
+            d.replace((0, 0), (0, 0), "a", EditKind::Type, at(0)),
+            (0, 1)
+        );
+        assert_eq!(
+            d.replace((0, 1), (0, 1), "\n", EditKind::Type, at(1)),
+            (1, 0)
+        );
+        assert_eq!(d.line_count(), 2);
+        d.replace((1, 0), (1, 0), "b", EditKind::Type, at(2));
+        assert_eq!(text(&d), "a\nb\n");
+        // With a final newline, or in the middle, a line is only a line.
+        d.replace((1, 1), (1, 1), "\n", EditKind::Type, at(3));
+        assert_eq!((text(&d).as_str(), d.line_count()), ("a\nb\n\n", 3));
+        let mut d = draft("ab");
+        d.replace((0, 1), (0, 1), "\n", EditKind::Type, at(0));
+        assert_eq!(text(&d), "a\nb");
+    }
+
+    #[test]
     fn moves_lines_keeping_the_endings_in_place() {
-        let mut d = draft("", "a\nb\nc");
+        let mut d = draft("a\nb\nc");
         assert_eq!(d.move_lines(2, 2, true, (2, 1), at(0)), Some((1, 1)));
         assert_eq!(text(&d), "a\nc\nb");
         assert_eq!(d.move_lines(0, 1, false, (0, 0), at(10)), Some((1, 2)));
@@ -1301,7 +1382,7 @@ mod tests {
     #[test]
     fn duplicates_and_deletes_whole_lines() {
         // Down: the caret goes onto the copy; up: it stays on the upper one.
-        let mut d = draft("", "a\nbb\nc\n");
+        let mut d = draft("a\nbb\nc\n");
         assert_eq!(d.duplicate_lines(1, 1, false, (1, 2), at(0)), Some((2, 2)));
         assert_eq!(text(&d), "a\nbb\nbb\nc\n");
         assert_eq!(d.duplicate_lines(0, 1, true, (1, 1), at(10)), Some((1, 1)));
@@ -1314,7 +1395,7 @@ mod tests {
         assert_eq!(d.redo(), Some((2, 2)));
         // A last line without a newline keeps it missing after its copy,
         // in the file's endings.
-        let mut d = draft("", "a\r\nb");
+        let mut d = draft("a\r\nb");
         assert_eq!(d.duplicate_lines(1, 1, false, (1, 1), at(0)), Some((2, 1)));
         assert_eq!(text(&d), "a\r\nb\r\nb");
         assert_eq!(d.duplicate_lines(2, 2, false, (2, 0), at(0)), Some((3, 0)));
@@ -1323,7 +1404,7 @@ mod tests {
 
         // Delete: the caret keeps its column on the line that took the
         // deleted lines' place, clamped to its width.
-        let mut d = draft("", "one\ntwo\nx\nfour\n");
+        let mut d = draft("one\ntwo\nx\nfour\n");
         assert_eq!(d.delete_lines(1, 1, (1, 3), at(0)), Some((1, 1)));
         assert_eq!(text(&d), "one\nx\nfour\n");
         assert_eq!(d.delete_lines(2, 0, (0, 2), at(10)), Some((0, 0)));
@@ -1336,7 +1417,7 @@ mod tests {
         // final newline the line above loses its own.
         assert_eq!(d.delete_lines(2, 2, (2, 4), at(30)), Some((1, 1)));
         assert_eq!(text(&d), "one\nx\n");
-        let mut d = draft("", "a\nbc\nd");
+        let mut d = draft("a\nbc\nd");
         assert_eq!(d.delete_lines(2, 2, (2, 1), at(0)), Some((1, 1)));
         assert_eq!(text(&d), "a\nbc");
         assert_eq!(d.delete_lines(0, 1, (0, 0), at(10)), Some((0, 0)));
@@ -1347,14 +1428,14 @@ mod tests {
 
     #[test]
     fn indents_with_the_files_unit() {
-        let mut d = draft("", "fn a() {\n\tx();\n\n\ty();\n}\n");
+        let mut d = draft("fn a() {\n\tx();\n\n\ty();\n}\n");
         assert_eq!(d.indent_unit(), "\t");
         let deltas = d.indent_lines(1, 3, false, (1, 4), at(0));
         assert_eq!(deltas, vec![4, 0, 4]);
         assert_eq!(text(&d), "fn a() {\n\t\tx();\n\n\t\ty();\n}\n");
         d.indent_lines(0, 4, true, (0, 0), at(10));
         assert_eq!(text(&d), "fn a() {\n\tx();\n\n\ty();\n}\n");
-        let mut d = draft("", "a:\n  b\n    c\n");
+        let mut d = draft("a:\n  b\n    c\n");
         assert_eq!(d.indent_unit(), "  ");
         d.indent_lines(1, 2, true, (1, 0), at(0));
         assert_eq!(text(&d), "a:\nb\n  c\n");
@@ -1362,7 +1443,7 @@ mod tests {
 
     #[test]
     fn pastes_whole_lines_below_the_caret() {
-        let mut d = draft("", "one\ntwo\n");
+        let mut d = draft("one\ntwo\n");
         let c = d.paste_lines((0, 2), "one\n", at(0));
         assert_eq!(c, (1, 2));
         assert_eq!(text(&d), "one\none\ntwo\n");
@@ -1375,7 +1456,7 @@ mod tests {
 
     #[test]
     fn follows_the_disk_unless_edited() {
-        let mut d = draft("", "a\n");
+        let mut d = draft("a\n");
         assert_eq!(d.disk_read(b"a\n", at(0)), DiskChange::Same);
         assert_eq!(d.disk_read(b"b\n", at(0)), DiskChange::Followed);
         assert_eq!(text(&d), "b\n");
@@ -1397,10 +1478,11 @@ mod tests {
 
     #[test]
     fn diffs_against_the_base() {
-        let mut d = draft("a\nb\nc\n", "a\nb\nc\n");
-        assert_eq!(d.diff().line_count(), 0);
+        let mut d = draft("a\nb\nc\n");
+        let base = base("a\nb\nc\n", &d);
+        assert_eq!(d.diff(&base).line_count(), 0);
         d.replace((1, 1), (1, 1), "!", EditKind::Type, at(0));
-        let diff = d.diff();
+        let diff = d.diff(&base);
         let kinds: Vec<LineKind> = (0..diff.line_count())
             .map(|i| diff.line(i).unwrap().kind)
             .collect();
@@ -1418,26 +1500,33 @@ mod tests {
 
     #[test]
     fn rejects_binary_and_large_files() {
-        let new = |w: &[u8]| {
-            Draft::new(Path::new("f"), DiffHeader::default(), b"", w, None, None).map(|_| ())
-        };
+        let new = |w: &[u8]| Draft::new(Path::new("f"), w).map(|_| ());
         assert_eq!(new(b"a\0b"), Err(DraftError::NotText));
         assert_eq!(new(&[0xff, 0xfe]), Err(DraftError::NotText));
         assert_eq!(
             new(&vec![b'a'; MAX_DRAFT_BYTES + 1]),
             Err(DraftError::TooLarge)
         );
+        let against = |bytes: &[u8]| {
+            DraftBase::new(DiffHeader::default(), bytes, &draft(""), None, None).map(|_| ())
+        };
+        assert_eq!(against(b"a\0b"), Err(DraftError::NotText));
+        assert_eq!(
+            against(&vec![b'a'; MAX_DRAFT_BYTES + 1]),
+            Err(DraftError::TooLarge)
+        );
     }
 
     #[test]
     fn big_file_one_edit_is_fast() {
-        let base: String = (0..10_000)
+        let text: String = (0..10_000)
             .map(|i| format!("    let v{i} = f({i});\n"))
             .collect();
-        let mut d = draft(&base, &base);
+        let mut d = draft(&text);
+        let base = base(&text, &d);
         let start = Instant::now();
         d.replace((5000, 4), (5000, 4), "x", EditKind::Type, at(0));
-        let diff = d.diff();
+        let diff = d.diff(&base);
         let took = start.elapsed();
         assert_eq!(diff.hunks.len(), 1);
         assert!(took < Duration::from_millis(200), "{took:?}");

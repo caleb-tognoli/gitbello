@@ -1,8 +1,9 @@
 //! Repository → Clean up… (docs/CLEANUP.md): what the scan offers and what
-//! starts selected, folder sizes, and the delete with its one undo, on
-//! temporary repositories with a local bare remote.
+//! starts selected, folder sizes, and the delete with its one undo and what
+//! it does about unsaved edits, on temporary repositories with a local bare remote.
 
 use crate::support;
+use crate::unsaved_gate::type_in;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -334,6 +335,9 @@ fn pick(rows: &[CleanupRow], also: &[&str]) -> CleanupPick {
             let name = row.branch.as_ref().map_or("", |b| b.name.as_str());
             if f.on || also.contains(&name) {
                 pick.folders.push(f.path.clone());
+                if f.changed > 0 {
+                    pick.changed.push(f.path.clone());
+                }
             }
         }
         if let Some(r) = &row.remote {
@@ -431,6 +435,7 @@ fn deletes_in_one_step_and_undoes_all_but_the_folders() {
     assert!(size.is_some_and(|bytes| bytes > 0), "size");
     let first = CleanupPick {
         folders: vec![path, row("missing").folder.unwrap().path],
+        changed: Vec::new(),
         branches: vec!["one".into(), "two".into(), "missing".into()],
         remotes: vec!["origin/one".into(), "origin/two".into()],
         shelves: pick(&rows, &[]).shelves,
@@ -522,22 +527,107 @@ fn deletes_in_one_step_and_undoes_all_but_the_folders() {
     // Case: nothing went: the clean up fails and leaves no undo.
     let undos = rt.repo(&key).unwrap().newest_undo();
     let rows = load(&mut rt, &key);
+    let mut folders = pick(&rows, &["conflicted"]).folders;
+    folders.retain(|p| p.ends_with("conflicted"));
     let only = CleanupPick {
-        folders: pick(&rows, &["conflicted"]).folders,
+        changed: folders.clone(),
+        folders,
         shelve: true,
         ..CleanupPick::default()
-    };
-    let only = CleanupPick {
-        folders: only
-            .folders
-            .into_iter()
-            .filter(|p| p.ends_with("conflicted"))
-            .collect(),
-        ..only
     };
     let job = rt.clean_up(&key, only);
     let err = finish(&mut rt, &key, job).expect("a conflict can't be shelved");
     assert_eq!(err.kind, GitErrorKind::Conflict, "{err}");
     assert_eq!(rt.repo(&key).unwrap().newest_undo(), undos);
     assert!(rt.clean_up(&key, CleanupPick::default()).is_none(), "empty");
+}
+
+/// Unsaved edits in a worktree it would delete stop it, also in a missing
+/// one. Saved, they count as changes of a folder that was clean when looked
+/// at: it stays unless the user was asked about them.
+#[test]
+fn waits_for_unsaved_edits_and_shelves_what_they_saved() {
+    let repo = TestRepo::init();
+    let mut b = repo.build();
+    b.commit("a.txt", "a\n", "base");
+    for name in ["typed", "gone"] {
+        b.switch_new(name);
+        b.commit(&format!("{name}.txt"), "1\n", name);
+        b.switch("main");
+        b.merge(name, &format!("Merge {name}"), &[]);
+    }
+    b.finish();
+    let typed = worktree(&repo, "typed");
+    let gone = worktree(&repo, "gone");
+    let (mut rt, key) = open(&repo);
+    let (there, lost) = (rt.open(&typed), rt.open(&gone));
+    for session in [&there, &lost] {
+        poll_until(&mut rt, |rt, _| {
+            rt.repo(session).is_some_and(|s| s.status().is_some())
+        });
+        type_in(&mut rt, session, "a.txt");
+    }
+    // No git left running in it: Windows would keep the folder.
+    poll_until(&mut rt, |rt, _| rt.pending_jobs() == 0);
+    fs::remove_dir_all(&gone).unwrap();
+    let rows = load(&mut rt, &key);
+    let texts = lines(&rows);
+    assert!(texts.iter().any(|l| l.contains("[typed]*")), "{texts:?}");
+    assert!(texts.iter().any(|l| l.contains("[gone]*")), "{texts:?}");
+    let all = pick(&rows, &[]);
+    let folder = |name: &str| {
+        let named = |p: &&PathBuf| p.ends_with(name);
+        all.folders.iter().find(named).cloned().expect(name)
+    };
+
+    // Refused, naming the sessions whose typing would go.
+    let refused = |rt: &mut Runtime, pick: CleanupPick| -> Vec<PathBuf> {
+        poll_until(rt, |rt, _| rt.pending_jobs() == 0);
+        rt.poll();
+        assert_eq!(rt.clean_up(&key, pick), None);
+        let named = |e| match e {
+            RuntimeEvent::UnsavedInTheWay { files, .. } => files,
+            _ => Vec::new(),
+        };
+        let files = rt.poll().into_iter().flat_map(named);
+        files.map(|f| f.repo).collect()
+    };
+    let mut both = vec![there.clone(), lost.clone()];
+    both.sort();
+    assert_eq!(refused(&mut rt, all.clone()), both);
+    let missing = CleanupPick {
+        folders: vec![folder("gone")],
+        ..CleanupPick::default()
+    };
+    assert_eq!(
+        refused(&mut rt, missing.clone()),
+        std::slice::from_ref(&lost)
+    );
+    assert!(typed.exists() && repo.git(&["worktree", "list"]).contains("gone"));
+
+    // The missing one's typing let go, git forgets it.
+    rt.discard_drafts(&lost, &["a.txt".into()]);
+    let done = clean_up(&mut rt, &key, missing);
+    assert_eq!(done.folders, [folder("gone")]);
+    assert!(!repo.git(&["worktree", "list"]).contains("gone"));
+
+    // Saved: not asked about it stays, else it goes with a shelf of it.
+    let save = rt.save_drafts(&there, &["a.txt".into()], false);
+    assert!(finish(&mut rt, &there, save).is_none());
+    settle(&mut rt, &there);
+    rt.close(&there);
+    let mut saved = CleanupPick {
+        folders: vec![folder("typed")],
+        shelve: true,
+        ..CleanupPick::default()
+    };
+    let job = rt.clean_up(&key, saved.clone());
+    assert!(finish(&mut rt, &key, job).is_some(), "git refuses");
+    assert_eq!(fs::read_to_string(typed.join("a.txt")).unwrap(), "!a\n");
+    saved.changed = saved.folders.clone();
+    let done = clean_up(&mut rt, &key, saved);
+    assert_eq!(failed(&done), []);
+    assert!(!typed.exists());
+    let shelf = &shelves(&rt, &key)[0];
+    assert_eq!(repo.git(&["show", &format!("{}:a.txt", shelf.oid)]), "!a");
 }

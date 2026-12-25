@@ -192,7 +192,7 @@ func _typing(theme: String, repo: String) -> void:
 	print("  path tooltip: %s" % changes.diff_panel().path_tooltip().replace("\n", " · "))
 	_click_at(changes.diff_view(), 2, "Runs on the build box, over SSH.".length())
 	_type(" Typed here.")
-	await _until(func() -> bool: return changes.unsaved().is_dirty(), 10.0)
+	await _until(func() -> bool: return changes.unsaved().has_any(), 10.0)
 	await _shot(theme + "-diff-typed", changes.diff_panel().get_global_rect())
 
 	Core.set_ssh_stand_in_down("box.standin", true)
@@ -202,7 +202,7 @@ func _typing(theme: String, repo: String) -> void:
 	_type(" And offline.")
 	await _frames(10)
 	print("  strip: %s · Save: %s · unsaved: %s" % [bar.text(), Actions.disabled_reason(&"changes.save_file"),
-			changes.unsaved().is_dirty()])
+			changes.unsaved().has_any()])
 	await _shot(theme + "-disconnected", bar.get_global_rect().merge(changes.diff_panel().get_global_rect()))
 	await _chip_menu(theme + "-disconnected-menu")
 	_page.close_menu()
@@ -210,7 +210,7 @@ func _typing(theme: String, repo: String) -> void:
 	bar.retry()
 	await _until(func() -> bool: return not bar.visible and Actions.is_enabled(&"changes.save_file"), 20.0)
 	Actions.run_action(&"changes.save_file")
-	await _until(func() -> bool: return not changes.unsaved().is_dirty(), 20.0)
+	await _until(func() -> bool: return not changes.unsaved().has_any(), 20.0)
 	await _until_file(file, func(text: String) -> bool: return text != before)
 	print("  saved: %s" % FileAccess.get_file_as_string(file).c_escape())
 	await _shot(theme + "-saved", changes.diff_panel().get_global_rect())
@@ -219,9 +219,9 @@ func _typing(theme: String, repo: String) -> void:
 	await _until_file(file, func(text: String) -> bool: return text == before)
 	print("  undone: %s" % (FileAccess.get_file_as_string(file) == before))
 	# The undo keeps the typed text, unsaved again: let it go.
-	await _until(func() -> bool: return changes.unsaved().is_dirty(), 10.0)
-	changes.unsaved().discard()
-	await _until(func() -> bool: return not changes.unsaved().is_dirty(), 10.0)
+	await _until(func() -> bool: return changes.unsaved().has_any(), 10.0)
+	changes.session.discard_drafts(changes.unsaved().paths())
+	await _until(func() -> bool: return not changes.unsaved().has_any(), 10.0)
 	_main.toasts().close_all()
 	await _frames(20)
 

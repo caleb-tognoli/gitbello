@@ -238,6 +238,9 @@ pub enum LayoutRow {
     End,
     /// A note between lines: no newline at the end, line endings changed.
     Marker(Marker),
+    /// Line 1 of a file without text that is typed in: neither git nor the
+    /// file has it (see [`DiffLayout::add_blank_line`]).
+    Blank,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +250,7 @@ enum Run {
     Hidden { old: u32, new: u32, count: u32 },
     End,
     Marker(Marker),
+    Blank,
 }
 
 impl Run {
@@ -254,7 +258,7 @@ impl Run {
         match *self {
             Run::Diff { count, .. } => count,
             Run::Hidden { count, .. } => count as usize,
-            Run::Header(_) | Run::End | Run::Marker(_) => 1,
+            Run::Header(_) | Run::End | Run::Marker(_) | Run::Blank => 1,
         }
     }
 }
@@ -317,6 +321,7 @@ impl Runs {
             }
             Run::End => LayoutRow::End,
             Run::Marker(marker) => LayoutRow::Marker(marker),
+            Run::Blank => LayoutRow::Blank,
         })
     }
 }
@@ -532,6 +537,14 @@ impl DiffLayout {
             header.new_start = header_start(header.new_start, header.new_count);
         }
         layout
+    }
+
+    /// Ends the rows with an empty line 1, for the caret of a file typed in
+    /// that has no text.
+    pub fn add_blank_line(&mut self) {
+        self.unified.push(Run::Blank);
+        self.split.push(Run::Blank);
+        self.max_line = self.max_line.max(1);
     }
 
     /// Adds `count` unchanged lines from old line `old` (new line `old +
@@ -760,6 +773,7 @@ index 1111111..2222222 100644
                 LayoutRow::Hidden { old, new } => format!("~{old}/{new}"),
                 LayoutRow::End => "end".to_owned(),
                 LayoutRow::Marker(m) => format!("{m:?}"),
+                LayoutRow::Blank => "blank".to_owned(),
             })
             .collect()
     }

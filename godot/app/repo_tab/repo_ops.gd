@@ -163,6 +163,9 @@ var _branch_worktree: Dictionary = {}
 ## A folder picked for new tasks to go in (its name still follows the
 ## branch), or "" for the template's.
 var _folder_parent: String = ""
+## Asks about unsaved edits before an operation writes over them; set by the
+## worktree view (null in tests: nothing asks).
+var unsaved: UnsavedEdits = null
 ## The New worktree dialog's rows under the branch field, its From base
 ## (a button opening `_base_popover`) and its folder preview line.
 var _branch_list: WorktreeBranchList = null
@@ -250,6 +253,7 @@ func _ready() -> void:
 	_absorb_dialog.session = session
 	add_child(_absorb_dialog)
 	_apply_patch = ApplyPatchFlow.new()
+	_apply_patch.when_clear = when_clear
 	_apply_patch.changes_requested.connect(changes_requested.emit)
 	_apply_patch.session = session
 	add_child(_apply_patch)
@@ -532,11 +536,12 @@ func diverged_fixes(origin: Control = null) -> Array[Dictionary]:
 
 
 func _pull_then_push(mode: String, origin: Control) -> void:
-	var branch: String = session.current_branch()
-	var then_push: Callable = func(ok: bool) -> void:
-		if ok:
-			_track(session.push(false), tr("Pushing %s") % branch, "", Callable(), origin, Callable(), "Pushing")
-	_track(session.pull(mode), tr("Pulling %s") % branch, "", then_push, origin, Callable(), "Pulling")
+	_when_worktree_clear(func() -> void:
+		var branch: String = session.current_branch()
+		var then_push: Callable = func(ok: bool) -> void:
+			if ok:
+				_track(session.push(false), tr("Pushing %s") % branch, "", Callable(), origin, Callable(), "Pushing")
+		_track(session.pull(mode), tr("Pulling %s") % branch, "", then_push, origin, Callable(), "Pulling"))
 
 
 func fetch() -> int:
@@ -546,15 +551,23 @@ func fetch() -> int:
 
 ## `mode` is `ff-only`, `merge`, `rebase`, or empty for the configured one.
 func pull(mode: String = "") -> int:
-	var branch: String = session.current_branch()
-	return _track(session.pull(mode), tr("Pulling %s") % branch, "", Callable(), null, Callable(), "Pulling")
+	return _when_worktree_clear(func() -> int:
+		return _track(session.pull(mode), tr("Pulling %s") % session.current_branch(), "", Callable(), null,
+				Callable(), "Pulling"))
 
 
 ## Fast-forwards the branches only behind their upstream named in `only`,
 ## every one when it is empty (Repository → Fast-forward ▸); the toast names
 ## what moved and what was skipped, with Undo.
 func fast_forward_branches(only: PackedStringArray = PackedStringArray()) -> int:
-	var count: int = only.size() if not only.is_empty() else session.fast_forward_candidates().size()
+	var names: PackedStringArray = only.duplicate()
+	if only.is_empty():
+		for row: Dictionary in session.fast_forward_candidates():
+			names.append(String(row["branch"]))
+	return when_clear("branches", names, _fast_forward.bind(only, names.size()))
+
+
+func _fast_forward(only: PackedStringArray, count: int) -> int:
 	var job: int = session.fast_forward_branches(only)
 	var doing: String = tr("Fast-forwarding %s") % only[0] if only.size() == 1 \
 			else tr("Fast-forwarding 1 branch") if count == 1 else tr("Fast-forwarding %d branches") % count
@@ -602,7 +615,8 @@ func _fast_forward_skip(skip: Dictionary) -> String:
 func undo_fast_forward(job: int, names: String) -> void:
 	if not session.can_undo_fast_forward(job):
 		return
-	_track(session.undo_fast_forward(job), tr("Putting back %s") % names, tr("Put back %s") % names)
+	when_clear("undo_fast_forward", PackedStringArray([str(job)]), func() -> void:
+		_track(session.undo_fast_forward(job), tr("Putting back %s") % names, tr("Put back %s") % names))
 
 
 # --- Push branches and pull requests -------------------------------------------
@@ -782,6 +796,10 @@ func checkout_remote(ref_name: String) -> int:
 
 
 func checkout_commit(oid: String, subject: String) -> void:
+	_when_worktree_clear(_ask_checkout_commit.bind(oid, subject))
+
+
+func _ask_checkout_commit(oid: String, subject: String) -> void:
 	var question: FormDialog = _question("Check out commit", "Check out", &"GitCheckout",
 			_checkout_detached.bind(oid, subject))
 	question.add_subject(&"GitCommit", commit_name(oid, subject), [{"text": tr("Detached HEAD"), "tone": &"warning",
@@ -798,10 +816,11 @@ func _checkout(shown: String, start: Callable) -> int:
 	var origin: Control = Actions.origin()
 	var then: Callable = _switch_then
 	_switch_then = Callable()
-	if session.change_count() > 0:
-		ask_switch(shown, start, origin, then)
-		return -1
-	return _start_checkout(shown, start, "keep", origin, then)
+	return _when_worktree_clear(func() -> int:
+		if session.change_count() > 0:
+			ask_switch(shown, start, origin, then)
+			return -1
+		return _start_checkout(shown, start, "keep", origin, then))
 
 
 ## Asks whether to bring the local changes to `name` or leave them here;
@@ -903,8 +922,9 @@ func _shelve(values: Dictionary, start: Callable) -> void:
 
 ## `shelf` as in `RepoSession.shelves()`.
 func restore_shelf(shelf: Dictionary) -> int:
-	var shelf_name: String = String(shelf["name"])
-	return _track(session.restore_shelf(String(shelf["oid"])), tr("Restoring “%s”") % shelf_name)
+	var oid: String = String(shelf["oid"])
+	return when_clear("shelf", PackedStringArray([oid]), func() -> int:
+		return _track(session.restore_shelf(oid), tr("Restoring “%s”") % String(shelf["name"])))
 
 
 func rename_shelf(shelf: Dictionary, shelf_name: String) -> void:
@@ -928,8 +948,10 @@ func move_shelf(shelf: Dictionary, branch: String) -> void:
 func restore_shelf_files(shelf: Dictionary, paths: PackedStringArray) -> void:
 	if paths.is_empty():
 		return
-	_track(session.restore_shelf_files(String(shelf["oid"]), paths),
-			tr("Restoring %s") % paths[0].get_file() if paths.size() == 1 else tr("Restoring %d files") % paths.size())
+	when_clear("files", paths, func() -> void:
+		_track(session.restore_shelf_files(String(shelf["oid"]), paths),
+				tr("Restoring %s") % paths[0].get_file() if paths.size() == 1 \
+				else tr("Restoring %d files") % paths.size()))
 
 
 ## Discards `paths` from `shelf` after the delete form: the files and the
@@ -999,11 +1021,12 @@ func _shelf_facts(shelf: Dictionary) -> Array[Dictionary]:
 	return out
 
 
-## Asks before Changes discards: `files` are `{path, code, original_path}` (a
-## row each, a new file marked: it leaves the disk; a renamed one says from
-## where), `lines` the number of diff lines
-## when discarding lines of the one file. While amending the files go back
-## to the commit being amended, which the form says. Past `max_rows` files
+## Asks before Changes discards: `files` are `{path, code, original_path,
+## unsaved}` (a row each, a new file marked: it leaves the disk; a renamed one
+## says from where; one with unsaved edits, which go too, says so), `lines`
+## the number of diff lines when discarding lines of the one file. While
+## amending the files go back to the commit being amended, which the form
+## says. Past `max_rows` files
 ## the rest are counted. Runs `run` on Discard.
 func confirm_discard(files: Array[Dictionary], run: Callable, amending: bool = false, lines: int = 0,
 		max_rows: int = 100) -> void:
@@ -1027,6 +1050,8 @@ func confirm_discard(files: Array[Dictionary], run: Callable, amending: bool = f
 			facts.append(_fact(tr("deleted")))
 		elif code == "R":
 			facts.append(_fact(tr("renamed"), &"", tr("From %s") % String(file.get("original_path", ""))))
+		if lines == 0 and bool(file.get("unsaved", false)):
+			facts.append(_fact(tr("Unsaved"), &"warning"))
 		items.append({"icon": _file_icon(code), "text": String(file["path"]), "facts": facts, "code": code})
 	if items.size() == 1:
 		_form.add_item("file", items[0]["icon"], items[0]["text"], true, true, items[0]["facts"], false, "", "", "",
@@ -1068,7 +1093,9 @@ func _create_branch(values: Dictionary, start: String) -> void:
 	var here: bool = start == "HEAD" or start == "refs/heads/" + session.current_branch()
 	if bool(values["checkout"]) and here:
 		# From the current commit, local changes simply come along.
-		_start_checkout(branch, _create_and_switch.bind(branch, start), "keep", Actions.origin())
+		var origin: Control = Actions.origin()
+		_when_worktree_clear(func() -> int:
+			return _start_checkout(branch, _create_and_switch.bind(branch, start), "keep", origin))
 	elif bool(values["checkout"]):
 		_checkout(branch, _create_and_switch.bind(branch, start))
 	else:
@@ -1142,7 +1169,9 @@ func base_branch() -> String:
 ## (offered, ticked once the check finds the base has all its changes). It
 ## opens at once; what the check finds fills in.
 func delete_branch(branch: String) -> void:
-	_open_branch_delete(_start_delete_info(branch, {"kind": "branch"}))
+	# Deleting it switches away, or takes its worktree along.
+	when_clear("branches", PackedStringArray([branch]), func() -> void:
+		_open_branch_delete(_start_delete_info(branch, {"kind": "branch"})))
 
 
 ## Starts the delete info of `branch` for `what` (see `_delete_info`) and
@@ -1715,8 +1744,9 @@ func _check_remote(values: Dictionary, current: String, needs_url: bool) -> Stri
 ## Opens the merge dialog for `target` (a branch, remote branch or tag by
 ## full name, or a commit), shown as `shown` (see `MergeDialog`).
 func merge_into_current(target: String, shown: String = "") -> void:
-	_merge_origin = Actions.origin()
-	_merge_dialog.open(target, shown)
+	_when_worktree_clear(func() -> void:
+		_merge_origin = Actions.origin()
+		_merge_dialog.open(target, shown))
 
 
 ## The merge dialog (for tests and screenshots).
@@ -1785,11 +1815,12 @@ func _commits(n: int) -> String:
 ## cherry-pick with `summary` and `body` (git's message when empty), or
 ## continues a rebase.
 func continue_operation(summary: String = "", body: String = "") -> int:
-	return _track(session.continue_operation(summary, body), "Continuing")
+	return _when_worktree_clear(func() -> int:
+		return _track(session.continue_operation(summary, body), "Continuing"))
 
 
 func skip_operation() -> int:
-	return _track(session.skip_operation(), "Skipping the commit")
+	return _when_worktree_clear(func() -> int: return _track(session.skip_operation(), "Skipping the commit"))
 
 
 # --- Conflicts (UX.md Conflict resolver) ------------------------------------
@@ -1833,6 +1864,12 @@ func recreate_with_base(path: String) -> void:
 ## branch. Reword and Squash ask for the message; an edit that rewrites
 ## pushed commits, or many, asks first (`RepoSession.rewrite_check`).
 func rewrite_commit(commit: Dictionary, action: String) -> void:
+	var oid: String = String(commit.get("hash", ""))
+	if bool(session.rewrite_check(oid, action).get("ok", false)):
+		_when_worktree_clear(_rewrite_commit.bind(commit, action))
+
+
+func _rewrite_commit(commit: Dictionary, action: String) -> void:
 	var oid: String = String(commit.get("hash", ""))
 	var check: Dictionary = session.rewrite_check(oid, action)
 	if not bool(check.get("ok", false)):
@@ -1901,18 +1938,24 @@ func reword_inline(oid: String, summary: String, body: String, then: Callable = 
 		if then.is_valid():
 			then.call(false)
 		return
-	_confirm_rewrite(oid, "reword", check, summary, summary, body, Actions.origin(), func(ok: bool) -> void:
+	var ended: Callable = func(ok: bool) -> void:
 		var reworded_oid: String = String(session.undoable_commit().get("rewrite_oid", "")) if ok else ""
 		if not reworded_oid.is_empty():
 			reworded.emit(reworded_oid)
 		if then.is_valid():
-			then.call(ok))
+			then.call(ok)
+	when_clear("worktree", PackedStringArray(), func() -> void:
+		_confirm_rewrite(oid, "reword", check, summary, summary, body, Actions.origin(), ended),
+	func() -> void:
+		if then.is_valid():
+			then.call(false))
 
 
 ## Absorb's preview of the ticked changes, or of `commit` (`{hash,
 ## subject}`) of the current branch; Absorb in it runs the edit.
 func absorb(commit: Dictionary = {}) -> void:
-	_absorb_dialog.open(String(commit.get("hash", "")), String(commit.get("subject", "")))
+	_when_worktree_clear(func() -> void:
+		_absorb_dialog.open(String(commit.get("hash", "")), String(commit.get("subject", ""))))
 
 
 func absorb_dialog() -> AbsorbDialog:
@@ -1943,6 +1986,10 @@ func _run_absorb(oid: String, skipped: PackedStringArray) -> void:
 ## asking first when later commits would conflict (checked in memory
 ## first), or when that rewrites pushed commits or many.
 func fold_in(commit: Dictionary) -> void:
+	_when_worktree_clear(_fold_in.bind(commit))
+
+
+func _fold_in(commit: Dictionary) -> void:
 	var oid: String = String(commit.get("hash", ""))
 	var check: Dictionary = session.rewrite_check(oid, "drop")
 	if _fold_checking or not bool(check.get("ok", false)) or not session.absorb_block_reason().is_empty():
@@ -2012,6 +2059,12 @@ static func oids_of(commits: Array[Dictionary]) -> PackedStringArray:
 ## would conflict (checked in memory), or when it rewrites pushed commits
 ## or many.
 func arrange_commits(commits: Array[Dictionary], place: String, target: Dictionary) -> void:
+	var allowed: Dictionary = session.arrange_check(RepoOps.oids_of(commits), place, String(target["hash"]))
+	if bool(allowed.get("ok", false)):
+		_when_worktree_clear(_arrange_commits.bind(commits, place, target))
+
+
+func _arrange_commits(commits: Array[Dictionary], place: String, target: Dictionary) -> void:
 	var oids: PackedStringArray = RepoOps.oids_of(commits)
 	var onto: String = String(target["hash"])
 	if _arrange_checking or not bool(session.arrange_check(oids, place, onto).get("ok", false)):
@@ -2159,7 +2212,8 @@ func undo_commit() -> void:
 			doing = "Undoing the reverts"
 		elif run == "cherry_pick":
 			doing = "Undoing the cherry-picks"
-		_track(session.undo_rebase(), doing, "", Callable(), Actions.origin())
+		when_clear("undo_rebase", PackedStringArray(), func() -> void:
+			_track(session.undo_rebase(), doing, "", Callable(), Actions.origin()))
 		return
 	if bool(commit["merge"]):
 		_pending_undo = commit
@@ -2181,7 +2235,10 @@ func _answer_undo(mode: String) -> void:
 		return
 	var commit: Dictionary = _pending_undo
 	_pending_undo = {}
-	_run_undo(commit, mode, null)
+	if mode == "keep_changes":
+		_run_undo(commit, mode, null)
+	else:
+		_when_worktree_clear(_run_undo.bind(commit, mode, null))
 
 
 func _run_undo(commit: Dictionary, mode: String, origin: Control) -> void:
@@ -2199,16 +2256,20 @@ func pick_commits(commits: Array[Dictionary]) -> void:
 
 
 func cherry_pick(oid: String, subject: String) -> void:
-	_merge_origin = Actions.origin()
-	_merge_dialog.open_pick(PackedStringArray([oid]), subject if not subject.is_empty() else ShortHash.of(oid))
+	_open_pick(PackedStringArray([oid]), subject if not subject.is_empty() else ShortHash.of(oid))
 
 
 ## Several commits at once (Compare's Commits tab), applied in the order
 ## given (oldest first); a conflict stops on that commit, and Continue
 ## applies the rest. Both open the merge dialog's cherry-pick mode.
 func cherry_pick_commits(oids: PackedStringArray) -> void:
-	_merge_origin = Actions.origin()
-	_merge_dialog.open_pick(oids, tr("%d commits") % oids.size())
+	_open_pick(oids, tr("%d commits") % oids.size())
+
+
+func _open_pick(oids: PackedStringArray, shown: String) -> void:
+	_when_worktree_clear(func() -> void:
+		_merge_origin = Actions.origin()
+		_merge_dialog.open_pick(oids, shown))
 
 
 ## Runs what the cherry-pick dialog chose. Leave in Changes with local
@@ -2262,6 +2323,10 @@ func _picked_message(check: Dictionary) -> PackedStringArray:
 ## (git's message; Undo last commit takes it back). A conflict stops in the
 ## banner.
 func revert(oid: String, subject: String) -> void:
+	_when_worktree_clear(_ask_revert.bind(oid, subject))
+
+
+func _ask_revert(oid: String, subject: String) -> void:
 	var origin: Control = Actions.origin()
 	var question: FormDialog = _question("Revert commit", "Revert", &"GitRevert", func() -> void:
 			_track(session.revert(oid), tr("Reverting %s") % ShortHash.subject(subject, oid), "", Callable(), origin))
@@ -2274,6 +2339,10 @@ func revert(oid: String, subject: String) -> void:
 ## newest first; a conflict stops on that commit and Continue reverts the
 ## rest. Undo takes back the whole run.
 func revert_commits(oids: PackedStringArray) -> void:
+	_when_worktree_clear(_ask_revert_commits.bind(oids))
+
+
+func _ask_revert_commits(oids: PackedStringArray) -> void:
 	var origin: Control = Actions.origin()
 	var question: FormDialog = _question("Revert commits", "Revert", &"GitRevert", func() -> void:
 			_track(session.revert_commits(oids), tr("Reverting %d commits") % oids.size(), "", Callable(), origin))
@@ -2289,7 +2358,8 @@ func revert_commits(oids: PackedStringArray) -> void:
 func restore_operation(entry: int, what: String) -> int:
 	var shown: String = ShortHash.subject(what)
 	var undo: Callable = func() -> void:
-		_track(session.undo_restore(), tr("Undoing the restore"), tr("Undid the restore"))
+		when_clear("repository", PackedStringArray(), func() -> void:
+			_track(session.undo_restore(), tr("Undoing the restore"), tr("Undid the restore")))
 	return _track(session.restore_operation(entry), tr("Restoring to before %s") % shown,
 			tr("Restored to before %s") % shown, Callable(), null, undo)
 
@@ -2371,8 +2441,14 @@ func _choose_reset(mode: String) -> void:
 	_pending_reset = {}
 	var oid: String = String(entry["hash"])
 	var subject: String = String(entry["subject"])
-	_track(session.reset_head(oid, mode, subject), tr("Resetting %s to %s") % [_head_name(), ShortHash.subject(subject, oid)], "",
-			Callable(), entry.get("origin") as Control)
+	var run: Callable = func() -> void:
+		_track(session.reset_head(oid, mode, subject),
+				tr("Resetting %s to %s") % [_head_name(), ShortHash.subject(subject, oid)], "", Callable(),
+				entry.get("origin") as Control)
+	if mode == "discard":
+		_when_worktree_clear(run)
+	else:
+		run.call()
 
 
 func _build_reset_dialog() -> void:
@@ -2413,6 +2489,10 @@ func _head_name() -> String:
 
 
 func abort_operation() -> void:
+	_when_worktree_clear(_ask_abort)
+
+
+func _ask_abort() -> void:
 	var info: Dictionary = session.operation_info()
 	var head: String = _head_name()
 	var other: String = String(info.get("other_name", ""))
@@ -3019,8 +3099,11 @@ func _show_created(made: Dictionary) -> void:
 ## `RepoSession.undo_new_worktree`): its view closes first, and shows again
 ## when the undo is refused.
 func undo_new_worktree(path: String) -> void:
-	if not session.can_undo_new_worktree(path):
-		return
+	if session.can_undo_new_worktree(path):
+		when_clear("worktrees", PackedStringArray([path]), _undo_new_worktree.bind(path))
+
+
+func _undo_new_worktree(path: String) -> void:
 	close_requested.emit(path)
 	var job: int = session.undo_new_worktree(path)
 	_track(job, tr("Removing the new worktree %s") % path.get_file(), "", func(ok: bool) -> void:
@@ -3161,6 +3244,10 @@ func unlock_worktree(path: String) -> void:
 ## branch. When its folder already has that name, or it is detached, the row
 ## starts as the field on its current folder and Move waits for a change.
 func move_worktree(worktree: Dictionary) -> void:
+	when_clear("worktrees", PackedStringArray([String(worktree["path"])]), _ask_move.bind(worktree))
+
+
+func _ask_move(worktree: Dictionary) -> void:
 	_move_from = String(worktree["path"])
 	_move_branch = "" if bool(worktree.get("detached", false)) else String(worktree.get("branch", ""))
 	_folder_edited = false
@@ -3217,7 +3304,8 @@ func run_worktree_move(pending: Dictionary, then: Callable) -> int:
 func undo_worktree_move() -> void:
 	var newest: Dictionary = session.newest_worktree_move()
 	if not newest.is_empty():
-		move_requested.emit(String(newest["to"]), String(newest["from"]), true)
+		when_clear("undo_move", PackedStringArray(), func() -> void:
+			move_requested.emit(String(newest["to"]), String(newest["from"]), true))
 
 
 ## Moves again the worktree whose move failed with `error` (a program was
@@ -3225,7 +3313,8 @@ func undo_worktree_move() -> void:
 func retry_worktree_move(error: Dictionary) -> void:
 	var pending: Dictionary = _worktree_moves.get(moved_worktree(error), {})
 	if not pending.is_empty():
-		move_requested.emit(String(pending["from"]), String(pending["to"]), bool(pending["undo"]))
+		when_clear("worktrees", PackedStringArray([String(pending["from"])]), func() -> void:
+			move_requested.emit(String(pending["from"]), String(pending["to"]), bool(pending["undo"])))
 
 
 ## The worktree a failed move was moving (`worktree move <path>`), or "".
@@ -3272,10 +3361,20 @@ func locate_worktree_at(old: String, picked: String) -> int:
 ## detached worktree, the branch a rebase or bisect there started from, or
 ## the commits on no branch (offered to keep as a new branch).
 func remove_worktree(worktree: Dictionary) -> void:
+	# One git lists no more is only kept for its unsaved edits: it goes with them.
+	var ask: Callable = func() -> void: pass
+	if not bool(worktree.get("unlisted", false)):
+		ask = _ask_remove_worktree.bind(worktree)
+	when_clear("worktrees", PackedStringArray([String(worktree["path"])]), ask)
+
+
+func _ask_remove_worktree(worktree: Dictionary) -> void:
 	var path: String = String(worktree["path"])
 	var listed: Dictionary = _worktree_at(path)
 	var branch: String = "" if bool(worktree.get("detached", false)) else String(worktree.get("branch", ""))
-	_worktree_delete = {"path": path, "changed": int(worktree.get("changed", 0)),
+	# As listed now: the question before this form may have saved files.
+	var changed: int = int(listed.get("changed", -1))
+	_worktree_delete = {"path": path, "changed": changed if changed >= 0 else int(worktree.get("changed", 0)),
 		"conflicts": int(listed.get("conflicts", 0)), "prunable": bool(worktree.get("prunable", false)),
 		"missing": bool(worktree.get("prunable", false)),
 		"locked": bool(worktree.get("locked", false)), "operation": String(listed.get("operation", "")),
@@ -3421,9 +3520,15 @@ func delete_worktree(path: String, force: bool, branch: String, remote: String =
 
 
 ## Deletes again the worktree whose deletion failed with `error` (a program
-## was using its folder), with the same choices.
+## was using its folder), with the same choices. With unsaved edits typed
+## there since, asks about them and opens Delete worktree again: what they
+## leave was not in those choices.
 func retry_worktree_delete(error: Dictionary) -> void:
 	var path: String = removed_worktree(error)
+	if not session.unsaved_in_reach("worktrees", PackedStringArray([path])).is_empty():
+		var listed: Dictionary = _worktree_at(path)
+		remove_worktree(RepoTab.worktree_ref(listed) if not listed.is_empty() else {"path": path, "unlisted": true})
+		return
 	var choice: Dictionary = _worktree_deletes.get(path, {})
 	delete_worktree(path, bool(choice.get("force", false)), String(choice.get("branch", "")),
 			String(choice.get("remote", "")), choice.get("keep", {}) as Dictionary, bool(choice.get("shelve", false)))
@@ -3440,12 +3545,22 @@ static func removed_worktree(error: Dictionary) -> String:
 # --- Clean up -------------------------------------------------------------------
 
 ## Deletes what the Clean up window has selected (`CleanupParts.picked`), in
-## one step with one Undo (the folders do not come back). With local changes
-## in a folder it asks first: shelve them or discard them, for all of them.
-## `started` runs once it is under way (the window closes).
+## one step with one Undo (the folders do not come back). It asks first about
+## unsaved edits in the folders, then about their local changes, those just
+## saved among them: shelve them or discard them, for all of them. `started`
+## runs once it is under way (the window closes).
 func clean_up(pick: Dictionary, started: Callable = Callable()) -> void:
-	var changed: Array[Dictionary] = []
-	changed.assign(pick["changed"])
+	var folders: PackedStringArray = PackedStringArray(pick["folders"])
+	var typed: PackedStringArray = PackedStringArray()
+	for path: String in folders:
+		if not session.unsaved_in_reach("worktrees", PackedStringArray([path])).is_empty():
+			typed.append(path)
+	when_clear("worktrees", folders, _ask_clean_up.bind(pick, typed, started))
+
+
+func _ask_clean_up(pick: Dictionary, typed: PackedStringArray, started: Callable) -> void:
+	var changed: Array[Dictionary] = _changed_now(pick, typed)
+	pick["changed"] = changed
 	if changed.is_empty():
 		_run_clean_up(pick, false, started)
 		return
@@ -3469,11 +3584,32 @@ func clean_up(pick: Dictionary, started: Callable = Callable()) -> void:
 	question.open()
 
 
+## The picked folders with changes, `{path, changed, conflicts}` each: as
+## Clean up's look found them or, when that is more, as they are listed now;
+## those in `typed` (a save or discard of unsaved edits came since) as listed.
+func _changed_now(pick: Dictionary, typed: PackedStringArray) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var seen: Dictionary[String, Dictionary] = {}
+	for folder: Dictionary in pick["changed"]:
+		seen[String(folder["path"])] = folder
+	for path: String in PackedStringArray(pick["folders"]):
+		var folder: Dictionary = seen.get(path, {"changed": 0, "conflicts": 0})
+		var listed: Dictionary = _worktree_at(path)
+		var count: int = int(listed.get("changed", -1))
+		if count > int(folder["changed"]) or (count >= 0 and typed.has(path)):
+			folder = listed
+		if int(folder["changed"]) > 0:
+			out.append({"path": path, "changed": int(folder["changed"]), "conflicts": int(folder.get("conflicts", 0))})
+	return out
+
+
 func _run_clean_up(pick: Dictionary, keep: bool, started: Callable) -> void:
+	var changed: PackedStringArray = PackedStringArray()
 	var shelved: PackedStringArray = PackedStringArray()
 	# Shelving can't take conflicts: core leaves these where they are.
 	var kept: PackedStringArray = PackedStringArray()
 	for folder: Dictionary in pick["changed"]:
+		changed.append(String(folder["path"]))
 		if keep:
 			(kept if int(folder["conflicts"]) > 0 else shelved).append(String(folder["path"]))
 	var folders: PackedStringArray = PackedStringArray(pick["folders"])
@@ -3482,9 +3618,9 @@ func _run_clean_up(pick: Dictionary, keep: bool, started: Callable) -> void:
 			continue
 		close_requested.emit(path)
 		# What Try again repeats when git could not delete the folder.
-		_worktree_deletes[path.replace("\\", "/")] = {"force": shelved.has(path), "branch": "",
+		_worktree_deletes[path.replace("\\", "/")] = {"force": changed.has(path), "branch": "",
 				"shelve": shelved.has(path)}
-	var job: int = session.clean_up(folders, PackedStringArray(pick["branches"]),
+	var job: int = session.clean_up(folders, changed, PackedStringArray(pick["branches"]),
 			PackedStringArray(pick["remotes"]), PackedStringArray(pick["shelves"]), keep)
 	_track(job, "Cleaning up", "", _show_cleaned.bind(job, folders))
 	if job >= 0 and started.is_valid():
@@ -3587,6 +3723,30 @@ func _on_job_finished(job: int, _label: String, ok: bool, error: Dictionary) -> 
 			changes_requested.emit(true)
 
 
+## Runs `run` now when no unsaved edits are in the way of an operation
+## reaching `reach` (`RepoSession.unsaved_in_reach`, with `names`) and returns
+## the job it returns, if any; else -1: it runs once the question about them
+## is answered (Cancel runs `cancelled`). Operations with a dialog of their
+## own ask before it opens.
+func when_clear(reach: String, names: PackedStringArray, run: Callable, cancelled: Callable = Callable()) -> int:
+	var job: Array[int] = [-1]
+	var go: Callable = func() -> void:
+		# `run` may wait for a question of its own: no job to return then.
+		var started: Variant = await run.call()
+		if started is int:
+			job[0] = int(started)
+	if unsaved != null:
+		unsaved.clear(reach, names, go, cancelled)
+	else:
+		go.call()
+	return job[0]
+
+
+## `when_clear` for an operation that can write any file of this worktree.
+func _when_worktree_clear(run: Callable) -> int:
+	return when_clear("worktree", PackedStringArray(), run)
+
+
 ## Reports `job` to `feedback` (see `Feedback.track`) and returns it.
 func _track(job: int, doing: String, done: String = "", then: Callable = Callable(),
 		origin: Control = null, undo: Callable = Callable(), short: String = "",
@@ -3668,7 +3828,7 @@ func restack_block(branch: String) -> String:
 
 ## Restack… for `branch`'s stack: the check dialog first, then the Restack.
 func restack(branch: String) -> void:
-	_stack.restack(branch)
+	when_clear("stack", PackedStringArray([branch]), _stack.restack.bind(branch))
 
 
 ## Restack's and Push stack's flows (for tests and screenshots).
@@ -3681,7 +3841,8 @@ func stack_flows() -> StackFlows:
 func undo_restack(job: int) -> void:
 	var count: int = (session.restacked(job).get("moves", []) as Array).size()
 	var names: String = tr("1 branch") if count == 1 else tr("%d branches") % count
-	_track(session.undo_restack(job), tr("Putting back %s") % names, tr("Put back %s") % names)
+	when_clear("undo_restack", PackedStringArray([str(job)]), func() -> void:
+		_track(session.undo_restack(job), tr("Putting back %s") % names, tr("Put back %s") % names))
 
 
 ## Deletes `branch`, which a Restack took out of its stack as merged, with

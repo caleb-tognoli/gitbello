@@ -422,6 +422,7 @@ impl Runtime {
         if restore.is_empty() {
             return None;
         }
+        self.clear_of_unsaved(key, &WriteReach::Files(restore.clone()))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RESTORE_FROM_JOB_LABEL,

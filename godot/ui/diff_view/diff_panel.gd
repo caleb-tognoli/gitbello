@@ -245,6 +245,9 @@ var _disk_text: Label = Label.new()
 var _disk_buttons: Array[Button] = []
 ## The path ends with the unsaved dot.
 var _unsaved: bool = false
+## Why a file panel's text can't be typed in, a tooltip line (a lock follows
+## the path), or "".
+var _read_only: String = ""
 ## The path's tooltip line on a diff decoded from UTF-16 in Changes, which
 ## ticks only whole ("UTF-16 LE: tick the whole file in the list").
 var _decoded_tip: String = ""
@@ -875,6 +878,35 @@ func is_unsaved_shown() -> bool:
 	return _unsaved
 
 
+## Ends a file panel's path with a lock whose tooltip is `reason` ("" for
+## none).
+func set_read_only(reason: String) -> void:
+	if reason != _read_only:
+		_read_only = reason
+		_show_path(_path_shown[0], _path_shown[1], _path_shown[2])
+
+
+func read_only_reason() -> String:
+	return _read_only
+
+
+## A file panel's path is followed by the unsaved dot, or by a lock on a file
+## that can't be typed in.
+func _mark_file_path(path: String) -> void:
+	var label: PathLabel = _versioned_path.path
+	var font_size: int = get_theme_font_size(&"font_size", &"Label")
+	if path.is_empty() or (not _unsaved and _read_only.is_empty()):
+		_versioned_path.show_mark(null, Vector2.ZERO)
+	elif _unsaved:
+		var dot: float = FileRowPainter.unsaved_dot_size(font_size)
+		_versioned_path.show_mark(AppTheme.dot(get_theme_color(&"unsaved_color", FileRowPainter.THEME_TYPE)),
+				Vector2(dot * 1.5, dot * 2.0))
+		label.tooltip_text += "\n" + tr("Unsaved edits")
+	else:
+		_versioned_path.show_mark(AppTheme.icon(&"Lock"), Vector2.ONE * float(font_size))
+		label.tooltip_text += "\n" + _read_only
+
+
 func _build_side_bar(stack: Control) -> void:
 	_side_bar.theme_type_variation = &"ConflictSideBar"
 	var row: HBoxContainer = HBoxContainer.new()
@@ -1345,6 +1377,7 @@ func clear(placeholder: String = "", icon: StringName = &"") -> void:
 	_info = {}
 	_shown = ""
 	_unsaved = false
+	_read_only = ""
 	_disk_bar.hide()
 	_view.show_lines(0, 0, false)
 	_show_code("")
@@ -1549,7 +1582,8 @@ func _show_ready(info: Dictionary, key: String, code: String, notes: PackedStrin
 			# A rename or mode change: its file, once asked for, or a card
 			# offering it.
 			var can_show: bool = bool(info.get("can_expand", false)) or whole
-			if whole and int(info.get("line_count", 0)) > 0:
+			# Its file, or an empty one's line 1 to type in.
+			if int(info.get("line_count", 0)) > 0:
 				_hide_message()
 				_view.show_lines(int(info["line_count"]), int(info["max_line"]), keep,
 						int(info.get("split_count", info["line_count"])))
@@ -1561,10 +1595,17 @@ func _show_ready(info: Dictionary, key: String, code: String, notes: PackedStrin
 				show_card(title, [["show_file", tr("Show file"), AppTheme.icon(&"TextFile")]], code)
 				if _file_shown.has(key) and not whole:
 					whole_file_requested.emit.call_deferred(true)
+			elif _can_type():
+				show_card(tr(EMPTY_TITLES.get(code, "Empty file")), [["edit_empty", tr("Edit"), AppTheme.icon(&"Pencil")]], code)
 			elif notes.is_empty():
 				show_empty(EMPTY_ICONS.get(code, &"TextFile"), EMPTY_TITLES.get(code, "No changes"))
 			else:
 				show_message("\n".join(translated_notes))
+
+
+## Whether the shown file can be typed in.
+func _can_type() -> bool:
+	return _view.editor != null and (_view.editor.editable() or _view.editor.can_take())
 
 
 ## A conflicted file: its blocks (scrolled to the first one when it first
@@ -2422,6 +2463,7 @@ func _write_path(path: String, original: String, similarity: int) -> void:
 	if is_file:
 		_versioned_path.show_path(path)
 		_versioned_path.path.tooltip_text = path
+		_mark_file_path(path)
 		return
 	_path.clear()
 	if bool(_info.get("message", false)):

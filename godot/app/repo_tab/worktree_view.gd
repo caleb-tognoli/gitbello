@@ -445,12 +445,14 @@ func setup(value: RepoSession) -> void:
 	_search.unsaved = _changes.unsaved()
 	_files.session = session
 	_files.feedback = feedback
+	_files.unsaved = _changes.unsaved()
 	# A deleted branch that both read is said to be gone once.
 	_files.lost_versions = _search.lost_versions
 	_changes.feedback = feedback
 	_changes.ops = _ops
 	_ops.session = session
 	_ops.feedback = feedback
+	_ops.unsaved = _changes.unsaved()
 	_popover.session = session
 	_stack_bar.session = session
 	for sig: Signal in [session.opened, session.badge_changed, session.status_changed, session.refs_changed,
@@ -2202,9 +2204,8 @@ func _sync_explanation(id: StringName) -> String:
 # --- Views ----------------------------------------------------------------------
 
 ## Switches the panes and focuses them (the changes view focuses its files).
-## In the shown worktree it also becomes the shared view. Leaving Changes
-## with unsaved edits in its diff, or Search with unsaved edits in its
-## preview, asks first (Save / Discard / Cancel).
+## In the shown worktree it also becomes the shared view. Leaving History
+## with an inline reword not saved asks about it first.
 func show_view(which: View) -> void:
 	if _asks_to_leave(which, show_view.bind(which)):
 		return
@@ -2226,22 +2227,14 @@ func show_shelf(oid: String) -> void:
 	show_view(View.SHELVES)
 
 
-## Whether going to view `which` has to ask first about what is unsaved in
-## the view on screen: then `proceed` runs once that is settled (Cancel
+## Whether going to view `which` has to ask first about History's inline
+## reword: then `proceed` runs once that is settled (Cancel
 ## leaves all as it is).
 func _asks_to_leave(which: View, proceed: Callable) -> bool:
-	if which == view:
+	if which == view or view != View.HISTORY or not _history.reword_dirty():
 		return false
-	var stay: Callable = func() -> void: _apply_view(view)
-	if view in [View.CHANGES, View.SEARCH] and has_unsaved_edits():
-		# One question at a time (Search's own, about another file's match).
-		if _changes.unsaved().open_dialog() == null:
-			leave_edits(proceed, stay)
-		return true
-	if view == View.HISTORY and _history.reword_dirty():
-		_history.leave_reword(proceed, stay)
-		return true
-	return false
+	_history.leave_reword(proceed, func() -> void: _apply_view(view))
+	return true
 
 
 ## The action of the switch's button at `index` among the shown ones
@@ -2297,23 +2290,35 @@ func _focus_history_search() -> void:
 		_history.focus_search()
 
 
-## Whether the Changes diff has edits not saved yet, or History's details
-## an inline reword's.
-func has_unsaved_edits() -> bool:
-	return (_changes != null and _changes.unsaved().is_dirty()) or (_history != null and _history.reword_dirty())
+## Whether History's details hold an inline reword not saved yet.
+func reword_dirty() -> bool:
+	return _history != null and _history.reword_dirty()
 
 
-## Runs `proceed` now without unsaved edits, else once they are saved or
-## dropped (Save / Discard / Cancel; History's inline reword: Reword /
-## Discard / Cancel); Cancel runs `cancelled`.
-func leave_edits(proceed: Callable, cancelled: Callable = Callable()) -> void:
-	if _changes != null and _changes.unsaved().is_dirty():
-		_changes.unsaved().leave(leave_edits.bind(proceed, cancelled), cancelled)
-		return
-	if _history != null and _history.reword_dirty():
+## Runs `proceed` now without one, else once it is reworded or dropped
+## (Reword / Discard / Cancel); Cancel runs `cancelled`.
+func leave_reword(proceed: Callable, cancelled: Callable = Callable()) -> void:
+	if reword_dirty():
 		_history.leave_reword(proceed, cancelled)
-		return
-	proceed.call()
+	else:
+		proceed.call()
+
+
+## The worktree's unsaved edits and the questions about them.
+func unsaved() -> UnsavedEdits:
+	return _changes.unsaved()
+
+
+## The file typing goes to in the view shown, or "".
+func typed_path() -> String:
+	match view:
+		View.CHANGES:
+			return _changes.typed_path()
+		View.SEARCH:
+			return _search.typed_path()
+		View.FILES:
+			return _files.typed_path()
+	return ""
 
 
 # --- View switch layout ----------------------------------------------------------
@@ -2902,7 +2907,8 @@ func _on_state() -> void:
 		return
 	_update_header()
 	_update_banner()
-	_changes_badge.count = int(session.badge().get("changed", 0))
+	# As the list counts them, files with only unsaved edits included.
+	_changes_badge.count = session.change_count() if session.has_status() else int(session.badge().get("changed", 0))
 	var shelves: int = session.shelves().size()
 	_shelves_badge.count = shelves
 	# Shelves opens on its own when the worktree has shelves once read, and

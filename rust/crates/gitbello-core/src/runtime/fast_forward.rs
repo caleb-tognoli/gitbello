@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{worktree_refresh, RepoState, Runtime};
+use super::{worktree_refresh, RepoState, Runtime, WriteReach};
 use crate::backend::GitBackend;
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::jobs::{EventKind, JobId, JobOutput, JobSpec, RefreshKind};
@@ -163,6 +163,8 @@ impl Runtime {
         if candidates.is_empty() {
             return None;
         }
+        let names = candidates.iter().map(|c| c.branch.clone()).collect();
+        self.clear_of_unsaved(key, &WriteReach::Branches(names))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             FAST_FORWARD_JOB_LABEL,
@@ -186,6 +188,7 @@ impl Runtime {
         if moved.is_empty() {
             return None;
         }
+        self.clear_of_unsaved(key, &WriteReach::UndoFastForward(job))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_FAST_FORWARD_JOB_LABEL,

@@ -1,7 +1,7 @@
 class_name WorktreeChip
 extends PanelContainer
 ## One worktree in a repository tab's strip (UX.md): its `StatusMarker`
-## (missing, conflict, lock, changed files, finished), then its short folder
+## (missing, conflict, unsaved edits, lock, changed files, finished), then its short folder
 ## name (the repository's name left out), or for the main worktree the branch
 ## checked out there (the folder is the tab's name) after a home icon, which
 ## the marker replaces when there is one. A temporary chip (a worktree that is
@@ -93,7 +93,7 @@ func path() -> String:
 
 ## What the chip shows, for tests: the `name` text, whether it has the `home`
 ## icon (the main worktree) and the `marker` (an icon name, `dot` for changed
-## files, or "").
+## files, `unsaved` for unsaved edits, or "").
 func texts() -> Dictionary:
 	return {"name": _name.text, "home": _home.visible, "marker": String(_marker_name)}
 
@@ -131,8 +131,12 @@ func _details() -> Array[Array]:
 	var detached: bool = bool(worktree["detached"])
 	var out: Array[Array] = [[&"", String(worktree["name"])],
 		[&"GitCommit" if detached else &"GitBranch", _branch_text()], [&"Folder", String(worktree["path"])]]
+	var unsaved: String = StatusMarker.unsaved_text(worktree)
 	if bool(worktree["prunable"]):
 		out.append([&"StatusWarning", tr("Folder missing")])
+	if not unsaved.is_empty():
+		out.append([StatusMarker.UNSAVED, unsaved])
+	if bool(worktree["prunable"]):
 		return out
 	var changed: int = int(worktree["changed"])
 	if changed < 0:
@@ -227,12 +231,19 @@ func _tooltip_line(icon_name: StringName, text: String, variation: StringName) -
 	var line: HBoxContainer = HBoxContainer.new()
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var icon: TextureRect = TextureRect.new()
-	icon.texture = AppTheme.icon(icon_name) if icon_name != &"" else null
+	if StatusMarker.is_dot(icon_name):
+		icon.texture = StatusMarker.texture(icon_name, self)
+	elif icon_name != &"":
+		icon.texture = AppTheme.icon(icon_name)
 	# The commits to push and pull take the arrows and colours of their pills.
 	if icon_name in [&"GitAhead", &"GitBehind"]:
 		icon.texture = AppTheme.tintable_icon(icon_name)
 		icon.modulate = get_theme_color(&"ahead_color" if icon_name == &"GitAhead" else &"behind_color",
 				SyncCounts.THEME_TYPE)
+	elif icon_name == &"FileModified":
+		# A status icon is white until tinted: the file lists' colour.
+		icon.texture = FileRowPainter.code_icon("M")
+		icon.modulate = FileRowPainter.code_color(self, "M")
 	icon.custom_minimum_size = Vector2.ONE * float(get_theme_constant(&"icon_size", &"WorktreeTooltip"))
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
 	icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER

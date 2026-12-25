@@ -55,6 +55,7 @@ var feedback: Feedback = null:
 		feedback = value
 		_ignore.feedback = value
 		_groups.feedback = value
+		_unsaved.feedback = value
 		if is_node_ready():
 			_commit_box.feedback = value
 ## Runs the shelf flows (forms, confirmations); set by the worktree view.
@@ -174,12 +175,6 @@ var _changes_all_files: bool = false
 ## the stream follows the list (its top must not select another file).
 var _changes_syncing: bool = false
 var _changes_from_list: bool = false
-## The filter as last applied, and whether its question about a card's
-## unsaved typing is open (keystrokes meanwhile don't ask again).
-var _filter_text: String = ""
-var _filter_options: PackedStringArray = PackedStringArray()
-var _filter_changed: PackedStringArray = PackedStringArray()
-var _filter_asking: bool = false
 
 
 func _ready() -> void:
@@ -191,7 +186,7 @@ func _ready() -> void:
 		if not _group_label.is_empty():
 			_open_group_menu({"paths": paths}, _list)
 			return
-		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
+		session.pick_files(paths, include))
 	_list.current_changed.connect(_on_current_changed)
 	_list.context_menu_requested.connect(_show_menu.bind(_list))
 	_list.gui_input.connect(_on_list_key)
@@ -251,7 +246,7 @@ func _ready() -> void:
 		if not _group_label.is_empty():
 			_open_group_menu({"slot": "changes", "lines": lines}, _diff_view)
 			return
-		_unsaved.before_action(func() -> void: session.pick_lines(lines, include)))
+		_unsaved.before_action(func() -> void: session.pick_lines(lines, include), _diff_paths()))
 	_diff_view.gui_input.connect(_on_diff_key)
 	_diff_view.editor = DiffEditing.new(_diff_view)
 	_diff_view.editor.session = session
@@ -263,7 +258,9 @@ func _ready() -> void:
 	_diff_view.context_menu_requested.connect(_show_menu.bind(_diff_view))
 	_diff_view.block_action.connect(_on_block_action)
 	_diff_panel.card_action.connect(func(id: String) -> void:
-		if id == "eol_restore":
+		if id == "edit_empty":
+			_edit_empty(_diff_panel, "changes")
+		elif id == "eol_restore":
 			restore_line_endings(PackedStringArray([String(session.diff_info().get("path", ""))]))
 		elif id == "bom_restore":
 			restore_bom(PackedStringArray([String(session.diff_info().get("path", ""))]))
@@ -340,6 +337,7 @@ func set_session(value: RepoSession) -> void:
 		session.operation_changed.connect(_on_operation_changed)
 		session.diff_changed.connect(_on_diff_changed)
 		session.stream_changed.connect(_on_stream_draft_changed)
+		session.unsaved_files_changed.connect(reload)
 		session.selection_changed.connect(_on_selection_changed)
 		session.stashes_changed.connect(reload_shelves)
 		session.shelf_files_loaded.connect(_on_shelf_files_loaded)
@@ -362,13 +360,12 @@ func set_session(value: RepoSession) -> void:
 	_group_chips.session = session
 	_groups.session = session
 	_list.session = session
-	_list.before_close = _before_list_close
 	_shelf_files.session = session
 	_commit_box.session = session
 	_ignore.session = session
+	_ignore.unsaved = _unsaved
 	if session != null and is_node_ready():
 		session.set_change_filter(_filter.text(), _filter.changed_options())
-		_remember_filter()
 	reload()
 	reload_shelves()
 
@@ -699,7 +696,7 @@ func shelve_lines() -> void:
 		return
 	var card: DiffPanel = _focused_card()
 	var paths: PackedStringArray = PackedStringArray([_changes_stream.path_of(card)]) if card != null \
-			else PackedStringArray()
+			else _diff_paths()
 	if _unsaved.blocks(paths):
 		_unsaved.before_action(shelve_lines, paths)
 		return
@@ -1100,8 +1097,7 @@ func _on_stream_replaced(job: int, partial: bool) -> void:
 	var title: String = tr("Replaced %s in 1 file") % SearchView.thousands(replaced) if files == 1 \
 			else tr("Replaced %s in %s files") % [SearchView.thousands(replaced), SearchView.thousands(files)]
 	var panel: PanelContainer = feedback.toasts.show_success(title, func() -> void:
-		if session != null:
-			session.undo_search_replace(), "Undo", [], note)
+		_unsaved.clear("undo_replace", PackedStringArray(), session.undo_search_replace), "Undo", [], note)
 	feedback.tie_undo(session, job, panel)
 
 
@@ -1110,8 +1106,6 @@ func _build_changes_stream() -> void:
 	_changes_stream.host = "changes"
 	_changes_stream.pickable_cards = true
 	_changes_stream.typeable_cards = true
-	_changes_stream.ask_leave = func(proceed: Callable, cancelled: Callable) -> void:
-		_unsaved.leave(proceed, cancelled)
 	# Find across the cards replaces too (Ctrl+H): Replace through a card's
 	# draft, Replace all in the files on disk.
 	var stream_find: StreamFind = _changes_stream.find_bar()
@@ -1119,6 +1113,8 @@ func _build_changes_stream() -> void:
 		if feedback != null:
 			feedback.toasts.show_toast(text, note)
 	stream_find.replaced_all = _on_stream_replaced
+	stream_find.clear_unsaved = func(run: Callable) -> void:
+		_unsaved.clear("replace_stream", PackedStringArray(), run)
 	_changes_stream.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_changes_stream.hide()
 	_diff_area.add_child(_changes_stream)
@@ -1137,20 +1133,11 @@ func _build_changes_stream() -> void:
 			_changes_syncing = true
 			_list.set_group_open(row, open)
 			_changes_syncing = false)
-	_changes_stream.header_menu_requested.connect(func(file: int, path: String, at: Vector2) -> void:
-		if not bool(_changes_stream.entry(_changes_stream.entry_of_file(file)).get("orphan", false)):
-			_select_card_file(path)
-			# Discard… takes the file, not a card's lines.
-			_list.grab_focus()
-			_show_menu(-1, at - _list.get_screen_position(), _list)
-			return
-		# A card kept only for its unsaved typing (no row in the list): what
-		# works on the file itself.
-		_changes_stream.selected_file = file
-		var panel: DiffPanel = _changes_stream.panel_of_file(file)
-		if panel != null:
-			panel.view().grab_focus()
-		_open_menu(Menus.kept_file(), at, &"row"))
+	_changes_stream.header_menu_requested.connect(func(_file: int, path: String, at: Vector2) -> void:
+		_select_card_file(path)
+		# Discard… takes the file, not a card's lines.
+		_list.grab_focus()
+		_show_menu(-1, at - _list.get_screen_position(), _list))
 	_changes_stream.diff_menu_requested.connect(func(panel: DiffPanel, at: Vector2) -> void:
 		_select_card_file(_changes_stream.path_of(panel))
 		if not panel.view().has_focus():
@@ -1164,17 +1151,17 @@ func _build_changes_stream() -> void:
 		if not _group_label.is_empty():
 			_open_group_menu({"paths": paths}, _changes_stream)
 			return
-		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
+		session.pick_files(paths, include))
 	_changes_stream.group_pick_toggled.connect(func(group: String, include: bool) -> void:
 		var paths: PackedStringArray = _list.group_paths(group)
 		if not _group_label.is_empty():
 			_open_group_menu({"paths": paths}, _changes_stream)
 			return
-		_unsaved.before_action(func() -> void: session.pick_files(paths, include), paths))
+		session.pick_files(paths, include))
 	_changes_stream.lines_picked.connect(func(slot: String, lines: PackedInt32Array, include: bool) -> void:
 		var paths: PackedStringArray = PackedStringArray([_changes_stream.path_of_file(_changes_stream.file_of_slot(slot))])
 		if not _group_label.is_empty():
-			_open_group_menu({"slot": slot, "lines": lines}, _changes_stream, paths)
+			_open_group_menu({"slot": slot, "lines": lines}, _changes_stream)
 			return
 		_unsaved.before_action(func() -> void: session.pick_slot_lines(slot, lines, include), paths))
 	_changes_stream.lines_activated.connect(func(panel: DiffPanel) -> void: toggle_card_lines(panel))
@@ -1349,8 +1336,7 @@ func toggle_card_lines(panel: DiffPanel) -> void:
 		return
 	var lines: PackedInt32Array = panel.view().selected_or_cursor()
 	if not lines.is_empty() and not _group_label.is_empty():
-		_open_group_menu({"slot": slot, "lines": lines}, panel.view(),
-				PackedStringArray([_changes_stream.path_of(panel)]))
+		_open_group_menu({"slot": slot, "lines": lines}, panel.view())
 	elif not lines.is_empty():
 		var include: bool = not panel.view().selection_fully_picked()
 		_unsaved.before_action(func() -> void: session.pick_slot_lines(slot, lines, include),
@@ -1364,6 +1350,8 @@ func _on_changes_card_action(panel: DiffPanel, id: String) -> void:
 	if path.is_empty():
 		return
 	match id:
+		"edit_empty":
+			_edit_empty(panel, _changes_stream.slot_of(panel))
 		"eol_restore":
 			restore_line_endings(PackedStringArray([path]))
 		"bom_restore":
@@ -1373,6 +1361,14 @@ func _on_changes_card_action(panel: DiffPanel, id: String) -> void:
 		_:
 			if ops != null and _is_conflict_info(session.slot_diff_info(_changes_stream.slot_of(panel))):
 				_unsaved.before_action(func() -> void: ops.resolve_file(path, id), PackedStringArray([path]))
+
+
+## Edit on a new empty file's card: its line 1 shows, the caret on it.
+func _edit_empty(panel: DiffPanel, slot: String) -> void:
+	if not session.draft_edit_empty(slot):
+		return
+	panel.view().grab_focus()
+	panel.view().editor.place(Vector2i(0, 0))
 
 
 ## Turns All files off (saved) and opens `path`'s resolver.
@@ -1512,8 +1508,8 @@ func toggle_diff_lines() -> bool:
 	if not _group_label.is_empty():
 		_open_group_menu({"slot": "changes", "lines": lines}, _diff_view)
 		return true
-	if _unsaved.blocks():
-		_unsaved.before_action(toggle_diff_lines)
+	if _unsaved.blocks(_diff_paths()):
+		_unsaved.before_action(toggle_diff_lines, _diff_paths())
 		return false
 	return session.pick_lines(lines, not _diff_view.selection_fully_picked())
 
@@ -1526,17 +1522,15 @@ func pick_all(include: bool) -> void:
 		if not paths.is_empty():
 			_open_group_menu({"paths": paths}, _list_header.check())
 		return
-	_unsaved.before_action(func() -> void: session.pick_all(include))
+	session.pick_all(include)
 
 
 ## A number button's Move to group menu for `targets` (`{paths}` or `{slot,
 ## lines}`), at the pointer for a click, else under `source`'s cursor row
-## (Space, Enter). Unsaved typing in the files moved is saved (or not) first.
-func _open_group_menu(targets: Dictionary, source: Control, paths: PackedStringArray = PackedStringArray()) -> void:
+## (Space, Enter). Lines of a file with unsaved typing ask to save it first.
+func _open_group_menu(targets: Dictionary, source: Control) -> void:
 	var at: Vector2 = _menu_point(source)
-	var touched: PackedStringArray = paths if not paths.is_empty() \
-			else targets.get("paths", PackedStringArray([current_path()])) as PackedStringArray
-	_unsaved.before_action(func() -> void: _groups.open_row_move_menu(targets, at), touched)
+	_groups.ask_for_lines(targets, func() -> void: _groups.open_row_move_menu(targets, at))
 
 
 func _menu_point(source: Control) -> Vector2:
@@ -1667,9 +1661,6 @@ func can_discard() -> bool:
 func _discard_paths(paths: PackedStringArray) -> void:
 	if paths.is_empty() or ops == null:
 		return
-	if _unsaved.blocks(paths):
-		_unsaved.before_action(_discard_paths.bind(paths), paths)
-		return
 	ops.confirm_discard(_files_of(paths), func() -> void:
 		var job: int = session.discard_paths(paths)
 		if feedback != null:
@@ -1677,13 +1668,20 @@ func _discard_paths(paths: PackedStringArray) -> void:
 					null, Callable(), undo_discard), _commit_box.is_amend(), 0, DISCARD_FORM_ROWS)
 
 
-## `paths` as `{path, code, original_path}` for the discard form, with each
-## file's change code (a file in a closed Folded files group included).
+## `paths` as `{path, code, original_path, unsaved}` for the discard form,
+## with each file's change code (a file in a closed Folded files group included).
 func _files_of(paths: PackedStringArray) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
+	var typed: PackedStringArray = _unsaved.paths()
 	for file: Dictionary in session.change_codes(paths):
+		file["unsaved"] = typed.has(String(file["path"]))
 		out.append(file)
 	return out
+
+
+## The file the diff shows, as a list.
+func _diff_paths() -> PackedStringArray:
+	return PackedStringArray([String(session.diff_info().get("path", ""))])
 
 
 ## Restore line endings: the files get back the line endings (and final
@@ -1751,21 +1749,23 @@ func undo_discard_is_patch() -> bool:
 
 func undo_discard() -> void:
 	if can_undo_discard():
-		session.undo_discard()
+		_unsaved.clear("undo_discard", PackedStringArray(), session.undo_discard)
 
 
-## The diff's unsaved edits (the questions and Save).
+## The worktree's unsaved edits (the questions, Save and Save all).
 func unsaved() -> UnsavedEdits:
 	return _unsaved
 
 
-## Saves the file typed in the diff (Ctrl+S).
-func save_file() -> void:
-	_unsaved.save()
-
-
-func can_save_file() -> bool:
-	return _unsaved.is_dirty()
+## The file typing goes to here, or "": the focused card's in All files
+## mode (else the selected file), or the one the diff shows.
+func typed_path() -> String:
+	if session == null or _shelves_mode or _showing_shelf:
+		return ""
+	if shows_changes_stream():
+		var card: DiffPanel = _focused_card()
+		return _changes_stream.path_of(card) if card != null else current_path()
+	return _diff_paths()[0]
 
 
 ## Edit → Undo of a save: the file gets back what it held before the save;
@@ -2068,7 +2068,7 @@ func _on_card_shown(panel: DiffPanel) -> void:
 		return
 	_card_choices.erase(path)
 	if not _has_blocks(panel):
-		_changes_stream.step_conflict.call_deferred(true, false, _changes_stream.file_of(panel))
+		_changes_stream.step_conflict.call_deferred(true, _changes_stream.file_of(panel))
 		return
 	if int(choice[0]) >= 0:
 		view.show_choice(int(choice[0]), int(choice[1]), String(choice[2]))
@@ -2091,8 +2091,8 @@ func _discard_lines() -> void:
 	var rows: PackedInt32Array = _diff_view.selected_or_cursor()
 	if rows.is_empty():
 		return
-	if _unsaved.blocks():
-		_unsaved.before_action(_discard_lines)
+	if _unsaved.blocks(_diff_paths()):
+		_unsaved.before_action(_discard_lines, _diff_paths())
 		return
 	if ops == null:
 		return
@@ -2173,61 +2173,6 @@ func _update_conflict_status() -> void:
 				tr("Conflicted files resolved: %d of %d") % [resolved, left + resolved])
 
 
-## The file of the All files card with unsaved typing, or "".
-func _card_draft_path() -> String:
-	if session == null or not shows_changes_stream():
-		return ""
-	var status: Dictionary = session.draft_status()
-	if not bool(status.get("dirty", false)) or String(status.get("slot", "")) == "changes":
-		return ""
-	return String(status.get("path", ""))
-
-
-## Keeps the filter as applied, for a question's Cancel to put back.
-func _remember_filter() -> void:
-	_filter_text = _filter.text()
-	_filter_options = _filter.options()
-	_filter_changed = _filter.changed_options()
-
-
-## Cancel on the question a filter asked: the field as the filter it last
-## applied, focused with its caret at the end.
-func _restore_filter() -> void:
-	var options: PackedStringArray = _filter.options()
-	_filter_asking = true
-	for id: String in options:
-		if not _filter_options.has(id):
-			_filter.set_option(id, false)
-	for id: String in _filter_options:
-		if not options.has(id):
-			_filter.set_option(id, true)
-	_filter.set_text(_filter_text)
-	_filter_asking = false
-	var box: LineEdit = _filter.text_box()
-	box.grab_focus()
-	box.deselect()
-	box.caret_column = box.text.length()
-
-
-## Before a group or folder of the list closes: a card with unsaved typing
-## it would hide asks first.
-func _before_list_close(index: int, close: Callable) -> void:
-	var edited: String = _card_draft_path()
-	var data: Dictionary = _list.row(index) if index >= 0 else {}
-	var holds: bool = false
-	if not edited.is_empty():
-		if index < 0:
-			holds = edited.contains("/")
-		elif FoldingFileList.is_folder(data):
-			holds = edited.begins_with(String(data.get("path", "")).trim_suffix("/") + "/")
-		else:
-			holds = session.change_group_of(edited) == String(data.get("name", ""))
-	if holds:
-		_unsaved.leave(close)
-	else:
-		close.call()
-
-
 ## Whether the filter hides changed files: text, or a kind or pick turned
 ## off (Ignored files alone adds rows).
 func _filter_hides() -> bool:
@@ -2254,26 +2199,7 @@ func _filter_splits_endings() -> bool:
 func _apply_filter() -> void:
 	if session == null:
 		return
-	var edited: String = _card_draft_path()
-	var shown: bool = not edited.is_empty() and session.change_index(edited) >= 0
 	session.set_change_filter(_filter.text(), _filter.changed_options())
-	if _filter_asking:
-		# The question is open: its answer applies the field as it is then.
-		session.set_change_filter(_filter_text, _filter_changed)
-		return
-	if shown and session.change_index(edited) < 0:
-		# This would hide the card with unsaved typing: asked first (once,
-		# at the keystroke that hides it).
-		session.set_change_filter(_filter_text, _filter_changed)
-		_filter_asking = true
-		_unsaved.leave(func() -> void:
-			_filter_asking = false
-			_apply_filter(),
-		func() -> void:
-			_filter_asking = false
-			_restore_filter())
-		return
-	_remember_filter()
 	_reload_list()
 	_update_header()
 	# The button counts picked files the filter hides.
@@ -2667,13 +2593,6 @@ func _on_current_changed(path: String) -> void:
 		if not _showing_shelf:
 			_clear_diff()
 		return
-	var edited: String = _unsaved.path()
-	if not edited.is_empty() and path != edited:
-		_unsaved.leave(func() -> void: _on_current_changed(path), func() -> void:
-			var index: int = session.change_index(edited)
-			if index >= 0:
-				_list.select_only(index))
-		return
 	_showing_shelf = false
 	if header:
 		_show_files_of(_list)
@@ -2812,29 +2731,25 @@ func _on_diff_changed() -> void:
 ## or Overwrite (the edits saved over it).
 func _on_disk_action(id: String) -> void:
 	if id == "reload":
-		session.reload_draft()
+		session.reload_draft_of(_diff_paths()[0])
 	elif id == "overwrite":
-		session.save_draft(true)
+		session.save_drafts(_diff_paths(), true)
 
 
-## A card of All files mode changed: its draft's dot on the list row.
+## A card of All files mode changed: whether its file takes typing.
 func _on_stream_draft_changed(host: String, _file: int) -> void:
 	if host == "changes" and session != null:
 		_show_draft_state()
 
 
-## The unsaved dot on the diff's header (a card's draws its own) and the
-## file's row, and the strip of a file changed on disk under the edits.
+## The unsaved dot on the diff's header (a card's draws its own, the list's
+## rows theirs) and the strip of a file changed on disk under the edits.
 func _show_draft_state() -> void:
-	var status: Dictionary = session.draft_status()
+	var status: Dictionary = session.draft_status_in("changes")
 	var dirty: bool = bool(status.get("dirty", false)) and not _showing_shelf
-	var card: bool = String(status.get("slot", "")) != "changes"
-	_diff_panel.set_unsaved(dirty and not card)
-	_diff_panel.show_disk_changed(dirty and not card and bool(status.get("conflict", false)))
-	var edited: String = String(status.get("path", "")) if dirty else ""
-	if _list.unsaved_path != edited:
-		_list.unsaved_path = edited
-		_list.queue_redraw()
+	_diff_panel.set_unsaved(dirty)
+	_diff_panel.show_disk_changed(dirty and bool(status.get("conflict", false)))
+	_unsaved.note_refused(session.draft_status())
 
 
 ## The names of a conflict's sides, ours then theirs: the markers' labels, or

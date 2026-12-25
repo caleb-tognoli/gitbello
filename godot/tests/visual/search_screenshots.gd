@@ -505,7 +505,7 @@ func _replace_shots(suffix: String, list: SearchResultsList) -> void:
 	var leave: InputEventMouseMotion = InputEventMouseMotion.new()
 	leave.position = Vector2(-10.0, -10.0)
 	list._gui_input(leave)
-	_search.replace_file(int(list.row_data(0).get("file", 0)), list.path_at(0))
+	_search.replace_file(int(list.row_data(0).get("file", 0)))
 	if await _wait(func() -> bool: return _toast_shown()):
 		await _shot("replace-file-toast" + suffix)
 	await _undo()

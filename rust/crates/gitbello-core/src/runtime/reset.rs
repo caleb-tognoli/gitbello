@@ -99,6 +99,9 @@ impl Runtime {
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.operation.is_none())?;
+        if mode == ResetMode::Discard {
+            self.clear_of_unsaved(key, &WriteReach::Worktree)?;
+        }
         let branch = state.current_branch().unwrap_or_default().to_owned();
         let shelf = shelf_message(
             if branch.is_empty() { "HEAD" } else { &branch },

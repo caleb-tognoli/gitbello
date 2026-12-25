@@ -17,12 +17,19 @@ pub(super) struct AmendSession {
 }
 
 impl RepoState {
+    /// The files the Changes list shows rows of: [`Self::base_status`]'s,
+    /// the ignored ones when shown and those with only unsaved edits.
     pub fn changes_status(&self) -> Option<&RepoStatus> {
+        self.listed.as_ref().or_else(|| self.base_status())
+    }
+
+    /// The files git has changes of: the status, or the amended commit's
+    /// files with it.
+    pub(super) fn base_status(&self) -> Option<&RepoStatus> {
         self.amend
             .as_ref()
             .and_then(|a| a.snapshot.as_ref())
             .map(|a| &a.status)
-            .or(self.listed.as_ref())
             .or(self.status.as_ref())
     }
 
@@ -50,7 +57,9 @@ impl RepoState {
     }
 
     pub(super) fn change_target(&self, path: &Path) -> Option<DiffTarget> {
-        Some(self.amended_target(changes::diff_target(self.changes_status()?, path)))
+        let status = self.changes_status()?;
+        let change = status.changes.iter().find(|c| c.path == path);
+        Some(self.target_of(change, path))
     }
 
     /// `target` (a Changes file's), against the amended commit's parent
@@ -80,7 +89,8 @@ impl RepoState {
         if let Some(amend) = self.amend.take() {
             self.selection = amend.saved_selection;
             if let Some(status) = &self.status {
-                self.selection.reconcile(status);
+                let with = draft::with_unsaved(&self.drafts, &self.selection, status);
+                self.selection.reconcile(&with);
             }
             self.diff = None;
             self.diff_picks.clear();
@@ -248,9 +258,9 @@ pub(super) fn apply_amend(
             }
             let snapshot = snapshot.as_ref().clone();
             state.selection = Selection::default();
-            state.selection.reconcile(&snapshot.status);
-            let excluded: Vec<PathBuf> = snapshot
-                .status
+            let with = draft::with_unsaved(&state.drafts, &state.selection, &snapshot.status);
+            state.selection.reconcile(&with);
+            let excluded: Vec<PathBuf> = with
                 .changes
                 .iter()
                 .filter(|c| !c.is_staged())
@@ -274,7 +284,9 @@ pub(super) fn apply_amend(
             session.loading = false;
             session.error = None;
             if let Some(snapshot) = &mut session.snapshot {
-                state.selection.reconcile(status);
+                state.drafts.status_read(job);
+                let with = draft::with_unsaved(&state.drafts, &state.selection, status);
+                state.selection.reconcile(&with);
                 snapshot.status = status.clone();
             }
             state.rebuild_changes();

@@ -19,6 +19,7 @@ use crate::blame::LARGE_BLAME_BYTES;
 use crate::diff::image::{ImageFormat, ImageSides, SideImage, MAX_IMAGE_BYTES};
 use crate::diff::markdown::{self, MarkdownDiff};
 use crate::diff::{encoding, looks_binary, FileDiff, OldFile, BINARY_SNIFF_BYTES};
+use crate::draft::MAX_DRAFT_BYTES;
 use crate::files::{self, FileKind};
 use crate::git::{CancelToken, GitError, GitErrorKind};
 use crate::highlight::hints::{line_text, HINT_LINES};
@@ -64,6 +65,41 @@ impl OpenKind {
     }
 }
 
+/// Why a text file of the working copy cannot be typed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// Over [`MAX_DRAFT_BYTES`].
+    TooLarge,
+    /// Shown decoded: its lines are not the file's bytes.
+    Utf16,
+    NotUtf8,
+    Link,
+}
+
+impl ReadOnly {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::TooLarge => "too_large",
+            Self::Utf16 => "utf16",
+            Self::NotUtf8 => "not_utf8",
+            Self::Link => "link",
+        }
+    }
+
+    /// Of a file that holds `bytes`.
+    fn of(bytes: &[u8]) -> Option<Self> {
+        if encoding::Encoding::of(bytes).is_utf16() {
+            Some(Self::Utf16)
+        } else if bytes.len() > MAX_DRAFT_BYTES {
+            Some(Self::TooLarge)
+        } else if std::str::from_utf8(bytes).is_err() {
+            Some(Self::NotUtf8)
+        } else {
+            None
+        }
+    }
+}
+
 /// How a working-copy file looked on disk when it was read: the same stamp
 /// later means the same content. To the second on SSH hosts.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,11 +113,13 @@ pub enum Stamp {
 }
 
 /// A file as read.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenFile {
     pub kind: OpenKind,
     /// A symbolic link: the text is where it points.
     pub link: bool,
+    /// Why its text cannot be typed in.
+    pub read_only: Option<ReadOnly>,
     /// Changes when the content does (`None`: nothing was read).
     pub id: Option<String>,
     pub diff: FileDiff,
@@ -97,6 +135,7 @@ impl OpenFile {
         Self {
             kind,
             link: false,
+            read_only: None,
             id: None,
             diff: FileDiff::default(),
             text: None,
@@ -107,7 +146,12 @@ impl OpenFile {
         }
     }
 
-    fn too_large(bytes: u64) -> Self {
+    /// One that is not there.
+    pub(crate) fn missing() -> Self {
+        Self::new(OpenKind::Missing)
+    }
+
+    pub(crate) fn too_large(bytes: u64) -> Self {
         Self {
             diff: FileDiff::too_large(usize::try_from(bytes).unwrap_or(usize::MAX)),
             ..Self::new(OpenKind::TooLarge { bytes })
@@ -125,6 +169,7 @@ impl OpenFile {
     fn link(target: String, id: String) -> Self {
         Self {
             link: true,
+            read_only: Some(ReadOnly::Link),
             ..Self::text(target.into_bytes(), id, Syntax::plain(), None, &|| false)
         }
     }
@@ -152,7 +197,12 @@ impl OpenFile {
     }
 
     /// The file `bytes` of `path`, with `id` naming the content.
-    fn of_bytes(path: &Path, bytes: Vec<u8>, id: String, stop: &dyn Fn() -> bool) -> Self {
+    pub(crate) fn of_bytes(
+        path: &Path,
+        bytes: Vec<u8>,
+        id: String,
+        stop: &dyn Fn() -> bool,
+    ) -> Self {
         let size = bytes.len() as u64;
         // Not what its name says (a Git LFS pointer): as it reads.
         if let Some(format) = ImageFormat::for_path(path).filter(|f| f.matches(&bytes)) {
@@ -167,6 +217,7 @@ impl OpenFile {
                 ..Self::new(OpenKind::Image)
             };
         }
+        let read_only = ReadOnly::of(&bytes);
         let text = encoding::text_for_diff(bytes);
         if looks_binary(&text) {
             return Self {
@@ -174,15 +225,30 @@ impl OpenFile {
                 ..Self::binary(size)
             };
         }
-        let hints: Vec<String> = text
-            .split(|&b| b == b'\n')
-            .take(HINT_LINES)
-            .map(line_text)
-            .collect();
-        let syntax = Syntax::new(detect(path, hints.first().map(String::as_str)), &hints);
+        let syntax = syntax_of(path, &text);
         let markdown = markdown::file_document(path, &text);
-        Self::text(text, id, syntax, markdown, stop)
+        Self {
+            read_only,
+            ..Self::text(text, id, syntax, markdown, stop)
+        }
     }
+}
+
+/// How the `text` of the file at `path` is coloured.
+pub(crate) fn syntax_of(path: &Path, text: &[u8]) -> Syntax {
+    let hints: Vec<String> = text
+        .split(|&b| b == b'\n')
+        .take(HINT_LINES)
+        .map(line_text)
+        .collect();
+    Syntax::new(detect(path, hints.first().map(String::as_str)), &hints)
+}
+
+/// The [`OpenFile::id`] of a working-copy file that holds `bytes`.
+pub(crate) fn content_id(bytes: &[u8]) -> String {
+    let mut hasher = DefaultHasher::new();
+    hasher.write(bytes);
+    format!("file:{:016x}", hasher.finish())
 }
 
 /// What to read, and what is known of it.
@@ -302,9 +368,7 @@ impl Request {
                 return Ok(self.oversized(&head, meta.len));
             }
             let bytes = files::read(&full).map_err(failed)?;
-            let mut hasher = DefaultHasher::new();
-            hasher.write(&bytes);
-            let id = format!("file:{:016x}", hasher.finish());
+            let id = content_id(&bytes);
             let mut kind = self.kind;
             if kind.is_none() && meta.len <= LINK_BYTES {
                 let entry = backend.entry_at(toplevel, None, &self.path, cancel)?;

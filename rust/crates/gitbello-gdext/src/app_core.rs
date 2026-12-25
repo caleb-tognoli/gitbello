@@ -381,6 +381,45 @@ fn dispatch(core: &mut Gd<Node>, sessions: &[(PathBuf, Gd<RepoSession>)], event:
                 session.emit_signal("repo_search_changed", &[]);
             }
         }
+        RuntimeEvent::UnsavedFilesChanged { repo } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                session.emit_signal("unsaved_files_changed", &[]);
+            }
+        }
+        RuntimeEvent::FilesLeft {
+            repo,
+            undone,
+            written,
+            files,
+        } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let files: Array<VarDictionary> = files
+                    .iter()
+                    .map(|file| {
+                        let error = file.error.as_ref().map(convert::error_dict);
+                        vdict! {
+                            "path" => &path_str(&file.path),
+                            "error" => &error.unwrap_or_default(),
+                        }
+                    })
+                    .collect();
+                let written = i64::try_from(written).unwrap_or(i64::MAX);
+                session.emit_signal(
+                    "files_left",
+                    &[
+                        undone.to_variant(),
+                        written.to_variant(),
+                        files.to_variant(),
+                    ],
+                );
+            }
+        }
+        RuntimeEvent::UnsavedInTheWay { repo, files } => {
+            if let Some(mut session) = find(sessions, &repo) {
+                let files = convert::in_the_way(&files);
+                session.emit_signal("unsaved_in_the_way", &[files.to_variant()]);
+            }
+        }
         RuntimeEvent::RepoSearchPreviewChanged { repo } => {
             if let Some(mut session) = find(sessions, &repo) {
                 session.emit_signal("repo_search_preview_changed", &[]);

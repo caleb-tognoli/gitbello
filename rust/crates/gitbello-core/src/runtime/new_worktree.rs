@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     link_created_branch, normalize, remove_worktree, shelf_refresh, worktree_refresh, RemoteBranch,
-    RepoState, Runtime,
+    RepoState, Runtime, WriteReach,
 };
 use crate::action_log::{Object, ObjectKind};
 use crate::backend::{GitBackend, ProgressSink};
@@ -350,6 +350,7 @@ impl Runtime {
     pub fn undo_new_worktree(&mut self, key: &Path, path: &Path) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
         let created = state.created_at(path)?.clone();
+        self.clear_of_unsaved(key, &WriteReach::Worktrees(vec![path.to_path_buf()]))?;
         let setup = state.new_worktree.setups.get(&path_key(path)).cloned();
         if let Some((job, _)) = &setup {
             self.scheduler.cancel(*job);

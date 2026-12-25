@@ -14,6 +14,12 @@ var open_repo: Callable = Callable()
 ## Brings the window to the front (tests replace it).
 var come_forward: Callable = _come_forward
 
+## Whether something else holds requests back (a question's answer that is
+## still saving).
+var is_held: Callable = func() -> bool: return false
+
+## How many requests to open something came since the app started.
+var _count: int = 0
 var _waiting: Array[Dictionary] = []
 var _opening: bool = false
 
@@ -36,11 +42,19 @@ func add(asked: Array[Dictionary]) -> void:
 	for request: Dictionary in asked:
 		if String(request["kind"]) != "focus":
 			_waiting.append(request)
+			_count += 1
+
+
+## How many requests to open something came since the app started.
+func request_count() -> int:
+	return _count
 
 
 ## Whether a dialog is open over the window (menus and popovers don't
 ## count, nor do the windows that let the main one be used).
 func is_blocked() -> bool:
+	if bool(is_held.call()):
+		return true
 	for node: Node in get_tree().root.find_children("*", "Window", true, false):
 		var window: Window = node as Window
 		if window.visible and window.exclusive and not window is Popup:

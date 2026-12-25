@@ -6,7 +6,7 @@ extends Node
 ## version and the blame of File history, a match and the preview of Search, a
 ## definition; Files opened on the caret's line, a Markdown file's text at a
 ## line; the question before the version switches (from the working copy, from
-## a long branch), then the one about unsaved typing (2x crops); the view as
+## a long branch; 2x crops), and Files opened with unsaved typing kept; the view as
 ## it was left and as a restart brings it back; and Settings → Keyboard with
 ## the shared keys. Each shot prints the view, the version and the tabs. It
 ## builds its repository in `<work>` (an empty folder) and saves the Markdown
@@ -163,7 +163,7 @@ func _question_shots() -> void:
 	Actions.run_action(&"files.open")
 	await _question_shot("switch-version-long-branch", await _asked())
 	_answer(_view.version_question(), false)
-	# Unsaved typing: asked once the version is settled.
+	# Unsaved typing stays, without a question of its own.
 	_view.show_view(WorktreeView.View.CHANGES)
 	var changes: ChangesView = _view.changes()
 	changes.reveal_path("notes.txt")
@@ -178,14 +178,12 @@ func _question_shots() -> void:
 	typed.keycode = KEY_X
 	typed.unicode = 120
 	root.push_input(typed)
-	await _wait(func() -> bool: return changes.unsaved().is_dirty())
+	await _wait(func() -> bool: return changes.unsaved().has_any())
 	Actions.run_action(&"files.open")
 	_answer(await _asked(), true)
 	await _frames(3)
-	await _question_shot("then-unsaved-typing", changes.unsaved().open_dialog())
-	changes.unsaved().answer("cancel")
-	await _shot("cancelled")
-	changes.unsaved().discard()
+	await _shot("unsaved-typing-kept")
+	changes.session.discard_drafts(changes.unsaved().paths())
 
 
 func _restart_shots() -> void:

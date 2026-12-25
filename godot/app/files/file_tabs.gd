@@ -3,6 +3,7 @@ extends Control
 ## The open files of the Files view (docs/FILES_VIEW.md), one tab each on
 ## a row over the file: flat like the repository tabs, the current one joined
 ## to the file under a line in the accent, the preview tab's name in italics.
+## A dot leads the name of a file with unsaved edits (a tab's `unsaved`).
 ## Files of the same name show the folder that tells them apart. A click
 ## shows a file, a double-click keeps the preview tab, a middle click or the
 ## × closes, a drag reorders. When the tabs don't fit, the wheel scrolls the
@@ -23,7 +24,7 @@ const DRAG_THRESHOLD: float = 6.0
 const WHEEL_STEP: float = 60.0
 
 ## `RepoSession.files_tabs()` as last shown, each with the `folder` that tells
-## it from another of its name.
+## it from another of its name, and `unsaved`.
 var _tabs: Array[Dictionary] = []
 ## Each tab's left edge before scrolling, then the last one's right edge.
 var _edges: PackedFloat32Array = PackedFloat32Array([0.0])
@@ -149,6 +150,16 @@ func _name_width(tab: Dictionary) -> float:
 			get_theme_font_size(&"font_size", &"Label")).x)
 
 
+## The unsaved dot's width.
+func _dot_size() -> float:
+	return FileRowPainter.unsaved_dot_size(get_theme_font_size(&"font_size", &"Label"))
+
+
+## The room the unsaved dot takes before the name.
+func _dot_width(tab: Dictionary) -> float:
+	return _dot_size() + float(_const(&"gap")) if bool(tab.get("unsaved", false)) else 0.0
+
+
 func _folder_width(tab: Dictionary) -> float:
 	if String(tab["folder"]).is_empty():
 		return 0.0
@@ -161,8 +172,8 @@ func _measure() -> void:
 	var box: StyleBox = get_theme_stylebox(&"tab_selected", THEME_TYPE)
 	for tab: Dictionary in _tabs:
 		# The × keeps its room on every tab: hovering one moves nothing.
-		var width: float = box.get_minimum_size().x + _name_width(tab) + _folder_width(tab) + float(_const(&"gap")) \
-				+ float(_const(&"close_size"))
+		var width: float = box.get_minimum_size().x + _dot_width(tab) + _name_width(tab) + _folder_width(tab) \
+				+ float(_const(&"gap")) + float(_const(&"close_size"))
 		_edges.append(_edges[-1] + minf(width, float(_const(&"max_tab_width"))))
 	_fit()
 
@@ -257,6 +268,11 @@ func _draw_tab(index: int) -> void:
 	var baseline: float = roundf((size.y + font.get_ascent(font_size) - font.get_descent(font_size)) / 2.0)
 	var x: float = rect.position.x + box.get_margin(SIDE_LEFT)
 	var close_at: Rect2 = close_rect(index)
+	if _dot_width(tab) > 0.0:
+		var radius: float = _dot_size() / 2.0
+		draw_circle(Vector2(x + radius, roundf(size.y / 2.0)), radius,
+				get_theme_color(&"unsaved_color", FileRowPainter.THEME_TYPE) * fade, true, -1.0, true)
+		x += _dot_width(tab)
 	var room: float = close_at.position.x - float(_const(&"gap")) - x
 	var folder_width: float = _folder_width(tab)
 	var name_width: float = minf(_name_width(tab), maxf(room - folder_width, minf(room, 40.0)))
@@ -395,7 +411,22 @@ func _get_tooltip(at_position: Vector2) -> String:
 		return ""
 	if close_rect(index).has_point(at_position):
 		return tr("Close")
-	return String(_tabs[index]["path"])
+	return tooltip_of(_tabs[index])
+
+
+## A tab's tooltip, and its row's in the ▾'s list.
+static func tooltip_of(tab: Dictionary) -> String:
+	var path: String = String(tab["path"])
+	return path + "\n" + String(TranslationServer.translate("Unsaved edits")) if bool(tab.get("unsaved", false)) else path
+
+
+## The files whose names a dot leads, for tests.
+func unsaved_paths() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for tab: Dictionary in _tabs:
+		if bool(tab.get("unsaved", false)):
+			out.append(String(tab["path"]))
+	return out
 
 
 # --- The list of open files ----------------------------------------------------

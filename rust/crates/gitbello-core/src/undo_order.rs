@@ -88,6 +88,12 @@ impl UndoOrder {
         self.entries.push((kind, job));
     }
 
+    /// The job that pushed the newest entry of `kind`.
+    pub fn newest_of(&self, kind: UndoKind) -> Option<JobId> {
+        let mut entries = self.entries.iter().rev();
+        entries.find(|(k, _)| *k == kind).map(|(_, job)| *job)
+    }
+
     /// The newest entry of `kind` was taken off its stack: the job that
     /// pushed it.
     pub fn popped(&mut self, kind: UndoKind) -> Option<JobId> {

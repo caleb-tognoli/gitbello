@@ -9,10 +9,13 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gitbello_core::config::Config;
+use gitbello_core::draft::EditKind;
 use gitbello_core::git::GitRunner;
-use gitbello_core::runtime::{PollIntervals, Runtime, WindowFocus};
-use gitbello_core::ssh;
-use support::rt::poll_until;
+use gitbello_core::jobs::{RefreshKind, RefreshSet};
+use gitbello_core::runtime::{DiffSlot, DraftOp, PollIntervals, Runtime, WindowFocus};
+use gitbello_core::search::{PathFilter, SearchQuery};
+use gitbello_core::ssh::{self, Host};
+use support::rt::{poll_until, succeed};
 use support::{host_url as url, TestRepo};
 
 /// The git commands run after `since`, by name.
@@ -122,4 +125,113 @@ fn a_poll_that_finds_nothing_new_reads_nothing_more() {
             .and_then(|s| s.files_view())
             .is_some_and(|f| f.row_of("build.log").is_some())
     });
+}
+
+/// Two files typed in and saved, held for their undo history: a status after
+/// one changed reads that one again, and after another file did, neither.
+/// Unsaved edits on top of one stay, over a file that changed on disk (that
+/// polls ask for its time: `only_files_edited_out_of_sight_join_a_poll`).
+#[test]
+fn a_status_reads_only_the_held_files_that_changed() {
+    ssh::enable_stand_in();
+    let repo = TestRepo::init();
+    repo.commit(".gitignore", "*.log\n", "ignore");
+    repo.commit("guide.md", "one\n", "first");
+    let mut config = Config::default();
+    config.auto_fetch_minutes = 0;
+    let mut rt = Runtime::with_runner(config, None, repo.app_runner());
+    rt.set_poll_intervals(PollIntervals {
+        ssh_focused: Duration::from_secs(3600),
+        ssh_unfocused: Duration::from_secs(3600),
+        background: Duration::from_secs(3600),
+        ..PollIntervals::default()
+    });
+    for name in ["a.log", "b.log"] {
+        repo.write(name, "needle\n");
+    }
+    let root = url("heldfiles.standin", repo.path());
+    let host = Host::parse("heldfiles.standin").expect("a host name");
+    let key = rt.open(&root);
+    poll_until(&mut rt, |rt, _| {
+        rt.repo(&key).is_some_and(|s| s.status().is_some())
+    });
+    for name in ["a.log", "b.log"] {
+        rt.search_repo(
+            &key,
+            SearchQuery {
+                text: "needle".into(),
+                ignored: true,
+                paths: vec![PathFilter {
+                    path: name.into(),
+                    exclude: false,
+                }],
+                ..SearchQuery::default()
+            },
+        );
+        poll_until(&mut rt, |rt, _| {
+            let search = rt.repo(&key).and_then(|s| s.repo_search());
+            let shown = search.and_then(|s| s.preview());
+            shown.is_some_and(|p| p.path() == Path::new(name))
+                && rt.repo(&key).is_some_and(|s| s.search_editable())
+        });
+        assert!(rt.begin_draft(&key, DiffSlot::Search));
+        poll_until(&mut rt, |rt, _| {
+            rt.repo(&key)
+                .is_some_and(|s| s.draft_status_in(DiffSlot::Search).ready)
+        });
+        let typed = DraftOp::Replace {
+            from: (0, 0),
+            to: (0, 0),
+            text: "!".into(),
+            kind: EditKind::Type,
+        };
+        assert!(rt.edit_draft(&key, typed.clone()).is_some());
+        let job = rt.save_draft(&key, false);
+        succeed(&mut rt, &key, job);
+        if name == "b.log" {
+            assert!(rt.edit_draft(&key, typed).is_some());
+        }
+    }
+    rt.close_search(&key);
+    poll_until(&mut rt, |rt, _| rt.pending_jobs() == 0);
+    let held = |rt: &Runtime, name: &str| {
+        rt.repo(&key)
+            .and_then(|s| s.draft_of(Path::new(name)))
+            .map(|d| String::from_utf8_lossy(&d.file_bytes()).into_owned())
+    };
+    assert_eq!(held(&rt, "a.log").as_deref(), Some("!needle\n"));
+
+    // What a status after `change` read of the held files.
+    let read = |rt: &mut Runtime| -> Vec<&str> {
+        ssh::take_stand_in_requests(&host);
+        rt.refresh(&key, RefreshSet::EMPTY.with(RefreshKind::Status));
+        poll_until(rt, |rt, _| rt.pending_jobs() == 0);
+        let requests = ssh::take_stand_in_requests(&host);
+        let stamps = requests.iter().filter(|r| r.starts_with("gb_stampeach"));
+        assert_eq!(stamps.count(), 1, "{requests:?}");
+        ["a.log", "b.log"]
+            .into_iter()
+            .filter(|name| {
+                let mut reads = requests.iter().filter(|r| r.starts_with("gb_readmany"));
+                reads.any(|r| r.contains(name))
+            })
+            .collect()
+    };
+    // Just written, their times can't tell a later change yet.
+    std::thread::sleep(Duration::from_millis(3100));
+    read(&mut rt);
+    repo.write("guide.md", "two\n");
+    assert_eq!(read(&mut rt), Vec::<&str>::new());
+    repo.write("a.log", "outside\n");
+    assert_eq!(read(&mut rt), ["a.log"]);
+    assert_eq!(held(&rt, "a.log"), None, "no view shows it: it went");
+    let conflicts = |rt: &Runtime| -> Vec<bool> {
+        let files = rt.repo(&key).expect("open").unsaved_files();
+        files.iter().map(|f| f.changed_on_disk).collect()
+    };
+    assert_eq!(conflicts(&rt), [false], "b.log");
+    repo.write("b.log", "outside\n");
+    assert_eq!(read(&mut rt), ["b.log"]);
+    assert_eq!(conflicts(&rt), [true], "b.log");
+    assert_eq!(held(&rt, "b.log").as_deref(), Some("!!needle\n"));
 }

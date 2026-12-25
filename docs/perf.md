@@ -2061,6 +2061,16 @@ each (medians of the runs' medians, worst of all):
 Ten restored tabs add nothing that shows beside the runs' own spread: only the current
 one's file is read.
 
+### Typing in Files
+
+`gitbello-cli draft-bench --work <empty dir>`, release build, alone on the machine, the medians of two runs (15 keys each; one key's call in core, the 3.8 MB file has 140 changed lines):
+
+| A key typed in | Files alone | Changes alone | Changes, Files open too | Files, Changes open too | Changes, Search open too | Search, Changes open too |
+|---|---|---|---|---|---|---|
+| median | 3.3-3.7 ms | 37-38 ms | 36 ms | 34-35 ms | 52-57 ms | 58-59 ms |
+
+Files draws the draft's text alone; what a key costs beside Changes is the diff. The process holds 34 MB, 77 MB with 20 files of 1 MiB unsaved and 74-78 MB with a tab in Files for each: an unsaved file's text is not kept again for its tab.
+
 ## The shown worktree's jobs first
 
 The scheduler starts the reads of the worktree on screen before the other

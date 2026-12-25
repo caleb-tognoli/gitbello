@@ -82,7 +82,7 @@ func run() -> void:
 	expect_eq(Actions.disabled_reason(&"changes.commit"), "Disconnected from box.standin",
 			"the host's actions are greyed")
 	expect_eq(Actions.disabled_reason(&"changes.save_file"), "Disconnected from box.standin", "Save waits for the host")
-	expect(changes.diff_view().editor.editable() and changes.unsaved().is_dirty(), "the typing stays, and goes on")
+	expect(changes.diff_view().editor.editable() and changes.unsaved().has_any(), "the typing stays, and goes on")
 	expect(Actions.is_enabled(&"repo.open_terminal") or Actions.disabled_reason(&"repo.open_terminal") != "Disconnected from box.standin",
 			"Open terminal is not greyed for it")
 	Core.set_ssh_stand_in_down("box.standin", false)
@@ -91,7 +91,7 @@ func run() -> void:
 	expect(Actions.disabled_reason(&"changes.commit") != "Disconnected from box.standin", "the actions are back")
 	expect(await wait_until(func() -> bool: return Actions.is_enabled(&"changes.save_file")), "Save is back")
 	Actions.run_action(&"changes.save_file")
-	expect(await wait_until(func() -> bool: return not changes.unsaved().is_dirty()), "the save lands")
+	expect(await wait_until(func() -> bool: return not changes.unsaved().has_any()), "the save lands")
 	expect_eq(read_file(file), "typed " + before, "Save writes the host's file")
 
 	main.queue_free()

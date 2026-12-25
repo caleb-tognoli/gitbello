@@ -39,7 +39,11 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Files
 - A new view, **Files**, shows the files of the working copy, or of any branch, tag or commit,
   as a tree with a filter, and opens several of them as tabs: text with syntax colours,
-  pictures and Markdown. It is read-only. Open it from the view switch's **⋯** or the palette.
+  pictures and Markdown. Open it from the view switch's **⋯** or the palette.
+- **Type in any text file of the working copy** there, with Find and Replace, Save (Ctrl+S)
+  and undo: the same unsaved text shows in Changes, the conflict resolver and Search. A dot
+  marks the files with unsaved edits, and closing their tabs asks first. A lock marks a file
+  that can't be typed in, with the reason in its tooltip.
 - A file you click opens in one preview tab; Enter or a double-click keeps it open.
 - **Open in Files** (Ctrl+Shift+E), in every file's menu, opens the file in the version you
   are looking at, a shelf's too, on the line under the caret. On a folder it shows the folder
@@ -52,6 +56,27 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - While a file is open in Files, Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+W act on the file tabs.
 - After a restart each worktree's Files comes back with its version, tabs and open folders.
 
+### Typing in files
+- Several files can have unsaved edits at once, and going to another file, view, worktree or
+  tab no longer asks about them: they stay as you left them.
+- **Save all** (Ctrl+Shift+S, also in the File menu) saves every unsaved file of the worktree,
+  as one Edit → Undo step. **Include all moved to Ctrl+Alt+S**; keys you changed stay.
+- A dot in the accent colour before a repository tab's or worktree's name says something there
+  is unsaved; its card says how many files.
+- One question, listing the files, comes before anything that would write over unsaved edits:
+  closing tabs, quitting, moving or deleting a worktree, and git operations such as pull,
+  switch, merge and rebase. **Save all**, **Discard all** or **Cancel**.
+- Ticking a whole file no longer asks to save it, and **Discard** on a file takes its unsaved
+  edits along: Undo brings both back.
+- A file with only unsaved edits is listed in Changes. An ignored file's diff shows its text,
+  with only your unsaved edits marked, instead of every line as added.
+- Ctrl+Z still works on a file you typed in and saved when you come back to it from another
+  file.
+- **Empty files can be typed in.** A new empty file's card in Changes has an **Edit** button.
+- The Markdown preview shows unsaved text, with its changes marked in Changes.
+- With commit groups, a line joins the group whose view you typed it in, even when you save
+  the file from another view; lines typed in Search join a group only right beside its lines.
+
 ### Open from the terminal
 - The **`gitbello`** command opens things in the window already open, or starts gitbello:
   `gitbello` in a repository's folder opens that repository, `gitbello src/main.rs:42` opens
@@ -61,6 +86,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   ([docs/COMMAND.md](docs/COMMAND.md) has macOS).
 - **Only one gitbello runs at a time.** Starting it again brings the open window to the front
   instead of opening a second one, which used to overwrite the first one's settings and tabs.
+- What you ask for while gitbello asks about unsaved edits before quitting opens once you
+  answer, and gitbello stays open.
 
 ### Open files from SSH hosts in your apps
 - **Open** and **Open in ▸** work on files of repositories on SSH hosts: your app gets a copy
@@ -94,7 +121,8 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
   are in the view switch, on Alt+number and in the palette; their settings are in the options
   popovers and the palette.
 - **The worktree row starts with a button** that counts the worktrees without a chip. The
-  count is amber when one of them has changes and red when one has conflicts.
+  count is amber when one of them has changes, blue when one has unsaved edits and red when
+  one has conflicts.
 - **A commit message that doesn't fit** ends in "…" with a **+N lines** chip right after its
   last line. Click the chip for the rest, or scroll.
 - **Enter picks the highlighted row** of the list under Search's and History's fields while
@@ -140,7 +168,6 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 - Selecting a **Folded files** header, or a folder in a list shown as a tree, lists its files
   in place of the diff, with the lines added and removed in each and in total. Click a file to
   go to it. A group's page has a button for **Folded files…**.
-- In Changes, selecting one with unsaved typing in the diff asks to save it first.
 
 ### Search puts whole words first
 - Files that contain the word you search for now come before files with only part of it

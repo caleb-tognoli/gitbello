@@ -282,7 +282,7 @@ func _check_keys() -> void:
 	expect_eq(_view.view, SEARCH if OS.has_feature("macos") else CHANGES, "in the field, where it moves no caret")
 
 
-## Unsaved typing asks; Cancel stays with the list as it was.
+## Unsaved typing stays, without a question.
 func _check_unsaved() -> void:
 	_view.show_view(HISTORY)
 	_view.show_view(CHANGES)
@@ -293,15 +293,11 @@ func _check_unsaved() -> void:
 	diff.grab_focus()
 	type_text("x")
 	var unsaved: UnsavedEdits = _view.changes().unsaved()
-	expect(await wait_until(func() -> bool: return unsaved.is_dirty()), "typed, unsaved")
+	expect(await wait_until(func() -> bool: return unsaved.has_any()), "typed, unsaved")
 	press("Alt+Left")
-	expect(unsaved.open_dialog() != null, "Back asks")
-	unsaved.answer("cancel")
-	expect_eq(_view.view, CHANGES, "Cancel stays")
-	expect(not Actions.is_enabled(&"nav.forward"), "with nothing ahead")
-	press("Alt+Left")
-	unsaved.answer("discard")
-	expect(await wait_until(func() -> bool: return _view.view == HISTORY), "Discard goes back")
+	expect(await wait_until(func() -> bool: return _view.view == HISTORY), "Back goes back")
+	expect(unsaved.open_dialog() == null and unsaved.is_unsaved("app.gd"), "app.gd stays unsaved")
+	_session.discard_drafts(unsaved.paths())
 	expect(Actions.is_enabled(&"nav.forward"), "Changes is ahead")
 
 

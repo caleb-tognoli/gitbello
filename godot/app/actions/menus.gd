@@ -94,12 +94,6 @@ static func changed_file(ignore: Variant, groups: Array = []) -> Array:
 		&"changes.undo_discard"], [&"changes.restore_line_endings", &"changes.restore_bom"]])
 
 
-## The menu of a Changes card kept only for its unsaved typing (its file no
-## longer a change): what works on the file itself.
-static func kept_file() -> Array:
-	return joined([_file_top(), [&"files.open", &"history.of_path"]])
-
-
 ## An ignored file's menu ("Ignored files"): open it or bring it back.
 static func ignored_file() -> Array:
 	return joined([_file_top(&"changes.show_file"), [&"files.open"], [&"changes.stop_ignoring", &"changes.undo_ignore"]])

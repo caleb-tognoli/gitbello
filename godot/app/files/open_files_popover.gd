@@ -1,8 +1,9 @@
 class_name OpenFilesPopover
 extends PopupPanel
 ## The list under the ▾ of the Files view's tabs: every open file in the
-## tabs' order with its folder, a preview tab's name in italics, the current
-## one selected. Up, Down and Enter or a click choose one; Escape closes.
+## tabs' order with its folder, a preview tab's name in italics, a dot before
+## one with unsaved edits, the current one selected. Up, Down and Enter or a
+## click choose one; Escape closes.
 
 ## The tab `id` was chosen.
 signal file_chosen(id: int)
@@ -97,18 +98,24 @@ class Rows:
 		var pad: float = float(get_theme_constant(&"padding", OpenFilesPopover.THEME_TYPE))
 		var path: String = String(tab["path"])
 		var baseline: float = rect.position.y + (rect.size.y + font.get_ascent(font_size) - font.get_descent(font_size)) / 2.0
-		var room: float = rect.size.x - pad * 2.0
+		var left: float = rect.position.x + pad
+		if bool(tab.get("unsaved", false)):
+			var dot: float = FileRowPainter.unsaved_dot_size(font_size)
+			draw_circle(Vector2(left + dot / 2.0, rect.get_center().y), dot / 2.0,
+					get_theme_color(&"unsaved_color", FileRowPainter.THEME_TYPE), true, -1.0, true)
+			left += dot + float(get_theme_constant(&"gap", FileTabs.THEME_TYPE))
+		var room: float = rect.end.x - pad - left
 		var width: float = minf(name_font.get_string_size(path.get_file(), HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x, room)
-		draw_string(name_font, Vector2(rect.position.x + pad, baseline), path.get_file(), HORIZONTAL_ALIGNMENT_LEFT,
+		draw_string(name_font, Vector2(left, baseline), path.get_file(), HORIZONTAL_ALIGNMENT_LEFT,
 				ceilf(width) + 2.0, font_size, get_theme_color(&"font_color", &"Label"))
 		var folder_room: float = room - width - pad
 		if folder_room > pad * 2.0:
 			var measure: Callable = func(text: String) -> float:
 				return font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 			var folder: String = FileRowPainter.left_trimmed(path.get_base_dir(), folder_room, 0, measure)
-			draw_string(font, Vector2(rect.position.x + pad + width + pad, baseline), folder, HORIZONTAL_ALIGNMENT_LEFT, -1,
+			draw_string(font, Vector2(left + width + pad, baseline), folder, HORIZONTAL_ALIGNMENT_LEFT, -1,
 					font_size, FileRowPainter.dir_color(self))
 
 	func _get_tooltip(at_position: Vector2) -> String:
 		var index: int = row_at(at_position)
-		return String(tabs[index]["path"]) if index >= 0 else ""
+		return FileTabs.tooltip_of(tabs[index]) if index >= 0 else ""

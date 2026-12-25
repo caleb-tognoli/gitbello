@@ -29,6 +29,13 @@ func _get_minimum_size() -> Vector2:
 	return Vector2(0.0, maxf(path.get_combined_minimum_size().y, chip.get_combined_minimum_size().y))
 
 
+## Marks the path with `mark` drawn at `mark_size` (null: none).
+func show_mark(mark: Texture2D, mark_size: Vector2) -> void:
+	path.mark_size = mark_size
+	path.mark = mark
+	queue_sort()
+
+
 ## Shows `value` as the path.
 func show_path(value: String) -> void:
 	path.path = value
@@ -41,7 +48,7 @@ func _place() -> void:
 		return
 	var gap: float = float(get_theme_constant(&"separation", &"HeaderRow"))
 	var room: float = maxf(size.x - gap, 0.0)
-	var wanted: float = ceilf(path.full_width()) + 1.0
+	var wanted: float = ceilf(path.full_width() + path.mark_room()) + 1.0
 	var chip_width: float = minf(chip.full_width(), maxf(room - wanted, room * CHIP_SHARE))
 	var path_width: float = minf(wanted, room - chip_width)
 	fit_child_in_rect(path, Rect2(0.0, 0.0, path_width, size.y))

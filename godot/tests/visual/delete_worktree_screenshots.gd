@@ -4,11 +4,14 @@ extends Node
 ## loading spinner) and once it is (ticked, with its remote branch), an
 ## unmerged branch (unticked) and a click right on its check box, a detached
 ## worktree's commits kept as a renamed branch (and unticked: what is lost),
-## a rebasing worktree, Delete branch on the squash-merged branch, and the light theme (checking, with a crop, then checked); then a
-## worktree with changes, dark and light: Shelve changes ticked and not, in
-## Delete worktree and Delete branch, the toast after the delete (2x crop) and the shelf
-## its Show shelf opens. Each shot's line in the log says what the dialog's
-## rows show.
+## a rebasing worktree, Delete branch on the squash-merged branch, and the
+## light theme (checking, with a crop, then checked); then a worktree with
+## changes, dark and light: Shelve changes ticked and not, in Delete worktree
+## and Delete branch, the toast after the delete (2x crop) and the shelf its
+## Show shelf opens; then a worktree with nothing but unsaved typing, dark and
+## light: the question, and Delete worktree and Delete branch after Save, with
+## the saved files on their Shelve changes row (both cancelled). Each shot's
+## line in the log says what the dialog's rows show.
 ## Builds its own repository (with a bare remote) in `--work` and deletes a
 ## worktree there: an empty throwaway folder only, with `GITBELLO_CONFIG`
 ## and `GIT_CONFIG_GLOBAL` set to scratch files.
@@ -125,6 +128,7 @@ func _run() -> void:
 		await _frames(10)
 		await _shelving("" if theme == "dark" else "light-", "wt-login-form" if theme == "dark" else "wt-theme-colors",
 				"login-form" if theme == "dark" else "theme-colors")
+		await _saved_first("" if theme == "dark" else "light-")
 	Actions.run_action(&"view.theme_dark")
 	get_tree().quit(0)
 
@@ -162,6 +166,54 @@ func _shelving(prefix: String, folder: String, branch: String) -> void:
 	await _shot(prefix + "shelf-shown", "%s · %s, %d diff rows" % [changes.selected_shelf().get("name", ""),
 			changes.selected_shelf_file(), changes.diff_view().row_count()])
 	_page.active_view().show_view(WorktreeView.View.HISTORY)
+
+
+## Deleting `wt-squashed`, without changes but for what is typed there: the
+## question, then each form with the files its Save wrote. Puts them back.
+func _saved_first(prefix: String) -> void:
+	_page.show_worktree(String(_worktree("wt-squashed")["path"]))
+	await _until(func() -> bool: return _session().is_ready() and int(_worktree("wt-squashed").get("changed", -1)) == 0)
+	var form: FormDialog = _page.ops().form()
+	var asking: UnsavedEdits = _page.changes().unsaved()
+	var folder: String = _session().repo_path()
+	await _type_in_search("login.txt", "login")
+	_page.ops().remove_worktree(RepoTab.worktree_ref(_worktree("wt-squashed")))
+	await _until(func() -> bool: return asking.open_dialog() != null)
+	await _shot_window(asking.open_dialog(), prefix + "unsaved-asks-first")
+	asking.answer("ok")
+	await _until(func() -> bool: return form.visible and not "Checking…" in form.item_facts("delete_branch"))
+	await _shot_window(form, prefix + "saved-then-delete-worktree")
+	form.hide()
+	await _type_in_search("session.txt", "session")
+	_page.ops().delete_branch("squashed")
+	asking.answer("ok")
+	await _until(func() -> bool: return form.visible and not "Checking…" in form.item_facts("branch"))
+	await _shot_window(form, prefix + "saved-then-delete-branch")
+	form.hide()
+	_git(folder, ["checkout", "-q", "--", "."])
+	_session().refresh()
+	await _until(func() -> bool: return int(_worktree("wt-squashed").get("changed", -1)) == 0)
+	_page.show_worktree(_page.main_worktree())
+	await _until(func() -> bool: return _session().is_ready())
+
+
+## Types at the start of `file` (a match of `text`) in Search's preview.
+func _type_in_search(file: String, text: String) -> void:
+	_page.active_view().open_search(text)
+	var search: SearchView = _page.active_view().search()
+	var line: Callable = func() -> int:
+		for row: int in search.results().row_count():
+			var data: Dictionary = search.results().row_data(row)
+			if String(data.get("path", "")) == file and String(data.get("kind", "")) == "line":
+				return int(data["line"])
+		return -1
+	await _until(func() -> bool: return String(search.info().get("state", "")) == "done" and int(line.call()) >= 0)
+	_session().repo_search_select(int(line.call()))
+	await _until(func() -> bool:
+		return String(_session().repo_search_preview_info().get("path", "")) == file \
+				and _session().draft_begin("search") and bool(_session().draft_status_in("search").get("ready", false)))
+	_session().draft_replace(Vector2i(0, 0), Vector2i(0, 0), "typed ", "type")
+	await _until(func() -> bool: return _page.changes().unsaved().is_unsaved(file))
 
 
 ## Opens the Delete worktree dialog of the worktree in folder `folder` the

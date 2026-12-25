@@ -88,7 +88,7 @@ func run() -> void:
 	expect(page.pending().is_empty(), "a resolver key is free in Changes")
 	expect_eq(Actions.shortcuts(&"changes.undo_discard"), PackedStringArray(["Alt+O"]), "and saves")
 	page.record(&"diff.copy")
-	press("Ctrl+Shift+S", settings)
+	press("Ctrl+Alt+S", settings)
 	await get_tree().process_frame
 	expect_eq(page.pending().get("conflicts", []), [&"changes.include_all"], "the diff sits inside Changes")
 	page.cancel()

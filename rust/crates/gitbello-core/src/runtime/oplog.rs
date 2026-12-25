@@ -93,6 +93,7 @@ impl Runtime {
             .plan
             .clone()
             .filter(|p| p.entry == id && p.block.is_none() && !p.is_empty())?;
+        self.clear_of_unsaved(key, &WriteReach::Repository)?;
         let oplog = Arc::clone(&self.oplog);
         let spec = JobSpec::write(key, RESTORE_JOB_LABEL, RefreshSet::all(), move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
@@ -109,6 +110,7 @@ impl Runtime {
     pub fn undo_restore(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         self.repos.get(key).filter(|s| s.operation.is_none())?;
+        self.clear_of_unsaved(key, &WriteReach::Repository)?;
         let oplog = Arc::clone(&self.oplog);
         let spec = JobSpec::write(key, UNDO_RESTORE_JOB_LABEL, RefreshSet::all(), move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());

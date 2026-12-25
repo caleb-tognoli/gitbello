@@ -222,23 +222,19 @@ func run() -> void:
 	var unsaved: UnsavedEdits = view.unsaved()
 	card_a = await _card(stream, a)
 	await _type(session, stream, card_a, 0, "!")
-	expect(await wait_until(func() -> bool: return unsaved.is_dirty() and card_a.is_unsaved_shown()),
+	expect(await wait_until(func() -> bool: return unsaved.has_any() and card_a.is_unsaved_shown()),
 			"a.txt unsaved, its dot on the card")
-	# F8 into another card asks first; Cancel keeps the draft in a.txt.
+	# F8 goes into another card; a.txt keeps its typing.
 	card_a.view().grab_focus()
 	card_a.view().select_only(card_a.view().find_block_header(-1, true, 0))
 	expect(Actions.run_action(&"conflict.next"), "F8 with unsaved typing")
-	expect(await wait_until(func() -> bool: return _dialog_text(unsaved).contains("|Save|Discard|a.txt")),
-			"F8 into b.txt asks: %s" % _dialog_text(unsaved))
-	unsaved.answer("cancel")
-	expect(await wait_until(func() -> bool: return unsaved.open_dialog() == null), "Cancel closes the question")
-	expect_eq(String(session.draft_status().get("slot", "")), stream.slot_of(stream.panel_of_file(a)), "a.txt keeps the draft")
+	expect(unsaved.open_dialog() == null and unsaved.is_unsaved("a.txt"), "asks nothing")
 
 	# A choice in another card asks nothing: b.txt's block, by its button.
 	card_b = await _card(stream, b)
 	card_b.view().block_action.emit(0, "theirs")
 	expect(await wait_until(func() -> bool: return not _conflicted(stream, b)), "b.txt resolved: %s" % _why(repo, "b.txt"))
-	expect(unsaved.open_dialog() == null and unsaved.is_dirty(), "no question; a.txt still unsaved")
+	expect(unsaved.open_dialog() == null and unsaved.has_any(), "no question; a.txt still unsaved")
 	expect(read_file(repo.path_join("b.txt")).contains("b 2 feat\n"), "theirs written")
 
 	# Both ▾ on a.txt's last block: main first; a choice in the card typed
@@ -256,15 +252,14 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return not _conflicted(stream, a), 10_000), "a.txt resolved: %s" % _why(repo, "a.txt"))
 	var text_a: String = read_file(repo.path_join("a.txt"))
 	expect(text_a.begins_with("a 1!\n") and text_a.contains("a 10 main\na 10 feat\n"), "saved, then both sides: %s" % text_a)
-	expect(not unsaved.is_dirty(), "nothing unsaved")
+	expect(not unsaved.has_any(), "nothing unsaved")
 
 	# Whatever failed above, nothing is left to the tests after this one: no
 	# question open, no unsaved typing, All files off, the tab closed (its
 	# session goes with it).
 	if unsaved.open_dialog() != null:
 		unsaved.answer("cancel")
-	if unsaved.is_dirty():
-		unsaved.discard()
+	session.discard_drafts(unsaved.paths())
 	Actions.run_action(&"changes.all_files")
 	expect(not Core.changes_all_files(), "All files off, saved")
 	if Core.changes_all_files():

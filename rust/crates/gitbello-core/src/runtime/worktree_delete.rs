@@ -78,6 +78,7 @@ impl Runtime {
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         self.repos.get(key).filter(|s| s.is_ready())?;
+        self.clear_of_unsaved(key, &WriteReach::Worktrees(vec![removal.path.clone()]))?;
         let removals = self.removals();
         let refresh = WorktreeRemoval::refresh();
         let gone = vec![removal.path.clone()];

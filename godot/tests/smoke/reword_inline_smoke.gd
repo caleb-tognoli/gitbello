@@ -155,7 +155,7 @@ func run() -> void:
 	# Another view: Discard drops it.
 	view.show_view(WorktreeView.View.CHANGES)
 	expect(await wait_until(func() -> bool: return history.leave_dialog() != null), "another view asks first")
-	expect(view.has_unsaved_edits(), "the worktree counts the edit as unsaved")
+	expect(view.reword_dirty(), "the worktree counts the edit as unsaved")
 	history.answer_leave("discard")
 	expect(await wait_until(func() -> bool: return view.view == WorktreeView.View.CHANGES), "Discard leaves")
 	expect(not header.is_editing(), "without the edit")

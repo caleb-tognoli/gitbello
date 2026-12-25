@@ -4,7 +4,8 @@ extends FileRowPainter
 ## docs/FILES_VIEW.md): a folder with its arrow, icon and name, and the
 ## number of changed files under it in a chip in the changed files' colour; a
 ## file's name in the folder icons' column, with its status icon before it only
-## when it changed. Submodules, repositories inside the folder and links
+## when it changed, and a dot at the row's end while it has unsaved edits
+## (`unsaved`). Submodules, repositories inside the folder and links
 ## have an icon of their own, ignored files are muted, and the row of the
 ## file shown on the right has a faint background.
 
@@ -54,6 +55,10 @@ func draw(canvas: CanvasItem, rect: Rect2, data: Dictionary) -> void:
 	else:
 		x += _draw_file_icons(canvas, rect, x, data, dim)
 	var right: float = rect.end.x - _padding
+	if bool(data.get("unsaved", false)):
+		var dot: float = unsaved_dot_size(_font_size)
+		canvas.draw_circle(Vector2(right - dot / 2.0, rect.get_center().y), dot / 2.0, _unsaved_color, true, -1.0, true)
+		right -= dot + _padding
 	var gap: float = roundf(_padding / 2.0)
 	var changed: int = int(data.get("changed", 0)) if kind == "folder" else 0
 	var chip: String = str(changed) if changed > 0 else ""

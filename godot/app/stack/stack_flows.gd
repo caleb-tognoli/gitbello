@@ -179,6 +179,10 @@ func apply_check(branch: String) -> void:
 ## rebase runs in. A worktree that changed since the check stops it before
 ## anything moves (the core names it in its error): the dialog checks again.
 func apply() -> void:
+	ops.when_clear("stack", PackedStringArray([_branch]), _apply)
+
+
+func _apply() -> void:
 	var branch: String = _branch
 	var job: int = session.restack()
 	if job < 0:

@@ -451,6 +451,7 @@ impl Runtime {
         let history = self.repos.get(key)?.file_history.as_ref()?;
         let version = history.version_of(oid).filter(FileVersion::exists)?;
         let dest = history.request.path.clone();
+        self.clear_of_unsaved(key, &WriteReach::Files(vec![dest.clone()]))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RESTORE_FROM_JOB_LABEL,

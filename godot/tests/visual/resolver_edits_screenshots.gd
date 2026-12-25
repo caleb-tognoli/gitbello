@@ -147,7 +147,7 @@ func _walk_find(theme: String) -> bool:
 		return false
 	await _shot_find("find-after-a-choice", theme, find)
 	_type_at_end("	if health", "  # no health left")
-	if not await _wait(func() -> bool: return _unsaved.is_dirty() and find.match_count() == 6):
+	if not await _wait(func() -> bool: return _unsaved.has_any() and find.match_count() == 6):
 		return false
 	await _shot_find("find-counts-a-typed-line", theme, find)
 	_diff.grab_focus()
@@ -205,7 +205,7 @@ func _shot_find(file_name: String, theme: String, find: DiffFind) -> void:
 	image.save_png(_out.path_join(stem + ".png"))
 	_save_crop(image, find.get_global_rect().grow(8), 2, _out.path_join(stem + "-bar.png"))
 	print("SHOT %s  count=%s matches=%d blocks=%d dirty=%s replacing=%s" % [_out.path_join(stem + ".png"),
-			find.count_text(), find.match_count(), _diff.block_count, _unsaved.is_dirty(), find.is_replacing()])
+			find.count_text(), find.match_count(), _diff.block_count, _unsaved.has_any(), find.is_replacing()])
 
 
 func _walk(theme: String) -> bool:
@@ -214,7 +214,7 @@ func _walk(theme: String) -> bool:
 		return false
 	# Between the blocks: var coins: int = 0 + 10.
 	_type_at_end("var coins", " + 10")
-	if not await _wait(func() -> bool: return _panel.is_unsaved_shown() and _list.unsaved_path == FILE):
+	if not await _wait(func() -> bool: return _panel.is_unsaved_shown() and _list.unsaved_paths() == PackedStringArray([FILE])):
 		return false
 	await _shot("typing-between-the-blocks", theme, true)
 	# Down from the line above the second block lands below it.
@@ -227,13 +227,13 @@ func _walk(theme: String) -> bool:
 	_changes.resolve_block(0, "theirs")
 	await _shot_question("a-choice-asks-to-save-first", theme)
 	_unsaved.answer("ok")
-	if not await _wait(func() -> bool: return _diff.block_count == 1 and not _unsaved.is_dirty()):
+	if not await _wait(func() -> bool: return _diff.block_count == 1 and not _unsaved.has_any()):
 		return false
 	# The line the choice wrote takes typing.
 	if not await _wait(func() -> bool: return _line_of("const SPEED") >= 0):
 		return false
 	_type_at_end("const SPEED", "  # tuned")
-	if not await _wait(func() -> bool: return _unsaved.is_dirty()):
+	if not await _wait(func() -> bool: return _unsaved.has_any()):
 		return false
 	await _shot("the-chosen-line-typed", theme, true)
 	# Side by side: the right side.
@@ -244,7 +244,7 @@ func _walk(theme: String) -> bool:
 	await _shot("side-by-side-the-right-side-typed", theme)
 	_panel.choose_mode("unified")
 	_press("Ctrl+S")
-	if not await _wait(func() -> bool: return not _unsaved.is_dirty() and _session.newest_undo() == "save"):
+	if not await _wait(func() -> bool: return not _unsaved.has_any() and _session.newest_undo() == "save"):
 		return false
 	await _shot("saved-one-block-left", theme, true)
 	var saved: String = FileAccess.get_file_as_string(_work.path_join(theme).path_join(FILE))
@@ -397,7 +397,7 @@ func _shot(file_name: String, theme: String, dots: bool = false, caret: bool = f
 	var caret_line: int = _diff.editor.caret().x
 	print("SHOT %s  caret=%d '%s' blocks=%d dirty=%s dot=%s row_dot=%s" % [_out.path_join(stem + ".png"),
 			caret_line, _session.draft_line_text(caret_line) if caret_line >= 0 else "", _diff.block_count,
-			_unsaved.is_dirty(), _panel.is_unsaved_shown(), _list.unsaved_path])
+			_unsaved.has_any(), _panel.is_unsaved_shown(), _list.unsaved_paths()])
 
 
 ## The open question over the window, with a 2x crop of it.

@@ -22,9 +22,10 @@ use gitbello_core::diff::{
     viewer::{self, Offered},
     DiffContent, DiffKind, FileDiff, LayoutRow, LineKind,
 };
+use gitbello_core::draft::Draft;
 use gitbello_core::file_history::FileVersion;
 use gitbello_core::file_tree::{FileTree, TreeFolder};
-use gitbello_core::files_view::open_file::OpenKind;
+use gitbello_core::files_view::open_file::{OpenKind, ReadOnly};
 use gitbello_core::files_view::tabs::TabId;
 use gitbello_core::files_view::version::Version;
 use gitbello_core::folded::{FoldGroup, FoldedGroup};
@@ -46,10 +47,11 @@ use gitbello_core::repo::{
 use gitbello_core::runtime::ReplaceSummary;
 use gitbello_core::runtime::{
     BlameState, CleanupRow, CompareState, ConflictState, DiffState, FileHistoryState,
-    FileSelection, FilesView, RepoSearch, RepoState, SearchRow, TagRow, WorkingVersion,
+    FileSelection, FilesView, InTheWay, RepoSearch, RepoState, SearchPreview, SearchRow, TagRow,
+    WorkingVersion, WriteReach,
 };
 use gitbello_core::search::{display_ranges, PreviewLoad, SearchLoad};
-use gitbello_core::search_files::preview_replace;
+use gitbello_core::search_files::{preview_replace, ReplaceScope};
 use gitbello_core::sidebar::{operation_label, Badge, BranchNode, LabelKind, RefLabel};
 use gitbello_core::worktrees::{CleanupReason, FinishedWorktree};
 use godot::prelude::*;
@@ -1135,11 +1137,13 @@ pub fn compare_file_row(file: &CompareFile) -> VarDictionary {
 
 /// A Changes view row: `{path, original_path, code, pick, conflicted,
 /// resolved, as_staged, amending, in_original_commit, locked, endings_only,
-/// similarity}` (`similarity` of a rename, -1 otherwise).
+/// unsaved, unsaved_only, similarity}` (`similarity` of a rename, -1 otherwise).
 /// `resolved` marks a file whose conflicts were resolved during the
 /// operation, `locked` a checkbox that shows the index (a merge or
 /// cherry-pick is being committed), `endings_only` a modified file whose
-/// only changes are line endings or the final newline.
+/// only changes are line endings or the final newline, `unsaved` a file with
+/// unsaved edits and `unsaved_only` one listed only for them: git has nothing
+/// to commit of it until it is saved, and an `ignored` one has no check box.
 pub fn change_row(change: &FileChange, state: &RepoState) -> VarDictionary {
     let selection = state.selection();
     let mut row = vdict! {
@@ -1155,6 +1159,8 @@ pub fn change_row(change: &FileChange, state: &RepoState) -> VarDictionary {
         "in_original_commit" => state.in_amended_commit(&change.path),
         "locked" => state.commit_mode().locks_picks(),
         "endings_only" => state.is_endings_only(&change.path),
+        "unsaved" => state.is_unsaved(&change.path),
+        "unsaved_only" => state.is_unsaved_only(&change.path),
     };
     if change.state == FileState::Ignored {
         row.set("ignored", true);
@@ -1854,7 +1860,7 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
 }
 
 /// `{visible, version, name, working, ref, oid, pending, restoring, path, tab,
-/// kind, link, bytes, submodule}` of the Files view. `version` is what
+/// kind, link, read_only, ignored, code, bytes, submodule}` of the Files view. `version` is what
 /// `files_set_version` takes to show it again, `name` what to show (both ""
 /// for the working copy, `working`), `ref` the branch or tag followed and
 /// `oid` the commit (a shelf's stash commit, with `shelf` on); `pending` whether a version asked for is not resolved
@@ -1862,7 +1868,9 @@ pub fn diff_info(state: Option<&DiffState>) -> VarDictionary {
 /// The rest is of the current tab: its `path` and `tab` id (-1 for none),
 /// and the file's `kind`: "" until it is read, `text`, `image`, `binary`,
 /// `too_large` (`bytes` of it), `missing`, `submodule` (at commit
-/// `submodule`) or `repo`; a `link`'s text is where it points, and git
+/// `submodule`) or `repo`; a `link`'s text is where it points. `read_only`
+/// is why the working copy's text can't be typed in (`too_large`, `utf16`,
+/// `not_utf8`, `link`; "" when it can, and in another version). Git
 /// leaves an `ignored` one out, in the working copy. `code` is its status
 /// code (`M`, `?`…, "" for none; a shelf's new file has `?`). Its lines and load state are those of diff slot `files` (`slot_diff_info`, …).
 pub fn files_info(files: Option<&FilesView>) -> VarDictionary {
@@ -1894,6 +1902,7 @@ pub fn files_info(files: Option<&FilesView>) -> VarDictionary {
         "tab" => tab.map_or(-1, |t| tab_id(t.id)),
         "kind" => kind.map_or("", OpenKind::id),
         "link" => files.is_some_and(FilesView::file_is_link),
+        "read_only" => files.and_then(FilesView::file_read_only).map_or("", ReadOnly::id),
         "ignored" => files.is_some_and(FilesView::file_is_ignored),
         "code" => files.map_or("", FilesView::file_code),
         "bytes" => bytes,
@@ -2507,6 +2516,12 @@ pub fn diff_rows(
                 continue;
             }
             LayoutRow::Marker(marker) => marker_line(&marker),
+            LayoutRow::Blank if split => {
+                let line = plain_line(1, 0, 1, b"", &syntax, LineState::default());
+                out.push(&vdict! { "left" => &VarDictionary::new(), "right" => &line });
+                continue;
+            }
+            LayoutRow::Blank => plain_line(1, 0, 1, b"", &syntax, LineState::default()),
         };
         if split {
             // Two dictionaries: marking one side (`mark_found`) leaves the
@@ -3207,7 +3222,7 @@ pub fn search_rows(
         })
         .collect();
     let mut changes = state.search_file_changes(&headers).into_iter();
-    let dirty = state.search_draft_dirty();
+    let working_copy = search.shows_working_copy();
     let file_path = |file: usize| {
         results
             .file(file)
@@ -3238,7 +3253,7 @@ pub fn search_rows(
                     "named" => file.named,
                     "name_only" => file.lines.is_empty() && file.named,
                     "selected" => selected_name == Some(index),
-                    "dirty" => dirty == Some(file.path.as_path()),
+                    "dirty" => working_copy && state.is_unsaved(&file.path),
                 }
             }
             SearchRow::Context(index) => {
@@ -3329,10 +3344,8 @@ pub fn search_preview_info(repo: Option<&RepoState>) -> VarDictionary {
     let draft = repo
         .and_then(RepoState::search_draft)
         .filter(|(path, _)| *path == preview.path());
-    let lines = match draft {
-        Some((_, draft)) => draft.line_count(),
-        None => preview.text().line_count(),
-    };
+    let editable = repo.is_some_and(RepoState::search_editable);
+    let lines = preview_lines(preview, draft.map(|(_, draft)| draft), editable);
     let dirty = repo.and_then(RepoState::search_draft_dirty) == Some(preview.path());
     vdict! {
         "open" => true,
@@ -3343,9 +3356,17 @@ pub fn search_preview_info(repo: Option<&RepoState>) -> VarDictionary {
         "lines" => to_i64(lines),
         "bytes" => bytes,
         "line" => i64::from(line),
-        "editable" => repo.is_some_and(RepoState::search_editable),
+        "editable" => editable,
         "dirty" => dirty,
     }
+}
+
+/// How many lines the preview shows: an empty file that can be typed in has
+/// line 1.
+fn preview_lines(preview: &SearchPreview, draft: Option<&Draft>, editable: bool) -> usize {
+    let lines = draft.map_or_else(|| preview.text().line_count(), Draft::line_count);
+    let empty = editable && matches!(preview.load(), PreviewLoad::Text);
+    lines.max(usize::from(empty))
 }
 
 /// The selected line's number when it is in `path`, else 0.
@@ -3387,7 +3408,7 @@ pub fn search_preview_lines(
     let text = preview.text();
     let syntax = text.syntax();
     let replacer = search.replacer();
-    let total = draft.map_or_else(|| text.line_count(), |d| d.line_count());
+    let total = preview_lines(preview, draft, state.search_editable());
     let end = start.saturating_add(count).min(total);
     for line in start.min(end)..end {
         let number = u32::try_from(line + 1).unwrap_or(u32::MAX);
@@ -3581,4 +3602,51 @@ pub fn restore_plan(plan: &gitbello_core::oplog::RestorePlan) -> VarDictionary {
         "block" => &block,
         "subjects" => &subjects_dict(&plan.subjects),
     }
+}
+
+/// Files whose unsaved edits stand in the way of an operation.
+pub fn in_the_way(files: &[InTheWay]) -> Array<VarDictionary> {
+    files
+        .iter()
+        .map(|found| {
+            vdict! {
+                "repo" => &path_str(&found.repo),
+                "path" => &path_str(&found.file.path),
+                "changed_on_disk" => found.file.changed_on_disk,
+            }
+        })
+        .collect()
+}
+
+/// `reach` with its `names`, as `RepoSession.unsaved_in_reach` takes them.
+pub fn write_reach(reach: &str, names: &PackedStringArray) -> Option<WriteReach> {
+    let texts = || -> Vec<String> { names.as_slice().iter().map(GString::to_string).collect() };
+    let paths = || -> Vec<PathBuf> { texts().into_iter().map(PathBuf::from).collect() };
+    let first = || texts().into_iter().next().unwrap_or_default();
+    Some(match reach {
+        "worktree" => WriteReach::Worktree,
+        "files" => WriteReach::Files(paths()),
+        "worktrees" => WriteReach::Worktrees(paths()),
+        "branches" => WriteReach::Branches(texts()),
+        "stack" => WriteReach::Stack(first()),
+        "repository" => WriteReach::Repository,
+        "shelf" => WriteReach::Shelf(first()),
+        "patch" => WriteReach::Patch,
+        "replace_all" => WriteReach::Replace(ReplaceScope::All),
+        "replace_file" => WriteReach::Replace(ReplaceScope::File(first().parse().ok()?)),
+        "replace_line" => WriteReach::Replace(ReplaceScope::Line(first().parse().ok()?)),
+        "replace_stream" => WriteReach::ReplaceStream,
+        "gitignore" => WriteReach::IgnoreRule(IgnoreTarget::Shared {
+            dir: PathBuf::from(first()),
+        }),
+        "undo_discard" => WriteReach::UndoDiscard,
+        "undo_replace" => WriteReach::UndoReplace,
+        "undo_choice" => WriteReach::UndoChoice,
+        "undo_ignore" => WriteReach::UndoIgnore,
+        "undo_rebase" => WriteReach::UndoRebase,
+        "undo_move" => WriteReach::UndoMove,
+        "undo_fast_forward" => WriteReach::UndoFastForward(first().parse().ok()?),
+        "undo_restack" => WriteReach::UndoRestack(first().parse().ok()?),
+        _ => return None,
+    })
 }

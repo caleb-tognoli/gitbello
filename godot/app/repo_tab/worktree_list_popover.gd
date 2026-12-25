@@ -707,6 +707,9 @@ func _branch_text(wt: Dictionary) -> String:
 
 func _tooltip(wt: Dictionary) -> String:
 	var lines: PackedStringArray = PackedStringArray([String(wt["path"])])
+	var unsaved: String = StatusMarker.unsaved_text(wt)
+	if not unsaved.is_empty():
+		lines.append(unsaved)
 	var changed: int = int(wt["changed"])
 	if changed > 0:
 		lines.append(tr("1 changed file") if changed == 1 else tr("%d changed files") % changed)

@@ -414,15 +414,24 @@ impl Runtime {
         };
         if visible {
             files_view(state).visible = true;
+            // What was typed elsewhere meanwhile.
+            if sync_files_draft(&self.scheduler, &mut self.diff_generation, state) {
+                self.pending.push(RuntimeEvent::DiffChanged {
+                    repo: key.to_path_buf(),
+                    slot: DiffSlot::Files,
+                });
+            }
         } else if let Some(files) = state.files_view.as_mut() {
             files.visible = false;
         }
     }
 
     /// Forgets the Files view: its version, its tree and its open files.
+    /// Unsaved edits stay, as when any view of them goes.
     pub fn close_files(&mut self, key: &Path) {
         if let Some(state) = self.repos.get_mut(key) {
             state.files_view = None;
+            sync_files_draft(&self.scheduler, &mut self.diff_generation, state);
         }
     }
 

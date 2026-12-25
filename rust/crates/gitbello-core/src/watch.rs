@@ -550,6 +550,10 @@ fn worktree_file(target: &WatchTarget, path: &Path) -> Change {
 /// Per repository key, the file its held status waits on.
 type Held = Arc<Mutex<HashMap<PathBuf, PathBuf>>>;
 
+/// Per repository, the files (relative to the worktree) being edited in the
+/// app: their changes count even when git ignores them.
+type Edited = Arc<Mutex<HashMap<PathBuf, HashSet<PathBuf>>>>;
+
 struct Burst {
     /// The worktree its files are relative to.
     worktree: PathBuf,
@@ -659,6 +663,7 @@ pub const PER_FOLDER: bool = cfg!(target_os = "linux");
 pub struct RepoWatcher {
     watches: Watches,
     held: Held,
+    edited: Edited,
     tx: Sender<Message>,
     /// Cancelled when the watcher stops: ends the thread's git calls.
     stop: CancelToken,
@@ -703,8 +708,10 @@ impl RepoWatcher {
             per_folder,
         };
         let held: Held = Arc::default();
+        let edited: Edited = Arc::default();
         let thread_watches = watches.clone();
         let thread_held = Arc::clone(&held);
+        let thread_edited = Arc::clone(&edited);
         let stop = CancelToken::new();
         let thread_stop = stop.clone();
         let thread = thread::Builder::new()
@@ -720,6 +727,7 @@ impl RepoWatcher {
                     targets: &watches.targets,
                     watches: Some(watches),
                     held: &thread_held,
+                    edited: &thread_edited,
                     git: &Asker { backend, stop },
                     walk: walk.as_ref().map(|walk| walk as _),
                     debounce,
@@ -732,6 +740,7 @@ impl RepoWatcher {
         Ok(Self {
             watches,
             held,
+            edited,
             tx,
             stop,
             thread,
@@ -811,6 +820,17 @@ impl RepoWatcher {
             .cloned()
     }
 
+    /// The files of `repo` being edited in the app (relative to the
+    /// worktree): a change of one is reported even when git ignores it.
+    pub fn set_edited_files(&self, repo: &Path, files: HashSet<PathBuf>) {
+        let mut edited = self.edited.lock().unwrap_or_else(PoisonError::into_inner);
+        if files.is_empty() {
+            edited.remove(repo);
+        } else {
+            edited.insert(repo.to_path_buf(), files);
+        }
+    }
+
     pub fn unwatch(&self, repo: &Path) {
         {
             let mut badges = lock(&self.watches.badges);
@@ -818,6 +838,7 @@ impl RepoWatcher {
             badges.changes.remove(repo);
         }
         set_held(&self.held, repo, None);
+        self.set_edited_files(repo, HashSet::new());
         self.watches.remove(repo);
     }
 }
@@ -887,6 +908,7 @@ struct Debouncer<'a> {
     /// Where badge changes go (tests without any have none).
     watches: Option<&'a Watches>,
     held: &'a Mutex<HashMap<PathBuf, PathBuf>>,
+    edited: &'a Mutex<HashMap<PathBuf, HashSet<PathBuf>>>,
     git: &'a dyn AskGit,
     /// Set when watching folder by folder.
     walk: Option<Walk<'a>>,
@@ -1054,6 +1076,14 @@ impl Debouncer<'_> {
         }
     }
 
+    /// Whether one of `files` is being edited in the app.
+    fn is_edited(&self, repo: &Path, files: &HashSet<PathBuf>) -> bool {
+        let edited = self.edited.lock().unwrap_or_else(PoisonError::into_inner);
+        edited
+            .get(repo)
+            .is_some_and(|edited| !edited.is_disjoint(files))
+    }
+
     fn report(&self, repo: &Path, burst: Burst) {
         // Watch the burst's new folders before the refresh reads them, so
         // what is written there next is not missed.
@@ -1086,6 +1116,7 @@ impl Debouncer<'_> {
         if !refresh.contains(RefreshKind::Status)
             && (burst.hold.is_some()
                 || burst.overflow
+                || self.is_edited(repo, &burst.files)
                 || has_unignored(self.git, repo, &burst.files))
         {
             refresh = refresh.with(RefreshKind::Status);
@@ -1482,6 +1513,7 @@ mod tests {
             targets: &targets,
             watches: None,
             held: &held,
+            edited: &Mutex::default(),
             git: &git,
             walk: None,
             debounce: DEBOUNCE,

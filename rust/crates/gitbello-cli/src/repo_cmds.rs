@@ -1285,21 +1285,18 @@ pub fn find(args: &[String]) -> Result<()> {
     if let Some(template) = replace {
         let working = std::fs::read(Path::new(root).join(file))?;
         let base = old.as_ref().map_or(&[][..], OldFile::bytes);
-        let mut draft = gitbello_core::draft::Draft::new(
-            Path::new(file),
-            diff.header.clone(),
-            base,
-            &working,
-            None,
-            None,
-        )
-        .map_err(|e| anyhow::anyhow!("{}", e.message()))?;
+        let unreadable = |e: gitbello_core::draft::DraftError| anyhow::anyhow!("{}", e.message());
+        let mut draft =
+            gitbello_core::draft::Draft::new(Path::new(file), &working).map_err(unreadable)?;
+        let base =
+            gitbello_core::draft::DraftBase::new(diff.header.clone(), base, &draft, None, None)
+                .map_err(unreadable)?;
         let started = std::time::Instant::now();
         let (count, caret) =
             draft.replace_found(&query, &template, None, (0, 0), std::time::Instant::now());
         let replaced = started.elapsed();
         let started = std::time::Instant::now();
-        let rediff = draft.diff();
+        let rediff = draft.diff(&base);
         let diffed = started.elapsed();
         println!(
             "replaced {count} · caret {}:{} · {} lines after · +{} -{}",

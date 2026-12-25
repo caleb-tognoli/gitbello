@@ -3,13 +3,16 @@ extends RefCounted
 ## The one marker vocabulary of worktrees and repositories (UX.md Status
 ## markers), trailing the name on repo tabs, worktree chips, the worktree list
 ## and Home. Highest first: a missing folder, a conflict or operation (in the
-## conflict colour), a lock, changed files (a dot), finished work (a muted
-## merge icon). A repository (its tab, its Home row) shows only a conflict or
-## changed files.
+## conflict colour), unsaved edits (a dot in the accent colour), a lock,
+## changed files (a dot), finished work (a muted merge icon). A repository's
+## tab shows only a conflict, unsaved edits or changed files, its Home row
+## no unsaved edits.
 
 const THEME_TYPE: StringName = &"StatusMarker"
 const MISSING: StringName = &"StatusWarning"
 const CONFLICT: StringName = &"GitConflict"
+## Unsaved edits: a dot, not an icon.
+const UNSAVED: StringName = &"unsaved"
 const LOCKED: StringName = &"Lock"
 ## Changed files: a dot, not an icon.
 const CHANGES: StringName = &"dot"
@@ -22,6 +25,8 @@ static func of_worktree(wt: Dictionary) -> StringName:
 		return MISSING
 	if int(wt.get("conflicts", 0)) > 0 or not String(wt.get("operation", "")).is_empty():
 		return CONFLICT
+	if int(wt.get("unsaved", 0)) > 0:
+		return UNSAVED
 	if bool(wt.get("locked", false)):
 		return LOCKED
 	if int(wt.get("changed", 0)) > 0:
@@ -32,13 +37,15 @@ static func of_worktree(wt: Dictionary) -> StringName:
 
 
 ## A repository's marker from its worktrees: a conflict or operation in any
-## of them, else changed files in any.
+## of them, else unsaved edits, else changed files in any.
 static func of_worktrees(worktrees: Array[Dictionary]) -> StringName:
 	var out: StringName = &""
 	for wt: Dictionary in worktrees:
 		if int(wt.get("conflicts", 0)) > 0 or not String(wt.get("operation", "")).is_empty():
 			return CONFLICT
-		if int(wt.get("changed", 0)) > 0:
+		if int(wt.get("unsaved", 0)) > 0:
+			out = UNSAVED
+		elif int(wt.get("changed", 0)) > 0 and out == &"":
 			out = CHANGES
 	return out
 
@@ -46,6 +53,17 @@ static func of_worktrees(worktrees: Array[Dictionary]) -> StringName:
 ## A repository's marker from Home's summary of it.
 static func of_summary(conflicts: bool, changes: int) -> StringName:
 	return CONFLICT if conflicts else (CHANGES if changes > 0 else &"")
+
+
+## Whether `marker` is a dot, which keeps its own small size.
+static func is_dot(marker: StringName) -> bool:
+	return marker in [UNSAVED, CHANGES]
+
+
+## The card line of a worktree with unsaved edits: "2 unsaved", or "".
+static func unsaved_text(wt: Dictionary) -> String:
+	var files: int = int(wt.get("unsaved", 0))
+	return TranslationServer.translate("%d unsaved") % files if files > 0 else ""
 
 
 ## Whether the row's work is finished: its branch merged, squashed into the
@@ -73,8 +91,9 @@ static func finished_text(wt: Dictionary) -> String:
 static func texture(marker: StringName, from: Control) -> Texture2D:
 	if marker == &"":
 		return null
-	if marker == CHANGES:
-		return AppTheme.dot(from.get_theme_color(&"changes_color", THEME_TYPE))
+	if is_dot(marker):
+		var tint: StringName = &"unsaved_color" if marker == UNSAVED else &"changes_color"
+		return AppTheme.dot(from.get_theme_color(tint, THEME_TYPE))
 	if marker in [CONFLICT, FINISHED]:
 		return AppTheme.tintable_icon(marker)
 	return AppTheme.icon(marker)
@@ -96,7 +115,7 @@ static func show_in(rect: TextureRect, marker: StringName) -> void:
 	rect.texture = texture(marker, rect)
 	rect.modulate = color(marker, rect)
 	rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	rect.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED if marker == CHANGES \
+	rect.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED if is_dot(marker) \
 			else TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	var side: float = float(rect.get_theme_constant(&"size", THEME_TYPE))
 	rect.custom_minimum_size = Vector2(side, side)

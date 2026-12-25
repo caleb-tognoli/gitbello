@@ -2,10 +2,15 @@
 //! [`DiffSlot::Files`]. Only that file is loaded; the ones looked at before
 //! stay in memory up to [`KEPT_BYTES`], so going back to a tab or a version
 //! shows it at once. One of the working copy is checked for changes then,
-//! and after every status refresh while it shows.
+//! and after every status refresh while it shows. One being typed in shows
+//! its draft's text instead ([`OpenFiles::show_draft`]) and is not read here
+//! meanwhile.
 
 use super::*;
-use crate::files_view::open_file::{OpenKind, Opened, Request, Stamp};
+use crate::draft::Draft;
+use crate::files_view::open_file::{
+    content_id, syntax_of, OpenKind, Opened, ReadOnly, Request, Stamp,
+};
 use crate::files_view::saved::Saved;
 use crate::files_view::tabs::{tab_path, TabId, Tabs};
 
@@ -26,6 +31,7 @@ struct Shown {
     /// `None` until it was read.
     kind: Option<OpenKind>,
     link: bool,
+    read_only: Option<ReadOnly>,
     stamp: Option<Stamp>,
     id: Option<String>,
     /// Read whatever its size (Load anyway).
@@ -33,6 +39,17 @@ struct Shown {
     /// It may have changed since it was read.
     stale: bool,
     read: Option<Read<Result<Opened, GitError>>>,
+    /// It shows its draft's text; `id` is not of what it shows then.
+    draft: Option<ShownDraft>,
+}
+
+/// What is known of the draft's text a file shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShownDraft {
+    /// The text is not the file's.
+    unsaved: bool,
+    /// The draft changed since, while the view was hidden.
+    behind: bool,
 }
 
 #[derive(Debug)]
@@ -53,6 +70,8 @@ pub(super) struct OpenFiles {
     kept: Vec<Kept>,
     /// The pictures of the Markdown file shown are to be read.
     pictures: bool,
+    /// Drafts' texts shown so far: names each.
+    drafts: u64,
 }
 
 impl OpenFiles {
@@ -66,8 +85,12 @@ impl OpenFiles {
         if wanted.as_ref() == self.shown.as_ref().map(|s| &s.key) {
             return false;
         }
+        // The draft keeps unsaved text itself: it shows from there again.
+        let draft = self.shown.as_ref().and_then(|s| s.draft);
+        let unsaved = draft.is_some_and(|d| d.unsaved || d.behind);
+        self.show_disk();
         if let (Some(mut shown), Some(mut diff)) = (self.shown.take(), self.diff.take()) {
-            if shown.kind.is_some() {
+            if shown.kind.is_some() && !unsaved {
                 // A read under way ends here: it is due when shown again.
                 shown.stale |= shown.read.take().is_some();
                 diff.images_job = None;
@@ -97,11 +120,13 @@ impl OpenFiles {
             key,
             kind: None,
             link: false,
+            read_only: None,
             stamp: None,
             id: None,
             full: false,
             stale: true,
             read: None,
+            draft: None,
         });
         true
     }
@@ -130,11 +155,89 @@ impl OpenFiles {
         }
     }
 
+    /// The working copy's file that shows.
+    fn working_path(&self) -> Option<&str> {
+        let shown = self.shown.as_ref()?;
+        shown.key.oid.is_none().then_some(shown.key.path.as_str())
+    }
+
+    /// Shows `draft`'s text as the file's; whether that changed anything. A
+    /// file that did not show as text yet takes `generation` for it, and
+    /// waits for one without.
+    fn show_draft(&mut self, draft: &Draft, generation: Option<&mut u64>) -> bool {
+        let (Some(shown), Some(state)) = (self.shown.as_mut(), self.diff.as_mut()) else {
+            return false;
+        };
+        let text_shown = state.shown.is_some() && shown.kind == Some(OpenKind::Text) && !shown.link;
+        if !text_shown && generation.is_none() {
+            shown.draft = Some(ShownDraft {
+                unsaved: draft.is_dirty(),
+                behind: true,
+            });
+            return false;
+        }
+        shown.read = None;
+        shown.stale = false;
+        shown.draft = Some(ShownDraft {
+            unsaved: draft.is_dirty(),
+            behind: false,
+        });
+        let waited = std::mem::take(&mut state.loading) | state.error.take().is_some();
+        let same = |old: &Arc<OldFile>| draft.is_text(old.bytes());
+        if text_shown && state.old.as_ref().is_some_and(same) {
+            return waited;
+        }
+        self.drafts += 1;
+        let id = format!("draft:{}", self.drafts);
+        let bytes = draft.file_bytes();
+        let diff = FileDiff::whole_file(&id);
+        if let (false, Some(generation)) = (text_shown, generation) {
+            shown.kind = Some(OpenKind::Text);
+            shown.link = false;
+            shown.read_only = None;
+            *generation += 1;
+            state.generation = *generation;
+            state.shown = Some(*generation);
+            state.images = None;
+            state.images_for = Some(*generation);
+            state.markdown = None;
+            state.folds.clear();
+            state.syntax = syntax_of(&state.target.path, &bytes);
+            state.states = DiffStates::default();
+            state.states_status = StatesStatus::None;
+            state.expansion.set_whole(true);
+        }
+        state.blank = bytes.is_empty();
+        state.diff = Some(diff);
+        state.old = Some(Arc::new(OldFile::new(id, bytes)));
+        state.relayout();
+        true
+    }
+
+    /// The file on disk shows again, not a draft's text, once it is read;
+    /// whether a draft's text showed. Text the file holds stays without
+    /// another look when the read finds it.
+    fn show_disk(&mut self) -> bool {
+        let (Some(shown), Some(state)) = (self.shown.as_mut(), self.diff.as_ref()) else {
+            return false;
+        };
+        let Some(draft) = shown.draft.take() else {
+            return false;
+        };
+        let old = state.old.as_ref().filter(|_| !draft.unsaved);
+        shown.id = old.map(|old| content_id(old.bytes()));
+        shown.stamp = None;
+        shown.stale = true;
+        true
+    }
+
     /// The working copy may have changed. A commit's file never does, but
     /// reading it can fail.
     pub(super) fn refreshed(&mut self) {
         if let (Some(shown), Some(diff)) = (self.shown.as_mut(), self.diff.as_ref()) {
-            shown.stale |= shown.key.oid.is_none() || diff.error.is_some();
+            // A draft follows its file by itself.
+            let watched = shown.key.oid.is_none() && shown.draft.is_none();
+            shown.stale |= watched || diff.error.is_some();
         }
     }
 
@@ -164,19 +267,23 @@ pub(super) fn advance_open(
     state: &mut RepoState,
     out: &mut Vec<RuntimeEvent>,
 ) {
-    let (Some(files), Some(toplevel)) = (state.files_view.as_mut(), state.toplevel.as_ref()) else {
+    let (Some(files), Some(toplevel)) = (state.files_view.as_mut(), state.toplevel.clone()) else {
         return;
     };
-    if land_shown(&mut files.open, generation) {
+    let landed = land_shown(&mut files.open, generation);
+    if sync_files_draft(scheduler, generation, state) || landed {
         out.push(RuntimeEvent::DiffChanged {
             repo: state.key.clone(),
             slot: DiffSlot::Files,
         });
     }
+    let Some(files) = state.files_view.as_mut() else {
+        return;
+    };
     if !files.visible || files.is_restoring() {
         return;
     }
-    read_shown(scheduler, &state.key, toplevel, files);
+    read_shown(scheduler, &state.key, &toplevel, files);
     let loading = files.open.diff.as_ref().is_none_or(DiffState::is_loading);
     if !loading && std::mem::take(&mut files.open.pictures) {
         submit_markdown_images(scheduler, state, DiffSlot::Files);
@@ -189,7 +296,7 @@ fn read_shown(scheduler: &JobScheduler, key: &Path, toplevel: &Path, files: &mut
     let Some(shown) = files.open.shown.as_mut() else {
         return;
     };
-    if !shown.stale || shown.read.is_some() {
+    if !shown.stale || shown.read.is_some() || shown.draft.is_some() {
         return;
     }
     shown.stale = false;
@@ -243,30 +350,16 @@ fn land_shown(open: &mut OpenFiles, generation: &mut u64) -> bool {
     if file.id.is_none() && shown.kind.as_ref() == Some(&file.kind) {
         return waited;
     }
-    shown.kind = Some(file.kind);
+    shown.kind = Some(file.kind.clone());
     shown.link = file.link;
-    shown.id = file.id;
+    shown.read_only = file.read_only;
+    shown.id.clone_from(&file.id);
+    let empty = file.text.as_ref().is_some_and(|t| t.bytes().is_empty());
     *generation += 1;
-    state.generation = *generation;
-    state.shown = Some(*generation);
-    state.diff = Some(file.diff);
-    state.old = file.text;
-    state.expansion.set_whole(true);
-    state.images = file.images;
-    state.images_for = Some(*generation);
-    state.markdown = file.markdown;
-    state.folds.clear();
-    state.syntax = file.syntax;
-    state.states_status = if file.states.is_some() {
-        StatesStatus::Ready
-    } else {
-        StatesStatus::None
-    };
-    state.states = DiffStates {
-        old: file.states,
-        new: None,
-    };
-    state.relayout();
+    state.show_file(file, *generation);
+    if shown.key.oid.is_none() && !shown.link {
+        state.set_blank(empty);
+    }
     open.pictures = true;
     true
 }
@@ -293,6 +386,82 @@ impl FilesView {
     /// points.
     pub fn file_is_link(&self) -> bool {
         self.open.shown.as_ref().is_some_and(|s| s.link)
+    }
+
+    /// Why the text of the working copy's file cannot be typed in; `None`
+    /// when it can, and for what is no text or another version's.
+    pub fn file_read_only(&self) -> Option<ReadOnly> {
+        let shown = self.open.shown.as_ref()?;
+        let text = shown.key.oid.is_none() && shown.kind == Some(OpenKind::Text);
+        shown.read_only.filter(|_| text)
+    }
+
+    /// The working copy's file that shows (repository-relative).
+    pub(in crate::runtime) fn working_path(&self) -> Option<&str> {
+        self.open.working_path()
+    }
+
+    /// Whether the file that shows is the working copy's, read, and text
+    /// that can be typed in.
+    pub(in crate::runtime) fn takes_typing(&self) -> bool {
+        self.open.working_path().is_some()
+            && self.file_kind() == Some(&OpenKind::Text)
+            && self.file_read_only().is_none()
+    }
+
+    /// The file's text as it is on disk, when that is what shows.
+    pub(in crate::runtime) fn disk_text(&self) -> Option<Arc<OldFile>> {
+        let shown = self.open.shown.as_ref()?;
+        let old = self.open.diff.as_ref()?.old.as_ref();
+        old.filter(|_| self.takes_typing() && shown.draft.is_none())
+            .cloned()
+    }
+
+    /// Whether the file does not show its draft's text as it is now.
+    pub(in crate::runtime) fn is_behind(&self) -> bool {
+        let shown = self.open.shown.as_ref();
+        self.visible && shown.is_some_and(|s| s.draft.is_none_or(|d| d.behind))
+    }
+
+    /// [`OpenFiles::show_draft`]; a hidden view takes it when it shows.
+    pub(in crate::runtime) fn show_draft(
+        &mut self,
+        draft: &Draft,
+        generation: Option<&mut u64>,
+    ) -> bool {
+        if self.visible {
+            return self.open.show_draft(draft, generation);
+        }
+        if let Some(shown) = self.open.shown.as_mut() {
+            shown.draft = Some(ShownDraft {
+                unsaved: draft.is_dirty(),
+                behind: true,
+            });
+        }
+        false
+    }
+
+    /// Shows `text`, what the file last held, and has it read again.
+    pub(in crate::runtime) fn show_last_read(&mut self, text: Option<&Draft>) -> bool {
+        let changed = text.is_some_and(|text| self.open.show_draft(text, None));
+        self.open.show_disk();
+        changed
+    }
+
+    /// [`OpenFiles::show_disk`].
+    pub(in crate::runtime) fn show_disk(&mut self) -> bool {
+        self.open.show_disk()
+    }
+
+    /// The file that shows, to change.
+    pub(in crate::runtime) fn file_mut(&mut self) -> Option<&mut DiffState> {
+        self.open.diff.as_mut()
+    }
+
+    /// Makes the current tab stay; whether it was the preview tab.
+    pub(in crate::runtime) fn keep_current_tab(&mut self) -> bool {
+        let current = self.open.tabs.current().map(|tab| tab.id);
+        current.is_some_and(|tab| self.open.tabs.keep(tab))
     }
 
     /// Whether git ignores the current tab's file, whatever rows the tree
@@ -495,6 +664,7 @@ impl Runtime {
             opens: Vec::new(),
         });
         files.rebuild();
+        sync_files_draft(&self.scheduler, &mut self.diff_generation, state);
         self.version_asked(key);
     }
 
@@ -509,7 +679,8 @@ impl Runtime {
             return;
         }
         let repo = key.to_path_buf();
-        if files.show_current() {
+        let another = files.show_current();
+        if sync_files_draft(&self.scheduler, &mut self.diff_generation, state) || another {
             self.pending.push(RuntimeEvent::DiffChanged {
                 repo: repo.clone(),
                 slot: DiffSlot::Files,

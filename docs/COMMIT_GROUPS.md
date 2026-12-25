@@ -64,8 +64,8 @@ With groups, the Changes view shows one group at a time: the picked chip's.
 - The check boxes become **number buttons**: the group's number on the list's
   rows, the header and the diff's lines (and the All files cards). A click,
   Space or Enter opens **Move to group** for that file, line or selection;
-  the header's moves every file listed. Unsaved typing in the file is saved
-  (or asked about) first.
+  the header's moves every file listed. For lines, unsaved typing in the file is
+  saved (or asked about) first.
 - **Ungrouped** shows the lines no group holds, with a muted dash for the
   buttons; the commit box is greyed and empty there (Commit still commits the
   groups with their stored messages).
@@ -83,6 +83,14 @@ block touches only one other group's lines: then it joins that group. Outside
 a group view (edits made on disk, Ungrouped's view), a new line joins a group
 only when the block around it is all that group's lines; other new lines and
 new files stay ungrouped.
+
+A line counts as typed where the caret was, not where the file was saved: a
+file typed in group 1's view, then in group 2's and then in Search is saved
+once, and its lines join group 1, group 2 and none. Until the save, a group's
+view shows every line typed in the file as its own. Typing that goes back and
+forth between views more than 16 times before a save (or a file whose texts
+between them pass 16 MB) counts its oldest lines as typed in the view that came
+next. A file a group holds whole stays whole, wherever it was typed in.
 
 ## Committing
 

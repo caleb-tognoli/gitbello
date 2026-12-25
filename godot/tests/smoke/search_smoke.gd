@@ -422,8 +422,8 @@ func run() -> void:
 	Actions.run_action(&"repo.refresh")
 
 	# Typing in the preview: the draft takes the working copy's file, the
-	# typed match is listed, the dots; a match in another file asks (Cancel
-	# stays); Save file saves; the replacements are not the file's columns;
+	# typed match is listed, the dots; another file's match leaves the
+	# typing as it is; Save file saves; the replacements are not the file's columns;
 	# a commit's preview takes no typing.
 	var typed: String = repo.path_join("typed.txt")
 	var other: String = repo.path_join("other.txt")
@@ -451,11 +451,15 @@ func run() -> void:
 	expect(bool(list.row_data(_row_of_path(list, "typed.txt", "file")).get("dirty", false)), "and on its header")
 	expect(Actions.is_enabled(&"changes.save_file"), "Save file is offered in Search")
 	list.line_selected.emit(int(list.row_data(_row_of_path(list, "other.txt", "line"))["line"]))
-	expect(await wait_until(func() -> bool: return unsaved.open_dialog() != null), "a match in other.txt asks")
-	unsaved.answer("cancel")
+	expect(await wait_until(func() -> bool: return _selected_path(session) == "other.txt"), "a match in other.txt shows")
+	expect(unsaved.open_dialog() == null and unsaved.is_unsaved("typed.txt"), "typed.txt stays unsaved, without a question")
+	list.reload(list.row_count())
+	expect(bool(list.row_data(_row_of_path(list, "typed.txt", "file")).get("dirty", false)), "its dot stays")
+	expect(not bool(list.row_data(_row_of_path(list, "other.txt", "file")).get("dirty", false)), "other.txt has none")
+	list.line_selected.emit(int(list.row_data(_row_of_path(list, "typed.txt", "line"))["line"]))
 	expect(await wait_until(func() -> bool:
-		return _selected_path(session) == "typed.txt"), "Cancel selects typed.txt again")
-	expect_eq(String(session.repo_search_preview_info().get("path", "")), "typed.txt", "the preview stays on it")
+		return String(session.repo_search_preview_info().get("path", "")) == "typed.txt" \
+				and Actions.is_enabled(&"changes.save_file")), "back on typed.txt")
 	expect(Actions.run_action(&"changes.save_file"), "Save file runs")
 	expect(await wait_until(func() -> bool: return read_file(typed) == "alpha alpha one\n"), "Ctrl+S saved typed.txt")
 	expect(await wait_until(func() -> bool: return not search.unsaved_dot_shown()), "the dot goes")

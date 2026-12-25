@@ -74,6 +74,12 @@ pub fn set_stand_in_down(host: &Host, down: bool) {
     }
 }
 
+/// The requests [`run`] made to stand-in `host` since the last call, which
+/// starts recording them (tests only).
+pub fn take_stand_in_requests(host: &Host) -> Vec<String> {
+    standin::take_requests(host)
+}
+
 /// Puts every stand-in host up again, connecting at once (the smoke runner
 /// between tests).
 pub fn reset_stand_in() {
@@ -251,6 +257,9 @@ pub fn run(
     cancel: Option<&CancelToken>,
     on_stderr: &mut dyn FnMut(&[u8]),
 ) -> Result<RemoteOutput, RemoteError> {
+    if transport::is_stand_in(host) {
+        standin::note(host, code);
+    }
     let mut lease = checkout(host, cancel)?;
     let mut exchange = begin(&mut lease, code, stdin)?;
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());

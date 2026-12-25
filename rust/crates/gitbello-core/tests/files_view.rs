@@ -443,7 +443,12 @@ fn file(rt: &Runtime, key: &Path) -> String {
             .collect(),
         None => Vec::new(),
     };
-    assert_eq!(shown.layout().row_count(false), text.len());
+    // An empty file of the working copy has its line 1 to type in.
+    let empty = *kind == OpenKind::Text && text.is_empty() && files.version().is_working_copy();
+    assert_eq!(
+        shown.layout().row_count(false),
+        text.len() + usize::from(empty)
+    );
     if *kind != OpenKind::Text {
         return format!("<{}>", kind.id());
     }
@@ -748,7 +753,7 @@ fn every_kind_of_file_opens_as_what_it_is() {
 }
 
 #[test]
-fn an_open_file_is_never_written_from() {
+fn an_open_file_takes_typing_and_nothing_else() {
     let repo = TestRepo::init();
     repo.commit("a.txt", "one\ntwo\n", "a");
     repo.write("a.txt", "one\nchanged\nadded\n");
@@ -769,7 +774,8 @@ fn an_open_file_is_never_written_from() {
         assert!(state.line_picks(slot).is_empty());
         assert!(!state.as_staged_in(slot));
         assert!(!state.can_shelve_lines_in(slot));
-        assert!(!state.draft_editable_in(slot));
+        // Typing is for the working copy's (tests/files_editing.rs).
+        assert_eq!(state.draft_editable_in(slot), !commit);
         assert!(state.conflict_in(slot).is_none());
         for mode in modes {
             assert!(!state.can_apply_lines_in(slot, mode));
@@ -781,9 +787,9 @@ fn an_open_file_is_never_written_from() {
         for target in [MoveTarget::NewGroup, MoveTarget::Ungrouped] {
             assert!(!rt.move_lines_in(&key, slot, target, &[1, 2]));
         }
-        assert!(!rt.begin_draft(&key, slot));
+        assert_eq!(rt.begin_draft(&key, slot), !commit);
         let drafted = rt.repo(&key).expect("open").draft_status().target;
-        assert_ne!(drafted, Some(slot));
+        assert_eq!(drafted == Some(slot), !commit);
         // What changes a diff's own rows leaves the file whole.
         rt.show_whole_diff(&key, slot, false);
         rt.show_whitespace(&key, slot);

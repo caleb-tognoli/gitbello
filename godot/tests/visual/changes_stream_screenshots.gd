@@ -9,13 +9,12 @@ extends Node
 ## match), Replace all's toast (then undone), a refresh adding a
 ## card above and below the top one and dropping one (before, after), a
 ## commit of the top card's file and the one above it, the view moving
-## onto the next card (before, after), the
-## Save / Discard / Cancel question before turning on (drawn in), typing
-## in a card (the dot on its header and row, 2x crops), the question a
-## click in another card asks (drawn in), Find counting the unsaved text,
-## the caret crossed into the card above after Save, side by side, a file
-## reverted outside kept as a card with the changed-on-disk strip (2x crop)
-## and its file-only menu (drawn in), conflicts in cards (the resolver
+## onto the next card (before, after), the mode
+## turned on with unsaved typing kept, typing in a card (the dot on its
+## header and row, 2x crops), two cards unsaved, Find counting the unsaved
+## text, the caret crossed into the card above, side by side, a file
+## reverted outside kept as a row and a card with the changed-on-disk
+## strip (2x crop), conflicts in cards (the resolver
 ## cards with a 2x crop of a bar, Find across files counting their rows and
 ## F3 into the next resolver card, Open resolver, F8 into the next card and
 ## onto a card without blocks, a binary image's card, a choice's strip,
@@ -23,7 +22,7 @@ extends Node
 ## Show base with a base beside a card without one (git's default markers,
 ## 2x crop), a block's menu drawn in, a 3x crop of the strip's conflict
 ## marks, Both ▾ drawn in, typing in a resolver card (2x crop of its dot)
-## and the question F8 into another card then asks (drawn in)), then the
+## and F8 going on into another card), then the
 ## minimum window width: the changes, then the conflict cards (a.txt's bar
 ## with a 2x crop, the modify/delete card's buttons). Each shot prints the top card, the
 ## selected file, the cards on screen with their check boxes (and a
@@ -220,22 +219,23 @@ func _walk(repo: String, conflicted: String, prefix: String) -> bool:
 		return false
 	await _shot(prefix + "commit-two-after")
 
-	# Turning on with unsaved typing asks first.
+	# Turning on keeps unsaved typing.
 	Actions.run_action(&"changes.all_files")
 	list.select_only(_session.change_index("src/player.gd"))
 	if not await _wait(func() -> bool: return bool(_session.draft_status().get("ready", false))):
 		return false
 	_session.draft_replace(Vector2i(0, 0), Vector2i(0, 0), "# edited\n", "type")
-	if not await _wait(func() -> bool: return _view.unsaved().is_dirty()):
+	if not await _wait(func() -> bool: return _view.unsaved().has_any()):
 		return false
 	Actions.run_action(&"changes.all_files")
-	var dialog: FormDialog = _view.unsaved().open_dialog()
-	if dialog != null:
-		_anchor = Vector2(450.0, 300.0)
-		await _popup_shot(dialog, prefix + "unsaved-question")
-		_view.unsaved().answer("discard")
 	if not await _wait(func() -> bool: return _view.changes_all_files() and _top_ready()):
 		return false
+	await _shot(prefix + "turned-on-with-unsaved-typing")
+	_session.discard_drafts(_view.unsaved().paths())
+	if not await _wait(func() -> bool: return not _view.unsaved().has_any() and _top_ready()):
+		return false
+	# The card is read again without the typing: a click before that is lost.
+	await _settle()
 
 	if not await _typing(repo, prefix):
 		return false
@@ -412,7 +412,7 @@ func _conflicts(conflicted: String, prefix: String) -> bool:
 		return false
 	_key(KEY_END)
 	_type(" typed")
-	if not await _wait(func() -> bool: return _view.unsaved().is_dirty() and a.is_unsaved_shown()):
+	if not await _wait(func() -> bool: return _view.unsaved().has_any() and a.is_unsaved_shown()):
 		return false
 	await _shot(prefix + "typing-in-a-resolver-card")
 	var top: Rect2 = a.header_panel().get_global_rect()
@@ -420,12 +420,9 @@ func _conflicts(conflicted: String, prefix: String) -> bool:
 			"%02d-%sresolver-card-dot-2x.png" % [_step, prefix])
 	a.view().select_only(a.view().find_block_header(-1, true, 0))
 	Actions.run_action(&"conflict.next")
-	if not await _wait(func() -> bool: return _view.unsaved().open_dialog() != null):
-		return false
-	_anchor = Vector2(450.0, 300.0)
-	await _popup_shot(_view.unsaved().open_dialog(), prefix + "f8-asks-with-unsaved-typing")
-	_view.unsaved().answer("discard")
-	return await _wait(func() -> bool: return not _view.unsaved().is_dirty())
+	await _shot(prefix + "f8-goes-on-with-unsaved-typing")
+	_session.discard_drafts(_view.unsaved().paths())
+	return await _wait(func() -> bool: return not _view.unsaved().has_any())
 
 
 ## The conflict cards at the minimum window width: a.txt's bar and a block
@@ -479,9 +476,8 @@ func _cursor_block(path: String) -> int:
 	return panel.view().row_block(panel.view().cursor)
 
 
-## Typing in cards: player.gd typed in, the question a click in level.gd
-## asks, Find counting the typing, Save crossing up into level.gd, side by
-## side, and player.gd reverted outside under unsaved typing.
+## Typing in cards: player.gd typed in, then level.gd too, Find counting the
+## typing, the caret crossing up into level.gd, side by side, and player.gd reverted outside under unsaved typing.
 func _typing(repo: String, prefix: String) -> bool:
 	var list: ChangeList = _view.list()
 	var player: DiffPanel = await _card("src/player.gd")
@@ -492,8 +488,8 @@ func _typing(repo: String, prefix: String) -> bool:
 		return false
 	_key(KEY_END)
 	_type("  # tuned by hand")
-	if not await _wait(func() -> bool: return _view.unsaved().is_dirty() and player.is_unsaved_shown() \
-			and list.unsaved_path == "src/player.gd"):
+	if not await _wait(func() -> bool: return _view.unsaved().has_any() and player.is_unsaved_shown() \
+			and list.unsaved_paths() == PackedStringArray(["src/player.gd"])):
 		return false
 	await _shot(prefix + "card-typing")
 	var image: Image = get_viewport().get_texture().get_image()
@@ -505,19 +501,19 @@ func _typing(repo: String, prefix: String) -> bool:
 	_crop(image, Rect2(rows.position.x, rows.position.y + at_row - 4.0, rows.size.x, list.row_height() + 8.0), 2,
 			"%02d-%srow-typing-dot-2x.png" % [_step, prefix])
 
-	# A click in another card asks.
+	# A click in another card takes it too: two files unsaved.
 	var level: DiffPanel = await _card("src/level.gd")
 	if level == null:
 		return false
-	_click(level, 4)
-	var dialog: FormDialog = _view.unsaved().open_dialog()
-	if dialog == null:
-		printerr("changes_stream_screenshots: no question on a click in another card")
-		get_tree().quit(1)
+	_click(level, _changed_row(level.view()))
+	if not await _wait(func() -> bool: return _stream.typing_in(level) and bool(_session.draft_status().get("ready", false))):
 		return false
-	_anchor = Vector2(450.0, 300.0)
-	await _popup_shot(dialog, prefix + "card-question")
-	_view.unsaved().answer("cancel")
+	_key(KEY_END)
+	_type("  # too")
+	if not await _wait(func() -> bool: return _view.unsaved().paths().size() == 2):
+		return false
+	await _shot(prefix + "two-cards-unsaved")
+	_session.discard_drafts(PackedStringArray(["src/level.gd"]))
 
 	# Find counts the unsaved text.
 	player = await _card("src/player.gd")
@@ -530,20 +526,22 @@ func _typing(repo: String, prefix: String) -> bool:
 	await _shot(prefix + "find-counts-unsaved-typing")
 	bar.close()
 
-	# Save, crossing up from player.gd's first line into level.gd.
+	# Crossing up from player.gd's first line into level.gd.
 	player = await _card("src/player.gd")
+	_click(player, _changed_row(player.view()))
+	await _settle()
 	player.view().editor.place(Vector2i(0, 6))
 	await _settle()
 	player.view().grab_focus()
 	_key(KEY_UP)
-	dialog = _view.unsaved().open_dialog()
-	if dialog != null:
-		_view.unsaved().answer("ok")
 	if not await _wait(func() -> bool:
 		var card: DiffPanel = _stream.panel_of_file(_stream.file_of_path("src/level.gd"))
-		return card != null and _stream.typing_in(card) and not _view.unsaved().is_dirty()):
+		return card != null and _stream.typing_in(card)):
 		return false
-	await _shot(prefix + "saved-and-crossed-into-level")
+	await _shot(prefix + "crossed-into-level")
+	Actions.run_action(&"changes.save_all")
+	if not await _wait(func() -> bool: return not _view.unsaved().has_any()):
+		return false
 
 	# Side by side.
 	player = await _card("src/player.gd")
@@ -558,17 +556,17 @@ func _typing(repo: String, prefix: String) -> bool:
 		return false
 	_key(KEY_END)
 	_type(" again")
-	if not await _wait(func() -> bool: return _view.unsaved().is_dirty()):
+	if not await _wait(func() -> bool: return _view.unsaved().has_any()):
 		return false
 	await _shot(prefix + "side-by-side-typing")
 	player.choose_mode("unified")
 
-	# Reverted outside under the typing: the card stays, without its box.
+	# Reverted outside under the typing: the row and the card stay.
 	_write(repo, "src/player.gd", _script("Player", 50, -1))
 	_session.refresh()
 	if not await _wait(func() -> bool:
 		var card: DiffPanel = _stream.panel_of_file(_stream.file_of_path("src/player.gd"))
-		return _session.change_index("src/player.gd") < 0 and card != null and not card.disk_bar_text().is_empty()):
+		return card != null and not card.disk_bar_text().is_empty()):
 		return false
 	player = await _card("src/player.gd")
 	await _shot(prefix + "kept-card-changed-on-disk")
@@ -576,19 +574,14 @@ func _typing(repo: String, prefix: String) -> bool:
 	header = player.header_panel().get_global_rect()
 	_crop(image, Rect2(header.position.x, header.position.y, minf(900.0, header.size.x), 90.0), 2,
 			"%02d-%skept-card-strip-2x.png" % [_step, prefix])
-	var below: Vector2 = Vector2(160.0, player.header_height() + player.card_disk_room())
-	_anchor = player.header_panel().global_position + below
-	player.header_menu_requested.emit(player.header_panel().get_screen_position() + below)
-	await _popup_shot(_view.context_menu(), prefix + "kept-card-menu")
-	_view.context_menu().hide()
 	_stream.disk_action.emit(player, "reload")
-	if not await _wait(func() -> bool: return not _has("src/player.gd") and not _view.unsaved().is_dirty()):
+	if not await _wait(func() -> bool: return not _has("src/player.gd") and not _view.unsaved().has_any()):
 		return false
 	return true
 
 
 ## A click on `row` of `panel`'s card: its text caret, once it holds the
-## draft (asking first when another card has unsaved typing).
+## draft.
 func _click(panel: DiffPanel, row: int) -> void:
 	var view: DiffView = panel.view()
 	view.grab_focus()

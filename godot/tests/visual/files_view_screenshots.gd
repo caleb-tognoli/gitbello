@@ -205,7 +205,7 @@ func _text_shots() -> void:
 
 func _card_shots() -> void:
 	for entry: Array in [["art/font.bin", "card-binary"], ["data/orders.csv", "card-large"], ["vendor/kit", "card-submodule"],
-			["tools/scratch", "card-repository"], ["src/removed.gd", "card-deleted"], ["src/empty.gd", "card-empty-file"]]:
+			["tools/scratch", "card-repository"], ["src/removed.gd", "card-deleted"], ["src/empty.gd", "empty-file"]]:
 		_files.open_file(String(entry[0]), false)
 		await _wait(func() -> bool:
 			return _files.current_path() == String(entry[0]) and not String(_files.info()["kind"]).is_empty())

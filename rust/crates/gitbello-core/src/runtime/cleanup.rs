@@ -176,11 +176,14 @@ pub struct CleanupScope {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CleanupPick {
     pub folders: Vec<PathBuf>,
+    /// The folders whose changes the user was asked about: these go, or on a
+    /// shelf with `shelve`. git refuses to delete any other with changes.
+    pub changed: Vec<PathBuf>,
     pub branches: Vec<String>,
     /// Remote branches as `origin/topic`.
     pub remotes: Vec<String>,
     pub shelves: Vec<String>,
-    /// Put the folders' changes on a shelf first (else they are lost).
+    /// Put the changes of `changed` on a shelf first (else they are lost).
     pub shelve: bool,
 }
 
@@ -309,8 +312,10 @@ impl Runtime {
     /// moved since the last fetch is refused), the local branches, the
     /// shelves. A branch stays when its worktree or its remote branch does.
     /// Goes on past a failure: [`RepoState::cleaned_up`] says what went and
-    /// what stayed. Label [`CLEANUP_JOB_LABEL`].
+    /// what stayed. `None` while unsaved edits are in one of the worktrees,
+    /// missing ones included. Label [`CLEANUP_JOB_LABEL`].
     pub fn clean_up(&mut self, key: &Path, pick: CleanupPick) -> Option<JobId> {
+        self.clear_of_unsaved(key, &WriteReach::Worktrees(pick.folders.clone()))?;
         self.stop_cleanup(key);
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
         let toplevel = state.toplevel.clone()?;
@@ -955,12 +960,13 @@ impl CleanupPlan {
                 .as_ref()
                 .filter(|f| pick.folders.contains(&f.path))
             {
+                // As asked about, not as scanned: saving unsaved edits changes
+                // a folder that was clean then.
+                let changed = pick.changed.contains(&f.path);
                 let removal = WorktreeRemoval {
                     path: f.path.clone(),
-                    // Changes made since the scan stop a delete that was
-                    // clean then.
-                    force: f.changed > 0 || f.locked,
-                    shelve: pick.shelve && f.changed > 0,
+                    force: changed || f.locked,
+                    shelve: pick.shelve && changed,
                 };
                 plan.folders.push((removal, name.clone()));
             }

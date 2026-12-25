@@ -1073,6 +1073,9 @@ static func _add_shell(theme: Theme, p: Palette) -> void:
 	# Delete forms: as narrow as their rows
 	theme.set_constant(&"narrow_width", &"FormDialog", 360)
 	theme.set_constant(&"wide_width", &"FormDialog", 680)
+	# A repository's name over its files in a list of items.
+	theme.set_type_variation(&"FormHeading", &"Label")
+	theme.set_font(&"font", &"FormHeading", bold_font())
 	theme.set_constant(&"label_width", &"FormDialog", 140)
 	theme.set_constant(&"text_height", &"FormDialog", 90)
 	# New worktree's rows under the branch field: about six.
@@ -1771,6 +1774,7 @@ static func _add_shell_p2(theme: Theme, p: Palette) -> void:
 	# The status markers after a repo tab's, chip's or Home row's name
 	# (StatusMarker, UX.md Status markers)
 	theme.set_color(&"conflict_color", &"StatusMarker", p.error)
+	theme.set_color(&"unsaved_color", &"StatusMarker", p.accent)
 	theme.set_color(&"changes_color", &"StatusMarker", p.modified)
 	theme.set_color(&"finished_color", &"StatusMarker", p.text_muted)
 	theme.set_constant(&"size", &"StatusMarker", 12)

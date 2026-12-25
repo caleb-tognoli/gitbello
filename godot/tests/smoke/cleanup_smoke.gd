@@ -1,9 +1,9 @@
 extends SmokeTest
 ## Repository → Clean up… (docs/CLEANUP.md) on a repository it builds: the
 ## sections with what starts on, chips and boxes (a folder kept keeps its
-## branch), the filter and Delete's count; the question about local changes
-## (cancelled, Shelve and delete, Discard and delete); the toast, the closed
-## views and Edit → Undo; nothing left. What is offered and what git ends up
+## branch), the filter and Delete's count; the question about unsaved edits
+## (cancelled, saved), then the one about local changes (cancelled, Shelve
+## and delete, Discard and delete); the toast, the closed views and Edit → Undo; nothing left. What is offered and what git ends up
 ## with are core's (`cleanup`). Skipped without `--fixtures`.
 
 const MAIN: PackedScene = preload("res://app/main/main.tscn")
@@ -26,6 +26,8 @@ func run() -> void:
 	expect(await wait_until(func() -> bool: return session.is_ready() and session.worktrees().size() == 6),
 			"the five linked worktrees are listed")
 	expect(page.show_worktree(work.path_join("topic")), "a finished worktree has a view")
+	expect(await wait_until(func() -> bool: return page.active_view().session.is_ready()), "it loads")
+	await _type_in_search(page)
 	expect(page.show_worktree(repo), "back to the main one")
 	expect(await wait_until(func() -> bool: return page.session.is_ready() and page.views().size() == 2), "two views")
 	session = page.session
@@ -86,26 +88,40 @@ func _filter(window: CleanupDialog) -> void:
 	window.filter_field().changed.emit()
 
 
-## With local changes Delete asks; Shelve and delete does both.
+## Delete asks about unsaved edits, then about local changes, the file just
+## saved among them; Shelve and delete does both.
 func _shelve(page: RepoTab, window: CleanupDialog, toasts: Toasts) -> void:
 	var session: RepoSession = page.session
+	var question: FormDialog = page.ops().confirm_dialog()
+	var unsaved: UnsavedEdits = page.changes().unsaved()
 	window.line_with(" edited").box.toggled_to.emit(true)
 	window.tool_button("delete").pressed.emit()
-	var question: FormDialog = page.ops().confirm_dialog()
-	expect(question.visible and question.title == "Local changes", "Delete asks about the changes")
-	expect_eq(question.item_texts(), PackedStringArray(["edited"]), "naming the worktree")
+	expect(unsaved.open_dialog() != null and unsaved.open_dialog().question_text().begins_with("a.txt"),
+			"Delete asks about the unsaved file first")
+	unsaved.answer("cancel")
+	await get_tree().process_frame
+	expect(window.visible and not question.visible and session.worktrees().size() == 6, "Cancel goes back to the window")
+	expect_eq(window.tool_button("delete").text.get_slice(" · ", 0), "Delete 4", "with what was on")
+	window.tool_button("delete").pressed.emit()
+	unsaved.answer("ok")
+	expect(await wait_until(func() -> bool: return question.visible), "Save goes on")
+	expect_eq(question.title, "Local changes", "asking about the changes")
+	var named: Array = Array(question.item_texts())
+	named.sort()
+	expect_eq(named, ["edited", "topic"], "the worktree just saved in too")
 	expect_eq(question.button_texts(), PackedStringArray(["Discard and delete", "Cancel", "Shelve and delete"]), "its answers")
 	question.hide()
 	expect(window.visible and session.worktrees().size() == 6, "Cancel goes back to the window")
 	window.tool_button("delete").pressed.emit()
+	expect(question.visible and question.item_texts().size() == 2, "it asks about both again")
 	expect(question.submit(), "Shelve and delete")
 	expect(not window.visible, "the window closes")
 	expect(await wait_until(func() -> bool: return session.worktrees().size() == 3), "three worktrees went")
 	expect(await wait_until(func() -> bool: return page.views().size() == 1), "the open one's view closed")
 	expect(await wait_until(func() -> bool: return toasts.toast_texts().has("Cleaned up")),
 			"a toast says so: %s" % [toasts.toast_texts()])
-	expect(", ".join(toasts.toast_names()).contains("1 file shelved"), "with what was shelved: %s" % [toasts.toast_names()])
-	expect(toasts.fix_labels().has("Undo") and toasts.fix_labels().has("Show shelf"), "Undo and Show shelf")
+	expect(", ".join(toasts.toast_names()).contains("2 files shelved"), "with what was shelved: %s" % [toasts.toast_names()])
+	expect(toasts.fix_labels().has("Undo") and toasts.fix_labels().has("Show shelves"), "Undo and Show shelves: %s" % [toasts.fix_labels()])
 	expect(await wait_until(func() -> bool: return not _has(session, "topic") and not _has(session, "origin/topic")),
 			"the branches went")
 
@@ -150,6 +166,25 @@ func _nothing_left(page: RepoTab, window: CleanupDialog, work: String) -> void:
 	expect(await _loaded(window), "looked again")
 	expect(window.empty_state().visible and window.texts().is_empty(), "nothing to clean up: %s" % [window.texts()])
 	window.hide()
+
+
+## Types at the start of a.txt in the Search preview of the worktree shown.
+func _type_in_search(page: RepoTab) -> void:
+	var session: RepoSession = page.active_view().session
+	page.active_view().open_search("a")
+	var list: SearchResultsList = page.active_view().search().results()
+	var line: Callable = func() -> int:
+		for row: int in list.row_count():
+			if String(list.row_data(row).get("kind", "")) == "line":
+				return int(list.row_data(row)["line"])
+		return -1
+	expect(await wait_until(func() -> bool: return int(line.call()) >= 0), "a.txt is found")
+	session.repo_search_select(int(line.call()))
+	expect(await wait_until(func() -> bool:
+		return String(session.repo_search_preview_info().get("path", "")) == "a.txt" and session.draft_begin("search") \
+				and bool(session.draft_status_in("search").get("ready", false))), "it is read")
+	session.draft_replace(Vector2i(0, 0), Vector2i(0, 0), "x", "type")
+	expect(await wait_until(func() -> bool: return page.changes().unsaved().is_unsaved("a.txt")), "a.txt is unsaved")
 
 
 func _loaded(window: CleanupDialog) -> bool:

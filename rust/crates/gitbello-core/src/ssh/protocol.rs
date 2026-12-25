@@ -380,6 +380,19 @@ gb_stamps() {
   else stat -L -f '%z %m %c %i' -- "$@" 2>/dev/null; fi
   return 0
 }
+gb_stampeach() {
+  date +%s
+  for gb_f; do
+    shift
+    if [ -f "$gb_f" ]; then printf 1; set -- "$@" "$gb_f"
+    elif [ -e "$gb_f" ]; then printf x; else printf 0; fi
+  done
+  echo
+  [ $# = 0 ] && return 0
+  if [ -n "$gb_stat_gnu" ]; then stat -L -c '%s %Y %Z %i' -- "$@" 2>/dev/null
+  else stat -L -f '%z %m %c %i' -- "$@" 2>/dev/null; fi
+  return 0
+}
 gb_stat() {
   [ -e "$1" ] || exit 2
   if [ -d "$1" ]; then gb_k=d; elif [ -f "$1" ]; then gb_k=f; else gb_k=o; fi

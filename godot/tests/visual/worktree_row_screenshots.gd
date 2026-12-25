@@ -2,7 +2,8 @@ extends Node
 ## The worktree row and list (docs/UX.md, Worktree strip) in numbered shots,
 ## dark then light, each with a 3x crop of the row (or a 2x crop of the
 ## list): the row with only the main worktree pinned, the worktree button's
-## count and tooltip (dark: its count amber, then neutral), a temporary chip, its menu, the chip dragged between
+## count and tooltip (dark: its count amber, then neutral;
+## then blue for unsaved edits in one of them), a temporary chip, its menu, the chip dragged between
 ## pinned ones (in flight with its drop bar, then dropped), a pinned chip's
 ## tooltip card; the list with its two sections, a hovered row's pin, a row
 ## dragged across the line (in flight, then dropped), filtered, matching
@@ -88,6 +89,26 @@ func _walk() -> void:
 		await _shot_row("count-quiet")
 		for name_text: String in CHANGED + PackedStringArray([CONFLICTED]):
 			strip.set_pinned(_path(name_text), false)
+
+	# One of them typed in, not saved: the count in the accent colour.
+	strip.set_pinned(_path(CONFLICTED), true)
+	_page.show_worktree(_path("login"))
+	_page.show_view(WorktreeView.View.CHANGES)
+	var session: RepoSession = _page.active_view().session
+	if not await _wait(func() -> bool: return session.change_index("README.md") >= 0):
+		return
+	_page.changes().reveal_path("README.md")
+	if not await _wait(func() -> bool: return bool(session.draft_status().get("ready", false))):
+		return
+	session.draft_replace(Vector2i(0, 0), Vector2i(0, 0), "x", "type")
+	_page.show_worktree(_path("docs-refresh"))
+	if not await _wait(func() -> bool: return strip.list_button().get_meta(&"marker") == String(StatusMarker.UNSAVED)):
+		return
+	await _hover(strip.list_button())
+	await _shot_row("count-unsaved")
+	session.discard_drafts(PackedStringArray(["README.md"]))
+	_page.show_worktree(_work.path_join("shop"))
+	strip.set_pinned(_path(CONFLICTED), false)
 
 	# A worktree that isn't pinned: its temporary chip, last.
 	strip.set_pinned(_path("login"), true)
@@ -202,7 +223,7 @@ func _shot_row(name_text: String, room: Vector2 = Vector2.ZERO) -> void:
 		rect.size = room
 	else:
 		rect.size.x = minf(rect.size.x, 640.0)
-		if name_text == "button-tooltip":
+		if name_text in ["button-tooltip", "count-unsaved"]:
 			rect.size.y += 70.0
 	_crop(image, name_text, rect, 2 if room != Vector2.ZERO or rect.size.y > 60.0 else 3)
 	var names: PackedStringArray = PackedStringArray()

@@ -232,10 +232,21 @@ pub enum JobOutput {
     },
     /// The line states of a diff's sides or of the conflicted file.
     LineStates(Box<crate::runtime::StatesOutput>),
+    /// A Changes file read as plain text instead of diffed by git.
+    PlainDiff {
+        generation: u64,
+        file: Box<crate::files_view::open_file::OpenFile>,
+    },
     /// A file read for editing (see [`crate::runtime::DRAFT_JOB_LABEL`]).
     Draft(Box<crate::runtime::DraftOutput>),
+    /// Edited files looked at on disk (see
+    /// [`crate::runtime::DRAFT_CHECK_JOB_LABEL`]).
+    DraftsChecked(Vec<crate::runtime::CheckedDraft>),
+    /// What the index has of edited files (see
+    /// [`crate::runtime::DRAFT_ROWS_JOB_LABEL`]).
+    DraftsIndexed(crate::runtime::IndexedDrafts),
     /// An edited file saved, or a save taken back.
-    Saved(Box<crate::runtime::SaveOutcome>),
+    Saved(Vec<crate::runtime::SaveOutcome>),
     /// Search's matches replaced in files.
     SearchReplaced(Box<crate::search_files::ReplaceOutcome>),
     /// A replace in files taken back.

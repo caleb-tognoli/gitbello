@@ -35,7 +35,8 @@ impl HostStamps {
 }
 
 /// What the reads after a status depend on beside the status itself: the
-/// changed files, those with hidden edits, and the repository's settings.
+/// changed files, those with hidden edits, those edited here that no diff
+/// shows, and the repository's settings.
 /// `None` when that is too much to check.
 fn stamped_files(state: &RepoState) -> Option<Vec<PathBuf>> {
     let toplevel = state.toplevel.as_ref()?;
@@ -53,6 +54,11 @@ fn stamped_files(state: &RepoState) -> Option<Vec<PathBuf>> {
         out.extend(change.original_path.as_ref().map(|p| toplevel.join(p)));
     }
     out.extend(status.edits_hidden.iter().map(|p| toplevel.join(p)));
+    for path in state.drafts.unread_paths() {
+        if !status.changes.iter().any(|c| c.path == path) {
+            out.push(toplevel.join(path));
+        }
+    }
     Some(out)
 }
 
@@ -114,5 +120,35 @@ pub(super) fn apply_host_stamp(
         .is_some_and(|s| s.searches_ignored())
     {
         repo_search_after_status(scheduler, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repo::{RepoPaths, RepoStatus};
+
+    /// A quiet poll asks for one more file per file edited out of sight, and
+    /// for none more without any.
+    #[test]
+    fn only_files_edited_out_of_sight_join_a_poll() {
+        let mut state = RepoState::new(PathBuf::from("repo"));
+        state.toplevel = Some(PathBuf::from("repo"));
+        state.paths = Some(RepoPaths {
+            git_dir: PathBuf::from("repo/.git"),
+            common_dir: PathBuf::from("repo/.git"),
+            bare: false,
+        });
+        state.status = Some(RepoStatus {
+            edits_hidden: vec!["hidden.txt".into()],
+            ..RepoStatus::default()
+        });
+        let plain = stamped_files(&state).expect("few files");
+        assert_eq!(plain.len(), 4);
+
+        state.drafts.hold("notes/build.log".as_ref(), b"text\n");
+        let held = stamped_files(&state).expect("few files");
+        assert_eq!(held[..4], plain);
+        assert_eq!(held[4..], [PathBuf::from("repo/notes/build.log")]);
     }
 }

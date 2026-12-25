@@ -162,6 +162,13 @@ impl Runtime {
         {
             return None;
         }
+        self.clear_of_unsaved(
+            key,
+            &match how {
+                ApplyHow::Changes => WriteReach::Patch,
+                ApplyHow::Commits => WriteReach::Worktree,
+            },
+        )?;
         let three_way = !check.check.is_clean();
         let paths = check.patch.paths();
         let commits = u32::try_from(check.patch.commits.len()).unwrap_or(u32::MAX);
@@ -224,10 +231,7 @@ impl Runtime {
         if label == APPLY_PATCH_JOB_LABEL {
             if let EventKind::Finished(result) = kind {
                 if let Ok(JobOutput::PatchApplied(backup)) = result {
-                    state.discards.push(backup.as_ref().clone());
-                    let excess = state.discards.len().saturating_sub(MAX_DISCARD_UNDO);
-                    state.discards.drain(..excess);
-                    state.undo_pushed(UndoKind::Discard, job);
+                    state.keep_discard(job, backup.as_ref().clone());
                 }
                 if result.is_ok() {
                     let patch = &mut state.apply_patch;

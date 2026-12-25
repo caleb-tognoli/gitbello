@@ -36,9 +36,10 @@ What starts **off** in a Finished row:
 
 ## Delete
 
-- With local changes in a selected folder, Delete asks once for all of them ("Local changes"): **Shelve and delete**, **Discard and delete** or Cancel. Changes with conflicts can't be shelved, nor those in a submodule or a repository inside the folder: Shelve and delete leaves that worktree and its branch. Edits hidden with Hide my edits are shelved without asking.
+- With **unsaved edits** in a selected folder's worktree (a missing one's too), Delete asks about them first ("Unsaved edits": Save, Discard or Cancel; [DIFF_VIEW.md](DIFF_VIEW.md#unsaved-edits)). Files just saved then count as local changes, though the folder had none when it was looked at.
+- With local changes in a selected folder, Delete asks once for all of them ("Local changes"): **Shelve and delete**, **Discard and delete** or Cancel. Changes with conflicts can't be shelved, nor those in a submodule or a repository inside the folder: Shelve and delete leaves that worktree and its branch. Edits hidden with Hide my edits are shelved without asking. Cancel in either question goes back to the window with what was selected.
 - The window closes and one write job (`clean up`) deletes the worktrees, the remote branches (one push per remote), the local branches, then the shelves. Views of the worktrees close.
-- It deletes only what the scan saw: a branch that moved since stays, and so does a remote branch that changed since the last fetch (the push carries a lease). A remote branch someone else already deleted counts as deleted.
+- It deletes only what the scan saw and what the question named: a folder changed since stays, a branch that moved since stays, and so does a remote branch that changed since the last fetch (the push carries a lease). A remote branch someone else already deleted counts as deleted.
 - A failure does not stop the rest. A branch stays when its worktree or its remote branch does. The toast lists what went and "Kept: …", with **Details** saying why; **Show shelf** opens a shelf made of local changes.
 - **Undo** (the toast, and Edit → Undo as "Undo clean up") puts back the branches at their commits, the remote branches (a plain push, which never overwrites newer commits), the upstreams and the shelves. The folders do not come back. The last 20 are kept until gitbello closes.
 
@@ -52,7 +53,7 @@ What starts **off** in a Finished row:
 | `stop_cleanup()` | stops both | |
 | `cleanup_rows()` | `Array[Dictionary]`: `section, why, since` (Unix seconds) and the parts `branch`, `folder`, `remote`, `shelves`, each with `on` | |
 | `cleanup_sizes()` | bytes by folder path | |
-| `clean_up(folders, branches, remotes, shelves, shelve)` | job id, -1 when nothing is left to do | `clean up` |
+| `clean_up(folders, changed, branches, remotes, shelves, shelve)` (`changed`: the folders whose changes go) | job id, -1 when nothing is left to do or unsaved edits are in the way | `clean up` |
 | `cleaned_up(job)` | `{branches, remotes, folders, shelves, failed: [{name, error}]}` | |
 | `undo_cleanup()` | job id | `undo clean up` |
 

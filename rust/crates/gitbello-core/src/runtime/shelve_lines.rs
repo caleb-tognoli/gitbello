@@ -171,6 +171,9 @@ impl Runtime {
         let subject = format!("On {on}: {}", shelf_message(branch, name, false));
         // A rename takes its source along.
         let whole = changes::with_rename_sources(status, &whole);
+        let mut written = whole.clone();
+        written.extend(parts.iter().map(|p| p.target.path.clone()));
+        self.clear_of_unsaved(key, &WriteReach::Files(written))?;
         let (untracked, tracked): (Vec<PathBuf>, Vec<PathBuf>) = whole
             .into_iter()
             .partition(|path| changes::is_new_on_disk(status, path));

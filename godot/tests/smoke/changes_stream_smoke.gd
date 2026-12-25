@@ -217,7 +217,7 @@ func run() -> void:
 		expect(await _view_stays(stream, "e.txt", 10.0), "round %d leaves the view on e.txt" % step)
 	expect_eq(_session.stream_generation("changes"), generation, "every refresh kept the cards' generation")
 
-	# Off; turning on asks about unsaved typing first.
+	# Off; turning on keeps unsaved typing, without a question.
 	expect(Actions.run_action(&"changes.all_files"), "All files off")
 	expect(not Core.changes_all_files() and _view.diff_panel().is_visible_in_tree(), "saved off, the panel back")
 	list.select_only(_session.change_index("e.txt"))
@@ -225,17 +225,13 @@ func run() -> void:
 		return _view.diff_view().row_count() > 0 and bool(_session.draft_status().get("ready", false))), "e.txt's draft loads")
 	await _type_at_end(_view.diff_view(), "X")
 	var unsaved: UnsavedEdits = _view.unsaved()
-	expect(unsaved.is_dirty(), "unsaved typing")
+	expect(unsaved.is_unsaved("e.txt"), "unsaved typing")
 	Actions.run_action(&"changes.all_files")
-	expect(unsaved.open_dialog() != null, "turning on asks first")
-	unsaved.answer("cancel")
-	await get_tree().process_frame
-	expect(not Core.changes_all_files() and not _view.changes_all_files(), "Cancel keeps One file")
-	Actions.run_action(&"changes.all_files")
-	unsaved.answer("discard")
-	expect(await wait_until(func() -> bool: return Core.changes_all_files() and _view.changes_all_files()),
-			"Discard turns it on")
-	expect(not unsaved.is_dirty(), "the typing is gone")
+	expect(unsaved.open_dialog() == null and Core.changes_all_files() and _view.changes_all_files(),
+			"turning on asks nothing")
+	expect(unsaved.is_unsaved("e.txt"), "the typing stays")
+	_session.discard_drafts(PackedStringArray(["e.txt"]))
+	expect(await wait_until(func() -> bool: return not unsaved.has_any()), "dropped")
 
 	# A file chosen in the same frame the mode turns on keeps its selection.
 	Actions.run_action(&"changes.all_files")
@@ -283,28 +279,21 @@ func run() -> void:
 	view2.list().select_only(view2.list().shown_row_of("both.txt"))
 	expect(await wait_until(func() -> bool: return view2.is_conflict_shown()), "its resolver shows")
 
-	# Unsaved typing in the other tab: turning on from this one shows that
-	# tab and asks; Cancel leaves every tab in One file.
+	# Unsaved typing in the other tab: turning on from this one leaves it
+	# there, and this tab in front.
 	expect(main.current_page() == page2, "the conflicted tab in front")
 	expect(await wait_until(func() -> bool:
 		return _view.diff_view().row_count() > 0 and bool(_session.draft_status().get("ready", false))),
 			"the first tab's draft loads")
 	_session.draft_replace(Vector2i(0, 0), Vector2i(0, 0), "# typed\n", "type")
-	expect(await wait_until(func() -> bool: return _view.unsaved().is_dirty()), "the first tab has unsaved typing")
+	expect(await wait_until(func() -> bool: return _view.unsaved().has_any()), "the first tab has unsaved typing")
 	Actions.run_action(&"changes.all_files")
-	expect(main.current_page() == page, "turning on shows the tab with the typing")
-	expect(_view.unsaved().open_dialog() != null, "and asks")
-	_view.unsaved().answer("cancel")
-	await get_tree().process_frame
-	expect(not Core.changes_all_files() and not _view.changes_all_files() and not view2.changes_all_files(),
-			"Cancel leaves every tab in One file")
-	expect(_view.unsaved().is_dirty(), "the typing kept")
-	Actions.run_action(&"changes.all_files")
-	_view.unsaved().answer("discard")
+	expect(_view.unsaved().open_dialog() == null and main.current_page() == page2, "turning on asks nothing")
 	expect(await wait_until(func() -> bool:
 		return Core.changes_all_files() and _view.changes_all_files() and view2.changes_all_files()),
-			"Discard turns it on in every tab")
-	expect(not _view.unsaved().is_dirty(), "the typing is gone")
+			"it is on in every tab")
+	expect(_view.unsaved().has_any(), "the typing kept")
+	_session.discard_drafts(_view.unsaved().paths())
 	# Off again, and the group gone: the tests after this one start in One
 	# file without folded files.
 	Actions.run_action(&"changes.all_files")

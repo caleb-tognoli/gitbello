@@ -473,7 +473,7 @@ fn card_diff(rt: &Runtime, key: &Path, file: usize) -> (usize, usize) {
 }
 
 #[test]
-fn the_draft_types_in_one_card_at_a_time() {
+fn typing_goes_to_one_card_at_a_time() {
     let repo = repo();
     repo.write("s.rs", "fn main() {\n    let a = 1;\n}\n");
     let (mut rt, key) = open(&repo);
@@ -502,8 +502,12 @@ fn the_draft_types_in_one_card_at_a_time() {
         "the Changes slot is untouched"
     );
 
-    // Another card waits for the edits to be saved or discarded.
-    assert!(!rt.begin_draft(&key, slot(a)));
+    // Another card takes the typing; this one keeps its unsaved edits.
+    begin(&mut rt, &key, a);
+    assert_eq!(draft(&rt, &key).path, Path::new("a.txt"));
+    assert!(!draft(&rt, &key).dirty);
+    begin(&mut rt, &key, b);
+    assert!(draft(&rt, &key).dirty);
     save_card(&mut rt, &key);
     assert_eq!(
         fs::read_to_string(repo.path().join("b/x.txt")).expect("test fixture"),
@@ -514,10 +518,6 @@ fn the_draft_types_in_one_card_at_a_time() {
             .is_some_and(|s| s.diff_in(slot(b)).is_some_and(|d| d.is_loading()))
             && card_text(rt, &key, b).contains("typed x 2")
     });
-
-    // Saved, the draft moves to another card without a word.
-    begin(&mut rt, &key, a);
-    assert_eq!(draft(&rt, &key).path, Path::new("a.txt"));
 
     // A card with syntax colours its typing.
     let s = file_of(&rt, &key, "s.rs");
@@ -532,9 +532,11 @@ fn the_draft_types_in_one_card_at_a_time() {
             && card_text(rt, &key, s).contains("let b = 2;")
     });
 
-    // All files off drops the card's draft (the UI asks first).
+    // All files off: no card to type in, the edits stay.
     rt.set_stream(&key, H, false);
     assert_eq!(draft(&rt, &key).target, None);
+    let state = rt.repo(&key).expect("test setup");
+    assert_eq!(state.unsaved_files().len(), 1);
 }
 
 #[test]
@@ -579,7 +581,7 @@ fn a_card_draft_follows_the_disk_and_keeps_unsaved_edits() {
 }
 
 #[test]
-fn a_card_with_unsaved_edits_stays_when_its_file_is_no_longer_a_change() {
+fn a_file_with_unsaved_edits_keeps_its_row_and_card_when_it_is_no_longer_a_change() {
     let repo = repo();
     let (mut rt, key) = open(&repo);
     stream_on(&mut rt, &key);
@@ -588,16 +590,21 @@ fn a_card_with_unsaved_edits_stays_when_its_file_is_no_longer_a_change() {
     begin(&mut rt, &key, b);
     rt.edit_draft(&key, typed("kept ", (1, 0)));
     let first = generation(&rt, &key);
+    let listed = |rt: &Runtime| entries(rt, &key).contains(&"b/x.txt".to_owned());
 
-    // Reverted outside gitbello: no longer a change, the card stays.
+    // Reverted outside gitbello: git lists it no more, its row and card stay
+    // all along.
     repo.write("b/x.txt", "x 1\nx 2\n");
     take(&mut rt, &key);
-    poll_until(&mut rt, |rt, _| draft(rt, &key).conflict);
+    assert!(listed(&rt));
+    poll_until(&mut rt, |rt, _| {
+        assert!(listed(rt), "the card never goes");
+        draft(rt, &key).conflict
+    });
     take(&mut rt, &key);
-    assert!(entries(&rt, &key).contains(&"b/x.txt".to_owned()));
     let state = rt.repo(&key).expect("test setup");
-    assert!(state.stream_orphan(b), "no row in the list");
-    assert!(state.stream_change(b).is_none());
+    assert!(state.is_unsaved_only(Path::new("b/x.txt")));
+    assert!(state.stream_change(b).is_some(), "the list's row");
     assert_eq!(generation(&rt, &key), first);
     assert!(
         card_text(&rt, &key, b).contains("kept x 2"),
@@ -610,13 +617,22 @@ fn a_card_with_unsaved_edits_stays_when_its_file_is_no_longer_a_change() {
         "the two lines changed against the commit, not the whole file added"
     );
 
-    // Reload: the edits go, and so does the card.
+    // A filter that hides the row hides the card; the edits stay.
+    let filter = ChangeFilter {
+        text: "a/".to_owned(),
+        ..ChangeFilter::default()
+    };
+    rt.set_change_filter(&key, filter);
+    poll_until(&mut rt, |rt, _| !listed(rt));
+    assert!(draft(&rt, &key).dirty);
+    rt.set_change_filter(&key, ChangeFilter::default());
+    poll_until(&mut rt, |rt, _| listed(rt));
+
+    // Reload: the edits go, and so do the row and the card.
     assert!(rt.reload_draft(&key));
     poll_until(&mut rt, |rt, _| !draft(rt, &key).dirty);
     take(&mut rt, &key);
-    poll_until(&mut rt, |rt, _| {
-        !entries(rt, &key).contains(&"b/x.txt".to_owned())
-    });
+    poll_until(&mut rt, |rt, _| !listed(rt));
 }
 
 #[test]

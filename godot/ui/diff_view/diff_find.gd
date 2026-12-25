@@ -17,9 +17,9 @@ extends PanelContainer
 ## stays open when the view shows another file, which is searched from its
 ## top. Escape (or ✕) closes it and leaves the caret at the current match.
 ##
-## Where the view's file can be typed in (Changes' One file, `replace_toast`
-## set), Ctrl+H (`open_replace`) shows a replace row under the field: Replace
-## (Enter in it) replaces the current match through the draft and goes on to
+## Where the view's file can be typed in (Changes' One file and the Files
+## view, `replace_toast` set), Ctrl+H (`open_replace`) shows a replace row
+## under the field: Replace (Enter in it) replaces the current match through the draft and goes on to
 ## the next, stepping over matches on removed lines; Replace all
 ## (Ctrl+Alt+Enter) replaces every match in the file's lines as one undo
 ## step and says how many in a toast, with those left on removed lines. In
@@ -215,11 +215,12 @@ func is_replacing() -> bool:
 	return visible and _replace_row.visible
 
 
-## Whether the view's file takes replacing: its draft is the file's (Changes'
-## One file, where typing works).
+## Whether the view's file takes replacing: it can be typed in (Changes' One
+## file, the Files view).
 func can_replace() -> bool:
 	return replace_toast.is_valid() and _view != null and _view.editor != null \
-			and _view.editor.slot == "changes" and _view.editor.editable() and can_open()
+			and _view.editor.slot in ["changes", "files"] and can_open() \
+			and (_view.editor.editable() or _view.editor.can_take())
 
 
 ## Opens the bar with the replace row (Ctrl+H), the replace field focused.
@@ -229,6 +230,8 @@ func open_replace() -> void:
 	open()
 	if not visible:
 		return
+	# Its text is read by the time Replace is pressed.
+	_claim_text()
 	_replace_row.show()
 	_update_tooltips()
 	_layout()
@@ -236,11 +239,19 @@ func open_replace() -> void:
 	_replace_field.focus_text()
 
 
+## Makes the view the one its file is typed in from; the bar over the cards
+## of All files has no view of its own.
+func _claim_text() -> void:
+	if _view != null and _view.editor != null:
+		_view.editor.claim(func() -> void: pass)
+
+
 ## Replaces the current match and goes on to the next; a match not on the
 ## file's lines (a removed line), or none shown yet, is stepped over first.
 func replace_one() -> void:
 	if not is_replacing() or not can_replace() or _count <= 0:
 		return
+	_claim_text()
 	var line: int = _file_line()
 	if line < 0:
 		_step_to_file_line()
@@ -259,6 +270,7 @@ func replace_one() -> void:
 func replace_all() -> void:
 	if not is_replacing() or not can_replace() or _count <= 0:
 		return
+	_claim_text()
 	var line: int = _file_line()
 	var caret: Vector2i = Vector2i(line, _current.z) if line >= 0 else Vector2i(0, 0)
 	var result: Dictionary = session().draft_replace_found(_replace_field.text(), true, 0, 0, 0, caret)

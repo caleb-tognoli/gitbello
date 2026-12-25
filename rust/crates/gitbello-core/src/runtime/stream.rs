@@ -273,30 +273,6 @@ impl StreamList {
         self.group_of.get(file).copied().flatten().is_some()
     }
 
-    /// Gives `file` an entry at row `at` (at most the end) when it has
-    /// none, stepping through it after the file before it.
-    fn keep(&mut self, file: usize, at: usize) {
-        if self.entry_of.get(file).is_none_or(Option::is_some) {
-            return;
-        }
-        let at = at.min(self.entries.len());
-        let before = self.entries[..at].iter().rev().find_map(|row| match *row {
-            ListRow::Item(f) => Some(f),
-            ListRow::Group(_) => None,
-        });
-        self.entries.insert(at, ListRow::Item(file));
-        for row in self.entry_of.iter_mut().flatten() {
-            if *row >= at {
-                *row += 1;
-            }
-        }
-        self.entry_of[file] = Some(at);
-        let step = before
-            .and_then(|f| self.order.iter().position(|&o| o == f))
-            .map_or(0, |p| p + 1);
-        self.order.insert(step.min(self.order.len()), file);
-    }
-
     fn same_files(&self, other: &Self) -> bool {
         self.identity == other.identity && self.files == other.files
     }
@@ -751,7 +727,7 @@ fn build_changes_list(state: &RepoState, previous: Option<&StreamList>) -> Optio
         let Some(change) = status.changes.get(i) else {
             continue;
         };
-        let target = state.amended_target(changes::change_diff_target(Some(change), &change.path));
+        let target = state.target_of(Some(change), &change.path);
         let (stat, rows) = match stats.and_then(|s| s.get(&change.path)) {
             Some(&(stat, rows)) => (stat, rows),
             None => (None, Some(GUESSED_ROWS)),
@@ -789,17 +765,6 @@ fn build_changes_list(state: &RepoState, previous: Option<&StreamList>) -> Optio
         |i| file_of.get(i).copied().flatten(),
     );
     list.items = items;
-    // The card with unsaved edits stays where it was, though its file is no
-    // longer listed (not a change any more, or hidden by the list).
-    if let Some((file, path)) = state.dirty_draft_card() {
-        let file = usize::try_from(file).unwrap_or(usize::MAX);
-        if list.files.get(file).is_some_and(|f| f.path == path) {
-            let at = previous
-                .and_then(|p| p.entry_of.get(file).copied().flatten())
-                .unwrap_or(usize::MAX);
-            list.keep(file, at);
-        }
-    }
     Some(list)
 }
 
@@ -1348,14 +1313,6 @@ impl RepoState {
             .filter(|c| list.files.get(file).is_some_and(|f| f.path == c.path))
     }
 
-    /// Whether Changes card `file` shows only for its unsaved edits: the
-    /// Changes list has no row for its file (no longer a change).
-    pub fn stream_orphan(&self, file: usize) -> bool {
-        self.stream_list(StreamHost::Changes)
-            .is_some_and(|l| l.entry_of.get(file).copied().flatten().is_some())
-            && self.stream_change(file).is_none()
-    }
-
     /// How long the Changes stream's last line count took.
     pub fn stream_stats_took(&self) -> Option<Duration> {
         self.streams.get(StreamHost::Changes)?.stats_took
@@ -1804,19 +1761,18 @@ pub(super) fn apply_stream_diff(
     let landed = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
     apply_diff(state, slot, kind, repo, out);
     if host == StreamHost::Changes {
-        if state.draft_card() == Some(file) {
-            // The draft shows in its card again (or follows the file read).
-            if landed {
-                git_diff_shown(state, slot);
-            }
-            sync_draft(scheduler, state, slot);
-            state.show_draft(scheduler);
-            if landed && recount_draft_card(state, file) {
-                out.push(RuntimeEvent::StreamFindChanged {
-                    repo: repo.to_path_buf(),
-                    host,
-                });
-            }
+        // The file's draft shows in its card again (or follows the file
+        // read); a file with unsaved edits shows them in a card just loaded.
+        if landed {
+            git_diff_shown(state, slot);
+        }
+        sync_draft(scheduler, state, slot);
+        state.show_draft_in(scheduler, slot);
+        if landed && state.is_draft_card(file) && recount_draft_card(state, file) {
+            out.push(RuntimeEvent::StreamFindChanged {
+                repo: repo.to_path_buf(),
+                host,
+            });
         }
         refresh_card_picks(state, file);
     }
@@ -1827,6 +1783,7 @@ pub(super) fn apply_stream_diff(
     if landed {
         pump(scheduler, config, state, host, generation);
         for file in evict(state, host) {
+            leave_draft(scheduler, state, DiffSlot::Stream(host, file));
             out.push(RuntimeEvent::DiffChanged {
                 repo: repo.to_path_buf(),
                 slot: DiffSlot::Stream(host, file),
@@ -1851,6 +1808,7 @@ pub(super) fn card_conflict_landed(
     }
     pump(scheduler, config, state, host, generation);
     for file in evict(state, host) {
+        leave_draft(scheduler, state, DiffSlot::Stream(host, file));
         out.push(RuntimeEvent::DiffChanged {
             repo: repo.to_path_buf(),
             slot: DiffSlot::Stream(host, file),
@@ -1881,8 +1839,17 @@ pub(super) fn apply_stream_find(
     }) else {
         return;
     };
-    // The card the draft edits counts its own text (see `recount_draft_card`).
-    let draft = state.draft_card().filter(|_| host == StreamHost::Changes);
+    // A loaded card of a draft counts its own text (see
+    // `recount_draft_card`).
+    let drafts: Vec<u32> = state
+        .streams
+        .get(host)
+        .filter(|_| host == StreamHost::Changes)
+        .map(|s| s.loaded_files().collect::<Vec<u32>>())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|&file| state.is_draft_card(file))
+        .collect();
     let Some(find) = state.streams.get_mut(host).and_then(|s| s.find.as_mut()) else {
         return;
     };
@@ -1890,11 +1857,11 @@ pub(super) fn apply_stream_find(
         return;
     };
     find.jobs.remove(at);
-    let mut recount = None;
+    let mut recount = Vec::new();
     if let Some(output) = output.filter(|o| o.generation == find.generation) {
         for (file, found) in output.found {
-            if Some(file) == draft {
-                recount = draft;
+            if drafts.contains(&file) {
+                recount.push(file);
                 continue;
             }
             if let Some(slot) = usize::try_from(file)
@@ -1910,7 +1877,7 @@ pub(super) fn apply_stream_find(
     if find.jobs.is_empty() && find.took.is_none() {
         find.took = Some(find.started.elapsed());
     }
-    if let Some(file) = recount {
+    for file in recount {
         let _ = recount_draft_card(state, file);
     }
     out.push(RuntimeEvent::StreamFindChanged {
@@ -2543,7 +2510,8 @@ pub(super) fn recount_draft_card(state: &mut RepoState, file: u32) -> bool {
         .old
         .as_deref()
         .filter(|old| shown.header.old_oid.as_deref() == Some(old.oid()));
-    let found = count_diff(shown, old, query);
+    let plain = diff.target.kind == DiffKind::File;
+    let found = count_diff(shown, old, plain, query);
     let Some(find) = state
         .streams
         .get_mut(StreamHost::Changes)
@@ -2650,6 +2618,26 @@ fn find_chunk(
     cancel: &CancelToken,
 ) -> Result<StreamFindOutput, GitError> {
     let cancelled = || GitError::new(STREAM_FIND_JOB_LABEL, GitErrorKind::Cancelled, "");
+    // The files of a chunk are of one kind.
+    if files.iter().any(|(_, t)| t.kind == DiffKind::File) {
+        let mut found = Vec::with_capacity(files.len());
+        for (file, target) in files {
+            let read = read_plain(toplevel, target, limit, cancel)?;
+            if cancel.is_cancelled() {
+                return Err(cancelled());
+            }
+            found.push((
+                *file,
+                count_diff(&read.diff, read.text.as_deref(), true, query),
+            ));
+        }
+        return Ok(StreamFindOutput {
+            generation: 0,
+            found,
+            fallbacks: Vec::new(),
+            processes: 0,
+        });
+    }
     let targets: Vec<DiffTarget> = files.iter().map(|(_, t)| t.clone()).collect();
     let mut processes = 0;
     let read = match limit {
@@ -2721,11 +2709,12 @@ fn find_chunk(
 /// in `olds`), with their places on its whole-file strip.
 fn count_file(diff: &FileDiff, olds: &HashMap<String, OldFile>, query: &FindQuery) -> FileFound {
     let old = diff.header.old_oid.as_ref().and_then(|oid| olds.get(oid));
-    count_diff(diff, old, query)
+    count_diff(diff, old, false, query)
 }
 
-/// [`count_file`] with the diff's old file, when read.
-fn count_diff(diff: &FileDiff, old: Option<&OldFile>, query: &FindQuery) -> FileFound {
+/// [`count_file`] with the diff's old file, when read; `plain` for a file
+/// shown whole, whatever changed in it.
+fn count_diff(diff: &FileDiff, old: Option<&OldFile>, plain: bool, query: &FindQuery) -> FileFound {
     let mut found = FileFound {
         count: 0,
         positions: Vec::new(),
@@ -2740,14 +2729,16 @@ fn count_diff(diff: &FileDiff, old: Option<&OldFile>, query: &FindQuery) -> File
         DiffContent::Text => {}
         DiffContent::Binary { .. } | DiffContent::Combined => return found,
     }
-    let old = old.filter(|_| !diff.hunks.is_empty());
+    let old = old.filter(|_| plain || !diff.hunks.is_empty());
     let results = FindResults::in_diff(diff, old, false, query);
     found.count = results.len();
     found.capped = results.is_capped();
     if results.is_empty() {
         return found;
     }
-    let layout = DiffLayout::build(diff, &Expansion::default(), old);
+    let mut expansion = Expansion::default();
+    expansion.set_whole(plain);
+    let layout = DiffLayout::build(diff, &expansion, old);
     let states = DiffStates::default();
     let mini = DiffMinimap::new(diff, &layout, old, &[], false, Syntax::plain(), &states);
     let strip = StripMap::new(&mini, true);
@@ -2773,10 +2764,19 @@ impl Runtime {
         if on == state.stream_on(host) {
             return;
         }
-        if host == StreamHost::Changes && state.draft_card().is_some() {
-            // Its cards go (the UI asks about unsaved edits first).
-            if let Some(job) = state.draft.take().and_then(|d| d.job) {
-                self.scheduler.cancel(job);
+        if host == StreamHost::Changes {
+            // Its cards go, or cover the one-file diff.
+            for slot in state.drafts.card_slots() {
+                leave_draft(&self.scheduler, state, slot);
+            }
+            if on && leave_slot(&self.scheduler, state, DiffSlot::Changes).reload_git {
+                self.diff_generation += 1;
+                submit_diff(
+                    &self.scheduler,
+                    state,
+                    DiffSlot::Changes,
+                    self.diff_generation,
+                );
             }
         }
         if on {

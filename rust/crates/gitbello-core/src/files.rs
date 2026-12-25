@@ -1006,8 +1006,24 @@ const FRESH_SECONDS: u64 = 2;
 /// moment ago. A path that isn't there is left out.
 pub fn host_stamp(paths: &[PathBuf]) -> io::Result<Option<HostStamp>> {
     use std::hash::{Hash, Hasher};
+    let Some(text) = call_on_host("gb_stamps", paths)? else {
+        return Ok(None);
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    paths.hash(&mut hasher);
+    Ok(
+        settled_stats(&String::from_utf8_lossy(&text)).map(|stats| HostStamp {
+            paths: hasher.finish(),
+            stats,
+        }),
+    )
+}
+
+/// Runs library call `name` with `paths` (all on one SSH host); `None`
+/// without any.
+fn call_on_host(name: &str, paths: &[PathBuf]) -> io::Result<Option<Vec<u8>>> {
     let mut host: Option<Location> = None;
-    let mut code = "gb_stamps".to_owned();
+    let mut code = name.to_owned();
     for path in paths {
         let location = remote(path).unwrap_or_else(|| {
             Err(io::Error::new(
@@ -1019,18 +1035,53 @@ pub fn host_stamp(paths: &[PathBuf]) -> io::Result<Option<HostStamp>> {
         code.push_str(&quote_path(&location.path));
         host.get_or_insert(location);
     }
-    let Some(host) = host else {
-        return Ok(None);
+    host.map(|host| call(&host, &code, b"")).transpose()
+}
+
+/// How one file on a host looked at one moment (see [`host_file_stamps`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostFileStamp {
+    /// No file is there.
+    Gone,
+    /// Its size, times and inode.
+    At(String),
+}
+
+/// [`host_stamp`] of each of `paths` alone, in one round trip: `None` for
+/// one whose stamp can't tell a later change.
+pub fn host_file_stamps(paths: &[PathBuf]) -> io::Result<Vec<Option<HostFileStamp>>> {
+    let text = call_on_host("gb_stampeach", paths)?.unwrap_or_default();
+    Ok(file_stamps(&String::from_utf8_lossy(&text), paths.len()))
+}
+
+/// `gb_stampeach`'s output for `count` files: the host's time, a mark per
+/// file (`1` a file, `0` none there, `x` something else), then
+/// `size mtime ctime inode` per file marked `1`.
+fn file_stamps(text: &str, count: usize) -> Vec<Option<HostFileStamp>> {
+    let mut lines = text.lines();
+    let now: Option<u64> = lines.next().and_then(|l| l.trim().parse().ok());
+    let marks = lines.next().unwrap_or_default().as_bytes();
+    let stats: Vec<&str> = lines.collect();
+    let files = marks.iter().filter(|&&m| m == b'1').count();
+    let Some(now) = now.filter(|_| marks.len() == count) else {
+        return vec![None; count];
     };
-    let text = call(&host, &code, b"")?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    paths.hash(&mut hasher);
-    Ok(
-        settled_stats(&String::from_utf8_lossy(&text)).map(|stats| HostStamp {
-            paths: hasher.finish(),
-            stats,
-        }),
-    )
+    // One that went in between has no line: which one is not known.
+    let complete = stats.len() == files;
+    let mut stats = stats.into_iter().filter(|_| complete);
+    marks
+        .iter()
+        .map(|mark| match mark {
+            b'0' => Some(HostFileStamp::Gone),
+            b'1' => {
+                let line = stats.next()?;
+                let changed: u64 = line.split_whitespace().nth(2)?.parse().ok()?;
+                (changed.saturating_add(FRESH_SECONDS) < now)
+                    .then(|| HostFileStamp::At(line.to_owned()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// `gb_stamps`' lines after the first (the host's time): `size mtime ctime
@@ -1126,6 +1177,27 @@ mod tests {
         release.join().unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), "after");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn each_file_on_a_host_has_its_own_stamp() {
+        let at = |line: &str| Some(HostFileStamp::At(line.to_owned()));
+        // A file, none there, one changed a moment ago, a folder, a file.
+        assert_eq!(
+            file_stamps("1000\n101x1\n12 5 990 7\n4 5 998 8\n0 5 997 9\n", 5),
+            [
+                at("12 5 990 7"),
+                Some(HostFileStamp::Gone),
+                None,
+                None,
+                at("0 5 997 9")
+            ]
+        );
+        assert_eq!(file_stamps("1000\n0\n", 1), [Some(HostFileStamp::Gone)]);
+        // One went before its line, a clock that can't be read, no answer.
+        assert_eq!(file_stamps("1000\n11\n12 5 990 7\n", 2), [None, None]);
+        assert_eq!(file_stamps("?\n1\n12 5 990 7\n", 1), [None]);
+        assert_eq!(file_stamps("", 1), [None]);
     }
 
     #[test]

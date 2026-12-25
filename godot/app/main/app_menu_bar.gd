@@ -14,7 +14,7 @@ extends MenuBar
 ## (translated when shown) instead of their menu labels.
 const MENUS: Array[Array] = [
 	["File", [&"home.open", &"", &"repo.add_existing", "Open recent", &"repo.clone", &"repo.scan", &"repo.create",
-		&"repo.init", &"", &"tab.close", &"tab.reopen_closed", &"", &"app.settings", &"", &"app.quit"]],
+		&"repo.init", &"", &"changes.save_file", &"changes.save_all", &"", &"tab.close", &"tab.reopen_closed", &"", &"app.settings", &"", &"app.quit"]],
 	["Edit", [&"edit.undo", &"edit.operation_log", &"", &"diff.copy", &"diff.select_all", &"",
 		&"view.find", &"diff.find", &"diff.replace", &"diff.replace_all", &"diff.find_next", &"diff.find_previous",
 		&"search.open", &"search.replace", &"search.replace_all", &"definition.open", &"definition.uses",

@@ -768,17 +768,18 @@ func restore_reason() -> String:
 ## Writes the file as the version under the cursor has it into the working
 ## copy, under the name the history was opened with, with Undo in the toast.
 func restore() -> void:
-	if not can_restore():
-		return
-	var commit: Dictionary = current_version()
-	var path: String = shown_path()
+	if can_restore():
+		ops.when_clear("files", PackedStringArray([shown_path()]), _restore.bind(current_version(), shown_path()))
+
+
+func _restore(commit: Dictionary, path: String) -> void:
 	var job: int = session.restore_file_version(String(commit["oid"]))
 	if feedback != null:
 		feedback.track(session, job, "Restoring",
 				tr("Restored %s from “%s”") % [path.get_file(), String(commit["subject"])],
 				null, Callable(), func() -> void:
 					if session.can_undo_discard():
-						session.undo_discard())
+						ops.when_clear("undo_discard", PackedStringArray(), session.undo_discard))
 
 
 ## Whether a version's file can be opened: a row is shown.

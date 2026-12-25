@@ -1193,9 +1193,11 @@ func can_restore(which: String) -> bool:
 ## Writes the current file as `which` side has it into the working copy,
 ## with Undo in the toast.
 func restore(which: String) -> void:
-	if not can_restore(which):
-		return
-	var paths: PackedStringArray = current_files()
+	if can_restore(which):
+		ops.when_clear("files", current_files(), _restore.bind(which, current_files()))
+
+
+func _restore(which: String, paths: PackedStringArray) -> void:
 	var job: int = session.restore_compare_files(paths, which)
 	var done: String = tr("Restored %s from %s") % [paths[0].get_file(), restore_side_name(which)] if paths.size() == 1 \
 			else tr("Restored %d files from %s") % [paths.size(), restore_side_name(which)]
@@ -1203,7 +1205,7 @@ func restore(which: String) -> void:
 		feedback.track(session, job, "Restoring", done,
 				null, Callable(), func() -> void:
 					if session.can_undo_discard():
-						session.undo_discard())
+						ops.when_clear("undo_discard", PackedStringArray(), session.undo_discard))
 
 
 ## What Restore names a side: a narrowed commit's sides are its parent and

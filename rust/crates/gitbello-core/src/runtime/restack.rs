@@ -114,6 +114,13 @@ impl Runtime {
         if !check.can_apply() {
             return None;
         }
+        let moving = check.rows.iter().filter(|r| r.moves());
+        let mut folders: Vec<PathBuf> = moving.filter_map(|r| r.worktree.clone()).collect();
+        if check.conflict.is_some() {
+            // One checked out nowhere stops there.
+            folders.push(check.worktree.clone());
+        }
+        self.clear_of_unsaved(key, &WriteReach::Worktrees(folders))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RESTACK_JOB_LABEL,
@@ -139,6 +146,7 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
         let done = state.restacked(job).filter(|r| r.can_undo())?.clone();
+        self.clear_of_unsaved(key, &WriteReach::UndoRestack(job))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_RESTACK_JOB_LABEL,

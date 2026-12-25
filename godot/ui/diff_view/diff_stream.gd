@@ -112,17 +112,11 @@ var group_label: String = "":
 				_shown[index].card_check().group_label = value
 		queue_redraw()
 ## Whether the cards take typing as Changes' One file diff does (the
-## `changes` host): each card's panel has a `DiffEditing` on its slot, the
-## session's one draft edits one card at a time, and the card it edits
-## shows the unsaved dot on its header and the changed-on-disk strip under
-## it. Putting the caret in another card (a click, Up or Down across the
-## cards, a Find or F7 step into it) while the draft has unsaved edits asks
-## first (`ask_leave`). Set before the session.
+## `changes` host): each card's panel has a `DiffEditing` on its slot, and a
+## card whose file has unsaved edits shows the dot on its header and, once
+## the file changed on disk under them, the strip under it. Moving between
+## cards asks nothing. Set before the session.
 var typeable_cards: bool = false
-## With `typeable_cards`: asks about the draft's unsaved edits, called with
-## `(proceed, cancelled)` (`UnsavedEdits.leave`). Cancel puts the caret back
-## in the card typed in.
-var ask_leave: Callable = Callable()
 ## Completes a card's info before its panel shows it, called with
 ## `(panel, info)` and returning the info (a resolver's side names).
 var info_hook: Callable = Callable()
@@ -215,9 +209,9 @@ var _anchor_next: int = -1
 ## Read once per layout pass of every height, not per entry.
 var _split_mode: bool = false
 var _message_height: float = 0.0
-## The file whose card shows the changed-on-disk strip under its header
-## (-1: none), and the strip's height.
-var _disk_file: int = -1
+## The files whose cards show the changed-on-disk strip under their header,
+## and the strip's height.
+var _disk_files: Dictionary[int, bool] = {}
 var _disk_room: float = 0.0
 ## The height of the bar over a conflict's changed side.
 var _side_bar_room: float = 0.0
@@ -628,60 +622,6 @@ func _enter_card(index: int, last: bool, column: int) -> void:
 		panel.view().editor.arrive(last, column)
 
 
-## Back to the card the draft edits (Cancel when entering another one): the
-## caret where it was, scrolled into view.
-func focus_draft_card() -> void:
-	if session == null:
-		return
-	var status: Dictionary = session.draft_status()
-	var file: int = file_of_slot(String(status.get("slot", "")))
-	var index: int = entry_of_file(file)
-	if index < 0:
-		return
-	var panel: DiffPanel = panel_of_entry(index)
-	if panel == null:
-		scroll_to_entry(index)
-		_layout()
-		panel = panel_of_entry(index)
-	if panel == null or panel.view().editor == null:
-		return
-	var editor: DiffEditing = panel.view().editor
-	panel.view().grab_focus()
-	if editor.is_active():
-		editor.reveal()
-	else:
-		var caret: Vector2i = status.get("caret", Vector2i(-1, -1))
-		editor.place(caret if caret.x >= 0 else Vector2i(0, 0))
-
-
-## Asks about the draft's unsaved edits (another card wants the caret):
-## Cancel runs `cancelled`, then puts the caret back in the card typed in.
-func _ask_leave(proceed: Callable, cancelled: Callable) -> void:
-	if not ask_leave.is_valid():
-		if cancelled.is_valid():
-			cancelled.call()
-		return
-	ask_leave.call(proceed, func() -> void:
-		if cancelled.is_valid():
-			cancelled.call()
-		focus_draft_card())
-
-
-## Runs `action`, a step into file `file`'s card (Find, F7): at once, or
-## while another card has unsaved typing, after asking about it (nothing on
-## Cancel).
-func guard_card(file: int, action: Callable) -> void:
-	if not typeable_cards or session == null or not ask_leave.is_valid():
-		action.call()
-		return
-	var status: Dictionary = session.draft_status()
-	if not bool(status.get("dirty", false)) or file_of_slot(String(status.get("slot", ""))) == file \
-			or file < 0:
-		action.call()
-		return
-	ask_leave.call(action, Callable())
-
-
 ## The file a card slot names (`changes#<generation>:<file>`), or -1 for
 ## another generation's or none.
 func file_of_slot(slot: String) -> int:
@@ -695,31 +635,31 @@ func typing_in(panel: DiffPanel) -> bool:
 			and panel.view().editor.editable()
 
 
-## The unsaved dot on the header of the card the draft edits and the
-## changed-on-disk strip under it; the strip changes the card's height.
+## The unsaved dot on a card's header and the changed-on-disk strip under
+## it; the strip changes the card's height.
 func _show_draft(panel: DiffPanel, index: int, slot: String) -> void:
 	if not typeable_cards:
 		return
-	var status: Dictionary = session.draft_status()
-	var mine: bool = String(status.get("slot", "")) == slot
-	var dirty: bool = mine and bool(status.get("dirty", false))
+	var status: Dictionary = session.draft_status_in(slot)
+	var dirty: bool = bool(status.get("dirty", false))
 	panel.set_unsaved(dirty)
 	var disk: bool = dirty and bool(status.get("conflict", false))
 	panel.show_disk_changed(disk)
 	var file: int = entry_file(index)
-	var was: int = _disk_file
+	if disk == _disk_files.has(file):
+		return
 	if disk:
-		_disk_file = file
-	elif _disk_file == file:
-		_disk_file = -1
-	if was != _disk_file and not _laying_out:
-		_remeasure([index, entry_of_file(was)])
+		_disk_files[file] = true
+	else:
+		_disk_files.erase(file)
+	if not _laying_out:
+		_remeasure([index])
 
 
 ## The height of entry `index`'s card header: with the changed-on-disk strip
-## under it on the card typed in.
+## under it where the card shows one.
 func _head(index: int) -> float:
-	if _disk_file >= 0 and index >= 0 and index < _count and entry_file(index) == _disk_file:
+	if not _disk_files.is_empty() and index >= 0 and index < _count and _disk_files.has(entry_file(index)):
 		return _header_height + _disk_room
 	return _header_height
 
@@ -737,6 +677,7 @@ func _reset() -> void:
 	_measured.clear()
 	_ready_height.clear()
 	_bar_room.clear()
+	_disk_files.clear()
 	selected_file = -1
 	_tops = PackedFloat64Array([0.0])
 	_offset = 0.0
@@ -797,6 +738,7 @@ func _read_entries() -> void:
 		_measured.clear()
 		_ready_height.clear()
 		_bar_room.clear()
+		_disk_files.clear()
 		_generation = generation
 		_window = Vector2i(-1, -1)
 		# Another commit or the mode switched: a waiting step and the Find
@@ -1139,7 +1081,7 @@ func _show_pick(panel: DiffPanel, data: Dictionary, info: Dictionary) -> void:
 	panel.view().group_label = group_label
 	if panel.card_check() != null:
 		panel.card_check().group_label = group_label
-	if bool(data.get("ignored", false)) or bool(data.get("orphan", false)):
+	if bool(data.get("ignored", false)):
 		panel.show_card_pick("")
 		return
 	var conflicted: bool = bool(data.get("conflicted", false))
@@ -1234,8 +1176,6 @@ func _take_panel() -> DiffPanel:
 		if typeable_cards:
 			var editor: DiffEditing = DiffEditing.new(panel.view())
 			editor.session = session
-			editor.ask_leave = func(proceed: Callable, cancelled: Callable) -> void:
-				_ask_leave(proceed, cancelled)
 			editor.cross_host = func(forward: bool, column: int) -> void:
 				_cross_text(panel, forward, column)
 			panel.view().editor = editor
@@ -1587,11 +1527,6 @@ func _ask_change(file: int, from_row: int, forward: bool) -> void:
 	var step: Dictionary = session.stream_change_step(host, _generation, file, from_row, split, forward)
 	if step.is_empty():
 		return
-	var to: int = int(step["file"])
-	if to != file and typeable_cards:
-		# Into another card while one has unsaved typing: asked first.
-		guard_card(to, func() -> void: _change_to(step, forward))
-		return
 	_change_to(step, forward)
 
 
@@ -1688,23 +1623,22 @@ func entry_conflicted(index: int) -> bool:
 
 
 ## F8: the next (`forward`) or previous conflict block, in the card it is in
-## or the next conflicted card (skipping the others, wrapping); into another
-## card while one has unsaved typing, asked first unless `ask` is false.
+## or the next conflicted card (skipping the others, wrapping).
 ## From card `from_file`'s top when given (a choice that left it no block).
-func step_conflict(forward: bool, ask: bool = true, from_file: int = -1) -> void:
+func step_conflict(forward: bool, from_file: int = -1) -> void:
 	if session == null or _count == 0:
 		return
 	var origin: Vector2i = Vector2i(from_file, -1) if from_file >= 0 and entry_of_file(from_file) >= 0 \
 			else _conflict_origin(forward)
 	if origin.x >= 0:
-		_ask_conflict(origin.x, origin.y, forward, ask)
+		_ask_conflict(origin.x, origin.y, forward)
 
 
 ## Card `file`'s first conflict block (its top for a card without blocks),
 ## with the cursor on its header: Open resolver, a choice that left a card.
 func open_conflict(file: int) -> void:
 	if session != null and entry_of_file(file) >= 0:
-		_ask_conflict(file, -2, true, false)
+		_ask_conflict(file, -2, true)
 
 
 ## The file and row F8 steps from: the last stop while the view hasn't
@@ -1736,14 +1670,10 @@ func _conflict_origin(forward: bool) -> Vector2i:
 	return Vector2i(file, row - 1 if forward and row >= 0 else row)
 
 
-func _ask_conflict(file: int, from_row: int, forward: bool, ask: bool) -> void:
+func _ask_conflict(file: int, from_row: int, forward: bool) -> void:
 	var split: bool = Core.diff_mode("text") == "split"
 	var step: Dictionary = session.stream_conflict_step(host, _generation, file, from_row, split, forward)
 	if step.is_empty():
-		return
-	var to: int = int(step["file"])
-	if ask and to != file and typeable_cards:
-		guard_card(to, func() -> void: _conflict_to(step, forward))
 		return
 	_conflict_to(step, forward)
 
@@ -1757,7 +1687,7 @@ func _conflict_to(step: Dictionary, forward: bool) -> void:
 		var generation_now: int = _generation
 		when_card_ready(to, func() -> void:
 			if _generation == generation_now:
-				_ask_conflict(to, -2, forward, false), reloading)
+				_ask_conflict(to, -2, forward), reloading)
 		return
 	var index: int = entry_of_file(to)
 	if row >= 0 and _has_lines(index):

@@ -305,7 +305,7 @@ func _fit_lists() -> void:
 		var full: float = rows.get_combined_minimum_size().y + frame
 		var max_rows: int = int(scroll.get_meta(&"max_rows", 0))
 		if max_rows > 0 and rows.get_child_count() > max_rows:
-			var row_height: float = (rows.get_child(0) as Control).get_combined_minimum_size().y \
+			var row_height: float = (rows.get_child(-1) as Control).get_combined_minimum_size().y \
 					+ float(rows.get_theme_constant(&"separation"))
 			full = minf(full, frame + row_height * (max_rows + 0.5))
 		var least: float = minf(full, frame + float(get_theme_constant(&"icon_size", THEME_TYPE) * 6))
@@ -596,10 +596,14 @@ func _name_chip(text: String) -> PanelContainer:
 ## scrolls past `max_rows` rows, or sooner when the window is short:
 ## everything a delete form acts on when that can be many things. A row with
 ## a `key` can be ticked (field `key`, ticked when its `value` is true);
-## the others are fixed.
+## the others are fixed. A `{heading, detail}` row names the ones after it
+## (a repository, then its worktree in dim text).
 func add_items(items: Array, max_rows: int = 10) -> ScrollContainer:
 	var rows: VBoxContainer = VBoxContainer.new()
 	for item: Dictionary in items:
+		if item.has("heading"):
+			rows.add_child(_heading_row(String(item["heading"]), String(item.get("detail", ""))))
+			continue
 		var key: String = String(item.get("key", ""))
 		rows.add_child(_item_row(key, StringName(item.get("icon", &"")), String(item["text"]),
 				bool(item.get("value", true)), key.is_empty(), item.get("facts", []), false,
@@ -609,6 +613,32 @@ func add_items(items: Array, max_rows: int = 10) -> ScrollContainer:
 	var scroll: ScrollContainer = add_list("items", "", rows)
 	scroll.set_meta(&"max_rows", max_rows)
 	return scroll
+
+
+## `text` in bold and `detail` dim after it: a heading in a list of items.
+func _heading_row(text: String, detail: String) -> HBoxContainer:
+	var row: HBoxContainer = HBoxContainer.new()
+	var name_label: Label = Label.new()
+	name_label.text = text
+	name_label.theme_type_variation = &"FormHeading"
+	row.add_child(name_label)
+	var detail_label: Label = Label.new()
+	detail_label.text = detail
+	detail_label.theme_type_variation = &"DimLabel"
+	row.add_child(detail_label)
+	row.set_meta(&"heading", "%s %s" % [text, detail])
+	return row
+
+
+## The headings in the lists of items (`add_items`), in order, for tests and
+## screenshots.
+func item_headings() -> PackedStringArray:
+	var out: PackedStringArray = PackedStringArray()
+	for scroll: ScrollContainer in _lists:
+		for row: Node in scroll.get_child(0).get_children():
+			if row.has_meta(&"heading"):
+				out.append(String(row.get_meta(&"heading")))
+	return out
 
 
 ## The names in the item rows' chips (`add_item`, `add_items`), in order,

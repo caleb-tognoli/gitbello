@@ -38,6 +38,9 @@ var session: RepoSession = null:
 	set = set_session
 ## Shows the jobs started here (null in tests that build ops alone).
 var feedback: Feedback = null
+## Asks about a `.gitignore`'s own unsaved edits before it is written (null
+## in tests).
+var unsaved: UnsavedEdits = null
 
 var _form: FormDialog = null
 var _timer: Timer = Timer.new()
@@ -129,12 +132,7 @@ func ignore_quick(paths: PackedStringArray, kind: String) -> void:
 	var suggestion: Dictionary = quick_rule(paths, kind)
 	if suggestion.is_empty():
 		return
-	var quick: Dictionary = {"pattern": suggestion["pattern"], "target": "shared", "dir": ""}
-	var job: int = session.add_ignore_rule(quick, "refuse")
-	if job < 0:
-		return
-	_quick[job] = {"paths": paths, "kind": kind}
-	_track(job, quick, false)
+	_add_quick(suggestion, {"paths": paths, "kind": kind})
 
 
 ## Adds `/folder/` to the root `.gitignore` (the Changes hint). When it
@@ -146,12 +144,27 @@ func ignore_folder(folder: String) -> void:
 	var suggestion: Dictionary = quick_rule(PackedStringArray([folder.path_join("x")]), "folder")
 	if suggestion.is_empty():
 		return
+	_add_quick(suggestion, {"pattern": suggestion["pattern"]})
+
+
+## Adds `suggestion` to the root `.gitignore`; `again` is what the dialog
+## opens on when core refuses it.
+func _add_quick(suggestion: Dictionary, again: Dictionary) -> void:
 	var quick: Dictionary = {"pattern": suggestion["pattern"], "target": "shared", "dir": ""}
-	var job: int = session.add_ignore_rule(quick, "refuse")
-	if job < 0:
-		return
-	_quick[job] = {"pattern": quick["pattern"]}
-	_track(job, quick, false)
+	_when_clear(".gitignore", func() -> void:
+		var job: int = session.add_ignore_rule(quick, "refuse")
+		if job >= 0:
+			_quick[job] = again
+			_track(job, quick, false))
+
+
+## Runs `run` once `file` (worktree-relative; "": none in it) has no unsaved
+## edits a write would lose.
+func _when_clear(file: String, run: Callable) -> void:
+	if unsaved != null and not file.is_empty():
+		unsaved.clear("files", PackedStringArray([file]), run)
+	else:
+		run.call()
 
 
 ## Opens the Ignore dialog for `paths`, on the rule of `kind` ("" for the narrowest).
@@ -494,8 +507,9 @@ func _submit(_values: Dictionary) -> void:
 	var remove: bool = untrack.visible and untrack.button_pressed
 	var chosen: Dictionary = rule()
 	Core.set_repo_ui_state(session.repo_path(), TARGET_STATE, _choice("where"))
-	var job: int = session.add_ignore_rule(chosen, "remove" if remove else "keep")
-	_track(job, chosen, remove)
+	var file: String = String(chosen["dir"]).path_join(".gitignore") if String(chosen["target"]) == "shared" else ""
+	_when_clear(file, func() -> void:
+		_track(session.add_ignore_rule(chosen, "remove" if remove else "keep"), chosen, remove))
 
 
 func _track(job: int, chosen: Dictionary, untracking: bool) -> void:
@@ -521,9 +535,15 @@ func can_undo() -> bool:
 ## Removes line `line` (an index) of source `source` of the rules viewer;
 ## `text` is the line, for the toast.
 func remove_rule(source: int, line: int, text: String) -> void:
-	var job: int = session.remove_ignore_rule(source, line) if session != null else -1
-	if job >= 0 and feedback != null:
-		feedback.track(session, job, "Removing the rule", tr("Removed %s") % text, null, Callable(), undo)
+	var sources: Array[Dictionary] = session.ignore_sources() if session != null else [] as Array[Dictionary]
+	if source < 0 or source >= sources.size():
+		return
+	var of: Dictionary = sources[source]
+	var file: String = String(of["dir"]).path_join(".gitignore") if String(of["kind"]) in ["root", "nested"] else ""
+	_when_clear(file, func() -> void:
+		var job: int = session.remove_ignore_rule(source, line)
+		if job >= 0 and feedback != null:
+			feedback.track(session, job, "Removing the rule", tr("Removed %s") % text, null, Callable(), undo))
 
 
 ## Asks, then stops tracking the `count` tracked files a viewer line matches.
@@ -553,8 +573,11 @@ func stop_ignoring(path: String) -> void:
 	if session == null:
 		return
 	var plan: Dictionary = session.stop_ignoring_plan(path)
-	if plan.is_empty():
-		return
+	if not plan.is_empty():
+		_when_clear(String(plan["source"]), _stop_ignoring.bind(path, plan))
+
+
+func _stop_ignoring(path: String, plan: Dictionary) -> void:
 	var job: int = session.stop_ignoring(path)
 	if job < 0 or feedback == null:
 		return
@@ -595,6 +618,13 @@ func show_edits(paths: PackedStringArray) -> void:
 func undo() -> void:
 	if not can_undo():
 		return
+	if unsaved != null:
+		unsaved.clear("undo_ignore", PackedStringArray(), _undo)
+	else:
+		_undo()
+
+
+func _undo() -> void:
 	var kind: String = session.ignore_undo_kind()
 	var job: int = session.undo_ignore()
 	if feedback != null:

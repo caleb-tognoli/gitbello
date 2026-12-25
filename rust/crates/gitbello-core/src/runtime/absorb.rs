@@ -77,7 +77,7 @@ impl RepoState {
 
     /// The selection as the backend writes it, for a job.
     fn picked_plan(&self) -> Option<crate::changes::CommitPlan> {
-        Some(self.selection.plan(self.changes_status()?))
+        Some(self.selection.plan(self.base_status()?))
     }
 }
 
@@ -183,6 +183,7 @@ impl Runtime {
         };
         let upstream = state.head_info.upstream_oid.clone();
         let shelf = shelf_message(&branch, ABSORB_SHELF_NAME, true);
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             EDIT_HISTORY_JOB_LABEL,
@@ -242,6 +243,7 @@ impl Runtime {
         let subject = list.commits[target].subject.clone();
         let upstream = state.head_info.upstream_oid.clone();
         let shelf = shelf_message(&branch, ABSORB_SHELF_NAME, true);
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             EDIT_HISTORY_JOB_LABEL,

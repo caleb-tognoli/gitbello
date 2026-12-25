@@ -39,6 +39,7 @@ fn rows(rt: &Runtime, key: &Path) -> Vec<String> {
             }
             LayoutRow::End => "end".to_owned(),
             LayoutRow::Marker(marker) => format!("{marker:?}"),
+            LayoutRow::Blank => "blank".to_owned(),
         })
         .collect()
 }

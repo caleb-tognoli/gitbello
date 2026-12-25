@@ -1112,11 +1112,6 @@ fn file_lines(rt: &Runtime, key: &Path, path: &str) -> Option<Vec<(u32, usize)>>
     )
 }
 
-fn preview_path(rt: &Runtime, key: &Path) -> Option<PathBuf> {
-    let preview = rt.repo(key)?.repo_search()?.preview()?;
-    Some(preview.path().to_path_buf())
-}
-
 fn wait_preview(rt: &mut Runtime, key: &Path, path: &str) {
     poll_until(rt, |rt, _| {
         rt.repo(key)
@@ -1146,7 +1141,7 @@ fn replaced(from: (usize, usize), to: (usize, usize), text: &str) -> DraftOp {
 
 /// Typing in Search's preview on one sample: the draft takes the previewed
 /// working-copy file, its results follow the typing (kept listed with no
-/// match left, and through a search that does not find it), Discard and
+/// match left), another search moves on and leaves the edits, Discard and
 /// Save hand back to the file on disk, and a commit's preview stays
 /// read-only.
 #[test]
@@ -1179,21 +1174,24 @@ fn typing_in_the_preview_finds_its_file_again() {
     // Every match typed away: the file stays listed with none.
     rt.edit_draft(&key, replaced((0, 0), (2, 19), ""));
     assert_eq!(file_lines(&rt, &key, "src/main.rs"), Some(vec![]));
-    // A search that does not find it keeps it listed and previewed.
+    // A search that does not find it shows what it finds; the edits stay.
     rt.search_repo(&key, query("haystack"));
     wait_search(&mut rt, &key);
-    rt.poll();
-    assert_eq!(file_lines(&rt, &key, "src/main.rs"), Some(vec![]));
-    assert_eq!(preview_path(&rt, &key), Some(PathBuf::from("src/main.rs")));
-    // Picking a line of another file leaves the preview on the edits.
-    rt.select_search_line(&key, Some(0));
-    assert_eq!(preview_path(&rt, &key), Some(PathBuf::from("src/main.rs")));
-    // Discard: the search reads the disk again, and the preview moves on.
-    rt.discard_draft(&key);
-    wait_search(&mut rt, &key);
-    rt.poll();
+    wait_preview(&mut rt, &key, SPACED);
     assert_eq!(file_lines(&rt, &key, "src/main.rs"), None);
-    assert!(rt.repo(&key).and_then(|s| s.search_draft()).is_none());
+    let state = rt.repo(&key).expect("repo");
+    assert!(state.is_unsaved(Path::new("src/main.rs")));
+    // One that finds it on disk lists it as its edits have it.
+    rt.search_repo(&key, query("needle"));
+    wait_search(&mut rt, &key);
+    poll_until(&mut rt, |rt, _| {
+        file_lines(rt, &key, "src/main.rs") == Some(vec![])
+    });
+    // Discard: the search reads the disk again.
+    rt.discard_drafts(&key, &[PathBuf::from("src/main.rs")]);
+    poll_until(&mut rt, |rt, _| {
+        file_lines(rt, &key, "src/main.rs") == Some(vec![(2, 1)])
+    });
     assert_eq!(
         read(&repo, "src/main.rs"),
         b"fn main() {\n    let needle = 1;\n}\n"

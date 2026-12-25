@@ -142,7 +142,7 @@ func _check_tabs() -> void:
 	expect(await wait_until(func() -> bool: return _files.panel().message_text().begins_with("Binary")),
 			"a binary file shows its card: %s" % _files.panel().message_text())
 	_files.open_file("empty.txt", false)
-	expect(await wait_until(func() -> bool: return _files.panel().message_text() == "Empty file"), "an empty one too")
+	expect(await _shows("empty.txt") and _files.panel().view().row_count() == 1, "an empty one its line 1")
 
 
 ## An ignored file has no history, also while a filter or its closed folder

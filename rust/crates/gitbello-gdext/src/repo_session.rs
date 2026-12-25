@@ -13,7 +13,7 @@ use gitbello_core::diff::minimap::{
 };
 use gitbello_core::diff::version::VersionSide;
 use gitbello_core::diff::{Expand, PatchMode};
-use gitbello_core::draft::{Caret, EditKind};
+use gitbello_core::draft::{Caret, Draft, EditKind};
 use gitbello_core::file_tree::{TreeBlock, TreeList, TreeRow};
 use gitbello_core::files_view::tabs::TabId;
 use gitbello_core::files_view::version::Version;
@@ -31,7 +31,7 @@ use gitbello_core::patch::{ComparePatch, PatchSource};
 use gitbello_core::reset::ResetMode;
 use gitbello_core::runtime::ReplaceScope;
 use gitbello_core::runtime::{
-    BranchDelete, CardRows, ChangeStop, CleanupPick, DiffSlot, DiffState, DraftOp,
+    BranchDelete, CardRows, ChangeStop, CleanupPick, DiffSlot, DiffState, DraftOp, DraftStatus,
     FileHistoryRequest, FileSelection, FindSlot, PageOf, RepoState, Runtime, StreamEntry,
     StreamFrom, StreamHost, WorktreeRemoval,
 };
@@ -195,6 +195,19 @@ impl RepoSession {
     /// selection or folded files changed (`repo_search_info`, `repo_search_rows`).
     #[signal]
     fn repo_search_changed();
+    /// The files with unsaved edits, or whether one changed on disk under
+    /// them, changed (`unsaved_files`).
+    #[signal]
+    fn unsaved_files_changed();
+    /// A save (`undone`: Edit → Undo of one) wrote `written` files and left
+    /// these as they are on disk: `[{path, error}]`, `error` empty for a file
+    /// that changed since.
+    #[signal]
+    fn files_left(undone: bool, written: i64, files: Array<VarDictionary>);
+    /// An operation was refused, nothing started: it would have written over
+    /// these unsaved edits (`unsaved_in_reach`'s rows).
+    #[signal]
+    fn unsaved_in_the_way(files: Array<VarDictionary>);
     /// The previewed file was read, again or for the first time
     /// (`repo_search_preview_info`).
     #[signal]
@@ -2470,13 +2483,15 @@ impl RepoSession {
     }
 
     /// Deletes parts of the last scan's rows in one step: `folders` (paths;
-    /// with `shelve` their changes go on a shelf first), local `branches`,
+    /// `changed` are those whose changes go too, with `shelve` on a shelf
+    /// first), local `branches`,
     /// `remotes` (as `origin/topic`) and `shelves` (commits). `cleaned_up`
     /// says what went. Label `clean up`.
     #[func]
     fn clean_up(
         &self,
         folders: PackedStringArray,
+        changed: PackedStringArray,
         branches: PackedStringArray,
         remotes: PackedStringArray,
         shelves: PackedStringArray,
@@ -2485,8 +2500,12 @@ impl RepoSession {
         let list = |names: PackedStringArray| -> Vec<String> {
             names.as_slice().iter().map(GString::to_string).collect()
         };
+        let paths = |names: PackedStringArray| -> Vec<PathBuf> {
+            list(names).into_iter().map(PathBuf::from).collect()
+        };
         let pick = CleanupPick {
-            folders: list(folders).into_iter().map(PathBuf::from).collect(),
+            folders: paths(folders),
+            changed: paths(changed),
             branches: list(branches),
             remotes: list(remotes),
             shelves: list(shelves),
@@ -2838,33 +2857,23 @@ impl RepoSession {
     /// file. The `draft_*` edits act on it wherever it is.
     #[func]
     fn draft_status(&self) -> VarDictionary {
-        self.read(|s| {
-            let status = s.draft_status();
-            let draft = s.draft();
-            vdict! {
-                "ready" => status.ready,
-                "loading" => status.loading,
-                "dirty" => status.dirty,
-                "conflict" => status.conflict,
-                "saving" => status.saving,
-                "can_undo" => status.can_undo,
-                "can_redo" => status.can_redo,
-                "error" => &gstr(status.error.map_or("", |e| e.message())),
-                "caret" => caret_out(status.caret),
-                "lines" => to_i64(draft.map_or(0, |d| d.line_count())),
-                "indent_unit" => &gstr(draft.map_or("\t", |d| d.indent_unit())),
-                "diff_us" => i64::try_from(status.diff_us).unwrap_or(i64::MAX),
-                "matches_git" => status.matches_git,
-                "slot" => &draft_slot_id(s, status.target),
-                "path" => &path_str(&status.path),
-            }
-        })
-        .unwrap_or_default()
+        self.read(|s| draft_status_dict(s, &s.draft_status(), s.draft()))
+            .unwrap_or_default()
     }
 
-    /// Whether the file shown in `slot` (`changes` or a Changes All files
-    /// card's slot) can be typed in: a working-copy text diff of a file
-    /// still there (not deleted, binary or decoded).
+    /// `draft_status` of the draft `slot` shows (`changes`, `search` or a
+    /// Changes All files card's slot), whichever slot the edits act on.
+    #[func]
+    fn draft_status_in(&self, slot: GString) -> VarDictionary {
+        let slot = self.slot(&slot);
+        self.read(|s| draft_status_dict(s, &s.draft_status_in(slot), s.draft_in(slot)))
+            .unwrap_or_default()
+    }
+
+    /// Whether the file shown in `slot` (`changes`, a Changes All files
+    /// card's slot, `search` or `files`) can be typed in: a text file of the
+    /// working copy still there (not deleted, binary or decoded), or one with
+    /// unsaved edits.
     #[func]
     fn draft_editable(&self, slot: GString) -> bool {
         self.read(|s| s.draft_editable_in(parse_slot(&slot, |h| s.stream_generation(h))))
@@ -2883,6 +2892,20 @@ impl RepoSession {
                 .repo(&self.key)
                 .map(|s| parse_slot(&slot, |h| s.stream_generation(h)));
             slot.is_some_and(|slot| rt.begin_draft(&self.key, slot))
+        })
+        .unwrap_or(false)
+    }
+
+    /// Shows line 1 of the empty file in `slot` (`changes` or a Changes All
+    /// files card's slot) to type in, in place of its card, with the edits
+    /// aimed at it; false when it cannot be typed in.
+    #[func]
+    fn draft_edit_empty(&self, slot: GString) -> bool {
+        runtime_cell::with(|rt| {
+            let slot = rt
+                .repo(&self.key)
+                .map(|s| parse_slot(&slot, |h| s.stream_generation(h)));
+            slot.is_some_and(|slot| rt.edit_empty_file(&self.key, slot))
         })
         .unwrap_or(false)
     }
@@ -3063,6 +3086,99 @@ impl RepoSession {
     #[func]
     fn discard_draft(&self) {
         runtime_cell::with(|rt| rt.discard_draft(&self.key));
+    }
+
+    /// The files with unsaved edits, by path: `[{path, changed_on_disk}]`
+    /// (`changed_on_disk`: saving it would overwrite what it holds now).
+    /// `unsaved_files_changed` says when they change.
+    #[func]
+    fn unsaved_files(&self) -> Array<VarDictionary> {
+        self.read(|s| {
+            s.unsaved_files()
+                .iter()
+                .map(|file| {
+                    vdict! {
+                        "path" => &path_str(&file.path),
+                        "changed_on_disk" => file.changed_on_disk,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// The files with unsaved edits that an operation of this session would
+    /// write over, this worktree's first: `[{repo, path, changed_on_disk}]`,
+    /// `repo` the key of the session that has the file open (`repo_path`).
+    /// `reach` says what it writes to: `worktree` (any file), `files` (those
+    /// at `names`), `worktrees` (in folders `names`), `branches` (the
+    /// worktrees `names` are checked out in), `stack` (those of every branch
+    /// in the stack of `names[0]`, and this one), `repository` (every
+    /// worktree), `shelf` (the files of shelf `names[0]`), `patch` (the
+    /// checked patch's), `replace_all`, `replace_file`, `replace_line`
+    /// (Search's results, index `names[0]`), `replace_stream` (All files'
+    /// Replace all), `gitignore` (the one in folder `names[0]`),
+    /// `undo_discard`, `undo_replace`, `undo_choice`, `undo_ignore`,
+    /// `undo_rebase` (the undo strip), `undo_move` (the worktree the newest
+    /// move moved), `undo_fast_forward` and `undo_restack` (job `names[0]`).
+    #[func]
+    fn unsaved_in_reach(&self, reach: GString, names: PackedStringArray) -> Array<VarDictionary> {
+        let Some(reach) = convert::write_reach(&reach.to_string(), &names) else {
+            godot_error!("unsaved_in_reach: unknown reach {reach}");
+            return Array::new();
+        };
+        runtime_cell::with(|rt| convert::in_the_way(&rt.unsaved_in_reach(&self.key, &reach)))
+            .unwrap_or_default()
+    }
+
+    /// The files with unsaved edits that the next commit takes something of
+    /// (all its groups; with `group` 0 or more, that one alone).
+    #[func]
+    fn unsaved_in_commit(&self, group: i64) -> PackedStringArray {
+        let group = u64::try_from(group).ok();
+        self.read(|s| {
+            s.unsaved_in_commit(group)
+                .iter()
+                .map(|file| path_str(&file.path))
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    /// Moves the unsaved edits here to the open session of `repo`, the same
+    /// worktree found at another folder (Locate…). False when it is not open
+    /// or not read yet.
+    #[func]
+    fn move_drafts_to(&self, repo: GString) -> bool {
+        let to = PathBuf::from(repo.to_string());
+        runtime_cell::with(|rt| rt.move_drafts(&self.key, &to)).unwrap_or(false)
+    }
+
+    /// Writes the unsaved edits of the files at `paths`, as one step of
+    /// Edit → Undo. Label `save file`; -1 when there is nothing to write. A
+    /// file that changed on disk since (unless `force`) or can't be written
+    /// is left with its edits, the others are saved, and `files_left` names
+    /// it. So is one typed in before its text was read, in a `files_left` of
+    /// its own (also with -1): save it again once it shows.
+    #[func]
+    fn save_drafts(&self, paths: PackedStringArray, force: bool) -> i64 {
+        let paths = path_bufs(&paths);
+        job_id(runtime_cell::with(|rt| rt.save_drafts(&self.key, &paths, force)).flatten())
+    }
+
+    /// Drops the unsaved edits and the undo histories of the files at
+    /// `paths`.
+    #[func]
+    fn discard_drafts(&self, paths: PackedStringArray) {
+        let paths = path_bufs(&paths);
+        runtime_cell::with(|rt| rt.discard_drafts(&self.key, &paths));
+    }
+
+    /// `reload_draft` of the file at `path`, whether a view shows it or not.
+    #[func]
+    fn reload_draft_of(&self, path: GString) -> bool {
+        let path = PathBuf::from(path.to_string());
+        runtime_cell::with(|rt| rt.reload_draft_of(&self.key, &path)).unwrap_or(false)
     }
 
     /// Takes back the newest save (Edit → Undo `save`). Label `undo save`.
@@ -7178,9 +7294,36 @@ fn draft_slot_id(s: &RepoState, target: Option<DiffSlot>) -> GString {
             usize::try_from(file).unwrap_or(usize::MAX),
         ),
         Some(DiffSlot::Search) => gstr("search"),
+        Some(DiffSlot::Files) => gstr("files"),
         // Never drafted: see `draft_editable_in`.
-        Some(DiffSlot::Commit | DiffSlot::Compare | DiffSlot::Files) => GString::new(),
+        Some(DiffSlot::Commit | DiffSlot::Compare) => GString::new(),
         Some(DiffSlot::Changes) => gstr("changes"),
+    }
+}
+
+fn path_bufs(paths: &PackedStringArray) -> Vec<PathBuf> {
+    let paths = paths.as_slice().iter();
+    paths.map(|p| PathBuf::from(p.to_string())).collect()
+}
+
+/// `draft_status`'s dictionary.
+fn draft_status_dict(s: &RepoState, status: &DraftStatus, draft: Option<&Draft>) -> VarDictionary {
+    vdict! {
+        "ready" => status.ready,
+        "loading" => status.loading,
+        "dirty" => status.dirty,
+        "conflict" => status.conflict,
+        "saving" => status.saving,
+        "can_undo" => status.can_undo,
+        "can_redo" => status.can_redo,
+        "error" => &gstr(status.error.map_or("", |e| e.message())),
+        "caret" => caret_out(status.caret),
+        "lines" => to_i64(draft.map_or(0, |d| d.line_count())),
+        "indent_unit" => &gstr(draft.map_or("\t", |d| d.indent_unit())),
+        "diff_us" => i64::try_from(status.diff_us).unwrap_or(i64::MAX),
+        "matches_git" => status.matches_git,
+        "slot" => &draft_slot_id(s, status.target),
+        "path" => &path_str(&status.path),
     }
 }
 
@@ -7242,23 +7385,11 @@ fn stream_file_row(
             let files = s.shelf_files(s.stream_shelf()?)?;
             convert::shelf_files(files.get(file..=file)?).get(0)?
         }
-        StreamHost::Changes => match s.stream_change(file) {
-            Some(change) => {
-                let mut row = convert::change_row(change, s);
-                row.set("conflicted", info.conflicted);
-                row
-            }
-            // Kept only for its unsaved edits: no row in the list, nothing
-            // to tick.
-            None if s.stream_orphan(file) => vdict! {
-                "path" => &path_str(&info.path),
-                "original_path" => "",
-                "code" => "M",
-                "similarity" => -1,
-                "orphan" => true,
-            },
-            None => return None,
-        },
+        StreamHost::Changes => {
+            let mut row = convert::change_row(s.stream_change(file)?, s);
+            row.set("conflicted", info.conflicted);
+            row
+        }
     };
     let shape = file_shape(s, host, file)?;
     row.set("kind", "file");

@@ -145,6 +145,7 @@ const ICONS: Dictionary[StringName, StringName] = {
 	&"edit.undo": &"Undo",
 	&"changes.undo_discard": &"Undo",
 	&"changes.save_file": &"Save",
+	&"changes.save_all": &"Save",
 	&"changes.undo_host_file": &"Undo",
 	&"changes.undo_save": &"Undo",
 	&"changes.restore_line_endings": &"LineEndings",
@@ -860,6 +861,15 @@ func by_pointer() -> bool:
 ## The control that started the action running now, or null.
 func origin() -> Control:
 	return _origin if is_instance_valid(_origin) else null
+
+
+## Runs `run` as part of the action `source` started (see `origin()`): what
+## goes on once a question is answered.
+func run_from(source: Variant, run: Callable) -> void:
+	var outer: Control = _origin
+	_origin = source as Control if is_instance_valid(source) else null
+	run.call()
+	_origin = outer
 
 
 ## Why `id` cannot run now, or "".

@@ -99,6 +99,19 @@ impl RepoState {
             .map(|(_, s)| s)
     }
 
+    /// The files a replace of `scope` in the search's results writes.
+    pub(super) fn replaced_files(&self, scope: ReplaceScope) -> Vec<PathBuf> {
+        let results = self.repo_search.as_ref().and_then(|s| s.results());
+        let edits = results.map(|r| edits_of(&r, scope)).unwrap_or_default();
+        edits.into_iter().map(|e| e.path).collect()
+    }
+
+    /// The files undoing the newest replace writes.
+    pub(super) fn replace_undo_files(&self) -> Vec<PathBuf> {
+        let newest = self.search_replace.undo.last().into_iter().flatten();
+        newest.map(|f| f.path.clone()).collect()
+    }
+
     /// The old bytes the kept replace undos hold.
     pub fn search_replace_undo_bytes(&self) -> usize {
         self.search_replace
@@ -133,6 +146,7 @@ impl Runtime {
         if edits.is_empty() {
             return None;
         }
+        self.clear_of_unsaved(key, &WriteReach::Replace(scope))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             SEARCH_REPLACE_JOB_LABEL,
@@ -151,19 +165,17 @@ impl Runtime {
     /// cards, on disk, as one Edit → Undo step shared with Search's
     /// replaces (the same summary, [`RepoState::search_replaced`]); lines
     /// inside a conflicted file's markers are left. `None` without a query
-    /// or counted matches, or while a card's draft has unsaved edits (they
+    /// or counted matches, or while one of the files has unsaved edits (they
     /// are saved or discarded first). Label [`SEARCH_REPLACE_JOB_LABEL`].
     pub fn replace_stream_find(&mut self, key: &Path, template: &str) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
-        if state.draft_status().dirty {
-            return None;
-        }
         let query = state.streams.query(StreamHost::Changes)?.clone();
         let files = state.stream_replace_files();
         if files.is_empty() {
             return None;
         }
+        self.clear_of_unsaved(key, &WriteReach::ReplaceStream)?;
         let template = template.to_owned();
         Some(self.scheduler.submit(JobSpec::write(
             key,
@@ -183,6 +195,7 @@ impl Runtime {
     /// [`UNDO_SEARCH_REPLACE_JOB_LABEL`].
     pub fn undo_search_replace(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::UndoReplace)?;
         let state = self.repos.get_mut(key)?;
         let files = state.search_replace.undo.pop()?;
         let replaced_by = state.undo_popped(UndoKind::SearchReplace);

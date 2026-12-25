@@ -5,6 +5,7 @@
 //! when idle) and reads repository state between polls. Nothing here blocks:
 //! opening and refreshing run as jobs.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs; // fs: local (only on lines marked so)
 use std::ops::Range;
@@ -108,6 +109,7 @@ mod open_with;
 mod oplog;
 mod outside_head;
 mod patch;
+mod plain_file;
 mod polling;
 mod profiles;
 mod push_branches;
@@ -125,6 +127,7 @@ mod stack;
 mod stream;
 mod tags;
 mod trust;
+mod unsaved_gate;
 mod web_pages;
 mod worktree_delete;
 mod worktree_move;
@@ -164,12 +167,13 @@ pub use compare::{
 use definitions::apply_definitions;
 pub use definitions::{DefinitionsState, DEFINITIONS_JOB_LABEL};
 use draft::{
-    apply_draft, git_diff_shown, sync_conflict_draft, sync_draft, sync_search_draft, DraftSlot,
-    SaveUndo,
+    apply_draft, attach_search_draft, git_diff_shown, leave_draft, leave_draft_for, leave_slot,
+    sync_draft, sync_files_draft, sync_search_draft, Drafts, SaveUndos,
 };
 pub use draft::{
-    DraftOp, DraftOutput, DraftStatus, ReplaceOutcome, SaveOutcome, DRAFT_JOB_LABEL,
-    SAVE_DRAFT_JOB_LABEL, UNDO_SAVE_JOB_LABEL,
+    CheckedDraft, DraftOp, DraftOutput, DraftStatus, IndexedDrafts, LeftFile, ReplaceOutcome,
+    SaveOutcome, TypedSteps, UnsavedFile, DRAFT_CHECK_JOB_LABEL, DRAFT_JOB_LABEL,
+    DRAFT_ROWS_JOB_LABEL, SAVE_DRAFT_JOB_LABEL, UNDO_SAVE_JOB_LABEL,
 };
 use fast_forward::FastForwardState;
 pub use fast_forward::{
@@ -222,6 +226,7 @@ use oplog::OpLogState;
 pub use oplog::{
     OPLOG_JOB_LABEL, RESTORE_OPERATION_JOB_LABEL, RESTORE_PLAN_JOB_LABEL, UNDO_RESTORE_JOB_LABEL,
 };
+use plain_file::{apply_plain_diff, read_plain, submit_plain_diff};
 use polling::{Poll, Polling};
 pub use polling::{PollIntervals, WatchMode, WindowFocus};
 pub use profiles::{PROFILES_WRITE_JOB_LABEL, PROFILE_LINK_JOB_LABEL, SIGNING_KEYS_JOB_LABEL};
@@ -231,7 +236,8 @@ pub use push_branches::{
 };
 pub use remotes::ADD_REMOTE_JOB_LABEL;
 use repo_search::{
-    repo_search_after_refs, repo_search_after_status, search_draft_changed, search_draft_dropped,
+    put_search_edits, repo_search_after_refs, repo_search_after_status, search_draft_changed,
+    search_edits_dropped,
 };
 pub use repo_search::{
     RepoSearch, SearchFileChange, SearchPreview, SearchRow, REPO_SEARCH_JOB_LABEL,
@@ -285,6 +291,7 @@ pub use tags::{
     PUSH_TAGS_JOB_LABEL, TAGS_JOB_LABEL,
 };
 pub use trust::TRUST_FOLDER_JOB_LABEL;
+pub use unsaved_gate::{InTheWay, WriteReach};
 use web_pages::{submit_load_remote_tags, submit_local_only, RemoteKnowledge};
 pub use web_pages::{PullRequest, TagOnRemote, LOCAL_ONLY_JOB_LABEL};
 use worktree_delete::{remove_shelving, DeletedShelves, Removals};
@@ -717,6 +724,26 @@ pub enum RuntimeEvent {
     DiffChanged {
         repo: PathBuf,
         slot: DiffSlot,
+    },
+    /// The files with unsaved edits, or which of them changed on disk, are
+    /// others now ([`RepoState::unsaved_files`]).
+    UnsavedFilesChanged {
+        repo: PathBuf,
+    },
+    /// A save of edited files (or Edit → Undo of one, `undone`) left some
+    /// as they are on disk; it wrote the `written` others. Comes before the
+    /// job's end, for files still loading as soon as the save is asked for.
+    FilesLeft {
+        repo: PathBuf,
+        undone: bool,
+        written: usize,
+        files: Vec<LeftFile>,
+    },
+    /// A call was refused, nothing started: these unsaved edits would have
+    /// been written over ([`Runtime::unsaved_in_reach`]).
+    UnsavedInTheWay {
+        repo: PathBuf,
+        files: Vec<InTheWay>,
     },
     /// The commit requested with [`Runtime::load_commit`] loaded.
     CommitLoaded {
@@ -1371,15 +1398,11 @@ pub struct RepoState {
     diff_picks: Vec<PickState>,
     worktree_badges: HashMap<PathBuf, Badge>,
     diff: Option<DiffState>,
-    /// The Changes diff's file being edited (see [`draft`]).
-    draft: Option<DraftSlot>,
-    /// Saves Edit → Undo can take back, newest last.
-    save_undo: Vec<SaveUndo>,
+    /// The files being edited (see [`draft`]).
+    drafts: Drafts,
+    save_undos: SaveUndos,
     /// Undos of copies of this host's files ([`host_copies`]).
     host_copy_undo: Vec<JobId>,
-    /// Undos of a save running: the job, the save's job and the undo, put
-    /// back when it could not reach the file.
-    save_undoing: Vec<(JobId, Option<JobId>, SaveUndo)>,
     commit: Option<CommitDetails>,
     commit_requested: Option<String>,
     commit_diff: Option<DiffState>,
@@ -1400,9 +1423,8 @@ pub struct RepoState {
     files_view: Option<Box<FilesView>>,
     /// Backups of recent discards (and applied patches), newest last.
     discards: Vec<DiscardBackup>,
-    /// Undos of a discard running: the job, the discard's job and its
-    /// backup, put back when the undo fails.
-    discard_undoing: Vec<(JobId, Option<JobId>, DiscardBackup)>,
+    /// The unsaved edits those discards dropped.
+    asides: draft::Asides,
     /// Apply patch's check.
     apply_patch: ApplyPatchState,
     /// The order the file-level undos above were pushed in (Edit → Undo).
@@ -1563,10 +1585,9 @@ impl RepoState {
             diff_picks: Vec::new(),
             worktree_badges: HashMap::new(),
             diff: None,
-            draft: None,
-            save_undo: Vec::new(),
+            drafts: Drafts::default(),
+            save_undos: SaveUndos::default(),
             host_copy_undo: Vec::new(),
-            save_undoing: Vec::new(),
             commit: None,
             commit_requested: None,
             commit_diff: None,
@@ -1581,7 +1602,7 @@ impl RepoState {
             repo_search: None,
             files_view: None,
             discards: Vec::new(),
-            discard_undoing: Vec::new(),
+            asides: draft::Asides::default(),
             apply_patch: ApplyPatchState::default(),
             undo_order: UndoOrder::default(),
             endings_only: HashSet::new(),
@@ -1867,22 +1888,6 @@ impl RepoState {
         }
         self.conflict_undo.push(was.undo);
         self.undo_pushed(UndoKind::ConflictChoice, was.pushed_by.unwrap_or(job));
-    }
-
-    /// The undo of a discard ended as `kind`: one that failed can be asked
-    /// for again (files it already wrote back are written once more).
-    fn discard_undone(&mut self, job: JobId, kind: &EventKind) {
-        let Some(failed) = undo_failed(kind) else {
-            return;
-        };
-        let Some(at) = self.discard_undoing.iter().position(|(id, ..)| *id == job) else {
-            return;
-        };
-        let (_, pushed_by, backup) = self.discard_undoing.remove(at);
-        if failed {
-            self.discards.push(backup);
-            self.undo_pushed(UndoKind::Discard, pushed_by.unwrap_or(job));
-        }
     }
 
     fn is_unmerged(&self, path: &Path) -> bool {
@@ -2303,6 +2308,7 @@ impl RepoState {
     fn rebuild_changes(&mut self) {
         self.settle_group_view();
         self.streams.changes_dirty = true;
+        self.drafts.recheck_rows();
         self.listed = None;
         if self.change_filter.ignored && self.amend.is_none() {
             if let (Some(status), Some(rules)) = (&self.status, &self.ignore.rules) {
@@ -2330,6 +2336,19 @@ impl RepoState {
                 self.listed = Some(listed);
             }
         }
+        let unsaved = self
+            .base_status()
+            .map(|status| draft::unsaved_rows(&self.drafts, &self.selection, status))
+            .unwrap_or_default();
+        let unsaved_only: HashSet<PathBuf> = unsaved.iter().map(|c| c.path.clone()).collect();
+        if !unsaved.is_empty() {
+            if let Some(mut listed) = self.listed.take().or_else(|| self.base_status().cloned()) {
+                // One the Ignored files chip lists already shows once.
+                listed.changes.retain(|c| !unsaved_only.contains(&c.path));
+                listed.changes.extend(unsaved);
+                self.listed = Some(listed);
+            }
+        }
         let Some(status) = self.changes_status() else {
             return;
         };
@@ -2342,6 +2361,7 @@ impl RepoState {
             resolved,
             &self.endings_only,
             self.group_view(),
+            &unsaved_only,
         );
         changes.fold(
             status,
@@ -2583,7 +2603,7 @@ impl RepoState {
             UndoKind::IgnoreRule => self.ignore.undo.len(),
             UndoKind::ShelfDiscard => self.dropped_shelves.len(),
             UndoKind::ConflictChoice => self.conflict_undo.len(),
-            UndoKind::Save => self.save_undo.len(),
+            UndoKind::Save => self.save_undos.len(),
             UndoKind::SearchReplace => self.search_replace.undo_len(),
             UndoKind::DeleteGroup => self.group_views.deleted_len(),
             UndoKind::HostCopy => self.host_copy_undo.len(),
@@ -2894,6 +2914,9 @@ pub struct DiffState {
     old_failed: Option<String>,
     /// Rows to show: the diff and the open gaps.
     layout: DiffLayout,
+    /// The rows end with an empty line 1: the file is typed in and has no
+    /// text ([`DiffLayout::add_blank_line`]).
+    blank: bool,
     /// Both sides, when the image viewer shows the diff. Read while the
     /// diff loads, they show before it (see [`DiffState::images_pending`]).
     images: Option<ImageSides>,
@@ -2977,6 +3000,7 @@ impl DiffState {
             old_job: None,
             old_failed: None,
             layout: DiffLayout::default(),
+            blank: false,
             images: None,
             sides_job: None,
             early_sides: None,
@@ -3142,7 +3166,21 @@ impl DiffState {
             Some(diff) => DiffLayout::build(diff, &self.expansion, self.old.as_deref()),
             None => DiffLayout::default(),
         };
+        if self.blank {
+            self.layout.add_blank_line();
+        }
         self.relayout_preview();
+    }
+
+    /// Shows an empty line 1 after the rows, or no longer; whether that is
+    /// new.
+    fn set_blank(&mut self, blank: bool) -> bool {
+        if self.blank == blank {
+            return false;
+        }
+        self.blank = blank;
+        self.relayout();
+        true
     }
 
     fn relayout_preview(&mut self) {
@@ -3209,6 +3247,7 @@ pub struct Runtime {
     log_seen: u64,
     git_log: git_log::GitLogView,
     diff_generation: u64,
+    draft_limits: draft::DraftLimits,
     auto_fetch_override: Option<Duration>,
     /// Asks whether the connection is metered (tests fake it).
     metered_probe: Arc<dyn Fn() -> Metered + Send + Sync>,
@@ -3225,6 +3264,8 @@ pub struct Runtime {
     tags_to_share: Vec<PathBuf>,
     /// Events of synchronous calls, returned by the next poll.
     pending: Vec<RuntimeEvent>,
+    /// Calls refused for unsaved edits, returned by the next poll too.
+    refused: RefCell<Vec<RuntimeEvent>>,
     library: RepoLibrary,
     /// By [`path_key`].
     summaries: HashMap<String, RepoSummary>,
@@ -3354,6 +3395,7 @@ impl Runtime {
             log_seen: 0,
             git_log: git_log::GitLogView::default(),
             diff_generation: 0,
+            draft_limits: draft::DraftLimits::default(),
             auto_fetch_override: None,
             metered_probe: Arc::new(crate::metered::connection),
             metered: None,
@@ -3362,6 +3404,7 @@ impl Runtime {
             fetch_timers_to_share: Vec::new(),
             tags_to_share: Vec::new(),
             pending: Vec::new(),
+            refused: RefCell::default(),
             library: RepoLibrary::default(),
             summaries: HashMap::new(),
             identities: None,
@@ -3866,6 +3909,7 @@ impl Runtime {
         self.stop_reading_badge(&key);
         let mut state = RepoState::new(key.clone());
         state.tree_modes = self.config.file_tree;
+        state.drafts.limits = self.draft_limits;
         let ssh = crate::ssh::Location::is_ssh(&key);
         if ssh {
             state.poll.mode = self.polling.forced.unwrap_or(WatchMode::Ssh);
@@ -3917,6 +3961,7 @@ impl Runtime {
 
     /// Reads `kinds` again, and what is shown of the files with the status.
     pub fn refresh(&mut self, key: &Path, kinds: RefreshSet) {
+        self.find_again(key);
         if let Some(state) = self
             .repos
             .get_mut(key)
@@ -3927,6 +3972,28 @@ impl Runtime {
                 .request_refresh(key, kinds.without(RefreshKind::WorktreeBadges));
             if kinds.contains(RefreshKind::WorktreeBadges) {
                 self.refresh_badges(key, false);
+            }
+        }
+    }
+
+    /// Brings back a worktree whose folder went missing and is there again
+    /// (moved back, or linked anew by Locate…), with its unsaved edits.
+    fn find_again(&mut self, key: &Path) {
+        let Some(state) = self.repos.get_mut(key).filter(|s| s.missing) else {
+            return;
+        };
+        let (Some(toplevel), Some(paths)) = (&state.toplevel, &state.paths) else {
+            return;
+        };
+        if worktree_gone(toplevel) {
+            return;
+        }
+        state.missing = false;
+        let forced = self.polling.forced == Some(WatchMode::Unavailable);
+        if let Some(watcher) = self.watcher.as_ref().filter(|_| !forced) {
+            let target = WatchTarget::new(key, toplevel, paths);
+            if let Err(err) = watcher.watch(&target) {
+                self.watch_error = Some(err.to_string());
             }
         }
     }
@@ -4012,16 +4079,14 @@ impl Runtime {
             if let Some(current) = state.slot_mut(slot) {
                 *current = None;
             }
+            if slot == DiffSlot::Changes {
+                leave_draft(&self.scheduler, state, slot);
+            }
             return;
         };
         let target = shown_target(&self.config, state, target);
-        if slot == DiffSlot::Changes
-            && state
-                .draft
-                .as_ref()
-                .is_some_and(|d| d.target == slot && d.path != target.path)
-        {
-            state.draft = None;
+        if slot == DiffSlot::Changes {
+            leave_draft_for(&self.scheduler, state, slot, &target.path);
         }
         let Some(current) = state.slot_mut(slot) else {
             return;
@@ -4267,13 +4332,7 @@ impl Runtime {
             };
             if !same {
                 state.conflict = Some(ConflictState::new(path.to_path_buf(), kind));
-                if state
-                    .draft
-                    .as_ref()
-                    .is_some_and(|d| d.target == DiffSlot::Changes && d.path != path)
-                {
-                    state.draft = None;
-                }
+                leave_draft_for(&self.scheduler, state, DiffSlot::Changes, path);
             }
             self.diff_generation += 1;
             submit_conflict(
@@ -4284,9 +4343,8 @@ impl Runtime {
             );
             return;
         }
-        // An ignored folder has no diff of its own, and git sees no edits
-        // in a file whose edits are hidden.
-        if state.ignored_folder(path) || (state.listed.is_some() && state.edit_hidden(path)) {
+        // An ignored folder has no diff of its own.
+        if state.ignored_folder(path) {
             self.select_diff(key, None, false);
             return;
         }
@@ -4483,6 +4541,10 @@ impl Runtime {
         mode: PatchMode,
     ) -> Option<JobId> {
         let state = self.repos.get(key)?;
+        if mode == PatchMode::Discard {
+            let path = state.diff_in(slot)?.target.path.clone();
+            self.clear_of_unsaved(key, &WriteReach::Files(vec![path]))?;
+        }
         if !state.can_apply_lines_in(slot, mode) {
             return None;
         }
@@ -4552,9 +4614,11 @@ impl Runtime {
 
     /// Restores `paths` to HEAD (index and working tree; untracked files
     /// are deleted, a staged rename takes its source along), after backing
-    /// up their current content for [`Runtime::undo_discard`]. In a commit
-    /// group view a file split by lines loses only the view's lines.
-    pub fn discard_files(&self, key: &Path, paths: Vec<PathBuf>) -> Option<JobId> {
+    /// up their current content for [`Runtime::undo_discard`]. Unsaved edits
+    /// of theirs go too, once the files are discarded: undoing brings them
+    /// back. In a commit group view a file split by lines loses only the
+    /// view's lines (its unsaved edits are saved or discarded first).
+    pub fn discard_files(&mut self, key: &Path, paths: Vec<PathBuf>) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key)?;
         let status = state.status()?;
@@ -4586,13 +4650,24 @@ impl Runtime {
         if paths.is_empty() && parts.is_empty() {
             return None;
         }
+        let split = parts.iter().map(|(t, _)| t.path.clone()).collect();
+        self.clear_of_unsaved(key, &WriteReach::Files(split))?;
+        let named = paths.clone();
+        let (typed, paths): (Vec<PathBuf>, Vec<PathBuf>) = {
+            let dirty = |p: &PathBuf| state.is_unsaved(p);
+            let typed = paths.iter().filter(|p| dirty(p)).cloned().collect();
+            // One git has nothing to say of has only those to lose.
+            let changed: HashSet<&Path> = status.changes.iter().map(|c| c.path.as_path()).collect();
+            let on_disk = |p: &PathBuf| !dirty(p) || changed.contains(p.as_path());
+            (typed, paths.into_iter().filter(on_disk).collect())
+        };
         let all = changes::with_rename_sources(status, &paths);
         // Rename sources discarding brings back; undo removes them again.
         let sources: Vec<PathBuf> = all.iter().filter(|p| !paths.contains(p)).cloned().collect();
         let (untracked, tracked): (Vec<PathBuf>, Vec<PathBuf>) = all
             .into_iter()
             .partition(|path| changes::is_new_on_disk(status, path));
-        Some(self.scheduler.submit(JobSpec::write(
+        let job = self.scheduler.submit(JobSpec::write(
             key,
             DISCARD_JOB_LABEL,
             RefreshSet::EMPTY.with(RefreshKind::Status),
@@ -4603,7 +4678,7 @@ impl Runtime {
                     .cloned()
                     .chain(parts.iter().map(|(t, _)| t.path.clone()))
                     .collect();
-                ctx.about(Object::files(&backed));
+                ctx.about(Object::files(&named));
                 let mut backups = backend.backup(&toplevel, &backed, cancel)?;
                 for source in sources {
                     // Absent before: undo removes it (a host that can't be
@@ -4628,7 +4703,10 @@ impl Runtime {
                 }
                 Ok(JobOutput::Discarded(backups))
             },
-        )))
+        ));
+        let state = self.repos.get_mut(key)?;
+        state.discarding_typed(job, typed);
+        Some(job)
     }
 
     /// Puts back the UTF-8 byte order mark the unstaged changes of `paths`
@@ -4651,6 +4729,7 @@ impl Runtime {
         if paths.is_empty() {
             return None;
         }
+        self.clear_of_unsaved(key, &WriteReach::Files(paths.clone()))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RESTORE_BOM_JOB_LABEL,
@@ -4689,6 +4768,7 @@ impl Runtime {
         if paths.is_empty() {
             return None;
         }
+        self.clear_of_unsaved(key, &WriteReach::Files(paths.clone()))?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             RESTORE_ENDINGS_JOB_LABEL,
@@ -4707,12 +4787,14 @@ impl Runtime {
         )))
     }
 
-    /// Writes back the files of the most recent discard.
+    /// Writes back the files of the most recent discard; unsaved edits it
+    /// dropped are unsaved edits again.
     pub fn undo_discard(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::UndoDiscard)?;
         let state = self.repos.get_mut(key)?;
         let backup = state.discards.pop()?;
-        let discarded_by = state.undo_popped(UndoKind::Discard);
+        let made_by = state.undo_popped(UndoKind::Discard);
         let kept = backup.clone();
         let job = self.scheduler.submit(JobSpec::write(
             key,
@@ -4731,7 +4813,7 @@ impl Runtime {
                 Ok(JobOutput::Done)
             },
         ));
-        state.discard_undoing.push((job, discarded_by, kept));
+        state.undoing_discard(job, made_by, kept);
         Some(job)
     }
 
@@ -4778,6 +4860,10 @@ impl Runtime {
             // A merge or cherry-pick commits the index as it is; finishing a
             // run of several picks or reverts offers it as one undo.
             let operation = state.operation?;
+            if operation != Operation::Merge {
+                // The commits still to pick or revert follow.
+                self.clear_of_unsaved(key, &WriteReach::Worktree)?;
+            }
             let branch = state.current_branch().map(str::to_owned);
             return Some(self.scheduler.submit(JobSpec::write(
                 key,
@@ -4798,7 +4884,7 @@ impl Runtime {
                 },
             )));
         }
-        let mut plan = state.selection.plan(state.changes_status()?);
+        let mut plan = state.selection.plan(state.base_status()?);
         let snapshot = state.amend.as_ref().and_then(|a| a.snapshot.as_ref());
         for (target, _) in &mut plan.lines {
             if let Some(amend_target) = state.change_target(&target.path) {
@@ -4977,6 +5063,7 @@ impl Runtime {
             mode: mode.unwrap_or(self.config.pull_mode),
             upstream,
         };
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         self.submit_sync(key, PULL_JOB_LABEL, op, RefreshSet::all())
     }
 
@@ -5061,6 +5148,7 @@ impl Runtime {
             .and_then(RepoState::current_branch)
             .unwrap_or("HEAD")
             .to_owned();
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             CHECKOUT_JOB_LABEL,
@@ -5086,6 +5174,11 @@ impl Runtime {
             Some(status) => changes::with_rename_sources(status, &paths),
             None => paths,
         };
+        let reach = match paths.is_empty() {
+            true => WriteReach::Worktree,
+            false => WriteReach::Files(paths.clone()),
+        };
+        self.clear_of_unsaved(key, &reach)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             SHELVE_JOB_LABEL,
@@ -5110,6 +5203,7 @@ impl Runtime {
     /// Applies shelf `oid` and drops it on success. Label [`RESTORE_SHELF_JOB_LABEL`].
     pub fn restore_shelf(&self, key: &Path, oid: &str) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::Shelf(oid.to_owned()))?;
         let oid = oid.to_owned();
         let shown = self
             .repos
@@ -5172,6 +5266,9 @@ impl Runtime {
             return None;
         }
         let toplevel = self.toplevel_of(key)?;
+        if restore {
+            self.clear_of_unsaved(key, &WriteReach::Files(paths.to_vec()))?;
+        }
         let (oid, paths) = (oid.to_owned(), paths.to_vec());
         let label = if restore {
             RESTORE_SHELF_FILE_JOB_LABEL
@@ -5300,6 +5397,15 @@ impl Runtime {
             | RefOp::Revert { .. }
             | RefOp::Abort(_) => RefreshSet::all(),
         };
+        if matches!(
+            op,
+            RefOp::CreateBranch { checkout: true, .. }
+                | RefOp::CherryPick { .. }
+                | RefOp::Revert { .. }
+                | RefOp::Abort(_)
+        ) {
+            self.clear_of_unsaved(key, &WriteReach::Worktree)?;
+        }
         let toplevel = self.toplevel_of(key)?;
         let label = op.label();
         // Several commits picked or reverted on a branch undo as one run.
@@ -5404,7 +5510,9 @@ impl Runtime {
         shelve: bool,
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
-        let state = self.repos.get_mut(key).filter(|s| s.operation.is_none())?;
+        self.repos.get(key).filter(|s| s.operation.is_none())?;
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
+        let state = self.repos.get_mut(key)?;
         let full = state.full_ref_name(target);
         state.note_merge(&full, mode);
         let state = &*state;
@@ -5520,6 +5628,7 @@ impl Runtime {
             no_commit,
             record_origin: self.config.cherry_pick_record_origin,
         };
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             CHERRY_PICK_JOB_LABEL,
@@ -5574,6 +5683,7 @@ impl Runtime {
         } else {
             name.clone()
         };
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             REBASE_JOB_LABEL,
@@ -5664,6 +5774,7 @@ impl Runtime {
             .base
             .as_deref()
             .map_or_else(|| "root".to_owned(), |b| b.chars().take(7).collect());
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             EDIT_HISTORY_JOB_LABEL,
@@ -5713,6 +5824,7 @@ impl Runtime {
     pub fn undo_rebase(&self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let undo = self.repos.get(key)?.rebase_undo()?.clone();
+        self.clear_of_unsaved(key, &WriteReach::UndoRebase)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             UNDO_REBASE_JOB_LABEL,
@@ -5752,6 +5864,7 @@ impl Runtime {
             return None;
         }
         let branch = state.current_branch().map(str::to_owned);
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             CONTINUE_JOB_LABEL,
@@ -5784,6 +5897,7 @@ impl Runtime {
         let state = self.repos.get(key)?;
         let operation = state.operation?;
         let branch = state.current_branch().map(str::to_owned);
+        self.clear_of_unsaved(key, &WriteReach::Worktree)?;
         Some(self.scheduler.submit(JobSpec::write(
             key,
             SKIP_JOB_LABEL,
@@ -5814,17 +5928,14 @@ impl Runtime {
         choice: BlockChoice,
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::Files(vec![path.to_path_buf()]))?;
         let state = self.repos.get_mut(key)?;
         let show_base = state.conflict_show_base;
         let mut slots = state.conflict_slots_of(path);
         // The resolver typed in holds the file's newest text (saved before
         // the choice): the choice reads that one, not another view's
         // resolver of the file read before the typing.
-        let typed = state
-            .draft
-            .as_ref()
-            .filter(|d| d.conflict && d.path == path)
-            .map(|d| d.target);
+        let typed = state.resolver_typed_in(path);
         if let Some(at) = typed.and_then(|target| slots.iter().position(|&s| s == target)) {
             slots.swap(0, at);
         }
@@ -5839,7 +5950,7 @@ impl Runtime {
         let stage = merge::parse_blocks(&merge::split_lines(&after)).is_empty();
         // Unsaved edits of the file are saved first (the UI asks); its
         // draft holds what the choice writes from now on.
-        if !state.follow_conflict_choice(path, &after) {
+        if !state.follow_conflict_choice(&self.scheduler, path, &after) {
             return None;
         }
         // The choice is recorded for the file, whichever view made it; a
@@ -5895,6 +6006,7 @@ impl Runtime {
     /// choice had resolved the file). Label [`UNDO_RESOLVE_JOB_LABEL`].
     pub fn undo_block_choice(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::UndoChoice)?;
         let state = self.repos.get_mut(key)?;
         let undo = state.conflict_undo.pop()?;
         let pushed_by = state.undo_popped(UndoKind::ConflictChoice);
@@ -5945,6 +6057,7 @@ impl Runtime {
     /// the file (the side that has it) or deleting it.
     pub fn resolve_file(&self, key: &Path, path: &Path, choice: FileChoice) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::Files(vec![path.to_path_buf()]))?;
         let kind = self.repos.get(key)?.conflict_kind(path)?;
         let path = path.to_path_buf();
         let remove = ConflictOp::Remove { path: path.clone() };
@@ -5995,6 +6108,7 @@ impl Runtime {
     /// [`REOPEN_JOB_LABEL`].
     pub fn reopen_conflicts(&mut self, key: &Path, path: &Path, base: bool) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::Files(vec![path.to_path_buf()]))?;
         let state = self.repos.get_mut(key)?;
         if base {
             state.conflict_show_base = true;
@@ -6048,6 +6162,9 @@ impl Runtime {
     pub fn undo_commit(&self, key: &Path, oid: &str, mode: UndoMode) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         self.repos.get(key)?.undoable_commit()?;
+        if mode == UndoMode::RemoveMerge {
+            self.clear_of_unsaved(key, &WriteReach::Worktree)?;
+        }
         let oid = oid.to_owned();
         let shown = self
             .repos
@@ -6075,6 +6192,9 @@ impl Runtime {
     /// [`WorktreeOp::label`]). Removing goes through [`remove_worktree`].
     pub fn worktree_op(&self, key: &Path, op: WorktreeOp) -> Option<JobId> {
         self.repos.get(key).filter(|s| s.is_ready())?;
+        if let WorktreeOp::Remove { path, .. } | WorktreeOp::Move { path, .. } = &op {
+            self.clear_of_unsaved(key, &WriteReach::Worktrees(vec![path.clone()]))?;
+        }
         let leftovers = self.leftover_worktrees.clone();
         let gone = match &op {
             WorktreeOp::Remove { path, .. } => vec![path.clone()],
@@ -6310,6 +6430,7 @@ impl Runtime {
     /// Applies finished jobs and returns what changed. Call once per frame.
     pub fn poll(&mut self) -> Vec<RuntimeEvent> {
         let mut out = std::mem::take(&mut self.pending);
+        out.append(self.refused.get_mut());
         // Checked before taking events: a refresh not pending by now has
         // already sent its result, so it is applied below.
         let held = self.graphs_awaiting_refresh();
@@ -6317,6 +6438,7 @@ impl Runtime {
             self.apply(event, &mut out);
         }
         self.reload_dirty_graphs(&held, &mut out);
+        self.advance_drafts(&mut out);
         self.advance_changes_streams(&mut out);
         self.swap_reloaded_graphs(&mut out);
         self.report_refreshing(&mut out);
@@ -6662,7 +6784,13 @@ impl Runtime {
         if apply_amend(state, &label, job, &kind, &repo, out) {
             return;
         }
-        if apply_draft(&self.scheduler, state, &label, job, &kind, &repo, out) {
+        let mut ui = draft::Ui {
+            scheduler: &self.scheduler,
+            generation: &mut self.diff_generation,
+            repo: &repo,
+            out,
+        };
+        if apply_draft(state, &mut ui, &label, job, &kind) {
             return;
         }
         if label == DIFF_JOB_LABEL {
@@ -6672,7 +6800,7 @@ impl Runtime {
                     git_diff_shown(state, DiffSlot::Changes);
                 }
                 sync_draft(&self.scheduler, state, DiffSlot::Changes);
-                state.show_draft(&self.scheduler);
+                state.show_draft_in(&self.scheduler, DiffSlot::Changes);
                 submit_image_reread(&self.scheduler, state, DiffSlot::Changes);
                 refresh_diff_picks(state);
                 submit_markdown_images(&self.scheduler, state, DiffSlot::Changes);
@@ -6680,7 +6808,7 @@ impl Runtime {
                 submit_old_file(&self.scheduler, state, DiffSlot::Changes);
             } else if state.draft_awaits_git(DiffSlot::Changes) {
                 sync_draft(&self.scheduler, state, DiffSlot::Changes);
-                state.show_draft(&self.scheduler);
+                state.show_draft_in(&self.scheduler, DiffSlot::Changes);
             }
             if landed {
                 let rerun = state.diff.as_mut().is_some_and(|d| {
@@ -6785,6 +6913,7 @@ impl Runtime {
             apply_line_states(state, job, kind, &repo, out);
             for slot in state.diff_slots() {
                 submit_old_file(&self.scheduler, state, slot);
+                submit_typed_pictures(&self.scheduler, state, slot);
             }
             return;
         }
@@ -6795,7 +6924,13 @@ impl Runtime {
             return;
         }
         if label == MARKDOWN_IMAGES_JOB_LABEL {
+            let read = matches!(kind, EventKind::Finished(Ok(_)));
             apply_markdown_images(state, job, kind, &repo, out);
+            if read {
+                for slot in state.diff_slots() {
+                    submit_typed_pictures(&self.scheduler, state, slot);
+                }
+            }
             return;
         }
         if label == IMAGE_SIDES_JOB_LABEL {
@@ -6877,7 +7012,15 @@ impl Runtime {
         }
         if label == CONFLICT_JOB_LABEL {
             let landed = matches!(kind, EventKind::Finished(_) | EventKind::Cancelled);
-            apply_conflict(&self.scheduler, state, job, kind, &repo, out);
+            apply_conflict(
+                &self.scheduler,
+                state,
+                &mut self.diff_generation,
+                job,
+                kind,
+                &repo,
+                out,
+            );
             if landed {
                 stream::card_conflict_landed(
                     &self.scheduler,
@@ -7065,9 +7208,6 @@ impl Runtime {
         if label == UNDO_RESOLVE_JOB_LABEL {
             state.block_choice_undone(job, &kind);
         }
-        if label == UNDO_DISCARD_JOB_LABEL {
-            state.discard_undone(job, &kind);
-        }
         if let EventKind::Finished(Ok(JobOutput::CommitUndone(message))) = &kind {
             out.push(RuntimeEvent::CommitUndone {
                 repo: repo.clone(),
@@ -7147,6 +7287,9 @@ impl Runtime {
                 if state.refresh_overtaken(refresh, job, result.is_ok()) {
                     return;
                 }
+                if refresh == RefreshKind::Status && result.is_ok() && !state.is_amending() {
+                    state.drafts.status_read(job);
+                }
                 // A fetch in a terminal refreshes the refs. On a host each
                 // poll reads them: the times are read when gitbello fetches.
                 if refresh == RefreshKind::Refs && !crate::files::is_remote(&repo) {
@@ -7199,6 +7342,7 @@ impl Runtime {
                         line_histories_after_status(&self.scheduler, state);
                         repo_search_after_status(&self.scheduler, state);
                         files_after_status(state);
+                        draft::check_drafts(&self.scheduler, state);
                     }
                     if refresh == RefreshKind::Refs {
                         compare_after_refs(&self.scheduler, state, &mut self.diff_generation);
@@ -7381,6 +7525,9 @@ impl Runtime {
                 }
             }
         }
+        if [DISCARD_JOB_LABEL, UNDO_DISCARD_JOB_LABEL].contains(&label.as_str()) {
+            self.discard_landed(&repo, job, &kind);
+        }
         let Some(state) = self.repos.get_mut(&repo) else {
             return;
         };
@@ -7391,15 +7538,15 @@ impl Runtime {
             out.push(RuntimeEvent::SelectionChanged { repo: repo.clone() });
         }
         if let EventKind::Finished(Ok(JobOutput::Discarded(backups))) = &kind {
-            if !backups.is_empty() {
-                state.discards.push(DiscardBackup {
-                    files: backups.clone(),
-                    index: None,
-                    patch: false,
-                });
-                let excess = state.discards.len().saturating_sub(MAX_DISCARD_UNDO);
-                state.discards.drain(..excess);
-                state.undo_pushed(UndoKind::Discard, job);
+            if !backups.is_empty() || label == DISCARD_JOB_LABEL {
+                state.keep_discard(
+                    job,
+                    DiscardBackup {
+                        files: backups.clone(),
+                        index: None,
+                        patch: false,
+                    },
+                );
             }
         }
         let state = match kind {
@@ -7612,6 +7759,7 @@ fn after_same_status(
     line_histories_after_status(scheduler, state);
     repo_search_after_status(scheduler, state);
     files_after_status(state);
+    draft::check_drafts(scheduler, state);
     // Conflict markers live in the files, not the status.
     if state.conflict.is_some()
         || state.operation.is_some()
@@ -7653,9 +7801,11 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
                 state.end_amend();
             }
             if let Some(session) = &mut state.amend {
-                session.saved_selection.reconcile(&status);
+                let picks = &mut session.saved_selection;
+                picks.reconcile(&draft::with_unsaved(&state.drafts, picks, &status));
             } else {
-                state.selection.reconcile(&status);
+                let with = draft::with_unsaved(&state.drafts, &state.selection, &status);
+                state.selection.reconcile(&with);
                 apply_ignore_picks(state);
             }
             state.status = Some(status);
@@ -7722,9 +7872,12 @@ fn apply_refresh(state: &mut RepoState, output: JobOutput) {
         | JobOutput::MarkdownImages { .. }
         | JobOutput::ImageSides { .. }
         | JobOutput::Diff { .. }
+        | JobOutput::PlainDiff { .. }
         | JobOutput::OldFile { .. }
         | JobOutput::LineStates(_)
         | JobOutput::Draft(_)
+        | JobOutput::DraftsChecked(_)
+        | JobOutput::DraftsIndexed(_)
         | JobOutput::Saved(_)
         | JobOutput::SearchReplaced(_)
         | JobOutput::SearchReplaceUndone(_)
@@ -8110,6 +8263,7 @@ fn submit_conflict(
 fn apply_conflict(
     scheduler: &JobScheduler,
     state: &mut RepoState,
+    diff_generation: &mut u64,
     job: JobId,
     kind: EventKind,
     repo: &Path,
@@ -8156,8 +8310,13 @@ fn apply_conflict(
             conflict.relayout(show_base);
             // The draft follows the file read (or keeps its edits), and the
             // resolver shows the draft's text.
-            sync_conflict_draft(scheduler, state, slot);
-            state.show_draft(scheduler);
+            let mut ui = draft::Ui {
+                scheduler,
+                generation: diff_generation,
+                repo,
+                out,
+            };
+            draft::conflict_landed(state, &mut ui, slot);
         }
         EventKind::Finished(Err(error)) if error.kind != GitErrorKind::Cancelled => {
             let Some(conflict) = state.conflict_in_mut(slot) else {
@@ -8729,6 +8888,12 @@ fn submit_diff(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot, 
         }));
         diff.sides_job = Some((job, generation, true));
     }
+    if target.kind == DiffKind::File {
+        diff.job = Some(submit_plain_diff(
+            scheduler, &key, toplevel, slot, target, limit, generation,
+        ));
+        return;
+    }
     let job = &mut diff.job;
     *job = Some(
         scheduler.submit(JobSpec::read(&key, slot.label(), move |ctx| {
@@ -8988,6 +9153,9 @@ pub struct StatesOutput {
     pub skipped: bool,
     /// The old file the job read, by blob id: `None` when too large.
     pub old_file: Option<(String, Option<Arc<OldFile>>)>,
+    /// The preview of a Markdown file's unsaved text; `None` leaves the one
+    /// shown.
+    pub markdown: Option<Arc<MarkdownDiff>>,
 }
 
 /// What a states job is for.
@@ -9211,6 +9379,16 @@ fn submit_markdown_images(scheduler: &JobScheduler, state: &mut RepoState, slot:
     diff.images_job = Some((job, generation));
 }
 
+/// Starts reading the pictures of the preview in `slot` when typing changed
+/// which it shows.
+fn submit_typed_pictures(scheduler: &JobScheduler, state: &mut RepoState, slot: DiffSlot) {
+    let typed = state.drafts.view(slot).is_some();
+    let wanted = |diff: &mut DiffState| !diff.markdown_images_ready();
+    if typed && state.diff_mut(slot).is_some_and(wanted) {
+        submit_markdown_images(scheduler, state, slot);
+    }
+}
+
 /// Keeps the pictures a [`MARKDOWN_IMAGES_JOB_LABEL`] job read, when its
 /// diff is still shown.
 fn apply_markdown_images(
@@ -9336,6 +9514,7 @@ fn submit_diff_states(scheduler: &JobScheduler, state: &mut RepoState, slot: Dif
             new: new_states,
             skipped,
             old_file,
+            markdown: None,
         })))
     }));
     diff.states_job = Some((job, generation));
@@ -9386,6 +9565,7 @@ fn submit_conflict_states(scheduler: &JobScheduler, state: &mut RepoState, slot:
             new: Some(Arc::new(states)),
             skipped: false,
             old_file: None,
+            markdown: None,
         })))
     }));
     conflict.states_job = Some((job, hash));
@@ -9445,6 +9625,10 @@ fn apply_line_states(
             } else {
                 StatesStatus::Ready
             };
+            if let Some(markdown) = &output.markdown {
+                diff.markdown = Some(Arc::clone(markdown));
+                diff.relayout_preview();
+            }
         }
         break;
     }
@@ -9630,11 +9814,18 @@ fn apply_diff(
     repo: &Path,
     out: &mut Vec<RuntimeEvent>,
 ) -> bool {
+    let kind = match kind {
+        EventKind::Finished(Ok(JobOutput::PlainDiff { generation, file })) => {
+            return apply_plain_diff(state, slot, generation, *file, repo, out)
+        }
+        kind => kind,
+    };
     let mut resolve: Option<Box<FileDiff>> = None;
     let remote = state
         .toplevel
         .as_deref()
         .is_some_and(crate::files::is_remote);
+    let typed = state.shows_unsaved(slot);
     let Some(current) = state.diff_mut(slot) else {
         return true;
     };
@@ -9687,7 +9878,10 @@ fn apply_diff(
             current.shown = Some(generation);
             current.shown_fingerprint = fingerprint;
             settle_images(current);
-            current.markdown = markdown;
+            // Of the file on disk: the unsaved text's comes with its states.
+            if !typed || current.markdown.is_none() {
+                current.markdown = markdown;
+            }
             current.syntax = syntax;
             current.error = None;
             current.relayout();

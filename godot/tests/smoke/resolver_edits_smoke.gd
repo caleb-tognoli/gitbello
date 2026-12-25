@@ -53,7 +53,7 @@ func run() -> void:
 	# Typing between the blocks: the dot shows, the blocks stay.
 	await _type_at_end("l9", "X")
 	expect(await wait_until(func() -> bool: return panel.is_unsaved_shown(), 5000), "the header shows the dot")
-	expect(await wait_until(func() -> bool: return list.unsaved_path == "f.txt", 5000), "the row shows the dot")
+	expect(await wait_until(func() -> bool: return list.unsaved_paths() == PackedStringArray(["f.txt"]), 5000), "the row shows the dot")
 	expect_eq(_diff.block_count, 2, "both blocks are still there")
 	expect(await wait_until(func() -> bool: return _row_of("l9X") >= 0, 5000), "the resolver shows the edit")
 	expect(read_file(file).contains("\nl9\n"), "nothing is saved yet")
@@ -96,7 +96,7 @@ func run() -> void:
 		return saved.contains("\nl9X\n") and saved.contains("\ntheirs 2\n") and not saved.contains("ours 2"), 10_000),
 			"saved, then theirs taken: %s" % read_file(file).c_escape())
 	expect(await wait_until(func() -> bool: return _diff.block_count == 1, 10_000), "one block is left")
-	expect(not _unsaved.is_dirty() and not panel.is_unsaved_shown(), "no unsaved edits")
+	expect(not _unsaved.has_any() and not panel.is_unsaved_shown(), "no unsaved edits")
 	expect(await wait_until(func() -> bool: return find.match_count() == 1), "the count follows the choice: %d" % find.match_count())
 	find.close()
 
@@ -106,7 +106,7 @@ func run() -> void:
 	await _type_at_end("theirs 2", "!")
 	Actions.run_action(&"changes.save_file")
 	expect(await wait_until(func() -> bool:
-		return read_file(file).contains("\ntheirs 2!\n") and not _unsaved.is_dirty(), 10_000), "Save file saves it")
+		return read_file(file).contains("\ntheirs 2!\n") and not _unsaved.has_any(), 10_000), "Save file saves it")
 	expect(read_file(file).contains("<<<<<<<"), "the other block stays")
 	expect_eq(_diff.block_count, 1, "the resolver reads it again: one block")
 
@@ -188,7 +188,7 @@ func _type_at_end(line_text: String, text: String) -> void:
 	press("End")
 	type_text(text)
 	expect(await wait_until(func() -> bool:
-		return _session.draft_line_text(line) == line_text + text and _unsaved.is_dirty(), 5000),
+		return _session.draft_line_text(line) == line_text + text and _unsaved.has_any(), 5000),
 			"typed %s: %s" % [text, _session.draft_line_text(line)])
 
 

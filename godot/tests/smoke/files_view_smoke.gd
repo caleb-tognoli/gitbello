@@ -61,7 +61,7 @@ func run() -> void:
 	expect_eq(session.set_find("files", "duration", {}), "", "Find takes the slot")
 	expect(session.find_info("files", false)["count"] as int > 0, "and finds in it")
 	session.set_find("files", "", {})
-	expect(not session.draft_begin("files"), "typing in it is refused")
+	expect(session.draft_begin("files"), "typing in it begins")
 	expect_eq(_row(session, FILE)["current"], true, "the tree marks the open file")
 	session.files_open("notes.txt", true)
 	expect(await _reads(session, "text"), "a second file opens")

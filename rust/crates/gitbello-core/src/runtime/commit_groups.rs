@@ -2,6 +2,7 @@
 //! [`crate::commit_groups`]): the calls that change them, and the read job
 //! that checks split files against their fresh diffs after each status.
 
+use super::draft::{TypedRun, TypedSteps};
 use super::*;
 use std::collections::HashMap;
 
@@ -158,7 +159,8 @@ impl Runtime {
         }
         state.group_views.deleted.clear();
         if let Some(status) = &state.status {
-            state.selection.reconcile(status);
+            let with = draft::with_unsaved(&state.drafts, &state.selection, status);
+            state.selection.reconcile(&with);
             state.rebuild_changes();
         }
         self.groups_changed(key, true)
@@ -180,15 +182,19 @@ pub(super) fn submit_group_diffs(scheduler: &JobScheduler, state: &mut RepoState
     };
     // The job stats the files and diffs only those that changed: a status
     // refresh with none changed runs no git.
-    let targets: Vec<(SplitCheck, DiffTarget)> = state
+    let targets: Vec<(SplitCheck, DiffTarget, Vec<TypedRun>)> = state
         .selection
         .split_checks()
         .into_iter()
         .map(|check| {
             let target = changes::diff_target(status, &check.path);
-            (check, target)
+            let typed = state.drafts.saved_runs(&check.path);
+            (check, target, typed)
         })
         .collect();
+    state
+        .drafts
+        .retain_saved_runs(|path| targets.iter().any(|(check, ..)| check.path == path));
     let wholes = state
         .group_views
         .counts
@@ -206,10 +212,12 @@ pub(super) fn submit_group_diffs(scheduler: &JobScheduler, state: &mut RepoState
         move |ctx| {
             let (backend, cancel) = (ctx.backend(), ctx.cancel_token());
             let mut stale = Vec::new();
-            for (check, target) in targets {
+            let mut typed = Vec::new();
+            for (check, target, runs) in targets {
                 let now = FileStamp::of(&toplevel.join(&check.path));
-                if check.needs_diff(now) {
+                if check.needs_diff(now) || !runs.is_empty() {
                     stale.push((target, now));
+                    typed.push((check.path, runs));
                 }
             }
             let (chunked, alone): (Vec<_>, Vec<_>) = stale
@@ -240,6 +248,12 @@ pub(super) fn submit_group_diffs(scheduler: &JobScheduler, state: &mut RepoState
             for (target, stamp) in rest {
                 let diff = backend.diff(&toplevel, &target, Some(GROUP_DIFF_LIMIT), cancel)?;
                 out.push((target.path, stamp, diff));
+            }
+            let mut steps = Vec::new();
+            for (path, _, diff) in &out {
+                if let Some((_, runs)) = typed.iter().find(|(p, _)| p == path) {
+                    steps.extend(TypedSteps::read(ctx, path, runs, diff)?);
+                }
             }
             let mut whole = Vec::new();
             let mut tracked = Vec::new();
@@ -291,6 +305,7 @@ pub(super) fn submit_group_diffs(scheduler: &JobScheduler, state: &mut RepoState
             }
             Ok(JobOutput::GroupDiffs(Box::new(GroupReads {
                 diffs: out,
+                typed: steps,
                 whole,
             })))
         },
@@ -329,9 +344,8 @@ pub(super) fn apply_group_diffs(
         .update(reads.whole.clone(), &state.selection);
     let mut changed = false;
     for (path, stamp, diff) in &reads.diffs {
-        if diff.content == DiffContent::Text {
-            changed |= state.selection.reconcile_file(path, diff, *stamp);
-        }
+        let typed = reads.typed.iter().find(|t| t.path == *path);
+        changed |= draft::reconcile_typed(state, path, diff, *stamp, typed);
     }
     if changed {
         refresh_diff_picks(state);
@@ -431,7 +445,7 @@ impl RepoState {
     /// skipped): the commit button's count. Empty with fewer than two
     /// groups.
     pub fn run_groups(&self) -> Vec<GroupId> {
-        match self.changes_status() {
+        match self.base_status() {
             Some(status) if self.selection.has_groups() => self.selection.run_groups(status),
             _ => Vec::new(),
         }
@@ -441,7 +455,7 @@ impl RepoState {
     /// [`Self::commit_block_reason`]'s reasons), with `message` the commit
     /// box's text for the selected group.
     pub fn run_block(&self, message: Option<&str>) -> Option<RunBlock> {
-        let status = self.changes_status()?;
+        let status = self.base_status()?;
         self.selection.run_block(status, message)
     }
 
@@ -478,7 +492,7 @@ impl Runtime {
         options: CommitOptions,
     ) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.run_ready())?;
-        let status = state.changes_status()?;
+        let status = state.base_status()?;
         let steps = state.selection.run_steps(status, Some(message))?;
         self.submit_run(key, steps, status.oid.clone(), options, false)
     }
@@ -495,7 +509,7 @@ impl Runtime {
         options: CommitOptions,
     ) -> Option<JobId> {
         let state = self.repos.get(key).filter(|s| s.run_ready())?;
-        let status = state.changes_status()?;
+        let status = state.base_status()?;
         let step = state.selection.only_step(id, status, Some(message))?;
         self.submit_run(key, vec![step], status.oid.clone(), options, true)
     }

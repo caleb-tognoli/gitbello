@@ -203,8 +203,8 @@ func run() -> void:
 	press("Ctrl+Shift+U")
 	expect(await wait_until(func() -> bool: return session.picked_count() == 0), "Ctrl+Shift+U leaves out everything")
 	expect_eq(box.block_reason(), "Nothing included", "the button says why it is disabled")
-	press("Ctrl+Shift+S")
-	expect(await wait_until(func() -> bool: return session.picked_count() == 2), "Ctrl+Shift+S includes everything")
+	press("Ctrl+Alt+S")
+	expect(await wait_until(func() -> bool: return session.picked_count() == 2), "Ctrl+Alt+S includes everything")
 	expect_eq(box.block_reason(), "Write a summary", "a summary is still needed")
 	expect_eq(box.button_text(), "Commit to main", "every file whole: no count")
 

@@ -7,7 +7,7 @@ extends Control
 ## `path_clicked` with that folder (`src/app/`; one cut short with the whole
 ## folder), and a click on the file name with the whole path; a right click
 ## emits `menu_requested` alike. What a click does is the view's to decide,
-## and to say in `folder_tip` and `file_tip`. A `mark` (the unsaved dot)
+## and to say in `folder_tip` and `file_tip`. A `mark` (the unsaved dot, a lock)
 ## follows the path, the path cut to leave it room.
 
 ## The file name or a folder (ending in `/`) of the path was clicked (with
@@ -169,11 +169,12 @@ func fits() -> bool:
 
 ## The width the path may take: the mark and its gap left out.
 func _room() -> float:
-	return size.x - (_mark_width() if mark != null else 0.0)
+	return size.x - mark_room()
 
 
-func _mark_width() -> float:
-	return mark_size.x + mark_size.y * 0.5
+## The room the mark and its gap take after the path (0 without one).
+func mark_room() -> float:
+	return mark_size.x + mark_size.y * 0.5 if mark != null else 0.0
 
 
 func _draw() -> void:

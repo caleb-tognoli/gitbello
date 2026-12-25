@@ -141,7 +141,7 @@ func _show(index: int) -> void:
 		return
 	var marker: StringName = StringName(_markers.get(key, &""))
 	var texture: Texture2D = null
-	if marker == StatusMarker.CHANGES:
+	if StatusMarker.is_dot(marker):
 		texture = StatusMarker.texture(marker, self)
 	elif marker != &"":
 		var side: int = get_theme_constant(&"size", StatusMarker.THEME_TYPE)

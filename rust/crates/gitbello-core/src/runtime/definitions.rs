@@ -61,10 +61,9 @@ impl RepoState {
 
     /// The unsaved text of `path`, when its draft has some.
     fn unsaved_text(&self, path: &Path) -> Option<Vec<u8>> {
-        self.has_unsaved_draft()
-            .then(|| self.draft_status())
-            .filter(|status| status.path == path)
-            .and_then(|_| self.draft())
+        self.drafts
+            .text_of(path)
+            .filter(|text| text.is_dirty())
             .map(Draft::file_bytes)
     }
 }

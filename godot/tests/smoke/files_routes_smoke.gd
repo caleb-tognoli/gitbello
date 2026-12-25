@@ -3,7 +3,7 @@ extends SmokeTest
 ## Changes, History, Compare, File history, Search and Definitions, each with
 ## its version and line; Ctrl+Shift+E without a file and in Files; the
 ## question about a deleted file; the question before the version switches
-## (asked, skipped, cancelled) and the one about unsaved edits after it; a
+## (asked, skipped, cancelled), unsaved edits kept without a question; a
 ## Markdown file opened at a line; and Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab on
 ## the file tabs. Builds its own repository. Skipped without `--fixtures`.
 
@@ -242,8 +242,8 @@ func _check_definitions() -> void:
 	expect(await _on_line("lib.gd", 3), "on its line")
 
 
-## Unsaved typing asks after the version; Cancel on either leaves all as it
-## was. History's unsaved message asks too.
+## Cancel on the version's question leaves all as it was; unsaved typing
+## asks nothing and stays. History's unsaved message asks.
 func _check_unsaved(repo: String) -> void:
 	_files.close()
 	_view.open_in_files("lib.gd", _head)
@@ -253,21 +253,19 @@ func _check_unsaved(repo: String) -> void:
 	var unsaved: UnsavedEdits = _view.changes().unsaved()
 	await _type(_view.changes().diff_view(), "changes", "draft ")
 	Actions.run_action(&"files.open")
-	expect(await _asked() and unsaved.open_dialog() == null, "the version first")
-	_view.version_question().submit()
-	expect(unsaved.open_dialog() != null, "then the typing")
-	unsaved.answer("cancel")
+	expect(await _asked(), "the version is asked about")
+	_cancel(_view.version_question())
 	expect_eq([_view.view, _files.version()], [CHANGES, _head], "Cancel leaves both as they were")
-	expect(unsaved.is_dirty(), "the typing too")
 	Actions.run_action(&"files.open")
 	expect(await _asked(), "asked again")
 	_view.version_question().submit()
-	unsaved.answer("ok")
-	expect(await wait_until(func() -> bool: return _view.view == FILES), "Save goes on")
+	expect(await wait_until(func() -> bool: return _view.view == FILES), "it goes on")
+	expect(unsaved.open_dialog() == null and unsaved.is_unsaved("notes.md"), "without a word about the typing")
 	expect(await _shows("notes.md"), "to the file")
-	expect(read_file(repo.path_join("notes.md")).contains("draft "), "saved")
+	expect(not read_file(repo.path_join("notes.md")).contains("draft "), "not saved")
+	_session.discard_drafts(unsaved.paths())
 
-	# In Search's preview: Cancel keeps the switch as it was, Files closed.
+	# In Search's preview.
 	_files.close()
 	_view.open_search("needle", {}, PackedStringArray())
 	expect(await wait_until(func() -> bool:
@@ -276,11 +274,10 @@ func _check_unsaved(repo: String) -> void:
 			"typed.txt is previewed")
 	await _type(_view.search().preview(), "search", "more ")
 	_view.search().results().line_activated.emit(int(_session.repo_search_info()["selected"]), 3)
-	expect(unsaved.open_dialog() != null, "Search's typing asks")
-	unsaved.answer("cancel")
-	expect_eq(_view.view, SEARCH, "Cancel stays in Search")
-	expect(not _view.files_button().visible, "without a Files button")
-	unsaved.discard()
+	expect(await wait_until(func() -> bool: return _view.view == FILES), "a match opens Files")
+	expect(unsaved.open_dialog() == null and unsaved.is_unsaved("typed.txt"), "Search's typing stays")
+	_session.discard_drafts(unsaved.paths())
+	_files.close()
 
 	# History's message.
 	_view.show_in_history(_head, true, "app.gd")
@@ -374,7 +371,7 @@ func _type(diff: DiffView, slot: String, text: String) -> void:
 	diff.editor.place(Vector2i(0, 0))
 	diff.grab_focus()
 	type_text(text)
-	expect(await wait_until(func() -> bool: return _view.changes().unsaved().is_dirty()), "typed, unsaved")
+	expect(await wait_until(func() -> bool: return _view.changes().unsaved().has_any()), "typed, unsaved")
 
 
 func _row_of(diff: DiffView, text: String) -> int:

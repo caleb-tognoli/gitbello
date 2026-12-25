@@ -136,8 +136,13 @@ pub struct RepoSearch {
     /// What each match becomes under `replace` (a working copy's search
     /// whose pattern compiles).
     replacer: Option<Replacer>,
-    /// `swaps` when the draft's file last went into the results shown.
+    /// `swaps` when the drafts' files last went into the results shown.
     edited_in: Option<u64>,
+    /// The files whose lines in the results shown are their drafts'.
+    edited: HashSet<PathBuf>,
+    /// The files that were in `edited` before the same search ran again:
+    /// listed on while they have unsaved edits, whatever it finds on disk.
+    kept: HashSet<PathBuf>,
 }
 
 impl RepoSearch {
@@ -398,20 +403,14 @@ impl RepoState {
 
     /// The draft of Search's preview (read), with its file.
     pub fn search_draft(&self) -> Option<(&Path, &Draft)> {
-        let slot = self
-            .draft
-            .as_ref()
-            .filter(|d| d.target == DiffSlot::Search)?;
-        Some((&slot.path, slot.draft.as_ref()?))
+        let view = self.drafts.view(DiffSlot::Search)?;
+        Some((&view.path, self.drafts.text_of(&view.path)?))
     }
 
     /// The file Search's draft edits, while it has unsaved edits.
     pub fn search_draft_dirty(&self) -> Option<&Path> {
-        let slot = self
-            .draft
-            .as_ref()
-            .filter(|d| d.target == DiffSlot::Search && d.is_dirty())?;
-        Some(&slot.path)
+        let view = self.drafts.view(DiffSlot::Search)?;
+        self.drafts.is_dirty(&view.path).then_some(&view.path)
     }
 
     /// How each of `paths` stands in the status, when the search is of the
@@ -485,12 +484,14 @@ impl Runtime {
         search.query = query;
         search.refresh_replacer();
         search.swaps += 1;
+        search.edited.clear();
+        search.kept.clear();
         search.selected = None;
         search.follows_first = false;
         search.wanted = None;
         if !same_files {
             search.preview = None;
-            drop_search_draft(&self.scheduler, state);
+            leave_draft(&self.scheduler, state, DiffSlot::Search);
         }
         let Some(search) = state.repo_search.as_mut() else {
             return;
@@ -521,7 +522,7 @@ impl Runtime {
     pub fn close_search(&mut self, key: &Path) {
         if let Some(state) = self.repos.get_mut(key) {
             state.repo_search = None;
-            drop_search_draft(&self.scheduler, state);
+            leave_draft(&self.scheduler, state, DiffSlot::Search);
         }
     }
 
@@ -685,6 +686,7 @@ impl Runtime {
                         search.refresh_replacer();
                     }
                     search.swaps += 1;
+                    search.kept = std::mem::take(&mut search.edited);
                     search.reselect();
                     reload_preview(&self.scheduler, state);
                     // The file may have changed under the draft.
@@ -694,16 +696,7 @@ impl Runtime {
                 }
             }
             // Unsaved edits go into new results once they are read.
-            if state.search_draft_dirty().is_some()
-                && state
-                    .repo_search
-                    .as_ref()
-                    .is_some_and(|s| s.edited_in != Some(s.swaps))
-            {
-                put_search_draft(state);
-            }
-            let pinned = state.search_draft_dirty().map(Path::to_path_buf);
-            let caret = state.draft_status().caret.map_or(0, |c| c.0);
+            put_all_search_edits(state);
             let Some(search) = state.repo_search.as_mut() else {
                 continue;
             };
@@ -724,17 +717,10 @@ impl Runtime {
                 continue;
             };
             if search.selected.is_none() && search.wanted.is_none() && has_lines {
-                // Unsaved edits keep their file previewed.
-                search.selected = match &pinned {
-                    Some(path) => {
-                        let number = u32::try_from(caret + 1).unwrap_or(u32::MAX);
-                        search.nearest_key(path, number)
-                    }
-                    None => first.and_then(|stop| search.stop_key(stop)),
-                };
-                search.follows_first = pinned.is_none();
+                search.selected = first.and_then(|stop| search.stop_key(stop));
+                search.follows_first = true;
                 update_preview(&self.scheduler, state);
-            } else if search.follows_first && pinned.is_none() {
+            } else if search.follows_first {
                 let first = first.and_then(|stop| search.stop_key(stop));
                 if first.is_some() && search.selected != first {
                     search.selected = first;
@@ -772,6 +758,8 @@ impl Runtime {
                     out.push(RuntimeEvent::RepoSearchPreviewChanged {
                         repo: state.key.clone(),
                     });
+                    let path = preview.path.clone();
+                    attach_search_draft(&self.scheduler, state, &path);
                 }
             }
         }
@@ -798,11 +786,7 @@ fn update_preview(scheduler: &JobScheduler, state: &mut RepoState) {
     {
         return;
     }
-    // Unsaved edits are saved or discarded before another file shows.
-    if search.preview.is_some() && state.search_draft_dirty().is_some() {
-        return;
-    }
-    drop_search_draft(scheduler, state);
+    leave_draft(scheduler, state, DiffSlot::Search);
     let Some(search) = state.repo_search.as_mut() else {
         return;
     };
@@ -924,26 +908,63 @@ pub(super) fn repo_search_after_refs(
     rerun(scheduler, &state.key, toplevel, search);
 }
 
-/// Drops a draft of Search's preview without unsaved edits (its file is no
-/// longer shown).
-fn drop_search_draft(scheduler: &JobScheduler, state: &mut RepoState) {
-    let clean = state
-        .draft
-        .as_ref()
-        .is_some_and(|d| d.target == DiffSlot::Search && !d.is_dirty() && d.saves.is_empty());
-    if !clean {
+/// Unsaved edits go into new results once they are read: those of every file
+/// the results list, and of those listed before the same search ran again.
+fn put_all_search_edits(state: &mut RepoState) {
+    let Some(search) = state.repo_search.as_ref() else {
+        return;
+    };
+    let dirty = state.drafts.dirty_paths();
+    if dirty.is_empty() || search.edited_in == Some(search.swaps) || !search.shows_working_copy() {
         return;
     }
-    if let Some(job) = state.draft.take().and_then(|d| d.job) {
-        scheduler.cancel(job);
+    let Some(results) = search.results() else {
+        return;
+    };
+    let paths: Vec<PathBuf> = dirty
+        .into_iter()
+        .filter(|path| search.kept.contains(*path) || results.file_index(path).is_some())
+        .map(Path::to_path_buf)
+        .collect();
+    drop(results);
+    let mut all = true;
+    for path in paths {
+        all &= put_draft(state, &path);
+    }
+    let done = all
+        && state
+            .repo_search
+            .as_ref()
+            .is_some_and(|s| s.load() != Some(SearchLoad::Loading));
+    if let Some(search) = state.repo_search.as_mut().filter(|_| done) {
+        search.edited_in = Some(search.swaps);
     }
 }
 
-/// Puts the file of Search's draft into the results shown as the draft's
-/// text has it (its lines found again, the file listed even with none);
-/// false while the search runs (it goes in once read).
-pub(super) fn put_search_draft(state: &mut RepoState) -> bool {
-    let Some((path, draft)) = state.search_draft() else {
+/// The text held of the file at `path` changed, whatever view it was typed
+/// in: its lines in the results follow, when they list it (a new search may
+/// not, while the preview still shows the file).
+pub(super) fn put_search_edits(state: &mut RepoState, path: &Path) {
+    let Some(search) = state.repo_search.as_ref() else {
+        return;
+    };
+    let listed = search.shows_working_copy()
+        && (search.edited.contains(path)
+            || search.kept.contains(path)
+            || state.drafts.is_dirty(path)
+                && search
+                    .results()
+                    .is_some_and(|r| r.file_index(path).is_some()));
+    if listed {
+        put_draft(state, path);
+    }
+}
+
+/// Puts the file at `path` into the results shown as its draft's text has
+/// it (its lines found again, the file listed even with none); false while
+/// the search runs (it goes in once read).
+fn put_draft(state: &mut RepoState, path: &Path) -> bool {
+    let Some(draft) = state.drafts.text_of(path) else {
         return false;
     };
     let Some(search) = state.repo_search.as_ref() else {
@@ -967,7 +988,7 @@ pub(super) fn put_search_draft(state: &mut RepoState) -> bool {
     let Some(search) = state.repo_search.as_mut() else {
         return false;
     };
-    search.edited_in = Some(search.swaps);
+    search.edited.insert(path);
     search.refresh_rows();
     true
 }
@@ -975,7 +996,9 @@ pub(super) fn put_search_draft(state: &mut RepoState) -> bool {
 /// After Search's draft changed (an edit, a read): its file's results are
 /// found again in its text, and the preview's lines coloured again.
 pub(super) fn search_draft_changed(scheduler: &JobScheduler, state: &mut RepoState) {
-    put_search_draft(state);
+    if let Some(path) = state.search_draft().map(|(path, _)| path.to_path_buf()) {
+        put_search_edits(state, &path);
+    }
     let key = state.key.clone();
     let Some((path, draft)) = state.search_draft() else {
         return;
@@ -993,12 +1016,15 @@ pub(super) fn search_draft_changed(scheduler: &JobScheduler, state: &mut RepoSta
     preview.next = Some((None, loader));
 }
 
-/// After Search's draft went with its unsaved edits (Discard): the search
-/// and the preview read the file on disk again.
-pub(super) fn search_draft_dropped(scheduler: &JobScheduler, state: &mut RepoState) {
-    if let Some(search) = state.repo_search.as_mut() {
-        search.edited_in = None;
+/// After the unsaved edits of the file at `path` went: when the results show
+/// them, the search and the preview read the file on disk again.
+pub(super) fn search_edits_dropped(scheduler: &JobScheduler, state: &mut RepoState, path: &Path) {
+    let edited = state
+        .repo_search
+        .as_mut()
+        .is_some_and(|s| s.edited.remove(path));
+    if edited {
+        repo_search_after_status(scheduler, state);
+        reload_preview(scheduler, state);
     }
-    repo_search_after_status(scheduler, state);
-    reload_preview(scheduler, state);
 }

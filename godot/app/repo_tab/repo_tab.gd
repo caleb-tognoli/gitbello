@@ -40,6 +40,10 @@ var _missing: Dictionary = {}
 ## The missing worktree whose panel closed because the list changed: Locate…'s
 ## result can come after the list that has it, and still shows it.
 var _missing_left: String = ""
+## The views of worktrees whose folder went away with unsaved edits in them:
+## kept, with the missing panel in their place, until Locate… finds the
+## folder or the edits are dropped.
+var _gone: Array[WorktreeView] = []
 ## The worktree shown before the one shown now (Previous worktree), or "";
 ## kept for this run only.
 var _previous: String = ""
@@ -116,6 +120,7 @@ func _update_missing_texts() -> void:
 	_locate_button.icon = Actions.icon(&"worktree.locate")
 	_missing_delete_button.text = tr("Delete…")
 	_missing_delete_button.icon = Actions.icon(&"worktree.remove")
+	_locate_button.visible = not bool(_missing.get("unlisted", false))
 	if not _missing.is_empty():
 		_missing_label.text = tr("%s\n\nThis worktree's folder no longer exists.") % String(_missing["path"])
 
@@ -135,7 +140,7 @@ func setup(first: RepoSession) -> void:
 ## its folder cannot be opened).
 func show_worktree(path: String) -> bool:
 	var existing: WorktreeView = view_for(path)
-	if existing != null:
+	if existing != null and not _gone.has(existing):
 		_activate(existing)
 		return true
 	var listed: Dictionary = _listed(path)
@@ -184,8 +189,8 @@ func _listed(path: String) -> Dictionary:
 ## Shows missing worktree `wt` in place of the selected worktree's view,
 ## which stays the tab's session (its operations run the panel's buttons).
 func _show_missing(wt: Dictionary) -> void:
-	if _active.has_unsaved_edits():
-		_active.leave_edits(_show_missing.bind(wt), _refresh_strip)
+	if _active.reword_dirty():
+		_active.leave_reword(_show_missing.bind(wt), _refresh_strip)
 		return
 	_remember_previous(String(wt["path"]))
 	steps.run(func() -> void:
@@ -235,6 +240,7 @@ func close_worktree(path: String, to_previous: bool = false) -> void:
 	if not previous.is_empty() and (Paths.same(previous, path) or bool(_listed(previous).get("prunable", false))):
 		previous = ""
 	_views.erase(v)
+	_gone.erase(v)
 	Core.close_session(v.session)
 	v.queue_free()
 	if was_active:
@@ -249,15 +255,23 @@ func close_worktree(path: String, to_previous: bool = false) -> void:
 	state_changed.emit()
 
 
-## The first worktree with unsaved edits in its Changes diff, or null.
-func unsaved_view() -> WorktreeView:
+## The sessions of its open worktrees, the selected one's first.
+func sessions() -> Array[RepoSession]:
+	var out: Array[RepoSession] = []
 	for v: WorktreeView in [_active] + _views:
-		if v != null and v.has_unsaved_edits():
+		if v != null and not out.has(v.session):
+			out.append(v.session)
+	return out
+
+
+## The first worktree with an inline reword not saved yet in History, or null.
+func reword_view() -> WorktreeView:
+	for v: WorktreeView in [_active] + _views:
+		if v != null and v.reword_dirty():
 			return v
 	return null
 
 
-## Closes every session (the tab is going away).
 ## Closes every worktree (the tab closes); their saved views are forgotten.
 func close_all() -> void:
 	for v: WorktreeView in _views:
@@ -265,6 +279,7 @@ func close_all() -> void:
 		v.forget_views()
 		Core.close_session(v.session)
 	_views.clear()
+	_gone.clear()
 	_active = null
 
 
@@ -313,17 +328,43 @@ func active_view() -> WorktreeView:
 
 
 ## The repository's worktrees (`RepoSession.worktrees()` of the selected one,
-## or of another open one while the selected one has not read them yet).
+## or of another open one while the selected one has not read them yet), with
+## `unsaved`, how many files have unsaved edits. A worktree gone with some
+## reads as `prunable`, also once git lists it no more (`unlisted`).
 func worktrees() -> Array[Dictionary]:
-	if session != null:
-		var list: Array[Dictionary] = session.worktrees()
-		if not list.is_empty():
-			return list
+	var list: Array[Dictionary] = []
+	for v: WorktreeView in [_active] + _views:
+		if v != null and list.is_empty():
+			list = v.session.worktrees()
+	if list.is_empty():
+		return list
 	for v: WorktreeView in _views:
-		var list: Array[Dictionary] = v.session.worktrees()
-		if not list.is_empty():
-			return list
-	return []
+		var unsaved: int = v.session.unsaved_files().size()
+		var gone: bool = _gone.has(v)
+		if unsaved == 0 and not gone:
+			continue
+		var row: Dictionary = {}
+		for wt: Dictionary in list:
+			if Paths.same(String(wt["path"]), v.worktree_path()):
+				row = wt
+		if row.is_empty() and gone:
+			row = _unread_worktree(v)
+			row["is_main"] = false
+			row["is_current"] = false
+			row["unlisted"] = true
+			list.append(row)
+		row["unsaved"] = unsaved
+		if gone:
+			row["prunable"] = true
+	return list
+
+
+## A row of `worktrees()` for `v`'s worktree before git listed it.
+func _unread_worktree(v: WorktreeView) -> Dictionary:
+	return {"path": v.worktree_path(), "name": v.worktree_path().replace("\\", "/").get_file(),
+		"branch": v.session.current_branch(), "head": "", "detached": false, "bare": false, "locked": false,
+		"lock_reason": "", "prunable": false, "is_main": true, "is_current": true, "changed": -1,
+		"unsaved": v.session.unsaved_files().size()}
 
 
 ## The main worktree's path, or "" until known.
@@ -378,7 +419,7 @@ func title() -> String:
 
 
 ## The tab's status marker (`StatusMarker`): a conflict or an operation in
-## any worktree, else changed files in any.
+## any worktree, else unsaved edits, else changed files in any.
 func marker() -> StringName:
 	return StatusMarker.of_worktrees(worktrees())
 
@@ -522,12 +563,12 @@ func can_go(forward: bool) -> bool:
 
 
 ## Shows the place the last step left, or `forward` the one Back left; asks
-## about unsaved edits first, and Cancel stays.
+## about an inline reword first, and Cancel stays.
 func go(forward: bool) -> void:
 	if not can_go(forward):
 		return
-	if _missing.is_empty() and _active != null and _active.has_unsaved_edits():
-		_active.leave_edits(go.bind(forward))
+	if _missing.is_empty() and _active != null and _active.reword_dirty():
+		_active.leave_reword(go.bind(forward))
 		return
 	var here: Dictionary = _here()
 	var spot: Dictionary = _spot_or_none()
@@ -568,7 +609,7 @@ func _is_gone(place: Dictionary) -> bool:
 	if path.is_empty():
 		return true
 	var v: WorktreeView = view_for(path)
-	if v != null:
+	if v != null and not _gone.has(v):
 		return v.places.is_gone(place)
 	var listed: Dictionary = _listed(path)
 	return not worktrees().is_empty() and (listed.is_empty() \
@@ -616,13 +657,14 @@ func _connect(v: WorktreeView) -> void:
 	v.worktree_move_requested.connect(_move_worktree)
 	v.worktree_located.connect(_on_worktree_located)
 	v.worktree_missing.connect(_on_worktree_missing.bind(v))
+	v.session.unsaved_files_changed.connect(_on_unsaved_changed)
 
 
 func _disconnect(v: WorktreeView) -> void:
 	for sig: Signal in [v.state_changed, v.notice, v.worktree_open_requested, v.worktree_conflicts_requested,
 			v.worktree_run_requested, v.worktree_close_requested, v.worktree_delete_requested,
 			v.worktree_shelf_requested, v.worktree_move_requested, v.worktree_located,
-			v.worktree_missing]:
+			v.worktree_missing, v.session.unsaved_files_changed]:
 		for connection: Dictionary in sig.get_connections():
 			var callable: Callable = connection["callable"]
 			if callable.get_object() == self:
@@ -645,8 +687,8 @@ func _on_conflicts_requested(path: String) -> void:
 
 
 ## Shows worktree `path`, then runs `run` with its operations once `branch`
-## shows there; nothing when the worktree did not show (unsaved edits kept
-## the other one, or its folder is gone).
+## shows there; nothing when the worktree did not show (an inline reword
+## kept the other one, or its folder is gone).
 func _on_run_requested(path: String, branch: String, run: Callable) -> void:
 	if show_worktree(path) and view_for(path) != null and view_for(path) == _active:
 		var there: RepoOps = _active.ops()
@@ -654,8 +696,8 @@ func _on_run_requested(path: String, branch: String, run: Callable) -> void:
 
 
 func _activate(v: WorktreeView) -> void:
-	if _active != null and _active != v and _active.has_unsaved_edits() and _views.has(_active):
-		_active.leave_edits(_activate.bind(v), _refresh_strip)
+	if _active != null and _active != v and _active.reword_dirty() and _views.has(_active):
+		_active.leave_reword(_activate.bind(v), _refresh_strip)
 		return
 	_remember_previous(v.worktree_path())
 	steps.run(func() -> void:
@@ -673,14 +715,47 @@ func _activate(v: WorktreeView) -> void:
 
 ## A linked worktree deleted outside gitbello (a task cleaning up after
 ## itself) closes without a word, showing the previous worktree if it was shown;
-## only a missing main worktree says so. Deferred: the session closes once
-## the core has delivered its events.
+## only a missing main worktree says so. One with unsaved edits stays, as a
+## missing worktree. Deferred: the session closes once the core has delivered
+## its events.
 func _on_worktree_missing(path: String, v: WorktreeView) -> void:
 	var main: String = main_worktree()
 	if main.is_empty() or Paths.same(main, path):
 		v.show_missing()
 		return
-	_drop_worktree.call_deferred(path)
+	if v.unsaved().has_any():
+		_keep_gone.call_deferred(path, v)
+	else:
+		_drop_worktree.call_deferred(path)
+
+
+## Keeps the view of a worktree whose folder went away with unsaved edits in
+## it: the missing panel takes its place when it was shown.
+func _keep_gone(path: String, v: WorktreeView) -> void:
+	if not is_instance_valid(v) or not _views.has(v) or _gone.has(v):
+		return
+	var main: String = main_worktree()
+	_gone.append(v)
+	if v == _active and show_worktree(main):
+		_show_missing(_listed(path))
+	_refresh_strip()
+	state_changed.emit()
+
+
+## Unsaved files came or went: the markers, and the worktrees kept for them
+## alone.
+func _on_unsaved_changed() -> void:
+	for v: WorktreeView in _gone.duplicate():
+		if not v.unsaved().has_any():
+			_drop_gone.call_deferred(v)
+	_refresh_strip()
+	state_changed.emit()
+
+
+## Forgets a worktree kept for its unsaved edits once it has none.
+func _drop_gone(v: WorktreeView) -> void:
+	if is_instance_valid(v) and _gone.has(v) and not v.unsaved().has_any():
+		_drop_worktree(v.worktree_path())
 
 
 ## Closes deleted worktree `path` and forgets what was saved for it (views,
@@ -728,13 +803,13 @@ func _run_pending_delete() -> void:
 
 ## Moves worktree `from` to folder `to` from another worktree (`undo`: takes
 ## back the repository's newest move, `to` its old folder): its own view
-## closes first (unsaved diff edits asked about), showing the main worktree,
+## closes first (`RepoOps` asked about its unsaved edits), showing the main worktree,
 ## and opens again at the new folder when it was the one shown, or at the old
 ## one when the move failed.
 func _move_worktree(from: String, to: String, undo: bool) -> void:
 	var v: WorktreeView = view_for(from)
-	if v != null and v.has_unsaved_edits():
-		v.leave_edits(_move_worktree.bind(from, to, undo))
+	if v != null and v.reword_dirty():
+		v.leave_reword(_move_worktree.bind(from, to, undo))
 		return
 	var shown: bool = v != null and v == _active and _missing.is_empty()
 	close_worktree(from)
@@ -763,20 +838,67 @@ func _after_move(moved: Dictionary, pending: Dictionary) -> void:
 		show_worktree(String(pending["from"]))
 
 
-## Missing worktree `from` was found at `to`: its UI state follows, and the
-## missing panel shows it at its new folder.
+## Missing worktree `from` was found at `to`: its UI state and unsaved edits
+## follow, and the missing panel shows it at its new folder.
 func _on_worktree_located(from: String, to: String) -> void:
+	var old: WorktreeView = view_for(from)
+	var kept: bool = old != null and _gone.has(old)
+	if kept:
+		old.save_views()
+		_gone.erase(old)
 	Core.move_ui_state(from, to)
 	_strip.worktree_moved(from, to)
 	var shown: String = String(_missing.get("path", _missing_left))
-	if not shown.is_empty() and Paths.same(shown, from):
+	var show_it: bool = not shown.is_empty() and Paths.same(shown, from)
+	if show_it:
 		_hide_missing()
+	if kept and Paths.same(from, to):
+		# Back where it was.
+		old.session.refresh()
+	elif kept:
+		_views.erase(old)
+		old.hide()
+		_take_edits(old, to)
+	if show_it:
 		show_worktree(to)
+	else:
+		_refresh_strip()
+
+
+## Opens the worktree found at `to` and hands it the unsaved edits of `old`,
+## its view at the folder it left, which then closes.
+func _take_edits(old: WorktreeView, to: String) -> void:
+	var v: WorktreeView = view_for(to)
+	if v == null:
+		var opened: RepoSession = Core.open_session(to)
+		if opened == null:
+			# Can't be read there: still missing, with its edits.
+			_views.append(old)
+			_gone.append(old)
+			notice.emit("Cannot open the worktree", L10n.runtime_error(Core.start_error()))
+			return
+		v = _add_view(opened)
+		v.hide()
+	var until: int = Time.get_ticks_msec() + OPEN_MSEC
+	while is_instance_valid(v) and not v.session.is_ready() and Time.get_ticks_msec() < until:
+		await get_tree().process_frame
+	if is_instance_valid(v) and old.session.move_drafts_to(v.session.repo_path()):
+		_disconnect(old)
+		Core.close_session(old.session)
+		old.queue_free()
+	else:
+		_views.append(old)
+		_gone.append(old)
+	_refresh_strip()
 
 
 func _refresh_strip() -> void:
 	if _active == null or not is_node_ready():
 		return
+	# A folder put back where it was is a worktree like the others again.
+	for v: WorktreeView in _gone.duplicate():
+		if not v.session.is_missing():
+			_gone.erase(v)
 	var list: Array[Dictionary] = worktrees()
 	# The missing worktree was deleted or found: back to the view.
 	if not _missing.is_empty() and not list.is_empty() \
@@ -794,9 +916,7 @@ func _refresh_strip() -> void:
 		v.set_under_strip(shown)
 	if unread:
 		# Not read yet: show the selected worktree alone.
-		list.append({"path": _active.worktree_path(), "name": _active.worktree_path().replace("\\", "/").get_file(),
-			"branch": session.current_branch(), "head": "", "detached": false, "bare": false, "locked": false,
-			"lock_reason": "", "prunable": false, "is_main": true, "is_current": true, "changed": -1})
+		list.append(_unread_worktree(_active))
 	_strip.order_key = "" if unread else key()
 	_strip.show_worktrees(list, String(_missing["path"]) if not _missing.is_empty() else _active.worktree_path())
 
@@ -849,6 +969,7 @@ static func worktree_ref(wt: Dictionary) -> Dictionary:
 		"is_head": bool(wt["is_current"]),
 		"is_main": bool(wt["is_main"]),
 		"locked": bool(wt["locked"]),
+		"unlisted": bool(wt.get("unlisted", false)),
 		"prunable": bool(wt["prunable"]),
 		"branch": String(wt["branch"]),
 		"detached": bool(wt["detached"]),

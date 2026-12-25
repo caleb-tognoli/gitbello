@@ -233,7 +233,7 @@ impl MinimapSource for DiffMinimap<'_> {
             }
             Some(LayoutRow::End) => self.both(HEADER, true),
             // A marker row is blank; it does not end a change block.
-            Some(LayoutRow::Marker(_)) => MiniRow::default(),
+            Some(LayoutRow::Marker(_) | LayoutRow::Blank) => MiniRow::default(),
         }
     }
 

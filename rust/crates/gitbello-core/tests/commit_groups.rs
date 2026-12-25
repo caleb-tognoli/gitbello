@@ -17,6 +17,7 @@ use gitbello_core::draft::EditKind;
 use gitbello_core::git::GitErrorKind;
 use gitbello_core::merge::UndoMode;
 use gitbello_core::runtime::{DiffSlot, DraftOp, GroupRun, JobState, Runtime, RuntimeEvent};
+use gitbello_core::search::{PreviewLoad, SearchQuery};
 use gitbello_core::ui_state::UiState;
 use gitbello_core::undo_order::UndoKind;
 use support::rt::{finish, open, poll_until, result, settle, succeed};
@@ -772,3 +773,71 @@ Three) echo 'three rejected' >&2; exit 1;;
 esac
 exit 0
 "#;
+
+/// One draft typed in two groups' views and in Search: saved at once, each
+/// line goes by where it was typed, also when a first save was refused.
+#[test]
+fn lines_join_the_group_whose_view_they_were_typed_in() {
+    use GroupView::Group;
+    let repo = TestRepo::init();
+    repo.commit("f.txt", &twenty(), "f");
+    let edited = twenty().replace("l2\n", "A2\n").replace("l4\n", "B4\n");
+    repo.write("f.txt", &edited);
+    let (mut rt, key) = open(&repo);
+    let diff = show(&mut rt, &key, "f.txt");
+    let b4 = [
+        line(&diff, LineKind::Removed, "l4"),
+        line(&diff, LineKind::Added, "B4"),
+    ];
+    assert!(rt.move_lines_in(&key, DiffSlot::Changes, MoveTarget::NewGroup, &b4));
+    settle(&mut rt, &key);
+
+    let edit = |rt: &mut Runtime, slot: DiffSlot, text: &str, at: (usize, usize)| {
+        poll_until(rt, |rt, _| {
+            rt.repo(&key).is_some_and(|s| {
+                s.draft_status_in(slot).ready && s.draft_status_in(slot).path == Path::new("f.txt")
+            })
+        });
+        let op = DraftOp::Replace {
+            from: at,
+            to: at,
+            text: text.to_owned(),
+            kind: EditKind::Other,
+        };
+        assert!(rt.edit_draft_in(&key, slot, op).is_some(), "{text}");
+    };
+    // After l11, l14 and l17, each on its own.
+    view(&mut rt, &key, Group(1));
+    edit(&mut rt, DiffSlot::Changes, "\nT1", (10, 3));
+    rt.set_group_view(&key, Group(2));
+    poll_until(&mut rt, |rt, _| rt.pending_jobs() == 0);
+    edit(&mut rt, DiffSlot::Changes, "\nT2", (14, 3));
+    let query = SearchQuery {
+        text: "l20".to_owned(),
+        ..SearchQuery::default()
+    };
+    rt.search_repo(&key, query);
+    poll_until(&mut rt, |rt, _| {
+        let search = rt.repo(&key).and_then(|s| s.repo_search());
+        search
+            .and_then(|s| s.preview())
+            .is_some_and(|p| p.load() == PreviewLoad::Text)
+    });
+    assert!(rt.begin_draft(&key, DiffSlot::Search));
+    edit(&mut rt, DiffSlot::Search, "\nS", (18, 3));
+
+    // Changed outside meanwhile: the save writes nothing.
+    repo.write("f.txt", &edited.replace("l20\n", "l20\nOUT\n"));
+    let paths = [PathBuf::from("f.txt")];
+    let job = rt.save_drafts(&key, &paths, false);
+    succeed(&mut rt, &key, job);
+    settle(&mut rt, &key);
+    assert!(rt.repo(&key).expect("open").has_unsaved_draft());
+    let job = rt.save_drafts(&key, &paths, true);
+    succeed(&mut rt, &key, job);
+    settle(&mut rt, &key);
+    assert_eq!(
+        owned(&mut rt, &key),
+        ["-l2:1", "+A2:1", "-l4:2", "+B4:2", "+T1:1", "+T2:2", "+S:0"]
+    );
+}

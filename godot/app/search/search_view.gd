@@ -22,15 +22,14 @@ extends VBoxContainer
 ## replaces the selected match and moves to the next, a hovered row's button
 ## its line or its file's matches, Replace all (Ctrl+Alt+Enter) every listed
 ## match. A file or all says what it did in a toast with Undo (Edit → Undo
-## too); a file with unsaved typing asks to save its edits first. The row
+## too); files with unsaved typing ask to save or discard it first. The row
 ## starts closed after a restart.
 ##
 ## In the working copy the preview takes typing as the Changes diff does
-## (DIFF_VIEW.md "Typing in the diff", through the worktree's one draft):
-## its matches and its file's results follow the typing, a dot after its
-## path marks unsaved edits, Ctrl+S saves. While they are unsaved the
-## preview stays on its file; picking a match of another file, another version
-## to search or closing the view asks Save / Discard / Cancel first.
+## (DIFF_VIEW.md "Typing in the diff", in the worktree's one unsaved text of
+## the file): its matches and its file's results follow the typing, a dot
+## after its path marks unsaved edits, Ctrl+S saves. Leaving the file asks
+## nothing.
 
 ## The user closed the view.
 signal closed()
@@ -63,9 +62,8 @@ var session: RepoSession = null:
 	set = set_session
 ## Shows toasts; set by the worktree view.
 var feedback: Feedback = null
-## The worktree's unsaved typing (Changes' or the preview's), asked about
-## before a replace writes its file or the preview leaves it; set by the
-## worktree view.
+## The worktree's unsaved typing, asked about before a replace writes its
+## files; set by the worktree view.
 var unsaved: UnsavedEdits = null
 
 ## Whether the view is open (its button shows).
@@ -120,8 +118,6 @@ var _replacing: bool = false
 ## Replace and undo jobs running, to what each replaced ("all", "file",
 ## "line" or "undo").
 var _replace_jobs: Dictionary[int, String] = {}
-## The question about the preview's unsaved edits is open.
-var _asking: bool = false
 
 var _split: HSplitContainer = HSplitContainer.new()
 var _left: VBoxContainer = VBoxContainer.new()
@@ -191,14 +187,12 @@ func _ready() -> void:
 	_list.line_selected.connect(func(line: int) -> void:
 		_header = {}
 		if session != null:
-			session.repo_search_select(line)
-			_check_edits_left())
+			session.repo_search_select(line))
 	_list.header_selected.connect(func(file: int, path: String) -> void: _header = {"file": file, "path": path})
 	_list.name_selected.connect(func(file: int) -> void:
 		_header = {}
 		if session != null:
-			session.repo_search_select_name(file)
-			_check_edits_left())
+			session.repo_search_select_name(file))
 	_list.name_activated.connect(func(_file: int) -> void: Actions.run_action(&"files.open", _list))
 	_list.fold_requested.connect(func(path: String, folded: bool) -> void:
 		if session != null:
@@ -209,11 +203,11 @@ func _ready() -> void:
 		Actions.run_action(&"files.open", _list)
 		_activated_number = 0)
 	_list.context_menu_requested.connect(_show_menu)
-	_list.replace_requested.connect(func(scope: String, index: int, path: String) -> void:
+	_list.replace_requested.connect(func(scope: String, index: int, _file: String) -> void:
 		if scope == "file":
-			replace_file(index, path)
+			replace_file(index)
 		else:
-			replace_line(index, path))
+			replace_line(index))
 	_list_area.add_child(_loading)
 	for label: Label in [_message, _preview_message]:
 		label.theme_type_variation = &"DimLabel"
@@ -244,9 +238,6 @@ func _ready() -> void:
 	_preview.editor = DiffEditing.new(_preview)
 	_preview.editor.slot = "search"
 	_preview.editor.session = session
-	_preview.editor.ask_leave = func(proceed: Callable, cancelled: Callable) -> void:
-		if unsaved != null:
-			unsaved.leave(proceed, cancelled)
 	_preview.hide()
 	_preview_area.add_child(_preview)
 	_preview_area.add_child(_preview_loading)
@@ -377,10 +368,11 @@ func _build_bar() -> void:
 		button.pressed.connect(func() -> void:
 			if session == null:
 				return
+			var file: String = typed_path()
 			if id == "reload":
-				session.reload_draft()
+				session.reload_draft_of(file)
 			else:
-				session.save_draft(true))
+				session.save_drafts(PackedStringArray([file]), true))
 		disk_row.add_child(button)
 		_disk_buttons.append(button)
 	_disk_bar.hide()
@@ -411,6 +403,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.search_changed.disconnect(_on_paths_maybe_listed)
 		session.repo_search_changed.disconnect(_on_search_changed)
+		session.unsaved_files_changed.disconnect(_on_unsaved_files_changed)
 		session.repo_search_preview_changed.disconnect(_show_preview)
 		session.repo_search_version_lost.disconnect(_on_version_lost)
 		session.revision_found.disconnect(_on_revision_found)
@@ -429,6 +422,7 @@ func set_session(value: RepoSession) -> void:
 	if session != null:
 		session.search_changed.connect(_on_paths_maybe_listed)
 		session.repo_search_changed.connect(_on_search_changed)
+		session.unsaved_files_changed.connect(_on_unsaved_files_changed)
 		session.repo_search_preview_changed.connect(_show_preview)
 		session.repo_search_version_lost.connect(_on_version_lost)
 		session.revision_found.connect(_on_revision_found)
@@ -444,10 +438,6 @@ func set_session(value: RepoSession) -> void:
 ## `paths` (files and folders ending in `/`) replace the path chips; null
 ## keeps them.
 func open(text: String = "", scope: Variant = null, paths: Variant = null) -> void:
-	# Another version's search shows no file typed in: its edits are saved first.
-	if scope is Dictionary and not (scope as Dictionary).is_empty() and has_unsaved_edits():
-		unsaved.leave(open.bind(text, scope, paths))
-		return
 	_open = true
 	if session != null and _query_repo != session.repo_path():
 		_query_repo = session.repo_path()
@@ -485,12 +475,8 @@ func is_open() -> bool:
 	return _open
 
 
-## Ends the search and closes the view (asking about the preview's unsaved
-## edits first).
+## Ends the search and closes the view.
 func close() -> void:
-	if has_unsaved_edits():
-		unsaved.leave(close)
-		return
 	save_query()
 	close_replace()
 	_end()
@@ -499,9 +485,6 @@ func close() -> void:
 
 ## Ends the search and shows the empty state; the view stays open.
 func reset() -> void:
-	if has_unsaved_edits():
-		unsaved.leave(reset)
-		return
 	_scope = {}
 	_update_scope()
 	_filters.set_filters(PackedStringArray())
@@ -619,10 +602,6 @@ func focus_files() -> void:
 ## Searches the version `scope` names (`{oid, subject}`, as `_scope`), or the
 ## working copy when it is empty.
 func set_scope(scope: Dictionary) -> void:
-	# Another version's search shows no file typed in: its edits are saved first.
-	if not scope.is_empty() and has_unsaved_edits():
-		unsaved.leave(set_scope.bind(scope))
-		return
 	_gone_job = -1
 	_scope = scope.duplicate()
 	lost_versions.found(searched_rev())
@@ -1016,7 +995,6 @@ func step(forward: bool) -> void:
 		_header = {}
 		_on_search_changed()
 		_list.scroll_to_row(row)
-		_check_edits_left()
 
 
 ## Whether the search has matches to step through: lines, or files
@@ -1192,24 +1170,24 @@ func replace_selected() -> void:
 	if line < 0:
 		step(true)
 		return
-	replace_line(line, String(selected_match().get("path", "")))
+	replace_line(line)
 
 
-## Replaces the matches of listed line `line` (in `path`) and moves to the
-## next match. Quiet unless the line was left.
-func replace_line(line: int, path: String) -> void:
+## Replaces the matches of listed line `line` and moves to the next match.
+## Quiet unless the line was left.
+func replace_line(line: int) -> void:
 	if line < 0 or not _replacing or not can_replace():
 		return
-	_saved_first(PackedStringArray([path]), func() -> void:
+	_cleared("replace_line", line, func() -> void:
 		_start_replace("line", line)
 		step(true))
 
 
-## Replaces every listed match of file `file` (at `path`).
-func replace_file(file: int, path: String) -> void:
+## Replaces every listed match of file `file`.
+func replace_file(file: int) -> void:
 	if file < 0 or not _replacing or not can_replace():
 		return
-	_saved_first(PackedStringArray([path]), func() -> void: _start_replace("file", file))
+	_cleared("replace_file", file, _start_replace.bind("file", file))
 
 
 ## Replaces every listed match (Ctrl+Alt+Enter); a capped search's rerun
@@ -1217,26 +1195,22 @@ func replace_file(file: int, path: String) -> void:
 func replace_all() -> void:
 	if not _replacing or not can_replace() or not has_lines():
 		return
-	var paths: PackedStringArray = PackedStringArray()
-	if unsaved != null and unsaved.is_dirty():
-		paths = String(session.repo_search_text("paths").get("text", "")).split("\n", false)
-	_saved_first(paths, func() -> void: _start_replace("all", 0))
+	_cleared("replace_all", 0, _start_replace.bind("all", 0))
 
 
 ## Takes back the newest replace (Edit → Undo, the toast's Undo).
 func undo_replace() -> void:
-	if session == null:
-		return
-	var job: int = session.undo_search_replace()
-	if job >= 0:
-		_replace_jobs[job] = "undo"
+	_cleared("undo_replace", 0, func() -> void:
+		var job: int = session.undo_search_replace() if session != null else -1
+		if job >= 0:
+			_replace_jobs[job] = "undo")
 
 
-## Runs `run`, after Changes' Save / Discard / Cancel question when its
-## unsaved edits are to one of `paths`.
-func _saved_first(paths: PackedStringArray, run: Callable) -> void:
-	if unsaved != null and unsaved.is_dirty() and paths.has(unsaved.path()):
-		unsaved.leave(run)
+## Runs `run` once no unsaved edits are in the way of a replace reaching
+## `reach` (`UnsavedEdits.clear`) for line or file `index`.
+func _cleared(reach: String, index: int, run: Callable) -> void:
+	if unsaved != null:
+		unsaved.clear(reach, PackedStringArray([str(index)]), run)
 	else:
 		run.call()
 
@@ -1388,6 +1362,11 @@ func _scroll_preview(force: bool) -> void:
 			_preview.go_to_line.call_deferred(line - 1)
 
 
+## The dots of the results' files, whatever view they were typed in.
+func _on_unsaved_files_changed() -> void:
+	_list.reload(_list.row_count())
+
+
 ## The dot after the path and the changed-on-disk strip, from the preview's
 ## `preview_info` (`repo_search_preview_info`; empty: no file shown).
 func _show_draft_state(preview_info: Dictionary) -> void:
@@ -1395,8 +1374,8 @@ func _show_draft_state(preview_info: Dictionary) -> void:
 	_dot_shown = dirty
 	_path.mark = _dot if dirty else null
 	_path.tooltip_text = tr("Unsaved edits") if dirty else ""
-	var status: Dictionary = session.draft_status() if session != null and dirty else {}
-	_disk_bar.visible = dirty and String(status.get("slot", "")) == "search" and bool(status.get("conflict", false))
+	var status: Dictionary = session.draft_status_in("search") if session != null and dirty else {}
+	_disk_bar.visible = dirty and bool(status.get("conflict", false))
 
 
 func _apply_theme() -> void:
@@ -1416,55 +1395,9 @@ func _apply_theme() -> void:
 
 # --- Typing in the preview -----------------------------------------------------
 
-## Whether the preview's file has unsaved typing.
-func has_unsaved_edits() -> bool:
-	return session != null and unsaved != null and unsaved.is_dirty() \
-			and String(session.draft_status().get("slot", "")) == "search"
-
-
-## After the selection moved: when it left the file with unsaved typing,
-## asks Save / Discard / Cancel. Save or Discard previews the selected
-## match's file; Cancel selects the edited file again, at the caret.
-func _check_edits_left() -> void:
-	if _asking or not has_unsaved_edits():
-		return
-	var edited: String = unsaved.path()
-	var target: String = _selected_path()
-	if target.is_empty() or target == edited:
-		return
-	_asking = true
-	unsaved.leave(func() -> void:
-		_asking = false
-		_reselect(), func() -> void:
-		_asking = false
-		if session == null:
-			return
-		var caret: Vector2i = session.draft_status().get("caret", Vector2i(-1, -1))
-		session.repo_search_select(-1)
-		session.repo_search_select_match(edited, maxi(caret.x, 0) + 1))
-
-
-## The path of the selected match or name, as the core has it now.
-func _selected_path() -> String:
-	if session == null:
-		return ""
-	var row: int = int(session.repo_search_info().get("selected_row", -1))
-	if row < 0:
-		return ""
-	var rows: Array = session.repo_search_rows(row, 1)
-	return String((rows[0] as Dictionary).get("path", "")) if not rows.is_empty() else ""
-
-
-## Selects the selection again, so the preview shows its file (once the
-## unsaved edits it stayed on are saved or dropped).
-func _reselect() -> void:
-	if session == null:
-		return
-	var shown: Dictionary = session.repo_search_info()
-	if int(shown.get("selected_name", -1)) >= 0:
-		session.repo_search_select_name(int(shown["selected_name"]))
-	elif int(shown.get("selected", -1)) >= 0:
-		session.repo_search_select(int(shown["selected"]))
+## The file typing goes to here: the previewed one ("": none).
+func typed_path() -> String:
+	return String(session.repo_search_preview_info().get("path", "")) if session != null else ""
 
 
 ## Whether the dot after the preview's path shows (for tests).

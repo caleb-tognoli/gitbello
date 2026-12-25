@@ -1675,7 +1675,8 @@ func _draw_side(data: Dictionary, row: int, side: int, rect: Rect2, columns: int
 	var column: float = _number_digits * _char_width
 	var numbers: Array[int] = [int(data["old"]), int(data["new"])]
 	if columns == 1:
-		numbers = [int(data["old"]) if side == 0 else int(data["new"])]
+		# One column over the whole width: an empty file's line 1 is only new.
+		numbers = [int(data["new"]) if side == 1 or (not side_by_side and numbers[0] <= 0) else numbers[0]]
 	for i: int in numbers.size():
 		if numbers[i] > 0:
 			var text: String = str(numbers[i])

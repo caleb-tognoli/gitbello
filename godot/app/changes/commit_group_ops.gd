@@ -173,13 +173,21 @@ func move_to_group(id: int) -> void:
 	if not can_move_to_group():
 		return
 	var targets: Dictionary = _targets()
-	if before_action.is_valid() and _row_targets.is_empty():
-		# From a menu: typing in the files moved is saved first (a number
-		# button's menu asked before it opened).
-		var paths: PackedStringArray = targets.get("paths", PackedStringArray()) as PackedStringArray
-		before_action.call(_move.bind(id, targets), paths)
+	if _row_targets.is_empty():
+		ask_for_lines(targets, _move.bind(id, targets))
 	else:
+		# A number button's menu asked before it opened.
 		_move(id, targets)
+
+
+## Runs `proceed` now, or for lines of a file with unsaved typing once it is
+## saved (`targets` as `move_targets` gives). Whole files move with it.
+func ask_for_lines(targets: Dictionary, proceed: Callable) -> void:
+	if before_action.is_valid() and targets.has("lines"):
+		before_action.call(proceed,
+				PackedStringArray([String(session.slot_diff_info(String(targets["slot"])).get("path", ""))]))
+	else:
+		proceed.call()
 
 
 func _move(id: int, targets: Dictionary) -> void:

@@ -19,12 +19,11 @@ extends DiffFind
 ##
 ## In Changes' cards (`replace_toast` set, cards that take typing), Ctrl+H
 ## shows the replace row: Replace replaces the current match through its
-## card's draft (the draft moves to that card, asking about another card's
-## unsaved typing first) and goes on to the next, stepping over matches on
+## card's draft and goes on to the next, stepping over matches on
 ## removed lines and in open conflict blocks; Replace all
 ## (`RepoSession.stream_replace_all`) writes every match counted so far in
-## the cards' files on disk, as one Edit → Undo step, after the unsaved
-## typing question, and says in a toast how many it replaced in how many
+## the cards' files on disk, as one Edit → Undo step, after asking about
+## those with unsaved edits (`clear_unsaved`), and says in a toast how many it replaced in how many
 ## files, with those left on removed lines and in conflict blocks (and, while
 ## the count was not done or capped, that more may be left).
 
@@ -44,6 +43,9 @@ var _landed: bool = false
 ## did (`RepoSession.search_replaced`; `partial`: the count it took was not
 ## done or capped).
 var replaced_all: Callable = Callable()
+## `func(run: Callable) -> void`: runs `run` once no unsaved edits are in the
+## way of Replace all (`UnsavedEdits.clear`).
+var clear_unsaved: Callable = func(run: Callable) -> void: run.call()
 ## After a Replace: the card's file and the draft position the next match
 ## is looked for from, once its rows show the edit; file -1 for none.
 var _replaced_at: Vector3i = Vector3i(-1, 0, 0)
@@ -170,8 +172,7 @@ func step(forward: bool) -> void:
 	else:
 		found = session().stream_find_step(_stream.host, _stream.stream_generation(), _file, _current.x, _current.y,
 				_current.z + 1 if forward else _current.z, split, forward)
-	# Into another card while one has unsaved typing: asked first.
-	_stream.guard_card(int(found.get("file", -1)), func() -> void: _go(found, forward, 0))
+	_go(found, forward, 0)
 
 
 ## Replaces the current match through its card's draft and goes on to the
@@ -240,8 +241,7 @@ func _go_on_after_replace() -> void:
 
 
 ## Steps on to the next match on a file's lines, as long as the steps land
-## at once (one into a card not loaded yet, or asking about unsaved typing,
-## stops there).
+## at once (one into a card not loaded yet stops there).
 func _step_to_file_line() -> void:
 	for i: int in _count:
 		var was: Vector2i = Vector2i(_file, _index)
@@ -258,14 +258,11 @@ func _on_file_line() -> bool:
 
 
 ## Replaces every match counted so far in the cards' files, on disk (one
-## Edit → Undo step), after the question about unsaved typing.
+## Edit → Undo step), after the question about their unsaved edits.
 func replace_all() -> void:
 	if not is_replacing() or not can_replace() or _count <= 0 or _replace_job >= 0:
 		return
-	if _stream.ask_leave.is_valid():
-		_stream.ask_leave.call(_start_replace_all, Callable())
-	else:
-		_start_replace_all()
+	clear_unsaved.call(_start_replace_all)
 
 
 func _start_replace_all() -> void:
@@ -325,11 +322,9 @@ func _on_done() -> void:
 	if panel != null:
 		panel.view().grab_focus()
 		# A card that takes typing: the caret at the match, as One file's
-		# Find leaves it (not when another card has unsaved typing: only
-		# F3's step asks about that, not the first match a search shows).
+		# Find leaves it.
 		var editor: DiffEditing = panel.view().editor
-		if editor != null and _current.x >= 0 \
-				and (editor.editable() or not bool(session().draft_status().get("dirty", false))):
+		if editor != null and _current.x >= 0:
 			panel.view().set_text_selection(Vector2i(_current.x, _current.z), Vector2i(_current.x, _current.w),
 					false, _current.y)
 			panel.view().editor.pointer_selected()

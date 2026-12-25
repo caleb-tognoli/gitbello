@@ -119,13 +119,26 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ),
     ("src/host_copies.rs", &["host_copies", "open_version"]),
     ("src/host_copies/", &["host_copies"]),
-    ("src/draft/", &["draft_diff", "drafts"]),
+    ("src/draft/", &["draft_diff", "drafts", "drafts_many"]),
     (
         "src/files.rs",
         &["ssh", "ssh_editing", "ssh_files", "ssh_hosts"],
     ),
+    (
+        "src/runtime/draft.rs",
+        &["drafts", "drafts_many", "files_editing"],
+    ),
+    ("src/runtime/draft/files_slot.rs", &["files_editing"]),
+    (
+        "src/runtime/draft/",
+        &["drafts", "drafts_many", "commit_groups", "unsaved_gate"],
+    ),
+    (
+        "src/runtime/plain_file.rs",
+        &["drafts_many", "files_view", "ignore_rules"],
+    ),
     ("src/runtime/files_page.rs", &["file_tree"]),
-    ("src/files_view/", &["files_view"]),
+    ("src/files_view/", &["files_view", "files_editing"]),
     ("src/fuzzy.rs", &[]),
     ("src/message_links.rs", &["commit_details"]),
     ("src/git/cancel.rs", &["git_runner", "jobs"]),
@@ -167,7 +180,7 @@ pub const CORE_ALIASES: &[(&str, &[&str])] = &[
     ("src/repo/worktree.rs", &["worktrees"]),
     ("src/runtime/amend.rs", &["selection", "moves", "changes"]),
     ("src/runtime/commit_groups.rs", &["commit_groups"]),
-    ("src/runtime/files_view/", &["files_view"]),
+    ("src/runtime/files_view/", &["files_view", "files_editing"]),
     ("src/runtime/finished.rs", &["siblings", "worktrees"]),
     ("src/runtime/home.rs", &["library", "ssh_hosts"]),
     (

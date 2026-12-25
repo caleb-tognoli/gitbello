@@ -2,9 +2,9 @@ extends Node
 ## Typing in Search's preview, in numbered shots, dark then light: a line
 ## typed in src/session.rs with the new match listed (3x crops of the
 ## preview's bar and the file's results row with their dots), a match in
-## another file asking Save / Discard / Cancel (2x crop), the saved file (no
-## dot), notes.md's only match typed away (listed with 0), a new search
-## keeping the edited file listed at the end and previewed, the
+## another file shown with the first still unsaved, the saved file (no
+## dot), notes.md's only match typed away (listed with 0), the same after
+## another search and back, the
 ## changed-on-disk strip (2x crop), the replace row with the replacements as
 ## ghost text, the caret at a match's end shown after its replacement, and
 ## the replacement following the typing (2x crops of the preview), and a
@@ -66,14 +66,14 @@ func _ready() -> void:
 		Actions.run_action(StringName("view.theme_" + theme))
 		if not await _walk(theme):
 			return
-		_session.discard_draft()
+		_session.discard_drafts(_unsaved.paths())
 		for path: String in FILES:
 			_write(path, String(originals[path]))
 		Actions.run_action(&"repo.refresh")
-		if not await _wait(func() -> bool: return not _unsaved.is_dirty()):
+		if not await _wait(func() -> bool: return not _unsaved.has_any()):
 			return
 	while _main.tab_count() > 0:
-		_session.discard_draft()
+		_session.discard_drafts(_unsaved.paths())
 		_main.close_tab(0)
 	get_tree().quit(0)
 
@@ -89,18 +89,19 @@ func _walk(theme: String) -> bool:
 	if not await _wait(func() -> bool: return int(_search.info().get("matches", 0)) == 8 and _search.unsaved_dot_shown()):
 		return false
 	await _shot("typed-match-listed", theme, "src/session.rs")
-	# A match in another file asks first; Cancel stays.
+	# A match in another file shows it; session.rs keeps its typing.
 	_list.line_selected.emit(_line_of("src/login.rs"))
-	if not await _wait(func() -> bool: return _unsaved.open_dialog() != null):
+	if not await _wait(func() -> bool: return _preview_path() == "src/login.rs"):
 		return false
-	await _shot_question("another-file-asks", theme)
-	_unsaved.answer("cancel")
-	if not await _wait(func() -> bool: return _preview_path() == "src/session.rs"):
+	await _shot("another-file-shown-the-first-still-unsaved", theme, "src/session.rs")
+	_list.line_selected.emit(_line_of("src/session.rs"))
+	if not await _wait(func() -> bool:
+		return _preview_path() == "src/session.rs" and Actions.is_enabled(&"changes.save_file")):
 		return false
 	# Ctrl+S: saved, no dot.
 	_preview.grab_focus()
 	_press("Ctrl+S")
-	if not await _wait(func() -> bool: return not _unsaved.is_dirty() and not _search.unsaved_dot_shown()):
+	if not await _wait(func() -> bool: return not _unsaved.has_any() and not _search.unsaved_dot_shown()):
 		return false
 	await _shot("saved-no-dot", theme, "src/session.rs")
 	# notes.md's only match typed away: listed with 0.
@@ -110,14 +111,15 @@ func _walk(theme: String) -> bool:
 	if not await _wait(func() -> bool: return _count_of("notes.md") == 0 and _search.unsaved_dot_shown()):
 		return false
 	await _shot("last-match-typed-away", theme, "notes.md")
-	# A new search keeps the edited file, listed at the end, previewed.
-	if not await _query("session"):
+	# Another search and back: the edits stayed, still listed with 0.
+	if not await _query("session") or not await _query("token"):
 		return false
-	if not await _wait(func() -> bool: return _row_of("notes.md", "file") >= 0 and _preview_path() == "notes.md"):
+	if not await _wait(func() -> bool:
+		return _row_of("notes.md", "file") >= 0 and _count_of("notes.md") == 0 and _unsaved.is_unsaved("notes.md")):
 		return false
-	await _shot("new-search-keeps-the-edited-file", theme, "notes.md")
-	_session.discard_draft()
-	if not await _wait(func() -> bool: return not _unsaved.is_dirty()):
+	await _shot("searched-again-edits-kept", theme, "notes.md")
+	_session.discard_drafts(PackedStringArray(["notes.md"]))
+	if not await _wait(func() -> bool: return not _unsaved.has_any()):
 		return false
 	# Changed on disk under the edits: the strip.
 	if not await _query("token"):
@@ -125,7 +127,7 @@ func _walk(theme: String) -> bool:
 	if not await _edit("src/session.rs", 6, Vector2i(5, 22)):
 		return false
 	_type(" // kept")
-	if not await _wait(func() -> bool: return _unsaved.is_dirty()):
+	if not await _wait(func() -> bool: return _unsaved.has_any()):
 		return false
 	var disk: String = FileAccess.get_file_as_string(_repo.path_join("src/session.rs"))
 	_write("src/session.rs", disk.replace("from_secs(7200)", "from_secs(5400)"))
@@ -133,7 +135,7 @@ func _walk(theme: String) -> bool:
 		return false
 	await _shot("changed-on-disk-strip", theme, "src/session.rs", true)
 	_session.discard_draft()
-	if not await _wait(func() -> bool: return not _unsaved.is_dirty()):
+	if not await _wait(func() -> bool: return not _unsaved.has_any()):
 		return false
 	# The replace row: the replacements as ghost text, the caret stepped over one.
 	Actions.run_action(&"search.replace")
@@ -145,11 +147,11 @@ func _walk(theme: String) -> bool:
 	await _shot("ghost-replacements-caret-after-the-replacement", theme, "src/session.rs", false, true)
 	_preview.editor.place(Vector2i(5, 8))
 	_type("my_")
-	if not await _wait(func() -> bool: return _unsaved.is_dirty()):
+	if not await _wait(func() -> bool: return _unsaved.has_any()):
 		return false
 	await _shot("ghost-replacements-follow-the-typing", theme, "src/session.rs", false, true)
 	_session.discard_draft()
-	if not await _wait(func() -> bool: return not _unsaved.is_dirty()):
+	if not await _wait(func() -> bool: return not _unsaved.has_any()):
 		return false
 	_search.replace_field().cancelled.emit()
 	# A commit's search: the preview stays read-only.
@@ -326,16 +328,3 @@ func _shot(file_name: String, theme: String, path: String, strip: bool = false, 
 		print("  LINE %d %s inserted %s" % [line + 1, _session.draft_line_text(line),
 				Array(_preview.row_data(_preview.editor.row_of(line)).get("inserted", PackedInt32Array()))])
 
-
-## The open question over the window, with a 2x crop of it.
-func _shot_question(file_name: String, theme: String) -> void:
-	var dialog: FormDialog = _unsaved.open_dialog()
-	for frame: int in 30:
-		await get_tree().process_frame
-	var image: Image = get_viewport().get_texture().get_image()
-	var stem: String = _next_stem(file_name, theme)
-	image.save_png(_out.path_join(stem + ".png"))
-	var area: Rect2 = Rect2(Vector2(dialog.position), Vector2(dialog.size)).grow(8).grow_side(SIDE_TOP, 32)
-	_save_crop(image, area, 2, _out.path_join(stem + "-dialog.png"))
-	print("SHOT %s · %s · %s · [%s]" % [_out.path_join(stem + ".png"), dialog.title, dialog.question_text(),
-			", ".join(dialog.button_texts())])

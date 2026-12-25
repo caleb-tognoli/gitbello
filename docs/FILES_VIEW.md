@@ -1,6 +1,6 @@
 # Files view
 
-The files of a worktree as a tree, several of them open as tabs, read-only: of the working copy, or of any branch, tag or commit. Nothing in it writes.
+The files of a worktree as a tree, several of them open as tabs: of the working copy, whose text is [typed in](#typing) here, or read-only of any branch, tag or commit.
 
 ## Version
 
@@ -36,6 +36,7 @@ While the view shows, each status refresh lists the working copy again: `git ls-
   - `too_large`: text over 8 MB (`LARGE_BLAME_BYTES`) and images over 20 MB (`MAX_IMAGE_BYTES`) are only read when asked for (`files_load_anyway`).
   - `missing`, `submodule` (with its commit) and `repo`.
 - **On disk:** the current file is checked after each status refresh by its size and time, and read again when they differ; the same content again changes nothing. The other tabs are checked when they are shown. A path behind a link to a folder is `missing`, unless git lists it (on Windows it looks into junctions that are not ignored).
+- **What can't be typed in** says why (`read_only` in `files_info`: `too_large`, over 4 MB, `utf16`, `not_utf8`, `link`), for a text of the working copy only.
 - **Memory:** only the current file is kept in full; the ones shown before stay loaded up to 64 MB (`KEPT_BYTES`), oldest dropped first, so going back to a tab or a version shows it at once.
 - **Saved state** (`files_state`, "" with nothing to keep: no tab, no version, no open folder): the version, the tabs with their order, preview, last-looked-at order and the view's own text for each (its scroll position), and the open folders. Restoring shows the tabs at once and their files once the version is known.
 
@@ -43,7 +44,9 @@ While the view shows, each status refresh lists the working copy again: `git ls-
 
 The current tab's file is `DiffSlot::Files` (`"files"`), a `FileDiff` without changes (`DiffKind::File`) whose lines all come from its "old file", shown whole, as Show file does on a rename's card. The diff viewers' calls work on it as they are: rows with syntax colours, Find in file, the minimap, the picture, the Markdown preview with its pictures, Open. It offers one column of text (`unified`), with `preview` for Markdown, or a picture alone (`single`).
 
-Nothing writes from it: picking, staging, discarding and shelving lines, commit groups and typing (`draft_begin`) all refuse the slot, hunks and Whole file don't apply to it, and git is never asked to diff it (`GitBackend::diff` fails).
+Typing is all that writes from it: picking, staging, discarding and shelving lines and commit groups refuse the slot, hunks and Whole file don't apply to it, and git is never asked to diff it (`GitBackend::diff` fails).
+
+While a draft of the file is held (typed in here, or with unsaved edits from another view) the slot draws the draft's text (`OpenFiles::show_draft`, `runtime/draft/files_slot.rs`): nothing reads the file for it, and its line states and Markdown document come from that text. A file with unsaved edits is never kept a second time among the files shown before (`KEPT_BYTES`): coming back to it draws the draft again.
 
 ## The view
 
@@ -51,7 +54,7 @@ Nothing writes from it: picking, staging, discarding and shelving lines, commit 
 
 - **Left:** the filter field over the tree. The field's left end is the version (`VersionButton`, as in Search: its icon, accented off the working copy, its name in the tooltip); a click or Alt+Up anywhere in the view opens the picker. Its options hold **Show ignored files**, greyed off the working copy.
 - **Tree rows:** a folder's or a file's name; a status icon only on changed files, so the others start where a folder's icon does; a folder's chip counts the changed files in it; ignored files are dimmed. A click on a folder opens or closes it, as in every file tree. The tree goes to the current file's row; while the cursor is elsewhere, that row stays marked.
-- **Showing a file:** reaching its row (a click, the arrows) shows it in the preview tab, whose name is in italics; Enter, a double-click on the row or on the tab keeps it. Enter in the filter opens its first match, Down goes to the tree. Right goes from a file's row to its text, Left at the text's left end back.
+- **Showing a file:** reaching its row (a click, the arrows) shows it in the preview tab, whose name is in italics; Enter, a double-click on the row or on the tab keeps it. Enter in the filter opens its first match, Down goes to the tree. Right goes from a file's row to its text, with a typing caret where the tab was left; Escape, then Left, goes back. In a text that can't be typed in Right selects a line and Left goes back at once.
 - **Tabs** (`FileTabs`): one flat row, the current tab joined to the file under an accent line, × on the current and the hovered one; a middle click closes, a drag reorders. Files of one name show the folder that tells them apart. When they don't fit, the wheel scrolls the row, the current tab stays in view and a **▾** at the end lists every open file with its folder. Without a tab the row is hidden and the file area says "No file open". Each tab keeps its scroll and caret until the view closes.
 - **Tab keys:** Ctrl+Tab and Ctrl+Shift+Tab go round the files (`files.next_tab`, `files.previous_tab`), Ctrl+W closes the current one (`files.close_tab`), while Files shows with a file open; with one file Ctrl+Tab does nothing. Without a file they are the repository tabs' keys again ([shared keys](MENUS_AND_TOOLTIPS.md#settings--keyboard)).
 - **After a restart** the view comes back as it was left, the first time it shows: version, tabs, each with its place, and open folders ([UX.md](UX.md#view-switch)). The filter's text doesn't. Closed with its ×, pinned or not, it saves nothing. A file opened before it has shown again joins the restored tabs.
@@ -62,6 +65,23 @@ Nothing writes from it: picking, staging, discarding and shelving lines, commit 
 - **Find definition and Line history** open in the panel under the file, reading the commit shown; Find uses and Search in files hand Search the version itself, so it follows a branch.
 - **A deleted branch or tag** read by Files and Search is said to be gone in one toast (`LostVersions`), once one of them is on screen.
 - The view reads nothing while it is not on screen (`files_set_visible`).
+
+### Typing
+
+A text file of the working copy is typed in as the Changes diff is ([DIFF_VIEW.md](DIFF_VIEW.md#typing-in-the-diff): the caret, the keys, Ctrl+Z past a save, the changed-on-disk strip), with Find and Replace (Ctrl+H) over it. It is the worktree's one unsaved text of that file: what is typed here shows in Changes' diff, its All files card, the resolver and Search's preview, and the other way round.
+
+- **The caret:** a click, Right from the tree, and a line opened from a search result, a diff or a definition put one in. Escape selects its line; then Left or Ctrl+Shift+E goes to the tree.
+- **The first edit keeps the preview tab**; a caret alone doesn't.
+- **The unsaved dot** leads the name on the file's tab and in the ▾ list, follows the path in the path bar and ends the file's row in the tree. Folders have none, and neither have the tabs of another version. A conflict has no mark on a tab.
+- **Save file** (Ctrl+S) and **Save all** (Ctrl+Shift+S) work here as everywhere.
+- **Closing** a tab (×, middle click, Ctrl+W), several (Close others, to the right, all) or the view asks once about the unsaved files among them ([Unsaved edits](DIFF_VIEW.md#unsaved-edits)): Save, Discard or Cancel, which closes nothing. Discard drops the text in every view. Switching tab, version or view asks nothing, nor does closing while another version shows: the text stays, listed in Changes.
+- **A conflicted file** is plain text here, its markers included. The resolver redraws its blocks from what is typed; saving with no marker left stages the file.
+- **An empty file** shows line 1 to type on.
+- **Changed on disk** under unsaved edits: the text stays, with the strip (Reload, Overwrite), also when the file is deleted, or is missing in a version looked at meanwhile.
+- **On an SSH host** out of reach typing goes on, and Save says why it can't ([SSH.md](SSH.md)).
+- **What can't be typed in** (over 4 MB, UTF-16 or another encoding than UTF-8, a link) has a **lock** after its path, whose tooltip says why: "Read-only: over 4 MB". Another version has no lock: its chip says enough.
+- **The Markdown preview** shows the unsaved text; keys don't type in it.
+- **In code:** `FilesView` sets a `DiffEditing` on its panel's view (slot `files`); `UnsavedEdits.leave_files` asks before tabs close.
 
 ### Open in Files
 
@@ -77,10 +97,10 @@ Nothing writes from it: picking, staging, discarding and shelving lines, commit 
 | Search | the version searched |
 | Definitions | the version it was found in |
 
-- **Line:** with the focus in the text, the caret's; on a removed line the nearest one still there. A Search result opens on its line. From a list the tab is where it was left. A Markdown file opened on a line shows its text there this once, whatever the saved mode; choosing Preview in the tab ends that.
+- **Line:** (with a typing caret where the file takes one) with the focus in the text, the caret's; on a removed line the nearest one still there. A Search result opens on its line. From a list the tab is where it was left. A Markdown file opened on a line shows its text there this once, whatever the saved mode; choosing Preview in the tab ends that.
 - **A file that version deleted** opens at once when the version Files shows has it. Else "Deleted file" asks, naming the last commit that has it, and **Open that version** opens it there. A file no commit ever had says "Deleted, in no commit" in a toast.
 - Without a file the key shows Files; in Files it goes to the tree.
-- **Another version:** with files open in one version, a file of another asks first: "Switch version in Files", with both versions and the number of tabs: **Switch**, or **Open in ‹version›** ("Open in the working copy") when the version shown has the file too, which switches nothing. The commit a shown branch is at is the same version: the view stays on the branch. Then the view on screen asks about its unsaved typing or message, as before any switch of views. Cancel on either leaves everything as it was.
+- **Another version:** with files open in one version, a file of another asks first: "Switch version in Files", with both versions and the number of tabs: **Switch**, or **Open in ‹version›** ("Open in the working copy") when the version shown has the file too, which switches nothing. The commit a shown branch is at is the same version: the view stays on the branch. Then History asks about its unsaved message, as before any switch of views. Cancel on either leaves everything as it was.
 - **In code** every way in goes through `WorktreeView.open_in_files(path, spec, line, version_name)`; `files_target()` says what the view on screen would open and `open_files_target()` opens it, deleted or not. Both questions first look in the background (`RepoSession.locate_file`): the view only asks if it is still the one on screen.
 
 ## Core

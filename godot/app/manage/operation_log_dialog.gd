@@ -178,8 +178,11 @@ func restore_block() -> String:
 ## Asks to restore to before the selected entry.
 func restore_selected(_unused: Variant = null) -> void:
 	var id: int = selected_entry()
-	if id < 0 or not restore_block().is_empty():
-		return
+	if id >= 0 and restore_block().is_empty() and _ops != null:
+		_ops.when_clear("repository", PackedStringArray(), _ask_restore.bind(id))
+
+
+func _ask_restore(id: int) -> void:
 	_asked = id
 	_fill_confirm({})
 	_confirm.popup_centered(Vector2i(get_theme_constant(&"width", THEME_TYPE), 0))

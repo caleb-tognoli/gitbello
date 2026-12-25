@@ -83,6 +83,12 @@ impl IgnoreState {
 }
 
 impl RepoState {
+    /// The file undoing the newest ignore edit writes.
+    pub(super) fn ignore_undo_file(&self) -> Option<&Path> {
+        let undo = self.ignore.undo.last().filter(|u| u.wrote)?;
+        Some(&undo.file)
+    }
+
     /// Whether the rules are kept up to date (the viewer, or "Show ignored
     /// files" in Changes).
     pub(super) fn wants_ignore_rules(&self) -> bool {
@@ -226,6 +232,7 @@ impl Runtime {
         untrack: Untrack,
     ) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::IgnoreRule(rule.target.clone()))?;
         let common = self.repos.get(key)?.paths.as_ref()?.common_dir.clone();
         let global = rule.target == IgnoreTarget::Global;
         let job = self.scheduler.submit(JobSpec::write(
@@ -278,6 +285,7 @@ impl Runtime {
     /// [`UNDO_IGNORE_JOB_LABEL`].
     pub fn undo_ignore(&mut self, key: &Path) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
+        self.clear_of_unsaved(key, &WriteReach::UndoIgnore)?;
         let state = self.repos.get_mut(key)?;
         let undo = state.ignore.undo.pop()?;
         let pushed_by = state.undo_popped(UndoKind::IgnoreRule);
@@ -345,6 +353,8 @@ impl Runtime {
         }
         let (file, number, text) = (src.file.clone(), at.number, at.text.clone());
         let global = src.kind == SourceKind::Global;
+        let written = state.relative(&file).into_iter().collect();
+        self.clear_of_unsaved(key, &WriteReach::Files(written))?;
         let job = self.scheduler.submit(JobSpec::write(
             key,
             REMOVE_IGNORE_RULE_JOB_LABEL,
@@ -414,6 +424,15 @@ impl Runtime {
         let plan = unignore(src, at, &entry);
         let (file, number, text) = (src.file.clone(), at.number, at.text.clone());
         let global = src.kind == SourceKind::Global && plan == Unignore::RemoveLine;
+        self.clear_of_unsaved(
+            key,
+            &match &plan {
+                Unignore::RemoveLine => {
+                    WriteReach::Files(state.relative(&file).into_iter().collect())
+                }
+                Unignore::Negate { target, .. } => WriteReach::IgnoreRule(target.clone()),
+            },
+        )?;
         let job = self.scheduler.submit(JobSpec::write(
             key,
             STOP_IGNORING_JOB_LABEL,

@@ -320,6 +320,9 @@ impl Runtime {
     pub fn delete_branch(&self, key: &Path, delete: BranchDelete) -> Option<JobId> {
         let toplevel = self.toplevel_of(key)?;
         let state = self.repos.get(key).filter(|s| s.is_ready())?;
+        if let Some(removal) = &delete.worktree {
+            self.clear_of_unsaved(key, &WriteReach::Worktrees(vec![removal.path.clone()]))?;
+        }
         // The delete form's check of this branch would read it after it is
         // gone and fail: it is not wanted any more.
         let checking = state.branch_delete.info.as_ref().map(|i| i.branch.as_str());

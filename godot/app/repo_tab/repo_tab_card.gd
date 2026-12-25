@@ -7,8 +7,8 @@ extends VBoxContainer
 ## polled (ARCHITECTURE §3.6), then one row per worktree in
 ## the strip's order: the chip's label (the main worktree's branch after a
 ## home icon, else its folder) with its `StatusMarker`, the branch dimmed, and
-## in a column after it the operation in progress or the commits to push and
-## pull in pills. At most `MAX_ROWS` rows, then how many more.
+## in a column after it the files with unsaved edits, then the operation in
+## progress or the commits to push and pull in pills. At most `MAX_ROWS` rows, then how many more.
 
 const THEME_TYPE: StringName = &"RepoTabCard"
 const MAX_ROWS: int = 8
@@ -68,8 +68,8 @@ static func watch_note(watch_mode: String) -> String:
 
 
 ## What the card shows, for tests: the title, the path, then a line per row
-## (`label [marker] · branch · state`, state being the operation or
-## `↑a ↓b`) and the "N more" line.
+## (`label [marker] · branch · state`, state being the unsaved files, then
+## the operation or `↑a ↓b`) and the "N more" line.
 func texts() -> PackedStringArray:
 	var out: PackedStringArray = PackedStringArray()
 	for child: Node in get_children():
@@ -84,10 +84,10 @@ func texts() -> PackedStringArray:
 		var marker: Node = name_box.get_node_or_null(^"Marker")
 		if marker != null and (marker as Control).visible:
 			label += " [%s]" % String(marker.get_meta(&"marker"))
-		var state: String = ""
+		var states: PackedStringArray = PackedStringArray()
 		for node: Node in cells[i + 2].get_children():
 			if node is Label:
-				state = (node as Label).text
+				states.append((node as Label).text)
 			elif node is SyncCounts:
 				var counts: SyncCounts = node as SyncCounts
 				var parts: PackedStringArray = PackedStringArray()
@@ -95,8 +95,8 @@ func texts() -> PackedStringArray:
 					parts.append("↑%d" % counts.ahead)
 				if counts.behind > 0:
 					parts.append("↓%d" % counts.behind)
-				state = " ".join(parts)
-		out.append(" · ".join([label, (cells[i + 1] as Label).text, state]))
+				states.append(" ".join(parts))
+		out.append(" · ".join([label, (cells[i + 1] as Label).text, " ".join(states)]))
 	for child: Node in get_children():
 		if child is Label and child.name == "More":
 			out.append((child as Label).text)
@@ -165,6 +165,9 @@ func _row(wt: Dictionary) -> void:
 	_grid.add_child(_label(branch_text, &"RepoTabCardDim"))
 	var state: HBoxContainer = HBoxContainer.new()
 	state.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var unsaved: String = StatusMarker.unsaved_text(wt)
+	if not unsaved.is_empty():
+		state.add_child(_label(unsaved, &"RepoTabCardDim"))
 	var operation: String = String(wt.get("operation", ""))
 	if not operation.is_empty():
 		state.add_child(_label(tr(_operation_word(operation)), &"RepoTabCardOperation"))

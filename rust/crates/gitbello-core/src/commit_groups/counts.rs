@@ -167,5 +167,7 @@ fn ungrouped_keys(picks: &[FilePick], known: Option<&[LineKey]>) -> usize {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GroupReads {
     pub diffs: Vec<(PathBuf, Option<FileStamp>, crate::diff::FileDiff)>,
+    /// Where the lines of the `diffs` just saved were typed.
+    pub typed: Vec<crate::runtime::TypedSteps>,
     pub whole: Vec<(PathBuf, WholeLines)>,
 }

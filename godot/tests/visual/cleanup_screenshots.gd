@@ -3,8 +3,9 @@ extends Node
 ## light, each of the window with a 2x copy and its lines printed: the
 ## Repository menu (drawn in), looking, the list, its end, chips turned off
 ## and on (partial boxes, the keyboard on a chip), the filter, no match, the
-## narrowest window, the "Local changes" question with a worktree in
-## conflict, the toast after Shelve and delete (what was shelved, what was
+## narrowest window, the "Unsaved edits" question about a file typed in a
+## clean worktree, the window after its Cancel, the "Local changes" question
+## after its Save (that worktree among them, and one in conflict), the toast after Shelve and delete (what was shelved, what was
 ## kept) with its Details, the list after Undo and "Nothing to clean up".
 ## Builds a repository with a remote per theme in `--work` and deletes
 ## branches, worktrees and shelves there: an empty throwaway folder only,
@@ -62,6 +63,8 @@ func _walk() -> void:
 	_page = _main.open_repo(_repo)
 	var session: RepoSession = _page.session
 	await _until(func() -> bool: return session.is_ready() and Actions.is_enabled(&"repo.clean_up"))
+	await _type_in(_repo.get_base_dir().path_join("login-form"), LONG.get_file() + ".txt")
+	session = _page.session
 	_window = _main.cleanup_dialog() as CleanupDialog
 	await _shot_menu("repository-menu")
 	Actions.run_action(&"repo.clean_up")
@@ -93,12 +96,19 @@ func _walk() -> void:
 	await _shot_window("narrow")
 	_window.size = size
 
-	# With local changes Delete asks first.
+	# Delete asks about unsaved edits, then about local changes.
 	_window.line_with(" changed-colors").box.toggled_to.emit(true)
 	_window.line_with(" clashing").box.toggled_to.emit(true)
 	await _shot_window("changed-on")
 	_window.tool_button("delete").pressed.emit()
+	var unsaved: UnsavedEdits = _page.changes().unsaved()
+	await _shot_form("unsaved-edits", unsaved.open_dialog())
+	unsaved.answer("cancel")
+	await _shot_window("unsaved-cancelled")
+	_window.tool_button("delete").pressed.emit()
+	unsaved.answer("ok")
 	var question: FormDialog = _page.ops().confirm_dialog()
+	await _until(func() -> bool: return question.visible)
 	await _shot_form("local-changes", question)
 	question.submit()
 	await _until(func() -> bool: return _main.toasts().toast_texts().has(tr("Cleaned up")))
@@ -140,6 +150,31 @@ func _walk() -> void:
 	_window.hide()
 	_main.close_tab(0)
 	await _frames(10)
+
+
+## Shows worktree `folder`, types at the start of its `file` in Search's
+## preview and shows the main worktree again.
+func _type_in(folder: String, file: String) -> void:
+	_page.show_worktree(folder)
+	await _until(func() -> bool: return _page.active_view().session.is_ready())
+	var session: RepoSession = _page.active_view().session
+	_page.active_view().open_search("one")
+	var list: SearchResultsList = _page.active_view().search().results()
+	var line: Callable = func() -> int:
+		for row: int in list.row_count():
+			var data: Dictionary = list.row_data(row)
+			if String(data.get("path", "")) == file and String(data.get("kind", "")) == "line":
+				return int(data["line"])
+		return -1
+	await _until(func() -> bool: return int(line.call()) >= 0)
+	session.repo_search_select(int(line.call()))
+	await _until(func() -> bool:
+		return String(session.repo_search_preview_info().get("path", "")) == file and session.draft_begin("search") \
+				and bool(session.draft_status_in("search").get("ready", false)))
+	session.draft_replace(Vector2i(0, 0), Vector2i(0, 0), "typed ", "type")
+	await _until(func() -> bool: return _page.changes().unsaved().is_unsaved(file))
+	_page.show_worktree(_repo)
+	await _until(func() -> bool: return _page.session.is_ready() and Actions.is_enabled(&"repo.clean_up"))
 
 
 ## Waits for the list and every folder's size.

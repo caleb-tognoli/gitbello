@@ -5,7 +5,11 @@ extends VBoxContainer
 ## its left end the version, `VersionButton`); on the right the open files, a
 ## tab each (`FileTabs`), over the current one's path, version chip and text,
 ## picture or Markdown document (`DiffPanel.make_file`, slot `files`).
-## Read-only. Core keeps the version, the open folders and the tabs; this view
+## Text of the working copy is typed in (docs/DIFF_VIEW.md "Typing in the
+## diff"): the worktree's one unsaved text of that file, which Changes and
+## Search show too. A dot marks the files with unsaved edits, a lock those
+## that can't be typed in; closing a tab or the view asks about its files'.
+## Core keeps the version, the open folders and the tabs; this view
 ## shows them and passes on what is asked.
 ##
 ## A row reached in the tree shows its file in the preview tab; Enter or a
@@ -16,6 +20,14 @@ extends VBoxContainer
 ## The view was closed: its tabs and version are forgotten.
 signal closed()
 
+## Why a file of the working copy can't be typed in: `read_only` in
+## `files_info`.
+const READ_ONLY_TIPS: Dictionary[String, String] = {
+	"too_large": "Read-only: over 4 MB",
+	"utf16": "Read-only: UTF-16",
+	"not_utf8": "Read-only: not UTF-8",
+	"link": "Read-only: a link",
+}
 ## What a file that shows no text or picture says: `kind` in `files_info`.
 const CARD_KINDS: PackedStringArray = ["binary", "too_large", "missing", "submodule", "repo"]
 const SLOT: String = "files"
@@ -29,6 +41,9 @@ var session: RepoSession = null:
 var feedback: Feedback = null
 ## Which gone versions were said, shared with Search; set by the worktree view.
 var lost_versions: LostVersions = LostVersions.new()
+## The worktree's unsaved typing, asked about before tabs close; set by the
+## worktree view.
+var unsaved: UnsavedEdits = null
 
 ## `RepoSession.files_info()` as last shown.
 var _info: Dictionary = {}
@@ -37,7 +52,9 @@ var _info: Dictionary = {}
 var _followed: Dictionary = {"version": "", "path": ""}
 ## The current file's status code.
 var _code: String = ""
-## The tab whose file the panel shows, read (`id`, `path`); empty while it
+## The version and file `_code` is of; "" for it to be looked up again.
+var _code_of: String = ""
+## The tab whose file the panel shows, read (`id`, `path`, `version`); empty while it
 ## shows a card or nothing.
 var _shown: Dictionary = {}
 ## The line (from 1) to go to once the file of `_go_path` shows, or 0.
@@ -49,6 +66,9 @@ var _go_word: String = ""
 var _go_view: String = ""
 ## Opened on a line: the keys go to the text once it shows, not to the tree.
 var _focus_text: bool = false
+## Where the caret was in the tab shown when it was left: the row and the
+## display column the keys go back to, or (-1, -1).
+var _left_at: Vector2i = Vector2i(-1, -1)
 ## The file whose Markdown shows as text this once: it was opened at a line.
 var _text_path: String = ""
 ## Versions lost while the view was not on screen: `[spec, name]` each.
@@ -164,7 +184,14 @@ func _wire_panel() -> void:
 			return session.diff_strip_position(SLOT, split, row, true) if session != null else 0.0,
 		func(split: bool, fraction: float) -> Dictionary:
 			return session.diff_strip_target(SLOT, split, fraction, true) if session != null else {})
-	_panel.view().enable_find(func() -> RepoSession: return session, SLOT)
+	var find: DiffFind = _panel.view().enable_find(func() -> RepoSession: return session, SLOT)
+	find.replace_toast = func(text: String, note: String) -> void:
+		if feedback != null:
+			feedback.toasts.show_success(text, Callable(), "Undo", [], note)
+	_panel.view().editor = DiffEditing.new(_panel.view())
+	_panel.view().editor.slot = SLOT
+	_panel.view().editor.session = session
+	_panel.disk_action.connect(_on_disk_action)
 	_panel.view().gui_input.connect(_on_file_key)
 	_panel.view().context_menu_requested.connect(func(_row: int, at: Vector2) -> void:
 		_menu.open(Menus.files_text(), _panel.view().get_screen_position() + at))
@@ -204,19 +231,23 @@ func set_session(value: RepoSession) -> void:
 		session.files_tree_changed.disconnect(_on_tree_changed)
 		session.files_view_changed.disconnect(_on_view_changed)
 		session.files_file_changed.disconnect(_show_file)
+		session.unsaved_files_changed.disconnect(_show_unsaved)
 		session.files_version_lost.disconnect(_on_version_lost)
 		session.files_version_failed.disconnect(_on_version_failed)
 	session = value
+	_code_of = ""
 	_lost.clear()
 	_shown = {}
 	_list.session = session
 	_version.session = session
 	if _panel.versioned_path() != null:
 		_panel.versioned_path().chip.session = session
+		_panel.view().editor.session = session
 	if session != null:
 		session.files_tree_changed.connect(_on_tree_changed)
 		session.files_view_changed.connect(_on_view_changed)
 		session.files_file_changed.connect(_show_file)
+		session.unsaved_files_changed.connect(_show_unsaved)
 		session.files_version_lost.connect(_on_version_lost)
 		session.files_version_failed.connect(_on_version_failed)
 	if is_node_ready():
@@ -247,8 +278,13 @@ func has_content() -> bool:
 	return not _info.is_empty() and (int(_info["tab"]) >= 0 or not String(_info["version"]).is_empty())
 
 
-## Closes the view: its tabs, version, filter and open folders are forgotten.
+## Closes the view, after asking about the unsaved edits in its tabs: its
+## tabs, version, filter and open folders are forgotten.
 func close() -> void:
+	_leave(func(_tab: Dictionary) -> bool: return true, steps.run.bind(_close_now))
+
+
+func _close_now() -> void:
 	_shown = {}
 	_go_line = 0
 	_go_view = ""
@@ -435,6 +471,7 @@ func _take_text_focus() -> bool:
 	_focus_text = false
 	if _panel.view().is_visible_in_tree() and _panel.view().row_count() > 0:
 		_panel.view().grab_focus()
+		_enter_text()
 		return true
 	return false
 
@@ -470,10 +507,24 @@ func keep_tab(id: int) -> void:
 
 
 func close_tab(id: int) -> void:
-	if session != null:
+	_leave(func(tab: Dictionary) -> bool: return int(tab["id"]) == id, func() -> void:
 		_remember()
 		session.files_close_tab(id)
-		_on_view_changed()
+		_on_view_changed())
+
+
+## Runs `proceed` once no tab that `closes` picks has unsaved edits: one
+## question about them all, and Cancel closes none. Another version's tabs
+## ask nothing: the text stays, listed in Changes.
+func _leave(closes: Callable, proceed: Callable) -> void:
+	if session == null or unsaved == null or not is_working():
+		proceed.call()
+		return
+	var files: PackedStringArray = PackedStringArray()
+	for tab: Dictionary in _tabs.shown_tabs():
+		if bool(closes.call(tab)):
+			files.append(String(tab["path"]))
+	unsaved.leave_files(files, proceed)
 
 
 ## The other tabs `which` stands for: `others`, `right` or `all`.
@@ -494,9 +545,12 @@ func tabs_to_close(which: String) -> PackedInt64Array:
 
 
 func close_tabs(which: String) -> void:
-	for id: int in tabs_to_close(which):
-		session.files_close_tab(id)
-	_on_view_changed()
+	var ids: PackedInt64Array = tabs_to_close(which)
+	_leave(func(tab: Dictionary) -> bool: return ids.has(int(tab["id"])), func() -> void:
+		_remember()
+		for id: int in ids:
+			session.files_close_tab(id)
+		_on_view_changed())
 
 
 ## The current tab (`RepoSession.files_tabs()`'s), or empty.
@@ -520,6 +574,7 @@ func _on_tree_changed() -> void:
 		_list.follow(current_path())
 	_show_tree_state()
 	var code: String = _code
+	_code_of = ""
 	_read_status()
 	if code != _code:
 		_show_file()
@@ -588,6 +643,10 @@ func _on_view_changed() -> void:
 	var open_tabs: Array[Dictionary] = []
 	if session != null:
 		open_tabs = session.files_tabs()
+	var typed: PackedStringArray = _unsaved_paths()
+	_list.unsaved = typed
+	for tab: Dictionary in open_tabs:
+		tab["unsaved"] = typed.has(String(tab["path"]))
 	_tabs.show_tabs(open_tabs)
 	_tabs.visible = not _tabs.shown_tabs().is_empty()
 	if current_path() != String(was["path"]):
@@ -599,6 +658,22 @@ func _on_view_changed() -> void:
 func _update_options() -> void:
 	_options.set_value(OPTION_IGNORED, Core.files_show_ignored())
 	_options.set_disabled(OPTION_IGNORED, "" if is_working() else "Only in the working copy")
+
+
+## The files with unsaved edits, as the working copy shown has them (another
+## version has none).
+func _unsaved_paths() -> PackedStringArray:
+	return unsaved.paths() if unsaved != null and is_working() else PackedStringArray()
+
+
+## The dots of the tabs and the tree, whatever view the files were typed in.
+func _show_unsaved() -> void:
+	var typed: PackedStringArray = _unsaved_paths()
+	_list.unsaved = typed
+	var open_tabs: Array[Dictionary] = _tabs.shown_tabs()
+	for tab: Dictionary in open_tabs:
+		tab["unsaved"] = typed.has(String(tab["path"]))
+	_tabs.show_tabs(open_tabs)
 
 
 ## The version shown: "" for the working copy, a branch's or tag's full name,
@@ -661,6 +736,12 @@ func _on_version_failed(spec: String, error: Dictionary) -> void:
 func _read_status() -> void:
 	_info = session.files_info() if session != null else {}
 	var path: String = current_path()
+	# Every key typed comes by here: the status is looked through only for
+	# another file and once the tree changed.
+	var of: String = "%s|%s" % [version(), path]
+	if of == _code_of and is_working():
+		return
+	_code_of = of
 	_code = ""
 	if is_working() and not path.is_empty():
 		var index: int = _list.shown_row_of(path)
@@ -694,7 +775,8 @@ func _show_file() -> void:
 	_read_status()
 	var tab: int = int(_info["tab"])
 	var path: String = current_path()
-	if not _shown.is_empty() and (int(_shown["id"]) != tab or String(_shown["path"]) != path):
+	if not _shown.is_empty() and (int(_shown["id"]) != tab or String(_shown["path"]) != path \
+			or String(_shown["version"]) != version()):
 		_remember()
 		_shown = {}
 	if tab < 0:
@@ -721,19 +803,28 @@ func _show_file() -> void:
 		_text_path = ""
 		_panel.mode_once = ""
 	_panel.show_info(shown)
+	_show_draft_state()
 	if String(shown["state"]) != "ready" or kind.is_empty():
 		return
 	if _shown.is_empty():
-		_shown = {"id": tab, "path": path}
+		_shown = {"id": tab, "path": path, "version": version()}
 		_bring_back(String(current_tab().get("view", "")))
+		if _panel.view().has_focus() and _go_line == 0 and _go_view.is_empty():
+			_enter_text()
 	if not _go_view.is_empty() and _go_path == path:
 		_bring_back(_go_view)
 		_go_view = ""
+		if _panel.view().has_focus():
+			_enter_text()
 		if _list.has_focus():
 			_take_text_focus()
 	if _go_line > 0 and _go_path == path and _panel.view().row_count() > 0:
 		go_to_line(_go_line)
-		_panel.view().put_caret_on(_go_line - 1, _go_word)
+		var line: int = _panel.view().cursor
+		if _panel.view().put_caret_on(line, _go_word):
+			_panel.view().editor.pointer_selected()
+		elif _can_type():
+			_type_at(Vector2i(line, 0))
 		_go_line = 0
 		if _list.has_focus():
 			_take_text_focus()
@@ -789,6 +880,60 @@ func go_to_line(line: int) -> void:
 	view.set_scroll_offset(view.cursor * view.row_height() - (view.size.y - view.row_height()) / 2.0)
 
 
+# --- Typing ------------------------------------------------------------------------
+
+## The file typing goes to: the working copy's shown, or "".
+func typed_path() -> String:
+	return current_path() if is_working() else ""
+
+
+func _can_type() -> bool:
+	var editor: DiffEditing = _panel.view().editor
+	return editor.editable() or editor.can_take()
+
+
+## The keys went to the text: a typing caret where the tab was left, or on
+## the first line; the selected line where the file can't be typed in.
+func _enter_text() -> void:
+	var view: DiffView = _panel.view()
+	if view.editor.is_active():
+		return
+	var line: int = maxi(view.cursor, 0)
+	if _can_type():
+		_type_at(Vector2i(line, _left_at.y if _left_at.x == line else 0))
+	elif view.cursor < 0:
+		view.select_only(0)
+
+
+## Puts a typing caret at `at` (a line from 0 and its display column).
+func _type_at(at: Vector2i) -> void:
+	var editor: DiffEditing = _panel.view().editor
+	editor.claim(func() -> void: editor.place(at))
+
+
+## The strip of a file changed on disk under its unsaved edits: Reload (the
+## edits dropped, one Ctrl+Z away) or Overwrite (the edits saved over it).
+func _on_disk_action(id: String) -> void:
+	if session == null or typed_path().is_empty():
+		return
+	if id == "reload":
+		session.reload_draft_of(typed_path())
+	elif id == "overwrite":
+		session.save_drafts(PackedStringArray([typed_path()]), true)
+
+
+## The dot or the lock after the path, and the strip.
+func _show_draft_state() -> void:
+	var status: Dictionary = session.draft_status_in(SLOT)
+	var dirty: bool = bool(status.get("dirty", false))
+	_panel.set_unsaved(dirty)
+	_panel.show_disk_changed(dirty and bool(status.get("conflict", false)))
+	var tip: String = READ_ONLY_TIPS.get(String(_info.get("read_only", "")), "")
+	_panel.set_read_only(tr(tip) if not tip.is_empty() and not dirty else "")
+	if unsaved != null and _panel.view().editor.editable():
+		unsaved.note_refused(status)
+
+
 ## Keeps where the file on screen is scrolled and its caret with its tab.
 func _remember() -> void:
 	if _shown.is_empty() or session == null:
@@ -801,12 +946,14 @@ func _remember() -> void:
 	elif view.row_count() > 0:
 		state["top"] = view.scroll_offset() / view.row_height()
 		state["caret"] = view.cursor
+		state["column"] = view.editor.caret().y if view.editor.is_active() else 0
 	session.files_set_tab_view(int(_shown["id"]), JSON.stringify(state))
 
 
 func _bring_back(saved: String) -> void:
 	var state: Dictionary = _parse(saved)
 	var view: DiffView = _panel.view()
+	_left_at = Vector2i(int(state.get("caret", -1)), int(state.get("column", 0)))
 	if state.has("top") and view.row_count() > 0:
 		if int(state["caret"]) >= 0 and int(state["caret"]) < view.row_count():
 			view.select_only(int(state["caret"]))
@@ -855,14 +1002,14 @@ func _on_list_key(event: InputEvent) -> void:
 	if event.is_action_pressed("ui_right", false, true) and not _list.is_folder_row(_list.cursor) \
 			and view.is_visible_in_tree() and view.row_count() > 0:
 		view.grab_focus()
-		if view.cursor < 0:
-			view.select_only(0)
+		_enter_text()
 		_list.accept_event()
 
 
 func _on_file_key(event: InputEvent) -> void:
 	var view: DiffView = _panel.view()
-	if event.is_action_pressed("ui_left", false, true) and view.h_scroll() <= 0.0:
+	# While typing, Left moves the caret; Escape leaves the text first.
+	if event.is_action_pressed("ui_left", false, true) and view.h_scroll() <= 0.0 and not view.is_editing():
 		_list.grab_focus()
 		view.accept_event()
 

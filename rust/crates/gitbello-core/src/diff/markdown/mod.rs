@@ -456,16 +456,23 @@ pub fn read_sides_over(
 /// The document of the file `text` at the repository-relative `path`, when
 /// it is a Markdown file.
 pub fn file_document(path: &Path, text: &[u8]) -> Option<MarkdownDiff> {
+    text_document(path, None, text)
+}
+
+/// [`file_document`] of `text` compared with `old`, when given.
+pub fn text_document(path: &Path, old: Option<&[u8]>, text: &[u8]) -> Option<MarkdownDiff> {
     if !is_markdown_path(path) {
         return None;
     }
-    Some(if text.len() > MAX_MARKDOWN_BYTES {
+    let longest = text.len().max(old.map_or(0, <[u8]>::len));
+    Some(if longest > MAX_MARKDOWN_BYTES {
         MarkdownDiff {
             too_large: true,
             ..MarkdownDiff::default()
         }
     } else {
-        diff_document(path, None, Some(&String::from_utf8_lossy(text)))
+        let old = old.map(String::from_utf8_lossy);
+        diff_document(path, old.as_deref(), Some(&String::from_utf8_lossy(text)))
     })
 }
 

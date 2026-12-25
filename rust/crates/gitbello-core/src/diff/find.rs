@@ -601,7 +601,8 @@ impl FindResults {
                         out.push(FindAnchor::Old(number), side, query.line_ranges(text));
                     }
                 }
-                LayoutRow::Header(_) | LayoutRow::End | LayoutRow::Marker(_) => {}
+                LayoutRow::Header(_) | LayoutRow::End | LayoutRow::Marker(_) | LayoutRow::Blank => {
+                }
             }
         }
         out

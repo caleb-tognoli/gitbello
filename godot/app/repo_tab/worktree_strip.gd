@@ -10,7 +10,7 @@ extends PanelContainer
 ## it. Dragging a pinned chip, or Alt+Left/Right on a focused one, moves it.
 ## The chips wrap onto as many lines as they need, the button at the start of
 ## the first. Its count's colour says when one of the worktrees without a chip
-## has a conflict, else changed files.
+## has a conflict, else unsaved edits, else changed files.
 
 ## A chip was activated: show worktree `path`.
 signal worktree_chosen(path: String)
@@ -29,7 +29,8 @@ signal worktree_reveal_requested(worktree: Dictionary)
 const DRAG_KIND: String = "worktree_chip"
 ## The count's look by the marker of the worktrees without a chip.
 const COUNT_LOOKS: Dictionary[StringName, StringName] = {&"": &"CountBadge",
-	StatusMarker.CHANGES: &"CountBadgeChanges", StatusMarker.CONFLICT: &"CountBadgeConflict"}
+	StatusMarker.CHANGES: &"CountBadgeChanges", StatusMarker.UNSAVED: &"CountBadgeAccent",
+	StatusMarker.CONFLICT: &"CountBadgeConflict"}
 ## Names per line of the button's tooltip.
 const MAX_NAMES: int = 6
 
@@ -115,7 +116,8 @@ func _notification(what: int) -> void:
 
 
 ## The button's count, its colour and its tooltip: how many worktrees have no
-## chip, and which of them have conflicts or changed files.
+## chip, and which of them have conflicts, unsaved edits or changed
+## files.
 func _update_list_button() -> void:
 	var others: Array[Dictionary] = []
 	for wt: Dictionary in _all.slice(_pinned):
@@ -135,11 +137,14 @@ func _update_list_button() -> void:
 	_list_count.trailing = arrow + float(get_theme_constant(&"arrow_gap", &"WorktreeListButton"))
 	_list_count.count = others.size()
 	var conflicts: PackedStringArray = PackedStringArray()
+	var unsaved: PackedStringArray = PackedStringArray()
 	var changes: PackedStringArray = PackedStringArray()
 	for wt: Dictionary in others:
 		match StatusMarker.of_worktrees([wt] as Array[Dictionary]):
 			StatusMarker.CONFLICT:
 				conflicts.append(WorktreeChip.text_of(wt))
+			StatusMarker.UNSAVED:
+				unsaved.append(WorktreeChip.text_of(wt))
 			StatusMarker.CHANGES:
 				changes.append(WorktreeChip.text_of(wt))
 	var title: String = tr("Worktrees")
@@ -148,7 +153,7 @@ func _update_list_button() -> void:
 	elif not others.is_empty():
 		title = tr("%d more worktrees") % others.size()
 	var lines: PackedStringArray = PackedStringArray([title])
-	for entry: Array in [["Conflicts", conflicts], ["Changes", changes]]:
+	for entry: Array in [["Conflicts", conflicts], ["Unsaved", unsaved], ["Changes", changes]]:
 		var names: PackedStringArray = entry[1]
 		if not names.is_empty():
 			lines.append("%s: %s" % [tr(String(entry[0])), ", ".join(names.slice(0, MAX_NAMES))

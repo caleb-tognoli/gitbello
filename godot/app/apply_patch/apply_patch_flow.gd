@@ -34,6 +34,8 @@ static var picker: Callable = Callable()
 var session: RepoSession = null:
 	set = set_session
 var feedback: Feedback = null
+## `RepoOps.when_clear`: asks about unsaved edits a patch would write over.
+var when_clear: Callable = Callable()
 
 var _form: FormDialog = null
 ## The check waited for, or -1.
@@ -289,12 +291,20 @@ func _apply() -> void:
 	if _check.is_empty():
 		return
 	var how: String = _how if _check["format"] == "mailbox" else "changes"
+	when_clear.call("patch" if how == "changes" else "worktree", PackedStringArray(), _start.bind(how))
+
+
+func _start(how: String) -> void:
+	if _check.is_empty():
+		return
 	var job: int = session.apply_patch(how)
 	var count: int = (_check["commits"] as Array).size()
 	var doing: String = "Applying patch" if how == "changes" else ("Applying 1 commit" if count == 1
 			else tr("Applying %d commits") % count)
 	var done: String = "Applied patch" if how == "changes" else ""
-	var undo: Callable = session.undo_discard if how == "changes" else Callable()
+	var undo: Callable = Callable()
+	if how == "changes":
+		undo = func() -> void: when_clear.call("undo_discard", PackedStringArray(), session.undo_discard)
 	# A 3-way apply leaves conflicts (so may `git am`, which stops on them).
 	var conflicts: bool = bool(_check["three_way"])
 	_check = {}
