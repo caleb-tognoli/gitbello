@@ -116,6 +116,96 @@ fn shelves_a_worktrees_changes_before_deleting_it() {
     assert_eq!(shelves(&rt, &key).len(), 3, "clean");
 }
 
+/// What `git stash` and `git status` say nothing of: edits hidden with Hide
+/// my edits are shelved by every delete, and go back when git refuses it; a
+/// repository inside the worktree stops Shelve and delete.
+#[test]
+fn a_delete_keeps_the_edits_git_passes_over() {
+    let repo = TestRepo::init();
+    repo.commit("a.txt", "a\n", "first");
+    let plain = repo.add_worktree("plain", "plain");
+    let both = repo.add_worktree("both", "both");
+    let nested = repo.add_worktree("nested", "nested");
+    let git_in = |path: &Path, args: &[&str]| {
+        let dir = path_arg(path);
+        let mut all = vec!["-C", dir.as_str()];
+        all.extend_from_slice(args);
+        repo.git(&all)
+    };
+    let hide = |path: &Path| {
+        git_in(path, &["update-index", "--skip-worktree", "a.txt"]);
+        fs::write(path.join("a.txt"), "hidden\n").unwrap();
+        assert_eq!(git_in(path, &["status", "--porcelain"]), "", "looks clean");
+    };
+    let (mut rt, key) = open(&repo);
+
+    // Case: not forced, with another change: git refuses and nothing moves.
+    hide(&plain);
+    fs::write(plain.join("new.txt"), "new\n").unwrap();
+    let clean = WorktreeRemoval::new(plain.clone(), false);
+    outcome(&mut rt, &key, |rt| {
+        rt.delete_worktree(&key, clean.clone(), None)
+    })
+    .expect("not clean");
+    assert_eq!(git_in(&plain, &["ls-files", "-v"]), "S a.txt", "refused");
+    assert!(shelves(&rt, &key).is_empty(), "refused");
+
+    // Case: locked, so refused after the shelf was made: hidden again.
+    fs::remove_file(plain.join("new.txt")).unwrap();
+    repo.git(&["worktree", "lock", &path_arg(&plain)]);
+    outcome(&mut rt, &key, |rt| {
+        rt.delete_worktree(&key, clean.clone(), None)
+    })
+    .expect("locked");
+    assert_eq!(git_in(&plain, &["ls-files", "-v"]), "S a.txt", "locked");
+    assert_eq!(
+        fs::read_to_string(plain.join("a.txt")).unwrap(),
+        "hidden\n",
+        "locked: the edit is back"
+    );
+    assert_eq!(repo.git(&["stash", "list"]), "", "locked: no shelf");
+    repo.git(&["worktree", "unlock", &path_arg(&plain)]);
+
+    // Case: a worktree that looks clean: its hidden edit is shelved.
+    ok(&mut rt, &key, |rt| rt.delete_worktree(&key, clean, None));
+    assert!(!plain.exists(), "clean");
+    let kept = rt.deleted_worktree_shelf(&plain).expect("a shelf");
+    assert_eq!(kept.files, 1, "clean");
+    let hidden = format!("{}:a.txt", kept.oid);
+    assert_eq!(repo.git(&["show", &hidden]), "hidden", "clean");
+
+    // Case: shelving the rest too takes both on one shelf.
+    hide(&both);
+    fs::write(both.join("new.txt"), "new\n").unwrap();
+    ok(&mut rt, &key, |rt| {
+        rt.delete_worktree(&key, shelving(&both), None)
+    });
+    let kept = rt.deleted_worktree_shelf(&both).expect("a shelf");
+    assert_eq!(kept.files, 2, "both");
+    let hidden = format!("{}:a.txt", kept.oid);
+    assert_eq!(repo.git(&["show", &hidden]), "hidden", "both");
+    assert_eq!(shelves(&rt, &key).len(), 2, "both: one shelf each");
+
+    // Case: a repository inside, which git stash leaves where it is.
+    fs::write(nested.join("a.txt"), "edited\n").unwrap();
+    git_in(&nested, &["init", "--quiet", "inner"]);
+    fs::write(nested.join("inner").join("work.txt"), "work\n").unwrap();
+    git_in(&nested.join("inner"), &["add", "."]);
+    git_in(&nested.join("inner"), &["commit", "--quiet", "-m", "inner"]);
+    let err = outcome(&mut rt, &key, |rt| {
+        rt.delete_worktree(&key, shelving(&nested), None)
+    })
+    .expect("a repository can't be shelved");
+    assert!(err.stderr.contains("'inner'"), "nested: {err}");
+    assert!(nested.join("inner").join("work.txt").exists(), "nested");
+    assert_eq!(
+        fs::read_to_string(nested.join("a.txt")).unwrap(),
+        "edited\n",
+        "nested: untouched"
+    );
+    assert_eq!(shelves(&rt, &key).len(), 2, "nested: no shelf");
+}
+
 /// Conflicts, which git can't stash; a removal git refuses; and, on
 /// Windows, a program running from the folder and a file held open there.
 #[test]

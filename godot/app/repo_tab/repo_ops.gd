@@ -1333,8 +1333,8 @@ func _submit_branch_delete(values: Dictionary, info: Dictionary, wt: Dictionary)
 ## Deletes `branch` (unless "") with remote branch `remote` (unless "") and
 ## worktree `worktree` (unless ""), offering Undo. The toast says what kind
 ## of thing goes ("Deleting worktree and branch") and names each.
-## `shelving` puts the worktree's changes on a shelf first, which the toast
-## then names.
+## `shelving` puts the worktree's changes on a shelf first; the toast names
+## the shelf (edits hidden there get one either way).
 func _run_branch_delete(branch: String, remote: String, worktree: String, force: bool, shelving: bool = false) -> int:
 	var kind: String = "worktree and branch" if not worktree.is_empty() and not branch.is_empty() \
 			else "remote branch" if branch.is_empty() else "branch"
@@ -1348,15 +1348,16 @@ func _run_branch_delete(branch: String, remote: String, worktree: String, force:
 	var id: String = branch if not branch.is_empty() else remote
 	var job: int = session.delete_branch_with(branch, remote, worktree, force, shelving)
 	var undo: Callable = _undo_branch_delete.bind(id, kind, names)
-	if shelving:
+	if not worktree.is_empty():
 		return _track(job, DELETING[kind], "", _show_shelved.bind(job, DELETED[kind], names,
 				PackedStringArray([worktree]), undo), null, Callable(), "", names)
 	return _track(job, DELETING[kind], DELETED[kind], Callable(), null, undo, "", names)
 
 
-## The success toast of delete `job` (`text`, with `names`) that shelved the
-## changes of `worktrees` first: a row with the files on their shelves and
-## Show shelf, beside `undo`'s button when valid. Nothing when it failed.
+## The success toast of delete `job` (`text`, with `names`) of `worktrees`:
+## when it shelved changes there first, with a row for the files on their
+## shelves and Show shelf, beside `undo`'s button when valid. Nothing when it
+## failed.
 func _show_shelved(ok: bool, job: int, text: String, names: Array[Dictionary], worktrees: PackedStringArray,
 		undo: Callable = Callable(), message: String = "", actions: Array[Dictionary] = []) -> void:
 	if not ok or feedback == null or feedback.toasts == null:
@@ -3416,7 +3417,7 @@ func delete_worktree(path: String, force: bool, branch: String, remote: String =
 	var job: int = session.remove_worktree(path, force, shelving) if keep.is_empty() \
 			else session.remove_worktree_keeping(path, force, shelving, String(keep["name"]), String(keep["oid"]))
 	_track(job, "Deleting worktree", "", _show_shelved.bind(job, "Deleted worktree", names,
-			PackedStringArray([path])) if shelving else Callable(), null, Callable(), "", names)
+			PackedStringArray([path])), null, Callable(), "", names)
 
 
 ## Deletes again the worktree whose deletion failed with `error` (a program
@@ -3485,14 +3486,14 @@ func _run_clean_up(pick: Dictionary, keep: bool, started: Callable) -> void:
 				"shelve": shelved.has(path)}
 	var job: int = session.clean_up(folders, PackedStringArray(pick["branches"]),
 			PackedStringArray(pick["remotes"]), PackedStringArray(pick["shelves"]), keep)
-	_track(job, "Cleaning up", "", _show_cleaned.bind(job, shelved))
+	_track(job, "Cleaning up", "", _show_cleaned.bind(job, folders))
 	if job >= 0 and started.is_valid():
 		started.call()
 
 
 ## The toast of clean up `job`: what went, by kind, what stayed (with why in
-## Details), the shelf made of local changes, and Undo.
-func _show_cleaned(ok: bool, job: int, shelved: PackedStringArray) -> void:
+## Details), the shelves made of local changes in `worktrees`, and Undo.
+func _show_cleaned(ok: bool, job: int, worktrees: PackedStringArray) -> void:
 	if not ok:
 		return
 	var done: Dictionary = session.cleaned_up(job)
@@ -3520,7 +3521,7 @@ func _show_cleaned(ok: bool, job: int, shelved: PackedStringArray) -> void:
 	if not kept.is_empty():
 		more.append({"label": "Details", "run": func() -> void:
 			feedback.toasts.show_details(tr("Not deleted"), "\n\n".join(reasons))})
-	_show_shelved(true, job, tr("Cleaned up"), names, shelved, undo_clean_up if undoable else Callable(),
+	_show_shelved(true, job, tr("Cleaned up"), names, worktrees, undo_clean_up if undoable else Callable(),
 			tr("Kept: %s") % ", ".join(kept) if not kept.is_empty() else "", more)
 
 

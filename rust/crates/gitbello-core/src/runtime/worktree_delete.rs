@@ -11,7 +11,8 @@ pub struct WorktreeRemoval {
     /// Remove it with changes, a lock or an operation in progress there.
     pub force: bool,
     /// First put its changes (untracked files too, ignored ones not) on an
-    /// automatic shelf; nothing is removed when that fails.
+    /// automatic shelf; nothing is removed when that fails. Edits hidden
+    /// with Hide my edits go on one either way: nothing shows them.
     pub shelve: bool,
 }
 
@@ -26,13 +27,8 @@ impl WorktreeRemoval {
     }
 
     /// What the job refreshes: a shelf made shows in the stash list.
-    pub(super) fn refresh(&self) -> RefreshSet {
-        let refresh = worktree_refresh();
-        if self.shelve {
-            refresh.with(RefreshKind::Stashes)
-        } else {
-            refresh
-        }
+    pub(super) fn refresh() -> RefreshSet {
+        worktree_refresh().with(RefreshKind::Stashes)
     }
 }
 
@@ -83,7 +79,7 @@ impl Runtime {
         let toplevel = self.toplevel_of(key)?;
         self.repos.get(key).filter(|s| s.is_ready())?;
         let removals = self.removals();
-        let refresh = removal.refresh();
+        let refresh = WorktreeRemoval::refresh();
         Some(self.scheduler.submit(JobSpec::write(
             key,
             REMOVE_WORKTREE_JOB_LABEL,
@@ -113,8 +109,9 @@ impl Runtime {
 /// Removes `removal`'s worktree ([`remove_worktree`]), with its changes on
 /// an automatic shelf first when it says so: on its branch, else `kept` (the
 /// branch its commits are kept as), else the branch an operation there
-/// started from. A folder in use stops it before anything is shelved; when
-/// git refuses the removal, the changes go back.
+/// started from. Edits hidden there are shelved whatever it says, since no
+/// status counts them. A folder in use stops it before anything is shelved;
+/// when git refuses the removal, the changes go back.
 pub(super) fn remove_shelving(
     backend: &dyn GitBackend,
     repo: &Path,
@@ -136,13 +133,22 @@ pub(super) fn remove_shelving(
         return remove_unused_worktree(backend, repo, path, *force, leftovers, cancel);
     }
     lock(&removals.shelves).remove(&key);
-    let shelf = if *shelve {
-        shelve_worktree(backend, repo, path, kept, cancel)?
+    let hidden = hidden_edits(backend, removal, cancel)?;
+    let shelf = if *shelve || !hidden.is_empty() {
+        let shelved = shelve_worktree(backend, repo, path, *shelve, &hidden, kept, cancel);
+        if shelved.is_err() {
+            hide_again(backend, path, &hidden);
+        }
+        shelved?
     } else {
         None
     };
     let Some(shelf) = shelf else {
-        return remove_unused_worktree(backend, repo, path, *force, leftovers, cancel);
+        let removed = remove_unused_worktree(backend, repo, path, *force, leftovers, cancel);
+        if removed.is_err() {
+            hide_again(backend, path, &hidden);
+        }
+        return removed;
     };
     // Once the changes are shelved, a cancel must not stop halfway.
     let finish = CancelToken::new();
@@ -152,28 +158,78 @@ pub(super) fn remove_shelving(
         .is_err_and(|err| err.kind != GitErrorKind::FolderLeft);
     // The shelf stays when the changes don't go back.
     if refused && backend.restore_shelf(path, &shelf.oid, &finish).is_ok() {
+        hide_again(backend, path, &hidden);
         return removed;
     }
     lock(&removals.shelves).insert(key, shelf);
     removed
 }
 
-/// Shelves every change in the worktree at `path`; `None` when it has none.
+/// The files whose edits are hidden in the worktree `removal` deletes; none
+/// when git is about to refuse it for the changes that do show, or when the
+/// folder can't be read (it is gone, say).
+fn hidden_edits(
+    backend: &dyn GitBackend,
+    removal: &WorktreeRemoval,
+    cancel: &CancelToken,
+) -> Result<Vec<PathBuf>, GitError> {
+    let path = &removal.path;
+    let hidden = match backend.edits_hidden(path, cancel) {
+        Ok(hidden) => hidden,
+        Err(err) if err.kind == GitErrorKind::Cancelled => return Err(err),
+        Err(_) => return Ok(Vec::new()),
+    };
+    if hidden.is_empty() || removal.force || removal.shelve {
+        return Ok(hidden);
+    }
+    let shown = backend.status(path, cancel)?;
+    let dirty = shown.changes.iter().any(|c| c.state != FileState::Ignored);
+    Ok(if dirty { Vec::new() } else { hidden })
+}
+
+/// Hides the edits of `paths` again after a delete that did not happen; at
+/// worst they show in Changes.
+fn hide_again(backend: &dyn GitBackend, path: &Path, paths: &[PathBuf]) {
+    let _ = backend.set_edits_hidden(path, paths, true, &CancelToken::new());
+}
+
+/// Shelves the changes in the worktree at `path`: `all`, or those of its
+/// `hidden` files alone (shown again first: git shelves no hidden edit).
+/// `None` when there are none.
 fn shelve_worktree(
     backend: &dyn GitBackend,
     repo: &Path,
     path: &Path,
+    all: bool,
+    hidden: &[PathBuf],
     kept: Option<&str>,
     cancel: &CancelToken,
 ) -> Result<Option<DeletedWorktreeShelf>, GitError> {
+    backend.set_edits_hidden(path, hidden, false, cancel)?;
     let status = backend.status(path, cancel)?;
     let files = status
         .changes
         .iter()
         .filter(|c| c.state != FileState::Ignored)
+        .filter(|c| all || hidden.contains(&c.path))
         .count();
     if files == 0 {
         return Ok(None);
+    }
+    // git leaves these where they are without a word: the delete would then
+    // take them. An untracked folder listed whole is a repository.
+    let left_out = |c: &&FileChange| {
+        c.submodule || (c.state == FileState::Untracked && c.path.to_string_lossy().ends_with('/'))
+    };
+    if let Some(change) = status.changes.iter().filter(|_| all).find(left_out) {
+        return Err(GitError::new(
+            "shelve",
+            GitErrorKind::Other,
+            format!(
+                "error: '{}' is a repository of its own, and its changes can't be shelved",
+                change.path.to_string_lossy().trim_end_matches('/')
+            ),
+        ));
     }
     // git's own refusal ("could not write index") does not say why.
     if status
@@ -207,9 +263,20 @@ fn shelve_worktree(
         &format!("Left when deleting {folder}"),
         true,
     );
-    Ok(backend
-        .stash_push(path, &message, cancel)?
-        .map(|oid| DeletedWorktreeShelf { oid, files }))
+    let shelf = if all {
+        backend.stash_push(path, &message, cancel)?
+    } else {
+        backend.shelve(path, hidden, &message, cancel)?
+    };
+    match shelf {
+        Some(oid) => Ok(Some(DeletedWorktreeShelf { oid, files })),
+        // Changes git did not take must not go with the folder.
+        None => Err(GitError::new(
+            "shelve",
+            GitErrorKind::Other,
+            "error: git shelved nothing, so the worktree stays",
+        )),
+    }
 }
 
 fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {

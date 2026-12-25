@@ -109,6 +109,10 @@ All notable changes to gitbello. The version is set in `rust/Cargo.toml`
 ### Deleting worktrees
 - Deleting a worktree that has changes can **shelve them first**, on by default: Delete worktree
   and Delete branch get a **Shelve changes** row, and the toast's **Show shelf** opens the shelf. Untracked files are kept too, ignored ones not.
+- Edits hidden with **Hide my edits** are shelved whenever their worktree is deleted. Before,
+  it looked clean and they were lost.
+- **Shelve changes** stops the delete when the worktree has changes inside a submodule or
+  another repository, which git can't shelve, instead of losing them.
 - Deleting the worktree on screen brings back the one you were in before, not always the main one.
 
 ### Pinned worktrees

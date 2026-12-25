@@ -322,10 +322,7 @@ impl Runtime {
             return None;
         }
         let removals = self.removals();
-        let mut refresh = worktree_refresh();
-        if pick.shelve || !plan.shelves.is_empty() {
-            refresh = refresh.with(RefreshKind::Stashes);
-        }
+        let refresh = WorktreeRemoval::refresh();
         let shown = plan.object();
         Some(self.scheduler.submit(JobSpec::write(
             key,

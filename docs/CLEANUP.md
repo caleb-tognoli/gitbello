@@ -36,7 +36,7 @@ What starts **off** in a Finished row:
 
 ## Delete
 
-- With local changes in a selected folder, Delete asks once for all of them ("Local changes"): **Shelve and delete**, **Discard and delete** or Cancel. Changes with conflicts can't be shelved: Shelve and delete leaves that worktree and its branch.
+- With local changes in a selected folder, Delete asks once for all of them ("Local changes"): **Shelve and delete**, **Discard and delete** or Cancel. Changes with conflicts can't be shelved, nor those in a submodule or a repository inside the folder: Shelve and delete leaves that worktree and its branch. Edits hidden with Hide my edits are shelved without asking.
 - The window closes and one write job (`clean up`) deletes the worktrees, the remote branches (one push per remote), the local branches, then the shelves. Views of the worktrees close.
 - It deletes only what the scan saw: a branch that moved since stays, and so does a remote branch that changed since the last fetch (the push carries a lease). A remote branch someone else already deleted counts as deleted.
 - A failure does not stop the rest. A branch stays when its worktree or its remote branch does. The toast lists what went and "Kept: …", with **Details** saying why; **Show shelf** opens a shelf made of local changes.

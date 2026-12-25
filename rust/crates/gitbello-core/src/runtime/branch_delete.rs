@@ -341,7 +341,7 @@ impl Runtime {
         };
         let refresh = delete.worktree.as_ref().map_or_else(
             || RefreshSet::EMPTY.with(RefreshKind::Refs),
-            WorktreeRemoval::refresh,
+            |_| WorktreeRemoval::refresh(),
         );
         Some(
             self.scheduler
