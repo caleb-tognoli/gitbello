@@ -242,7 +242,9 @@ func _check_shelves() -> void:
 	expect(_files.version().begins_with(VersionButton.SHELF), "at the shelf")
 	expect_eq(_files.version_subject(), "Parser work", "by its name")
 	expect_eq(String(_files.info()["kind"]), "text", "with the new file's text")
-	expect_eq(Actions.disabled_reason(&"file_history.open"), "Not committed yet", "which has no history")
+	# The file's status can come after its text.
+	expect(await wait_until(func() -> bool:
+		return Actions.disabled_reason(&"file_history.open") == "Not committed yet"), "which has no history")
 	expect_eq(_files.version_button().icon, AppTheme.icon(&"GitShelf"), "under a shelf's icon")
 
 
